@@ -1,5 +1,5 @@
 {
-  "name": "lsm-comms-desktop",
+  "name": "@lsm/desktop",
   "version": "0.1.0",
   "private": true,
   "description": "LSM.Comms Desktop Client (Electron wrapper for macOS & Windows)",
@@ -9,14 +9,16 @@
   "main": "dist-electron/main.cjs",
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "node scripts/build-main.mjs",
     "build:main": "node scripts/build-main.mjs",
-    "dev": "npm run build:main && electron .",
-    "pack:mac": "npm run build:main && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac --arm64 --config electron-builder.yml && node scripts/copy-releases.mjs",
-    "pack:win": "npm run build:main && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --win --x64 --config electron-builder.yml && node scripts/copy-releases.mjs",
-    "pack:all": "npm run pack:mac && npm run pack:win"
+    "dev": "node scripts/build-main.mjs && electron .",
+    "pack:mac": "node scripts/build-main.mjs && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac --arm64 --config electron-builder.yml && node scripts/copy-releases.mjs",
+    "pack:win": "node scripts/build-main.mjs && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --win --x64 --config electron-builder.yml && node scripts/copy-releases.mjs",
+    "pack:all": "pnpm run pack:mac && pnpm run pack:win"
   },
   "dependencies": {},
   "devDependencies": {
+    "@lsm/shared": "workspace:*",
     "@types/node": "^22.14.0",
     "electron": "44.10.1",
     "electron-builder": "26.16.1",

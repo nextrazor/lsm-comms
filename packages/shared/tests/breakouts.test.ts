@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  canParticipantEnterRoom,
+  computeEstimatedPerRoom,
+  formatBreakoutCountdown,
+  getBreakoutDisplayTitle,
+  resolveBreakoutMoveAction,
+} from "../src/breakouts.js";
+import {
   addBreakoutRoomSchema,
   assignBreakoutParticipantsSchema,
   autoAssignBreakoutSchema,
@@ -290,4 +297,77 @@ test("requestBreakoutHelpSchema: optional roomId UUID validation", () => {
 
   assert.equal(requestBreakoutHelpSchema.safeParse({ roomId: "bad-id" }).success, false);
   assert.equal(requestBreakoutHelpSchema.safeParse({ roomId: null }).success, false);
+});
+
+test("breakout helpers: estimation, countdown formatting, room access, move actions and titles", () => {
+  assert.equal(computeEstimatedPerRoom(0, 3), "0 чел.");
+  assert.equal(computeEstimatedPerRoom(0, 3, "mobile"), "Нет участников для распределения");
+  assert.equal(computeEstimatedPerRoom(6, 2), "~3 чел. на зал");
+  assert.equal(computeEstimatedPerRoom(7, 3, "mobile"), "2–3 уч. в зале");
+
+  const baseNow = Date.parse("2026-06-15T12:00:00.000Z");
+  assert.equal(formatBreakoutCountdown(null, baseNow), null);
+  assert.equal(formatBreakoutCountdown("bad-date", baseNow), null);
+  assert.equal(formatBreakoutCountdown("2026-06-15T11:59:00.000Z", baseNow), "00:00");
+  assert.equal(formatBreakoutCountdown("2026-06-15T13:01:05.000Z", baseNow), "61:05");
+  assert.equal(
+    formatBreakoutCountdown("2026-06-15T13:01:05.000Z", baseNow, { allowHours: true }),
+    "1:01:05",
+  );
+
+  const openSession = {
+    id: UUID_1,
+    meetingId: UUID_2,
+    status: "open" as const,
+    assignmentMode: "manual" as const,
+    allowSelfSelect: false,
+    allowReturnToMain: false,
+    autoMove: true,
+    durationMinutes: 15,
+    countdownSeconds: 60,
+    openedAt: null,
+    endsAt: null,
+    closingEndsAt: null,
+    closedAt: null,
+    rooms: [{ id: UUID_1, sessionId: UUID_1, name: "Зал 1", sortOrder: 0, livekitRoomName: "r1", participantCount: 1 }],
+    assignments: [],
+    myRoomId: UUID_1,
+  };
+  assert.equal(
+    canParticipantEnterRoom({ canManage: false, session: openSession, myAssignedRoomId: UUID_1, targetRoomId: null }),
+    false,
+  );
+  assert.equal(
+    canParticipantEnterRoom({ canManage: true, session: openSession, myAssignedRoomId: UUID_1, targetRoomId: null }),
+    true,
+  );
+  assert.equal(
+    canParticipantEnterRoom({ canManage: false, session: openSession, myAssignedRoomId: UUID_1, targetRoomId: UUID_1 }),
+    true,
+  );
+
+  assert.deepEqual(
+    resolveBreakoutMoveAction({
+      moves: [{ targetIdentity: "u1", targetRoomId: UUID_1, targetRoomName: "Зал 1" }],
+      autoMove: false,
+      reason: "opened",
+      myIdentity: "u1",
+      activeBreakoutRoomId: null,
+    }),
+    { action: "prompt", targetRoomId: UUID_1, targetRoomName: "Зал 1" },
+  );
+  assert.deepEqual(
+    resolveBreakoutMoveAction({
+      moves: [{ targetIdentity: "u1", targetRoomId: null, targetRoomName: "" }],
+      autoMove: false,
+      reason: "closed",
+      myIdentity: "u1",
+      activeBreakoutRoomId: UUID_1,
+    }),
+    { action: "switch", targetRoomId: null, targetRoomName: "Общий зал" },
+  );
+
+  assert.equal(getBreakoutDisplayTitle("Ретро", "Зал 1"), "Ретро · Зал 1");
+  assert.equal(getBreakoutDisplayTitle("Ретро", "Зал 1", "room-first"), "Зал 1 · Ретро");
+  assert.equal(getBreakoutDisplayTitle("Ретро", null), "Ретро");
 });

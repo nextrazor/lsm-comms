@@ -10,3 +10,7 @@ export * from "./barge-in.js";
 export * from "./video-presets.js";
 export * from "./emoji-catalog.js";
 export * from "./virtual-backgrounds.js";
+export * from "./api-client.js";
+export * from "./upload-queue.js";
+export * from "./breakouts.js";
+export * from "./chat-utils.js";

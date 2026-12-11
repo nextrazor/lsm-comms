@@ -353,19 +353,8 @@ export function sanitizeVideoStreamConfig(
       ? (raw.codec as VideoCodecPreference)
       : fallback.codec;
 
-  if (presetId !== "custom") {
-    const preset = PRESET_MAP.get(presetId);
-    if (preset) {
-      return {
-        presetId: preset.id,
-        resolution: preset.resolution,
-        frameRate: preset.frameRate,
-        compression: preset.compression,
-        codec,
-        contentHint: preset.contentHint,
-        degradationPreference: preset.degradationPreference,
-      };
-    }
+  if (presetId !== "custom" && PRESET_MAP.has(presetId)) {
+    return buildVideoStreamConfigFromPreset(presetId, codec);
   }
 
   const resolution: VideoResolutionId =

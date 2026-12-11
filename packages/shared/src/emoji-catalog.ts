@@ -4,8 +4,7 @@
  * Self-hosted & offline-first (zero external network calls).
  */
 
-export const QUICK_CHAT_REACTIONS = ["👍", "❤️", "🔥", "😂", "👏", "👀", "🫡", "🤡"] as const;
-export const QUICK_CALL_REACTIONS = ["👍", "❤️", "🔥", "😂", "👏", "🎉", "🫡", "🤡"] as const;
+export { QUICK_CHAT_REACTIONS, QUICK_CALL_REACTIONS } from "./quick-reactions.js";
 
 export type EmojiCategoryId =
   | "smileys-emotion"

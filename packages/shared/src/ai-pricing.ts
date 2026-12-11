@@ -1,4 +1,6 @@
-export type AiUsageCostSource = "provider" | "estimated" | "free";
+import type { AiUsageCostSource } from "./types.js";
+
+export type { AiUsageCostSource };
 
 export interface LlmModelPricing {
   /** USD per 1,000,000 input tokens */

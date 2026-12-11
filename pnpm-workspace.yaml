@@ -1,8 +1,9 @@
 packages:
   - "packages/*"
   - "apps/*"
-  - "!apps/desktop"
   - "!apps/mobile"
 
 allowBuilds:
+  electron: true
+  electron-winstaller: false
   esbuild: true

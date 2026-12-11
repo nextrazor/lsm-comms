@@ -1,4 +1,4 @@
-import type { TtsEngine } from "./schemas.js";
+import type { TtsEngine } from "./types.js";
 
 export type LocalCatalogTtsEngine = "teratts_v2" | "silero_v5" | "piper" | "edge_neural";
 
@@ -16,145 +16,70 @@ export interface TtsVoicePreset {
 export const TERATTS_V2_VOICES = ["ru_m5", "ru_m1", "ru_f1", "ru_f2"] as const;
 export const SILERO_V5_VOICES = ["eugene", "aidar", "xenia", "baya", "kseniya"] as const;
 
-export const TTS_VOICE_CATALOG: readonly TtsVoicePreset[] = [
-  // TeraTTSv2 (44.1 kHz ONNX CPU, Open RAIL-M)
-  {
-    id: "ru_m5",
-    engine: "teratts_v2",
-    label: "Мужской — выразительный (TeraTTSv2, ru_m5)",
-    shortLabel: "TeraTTSv2 · Мужской (ru_m5)",
-    gender: "male",
+const ENGINE_META: Record<
+  LocalCatalogTtsEngine,
+  { sampleRateHz: number; licenseNote: string; defaultVoice: string }
+> = {
+  teratts_v2: {
     sampleRateHz: 44100,
     licenseNote: "Open RAIL-M (коммерч. OK с атрибуцией)",
-    recommended: true,
+    defaultVoice: "ru_m5",
   },
-  {
-    id: "ru_m1",
-    engine: "teratts_v2",
-    label: "Мужской — спокойный (TeraTTSv2, ru_m1)",
-    shortLabel: "TeraTTSv2 · Мужской (ru_m1)",
-    gender: "male",
-    sampleRateHz: 44100,
-    licenseNote: "Open RAIL-M (коммерч. OK с атрибуцией)",
-  },
-  {
-    id: "ru_f1",
-    engine: "teratts_v2",
-    label: "Женский — мягкий (TeraTTSv2, ru_f1)",
-    shortLabel: "TeraTTSv2 · Женский (ru_f1)",
-    gender: "female",
-    sampleRateHz: 44100,
-    licenseNote: "Open RAIL-M (коммерч. OK с атрибуцией)",
-    recommended: true,
-  },
-  {
-    id: "ru_f2",
-    engine: "teratts_v2",
-    label: "Женский — яркий (TeraTTSv2, ru_f2)",
-    shortLabel: "TeraTTSv2 · Женский (ru_f2)",
-    gender: "female",
-    sampleRateHz: 44100,
-    licenseNote: "Open RAIL-M (коммерч. OK с атрибуцией)",
-  },
-
-  // Silero TTS v5 (48 kHz CPU ~100 ms, CC-BY-NC для v5_ru)
-  {
-    id: "eugene",
-    engine: "silero_v5",
-    label: "Мужской — Евгений (Silero v5, eugene)",
-    shortLabel: "Silero v5 · Евгений",
-    gender: "male",
+  silero_v5: {
     sampleRateHz: 48000,
     licenseNote: "CC-BY-NC (v5_ru, некоммерч.)",
-    recommended: true,
+    defaultVoice: "eugene",
   },
-  {
-    id: "aidar",
-    engine: "silero_v5",
-    label: "Мужской — Айдар (Silero v5, aidar)",
-    shortLabel: "Silero v5 · Айдар",
-    gender: "male",
-    sampleRateHz: 48000,
-    licenseNote: "CC-BY-NC (v5_ru, некоммерч.)",
-  },
-  {
-    id: "xenia",
-    engine: "silero_v5",
-    label: "Женский — Ксения (Silero v5, xenia)",
-    shortLabel: "Silero v5 · Ксения",
-    gender: "female",
-    sampleRateHz: 48000,
-    licenseNote: "CC-BY-NC (v5_ru, некоммерч.)",
-    recommended: true,
-  },
-  {
-    id: "baya",
-    engine: "silero_v5",
-    label: "Женский — Бая (Silero v5, baya)",
-    shortLabel: "Silero v5 · Бая",
-    gender: "female",
-    sampleRateHz: 48000,
-    licenseNote: "CC-BY-NC (v5_ru, некоммерч.)",
-  },
-  {
-    id: "kseniya",
-    engine: "silero_v5",
-    label: "Женский — Ксения 2 (Silero v5, kseniya)",
-    shortLabel: "Silero v5 · Ксения 2",
-    gender: "female",
-    sampleRateHz: 48000,
-    licenseNote: "CC-BY-NC (v5_ru, некоммерч.)",
-  },
-
-  // Piper TTS (22.05 kHz ONNX CPU, MIT)
-  {
-    id: "ru_RU-ruslan-medium",
-    engine: "piper",
-    label: "Мужской — Руслан (Piper ONNX)",
-    shortLabel: "Piper · Руслан",
-    gender: "male",
+  piper: {
     sampleRateHz: 22050,
     licenseNote: "MIT / открытые веса",
+    defaultVoice: "ru_RU-dmitri-medium",
   },
-  {
-    id: "ru_RU-dmitri-medium",
-    engine: "piper",
-    label: "Мужской — Дмитрий (Piper ONNX)",
-    shortLabel: "Piper · Дмитрий",
-    gender: "male",
-    sampleRateHz: 22050,
-    licenseNote: "MIT / открытые веса",
-  },
-  {
-    id: "ru_RU-irina-medium",
-    engine: "piper",
-    label: "Женский — Ирина (Piper ONNX)",
-    shortLabel: "Piper · Ирина",
-    gender: "female",
-    sampleRateHz: 22050,
-    licenseNote: "MIT / открытые веса",
-  },
-
-  // Edge Neural TTS (cloud Microsoft)
-  {
-    id: "ru-RU-DmitryNeural",
-    engine: "edge_neural",
-    label: "Мужской — Дмитрий (Edge Neural, облако)",
-    shortLabel: "Edge · Дмитрий",
-    gender: "male",
+  edge_neural: {
     sampleRateHz: 24000,
     licenseNote: "Облачный сервис Microsoft",
+    defaultVoice: "ru-RU-DmitryNeural",
   },
-  {
-    id: "ru-RU-SvetlanaNeural",
-    engine: "edge_neural",
-    label: "Женский — Светлана (Edge Neural, облако)",
-    shortLabel: "Edge · Светлана",
-    gender: "female",
-    sampleRateHz: 24000,
-    licenseNote: "Облачный сервис Microsoft",
-  },
+};
+
+type VoiceSeed = readonly [
+  id: string,
+  engine: LocalCatalogTtsEngine,
+  label: string,
+  shortLabel: string,
+  gender: "male" | "female",
+  recommended?: true,
 ];
+
+const VOICE_SEEDS: readonly VoiceSeed[] = [
+  ["ru_m5", "teratts_v2", "Мужской — выразительный (TeraTTSv2, ru_m5)", "TeraTTSv2 · Мужской (ru_m5)", "male", true],
+  ["ru_m1", "teratts_v2", "Мужской — спокойный (TeraTTSv2, ru_m1)", "TeraTTSv2 · Мужской (ru_m1)", "male"],
+  ["ru_f1", "teratts_v2", "Женский — мягкий (TeraTTSv2, ru_f1)", "TeraTTSv2 · Женский (ru_f1)", "female", true],
+  ["ru_f2", "teratts_v2", "Женский — яркий (TeraTTSv2, ru_f2)", "TeraTTSv2 · Женский (ru_f2)", "female"],
+  ["eugene", "silero_v5", "Мужской — Евгений (Silero v5, eugene)", "Silero v5 · Евгений", "male", true],
+  ["aidar", "silero_v5", "Мужской — Айдар (Silero v5, aidar)", "Silero v5 · Айдар", "male"],
+  ["xenia", "silero_v5", "Женский — Ксения (Silero v5, xenia)", "Silero v5 · Ксения", "female", true],
+  ["baya", "silero_v5", "Женский — Бая (Silero v5, baya)", "Silero v5 · Бая", "female"],
+  ["kseniya", "silero_v5", "Женский — Ксения 2 (Silero v5, kseniya)", "Silero v5 · Ксения 2", "female"],
+  ["ru_RU-ruslan-medium", "piper", "Мужской — Руслан (Piper ONNX)", "Piper · Руслан", "male"],
+  ["ru_RU-dmitri-medium", "piper", "Мужской — Дмитрий (Piper ONNX)", "Piper · Дмитрий", "male"],
+  ["ru_RU-irina-medium", "piper", "Женский — Ирина (Piper ONNX)", "Piper · Ирина", "female"],
+  ["ru-RU-DmitryNeural", "edge_neural", "Мужской — Дмитрий (Edge Neural, облако)", "Edge · Дмитрий", "male"],
+  ["ru-RU-SvetlanaNeural", "edge_neural", "Женский — Светлана (Edge Neural, облако)", "Edge · Светлана", "female"],
+];
+
+export const TTS_VOICE_CATALOG: readonly TtsVoicePreset[] = VOICE_SEEDS.map(
+  ([id, engine, label, shortLabel, gender, recommended]) => ({
+    id,
+    engine,
+    label,
+    shortLabel,
+    gender,
+    sampleRateHz: ENGINE_META[engine].sampleRateHz,
+    licenseNote: ENGINE_META[engine].licenseNote,
+    ...(recommended ? { recommended: true } : {}),
+  }),
+);
 
 export function findTtsVoicePreset(voice?: string | null): TtsVoicePreset | undefined {
   const normalized = (voice || "").trim().toLowerCase();
@@ -176,17 +101,8 @@ export function inferTtsEngineFromVoice(voice?: string | null): LocalCatalogTtsE
 }
 
 export function getDefaultVoiceForEngine(engine: TtsEngine): string {
-  switch (engine) {
-    case "teratts_v2":
-      return "ru_m5";
-    case "silero_v5":
-      return "eugene";
-    case "piper":
-      return "ru_RU-dmitri-medium";
-    case "edge_neural":
-      return "ru-RU-DmitryNeural";
-    case "auto":
-    default:
-      return "ru_m5";
+  if (engine !== "auto" && Object.prototype.hasOwnProperty.call(ENGINE_META, engine)) {
+    return ENGINE_META[engine as LocalCatalogTtsEngine].defaultVoice;
   }
+  return ENGINE_META.teratts_v2.defaultVoice;
 }

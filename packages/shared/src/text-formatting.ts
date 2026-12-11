@@ -276,31 +276,35 @@ export function applyDateFormat(
   };
 }
 
-function stripAllFormattingMarkers(input: string): string {
+function stripMarkdown(input: string, mode: "clear" | "preview"): string {
+  if (mode === "preview" && !input) return "";
   let out = input.replace(/\r\n?/g, "\n");
-  // Fenced code blocks -> inner code
-  out = out.replace(/```[^\n]*\n([\s\S]*?)```/g, "$1");
-  out = out.replace(/```([\s\S]*?)```/g, "$1");
-  // Blockquotes
+  out =
+    mode === "preview"
+      ? out.replace(/```[^\n]*\n?([\s\S]*?)```/g, "$1")
+      : out.replace(/```[^\n]*\n([\s\S]*?)```/g, "$1").replace(/```([\s\S]*?)```/g, "$1");
   out = out.replace(/^[ \t]{0,3}>\s?/gm, "");
-  // Date entities and markdown links -> label
-  out = out.replace(/\[([^\]\n]+)\]\(date:[^)\n]+\)/gi, "$1");
-  out = out.replace(/\[([^\]\n]+)\]\(https?:\/\/[^)\n]+\)/gi, "$1");
-  // Inline code
-  out = out.replace(/`([^`\n]+)`/g, "$1");
+  if (mode === "preview") {
+    out = out.replace(/\|\|([^\s|](?:[\s\S]*?[^\s|])?)\|\|/g, "•••");
+  }
+  out = out
+    .replace(/\[([^\]\n]+)\]\((?:date:[^)\n]+|https?:\/\/[^)\n]+)\)/gi, "$1")
+    .replace(/`([^`\n]+)`/g, "$1");
 
-  // Repeat to unwrap nested bold/italic/underline/strike/spoiler
-  for (let pass = 0; pass < 4; pass += 1) {
+  const passes = mode === "clear" ? 4 : 3;
+  for (let pass = 0; pass < passes; pass += 1) {
     const prev = out;
     out = out
       .replace(/\*\*([^\s*](?:[\s\S]*?[^\s*])?)\*\*/g, "$1")
       .replace(/~~([^\s~](?:[\s\S]*?[^\s~])?)~~/g, "$1")
-      .replace(/\|\|([^\s|](?:[\s\S]*?[^\s|])?)\|\|/g, "$1")
       .replace(/(^|[^\p{L}\p{N}_])__([^\s_](?:[\s\S]*?[^\s_])?)__(?=$|[^\p{L}\p{N}_])/gu, "$1$2")
       .replace(/\*([^\s*](?:[\s\S]*?[^\s*])?)\*/g, "$1");
+    if (mode === "clear") {
+      out = out.replace(/\|\|([^\s|](?:[\s\S]*?[^\s|])?)\|\|/g, "$1");
+    }
     if (out === prev) break;
   }
-  return out;
+  return mode === "preview" ? out.replace(/\s+/g, " ").trim() : out;
 }
 
 /**
@@ -314,16 +318,14 @@ export function clearTextFormatting(
 ): TextFormatResult {
   const [safeStart, safeEnd] = clampSelection(text, start, end);
   if (safeStart === safeEnd) {
-    const cleared = stripAllFormattingMarkers(text);
+    const cleared = stripMarkdown(text, "clear");
     const cursor = Math.min(safeStart, cleared.length);
     return { text: cleared, selectionStart: cursor, selectionEnd: cursor };
   }
 
-  const target = text.slice(safeStart, safeEnd);
-  const cleared = stripAllFormattingMarkers(target);
-  const nextText = `${text.slice(0, safeStart)}${cleared}${text.slice(safeEnd)}`;
+  const cleared = stripMarkdown(text.slice(safeStart, safeEnd), "clear");
   return {
-    text: nextText,
+    text: `${text.slice(0, safeStart)}${cleared}${text.slice(safeEnd)}`,
     selectionStart: safeStart,
     selectionEnd: safeStart + cleared.length,
   };
@@ -372,24 +374,7 @@ export function transformTextCase(
  * masks `||spoilers||` as `•••` and strips formatting tokens without leaking raw syntax.
  */
 export function stripMarkdownForPreview(text: string): string {
-  if (!text) return "";
-  let out = text.replace(/\r\n?/g, "\n");
-  out = out.replace(/```[^\n]*\n?([\s\S]*?)```/g, "$1");
-  out = out.replace(/^[ \t]{0,3}>\s?/gm, "");
-  out = out.replace(/\|\|([^\s|](?:[\s\S]*?[^\s|])?)\|\|/g, "•••");
-  out = out.replace(/\[([^\]\n]+)\]\(date:[^)\n]+\)/gi, "$1");
-  out = out.replace(/\[([^\]\n]+)\]\(https?:\/\/[^)\n]+\)/gi, "$1");
-  out = out.replace(/`([^`\n]+)`/g, "$1");
-  for (let pass = 0; pass < 3; pass += 1) {
-    const prev = out;
-    out = out
-      .replace(/\*\*([^\s*](?:[\s\S]*?[^\s*])?)\*\*/g, "$1")
-      .replace(/~~([^\s~](?:[\s\S]*?[^\s~])?)~~/g, "$1")
-      .replace(/(^|[^\p{L}\p{N}_])__([^\s_](?:[\s\S]*?[^\s_])?)__(?=$|[^\p{L}\p{N}_])/gu, "$1$2")
-      .replace(/\*([^\s*](?:[\s\S]*?[^\s*])?)\*/g, "$1");
-    if (out === prev) break;
-  }
-  return out.replace(/\s+/g, " ").trim();
+  return stripMarkdown(text, "preview");
 }
 
 export interface FormattedDateDisplay {

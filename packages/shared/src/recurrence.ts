@@ -2,7 +2,7 @@ import type {
   MeetingAccessPolicy,
   MeetingOccurrenceOverrideDTO,
   MeetingRecurrenceRule,
-} from "./schemas.js";
+} from "./types.js";
 
 export interface ZonedDateParts {
   year: number;
@@ -183,27 +183,45 @@ export function expandMeetingOccurrences(params: {
   const rangeEndMs = params.rangeEnd.getTime();
   const maxOccurrences = params.maxOccurrences ?? 250;
 
+  const makeOccurrence = (opts: {
+    occurrenceIndex: number;
+    originalStartAt: string;
+    startAt: string;
+    endAt: string;
+    isRecurring: boolean;
+    isScheduled: boolean;
+    ov?: MeetingOccurrenceOverrideDTO;
+  }): ExpandedOccurrence => ({
+    occurrenceId: `${params.meetingId}:${opts.occurrenceIndex}`,
+    meetingId: params.meetingId,
+    originalStartAt: opts.originalStartAt,
+    startAt: opts.startAt,
+    endAt: opts.endAt,
+    occurrenceIndex: opts.occurrenceIndex,
+    isRecurring: opts.isRecurring,
+    isScheduled: opts.isScheduled,
+    isModifiedOccurrence: Boolean(opts.ov),
+    overrideTitle: opts.ov?.overrideTitle ?? null,
+    overrideDescription: opts.ov?.overrideDescription ?? null,
+    overrideDurationMinutes: opts.ov?.overrideDurationMinutes ?? null,
+  });
+
   if (!params.scheduledAt) {
     if (!params.includeUnscheduled) return [];
     const start = new Date(params.createdAt);
     const startMs = start.getTime();
     const endMs = startMs + durationMs;
     if (endMs <= rangeStartMs || startMs >= rangeEndMs) return [];
+    const iso = start.toISOString();
     return [
-      {
-        occurrenceId: `${params.meetingId}:0`,
-        meetingId: params.meetingId,
-        originalStartAt: start.toISOString(),
-        startAt: start.toISOString(),
-        endAt: new Date(endMs).toISOString(),
+      makeOccurrence({
         occurrenceIndex: 0,
+        originalStartAt: iso,
+        startAt: iso,
+        endAt: new Date(endMs).toISOString(),
         isRecurring: false,
         isScheduled: false,
-        isModifiedOccurrence: false,
-        overrideTitle: null,
-        overrideDescription: null,
-        overrideDurationMinutes: null,
-      },
+      }),
     ];
   }
 
@@ -215,21 +233,16 @@ export function expandMeetingOccurrences(params: {
   if (!rule || rule.frequency === "none") {
     const endMs = baseStartMs + durationMs;
     if (endMs <= rangeStartMs || baseStartMs >= rangeEndMs) return [];
+    const iso = baseStart.toISOString();
     return [
-      {
-        occurrenceId: `${params.meetingId}:0`,
-        meetingId: params.meetingId,
-        originalStartAt: baseStart.toISOString(),
-        startAt: baseStart.toISOString(),
-        endAt: new Date(endMs).toISOString(),
+      makeOccurrence({
         occurrenceIndex: 0,
+        originalStartAt: iso,
+        startAt: iso,
+        endAt: new Date(endMs).toISOString(),
         isRecurring: false,
         isScheduled: true,
-        isModifiedOccurrence: false,
-        overrideTitle: null,
-        overrideDescription: null,
-        overrideDurationMinutes: null,
-      },
+      }),
     ];
   }
 
