@@ -694,3 +694,67 @@ export interface AppVersionInfo {
   packageName: string;
   abi: string;
 }
+
+export interface MobileMeetingRecurrenceRule {
+  frequency: "daily" | "weekdays" | "weekly" | "monthly";
+  interval?: number;
+  byWeekday?: number[];
+  endType?: "never" | "until" | "count";
+  until?: string | null;
+  count?: number | null;
+}
+
+export interface MobileSuggestedSlotDTO {
+  startAt: string;
+  endAt: string;
+  availableCount: number;
+  totalCount: number;
+  allFree: boolean;
+  withinWorkingHours: boolean;
+}
+
+export interface MobileAttendeeAvailabilityDTO {
+  key: string;
+  userId: string | null;
+  email: string | null;
+  displayName: string;
+  isOrganizer: boolean;
+  selectedSlotStatus: "free" | "tentative" | "busy" | "oof" | "working_elsewhere" | "no_data";
+}
+
+export interface AiMeetingDraftResponseDTO {
+  draft: {
+    title: string;
+    description: string;
+    dateStr: string;
+    timeStr: string;
+    startAt: string;
+    durationMinutes: number;
+    timezone: string;
+    participantIds: string[];
+    externalAttendeeEmails: string[];
+    matchedTags: string[];
+    recurrence: MobileMeetingRecurrenceRule | null;
+    allowExternalGuests: boolean;
+  };
+  unresolvedMentions: string[];
+  slotAdjustedForConflict: boolean;
+  timeExplicit: boolean;
+  reasoning: string;
+  provider: string;
+  model: string;
+  latencyMs: number;
+  availability: {
+    attendees: MobileAttendeeAvailabilityDTO[];
+    suggestedSlots: MobileSuggestedSlotDTO[];
+    proposedSummary: {
+      startAt: string;
+      endAt: string;
+      allFree: boolean;
+      freeCount: number;
+      conflictCount: number;
+      tentativeCount: number;
+      totalCount: number;
+    } | null;
+  } | null;
+}

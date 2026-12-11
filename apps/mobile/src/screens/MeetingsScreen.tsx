@@ -1,8 +1,11 @@
 import { useMemo, useState } from "react";
 import {
   ActivityIndicator,
+  Alert,
   FlatList,
+  Modal,
   Pressable,
+  ScrollView,
   Share,
   StyleSheet,
   Text,
@@ -10,11 +13,13 @@ import {
   View,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
+import { mobileApi } from "../api";
 import { formatShortDateTime, useAppTheme, type ThemePalette } from "../theme";
-import type { CalendarEventDTO, MeetingSummary } from "../types";
+import type { AiMeetingDraftResponseDTO, CalendarEventDTO, MeetingSummary } from "../types";
 
 interface MeetingsScreenProps {
   serverUrl: string;
+  token: string;
   meetings: MeetingSummary[];
   calendarEvents: CalendarEventDTO[];
   refreshing: boolean;
@@ -22,6 +27,7 @@ interface MeetingsScreenProps {
   onStartInstantMeeting: (title?: string) => Promise<void>;
   onJoinMeeting: (meetingId: string) => Promise<void>;
   onOpenMeetingChat: (meeting: MeetingSummary) => void;
+  onMeetingScheduled?: () => void;
 }
 
 function getCalendarEventKey(ev: CalendarEventDTO, index: number): string {
@@ -58,6 +64,7 @@ function getCalendarEventStatus(
 
 export function MeetingsScreen({
   serverUrl,
+  token,
   meetings,
   calendarEvents,
   refreshing,
@@ -65,12 +72,86 @@ export function MeetingsScreen({
   onStartInstantMeeting,
   onJoinMeeting,
   onOpenMeetingChat,
+  onMeetingScheduled,
 }: MeetingsScreenProps) {
   const { colors } = useAppTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
   const [customTitle, setCustomTitle] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [startingInstant, setStartingInstant] = useState(false);
+
+  // AI Meeting Draft modal state
+  const [aiModalOpen, setAiModalOpen] = useState(false);
+  const [aiPrompt, setAiPrompt] = useState("");
+  const [aiGenerating, setAiGenerating] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [aiResult, setAiResult] = useState<AiMeetingDraftResponseDTO | null>(null);
+  const [draftTitle, setDraftTitle] = useState("");
+  const [draftDescription, setDraftDescription] = useState("");
+  const [selectedStartAt, setSelectedStartAt] = useState("");
+  const [creatingFromDraft, setCreatingFromDraft] = useState(false);
+
+  const deviceTimezone = useMemo(() => {
+    try {
+      return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+    } catch {
+      return "UTC";
+    }
+  }, []);
+
+  const handleGenerateAiDraft = async () => {
+    const text = aiPrompt.trim();
+    if (text.length < 2) {
+      setAiError("Опишите встречу: тему, участников и время.");
+      return;
+    }
+    setAiGenerating(true);
+    setAiError(null);
+    try {
+      const res = await mobileApi.generateAiMeetingDraft(serverUrl, token, {
+        prompt: text,
+        timezone: deviceTimezone,
+        referenceNowIso: new Date().toISOString(),
+        preferFreeSlot: true,
+      });
+      setAiResult(res);
+      setDraftTitle(res.draft.title);
+      setDraftDescription(res.draft.description);
+      setSelectedStartAt(res.draft.startAt);
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : "Не удалось собрать черновик");
+    } finally {
+      setAiGenerating(false);
+    }
+  };
+
+  const handleConfirmAiDraft = async () => {
+    if (!aiResult || !draftTitle.trim()) return;
+    setCreatingFromDraft(true);
+    setAiError(null);
+    try {
+      await mobileApi.createScheduledMeeting(serverUrl, token, {
+        title: draftTitle.trim(),
+        description: draftDescription.trim() || undefined,
+        scheduledAt: selectedStartAt || aiResult.draft.startAt,
+        durationMinutes: aiResult.draft.durationMinutes,
+        timezone: aiResult.draft.timezone || deviceTimezone,
+        participantIds: aiResult.draft.participantIds,
+        externalAttendeeEmails: aiResult.draft.externalAttendeeEmails,
+        allowExternalGuests: aiResult.draft.allowExternalGuests,
+        recurrence: aiResult.draft.recurrence ?? undefined,
+      });
+      setAiModalOpen(false);
+      setAiPrompt("");
+      setAiResult(null);
+      onMeetingScheduled?.();
+      Alert.alert("Встреча запланирована", `«${draftTitle.trim()}» добавлена в календарь.`);
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : "Не удалось создать встречу");
+    } finally {
+      setCreatingFromDraft(false);
+    }
+  };
 
   const handleInstant = async () => {
     setStartingInstant(true);
@@ -116,25 +197,39 @@ export function MeetingsScreen({
           value={customTitle}
           onChangeText={setCustomTitle}
         />
-        <Pressable
-          testID="meetings-instant-btn"
-          style={({ pressed }) => [
-            styles.instantBtn,
-            startingInstant && { opacity: 0.6 },
-            pressed && { opacity: 0.72 },
-          ]}
-          disabled={startingInstant}
-          onPress={() => void handleInstant()}
-        >
-          {startingInstant ? (
-            <ActivityIndicator color="#fff" size="small" />
-          ) : (
-            <>
-              <Ionicons name="videocam" size={18} color="#fff" />
-              <Text style={styles.instantBtnText}>Встреча сейчас</Text>
-            </>
-          )}
-        </Pressable>
+        <View style={styles.topActionsRow}>
+          <Pressable
+            testID="meetings-instant-btn"
+            style={({ pressed }) => [
+              styles.instantBtn,
+              { flex: 1 },
+              startingInstant && { opacity: 0.6 },
+              pressed && { opacity: 0.72 },
+            ]}
+            disabled={startingInstant}
+            onPress={() => void handleInstant()}
+          >
+            {startingInstant ? (
+              <ActivityIndicator color="#fff" size="small" />
+            ) : (
+              <>
+                <Ionicons name="videocam" size={18} color="#fff" />
+                <Text style={styles.instantBtnText}>Встреча сейчас</Text>
+              </>
+            )}
+          </Pressable>
+          <Pressable
+            testID="meetings-ai-draft-btn"
+            style={({ pressed }) => [styles.aiDraftBtn, pressed && { opacity: 0.72 }]}
+            onPress={() => {
+              setAiError(null);
+              setAiModalOpen(true);
+            }}
+          >
+            <Ionicons name="sparkles-outline" size={17} color={colors.primary} />
+            <Text style={styles.aiDraftBtnText}>ИИ-драфт</Text>
+          </Pressable>
+        </View>
       </View>
 
       <FlatList
@@ -256,6 +351,176 @@ export function MeetingsScreen({
           );
         }}
       />
+
+      <Modal
+        visible={aiModalOpen}
+        animationType="slide"
+        transparent
+        onRequestClose={() => !creatingFromDraft && setAiModalOpen(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalSheet}>
+            <View style={styles.modalHeader}>
+              <View style={styles.modalHeaderTitleRow}>
+                <Ionicons name="sparkles-outline" size={18} color={colors.primary} />
+                <Text style={styles.modalTitle}>ИИ-черновик встречи</Text>
+              </View>
+              <Pressable
+                hitSlop={8}
+                onPress={() => !creatingFromDraft && setAiModalOpen(false)}
+              >
+                <Ionicons name="close" size={20} color={colors.textMuted} />
+              </Pressable>
+            </View>
+
+            <ScrollView contentContainerStyle={styles.modalBody} keyboardShouldPersistTaps="handled">
+              <Text style={styles.modalHint}>
+                Опишите встречу текстом или через голосовую диктовку на клавиатуре — агент соберёт
+                черновик и проверит занятость участников.
+              </Text>
+              <TextInput
+                testID="mobile-ai-draft-prompt"
+                style={[styles.input, styles.multilineInput]}
+                multiline
+                placeholder="Например: Завтра в 15:00 с Дмитрием и Еленой на 45 мин — синк по релизу"
+                placeholderTextColor={colors.textDim}
+                value={aiPrompt}
+                onChangeText={setAiPrompt}
+              />
+              <Pressable
+                testID="mobile-ai-draft-generate-btn"
+                style={({ pressed }) => [
+                  styles.instantBtn,
+                  (aiGenerating || aiPrompt.trim().length < 2) && { opacity: 0.55 },
+                  pressed && { opacity: 0.75 },
+                ]}
+                disabled={aiGenerating || aiPrompt.trim().length < 2}
+                onPress={() => void handleGenerateAiDraft()}
+              >
+                {aiGenerating ? (
+                  <ActivityIndicator color="#fff" size="small" />
+                ) : (
+                  <>
+                    <Ionicons name="sparkles" size={16} color="#fff" />
+                    <Text style={styles.instantBtnText}>Собрать драфт</Text>
+                  </>
+                )}
+              </Pressable>
+
+              {aiError && <Text style={styles.errorText}>{aiError}</Text>}
+
+              {aiResult && (
+                <View style={styles.draftCard}>
+                  <Text style={styles.draftReasoning}>{aiResult.reasoning}</Text>
+
+                  <Text style={styles.fieldLabel}>Название</Text>
+                  <TextInput
+                    style={styles.input}
+                    value={draftTitle}
+                    onChangeText={setDraftTitle}
+                    placeholder="Название встречи"
+                    placeholderTextColor={colors.textDim}
+                  />
+
+                  <Text style={styles.fieldLabel}>Повестка</Text>
+                  <TextInput
+                    style={[styles.input, { minHeight: 56 }]}
+                    multiline
+                    value={draftDescription}
+                    onChangeText={setDraftDescription}
+                    placeholder="Описание / повестка"
+                    placeholderTextColor={colors.textDim}
+                  />
+
+                  <Text style={styles.fieldLabel}>
+                    Время: {formatShortDateTime(selectedStartAt || aiResult.draft.startAt)} ·{" "}
+                    {aiResult.draft.durationMinutes} мин
+                  </Text>
+
+                  {aiResult.availability && aiResult.availability.attendees.length > 0 && (
+                    <View style={styles.attendeeList}>
+                      <Text style={styles.fieldLabel}>
+                        Участники ({aiResult.availability.attendees.length})
+                      </Text>
+                      {aiResult.availability.attendees.map((att) => (
+                        <View key={att.key} style={styles.attendeeRow}>
+                          <Text style={styles.attendeeName} numberOfLines={1}>
+                            {att.displayName}
+                            {att.isOrganizer ? " (Вы)" : ""}
+                          </Text>
+                          <Text
+                            style={[
+                              styles.attendeeStatus,
+                              att.selectedSlotStatus === "free"
+                                ? { color: colors.successText }
+                                : { color: colors.danger },
+                            ]}
+                          >
+                            {att.selectedSlotStatus === "free"
+                              ? "Свободен"
+                              : att.selectedSlotStatus === "tentative"
+                                ? "Возможно"
+                                : "Занят"}
+                          </Text>
+                        </View>
+                      ))}
+                    </View>
+                  )}
+
+                  {aiResult.availability && aiResult.availability.suggestedSlots.length > 0 && (
+                    <View style={{ gap: 6 }}>
+                      <Text style={styles.fieldLabel}>Свободные слоты</Text>
+                      <View style={styles.slotsRow}>
+                        {aiResult.availability.suggestedSlots.slice(0, 4).map((slot) => {
+                          const active = selectedStartAt === slot.startAt;
+                          return (
+                            <Pressable
+                              key={slot.startAt}
+                              style={[styles.slotChip, active && styles.slotChipActive]}
+                              onPress={() => setSelectedStartAt(slot.startAt)}
+                            >
+                              <Text
+                                style={[
+                                  styles.slotChipText,
+                                  active && { color: "#fff", fontWeight: "700" },
+                                ]}
+                              >
+                                {formatShortDateTime(slot.startAt)} ({slot.availableCount}/
+                                {slot.totalCount})
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+                    </View>
+                  )}
+
+                  <Pressable
+                    testID="mobile-ai-draft-confirm-btn"
+                    style={({ pressed }) => [
+                      styles.instantBtn,
+                      { marginTop: 4 },
+                      (creatingFromDraft || !draftTitle.trim()) && { opacity: 0.55 },
+                      pressed && { opacity: 0.75 },
+                    ]}
+                    disabled={creatingFromDraft || !draftTitle.trim()}
+                    onPress={() => void handleConfirmAiDraft()}
+                  >
+                    {creatingFromDraft ? (
+                      <ActivityIndicator color="#fff" size="small" />
+                    ) : (
+                      <>
+                        <Ionicons name="calendar-outline" size={16} color="#fff" />
+                        <Text style={styles.instantBtnText}>Запланировать встречу</Text>
+                      </>
+                    )}
+                  </Pressable>
+                </View>
+              )}
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -377,4 +642,83 @@ const createStyles = (colors: ThemePalette) =>
       textAlign: "center",
       lineHeight: 18,
     },
+    topActionsRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 8,
+    },
+    aiDraftBtn: {
+      backgroundColor: colors.surfaceAlt,
+      borderWidth: 1,
+      borderColor: colors.surfaceBorder,
+      borderRadius: 10,
+      paddingHorizontal: 13,
+      paddingVertical: 11,
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 6,
+    },
+    aiDraftBtnText: { color: colors.text, fontWeight: "600", fontSize: 13 },
+    modalBackdrop: {
+      flex: 1,
+      backgroundColor: "rgba(0,0,0,0.62)",
+      justifyContent: "flex-end",
+    },
+    modalSheet: {
+      maxHeight: "88%",
+      backgroundColor: colors.surface,
+      borderTopLeftRadius: 20,
+      borderTopRightRadius: 20,
+      borderWidth: 1,
+      borderColor: colors.surfaceBorder,
+      overflow: "hidden",
+    },
+    modalHeader: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      paddingHorizontal: 16,
+      paddingVertical: 14,
+      borderBottomWidth: 1,
+      borderBottomColor: colors.surfaceBorder,
+    },
+    modalHeaderTitleRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+    modalTitle: { color: colors.text, fontSize: 16, fontWeight: "700" },
+    modalBody: { padding: 16, gap: 12 },
+    modalHint: { color: colors.textMuted, fontSize: 12, lineHeight: 17 },
+    multilineInput: { minHeight: 72, textAlignVertical: "top" },
+    errorText: { color: colors.danger, fontSize: 12 },
+    draftCard: {
+      backgroundColor: colors.bg,
+      borderRadius: 14,
+      borderWidth: 1,
+      borderColor: colors.surfaceBorder,
+      padding: 12,
+      gap: 8,
+    },
+    draftReasoning: { color: colors.successText, fontSize: 12, fontWeight: "600" },
+    fieldLabel: { color: colors.textMuted, fontSize: 11, fontWeight: "600" },
+    attendeeList: { gap: 4 },
+    attendeeRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      gap: 8,
+    },
+    attendeeName: { flex: 1, color: colors.text, fontSize: 12 },
+    attendeeStatus: { fontSize: 11, fontWeight: "600" },
+    slotsRow: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
+    slotChip: {
+      borderRadius: 8,
+      borderWidth: 1,
+      borderColor: colors.surfaceBorder,
+      backgroundColor: colors.surfaceAlt,
+      paddingHorizontal: 9,
+      paddingVertical: 6,
+    },
+    slotChipActive: {
+      backgroundColor: colors.primary,
+      borderColor: colors.primary,
+    },
+    slotChipText: { color: colors.text, fontSize: 11 },
   });

@@ -181,9 +181,9 @@ export function ExchangeContactInput({
       <div className="flex items-center gap-1.5">
         <div className="relative flex-1 min-w-0">
           {exchangeConnected ? (
-            <BookUser className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-cyan-400" />
+            <BookUser className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
           ) : (
-            <MailPlus className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-cyan-400" />
+            <MailPlus className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
           )}
           <input
             type="text"
@@ -213,17 +213,17 @@ export function ExchangeContactInput({
               }
             }}
             placeholder={placeholder}
-            className="w-full rounded-xl border border-white/[0.08] bg-[#0e1621] py-1.5 pl-8 pr-7 text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-500/60 focus:outline-none"
+            className="h-8 w-full rounded-lg border border-white/[0.09] bg-[var(--lsm-bg)] pl-8 pr-7 text-xs text-slate-100 placeholder:text-slate-500 focus:border-[var(--lsm-accent)] focus:outline-none"
           />
           {loading && (
-            <Loader2 className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 animate-spin text-cyan-400" />
+            <Loader2 className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 animate-spin text-[var(--lsm-accent)]" />
           )}
         </div>
         <button
           type="button"
           data-testid={addButtonTestId}
           onClick={commitRawInput}
-          className="shrink-0 rounded-xl border border-cyan-500/35 bg-cyan-500/15 px-2.5 py-1.5 text-xs font-medium text-cyan-200 hover:bg-cyan-500/25 transition"
+          className="h-8 shrink-0 rounded-lg border border-white/[0.1] bg-[var(--lsm-surface)] px-2.5 text-xs font-medium text-slate-200 hover:bg-[var(--lsm-surface-hover)] transition"
         >
           {buttonLabel}
         </button>
@@ -234,7 +234,7 @@ export function ExchangeContactInput({
       {open && exchangeConnected && (
         <div
           data-testid="exchange-contacts-dropdown"
-          className={`lsm-scroll absolute left-0 right-0 z-50 max-h-56 overflow-y-auto rounded-xl border border-cyan-500/25 bg-[#17212b] p-1.5 shadow-2xl ${dropdownPositionClass}`}
+          className={`lsm-scroll absolute left-0 right-0 z-50 max-h-56 overflow-y-auto rounded-xl border border-white/[0.12] bg-[var(--lsm-surface)] p-1.5 shadow-2xl ${dropdownPositionClass}`}
         >
           <div className="flex items-center justify-between px-2 py-1 text-[10px] text-slate-400">
             <span className="inline-flex items-center gap-1.5 font-medium text-cyan-200">

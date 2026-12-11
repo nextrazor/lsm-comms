@@ -24,6 +24,7 @@ import {
   RefreshCw,
   Repeat,
   Server,
+  Sparkles,
   Trash2,
   Users,
   Video,
@@ -34,12 +35,14 @@ import {
   ACCESS_POLICY_LABELS_RU,
   formatRecurrenceSummary,
   getZonedParts,
+  type AiMeetingDraftResponseDTO,
   type CalendarAvailabilityResponseDTO,
   type CalendarEventDTO,
   type CancelMeetingOccurrenceInput,
   type ExchangeAccountDTO,
   type ExchangeExternalEventDTO,
   type ExchangeNotifyMode,
+  type MeetingRecurrenceRule,
   type MeetingRsvpStatus,
   type MeetingSummary,
   type PublicUser,
@@ -49,14 +52,16 @@ import {
 import { api } from "../api";
 import { getAvatarGradient, getInitials } from "../lib/uiHelpers";
 import { useModalA11y } from "../lib/useModalA11y";
+import { AiMeetingDraftBar } from "./AiMeetingDraftBar";
 import {
   AvailabilityStatusStrip,
   getDayWindowInTimezone,
   parseDateInTimezone,
   SchedulingAssistant,
 } from "./SchedulingAssistant";
+import type { CalendarViewMode } from "../lib/calendarViewMode";
 
-export type CalendarViewMode = "month" | "week" | "agenda" | "assistant";
+export type { CalendarViewMode };
 export type CalendarScope = "mine" | "organized";
 
 const WEEKDAY_HEADERS = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
@@ -480,6 +485,10 @@ export interface CalendarPanelProps {
     durationMinutes: number;
     participantIds: string[];
     externalAttendeeEmails: string[];
+    title?: string;
+    description?: string;
+    recurrence?: MeetingRecurrenceRule | null;
+    allowExternalGuests?: boolean;
   }) => void;
   onEditMeeting: (meeting: MeetingSummary) => void;
   onDeleteMeeting: (meetingId: string, notify?: ExchangeNotifyMode) => Promise<void>;
@@ -566,6 +575,13 @@ export function CalendarPanel({
   const [assistantDuration, setAssistantDuration] = useState(60);
   const [assistantParticipantIds, setAssistantParticipantIds] = useState<string[]>([]);
   const [assistantExtraEmails, setAssistantExtraEmails] = useState<string[]>([]);
+  const [assistantAiDraft, setAssistantAiDraft] = useState<AiMeetingDraftResponseDTO | null>(null);
+  const [assistantDraftTitle, setAssistantDraftTitle] = useState("");
+  const [assistantDraftDescription, setAssistantDraftDescription] = useState("");
+  const [assistantDraftRecurrence, setAssistantDraftRecurrence] =
+    useState<MeetingRecurrenceRule | null>(null);
+  const [assistantDraftAllowGuests, setAssistantDraftAllowGuests] = useState(false);
+  const [aiDraftAutoFocus, setAiDraftAutoFocus] = useState(false);
   const weekScrollRef = useRef<HTMLDivElement | null>(null);
   const rescheduleModalRef = useRef<HTMLDivElement | null>(null);
 
@@ -789,11 +805,11 @@ export function CalendarPanel({
 
   const headerTitle = useMemo(() => {
     if (viewMode === "assistant") {
-      return `Помощник по планированию — ${anchorDate.toLocaleDateString("ru-RU", {
+      return anchorDate.toLocaleDateString("ru-RU", {
         day: "numeric",
         month: "long",
         year: "numeric",
-      })}`;
+      });
     }
     if (viewMode === "week") {
       const first = weekDays[0]!;
@@ -829,9 +845,9 @@ export function CalendarPanel({
   const nowMinutes = now.getHours() * 60 + now.getMinutes();
 
   return (
-    <div data-testid="calendar-panel" className="flex flex-1 min-h-0 flex-col bg-[#0e1621]">
+    <div data-testid="calendar-panel" className="flex flex-1 min-h-0 flex-col bg-[var(--lsm-bg)]">
       {/* Toolbar */}
-      <div className="flex h-[54px] flex-wrap items-center justify-between gap-2 border-b border-white/[0.07] bg-[var(--lsm-surface)] px-4 shrink-0">
+      <div className="flex min-h-[54px] flex-wrap items-center justify-between gap-2 border-b border-white/[0.07] bg-[var(--lsm-surface)] px-3 py-2 sm:px-4 shrink-0">
         <div className="flex items-center gap-2.5">
           <div className="flex h-8 items-center rounded-lg border border-white/[0.08] bg-[var(--lsm-bg)] p-0.5">
             <button
@@ -872,7 +888,7 @@ export function CalendarPanel({
           {loading && <Loader2 className="h-4 w-4 animate-spin text-[var(--lsm-accent)]" />}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <div className="lsm-segment-track flex h-8 items-center rounded-lg p-0.5 text-xs font-medium">
             {(
               [
@@ -928,6 +944,24 @@ export function CalendarPanel({
               <RefreshCw className={`h-3.5 w-3.5 ${exchangeSyncing ? "animate-spin text-[var(--lsm-accent)]" : ""}`} />
             </button>
           )}
+
+          <button
+            type="button"
+            data-testid="calendar-ai-draft-btn"
+            onClick={() => {
+              setAiDraftAutoFocus(true);
+              onViewModeChange("assistant");
+            }}
+            title="Быстро создать черновик встречи текстом или голосом"
+            className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition ${
+              viewMode === "assistant" && assistantAiDraft
+                ? "border-[var(--lsm-accent)]/50 bg-[var(--lsm-accent)]/15 text-blue-300"
+                : "border-white/[0.09] bg-[var(--lsm-surface-elevated)] text-slate-200 hover:bg-[var(--lsm-surface-hover)]"
+            }`}
+          >
+            <Sparkles className="h-3.5 w-3.5 text-[var(--lsm-accent)]" />
+            <span className="hidden lg:inline">ИИ-драфт</span>
+          </button>
 
           <button
             type="button"
@@ -1564,6 +1598,60 @@ export function CalendarPanel({
                 onChangeDuration={setAssistantDuration}
                 exchangeConnected={exchangeAccount?.status === "connected"}
                 mode="standalone"
+                aiDraftSlot={
+                  <AiMeetingDraftBar
+                    token={token}
+                    timezone={browserTz}
+                    activeDraft={assistantAiDraft}
+                    draftTitle={assistantDraftTitle}
+                    draftDescription={assistantDraftDescription}
+                    onChangeDraftTitle={setAssistantDraftTitle}
+                    onChangeDraftDescription={setAssistantDraftDescription}
+                    autoFocus={aiDraftAutoFocus}
+                    onClearDraft={() => {
+                      setAssistantAiDraft(null);
+                      setAssistantDraftTitle("");
+                      setAssistantDraftDescription("");
+                      setAssistantDraftRecurrence(null);
+                      setAssistantDraftAllowGuests(false);
+                    }}
+                    onDraftGenerated={(res) => {
+                      setAiDraftAutoFocus(false);
+                      setAssistantAiDraft(res);
+                      setAssistantDraftTitle(res.draft.title);
+                      setAssistantDraftDescription(res.draft.description);
+                      setAssistantDraftRecurrence(res.draft.recurrence);
+                      setAssistantDraftAllowGuests(res.draft.allowExternalGuests);
+                      const parts = res.draft.dateStr.split("-").map(Number);
+                      if (parts.length === 3 && parts.every(Number.isFinite)) {
+                        onAnchorDateChange(new Date(parts[0]!, parts[1]! - 1, parts[2]!));
+                      }
+                      setAssistantTimeStr(res.draft.timeStr);
+                      setAssistantDuration(res.draft.durationMinutes);
+                      setAssistantParticipantIds(res.draft.participantIds);
+                      setAssistantExtraEmails(res.draft.externalAttendeeEmails);
+                    }}
+                    onProceedWithDraft={() => {
+                      const dt =
+                        parseDateInTimezone(toDateKey(anchorDate), assistantTimeStr, browserTz) ??
+                        anchorDate;
+                      if (onCreateMeetingFromAssistant) {
+                        onCreateMeetingFromAssistant({
+                          startDate: dt,
+                          durationMinutes: assistantDuration,
+                          participantIds: assistantParticipantIds,
+                          externalAttendeeEmails: assistantExtraEmails,
+                          title: assistantDraftTitle.trim() || undefined,
+                          description: assistantDraftDescription.trim() || undefined,
+                          recurrence: assistantDraftRecurrence,
+                          allowExternalGuests: assistantDraftAllowGuests,
+                        });
+                      } else {
+                        onCreateMeetingAt(dt);
+                      }
+                    }}
+                  />
+                }
                 onCreateMeetingFromSlot={() => {
                   const dt =
                     parseDateInTimezone(toDateKey(anchorDate), assistantTimeStr, browserTz) ??
@@ -1574,6 +1662,10 @@ export function CalendarPanel({
                       durationMinutes: assistantDuration,
                       participantIds: assistantParticipantIds,
                       externalAttendeeEmails: assistantExtraEmails,
+                      title: assistantDraftTitle.trim() || undefined,
+                      description: assistantDraftDescription.trim() || undefined,
+                      recurrence: assistantDraftRecurrence,
+                      allowExternalGuests: assistantDraftAllowGuests,
                     });
                   } else {
                     onCreateMeetingAt(dt);

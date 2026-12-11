@@ -1444,6 +1444,43 @@ export interface CalendarAvailabilityResponseDTO {
   } | null;
 }
 
+// --- AI Meeting Draft Generator (Text / Voice -> Scheduling Assistant Draft) ---
+
+export const aiMeetingDraftRequestSchema = z.object({
+  prompt: z.string().trim().min(2).max(2000),
+  timezone: z.string().trim().min(1).max(64).default("UTC"),
+  referenceNowIso: z.string().datetime().optional(),
+  preferFreeSlot: z.boolean().default(true),
+});
+export type AiMeetingDraftRequestInput = z.infer<typeof aiMeetingDraftRequestSchema>;
+
+export interface AiMeetingDraftPayloadDTO {
+  title: string;
+  description: string;
+  dateStr: string; // YYYY-MM-DD in timezone
+  timeStr: string; // HH:MM in timezone
+  startAt: string; // ISO UTC
+  durationMinutes: number;
+  timezone: string;
+  participantIds: string[];
+  externalAttendeeEmails: string[];
+  matchedTags: string[];
+  recurrence: MeetingRecurrenceRule | null;
+  allowExternalGuests: boolean;
+}
+
+export interface AiMeetingDraftResponseDTO {
+  draft: AiMeetingDraftPayloadDTO;
+  unresolvedMentions: string[];
+  slotAdjustedForConflict: boolean;
+  timeExplicit: boolean;
+  reasoning: string;
+  provider: string;
+  model: string;
+  latencyMs: number;
+  availability: CalendarAvailabilityResponseDTO | null;
+}
+
 // --- Web Push Notifications (PWA / VAPID) ---
 
 export const upsertPushSubscriptionSchema = z.object({

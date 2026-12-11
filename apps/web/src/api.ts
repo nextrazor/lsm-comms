@@ -10,6 +10,8 @@ import type {
   AgentToolExecutionDTO,
   AiAgentPublicConfigDTO,
   AiAgentUsageStatsDTO,
+  AiMeetingDraftRequestInput,
+  AiMeetingDraftResponseDTO,
   AiUsageRange,
   AttachmentDTO,
   AuditLogDTO,
@@ -636,6 +638,16 @@ export const api = {
   getCalendarAvailability: (token: string, body: Partial<CalendarAvailabilityQueryInput> & { from: string; to: string }) =>
     request<CalendarAvailabilityResponseDTO>(
       "/api/v1/calendar/availability",
+      { method: "POST", body: JSON.stringify(body) },
+      token,
+    ),
+
+  generateAiMeetingDraft: (
+    token: string,
+    body: Partial<AiMeetingDraftRequestInput> & { prompt: string },
+  ) =>
+    request<AiMeetingDraftResponseDTO>(
+      "/api/v1/calendar/ai-draft",
       { method: "POST", body: JSON.stringify(body) },
       token,
     ),

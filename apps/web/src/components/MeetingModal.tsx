@@ -24,6 +24,7 @@ import {
   getZonedParts,
   ISO_WEEKDAY_SHORT_RU,
   zonedPartsToUtcDate,
+  type AiMeetingDraftResponseDTO,
   type CalendarAvailabilityResponseDTO,
   type CreateMeetingInput,
   type ExchangeContactDTO,
@@ -42,6 +43,7 @@ import { api } from "../api";
 import { getAvatarGradient, getInitials, getTagBadgeClass } from "../lib/uiHelpers";
 import { useModalA11y } from "../lib/useModalA11y";
 import { ExchangeContactInput } from "./ExchangeContactInput";
+import { AiMeetingDraftBar } from "./AiMeetingDraftBar";
 import {
   AvailabilityStatusStrip,
   getDayWindowInTimezone,
@@ -193,6 +195,8 @@ export interface MeetingModalProps {
     participantIds?: string[];
     externalAttendeeEmails?: string[];
     durationMinutes?: number;
+    recurrence?: MeetingRecurrenceRule | null;
+    allowExternalGuests?: boolean;
   } | null;
   defaultScheduled?: boolean;
   exchangeConnected?: boolean;
@@ -361,6 +365,7 @@ export function MeetingModal({
   const [availabilityError, setAvailabilityError] = useState<string | null>(null);
   const [availabilityRefreshTick, setAvailabilityRefreshTick] = useState(0);
   const [availabilityForceRefresh, setAvailabilityForceRefresh] = useState(false);
+  const [modalAiDraft, setModalAiDraft] = useState<AiMeetingDraftResponseDTO | null>(null);
 
   // External & Access policies
   const [allowExternalGuests, setAllowExternalGuests] = useState(true);
@@ -384,6 +389,7 @@ export function MeetingModal({
     setExtraEmails([]);
     setAvailabilityData(null);
     setAvailabilityError(null);
+    setModalAiDraft(null);
     setNotifyAttendees("auto");
 
     if (initialMeeting) {
@@ -454,15 +460,35 @@ export function MeetingModal({
       setTimeStr(toLocalTimeInput(startDt));
       setDurationMinutes(initialDraft?.durationMinutes ?? 60);
       setTimezone(browserTz);
-      setRecurrencePreset("none");
-      setRecurrenceInterval(1);
-      setRecurrenceWeekdays([getIsoDowFromDateString(initialDateStr)]);
+      const draftRec = initialDraft?.recurrence ?? null;
+      if (!draftRec) {
+        setRecurrencePreset("none");
+        setRecurrenceInterval(1);
+        setRecurrenceWeekdays([getIsoDowFromDateString(initialDateStr)]);
+      } else if (draftRec.frequency === "weekly" && (draftRec.interval ?? 1) === 2) {
+        setRecurrencePreset("biweekly");
+        setRecurrenceInterval(2);
+        setRecurrenceWeekdays(
+          draftRec.byWeekday && draftRec.byWeekday.length > 0
+            ? draftRec.byWeekday
+            : [getIsoDowFromDateString(initialDateStr)],
+        );
+      } else {
+        setRecurrencePreset(draftRec.frequency);
+        setRecurrenceInterval(draftRec.interval ?? 1);
+        setRecurrenceWeekdays(
+          draftRec.byWeekday && draftRec.byWeekday.length > 0
+            ? draftRec.byWeekday
+            : [getIsoDowFromDateString(initialDateStr)],
+        );
+      }
       setRecurrenceEndType("never");
       setRecurrenceUntilDate(toLocalDateInput(untilDefault));
       setRecurrenceCount(10);
       setParticipantIds(initialDraft?.participantIds ?? []);
       setExtraEmails(initialDraft?.externalAttendeeEmails ?? []);
-      setAllowExternalGuests(true);
+      setAllowExternalGuests(initialDraft?.allowExternalGuests ?? true);
+      setModalAiDraft(null);
       setLobbyEnabled(false);
       setRecordingMode("audio_video");
       setRecordingLayout("smart");
@@ -760,16 +786,16 @@ export function MeetingModal({
     >
       <div
         ref={dialogRef}
-        className={`animate-lsm-pop flex max-h-[92vh] w-full flex-col overflow-hidden rounded-2xl border border-white/[0.08] bg-[#17212b] text-slate-100 shadow-2xl transition-[max-width] duration-200 ${
+        className={`animate-lsm-pop flex max-h-[92vh] w-full flex-col overflow-hidden rounded-2xl border border-white/[0.1] bg-[var(--lsm-surface)] text-slate-100 shadow-2xl transition-[max-width] duration-200 ${
           activeTab === "assistant" && isScheduled ? "max-w-5xl" : "max-w-2xl"
         }`}
       >
         {/* Header */}
-        <div className="border-b border-white/[0.06] bg-[#131c26] px-5 pt-4 pb-3 shrink-0 space-y-3">
+        <div className="border-b border-white/[0.08] bg-[var(--lsm-surface-elevated)] px-5 pt-4 pb-3 shrink-0 space-y-3">
           <div className="flex items-start justify-between gap-3">
             <div className="flex min-w-0 items-center gap-3">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-sky-500/30 bg-sky-500/15 text-sky-400">
-                <CalendarClock className="h-5 w-5" />
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/[0.09] bg-[var(--lsm-bg)] text-[var(--lsm-accent)]">
+                <CalendarClock className="h-4.5 w-4.5" />
               </div>
               <div className="min-w-0">
                 <h2 className="truncate text-base font-semibold text-white">
@@ -785,7 +811,7 @@ export function MeetingModal({
               disabled={busy}
               onClick={onClose}
               aria-label="Закрыть"
-              className="rounded-full p-1.5 text-slate-400 transition hover:bg-white/[0.06] hover:text-white"
+              className="rounded-lg p-1.5 text-slate-400 transition hover:bg-white/[0.07] hover:text-white"
             >
               <X className="h-4 w-4" />
             </button>
@@ -793,14 +819,14 @@ export function MeetingModal({
 
           {/* Tabs: Details | Scheduling Assistant */}
           {isScheduled && (
-            <div className="flex items-center gap-1.5 rounded-xl border border-white/[0.07] bg-[#0e1621] p-1">
+            <div className="lsm-segment-track flex items-center gap-1 rounded-xl p-1">
               <button
                 type="button"
                 data-testid="meeting-modal-tab-details"
                 onClick={() => setActiveTab("details")}
                 className={`flex flex-1 items-center justify-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
                   activeTab === "details"
-                    ? "bg-[#2b5278] text-white shadow-sm"
+                    ? "lsm-segment-active"
                     : "text-slate-400 hover:text-slate-200"
                 }`}
               >
@@ -813,28 +839,28 @@ export function MeetingModal({
                 onClick={() => setActiveTab("assistant")}
                 className={`flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
                   activeTab === "assistant"
-                    ? "bg-[#2b5278] text-white shadow-sm"
+                    ? "lsm-segment-active"
                     : "text-slate-400 hover:text-slate-200"
                 }`}
               >
-                <LayoutGrid className="h-3.5 w-3.5 shrink-0 text-sky-300" />
+                <LayoutGrid className="h-3.5 w-3.5 shrink-0 text-[var(--lsm-accent)]" />
                 <span>Помощник по планированию</span>
                 {availabilityData?.proposedSummary && (
                   <span
                     data-testid="meeting-modal-assistant-tab-badge"
-                    className={`shrink-0 whitespace-nowrap rounded-full px-1.5 py-0.5 text-[10px] font-bold leading-none ${
+                    className={`shrink-0 whitespace-nowrap rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none ${
                       availabilityData.proposedSummary.conflictCount > 0
-                        ? "bg-rose-500/85 text-white"
+                        ? "bg-rose-500/20 text-rose-300 border border-rose-500/35"
                         : availabilityData.proposedSummary.tentativeCount > 0
-                          ? "bg-amber-400/90 text-slate-950"
-                          : "bg-emerald-500/85 text-slate-950"
+                          ? "bg-amber-500/20 text-amber-300 border border-amber-500/35"
+                          : "bg-emerald-500/20 text-emerald-300 border border-emerald-500/35"
                     }`}
                   >
                     {availabilityData.proposedSummary.conflictCount > 0
                       ? `Конфликт: ${availabilityData.proposedSummary.conflictCount}`
                       : availabilityData.proposedSummary.tentativeCount > 0
                         ? `? ${availabilityData.proposedSummary.tentativeCount}`
-                        : "OK"}
+                        : "Свободно"}
                   </span>
                 )}
               </button>
@@ -844,7 +870,7 @@ export function MeetingModal({
 
         {/* Form body */}
         <form onSubmit={handleFormSubmit} className="flex flex-1 min-h-0 flex-col">
-          <div className="lsm-scroll flex-1 overflow-y-auto px-5 py-4 space-y-5">
+          <div className="lsm-scroll flex-1 overflow-y-auto px-5 py-4 space-y-4">
             {formError && (
               <div
                 role="alert"
@@ -853,6 +879,55 @@ export function MeetingModal({
               >
                 {formError}
               </div>
+            )}
+
+            {!isEdit && (
+              <AiMeetingDraftBar
+                token={token}
+                timezone={timezone}
+                compact
+                activeDraft={modalAiDraft}
+                draftTitle={title}
+                draftDescription={description}
+                onChangeDraftTitle={setTitle}
+                onChangeDraftDescription={setDescription}
+                onClearDraft={() => setModalAiDraft(null)}
+                onDraftGenerated={(res) => {
+                  setModalAiDraft(res);
+                  setTitle(res.draft.title);
+                  setDescription(res.draft.description);
+                  setIsScheduled(true);
+                  setDateStr(res.draft.dateStr);
+                  setTimeStr(res.draft.timeStr);
+                  setDurationMinutes(res.draft.durationMinutes);
+                  setParticipantIds(res.draft.participantIds);
+                  setExtraEmails(res.draft.externalAttendeeEmails);
+                  setAllowExternalGuests(res.draft.allowExternalGuests);
+                  const rec = res.draft.recurrence;
+                  if (!rec) {
+                    setRecurrencePreset("none");
+                    setRecurrenceInterval(1);
+                    setRecurrenceWeekdays([getIsoDowFromDateString(res.draft.dateStr)]);
+                  } else if (rec.frequency === "weekly" && (rec.interval ?? 1) === 2) {
+                    setRecurrencePreset("biweekly");
+                    setRecurrenceInterval(2);
+                    setRecurrenceWeekdays(
+                      rec.byWeekday?.length
+                        ? rec.byWeekday
+                        : [getIsoDowFromDateString(res.draft.dateStr)],
+                    );
+                  } else {
+                    setRecurrencePreset(rec.frequency);
+                    setRecurrenceInterval(rec.interval ?? 1);
+                    setRecurrenceWeekdays(
+                      rec.byWeekday?.length
+                        ? rec.byWeekday
+                        : [getIsoDowFromDateString(res.draft.dateStr)],
+                    );
+                  }
+                  setActiveTab("assistant");
+                }}
+              />
             )}
 
             {activeTab === "assistant" && isScheduled ? (
@@ -1648,26 +1723,26 @@ export function MeetingModal({
           </div>
 
           {/* Footer */}
-          <div className="flex items-center justify-between gap-2.5 border-t border-white/[0.06] bg-[#131c26] px-5 py-3.5 shrink-0">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-white/[0.08] bg-[var(--lsm-surface-elevated)] px-5 py-3 shrink-0">
             <div>
               {activeTab === "assistant" && isScheduled && (
                 <button
                   type="button"
                   data-testid="meeting-modal-back-to-details-btn"
                   onClick={() => setActiveTab("details")}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-sky-500/35 bg-sky-500/15 px-3.5 py-2 text-xs font-medium text-sky-200 hover:bg-sky-500/25 transition"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.1] bg-[var(--lsm-surface)] px-3 text-xs font-medium text-slate-200 hover:bg-[var(--lsm-surface-hover)] transition"
                 >
-                  <Check className="h-3.5 w-3.5" />
+                  <Check className="h-3.5 w-3.5 text-[var(--lsm-accent)]" />
                   Применить время и вернуться к деталям
                 </button>
               )}
             </div>
-            <div className="flex items-center gap-2.5">
+            <div className="flex items-center gap-2">
               <button
                 type="button"
                 disabled={busy}
                 onClick={onClose}
-                className="rounded-xl border border-white/10 bg-[#242f3d] px-4 py-2 text-xs font-medium text-slate-200 hover:bg-[#2c394a] transition"
+                className="h-8 rounded-lg border border-white/[0.1] bg-[var(--lsm-surface)] px-3.5 text-xs font-medium text-slate-200 hover:bg-[var(--lsm-surface-hover)] transition"
               >
                 Отмена
               </button>
@@ -1675,7 +1750,7 @@ export function MeetingModal({
                 type="submit"
                 data-testid="meeting-modal-submit"
                 disabled={busy || !title.trim()}
-                className="inline-flex items-center gap-2 rounded-xl bg-[#3390ec] px-5 py-2 text-xs font-semibold text-white hover:bg-[#2b82da] disabled:opacity-50 transition"
+                className="inline-flex h-8 items-center gap-2 rounded-lg bg-[var(--lsm-accent)] px-4 text-xs font-semibold text-white hover:bg-[var(--lsm-accent-hover)] disabled:opacity-50 transition"
               >
                 {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 {isEdit ? "Сохранить изменения" : "Создать встречу"}

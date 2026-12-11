@@ -77,6 +77,7 @@ import {
   type ExchangeMailSettingsDTO,
   type ExchangeNotifyMode,
   type JoinMeetingResponse,
+  type MeetingRecurrenceRule,
   type MeetingRsvpStatus,
   type MeetingSummary,
   type MemberRole,
@@ -123,6 +124,10 @@ import {
   loadActiveCallRecovery,
   saveActiveCallRecovery,
 } from "./lib/callResilience";
+import {
+  loadSavedCalendarViewMode,
+  saveCalendarViewMode,
+} from "./lib/calendarViewMode";
 import { CHAT_DRAFT_CHANGED_EVENT, loadAllChatDraftSummaries } from "./lib/chatDrafts";
 import { acquireSharedSocket, retainSharedRoom } from "./lib/sharedSocket";
 import { getDesktopBridge } from "./lib/desktopBridge";
@@ -513,7 +518,13 @@ export function App() {
 
   // Calendar & Meeting scheduling modal state
   const [calendarAnchorDate, setCalendarAnchorDate] = useState<Date>(() => new Date());
-  const [calendarViewMode, setCalendarViewMode] = useState<CalendarViewMode>("month");
+  const [calendarViewMode, setCalendarViewMode] = useState<CalendarViewMode>(() =>
+    loadSavedCalendarViewMode(),
+  );
+  const handleCalendarViewModeChange = useCallback((mode: CalendarViewMode) => {
+    setCalendarViewMode(mode);
+    saveCalendarViewMode(mode);
+  }, []);
   const [calendarScope, setCalendarScope] = useState<CalendarScope>("mine");
   const [calendarIncludeInstant, setCalendarIncludeInstant] = useState(false);
   const [calendarEvents, setCalendarEvents] = useState<CalendarEventDTO[]>([]);
@@ -563,6 +574,8 @@ export function App() {
     participantIds?: string[];
     externalAttendeeEmails?: string[];
     durationMinutes?: number;
+    recurrence?: MeetingRecurrenceRule | null;
+    allowExternalGuests?: boolean;
   } | null>(null);
   const [meetingModalBusy, setMeetingModalBusy] = useState(false);
   const [reschedulingMeetingId, setReschedulingMeetingId] = useState<string | null>(null);
@@ -1308,6 +1321,18 @@ export function App() {
     directoryUsers.length,
     loadDirectoryUsers,
   ]);
+
+  // Restore last non-assistant calendar view mode when re-entering Calendar tab
+  const prevEffectiveNavRef = useRef<NavSection>(effectiveNav);
+  useEffect(() => {
+    const prevNav = prevEffectiveNavRef.current;
+    prevEffectiveNavRef.current = effectiveNav;
+    if (effectiveNav === "calendar" && prevNav !== "calendar") {
+      setCalendarViewMode((prev) =>
+        prev === "assistant" ? loadSavedCalendarViewMode() : prev,
+      );
+    }
+  }, [effectiveNav]);
 
   // Calendar events sync when Calendar tab is active or range/scope changes
   useEffect(() => {
@@ -4463,6 +4488,11 @@ export function App() {
   const hideDesktopSidebar = effectiveNav === "mail" && !exchangeAccount;
 
   const handleSelectNavSection = (section: NavSection) => {
+    if (section === "calendar" && effectiveNav !== "calendar") {
+      setCalendarViewMode((prev) =>
+        prev === "assistant" ? loadSavedCalendarViewMode() : prev,
+      );
+    }
     setActiveNav(section);
     setMobileDetailOpen(false);
   };
@@ -6073,7 +6103,7 @@ export function App() {
                 anchorDate={calendarAnchorDate}
                 onAnchorDateChange={setCalendarAnchorDate}
                 viewMode={calendarViewMode}
-                onViewModeChange={setCalendarViewMode}
+                onViewModeChange={handleCalendarViewModeChange}
                 events={calendarEvents}
                 externalEvents={externalCalendarEvents}
                 exchangeAccount={exchangeAccount}
@@ -6100,13 +6130,21 @@ export function App() {
                   durationMinutes,
                   participantIds,
                   externalAttendeeEmails,
+                  title,
+                  description,
+                  recurrence,
+                  allowExternalGuests,
                 }) => {
                   setMeetingModalInitial(null);
                   setMeetingModalDate(startDate);
                   setMeetingModalDraft({
+                    title,
+                    description,
                     durationMinutes,
                     participantIds,
                     externalAttendeeEmails,
+                    recurrence,
+                    allowExternalGuests,
                   });
                   setMeetingModalOpen(true);
                 }}

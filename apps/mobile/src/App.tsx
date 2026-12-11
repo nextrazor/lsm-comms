@@ -1156,6 +1156,7 @@ function AppContent() {
                   {activeTab === "meetings" && (
                     <MeetingsScreen
                       serverUrl={serverUrl}
+                      token={token}
                       meetings={meetings}
                       calendarEvents={calendarEvents}
                       refreshing={refreshing}
@@ -1163,6 +1164,7 @@ function AppContent() {
                       onStartInstantMeeting={handleStartInstantMeeting}
                       onJoinMeeting={handleJoinMeeting}
                       onOpenMeetingChat={(m) => void handleOpenMeetingChat(m)}
+                      onMeetingScheduled={() => void refreshWorkspace(serverUrl, token)}
                     />
                   )}
                   {activeTab === "settings" && (

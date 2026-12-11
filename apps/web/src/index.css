@@ -1413,6 +1413,38 @@ html[data-theme="light"] .lsm-floating-surface button:hover {
   animation: lsm-speak-halo 1.45s ease-in-out infinite;
 }
 
+/* Scheduling Assistant non-working hours hatch (subtle in both dark and light themes) */
+.lsm-nonworking-hatch {
+  background-image: repeating-linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.03) 0px,
+    rgba(255, 255, 255, 0.03) 5px,
+    rgba(0, 0, 0, 0.16) 5px,
+    rgba(0, 0, 0, 0.16) 10px
+  );
+}
+
+html[data-theme="light"] .lsm-nonworking-hatch {
+  background-image: repeating-linear-gradient(
+    135deg,
+    rgba(15, 23, 42, 0.035) 0px,
+    rgba(15, 23, 42, 0.035) 5px,
+    rgba(15, 23, 42, 0.08) 5px,
+    rgba(15, 23, 42, 0.08) 10px
+  );
+}
+
+/* Ensure native date/time picker icons match active theme */
+html:not([data-theme="light"]) input[type="date"],
+html:not([data-theme="light"]) input[type="time"] {
+  color-scheme: dark;
+}
+
+html[data-theme="light"] input[type="date"],
+html[data-theme="light"] input[type="time"] {
+  color-scheme: light;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

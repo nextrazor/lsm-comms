@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AlertTriangle,
   CalendarClock,
@@ -6,7 +6,6 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
-  Clock,
   HelpCircle,
   Loader2,
   Plus,
@@ -47,58 +46,55 @@ export const BUSY_META: Record<
   free: {
     label: "Свободен",
     shortLabel: "Свободно",
-    badgeClass: "border-emerald-500/35 bg-emerald-500/15 text-emerald-300",
+    badgeClass: "border-emerald-500/30 bg-emerald-500/12 text-emerald-300",
     blockClass: "bg-emerald-500/15 border-emerald-500/30 text-emerald-200",
     legendSwatchClass: "bg-emerald-500/20 border border-emerald-500/45",
   },
   busy: {
     label: "Занят",
     shortLabel: "Занят",
-    badgeClass: "border-sky-500/40 bg-sky-500/20 text-sky-200",
-    blockClass: "bg-[#2563eb]/85 border-sky-400/75 text-white",
-    legendSwatchClass: "bg-[#2563eb]/85 border border-sky-400/75",
+    badgeClass: "border-blue-500/35 bg-blue-500/15 text-blue-300",
+    blockClass: "bg-[var(--lsm-accent)]/90 border-blue-400/70 text-white",
+    legendSwatchClass: "bg-[var(--lsm-accent)]/90 border border-blue-400/70",
   },
   tentative: {
     label: "Под вопросом",
     shortLabel: "Возможно",
-    badgeClass: "border-amber-500/40 bg-amber-500/15 text-amber-300",
-    blockClass: "bg-amber-500/30 border-amber-400/75 text-amber-100",
-    legendSwatchClass: "bg-amber-500/35 border border-amber-400/75",
+    badgeClass: "border-amber-500/35 bg-amber-500/15 text-amber-300",
+    blockClass: "bg-amber-500/25 border-amber-400/70 text-amber-100",
+    legendSwatchClass: "bg-amber-500/30 border border-amber-400/70",
     striped: true,
   },
   oof: {
     label: "Нет на месте (OOF)",
     shortLabel: "Нет на месте",
-    badgeClass: "border-purple-500/45 bg-purple-500/20 text-purple-200",
-    blockClass: "bg-purple-600/80 border-purple-400/80 text-white",
-    legendSwatchClass: "bg-purple-600/80 border border-purple-400/80",
+    badgeClass: "border-purple-500/40 bg-purple-500/15 text-purple-300",
+    blockClass: "bg-purple-600/80 border-purple-400/75 text-white",
+    legendSwatchClass: "bg-purple-600/80 border border-purple-400/75",
   },
   working_elsewhere: {
     label: "Работает удалённо",
     shortLabel: "Удалённо",
-    badgeClass: "border-cyan-500/40 bg-cyan-500/15 text-cyan-200",
-    blockClass: "bg-cyan-500/20 border-cyan-400/70 border-dashed text-cyan-100",
-    legendSwatchClass: "bg-cyan-500/20 border border-dashed border-cyan-400/70",
+    badgeClass: "border-cyan-500/35 bg-cyan-500/15 text-cyan-300",
+    blockClass: "bg-cyan-500/20 border-cyan-400/65 border-dashed text-cyan-100",
+    legendSwatchClass: "bg-cyan-500/20 border border-dashed border-cyan-400/65",
   },
   no_data: {
     label: "Нет данных",
     shortLabel: "Нет данных",
-    badgeClass: "border-slate-500/35 bg-slate-500/15 text-slate-300",
-    blockClass: "bg-slate-600/40 border-slate-400/50 text-slate-200",
-    legendSwatchClass: "bg-slate-600/45 border border-slate-400/50",
+    badgeClass: "border-slate-500/30 bg-slate-500/15 text-slate-300",
+    blockClass: "bg-slate-600/35 border-slate-400/45 text-slate-200",
+    legendSwatchClass: "bg-slate-600/40 border border-slate-400/45",
     striped: true,
   },
 };
 
 const HATCH_BG_STYLE = {
   backgroundImage:
-    "repeating-linear-gradient(135deg, rgba(255,255,255,0.14) 0px, rgba(255,255,255,0.14) 4px, transparent 4px, transparent 8px)",
+    "repeating-linear-gradient(135deg, rgba(255,255,255,0.12) 0px, rgba(255,255,255,0.12) 4px, transparent 4px, transparent 8px)",
 };
 
-const NON_WORKING_BG_STYLE = {
-  backgroundImage:
-    "repeating-linear-gradient(135deg, rgba(148,163,184,0.06) 0px, rgba(148,163,184,0.06) 5px, rgba(15,23,42,0.35) 5px, rgba(15,23,42,0.35) 10px)",
-};
+const ATTENDEE_COL_WIDTH_PX = 196;
 
 const DURATION_QUICK = [
   { label: "30м", minutes: 30 },
@@ -175,18 +171,6 @@ function parseTimeToMinutes(timeStr: string): number {
   return Math.max(0, Math.min(23 * 60 + 59, Number(m[1]) * 60 + Number(m[2])));
 }
 
-function formatDateRuHeading(dateStr: string): string {
-  const dm = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr);
-  if (!dm) return dateStr;
-  const d = new Date(Number(dm[1]), Number(dm[2]) - 1, Number(dm[3]));
-  return d.toLocaleDateString("ru-RU", {
-    weekday: "short",
-    day: "numeric",
-    month: "long",
-    year: "numeric",
-  });
-}
-
 // ---------------------------------------------------------------------------
 // Compact Live Availability Strip (for MeetingModal Details tab & Reschedule)
 // ---------------------------------------------------------------------------
@@ -250,9 +234,9 @@ export function AvailabilityStatusStrip({
     return (
       <div
         data-testid="availability-strip-loading"
-        className="flex items-center gap-2 rounded-xl border border-white/[0.07] bg-[#0e1621]/70 px-3 py-2 text-[11px] text-slate-400"
+        className="flex items-center gap-2 rounded-xl border border-white/[0.08] bg-[var(--lsm-surface-elevated)] px-3 py-2 text-[11px] text-slate-400"
       >
-        <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-400" />
+        <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--lsm-accent)]" />
         <span>Проверяем занятость участников...</span>
       </div>
     );
@@ -329,9 +313,9 @@ export function AvailabilityStatusStrip({
               type="button"
               data-testid="open-scheduling-assistant-btn"
               onClick={onOpenAssistant}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-[#0e1621]/75 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#1b2838] transition"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] bg-[var(--lsm-surface)] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[var(--lsm-surface-hover)] transition"
             >
-              <CalendarClock className="h-3.5 w-3.5 text-sky-400" />
+              <CalendarClock className="h-3.5 w-3.5 text-[var(--lsm-accent)]" />
               <span>Помощник по планированию</span>
             </button>
           )}
@@ -389,6 +373,7 @@ export interface SchedulingAssistantProps {
   externalError?: string | null;
   onRequestRefresh?: (forceRefresh?: boolean) => void;
   onCreateMeetingFromSlot?: () => void;
+  aiDraftSlot?: ReactNode;
   mode?: "embedded" | "standalone";
 }
 
@@ -416,12 +401,14 @@ export function SchedulingAssistant({
   externalError,
   onRequestRefresh,
   onCreateMeetingFromSlot,
+  aiDraftSlot,
   mode = "embedded",
 }: SchedulingAssistantProps) {
   const [showFullDay, setShowFullDay] = useState(false);
   const [addSearch, setAddSearch] = useState("");
   const [addMenuOpen, setAddMenuOpen] = useState(false);
   const [resolvedNamesByEmail, setResolvedNamesByEmail] = useState<Record<string, string>>({});
+  const timelineScrollRef = useRef<HTMLDivElement | null>(null);
 
   // Internal fetch state used when externalData is not managed by parent
   const isControlled = externalData !== undefined;
@@ -515,7 +502,7 @@ export function SchedulingAssistant({
   const totalViewMinutes = endMinutesOfDay - startMinutesOfDay;
   const slotStep = 30;
   const slotCount = totalViewMinutes / slotStep;
-  const slotWidthPx = showFullDay ? 34 : 44;
+  const slotWidthPx = showFullDay ? 28 : 34;
   const timelineWidthPx = slotCount * slotWidthPx;
 
   const selectedStartMinutes = useMemo(() => parseTimeToMinutes(timeStr), [timeStr]);
@@ -530,6 +517,19 @@ export function SchedulingAssistant({
     const widthPct = ((clampedEnd - clampedStart) / totalViewMinutes) * 100;
     return { leftPct, widthPct };
   }, [selectedStartMinutes, selectedEndMinutes, startMinutesOfDay, endMinutesOfDay, totalViewMinutes]);
+
+  // Smoothly scroll timeline so selected time slot stays centered in view
+  useEffect(() => {
+    const scroller = timelineScrollRef.current;
+    if (!scroller || !selectionOverlay) return;
+    const slotCenterX =
+      ATTENDEE_COL_WIDTH_PX +
+      ((selectionOverlay.leftPct + selectionOverlay.widthPct / 2) / 100) * timelineWidthPx;
+    const visibleTimelineW = Math.max(0, scroller.clientWidth - ATTENDEE_COL_WIDTH_PX);
+    if (visibleTimelineW <= 0) return;
+    const targetLeft = Math.max(0, slotCenterX - ATTENDEE_COL_WIDTH_PX - visibleTimelineW / 2);
+    scroller.scrollTo({ left: targetLeft, behavior: "smooth" });
+  }, [dateStr, timeStr, durationMinutes, showFullDay, selectionOverlay, timelineWidthPx]);
 
   const attendees = data?.attendees ?? [];
   const summary = data?.proposedSummary ?? null;
@@ -712,18 +712,21 @@ export function SchedulingAssistant({
   return (
     <div
       data-testid="scheduling-assistant"
-      className={`flex flex-col gap-3 ${mode === "standalone" ? "flex-1 min-h-0 p-4" : ""}`}
+      className={`flex flex-col gap-3 ${mode === "standalone" ? "flex-1 min-h-0 p-3 sm:p-4" : ""}`}
     >
-      {/* Top Controls Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-white/[0.07] bg-[#131c26]/90 px-3.5 py-2.5">
+      {/* Optional AI Quick Meeting Draft Bar */}
+      {aiDraftSlot}
+
+      {/* Compact Single-Row Controls Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.08] bg-[var(--lsm-surface)] px-3 py-2">
         <div className="flex flex-wrap items-center gap-2">
           {/* Date navigation */}
-          <div className="flex items-center gap-1 rounded-xl border border-white/[0.08] bg-[#0e1621] p-0.5">
+          <div className="flex h-8 items-center gap-0.5 rounded-lg border border-white/[0.08] bg-[var(--lsm-bg)] p-0.5">
             <button
               type="button"
               data-testid="sa-prev-day-btn"
               onClick={() => onChangeDate(shiftDateStr(dateStr, -1))}
-              className="rounded-lg p-1.5 text-slate-300 hover:bg-white/[0.08] hover:text-white transition"
+              className="flex h-7 w-7 items-center justify-center rounded-md text-slate-400 hover:bg-white/[0.08] hover:text-white transition"
               aria-label="Предыдущий день"
             >
               <ChevronLeft className="h-3.5 w-3.5" />
@@ -733,13 +736,13 @@ export function SchedulingAssistant({
               data-testid="sa-date-input"
               value={dateStr}
               onChange={(e) => e.target.value && onChangeDate(e.target.value)}
-              className="bg-transparent px-1.5 py-1 text-xs font-medium text-white focus:outline-none"
+              className="h-7 bg-transparent px-1.5 text-xs font-medium text-slate-100 tabular-nums focus:outline-none"
             />
             <button
               type="button"
               data-testid="sa-today-btn"
               onClick={() => onChangeDate(todayDateStr)}
-              className="rounded-lg px-2 py-1 text-[11px] font-medium text-slate-300 hover:bg-white/[0.08] hover:text-white transition"
+              className="h-7 rounded-md px-2 text-[11px] font-medium text-slate-300 hover:bg-white/[0.08] hover:text-white transition"
             >
               Сегодня
             </button>
@@ -747,44 +750,40 @@ export function SchedulingAssistant({
               type="button"
               data-testid="sa-next-day-btn"
               onClick={() => onChangeDate(shiftDateStr(dateStr, 1))}
-              className="rounded-lg p-1.5 text-slate-300 hover:bg-white/[0.08] hover:text-white transition"
+              className="flex h-7 w-7 items-center justify-center rounded-md text-slate-400 hover:bg-white/[0.08] hover:text-white transition"
               aria-label="Следующий день"
             >
               <ChevronRight className="h-3.5 w-3.5" />
             </button>
           </div>
 
-          <span className="hidden xl:inline text-xs font-medium capitalize text-slate-300">
-            {formatDateRuHeading(dateStr)}
-          </span>
-
-          {/* Time & duration quick pick */}
-          <div className="flex items-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#0e1621] px-2.5 py-1">
-            <Clock className="h-3.5 w-3.5 text-sky-400" />
+          {/* Time range (single native time icon, no duplicate Clock icon) */}
+          <div className="flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[var(--lsm-bg)] px-2.5">
             <input
               type="time"
               data-testid="sa-time-input"
               value={timeStr}
               onChange={(e) => e.target.value && onChangeTime(e.target.value)}
-              className="bg-transparent text-xs font-semibold text-white focus:outline-none"
+              className="bg-transparent text-xs font-semibold text-slate-100 tabular-nums focus:outline-none"
             />
             <span className="text-[11px] text-slate-500">–</span>
-            <span className="text-xs font-medium text-slate-300">
+            <span className="text-xs font-medium text-slate-400 tabular-nums">
               {minutesToHM(selectedEndMinutes)}
             </span>
           </div>
 
-          <div className="flex items-center gap-1 rounded-xl border border-white/[0.08] bg-[#0e1621] p-0.5">
+          {/* Duration segmented control */}
+          <div className="lsm-segment-track flex h-8 items-center gap-0.5 rounded-lg p-0.5">
             {DURATION_QUICK.map((d) => (
               <button
                 key={d.minutes}
                 type="button"
                 data-testid={`sa-duration-${d.minutes}`}
                 onClick={() => onChangeDuration(d.minutes)}
-                className={`rounded-lg px-2 py-1 text-[11px] font-medium transition ${
+                className={`h-7 rounded-md px-2 text-[11px] font-medium transition ${
                   selectedDuration === d.minutes
-                    ? "bg-[#3390ec] text-white"
-                    : "text-slate-400 hover:bg-white/[0.06] hover:text-slate-200"
+                    ? "lsm-segment-active"
+                    : "text-slate-400 hover:text-slate-200"
                 }`}
               >
                 {d.label}
@@ -793,16 +792,16 @@ export function SchedulingAssistant({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           {/* Working hours vs 24h toggle */}
           <button
             type="button"
             data-testid="sa-toggle-fullday"
             onClick={() => setShowFullDay((v) => !v)}
-            className={`rounded-xl border px-2.5 py-1.5 text-[11px] font-medium transition ${
+            className={`h-8 rounded-lg border px-2.5 text-[11px] font-medium tabular-nums transition ${
               showFullDay
-                ? "border-sky-500/50 bg-sky-500/15 text-sky-200"
-                : "border-white/[0.08] bg-[#0e1621] text-slate-300 hover:bg-white/[0.06]"
+                ? "border-[var(--lsm-accent)]/50 bg-[var(--lsm-accent)]/15 text-blue-300"
+                : "border-white/[0.08] bg-[var(--lsm-bg)] text-slate-300 hover:bg-white/[0.06]"
             }`}
           >
             {showFullDay ? "00:00–24:00" : "08:00–20:00"}
@@ -813,7 +812,7 @@ export function SchedulingAssistant({
             type="button"
             data-testid="sa-find-free-btn"
             onClick={handleFindNextFree}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-500/25 transition"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-emerald-500/35 bg-emerald-500/12 px-2.5 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/20 transition"
           >
             <Sparkles className="h-3.5 w-3.5" />
             <span>Автоподбор</span>
@@ -826,9 +825,9 @@ export function SchedulingAssistant({
             disabled={loading}
             onClick={handleRefresh}
             title="Обновить занятость (LSM.Comms + Exchange EWS)"
-            className="rounded-xl border border-white/[0.08] bg-[#0e1621] p-1.5 text-slate-300 hover:bg-white/[0.08] hover:text-white disabled:opacity-50 transition"
+            className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/[0.08] bg-[var(--lsm-bg)] text-slate-300 hover:bg-white/[0.08] hover:text-white disabled:opacity-50 transition"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin text-sky-400" : ""}`} />
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin text-[var(--lsm-accent)]" : ""}`} />
           </button>
 
           {onCreateMeetingFromSlot && (
@@ -836,7 +835,7 @@ export function SchedulingAssistant({
               type="button"
               data-testid="sa-create-meeting-btn"
               onClick={onCreateMeetingFromSlot}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[#3390ec] px-3 py-1.5 text-xs font-semibold text-white shadow-sm shadow-sky-500/20 hover:bg-[#2b82da] transition"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--lsm-accent)] px-3 text-xs font-medium text-white hover:bg-[var(--lsm-accent-hover)] transition"
             >
               <Plus className="h-3.5 w-3.5" />
               <span>Создать встречу</span>
@@ -845,35 +844,36 @@ export function SchedulingAssistant({
         </div>
       </div>
 
-      {/* Source Status / Warnings Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-[11px] text-slate-400">
+      {/* Compact Source Status Line */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-0.5 text-[11px] text-slate-400">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-sky-500/25 bg-sky-500/10 px-2.5 py-0.5 text-sky-200">
-            <span className="h-1.5 w-1.5 rounded-full bg-sky-400" />
+          <span className="inline-flex items-center gap-1.5 text-slate-300">
+            <span className="h-1.5 w-1.5 rounded-full bg-[var(--lsm-accent)]" />
             Календарь LSM.Comms
           </span>
+          <span className="text-slate-600">·</span>
           {data?.ewsUsed ? (
             <span
               data-testid="sa-ews-live-badge"
-              className="inline-flex items-center gap-1.5 rounded-full border border-cyan-500/35 bg-cyan-500/15 px-2.5 py-0.5 text-cyan-200"
+              className="inline-flex items-center gap-1 text-emerald-400"
             >
-              <Server className="h-3 w-3 text-cyan-400" />
-              Exchange / Outlook Free/Busy (Live EWS)
+              <Server className="h-3 w-3" />
+              Exchange Free/Busy (Live EWS)
             </span>
           ) : exchangeConnected ? (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-0.5 text-amber-200">
-              <Server className="h-3 w-3 text-amber-400" />
+            <span className="inline-flex items-center gap-1 text-amber-300">
+              <Server className="h-3 w-3" />
               Exchange: кэш / ожидание EWS
             </span>
           ) : (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-2.5 py-0.5 text-slate-400">
+            <span className="inline-flex items-center gap-1 text-slate-500">
               <Server className="h-3 w-3" />
-              Exchange не подключён — показан календарь LSM.Comms
+              Exchange не подключён
             </span>
           )}
         </div>
-        <span className="text-[11px] text-slate-500">
-          Кликните по любой ячейке таймлайна, чтобы выбрать время начала • Часовой пояс: {timezone}
+        <span className="hidden sm:inline text-[11px] text-slate-500">
+          Клик по ячейке выбирает начало · {timezone}
         </span>
       </div>
 
@@ -898,22 +898,28 @@ export function SchedulingAssistant({
 
       {/* Main Split: Timeline Matrix + Suggested Slots Sidebar */}
       <div
-        className={`grid grid-cols-1 gap-3 lg:grid-cols-[minmax(0,1fr)_272px] ${
+        className={`grid grid-cols-1 gap-3 lg:grid-cols-[minmax(0,1fr)_264px] ${
           mode === "standalone" ? "flex-1 min-h-0" : ""
         }`}
       >
-        {/* Left: Outlook Free/Busy Grid */}
-        <div className="flex min-w-0 flex-col overflow-hidden rounded-2xl border border-white/[0.07] bg-[#131c26]">
-          <div className="lsm-scroll relative flex-1 overflow-x-auto overflow-y-auto">
-            <div style={{ minWidth: `${220 + timelineWidthPx}px` }}>
+        {/* Left: Outlook Free/Busy Grid (no overflow-hidden on outer wrapper so upward dropdowns never clip) */}
+        <div className="flex min-w-0 flex-col rounded-xl border border-white/[0.08] bg-[var(--lsm-surface)]">
+          <div
+            ref={timelineScrollRef}
+            className="lsm-scroll relative min-h-[240px] flex-1 overflow-x-auto overflow-y-auto rounded-t-xl"
+          >
+            <div style={{ width: `${ATTENDEE_COL_WIDTH_PX + timelineWidthPx}px`, minWidth: "100%" }}>
               {/* Header Row: Attendee Label + Hour Ticks */}
-              <div className="sticky top-0 z-20 flex border-b border-white/[0.08] bg-[#101822]">
-                <div className="sticky left-0 z-30 flex w-[220px] shrink-0 items-center justify-between border-r border-white/[0.08] bg-[#101822] px-3 py-2.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+              <div className="sticky top-0 z-20 flex border-b border-white/[0.08] bg-[var(--lsm-surface-elevated)]">
+                <div
+                  style={{ width: `${ATTENDEE_COL_WIDTH_PX}px` }}
+                  className="sticky left-0 z-30 flex shrink-0 items-center justify-between border-r border-white/[0.08] bg-[var(--lsm-surface-elevated)] px-3 py-2.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400"
+                >
                   <span className="inline-flex items-center gap-1.5">
-                    <Users className="h-3.5 w-3.5 text-sky-400" />
+                    <Users className="h-3.5 w-3.5 text-[var(--lsm-accent)]" />
                     Участники ({attendees.length})
                   </span>
-                  {loading && <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-400" />}
+                  {loading && <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--lsm-accent)]" />}
                 </div>
                 <div
                   className="relative flex select-none"
@@ -925,7 +931,7 @@ export function SchedulingAssistant({
                       <div
                         key={hour}
                         style={{ width: `${slotWidthPx * 2}px` }}
-                        className="shrink-0 border-r border-white/[0.06] px-1.5 py-2 text-[11px] font-medium text-slate-400"
+                        className="shrink-0 border-r border-white/[0.06] px-1.5 py-2 text-[11px] font-medium text-slate-400 tabular-nums"
                       >
                         {String(hour).padStart(2, "0")}:00
                       </div>
@@ -936,14 +942,13 @@ export function SchedulingAssistant({
                   {selectionOverlay && (
                     <div
                       style={{
-                        left: `${selectionOverlay.leftPct}%`,
-                        width: `${selectionOverlay.widthPct}%`,
+                        left: `${selectionOverlay.leftPct + selectionOverlay.widthPct / 2}%`,
                       }}
-                      className="pointer-events-none absolute inset-y-0 flex items-center justify-center"
+                      className="pointer-events-none absolute inset-y-0 z-10 flex -translate-x-1/2 items-center justify-center"
                     >
                       <span
                         data-testid="sa-selection-badge"
-                        className={`truncate rounded-md px-1.5 py-0.5 text-[10px] font-bold shadow-md ${selectionPillClass}`}
+                        className={`whitespace-nowrap rounded-md px-2 py-0.5 text-[10px] font-bold shadow-sm tabular-nums ${selectionPillClass}`}
                       >
                         {minutesToHM(selectedStartMinutes)}–{minutesToHM(selectedEndMinutes)}
                       </span>
@@ -957,9 +962,12 @@ export function SchedulingAssistant({
                 {/* Summary Row: "Все участники" */}
                 <div
                   data-testid="sa-summary-row"
-                  className="flex border-b border-white/[0.08] bg-[#16212e]/90"
+                  className="flex border-b border-white/[0.08] bg-[var(--lsm-surface-elevated)]/65"
                 >
-                  <div className="sticky left-0 z-10 flex w-[220px] shrink-0 items-center justify-between gap-2 border-r border-white/[0.08] bg-[#16212e] px-3 py-2">
+                  <div
+                    style={{ width: `${ATTENDEE_COL_WIDTH_PX}px` }}
+                    className="sticky left-0 z-10 flex shrink-0 items-center justify-between gap-2 border-r border-white/[0.08] bg-[var(--lsm-surface-elevated)] px-3 py-2"
+                  >
                     <div className="min-w-0">
                       <div className="truncate text-xs font-semibold text-white">
                         Все участники
@@ -970,12 +978,12 @@ export function SchedulingAssistant({
                     </div>
                     {summary && (
                       <span
-                        className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                        className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-semibold tabular-nums ${
                           summary.conflictCount > 0
-                            ? "border-rose-500/40 bg-rose-500/15 text-rose-200"
+                            ? "border-rose-500/40 bg-rose-500/15 text-rose-300"
                             : summary.tentativeCount > 0
-                              ? "border-amber-500/40 bg-amber-500/15 text-amber-200"
-                              : "border-emerald-500/40 bg-emerald-500/15 text-emerald-200"
+                              ? "border-amber-500/40 bg-amber-500/15 text-amber-300"
+                              : "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
                         }`}
                       >
                         {summary.freeCount}/{summary.totalCount}
@@ -992,12 +1000,12 @@ export function SchedulingAssistant({
                         cell.totalCount === 0
                           ? ""
                           : cell.worst === "oof"
-                            ? "bg-purple-500/35"
+                            ? "bg-purple-500/30"
                             : cell.worst === "busy"
-                              ? "bg-rose-500/25"
+                              ? "bg-rose-500/22"
                               : cell.worst === "tentative"
-                                ? "bg-amber-500/20"
-                                : "bg-emerald-500/[0.09]";
+                                ? "bg-amber-500/18"
+                                : "bg-emerald-500/[0.08]";
 
                       return (
                         <button
@@ -1007,7 +1015,7 @@ export function SchedulingAssistant({
                           onClick={() => handleSelectSlotMinute(cell.minuteOfDay)}
                           title={`${minutesToHM(cell.minuteOfDay)}–${minutesToHM(cell.minuteOfDay + slotStep)}: свободны ${cell.freeCount} из ${cell.totalCount}`}
                           style={{ width: `${slotWidthPx}px` }}
-                          className={`h-full shrink-0 border-r transition hover:bg-sky-400/25 ${
+                          className={`h-full shrink-0 border-r transition hover:bg-blue-400/20 ${
                             cell.slotIdx % 2 === 1
                               ? "border-white/[0.07]"
                               : "border-white/[0.03]"
@@ -1044,7 +1052,10 @@ export function SchedulingAssistant({
                       className="group flex border-b border-white/[0.06] last:border-b-0 hover:bg-white/[0.02]"
                     >
                       {/* Sticky Left Attendee Info */}
-                      <div className="sticky left-0 z-10 flex w-[220px] shrink-0 items-center justify-between gap-2 border-r border-white/[0.08] bg-[#131c26] px-3 py-2 group-hover:bg-[#172230]">
+                      <div
+                        style={{ width: `${ATTENDEE_COL_WIDTH_PX}px` }}
+                        className="sticky left-0 z-10 flex shrink-0 items-center justify-between gap-1.5 border-r border-white/[0.08] bg-[var(--lsm-surface)] px-2.5 py-2 group-hover:bg-[var(--lsm-surface-hover)]"
+                      >
                         <div className="flex min-w-0 items-center gap-2">
                           <div
                             className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-gradient-to-br text-[10px] font-semibold text-white ${getAvatarGradient(
@@ -1064,12 +1075,12 @@ export function SchedulingAssistant({
                                   att.displayName}
                               </span>
                               {att.isOrganizer && (
-                                <span className="shrink-0 rounded bg-sky-500/20 px-1 py-0.2 text-[9px] font-semibold text-sky-300">
+                                <span className="shrink-0 rounded bg-blue-500/20 px-1 py-0.5 text-[9px] font-semibold leading-none text-blue-300">
                                   Вы
                                 </span>
                               )}
                               {att.isExternalMailbox && (
-                                <span className="shrink-0 rounded bg-cyan-500/20 px-1 py-0.2 text-[9px] font-semibold text-cyan-200">
+                                <span className="shrink-0 rounded bg-cyan-500/20 px-1 py-0.5 text-[9px] font-semibold leading-none text-cyan-200">
                                   Outlook
                                 </span>
                               )}
@@ -1106,7 +1117,7 @@ export function SchedulingAssistant({
                             type="button"
                             onClick={() => handleRemoveAttendee(att)}
                             title={`Убрать ${att.displayName}`}
-                            className="rounded-md p-1 text-slate-500 opacity-60 hover:bg-white/[0.08] hover:text-rose-300 hover:opacity-100 transition"
+                            className="shrink-0 rounded-md p-1 text-slate-500 opacity-70 hover:bg-white/[0.08] hover:text-rose-400 hover:opacity-100 transition"
                           >
                             <X className="h-3 w-3" />
                           </button>
@@ -1115,7 +1126,7 @@ export function SchedulingAssistant({
 
                       {/* Right Timeline Cells + Busy Blocks */}
                       <div
-                        className="relative flex h-13"
+                        className="relative flex h-[52px]"
                         style={{ width: `${timelineWidthPx}px` }}
                       >
                         {/* Non-working hours shading */}
@@ -1124,9 +1135,8 @@ export function SchedulingAssistant({
                             style={{
                               left: "0%",
                               width: `${nonWorkLeftWidthPct}%`,
-                              ...NON_WORKING_BG_STYLE,
                             }}
-                            className="pointer-events-none absolute inset-y-0"
+                            className="lsm-nonworking-hatch pointer-events-none absolute inset-y-0"
                           />
                         )}
                         {nonWorkRightWidthPct > 0 && (
@@ -1134,9 +1144,8 @@ export function SchedulingAssistant({
                             style={{
                               left: `${nonWorkRightStartPct}%`,
                               width: `${nonWorkRightWidthPct}%`,
-                              ...NON_WORKING_BG_STYLE,
                             }}
-                            className="pointer-events-none absolute inset-y-0"
+                            className="lsm-nonworking-hatch pointer-events-none absolute inset-y-0"
                           />
                         )}
 
@@ -1149,7 +1158,7 @@ export function SchedulingAssistant({
                               type="button"
                               onClick={() => handleSelectSlotMinute(minuteOfDay)}
                               style={{ width: `${slotWidthPx}px` }}
-                              className={`h-full shrink-0 border-r transition hover:bg-sky-400/15 ${
+                              className={`h-full shrink-0 border-r transition hover:bg-blue-400/15 ${
                                 idx % 2 === 1 ? "border-white/[0.06]" : "border-white/[0.025]"
                               }`}
                               aria-label={`Выбрать ${minutesToHM(minuteOfDay)}`}
@@ -1204,7 +1213,7 @@ export function SchedulingAssistant({
                   <div
                     className="pointer-events-none absolute inset-y-0 z-10"
                     style={{
-                      left: `calc(220px + (${selectionOverlay.leftPct} * ${timelineWidthPx}px / 100))`,
+                      left: `calc(${ATTENDEE_COL_WIDTH_PX}px + (${selectionOverlay.leftPct} * ${timelineWidthPx}px / 100))`,
                       width: `calc(${selectionOverlay.widthPct} * ${timelineWidthPx}px / 100)`,
                     }}
                   >
@@ -1216,10 +1225,10 @@ export function SchedulingAssistant({
           </div>
 
           {/* Add Participant / Department / External Exchange Mailbox Bar */}
-          <div className="border-t border-white/[0.07] bg-[#101822]/90 px-3.5 py-2.5 space-y-2">
-            <div className="flex flex-wrap items-center gap-2">
+          <div className="rounded-b-xl border-t border-white/[0.08] bg-[var(--lsm-surface-elevated)] px-3 py-2.5 space-y-2">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               {/* Search & add LSM employee */}
-              <div className="relative flex-1 min-w-[200px]">
+              <div className="relative min-w-0">
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
                 <input
                   type="text"
@@ -1231,10 +1240,10 @@ export function SchedulingAssistant({
                     setAddMenuOpen(true);
                   }}
                   placeholder="Добавить участника из каталога..."
-                  className="w-full rounded-xl border border-white/[0.08] bg-[#0e1621] py-1.5 pl-8 pr-3 text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-500/60 focus:outline-none"
+                  className="h-8 w-full rounded-lg border border-white/[0.09] bg-[var(--lsm-bg)] pl-8 pr-3 text-xs text-slate-100 placeholder:text-slate-500 focus:border-[var(--lsm-accent)] focus:outline-none"
                 />
                 {addMenuOpen && (addSearch.trim() || addableColleagues.length > 0) && (
-                  <div className="absolute bottom-full left-0 right-0 z-40 mb-1.5 max-h-48 overflow-y-auto rounded-xl border border-white/10 bg-[#17212b] p-1.5 shadow-2xl">
+                  <div className="absolute bottom-full left-0 right-0 z-40 mb-1.5 max-h-48 overflow-y-auto rounded-xl border border-white/[0.12] bg-[var(--lsm-surface)] p-1.5 shadow-2xl">
                     <div className="flex items-center justify-between px-2 py-1 text-[10px] text-slate-400">
                       <span>Добавить коллегу в расписание</span>
                       <button
@@ -1260,7 +1269,7 @@ export function SchedulingAssistant({
                             setAddSearch("");
                             setAddMenuOpen(false);
                           }}
-                          className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-slate-200 hover:bg-sky-500/15 hover:text-white transition"
+                          className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs text-slate-200 hover:bg-[var(--lsm-surface-hover)] hover:text-white transition"
                         >
                           <div className="flex min-w-0 items-center gap-2">
                             <div
@@ -1273,7 +1282,7 @@ export function SchedulingAssistant({
                               <span className="truncate text-[10px] text-slate-500">{u.email}</span>
                             )}
                           </div>
-                          <Plus className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+                          <Plus className="h-3.5 w-3.5 shrink-0 text-[var(--lsm-accent)]" />
                         </button>
                       ))
                     )}
@@ -1305,7 +1314,7 @@ export function SchedulingAssistant({
                   dropdownDirection="up"
                   inputTestId="sa-external-email-input"
                   addButtonTestId="sa-external-email-add-btn"
-                  className="flex-1 min-w-[260px]"
+                  className="min-w-0"
                 />
               )}
             </div>
@@ -1314,7 +1323,7 @@ export function SchedulingAssistant({
             <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
               {availableTags.length > 0 ? (
                 <div className="flex flex-wrap items-center gap-1">
-                  <span className="inline-flex items-center gap-1 text-[10px] text-slate-500 mr-0.5">
+                  <span className="mr-0.5 inline-flex items-center gap-1 text-[10px] text-slate-500">
                     <Tag className="h-2.5 w-2.5" />
                     Отделы:
                   </span>
@@ -1323,7 +1332,7 @@ export function SchedulingAssistant({
                       key={tag}
                       type="button"
                       onClick={() => handleAddByTag(tag)}
-                      className={`rounded-full border px-2 py-0 text-[10px] font-medium transition hover:brightness-125 ${getTagBadgeClass(tag)}`}
+                      className={`rounded-full border px-2 py-0 text-[10px] font-medium transition hover:brightness-110 ${getTagBadgeClass(tag)}`}
                     >
                       +{tag}
                     </button>
@@ -1334,7 +1343,7 @@ export function SchedulingAssistant({
               )}
 
               {/* Outlook Legend */}
-              <div className="flex flex-wrap items-center gap-2.5 text-[10px] text-slate-400">
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[10px] text-slate-400">
                 {(["free", "busy", "tentative", "oof", "working_elsewhere", "no_data"] as const).map(
                   (bt) => {
                     const meta = BUSY_META[bt];
@@ -1355,15 +1364,15 @@ export function SchedulingAssistant({
         </div>
 
         {/* Right Sidebar: Suggested Free Time Slots (Outlook Room/Time Finder) */}
-        <div className="flex flex-col overflow-hidden rounded-2xl border border-white/[0.07] bg-[#131c26]">
+        <div className="flex flex-col overflow-hidden rounded-xl border border-white/[0.08] bg-[var(--lsm-surface)]">
           {/* Selected Slot Summary */}
-          <div className="border-b border-white/[0.07] bg-[#101822] px-3.5 py-3 space-y-2">
+          <div className="space-y-2 border-b border-white/[0.08] bg-[var(--lsm-surface-elevated)] px-3 py-2.5">
             <div className="flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                <CalendarClock className="h-3.5 w-3.5 text-sky-400" />
+                <CalendarClock className="h-3.5 w-3.5 text-[var(--lsm-accent)]" />
                 Выбранный слот
               </span>
-              <span className="text-xs font-bold text-white">
+              <span className="text-xs font-bold text-white tabular-nums">
                 {minutesToHM(selectedStartMinutes)}–{minutesToHM(selectedEndMinutes)}
               </span>
             </div>
@@ -1371,12 +1380,12 @@ export function SchedulingAssistant({
             {summary ? (
               <div
                 data-testid="sa-selected-summary"
-                className={`rounded-xl border px-2.5 py-2 text-[11px] ${
+                className={`rounded-lg border px-2.5 py-2 text-[11px] ${
                   summary.conflictCount > 0
                     ? "border-rose-500/35 bg-rose-500/10 text-rose-200"
                     : summary.tentativeCount > 0
                       ? "border-amber-500/35 bg-amber-500/10 text-amber-200"
-                      : "border-emerald-500/35 bg-emerald-500/10 text-emerald-200"
+                      : "border-emerald-500/30 bg-emerald-500/10 text-emerald-200"
                 }`}
               >
                 <div className="font-semibold">
@@ -1415,21 +1424,21 @@ export function SchedulingAssistant({
 
           {/* Suggested Times List */}
           <div className="flex flex-1 min-h-0 flex-col">
-            <div className="flex items-center justify-between px-3.5 pt-2.5 pb-1.5">
+            <div className="flex items-center justify-between px-3 pt-2.5 pb-1.5">
               <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                 <Sparkles className="h-3.5 w-3.5 text-emerald-400" />
                 Подходящее время
               </span>
-              <span className="text-[10px] text-slate-500">{selectedDuration} мин</span>
+              <span className="text-[10px] text-slate-500 tabular-nums">{selectedDuration} мин</span>
             </div>
 
             <div
-              className={`lsm-scroll flex-1 overflow-y-auto px-2.5 pb-3 space-y-1.5 ${
-                mode === "embedded" ? "max-h-[290px]" : "max-h-[340px] lg:max-h-none"
+              className={`lsm-scroll flex-1 overflow-y-auto px-2.5 pb-2.5 space-y-1.5 ${
+                mode === "embedded" ? "max-h-[290px]" : "max-h-[300px] lg:max-h-none"
               }`}
             >
               {suggestedSlots.length === 0 ? (
-                <div className="rounded-xl border border-white/[0.06] bg-[#0e1621]/60 p-4 text-center text-xs text-slate-500">
+                <div className="rounded-lg border border-white/[0.06] bg-[var(--lsm-bg)] p-4 text-center text-xs text-slate-500">
                   {loading
                     ? "Ищем свободные окна..."
                     : "На этот день нет подходящих слотов. Попробуйте другой день или уменьшите длительность."}
@@ -1446,34 +1455,34 @@ export function SchedulingAssistant({
                       data-testid={`sa-suggested-slot-${startHM}`}
                       data-all-free={slot.allFree ? "true" : "false"}
                       onClick={() => handleApplySuggestedSlot(slot)}
-                      className={`flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left transition ${
+                      className={`flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left transition ${
                         isActive
-                          ? "border-sky-400/70 bg-sky-500/20 text-white shadow-sm"
+                          ? "border-[var(--lsm-accent)] bg-[var(--lsm-accent)]/15 text-white"
                           : slot.allFree
-                            ? "border-emerald-500/25 bg-[#0e1621]/80 text-slate-100 hover:border-emerald-400/50 hover:bg-emerald-500/10"
-                            : "border-white/[0.06] bg-[#0e1621]/60 text-slate-300 hover:bg-white/[0.06]"
+                            ? "border-white/[0.08] bg-[var(--lsm-bg)] text-slate-100 hover:border-emerald-400/45 hover:bg-emerald-500/[0.06]"
+                            : "border-white/[0.06] bg-[var(--lsm-bg)]/70 text-slate-300 hover:bg-white/[0.05]"
                       }`}
                     >
                       <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 text-xs font-semibold">
+                        <div className="flex items-center gap-1.5 text-xs font-semibold tabular-nums">
                           <span>
                             {startHM} – {endHM}
                           </span>
-                          {isActive && <Check className="h-3.5 w-3.5 text-sky-300" />}
+                          {isActive && <Check className="h-3.5 w-3.5 text-[var(--lsm-accent)]" />}
                         </div>
                         <div className="mt-0.5 truncate text-[10px] text-slate-400">
                           {slot.allFree
                             ? slot.withinWorkingHours
-                              ? "Рабочие часы • без конфликтов"
-                              : "Вне рабочих часов • без конфликтов"
+                              ? "Рабочие часы · без конфликтов"
+                              : "Вне рабочих часов · без конфликтов"
                             : `Конфликт: ${slot.conflictAttendees.map((c) => c.displayName).join(", ")}`}
                         </div>
                       </div>
                       <span
-                        className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${
+                        className={`shrink-0 rounded-full border px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${
                           slot.allFree
-                            ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
-                            : "border-amber-500/40 bg-amber-500/15 text-amber-300"
+                            ? "border-emerald-500/35 bg-emerald-500/12 text-emerald-300"
+                            : "border-amber-500/35 bg-amber-500/12 text-amber-300"
                         }`}
                       >
                         {slot.availableCount}/{slot.totalCount}

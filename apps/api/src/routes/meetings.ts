@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { and, asc, desc, eq, gt, inArray, lt, ne, or } from "drizzle-orm";
 import { z } from "zod";
 import {
+  aiMeetingDraftRequestSchema,
   applyGlossaryToTranscript,
   calendarAvailabilityQuerySchema,
   cancelMeetingOccurrenceSchema,
@@ -87,6 +88,7 @@ import {
   sendAgentWebhook,
 } from "../services/ai-connector.js";
 import { recordAuditLog } from "../services/audit.js";
+import { generateAiMeetingDraft } from "../services/ai-meeting-draft.js";
 import { getCalendarAvailability } from "../services/availability.js";
 import { checkRecordingQuota } from "../services/quotas.js";
 import {
@@ -1481,6 +1483,29 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
     } catch (err) {
       return reply.code(400).send({
         error: err instanceof Error ? err.message : "Не удалось получить расписание участников",
+      });
+    }
+  });
+
+  // ИИ-генерация драфта встречи по тексту или голосовой диктовке для Помощника по планированию
+  app.post("/api/v1/calendar/ai-draft", async (request, reply) => {
+    const auth = await requireEmployee(request, reply);
+    if (!auth) return;
+
+    const parsed = aiMeetingDraftRequestSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.code(400).send({
+        error: "Опишите встречу чуть подробнее (минимум 2 символа)",
+        details: parsed.error.flatten(),
+      });
+    }
+
+    try {
+      const result = await generateAiMeetingDraft(auth, parsed.data);
+      return reply.send(result);
+    } catch (err) {
+      return reply.code(500).send({
+        error: err instanceof Error ? err.message : "Не удалось сформировать черновик встречи",
       });
     }
   });

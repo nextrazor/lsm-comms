@@ -12,6 +12,10 @@ import {
   users,
 } from "../src/db/schema.js";
 import { getCalendarAvailability } from "../src/services/availability.js";
+import {
+  matchEmployeesFromPrompt,
+  parseMeetingPromptHeuristic,
+} from "../src/services/ai-meeting-draft.js";
 import { encryptExchangePassword } from "../src/services/exchange-sync.js";
 import {
   buildRruleString,
@@ -704,4 +708,57 @@ test("ical: RFC 5545 generation, escaping, folding, RRULE, EXDATE & RECURRENCE-I
   );
   assert.equal(feed.match(/BEGIN:VEVENT/g)?.length, 2);
   assert.ok(feed.includes("REFRESH-INTERVAL;VALUE=DURATION:PT15M"));
+});
+
+test("ai-meeting-draft: parses Russian date/time/duration, inflected names, tags, emails & recurrence", () => {
+  const employees = [
+    { id: "u-org", displayName: "Алексей Смирнов", email: "alexey@lsm.local", tags: ["Management"] },
+    { id: "u-bob", displayName: "Дмитрий Орлов", email: "dmitry@lsm.local", tags: ["Backend"] },
+    { id: "u-elena", displayName: "Елена Волкова", email: "elena@lsm.local", tags: ["Frontend", "Design"] },
+    { id: "u-ivan", displayName: "Иван Петров", email: "ivan@lsm.local", tags: ["Backend"] },
+  ];
+  // 2026-12-11T10:00:00+03:00 (Friday)
+  const refNow = new Date("2026-12-11T07:00:00.000Z");
+
+  const draft1 = parseMeetingPromptHeuristic(
+    "Запланируй завтра в 15:30 с Дмитрием Орловым и Еленой Волковой на 45 минут по релизу v2.5, обсудим миграцию БД и client@partner.io",
+    employees,
+    "u-org",
+    "Europe/Moscow",
+    refNow,
+  );
+
+  assert.equal(draft1.dateStr, "2026-12-12");
+  assert.equal(draft1.timeStr, "15:30");
+  assert.equal(draft1.durationMinutes, 45);
+  assert.equal(draft1.timeExplicit, true);
+  assert.ok(draft1.participantIds.includes("u-bob"));
+  assert.ok(draft1.participantIds.includes("u-elena"));
+  assert.ok(!draft1.participantIds.includes("u-org"));
+  assert.deepEqual(draft1.externalAttendeeEmails, ["client@partner.io"]);
+  assert.equal(draft1.allowExternalGuests, true);
+  assert.match(draft1.title, /релиз/i);
+  assert.match(draft1.description, /миграцию/i);
+
+  const draft2 = parseMeetingPromptHeuristic(
+    "Подбери свободное окно в понедельник с командой Backend на полтора часа — «Архитектурный ревью», повторять каждую неделю",
+    employees,
+    "u-org",
+    "Europe/Moscow",
+    refNow,
+  );
+  assert.equal(draft2.dateStr, "2026-12-14");
+  assert.equal(draft2.durationMinutes, 90);
+  assert.equal(draft2.timeExplicit, false);
+  assert.equal(draft2.wantsFreeSlotSearch, true);
+  assert.equal(draft2.title, "Архитектурный ревью");
+  assert.deepEqual(draft2.matchedTags, ["Backend"]);
+  assert.ok(draft2.participantIds.includes("u-bob"));
+  assert.ok(draft2.participantIds.includes("u-ivan"));
+  assert.equal(draft2.recurrence?.frequency, "weekly");
+
+  const matched = matchEmployeesFromPrompt("Созвон с Орловым и elena@lsm.local", employees, "u-org");
+  assert.ok(matched.participantIds.includes("u-bob"));
+  assert.ok(matched.participantIds.includes("u-elena"));
+  assert.deepEqual(matched.externalAttendeeEmails, []);
 });

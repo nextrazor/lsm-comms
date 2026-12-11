@@ -4,6 +4,7 @@ import type {
   AgentPoolStatusDTO,
   AgentToolExecutionDTO,
   AiAgentUsageStatsDTO,
+  AiMeetingDraftResponseDTO,
   AiUsageRange,
   AttachmentDTO,
   CalendarEventDTO,
@@ -702,6 +703,45 @@ export const mobileApi = {
       baseUrl,
       "/api/v1/meetings",
       { method: "POST", body: JSON.stringify({ title }) },
+      token,
+    ),
+
+  createScheduledMeeting: (
+    baseUrl: string,
+    token: string,
+    payload: {
+      title: string;
+      description?: string;
+      scheduledAt: string;
+      durationMinutes: number;
+      timezone: string;
+      participantIds?: string[];
+      externalAttendeeEmails?: string[];
+      allowExternalGuests?: boolean;
+      recurrence?: unknown;
+    },
+  ) =>
+    request<{ meeting: MeetingSummary }>(
+      baseUrl,
+      "/api/v1/meetings",
+      { method: "POST", body: JSON.stringify(payload) },
+      token,
+    ),
+
+  generateAiMeetingDraft: (
+    baseUrl: string,
+    token: string,
+    body: {
+      prompt: string;
+      timezone: string;
+      referenceNowIso?: string;
+      preferFreeSlot?: boolean;
+    },
+  ) =>
+    request<AiMeetingDraftResponseDTO>(
+      baseUrl,
+      "/api/v1/calendar/ai-draft",
+      { method: "POST", body: JSON.stringify(body) },
       token,
     ),
 
