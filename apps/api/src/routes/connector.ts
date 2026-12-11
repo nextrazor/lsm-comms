@@ -42,6 +42,8 @@ import {
   aiAgents,
   aiAgentSessions,
   aiAgentToolLogs,
+  breakoutRooms,
+  breakoutSessions,
   callSessions,
   conversationMembers,
   conversations,
@@ -55,7 +57,12 @@ import {
   users,
 } from "../db/schema.js";
 import { env } from "../env.js";
-import { getSocketServer } from "../realtime/socket.js";
+import {
+  clearCallPresence,
+  getSocketServer,
+  markUserInLivekitCall,
+  unmarkUserInLivekitCall,
+} from "../realtime/socket.js";
 import {
   getRuntimeAiConfig,
   saveOAuthTokens,
@@ -78,8 +85,8 @@ import {
 import { getCalendarAvailability } from "../services/availability.js";
 import {
   cleanupBreakoutsForEndedMeeting,
+  closeBreakoutsIfAllRoomsEmpty,
   handleBreakoutLivekitParticipantWebhook,
-  hasActiveBreakoutSession,
 } from "../services/breakout-rooms.js";
 import { createLivekitParticipantToken, receiveLivekitWebhook } from "../services/livekit.js";
 import {
@@ -93,6 +100,7 @@ import {
 } from "../services/meeting-control.js";
 import { verifyRequesterTierFromDb } from "../services/meeting-security.js";
 import { cancelRecordingCompletionFallback } from "../services/recording-control.js";
+import { cancelAllRingingInvitesForCall } from "./calls.js";
 import { headObjectSizeFromS3, streamS3ToFastifyReply } from "../services/s3.js";
 import { validateOutboundUrl } from "../services/url-guard.js";
 import { requireUser } from "./auth.js";
@@ -1453,7 +1461,12 @@ export async function registerConnectorRoutes(app: FastifyInstance): Promise<voi
       if (!agentSession) return reply.code(404).send({ error: "Session not found" });
 
       const [sourceMeeting] = await db
-        .select({ id: callSessions.id, createdById: callSessions.createdById })
+        .select({
+          id: callSessions.id,
+          kind: callSessions.kind,
+          conversationId: callSessions.conversationId,
+          createdById: callSessions.createdById,
+        })
         .from(callSessions)
         .where(eq(callSessions.id, agentSession.callSessionId))
         .limit(1);
@@ -1466,6 +1479,13 @@ export async function registerConnectorRoutes(app: FastifyInstance): Promise<voi
           .from(meetingParticipants)
           .where(eq(meetingParticipants.callSessionId, sourceMeeting.id));
         for (const p of sourceParticipants) allowedUserIds.add(p.userId);
+        if (sourceMeeting.kind === "direct_call") {
+          const sourceMembers = await db
+            .select({ userId: conversationMembers.userId })
+            .from(conversationMembers)
+            .where(eq(conversationMembers.conversationId, sourceMeeting.conversationId));
+          for (const m of sourceMembers) allowedUserIds.add(m.userId);
+        }
       }
     }
 
@@ -2027,6 +2047,13 @@ export async function registerConnectorRoutes(app: FastifyInstance): Promise<voi
           .from(meetingParticipants)
           .where(eq(meetingParticipants.callSessionId, sourceMeeting.id));
         for (const p of currentParts) candidateParticipantSet.add(p.userId);
+        if (sourceMeeting.kind === "direct_call") {
+          const convMembers = await db
+            .select({ userId: conversationMembers.userId })
+            .from(conversationMembers)
+            .where(eq(conversationMembers.conversationId, sourceMeeting.conversationId));
+          for (const m of convMembers) candidateParticipantSet.add(m.userId);
+        }
       } else if (auth.conversationId) {
         const convMembers = await db
           .select({ userId: conversationMembers.userId })
@@ -2226,6 +2253,61 @@ export async function registerConnectorRoutes(app: FastifyInstance): Promise<voi
         }
       }
 
+      const finalizeEndedRoomFromWebhook = async (
+        meeting: typeof callSessions.$inferSelect,
+      ): Promise<void> => {
+        clearCallPresence(meeting.id);
+
+        const endedAt = new Date();
+        const [updatedMeeting] =
+          meeting.status !== "ended"
+            ? await db
+                .update(callSessions)
+                .set({ status: "ended", endedAt })
+                .where(eq(callSessions.id, meeting.id))
+                .returning()
+            : [meeting];
+
+        await cancelAllRingingInvitesForCall(meeting).catch(() => {});
+
+        await db
+          .update(aiAgentSessions)
+          .set({ status: "disconnected", endedAt })
+          .where(
+            and(
+              eq(aiAgentSessions.callSessionId, meeting.id),
+              ne(aiAgentSessions.status, "disconnected"),
+            ),
+          );
+
+        await cleanupBreakoutsForEndedMeeting(meeting.id).catch((err) =>
+          app.log.error({ err }, "Failed to cleanup breakouts on room_finished"),
+        );
+
+        getSocketServer()?.to(`conversation:${meeting.conversationId}`).emit("meeting:room_updated", {
+          meetingId: meeting.id,
+          title: meeting.title,
+          lobbyEnabled: meeting.lobbyEnabled,
+          allowExternalGuests: meeting.allowExternalGuests,
+          breakoutRoomsEnabled: meeting.breakoutRoomsEnabled,
+          status: "ended",
+        });
+
+        void dispatchCallEndedWebhooks(updatedMeeting ?? meeting, "room_finished").catch((err) =>
+          app.log.error({ err }, "Failed to dispatch call.ended webhooks on room_finished"),
+        );
+
+        void recordAuditLog({
+          actorName: "LiveKit",
+          actorRole: "system",
+          action: "meeting.ended",
+          targetType: meeting.kind === "meeting" ? "meeting" : "call",
+          targetId: meeting.id,
+          summary: `Комната встречи «${meeting.title}» завершена (room_finished)`,
+          metadata: { roomName: meeting.livekitRoomName },
+        });
+      };
+
       if (event.event === "room_finished" && event.room?.name) {
         const [meeting] = await db
           .select()
@@ -2234,49 +2316,42 @@ export async function registerConnectorRoutes(app: FastifyInstance): Promise<voi
           .limit(1);
 
         if (meeting) {
-          if (await hasActiveBreakoutSession(meeting.id)) {
+          const boCheck = await closeBreakoutsIfAllRoomsEmpty(meeting.id, event.room.name);
+          if (boCheck.uncertain) {
+            app.log.warn(
+              { meetingId: meeting.id, roomName: event.room.name },
+              "Skipping room_finished finalization due to transient LiveKit error",
+            );
+          } else if (boCheck.hadActiveSession && !boCheck.closedSession) {
             app.log.info(
               { meetingId: meeting.id, roomName: event.room.name },
               "Ignoring room_finished while breakout rooms are active",
             );
           } else {
-            const endedAt = new Date();
-            const [updatedMeeting] =
-              meeting.status !== "ended"
-                ? await db
-                    .update(callSessions)
-                    .set({ status: "ended", endedAt })
-                    .where(eq(callSessions.id, meeting.id))
-                    .returning()
-                : [meeting];
+            await finalizeEndedRoomFromWebhook(meeting);
+          }
+        } else {
+          const [boMatch] = await db
+            .select({ callSession: callSessions })
+            .from(breakoutRooms)
+            .innerJoin(breakoutSessions, eq(breakoutRooms.breakoutSessionId, breakoutSessions.id))
+            .innerJoin(callSessions, eq(breakoutSessions.callSessionId, callSessions.id))
+            .where(eq(breakoutRooms.livekitRoomName, event.room.name))
+            .limit(1);
 
-            await db
-              .update(aiAgentSessions)
-              .set({ status: "disconnected", endedAt })
-              .where(
-                and(
-                  eq(aiAgentSessions.callSessionId, meeting.id),
-                  ne(aiAgentSessions.status, "disconnected"),
-                ),
+          if (boMatch) {
+            const boCheck = await closeBreakoutsIfAllRoomsEmpty(
+              boMatch.callSession.id,
+              event.room.name,
+            );
+            if (boCheck.uncertain) {
+              app.log.warn(
+                { meetingId: boMatch.callSession.id, roomName: event.room.name },
+                "Skipping room_finished finalization due to transient LiveKit error",
               );
-
-            await cleanupBreakoutsForEndedMeeting(meeting.id).catch((err) =>
-              app.log.error({ err }, "Failed to cleanup breakouts on room_finished"),
-            );
-
-            void dispatchCallEndedWebhooks(updatedMeeting ?? meeting, "room_finished").catch((err) =>
-              app.log.error({ err }, "Failed to dispatch call.ended webhooks on room_finished"),
-            );
-
-            void recordAuditLog({
-              actorName: "LiveKit",
-              actorRole: "system",
-              action: "meeting.ended",
-              targetType: "meeting",
-              targetId: meeting.id,
-              summary: `Комната встречи «${meeting.title}» завершена (room_finished)`,
-              metadata: { roomName: meeting.livekitRoomName },
-            });
+            } else if (boCheck.hadActiveSession && boCheck.closedSession && boCheck.mainRoomEmpty) {
+              await finalizeEndedRoomFromWebhook(boMatch.callSession);
+            }
           }
         }
       }
@@ -2285,7 +2360,46 @@ export async function registerConnectorRoutes(app: FastifyInstance): Promise<voi
         (event.event === "participant_joined" || event.event === "participant_left") &&
         event.room?.name
       ) {
-        void handleBreakoutLivekitParticipantWebhook(event.room.name).catch(() => {});
+        const roomName = event.room.name;
+        const identity = event.participant?.identity;
+        if (identity?.startsWith("user:")) {
+          const rawUserId = identity.slice(5);
+          if (z.string().uuid().safeParse(rawUserId).success) {
+            let callSession: { id: string; status: string } | undefined;
+            const [directSession] = await db
+              .select({ id: callSessions.id, status: callSessions.status })
+              .from(callSessions)
+              .where(eq(callSessions.livekitRoomName, roomName))
+              .limit(1);
+            if (directSession) {
+              callSession = directSession;
+            } else {
+              const [boSession] = await db
+                .select({ id: callSessions.id, status: callSessions.status })
+                .from(breakoutRooms)
+                .innerJoin(
+                  breakoutSessions,
+                  eq(breakoutRooms.breakoutSessionId, breakoutSessions.id),
+                )
+                .innerJoin(callSessions, eq(breakoutSessions.callSessionId, callSessions.id))
+                .where(eq(breakoutRooms.livekitRoomName, roomName))
+                .limit(1);
+              callSession = boSession;
+            }
+
+            if (callSession) {
+              const participantSid = event.participant?.sid;
+              if (event.event === "participant_joined") {
+                if (callSession.status !== "ended") {
+                  markUserInLivekitCall(rawUserId, callSession.id, roomName, participantSid);
+                }
+              } else {
+                unmarkUserInLivekitCall(rawUserId, callSession.id, roomName, participantSid);
+              }
+            }
+          }
+        }
+        void handleBreakoutLivekitParticipantWebhook(roomName).catch(() => {});
       }
 
       return reply.send({ ok: true });

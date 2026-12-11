@@ -5,11 +5,13 @@ import {
   Disc,
   Hand,
   Info,
+  MessageCircle,
   MicOff,
   MonitorUp,
   ShieldAlert,
   UserMinus,
   UserPlus,
+  X,
 } from "lucide-react";
 import { QUICK_CALL_REACTIONS } from "@lsm/shared";
 
@@ -39,13 +41,15 @@ export type CallToastIcon =
   | "ai"
   | "lobby"
   | "clown"
-  | "mute";
+  | "mute"
+  | "chat";
 
 export interface CallToastItem {
   id: string;
   message: string;
   tone?: CallToastTone;
   icon?: CallToastIcon;
+  onClick?: () => void;
 }
 
 export function evaluateClownEasterEgg(params: {
@@ -160,6 +164,8 @@ function renderToastIcon(icon: CallToastIcon | undefined, tone: CallToastTone): 
       return <ShieldAlert className={`${iconClass} text-amber-400`} />;
     case "mute":
       return <MicOff className={`${iconClass} text-rose-400`} />;
+    case "chat":
+      return <MessageCircle className={`${iconClass} text-sky-400`} />;
     default:
       return <Info className={`${iconClass} text-sky-400`} />;
   }
@@ -168,26 +174,32 @@ function renderToastIcon(icon: CallToastIcon | undefined, tone: CallToastTone): 
 function getToastToneClasses(tone: CallToastTone): string {
   switch (tone) {
     case "success":
-      return "border-emerald-400/35 bg-zinc-950/85 text-emerald-100";
+      return "border-emerald-400/45 bg-[#12151C]/95 text-emerald-50 shadow-2xl shadow-black/70";
     case "warning":
-      return "border-amber-400/40 bg-zinc-950/85 text-amber-100";
+      return "border-amber-400/50 bg-[#12151C]/95 text-amber-50 shadow-2xl shadow-black/70";
     case "clown":
-      return "border-rose-400/65 bg-gradient-to-r from-rose-950/95 via-amber-950/90 to-fuchsia-950/95 text-amber-100 shadow-[0_0_24px_rgba(244,63,94,0.35)]";
+      return "border-rose-400/70 bg-gradient-to-r from-rose-950/95 via-amber-950/95 to-fuchsia-950/95 text-amber-100 shadow-[0_0_24px_rgba(244,63,94,0.35)]";
     case "info":
     default:
-      return "border-white/15 bg-zinc-950/85 text-zinc-100";
+      return "border-white/20 bg-[#12151C]/95 text-zinc-100 shadow-2xl shadow-black/70";
   }
 }
 
 export interface CallToastStackProps {
   toasts: CallToastItem[];
+  onDismiss?: (id: string) => void;
 }
 
-export function CallToastStack({ toasts }: CallToastStackProps) {
+export function CallToastStack({ toasts, onDismiss }: CallToastStackProps) {
+  if (toasts.length === 0) return null;
+
   return (
     <div
       data-testid="call-toast-stack"
-      className="pointer-events-none absolute right-4 top-4 z-30 flex max-w-xs flex-col gap-2"
+      role="region"
+      aria-live="polite"
+      aria-label="Уведомления звонка"
+      className="lsm-cinema-dark pointer-events-none absolute bottom-4 right-4 z-[45] flex w-80 max-w-[calc(100%-2rem)] flex-col gap-2"
     >
       {toasts.map((toast) => {
         const tone: CallToastTone = toast.tone ?? "info";
@@ -196,10 +208,44 @@ export function CallToastStack({ toasts }: CallToastStackProps) {
             key={toast.id}
             data-testid="call-toast"
             data-tone={tone}
-            className={`animate-lsm-toast-in flex items-center gap-2.5 rounded-xl border px-3 py-2 text-xs font-medium shadow-xl backdrop-blur-md ${getToastToneClasses(tone)}`}
+            role={tone === "warning" ? "alert" : "status"}
+            className={`animate-lsm-toast-in pointer-events-auto flex items-start gap-2 rounded-xl border px-3 py-2.5 text-xs font-medium backdrop-blur-md transition ${getToastToneClasses(tone)} ${
+              toast.onClick ? "hover:border-sky-400/65" : ""
+            }`}
           >
-            {renderToastIcon(toast.icon, tone)}
-            <span className="leading-snug">{toast.message}</span>
+            {toast.onClick ? (
+              <button
+                type="button"
+                onClick={() => {
+                  toast.onClick?.();
+                  onDismiss?.(toast.id);
+                }}
+                className="flex min-w-0 flex-1 items-start gap-2.5 text-left cursor-pointer"
+              >
+                <span className="mt-0.5 shrink-0">{renderToastIcon(toast.icon, tone)}</span>
+                <span className="min-w-0 flex-1 leading-snug break-words">{toast.message}</span>
+              </button>
+            ) : (
+              <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                <span className="mt-0.5 shrink-0">{renderToastIcon(toast.icon, tone)}</span>
+                <span className="min-w-0 flex-1 leading-snug break-words">{toast.message}</span>
+              </div>
+            )}
+            {onDismiss && (
+              <button
+                type="button"
+                data-testid="call-toast-dismiss"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onDismiss(toast.id);
+                }}
+                aria-label="Скрыть уведомление"
+                title="Скрыть"
+                className="shrink-0 rounded-full p-0.5 text-zinc-400 transition hover:bg-white/10 hover:text-white cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
           </div>
         );
       })}

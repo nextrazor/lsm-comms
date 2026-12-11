@@ -1,16 +1,20 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import type { FastifyInstance } from "fastify";
-import type {} from "@fastify/multipart";
-import { eq } from "drizzle-orm";
+import type { MultipartFile } from "@fastify/multipart";
+import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { AttachmentDTO, AttachmentKind } from "@lsm/shared";
 import { db } from "../db/index.js";
-import { attachments, messages } from "../db/schema.js";
+import { attachments, messages, recordings, users } from "../db/schema.js";
 import { getSocketServer } from "../realtime/socket.js";
-import { extractBearerToken, verifyAuthToken } from "../services/auth.js";
+import { extractBearerToken, verifyAuthToken, type AnyAuthToken } from "../services/auth.js";
 import { scheduleLinkPreviewUnfurl } from "../services/link-preview.js";
-import { checkAttachmentUploadQuota, getSystemSettings } from "../services/quotas.js";
+import {
+  checkAttachmentUploadQuota,
+  getGlobalStorageUsage,
+  getSystemSettings,
+} from "../services/quotas.js";
 import {
   deleteObjectFromS3,
   isInlineSafeMimeType,
@@ -41,6 +45,9 @@ interface StagedAttachmentRecord {
   conversationId: string;
   threadRootId: string | null;
   ownerKey: string;
+  uploaderId: string | null;
+  clientIp: string;
+  isGuest: boolean;
   s3Key: string;
   displayFileName: string;
   mimeType: string;
@@ -49,27 +56,342 @@ interface StagedAttachmentRecord {
   createdAtMs: number;
 }
 
+interface PendingStageSlot {
+  ownerKey: string;
+  conversationId: string;
+  clientIp: string;
+  isGuest: boolean;
+  estimatedBytes: number;
+  quotaApproved: boolean;
+  reservedAtMs: number;
+}
+
 const STAGED_ATTACHMENT_TTL_MS = 30 * 60 * 1000;
+const PENDING_STAGE_SLOT_TTL_MS = 5 * 60 * 1000;
+const MAX_STAGED_PER_USER = 20;
+const MAX_GUEST_STAGED_PER_CONVERSATION = 10;
+const MAX_GUEST_STAGED_PER_IP = 10;
+const MAX_GUEST_STAGED_BYTES_PER_CONVERSATION = 50 * 1024 * 1024;
+const MAX_GUEST_STAGED_BYTES_GLOBAL = 200 * 1024 * 1024;
+const GB = 1024 * 1024 * 1024;
 const stagedAttachments = new Map<string, StagedAttachmentRecord>();
+const pendingStageSlots = new Map<string, PendingStageSlot>();
+const claimingStagedIds = new Set<string>();
+
+let uploadQuotaMutexQueue: Promise<void> = Promise.resolve();
+
+async function withUploadQuotaLock<T>(fn: () => Promise<T>): Promise<T> {
+  const prev = uploadQuotaMutexQueue;
+  let release!: () => void;
+  uploadQuotaMutexQueue = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+  }
+}
+
+class MultipartCapError extends Error {
+  code: "LSM_FILE_TOO_LARGE" | "LSM_TOTAL_TOO_LARGE";
+  constructor(code: "LSM_FILE_TOO_LARGE" | "LSM_TOTAL_TOO_LARGE", message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
+class UploadQuotaError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function readPartWithByteCap(
+  part: MultipartFile,
+  maxFileBytes: number,
+  maxRemainingTotalBytes: number,
+): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let totalRead = 0;
+
+  for await (const chunk of part.file) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    if (totalRead + buf.length > maxFileBytes) {
+      part.file.destroy();
+      throw new MultipartCapError("LSM_FILE_TOO_LARGE", "File size exceeds per-file limit");
+    }
+    if (totalRead + buf.length > maxRemainingTotalBytes) {
+      part.file.destroy();
+      throw new MultipartCapError("LSM_TOTAL_TOO_LARGE", "Total upload size exceeds limit");
+    }
+    chunks.push(buf);
+    totalRead += buf.length;
+  }
+
+  if (part.file.truncated) {
+    throw new MultipartCapError("LSM_FILE_TOO_LARGE", "File size exceeds per-file limit");
+  }
+
+  return Buffer.concat(chunks, totalRead);
+}
+
+function pruneExpiredStagedAttachments(now = Date.now()): void {
+  const expired: StagedAttachmentRecord[] = [];
+  for (const [id, rec] of stagedAttachments.entries()) {
+    if (now - rec.createdAtMs > STAGED_ATTACHMENT_TTL_MS) {
+      stagedAttachments.delete(id);
+      expired.push(rec);
+    }
+  }
+  for (const [slotId, slot] of pendingStageSlots.entries()) {
+    if (now - slot.reservedAtMs > PENDING_STAGE_SLOT_TTL_MS) {
+      pendingStageSlots.delete(slotId);
+    }
+  }
+  if (expired.length > 0) {
+    void Promise.allSettled(expired.map((rec) => deleteObjectFromS3(rec.s3Key)));
+  }
+}
 
 let stagedCleanupTimerStarted = false;
 function ensureStagedCleanupTimer(): void {
   if (stagedCleanupTimerStarted) return;
   stagedCleanupTimerStarted = true;
   const timer = setInterval(() => {
-    const now = Date.now();
-    const expired: StagedAttachmentRecord[] = [];
-    for (const [id, rec] of stagedAttachments.entries()) {
-      if (now - rec.createdAtMs > STAGED_ATTACHMENT_TTL_MS) {
-        stagedAttachments.delete(id);
-        expired.push(rec);
-      }
-    }
-    if (expired.length > 0) {
-      void Promise.allSettled(expired.map((rec) => deleteObjectFromS3(rec.s3Key)));
-    }
+    pruneExpiredStagedAttachments();
   }, 5 * 60 * 1000);
   timer.unref();
+}
+
+function getStagedQuotaStats(params: {
+  ownerKey: string;
+  conversationId?: string;
+  clientIp?: string;
+  excludeIds?: Set<string>;
+  excludePendingSlotId?: string;
+}): {
+  ownerCount: number;
+  ownerFileSizes: number[];
+  nonGuestOtherStagedBytes: number;
+  guestConvCount: number;
+  guestIpCount: number;
+  guestConvBytes: number;
+  guestGlobalBytes: number;
+} {
+  pruneExpiredStagedAttachments();
+  let ownerCount = 0;
+  const ownerFileSizes: number[] = [];
+  let nonGuestOtherStagedBytes = 0;
+  let guestConvCount = 0;
+  let guestIpCount = 0;
+  let guestConvBytes = 0;
+  let guestGlobalBytes = 0;
+
+  for (const rec of stagedAttachments.values()) {
+    if (params.excludeIds?.has(rec.id)) continue;
+    if (rec.ownerKey === params.ownerKey) {
+      ownerCount++;
+      ownerFileSizes.push(rec.sizeBytes);
+    } else if (!rec.isGuest) {
+      nonGuestOtherStagedBytes += rec.sizeBytes;
+    }
+
+    if (rec.isGuest) {
+      guestGlobalBytes += rec.sizeBytes;
+      if (params.conversationId && rec.conversationId === params.conversationId) {
+        guestConvCount++;
+        guestConvBytes += rec.sizeBytes;
+      }
+      if (params.clientIp && rec.clientIp === params.clientIp) {
+        guestIpCount++;
+      }
+    }
+  }
+
+  for (const [slotId, slot] of pendingStageSlots.entries()) {
+    if (params.excludePendingSlotId && slotId === params.excludePendingSlotId) continue;
+    if (slot.ownerKey === params.ownerKey) {
+      ownerCount++;
+      if (slot.quotaApproved && slot.estimatedBytes > 0) {
+        ownerFileSizes.push(slot.estimatedBytes);
+      }
+    } else if (!slot.isGuest && slot.quotaApproved && slot.estimatedBytes > 0) {
+      nonGuestOtherStagedBytes += slot.estimatedBytes;
+    }
+
+    if (slot.isGuest) {
+      if (slot.quotaApproved && slot.estimatedBytes > 0) {
+        guestGlobalBytes += slot.estimatedBytes;
+      }
+      if (params.conversationId && slot.conversationId === params.conversationId) {
+        guestConvCount++;
+        if (slot.quotaApproved && slot.estimatedBytes > 0) {
+          guestConvBytes += slot.estimatedBytes;
+        }
+      }
+      if (params.clientIp && slot.clientIp === params.clientIp) {
+        guestIpCount++;
+      }
+    }
+  }
+
+  return {
+    ownerCount,
+    ownerFileSizes,
+    nonGuestOtherStagedBytes,
+    guestConvCount,
+    guestIpCount,
+    guestConvBytes,
+    guestGlobalBytes,
+  };
+}
+
+async function checkUploadQuotaIncludingStaged(params: {
+  auth: Exclude<AnyAuthToken, { kind: "connector" }>;
+  newFileSizes: number[];
+  conversationId?: string;
+  clientIp?: string;
+  excludeStagedIds?: Set<string>;
+  excludePendingSlotId?: string;
+}) {
+  const ownerKey = getStagedOwnerKey(params.auth);
+  const stats = getStagedQuotaStats({
+    ownerKey,
+    conversationId: params.conversationId,
+    clientIp: params.clientIp,
+    excludeIds: params.excludeStagedIds,
+    excludePendingSlotId: params.excludePendingSlotId,
+  });
+
+  const isGuest = params.auth.kind === "guest";
+  const quotaCheck = await checkAttachmentUploadQuota({
+    userId: params.auth.kind === "user" ? params.auth.sub : null,
+    fileSizes: isGuest ? params.newFileSizes : [...params.newFileSizes, ...stats.ownerFileSizes],
+  });
+  if (!quotaCheck.ok) {
+    return quotaCheck;
+  }
+
+  if (!isGuest) {
+    const ownerStagedBytes = stats.ownerFileSizes.reduce((acc, s) => acc + s, 0);
+    const totalNonGuestStagedBytes = ownerStagedBytes + stats.nonGuestOtherStagedBytes;
+    if (stats.nonGuestOtherStagedBytes > 0) {
+      const globalUsage = await getGlobalStorageUsage();
+      const newBatchBytes = params.newFileSizes.reduce((acc, s) => acc + s, 0);
+      const globalLimitBytes = quotaCheck.settings.globalStorageQuotaGb * GB;
+      if (globalUsage.totalBytes + newBatchBytes + totalNonGuestStagedBytes > globalLimitBytes) {
+        return {
+          ok: false as const,
+          status: 413,
+          error: `Превышена общая квота хранилища платформы (${quotaCheck.settings.globalStorageQuotaGb} ГБ). Обратитесь к администратору.`,
+        };
+      }
+    }
+  }
+
+  return quotaCheck;
+}
+
+async function verifyUploadQuotaInTx(
+  tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+  params: {
+    userId: string | null;
+    batchBytes: number;
+  },
+): Promise<void> {
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(71829301)`);
+  const settings = await getSystemSettings();
+  const globalLimitBytes = settings.globalStorageQuotaGb * GB;
+
+  const [[attRow], [recRow]] = await Promise.all([
+    tx
+      .select({
+        total: sql<number>`coalesce(sum(${attachments.sizeBytes}), 0)::double precision`,
+      })
+      .from(attachments),
+    tx
+      .select({
+        total: sql<number>`coalesce(sum(${recordings.sizeBytes}), 0)::double precision`,
+      })
+      .from(recordings),
+  ]);
+
+  const dbGlobalBytes =
+    Math.max(0, Math.round(Number(attRow?.total ?? 0))) +
+    Math.max(0, Math.round(Number(recRow?.total ?? 0)));
+
+  if (dbGlobalBytes + params.batchBytes > globalLimitBytes) {
+    throw new UploadQuotaError(
+      413,
+      `Превышена общая квота хранилища платформы (${settings.globalStorageQuotaGb} ГБ). Обратитесь к администратору.`,
+    );
+  }
+
+  if (params.userId) {
+    const [[userRow], [userAttRow], [userRecRow]] = await Promise.all([
+      tx
+        .select({ storageQuotaMb: users.storageQuotaMb })
+        .from(users)
+        .where(eq(users.id, params.userId))
+        .limit(1),
+      tx
+        .select({
+          total: sql<number>`coalesce(sum(${attachments.sizeBytes}), 0)::double precision`,
+        })
+        .from(attachments)
+        .innerJoin(messages, eq(attachments.messageId, messages.id))
+        .where(eq(messages.senderId, params.userId)),
+      tx
+        .select({
+          total: sql<number>`coalesce(sum(${recordings.sizeBytes}), 0)::double precision`,
+        })
+        .from(recordings)
+        .where(eq(recordings.startedById, params.userId)),
+    ]);
+
+    const quotaMb = userRow?.storageQuotaMb ?? settings.defaultUserStorageQuotaMb;
+    const quotaBytes = quotaMb * 1024 * 1024;
+    const userTotalBytes =
+      Math.max(0, Math.round(Number(userAttRow?.total ?? 0))) +
+      Math.max(0, Math.round(Number(userRecRow?.total ?? 0)));
+
+    if (userTotalBytes + params.batchBytes > quotaBytes) {
+      throw new UploadQuotaError(
+        413,
+        `Превышена ваша квота хранилища (${quotaMb} МБ). Удалите старые файлы или обратитесь к администратору.`,
+      );
+    }
+  }
+}
+
+async function assertCanUploadAnyAttachment(
+  auth: AnyAuthToken,
+  conversationId: string,
+  explicitThreadRootId: string | null,
+): Promise<{ ok: true; canPostWithoutThread: boolean } | { ok: false; status: 403 | 404; error: string }> {
+  if (explicitThreadRootId) {
+    const commentAccess = await assertConversationAccess(auth, conversationId, "comment");
+    if (!commentAccess.ok) {
+      return commentAccess;
+    }
+    return { ok: true, canPostWithoutThread: false };
+  }
+
+  const postAccess = await assertConversationAccess(auth, conversationId, "post");
+  if (postAccess.ok) {
+    return { ok: true, canPostWithoutThread: true };
+  }
+
+  const commentAccess = await assertConversationAccess(auth, conversationId, "comment");
+  if (commentAccess.ok) {
+    return { ok: true, canPostWithoutThread: false };
+  }
+
+  return postAccess;
 }
 
 function getStagedOwnerKey(auth: { kind: string; sub?: string; displayName: string }): string {
@@ -145,7 +467,7 @@ function isFileTooLargeError(err: unknown): boolean {
 export async function registerAttachmentRoutes(app: FastifyInstance): Promise<void> {
   ensureStagedCleanupTimer();
 
-  app.post<{ Params: { id: string } }>(
+  app.post<{ Params: { id: string }; Querystring: { threadRootId?: string } }>(
     "/api/v1/conversations/:id/attachments",
     async (request, reply) => {
       const token = extractBearerToken(request.headers.authorization);
@@ -157,9 +479,14 @@ export async function registerAttachmentRoutes(app: FastifyInstance): Promise<vo
         return reply.code(403).send({ error: "Forbidden" });
       }
 
-      const readAccess = await assertConversationAccess(auth, request.params.id, "read");
-      if (!readAccess.ok) {
-        return reply.code(readAccess.status).send({ error: readAccess.error });
+      const queryThreadRootId = request.query?.threadRootId?.trim() || null;
+      const preUploadAccess = await assertCanUploadAnyAttachment(
+        auth,
+        request.params.id,
+        queryThreadRootId,
+      );
+      if (!preUploadAccess.ok) {
+        return reply.code(preUploadAccess.status).send({ error: preUploadAccess.error });
       }
 
       if (!request.isMultipart()) {
@@ -176,6 +503,7 @@ export async function registerAttachmentRoutes(app: FastifyInstance): Promise<vo
       let durationSecRaw: string | undefined;
       let waveformRaw: string | undefined;
       const uploadedFiles: Array<{ buffer: Buffer; filename: string; mimetype: string }> = [];
+      let totalReadBytes = 0;
 
       try {
         for await (const part of request.parts({
@@ -201,7 +529,13 @@ export async function registerAttachmentRoutes(app: FastifyInstance): Promise<vo
             }
           } else if (part.type === "file") {
             if (uploadedFiles.length < 10) {
-              const buffer = await part.toBuffer();
+              const remainingTotalBytes = Math.max(0, maxAttachmentBytes * 2 - totalReadBytes);
+              const buffer = await readPartWithByteCap(
+                part,
+                maxAttachmentBytes,
+                remainingTotalBytes,
+              );
+              totalReadBytes += buffer.length;
               uploadedFiles.push({
                 buffer,
                 filename: part.filename || "file",
@@ -213,6 +547,14 @@ export async function registerAttachmentRoutes(app: FastifyInstance): Promise<vo
           }
         }
       } catch (err) {
+        if (err instanceof MultipartCapError) {
+          return reply.code(413).send({
+            error:
+              err.code === "LSM_TOTAL_TOO_LARGE"
+                ? `Суммарный размер файлов в одном сообщении превышает ${settings.maxAttachmentMb * 2} МБ`
+                : `Размер файла превышает допустимый лимит (${settings.maxAttachmentMb} МБ)`,
+          });
+        }
         if (isFileTooLargeError(err)) {
           return reply.code(413).send({
             error: `Размер файла превышает допустимый лимит (${settings.maxAttachmentMb} МБ)`,
@@ -221,7 +563,7 @@ export async function registerAttachmentRoutes(app: FastifyInstance): Promise<vo
         throw err;
       }
 
-      const threadRootIdInput = threadRootIdRaw?.trim() || null;
+      const threadRootIdInput = threadRootIdRaw?.trim() || queryThreadRootId || null;
       const writeAccess = await assertConversationAccess(
         auth,
         request.params.id,
@@ -237,13 +579,6 @@ export async function registerAttachmentRoutes(app: FastifyInstance): Promise<vo
       if (caption && caption.length > 8000) {
         return reply.code(400).send({ error: "Подпись не может превышать 8000 символов" });
       }
-      const quotaCheck = await checkAttachmentUploadQuota({
-        userId: auth.kind === "user" ? auth.sub : null,
-        fileSizes: uploadedFiles.map((f) => f.buffer.length),
-      });
-      if (!quotaCheck.ok) {
-        return reply.code(quotaCheck.status).send({ error: quotaCheck.error });
-      }
       let totalBytes = 0;
       for (const file of uploadedFiles) {
         if (file.buffer.length > maxAttachmentBytes) {
@@ -257,6 +592,18 @@ export async function registerAttachmentRoutes(app: FastifyInstance): Promise<vo
         return reply.code(413).send({
           error: `Суммарный размер файлов в одном сообщении превышает ${settings.maxAttachmentMb * 2} МБ`,
         });
+      }
+
+      const quotaCheck = await withUploadQuotaLock(() =>
+        checkUploadQuotaIncludingStaged({
+          auth,
+          newFileSizes: uploadedFiles.map((f) => f.buffer.length),
+          conversationId: request.params.id,
+          clientIp: request.ip,
+        }),
+      );
+      if (!quotaCheck.ok) {
+        return reply.code(quotaCheck.status).send({ error: quotaCheck.error });
       }
 
       const parentRefs = await validateMessageParentReferences({
@@ -318,6 +665,11 @@ export async function registerAttachmentRoutes(app: FastifyInstance): Promise<vo
         const senderRole = auth.kind === "user" ? auth.role : "guest";
 
         const txResult = await db.transaction(async (tx) => {
+          await verifyUploadQuotaInTx(tx, {
+            userId: senderId,
+            batchBytes: totalBytes,
+          });
+
           const [msg] = await tx
             .insert(messages)
             .values({
@@ -357,6 +709,9 @@ export async function registerAttachmentRoutes(app: FastifyInstance): Promise<vo
       } catch (err) {
         if (uploadedS3Keys.length > 0) {
           await Promise.allSettled(uploadedS3Keys.map((key) => deleteObjectFromS3(key)));
+        }
+        if (err instanceof UploadQuotaError) {
+          return reply.code(err.status).send({ error: err.message });
         }
         throw err;
       }
@@ -410,143 +765,262 @@ export async function registerAttachmentRoutes(app: FastifyInstance): Promise<vo
         return reply.code(403).send({ error: "Forbidden" });
       }
 
-      const readAccess = await assertConversationAccess(auth, request.params.id, "read");
-      if (!readAccess.ok) {
-        return reply.code(readAccess.status).send({ error: readAccess.error });
-      }
-
-      const queryThreadRootId = request.query.threadRootId?.trim() || null;
-      if (queryThreadRootId) {
-        const commentAccess = await assertConversationAccess(auth, request.params.id, "comment");
-        if (!commentAccess.ok) {
-          return reply.code(commentAccess.status).send({ error: commentAccess.error });
-        }
-      }
-
       if (!request.isMultipart()) {
         return reply.code(400).send({ error: "Ожидается multipart/form-data запрос" });
       }
 
-      const settings = await getSystemSettings();
-      const maxAttachmentBytes = Math.max(1, settings.maxAttachmentMb) * 1024 * 1024;
+      const ownerKey = getStagedOwnerKey(auth);
+      const isGuest = auth.kind === "guest";
+      const clientIp = request.ip;
+      const preStats = getStagedQuotaStats({
+        ownerKey,
+        conversationId: request.params.id,
+        clientIp,
+      });
 
-      let fieldThreadRootId: string | undefined;
-      let uploadedFile: { buffer: Buffer; filename: string; mimetype: string } | null = null;
+      if (preStats.ownerCount >= MAX_STAGED_PER_USER) {
+        return reply.code(429).send({
+          error: `Слишком много подготовленных файлов (максимум ${MAX_STAGED_PER_USER}). Отправьте или отмените предыдущие.`,
+        });
+      }
+      if (isGuest) {
+        if (preStats.guestConvCount >= MAX_GUEST_STAGED_PER_CONVERSATION) {
+          return reply.code(429).send({
+            error: `Слишком много подготовленных файлов в чате (максимум ${MAX_GUEST_STAGED_PER_CONVERSATION}). Отправьте или отмените предыдущие.`,
+          });
+        }
+        if (preStats.guestIpCount >= MAX_GUEST_STAGED_PER_IP) {
+          return reply.code(429).send({
+            error: `Превышен лимит подготовленных файлов для вашего IP (максимум ${MAX_GUEST_STAGED_PER_IP}).`,
+          });
+        }
+        if (preStats.guestConvBytes >= MAX_GUEST_STAGED_BYTES_PER_CONVERSATION) {
+          return reply.code(413).send({
+            error: "Превышен лимит временного хранилища гостей в этом чате (50 МБ).",
+          });
+        }
+        if (preStats.guestGlobalBytes >= MAX_GUEST_STAGED_BYTES_GLOBAL) {
+          return reply.code(413).send({
+            error: "Превышен общий лимит временного хранилища для гостей (200 МБ).",
+          });
+        }
+      }
+
+      const pendingSlotId = randomUUID();
+      const pendingSlot: PendingStageSlot = {
+        ownerKey,
+        conversationId: request.params.id,
+        clientIp,
+        isGuest,
+        estimatedBytes: 0,
+        quotaApproved: false,
+        reservedAtMs: Date.now(),
+      };
+      pendingStageSlots.set(pendingSlotId, pendingSlot);
+
       try {
-        for await (const part of request.parts({
-          limits: {
-            fileSize: maxAttachmentBytes,
-            files: 1,
-          },
-        })) {
-          if (part.type === "field") {
-            const value = typeof part.value === "string" ? part.value : String(part.value ?? "");
-            if (part.fieldname === "threadRootId") {
-              fieldThreadRootId = value;
-            }
-          } else if (part.type === "file") {
-            if (!uploadedFile) {
-              const buffer = await part.toBuffer();
-              uploadedFile = {
-                buffer,
-                filename: part.filename || "file",
-                mimetype: part.mimetype || "application/octet-stream",
-              };
-            } else {
-              part.file.resume();
+        const queryThreadRootId = request.query.threadRootId?.trim() || null;
+        const preUploadAccess = await assertCanUploadAnyAttachment(
+          auth,
+          request.params.id,
+          queryThreadRootId,
+        );
+        if (!preUploadAccess.ok) {
+          return reply.code(preUploadAccess.status).send({ error: preUploadAccess.error });
+        }
+
+        const settings = await getSystemSettings();
+        const maxAttachmentBytes = Math.max(1, settings.maxAttachmentMb) * 1024 * 1024;
+
+        let fieldThreadRootId: string | undefined;
+        let uploadedFile: { buffer: Buffer; filename: string; mimetype: string } | null = null;
+        try {
+          for await (const part of request.parts({
+            limits: {
+              fileSize: maxAttachmentBytes,
+              files: 1,
+            },
+          })) {
+            if (part.type === "field") {
+              const value = typeof part.value === "string" ? part.value : String(part.value ?? "");
+              if (part.fieldname === "threadRootId") {
+                fieldThreadRootId = value;
+              }
+            } else if (part.type === "file") {
+              if (!uploadedFile) {
+                const buffer = await readPartWithByteCap(
+                  part,
+                  maxAttachmentBytes,
+                  maxAttachmentBytes,
+                );
+                uploadedFile = {
+                  buffer,
+                  filename: part.filename || "file",
+                  mimetype: part.mimetype || "application/octet-stream",
+                };
+              } else {
+                part.file.resume();
+              }
             }
           }
+        } catch (err) {
+          if (request.raw.aborted || (request.raw.destroyed && !request.raw.complete)) {
+            return reply.code(499).send({ error: "Загрузка файла отменена" });
+          }
+          if (err instanceof MultipartCapError || isFileTooLargeError(err)) {
+            return reply.code(413).send({
+              error: `Размер файла превышает допустимый лимит (${settings.maxAttachmentMb} МБ)`,
+            });
+          }
+          throw err;
         }
-      } catch (err) {
-        if (request.raw.aborted || (request.raw.destroyed && !request.raw.complete)) {
-          return reply.code(499).send({ error: "Загрузка файла отменена" });
+
+        const resolvedThreadRootId = fieldThreadRootId?.trim() || queryThreadRootId || null;
+        const writeAccess = await assertConversationAccess(
+          auth,
+          request.params.id,
+          resolvedThreadRootId ? "comment" : "post",
+        );
+        if (!writeAccess.ok) {
+          return reply.code(writeAccess.status).send({ error: writeAccess.error });
         }
-        if (isFileTooLargeError(err)) {
+
+        if (resolvedThreadRootId) {
+          const parentRefs = await validateMessageParentReferences({
+            conversationId: request.params.id,
+            threadRootId: resolvedThreadRootId,
+          });
+          if (!parentRefs.ok) {
+            return reply.code(parentRefs.status).send({ error: parentRefs.error });
+          }
+        }
+
+        if (!uploadedFile) {
+          return reply.code(400).send({ error: "Файл не передан" });
+        }
+        if (uploadedFile.buffer.length > maxAttachmentBytes) {
           return reply.code(413).send({
             error: `Размер файла превышает допустимый лимит (${settings.maxAttachmentMb} МБ)`,
           });
         }
-        throw err;
-      }
 
-      const resolvedThreadRootId = fieldThreadRootId?.trim() || queryThreadRootId || null;
-      const writeAccess = await assertConversationAccess(
-        auth,
-        request.params.id,
-        resolvedThreadRootId ? "comment" : "post",
-      );
-      if (!writeAccess.ok) {
-        return reply.code(writeAccess.status).send({ error: writeAccess.error });
-      }
+        const byteLength = uploadedFile.buffer.length;
+        pendingSlot.estimatedBytes = byteLength;
 
-      if (resolvedThreadRootId) {
-        const parentRefs = await validateMessageParentReferences({
+        const checkGuestAndUploadQuota = async (): Promise<
+          { ok: true } | { ok: false; status: number; error: string }
+        > => {
+          if (isGuest) {
+            const guestStats = getStagedQuotaStats({
+              ownerKey,
+              conversationId: request.params.id,
+              clientIp,
+              excludePendingSlotId: pendingSlotId,
+            });
+            if (guestStats.guestConvBytes + byteLength > MAX_GUEST_STAGED_BYTES_PER_CONVERSATION) {
+              return {
+                ok: false,
+                status: 413,
+                error: "Превышен лимит временного хранилища гостей в этом чате (50 МБ).",
+              };
+            }
+            if (guestStats.guestGlobalBytes + byteLength > MAX_GUEST_STAGED_BYTES_GLOBAL) {
+              return {
+                ok: false,
+                status: 413,
+                error: "Превышен общий лимит временного хранилища для гостей (200 МБ).",
+              };
+            }
+          }
+
+          const quotaCheck = await checkUploadQuotaIncludingStaged({
+            auth,
+            newFileSizes: [byteLength],
+            conversationId: request.params.id,
+            clientIp,
+            excludePendingSlotId: pendingSlotId,
+          });
+          if (!quotaCheck.ok) {
+            return { ok: false, status: quotaCheck.status, error: quotaCheck.error };
+          }
+          return { ok: true };
+        };
+
+        const preS3Quota = await withUploadQuotaLock(async () => {
+          const res = await checkGuestAndUploadQuota();
+          if (res.ok) {
+            pendingSlot.quotaApproved = true;
+            pendingSlot.reservedAtMs = Date.now();
+          }
+          return res;
+        });
+        if (!preS3Quota.ok) {
+          return reply.code(preS3Quota.status).send({ error: preS3Quota.error });
+        }
+
+        const displayFileName = sanitizeDisplayFileName(uploadedFile.filename);
+        const safeName = sanitizeS3FileName(displayFileName);
+        const mimeType = uploadedFile.mimetype || "application/octet-stream";
+        const kind = detectAttachmentKind(mimeType, false);
+        const s3Key = `attachments/${request.params.id}/${randomUUID()}-${safeName}`;
+
+        await uploadObjectToS3({
+          key: s3Key,
+          body: uploadedFile.buffer,
+          contentType: mimeType,
+        });
+
+        if (request.raw.aborted || (request.raw.destroyed && !request.raw.complete)) {
+          void deleteObjectFromS3(s3Key).catch(() => {});
+          return reply.code(499).send({ error: "Загрузка файла отменена" });
+        }
+
+        const stagedId = randomUUID();
+        const record: StagedAttachmentRecord = {
+          id: stagedId,
           conversationId: request.params.id,
           threadRootId: resolvedThreadRootId,
+          ownerKey,
+          uploaderId: auth.kind === "user" ? auth.sub : null,
+          clientIp,
+          isGuest,
+          s3Key,
+          displayFileName,
+          mimeType,
+          sizeBytes: byteLength,
+          kind,
+          createdAtMs: Date.now(),
+        };
+
+        const commitStageResult = await withUploadQuotaLock(async () => {
+          if (!pendingStageSlots.has(pendingSlotId)) {
+            const recheck = await checkGuestAndUploadQuota();
+            if (!recheck.ok) {
+              return recheck;
+            }
+          }
+          pendingStageSlots.delete(pendingSlotId);
+          stagedAttachments.set(stagedId, record);
+          return { ok: true as const };
         });
-        if (!parentRefs.ok) {
-          return reply.code(parentRefs.status).send({ error: parentRefs.error });
+
+        if (!commitStageResult.ok) {
+          void deleteObjectFromS3(s3Key).catch(() => {});
+          return reply.code(commitStageResult.status).send({ error: commitStageResult.error });
         }
-      }
 
-      if (!uploadedFile) {
-        return reply.code(400).send({ error: "Файл не передан" });
-      }
-      if (uploadedFile.buffer.length > maxAttachmentBytes) {
-        return reply.code(413).send({
-          error: `Размер файла превышает допустимый лимит (${settings.maxAttachmentMb} МБ)`,
+        return reply.code(201).send({
+          staged: {
+            id: record.id,
+            fileName: record.displayFileName,
+            mimeType: record.mimeType,
+            sizeBytes: record.sizeBytes,
+            kind: record.kind,
+          },
         });
+      } finally {
+        pendingStageSlots.delete(pendingSlotId);
       }
-
-      const quotaCheck = await checkAttachmentUploadQuota({
-        userId: auth.kind === "user" ? auth.sub : null,
-        fileSizes: [uploadedFile.buffer.length],
-      });
-      if (!quotaCheck.ok) {
-        return reply.code(quotaCheck.status).send({ error: quotaCheck.error });
-      }
-
-      const displayFileName = sanitizeDisplayFileName(uploadedFile.filename);
-      const safeName = sanitizeS3FileName(displayFileName);
-      const mimeType = uploadedFile.mimetype || "application/octet-stream";
-      const kind = detectAttachmentKind(mimeType, false);
-      const s3Key = `attachments/${request.params.id}/${randomUUID()}-${safeName}`;
-
-      await uploadObjectToS3({
-        key: s3Key,
-        body: uploadedFile.buffer,
-        contentType: mimeType,
-      });
-
-      if (request.raw.aborted || (request.raw.destroyed && !request.raw.complete)) {
-        void deleteObjectFromS3(s3Key).catch(() => {});
-        return reply.code(499).send({ error: "Загрузка файла отменена" });
-      }
-
-      const stagedId = randomUUID();
-      const record: StagedAttachmentRecord = {
-        id: stagedId,
-        conversationId: request.params.id,
-        threadRootId: resolvedThreadRootId,
-        ownerKey: getStagedOwnerKey(auth),
-        s3Key,
-        displayFileName,
-        mimeType,
-        sizeBytes: uploadedFile.buffer.length,
-        kind,
-        createdAtMs: Date.now(),
-      };
-      stagedAttachments.set(stagedId, record);
-
-      return reply.code(201).send({
-        staged: {
-          id: record.id,
-          fileName: record.displayFileName,
-          mimeType: record.mimeType,
-          sizeBytes: record.sizeBytes,
-          kind: record.kind,
-        },
-      });
     },
   );
 
@@ -568,22 +1042,24 @@ export async function registerAttachmentRoutes(app: FastifyInstance): Promise<vo
         return reply.code(readAccess.status).send({ error: readAccess.error });
       }
 
+      if (claimingStagedIds.has(request.params.stagedId)) {
+        return reply.code(409).send({ error: "Файлы уже отправляются, подождите" });
+      }
+
       const rec = stagedAttachments.get(request.params.stagedId);
-      if (
-        !rec ||
-        rec.conversationId !== request.params.id ||
-        rec.ownerKey !== getStagedOwnerKey(auth)
-      ) {
+      if (!rec || rec.conversationId !== request.params.id) {
         return reply.send({ ok: true, deleted: false });
       }
 
-      const writeAccess = await assertConversationAccess(
-        auth,
-        request.params.id,
-        rec.threadRootId ? "comment" : "post",
-      );
-      if (!writeAccess.ok) {
-        return reply.code(writeAccess.status).send({ error: writeAccess.error });
+      const isUploader =
+        auth.kind === "user"
+          ? rec.uploaderId === auth.sub
+          : rec.ownerKey === getStagedOwnerKey(auth);
+      if (!isUploader) {
+        const modAccess = await assertConversationAccess(auth, request.params.id, "moderate");
+        if (!modAccess.ok) {
+          return reply.code(modAccess.status).send({ error: modAccess.error });
+        }
       }
 
       stagedAttachments.delete(rec.id);
@@ -615,155 +1091,189 @@ export async function registerAttachmentRoutes(app: FastifyInstance): Promise<vo
         return reply.code(400).send({ error: "Некорректный список файлов для отправки" });
       }
 
-      const threadRootIdInput = parsed.data.threadRootId ?? null;
-      const writeAccess = await assertConversationAccess(
-        auth,
-        request.params.id,
-        threadRootIdInput ? "comment" : "post",
-      );
-      if (!writeAccess.ok) {
-        return reply.code(writeAccess.status).send({ error: writeAccess.error });
+      const uniqueIds = Array.from(new Set(parsed.data.stagedIds));
+      if (uniqueIds.some((id) => claimingStagedIds.has(id))) {
+        return reply.code(409).send({ error: "Файлы уже отправляются, подождите" });
+      }
+      for (const id of uniqueIds) {
+        claimingStagedIds.add(id);
       }
 
-      const uniqueIds = Array.from(new Set(parsed.data.stagedIds));
-      const ownerKey = getStagedOwnerKey(auth);
-      const now = Date.now();
-      const records: StagedAttachmentRecord[] = [];
-      for (const stagedId of uniqueIds) {
-        const rec = stagedAttachments.get(stagedId);
-        if (
-          !rec ||
-          rec.conversationId !== request.params.id ||
-          rec.ownerKey !== ownerKey ||
-          now - rec.createdAtMs > STAGED_ATTACHMENT_TTL_MS
-        ) {
-          return reply.code(404).send({
-            error: "Один из загруженных файлов устарел или был отменён",
+      try {
+        const threadRootIdInput = parsed.data.threadRootId ?? null;
+        const writeAccess = await assertConversationAccess(
+          auth,
+          request.params.id,
+          threadRootIdInput ? "comment" : "post",
+        );
+        if (!writeAccess.ok) {
+          return reply.code(writeAccess.status).send({ error: writeAccess.error });
+        }
+
+        const ownerKey = getStagedOwnerKey(auth);
+        const now = Date.now();
+        const records: StagedAttachmentRecord[] = [];
+        for (const stagedId of uniqueIds) {
+          const rec = stagedAttachments.get(stagedId);
+          if (
+            !rec ||
+            rec.conversationId !== request.params.id ||
+            rec.ownerKey !== ownerKey ||
+            now - rec.createdAtMs > STAGED_ATTACHMENT_TTL_MS
+          ) {
+            return reply.code(404).send({
+              error: "Один из загруженных файлов устарел или был отменён",
+            });
+          }
+          if ((rec.threadRootId ?? null) !== (threadRootIdInput ?? null)) {
+            return reply.code(400).send({
+              error: "Вложение было загружено для другого обсуждения или ленты чата",
+            });
+          }
+          records.push(rec);
+        }
+
+        const settings = await getSystemSettings();
+        const maxAttachmentBytes = Math.max(1, settings.maxAttachmentMb) * 1024 * 1024;
+        const totalBytes = records.reduce((acc, rec) => acc + rec.sizeBytes, 0);
+        if (totalBytes > maxAttachmentBytes * 2) {
+          return reply.code(413).send({
+            error: `Суммарный размер файлов в одном сообщении превышает ${settings.maxAttachmentMb * 2} МБ`,
           });
         }
-        records.push(rec);
-      }
 
-      const settings = await getSystemSettings();
-      const maxAttachmentBytes = Math.max(1, settings.maxAttachmentMb) * 1024 * 1024;
-      const totalBytes = records.reduce((acc, rec) => acc + rec.sizeBytes, 0);
-      if (totalBytes > maxAttachmentBytes * 2) {
-        return reply.code(413).send({
-          error: `Суммарный размер файлов в одном сообщении превышает ${settings.maxAttachmentMb * 2} МБ`,
-        });
-      }
+        const quotaCheck = await withUploadQuotaLock(() =>
+          checkUploadQuotaIncludingStaged({
+            auth,
+            newFileSizes: records.map((rec) => rec.sizeBytes),
+            conversationId: request.params.id,
+            clientIp: request.ip,
+            excludeStagedIds: new Set(uniqueIds),
+          }),
+        );
+        if (!quotaCheck.ok) {
+          return reply.code(quotaCheck.status).send({ error: quotaCheck.error });
+        }
 
-      const quotaCheck = await checkAttachmentUploadQuota({
-        userId: auth.kind === "user" ? auth.sub : null,
-        fileSizes: records.map((rec) => rec.sizeBytes),
-      });
-      if (!quotaCheck.ok) {
-        return reply.code(quotaCheck.status).send({ error: quotaCheck.error });
-      }
-
-      const parentRefs = await validateMessageParentReferences({
-        conversationId: request.params.id,
-        threadRootId: threadRootIdInput,
-        replyToId: parsed.data.replyToId ?? null,
-      });
-      if (!parentRefs.ok) {
-        return reply.code(parentRefs.status).send({ error: parentRefs.error });
-      }
-
-      // Claim staged records before inserting so they cannot be committed twice
-      for (const rec of records) {
-        stagedAttachments.delete(rec.id);
-      }
-
-      const caption = parsed.data.caption?.trim() || undefined;
-      const hasMedia = records.some((f) => f.kind === "image" || f.kind === "video");
-      const messageType = hasMedia ? "media" : "file";
-      const fallbackContent =
-        records.length === 1
-          ? records[0]!.displayFileName
-          : `Файлы (${records.length})`;
-
-      const senderId = auth.kind === "user" ? auth.sub : null;
-      const senderName = auth.displayName;
-      const senderRole = auth.kind === "user" ? auth.role : "guest";
-
-      let insertedMessage: typeof messages.$inferSelect;
-      let insertedAttachments: Array<typeof attachments.$inferSelect>;
-      try {
-        const txResult = await db.transaction(async (tx) => {
-          const [msg] = await tx
-            .insert(messages)
-            .values({
-              conversationId: request.params.id,
-              senderId,
-              senderName,
-              senderRole,
-              type: messageType,
-              content: caption || fallbackContent,
-              replyToId: parentRefs.replyToId,
-              threadRootId: parentRefs.threadRootId,
-            })
-            .returning();
-
-          const atts = await tx
-            .insert(attachments)
-            .values(
-              records.map((f) => ({
-                messageId: msg!.id,
-                conversationId: request.params.id,
-                s3Key: f.s3Key,
-                fileName: f.displayFileName,
-                mimeType: f.mimeType,
-                sizeBytes: f.sizeBytes,
-                kind: f.kind,
-                durationSec: null,
-                waveform: null,
-              })),
-            )
-            .returning();
-
-          return { msg: msg!, atts };
-        });
-
-        insertedMessage = txResult.msg;
-        insertedAttachments = txResult.atts;
-      } catch (err) {
-        await Promise.allSettled(records.map((rec) => deleteObjectFromS3(rec.s3Key)));
-        throw err;
-      }
-
-      const [dto] = await hydrateMessages([insertedMessage], senderId);
-      const attachmentDtos: AttachmentDTO[] = insertedAttachments.map((att) => ({
-        id: att.id,
-        messageId: att.messageId,
-        fileName: att.fileName,
-        mimeType: att.mimeType,
-        sizeBytes: att.sizeBytes,
-        kind: att.kind,
-        url: `/api/v1/attachments/${att.id}`,
-        durationSec: att.durationSec,
-        waveform: att.waveform,
-      }));
-
-      getSocketServer()?.to(`conversation:${request.params.id}`).emit("message:new", dto!);
-      if (parentRefs.threadRootId) {
-        void emitThreadSummaryUpdate(request.params.id, parentRefs.threadRootId);
-      } else {
-        void markSenderReadAndNotifyNewMessage(request.params.id, dto!);
-      }
-      if (caption) {
-        scheduleLinkPreviewUnfurl({
-          messageId: insertedMessage.id,
+        const parentRefs = await validateMessageParentReferences({
           conversationId: request.params.id,
-          content: insertedMessage.content,
+          threadRootId: threadRootIdInput,
+          replyToId: parsed.data.replyToId ?? null,
         });
-      }
+        if (!parentRefs.ok) {
+          return reply.code(parentRefs.status).send({ error: parentRefs.error });
+        }
 
-      return reply.code(201).send({
-        message: dto,
-        attachment: attachmentDtos[0],
-        attachments: attachmentDtos,
-      });
+        // Claim staged records before inserting so they cannot be committed twice
+        for (const rec of records) {
+          stagedAttachments.delete(rec.id);
+        }
+
+        const caption = parsed.data.caption?.trim() || undefined;
+        const hasMedia = records.some((f) => f.kind === "image" || f.kind === "video");
+        const messageType = hasMedia ? "media" : "file";
+        const fallbackContent =
+          records.length === 1
+            ? records[0]!.displayFileName
+            : `Файлы (${records.length})`;
+
+        const senderId = auth.kind === "user" ? auth.sub : null;
+        const senderName = auth.displayName;
+        const senderRole = auth.kind === "user" ? auth.role : "guest";
+
+        let insertedMessage: typeof messages.$inferSelect;
+        let insertedAttachments: Array<typeof attachments.$inferSelect>;
+        try {
+          const txResult = await db.transaction(async (tx) => {
+            await verifyUploadQuotaInTx(tx, {
+              userId: senderId,
+              batchBytes: totalBytes,
+            });
+
+            const [msg] = await tx
+              .insert(messages)
+              .values({
+                conversationId: request.params.id,
+                senderId,
+                senderName,
+                senderRole,
+                type: messageType,
+                content: caption || fallbackContent,
+                replyToId: parentRefs.replyToId,
+                threadRootId: parentRefs.threadRootId,
+              })
+              .returning();
+
+            const atts = await tx
+              .insert(attachments)
+              .values(
+                records.map((f) => ({
+                  messageId: msg!.id,
+                  conversationId: request.params.id,
+                  s3Key: f.s3Key,
+                  fileName: f.displayFileName,
+                  mimeType: f.mimeType,
+                  sizeBytes: f.sizeBytes,
+                  kind: f.kind,
+                  durationSec: null,
+                  waveform: null,
+                })),
+              )
+              .returning();
+
+            return { msg: msg!, atts };
+          });
+
+          insertedMessage = txResult.msg;
+          insertedAttachments = txResult.atts;
+        } catch (err) {
+          if (err instanceof UploadQuotaError) {
+            for (const rec of records) {
+              stagedAttachments.set(rec.id, rec);
+            }
+            return reply.code(err.status).send({ error: err.message });
+          }
+          await Promise.allSettled(records.map((rec) => deleteObjectFromS3(rec.s3Key)));
+          throw err;
+        }
+
+        const [dto] = await hydrateMessages([insertedMessage], senderId);
+        const attachmentDtos: AttachmentDTO[] = insertedAttachments.map((att) => ({
+          id: att.id,
+          messageId: att.messageId,
+          fileName: att.fileName,
+          mimeType: att.mimeType,
+          sizeBytes: att.sizeBytes,
+          kind: att.kind,
+          url: `/api/v1/attachments/${att.id}`,
+          durationSec: att.durationSec,
+          waveform: att.waveform,
+        }));
+
+        getSocketServer()?.to(`conversation:${request.params.id}`).emit("message:new", dto!);
+        if (parentRefs.threadRootId) {
+          void emitThreadSummaryUpdate(request.params.id, parentRefs.threadRootId);
+        } else {
+          void markSenderReadAndNotifyNewMessage(request.params.id, dto!);
+        }
+        if (caption) {
+          scheduleLinkPreviewUnfurl({
+            messageId: insertedMessage.id,
+            conversationId: request.params.id,
+            content: insertedMessage.content,
+          });
+        }
+
+        return reply.code(201).send({
+          message: dto,
+          attachment: attachmentDtos[0],
+          attachments: attachmentDtos,
+        });
+      } finally {
+        for (const id of uniqueIds) {
+          claimingStagedIds.delete(id);
+        }
+      }
     },
   );
 

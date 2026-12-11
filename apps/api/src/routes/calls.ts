@@ -18,6 +18,8 @@ import { db } from "../db/index.js";
 import {
   aiAgents,
   aiAgentSessions,
+  breakoutRooms,
+  breakoutSessions,
   callInvites,
   callSessions,
   conversationMembers,
@@ -28,18 +30,37 @@ import {
   users,
 } from "../db/schema.js";
 import { env } from "../env.js";
-import { clearCallPresence, getSocketServer } from "../realtime/socket.js";
+import {
+  clearCallPresence,
+  getSocketServer,
+  hasActiveCallSockets,
+  isUserInActiveCall,
+  type AppSocketServer,
+} from "../realtime/socket.js";
+import { dispatchCallEndedWebhooks } from "../services/ai-connector.js";
 import { extractBearerToken, type UserTokenPayload } from "../services/auth.js";
 import { cleanupBreakoutsForEndedMeeting } from "../services/breakout-rooms.js";
-import { createLivekitParticipantToken } from "../services/livekit.js";
+import {
+  createLivekitParticipantToken,
+  deleteLivekitRoom,
+  listLivekitParticipants,
+  removeLivekitParticipant,
+} from "../services/livekit.js";
 import { getCallModerationRights } from "../services/meeting-security.js";
+import { stopAndFinalizeRecording } from "../services/recording-control.js";
+import { ensureSignedAvatarUrl } from "../services/user-profile.js";
 import {
   sendCallEndedPush,
   sendCallMissedPush,
   startIncomingCallPushPulse,
 } from "../services/web-push.js";
 import { requireUser } from "./auth.js";
-import { buildMeetingSummary, listMeetingParticipantsDto } from "./meetings.js";
+import {
+  buildMeetingSummary,
+  drainPendingNormalBatch,
+  listMeetingParticipantsDto,
+} from "./meetings.js";
+import { createAndEmitUserNotification } from "./notifications.js";
 
 const MISSED_CALL_TIMEOUT_MS = 40_000;
 const uuidSchema = z.string().uuid();
@@ -68,12 +89,12 @@ function invitePulseKey(inviteId: string): string {
   return `invite:${inviteId}`;
 }
 
-function emitToRooms<E extends keyof ServerToClientEvents>(
+function emitToRoomsWithServer<E extends keyof ServerToClientEvents>(
+  io: AppSocketServer | null,
   rooms: string[],
   event: E,
   ...args: Parameters<ServerToClientEvents[E]>
 ): void {
-  const io = getSocketServer();
   if (!io || rooms.length === 0) return;
 
   let broadcaster = io.to(rooms[0]!);
@@ -81,6 +102,69 @@ function emitToRooms<E extends keyof ServerToClientEvents>(
     broadcaster = broadcaster.to(rooms[i]!);
   }
   broadcaster.emit(event, ...args);
+}
+
+function emitToRooms<E extends keyof ServerToClientEvents>(
+  rooms: string[],
+  event: E,
+  ...args: Parameters<ServerToClientEvents[E]>
+): void {
+  emitToRoomsWithServer(getSocketServer(), rooms, event, ...args);
+}
+
+/** Checks whether a meeting or call currently has any active socket or human LiveKit participants. */
+export async function isMeetingCurrentlyLive(
+  meetingId: string,
+  livekitRoomName?: string,
+): Promise<boolean> {
+  if (hasActiveCallSockets(meetingId)) {
+    return true;
+  }
+
+  let roomName = livekitRoomName;
+  if (!roomName) {
+    const [session] = await db
+      .select({ livekitRoomName: callSessions.livekitRoomName })
+      .from(callSessions)
+      .where(eq(callSessions.id, meetingId))
+      .limit(1);
+    roomName = session?.livekitRoomName;
+  }
+
+  if (roomName) {
+    try {
+      const participants = await listLivekitParticipants(roomName);
+      if (participants.some((p) => !p.isAiAgent && !p.identity.startsWith("agent:"))) {
+        return true;
+      }
+    } catch {
+      // ignore transient LiveKit check failures
+    }
+  }
+
+  try {
+    const openBreakouts = await db
+      .select({ livekitRoomName: breakoutRooms.livekitRoomName })
+      .from(breakoutRooms)
+      .innerJoin(breakoutSessions, eq(breakoutRooms.breakoutSessionId, breakoutSessions.id))
+      .where(
+        and(
+          eq(breakoutSessions.callSessionId, meetingId),
+          inArray(breakoutSessions.status, ["open", "closing"]),
+        ),
+      );
+
+    for (const room of openBreakouts) {
+      const participants = await listLivekitParticipants(room.livekitRoomName).catch(() => []);
+      if (participants.some((p) => !p.isAiAgent && !p.identity.startsWith("agent:"))) {
+        return true;
+      }
+    }
+  } catch {
+    // ignore transient breakout lookup errors
+  }
+
+  return false;
 }
 
 function formatCallDuration(createdAt: Date): string {
@@ -222,7 +306,10 @@ async function buildDirectCallSessionSummary(
 
   const byUserId = new Map<string, MeetingParticipantDTO>();
   for (const p of participantDtos) {
-    byUserId.set(p.userId, { ...p });
+    byUserId.set(p.userId, {
+      ...p,
+      avatarUrl: ensureSignedAvatarUrl("user", p.userId, p.avatarUrl),
+    });
   }
   for (const m of convMemberRows) {
     const convCallRole: MeetingParticipantRole =
@@ -237,7 +324,7 @@ async function buildDirectCallSessionSummary(
         userId: m.userId,
         displayName: m.displayName,
         email: m.email,
-        avatarUrl: m.avatarUrl,
+        avatarUrl: ensureSignedAvatarUrl("user", m.userId, m.avatarUrl),
         role: convCallRole,
         rsvpStatus: "accepted",
         tags: Array.isArray(m.tags) ? m.tags : [],
@@ -329,7 +416,7 @@ async function buildParticipantJoinResponse(
     identity,
     name: auth.displayName,
     isExternal,
-    avatarUrl: userAvatarRow?.avatarUrl ?? null,
+    avatarUrl: ensureSignedAvatarUrl("user", auth.sub, userAvatarRow?.avatarUrl),
   });
 
   const meeting = await buildDirectCallSessionSummary(callRow, auth);
@@ -372,6 +459,7 @@ async function handleMissedCallTimeout(
     }
 
     callWithVideoMap.delete(callId);
+    clearCallPresence(callId);
 
     await postCallLogMessage(conversationId, `Пропущенный звонок от ${callerName}`);
 
@@ -383,6 +471,21 @@ async function handleMissedCallTimeout(
     emitToRooms(rooms, "call:ended", { callId, reason: "missed" });
 
     const missedRecipients = memberIds.filter((uid) => uid !== updated.createdById);
+    const io = getSocketServer();
+    for (const recipientId of missedRecipients) {
+      await createAndEmitUserNotification(io, {
+        userId: recipientId,
+        type: "missed_call",
+        title: "Пропущенный звонок",
+        body: `Пропущенный звонок от ${callerName}`,
+        payload: {
+          callId,
+          callerId: updated.createdById,
+          callerName,
+          conversationId,
+        },
+      });
+    }
     void sendCallMissedPush({
       recipientUserIds: missedRecipients,
       callId,
@@ -513,6 +616,22 @@ async function handleMissedInviteTimeout(
       reason: "missed",
     });
 
+    await createAndEmitUserNotification(getSocketServer(), {
+      userId: updated.inviteeId,
+      type: "missed_call",
+      title: "Пропущенный звонок",
+      body:
+        call.kind === "meeting" && call.title?.trim()
+          ? `${inviterName} звал(а) вас на встречу «${call.title.trim()}»`
+          : `Пропущенный звонок от ${inviterName}`,
+      payload: {
+        callId: call.id,
+        callerId: updated.inviterId,
+        callerName: inviterName,
+        conversationId: call.conversationId,
+      },
+    });
+
     void sendCallMissedPush({
       recipientUserIds: [updated.inviteeId],
       callId: call.id,
@@ -527,15 +646,56 @@ async function handleMissedInviteTimeout(
   }
 }
 
-export async function dispatchMeetingCallInvites(input: {
-  call: typeof callSessions.$inferSelect;
+export interface DispatchMeetingCallInvitesInput {
+  io?: AppSocketServer | null;
+  call?: typeof callSessions.$inferSelect;
+  callSessionId?: string;
   inviterId: string;
-  inviterName: string;
-  targetUsers: Array<{ id: string }>;
-  withVideo: boolean;
-}): Promise<CallInviteDTO[]> {
-  const { call, inviterId, inviterName, targetUsers, withVideo } = input;
-  if (targetUsers.length === 0) return [];
+  inviterName?: string;
+  targetUsers?: Array<{ id: string }>;
+  targetUserIds?: string[];
+  withVideo?: boolean;
+  addToMeeting?: boolean;
+}
+
+export async function dispatchMeetingCallInvites(
+  input: DispatchMeetingCallInvitesInput,
+): Promise<CallInviteDTO[]> {
+  let call = input.call;
+  if (!call && input.callSessionId) {
+    const [found] = await db
+      .select()
+      .from(callSessions)
+      .where(eq(callSessions.id, input.callSessionId))
+      .limit(1);
+    call = found;
+  }
+  if (!call || call.status === "ended") {
+    return [];
+  }
+
+  const rawTargetIds = [
+    ...(input.targetUsers ?? []).map((u) => u.id),
+    ...(input.targetUserIds ?? []),
+  ];
+  const uniqueTargetIds = Array.from(
+    new Set(rawTargetIds.filter((uid) => Boolean(uid) && uid !== input.inviterId)),
+  );
+  if (uniqueTargetIds.length === 0) return [];
+
+  const [inviterRow] = await db
+    .select({
+      displayName: users.displayName,
+      avatarUrl: users.avatarUrl,
+    })
+    .from(users)
+    .where(eq(users.id, input.inviterId))
+    .limit(1);
+
+  const inviterName = input.inviterName ?? inviterRow?.displayName ?? "Коллега";
+  const withVideo = input.withVideo ?? callWithVideoMap.get(call.id) ?? true;
+  const shouldAddToMeeting = input.addToMeeting ?? call.kind === "meeting";
+  const io = input.io ?? getSocketServer();
 
   const existingRinging = await db
     .select()
@@ -544,52 +704,46 @@ export async function dispatchMeetingCallInvites(input: {
       and(
         eq(callInvites.callSessionId, call.id),
         eq(callInvites.status, "ringing"),
-        inArray(
-          callInvites.inviteeId,
-          targetUsers.map((u) => u.id),
-        ),
+        inArray(callInvites.inviteeId, uniqueTargetIds),
       ),
     );
   const existingByInvitee = new Map(existingRinging.map((r) => [r.inviteeId, r]));
 
   const existingRows: (typeof callInvites.$inferSelect)[] = [];
-  const newTargets: Array<{ id: string }> = [];
-  const seenTargetIds = new Set<string>();
+  const newTargetIds: string[] = [];
 
-  for (const target of targetUsers) {
-    if (seenTargetIds.has(target.id)) continue;
-    seenTargetIds.add(target.id);
-    const existing = existingByInvitee.get(target.id);
+  for (const targetId of uniqueTargetIds) {
+    const existing = existingByInvitee.get(targetId);
     if (existing) {
       existingRows.push(existing);
     } else {
-      newTargets.push(target);
+      newTargetIds.push(targetId);
     }
   }
 
   let insertedRows: (typeof callInvites.$inferSelect)[] = [];
-  if (newTargets.length > 0) {
+  if (newTargetIds.length > 0) {
     insertedRows = await db
       .insert(callInvites)
       .values(
-        newTargets.map((target) => ({
+        newTargetIds.map((targetId) => ({
           callSessionId: call.id,
-          inviterId,
-          inviteeId: target.id,
+          inviterId: input.inviterId,
+          inviteeId: targetId,
           withVideo,
           status: "ringing" as const,
         })),
       )
       .returning();
 
-    if (call.kind === "meeting") {
+    if (shouldAddToMeeting && call.kind === "meeting") {
       await Promise.all([
         db
           .insert(meetingParticipants)
           .values(
-            newTargets.map((target) => ({
+            newTargetIds.map((targetId) => ({
               callSessionId: call.id,
-              userId: target.id,
+              userId: targetId,
               role: "participant" as const,
               rsvpStatus: "pending" as const,
             })),
@@ -598,47 +752,61 @@ export async function dispatchMeetingCallInvites(input: {
         db
           .insert(conversationMembers)
           .values(
-            newTargets.map((target) => ({
+            newTargetIds.map((targetId) => ({
               conversationId: call.conversationId,
-              userId: target.id,
+              userId: targetId,
               role: "member" as const,
             })),
           )
           .onConflictDoNothing(),
       ]);
-      for (const target of newTargets) {
-        emitToRooms([`user:${target.id}`], "meeting:updated", { meetingId: call.id });
+
+      const updatedParticipants = await listMeetingParticipantsDto(call.id);
+      emitToRoomsWithServer(
+        io,
+        [`meeting:${call.id}`, `conversation:${call.conversationId}`],
+        "meeting:participants_updated",
+        {
+          meetingId: call.id,
+          participants: updatedParticipants,
+        },
+      );
+
+      for (const targetId of newTargetIds) {
+        emitToRoomsWithServer(io, [`user:${targetId}`], "meeting:updated", {
+          meetingId: call.id,
+        });
       }
     }
   }
 
-  const createdRows = [...existingRows, ...insertedRows];
-
-  const dtos = await hydrateCallInvites(createdRows);
+  const allRows = [...existingRows, ...insertedRows];
+  const dtos = await hydrateCallInvites(allRows);
+  const insertedIds = new Set(insertedRows.map((row) => row.id));
   const callTitle = call.title?.trim() || "Созвон";
-  const [inviterAvatarRow] = await db
-    .select({ avatarUrl: users.avatarUrl })
-    .from(users)
-    .where(eq(users.id, inviterId))
-    .limit(1);
+  const callerAvatarUrl = ensureSignedAvatarUrl(
+    "user",
+    input.inviterId,
+    inviterRow?.avatarUrl,
+  );
 
   for (const dto of dtos) {
-    if (existingByInvitee.has(dto.inviteeId)) {
-      continue;
-    }
+    if (!insertedIds.has(dto.id)) continue;
 
+    clearInviteMissedTimer(dto.id);
     emitCallInviteUpdated(call, dto);
 
-    emitToRooms([`user:${dto.inviteeId}`], "call:incoming", {
+    emitToRoomsWithServer(io, [`user:${dto.inviteeId}`], "call:incoming", {
       callId: call.id,
       conversationId: call.conversationId,
       conversationTitle: callTitle,
-      callerId: inviterId,
+      callerId: input.inviterId,
       callerName: inviterName,
-      callerAvatarUrl: inviterAvatarRow?.avatarUrl ?? null,
+      callerAvatarUrl,
       withVideo: dto.withVideo,
       callKind: call.kind,
       inviteId: dto.id,
+      isCallWaiting: isUserInActiveCall(dto.inviteeId),
     });
 
     startIncomingCallPushPulse({
@@ -851,23 +1019,26 @@ export async function registerCallRoutes(app: FastifyInstance): Promise<void> {
 
       const memberIds = await getMemberUserIds(conv.id);
       const otherMemberIds = memberIds.filter((uid) => uid !== auth.sub);
-      const otherMemberRooms = otherMemberIds.map((uid) => `user:${uid}`);
 
       const [callerAvatarRow] = await db
         .select({ avatarUrl: users.avatarUrl })
         .from(users)
         .where(eq(users.id, auth.sub))
         .limit(1);
+      const callerAvatarUrl = ensureSignedAvatarUrl("user", auth.sub, callerAvatarRow?.avatarUrl);
 
-      emitToRooms(otherMemberRooms, "call:incoming", {
-        callId: created!.id,
-        conversationId: conv.id,
-        conversationTitle,
-        callerId: auth.sub,
-        callerName: auth.displayName,
-        callerAvatarUrl: callerAvatarRow?.avatarUrl ?? null,
-        withVideo,
-      });
+      for (const uid of otherMemberIds) {
+        emitToRooms([`user:${uid}`], "call:incoming", {
+          callId: created!.id,
+          conversationId: conv.id,
+          conversationTitle,
+          callerId: auth.sub,
+          callerName: auth.displayName,
+          callerAvatarUrl,
+          withVideo,
+          isCallWaiting: isUserInActiveCall(uid),
+        });
+      }
 
       startIncomingCallPushPulse({
         callId: created!.id,
@@ -890,6 +1061,7 @@ export async function registerCallRoutes(app: FastifyInstance): Promise<void> {
         conversationTitle,
         callerId: auth.sub,
         callerName: auth.displayName,
+        callerAvatarUrl,
         withVideo,
         status: created!.status,
         createdAt: created!.createdAt.toISOString(),
@@ -1028,7 +1200,7 @@ export async function registerCallRoutes(app: FastifyInstance): Promise<void> {
           identity,
           name: auth.displayName,
           isExternal: auth.role === "guest",
-          avatarUrl: acceptAvatarRow?.avatarUrl ?? null,
+          avatarUrl: ensureSignedAvatarUrl("user", auth.sub, acceptAvatarRow?.avatarUrl),
         });
         const meeting = await buildMeetingSummary(activeCall, auth);
         const session: JoinMeetingResponse = {
@@ -1210,6 +1382,7 @@ export async function registerCallRoutes(app: FastifyInstance): Promise<void> {
 
         if (updated) {
           callWithVideoMap.delete(call.id);
+          clearCallPresence(call.id);
           await cancelAllRingingInvitesForCall(call);
           await postCallLogMessage(call.conversationId, `Звонок отклонен (${auth.displayName})`);
 
@@ -1262,10 +1435,11 @@ export async function registerCallRoutes(app: FastifyInstance): Promise<void> {
       if (call.status !== "ended") {
         const wasRinging = call.status === "ringing";
         const formattedDuration = wasRinging ? null : formatCallDuration(call.createdAt);
+        const endedAt = new Date();
 
         const [updated] = await db
           .update(callSessions)
-          .set({ status: "ended", endedAt: new Date() })
+          .set({ status: "ended", endedAt })
           .where(and(eq(callSessions.id, call.id), ne(callSessions.status, "ended")))
           .returning();
 
@@ -1273,7 +1447,48 @@ export async function registerCallRoutes(app: FastifyInstance): Promise<void> {
           callWithVideoMap.delete(call.id);
           clearCallPresence(call.id);
           await cancelAllRingingInvitesForCall(call);
-          await cleanupBreakoutsForEndedMeeting(call.id);
+
+          const activeSessions = await db
+            .select({
+              session: aiAgentSessions,
+              agent: aiAgents,
+            })
+            .from(aiAgentSessions)
+            .innerJoin(aiAgents, eq(aiAgentSessions.agentId, aiAgents.id))
+            .where(
+              and(
+                eq(aiAgentSessions.callSessionId, call.id),
+                ne(aiAgentSessions.status, "disconnected"),
+              ),
+            );
+
+          for (const row of activeSessions) {
+            drainPendingNormalBatch(row.session.id);
+            await db
+              .update(aiAgentSessions)
+              .set({ status: "disconnected", endedAt })
+              .where(eq(aiAgentSessions.id, row.session.id));
+
+            getSocketServer()?.to(`conversation:${call.conversationId}`).emit("meeting:agent_status", {
+              meetingId: call.id,
+              sessionId: row.session.id,
+              agentId: row.agent.id,
+              displayName: row.agent.displayName,
+              mode: row.session.mode,
+              status: "disconnected",
+            });
+          }
+
+          const [activeRec] = await db
+            .select()
+            .from(recordings)
+            .where(
+              and(
+                eq(recordings.callSessionId, call.id),
+                inArray(recordings.status, ["starting", "active"]),
+              ),
+            )
+            .limit(1);
 
           const logContent = wasRinging
             ? "Отмененный звонок"
@@ -1290,6 +1505,25 @@ export async function registerCallRoutes(app: FastifyInstance): Promise<void> {
             reason: wasRinging ? "cancelled" : "ended",
           });
           void sendCallEndedPush(memberIds, call.id, call.conversationId);
+
+          // Offload potentially slow LiveKit / Egress / webhook teardown so call switching stays instant
+          void (async () => {
+            await Promise.allSettled(
+              activeSessions.map((row) =>
+                removeLivekitParticipant(call.livekitRoomName, row.session.livekitIdentity),
+              ),
+            );
+            if (activeRec) {
+              await stopAndFinalizeRecording({
+                meeting: updated,
+                recording: activeRec,
+                stoppedAt: endedAt,
+              }).catch(() => {});
+            }
+            await cleanupBreakoutsForEndedMeeting(call.id).catch(() => {});
+            await deleteLivekitRoom(call.livekitRoomName).catch(() => {});
+            await dispatchCallEndedWebhooks(updated, "call_ended").catch(() => {});
+          })();
         }
       }
 
@@ -1356,7 +1590,9 @@ export async function registerCallRoutes(app: FastifyInstance): Promise<void> {
         .from(users)
         .where(inArray(users.id, requestedIds));
 
-      const validUsers = targetUsers.filter((u) => !u.isBlocked && u.role !== "guest");
+      const validUsers = targetUsers.filter(
+        (u) => !u.isBlocked && (call.allowExternalGuests || u.role !== "guest"),
+      );
       if (validUsers.length === 0) {
         return reply.code(404).send({ error: "Указанные сотрудники не найдены" });
       }
@@ -1481,6 +1717,7 @@ export async function registerCallRoutes(app: FastifyInstance): Promise<void> {
 
     const activeCutoff = new Date(Date.now() - MISSED_CALL_TIMEOUT_MS - 20_000);
 
+    const isCallWaiting = isUserInActiveCall(auth.sub);
     const [directRows, inviteRows] = await Promise.all([
       db
         .select({
@@ -1490,6 +1727,7 @@ export async function registerCallRoutes(app: FastifyInstance): Promise<void> {
           conversationTitle: conversations.title,
           callerId: users.id,
           callerName: users.displayName,
+          callerAvatarUrl: users.avatarUrl,
           status: callSessions.status,
           createdAt: callSessions.createdAt,
         })
@@ -1522,6 +1760,7 @@ export async function registerCallRoutes(app: FastifyInstance): Promise<void> {
           callTitle: callSessions.title,
           callerId: users.id,
           callerName: users.displayName,
+          callerAvatarUrl: users.avatarUrl,
           withVideo: callInvites.withVideo,
           createdAt: callInvites.createdAt,
         })
@@ -1548,11 +1787,13 @@ export async function registerCallRoutes(app: FastifyInstance): Promise<void> {
         conversationTitle: row.callTitle?.trim() || row.callerName,
         callerId: row.callerId,
         callerName: row.callerName,
+        callerAvatarUrl: ensureSignedAvatarUrl("user", row.callerId, row.callerAvatarUrl),
         withVideo: row.withVideo,
         status: "ringing",
         createdAt: row.createdAt.toISOString(),
         callKind: row.callKind,
         inviteId: row.inviteId,
+        isCallWaiting,
       });
     }
 
@@ -1564,11 +1805,13 @@ export async function registerCallRoutes(app: FastifyInstance): Promise<void> {
         conversationTitle: row.conversationTitle?.trim() || row.callTitle || row.callerName,
         callerId: row.callerId,
         callerName: row.callerName,
+        callerAvatarUrl: ensureSignedAvatarUrl("user", row.callerId, row.callerAvatarUrl),
         withVideo: callWithVideoMap.get(row.callId) ?? true,
         status: row.status,
         createdAt: row.createdAt.toISOString(),
         callKind: "direct_call",
         inviteId: null,
+        isCallWaiting,
       });
     }
 

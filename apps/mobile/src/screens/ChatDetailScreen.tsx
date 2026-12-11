@@ -418,6 +418,7 @@ export function ChatDetailScreen({
 
   const appStateRef = useRef(AppState.currentState);
   const activeConvIdRef = useRef(conversation.id);
+  activeConvIdRef.current = conversation.id;
   const activeThreadRootIdRef = useRef<string | undefined>(threadRootPost?.id);
   activeThreadRootIdRef.current = threadRootPost?.id;
   const loadSeqRef = useRef(0);
@@ -445,10 +446,7 @@ export function ChatDetailScreen({
   const isThreadCommentsBlocked =
     Boolean(threadRootPost) &&
     conversation.type === "channel" &&
-    !conversation.commentsEnabled &&
-    conversation.myRole !== "owner" &&
-    conversation.myRole !== "admin" &&
-    currentUserRole !== "admin";
+    !conversation.commentsEnabled;
   const canPost =
     !isChatMuted &&
     conversation.myRole !== "readonly" &&
@@ -1018,6 +1016,22 @@ export function ChatDetailScreen({
       threadRootId?: string | null;
     }) => {
       if (payload.conversationId !== convId) return;
+      if (threadId && payload.messageId === threadId) {
+        setLiveRootPost((prev) =>
+          prev
+            ? {
+                ...prev,
+                content: "",
+                deletedAt: payload.deletedAt,
+                attachments: [],
+                linkPreviews: [],
+                poll: null,
+                pinnedAt: null,
+                personalPinnedAt: null,
+              }
+            : prev,
+        );
+      }
       setMessages((prev) =>
         prev.map((m) =>
           m.id === payload.messageId
@@ -1050,6 +1064,22 @@ export function ChatDetailScreen({
       if (threadId && payload.threadRootId && payload.threadRootId !== threadId) return;
       if (!threadId && payload.threadRootId) return;
       const deletedSet = new Set(payload.messageIds);
+      if (threadId && deletedSet.has(threadId)) {
+        setLiveRootPost((prev) =>
+          prev
+            ? {
+                ...prev,
+                content: "",
+                deletedAt: payload.deletedAt,
+                attachments: [],
+                linkPreviews: [],
+                poll: null,
+                pinnedAt: null,
+                personalPinnedAt: null,
+              }
+            : prev,
+        );
+      }
       setMessages((prev) =>
         prev.map((m) =>
           deletedSet.has(m.id)
@@ -1506,6 +1536,9 @@ export function ChatDetailScreen({
     }
   };
 
+  const handleJumpToLatestRef = useRef(handleJumpToLatest);
+  handleJumpToLatestRef.current = handleJumpToLatest;
+
   useEffect(() => {
     return mobileChatUploadQueue.subscribeCommitted((targetConvId, msg) => {
       if (activeConvIdRef.current !== targetConvId) return;
@@ -1516,7 +1549,7 @@ export function ChatDetailScreen({
         return;
       }
       if (hasMoreNewerRef.current) {
-        void handleJumpToLatest();
+        void handleJumpToLatestRef.current();
         return;
       }
       setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));

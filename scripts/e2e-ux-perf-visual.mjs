@@ -54,7 +54,7 @@ function assert(condition, message) {
  * Send a raw HTTP/HTTPS request without transparent decompression so wire headers
  * (`content-encoding`, `cache-control`, `etag`) and exact compressed byte lengths can be audited.
  */
-function rawHttpRequest(targetUrl, { method = "GET", headers = {}, body } = {}) {
+function rawHttpRequest(targetUrl, { method = "GET", headers = {}, body, timeoutMs = 15_000 } = {}) {
   return new Promise((resolve, reject) => {
     const url = new URL(targetUrl);
     const transport = url.protocol === "https:" ? https : http;
@@ -84,7 +84,7 @@ function rawHttpRequest(targetUrl, { method = "GET", headers = {}, body } = {}) 
       },
     );
     req.on("error", reject);
-    req.setTimeout(15_000, () => {
+    req.setTimeout(timeoutMs, () => {
       req.destroy(new Error(`HTTP timeout for ${method} ${targetUrl}`));
     });
     if (body !== undefined) {
@@ -778,12 +778,23 @@ async function main() {
       micStateAfterTypingM,
     };
 
-    // Open Plushkin drawer, invite Plushkin & seed realistic utterances for desktop-meeting-plushkin.png
+    // Open Plushkin drawer, invite Plushkin (if local agent process is reachable) & seed realistic utterances for desktop-meeting-plushkin.png
     await page.locator('[data-lk-theme="default"] [data-testid="toggle-plushkin-btn"]').click();
     await page.waitForSelector('[data-testid="plushkin-drawer"]', { timeout: 8_000 });
 
+    let plushkinAgentReachable = false;
+    try {
+      const healthRes = await rawHttpRequest("http://127.0.0.1:4150/health", { timeoutMs: 1_500 });
+      if (healthRes.status === 200) {
+        const healthBody = JSON.parse(healthRes.body.toString("utf8") || "{}");
+        plushkinAgentReachable = Boolean(healthBody?.ok === true || healthBody?.status === "ok");
+      }
+    } catch {
+      plushkinAgentReachable = false;
+    }
+
     const inviteActiveBtn = page.getByTestId("invite-plushkin-active-btn");
-    if (await inviteActiveBtn.isVisible().catch(() => false)) {
+    if (plushkinAgentReachable && (await inviteActiveBtn.isVisible().catch(() => false))) {
       await inviteActiveBtn.click();
       await page
         .waitForFunction(

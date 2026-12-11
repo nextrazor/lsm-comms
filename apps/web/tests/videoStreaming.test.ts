@@ -19,7 +19,8 @@ test("videoStreaming: builds accurate LiveKit capture & publish options for all 
   assert.deepEqual(activeScreenCap.resolution, { width: 1280, height: 720, frameRate: 60 });
 
   const activeScreenPub = buildScreenSharePublishOptions(activeCfg);
-  assert.equal(activeScreenPub.source, Track.Source.ScreenShare);
+  // Must NOT pin `source` so setScreenShareEnabled preserves ScreenShare (video) + ScreenShareAudio (audio)
+  assert.equal(activeScreenPub.source, undefined);
   assert.equal(activeScreenPub.simulcast, false);
   assert.equal(activeScreenPub.degradationPreference, "maintain-resolution");
   assert.equal(activeScreenPub.screenShareEncoding?.maxBitrate, 6_000_000);
@@ -58,4 +59,29 @@ test("videoStreaming: builds accurate LiveKit capture & publish options for all 
     getVideoStreamConfigSignature(activeCfg),
     getVideoStreamConfigSignature({ ...activeCfg, codec: "h264" }),
   );
+});
+
+test("videoStreaming: buildScreenSharePublishOptions never overrides ScreenShareAudio source", () => {
+  // livekit-client's LocalParticipant.setScreenShareEnabled passes the same publishOptions
+  // to publishTrack() for both the video track (ScreenShare) and audio track (ScreenShareAudio),
+  // and publishOptionsFor() overwrites `track.source = opts.source` whenever `opts.source` is truthy.
+  const presets = ["universal", "active", "clean_text", "cinematic", "economy"] as const;
+  for (const presetId of presets) {
+    const cfg = buildVideoStreamConfigFromPreset(presetId);
+    const pubOpts = buildScreenSharePublishOptions(cfg);
+    assert.equal(
+      pubOpts.source,
+      undefined,
+      `preset ${presetId} must not set publishOptions.source`,
+    );
+
+    const videoTrack = { source: Track.Source.ScreenShare };
+    const audioTrack = { source: Track.Source.ScreenShareAudio };
+    if (pubOpts.source) {
+      videoTrack.source = pubOpts.source;
+      audioTrack.source = pubOpts.source;
+    }
+    assert.equal(videoTrack.source, Track.Source.ScreenShare);
+    assert.equal(audioTrack.source, Track.Source.ScreenShareAudio);
+  }
 });

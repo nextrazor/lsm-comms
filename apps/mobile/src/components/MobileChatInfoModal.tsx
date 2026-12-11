@@ -143,24 +143,28 @@ export function MobileChatInfoModal({
   useEffect(() => {
     setTitleInput(conversation.title);
     setDescInput(conversation.description ?? "");
+    setTagsInput(Array.isArray(conversation.tags) ? conversation.tags : []);
+    setNewTagText("");
     setIsBroadcastInput(conversation.isBroadcast);
     setIsPublicInput(conversation.isPublic);
     setCommentsEnabledInput(Boolean(conversation.commentsEnabled));
     setError(null);
-    if (!supportsMembersTab && tab === "members") {
-      setTab("info");
-    }
   }, [
     conversation.id,
     conversation.title,
     conversation.description,
+    conversation.tags,
     conversation.isBroadcast,
     conversation.isPublic,
     conversation.commentsEnabled,
-    supportsMembersTab,
-    tab,
     visible,
   ]);
+
+  useEffect(() => {
+    if (!supportsMembersTab && tab === "members") {
+      setTab("info");
+    }
+  }, [supportsMembersTab, tab]);
 
   useEffect(() => {
     if (!visible) {

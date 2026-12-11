@@ -32,9 +32,9 @@ async function apiJson(url, options = {}) {
 async function registerUser(page, { displayName, email, password }) {
   await page.goto(WEB_URL, { waitUntil: "networkidle" });
   await page.getByRole("button", { name: "Регистрация" }).click();
-  await page.getByPlaceholder("Имя и фамилия").fill(displayName);
+  await page.getByPlaceholder("Иван Петров").fill(displayName);
   await page.getByPlaceholder("name@company.local").fill(email);
-  await page.getByPlaceholder("Пароль (минимум 8 символов)").fill(password);
+  await page.getByPlaceholder("Минимум 8 символов").fill(password);
   await page.getByPlaceholder("Повторите пароль").fill(password);
   await page.getByRole("button", { name: "Создать аккаунт" }).click();
   await page.waitForSelector('[data-testid="nav-tab-calendar"]', { timeout: 10_000 });
@@ -165,6 +165,15 @@ async function main() {
     await pageOrg.getByTestId("meeting-modal-time").fill("14:30");
     await pageOrg.getByTestId("meeting-modal-duration").fill("45");
 
+    // Invite Ivan (do NOT invite Sergey)
+    await pageOrg.getByTestId("meeting-modal-participants-search").fill("Иван");
+    await pageOrg.getByTestId(`meeting-modal-participant-${inv.user.id}`).click();
+    await pageOrg.getByTestId("meeting-modal-participants-search").fill("");
+
+    // Expand progressive-disclosure Advanced Settings -> Recurrence, Security, Recording
+    await pageOrg.getByTestId("meeting-modal-advanced-toggle").click();
+    await pageOrg.getByTestId("meeting-modal-section-recurrence-toggle").click();
+
     // Weekly recurrence on Mon, Wed, Fri, 6 occurrences
     await pageOrg.getByTestId("meeting-modal-recurrence-freq").selectOption("weekly");
     for (const dow of [1, 3, 5]) {
@@ -177,18 +186,15 @@ async function main() {
     await pageOrg.getByTestId("meeting-modal-recurrence-end").selectOption("count");
     await pageOrg.getByTestId("meeting-modal-recurrence-count").fill("6");
 
-    // Invite Ivan (do NOT invite Sergey)
-    await pageOrg.getByTestId("meeting-modal-participants-search").fill("Иван");
-    await pageOrg.getByTestId(`meeting-modal-participant-${inv.user.id}`).click();
-    await pageOrg.getByTestId("meeting-modal-participants-search").fill("");
-
     // Disable external guests
+    await pageOrg.getByTestId("meeting-modal-section-security-toggle").click();
     const allowExtCheckbox = pageOrg.getByTestId("meeting-modal-allow-external");
     if (await allowExtCheckbox.isChecked()) {
       await allowExtCheckbox.uncheck();
     }
 
     // Recording access: selected_users -> Ivan only
+    await pageOrg.getByTestId("meeting-modal-section-recording-toggle").click();
     await pageOrg.getByTestId("meeting-modal-recording-access").selectOption("selected_users");
     await pageOrg.getByTestId(`recording-access-user-${inv.user.id}`).click();
 
@@ -518,8 +524,21 @@ async function main() {
     // -----------------------------------------------------------------------
     await pageOrg.getByTestId("calendar-detail-edit-btn").click();
     await pageOrg.waitForSelector('[data-testid="meeting-modal"]', { timeout: 5_000 });
+    for (const toggleId of [
+      "meeting-modal-advanced-toggle",
+      "meeting-modal-section-security-toggle",
+    ]) {
+      const btn = pageOrg.getByTestId(toggleId);
+      if ((await btn.getAttribute("aria-expanded")) !== "true") {
+        await btn.click();
+      }
+    }
     await pageOrg.getByTestId("meeting-modal-allow-external").check();
     await pageOrg.getByTestId("meeting-modal-lobby").check();
+    const recToggle = pageOrg.getByTestId("meeting-modal-section-recording-toggle");
+    if ((await recToggle.getAttribute("aria-expanded")) !== "true") {
+      await recToggle.click();
+    }
     await pageOrg.getByTestId("meeting-modal-recording-access").selectOption("organizer_only");
     await pageOrg.getByTestId("meeting-modal-submit").click();
     await pageOrg.waitForSelector('[data-testid="meeting-modal"]', {

@@ -61,7 +61,9 @@ export interface PlushkinDrawerProps {
   mutationToken?: string | null;
   canManageInsights?: boolean;
   isHost: boolean;
+  canManageAgent?: boolean;
   agents: RegisteredAgentDTO[];
+  agentsLoaded?: boolean;
   activeAgent: {
     sessionId: string;
     agentId: string;
@@ -71,6 +73,8 @@ export interface PlushkinDrawerProps {
     detail?: string | null;
   } | null;
   agentBusy: boolean;
+  agentError?: string | null;
+  onClearAgentError?: () => void;
   onInviteAgent: (mode: AgentMode, agentId?: string) => void;
   onSwitchMode: (mode: AgentMode) => void;
   onDisconnectAgent: () => void;
@@ -299,9 +303,13 @@ export function PlushkinDrawer({
   mutationToken,
   canManageInsights = false,
   isHost,
+  canManageAgent,
   agents,
+  agentsLoaded = true,
   activeAgent,
   agentBusy,
+  agentError = null,
+  onClearAgentError,
   onInviteAgent,
   onSwitchMode,
   onDisconnectAgent,
@@ -332,6 +340,7 @@ export function PlushkinDrawer({
   const [activeTab, setActiveTab] = useState<PlushkinDrawerTab>("overview");
   const [selectedAgentId, setSelectedAgentId] = useState<string>("");
   const [commandInput, setCommandInput] = useState("");
+  const [commandError, setCommandError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [heartbeatExpanded, setHeartbeatExpanded] = useState(false);
 
@@ -358,6 +367,7 @@ export function PlushkinDrawer({
     setInsightsError(null);
     setTranscriptQuery("");
     setExportError(null);
+    setCommandError(null);
   }, [meetingId]);
 
   const effectiveTalkTime = useMemo(
@@ -377,6 +387,8 @@ export function PlushkinDrawer({
 
   if (!open) return null;
 
+  const canControlAgent = canManageAgent ?? isHost;
+  const displayedAgentError = agentError || commandError;
   const plushkinDefault =
     agents.find((a) => a.slug === "plushkin") ?? agents[0] ?? null;
   const effectiveAgentId = selectedAgentId || plushkinDefault?.id || "";
@@ -410,11 +422,14 @@ export function PlushkinDrawer({
     const text = commandInput.trim();
     if (!text || sending) return;
     setSending(true);
+    setCommandError(null);
     try {
       await onSendManualUtterance(text, forceDirect);
       setCommandInput("");
-    } catch {
-      // Error surfaced by parent
+    } catch (err) {
+      setCommandError(
+        err instanceof Error ? err.message : "Не удалось отправить команду Плюшкину",
+      );
     } finally {
       setSending(false);
     }
@@ -628,11 +643,35 @@ export function PlushkinDrawer({
 
       {/* Scrollable Body */}
       <div className="lsm-scroll flex flex-1 flex-col overflow-y-auto px-4 py-3.5 space-y-4 min-w-0">
+        {displayedAgentError && (
+          <div
+            role="alert"
+            data-testid="plushkin-agent-error"
+            className="flex items-start justify-between gap-2 rounded-xl border border-rose-400/35 bg-rose-500/15 px-3 py-2 text-xs text-rose-200 min-w-0"
+          >
+            <span className="inline-flex items-start gap-2 min-w-0">
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-300" />
+              <span className="break-words [overflow-wrap:anywhere]">{displayedAgentError}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setCommandError(null);
+                onClearAgentError?.();
+              }}
+              aria-label="Скрыть ошибку Плюшкина"
+              className="shrink-0 rounded p-0.5 text-rose-300 hover:bg-white/10 hover:text-white cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
         {activeTab === "overview" && (
           <>
             {/* Mode & Controls */}
             <div className="space-y-3 min-w-0">
-              {isHost && !activeAgent && (
+              {canControlAgent && !activeAgent && (
                 <div className="space-y-2.5 min-w-0">
                   {agents.length > 1 && (
                     <select
@@ -642,7 +681,7 @@ export function PlushkinDrawer({
                       className="h-8 w-full min-w-0 rounded-lg border border-white/[0.09] bg-[#1A1E28] px-2.5 text-xs text-zinc-100"
                     >
                       {agents.map((a) => (
-                        <option key={a.id} value={a.id}>
+                        <option key={a.id} value={a.id} data-slug={a.slug}>
                           {a.displayName}
                         </option>
                       ))}
@@ -656,8 +695,14 @@ export function PlushkinDrawer({
                       onClick={() => onInviteAgent("active_voice", effectiveAgentId)}
                       className="flex h-9 w-full items-center justify-center gap-2 rounded-lg bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-50 transition cursor-pointer"
                     >
-                      <Sparkles className="h-3.5 w-3.5 shrink-0" />
-                      <span>Подключить к встрече (Активный)</span>
+                      {agentBusy ? (
+                        <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                      ) : (
+                        <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                      )}
+                      <span>
+                        {agentBusy ? "Подключаем Плюшкина..." : "Подключить к встрече (Активный)"}
+                      </span>
                     </button>
                     <button
                       type="button"
@@ -669,6 +714,13 @@ export function PlushkinDrawer({
                       <Activity className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
                       <span>Только тихий протокол и итоги</span>
                     </button>
+                    {!effectiveAgentId && (
+                      <p className="text-[11px] leading-snug text-zinc-400">
+                        {agentsLoaded
+                          ? "Нет зарегистрированных ИИ-агентов. Проверьте, что сервис агента запущен."
+                          : "Загрузка доступных ИИ-агентов..."}
+                      </p>
+                    )}
                   </div>
                 </div>
               )}
@@ -676,14 +728,14 @@ export function PlushkinDrawer({
               {activeAgent && (
                 <div className="space-y-2.5 min-w-0">
                   <div className="flex flex-wrap items-center justify-between gap-1.5 min-w-0">
-                    {isHost ? (
+                    {canControlAgent ? (
                       <div className="inline-flex rounded-lg bg-white/[0.05] p-0.5 text-[11px] min-w-0">
                         <button
                           type="button"
                           data-testid="switch-mode-active-btn"
                           disabled={agentBusy}
                           onClick={() => onSwitchMode("active_voice")}
-                          className={`rounded-md px-2.5 py-1 transition cursor-pointer ${
+                          className={`rounded-md px-2.5 py-1 transition cursor-pointer disabled:opacity-50 ${
                             activeAgent.mode === "active_voice"
                               ? "bg-white/[0.12] text-white font-medium"
                               : "text-zinc-400 hover:text-zinc-200"
@@ -696,7 +748,7 @@ export function PlushkinDrawer({
                           data-testid="switch-mode-post-btn"
                           disabled={agentBusy}
                           onClick={() => onSwitchMode("passive_notetaker")}
-                          className={`rounded-md px-2.5 py-1 transition cursor-pointer ${
+                          className={`rounded-md px-2.5 py-1 transition cursor-pointer disabled:opacity-50 ${
                             activeAgent.mode === "passive_notetaker"
                               ? "bg-white/[0.12] text-white font-medium"
                               : "text-zinc-400 hover:text-zinc-200"
@@ -711,15 +763,15 @@ export function PlushkinDrawer({
                       </span>
                     )}
 
-                    {isHost && (
+                    {canControlAgent && (
                       <button
                         type="button"
                         data-testid="disconnect-plushkin-btn"
                         disabled={agentBusy}
                         onClick={onDisconnectAgent}
-                        className="shrink-0 rounded-lg border border-rose-500/25 bg-rose-500/10 px-2.5 py-1 text-[11px] font-medium text-rose-300 hover:bg-rose-500/20 cursor-pointer"
+                        className="shrink-0 rounded-lg border border-rose-500/25 bg-rose-500/10 px-2.5 py-1 text-[11px] font-medium text-rose-300 hover:bg-rose-500/20 disabled:opacity-50 cursor-pointer"
                       >
-                        Отключить
+                        {agentBusy ? "Отключение..." : "Отключить"}
                       </button>
                     )}
                   </div>

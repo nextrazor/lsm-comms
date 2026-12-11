@@ -79,6 +79,8 @@ let pendingWindowBounds: WindowBounds | null = null;
 // Retain active OS notifications until close/click/failed so V8 GC never drops listeners prematurely
 const activeNotifications = new Set<Notification>();
 const incomingCallNotifications = new Set<Notification>();
+let activeIncomingCallTooltip: string | null = null;
+let incomingCallNotifiedAt = 0;
 
 interface ScreenSourcesFetchResult {
   sources: DesktopCapturerSource[];
@@ -240,10 +242,26 @@ function showTrackedNotification(
   return notif;
 }
 
+function refreshTrayTooltip(): void {
+  if (!tray || tray.isDestroyed()) return;
+  if (activeIncomingCallTooltip) {
+    tray.setToolTip(activeIncomingCallTooltip);
+    return;
+  }
+  tray.setToolTip(
+    currentUnreadCount > 0
+      ? `LSM.Comms — непрочитанных: ${currentUnreadCount}`
+      : `LSM.Comms (${getActiveServerUrl()})`,
+  );
+}
+
 /**
- * Clear main window flash state and close any active incoming-call notifications.
+ * Clear main window flash state, tray incoming call indicator, and close active incoming-call notifications.
  */
 function dismissIncomingCallIndicators(): void {
+  activeIncomingCallTooltip = null;
+  incomingCallNotifiedAt = 0;
+  refreshTrayTooltip();
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.flashFrame(false);
   }
@@ -515,13 +533,7 @@ function updateUnreadBadge(count: number): void {
   } catch {
     // Ignore on platforms where setBadgeCount is unsupported
   }
-  if (tray && !tray.isDestroyed()) {
-    tray.setToolTip(
-      currentUnreadCount > 0
-        ? `LSM.Comms — непрочитанных: ${currentUnreadCount}`
-        : `LSM.Comms (${getActiveServerUrl()})`,
-    );
-  }
+  refreshTrayTooltip();
 }
 
 function focusMainWindow(): void {
@@ -952,6 +964,17 @@ function createMainWindow(): void {
   mainWindow.on("resize", schedulePersistBounds);
   mainWindow.on("move", schedulePersistBounds);
 
+  mainWindow.on("focus", () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.flashFrame(false);
+    }
+    if (activeIncomingCallTooltip && Date.now() - incomingCallNotifiedAt > 400) {
+      activeIncomingCallTooltip = null;
+      incomingCallNotifiedAt = 0;
+      refreshTrayTooltip();
+    }
+  });
+
   mainWindow.on("close", (event) => {
     flushPersistBounds();
     if (!isQuitting && config?.minimizeToTray && !process.env.LSM_TEST_USER_DATA_DIR) {
@@ -1021,6 +1044,13 @@ function registerIpcHandlers(): void {
     const isMeeting = p.callKind === "meeting";
     const conversationTitle =
       typeof p.conversationTitle === "string" ? p.conversationTitle.trim() : "";
+
+    activeIncomingCallTooltip =
+      isMeeting && conversationTitle
+        ? `LSM.Comms — Приглашение в созвон: ${conversationTitle}`
+        : `LSM.Comms — Входящий звонок: ${callerName}`;
+    incomingCallNotifiedAt = Date.now();
+    refreshTrayTooltip();
 
     focusMainWindow();
     if (mainWindow && !mainWindow.isDestroyed()) {
@@ -1102,6 +1132,60 @@ function registerIpcHandlers(): void {
           title,
           body,
           urgency: urgent ? "critical" : "normal",
+          silent: false,
+        },
+        {
+          onClick: () => {
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              mainWindow.flashFrame(false);
+            }
+            focusMainWindow();
+          },
+        },
+      );
+      return Boolean(notif);
+    }
+
+    return false;
+  });
+
+  ipcMain.handle("desktop:notify-alert", (_event, payload: unknown): boolean => {
+    if (!payload || typeof payload !== "object") return false;
+    const p = payload as {
+      title?: unknown;
+      body?: unknown;
+      urgency?: unknown;
+      force?: unknown;
+    };
+    if (typeof p.title !== "string") return false;
+    const title = p.title.trim();
+    const body = typeof p.body === "string" ? p.body.trim() : "";
+    if (!title) return false;
+    const urgency: "low" | "normal" | "critical" =
+      p.urgency === "critical" ? "critical" : p.urgency === "low" ? "low" : "normal";
+    const force = p.force === true;
+
+    const windowHiddenOrUnfocused =
+      !mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible() || !mainWindow.isFocused();
+
+    if (
+      urgency === "critical" &&
+      mainWindow &&
+      !mainWindow.isDestroyed() &&
+      (force || windowHiddenOrUnfocused)
+    ) {
+      mainWindow.flashFrame(true);
+      if (process.platform === "darwin") {
+        app.dock?.bounce("informational");
+      }
+    }
+
+    if (Notification.isSupported() && (force || windowHiddenOrUnfocused)) {
+      const notif = showTrackedNotification(
+        {
+          title,
+          body,
+          urgency,
           silent: false,
         },
         {

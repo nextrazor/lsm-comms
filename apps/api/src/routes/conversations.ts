@@ -33,6 +33,7 @@ import {
   type AttachmentDTO,
   type ChatMessageDTO,
   type ForwardedFromDTO,
+  type MemberRole,
   type PinScope,
   type PollDTO,
   type PollOptionDTO,
@@ -50,6 +51,7 @@ import {
   callSessions,
   conversationMembers,
   conversations,
+  meetingParticipants,
   messages,
   personalMessagePins,
   pollOptions,
@@ -76,6 +78,7 @@ import {
 import { resolveSpeakerTierForMeeting } from "../services/meeting-security.js";
 import { deleteObjectFromS3 } from "../services/s3.js";
 import { dispatchScheduledMessageById } from "../services/scheduler.js";
+import { ensureSignedAvatarUrl } from "../services/user-profile.js";
 import { canAuthAccessMeetingTranscriptByConversation } from "./meetings.js";
 import {
   assertConversationAccess,
@@ -83,6 +86,105 @@ import {
 } from "./messenger.js";
 
 const uuidSchema = z.string().uuid();
+
+async function isActorOwnerOrSystemAdmin(
+  auth: UserTokenPayload,
+  conversation: typeof conversations.$inferSelect,
+  memberRole: MemberRole | null,
+): Promise<boolean> {
+  if (auth.role === "admin") return true;
+  if (memberRole === "owner" || memberRole === "admin") return true;
+  if (conversation.type === "meeting") {
+    const [meeting] = await db
+      .select({ id: callSessions.id, createdById: callSessions.createdById })
+      .from(callSessions)
+      .where(and(eq(callSessions.conversationId, conversation.id), eq(callSessions.kind, "meeting")))
+      .limit(1);
+    if (meeting?.createdById === auth.sub) return true;
+    if (meeting) {
+      const [participant] = await db
+        .select({ role: meetingParticipants.role })
+        .from(meetingParticipants)
+        .where(
+          and(
+            eq(meetingParticipants.callSessionId, meeting.id),
+            eq(meetingParticipants.userId, auth.sub),
+          ),
+        )
+        .limit(1);
+      if (participant?.role === "organizer") return true;
+    }
+  }
+  return false;
+}
+
+async function findProtectedModerationTargets(
+  conversation: typeof conversations.$inferSelect,
+  userIds: string[],
+): Promise<Set<string>> {
+  const uniqueIds = Array.from(new Set(userIds));
+  if (uniqueIds.length === 0) return new Set();
+
+  const [userRows, memberRows, meetingRow] = await Promise.all([
+    db
+      .select({ id: users.id, role: users.role })
+      .from(users)
+      .where(inArray(users.id, uniqueIds)),
+    db
+      .select({ userId: conversationMembers.userId, role: conversationMembers.role })
+      .from(conversationMembers)
+      .where(
+        and(
+          eq(conversationMembers.conversationId, conversation.id),
+          inArray(conversationMembers.userId, uniqueIds),
+        ),
+      ),
+    conversation.type === "meeting"
+      ? db
+          .select({ id: callSessions.id, createdById: callSessions.createdById })
+          .from(callSessions)
+          .where(
+            and(
+              eq(callSessions.conversationId, conversation.id),
+              eq(callSessions.kind, "meeting"),
+            ),
+          )
+          .limit(1)
+          .then((rows) => rows[0] ?? null)
+      : Promise.resolve(null),
+  ]);
+
+  const protectedSet = new Set<string>();
+  for (const u of userRows) {
+    if (u.role === "admin") protectedSet.add(u.id);
+  }
+  for (const m of memberRows) {
+    if (m.role === "owner" || m.role === "admin" || m.role === "moderator") {
+      protectedSet.add(m.userId);
+    }
+  }
+  if (meetingRow) {
+    if (meetingRow.createdById && uniqueIds.includes(meetingRow.createdById)) {
+      protectedSet.add(meetingRow.createdById);
+    }
+    const participantRows = await db
+      .select({ userId: meetingParticipants.userId, role: meetingParticipants.role })
+      .from(meetingParticipants)
+      .where(
+        and(
+          eq(meetingParticipants.callSessionId, meetingRow.id),
+          inArray(meetingParticipants.userId, uniqueIds),
+        ),
+      );
+    for (const p of participantRows) {
+      if (p.role === "organizer" || p.role === "moderator") {
+        protectedSet.add(p.userId);
+      }
+    }
+  }
+
+  return protectedSet;
+}
 const PLUSHKIN_MENTION_RE = /(^|[^\p{L}\p{N}_])@(плюшкин|plushkin)(?=$|[^\p{L}\p{N}_])/iu;
 
 function extractMentionPrompt(content: string): string {
@@ -456,7 +558,9 @@ async function buildThreadSummariesMap(rootIds: string[]): Promise<Map<string, T
     list.push({
       senderId: row.senderId,
       senderName: row.senderName,
-      senderAvatarUrl: row.senderAvatarUrl ?? null,
+      senderAvatarUrl: row.senderId
+        ? ensureSignedAvatarUrl("user", row.senderId, row.senderAvatarUrl)
+        : null,
     });
     authorsByRoot.set(row.threadRootId, list);
   }
@@ -830,7 +934,9 @@ export async function hydrateMessages(
       senderId: row.senderId,
       senderName: row.senderName,
       senderRole: row.senderRole,
-      senderAvatarUrl: senderProfile?.avatarUrl ?? null,
+      senderAvatarUrl: senderProfile
+        ? ensureSignedAvatarUrl("user", senderProfile.id, senderProfile.avatarUrl)
+        : null,
       senderStatusEmoji: senderProfile?.statusEmoji ?? null,
       senderStatusText: senderProfile?.statusText ?? null,
       type: row.type,
@@ -1310,7 +1416,27 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
       let canDelete = isAuthor;
       if (!canDelete) {
         const modAccess = await assertConversationAccess(auth, request.params.id, "moderate");
-        canDelete = modAccess.ok;
+        if (modAccess.ok) {
+          if (existing.senderId && existing.senderId !== auth.sub) {
+            const actorOwnerOrAdmin = await isActorOwnerOrSystemAdmin(
+              auth,
+              modAccess.conversation,
+              modAccess.memberRole,
+            );
+            if (!actorOwnerOrAdmin) {
+              const protectedIds = await findProtectedModerationTargets(modAccess.conversation, [
+                existing.senderId,
+              ]);
+              if (protectedIds.has(existing.senderId)) {
+                return reply.code(403).send({
+                  error:
+                    "Модератор не может удалять сообщения владельца, администратора или другого модератора",
+                });
+              }
+            }
+          }
+          canDelete = true;
+        }
       }
 
       if (!canDelete) {
@@ -1376,6 +1502,33 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
         return reply.code(400).send({ error: "Validation error", details: parsed.error.flatten() });
       }
 
+      const actorOwnerOrAdmin = await isActorOwnerOrSystemAdmin(
+        auth,
+        access.conversation,
+        access.memberRole,
+      );
+      if (parsed.data.mode === "all" && !actorOwnerOrAdmin) {
+        return reply.code(403).send({
+          error: "Полная очистка истории доступна только владельцу или администратору",
+        });
+      }
+      if (
+        parsed.data.mode === "by_user" &&
+        !actorOwnerOrAdmin &&
+        parsed.data.targetUserId &&
+        parsed.data.targetUserId !== auth.sub
+      ) {
+        const protectedIds = await findProtectedModerationTargets(access.conversation, [
+          parsed.data.targetUserId,
+        ]);
+        if (protectedIds.has(parsed.data.targetUserId)) {
+          return reply.code(403).send({
+            error:
+              "Модератор не может очищать сообщения владельца, администратора или другого модератора",
+          });
+        }
+      }
+
       const baseConditions = [
         eq(messages.conversationId, request.params.id),
         isNull(messages.deletedAt),
@@ -1383,23 +1536,23 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
       ];
       if (parsed.data.threadRootId) {
         baseConditions.push(eq(messages.threadRootId, parsed.data.threadRootId));
-      } else if (parsed.data.threadRootId === null) {
+      } else if (parsed.data.threadRootId === null || parsed.data.mode === "all") {
         baseConditions.push(isNull(messages.threadRootId));
       }
 
-      let targetRows: Array<{ id: string }> = [];
+      let targetRows: Array<{ id: string; senderId: string | null }> = [];
       switch (parsed.data.mode) {
         case "selected": {
           const uniqueIds = Array.from(new Set(parsed.data.messageIds ?? []));
           targetRows = await db
-            .select({ id: messages.id })
+            .select({ id: messages.id, senderId: messages.senderId })
             .from(messages)
             .where(and(...baseConditions, inArray(messages.id, uniqueIds)));
           break;
         }
         case "by_user": {
           targetRows = await db
-            .select({ id: messages.id })
+            .select({ id: messages.id, senderId: messages.senderId })
             .from(messages)
             .where(and(...baseConditions, eq(messages.senderId, parsed.data.targetUserId!)))
             .orderBy(desc(messages.createdAt), desc(messages.id))
@@ -1409,7 +1562,7 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
         case "last_n": {
           const limitN = Math.min(Math.max(1, parsed.data.count ?? 1), 200);
           targetRows = await db
-            .select({ id: messages.id })
+            .select({ id: messages.id, senderId: messages.senderId })
             .from(messages)
             .where(and(...baseConditions))
             .orderBy(desc(messages.createdAt), desc(messages.id))
@@ -1418,10 +1571,35 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
         }
         case "all": {
           targetRows = await db
-            .select({ id: messages.id })
+            .select({ id: messages.id, senderId: messages.senderId })
             .from(messages)
             .where(and(...baseConditions));
           break;
+        }
+      }
+
+      if (
+        !actorOwnerOrAdmin &&
+        (parsed.data.mode === "selected" || parsed.data.mode === "last_n")
+      ) {
+        const otherSenderIds = Array.from(
+          new Set(
+            targetRows
+              .map((row) => row.senderId)
+              .filter((sid): sid is string => Boolean(sid) && sid !== auth.sub),
+          ),
+        );
+        if (otherSenderIds.length > 0) {
+          const protectedIds = await findProtectedModerationTargets(
+            access.conversation,
+            otherSenderIds,
+          );
+          if (protectedIds.size > 0) {
+            return reply.code(403).send({
+              error:
+                "Модератор не может удалять сообщения владельца, администратора или другого модератора",
+            });
+          }
         }
       }
 
@@ -2230,7 +2408,7 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
         return reply.code(404).send({ error: "Опрос не найден или удалён" });
       }
 
-      const access = await assertConversationAccess(auth, poll.conversationId, "read");
+      const access = await assertConversationAccess(auth, poll.conversationId, "react");
       if (!access.ok) {
         return reply.code(access.status).send({ error: access.error });
       }

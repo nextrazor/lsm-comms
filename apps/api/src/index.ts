@@ -22,6 +22,7 @@ import { registerFolderRoutes } from "./routes/folders.js";
 import { registerMediaLibraryRoutes } from "./routes/media-library.js";
 import { registerMeetingRoutes } from "./routes/meetings.js";
 import { registerMessengerRoutes } from "./routes/messenger.js";
+import { registerNotificationRoutes } from "./routes/notifications.js";
 import { registerProfileRoutes } from "./routes/profile.js";
 import { registerPushRoutes } from "./routes/push.js";
 import { registerUpdateRoutes } from "./routes/updates.js";
@@ -32,6 +33,7 @@ import {
 } from "./services/breakout-rooms.js";
 import { startScheduledMessagesDispatcher } from "./services/scheduler.js";
 import { startExchangeBackgroundSync } from "./services/exchange-sync.js";
+import { backfillLegacyAvatarUrls } from "./services/user-profile.js";
 
 async function seedDefaultAgents(): Promise<void> {
   // 1. Встроенный ИИ-агент «Плюшкин» (apps/ai-agent)
@@ -182,6 +184,7 @@ async function main(): Promise<void> {
   await registerConnectorRoutes(app);
   await registerExchangeRoutes(app);
   await registerPushRoutes(app);
+  await registerNotificationRoutes(app);
   await registerUpdateRoutes(app);
 
   const io = attachSocketServer(app.server);
@@ -197,6 +200,12 @@ async function main(): Promise<void> {
       { err },
       "Skipping default AI agents seed (run `pnpm db:push` after PostgreSQL starts)",
     );
+  }
+
+  try {
+    await backfillLegacyAvatarUrls();
+  } catch (err) {
+    app.log.warn({ err }, "Skipping avatar URL backfill");
   }
 
   let shuttingDown = false;

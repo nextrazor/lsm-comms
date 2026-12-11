@@ -31,6 +31,10 @@ import {
   Volume2,
 } from "lucide-react";
 import {
+  AUDIO_VOLUME_DEFAULT_PERCENT,
+  AUDIO_VOLUME_MAX_PERCENT,
+  AUDIO_VOLUME_MIN_PERCENT,
+  clampAudioVolumePercent,
   DEFAULT_CAMERA_STREAM_CONFIG,
   DEFAULT_NOISE_SUPPRESSION,
   DEFAULT_SCREEN_STREAM_CONFIG,
@@ -464,12 +468,13 @@ export function PreJoinScreen({
     const seq = ++noiseSeqRef.current;
     let cancelled = false;
     const nsCfg = config.noiseSuppression ?? DEFAULT_NOISE_SUPPRESSION;
+    const micVol = clampAudioVolumePercent(config.micVolumePercent, AUDIO_VOLUME_DEFAULT_PERCENT);
 
     const run = async () => {
       if (nsCfg.mode === "enhanced") {
         setNoiseBusy(true);
       }
-      const res = await manager.apply(audioTrack, nsCfg);
+      const res = await manager.apply(audioTrack, nsCfg, micVol);
       if (cancelled || seq !== noiseSeqRef.current) return;
       setNoiseWarning(res.warning);
       setProcessedMicTrack(audioTrack.getProcessor()?.processedTrack ?? audioTrack.mediaStreamTrack);
@@ -480,7 +485,13 @@ export function PreJoinScreen({
     return () => {
       cancelled = true;
     };
-  }, [audioTrack, config.audioEnabled, config.noiseSuppression, releasedForJoin]);
+  }, [
+    audioTrack,
+    config.audioEnabled,
+    config.noiseSuppression,
+    config.micVolumePercent,
+    releasedForJoin,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -1123,6 +1134,60 @@ export function PreJoinScreen({
                     </option>
                   ))}
                 </select>
+              </div>
+
+              {/* Microphone outgoing volume (10-150%) */}
+              <div
+                data-testid="prejoin-mic-volume-section"
+                className="space-y-1.5 border-t border-white/[0.07] pt-3"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="flex items-center gap-1.5 text-xs font-medium text-slate-400">
+                    <Volume2 className="h-3.5 w-3.5" />
+                    Громкость микрофона (для всех)
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="prejoin-mic-volume-value"
+                    onClick={() =>
+                      setConfig((prev) => ({
+                        ...prev,
+                        micVolumePercent: AUDIO_VOLUME_DEFAULT_PERCENT,
+                      }))
+                    }
+                    title="Нажмите, чтобы сбросить на 100%"
+                    className="rounded bg-white/[0.08] px-1.5 py-0.5 font-mono text-[11px] text-sky-300 hover:bg-white/15 cursor-pointer"
+                  >
+                    {clampAudioVolumePercent(config.micVolumePercent, AUDIO_VOLUME_DEFAULT_PERCENT)}%
+                  </button>
+                </div>
+                <input
+                  type="range"
+                  data-testid="prejoin-mic-volume-slider"
+                  aria-label="Громкость микрофона для всех"
+                  min={AUDIO_VOLUME_MIN_PERCENT}
+                  max={AUDIO_VOLUME_MAX_PERCENT}
+                  step={5}
+                  value={clampAudioVolumePercent(
+                    config.micVolumePercent,
+                    AUDIO_VOLUME_DEFAULT_PERCENT,
+                  )}
+                  onChange={(e) =>
+                    setConfig((prev) => ({
+                      ...prev,
+                      micVolumePercent: clampAudioVolumePercent(
+                        Number(e.target.value),
+                        AUDIO_VOLUME_DEFAULT_PERCENT,
+                      ),
+                    }))
+                  }
+                  className="h-1.5 w-full cursor-pointer appearance-none rounded-lg bg-white/12 accent-sky-400"
+                />
+                <div className="flex items-center justify-between text-[10px] text-slate-500">
+                  <span>10%</span>
+                  <span>100%</span>
+                  <span>150%</span>
+                </div>
               </div>
 
               {/* Noise suppression */}

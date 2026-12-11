@@ -1,13 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Animated,
+  AppState,
+  FlatList,
+  Modal,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
   View,
 } from "react-native";
-import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
+import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import * as Linking from "expo-linking";
+import * as Notifications from "expo-notifications";
 import * as SecureStore from "expo-secure-store";
 import { StatusBar } from "expo-status-bar";
 import { Ionicons } from "@expo/vector-icons";
@@ -27,7 +33,7 @@ import {
   saveServerUrl,
   saveToken,
 } from "./storage";
-import { ThemeProvider, useAppTheme, type ThemePalette } from "./theme";
+import { formatShortDateTime, ThemeProvider, useAppTheme, type ThemePalette } from "./theme";
 import type {
   ActiveCallState,
   CalendarEventDTO,
@@ -35,11 +41,15 @@ import type {
   ChatMessageDTO,
   ConversationReadEventDTO,
   ConversationSummaryDTO,
+  ConversationType,
   ConversationTypingEventDTO,
   IncomingCallPayload,
+  LobbyRequestDTO,
   MeetingSummary,
   MemberRole,
   PublicUser,
+  UserNotificationItem,
+  UserNotificationType,
   UserPresenceDTO,
 } from "./types";
 import { checkForMobileUpdate, type MobileUpdateCheckResult } from "./updater";
@@ -51,7 +61,55 @@ import { MeetingRoomScreen } from "./screens/MeetingRoomScreen";
 import { MeetingsScreen } from "./screens/MeetingsScreen";
 import { SettingsScreen } from "./screens/SettingsScreen";
 
+try {
+  Notifications.setNotificationHandler({
+    handleNotification: async () => ({
+      shouldShowBanner: true,
+      shouldShowList: true,
+      shouldPlaySound: true,
+      shouldSetBadge: true,
+    }),
+  });
+} catch {
+  // Ignore in non-native environments
+}
+
 type MainTab = "chats" | "contacts" | "meetings" | "settings";
+
+type ToastKind = "info" | "success" | "warning" | "error";
+
+interface InAppToastState {
+  id: string;
+  title: string;
+  body?: string;
+  kind: ToastKind;
+  actionLabel?: string;
+  onAction?: () => void;
+}
+
+const TAB_TITLES: Record<MainTab, string> = {
+  chats: "Чаты",
+  contacts: "Контакты",
+  meetings: "Встречи",
+  settings: "Настройки",
+};
+
+function getNotificationIconName(type: UserNotificationType): keyof typeof Ionicons.glyphMap {
+  switch (type) {
+    case "missed_call":
+      return "call-outline";
+    case "meeting_invited":
+      return "videocam-outline";
+    case "meeting_deleted":
+      return "calendar-outline";
+    case "added_to_conversation":
+      return "chatbubbles-outline";
+    case "lobby_request":
+      return "person-add-outline";
+    default:
+      return "notifications-outline";
+  }
+}
 
 const KEY_CACHED_USER = "lsm_comms_cached_user_v1";
 let memoryCachedUser: string | null = null;
@@ -133,6 +191,7 @@ export default function App() {
 }
 
 function AppContent() {
+  const insets = useSafeAreaInsets();
   const { mode, colors } = useAppTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
   const [booting, setBooting] = useState(true);
@@ -148,6 +207,12 @@ function AppContent() {
   const [users, setUsers] = useState<PublicUser[]>([]);
   const [meetings, setMeetings] = useState<MeetingSummary[]>([]);
   const [calendarEvents, setCalendarEvents] = useState<CalendarEventDTO[]>([]);
+  const [notifications, setNotifications] = useState<UserNotificationItem[]>([]);
+  const notificationsRef = useRef<UserNotificationItem[]>(notifications);
+  notificationsRef.current = notifications;
+  const [unreadNotificationsCount, setUnreadNotificationsCount] = useState(0);
+  const [notificationsModalOpen, setNotificationsModalOpen] = useState(false);
+  const [notificationsBusy, setNotificationsBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
   const [selectedConversationId, setSelectedConversationId] = useState<string | null>(null);
@@ -163,15 +228,173 @@ function AppContent() {
   const [socketInstance, setSocketInstance] = useState<Socket | null>(null);
   const [socketConnected, setSocketConnected] = useState(false);
   const [globalError, setGlobalError] = useState<string | null>(null);
+  const [toast, setToast] = useState<InAppToastState | null>(null);
   const [updateCheck, setUpdateCheck] = useState<MobileUpdateCheckResult | null>(null);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
 
   const socketRef = useRef<Socket | null>(null);
   const activeCallRef = useRef<ActiveCallState | null>(null);
+  const userRef = useRef<PublicUser | null>(null);
+  const selectedConversationIdRef = useRef<string | null>(null);
   const callRecoveryAttemptedRef = useRef(false);
   const deepLinkJoinInFlightRef = useRef<string | null>(null);
   const typingExpireTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const toastAnim = useRef(new Animated.Value(0)).current;
+  const recentMissedCallToastsRef = useRef<Map<string, number>>(new Map());
+  const isCallMinimizedRef = useRef(false);
   activeCallRef.current = activeCall;
+  isCallMinimizedRef.current = isCallMinimized;
+  userRef.current = user;
+  selectedConversationIdRef.current = selectedConversationId;
+
+  const dismissToast = useCallback(() => {
+    if (toastTimerRef.current) {
+      clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    Animated.timing(toastAnim, {
+      toValue: 0,
+      duration: 160,
+      useNativeDriver: true,
+    }).start(() => {
+      setToast(null);
+    });
+  }, [toastAnim]);
+
+  const showToast = useCallback(
+    (input: {
+      title: string;
+      body?: string;
+      kind?: ToastKind;
+      actionLabel?: string;
+      onAction?: () => void;
+    }) => {
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
+      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      setToast({
+        id,
+        title: input.title,
+        body: input.body,
+        kind: input.kind ?? "info",
+        actionLabel: input.actionLabel,
+        onAction: input.onAction,
+      });
+      toastAnim.setValue(0);
+      Animated.spring(toastAnim, {
+        toValue: 1,
+        useNativeDriver: true,
+        speed: 18,
+        bounciness: 4,
+      }).start();
+      toastTimerRef.current = setTimeout(() => {
+        toastTimerRef.current = null;
+        dismissToast();
+      }, 5000);
+    },
+    [dismissToast, toastAnim],
+  );
+  const showToastRef = useRef(showToast);
+  showToastRef.current = showToast;
+
+  const scheduleLocalNotificationIfBackgrounded = useCallback(
+    async (input: {
+      title: string;
+      body: string;
+      data?: Record<string, unknown>;
+      channelId?: "calls" | "messages";
+    }) => {
+      if (AppState.currentState === "active") return;
+      try {
+        await Notifications.scheduleNotificationAsync({
+          content: {
+            title: input.title,
+            body: input.body,
+            data: input.data ?? {},
+            sound: "default",
+            ...(Platform.OS === "android"
+              ? { channelId: input.channelId ?? "messages" }
+              : {}),
+          },
+          trigger: null,
+        });
+      } catch {
+        // Ignore if permissions unavailable
+      }
+    },
+    [],
+  );
+  const scheduleLocalNotifRef = useRef(scheduleLocalNotificationIfBackgrounded);
+  scheduleLocalNotifRef.current = scheduleLocalNotificationIfBackgrounded;
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (Platform.OS === "android") {
+      void Notifications.setNotificationChannelAsync("calls", {
+        name: "Входящие вызовы",
+        importance: Notifications.AndroidImportance.MAX,
+        vibrationPattern: [0, 700, 500, 700],
+        enableVibrate: true,
+      }).catch(() => {});
+      void Notifications.setNotificationChannelAsync("messages", {
+        name: "Сообщения и уведомления",
+        importance: Notifications.AndroidImportance.HIGH,
+        enableVibrate: true,
+      }).catch(() => {});
+    }
+  }, []);
+
+  useEffect(() => {
+    let sub: { remove(): void } | null = null;
+    try {
+      sub = Notifications.addNotificationResponseReceivedListener((response) => {
+        const rawData = response.notification.request.content.data as
+          | Record<string, unknown>
+          | undefined;
+        if (!rawData) return;
+        const conversationId =
+          typeof rawData.conversationId === "string" ? rawData.conversationId : null;
+        const slug = typeof rawData.slug === "string" ? rawData.slug : null;
+        const meetingId = typeof rawData.meetingId === "string" ? rawData.meetingId : null;
+        if (conversationId) {
+          setActiveMeetingConversation(null);
+          setPendingJumpMessageId(null);
+          setSelectedConversationId(conversationId);
+          setActiveTab("chats");
+          if (activeCallRef.current) {
+            setIsCallMinimized(true);
+          }
+          return;
+        }
+        if (slug) {
+          setPendingMeetingSlug(slug);
+          return;
+        }
+        if (meetingId) {
+          setActiveTab("meetings");
+          if (activeCallRef.current?.session.meeting.id === meetingId) {
+            setIsCallMinimized(false);
+          }
+        }
+      });
+    } catch {
+      // Ignore in non-native environments
+    }
+    return () => {
+      sub?.remove();
+    };
+  }, []);
 
   useEffect(() => {
     if (!activeCall) {
@@ -201,6 +424,10 @@ function AppContent() {
     setActiveMeetingConversation(null);
     setPresenceMap({});
     setTypingByConvId({});
+    notificationsRef.current = [];
+    setNotifications([]);
+    setUnreadNotificationsCount(0);
+    setNotificationsModalOpen(false);
     setActiveCall(null);
     setIsCallMinimized(false);
     setIncomingCall(null);
@@ -399,19 +626,26 @@ function AppContent() {
         const from = new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString();
         const to = new Date(now.getTime() + 14 * 24 * 60 * 60 * 1000).toISOString();
 
-        const [convRes, folderRes, userRes, meetRes, calRes, presenceRes] = await Promise.all([
-          mobileApi.listConversations(baseUrl, authToken),
-          mobileApi.listChatFolders(baseUrl, authToken).catch(() => ({ folders: [] })),
-          mobileApi.listUsers(baseUrl, authToken).catch(() => ({ users: [] })),
-          mobileApi.listMeetings(baseUrl, authToken).catch(() => ({ meetings: [] })),
-          mobileApi.listCalendarEvents(baseUrl, authToken, from, to).catch(() => ({ events: [] })),
-          mobileApi.getUsersPresence(baseUrl, authToken).catch(() => ({ presences: [] })),
-        ]);
+        const [convRes, folderRes, userRes, meetRes, calRes, presenceRes, notifRes] =
+          await Promise.all([
+            mobileApi.listConversations(baseUrl, authToken),
+            mobileApi.listChatFolders(baseUrl, authToken).catch(() => ({ folders: [] })),
+            mobileApi.listUsers(baseUrl, authToken).catch(() => ({ users: [] })),
+            mobileApi.listMeetings(baseUrl, authToken).catch(() => ({ meetings: [] })),
+            mobileApi.listCalendarEvents(baseUrl, authToken, from, to).catch(() => ({ events: [] })),
+            mobileApi.getUsersPresence(baseUrl, authToken).catch(() => ({ presences: [] })),
+            mobileApi
+              .getNotifications(baseUrl, authToken)
+              .catch(() => ({ items: [], unreadCount: 0 })),
+          ]);
         setConversations(convRes.conversations);
         setFolders(folderRes.folders);
         setUsers(userRes.users);
         setMeetings(meetRes.meetings);
         setCalendarEvents(calRes.events);
+        notificationsRef.current = notifRes.items;
+        setNotifications(notifRes.items);
+        setUnreadNotificationsCount(notifRes.unreadCount);
         if (presenceRes.presences.length > 0) {
           setPresenceMap((prev) => {
             const next = { ...prev };
@@ -441,8 +675,10 @@ function AppContent() {
     [signOutCleanly],
   );
 
+  const currentUserId = user?.id ?? null;
+
   useEffect(() => {
-    if (!token || !user) {
+    if (!token || !currentUserId) {
       socketRef.current?.disconnect();
       socketRef.current = null;
       setSocketInstance(null);
@@ -453,22 +689,30 @@ function AppContent() {
     const syncCallsState = async () => {
       try {
         const { incomingCalls } = await mobileApi.listActiveCalls(serverUrl, token);
-        if (!activeCallRef.current) {
-          const first = incomingCalls[0];
-          if (first) {
-            setIncomingCall({
-              callId: first.callId,
-              conversationId: first.conversationId,
-              conversationTitle: first.conversationTitle,
-              callerId: first.callerId,
-              callerName: first.callerName,
-              withVideo: first.withVideo,
-              callKind: first.callKind,
-              inviteId: first.inviteId ?? null,
-            });
-          } else {
-            setIncomingCall(null);
-          }
+        const curCall = activeCallRef.current;
+        const candidateCalls = curCall
+          ? incomingCalls.filter(
+              (c) =>
+                c.callId !== curCall.session.meeting.id &&
+                c.callId !== curCall.directCallId,
+            )
+          : incomingCalls;
+        const first = candidateCalls[0];
+        if (first) {
+          setIncomingCall({
+            callId: first.callId,
+            conversationId: first.conversationId,
+            conversationTitle: first.conversationTitle,
+            callerId: first.callerId,
+            callerName: first.callerName,
+            callerAvatarUrl: first.callerAvatarUrl ?? null,
+            withVideo: first.withVideo,
+            callKind: first.callKind,
+            inviteId: first.inviteId ?? null,
+            isCallWaiting: first.isCallWaiting ?? Boolean(curCall),
+          });
+        } else {
+          setIncomingCall(null);
         }
       } catch {
         // ignore transient errors
@@ -518,6 +762,21 @@ function AppContent() {
       if (hasConnectedOnce) {
         void refreshWorkspace(serverUrl, token);
         void syncCallsState();
+      } else {
+        void mobileApi
+          .getUsersPresence(serverUrl, token)
+          .then((presenceRes) => {
+            if (presenceRes.presences.length > 0) {
+              setPresenceMap((prev) => {
+                const next = { ...prev };
+                for (const p of presenceRes.presences) {
+                  next[p.userId] = p;
+                }
+                return next;
+              });
+            }
+          })
+          .catch(() => {});
       }
       hasConnectedOnce = true;
     });
@@ -544,15 +803,190 @@ function AppContent() {
         .catch(() => {});
     });
 
-    socket.on("meeting:updated", () => {
+    const refreshMeetingsDebounced = () => {
       if (meetingRefreshTimer) clearTimeout(meetingRefreshTimer);
       meetingRefreshTimer = setTimeout(() => {
         meetingRefreshTimer = null;
+        const now = new Date();
+        const from = new Date(now.getTime() - 24 * 60 * 60 * 1000).toISOString();
+        const to = new Date(now.getTime() + 14 * 24 * 60 * 60 * 1000).toISOString();
         void mobileApi
           .listMeetings(serverUrl, token)
           .then((r) => setMeetings(r.meetings))
           .catch(() => {});
+        void mobileApi
+          .listCalendarEvents(serverUrl, token, from, to)
+          .then((r) => setCalendarEvents(r.events))
+          .catch(() => {});
       }, 200);
+    };
+
+    socket.on("meeting:updated", refreshMeetingsDebounced);
+
+    socket.on("meeting:deleted", (payload: { meetingId: string }) => {
+      refreshMeetingsDebounced();
+      setMeetings((prev) => prev.filter((m) => m.id !== payload.meetingId));
+      if (activeCallRef.current?.session.meeting.id === payload.meetingId) {
+        void clearActiveCallRecovery();
+        setActiveCall(null);
+        setIsCallMinimized(false);
+      }
+      showToastRef.current({
+        title: "Встреча отменена",
+        body: "Организатор отменил встречу",
+        kind: "warning",
+      });
+    });
+
+    socket.on("meeting:lobby_request", (payload: LobbyRequestDTO) => {
+      if (
+        activeCallRef.current?.session.meeting.id === payload.meetingId &&
+        !isCallMinimizedRef.current
+      ) {
+        return;
+      }
+      showToastRef.current({
+        title: "Запрос на вход в лобби",
+        body: `${payload.displayName} ожидает допуска во встречу`,
+        kind: "warning",
+        actionLabel: activeCallRef.current ? "Открыть" : undefined,
+        onAction: activeCallRef.current ? () => setIsCallMinimized(false) : undefined,
+      });
+    });
+
+    socket.on(
+      "conversation:message_notify",
+      (payload: {
+        conversationId: string;
+        conversationTitle: string;
+        conversationType: ConversationType;
+        messageId: string;
+        senderId: string | null;
+        senderName: string;
+        preview: string;
+        createdAt: string;
+      }) => {
+        const meId = userRef.current?.id ?? currentUserId;
+        if (payload.senderId && payload.senderId === meId) return;
+        const isViewingThisConv =
+          AppState.currentState === "active" &&
+          selectedConversationIdRef.current === payload.conversationId &&
+          !activeCallRef.current;
+        if (isViewingThisConv) return;
+
+        const title =
+          payload.conversationType === "dm" ? payload.senderName : payload.conversationTitle;
+        const body =
+          payload.conversationType === "dm"
+            ? payload.preview
+            : `${payload.senderName}: ${payload.preview}`;
+
+        showToastRef.current({
+          title,
+          body,
+          kind: "info",
+          actionLabel: "Открыть",
+          onAction: () => {
+            setActiveMeetingConversation(null);
+            setPendingJumpMessageId(null);
+            setSelectedConversationId(payload.conversationId);
+            setActiveTab("chats");
+            if (activeCallRef.current) {
+              setIsCallMinimized(true);
+            }
+          },
+        });
+        void scheduleLocalNotifRef.current({
+          title,
+          body,
+          channelId: "messages",
+          data: { conversationId: payload.conversationId, messageId: payload.messageId },
+        });
+      },
+    );
+
+    socket.on("user:notification", (item: UserNotificationItem) => {
+      if (!item?.id) return;
+      const alreadyExists = notificationsRef.current.some((n) => n.id === item.id);
+      if (alreadyExists) {
+        const next = notificationsRef.current.map((n) => (n.id === item.id ? item : n));
+        notificationsRef.current = next;
+        setNotifications(next);
+      } else {
+        const next = [item, ...notificationsRef.current].slice(0, 50);
+        notificationsRef.current = next;
+        setNotifications(next);
+        if (!item.readAt) {
+          setUnreadNotificationsCount((c) => c + 1);
+        }
+      }
+
+      const payloadObj = item.payload ?? {};
+      const callId = typeof payloadObj.callId === "string" ? payloadObj.callId : null;
+      const convId =
+        typeof payloadObj.conversationId === "string" ? payloadObj.conversationId : null;
+      const meetingId = typeof payloadObj.meetingId === "string" ? payloadObj.meetingId : null;
+      const slug = typeof payloadObj.slug === "string" ? payloadObj.slug : null;
+
+      if (item.type === "missed_call" && callId) {
+        const lastShown = recentMissedCallToastsRef.current.get(callId);
+        if (lastShown && Date.now() - lastShown < 3500) {
+          return;
+        }
+        recentMissedCallToastsRef.current.set(callId, Date.now());
+      }
+
+      const kind: ToastKind =
+        item.type === "missed_call"
+          ? "error"
+          : item.type === "meeting_deleted" || item.type === "lobby_request"
+            ? "warning"
+            : item.type === "meeting_invited"
+              ? "success"
+              : "info";
+
+      let actionLabel: string | undefined;
+      let onAction: (() => void) | undefined;
+      if (item.type === "added_to_conversation" && convId) {
+        actionLabel = "Открыть";
+        onAction = () => {
+          setActiveMeetingConversation(null);
+          setPendingJumpMessageId(null);
+          setSelectedConversationId(convId);
+          setActiveTab("chats");
+          if (activeCallRef.current) setIsCallMinimized(true);
+        };
+      } else if (item.type === "meeting_invited" && (slug || meetingId)) {
+        actionLabel = "Открыть";
+        onAction = () => {
+          if (slug) {
+            setPendingMeetingSlug(slug);
+          } else {
+            setActiveTab("meetings");
+            if (activeCallRef.current) setIsCallMinimized(true);
+          }
+        };
+      } else if (item.type === "missed_call") {
+        actionLabel = "Центр";
+        onAction = () => setNotificationsModalOpen(true);
+      }
+
+      showToastRef.current({
+        title: item.title,
+        body: item.body,
+        kind,
+        actionLabel,
+        onAction,
+      });
+
+      if (item.type === "meeting_invited" || item.type === "missed_call") {
+        void scheduleLocalNotifRef.current({
+          title: item.title,
+          body: item.body,
+          channelId: item.type === "missed_call" ? "calls" : "messages",
+          data: payloadObj,
+        });
+      }
     });
 
     socket.on("presence:update", (payload: UserPresenceDTO) => {
@@ -582,7 +1016,8 @@ function AppContent() {
     });
 
     socket.on("conversation:typing", (payload: ConversationTypingEventDTO) => {
-      if (payload.userId === user.id) return;
+      const meId = userRef.current?.id ?? currentUserId;
+      if (payload.userId === meId) return;
       const timerKey = `${payload.conversationId}:${payload.userId}`;
       const prevTimer = typingExpireTimersRef.current.get(timerKey);
       if (prevTimer) {
@@ -639,10 +1074,11 @@ function AppContent() {
     });
 
     socket.on("conversation:read", (payload: ConversationReadEventDTO) => {
+      const meId = userRef.current?.id ?? currentUserId;
       setConversations((prev) =>
         prev.map((c) => {
           if (c.id !== payload.conversationId) return c;
-          if (payload.userId === user.id) {
+          if (payload.userId === meId) {
             return { ...c, unreadCount: 0, markedUnread: false };
           }
           if (c.type === "dm") {
@@ -658,8 +1094,23 @@ function AppContent() {
     });
 
     socket.on("call:incoming", (payload: IncomingCallPayload) => {
-      if (activeCallRef.current) return;
-      setIncomingCall(payload);
+      const cur = activeCallRef.current;
+      if (
+        cur &&
+        (payload.callId === cur.session.meeting.id || payload.callId === cur.directCallId)
+      ) {
+        return;
+      }
+      setIncomingCall({
+        ...payload,
+        isCallWaiting: payload.isCallWaiting ?? Boolean(cur),
+      });
+      void scheduleLocalNotifRef.current({
+        title: payload.callKind === "meeting" ? "Приглашение в созвон" : "Входящий звонок",
+        body: `${payload.callerName} · ${payload.conversationTitle}`,
+        channelId: "calls",
+        data: { callId: payload.callId, conversationId: payload.conversationId },
+      });
     });
 
     socket.on("call:answered_elsewhere", (payload: { callId: string }) => {
@@ -672,7 +1123,7 @@ function AppContent() {
       );
     });
 
-    socket.on("call:ended", (payload: { callId: string }) => {
+    socket.on("call:ended", (payload: { callId: string; reason?: string }) => {
       setIncomingCall((prev) => (prev?.callId === payload.callId ? null : prev));
       setActiveCall((prev) => {
         if (prev?.directCallId === payload.callId) {
@@ -681,6 +1132,27 @@ function AppContent() {
         }
         return prev;
       });
+      if (payload.reason === "missed") {
+        const lastShown = recentMissedCallToastsRef.current.get(payload.callId);
+        if (!lastShown || Date.now() - lastShown >= 3500) {
+          recentMissedCallToastsRef.current.set(payload.callId, Date.now());
+          showToastRef.current({
+            title: "Пропущенный звонок",
+            body: "Абонент не ответил на вызов",
+            kind: "error",
+          });
+        }
+      } else if (payload.reason === "declined") {
+        showToastRef.current({
+          title: "Вызов отклонён",
+          kind: "warning",
+        });
+      } else if (payload.reason === "cancelled") {
+        showToastRef.current({
+          title: "Вызов отменён",
+          kind: "info",
+        });
+      }
     });
 
     const detachAppState = attachMobileAppStateRecovery(socket, () => {
@@ -701,7 +1173,7 @@ function AppContent() {
       setSocketInstance((prev) => (prev === socket ? null : prev));
       setSocketConnected(false);
     };
-  }, [serverUrl, token, user, refreshWorkspace, signOutCleanly]);
+  }, [serverUrl, token, currentUserId, refreshWorkspace, signOutCleanly]);
 
   const messengerRoomIdsKey = useMemo(
     () =>
@@ -779,6 +1251,10 @@ function AppContent() {
     setActiveMeetingConversation(null);
     setPresenceMap({});
     setTypingByConvId({});
+    notificationsRef.current = [];
+    setNotifications([]);
+    setUnreadNotificationsCount(0);
+    setNotificationsModalOpen(false);
     setActiveCall(null);
     setIsCallMinimized(false);
   };
@@ -1010,6 +1486,15 @@ function AppContent() {
     setIncomingCall(null);
     if (!token) return;
     try {
+      const previousCall = activeCallRef.current;
+      if (previousCall) {
+        setActiveCall(null);
+        setIsCallMinimized(false);
+        await clearActiveCallRecovery();
+        if (previousCall.directCallId) {
+          await mobileApi.endDirectCall(serverUrl, token, previousCall.directCallId).catch(() => {});
+        }
+      }
       const res = await mobileApi.acceptDirectCall(serverUrl, token, call.callId);
       const isDirectCall = res.callKind !== "meeting" && call.callKind !== "meeting";
       setActiveCall({
@@ -1031,6 +1516,87 @@ function AppContent() {
       await mobileApi.declineDirectCall(serverUrl, token, call.callId);
     } catch {
       // Ignore
+    }
+  };
+
+  const handleMarkNotificationsRead = async (ids?: string[]) => {
+    if (!token || notificationsBusy) return;
+    setNotificationsBusy(true);
+    try {
+      const res = await mobileApi.markNotificationsRead(
+        serverUrl,
+        token,
+        ids && ids.length > 0 ? { ids } : { all: true },
+      );
+      const nowIso = new Date().toISOString();
+      setNotifications((prev) => {
+        const next = prev.map((item) =>
+          !ids || ids.length === 0 || ids.includes(item.id)
+            ? { ...item, readAt: item.readAt ?? nowIso }
+            : item,
+        );
+        notificationsRef.current = next;
+        return next;
+      });
+      setUnreadNotificationsCount(res.unreadCount);
+    } catch {
+      // Ignore transient error
+    } finally {
+      setNotificationsBusy(false);
+    }
+  };
+
+  const handleNotificationAction = async (item: UserNotificationItem) => {
+    if (!item.readAt) {
+      void handleMarkNotificationsRead([item.id]);
+    }
+    const payloadObj = item.payload ?? {};
+    const convId = typeof payloadObj.conversationId === "string" ? payloadObj.conversationId : null;
+    const callerId = typeof payloadObj.callerId === "string" ? payloadObj.callerId : null;
+    const meetingId = typeof payloadObj.meetingId === "string" ? payloadObj.meetingId : null;
+    const slug = typeof payloadObj.slug === "string" ? payloadObj.slug : null;
+
+    setNotificationsModalOpen(false);
+
+    if (item.type === "missed_call") {
+      if (convId) {
+        await handleStartDirectCall(convId, false);
+      } else if (callerId) {
+        await handleStartCallWithUser(callerId, false);
+      }
+      return;
+    }
+
+    if (item.type === "meeting_invited") {
+      if (activeCallRef.current) {
+        showToast({
+          title: "Сначала завершите текущий звонок",
+          kind: "warning",
+        });
+        return;
+      }
+      if (meetingId) {
+        try {
+          await handleJoinMeeting(meetingId);
+        } catch (err) {
+          showToast({
+            title: "Не удалось войти во встречу",
+            body: err instanceof Error ? err.message : undefined,
+            kind: "error",
+          });
+        }
+      } else if (slug) {
+        setPendingMeetingSlug(slug);
+      }
+      return;
+    }
+
+    if (item.type === "added_to_conversation" && convId) {
+      setActiveMeetingConversation(null);
+      setPendingJumpMessageId(null);
+      setSelectedConversationId(convId);
+      setActiveTab("chats");
+      if (activeCallRef.current) setIsCallMinimized(true);
     }
   };
 
@@ -1142,6 +1708,45 @@ function AppContent() {
               />
             ) : (
               <View style={styles.mainWrap}>
+                <View style={styles.topAppHeader}>
+                  <View style={styles.topAppHeaderLeft}>
+                    <Text style={styles.topAppHeaderTitle}>{TAB_TITLES[activeTab]}</Text>
+                    <View
+                      style={[
+                        styles.connDot,
+                        { backgroundColor: socketConnected ? colors.success : colors.warning },
+                      ]}
+                    />
+                  </View>
+                  <Pressable
+                    testID="mobile-notifications-bell-btn"
+                    hitSlop={8}
+                    style={({ pressed }) => [
+                      styles.notifBellBtn,
+                      pressed && { opacity: 0.72 },
+                    ]}
+                    onPress={() => setNotificationsModalOpen(true)}
+                    accessibilityLabel="Центр уведомлений"
+                  >
+                    <Ionicons
+                      name={
+                        unreadNotificationsCount > 0
+                          ? "notifications"
+                          : "notifications-outline"
+                      }
+                      size={20}
+                      color={unreadNotificationsCount > 0 ? colors.primary : colors.text}
+                    />
+                    {unreadNotificationsCount > 0 && (
+                      <View style={styles.notifBellBadge}>
+                        <Text style={styles.notifBellBadgeText}>
+                          {unreadNotificationsCount > 99 ? "99+" : unreadNotificationsCount}
+                        </Text>
+                      </View>
+                    )}
+                  </Pressable>
+                </View>
+
                 <View style={{ flex: 1 }}>
                   {activeTab === "chats" && (
                     <ChatsScreen
@@ -1193,6 +1798,8 @@ function AppContent() {
                     <MeetingsScreen
                       serverUrl={serverUrl}
                       token={token}
+                      users={users}
+                      currentUserId={user.id}
                       meetings={meetings}
                       calendarEvents={calendarEvents}
                       refreshing={refreshing}
@@ -1230,10 +1837,15 @@ function AppContent() {
                     style={({ pressed }) => [styles.tabItem, pressed && { opacity: 0.72 }]}
                     onPress={() => setActiveTab("chats")}
                   >
-                    <View>
+                    <View
+                      style={[
+                        styles.tabIconPill,
+                        activeTab === "chats" && styles.tabIconPillActive,
+                      ]}
+                    >
                       <Ionicons
                         name={activeTab === "chats" ? "chatbubbles" : "chatbubbles-outline"}
-                        size={22}
+                        size={21}
                         color={activeTab === "chats" ? colors.primary : colors.textMuted}
                       />
                       {totalUnread > 0 && (
@@ -1254,11 +1866,18 @@ function AppContent() {
                     style={({ pressed }) => [styles.tabItem, pressed && { opacity: 0.72 }]}
                     onPress={() => setActiveTab("contacts")}
                   >
-                    <Ionicons
-                      name={activeTab === "contacts" ? "people" : "people-outline"}
-                      size={22}
-                      color={activeTab === "contacts" ? colors.primary : colors.textMuted}
-                    />
+                    <View
+                      style={[
+                        styles.tabIconPill,
+                        activeTab === "contacts" && styles.tabIconPillActive,
+                      ]}
+                    >
+                      <Ionicons
+                        name={activeTab === "contacts" ? "people" : "people-outline"}
+                        size={21}
+                        color={activeTab === "contacts" ? colors.primary : colors.textMuted}
+                      />
+                    </View>
                     <Text
                       style={[styles.tabLabel, activeTab === "contacts" && styles.tabLabelActive]}
                     >
@@ -1271,11 +1890,18 @@ function AppContent() {
                     style={({ pressed }) => [styles.tabItem, pressed && { opacity: 0.72 }]}
                     onPress={() => setActiveTab("meetings")}
                   >
-                    <Ionicons
-                      name={activeTab === "meetings" ? "videocam" : "videocam-outline"}
-                      size={22}
-                      color={activeTab === "meetings" ? colors.primary : colors.textMuted}
-                    />
+                    <View
+                      style={[
+                        styles.tabIconPill,
+                        activeTab === "meetings" && styles.tabIconPillActive,
+                      ]}
+                    >
+                      <Ionicons
+                        name={activeTab === "meetings" ? "videocam" : "videocam-outline"}
+                        size={21}
+                        color={activeTab === "meetings" ? colors.primary : colors.textMuted}
+                      />
+                    </View>
                     <Text
                       style={[styles.tabLabel, activeTab === "meetings" && styles.tabLabelActive]}
                     >
@@ -1288,11 +1914,18 @@ function AppContent() {
                     style={({ pressed }) => [styles.tabItem, pressed && { opacity: 0.72 }]}
                     onPress={() => setActiveTab("settings")}
                   >
-                    <Ionicons
-                      name={activeTab === "settings" ? "settings" : "settings-outline"}
-                      size={22}
-                      color={activeTab === "settings" ? colors.primary : colors.textMuted}
-                    />
+                    <View
+                      style={[
+                        styles.tabIconPill,
+                        activeTab === "settings" && styles.tabIconPillActive,
+                      ]}
+                    >
+                      <Ionicons
+                        name={activeTab === "settings" ? "settings" : "settings-outline"}
+                        size={21}
+                        color={activeTab === "settings" ? colors.primary : colors.textMuted}
+                      />
+                    </View>
                     <Text
                       style={[styles.tabLabel, activeTab === "settings" && styles.tabLabelActive]}
                     >
@@ -1316,6 +1949,7 @@ function AppContent() {
                 onExpand={() => setIsCallMinimized(false)}
                 onLeave={() => void handleLeaveCall()}
                 onCallEndedRemotely={(msg) => void handleRemoteCallEnded(msg)}
+                onShowToast={showToast}
               />
             )}
           </View>
@@ -1324,9 +1958,144 @@ function AppContent() {
         <IncomingCallOverlay
           serverUrl={serverUrl}
           call={incomingCall}
+          isCallWaiting={Boolean(incomingCall && activeCall)}
           onAccept={(c) => void handleAcceptIncoming(c)}
           onDecline={(c) => void handleDeclineIncoming(c)}
         />
+
+        <Modal
+          visible={notificationsModalOpen}
+          animationType="slide"
+          transparent
+          statusBarTranslucent
+          onRequestClose={() => setNotificationsModalOpen(false)}
+        >
+          <View style={styles.notifBackdrop}>
+            <View
+              style={[
+                styles.notifSheet,
+                { paddingBottom: Math.max(insets.bottom, 12) + 8 },
+              ]}
+            >
+              <View style={styles.notifHeader}>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                  <Ionicons name="notifications-outline" size={19} color={colors.primary} />
+                  <Text style={styles.notifTitle}>Уведомления</Text>
+                  {unreadNotificationsCount > 0 && (
+                    <View style={styles.notifHeaderCountPill}>
+                      <Text style={styles.notifHeaderCountText}>{unreadNotificationsCount}</Text>
+                    </View>
+                  )}
+                </View>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+                  {unreadNotificationsCount > 0 && (
+                    <Pressable
+                      testID="mobile-notifications-read-all-btn"
+                      disabled={notificationsBusy}
+                      hitSlop={8}
+                      style={({ pressed }) => [
+                        styles.notifReadAllBtn,
+                        pressed && { opacity: 0.72 },
+                      ]}
+                      onPress={() => void handleMarkNotificationsRead()}
+                    >
+                      <Ionicons name="checkmark-done-outline" size={15} color={colors.primary} />
+                      <Text style={styles.notifReadAllText}>Прочитать все</Text>
+                    </Pressable>
+                  )}
+                  <Pressable
+                    hitSlop={8}
+                    onPress={() => setNotificationsModalOpen(false)}
+                  >
+                    <Ionicons name="close" size={22} color={colors.textMuted} />
+                  </Pressable>
+                </View>
+              </View>
+
+              <FlatList
+                data={notifications}
+                keyExtractor={(item) => item.id}
+                contentContainerStyle={{ padding: 12, gap: 8, flexGrow: 1 }}
+                ListEmptyComponent={
+                  <View style={styles.notifEmpty}>
+                    <Ionicons
+                      name="notifications-off-outline"
+                      size={32}
+                      color={colors.textDim}
+                    />
+                    <Text style={styles.notifEmptyText}>Уведомлений пока нет</Text>
+                  </View>
+                }
+                renderItem={({ item }) => {
+                  const isUnread = !item.readAt;
+                  const actionLabel =
+                    item.type === "missed_call"
+                      ? "Перезвонить"
+                      : item.type === "meeting_invited"
+                        ? "Войти"
+                        : item.type === "added_to_conversation"
+                          ? "Открыть"
+                          : null;
+                  const iconColor =
+                    item.type === "missed_call"
+                      ? colors.danger
+                      : item.type === "meeting_invited"
+                        ? colors.success
+                        : item.type === "meeting_deleted" || item.type === "lobby_request"
+                          ? colors.warning
+                          : colors.primary;
+
+                  return (
+                    <Pressable
+                      onPress={() => void handleNotificationAction(item)}
+                      style={({ pressed }) => [
+                        styles.notifItem,
+                        isUnread && styles.notifItemUnread,
+                        pressed && { opacity: 0.78 },
+                      ]}
+                    >
+                      <View style={[styles.notifIconCircle, { backgroundColor: `${iconColor}20` }]}>
+                        <Ionicons
+                          name={getNotificationIconName(item.type)}
+                          size={18}
+                          color={iconColor}
+                        />
+                      </View>
+                      <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
+                        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                          <Text style={styles.notifItemTitle} numberOfLines={1}>
+                            {item.title}
+                          </Text>
+                          {isUnread && <View style={styles.notifUnreadDot} />}
+                        </View>
+                        {Boolean(item.body) && (
+                          <Text style={styles.notifItemBody} numberOfLines={2}>
+                            {item.body}
+                          </Text>
+                        )}
+                        <Text style={styles.notifItemTime}>
+                          {formatShortDateTime(item.createdAt)}
+                        </Text>
+                      </View>
+                      {actionLabel && (
+                        <Pressable
+                          hitSlop={6}
+                          style={({ pressed }) => [
+                            styles.notifQuickActionBtn,
+                            pressed && { opacity: 0.72 },
+                          ]}
+                          onPress={() => void handleNotificationAction(item)}
+                        >
+                          <Text style={styles.notifQuickActionText}>{actionLabel}</Text>
+                        </Pressable>
+                      )}
+                    </Pressable>
+                  );
+                }}
+              />
+            </View>
+          </View>
+        </Modal>
 
         <UpdateModal
           visible={updateModalOpen && Boolean(updateCheck?.latest)}
@@ -1337,6 +2106,71 @@ function AppContent() {
           mandatory={Boolean(updateCheck?.mandatory)}
           onDismiss={() => setUpdateModalOpen(false)}
         />
+
+        {toast && (
+          <Animated.View
+            testID="mobile-inapp-toast"
+            style={[
+              styles.toastContainer,
+              {
+                opacity: toastAnim,
+                transform: [
+                  {
+                    translateY: toastAnim.interpolate({
+                      inputRange: [0, 1],
+                      outputRange: [-70, 0],
+                    }),
+                  },
+                ],
+              },
+            ]}
+          >
+            <View
+              style={[
+                styles.toastAccent,
+                {
+                  backgroundColor:
+                    toast.kind === "success"
+                      ? colors.success
+                      : toast.kind === "warning"
+                        ? colors.warning
+                        : toast.kind === "error"
+                          ? colors.danger
+                          : colors.primary,
+                },
+              ]}
+            />
+            <View style={styles.toastBodyWrap}>
+              <Text style={styles.toastTitle} numberOfLines={1}>
+                {toast.title}
+              </Text>
+              {Boolean(toast.body) && (
+                <Text style={styles.toastBody} numberOfLines={2}>
+                  {toast.body}
+                </Text>
+              )}
+            </View>
+            {toast.actionLabel && toast.onAction && (
+              <Pressable
+                hitSlop={6}
+                style={({ pressed }) => [
+                  styles.toastActionBtn,
+                  pressed && { opacity: 0.75 },
+                ]}
+                onPress={() => {
+                  const fn = toast.onAction;
+                  dismissToast();
+                  fn?.();
+                }}
+              >
+                <Text style={styles.toastActionText}>{toast.actionLabel}</Text>
+              </Pressable>
+            )}
+            <Pressable hitSlop={8} onPress={dismissToast} style={styles.toastCloseBtn}>
+              <Ionicons name="close" size={16} color={colors.textMuted} />
+            </Pressable>
+          </Animated.View>
+        )}
     </SafeAreaView>
   );
 }
@@ -1390,17 +2224,210 @@ const createStyles = (colors: ThemePalette) =>
       borderTopColor: colors.surfaceBorder,
       paddingVertical: 6,
     },
-    tabItem: { flex: 1, alignItems: "center", justifyContent: "center", gap: 2, minHeight: 44 },
-    tabLabel: { color: colors.textMuted, fontSize: 10, fontWeight: "500" },
+    tabItem: { flex: 1, alignItems: "center", justifyContent: "center", gap: 3, minHeight: 46 },
+    tabIconPill: {
+      borderRadius: 14,
+      paddingHorizontal: 14,
+      paddingVertical: 3,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    tabIconPillActive: {
+      backgroundColor: colors.primarySurface,
+    },
+    tabLabel: { color: colors.textMuted, fontSize: 11, fontWeight: "500" },
     tabLabelActive: { color: colors.primary, fontWeight: "700" },
     tabBadge: {
       position: "absolute",
-      top: -4,
-      right: -10,
+      top: -3,
+      right: 2,
       backgroundColor: colors.primary,
       borderRadius: 999,
+      borderWidth: 2,
+      borderColor: colors.surface,
       paddingHorizontal: 5,
       paddingVertical: 1,
+      minWidth: 18,
+      alignItems: "center",
     },
     tabBadgeText: { color: "#fff", fontSize: 9, fontWeight: "700" },
+    topAppHeader: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      paddingHorizontal: 14,
+      paddingVertical: 8,
+      backgroundColor: colors.surface,
+      borderBottomWidth: 1,
+      borderBottomColor: colors.surfaceBorder,
+    },
+    topAppHeaderLeft: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 8,
+    },
+    topAppHeaderTitle: {
+      color: colors.text,
+      fontSize: 17,
+      fontWeight: "700",
+    },
+    connDot: {
+      width: 7,
+      height: 7,
+      borderRadius: 4,
+    },
+    notifBellBtn: {
+      width: 36,
+      height: 36,
+      borderRadius: 18,
+      backgroundColor: colors.surfaceAlt,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    notifBellBadge: {
+      position: "absolute",
+      top: -3,
+      right: -3,
+      minWidth: 18,
+      height: 18,
+      borderRadius: 9,
+      backgroundColor: colors.danger,
+      borderWidth: 2,
+      borderColor: colors.surface,
+      alignItems: "center",
+      justifyContent: "center",
+      paddingHorizontal: 4,
+    },
+    notifBellBadgeText: { color: "#fff", fontSize: 9, fontWeight: "800" },
+    notifBackdrop: {
+      flex: 1,
+      backgroundColor: colors.backdrop,
+      justifyContent: "flex-end",
+    },
+    notifSheet: {
+      maxHeight: "82%",
+      minHeight: 280,
+      backgroundColor: colors.surface,
+      borderTopLeftRadius: 20,
+      borderTopRightRadius: 20,
+      borderTopWidth: 1,
+      borderColor: colors.surfaceBorder,
+      overflow: "hidden",
+    },
+    notifHeader: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      paddingHorizontal: 16,
+      paddingVertical: 14,
+      borderBottomWidth: 1,
+      borderBottomColor: colors.surfaceBorder,
+    },
+    notifTitle: { color: colors.text, fontSize: 16, fontWeight: "700" },
+    notifHeaderCountPill: {
+      backgroundColor: colors.primarySurface,
+      borderRadius: 999,
+      paddingHorizontal: 8,
+      paddingVertical: 2,
+    },
+    notifHeaderCountText: { color: colors.primary, fontSize: 11, fontWeight: "700" },
+    notifReadAllBtn: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 4,
+      backgroundColor: colors.primarySurface,
+      borderRadius: 8,
+      paddingHorizontal: 10,
+      paddingVertical: 5,
+    },
+    notifReadAllText: { color: colors.primary, fontSize: 11.5, fontWeight: "700" },
+    notifEmpty: {
+      flex: 1,
+      alignItems: "center",
+      justifyContent: "center",
+      paddingVertical: 48,
+      gap: 8,
+    },
+    notifEmptyText: { color: colors.textMuted, fontSize: 13 },
+    notifItem: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 10,
+      backgroundColor: colors.bg,
+      borderRadius: 12,
+      borderWidth: 1,
+      borderColor: colors.surfaceBorder,
+      padding: 11,
+    },
+    notifItemUnread: {
+      borderColor: colors.infoBorder,
+      backgroundColor: colors.primarySurface,
+    },
+    notifIconCircle: {
+      width: 36,
+      height: 36,
+      borderRadius: 18,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    notifItemTitle: { color: colors.text, fontSize: 13.5, fontWeight: "700", flexShrink: 1 },
+    notifUnreadDot: {
+      width: 7,
+      height: 7,
+      borderRadius: 4,
+      backgroundColor: colors.primary,
+    },
+    notifItemBody: { color: colors.textMuted, fontSize: 12, lineHeight: 16 },
+    notifItemTime: { color: colors.textDim, fontSize: 10.5 },
+    notifQuickActionBtn: {
+      backgroundColor: colors.primary,
+      borderRadius: 8,
+      paddingHorizontal: 10,
+      paddingVertical: 6,
+    },
+    notifQuickActionText: { color: "#fff", fontSize: 11.5, fontWeight: "700" },
+    toastContainer: {
+      position: "absolute",
+      top: 8,
+      left: 12,
+      right: 12,
+      zIndex: 9999,
+      elevation: 28,
+      flexDirection: "row",
+      alignItems: "center",
+      backgroundColor: colors.surfaceElevated,
+      borderRadius: 14,
+      borderWidth: 1,
+      borderColor: colors.surfaceBorder,
+      overflow: "hidden",
+      shadowColor: "#000",
+      shadowOpacity: 0.35,
+      shadowRadius: 12,
+      shadowOffset: { width: 0, height: 6 },
+    },
+    toastAccent: {
+      width: 4,
+      alignSelf: "stretch",
+    },
+    toastBodyWrap: {
+      flex: 1,
+      paddingHorizontal: 11,
+      paddingVertical: 10,
+      gap: 2,
+      minWidth: 0,
+    },
+    toastTitle: { color: colors.text, fontSize: 13.5, fontWeight: "700" },
+    toastBody: { color: colors.textMuted, fontSize: 12, lineHeight: 16 },
+    toastActionBtn: {
+      backgroundColor: colors.primarySurface,
+      borderRadius: 8,
+      paddingHorizontal: 10,
+      paddingVertical: 6,
+      marginRight: 4,
+    },
+    toastActionText: { color: colors.primary, fontSize: 12, fontWeight: "700" },
+    toastCloseBtn: {
+      paddingHorizontal: 10,
+      paddingVertical: 12,
+    },
   });

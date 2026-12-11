@@ -434,9 +434,9 @@ async function main() {
     const userEmail = `alexey_ews_${runTag}@company.local`;
     await page.goto(WEB_URL, { waitUntil: "networkidle" });
     await page.getByRole("button", { name: "Регистрация" }).click();
-    await page.getByPlaceholder("Имя и фамилия").fill("Алексей (Exchange)");
+    await page.getByPlaceholder("Иван Петров").fill("Алексей (Exchange)");
     await page.getByPlaceholder("name@company.local").fill(userEmail);
-    await page.getByPlaceholder("Пароль (минимум 8 символов)").fill("Password123!");
+    await page.getByPlaceholder("Минимум 8 символов").fill("Password123!");
     await page.getByPlaceholder("Повторите пароль").fill("Password123!");
     await page.getByRole("button", { name: "Создать аккаунт" }).click();
     await page.waitForSelector('[data-testid="nav-tab-calendar"]', { timeout: 10_000 });
@@ -565,6 +565,8 @@ async function main() {
     await page.getByTestId("meeting-modal-description").fill("Синхронизируемся с Outlook по EWS");
     await page.getByTestId("meeting-modal-date").fill(toLocalDateStr(new Date()));
     await page.getByTestId("meeting-modal-time").fill("16:00");
+    await page.getByTestId("meeting-modal-advanced-toggle").click();
+    await page.getByTestId("meeting-modal-section-recurrence-toggle").click();
     await page.getByTestId("meeting-modal-recurrence-freq").selectOption("weekly");
     await page.getByTestId("meeting-modal-recurrence-end").selectOption("count");
     await page.getByTestId("meeting-modal-recurrence-count").fill("4");

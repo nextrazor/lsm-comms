@@ -35,7 +35,7 @@ import type { GuestTokenPayload, UserTokenPayload } from "./auth.js";
 import {
   createLivekitParticipantToken,
   deleteLivekitRoom,
-  listLivekitParticipants,
+  listLivekitParticipantsStrict,
   type LivekitRoomParticipantDTO,
 } from "./livekit.js";
 import { extractUserIdFromIdentity, getCallModerationRights } from "./meeting-security.js";
@@ -266,11 +266,28 @@ async function resolveParticipantsMetadata(
   return result;
 }
 
+export async function listLiveNonAgentParticipantsStrict(
+  roomName: string,
+): Promise<
+  { ok: true; participants: LivekitRoomParticipantDTO[] } | { ok: false; participants: null }
+> {
+  try {
+    const res = await listLivekitParticipantsStrict(roomName);
+    if (!res.exists) {
+      return { ok: true, participants: [] };
+    }
+    return { ok: true, participants: res.participants.filter(isNonAgentParticipant) };
+  } catch (err) {
+    console.warn(`[breakouts] Failed to list LiveKit participants for room ${roomName}:`, err);
+    return { ok: false, participants: null };
+  }
+}
+
 async function listLiveNonAgentParticipants(
   roomName: string,
 ): Promise<LivekitRoomParticipantDTO[]> {
-  const list = await listLivekitParticipants(roomName).catch(() => []);
-  return list.filter(isNonAgentParticipant);
+  const res = await listLiveNonAgentParticipantsStrict(roomName);
+  return res.ok ? res.participants : [];
 }
 
 async function buildBreakoutSessionPublicDTO(
@@ -650,6 +667,42 @@ async function openBreakoutSessionInternal(
   return publicSession;
 }
 
+async function cleanupBreakoutLivekitRooms(
+  roomNames: string[],
+  timeoutMs = 4_000,
+): Promise<void> {
+  const uniqueNames = Array.from(new Set(roomNames.filter(Boolean)));
+  if (uniqueNames.length === 0) return;
+
+  const cleanupPromise = Promise.allSettled(
+    uniqueNames.map(async (roomName) => {
+      try {
+        await deleteLivekitRoom(roomName);
+      } catch (err) {
+        console.warn(`[breakouts] Failed to delete LiveKit room ${roomName}:`, err);
+      }
+    }),
+  );
+
+  let timer: NodeJS.Timeout | null = null;
+  try {
+    await Promise.race([
+      cleanupPromise,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(() => {
+          console.warn(
+            `[breakouts] Timed out after ${timeoutMs}ms cleaning up LiveKit rooms: ${uniqueNames.join(", ")}`,
+          );
+          resolve();
+        }, timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 async function finalizeBreakoutSessionClose(
   sessionId: string,
   _targetStatus: "closed" = "closed",
@@ -761,10 +814,7 @@ async function finalizeBreakoutSessionClose(
   }
 
   if (rooms.length > 0) {
-    const deleteTimer = setTimeout(() => {
-      void Promise.all(rooms.map((r) => deleteLivekitRoom(r.livekitRoomName).catch(() => {})));
-    }, 2_000);
-    deleteTimer.unref?.();
+    await cleanupBreakoutLivekitRooms(rooms.map((r) => r.livekitRoomName));
   }
 
   return closedSession;
@@ -973,7 +1023,98 @@ export async function cleanupBreakoutsForEndedMeeting(callSessionId: string): Pr
     );
   }
 
-  await Promise.all(rooms.map((room) => deleteLivekitRoom(room.livekitRoomName).catch(() => {})));
+  await cleanupBreakoutLivekitRooms(rooms.map((room) => room.livekitRoomName));
+}
+
+/**
+ * Checks whether an active (open/closing) breakout session has any remaining LiveKit participants
+ * in either the main room or any breakout room. If all rooms are empty, finalizes the breakout session.
+ */
+export async function closeBreakoutsIfAllRoomsEmpty(
+  callSessionId: string,
+  finishedRoomName?: string,
+): Promise<{
+  hadActiveSession: boolean;
+  closedSession: boolean;
+  mainRoomEmpty: boolean;
+  uncertain: boolean;
+}> {
+  const [[callSession], activeSession] = await Promise.all([
+    db.select().from(callSessions).where(eq(callSessions.id, callSessionId)).limit(1),
+    findActiveBreakoutSession(callSessionId, ["open", "closing"]),
+  ]);
+
+  if (!callSession) {
+    return { hadActiveSession: false, closedSession: false, mainRoomEmpty: true, uncertain: false };
+  }
+
+  const mainCheck =
+    finishedRoomName === callSession.livekitRoomName
+      ? ({ ok: true, participants: [] } as const)
+      : await listLiveNonAgentParticipantsStrict(callSession.livekitRoomName);
+
+  if (!mainCheck.ok) {
+    return {
+      hadActiveSession: Boolean(activeSession),
+      closedSession: false,
+      mainRoomEmpty: false,
+      uncertain: true,
+    };
+  }
+
+  const mainRoomEmpty = mainCheck.participants.length === 0;
+
+  if (!activeSession) {
+    return {
+      hadActiveSession: false,
+      closedSession: false,
+      mainRoomEmpty,
+      uncertain: false,
+    };
+  }
+
+  const rooms = await db
+    .select()
+    .from(breakoutRooms)
+    .where(eq(breakoutRooms.breakoutSessionId, activeSession.id));
+
+  const roomChecks = await Promise.all(
+    rooms.map((room) =>
+      room.livekitRoomName === finishedRoomName
+        ? Promise.resolve({ ok: true as const, participants: [] as LivekitRoomParticipantDTO[] })
+        : listLiveNonAgentParticipantsStrict(room.livekitRoomName),
+    ),
+  );
+
+  if (roomChecks.some((check) => !check.ok)) {
+    return {
+      hadActiveSession: true,
+      closedSession: false,
+      mainRoomEmpty: false,
+      uncertain: true,
+    };
+  }
+
+  const anyBreakoutOccupied = roomChecks.some(
+    (check) => check.ok && check.participants.length > 0,
+  );
+
+  if (mainRoomEmpty && !anyBreakoutOccupied) {
+    await finalizeBreakoutSessionClose(activeSession.id, "closed");
+    return {
+      hadActiveSession: true,
+      closedSession: true,
+      mainRoomEmpty: true,
+      uncertain: false,
+    };
+  }
+
+  return {
+    hadActiveSession: true,
+    closedSession: false,
+    mainRoomEmpty,
+    uncertain: false,
+  };
 }
 
 /**
@@ -1170,6 +1311,13 @@ export async function setBreakoutRoomsEnabled(
     throw new BreakoutServiceError(409, "Встреча уже завершена");
   }
 
+  if (!enabled) {
+    const runningSession = await findActiveBreakoutSession(callSession.id, ["open", "closing"]);
+    if (runningSession) {
+      await finalizeBreakoutSessionClose(runningSession.id, "closed");
+    }
+  }
+
   const [updated] = await db
     .update(callSessions)
     .set({ breakoutRoomsEnabled: enabled })
@@ -1214,113 +1362,226 @@ export async function createBreakoutSession(
     throw new BreakoutServiceError(409, "Встреча уже завершена");
   }
 
-  const existing = await findActiveBreakoutSession(callSession.id);
-  if (existing && (existing.status === "open" || existing.status === "closing")) {
-    throw new BreakoutServiceError(409, "Сессионные залы уже открыты");
-  }
-  if (existing && existing.status === "draft") {
-    clearSessionTimers(existing.id);
-    await db.delete(breakoutSessions).where(eq(breakoutSessions.id, existing.id));
-  }
-
-  let effectiveCall = callSession;
-  if (!callSession.breakoutRoomsEnabled) {
-    const [updated] = await db
-      .update(callSessions)
-      .set({ breakoutRoomsEnabled: true })
-      .where(eq(callSessions.id, callSession.id))
-      .returning();
-    if (updated) {
-      effectiveCall = updated;
-      emitToRooms(
-        [`conversation:${effectiveCall.conversationId}`, `meeting:${effectiveCall.id}`],
-        "meeting:room_updated",
-        {
-          meetingId: effectiveCall.id,
-          title: effectiveCall.title,
-          lobbyEnabled: effectiveCall.lobbyEnabled,
-          allowExternalGuests: effectiveCall.allowExternalGuests,
-          breakoutRoomsEnabled: true,
-          status: effectiveCall.status,
-        },
-      );
-    }
-  }
-
-  const allowSelfSelect = input.allowSelfSelect ?? input.assignmentMode === "self_select";
-
-  const [createdSession] = await db
-    .insert(breakoutSessions)
-    .values({
-      callSessionId: effectiveCall.id,
-      status: "draft",
-      assignmentMode: input.assignmentMode,
-      allowSelfSelect,
-      allowReturnToMain: input.allowReturnToMain,
-      autoMoveParticipants: input.autoMoveParticipants,
-      durationMinutes: input.durationMinutes ?? null,
-      countdownSeconds: input.countdownSeconds,
-      createdById: userAuth.sub,
-    })
-    .returning();
-
-  const roomValues = Array.from({ length: input.roomCount }, (_, index) => {
-    const customName = input.roomNames?.[index]?.trim();
-    return {
-      breakoutSessionId: createdSession!.id,
-      callSessionId: effectiveCall.id,
-      name: customName && customName.length > 0 ? customName : `Зал ${index + 1}`,
-      sortOrder: index,
-      livekitRoomName: generateLivekitBreakoutRoomName(effectiveCall.id),
-    };
-  });
-
-  const createdRooms = await db.insert(breakoutRooms).values(roomValues).returning();
+  let preFetchedAutoParticipants: {
+    eligibleIdentities: string[];
+    metadataByIdentity: Map<string, ParticipantMetadata>;
+  } | null = null;
 
   if (input.assignmentMode === "automatic") {
-    const liveMain = await listLiveNonAgentParticipants(effectiveCall.livekitRoomName);
+    const liveMain = await listLiveNonAgentParticipants(callSession.livekitRoomName);
     const liveByIdentity = new Map(liveMain.map((p) => [p.identity, p]));
     const metadataByIdentity = await resolveParticipantsMetadata(
-      effectiveCall,
+      callSession,
       liveMain.map((p) => p.identity),
       liveByIdentity,
       new Map(),
     );
-
     const eligibleIdentities = liveMain
       .map((p) => p.identity)
       .filter((identity) => {
         if (input.includeManagersInAutoAssign) return true;
         return !metadataByIdentity.get(identity)?.isManager;
       });
-
-    const distributed = computeAutoDistribution(
-      eligibleIdentities,
-      createdRooms.map((r) => r.id),
-    );
-
-    if (distributed.length > 0) {
-      await db.insert(breakoutAssignments).values(
-        distributed.map(({ identity, roomId }) => {
-          const meta = metadataByIdentity.get(identity);
-          return {
-            breakoutSessionId: createdSession!.id,
-            breakoutRoomId: roomId,
-            participantIdentity: identity,
-            userId: meta?.userId ?? null,
-            displayName: meta?.displayName ?? identity,
-            isExternal: meta?.isExternal ?? identity.startsWith("guest:"),
-            currentRoomId: null,
-          };
-        }),
-      );
-    }
+    preFetchedAutoParticipants = { eligibleIdentities, metadataByIdentity };
   }
 
-  const publicSession = input.openImmediately
-    ? await openBreakoutSessionInternal(createdSession!, effectiveCall)
-    : await emitBreakoutState(effectiveCall, createdSession!);
+  const allowSelfSelect = input.allowSelfSelect ?? input.assignmentMode === "self_select";
 
+  let txResult: {
+    effectiveCall: CallSessionRow;
+    createdSession: BreakoutSessionRow;
+    createdRooms: BreakoutRoomRow[];
+    insertedAssignments: Array<{ participantIdentity: string; breakoutRoomId: string | null }>;
+    toggledEnabled: boolean;
+  };
+
+  try {
+    txResult = await db.transaction(async (tx) => {
+      const [freshCall] = await tx
+        .select()
+        .from(callSessions)
+        .where(eq(callSessions.id, callSession.id))
+        .limit(1)
+        .for("update");
+
+      if (!freshCall) {
+        throw new BreakoutServiceError(404, "Встреча или звонок не найдены");
+      }
+      if (freshCall.status === "ended") {
+        throw new BreakoutServiceError(409, "Встреча уже завершена");
+      }
+
+      const existingRows = await tx
+        .select()
+        .from(breakoutSessions)
+        .where(
+          and(
+            eq(breakoutSessions.callSessionId, freshCall.id),
+            inArray(breakoutSessions.status, ["draft", "open", "closing"]),
+          ),
+        )
+        .for("update");
+
+      if (existingRows.some((r) => r.status === "open" || r.status === "closing")) {
+        throw new BreakoutServiceError(409, "Сессионные залы уже открыты");
+      }
+
+      for (const draftRow of existingRows) {
+        clearSessionTimers(draftRow.id);
+        await tx.delete(breakoutSessions).where(eq(breakoutSessions.id, draftRow.id));
+      }
+
+      let effectiveCall = freshCall;
+      let toggledEnabled = false;
+      if (!freshCall.breakoutRoomsEnabled) {
+        const [updated] = await tx
+          .update(callSessions)
+          .set({ breakoutRoomsEnabled: true })
+          .where(eq(callSessions.id, freshCall.id))
+          .returning();
+        if (updated) {
+          effectiveCall = updated;
+          toggledEnabled = true;
+        }
+      }
+
+      const now = new Date();
+      const autoCloseAt =
+        input.openImmediately && input.durationMinutes
+          ? new Date(now.getTime() + input.durationMinutes * 60_000)
+          : null;
+
+      const [createdSession] = await tx
+        .insert(breakoutSessions)
+        .values({
+          callSessionId: effectiveCall.id,
+          status: input.openImmediately ? "open" : "draft",
+          assignmentMode: input.assignmentMode,
+          allowSelfSelect,
+          allowReturnToMain: input.allowReturnToMain,
+          autoMoveParticipants: input.autoMoveParticipants,
+          durationMinutes: input.durationMinutes ?? null,
+          countdownSeconds: input.countdownSeconds,
+          openedAt: input.openImmediately ? now : null,
+          autoCloseAt,
+          createdById: userAuth.sub,
+          createdAt: now,
+          updatedAt: now,
+        })
+        .returning();
+
+      const roomValues = Array.from({ length: input.roomCount }, (_, index) => {
+        const customName = input.roomNames?.[index]?.trim();
+        return {
+          breakoutSessionId: createdSession!.id,
+          callSessionId: effectiveCall.id,
+          name: customName && customName.length > 0 ? customName : `Зал ${index + 1}`,
+          sortOrder: index,
+          livekitRoomName: generateLivekitBreakoutRoomName(effectiveCall.id),
+        };
+      });
+
+      const createdRooms = await tx.insert(breakoutRooms).values(roomValues).returning();
+      const insertedAssignments: Array<{
+        participantIdentity: string;
+        breakoutRoomId: string | null;
+      }> = [];
+
+      if (preFetchedAutoParticipants && preFetchedAutoParticipants.eligibleIdentities.length > 0) {
+        const distributed = computeAutoDistribution(
+          preFetchedAutoParticipants.eligibleIdentities,
+          createdRooms.map((r) => r.id),
+        );
+        if (distributed.length > 0) {
+          const assignmentRows = distributed.map(({ identity, roomId }) => {
+            const meta = preFetchedAutoParticipants!.metadataByIdentity.get(identity);
+            return {
+              breakoutSessionId: createdSession!.id,
+              breakoutRoomId: roomId,
+              participantIdentity: identity,
+              userId: meta?.userId ?? null,
+              displayName: meta?.displayName ?? identity,
+              isExternal: meta?.isExternal ?? identity.startsWith("guest:"),
+              currentRoomId: null,
+            };
+          });
+          await tx.insert(breakoutAssignments).values(assignmentRows);
+          for (const row of assignmentRows) {
+            insertedAssignments.push({
+              participantIdentity: row.participantIdentity,
+              breakoutRoomId: row.breakoutRoomId,
+            });
+          }
+        }
+      }
+
+      return {
+        effectiveCall,
+        createdSession: createdSession!,
+        createdRooms,
+        insertedAssignments,
+        toggledEnabled,
+      };
+    });
+  } catch (err) {
+    if (err instanceof BreakoutServiceError) {
+      throw err;
+    }
+    const pgCode =
+      (err as { code?: string; cause?: { code?: string } })?.code ??
+      (err as { cause?: { code?: string } })?.cause?.code;
+    if (pgCode === "23505") {
+      throw new BreakoutServiceError(409, "Сессия сессионных залов уже существует");
+    }
+    throw err;
+  }
+
+  const { effectiveCall, createdSession, createdRooms, insertedAssignments, toggledEnabled } =
+    txResult;
+
+  if (toggledEnabled) {
+    emitToRooms(
+      [`conversation:${effectiveCall.conversationId}`, `meeting:${effectiveCall.id}`],
+      "meeting:room_updated",
+      {
+        meetingId: effectiveCall.id,
+        title: effectiveCall.title,
+        lobbyEnabled: effectiveCall.lobbyEnabled,
+        allowExternalGuests: effectiveCall.allowExternalGuests,
+        breakoutRoomsEnabled: true,
+        status: effectiveCall.status,
+      },
+    );
+  }
+
+  if (input.openImmediately) {
+    scheduleAutoCloseTimer(createdSession, effectiveCall);
+    const roomNameById = new Map(createdRooms.map((r) => [r.id, r.name]));
+    const moves = insertedAssignments
+      .filter((a) => a.breakoutRoomId && roomNameById.has(a.breakoutRoomId))
+      .map((a) => ({
+        targetIdentity: a.participantIdentity,
+        targetRoomId: a.breakoutRoomId,
+        targetRoomName: roomNameById.get(a.breakoutRoomId!)!,
+      }));
+
+    const publicSession = await emitBreakoutState(effectiveCall, createdSession);
+    if (moves.length > 0) {
+      emitToRooms(
+        [`conversation:${effectiveCall.conversationId}`, `meeting:${effectiveCall.id}`],
+        "meeting:breakout_move",
+        {
+          meetingId: effectiveCall.id,
+          moves,
+          autoMove: createdSession.autoMoveParticipants,
+          reason: "opened",
+        },
+      );
+    }
+    return buildStateFromPublicDto(effectiveCall, userAuth, true, publicSession);
+  }
+
+  const publicSession = await emitBreakoutState(effectiveCall, createdSession);
   return buildStateFromPublicDto(effectiveCall, userAuth, true, publicSession);
 }
 
@@ -1482,72 +1743,89 @@ export async function deleteBreakoutRoom(
     throw new BreakoutServiceError(404, "Сессионный зал не найден");
   }
 
-  const session = await findActiveBreakoutSession(callSession.id);
-  if (!session) {
-    throw new BreakoutServiceError(404, "Активная сессия сессионных залов не найдена");
-  }
+  const txResult = await db.transaction(async (tx) => {
+    const [lockedSession] = await tx
+      .select()
+      .from(breakoutSessions)
+      .where(
+        and(
+          eq(breakoutSessions.callSessionId, callSession.id),
+          inArray(breakoutSessions.status, ["draft", "open", "closing"]),
+        ),
+      )
+      .orderBy(desc(breakoutSessions.createdAt))
+      .limit(1)
+      .for("update");
 
-  const rooms = await db
-    .select()
-    .from(breakoutRooms)
-    .where(eq(breakoutRooms.breakoutSessionId, session.id));
+    if (!lockedSession) {
+      throw new BreakoutServiceError(404, "Активная сессия сессионных залов не найдена");
+    }
 
-  const targetRoom = rooms.find((r) => r.id === roomId);
-  if (!targetRoom) {
-    throw new BreakoutServiceError(404, "Сессионный зал не найден");
-  }
-  if (rooms.length <= 1) {
-    throw new BreakoutServiceError(400, "Должен остаться хотя бы один сессионный зал");
-  }
+    const rooms = await tx
+      .select()
+      .from(breakoutRooms)
+      .where(eq(breakoutRooms.breakoutSessionId, lockedSession.id))
+      .for("update");
 
-  const isRunning = session.status === "open" || session.status === "closing";
-  const [affectedCurrentRows, liveInRoom] = await Promise.all([
-    db
+    const targetRoom = rooms.find((r) => r.id === roomId);
+    if (!targetRoom) {
+      throw new BreakoutServiceError(404, "Сессионный зал не найден");
+    }
+    if (rooms.length <= 1) {
+      throw new BreakoutServiceError(400, "Должен остаться хотя бы один сессионный зал");
+    }
+
+    const affectedCurrentRows = await tx
       .select({ participantIdentity: breakoutAssignments.participantIdentity })
       .from(breakoutAssignments)
       .where(
         and(
-          eq(breakoutAssignments.breakoutSessionId, session.id),
+          eq(breakoutAssignments.breakoutSessionId, lockedSession.id),
           eq(breakoutAssignments.currentRoomId, roomId),
         ),
-      ),
-    isRunning
-      ? listLiveNonAgentParticipants(targetRoom.livekitRoomName)
-      : Promise.resolve([] as LivekitRoomParticipantDTO[]),
-  ]);
+      );
 
-  const affectedIdentities = new Set<string>(
-    affectedCurrentRows.map((r) => r.participantIdentity),
-  );
-  for (const p of liveInRoom) {
-    affectedIdentities.add(p.identity);
-  }
-
-  const now = new Date();
-  await Promise.all([
-    db
-      .update(breakoutAssignments)
-      .set({ breakoutRoomId: null, updatedAt: now })
-      .where(
-        and(
-          eq(breakoutAssignments.breakoutSessionId, session.id),
-          eq(breakoutAssignments.breakoutRoomId, roomId),
+    const now = new Date();
+    await Promise.all([
+      tx
+        .update(breakoutAssignments)
+        .set({ breakoutRoomId: null, updatedAt: now })
+        .where(
+          and(
+            eq(breakoutAssignments.breakoutSessionId, lockedSession.id),
+            eq(breakoutAssignments.breakoutRoomId, roomId),
+          ),
         ),
-      ),
-    db
-      .update(breakoutAssignments)
-      .set({ currentRoomId: null, updatedAt: now })
-      .where(
-        and(
-          eq(breakoutAssignments.breakoutSessionId, session.id),
-          eq(breakoutAssignments.currentRoomId, roomId),
+      tx
+        .update(breakoutAssignments)
+        .set({ currentRoomId: null, updatedAt: now })
+        .where(
+          and(
+            eq(breakoutAssignments.breakoutSessionId, lockedSession.id),
+            eq(breakoutAssignments.currentRoomId, roomId),
+          ),
         ),
-      ),
-  ]);
+    ]);
 
-  await db.delete(breakoutRooms).where(eq(breakoutRooms.id, roomId));
+    await tx.delete(breakoutRooms).where(eq(breakoutRooms.id, roomId));
+
+    return {
+      session: lockedSession,
+      targetRoom,
+      affectedIdentities: affectedCurrentRows.map((r) => r.participantIdentity),
+    };
+  });
+
+  const { session, targetRoom, affectedIdentities: dbAffected } = txResult;
+  const isRunning = session.status === "open" || session.status === "closing";
 
   if (isRunning) {
+    const liveInRoom = await listLiveNonAgentParticipants(targetRoom.livekitRoomName);
+    const affectedIdentities = new Set<string>(dbAffected);
+    for (const p of liveInRoom) {
+      affectedIdentities.add(p.identity);
+    }
+
     const moveTargets = Array.from(affectedIdentities);
     if (moveTargets.length > 0) {
       emitToRooms(
@@ -1566,10 +1844,7 @@ export async function deleteBreakoutRoom(
       );
     }
 
-    const deleteTimer = setTimeout(() => {
-      void deleteLivekitRoom(targetRoom.livekitRoomName).catch(() => {});
-    }, 1_500);
-    deleteTimer.unref?.();
+    await cleanupBreakoutLivekitRooms([targetRoom.livekitRoomName]);
   }
 
   const publicSession = await emitBreakoutState(callSession, session);
@@ -2015,8 +2290,7 @@ export async function joinBreakoutRoom(
         activeSession.status === "open" &&
         !canManage &&
         !activeSession.allowReturnToMain &&
-        myAssignment?.breakoutRoomId &&
-        myAssignment.currentRoomId === myAssignment.breakoutRoomId
+        myAssignment?.currentRoomId != null
       ) {
         throw new BreakoutServiceError(403, "Возврат в общий зал отключён настройками организатора");
       }

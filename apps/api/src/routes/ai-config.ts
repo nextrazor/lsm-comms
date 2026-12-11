@@ -64,6 +64,21 @@ function pickStringOverride(incoming: string | null | undefined, saved: string):
   return trimmed.length > 0 ? trimmed : saved;
 }
 
+function isSameOriginAsSaved(
+  candidateUrl: string | undefined | null,
+  savedUrl: string | undefined | null,
+): boolean {
+  const candidate = candidateUrl?.trim();
+  if (!candidate) return true;
+  const saved = savedUrl?.trim();
+  if (!saved) return false;
+  try {
+    return new URL(candidate).origin.toLowerCase() === new URL(saved).origin.toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
 function buildAtlassianAuthHeaders(
   authType: string,
   emailOrUsername: string,
@@ -747,11 +762,18 @@ export async function registerAiConfigRoutes(app: FastifyInstance): Promise<void
 
     try {
       if (effectiveProvider === "anthropic") {
-        const key = pickSecretOverride(incomingApiKey, cfg.llmApiKey);
+        const base = (effectiveLlmBaseUrl || "https://api.anthropic.com/v1").replace(/\/+$/, "");
+        const savedBase =
+          cfg.llmProvider === "anthropic"
+            ? cfg.llmBaseUrl || "https://api.anthropic.com/v1"
+            : cfg.llmBaseUrl;
+        const allowSavedSecret =
+          isSameOriginAsSaved(body.llmBaseUrl, savedBase) &&
+          isSameOriginAsSaved(base, savedBase);
+        const key = pickSecretOverride(incomingApiKey, allowSavedSecret ? cfg.llmApiKey : null);
         if (!key) {
           return reply.code(400).send({ ok: false, error: "Не задан API-ключ Anthropic" });
         }
-        const base = (effectiveLlmBaseUrl || "https://api.anthropic.com/v1").replace(/\/+$/, "");
         if (!(await validateUrlOrReply(base))) return;
         const res = await fetch(`${base}/messages`, {
           method: "POST",
@@ -775,13 +797,20 @@ export async function registerAiConfigRoutes(app: FastifyInstance): Promise<void
       }
 
       if (effectiveProvider === "gemini") {
-        const key = pickSecretOverride(incomingApiKey, cfg.llmApiKey);
-        if (!key) {
-          return reply.code(400).send({ ok: false, error: "Не задан API-ключ Google Gemini" });
-        }
         const base = (
           effectiveLlmBaseUrl || "https://generativelanguage.googleapis.com/v1beta"
         ).replace(/\/+$/, "");
+        const savedBase =
+          cfg.llmProvider === "gemini"
+            ? cfg.llmBaseUrl || "https://generativelanguage.googleapis.com/v1beta"
+            : cfg.llmBaseUrl;
+        const allowSavedSecret =
+          isSameOriginAsSaved(body.llmBaseUrl, savedBase) &&
+          isSameOriginAsSaved(base, savedBase);
+        const key = pickSecretOverride(incomingApiKey, allowSavedSecret ? cfg.llmApiKey : null);
+        if (!key) {
+          return reply.code(400).send({ ok: false, error: "Не задан API-ключ Google Gemini" });
+        }
         if (!(await validateUrlOrReply(base))) return;
         const model = effectiveModel || "gemini-2.5-flash";
         const res = await fetch(
@@ -804,7 +833,14 @@ export async function registerAiConfigRoutes(app: FastifyInstance): Promise<void
 
       // OpenAI-compatible / OpenRouter / ModelProxy / OAuth Subscription
       let baseUrl = effectiveLlmBaseUrl;
-      let token = pickSecretOverride(incomingApiKey, cfg.llmApiKey);
+      const savedLlmBase =
+        effectiveProvider === "openrouter" && cfg.llmProvider === "openrouter"
+          ? cfg.llmBaseUrl || "https://openrouter.ai/api/v1"
+          : cfg.llmBaseUrl;
+      let token = pickSecretOverride(
+        incomingApiKey,
+        isSameOriginAsSaved(body.llmBaseUrl, savedLlmBase) ? cfg.llmApiKey : null,
+      );
       const headers: Record<string, string> = {
         "content-type": "application/json",
         ...effectiveHeaders,
@@ -812,6 +848,13 @@ export async function registerAiConfigRoutes(app: FastifyInstance): Promise<void
 
       if (effectiveProvider === "openrouter") {
         baseUrl = effectiveLlmBaseUrl || "https://openrouter.ai/api/v1";
+        token = pickSecretOverride(
+          incomingApiKey,
+          isSameOriginAsSaved(body.llmBaseUrl, savedLlmBase) &&
+            isSameOriginAsSaved(baseUrl, savedLlmBase)
+            ? cfg.llmApiKey
+            : null,
+        );
         if (effectiveOpenRouterSite) headers["HTTP-Referer"] = effectiveOpenRouterSite;
         if (effectiveOpenRouterApp) headers["X-Title"] = effectiveOpenRouterApp;
       } else if (effectiveProvider === "modelproxy") {
@@ -820,8 +863,22 @@ export async function registerAiConfigRoutes(app: FastifyInstance): Promise<void
           !rawMpUrl || rawMpUrl === "http://localhost:8090/v1"
             ? "https://api.modelproxy.org/v1"
             : rawMpUrl;
+        const savedMpRaw = cfg.modelProxyUrl.trim();
+        const savedMpBase =
+          !savedMpRaw || savedMpRaw === "http://localhost:8090/v1"
+            ? "https://api.modelproxy.org/v1"
+            : savedMpRaw;
+        const candidateMpUrl =
+          body.modelProxyUrl?.trim() === "http://localhost:8090/v1"
+            ? "https://api.modelproxy.org/v1"
+            : body.modelProxyUrl;
+        const allowSavedMpSecret =
+          isSameOriginAsSaved(candidateMpUrl, savedMpBase) &&
+          isSameOriginAsSaved(baseUrl, savedMpBase);
         const incomingMpKey = body.modelProxyApiKey !== undefined ? body.modelProxyApiKey : incomingApiKey;
-        token = pickSecretOverride(incomingMpKey, cfg.modelProxyApiKey) ?? cfg.llmApiKey;
+        token =
+          pickSecretOverride(incomingMpKey, allowSavedMpSecret ? cfg.modelProxyApiKey : null) ??
+          (allowSavedMpSecret ? cfg.llmApiKey : null);
         if (!token) {
           return reply.code(400).send({
             ok: false,
@@ -831,7 +888,13 @@ export async function registerAiConfigRoutes(app: FastifyInstance): Promise<void
       } else if (effectiveProvider === "oauth_subscription") {
         const preset = OAUTH_PROVIDER_PRESETS.find((p) => p.id === effectiveOAuthPreset);
         baseUrl = effectiveOAuthBaseUrl || preset?.apiBaseUrl || effectiveLlmBaseUrl;
-        token = cfg.oauthAccessToken;
+        const savedPreset = OAUTH_PROVIDER_PRESETS.find((p) => p.id === cfg.oauthPreset);
+        const savedOAuthBase = cfg.oauthApiBaseUrl || savedPreset?.apiBaseUrl || cfg.llmBaseUrl;
+        const allowSavedOAuthToken =
+          isSameOriginAsSaved(body.oauthApiBaseUrl, savedOAuthBase) &&
+          isSameOriginAsSaved(body.llmBaseUrl, savedOAuthBase) &&
+          isSameOriginAsSaved(baseUrl, savedOAuthBase);
+        token = allowSavedOAuthToken ? cfg.oauthAccessToken : null;
         if (!token) {
           return reply.code(400).send({
             ok: false,
@@ -1090,7 +1153,11 @@ export async function registerAiConfigRoutes(app: FastifyInstance): Promise<void
       body.jiraEmailOrUsername,
       cfg.jiraEmailOrUsername,
     );
-    const jiraToken = pickSecretOverride(body.jiraToken, cfg.jiraToken);
+    const allowSavedJiraToken = isSameOriginAsSaved(body.jiraBaseUrl, cfg.jiraBaseUrl);
+    const jiraToken = pickSecretOverride(
+      body.jiraToken,
+      allowSavedJiraToken ? cfg.jiraToken : null,
+    );
     const jiraAllowSelfSignedTls =
       typeof body.jiraAllowSelfSignedTls === "boolean"
         ? body.jiraAllowSelfSignedTls
@@ -1173,7 +1240,14 @@ export async function registerAiConfigRoutes(app: FastifyInstance): Promise<void
       body.confluenceEmailOrUsername,
       cfg.confluenceEmailOrUsername,
     );
-    const confluenceToken = pickSecretOverride(body.confluenceToken, cfg.confluenceToken);
+    const allowSavedConfluenceToken = isSameOriginAsSaved(
+      body.confluenceBaseUrl,
+      cfg.confluenceBaseUrl,
+    );
+    const confluenceToken = pickSecretOverride(
+      body.confluenceToken,
+      allowSavedConfluenceToken ? cfg.confluenceToken : null,
+    );
     const confluenceAllowSelfSignedTls =
       typeof body.confluenceAllowSelfSignedTls === "boolean"
         ? body.confluenceAllowSelfSignedTls
@@ -1265,6 +1339,8 @@ export async function registerAiConfigRoutes(app: FastifyInstance): Promise<void
       }
     }
 
+    const allowSavedWebKey = isSameOriginAsSaved(body.webSearchBaseUrl, cfg.webSearchBaseUrl);
+
     try {
       const res = await fetch(`${ctrl.baseUrl}/web/test`, {
         method: "POST",
@@ -1275,7 +1351,10 @@ export async function registerAiConfigRoutes(app: FastifyInstance): Promise<void
         body: JSON.stringify({
           webSearchProvider: body.webSearchProvider || cfg.webSearchProvider,
           webSearchBaseUrl,
-          webSearchApiKey: body.webSearchApiKey?.trim() || cfg.webSearchApiKey,
+          webSearchApiKey: pickSecretOverride(
+            body.webSearchApiKey,
+            allowSavedWebKey ? cfg.webSearchApiKey : null,
+          ),
           query: body.query?.trim() || "погода в Москве",
         }),
         signal: AbortSignal.timeout(15_000),

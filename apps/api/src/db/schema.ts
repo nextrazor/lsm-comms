@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import {
   bigint,
   boolean,
@@ -5,6 +6,7 @@ import {
   jsonb,
   pgEnum,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   uniqueIndex,
@@ -1109,7 +1111,12 @@ export const breakoutSessions = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
-  (table) => [index("breakout_sessions_call_status_idx").on(table.callSessionId, table.status)],
+  (table) => [
+    index("breakout_sessions_call_status_idx").on(table.callSessionId, table.status),
+    uniqueIndex("breakout_sessions_one_active_per_call_idx")
+      .on(table.callSessionId)
+      .where(sql`${table.status} IN ('draft', 'open', 'closing')`),
+  ],
 );
 
 export const breakoutRooms = pgTable(
@@ -1184,4 +1191,38 @@ export const breakoutHelpRequests = pgTable(
   (table) => [
     index("breakout_help_session_status_idx").on(table.breakoutSessionId, table.status),
   ],
+);
+
+export const conversationRestrictions = pgTable(
+  "conversation_restrictions",
+  {
+    conversationId: uuid("conversation_id")
+      .notNull()
+      .references(() => conversations.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    restrictedRole: text("restricted_role").notNull().default("member"),
+    chatMutedUntil: timestamp("chat_muted_until", { withTimezone: true }),
+    updatedById: uuid("updated_by_id"),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [primaryKey({ columns: [table.conversationId, table.userId] })],
+);
+
+export const userNotifications = pgTable(
+  "user_notifications",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    type: text("type").notNull(),
+    title: text("title").notNull(),
+    body: text("body").notNull().default(""),
+    payload: jsonb("payload").$type<Record<string, unknown>>().notNull().default({}),
+    readAt: timestamp("read_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index("user_notifications_user_created_idx").on(table.userId, table.createdAt)],
 );

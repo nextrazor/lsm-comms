@@ -127,6 +127,9 @@ export default defineConfig({
           ) {
             return "vendor-socket";
           }
+          if (id.includes("/packages/shared/") && id.includes("emoji-catalog")) {
+            return "vendor-emoji-catalog";
+          }
         },
       },
     },

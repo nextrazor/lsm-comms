@@ -26,7 +26,7 @@ import {
   roomRecording,
   roomUpdateSettings,
 } from "./room.js";
-import { webFetch, webSearch, webWeather } from "./web.js";
+import { webFetch, webSearch, webWeather, wrapUntrustedWebContent } from "./web.js";
 
 export interface ToolFilterOptions {
   speakerTier?: SpeakerPrivilegeTier;
@@ -810,6 +810,51 @@ export async function executeAgentTool(
       input: args,
       output: { ok: result.ok, url: result.url ?? null, error: result.error ?? null },
     });
+  }
+
+  return sanitizeWebToolResultForLlm(toolName, result);
+}
+
+export function sanitizeWebToolResultForLlm(
+  toolName: string,
+  result: { ok: boolean; summary: string; url?: string; error?: string; [k: string]: unknown },
+): { ok: boolean; summary: string; url?: string; error?: string; [k: string]: unknown } {
+  if (!result.ok) return result;
+
+  if (toolName === "web_fetch") {
+    const rawContent = typeof result.content === "string" ? result.content : "";
+    const wrappedContent = rawContent.includes("[UNTRUSTED_WEB_CONTENT]")
+      ? rawContent
+      : wrapUntrustedWebContent(rawContent);
+    return {
+      ok: true,
+      url: result.url,
+      contentType: result.contentType,
+      truncated: result.truncated,
+      summary: result.summary,
+      content: wrappedContent,
+    };
+  }
+
+  if (toolName === "web_search") {
+    const rawContent =
+      typeof result.content === "string" && result.content.includes("[UNTRUSTED_WEB_CONTENT]")
+        ? result.content
+        : wrapUntrustedWebContent(
+            JSON.stringify({
+              answer: result.answer ?? undefined,
+              results: Array.isArray(result.results) ? result.results : [],
+            }),
+          );
+    return {
+      ok: true,
+      provider: result.provider,
+      query: result.query,
+      url: result.url,
+      resultsCount: Array.isArray(result.results) ? result.results.length : 0,
+      summary: result.summary,
+      content: rawContent,
+    };
   }
 
   return result;

@@ -259,9 +259,9 @@ async function main() {
     const meetingTitle = `Проверка Phase 1 (${runTag})`;
     await pageHost.goto(WEB_URL, { waitUntil: "networkidle" });
     await pageHost.getByRole("button", { name: "Регистрация" }).click();
-    await pageHost.getByPlaceholder("Имя и фамилия").fill("Роман (Хост)");
+    await pageHost.getByPlaceholder("Иван Петров").fill("Роман (Хост)");
     await pageHost.getByPlaceholder("name@company.local").fill(email);
-    await pageHost.getByPlaceholder("Пароль (минимум 8 символов)").fill("password123");
+    await pageHost.getByPlaceholder("Минимум 8 символов").fill("password123");
     await pageHost.getByPlaceholder("Повторите пароль").fill("password123");
     await pageHost.getByRole("button", { name: "Создать аккаунт" }).click();
     await pageHost.waitForSelector('[data-testid="nav-tab-meetings"]', { timeout: 10_000 });
@@ -271,18 +271,34 @@ async function main() {
     await pageHost.getByTestId("open-schedule-meeting-modal-btn").click();
     await pageHost.waitForSelector('[data-testid="meeting-modal"]', { timeout: 5_000 });
     await pageHost.getByTestId("meeting-modal-title").fill(meetingTitle);
+    await pageHost.getByTestId("meeting-modal-advanced-toggle").click();
+    await pageHost.getByTestId("meeting-modal-section-security-toggle").click();
     await pageHost.getByTestId("meeting-modal-lobby").check();
     await pageHost.getByTestId("meeting-modal-submit").click();
     await pageHost.waitForSelector(`text=${meetingTitle}`, { timeout: 8_000 });
 
     const createdCard = pageHost.locator("div.cursor-pointer", { hasText: meetingTitle }).first();
-    const slugText = await createdCard.locator("text=/Код: [a-z0-9-]+/").textContent();
-    const slug = slugText?.match(/Код:\s*([a-z0-9-]+)/)?.[1];
+    await createdCard.waitFor({ state: "visible", timeout: 8_000 });
+    await createdCard.click();
+
+    const slug = await pageHost.evaluate(async (title) => {
+      const token = localStorage.getItem("lsm_comms_token");
+      if (!token) return null;
+      const res = await fetch("/api/v1/meetings", {
+        headers: { authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) return null;
+      const data = await res.json();
+      const found = Array.isArray(data?.meetings)
+        ? data.meetings.find((m) => m.title === title)
+        : null;
+      return found?.inviteSlug ?? null;
+    }, meetingTitle);
     assert(slug, "Could not extract invite slug");
     results.checks.meetingCreated = { pass: true, slug, lobbyEnabled: true };
 
     // 2. Host Pre-Join Studio (приватное превью, микрофон, выбор устройств, тест звука, blur & фон)
-    await createdCard.getByRole("button", { name: "Войти в ВКС" }).click();
+    await pageHost.getByRole("button", { name: "Войти в ВКС" }).click();
     await pageHost.waitForSelector('[data-testid="prejoin-screen"]', { timeout: 10_000 });
 
     const rtcCountBeforeJoin = await pageHost.locator('[data-testid="rtc-status"]').count();
@@ -546,14 +562,16 @@ async function main() {
     const agentSelect = pageHost.getByTestId("plushkin-agent-select");
     if ((await agentSelect.count()) > 0) {
       const mockOptionVal = await agentSelect.evaluate((sel) => {
-        const opt = Array.from(sel.options).find((o) =>
-          o.textContent?.includes("(mock-assistant)"),
+        const opt = Array.from(sel.options).find(
+          (o) =>
+            o.dataset.slug === "mock-assistant" ||
+            o.textContent?.includes("(mock-assistant)") ||
+            o.textContent?.includes("Mock"),
         );
         return opt?.value ?? null;
       });
-      if (mockOptionVal) {
-        await agentSelect.selectOption(mockOptionVal);
-      }
+      assert(mockOptionVal, "Mock AI agent option (mock-assistant) not found in plushkin-agent-select");
+      await agentSelect.selectOption(mockOptionVal);
     }
     await pageHost.getByTestId("invite-plushkin-post-btn").click();
     await pageGuest.waitForSelector("text=AI Agent Connector v1", { timeout: 10_000 });

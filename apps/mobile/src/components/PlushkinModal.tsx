@@ -728,6 +728,13 @@ export function PlushkinModal({
             >
               {/* Controls */}
               <View style={styles.controlsCard}>
+                {!isHost && !activeAgent && (
+                  <Text style={styles.mutedText}>
+                    Подключать и настраивать ИИ-агента может организатор встречи или участники
+                    личного звонка.
+                  </Text>
+                )}
+
                 {isHost && !activeAgent && (
                   <View style={{ gap: 8 }}>
                     {agents.length > 1 && (

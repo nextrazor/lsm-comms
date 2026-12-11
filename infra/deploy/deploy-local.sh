@@ -98,7 +98,14 @@ else
 fi
 
 log "Applying additive DB schema updates (db:push) before container swap"
-compose run --rm --no-deps api sh -c 'pnpm --filter @lsm/api db:push < /dev/null'
+set +e
+db_push_out=$(compose run --rm --no-deps api sh -c 'pnpm --filter @lsm/api db:push < /dev/null' 2>&1)
+db_push_rc=$?
+set -e
+printf '%s\n' "$db_push_out"
+if [[ $db_push_rc -ne 0 ]] || echo "$db_push_out" | grep -qiE 'PostgresError|ECONNREFUSED|^[[:space:]]*error:|SQLSTATE|could not connect|FATAL:|duplicate key value|violates .* constraint|already exists'; then
+  fail "DB schema push (db:push) failed (exit=$db_push_rc)"
+fi
 
 log "Recreating api container with APP_REVISION=$revision"
 export APP_REVISION="$revision"

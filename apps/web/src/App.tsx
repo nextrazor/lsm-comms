@@ -8,10 +8,9 @@ import {
   ArrowUp,
   Bell,
   BellOff,
-  BellRing,
   BookUser,
+  Calendar,
   CalendarClock,
-  CalendarDays,
   Check,
   ChevronDown,
   ChevronRight,
@@ -19,7 +18,6 @@ import {
   Copy,
   Download,
   Edit3,
-  FileSearch,
   FileText,
   Film,
   Folder,
@@ -35,9 +33,12 @@ import {
   MailOpen,
   Megaphone,
   MessageSquare,
+  MessagesSquare,
   Moon,
   MoreHorizontal,
   MoreVertical,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pencil,
   Phone,
   PhoneOff,
@@ -47,6 +48,7 @@ import {
   Repeat,
   Search,
   Shield,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   SquarePen,
@@ -89,6 +91,7 @@ import {
   type SendExchangeMailInput,
   type ServerToClientEvents,
   type UpdateMeetingOccurrenceInput,
+  type UserNotificationItem,
   type UserPresenceDTO,
 } from "@lsm/shared";
 import { api, ApiError, isLobbyWaitingResponse } from "./api";
@@ -115,16 +118,11 @@ import {
   NewDmModal,
   NewGroupOrChannelModal,
 } from "./components/ConversationModals";
-import { ExchangeSettingsModal } from "./components/ExchangeSettingsModal";
 import { IncomingCallModal, type IncomingCallPayload } from "./components/IncomingCallModal";
-import { AiMeetingModal } from "./components/AiMeetingModal";
 import type { MailComposeInitial } from "./components/MailPanel";
 import type { MeetingModalSubmitPayload } from "./components/MeetingModal";
-import { NotificationSettingsModal } from "./components/NotificationSettingsModal";
-import { ConversationInfoModal } from "./components/ConversationInfoModal";
-import { ProfileSettingsModal } from "./components/ProfileSettingsModal";
+import { NotificationCenterPopover } from "./components/NotificationCenterPopover";
 import { StatusEmojiBadge, UserAvatar } from "./components/UserAvatar";
-import { UserProfileModal } from "./components/UserProfileModal";
 import {
   attachSocketLifecycleRecovery,
   clearActiveCallRecovery,
@@ -185,6 +183,26 @@ const MeetingRoom = lazy(() =>
 const PreJoinScreen = lazy(() =>
   import("./components/PreJoinScreen").then((m) => ({ default: m.PreJoinScreen })),
 );
+const AiMeetingModal = lazy(() =>
+  import("./components/AiMeetingModal").then((m) => ({ default: m.AiMeetingModal })),
+);
+const ConversationInfoModal = lazy(() =>
+  import("./components/ConversationInfoModal").then((m) => ({ default: m.ConversationInfoModal })),
+);
+const ProfileSettingsModal = lazy(() =>
+  import("./components/ProfileSettingsModal").then((m) => ({ default: m.ProfileSettingsModal })),
+);
+const UserProfileModal = lazy(() =>
+  import("./components/UserProfileModal").then((m) => ({ default: m.UserProfileModal })),
+);
+const ExchangeSettingsModal = lazy(() =>
+  import("./components/ExchangeSettingsModal").then((m) => ({ default: m.ExchangeSettingsModal })),
+);
+const NotificationSettingsModal = lazy(() =>
+  import("./components/NotificationSettingsModal").then((m) => ({
+    default: m.NotificationSettingsModal,
+  })),
+);
 
 function startOfIsoWeek(date: Date): Date {
   const d = new Date(date.getFullYear(), date.getMonth(), date.getDate());
@@ -217,6 +235,10 @@ function getCalendarQueryRange(anchorDate: Date, viewMode: CalendarViewMode): {
 
 const TOKEN_STORAGE_KEY = "lsm_comms_token";
 const SOUND_STORAGE_KEY = "lsm_comms_sound_enabled";
+const NAV_RAIL_EXPANDED_KEY = "lsm_nav_rail_expanded";
+const MESSAGE_TOAST_DURATION_MS = 7500;
+
+type NotificationSoundProfile = "message" | "invite" | "missed" | "alert";
 
 interface MessageNotificationToast {
   id: string;
@@ -242,7 +264,7 @@ function getNotificationAudioContext(): AudioContext | null {
   return notificationAudioCtx;
 }
 
-function playNotificationChime(): void {
+function playNotificationChime(profile: NotificationSoundProfile = "message"): void {
   try {
     const ctx = getNotificationAudioContext();
     if (!ctx) return;
@@ -250,29 +272,172 @@ function playNotificationChime(): void {
       void ctx.resume().catch(() => {});
     }
     const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = "sine";
-    osc.frequency.setValueAtTime(880, now);
-    osc.frequency.exponentialRampToValueAtTime(1174.66, now + 0.09);
-    gain.gain.setValueAtTime(0.001, now);
-    gain.gain.exponentialRampToValueAtTime(0.08, now + 0.015);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.onended = () => {
-      try {
-        osc.disconnect();
-        gain.disconnect();
-      } catch {
-        // ignore
-      }
-    };
-    osc.start(now);
-    osc.stop(now + 0.24);
+    const steps: Array<{ freq: number; start: number; dur: number; peak: number }> =
+      profile === "invite"
+        ? [
+            { freq: 523.25, start: 0, dur: 0.13, peak: 0.22 },
+            { freq: 659.25, start: 0.1, dur: 0.14, peak: 0.24 },
+            { freq: 783.99, start: 0.2, dur: 0.2, peak: 0.24 },
+          ]
+        : profile === "missed"
+          ? [
+              { freq: 659.25, start: 0, dur: 0.14, peak: 0.24 },
+              { freq: 440, start: 0.14, dur: 0.22, peak: 0.22 },
+            ]
+          : profile === "alert"
+            ? [
+                { freq: 783.99, start: 0, dur: 0.12, peak: 0.24 },
+                { freq: 1046.5, start: 0.12, dur: 0.18, peak: 0.24 },
+              ]
+            : [
+                { freq: 880, start: 0, dur: 0.11, peak: 0.24 },
+                { freq: 1174.66, start: 0.09, dur: 0.16, peak: 0.24 },
+              ];
+
+    for (const step of steps) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(step.freq, now + step.start);
+      gain.gain.setValueAtTime(0.001, now + step.start);
+      gain.gain.exponentialRampToValueAtTime(step.peak, now + step.start + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + step.start + step.dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.onended = () => {
+        try {
+          osc.disconnect();
+          gain.disconnect();
+        } catch {
+          // ignore
+        }
+      };
+      osc.start(now + step.start);
+      osc.stop(now + step.start + step.dur + 0.02);
+    }
   } catch {
     // Ignore autoplay / audio context restrictions
   }
+}
+
+function MessageNotificationToastCard({
+  toast,
+  onOpen,
+  onDismiss,
+}: {
+  toast: MessageNotificationToast;
+  onOpen: (toast: MessageNotificationToast) => void;
+  onDismiss: (id: string) => void;
+}) {
+  const onDismissRef = useRef(onDismiss);
+  onDismissRef.current = onDismiss;
+
+  const remainingRef = useRef<number>(MESSAGE_TOAST_DURATION_MS);
+  const startedAtRef = useRef<number>(0);
+  const pausedRef = useRef<boolean>(false);
+  const timerRef = useRef<number | null>(null);
+
+  const clearTimer = useCallback(() => {
+    if (timerRef.current !== null && typeof window !== "undefined") {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  }, []);
+
+  const scheduleTimer = useCallback(() => {
+    clearTimer();
+    if (pausedRef.current || typeof window === "undefined") return;
+    startedAtRef.current = Date.now();
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null;
+      onDismissRef.current(toast.id);
+    }, Math.max(0, remainingRef.current));
+  }, [clearTimer, toast.id]);
+
+  useEffect(() => {
+    remainingRef.current = MESSAGE_TOAST_DURATION_MS;
+    scheduleTimer();
+    return clearTimer;
+  }, [clearTimer, scheduleTimer, toast.createdAt, toast.preview]);
+
+  const pauseTimer = useCallback(() => {
+    if (pausedRef.current) return;
+    pausedRef.current = true;
+    if (startedAtRef.current > 0) {
+      remainingRef.current = Math.max(500, remainingRef.current - (Date.now() - startedAtRef.current));
+    }
+    clearTimer();
+  }, [clearTimer]);
+
+  const resumeTimer = useCallback(() => {
+    if (!pausedRef.current) return;
+    pausedRef.current = false;
+    scheduleTimer();
+  }, [scheduleTimer]);
+
+  return (
+    <div
+      data-testid="message-notification-toast"
+      onMouseEnter={pauseTimer}
+      onMouseLeave={resumeTimer}
+      onFocusCapture={pauseTimer}
+      onBlurCapture={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          resumeTimer();
+        }
+      }}
+      className="animate-lsm-toast-in pointer-events-auto relative overflow-hidden flex items-start gap-3 rounded-2xl border border-sky-500/40 bg-[#17212b]/98 p-3.5 pl-4 text-slate-100 shadow-2xl backdrop-blur-md transition hover:border-sky-400/65"
+    >
+      <span
+        aria-hidden="true"
+        className="absolute inset-y-0 left-0 w-1 bg-[var(--lsm-accent)]"
+      />
+      <button
+        type="button"
+        onClick={() => onOpen(toast)}
+        className="flex min-w-0 flex-1 items-start gap-2.5 text-left"
+      >
+        <div
+          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gradient-to-br text-xs font-semibold text-white ${getAvatarGradient(toast.conversationTitle)}`}
+        >
+          {getInitials(toast.conversationTitle)}
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center justify-between gap-2">
+            <span className="truncate text-sm font-semibold text-slate-100">
+              {toast.conversationTitle}
+            </span>
+            <span className="shrink-0 rounded-full bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-sky-300">
+              новое
+            </span>
+          </div>
+          <div className="mt-0.5 line-clamp-2 text-xs leading-snug text-slate-300 break-words">
+            {toast.senderName !== toast.conversationTitle ? (
+              <>
+                <span className="font-semibold text-slate-200">{toast.senderName}: </span>
+                {toast.preview}
+              </>
+            ) : (
+              toast.preview
+            )}
+          </div>
+          <div className="mt-1.5">
+            <span className="inline-flex items-center rounded-lg border border-sky-400/35 bg-sky-500/15 px-2 py-0.5 text-[11px] font-semibold text-sky-300">
+              Перейти к чату
+            </span>
+          </div>
+        </div>
+      </button>
+      <button
+        type="button"
+        onClick={() => onDismiss(toast.id)}
+        aria-label="Скрыть уведомление"
+        className="shrink-0 rounded-full p-1 text-slate-400 hover:bg-white/10 hover:text-slate-100"
+      >
+        <X className="h-3.5 w-3.5" />
+      </button>
+    </div>
+  );
 }
 
 type NavSection = "chats" | "contacts" | "meetings" | "calendar" | "mail" | "admin";
@@ -349,9 +514,12 @@ export function App() {
   );
   const [token, setToken] = useState<string | null>(() => localStorage.getItem(TOKEN_STORAGE_KEY));
   const [user, setUser] = useState<PublicUser | null>(null);
+  const userRef = useRef<PublicUser | null>(null);
+  userRef.current = user;
+  const userId = user?.id ?? null;
+  const userRole = user?.role ?? null;
   const [oidcEnabled, setOidcEnabled] = useState(false);
   const { theme, toggleTheme } = useTheme();
-  const isElectronDesktop = Boolean(getDesktopBridge());
   const { toasts: workspaceToasts, pushToast, dismissToast } = useWorkspaceToasts();
   const [socketConnected, setSocketConnected] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
@@ -442,6 +610,27 @@ export function App() {
     const saved = localStorage.getItem(SOUND_STORAGE_KEY);
     return saved === null ? true : saved !== "false";
   });
+  const [navRailExpanded, setNavRailExpanded] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    return localStorage.getItem(NAV_RAIL_EXPANDED_KEY) === "true";
+  });
+  const toggleNavRailExpanded = useCallback(() => {
+    setNavRailExpanded((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(NAV_RAIL_EXPANDED_KEY, String(next));
+      } catch {
+        // ignore storage restrictions
+      }
+      return next;
+    });
+  }, []);
+  const [notifications, setNotifications] = useState<UserNotificationItem[]>([]);
+  const notificationsRef = useRef<UserNotificationItem[]>(notifications);
+  notificationsRef.current = notifications;
+  const [unreadNotificationsCount, setUnreadNotificationsCount] = useState(0);
+  const [notificationsLoading, setNotificationsLoading] = useState(false);
+  const [notificationsMarkingRead, setNotificationsMarkingRead] = useState(false);
   const [messageToasts, setMessageToasts] = useState<MessageNotificationToast[]>([]);
   const [notificationModalOpen, setNotificationModalOpen] = useState(false);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
@@ -598,10 +787,16 @@ export function App() {
   const [reschedulingMeetingId, setReschedulingMeetingId] = useState<string | null>(null);
 
   const activeCallRef = useRef(activeCall);
+  const incomingCallRef = useRef(incomingCall);
+  incomingCallRef.current = incomingCall;
   const isCallMinimizedRef = useRef(isCallMinimized);
   const selectedConversationIdRef = useRef(selectedConversationId);
   const conversationsRef = useRef(conversations);
   conversationsRef.current = conversations;
+  const meetingsRef = useRef(meetings);
+  meetingsRef.current = meetings;
+  const shownMissedCallToastIdsRef = useRef<Set<string>>(new Set());
+  const deletedMeetingToastIdsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (!workspaceError) return;
     pushToast({
@@ -1120,8 +1315,30 @@ export function App() {
     try {
       const res = await api.getExchangeAccount(authToken);
       setExchangeAccount(res.account);
+      if (res.account?.status === "connected" && effectiveNavRef.current !== "mail") {
+        void api
+          .listExchangeMail(authToken, { folder: "inbox" })
+          .then((mailRes) => {
+            setUnreadInboxCount(mailRes.unreadInboxCount);
+          })
+          .catch(() => {});
+      }
     } catch {
       // Ignore transient errors
+    }
+  }, []);
+
+  const refreshNotifications = useCallback(async (authToken: string) => {
+    setNotificationsLoading(true);
+    try {
+      const res = await api.getNotifications(authToken);
+      notificationsRef.current = res.items;
+      setNotifications(res.items);
+      setUnreadNotificationsCount(res.unreadCount);
+    } catch {
+      // Ignore transient errors
+    } finally {
+      setNotificationsLoading(false);
     }
   }, []);
 
@@ -1298,22 +1515,25 @@ export function App() {
 
   // Initial data load after authentication
   useEffect(() => {
-    if (!token || !user) return;
+    if (!token || !userId || !userRole) return;
     void refreshConversations(token);
     void refreshChatFolders(token);
     void refreshPresences(token);
+    void refreshNotifications(token);
 
-    if (user.role !== "guest") {
+    if (userRole !== "guest") {
       void loadDirectoryUsers(token);
       void refreshMeetings(token);
       void refreshExchangeAccount(token);
     }
   }, [
     token,
-    user,
+    userId,
+    userRole,
     refreshConversations,
     refreshChatFolders,
     refreshPresences,
+    refreshNotifications,
     loadDirectoryUsers,
     refreshMeetings,
     refreshExchangeAccount,
@@ -1614,24 +1834,40 @@ export function App() {
 
   // Global user Socket.IO client + active ringing poll + mobile reconnect recovery
   useEffect(() => {
-    if (!token || !user) return;
+    if (!token || !userId || !userRole) return;
     let active = true;
 
     const syncIncomingCalls = () => {
       api
         .listActiveCalls(token)
         .then((res) => {
-          if (!active || activeCallRef.current) return;
-          const first = res.incomingCalls[0];
+          if (!active) return;
+          const activeMeetingId = activeCallRef.current?.session.meeting.id;
+          const activeDirectId = activeCallRef.current?.directCallId;
+          const first = res.incomingCalls.find(
+            (c) => c.callId !== activeMeetingId && c.callId !== activeDirectId,
+          );
           if (first) {
+            const isCallWaiting = Boolean(activeCallRef.current);
+            if (incomingCallRef.current?.callId !== first.callId) {
+              getDesktopBridge()?.notifyIncomingCall({
+                callId: first.callId,
+                callerName: first.callerName,
+                withVideo: first.withVideo,
+                callKind: first.callKind,
+                conversationTitle: first.conversationTitle,
+              });
+            }
             setIncomingCall({
               callId: first.callId,
               conversationId: first.conversationId,
               conversationTitle: first.conversationTitle,
               callerName: first.callerName,
+              callerAvatarUrl: first.callerAvatarUrl ?? null,
               withVideo: first.withVideo,
               callKind: first.callKind,
               inviteId: first.inviteId ?? null,
+              isCallWaiting,
             });
           } else {
             setIncomingCall(null);
@@ -1644,10 +1880,12 @@ export function App() {
 
     const { socket, release } = acquireSharedSocket(token);
     setSocketConnected(socket.connected);
+    if (socket.connected) {
+      void refreshPresences(token);
+    }
 
     let convRefreshTimer: number | null = null;
     let meetingRefreshTimer: number | null = null;
-    const toastTimers = new Set<number>();
 
     const scheduleConversationsRefresh = () => {
       if (!active) return;
@@ -1663,13 +1901,13 @@ export function App() {
     };
 
     const scheduleMeetingsAndCalendarRefresh = () => {
-      if (!active || user.role === "guest") return;
+      if (!active || userRole === "guest") return;
       if (meetingRefreshTimer !== null) {
         window.clearTimeout(meetingRefreshTimer);
       }
       meetingRefreshTimer = window.setTimeout(() => {
         meetingRefreshTimer = null;
-        if (!active || user.role === "guest") return;
+        if (!active) return;
         void refreshMeetings(token);
         if (effectiveNavRef.current === "calendar") {
           const { anchorDate, viewMode, scope, includeInstant } = calendarRefreshArgsRef.current;
@@ -1684,6 +1922,7 @@ export function App() {
       syncIncomingCalls();
       void refreshConversations(token);
       void refreshPresences(token);
+      void refreshNotifications(token);
     };
 
     const onDisconnect = () => {
@@ -1752,7 +1991,7 @@ export function App() {
     };
 
     const onConversationTyping: ServerToClientEvents["conversation:typing"] = (payload) => {
-      if (!active || !payload?.conversationId || payload.userId === user.id) return;
+      if (!active || !payload?.conversationId || payload.userId === userId) return;
       setTypingByConv((prev) => {
         const existing = prev[payload.conversationId] ?? [];
         const filtered = existing.filter((entry) => entry.userId !== payload.userId);
@@ -1780,7 +2019,7 @@ export function App() {
     };
 
     const onConversationRead: ServerToClientEvents["conversation:read"] = (payload) => {
-      if (!active || !payload?.conversationId || payload.userId === user.id) return;
+      if (!active || !payload?.conversationId || payload.userId === userId) return;
       setConversations((prev) =>
         prev.map((c) => {
           if (c.id !== payload.conversationId) return c;
@@ -1796,7 +2035,14 @@ export function App() {
     };
 
     const onCallIncoming: ServerToClientEvents["call:incoming"] = (payload) => {
-      if (!active || activeCallRef.current) return;
+      if (!active) return;
+      if (
+        activeCallRef.current?.session.meeting.id === payload.callId ||
+        activeCallRef.current?.directCallId === payload.callId
+      ) {
+        return;
+      }
+      const isCallWaiting = Boolean(activeCallRef.current);
       getDesktopBridge()?.notifyIncomingCall({
         callId: payload.callId,
         callerName: payload.callerName,
@@ -1813,6 +2059,7 @@ export function App() {
         withVideo: payload.withVideo,
         callKind: payload.callKind,
         inviteId: payload.inviteId ?? null,
+        isCallWaiting,
       });
     };
 
@@ -1832,19 +2079,73 @@ export function App() {
 
     const onCallEnded: ServerToClientEvents["call:ended"] = (payload) => {
       if (!active) return;
+      const endedIncoming =
+        incomingCallRef.current?.callId === payload.callId ? incomingCallRef.current : null;
+      const endedActiveDirect =
+        activeCallRef.current?.directCallId === payload.callId ? activeCallRef.current : null;
+
       setIncomingCall((prev) => (prev?.callId === payload.callId ? null : prev));
       setActiveCall((prev) => {
         if (prev?.directCallId === payload.callId) {
           clearActiveCallRecovery();
           if (payload.reason === "declined") {
-            setWorkspaceError("Вызов отклонён собеседником");
+            pushToast({
+              tone: "warning",
+              title: "Вызов отклонён",
+              message: "Собеседник отклонил входящий звонок",
+              durationMs: 7500,
+            });
           } else if (payload.reason === "missed") {
-            setWorkspaceError("Абонент не отвечает");
+            if (soundEnabledRef.current) {
+              playNotificationChime("missed");
+            }
+            const convId = prev.session.meeting.conversationId;
+            pushToast({
+              id: `missed-caller-${payload.callId}`,
+              tone: "warning",
+              title: "Абонент не ответил",
+              message: "Собеседник не успел ответить на звонок",
+              durationMs: 8500,
+              action: convId
+                ? {
+                    label: "Перезвонить",
+                    onClick: () => {
+                      void handleStartDirectCallRef.current(convId);
+                    },
+                  }
+                : undefined,
+            });
           }
           return null;
         }
         return prev;
       });
+
+      if (!endedActiveDirect && payload.reason === "missed" && endedIncoming) {
+        if (!shownMissedCallToastIdsRef.current.has(payload.callId)) {
+          shownMissedCallToastIdsRef.current.add(payload.callId);
+          if (soundEnabledRef.current) {
+            playNotificationChime("missed");
+          }
+          const convId = endedIncoming.conversationId;
+          pushToast({
+            id: `missed-callee-${payload.callId}`,
+            tone: "warning",
+            title: "Пропущенный звонок",
+            message: `${endedIncoming.callerName} — ${endedIncoming.conversationTitle}`,
+            durationMs: 9000,
+            action: convId
+              ? {
+                  label: "Перезвонить",
+                  onClick: () => {
+                    void handleStartDirectCallRef.current(convId);
+                  },
+                }
+              : undefined,
+          });
+        }
+      }
+
       scheduleConversationsRefresh();
     };
 
@@ -1873,7 +2174,7 @@ export function App() {
         });
       }
 
-      if (payload.senderId && payload.senderId === user.id) {
+      if (payload.senderId && payload.senderId === userId) {
         return;
       }
 
@@ -1963,7 +2264,7 @@ export function App() {
       }
 
       if (soundEnabledRef.current) {
-        playNotificationChime();
+        playNotificationChime("message");
       }
 
       const toastId = payload.messageId || `${payload.conversationId}-${Date.now()}`;
@@ -1981,12 +2282,6 @@ export function App() {
         ];
         return next.slice(-3);
       });
-      const toastTimerId = window.setTimeout(() => {
-        toastTimers.delete(toastTimerId);
-        if (!active) return;
-        setMessageToasts((prev) => prev.filter((t) => t.id !== toastId));
-      }, 6000);
-      toastTimers.add(toastTimerId);
 
       const title =
         payload.conversationType === "dm"
@@ -2029,23 +2324,143 @@ export function App() {
     };
 
     const onMeetingDeleted: ServerToClientEvents["meeting:deleted"] = (payload) => {
-      if (!active || user.role === "guest") return;
+      if (!active || userRole === "guest") return;
+      const deletedTitle = meetingsRef.current.find((m) => m.id === payload.meetingId)?.title;
       setSelectedCalendarEvent((prev) => (prev?.meetingId === payload.meetingId ? null : prev));
       scheduleMeetingsAndCalendarRefresh();
+      if (!deletedMeetingToastIdsRef.current.has(payload.meetingId)) {
+        deletedMeetingToastIdsRef.current.add(payload.meetingId);
+        if (soundEnabledRef.current) {
+          playNotificationChime("alert");
+        }
+        pushToast({
+          id: `meeting-deleted-${payload.meetingId}`,
+          tone: "warning",
+          title: "Встреча отменена",
+          message: deletedTitle ? `«${deletedTitle}» удалена организатором` : "Встреча отменена",
+          durationMs: 7500,
+        });
+      }
     };
 
     const onExchangeUpdated: ServerToClientEvents["exchange:updated"] = (payload) => {
-      if (!active || user.role === "guest") return;
+      if (!active || userRole === "guest") return;
       void refreshExchangeAccount(token);
       if (payload.scope === "calendar" || payload.scope === "account") {
         scheduleMeetingsAndCalendarRefresh();
       }
-      if (
-        (payload.scope === "mail" || payload.scope === "account") &&
-        effectiveNavRef.current === "mail"
-      ) {
-        const { folder, search } = mailRefreshArgsRef.current;
-        void refreshMail(token, folder, search.trim() || undefined);
+      if (payload.scope === "mail" || payload.scope === "account") {
+        if (effectiveNavRef.current === "mail") {
+          const { folder, search } = mailRefreshArgsRef.current;
+          void refreshMail(token, folder, search.trim() || undefined);
+        } else {
+          void api
+            .listExchangeMail(token, { folder: "inbox" })
+            .then((mailRes) => {
+              if (active) setUnreadInboxCount(mailRes.unreadInboxCount);
+            })
+            .catch(() => {});
+        }
+      }
+    };
+
+    const onUserNotification: ServerToClientEvents["user:notification"] = (item) => {
+      if (!active || !item?.id) return;
+      const alreadyExists = notificationsRef.current.some((n) => n.id === item.id);
+      if (!alreadyExists) {
+        const nextItems = [item, ...notificationsRef.current].slice(0, 50);
+        notificationsRef.current = nextItems;
+        setNotifications(nextItems);
+        if (!item.readAt) {
+          setUnreadNotificationsCount((c) => c + 1);
+        }
+      }
+
+      const callId =
+        typeof item.payload?.callId === "string" ? item.payload.callId : undefined;
+      const meetingId =
+        typeof item.payload?.meetingId === "string" ? item.payload.meetingId : undefined;
+      const conversationId =
+        typeof item.payload?.conversationId === "string"
+          ? item.payload.conversationId
+          : undefined;
+      const callerId =
+        typeof item.payload?.callerId === "string" ? item.payload.callerId : undefined;
+
+      if (item.type === "missed_call" && callId) {
+        if (shownMissedCallToastIdsRef.current.has(callId)) {
+          return;
+        }
+        shownMissedCallToastIdsRef.current.add(callId);
+      }
+
+      if (item.type === "meeting_deleted" && meetingId) {
+        if (deletedMeetingToastIdsRef.current.has(meetingId)) {
+          return;
+        }
+        deletedMeetingToastIdsRef.current.add(meetingId);
+      }
+
+      if (soundEnabledRef.current) {
+        const soundProfile: NotificationSoundProfile =
+          item.type === "meeting_invited"
+            ? "invite"
+            : item.type === "missed_call"
+              ? "missed"
+              : "alert";
+        playNotificationChime(soundProfile);
+      }
+
+      const tone =
+        item.type === "missed_call" || item.type === "meeting_deleted" || item.type === "lobby_request"
+          ? "warning"
+          : "info";
+
+      pushToast({
+        id: `user-notif-${item.id}`,
+        tone,
+        title: item.title,
+        message: item.body,
+        durationMs: item.type === "meeting_invited" || item.type === "lobby_request" ? 9500 : 8000,
+        action:
+          item.type === "meeting_invited" && meetingId
+            ? {
+                label: "Войти во встречу",
+                onClick: () => {
+                  void handleJoinMeetingByIdRef.current(meetingId);
+                },
+              }
+            : item.type === "missed_call" && (conversationId || callerId)
+              ? {
+                  label: "Перезвонить",
+                  onClick: () => {
+                    void handleCallBackNotificationRef.current({ conversationId, callerId });
+                  },
+                }
+              : item.type === "added_to_conversation" && conversationId
+                ? {
+                    label: "Перейти к чату",
+                    onClick: () => {
+                      handleOpenNotificationConversationRef.current(conversationId);
+                    },
+                  }
+                : undefined,
+      });
+
+      const isUrgentType =
+        item.type === "meeting_invited" ||
+        item.type === "missed_call" ||
+        item.type === "lobby_request";
+      if (isUrgentType) {
+        void getDesktopBridge()?.notifyAlert?.({
+          title: item.title,
+          body: item.body,
+          urgency:
+            item.type === "missed_call" || item.type === "lobby_request"
+              ? "critical"
+              : "normal",
+          force: false,
+        });
       }
     };
 
@@ -2066,12 +2481,14 @@ export function App() {
     socket.on("meeting:updated", onMeetingUpdated);
     socket.on("meeting:deleted", onMeetingDeleted);
     socket.on("exchange:updated", onExchangeUpdated);
+    socket.on("user:notification", onUserNotification);
 
     const detachLifecycle = attachSocketLifecycleRecovery(socket, () => {
       if (!active) return;
       syncIncomingCalls();
       void refreshConversations(token);
       void refreshPresences(token);
+      void refreshNotifications(token);
     });
 
     return () => {
@@ -2084,10 +2501,6 @@ export function App() {
         window.clearTimeout(meetingRefreshTimer);
         meetingRefreshTimer = null;
       }
-      for (const timerId of toastTimers) {
-        window.clearTimeout(timerId);
-      }
-      toastTimers.clear();
       detachLifecycle();
       setSocketConnected(false);
       socket.off("connect", onConnect);
@@ -2107,14 +2520,18 @@ export function App() {
       socket.off("meeting:updated", onMeetingUpdated);
       socket.off("meeting:deleted", onMeetingDeleted);
       socket.off("exchange:updated", onExchangeUpdated);
+      socket.off("user:notification", onUserNotification);
       release();
     };
   }, [
     token,
-    user,
+    userId,
+    userRole,
+    pushToast,
     refreshConversations,
     refreshChatFolders,
     refreshPresences,
+    refreshNotifications,
     refreshMembers,
     refreshMeetings,
     refreshCalendar,
@@ -2374,7 +2791,14 @@ export function App() {
       }
       handleOpenPreJoin(res.meeting);
     } catch (err) {
-      setJoinError(err instanceof Error ? err.message : "Не удалось создать встречу");
+      const msg = err instanceof Error ? err.message : "Не удалось создать встречу";
+      setJoinError(msg);
+      pushToast({
+        tone: "error",
+        title: "Не удалось создать встречу",
+        message: msg,
+        durationMs: 8000,
+      });
     } finally {
       setStartingInstantMeeting(false);
     }
@@ -3376,6 +3800,84 @@ export function App() {
     setMobileDetailOpen(true);
   }
 
+  async function handleMarkNotificationsRead(ids: string[]) {
+    if (!token || ids.length === 0) return;
+    const idSet = new Set(ids);
+    const nowIso = new Date().toISOString();
+    setNotifications((prev) => {
+      const next = prev.map((item) =>
+        idSet.has(item.id) && !item.readAt ? { ...item, readAt: nowIso } : item,
+      );
+      notificationsRef.current = next;
+      return next;
+    });
+    try {
+      const res = await api.markNotificationsRead(token, { ids });
+      setUnreadNotificationsCount(res.unreadCount);
+    } catch {
+      void refreshNotifications(token);
+    }
+  }
+
+  async function handleMarkAllNotificationsRead() {
+    if (!token || notificationsMarkingRead) return;
+    setNotificationsMarkingRead(true);
+    const nowIso = new Date().toISOString();
+    setNotifications((prev) => {
+      const next = prev.map((item) => (item.readAt ? item : { ...item, readAt: nowIso }));
+      notificationsRef.current = next;
+      return next;
+    });
+    setUnreadNotificationsCount(0);
+    try {
+      const res = await api.markNotificationsRead(token, { all: true });
+      setUnreadNotificationsCount(res.unreadCount);
+    } catch {
+      void refreshNotifications(token);
+    } finally {
+      setNotificationsMarkingRead(false);
+    }
+  }
+
+  async function handleJoinMeetingById(meetingId: string) {
+    if (!token) return;
+    const cached = meetingsRef.current.find((m) => m.id === meetingId);
+    if (cached) {
+      handleOpenPreJoin(cached);
+      return;
+    }
+    try {
+      const res = await api.getMeeting(token, meetingId);
+      setMeetings((prev) => [res.meeting, ...prev.filter((m) => m.id !== res.meeting.id)]);
+      handleOpenPreJoin(res.meeting);
+    } catch (err) {
+      setWorkspaceError(err instanceof Error ? err.message : "Встреча не найдена или завершена");
+    }
+  }
+
+  function handleOpenNotificationConversation(conversationId: string) {
+    setActiveNav("chats");
+    setActiveFolderId("all");
+    setSelectedConversationId(conversationId);
+    setMobileDetailOpen(true);
+    if (token) {
+      void refreshConversations(token);
+    }
+  }
+
+  async function handleCallBackNotification(opts: {
+    conversationId?: string;
+    callerId?: string;
+  }) {
+    if (opts.conversationId) {
+      await handleStartDirectCall(opts.conversationId);
+      return;
+    }
+    if (opts.callerId) {
+      await handleStartCallFromContact(opts.callerId);
+    }
+  }
+
   async function handleOpenMembersModal() {
     if (!token || !selectedConversation) return;
     setWorkspaceError(null);
@@ -3592,19 +4094,42 @@ export function App() {
     }
   }
 
+  async function handleLeaveActiveCallForSwitch() {
+    const prev = activeCallRef.current;
+    if (!prev) return;
+    clearActiveCallRecovery();
+    setIsCallMinimized(false);
+    setActiveBreakoutRoomName(null);
+    setActiveCall(null);
+    activeCallRef.current = null;
+    if (prev.directCallId && token) {
+      await api.endCall(token, prev.directCallId).catch(() => {});
+    }
+    await new Promise((resolve) => window.setTimeout(resolve, 60));
+  }
+
   async function handleAcceptIncomingCall() {
     if (!token || !incomingCall || callBusy) return;
     setCallBusy(true);
     setWorkspaceError(null);
+    const targetCall = incomingCall;
     try {
-      const res = await api.acceptCall(token, incomingCall.callId);
+      if (
+        activeCallRef.current &&
+        activeCallRef.current.session.meeting.id !== targetCall.callId &&
+        activeCallRef.current.directCallId !== targetCall.callId
+      ) {
+        await handleLeaveActiveCallForSwitch();
+      }
+      const res = await api.acceptCall(token, targetCall.callId);
       const mediaConfig = {
         ...loadSavedMediaConfig(),
-        videoEnabled: incomingCall.withVideo,
+        videoEnabled: targetCall.withVideo,
       };
-      const acceptedCallId = incomingCall.callId;
+      const acceptedCallId = targetCall.callId;
       const isDirectCall =
-        res.callKind !== "meeting" && incomingCall.callKind !== "meeting";
+        res.callKind !== "meeting" && targetCall.callKind !== "meeting";
+      setPreJoinMeeting(null);
       setIncomingCall(null);
       setActiveCall({
         session: res.session,
@@ -3757,11 +4282,27 @@ export function App() {
     setDraftSnippets({});
     setArchiveExpanded(false);
     setOpenConvMenuId(null);
+    notificationsRef.current = [];
+    setNotifications([]);
+    setUnreadNotificationsCount(0);
+    setNotificationsLoading(false);
+    setRailNotificationsOpen(false);
+    shownMissedCallToastIdsRef.current.clear();
+    deletedMeetingToastIdsRef.current.clear();
     countedNotifyMsgIdsRef.current.clear();
     pendingNotifyByConvRef.current.clear();
     skipAutoReadConvIdRef.current = null;
     setWorkspaceError(null);
   }
+
+  const handleStartDirectCallRef = useRef(handleStartDirectCall);
+  handleStartDirectCallRef.current = handleStartDirectCall;
+  const handleJoinMeetingByIdRef = useRef(handleJoinMeetingById);
+  handleJoinMeetingByIdRef.current = handleJoinMeetingById;
+  const handleOpenNotificationConversationRef = useRef(handleOpenNotificationConversation);
+  handleOpenNotificationConversationRef.current = handleOpenNotificationConversation;
+  const handleCallBackNotificationRef = useRef(handleCallBackNotification);
+  handleCallBackNotificationRef.current = handleCallBackNotification;
 
   useEffect(() => {
     if (!user || !token) return;
@@ -3893,6 +4434,7 @@ export function App() {
         }
       >
         <MeetingRoom
+          key={activeCall.session.meeting.id}
           session={activeCall.session}
           userToken={token}
           userRole={user?.role}
@@ -3958,71 +4500,117 @@ export function App() {
     );
   };
 
+  const renderGlobalCallAndToastOverlays = () => (
+    <>
+      <IncomingCallModal
+        call={incomingCall}
+        isCallWaiting={Boolean(activeCall)}
+        busy={callBusy}
+        onAccept={() => void handleAcceptIncomingCall()}
+        onDecline={() => void handleDeclineIncomingCall()}
+      />
+
+      {(workspaceToasts.length > 0 || messageToasts.length > 0) && (
+        <div
+          aria-live="polite"
+          className="pointer-events-none fixed top-4 right-4 z-[110] flex w-[22rem] max-w-[calc(100vw-2rem)] flex-col gap-2.5"
+        >
+          {messageToasts.map((toast) => (
+            <MessageNotificationToastCard
+              key={toast.id}
+              toast={toast}
+              onOpen={handleOpenToastConversation}
+              onDismiss={(id) =>
+                setMessageToasts((prev) => prev.filter((item) => item.id !== id))
+              }
+            />
+          ))}
+          <WorkspaceToastStack
+            embedded
+            toasts={workspaceToasts}
+            onDismiss={dismissToast}
+          />
+        </div>
+      )}
+    </>
+  );
+
   // 1. Активный звонок ВКС для анонимного гостя (без авторизованного workspace)
   if (activeCall && (!user || !token)) {
-    return renderActiveMeetingRoom(false);
+    return (
+      <>
+        {renderActiveMeetingRoom(false)}
+        {renderGlobalCallAndToastOverlays()}
+      </>
+    );
   }
 
   // 2. Комната ожидания (лобби) для гостя
   if (lobbyWaiting) {
     return (
-      <div
-        data-testid="guest-waiting-room"
-        className="flex min-h-screen items-center justify-center bg-[#0e1621] p-4 text-slate-100"
-      >
-        <div className="w-full max-w-md rounded-2xl border border-white/[0.08] bg-[#17212b] p-8 text-center shadow-2xl space-y-5">
-          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full border border-sky-500/30 bg-sky-500/10 text-sky-400">
-            <Loader2 className="h-7 w-7 animate-spin" />
+      <>
+        <div
+          data-testid="guest-waiting-room"
+          className="flex min-h-screen items-center justify-center bg-[#0e1621] p-4 text-slate-100"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-white/[0.08] bg-[#17212b] p-8 text-center shadow-2xl space-y-5">
+            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full border border-sky-500/30 bg-sky-500/10 text-sky-400">
+              <Loader2 className="h-7 w-7 animate-spin" />
+            </div>
+            <div className="space-y-1.5">
+              <h1 className="text-xl font-semibold text-white">{lobbyWaiting.meeting.title}</h1>
+              <p className="text-sm text-slate-300">Ожидаем допуска организатором...</p>
+            </div>
+            <p className="text-xs text-slate-400">
+              Как только организатор примет запрос, вы автоматически подключитесь к встрече с
+              выбранными настройками камеры и микрофона.
+            </p>
+            <button
+              type="button"
+              onClick={() => setLobbyWaiting(null)}
+              className="w-full rounded-xl border border-white/10 bg-[#242f3d] px-4 py-2.5 text-sm font-medium text-slate-200 hover:bg-[#2c394a] transition cursor-pointer"
+            >
+              Отменить
+            </button>
           </div>
-          <div className="space-y-1.5">
-            <h1 className="text-xl font-semibold text-white">{lobbyWaiting.meeting.title}</h1>
-            <p className="text-sm text-slate-300">Ожидаем допуска организатором...</p>
-          </div>
-          <p className="text-xs text-slate-400">
-            Как только организатор примет запрос, вы автоматически подключитесь к встрече с
-            выбранными настройками камеры и микрофона.
-          </p>
-          <button
-            type="button"
-            onClick={() => setLobbyWaiting(null)}
-            className="w-full rounded-xl border border-white/10 bg-[#242f3d] px-4 py-2.5 text-sm font-medium text-slate-200 hover:bg-[#2c394a] transition cursor-pointer"
-          >
-            Отменить
-          </button>
         </div>
-      </div>
+        {renderGlobalCallAndToastOverlays()}
+      </>
     );
   }
 
   // 3. Pre-Join экран для сотрудника (из дашборда)
   if (preJoinMeeting && user && token && !activeCall) {
     return (
-      <Suspense
-        fallback={
-          <div className="flex min-h-screen items-center justify-center bg-[#0e1621] p-4 text-slate-300">
-            <div className="inline-flex items-center gap-2.5 rounded-xl border border-white/[0.08] bg-[#17212b] px-5 py-4 text-sm">
-              <Loader2 className="h-4 w-4 animate-spin text-sky-400" />
-              Загрузка экрана подключения...
+      <>
+        <Suspense
+          fallback={
+            <div className="flex min-h-screen items-center justify-center bg-[#0e1621] p-4 text-slate-300">
+              <div className="inline-flex items-center gap-2.5 rounded-xl border border-white/[0.08] bg-[#17212b] px-5 py-4 text-sm">
+                <Loader2 className="h-4 w-4 animate-spin text-sky-400" />
+                Загрузка экрана подключения...
+              </div>
             </div>
-          </div>
-        }
-      >
-        <PreJoinScreen
-          isGuest={false}
-          allowMemeBackgrounds={!isExternalUser}
-          meetingTitle={preJoinMeeting.title}
-          meetingSlug={preJoinMeeting.inviteSlug}
-          lobbyEnabled={preJoinMeeting.lobbyEnabled}
-          initialDisplayName={user.displayName}
-          error={joinError}
-          joining={joiningMeeting}
-          onBack={() => {
-            setPreJoinMeeting(null);
-            setJoinError(null);
-          }}
-          onJoin={(mediaConfig) => handleEmployeePreJoinJoin(mediaConfig, preJoinMeeting.id)}
-        />
-      </Suspense>
+          }
+        >
+          <PreJoinScreen
+            isGuest={false}
+            allowMemeBackgrounds={!isExternalUser}
+            meetingTitle={preJoinMeeting.title}
+            meetingSlug={preJoinMeeting.inviteSlug}
+            lobbyEnabled={preJoinMeeting.lobbyEnabled}
+            initialDisplayName={user.displayName}
+            error={joinError}
+            joining={joiningMeeting}
+            onBack={() => {
+              setPreJoinMeeting(null);
+              setJoinError(null);
+            }}
+            onJoin={(mediaConfig) => handleEmployeePreJoinJoin(mediaConfig, preJoinMeeting.id)}
+          />
+        </Suspense>
+        {renderGlobalCallAndToastOverlays()}
+      </>
     );
   }
 
@@ -4030,65 +4618,74 @@ export function App() {
   if (guestSlug && user && token && !activeCall) {
     if (guestLoading) {
       return (
-        <div className="flex min-h-screen items-center justify-center bg-[#0e1621] p-4 text-slate-300">
-          <div className="inline-flex items-center gap-2.5 rounded-xl border border-white/[0.08] bg-[#17212b] px-5 py-4 text-sm">
-            <Loader2 className="h-4 w-4 animate-spin text-sky-400" />
-            Загрузка встречи...
+        <>
+          <div className="flex min-h-screen items-center justify-center bg-[#0e1621] p-4 text-slate-300">
+            <div className="inline-flex items-center gap-2.5 rounded-xl border border-white/[0.08] bg-[#17212b] px-5 py-4 text-sm">
+              <Loader2 className="h-4 w-4 animate-spin text-sky-400" />
+              Загрузка встречи...
+            </div>
           </div>
-        </div>
+          {renderGlobalCallAndToastOverlays()}
+        </>
       );
     }
 
     if (!guestMeetingInfo) {
       return (
-        <div className="flex min-h-screen items-center justify-center bg-[#0e1621] p-4 text-slate-100">
-          <div className="w-full max-w-md rounded-2xl border border-white/[0.08] bg-[#17212b] p-6 text-center shadow-xl space-y-4">
-            <h1 className="text-lg font-semibold text-white">Встреча недоступна</h1>
-            <p className="text-sm text-rose-300">{guestError || "Встреча не найдена"}</p>
-            <button
-              type="button"
-              onClick={() => {
-                window.history.replaceState(null, "", "/");
-                setGuestSlug(null);
-                setJoinError(null);
-              }}
-              className="rounded-lg bg-[#3390ec] px-4 py-2 text-sm font-medium text-white hover:bg-[#2b82da] transition"
-            >
-              Вернуться к встречам
-            </button>
+        <>
+          <div className="flex min-h-screen items-center justify-center bg-[#0e1621] p-4 text-slate-100">
+            <div className="w-full max-w-md rounded-2xl border border-white/[0.08] bg-[#17212b] p-6 text-center shadow-xl space-y-4">
+              <h1 className="text-lg font-semibold text-white">Встреча недоступна</h1>
+              <p className="text-sm text-rose-300">{guestError || "Встреча не найдена"}</p>
+              <button
+                type="button"
+                onClick={() => {
+                  window.history.replaceState(null, "", "/");
+                  setGuestSlug(null);
+                  setJoinError(null);
+                }}
+                className="rounded-lg bg-[#3390ec] px-4 py-2 text-sm font-medium text-white hover:bg-[#2b82da] transition"
+              >
+                Вернуться к встречам
+              </button>
+            </div>
           </div>
-        </div>
+          {renderGlobalCallAndToastOverlays()}
+        </>
       );
     }
 
     return (
-      <Suspense
-        fallback={
-          <div className="flex min-h-screen items-center justify-center bg-[#0e1621] p-4 text-slate-300">
-            <div className="inline-flex items-center gap-2.5 rounded-xl border border-white/[0.08] bg-[#17212b] px-5 py-4 text-sm">
-              <Loader2 className="h-4 w-4 animate-spin text-sky-400" />
-              Загрузка экрана подключения...
+      <>
+        <Suspense
+          fallback={
+            <div className="flex min-h-screen items-center justify-center bg-[#0e1621] p-4 text-slate-300">
+              <div className="inline-flex items-center gap-2.5 rounded-xl border border-white/[0.08] bg-[#17212b] px-5 py-4 text-sm">
+                <Loader2 className="h-4 w-4 animate-spin text-sky-400" />
+                Загрузка экрана подключения...
+              </div>
             </div>
-          </div>
-        }
-      >
-        <PreJoinScreen
-          isGuest={false}
-          allowMemeBackgrounds={!isExternalUser}
-          meetingTitle={guestMeetingInfo.title}
-          meetingSlug={guestMeetingInfo.inviteSlug}
-          lobbyEnabled={guestMeetingInfo.lobbyEnabled}
-          initialDisplayName={user.displayName}
-          error={joinError}
-          joining={joiningMeeting}
-          onBack={() => {
-            window.history.replaceState(null, "", "/");
-            setGuestSlug(null);
-            setJoinError(null);
-          }}
-          onJoin={(mediaConfig) => handleEmployeePreJoinJoin(mediaConfig, guestMeetingInfo.id)}
-        />
-      </Suspense>
+          }
+        >
+          <PreJoinScreen
+            isGuest={false}
+            allowMemeBackgrounds={!isExternalUser}
+            meetingTitle={guestMeetingInfo.title}
+            meetingSlug={guestMeetingInfo.inviteSlug}
+            lobbyEnabled={guestMeetingInfo.lobbyEnabled}
+            initialDisplayName={user.displayName}
+            error={joinError}
+            joining={joiningMeeting}
+            onBack={() => {
+              window.history.replaceState(null, "", "/");
+              setGuestSlug(null);
+              setJoinError(null);
+            }}
+            onJoin={(mediaConfig) => handleEmployeePreJoinJoin(mediaConfig, guestMeetingInfo.id)}
+          />
+        </Suspense>
+        {renderGlobalCallAndToastOverlays()}
+      </>
     );
   }
 
@@ -4827,63 +5424,66 @@ export function App() {
                     : "text-slate-400 hover:bg-white/[0.06] hover:text-slate-100"
                 }`}
               >
-                <Shield className="h-4 w-4" />
+                <ShieldCheck className="h-4 w-4" />
               </button>
             )}
             <div className="relative" data-ui-popover-root>
               <button
                 type="button"
+                data-testid="nav-notifications-btn"
                 onClick={() => {
                   setComposeMenuOpen(false);
                   setRailProfileOpen(false);
-                  setRailNotificationsOpen((v) => !v);
+                  setRailNotificationsOpen((v) => {
+                    const next = !v;
+                    if (next && token) {
+                      void refreshNotifications(token);
+                    }
+                    return next;
+                  });
                 }}
                 title="Уведомления"
                 aria-label="Уведомления"
-                className={`flex h-8 w-8 items-center justify-center rounded-lg transition ${
+                className={`relative flex h-8 w-8 items-center justify-center rounded-lg transition ${
                   railNotificationsOpen
                     ? "bg-white/[0.08] text-slate-100"
                     : "text-slate-400 hover:bg-white/[0.06] hover:text-slate-100"
                 }`}
               >
-                {soundEnabled ? <Bell className="h-4 w-4" /> : <BellOff className="h-4 w-4" />}
-              </button>
-              {railNotificationsOpen && (
-                <div className="animate-lsm-popover absolute right-0 top-full z-50 mt-1.5 w-56 rounded-xl border border-white/[0.1] bg-[var(--lsm-surface)] p-1.5 text-xs shadow-xl">
-                  <button
-                    type="button"
-                    data-testid="toggle-notifications-sound-btn"
-                    onClick={handleToggleSoundNotifications}
-                    className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-slate-200 hover:bg-white/[0.06] transition"
-                  >
-                    <span className="inline-flex items-center gap-2">
-                      {soundEnabled ? (
-                        <Bell className="h-3.5 w-3.5 text-slate-400" />
-                      ) : (
-                        <BellOff className="h-3.5 w-3.5 text-slate-400" />
-                      )}
-                      Звук уведомлений
-                    </span>
-                    <span className="text-[11px] text-slate-400">
-                      {soundEnabled ? "Вкл" : "Выкл"}
-                    </span>
-                  </button>
-                  {!isElectronDesktop && (
-                    <button
-                      type="button"
-                      data-testid="open-push-settings-btn"
-                      onClick={() => {
-                        setRailNotificationsOpen(false);
-                        setNotificationModalOpen(true);
-                      }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-slate-200 hover:bg-white/[0.06] transition"
-                    >
-                      <BellRing className="h-3.5 w-3.5 text-slate-400" />
-                      <span>Уведомления на устройстве</span>
-                    </button>
+                <span className="relative inline-flex items-center justify-center">
+                  {soundEnabled || unreadNotificationsCount > 0 ? (
+                    <Bell className="h-4 w-4" />
+                  ) : (
+                    <BellOff className="h-4 w-4" />
                   )}
-                </div>
-              )}
+                  {unreadNotificationsCount > 0 && (
+                    <span
+                      data-testid="nav-notifications-unread-badge"
+                      className="absolute -right-2 -top-1.5 flex min-w-[15px] items-center justify-center rounded-full bg-[var(--lsm-accent)] px-1 text-[9px] font-semibold leading-tight text-white ring-2 ring-[var(--lsm-surface)] tabular-nums"
+                    >
+                      {unreadNotificationsCount > 99 ? "99+" : unreadNotificationsCount}
+                    </span>
+                  )}
+                </span>
+              </button>
+              <NotificationCenterPopover
+                open={railNotificationsOpen}
+                onClose={() => setRailNotificationsOpen(false)}
+                items={notifications}
+                unreadCount={unreadNotificationsCount}
+                loading={notificationsLoading}
+                markingRead={notificationsMarkingRead}
+                soundEnabled={soundEnabled}
+                onToggleSound={handleToggleSoundNotifications}
+                onOpenPushSettings={() => setNotificationModalOpen(true)}
+                onMarkRead={(ids) => void handleMarkNotificationsRead(ids)}
+                onMarkAllRead={() => void handleMarkAllNotificationsRead()}
+                onJoinMeeting={(meetingId) => void handleJoinMeetingById(meetingId)}
+                onOpenConversation={handleOpenNotificationConversation}
+                onCallBack={(opts) => void handleCallBackNotification(opts)}
+                placement="top-right"
+                showDevicePushSettings={!getDesktopBridge()}
+              />
             </div>
             <div className="relative" data-ui-popover-root>
               <button
@@ -4994,15 +5594,56 @@ export function App() {
       />
 
       <div className="flex flex-1 min-h-0 overflow-hidden">
-        {/* Левый вертикальный Navigation Rail (Desktop — Linear / Slack Pro style) */}
+        {/* Левый вертикальный Navigation Rail (Desktop — с чёткими подписями и режимом разворачивания) */}
         {isDesktopViewport && (
           <nav
             aria-label="Основная навигация"
-            className="hidden md:flex w-[58px] shrink-0 flex-col items-center justify-between border-r border-white/[0.07] bg-[var(--lsm-rail)] py-3 select-none"
+            className={`hidden md:flex shrink-0 flex-col justify-between border-r border-white/[0.07] bg-[var(--lsm-rail)] py-2.5 select-none transition-[width] duration-200 ${
+              navRailExpanded ? "w-[196px] px-2" : "w-[84px] px-1"
+            }`}
           >
-            <div className="flex flex-col items-center gap-2">
-              <div className="mb-2" title="LSM.Comms">
-                <LsmLogoMark className="h-8 w-8" iconClassName="h-4 w-4" />
+            <div className="flex flex-col gap-1">
+              {/* Brand Header + Expand/Collapse toggle */}
+              <div
+                className={`mb-1.5 flex border-b border-white/[0.07] pb-2 ${
+                  navRailExpanded
+                    ? "flex-row items-center justify-between px-1.5"
+                    : "flex-col items-center gap-1"
+                }`}
+              >
+                <div
+                  className={`flex items-center ${
+                    navRailExpanded ? "gap-2 min-w-0" : "flex-col gap-0.5"
+                  }`}
+                  title="LSM.Comms"
+                >
+                  <LsmLogoMark className="h-8 w-8" iconClassName="h-4 w-4" />
+                  {navRailExpanded ? (
+                    <span className="truncate text-[13px] font-bold tracking-tight text-white">
+                      LSM.Comms
+                    </span>
+                  ) : (
+                    <span className="text-[9.5px] font-bold uppercase tracking-wider text-slate-400">
+                      LSM
+                    </span>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  data-testid="nav-rail-toggle-btn"
+                  aria-expanded={navRailExpanded}
+                  onClick={toggleNavRailExpanded}
+                  title={navRailExpanded ? "Свернуть панель" : "Развернуть панель"}
+                  aria-label={navRailExpanded ? "Свернуть панель навигации" : "Развернуть панель навигации"}
+                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-slate-400 hover:bg-white/[0.06] hover:text-slate-100 transition"
+                >
+                  {navRailExpanded ? (
+                    <PanelLeftClose className="h-3.5 w-3.5" />
+                  ) : (
+                    <PanelLeftOpen className="h-3.5 w-3.5" />
+                  )}
+                </button>
               </div>
 
               <button
@@ -5011,21 +5652,42 @@ export function App() {
                 onClick={() => handleSelectNavSection("chats")}
                 title="Чаты"
                 aria-label="Чаты"
-                className={`relative flex h-10 w-10 items-center justify-center rounded-lg transition ${
+                className={`relative flex w-full items-center rounded-xl transition ${
+                  navRailExpanded
+                    ? "flex-row gap-2.5 px-3 py-2 text-left"
+                    : "flex-col justify-center gap-1 px-1 py-2 text-center"
+                } ${
                   effectiveNav === "chats"
-                    ? "bg-[var(--lsm-accent-soft)] text-[var(--lsm-accent)] ring-1 ring-[var(--lsm-accent)]/20"
-                    : "text-slate-400 hover:bg-white/[0.06] hover:text-slate-100"
+                    ? "bg-[var(--lsm-accent-soft)] text-[var(--lsm-accent)] font-semibold"
+                    : "text-slate-400 hover:bg-white/[0.06] hover:text-slate-100 font-medium"
                 }`}
               >
-                <MessageSquare className="h-[19px] w-[19px]" />
-                {totalUnreadMessages > 0 && (
+                {effectiveNav === "chats" && (
                   <span
-                    data-testid="nav-chats-unread-badge"
-                    className="absolute -right-0.5 -top-0.5 flex min-w-[17px] items-center justify-center rounded-full bg-[var(--lsm-accent)] px-1 py-0.25 text-[9px] font-semibold leading-tight text-white tabular-nums"
-                  >
-                    {totalUnreadMessages > 99 ? "99+" : totalUnreadMessages}
-                  </span>
+                    aria-hidden="true"
+                    className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full bg-[var(--lsm-accent)]"
+                  />
                 )}
+                <span className="relative inline-flex items-center justify-center shrink-0">
+                  <MessagesSquare className="h-[19px] w-[19px]" />
+                  {totalUnreadMessages > 0 && (
+                    <span
+                      data-testid="nav-chats-unread-badge"
+                      className="absolute -right-2 -top-1.5 flex min-w-[16px] items-center justify-center rounded-full bg-[var(--lsm-accent)] px-1 text-[9px] font-semibold leading-tight text-white ring-2 ring-[var(--lsm-rail)] tabular-nums"
+                    >
+                      {totalUnreadMessages > 99 ? "99+" : totalUnreadMessages}
+                    </span>
+                  )}
+                </span>
+                <span
+                  className={
+                    navRailExpanded
+                      ? "truncate text-[13px] leading-tight"
+                      : "w-full truncate text-[10.5px] leading-tight"
+                  }
+                >
+                  Чаты
+                </span>
               </button>
 
               {!isExternalUser && (
@@ -5036,13 +5698,34 @@ export function App() {
                     onClick={() => handleSelectNavSection("contacts")}
                     title="Контакты"
                     aria-label="Контакты"
-                    className={`relative flex h-10 w-10 items-center justify-center rounded-lg transition ${
+                    className={`relative flex w-full items-center rounded-xl transition ${
+                      navRailExpanded
+                        ? "flex-row gap-2.5 px-3 py-2 text-left"
+                        : "flex-col justify-center gap-1 px-1 py-2 text-center"
+                    } ${
                       effectiveNav === "contacts"
-                        ? "bg-[var(--lsm-accent-soft)] text-[var(--lsm-accent)] ring-1 ring-[var(--lsm-accent)]/20"
-                        : "text-slate-400 hover:bg-white/[0.06] hover:text-slate-100"
+                        ? "bg-[var(--lsm-accent-soft)] text-[var(--lsm-accent)] font-semibold"
+                        : "text-slate-400 hover:bg-white/[0.06] hover:text-slate-100 font-medium"
                     }`}
                   >
-                    <BookUser className="h-[19px] w-[19px]" />
+                    {effectiveNav === "contacts" && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full bg-[var(--lsm-accent)]"
+                      />
+                    )}
+                    <span className="relative inline-flex items-center justify-center shrink-0">
+                      <Users className="h-[19px] w-[19px]" />
+                    </span>
+                    <span
+                      className={
+                        navRailExpanded
+                          ? "truncate text-[13px] leading-tight"
+                          : "w-full truncate text-[10.5px] leading-tight"
+                      }
+                    >
+                      Контакты
+                    </span>
                   </button>
 
                   <button
@@ -5051,13 +5734,34 @@ export function App() {
                     onClick={() => handleSelectNavSection("meetings")}
                     title="Встречи"
                     aria-label="Встречи"
-                    className={`relative flex h-10 w-10 items-center justify-center rounded-lg transition ${
+                    className={`relative flex w-full items-center rounded-xl transition ${
+                      navRailExpanded
+                        ? "flex-row gap-2.5 px-3 py-2 text-left"
+                        : "flex-col justify-center gap-1 px-1 py-2 text-center"
+                    } ${
                       effectiveNav === "meetings"
-                        ? "bg-[var(--lsm-accent-soft)] text-[var(--lsm-accent)] ring-1 ring-[var(--lsm-accent)]/20"
-                        : "text-slate-400 hover:bg-white/[0.06] hover:text-slate-100"
+                        ? "bg-[var(--lsm-accent-soft)] text-[var(--lsm-accent)] font-semibold"
+                        : "text-slate-400 hover:bg-white/[0.06] hover:text-slate-100 font-medium"
                     }`}
                   >
-                    <Video className="h-[19px] w-[19px]" />
+                    {effectiveNav === "meetings" && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full bg-[var(--lsm-accent)]"
+                      />
+                    )}
+                    <span className="relative inline-flex items-center justify-center shrink-0">
+                      <Video className="h-[19px] w-[19px]" />
+                    </span>
+                    <span
+                      className={
+                        navRailExpanded
+                          ? "truncate text-[13px] leading-tight"
+                          : "w-full truncate text-[10.5px] leading-tight"
+                      }
+                    >
+                      Встречи
+                    </span>
                   </button>
 
                   <button
@@ -5066,13 +5770,34 @@ export function App() {
                     onClick={() => handleSelectNavSection("calendar")}
                     title="Календарь"
                     aria-label="Календарь"
-                    className={`relative flex h-10 w-10 items-center justify-center rounded-lg transition ${
+                    className={`relative flex w-full items-center rounded-xl transition ${
+                      navRailExpanded
+                        ? "flex-row gap-2.5 px-3 py-2 text-left"
+                        : "flex-col justify-center gap-1 px-1 py-2 text-center"
+                    } ${
                       effectiveNav === "calendar"
-                        ? "bg-[var(--lsm-accent-soft)] text-[var(--lsm-accent)] ring-1 ring-[var(--lsm-accent)]/20"
-                        : "text-slate-400 hover:bg-white/[0.06] hover:text-slate-100"
+                        ? "bg-[var(--lsm-accent-soft)] text-[var(--lsm-accent)] font-semibold"
+                        : "text-slate-400 hover:bg-white/[0.06] hover:text-slate-100 font-medium"
                     }`}
                   >
-                    <CalendarDays className="h-[19px] w-[19px]" />
+                    {effectiveNav === "calendar" && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full bg-[var(--lsm-accent)]"
+                      />
+                    )}
+                    <span className="relative inline-flex items-center justify-center shrink-0">
+                      <Calendar className="h-[19px] w-[19px]" />
+                    </span>
+                    <span
+                      className={
+                        navRailExpanded
+                          ? "truncate text-[13px] leading-tight"
+                          : "w-full text-[10px] leading-tight whitespace-nowrap"
+                      }
+                    >
+                      Календарь
+                    </span>
                   </button>
 
                   <button
@@ -5081,118 +5806,196 @@ export function App() {
                     onClick={() => handleSelectNavSection("mail")}
                     title="Почта"
                     aria-label="Почта"
-                    className={`relative flex h-10 w-10 items-center justify-center rounded-lg transition ${
+                    className={`relative flex w-full items-center rounded-xl transition ${
+                      navRailExpanded
+                        ? "flex-row gap-2.5 px-3 py-2 text-left"
+                        : "flex-col justify-center gap-1 px-1 py-2 text-center"
+                    } ${
                       effectiveNav === "mail"
-                        ? "bg-[var(--lsm-accent-soft)] text-[var(--lsm-accent)] ring-1 ring-[var(--lsm-accent)]/20"
-                        : "text-slate-400 hover:bg-white/[0.06] hover:text-slate-100"
+                        ? "bg-[var(--lsm-accent-soft)] text-[var(--lsm-accent)] font-semibold"
+                        : "text-slate-400 hover:bg-white/[0.06] hover:text-slate-100 font-medium"
                     }`}
                   >
-                    <Mail className="h-[19px] w-[19px]" />
-                    {unreadInboxCount > 0 && (
-                      <span className="absolute -right-0.5 -top-0.5 flex min-w-[17px] items-center justify-center rounded-full bg-[var(--lsm-accent)] px-1 py-0.25 text-[9px] font-semibold leading-tight text-white tabular-nums">
-                        {unreadInboxCount > 99 ? "99+" : unreadInboxCount}
-                      </span>
+                    {effectiveNav === "mail" && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full bg-[var(--lsm-accent)]"
+                      />
                     )}
+                    <span className="relative inline-flex items-center justify-center shrink-0">
+                      <Mail className="h-[19px] w-[19px]" />
+                      {unreadInboxCount > 0 && (
+                        <span
+                          data-testid="nav-mail-unread-badge"
+                          className="absolute -right-2 -top-1.5 flex min-w-[16px] items-center justify-center rounded-full bg-[var(--lsm-accent)] px-1 text-[9px] font-semibold leading-tight text-white ring-2 ring-[var(--lsm-rail)] tabular-nums"
+                        >
+                          {unreadInboxCount > 99 ? "99+" : unreadInboxCount}
+                        </span>
+                      )}
+                    </span>
+                    <span
+                      className={
+                        navRailExpanded
+                          ? "truncate text-[13px] leading-tight"
+                          : "w-full truncate text-[10.5px] leading-tight"
+                      }
+                    >
+                      Почта
+                    </span>
                   </button>
                 </>
               )}
 
               {user.role === "admin" && (
-                <button
-                  type="button"
-                  data-testid="nav-tab-admin"
-                  onClick={() =>
-                    handleSelectNavSection(effectiveNav === "admin" ? "chats" : "admin")
-                  }
-                  title="Администрирование"
-                  aria-label="Администрирование"
-                  className={`relative mt-1 flex h-10 w-10 items-center justify-center rounded-lg transition ${
-                    effectiveNav === "admin"
-                      ? "bg-[var(--lsm-accent-soft)] text-[var(--lsm-accent)] ring-1 ring-[var(--lsm-accent)]/20"
-                      : "text-slate-400 hover:bg-white/[0.06] hover:text-slate-100"
-                  }`}
-                >
-                  <Shield className="h-[19px] w-[19px]" />
-                </button>
+                <>
+                  <div className="my-1 border-t border-white/[0.07]" />
+                  <button
+                    type="button"
+                    data-testid="nav-tab-admin"
+                    onClick={() =>
+                      handleSelectNavSection(effectiveNav === "admin" ? "chats" : "admin")
+                    }
+                    title="Администрирование"
+                    aria-label="Администрирование"
+                    className={`relative flex w-full items-center rounded-xl transition ${
+                      navRailExpanded
+                        ? "flex-row gap-2.5 px-3 py-2 text-left"
+                        : "flex-col justify-center gap-1 px-1 py-2 text-center"
+                    } ${
+                      effectiveNav === "admin"
+                        ? "bg-[var(--lsm-accent-soft)] text-[var(--lsm-accent)] font-semibold"
+                        : "text-slate-400 hover:bg-white/[0.06] hover:text-slate-100 font-medium"
+                    }`}
+                  >
+                    {effectiveNav === "admin" && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full bg-[var(--lsm-accent)]"
+                      />
+                    )}
+                    <span className="relative inline-flex items-center justify-center shrink-0">
+                      <ShieldCheck className="h-[19px] w-[19px]" />
+                    </span>
+                    <span
+                      className={
+                        navRailExpanded
+                          ? "truncate text-[13px] leading-tight"
+                          : "w-full truncate text-[10.5px] leading-tight"
+                      }
+                    >
+                      Админ
+                    </span>
+                  </button>
+                </>
               )}
             </div>
 
-            {/* Нижний блок утилитарных иконок Rail */}
-            <div className="flex flex-col items-center gap-1.5">
+            {/* Нижний блок утилитарных кнопок Rail */}
+            <div className="flex flex-col gap-1 border-t border-white/[0.07] pt-2">
               <button
                 type="button"
                 data-testid="toggle-theme-btn"
                 onClick={toggleTheme}
                 title={theme === "dark" ? "Светлая тема" : "Тёмная тема"}
                 aria-label={theme === "dark" ? "Включить светлую тему" : "Включить тёмную тему"}
-                className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 hover:bg-white/[0.06] hover:text-slate-100 transition"
+                className={`flex w-full items-center rounded-xl text-slate-400 hover:bg-white/[0.06] hover:text-slate-100 transition ${
+                  navRailExpanded
+                    ? "flex-row gap-2.5 px-3 py-1.5 text-left"
+                    : "flex-col justify-center gap-0.5 px-1 py-1.5 text-center"
+                }`}
               >
-                {theme === "dark" ? <Sun className="h-[18px] w-[18px]" /> : <Moon className="h-[18px] w-[18px]" />}
+                {theme === "dark" ? (
+                  <Sun className="h-[17px] w-[17px] shrink-0" />
+                ) : (
+                  <Moon className="h-[17px] w-[17px] shrink-0" />
+                )}
+                <span
+                  className={
+                    navRailExpanded
+                      ? "truncate text-xs font-medium"
+                      : "w-full truncate text-[10px] leading-tight font-medium"
+                  }
+                >
+                  {navRailExpanded
+                    ? theme === "dark"
+                      ? "Светлая тема"
+                      : "Тёмная тема"
+                    : "Тема"}
+                </span>
               </button>
 
               <div className="relative" data-ui-popover-root>
                 <button
                   type="button"
+                  data-testid="nav-notifications-btn"
                   onClick={() => {
                     setRailProfileOpen(false);
-                    setRailNotificationsOpen((v) => !v);
+                    setRailNotificationsOpen((v) => {
+                      const next = !v;
+                      if (next && token) {
+                        void refreshNotifications(token);
+                      }
+                      return next;
+                    });
                   }}
                   title="Уведомления"
                   aria-label="Уведомления"
-                  className={`flex h-9 w-9 items-center justify-center rounded-lg transition ${
+                  className={`flex w-full items-center rounded-xl transition ${
+                    navRailExpanded
+                      ? "flex-row gap-2.5 px-3 py-1.5 text-left"
+                      : "flex-col justify-center gap-0.5 px-1 py-1.5 text-center"
+                  } ${
                     railNotificationsOpen
                       ? "bg-white/[0.08] text-slate-100"
                       : "text-slate-400 hover:bg-white/[0.06] hover:text-slate-100"
                   }`}
                 >
-                  {soundEnabled ? (
-                    <Bell className="h-[18px] w-[18px]" />
-                  ) : (
-                    <BellOff className="h-[18px] w-[18px]" />
-                  )}
-                </button>
-                {railNotificationsOpen && (
-                  <div className="animate-lsm-popover absolute bottom-0 left-full z-50 ml-2 w-60 rounded-xl border border-white/[0.1] bg-[var(--lsm-surface)] p-1.5 text-xs shadow-2xl">
-                    <div className="px-2.5 py-1.5 text-[11px] font-medium text-slate-400">
-                      Уведомления
-                    </div>
-                    <button
-                      type="button"
-                      data-testid="toggle-notifications-sound-btn"
-                      onClick={handleToggleSoundNotifications}
-                      className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-slate-200 hover:bg-white/[0.06] transition"
-                    >
-                      <span className="inline-flex items-center gap-2">
-                        {soundEnabled ? (
-                          <Bell className="h-3.5 w-3.5 text-slate-400" />
-                        ) : (
-                          <BellOff className="h-3.5 w-3.5 text-slate-400" />
-                        )}
-                        Звук сообщений
-                      </span>
-                      <span className="text-[11px] text-slate-400">
-                        {soundEnabled ? "Вкл" : "Выкл"}
-                      </span>
-                    </button>
-                    {!isElectronDesktop && (
-                      <button
-                        type="button"
-                        data-testid="open-push-settings-btn"
-                        onClick={() => {
-                          setRailNotificationsOpen(false);
-                          setNotificationModalOpen(true);
-                        }}
-                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-slate-200 hover:bg-white/[0.06] transition"
-                      >
-                        <BellRing className="h-3.5 w-3.5 text-slate-400" />
-                        <span>Уведомления на устройстве</span>
-                      </button>
+                  <span className="relative inline-flex items-center justify-center shrink-0">
+                    {soundEnabled || unreadNotificationsCount > 0 ? (
+                      <Bell className="h-[17px] w-[17px]" />
+                    ) : (
+                      <BellOff className="h-[17px] w-[17px]" />
                     )}
-                  </div>
-                )}
+                    {unreadNotificationsCount > 0 && (
+                      <span
+                        data-testid="nav-notifications-unread-badge"
+                        className="absolute -right-2 -top-1.5 flex min-w-[15px] items-center justify-center rounded-full bg-[var(--lsm-accent)] px-1 text-[9px] font-semibold leading-tight text-white ring-2 ring-[var(--lsm-rail)] tabular-nums"
+                      >
+                        {unreadNotificationsCount > 99 ? "99+" : unreadNotificationsCount}
+                      </span>
+                    )}
+                  </span>
+                  <span
+                    className={
+                      navRailExpanded
+                        ? "truncate text-xs font-medium"
+                        : "w-full truncate text-[10px] leading-tight font-medium"
+                    }
+                  >
+                    {navRailExpanded ? "Уведомления" : "Уведомл."}
+                  </span>
+                </button>
+                <NotificationCenterPopover
+                  open={railNotificationsOpen}
+                  onClose={() => setRailNotificationsOpen(false)}
+                  items={notifications}
+                  unreadCount={unreadNotificationsCount}
+                  loading={notificationsLoading}
+                  markingRead={notificationsMarkingRead}
+                  soundEnabled={soundEnabled}
+                  onToggleSound={handleToggleSoundNotifications}
+                  onOpenPushSettings={() => setNotificationModalOpen(true)}
+                  onMarkRead={(ids) => void handleMarkNotificationsRead(ids)}
+                  onMarkAllRead={() => void handleMarkAllNotificationsRead()}
+                  onJoinMeeting={(meetingId) => void handleJoinMeetingById(meetingId)}
+                  onOpenConversation={handleOpenNotificationConversation}
+                  onCallBack={(opts) => void handleCallBackNotification(opts)}
+                  placement="rail"
+                  showDevicePushSettings={!getDesktopBridge()}
+                />
               </div>
 
-              <div className="relative mt-1" data-ui-popover-root>
+              <div className="relative" data-ui-popover-root>
                 <button
                   type="button"
                   data-testid="rail-profile-btn"
@@ -5202,21 +6005,36 @@ export function App() {
                   }}
                   title={`${user.displayName} (${socketConnected ? "в сети" : "переподключение..."})`}
                   aria-label="Профиль пользователя"
-                  className="relative flex h-9 w-9 items-center justify-center rounded-lg hover:bg-white/[0.06] transition"
+                  className={`relative flex w-full items-center rounded-xl hover:bg-white/[0.06] transition ${
+                    navRailExpanded
+                      ? "flex-row gap-2.5 px-2.5 py-1.5 text-left"
+                      : "flex-col justify-center gap-0.5 px-1 py-1.5 text-center"
+                  }`}
                 >
-                  <UserAvatar
-                    displayName={user.displayName}
-                    avatarUrl={user.avatarUrl}
-                    size="sm"
-                    testId="rail-self-avatar"
-                  />
+                  <span className="relative inline-flex items-center justify-center shrink-0">
+                    <UserAvatar
+                      displayName={user.displayName}
+                      avatarUrl={user.avatarUrl}
+                      size="sm"
+                      testId="rail-self-avatar"
+                    />
+                    <span
+                      data-testid="self-socket-status-dot"
+                      title={socketConnected ? "Соединение активно" : "Переподключение..."}
+                      className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[var(--lsm-rail)] transition-colors ${
+                        socketConnected ? "bg-emerald-500" : "bg-amber-400 animate-pulse"
+                      }`}
+                    />
+                  </span>
                   <span
-                    data-testid="self-socket-status-dot"
-                    title={socketConnected ? "Соединение активно" : "Переподключение..."}
-                    className={`absolute bottom-0.5 right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[var(--lsm-rail)] transition-colors ${
-                      socketConnected ? "bg-emerald-500" : "bg-amber-400 animate-pulse"
-                    }`}
-                  />
+                    className={
+                      navRailExpanded
+                        ? "truncate text-xs font-medium text-slate-200"
+                        : "w-full truncate text-[10px] leading-tight font-medium text-slate-400"
+                    }
+                  >
+                    {navRailExpanded ? user.displayName : "Профиль"}
+                  </span>
                 </button>
                 {railProfileOpen && (
                   <div className="animate-lsm-popover absolute bottom-0 left-full z-50 ml-2 w-64 rounded-xl border border-white/[0.1] bg-[var(--lsm-surface)] p-1.5 text-xs shadow-2xl">
@@ -5443,11 +6261,11 @@ export function App() {
                           setGlobalSearchInitialQuery("");
                           setGlobalSearchOpen(true);
                         }}
-                        title="Поиск по сообщениям во всех чатах"
-                        aria-label="Поиск по сообщениям во всех чатах"
+                        title="Поиск по сообщениям"
+                        aria-label="Поиск по сообщениям"
                         className="hidden md:flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/[0.07] bg-[var(--lsm-surface-elevated)] text-slate-400 transition hover:bg-white/[0.08] hover:text-slate-100"
                       >
-                        <FileSearch className="h-3.5 w-3.5" />
+                        <Search className="h-3.5 w-3.5" />
                       </button>
                     )}
                   </div>
@@ -7086,23 +7904,31 @@ export function App() {
         <nav
           data-testid="mobile-bottom-nav"
           aria-label="Основная навигация"
-          className="md:hidden pb-safe flex items-center border-t border-white/[0.08] bg-[var(--lsm-surface)] shrink-0"
+          className="md:hidden pb-safe flex items-center border-t border-white/[0.08] bg-[var(--lsm-surface)] shrink-0 px-1"
         >
           <button
             type="button"
             data-testid="mobile-nav-chats"
             onClick={() => handleSelectNavSection("chats")}
-            className={`relative flex-1 inline-flex flex-col items-center justify-center gap-0.5 py-2 text-[10px] font-medium transition ${
-              effectiveNav === "chats" ? "text-[var(--lsm-accent)]" : "text-slate-400"
+            className={`flex-1 inline-flex flex-col items-center justify-center gap-0.5 py-1.5 text-[10px] transition ${
+              effectiveNav === "chats"
+                ? "text-[var(--lsm-accent)] font-semibold"
+                : "text-slate-400 font-medium"
             }`}
           >
-            <MessageSquare className="h-5 w-5" />
+            <span
+              className={`relative inline-flex items-center justify-center rounded-xl px-3 py-1 transition ${
+                effectiveNav === "chats" ? "bg-[var(--lsm-accent-soft)]" : ""
+              }`}
+            >
+              <MessagesSquare className="h-[19px] w-[19px]" />
+              {totalUnreadMessages > 0 && (
+                <span className="absolute right-1 top-0 rounded-full bg-[var(--lsm-accent)] px-1.5 text-[9px] font-semibold leading-tight text-white ring-2 ring-[var(--lsm-surface)] tabular-nums">
+                  {totalUnreadMessages > 99 ? "99+" : totalUnreadMessages}
+                </span>
+              )}
+            </span>
             <span>Чаты</span>
-            {totalUnreadMessages > 0 && (
-              <span className="absolute right-3 top-1 rounded-full bg-[var(--lsm-accent)] px-1.5 text-[9px] font-semibold leading-tight text-white tabular-nums">
-                {totalUnreadMessages > 99 ? "99+" : totalUnreadMessages}
-              </span>
-            )}
           </button>
 
           {!isExternalUser && (
@@ -7111,11 +7937,19 @@ export function App() {
                 type="button"
                 data-testid="mobile-nav-contacts"
                 onClick={() => handleSelectNavSection("contacts")}
-                className={`flex-1 inline-flex flex-col items-center justify-center gap-0.5 py-2 text-[10px] font-medium transition ${
-                  effectiveNav === "contacts" ? "text-[var(--lsm-accent)]" : "text-slate-400"
+                className={`flex-1 inline-flex flex-col items-center justify-center gap-0.5 py-1.5 text-[10px] transition ${
+                  effectiveNav === "contacts"
+                    ? "text-[var(--lsm-accent)] font-semibold"
+                    : "text-slate-400 font-medium"
                 }`}
               >
-                <BookUser className="h-5 w-5" />
+                <span
+                  className={`relative inline-flex items-center justify-center rounded-xl px-3 py-1 transition ${
+                    effectiveNav === "contacts" ? "bg-[var(--lsm-accent-soft)]" : ""
+                  }`}
+                >
+                  <Users className="h-[19px] w-[19px]" />
+                </span>
                 <span>Контакты</span>
               </button>
 
@@ -7123,11 +7957,19 @@ export function App() {
                 type="button"
                 data-testid="mobile-nav-meetings"
                 onClick={() => handleSelectNavSection("meetings")}
-                className={`flex-1 inline-flex flex-col items-center justify-center gap-0.5 py-2 text-[10px] font-medium transition ${
-                  effectiveNav === "meetings" ? "text-[var(--lsm-accent)]" : "text-slate-400"
+                className={`flex-1 inline-flex flex-col items-center justify-center gap-0.5 py-1.5 text-[10px] transition ${
+                  effectiveNav === "meetings"
+                    ? "text-[var(--lsm-accent)] font-semibold"
+                    : "text-slate-400 font-medium"
                 }`}
               >
-                <Video className="h-5 w-5" />
+                <span
+                  className={`relative inline-flex items-center justify-center rounded-xl px-3 py-1 transition ${
+                    effectiveNav === "meetings" ? "bg-[var(--lsm-accent-soft)]" : ""
+                  }`}
+                >
+                  <Video className="h-[19px] w-[19px]" />
+                </span>
                 <span>Встречи</span>
               </button>
 
@@ -7135,11 +7977,19 @@ export function App() {
                 type="button"
                 data-testid="mobile-nav-calendar"
                 onClick={() => handleSelectNavSection("calendar")}
-                className={`flex-1 inline-flex flex-col items-center justify-center gap-0.5 py-2 text-[10px] font-medium transition ${
-                  effectiveNav === "calendar" ? "text-[var(--lsm-accent)]" : "text-slate-400"
+                className={`flex-1 inline-flex flex-col items-center justify-center gap-0.5 py-1.5 text-[10px] transition ${
+                  effectiveNav === "calendar"
+                    ? "text-[var(--lsm-accent)] font-semibold"
+                    : "text-slate-400 font-medium"
                 }`}
               >
-                <CalendarDays className="h-5 w-5" />
+                <span
+                  className={`relative inline-flex items-center justify-center rounded-xl px-3 py-1 transition ${
+                    effectiveNav === "calendar" ? "bg-[var(--lsm-accent-soft)]" : ""
+                  }`}
+                >
+                  <Calendar className="h-[19px] w-[19px]" />
+                </span>
                 <span>Календарь</span>
               </button>
 
@@ -7147,17 +7997,25 @@ export function App() {
                 type="button"
                 data-testid="mobile-nav-mail"
                 onClick={() => handleSelectNavSection("mail")}
-                className={`relative flex-1 inline-flex flex-col items-center justify-center gap-0.5 py-2 text-[10px] font-medium transition ${
-                  effectiveNav === "mail" ? "text-[var(--lsm-accent)]" : "text-slate-400"
+                className={`flex-1 inline-flex flex-col items-center justify-center gap-0.5 py-1.5 text-[10px] transition ${
+                  effectiveNav === "mail"
+                    ? "text-[var(--lsm-accent)] font-semibold"
+                    : "text-slate-400 font-medium"
                 }`}
               >
-                <Mail className="h-5 w-5" />
+                <span
+                  className={`relative inline-flex items-center justify-center rounded-xl px-3 py-1 transition ${
+                    effectiveNav === "mail" ? "bg-[var(--lsm-accent-soft)]" : ""
+                  }`}
+                >
+                  <Mail className="h-[19px] w-[19px]" />
+                  {unreadInboxCount > 0 && (
+                    <span className="absolute right-1 top-0 rounded-full bg-[var(--lsm-accent)] px-1.5 text-[9px] font-semibold leading-tight text-white ring-2 ring-[var(--lsm-surface)] tabular-nums">
+                      {unreadInboxCount > 99 ? "99+" : unreadInboxCount}
+                    </span>
+                  )}
+                </span>
                 <span>Почта</span>
-                {unreadInboxCount > 0 && (
-                  <span className="absolute right-3 top-1 rounded-full bg-sky-500 px-1.5 text-[9px] font-bold leading-tight text-white">
-                    {unreadInboxCount > 99 ? "99+" : unreadInboxCount}
-                  </span>
-                )}
               </button>
             </>
           )}
@@ -7165,57 +8023,61 @@ export function App() {
       )}
 
       {/* Настройки Web Push и PWA */}
-      <NotificationSettingsModal
-        open={notificationModalOpen}
-        onClose={() => setNotificationModalOpen(false)}
-        token={token}
-        soundEnabled={soundEnabled}
-        onToggleSound={handleToggleSoundNotifications}
-        deferredInstallPrompt={deferredInstallPrompt}
-        onTriggerInstallPrompt={async () => {
-          if (!deferredInstallPrompt) return;
-          await deferredInstallPrompt.prompt();
-          await deferredInstallPrompt.userChoice.catch(() => {});
-          setDeferredInstallPrompt(null);
-        }}
-      />
+      {notificationModalOpen && (
+        <Suspense fallback={null}>
+          <NotificationSettingsModal
+            open={notificationModalOpen}
+            onClose={() => setNotificationModalOpen(false)}
+            token={token}
+            soundEnabled={soundEnabled}
+            onToggleSound={handleToggleSoundNotifications}
+            deferredInstallPrompt={deferredInstallPrompt}
+            onTriggerInstallPrompt={async () => {
+              if (!deferredInstallPrompt) return;
+              await deferredInstallPrompt.prompt();
+              await deferredInstallPrompt.userChoice.catch(() => {});
+              setDeferredInstallPrompt(null);
+            }}
+          />
+        </Suspense>
+      )}
 
       {/* Настройки профиля пользователя */}
-      <ProfileSettingsModal
-        open={profileSettingsOpen}
-        token={token}
-        user={user}
-        onClose={() => setProfileSettingsOpen(false)}
-        onUpdated={handleProfileUpdated}
-      />
+      {profileSettingsOpen && (
+        <Suspense fallback={null}>
+          <ProfileSettingsModal
+            open={profileSettingsOpen}
+            token={token}
+            user={user}
+            onClose={() => setProfileSettingsOpen(false)}
+            onUpdated={handleProfileUpdated}
+          />
+        </Suspense>
+      )}
 
       {/* Карточка профиля пользователя */}
-      <UserProfileModal
-        user={viewingProfileUser}
-        currentUserId={user.id}
-        presence={viewingProfileUser ? (userPresences[viewingProfileUser.id] ?? null) : null}
-        onClose={() => setViewingProfileUser(null)}
-        onStartDm={
-          !isExternalUser ? (uid) => void handleStartDmFromContact(uid) : undefined
-        }
-        onStartCall={
-          !isExternalUser ? (uid) => void handleStartCallFromContact(uid) : undefined
-        }
-        onSendEmail={
-          !isExternalUser && exchangeAccount && exchangeAccount.status !== "disconnected"
-            ? handleComposeToEmail
-            : undefined
-        }
-        onEditOwnProfile={() => setProfileSettingsOpen(true)}
-      />
-
-      {/* Входящий звонок (модальное окно с рингтоном) */}
-      <IncomingCallModal
-        call={incomingCall}
-        busy={callBusy}
-        onAccept={() => void handleAcceptIncomingCall()}
-        onDecline={() => void handleDeclineIncomingCall()}
-      />
+      {viewingProfileUser !== null && (
+        <Suspense fallback={null}>
+          <UserProfileModal
+            user={viewingProfileUser}
+            currentUserId={user.id}
+            presence={viewingProfileUser ? (userPresences[viewingProfileUser.id] ?? null) : null}
+            onClose={() => setViewingProfileUser(null)}
+            onStartDm={
+              !isExternalUser ? (uid) => void handleStartDmFromContact(uid) : undefined
+            }
+            onStartCall={
+              !isExternalUser ? (uid) => void handleStartCallFromContact(uid) : undefined
+            }
+            onSendEmail={
+              !isExternalUser && exchangeAccount && exchangeAccount.status !== "disconnected"
+                ? handleComposeToEmail
+                : undefined
+            }
+            onEditOwnProfile={() => setProfileSettingsOpen(true)}
+          />
+        </Suspense>
+      )}
 
       {/* Модальные окна папок (доступны всем авторизованным пользователям) */}
       <ChatFolderModal
@@ -7323,90 +8185,100 @@ export function App() {
             </Suspense>
           )}
 
-          <AiMeetingModal
-            open={aiMeetingModalOpen}
-            onClose={() => setAiMeetingModalOpen(false)}
-            token={token}
-            users={directoryUsers}
-            currentUserId={user.id}
-            exchangeConnected={exchangeAccount?.status === "connected"}
-            defaultSyncToExchange={exchangeAccount?.pushMeetingsEnabled ?? true}
-            busy={meetingModalBusy}
-            onCreateMeeting={async (payload) => {
-              await handleSubmitMeetingModal(payload);
-              pushToast({
-                tone: "success",
-                title: "Встреча создана",
-                message: `«${payload.title}» добавлена в календарь`,
-                durationMs: 4500,
-              });
-            }}
-            onOpenFullForm={(draft) => {
-              setMeetingModalInitial(null);
-              setMeetingModalDate(draft.startDate);
-              setMeetingModalDraft({
-                title: draft.title,
-                description: draft.description,
-                durationMinutes: draft.durationMinutes,
-                participantIds: draft.participantIds,
-                externalAttendeeEmails: draft.externalAttendeeEmails,
-                recurrence: draft.recurrence,
-                allowExternalGuests: draft.allowExternalGuests,
-              });
-              setMeetingModalOpen(true);
-            }}
-          />
+          {aiMeetingModalOpen && (
+            <Suspense fallback={null}>
+              <AiMeetingModal
+                open={aiMeetingModalOpen}
+                onClose={() => setAiMeetingModalOpen(false)}
+                token={token}
+                users={directoryUsers}
+                currentUserId={user.id}
+                exchangeConnected={exchangeAccount?.status === "connected"}
+                defaultSyncToExchange={exchangeAccount?.pushMeetingsEnabled ?? true}
+                busy={meetingModalBusy}
+                onCreateMeeting={async (payload) => {
+                  await handleSubmitMeetingModal(payload);
+                  pushToast({
+                    tone: "success",
+                    title: "Встреча создана",
+                    message: `«${payload.title}» добавлена в календарь`,
+                    durationMs: 4500,
+                  });
+                }}
+                onOpenFullForm={(draft) => {
+                  setMeetingModalInitial(null);
+                  setMeetingModalDate(draft.startDate);
+                  setMeetingModalDraft({
+                    title: draft.title,
+                    description: draft.description,
+                    durationMinutes: draft.durationMinutes,
+                    participantIds: draft.participantIds,
+                    externalAttendeeEmails: draft.externalAttendeeEmails,
+                    recurrence: draft.recurrence,
+                    allowExternalGuests: draft.allowExternalGuests,
+                  });
+                  setMeetingModalOpen(true);
+                }}
+              />
+            </Suspense>
+          )}
 
-          <ExchangeSettingsModal
-            open={exchangeModalOpen}
-            onClose={() => setExchangeModalOpen(false)}
-            token={token}
-            userEmail={user.email}
-            account={exchangeAccount}
-            initialTab={exchangeModalTab}
-            onAccountChanged={(acc) => {
-              setExchangeAccount(acc);
-              if (!acc) {
-                setExternalCalendarEvents([]);
-                setMailMessages([]);
-                setSelectedMailMessage(null);
-                setUnreadInboxCount(0);
-              }
-            }}
-            onSyncCompleted={() => {
-              void refreshMeetings(token);
-              if (effectiveNav === "calendar") {
-                void refreshCalendar(
-                  token,
-                  calendarAnchorDate,
-                  calendarViewMode,
-                  calendarScope,
-                  calendarIncludeInstant,
-                );
-              }
-              if (effectiveNav === "mail") {
-                void refreshMail(token, mailFolder, mailSearch.trim() || undefined);
-              }
-            }}
-          />
+          {exchangeModalOpen && (
+            <Suspense fallback={null}>
+              <ExchangeSettingsModal
+                open={exchangeModalOpen}
+                onClose={() => setExchangeModalOpen(false)}
+                token={token}
+                userEmail={user.email}
+                account={exchangeAccount}
+                initialTab={exchangeModalTab}
+                onAccountChanged={(acc) => {
+                  setExchangeAccount(acc);
+                  if (!acc) {
+                    setExternalCalendarEvents([]);
+                    setMailMessages([]);
+                    setSelectedMailMessage(null);
+                    setUnreadInboxCount(0);
+                  }
+                }}
+                onSyncCompleted={() => {
+                  void refreshMeetings(token);
+                  if (effectiveNav === "calendar") {
+                    void refreshCalendar(
+                      token,
+                      calendarAnchorDate,
+                      calendarViewMode,
+                      calendarScope,
+                      calendarIncludeInstant,
+                    );
+                  }
+                  if (effectiveNav === "mail") {
+                    void refreshMail(token, mailFolder, mailSearch.trim() || undefined);
+                  }
+                }}
+              />
+            </Suspense>
+          )}
         </>
       )}
 
-      {activeConversation && (activeConversation.type === "group" || activeConversation.type === "channel") && (
-        <ConversationInfoModal
-          open={conversationInfoOpen}
-          token={token}
-          conversation={activeConversation}
-          canManage={canManageConversationMembers}
-          onClose={() => setConversationInfoOpen(false)}
-          onUpdated={(updatedConv) => {
-            setConversations((prev) =>
-              prev.map((c) => (c.id === updatedConv.id ? updatedConv : c)),
-            );
-          }}
-          onOpenMembers={() => setMembersModalOpen(true)}
-          onLeaveConversation={handleLeaveConversation}
-        />
+      {conversationInfoOpen && activeConversation && (activeConversation.type === "group" || activeConversation.type === "channel") && (
+        <Suspense fallback={null}>
+          <ConversationInfoModal
+            open={conversationInfoOpen}
+            token={token}
+            conversation={activeConversation}
+            canManage={canManageConversationMembers}
+            onClose={() => setConversationInfoOpen(false)}
+            onUpdated={(updatedConv) => {
+              setConversations((prev) =>
+                prev.map((c) => (c.id === updatedConv.id ? updatedConv : c)),
+              );
+            }}
+            onOpenMembers={() => setMembersModalOpen(true)}
+            onLeaveConversation={handleLeaveConversation}
+          />
+        </Suspense>
       )}
 
       {activeConversation && (
@@ -7509,64 +8381,8 @@ export function App() {
         switchTab={(tab) => handleSelectNavSection(tab)}
       />
 
-      {/* Единый стек уведомлений (above chat composer & mobile bottom nav) */}
-      {(workspaceToasts.length > 0 || messageToasts.length > 0) && (
-        <div
-          aria-live="polite"
-          className="pointer-events-none fixed bottom-[5.25rem] right-4 z-50 flex w-80 max-w-[calc(100vw-2rem)] flex-col gap-2"
-        >
-          {messageToasts.map((toast) => (
-            <div
-              key={toast.id}
-              data-testid="message-notification-toast"
-              className="animate-lsm-toast-in pointer-events-auto flex items-start gap-2.5 rounded-2xl border border-sky-500/30 bg-[#17212b]/95 p-3 text-slate-100 shadow-2xl backdrop-blur-md transition hover:border-sky-400/60"
-            >
-              <button
-                type="button"
-                onClick={() => handleOpenToastConversation(toast)}
-                className="flex min-w-0 flex-1 items-start gap-2.5 text-left"
-              >
-                <div
-                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gradient-to-br text-xs font-semibold text-white ${getAvatarGradient(toast.conversationTitle)}`}
-                >
-                  {getInitials(toast.conversationTitle)}
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="truncate text-xs font-semibold text-sky-300">
-                      {toast.conversationTitle}
-                    </span>
-                    <span className="shrink-0 text-[10px] text-slate-400">новое</span>
-                  </div>
-                  <div className="mt-0.5 truncate text-xs text-slate-200">
-                    {toast.senderName !== toast.conversationTitle ? (
-                      <>
-                        <span className="font-medium text-slate-300">{toast.senderName}: </span>
-                        {toast.preview}
-                      </>
-                    ) : (
-                      toast.preview
-                    )}
-                  </div>
-                </div>
-              </button>
-              <button
-                type="button"
-                onClick={() => setMessageToasts((prev) => prev.filter((t) => t.id !== toast.id))}
-                aria-label="Скрыть уведомление"
-                className="rounded-full p-1 text-slate-400 hover:bg-white/10 hover:text-slate-100"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          ))}
-          <WorkspaceToastStack
-            embedded
-            toasts={workspaceToasts}
-            onDismiss={dismissToast}
-          />
-        </div>
-      )}
+      {/* Входящие звонки, Call-Waiting и единый верхний стек уведомлений */}
+      {renderGlobalCallAndToastOverlays()}
 
       {/* Активный созвон (развёрнутый поверх workspace или свёрнутый в шапку / плавающее окно / PiP) */}
       {activeCall && renderActiveMeetingRoom(true)}

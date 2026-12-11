@@ -146,6 +146,7 @@ export const createMeetingSchema = z.object({
   transcriptAccess: meetingAccessPolicySchema.default("participants"),
   transcriptAccessUserIds: z.array(z.string().uuid()).max(200).default([]),
   syncToExchange: z.boolean().optional(),
+  ringParticipants: z.boolean().optional(),
 });
 export type CreateMeetingInput = z.infer<typeof createMeetingSchema>;
 
@@ -345,12 +346,41 @@ export const updateMeetingSchema = z.object({
   transcriptAccess: meetingAccessPolicySchema.optional(),
   transcriptAccessUserIds: z.array(z.string().uuid()).max(200).optional(),
   notifyAttendees: exchangeNotifyModeSchema.optional(),
+  ringAdded: z.boolean().optional(),
 });
 export type UpdateMeetingInput = z.infer<typeof updateMeetingSchema>;
 
+export const AUDIO_VOLUME_MIN_PERCENT = 10;
+export const AUDIO_VOLUME_MAX_PERCENT = 150;
+export const AUDIO_VOLUME_DEFAULT_PERCENT = 100;
+
+export function clampAudioVolumePercent(
+  value: unknown,
+  fallback = AUDIO_VOLUME_DEFAULT_PERCENT,
+): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.min(
+    AUDIO_VOLUME_MAX_PERCENT,
+    Math.max(AUDIO_VOLUME_MIN_PERCENT, Math.round(value)),
+  );
+}
+
 export const moderateMeetingSchema = z.object({
-  action: z.enum(["mute_participant", "mute_video", "mute_all", "kick_participant"]),
+  action: z.enum([
+    "mute_participant",
+    "mute_video",
+    "mute_all",
+    "kick_participant",
+    "set_participant_mic_volume",
+    "set_all_mic_volume",
+  ]),
   identity: z.string().min(1).optional(),
+  volumePercent: z
+    .number()
+    .int()
+    .min(AUDIO_VOLUME_MIN_PERCENT)
+    .max(AUDIO_VOLUME_MAX_PERCENT)
+    .optional(),
 });
 export type ModerateMeetingInput = z.infer<typeof moderateMeetingSchema>;
 
@@ -1058,17 +1088,7 @@ export interface ServerToClientEvents {
   "lobby:admitted": (payload: JoinMeetingResponse) => void;
   "lobby:rejected": (payload: { requestId: string; reason: string }) => void;
   // Задел для Phase 2 (прямые звонки с дозвоном и звонок из созвона)
-  "call:incoming": (payload: {
-    callId: string;
-    conversationId: string;
-    conversationTitle: string;
-    callerName: string;
-    callerId: string;
-    callerAvatarUrl?: string | null;
-    withVideo: boolean;
-    callKind?: "direct_call" | "meeting";
-    inviteId?: string | null;
-  }) => void;
+  "call:incoming": (payload: IncomingCallPayload) => void;
   "call:accepted": (payload: {
     callId: string;
     conversationId: string;
@@ -1092,11 +1112,21 @@ export interface ServerToClientEvents {
   }) => void;
   "meeting:moderated": (payload: {
     meetingId: string;
-    action: "mute_participant" | "mute_video" | "mute_all" | "kick_participant" | "role_changed";
+    action:
+      | "mute_participant"
+      | "mute_video"
+      | "mute_all"
+      | "kick_participant"
+      | "role_changed"
+      | "set_participant_mic_volume"
+      | "set_all_mic_volume";
     actorName: string;
+    actorIdentity?: string | null;
     targetIdentity?: string | null;
     targetUserId?: string | null;
     newRole?: MeetingParticipantRole | null;
+    volumePercent?: number | null;
+    excludeIdentities?: string[];
   }) => void;
   "conversation:typing": (payload: {
     conversationId: string;
@@ -1125,6 +1155,7 @@ export interface ServerToClientEvents {
   "meeting:updated": (payload: { meetingId: string }) => void;
   "meeting:deleted": (payload: { meetingId: string }) => void;
   "exchange:updated": (payload: { scope: "calendar" | "mail" | "account" }) => void;
+  "user:notification": (payload: UserNotificationItem) => void;
 }
 
 export interface ClientToServerEvents {
@@ -1235,17 +1266,32 @@ export interface CallInviteDTO {
   respondedAt: string | null;
 }
 
+export interface IncomingCallPayload {
+  callId: string;
+  conversationId: string;
+  conversationTitle: string;
+  callerName: string;
+  callerId: string;
+  callerAvatarUrl?: string | null;
+  withVideo: boolean;
+  callKind?: "direct_call" | "meeting";
+  inviteId?: string | null;
+  isCallWaiting?: boolean;
+}
+
 export interface DirectCallDTO {
   callId: string;
   conversationId: string;
   conversationTitle: string;
   callerId: string;
   callerName: string;
+  callerAvatarUrl?: string | null;
   withVideo: boolean;
   status: "ringing" | "active" | "ended";
   createdAt: string;
   callKind?: "direct_call" | "meeting";
   inviteId?: string | null;
+  isCallWaiting?: boolean;
 }
 
 export const createDmSchema = z.object({
@@ -3052,4 +3098,38 @@ export interface AiAgentUsageStatsDTO {
   byOperation: AiAgentUsageByOperationDTO[];
   topMeetings: AiAgentUsageByMeetingDTO[];
   recent: AiAgentUsageRecentItemDTO[];
+}
+
+// --- User Notification Center ---
+
+export const userNotificationTypeSchema = z.enum([
+  "missed_call",
+  "meeting_invited",
+  "meeting_deleted",
+  "added_to_conversation",
+  "lobby_request",
+  "system",
+]);
+export type UserNotificationType = z.infer<typeof userNotificationTypeSchema>;
+
+export interface UserNotificationItem {
+  id: string;
+  userId: string;
+  type: UserNotificationType;
+  title: string;
+  body: string;
+  payload: Record<string, unknown>;
+  readAt: string | null;
+  createdAt: string;
+}
+
+export const markNotificationsReadSchema = z.object({
+  ids: z.array(z.string().uuid()).max(200).optional(),
+  all: z.boolean().optional(),
+});
+export type MarkNotificationsReadInput = z.infer<typeof markNotificationsReadSchema>;
+
+export interface NotificationsListResponseDTO {
+  items: UserNotificationItem[];
+  unreadCount: number;
 }

@@ -5,6 +5,10 @@ import type {
   SwitchBackgroundProcessorOptions,
 } from "@livekit/track-processors";
 import {
+  AUDIO_VOLUME_DEFAULT_PERCENT,
+  AUDIO_VOLUME_MAX_PERCENT,
+  AUDIO_VOLUME_MIN_PERCENT,
+  clampAudioVolumePercent,
   findVirtualBackgroundPreset,
   getVirtualBackgroundsByPack,
   getVirtualBackgroundsForAudience,
@@ -30,6 +34,10 @@ import {
 } from "./videoStreaming";
 
 export {
+  AUDIO_VOLUME_DEFAULT_PERCENT,
+  AUDIO_VOLUME_MAX_PERCENT,
+  AUDIO_VOLUME_MIN_PERCENT,
+  clampAudioVolumePercent,
   DEFAULT_CAMERA_STREAM_CONFIG,
   DEFAULT_NOISE_SUPPRESSION,
   DEFAULT_SCREEN_STREAM_CONFIG,
@@ -67,6 +75,10 @@ export interface PreJoinMediaConfig {
   audioOutputDeviceId: string;
   backgroundEffect: BackgroundEffectConfig;
   noiseSuppression: NoiseSuppressionConfig;
+  /** Исходящая громкость своего микрофона для всех участников (10..150%, по умолчанию 100%). */
+  micVolumePercent?: number;
+  /** Исходящая громкость звука демонстрации экрана для всех участников (0..150%, по умолчанию 100%). */
+  screenShareAudioVolumePercent?: number;
   cameraStream?: VideoStreamConfig;
   screenShareStream?: VideoStreamConfig;
 }
@@ -115,6 +127,8 @@ export const DEFAULT_MEDIA_CONFIG: PreJoinMediaConfig = {
   audioOutputDeviceId: "",
   backgroundEffect: { ...DEFAULT_BACKGROUND_EFFECT },
   noiseSuppression: { ...DEFAULT_NOISE_SUPPRESSION },
+  micVolumePercent: AUDIO_VOLUME_DEFAULT_PERCENT,
+  screenShareAudioVolumePercent: 100,
   cameraStream: { ...DEFAULT_CAMERA_STREAM_CONFIG },
   screenShareStream: { ...DEFAULT_SCREEN_STREAM_CONFIG },
 };
@@ -216,6 +230,15 @@ export function loadSavedMediaConfig(): PreJoinMediaConfig {
         typeof parsed.audioOutputDeviceId === "string" ? parsed.audioOutputDeviceId : "",
       backgroundEffect: sanitizeBackgroundEffect(parsed.backgroundEffect, true),
       noiseSuppression: sanitizeNoiseSuppressionConfig(parsed.noiseSuppression),
+      micVolumePercent: clampAudioVolumePercent(
+        parsed.micVolumePercent,
+        AUDIO_VOLUME_DEFAULT_PERCENT,
+      ),
+      screenShareAudioVolumePercent:
+        typeof parsed.screenShareAudioVolumePercent === "number" &&
+        Number.isFinite(parsed.screenShareAudioVolumePercent)
+          ? Math.min(150, Math.max(0, Math.round(parsed.screenShareAudioVolumePercent)))
+          : 100,
       cameraStream: sanitizeVideoStreamConfig(parsed.cameraStream, DEFAULT_CAMERA_STREAM_CONFIG),
       screenShareStream: sanitizeVideoStreamConfig(
         parsed.screenShareStream,
@@ -244,6 +267,15 @@ export function saveMediaConfig(cfg: PreJoinMediaConfig): void {
       audioOutputDeviceId: cfg.audioOutputDeviceId || "",
       backgroundEffect: sanitizeBackgroundEffect(cfg.backgroundEffect, true),
       noiseSuppression: sanitizeNoiseSuppressionConfig(cfg.noiseSuppression),
+      micVolumePercent: clampAudioVolumePercent(
+        cfg.micVolumePercent,
+        AUDIO_VOLUME_DEFAULT_PERCENT,
+      ),
+      screenShareAudioVolumePercent:
+        typeof cfg.screenShareAudioVolumePercent === "number" &&
+        Number.isFinite(cfg.screenShareAudioVolumePercent)
+          ? Math.min(150, Math.max(0, Math.round(cfg.screenShareAudioVolumePercent)))
+          : 100,
       cameraStream: sanitizeVideoStreamConfig(cfg.cameraStream, DEFAULT_CAMERA_STREAM_CONFIG),
       screenShareStream: sanitizeVideoStreamConfig(
         cfg.screenShareStream,

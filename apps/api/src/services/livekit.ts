@@ -191,37 +191,76 @@ export interface LivekitRoomParticipantDTO {
   canPublish: boolean;
 }
 
+type LivekitParticipantInfo = Awaited<ReturnType<RoomServiceClient["listParticipants"]>>[number];
+
+function mapLivekitParticipant(p: LivekitParticipantInfo): LivekitRoomParticipantDTO {
+  let meta: { isExternal?: boolean; isAiAgent?: boolean } = {};
+  if (p.metadata) {
+    try {
+      meta = JSON.parse(p.metadata) as typeof meta;
+    } catch {
+      meta = {};
+    }
+  }
+  const audioTracks = p.tracks.filter((t) => t.type === TrackType.AUDIO);
+  const videoTracks = p.tracks.filter((t) => t.type === TrackType.VIDEO);
+  const hasScreenShare = videoTracks.some((t) => t.source === TrackSource.SCREEN_SHARE);
+
+  return {
+    identity: p.identity,
+    name: p.name || p.identity,
+    isExternal: Boolean(meta.isExternal) || p.identity.startsWith("guest:"),
+    isAiAgent: Boolean(meta.isAiAgent) || p.identity.startsWith("agent:"),
+    audioMuted: audioTracks.length === 0 || audioTracks.every((t) => t.muted),
+    videoMuted: videoTracks.length === 0 || videoTracks.every((t) => t.muted),
+    hasAudioTrack: audioTracks.length > 0,
+    hasVideoTrack: videoTracks.length > 0,
+    hasScreenShare,
+    canPublish: p.permission?.canPublish ?? true,
+  };
+}
+
+export function isLivekitRoomNotFoundError(err: unknown): boolean {
+  if (!err || typeof err !== "object") {
+    return typeof err === "string" && /room does not exist|not found/i.test(err);
+  }
+  const maybeErr = err as {
+    status?: unknown;
+    code?: unknown;
+    message?: unknown;
+  };
+  if (maybeErr.status === 404 || maybeErr.code === 404 || maybeErr.code === "not_found") {
+    return true;
+  }
+  return (
+    typeof maybeErr.message === "string" &&
+    /room does not exist|not found/i.test(maybeErr.message)
+  );
+}
+
+export async function listLivekitParticipantsStrict(
+  roomName: string,
+): Promise<{ exists: boolean; participants: LivekitRoomParticipantDTO[] }> {
+  try {
+    const participants = await roomService.listParticipants(roomName);
+    return {
+      exists: true,
+      participants: participants.map(mapLivekitParticipant),
+    };
+  } catch (err) {
+    if (isLivekitRoomNotFoundError(err)) {
+      return { exists: false, participants: [] };
+    }
+    throw err;
+  }
+}
+
 export async function listLivekitParticipants(
   roomName: string,
 ): Promise<LivekitRoomParticipantDTO[]> {
   try {
-    const participants = await roomService.listParticipants(roomName);
-    return participants.map((p) => {
-      let meta: { isExternal?: boolean; isAiAgent?: boolean } = {};
-      if (p.metadata) {
-        try {
-          meta = JSON.parse(p.metadata) as typeof meta;
-        } catch {
-          meta = {};
-        }
-      }
-      const audioTracks = p.tracks.filter((t) => t.type === TrackType.AUDIO);
-      const videoTracks = p.tracks.filter((t) => t.type === TrackType.VIDEO);
-      const hasScreenShare = videoTracks.some((t) => t.source === TrackSource.SCREEN_SHARE);
-
-      return {
-        identity: p.identity,
-        name: p.name || p.identity,
-        isExternal: Boolean(meta.isExternal) || p.identity.startsWith("guest:"),
-        isAiAgent: Boolean(meta.isAiAgent) || p.identity.startsWith("agent:"),
-        audioMuted: audioTracks.length === 0 || audioTracks.every((t) => t.muted),
-        videoMuted: videoTracks.length === 0 || videoTracks.every((t) => t.muted),
-        hasAudioTrack: audioTracks.length > 0,
-        hasVideoTrack: videoTracks.length > 0,
-        hasScreenShare,
-        canPublish: p.permission?.canPublish ?? true,
-      };
-    });
+    const res = await listLivekitParticipantsStrict(roomName);
+    return res.participants;
   } catch {
     return [];
   }

@@ -20,7 +20,7 @@ import {
   recordings,
   users,
 } from "../db/schema.js";
-import { getSocketServer } from "../realtime/socket.js";
+import { clearCallPresence, getSocketServer } from "../realtime/socket.js";
 import { cancelAllRingingInvitesForCall, dispatchMeetingCallInvites } from "../routes/calls.js";
 import {
   emitMeetingEventToUsers,
@@ -1129,6 +1129,7 @@ export async function controlRoomEndMeeting(
   }
 
   await cleanupBreakoutsForEndedMeeting(meeting.id);
+  clearCallPresence(meeting.id);
 
   await deleteLivekitRoom(meeting.livekitRoomName);
 

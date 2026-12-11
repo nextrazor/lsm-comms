@@ -75,6 +75,7 @@ interface InternalJob extends QueuedUploadMessage {
   fileControllers: Map<string, AbortController>;
   commitController: AbortController | null;
   cancelled: boolean;
+  failedDuringCommit: boolean;
 }
 
 type QueueListener = () => void;
@@ -228,6 +229,7 @@ export class ChatUploadQueueManager {
       fileControllers: new Map(),
       commitController: null,
       cancelled: false,
+      failedDuringCommit: false,
     };
 
     this.jobs.push(job);
@@ -265,8 +267,17 @@ export class ChatUploadQueueManager {
       return;
     }
 
-    // If the job had failed only because of this removed file, resume/commit it automatically
+    // If the job had failed only because of this removed file, resume/commit it automatically.
+    // If the failure happened during commit, reset staged items so remaining files re-upload cleanly.
     if (job.status === "error" && job.files.every((f) => f.status !== "error")) {
+      if (job.failedDuringCommit) {
+        for (const file of job.files) {
+          if (file.status === "uploaded") {
+            this.resetFileForReupload(job, file);
+          }
+        }
+        job.failedDuringCommit = false;
+      }
       job.status = "queued";
       job.error = null;
       this.emit();
@@ -300,19 +311,40 @@ export class ChatUploadQueueManager {
 
   retryJob(jobId: string): void {
     const job = this.jobs.find((j) => j.id === jobId);
-    if (!job || job.cancelled) return;
+    if (!job || job.cancelled || job.status === "uploading" || job.status === "committing") {
+      return;
+    }
+
+    const resetUploadedAfterCommitError =
+      job.failedDuringCommit ||
+      (job.status === "error" &&
+        job.files.length > 0 &&
+        job.files.every((f) => f.status === "uploaded"));
 
     for (const file of job.files) {
-      if (file.status === "error") {
-        file.status = "queued";
-        file.progress = 0;
-        file.error = null;
+      if (
+        file.status === "error" ||
+        (resetUploadedAfterCommitError && file.status === "uploaded")
+      ) {
+        this.resetFileForReupload(job, file);
       }
     }
+    job.failedDuringCommit = false;
     job.status = "queued";
     job.error = null;
     this.emit();
     this.kickProcessor();
+  }
+
+  private resetFileForReupload(job: InternalJob, file: QueuedUploadFile): void {
+    const stagedId = file.stagedId;
+    if (stagedId) {
+      void this.deps.cancelStaged(job.token, job.conversationId, stagedId).catch(() => {});
+    }
+    file.status = "queued";
+    file.progress = 0;
+    file.error = null;
+    file.stagedId = null;
   }
 
   private removeJobInternal(job: InternalJob): void {
@@ -370,6 +402,7 @@ export class ChatUploadQueueManager {
 
     job.status = "uploading";
     job.error = null;
+    job.failedDuringCommit = false;
     this.emit();
 
     const uploadSingleFile = async (fileItem: QueuedUploadFile): Promise<void> => {
@@ -457,6 +490,7 @@ export class ChatUploadQueueManager {
 
     const failedFile = job.files.find((f) => f.status === "error");
     if (failedFile) {
+      job.failedDuringCommit = false;
       job.status = "error";
       job.error = failedFile.error || "Не удалось загрузить один или несколько файлов";
       this.emit();
@@ -507,6 +541,7 @@ export class ChatUploadQueueManager {
       if (job.cancelled || commitController.signal.aborted || isAbortLikeError(err)) {
         return;
       }
+      job.failedDuringCommit = true;
       job.status = "error";
       job.error = err instanceof Error ? err.message : "Не удалось завершить отправку файлов";
       this.emit();

@@ -35,6 +35,7 @@ import { sendNewMessagePush } from "../services/web-push.js";
 import {
   callSessions,
   conversationMembers,
+  conversationRestrictions,
   conversations,
   externalChatInvites,
   meetingParticipants,
@@ -43,10 +44,25 @@ import {
 } from "../db/schema.js";
 import { getSocketServer, getUsersPresenceList } from "../realtime/socket.js";
 import { recordAuditLog } from "../services/audit.js";
-import { hashPassword, signUserToken, type AnyAuthToken } from "../services/auth.js";
+import {
+  extractBearerToken,
+  hashPassword,
+  signUserToken,
+  verifyAuthToken,
+  type AnyAuthToken,
+} from "../services/auth.js";
 import { deleteObjectFromS3, streamS3ToFastifyReply, uploadObjectToS3 } from "../services/s3.js";
-import { publicUserSelectColumns, toPublicUser } from "../services/user-profile.js";
+import {
+  buildSignedAvatarUrl,
+  ensureSignedAvatarUrl,
+  inspectImageMagicBytes,
+  publicUserSelectColumns,
+  toPublicUser,
+  verifyAvatarSignature,
+} from "../services/user-profile.js";
 import { requireUser } from "./auth.js";
+import { dispatchMeetingCallInvites, isMeetingCurrentlyLive } from "./calls.js";
+import { createAndEmitUserNotification } from "./notifications.js";
 
 const uuidSchema = z.string().uuid();
 const MAX_CONV_AVATAR_BYTES = 5 * 1024 * 1024;
@@ -57,6 +73,78 @@ const ALLOWED_CONV_AVATAR_MIMES = new Map<string, string>([
   ["image/webp", ".webp"],
   ["image/gif", ".gif"],
 ]);
+
+function extractCookieToken(cookieHeader: string | undefined): string | null {
+  if (!cookieHeader) return null;
+  for (const part of cookieHeader.split(";")) {
+    const eqIdx = part.indexOf("=");
+    if (eqIdx <= 0) continue;
+    const name = part.slice(0, eqIdx).trim();
+    if (name === "lsm_comms_token" || name === "token" || name === "auth_token") {
+      try {
+        const val = decodeURIComponent(part.slice(eqIdx + 1).trim());
+        if (val) return val;
+      } catch {
+        // ignore malformed percent encoding
+      }
+    }
+  }
+  return null;
+}
+
+function isFileTooLargeError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const code = (err as { code?: string }).code;
+  const statusCode = (err as { statusCode?: number }).statusCode;
+  return code === "FST_REQ_FILE_TOO_LARGE" || statusCode === 413;
+}
+
+async function syncConversationRestriction(params: {
+  conversationId: string;
+  userId: string;
+  restrictedRole: MemberRole | null;
+  chatMutedUntil: Date | null;
+  updatedById: string | null;
+}): Promise<void> {
+  const hasActiveMute = Boolean(
+    params.chatMutedUntil && params.chatMutedUntil.getTime() > Date.now(),
+  );
+  const normalizedRole: MemberRole =
+    params.restrictedRole === "readonly" ? "readonly" : "member";
+
+  if (!hasActiveMute && normalizedRole !== "readonly") {
+    await db
+      .delete(conversationRestrictions)
+      .where(
+        and(
+          eq(conversationRestrictions.conversationId, params.conversationId),
+          eq(conversationRestrictions.userId, params.userId),
+        ),
+      );
+    return;
+  }
+
+  const now = new Date();
+  await db
+    .insert(conversationRestrictions)
+    .values({
+      conversationId: params.conversationId,
+      userId: params.userId,
+      restrictedRole: normalizedRole,
+      chatMutedUntil: hasActiveMute ? params.chatMutedUntil : null,
+      updatedById: params.updatedById,
+      updatedAt: now,
+    })
+    .onConflictDoUpdate({
+      target: [conversationRestrictions.conversationId, conversationRestrictions.userId],
+      set: {
+        restrictedRole: normalizedRole,
+        chatMutedUntil: hasActiveMute ? params.chatMutedUntil : null,
+        updatedById: params.updatedById,
+        updatedAt: now,
+      },
+    });
+}
 
 function normalizeConversationTags(raw?: string[]): string[] {
   if (!Array.isArray(raw)) return [];
@@ -122,6 +210,25 @@ export async function assertConversationAccess(
     return { ok: false, status: 404, error: "Чат не найден" };
   }
 
+  if (auth.kind === "connector") {
+    if (conv.type !== "meeting" && conv.type !== "dm" && conv.type !== "group") {
+      return { ok: false, status: 403, error: "Нет доступа к этому чату" };
+    }
+    if (auth.conversationId !== conversationId) {
+      return { ok: false, status: 403, error: "Нет доступа к этому чату" };
+    }
+    if (mode === "react" || mode === "manage" || mode === "moderate" || mode === "comment") {
+      return { ok: false, status: 403, error: "Недостаточно прав для этого действия" };
+    }
+    if (mode === "read" && !auth.capabilities.includes("chat_read")) {
+      return { ok: false, status: 403, error: "У коннектора нет права chat_read" };
+    }
+    if (mode === "post" && !auth.capabilities.includes("chat_write")) {
+      return { ok: false, status: 403, error: "У коннектора нет права chat_write" };
+    }
+    return { ok: true, conversation: conv, memberRole: null };
+  }
+
   if (conv.type === "meeting") {
     if (auth.kind === "guest") {
       if (auth.conversationId !== conversationId) {
@@ -129,22 +236,6 @@ export async function assertConversationAccess(
       }
       if (mode === "react" || mode === "manage" || mode === "moderate" || mode === "comment") {
         return { ok: false, status: 403, error: "Недостаточно прав для этого действия" };
-      }
-      return { ok: true, conversation: conv, memberRole: null };
-    }
-
-    if (auth.kind === "connector") {
-      if (auth.conversationId !== conversationId) {
-        return { ok: false, status: 403, error: "Нет доступа к этому чату" };
-      }
-      if (mode === "react" || mode === "manage" || mode === "moderate" || mode === "comment") {
-        return { ok: false, status: 403, error: "Недостаточно прав для этого действия" };
-      }
-      if (mode === "read" && !auth.capabilities.includes("chat_read")) {
-        return { ok: false, status: 403, error: "У коннектора нет права chat_read" };
-      }
-      if (mode === "post" && !auth.capabilities.includes("chat_write")) {
-        return { ok: false, status: 403, error: "У коннектора нет права chat_write" };
       }
       return { ok: true, conversation: conv, memberRole: null };
     }
@@ -198,7 +289,7 @@ export async function assertConversationAccess(
     if (mode === "comment") {
       return { ok: false, status: 403, error: "Обсуждения под постами в этом канале отключены" };
     }
-    if (mode === "post") {
+    if (mode === "post" || mode === "react") {
       if (member?.role === "readonly" && !isOrganizer) {
         return { ok: false, status: 403, error: "У вас режим только для чтения в этом чате" };
       }
@@ -262,6 +353,15 @@ export async function assertConversationAccess(
         status: 403,
         error: "В этом канале публиковать сообщения могут только администраторы",
       };
+    }
+  }
+
+  if (mode === "react") {
+    if (member.role === "readonly") {
+      return { ok: false, status: 403, error: "У вас режим только для чтения в этом чате" };
+    }
+    if (activeMute) {
+      return { ok: false, status: 403, error: formatChatMuteError(activeMute) };
     }
   }
 
@@ -372,7 +472,7 @@ export async function buildConversationSummary(
         email: peerMember.email,
         displayName: peerMember.displayName,
         fullName: peerMember.fullName,
-        avatarUrl: peerMember.avatarUrl,
+        avatarUrl: ensureSignedAvatarUrl("user", peerMember.userId, peerMember.avatarUrl),
         role: peerMember.userRole,
         authProvider: peerMember.authProvider,
         tags: peerMember.tags,
@@ -415,7 +515,7 @@ export async function buildConversationSummary(
     type: conv.type,
     title,
     description: conv.description,
-    avatarUrl: conv.avatarUrl ?? null,
+    avatarUrl: ensureSignedAvatarUrl("conversation", conv.id, conv.avatarUrl),
     tags: Array.isArray(conv.tags) ? conv.tags : [],
     isBroadcast: conv.isBroadcast,
     isPublic: conv.isPublic,
@@ -577,7 +677,7 @@ export async function buildConversationSummariesBatch(
           email: row.email,
           displayName: row.displayName,
           fullName: row.fullName,
-          avatarUrl: row.avatarUrl,
+          avatarUrl: ensureSignedAvatarUrl("user", row.userId, row.avatarUrl),
           role: row.userRole,
           authProvider: row.authProvider,
           tags: row.tags,
@@ -619,7 +719,7 @@ export async function buildConversationSummariesBatch(
       type: conv.type,
       title,
       description: conv.description,
-      avatarUrl: conv.avatarUrl ?? null,
+      avatarUrl: ensureSignedAvatarUrl("conversation", conv.id, conv.avatarUrl),
       tags: Array.isArray(conv.tags) ? conv.tags : [],
       isBroadcast: conv.isBroadcast,
       isPublic: conv.isPublic,
@@ -877,7 +977,7 @@ async function listConversationMembersDto(conversationId: string): Promise<Conve
     displayName: row.displayName,
     fullName: row.fullName ?? null,
     email: row.email,
-    avatarUrl: row.avatarUrl,
+    avatarUrl: ensureSignedAvatarUrl("user", row.userId, row.avatarUrl),
     jobTitle: row.jobTitle ?? null,
     statusText: row.statusText ?? null,
     statusEmoji: row.statusEmoji ?? null,
@@ -1054,22 +1154,78 @@ export async function registerMessengerRoutes(app: FastifyInstance): Promise<voi
         if (requestedIds.length === 0) {
           return reply.send({ presences: [] });
         }
-        const validRows = await db
-          .select({ id: users.id })
-          .from(users)
-          .where(and(inArray(users.id, requestedIds), eq(users.isBlocked, false)));
-        const validSet = new Set(validRows.map((r) => r.id));
-        const targetIds = requestedIds.filter((id) => validSet.has(id));
+        const [employeeRows, myConvs] = await Promise.all([
+          db
+            .select({ id: users.id })
+            .from(users)
+            .where(
+              and(
+                inArray(users.id, requestedIds),
+                inArray(users.role, ["admin", "employee"]),
+                eq(users.isBlocked, false),
+              ),
+            ),
+          db
+            .select({ conversationId: conversationMembers.conversationId })
+            .from(conversationMembers)
+            .where(eq(conversationMembers.userId, auth.sub)),
+        ]);
+
+        const visibleSet = new Set(employeeRows.map((r) => r.id));
+        const convIds = myConvs.map((c) => c.conversationId);
+        if (convIds.length > 0) {
+          const sharedGuests = await db
+            .select({ id: users.id })
+            .from(conversationMembers)
+            .innerJoin(users, eq(conversationMembers.userId, users.id))
+            .where(
+              and(
+                inArray(conversationMembers.conversationId, convIds),
+                inArray(users.id, requestedIds),
+                eq(users.role, "guest"),
+                eq(users.isBlocked, false),
+              ),
+            );
+          for (const guestRow of sharedGuests) {
+            visibleSet.add(guestRow.id);
+          }
+        }
+        const targetIds = requestedIds.filter((id) => visibleSet.has(id));
         return reply.send({ presences: getUsersPresenceList(targetIds) });
       }
 
-      const employeeRows = await db
-        .select({ id: users.id })
-        .from(users)
-        .where(and(inArray(users.role, ["admin", "employee"]), eq(users.isBlocked, false)));
+      const [employeeRows, myConvs] = await Promise.all([
+        db
+          .select({ id: users.id })
+          .from(users)
+          .where(and(inArray(users.role, ["admin", "employee"]), eq(users.isBlocked, false))),
+        db
+          .select({ conversationId: conversationMembers.conversationId })
+          .from(conversationMembers)
+          .where(eq(conversationMembers.userId, auth.sub)),
+      ]);
+
+      const visibleIds = new Set(employeeRows.map((u) => u.id));
+      const convIds = myConvs.map((c) => c.conversationId);
+      if (convIds.length > 0) {
+        const sharedGuests = await db
+          .select({ id: users.id })
+          .from(conversationMembers)
+          .innerJoin(users, eq(conversationMembers.userId, users.id))
+          .where(
+            and(
+              inArray(conversationMembers.conversationId, convIds),
+              eq(users.role, "guest"),
+              eq(users.isBlocked, false),
+            ),
+          );
+        for (const guestRow of sharedGuests) {
+          visibleIds.add(guestRow.id);
+        }
+      }
 
       return reply.send({
-        presences: getUsersPresenceList(employeeRows.map((u) => u.id)),
+        presences: getUsersPresenceList(Array.from(visibleIds)),
       });
     },
   );
@@ -1762,12 +1918,32 @@ export async function registerMessengerRoutes(app: FastifyInstance): Promise<voi
       return reply.code(403).send({ error: "К этому чату нельзя присоединиться самостоятельно" });
     }
 
+    const [restriction] = await db
+      .select()
+      .from(conversationRestrictions)
+      .where(
+        and(
+          eq(conversationRestrictions.conversationId, conv.id),
+          eq(conversationRestrictions.userId, auth.sub),
+        ),
+      )
+      .limit(1);
+
+    const activeRestrictionMute =
+      restriction?.chatMutedUntil && restriction.chatMutedUntil.getTime() > Date.now()
+        ? restriction.chatMutedUntil
+        : null;
+    const joinRole: MemberRole =
+      restriction?.restrictedRole === "readonly" ? "readonly" : "member";
+
     await db
       .insert(conversationMembers)
       .values({
         conversationId: conv.id,
         userId: auth.sub,
-        role: "member",
+        role: joinRole,
+        chatMutedUntil: activeRestrictionMute,
+        chatMutedById: activeRestrictionMute ? (restriction?.updatedById ?? null) : null,
       })
       .onConflictDoNothing();
 
@@ -1818,38 +1994,114 @@ export async function registerMessengerRoutes(app: FastifyInstance): Promise<voi
 
       const uniqueIds = Array.from(new Set(parsed.data.userIds));
       const targetUsers = await db
-        .select({ id: users.id, role: users.role })
+        .select({ id: users.id, role: users.role, isBlocked: users.isBlocked })
         .from(users)
         .where(inArray(users.id, uniqueIds));
 
-      if (targetUsers.length === 0) {
+      const validUsers = targetUsers.filter((user) => !user.isBlocked);
+      if (validUsers.length === 0) {
         return reply.code(404).send({ error: "Пользователи не найдены" });
       }
 
       if (
         !access.conversation.isExternalAllowed &&
-        targetUsers.some((user) => user.role === "guest")
+        validUsers.some((user) => user.role === "guest")
       ) {
         return reply
           .code(403)
           .send({ error: "В этот чат нельзя добавлять внешних пользователей" });
       }
 
-      await db
+      const validUserIds = validUsers.map((user) => user.id);
+      const restrictionRows = await db
+        .select()
+        .from(conversationRestrictions)
+        .where(
+          and(
+            eq(conversationRestrictions.conversationId, access.conversation.id),
+            inArray(conversationRestrictions.userId, validUserIds),
+          ),
+        );
+      const restrictionByUserId = new Map(restrictionRows.map((r) => [r.userId, r]));
+      const nowMs = Date.now();
+
+      const insertedRows = await db
         .insert(conversationMembers)
         .values(
-          targetUsers.map((user) => ({
-            conversationId: access.conversation.id,
-            userId: user.id,
-            role: "member" as const,
-          })),
+          validUsers.map((user) => {
+            const restriction = restrictionByUserId.get(user.id);
+            const activeMute =
+              restriction?.chatMutedUntil && restriction.chatMutedUntil.getTime() > nowMs
+                ? restriction.chatMutedUntil
+                : null;
+            const restoredRole: MemberRole =
+              restriction?.restrictedRole === "readonly" ? "readonly" : "member";
+            return {
+              conversationId: access.conversation.id,
+              userId: user.id,
+              role: restoredRole,
+              chatMutedUntil: activeMute,
+              chatMutedById: activeMute ? (restriction?.updatedById ?? null) : null,
+            };
+          }),
         )
-        .onConflictDoNothing();
+        .onConflictDoNothing()
+        .returning({ userId: conversationMembers.userId });
+
+      const addedUserIds = insertedRows.map((row) => row.userId);
+      const notifyIds = addedUserIds.filter((uid) => uid !== auth.sub);
+
+      if (notifyIds.length > 0) {
+        const io = getSocketServer();
+        const [activeCall] = await db
+          .select()
+          .from(callSessions)
+          .where(
+            and(
+              eq(callSessions.conversationId, access.conversation.id),
+              inArray(callSessions.status, ["ringing", "active"]),
+            ),
+          )
+          .orderBy(desc(callSessions.createdAt))
+          .limit(1);
+
+        if (activeCall) {
+          const isFreshRinging =
+            activeCall.status === "ringing" &&
+            Date.now() - activeCall.createdAt.getTime() < 90_000;
+          const live =
+            isFreshRinging ||
+            (await isMeetingCurrentlyLive(activeCall.id, activeCall.livekitRoomName));
+          if (live) {
+            await dispatchMeetingCallInvites({
+              io,
+              callSessionId: activeCall.id,
+              inviterId: auth.sub,
+              inviterName: auth.displayName,
+              targetUserIds: notifyIds,
+              addToMeeting: activeCall.kind === "meeting",
+            });
+          }
+        }
+
+        for (const uid of notifyIds) {
+          await createAndEmitUserNotification(io, {
+            userId: uid,
+            type: "added_to_conversation",
+            title: access.conversation.title?.trim() || "Новый чат",
+            body: "Вас добавили в чат",
+            payload: {
+              conversationId: access.conversation.id,
+              type: access.conversation.type,
+            },
+          });
+        }
+      }
 
       await notifyConversationMembers(access.conversation.id, {
         membersUpdated: true,
         action: "added",
-        userIds: targetUsers.map((user) => user.id),
+        userIds: validUsers.map((user) => user.id),
       });
 
       const members = await listConversationMembersDto(access.conversation.id);
@@ -1923,6 +2175,14 @@ export async function registerMessengerRoutes(app: FastifyInstance): Promise<voi
         .set({ role: parsed.data.role })
         .where(eq(conversationMembers.id, targetMember.id));
 
+      await syncConversationRestriction({
+        conversationId: access.conversation.id,
+        userId: request.params.userId,
+        restrictedRole: parsed.data.role === "readonly" ? "readonly" : null,
+        chatMutedUntil: targetMember.chatMutedUntil,
+        updatedById: auth.sub,
+      });
+
       await notifyConversationMembers(access.conversation.id, {
         membersUpdated: true,
         action: "role_changed",
@@ -1982,7 +2242,7 @@ export async function registerMessengerRoutes(app: FastifyInstance): Promise<voi
         return reply.code(404).send({ error: "Участник не найден" });
       }
 
-      if (targetRow.role === "owner" || targetRow.userRole === "admin") {
+      if (!parsed.data.unmute && (targetRow.role === "owner" || targetRow.userRole === "admin")) {
         return reply.code(403).send({
           error: "Нельзя ограничить отправку сообщений владельцу чата или администратору",
         });
@@ -1990,7 +2250,13 @@ export async function registerMessengerRoutes(app: FastifyInstance): Promise<voi
 
       const actorIsAdminOrOwner =
         auth.role === "admin" || access.memberRole === "owner" || access.memberRole === "admin";
-      if (!actorIsAdminOrOwner && (targetRow.role === "admin" || targetRow.role === "moderator")) {
+      if (
+        !actorIsAdminOrOwner &&
+        (targetRow.role === "owner" ||
+          targetRow.role === "admin" ||
+          targetRow.role === "moderator" ||
+          targetRow.userRole === "admin")
+      ) {
         return reply.code(403).send({
           error: "Модератор не может ограничивать администраторов и других модераторов",
         });
@@ -2012,6 +2278,14 @@ export async function registerMessengerRoutes(app: FastifyInstance): Promise<voi
           chatMutedById: nextMutedUntil ? auth.sub : null,
         })
         .where(eq(conversationMembers.id, targetRow.memberId));
+
+      await syncConversationRestriction({
+        conversationId: access.conversation.id,
+        userId: request.params.userId,
+        restrictedRole: targetRow.role === "readonly" ? "readonly" : null,
+        chatMutedUntil: nextMutedUntil,
+        updatedById: auth.sub,
+      });
 
       await notifyConversationMembers(access.conversation.id, {
         membersUpdated: true,
@@ -2094,6 +2368,19 @@ export async function registerMessengerRoutes(app: FastifyInstance): Promise<voi
             error: "Нельзя удалить последнего владельца, пока в чате есть другие участники",
           });
         }
+      }
+
+      const hasActiveMute = Boolean(
+        targetMember.chatMutedUntil && targetMember.chatMutedUntil.getTime() > Date.now(),
+      );
+      if (targetMember.role === "readonly" || hasActiveMute) {
+        await syncConversationRestriction({
+          conversationId: access.conversation.id,
+          userId: request.params.userId,
+          restrictedRole: targetMember.role === "readonly" ? "readonly" : null,
+          chatMutedUntil: targetMember.chatMutedUntil,
+          updatedById: targetMember.chatMutedById ?? auth.sub,
+        });
       }
 
       await db.delete(conversationMembers).where(eq(conversationMembers.id, targetMember.id));
@@ -2369,22 +2656,32 @@ export async function registerMessengerRoutes(app: FastifyInstance): Promise<voi
         return reply.code(400).send({ error: "Аватар можно задать только для группы или канала" });
       }
 
-      const file = await request.file({
-        limits: {
-          fileSize: MAX_CONV_AVATAR_BYTES,
-          files: 1,
-        },
-      });
+      if (!request.isMultipart()) {
+        return reply.code(400).send({ error: "Ожидается multipart/form-data запрос" });
+      }
+
+      let file: Awaited<ReturnType<typeof request.file>>;
+      try {
+        file = await request.file({
+          limits: {
+            fileSize: MAX_CONV_AVATAR_BYTES,
+            files: 1,
+          },
+        });
+      } catch (err) {
+        if (isFileTooLargeError(err)) {
+          return reply.code(413).send({ error: "Максимальный размер аватара — 5 МБ" });
+        }
+        throw err;
+      }
+
       if (!file) {
         return reply.code(400).send({ error: "Файл изображения не передан" });
       }
 
       const rawMime = (file.mimetype || "").split(";")[0]!.trim().toLowerCase();
-      const ext = ALLOWED_CONV_AVATAR_MIMES.get(rawMime);
-      if (!ext) {
-        for await (const _chunk of file.file) {
-          // discard
-        }
+      if (rawMime && rawMime !== "application/octet-stream" && !ALLOWED_CONV_AVATAR_MIMES.has(rawMime)) {
+        file.file.resume();
         return reply
           .code(400)
           .send({ error: "Поддерживаются только изображения PNG, JPEG, WebP или GIF" });
@@ -2392,46 +2689,86 @@ export async function registerMessengerRoutes(app: FastifyInstance): Promise<voi
 
       const chunks: Buffer[] = [];
       let totalBytes = 0;
-      for await (const chunk of file.file) {
-        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-        totalBytes += buf.length;
-        if (totalBytes > MAX_CONV_AVATAR_BYTES) {
+      try {
+        for await (const chunk of file.file) {
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          totalBytes += buf.length;
+          if (totalBytes > MAX_CONV_AVATAR_BYTES) {
+            file.file.resume();
+            return reply.code(413).send({ error: "Максимальный размер аватара — 5 МБ" });
+          }
+          chunks.push(buf);
+        }
+      } catch (err) {
+        file.file.resume();
+        if (isFileTooLargeError(err)) {
           return reply.code(413).send({ error: "Максимальный размер аватара — 5 МБ" });
         }
-        chunks.push(buf);
+        throw err;
       }
 
-      if (file.file.truncated || totalBytes === 0) {
-        return reply.code(400).send({
-          error: file.file.truncated ? "Максимальный размер аватара — 5 МБ" : "Пустой файл изображения",
-        });
+      if (file.file.truncated) {
+        return reply.code(413).send({ error: "Максимальный размер аватара — 5 МБ" });
+      }
+      if (totalBytes === 0) {
+        return reply.code(400).send({ error: "Пустой файл изображения" });
       }
 
       const buffer = Buffer.concat(chunks);
-      const normalizedMime = rawMime === "image/jpg" ? "image/jpeg" : rawMime;
+      const detected = inspectImageMagicBytes(buffer);
+      if (!detected) {
+        return reply
+          .code(400)
+          .send({ error: "Файл не является допустимым изображением (PNG, JPEG, WebP или GIF)" });
+      }
+
       const convId = access.conversation.id;
-      const s3Key = `conversation-avatars/${convId}/${randomUUID()}${ext}`;
+      const s3Key = `conversation-avatars/${convId}/${randomUUID()}${detected.ext}`;
+      const avatarUrl = buildSignedAvatarUrl("conversation", convId, String(Date.now()));
 
       await uploadObjectToS3({
         key: s3Key,
         body: buffer,
-        contentType: normalizedMime,
+        contentType: detected.mimeType,
       });
 
-      const avatarUrl = `/api/v1/conversations/${convId}/avatar?v=${Date.now()}`;
-      const oldS3Key = access.conversation.avatarS3Key;
+      let prevS3Key: string | null = null;
+      let foundConv = false;
+      try {
+        const txResult = await db.transaction(async (tx) => {
+          const [prev] = await tx
+            .select({ id: conversations.id, avatarS3Key: conversations.avatarS3Key })
+            .from(conversations)
+            .where(eq(conversations.id, convId))
+            .for("update")
+            .limit(1);
+          if (!prev) {
+            return { found: false as const, prevKey: null };
+          }
+          await tx
+            .update(conversations)
+            .set({
+              avatarUrl,
+              avatarS3Key: s3Key,
+              avatarMimeType: detected.mimeType,
+            })
+            .where(eq(conversations.id, convId));
+          return { found: true as const, prevKey: prev.avatarS3Key };
+        });
+        foundConv = txResult.found;
+        prevS3Key = txResult.prevKey;
+      } catch (err) {
+        await deleteObjectFromS3(s3Key).catch(() => {});
+        throw err;
+      }
 
-      await db
-        .update(conversations)
-        .set({
-          avatarUrl,
-          avatarS3Key: s3Key,
-          avatarMimeType: normalizedMime,
-        })
-        .where(eq(conversations.id, convId));
+      if (!foundConv) {
+        await deleteObjectFromS3(s3Key).catch(() => {});
+        return reply.code(404).send({ error: "Чат не найден" });
+      }
 
-      if (oldS3Key && oldS3Key !== s3Key) {
-        void deleteObjectFromS3(oldS3Key).catch(() => {});
+      if (prevS3Key && prevS3Key !== s3Key) {
+        void deleteObjectFromS3(prevS3Key).catch(() => {});
       }
 
       await notifyConversationMembers(convId);
@@ -2456,19 +2793,33 @@ export async function registerMessengerRoutes(app: FastifyInstance): Promise<voi
       }
 
       const convId = access.conversation.id;
-      const oldS3Key = access.conversation.avatarS3Key;
+      const txResult = await db.transaction(async (tx) => {
+        const [prev] = await tx
+          .select({ id: conversations.id, avatarS3Key: conversations.avatarS3Key })
+          .from(conversations)
+          .where(eq(conversations.id, convId))
+          .for("update")
+          .limit(1);
+        if (!prev) {
+          return { found: false as const, prevKey: null };
+        }
+        await tx
+          .update(conversations)
+          .set({
+            avatarUrl: null,
+            avatarS3Key: null,
+            avatarMimeType: null,
+          })
+          .where(eq(conversations.id, convId));
+        return { found: true as const, prevKey: prev.avatarS3Key };
+      });
 
-      await db
-        .update(conversations)
-        .set({
-          avatarUrl: null,
-          avatarS3Key: null,
-          avatarMimeType: null,
-        })
-        .where(eq(conversations.id, convId));
+      if (!txResult.found) {
+        return reply.code(404).send({ error: "Чат не найден" });
+      }
 
-      if (oldS3Key) {
-        void deleteObjectFromS3(oldS3Key).catch(() => {});
+      if (txResult.prevKey) {
+        void deleteObjectFromS3(txResult.prevKey).catch(() => {});
       }
 
       await notifyConversationMembers(convId);
@@ -2477,8 +2828,11 @@ export async function registerMessengerRoutes(app: FastifyInstance): Promise<voi
     },
   );
 
-  // Stream group/channel avatar image from S3
-  app.get<{ Params: { id: string } }>(
+  // Stream group/channel avatar image from S3 (requires signed ?v=&sig= or authorized member/public-channel session)
+  app.get<{
+    Params: { id: string };
+    Querystring: { v?: string; sig?: string; token?: string };
+  }>(
     "/api/v1/conversations/:id/avatar",
     async (request, reply) => {
       const parsedId = uuidSchema.safeParse(request.params.id);
@@ -2486,9 +2840,55 @@ export async function registerMessengerRoutes(app: FastifyInstance): Promise<voi
         return reply.code(404).send({ error: "Аватар не найден" });
       }
 
+      const v =
+        typeof request.query.v === "string" && request.query.v.length > 0
+          ? request.query.v
+          : undefined;
+      const sig =
+        typeof request.query.sig === "string" && request.query.sig.length > 0
+          ? request.query.sig
+          : undefined;
+      const hasValidSig = verifyAvatarSignature("conversation", parsedId.data, v, sig);
+
+      let auth: AnyAuthToken | null = null;
+      if (!hasValidSig) {
+        const queryToken =
+          typeof request.query.token === "string" && request.query.token.trim().length > 0
+            ? request.query.token.trim()
+            : null;
+        const token =
+          extractBearerToken(request.headers.authorization) ??
+          queryToken ??
+          extractCookieToken(request.headers.cookie);
+
+        if (!token) {
+          return reply
+            .code(sig !== undefined ? 403 : 401)
+            .send({ error: sig !== undefined ? "Недействительная подпись аватара" : "Unauthorized" });
+        }
+
+        auth = await verifyAuthToken(token);
+        if (!auth) {
+          return reply.code(401).send({ error: "Unauthorized" });
+        }
+
+        if (auth.kind === "user") {
+          const [viewerRow] = await db
+            .select({ isBlocked: users.isBlocked })
+            .from(users)
+            .where(eq(users.id, auth.sub))
+            .limit(1);
+          if (!viewerRow || viewerRow.isBlocked) {
+            return reply.code(403).send({ error: "Доступ запрещён" });
+          }
+        }
+      }
+
       const [row] = await db
         .select({
           id: conversations.id,
+          type: conversations.type,
+          isPublic: conversations.isPublic,
           avatarS3Key: conversations.avatarS3Key,
           avatarMimeType: conversations.avatarMimeType,
         })
@@ -2496,18 +2896,34 @@ export async function registerMessengerRoutes(app: FastifyInstance): Promise<voi
         .where(eq(conversations.id, parsedId.data))
         .limit(1);
 
+      if (!hasValidSig && auth) {
+        const isPublicChannelViewer =
+          row?.type === "channel" &&
+          row.isPublic &&
+          auth.kind === "user" &&
+          auth.role !== "guest";
+        if (!isPublicChannelViewer) {
+          const access = await assertConversationAccess(auth, parsedId.data, "read");
+          if (!access.ok) {
+            return reply.code(access.status).send({ error: access.error });
+          }
+        }
+      }
+
       if (!row || !row.avatarS3Key) {
         return reply.code(404).send({ error: "Аватар не найден" });
       }
 
       const fileName = `conversation-avatar${path.extname(row.avatarS3Key) || ".png"}`;
+      const cacheControl =
+        hasValidSig && v ? "private, max-age=31536000, immutable" : "private, no-cache";
       return streamS3ToFastifyReply({
         key: row.avatarS3Key,
         request,
         reply,
         fallbackContentType: row.avatarMimeType ?? "image/png",
         fileName,
-        cacheControl: "public, max-age=31536000, immutable",
+        cacheControl,
         etag: `"${row.avatarS3Key}"`,
       });
     },

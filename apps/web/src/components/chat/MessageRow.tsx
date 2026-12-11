@@ -1,4 +1,4 @@
-import { Fragment, memo, useEffect, useRef, useState } from "react";
+import { Fragment, lazy, memo, Suspense, useEffect, useRef, useState } from "react";
 import {
   Ban,
   Bot,
@@ -30,7 +30,11 @@ import {
   getInitials,
   getSenderNameColor,
 } from "../../lib/uiHelpers";
-import { FullEmojiPicker, recordRecentEmoji } from "../FullEmojiPicker";
+import { recordRecentEmoji } from "../../lib/emojiStorage";
+
+const FullEmojiPicker = lazy(() =>
+  import("../FullEmojiPicker").then((m) => ({ default: m.FullEmojiPicker })),
+);
 import { VoiceMessagePlayer } from "../VoiceMessagePlayer";
 import { StatusEmojiBadge, UserAvatar } from "../UserAvatar";
 import { MarkdownMessage } from "./MarkdownMessage";
@@ -408,14 +412,16 @@ export const MessageRow = memo(function MessageRow({
       >
         {showFullEmojiPicker && fullPickerPlacement === "top" && (
           <div className="mb-1.5 animate-lsm-pop">
-            <FullEmojiPicker
-              compact
-              onSelect={(emoji) => {
-                setShowFullEmojiPicker(false);
-                onToggleReaction(msg.id, emoji);
-              }}
-              onClose={() => setShowFullEmojiPicker(false)}
-            />
+            <Suspense fallback={null}>
+              <FullEmojiPicker
+                compact
+                onSelect={(emoji) => {
+                  setShowFullEmojiPicker(false);
+                  onToggleReaction(msg.id, emoji);
+                }}
+                onClose={() => setShowFullEmojiPicker(false)}
+              />
+            </Suspense>
           </div>
         )}
         <div className="lsm-floating-surface animate-lsm-pop inline-flex items-center gap-0.5 rounded-full border border-white/10 bg-[#1c2a3a]/95 px-1.5 py-1 shadow-xl backdrop-blur-md">
@@ -460,14 +466,16 @@ export const MessageRow = memo(function MessageRow({
         </div>
         {showFullEmojiPicker && fullPickerPlacement === "bottom" && (
           <div className="absolute top-full mt-1.5 z-40 animate-lsm-pop">
-            <FullEmojiPicker
-              compact
-              onSelect={(emoji) => {
-                setShowFullEmojiPicker(false);
-                onToggleReaction(msg.id, emoji);
-              }}
-              onClose={() => setShowFullEmojiPicker(false)}
-            />
+            <Suspense fallback={null}>
+              <FullEmojiPicker
+                compact
+                onSelect={(emoji) => {
+                  setShowFullEmojiPicker(false);
+                  onToggleReaction(msg.id, emoji);
+                }}
+                onClose={() => setShowFullEmojiPicker(false)}
+              />
+            </Suspense>
           </div>
         )}
       </div>

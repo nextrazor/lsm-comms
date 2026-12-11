@@ -598,6 +598,18 @@ export interface AiAgentUsageStatsDTO {
   }>;
 }
 
+export type MeetingAccessPolicy =
+  | "organizer_only"
+  | "participants"
+  | "all_employees"
+  | "selected_users";
+
+export interface MeetingAccessUserDTO {
+  userId: string;
+  displayName: string;
+  email: string | null;
+}
+
 export interface MeetingParticipantDTO {
   userId: string;
   displayName: string;
@@ -619,16 +631,29 @@ export interface MeetingSummary {
   scheduledAt: string | null;
   durationMinutes: number;
   timezone: string;
+  recurrence?: MobileMeetingRecurrenceRule | null;
   allowExternalGuests: boolean;
   lobbyEnabled: boolean;
   breakoutRoomsEnabled?: boolean;
   isOrganizer: boolean;
   isModerator?: boolean;
   canModerate?: boolean;
+  isParticipant?: boolean;
+  myRsvpStatus?: MeetingRsvpStatus | null;
+  canAccessRecordings?: boolean;
+  canAccessTranscript?: boolean;
+  organizerName?: string | null;
+  externalAttendeeEmails?: string[];
   createdById?: string | null;
   participants?: MeetingParticipantDTO[];
   recordingMode?: "audio_video" | "audio_only";
   recordingLayout?: "smart" | "speaker";
+  recordingAccess?: MeetingAccessPolicy;
+  recordingAccessUserIds?: string[];
+  recordingAccessUsers?: MeetingAccessUserDTO[];
+  transcriptAccess?: MeetingAccessPolicy;
+  transcriptAccessUserIds?: string[];
+  transcriptAccessUsers?: MeetingAccessUserDTO[];
   activeRecordingId?: string | null;
   activeRecordingMode?: "audio_video" | "audio_only" | null;
   activeRecordingLayout?: "smart" | "speaker" | null;
@@ -694,11 +719,13 @@ export interface DirectCallDTO {
   conversationTitle: string;
   callerId: string;
   callerName: string;
+  callerAvatarUrl?: string | null;
   withVideo: boolean;
   status: "ringing" | "active" | "ended";
   createdAt: string;
   callKind?: "direct_call" | "meeting";
   inviteId?: string | null;
+  isCallWaiting?: boolean;
 }
 
 export interface IncomingCallPayload {
@@ -711,6 +738,7 @@ export interface IncomingCallPayload {
   withVideo: boolean;
   callKind?: "direct_call" | "meeting";
   inviteId?: string | null;
+  isCallWaiting?: boolean;
 }
 
 export interface CallInviteDTO {
@@ -983,4 +1011,41 @@ export interface BreakoutRoomChatMessage {
   senderName: string;
   text: string;
   sentAt: string;
+}
+
+export interface LobbyRequestDTO {
+  id: string;
+  meetingId: string;
+  displayName: string;
+  status: "waiting" | "admitted" | "rejected";
+  createdAt: string;
+}
+
+export type UserNotificationType =
+  | "missed_call"
+  | "meeting_invited"
+  | "meeting_deleted"
+  | "added_to_conversation"
+  | "lobby_request"
+  | "system";
+
+export interface UserNotificationItem {
+  id: string;
+  userId: string;
+  type: UserNotificationType;
+  title: string;
+  body: string;
+  payload: Record<string, unknown>;
+  readAt: string | null;
+  createdAt: string;
+}
+
+export interface MarkNotificationsReadInput {
+  ids?: string[];
+  all?: boolean;
+}
+
+export interface NotificationsListResponseDTO {
+  items: UserNotificationItem[];
+  unreadCount: number;
 }

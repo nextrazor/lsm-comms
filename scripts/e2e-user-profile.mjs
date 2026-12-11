@@ -335,14 +335,19 @@ async function main() {
     report.checks.callTileAvatarOnlyNoEmoji = "PASS";
     console.log("[e2e-profile] PASS: Call participant tile renders avatar ONLY (no status emoji)");
 
-    // 6. Avatar deletion check
+    // 6. Avatar deletion check (signed URL returns 404 after delete; unsigned unauthenticated request returns 401)
+    const unsignedUserResp = await fetch(`${API_URL}/api/v1/users/${alice.user.id}/avatar`);
+    assert(
+      unsignedUserResp.status === 401,
+      `Expected 401 for unsigned unauthenticated user avatar GET, got ${unsignedUserResp.status}`,
+    );
     const delRes = await apiJson("/api/v1/users/me/avatar", {
       method: "DELETE",
       token: alice.token,
     });
     assert(delRes.ok, `DELETE /me/avatar failed: ${delRes.status}`);
     assert(delRes.json.user.avatarUrl === null, "avatarUrl should be null after delete");
-    const afterDelResp = await fetch(`${API_URL}/api/v1/users/${alice.user.id}/avatar`);
+    const afterDelResp = await fetch(`${API_URL}${u.avatarUrl}`);
     assert(afterDelResp.status === 404, `Expected 404 after avatar delete, got ${afterDelResp.status}`);
     report.checks.avatarDeletion = "PASS";
     console.log("[e2e-profile] PASS: Avatar deletion cleans up DB & S3 (404)");
@@ -452,13 +457,18 @@ async function main() {
     const bobGroupText = await bobPage.locator(`[data-testid="conv-item-${groupId}"]`).textContent();
     assert(bobGroupText?.includes("Платформа LSM"), "Bob did not receive updated group title");
 
-    // Delete group avatar and verify 404
+    // Delete group avatar and verify signed URL returns 404 (and unsigned unauthenticated returns 401)
+    const unsignedGrpResp = await fetch(`${API_URL}/api/v1/conversations/${groupId}/avatar`);
+    assert(
+      unsignedGrpResp.status === 401,
+      `Expected 401 for unsigned unauthenticated group avatar GET, got ${unsignedGrpResp.status}`,
+    );
     const delGrpAv = await apiJson(`/api/v1/conversations/${groupId}/avatar`, {
       method: "DELETE",
       token: alice.token,
     });
     assert(delGrpAv.ok && delGrpAv.json.conversation.avatarUrl === null, "Delete group avatar failed");
-    const afterDelGrpResp = await fetch(`${API_URL}/api/v1/conversations/${groupId}/avatar`);
+    const afterDelGrpResp = await fetch(`${API_URL}${groupAvatarSrc}`);
     assert(afterDelGrpResp.status === 404, `Expected 404 after group avatar delete, got ${afterDelGrpResp.status}`);
 
     report.checks.groupChannelInfoTagsAvatar = "PASS";

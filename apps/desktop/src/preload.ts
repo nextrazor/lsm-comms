@@ -44,6 +44,13 @@ contextBridge.exposeInMainWorld("lsmDesktop", {
     urgent?: boolean;
   }): Promise<boolean> => ipcRenderer.invoke("desktop:notify-breakout-alert", payload),
 
+  notifyAlert: (payload: {
+    title: string;
+    body: string;
+    urgency?: "low" | "normal" | "critical";
+    force?: boolean;
+  }): Promise<boolean> => ipcRenderer.invoke("desktop:notify-alert", payload),
+
   openServerSettings: (): void => {
     ipcRenderer.send("desktop:open-server-settings");
   },

@@ -5,6 +5,10 @@ import type {
   Track,
   TrackProcessor,
 } from "livekit-client";
+import {
+  AUDIO_VOLUME_DEFAULT_PERCENT,
+  clampAudioVolumePercent,
+} from "@lsm/shared";
 import { loadRnnoise, RnnoiseWorkletNode } from "@sapphi-red/web-noise-suppressor";
 
 export type NoiseSuppressionMode = "off" | "standard" | "enhanced";
@@ -123,12 +127,18 @@ async function ensureRnnoiseWorkletRegistered(audioContext: BaseAudioContext): P
   return registration;
 }
 
-export type NoiseSuppressionEngine = "off" | "webrtc" | "rnnoise-wasm" | "webaudio-filters";
+export type NoiseSuppressionEngine =
+  | "off"
+  | "webrtc"
+  | "rnnoise-wasm"
+  | "webaudio-filters"
+  | "gain-only";
 
 /**
  * LiveKit LocalAudioTrack processor на базе FOSS RNNoise WASM (Xiph.org, BSD-3-Clause)
- * с параллельным сфазированным wet/dry-миксом для плавной регулировки интенсивности (0..100%)
- * и саб-низкочастотным high-pass фильтром (75 Гц) без искажения громкости речи.
+ * с параллельным сфазированным wet/dry-миксом (0..100%), high-pass фильтром (75 Гц)
+ * и выходным GainNode + мягким soft-limiter для точной регулировки громкости микрофона (10..150%).
+ * Также поддерживает лёгкий режим `gain-only` (без RNNoise/high-pass) при выключенном/стандартном NS.
  */
 export class NoiseSuppressionTrackProcessor
   implements TrackProcessor<Track.Kind.Audio, AudioProcessorOptions>
@@ -136,8 +146,10 @@ export class NoiseSuppressionTrackProcessor
   name = "lsm-noise-suppression";
   processedTrack?: MediaStreamTrack;
   engine: NoiseSuppressionEngine = "webaudio-filters";
+  readonly enableRnnoise: boolean;
 
   private strength: number;
+  private gainPercent: number;
   private audioContext: AudioContext | null = null;
   private sourceNode: MediaStreamAudioSourceNode | null = null;
   private highPassNode: BiquadFilterNode | null = null;
@@ -145,10 +157,20 @@ export class NoiseSuppressionTrackProcessor
   private dryDelayNode: DelayNode | null = null;
   private wetGainNode: GainNode | null = null;
   private dryGainNode: GainNode | null = null;
+  private outputGainNode: GainNode | null = null;
+  private limiterNode: DynamicsCompressorNode | null = null;
   private destinationNode: MediaStreamAudioDestinationNode | null = null;
 
-  constructor(strength: number = DEFAULT_NOISE_SUPPRESSION.strength) {
+  constructor(
+    strength: number = DEFAULT_NOISE_SUPPRESSION.strength,
+    options?: { enableRnnoise?: boolean; gainPercent?: number },
+  ) {
     this.strength = Math.min(100, Math.max(0, Math.round(strength)));
+    this.enableRnnoise = options?.enableRnnoise ?? true;
+    this.gainPercent = clampAudioVolumePercent(
+      options?.gainPercent,
+      AUDIO_VOLUME_DEFAULT_PERCENT,
+    );
   }
 
   async init(opts: AudioProcessorOptions): Promise<void> {
@@ -162,18 +184,47 @@ export class NoiseSuppressionTrackProcessor
 
     const inputStream = new MediaStream([opts.track]);
     const source = ctx.createMediaStreamSource(inputStream);
+    const outputGain = ctx.createGain();
+    const destination = ctx.createMediaStreamDestination();
+
+    // Мягкий предохранительный лимитер: прозрачен до -1.5 dBFS и защищает от цифрового клиппинга на 101–150%
+    let limiter: DynamicsCompressorNode | null = null;
+    if (typeof ctx.createDynamicsCompressor === "function") {
+      limiter = ctx.createDynamicsCompressor();
+      limiter.threshold.value = -1.5;
+      limiter.knee.value = 6;
+      limiter.ratio.value = 12;
+      limiter.attack.value = 0.003;
+      limiter.release.value = 0.08;
+    }
+
+    this.sourceNode = source;
+    this.outputGainNode = outputGain;
+    this.limiterNode = limiter;
+    this.destinationNode = destination;
+
+    this.applyOutputGain(ctx.currentTime);
+
+    if (limiter) {
+      outputGain.connect(limiter);
+      limiter.connect(destination);
+    } else {
+      outputGain.connect(destination);
+    }
+
+    if (!this.enableRnnoise) {
+      this.engine = "gain-only";
+      source.connect(outputGain);
+      this.processedTrack = destination.stream.getAudioTracks()[0];
+      return;
+    }
 
     // Срез саб-низкочастотного гула/ветра/50 Гц без влияния на основной тон голоса
     const highPass = ctx.createBiquadFilter();
     highPass.type = "highpass";
     highPass.frequency.value = 75;
     highPass.Q.value = 0.707;
-
-    const destination = ctx.createMediaStreamDestination();
-
-    this.sourceNode = source;
     this.highPassNode = highPass;
-    this.destinationNode = destination;
 
     source.connect(highPass);
 
@@ -213,15 +264,15 @@ export class NoiseSuppressionTrackProcessor
 
       highPass.connect(rnnoiseNode);
       rnnoiseNode.connect(wetGain);
-      wetGain.connect(destination);
+      wetGain.connect(outputGain);
 
       highPass.connect(dryDelay);
       dryDelay.connect(dryGain);
-      dryGain.connect(destination);
+      dryGain.connect(outputGain);
     } else {
-      // Graceful fallback: чистый high-pass фильтр без компрессора
+      // Graceful fallback: чистый high-pass фильтр + gain
       this.engine = "webaudio-filters";
-      highPass.connect(destination);
+      highPass.connect(outputGain);
     }
 
     this.processedTrack = destination.stream.getAudioTracks()[0];
@@ -236,6 +287,28 @@ export class NoiseSuppressionTrackProcessor
     this.strength = clamped;
     if (this.audioContext) {
       this.applyMixGains(this.audioContext.currentTime);
+    }
+  }
+
+  updateGain(nextGainPercent: number): void {
+    const clamped = clampAudioVolumePercent(nextGainPercent, AUDIO_VOLUME_DEFAULT_PERCENT);
+    this.gainPercent = clamped;
+    if (this.audioContext) {
+      this.applyOutputGain(this.audioContext.currentTime);
+    }
+  }
+
+  getGainPercent(): number {
+    return this.gainPercent;
+  }
+
+  private applyOutputGain(now: number): void {
+    if (!this.outputGainNode) return;
+    const linearGain = this.gainPercent / 100;
+    try {
+      this.outputGainNode.gain.setTargetAtTime(linearGain, now, 0.015);
+    } catch {
+      this.outputGainNode.gain.value = linearGain;
     }
   }
 
@@ -285,6 +358,16 @@ export class NoiseSuppressionTrackProcessor
       // ignore
     }
     try {
+      this.outputGainNode?.disconnect();
+    } catch {
+      // ignore
+    }
+    try {
+      this.limiterNode?.disconnect();
+    } catch {
+      // ignore
+    }
+    try {
       this.processedTrack?.stop();
     } catch {
       // ignore
@@ -295,6 +378,8 @@ export class NoiseSuppressionTrackProcessor
     this.dryDelayNode = null;
     this.wetGainNode = null;
     this.dryGainNode = null;
+    this.outputGainNode = null;
+    this.limiterNode = null;
     this.destinationNode = null;
     this.processedTrack = undefined;
   }
@@ -323,10 +408,27 @@ export class NoiseSuppressionManager {
   apply(
     track: LocalAudioTrack | null | undefined,
     config: NoiseSuppressionConfig,
+    micVolumePercent: number = AUDIO_VOLUME_DEFAULT_PERCENT,
   ): Promise<NoiseSuppressionApplyResult> {
-    const task = this.queue.then(() => this.applyInternal(track, config));
+    const task = this.queue.then(() => this.applyInternal(track, config, micVolumePercent));
     this.queue = task.catch(() => undefined);
     return task;
+  }
+
+  /**
+   * Синхронное плавное обновление усиления без перестройки аудио-графа, если процессор уже привязан.
+   * Возвращает true, если изменение применено на лету.
+   */
+  updateVolumeFast(
+    track: LocalAudioTrack | null | undefined,
+    micVolumePercent: number,
+  ): boolean {
+    if (!track || track.isStopped) return false;
+    if (this.boundTrack === track && this.processor && track.getProcessor() === this.processor) {
+      this.processor.updateGain(micVolumePercent);
+      return true;
+    }
+    return false;
   }
 
   dispose(): Promise<void> {
@@ -338,8 +440,13 @@ export class NoiseSuppressionManager {
   private async applyInternal(
     track: LocalAudioTrack | null | undefined,
     rawConfig: NoiseSuppressionConfig,
+    rawMicVolumePercent: number,
   ): Promise<NoiseSuppressionApplyResult> {
     const config = sanitizeNoiseSuppressionConfig(rawConfig);
+    const micVolumePercent = clampAudioVolumePercent(
+      rawMicVolumePercent,
+      AUDIO_VOLUME_DEFAULT_PERCENT,
+    );
 
     if (!track || track.isStopped) {
       await this.disposeInternal();
@@ -353,8 +460,25 @@ export class NoiseSuppressionManager {
     // 1. Обновляем WebRTC constraints на исходном треке (best effort)
     await applyAudioConstraintsToTrack(track.mediaStreamTrack, config);
 
-    // 2. Если режим не "enhanced" — снимаем клиентский процессор
-    if (config.mode !== "enhanced") {
+    const wantsRnnoise = config.mode === "enhanced";
+    const sameTrackAttached =
+      this.boundTrack === track &&
+      this.processor !== null &&
+      track.getProcessor() === this.processor;
+
+    // 2. Если режим не "enhanced":
+    if (!wantsRnnoise) {
+      // Если уже висит лёгкий gain-only процессор на этом треке — обновляем gain на лету (без щелчков при проходе через 100%)
+      if (sameTrackAttached && this.processor && !this.processor.enableRnnoise) {
+        this.processor.updateGain(micVolumePercent);
+        return {
+          appliedMode: config.mode,
+          engine: micVolumePercent === 100 ? (config.mode === "off" ? "off" : "webrtc") : "gain-only",
+          warning: null,
+        };
+      }
+
+      // Снимаем предыдущий RNNoise процессор, если был
       if (this.boundTrack === track && this.processor) {
         try {
           await track.stopProcessor();
@@ -370,20 +494,53 @@ export class NoiseSuppressionManager {
           // ignore
         }
       }
-      return {
-        appliedMode: config.mode,
-        engine: config.mode === "off" ? "off" : "webrtc",
-        warning: null,
-      };
+
+      // Если громкость == 100% — процессор не нужен (нулевой оверхед)
+      if (micVolumePercent === AUDIO_VOLUME_DEFAULT_PERCENT) {
+        return {
+          appliedMode: config.mode,
+          engine: config.mode === "off" ? "off" : "webrtc",
+          warning: null,
+        };
+      }
+
+      // Иначе ставим лёгкий gain-only процессор (10..150%)
+      if (this.boundTrack && this.boundTrack !== track) {
+        await this.disposeInternal();
+      }
+      const gainProcessor = new NoiseSuppressionTrackProcessor(config.strength, {
+        enableRnnoise: false,
+        gainPercent: micVolumePercent,
+      });
+      try {
+        await track.setProcessor(gainProcessor);
+        this.processor = gainProcessor;
+        this.boundTrack = track;
+        return {
+          appliedMode: config.mode,
+          engine: "gain-only",
+          warning: null,
+        };
+      } catch {
+        try {
+          await gainProcessor.destroy();
+        } catch {
+          // ignore
+        }
+        this.processor = null;
+        this.boundTrack = null;
+        return {
+          appliedMode: config.mode,
+          engine: config.mode === "off" ? "off" : "webrtc",
+          warning: "Не удалось применить усиление микрофона в этом браузере.",
+        };
+      }
     }
 
-    // 3. Режим "enhanced": если процессор уже привязан к этому же треку — обновляем wet/dry на лету
-    if (
-      this.boundTrack === track &&
-      this.processor &&
-      track.getProcessor() === this.processor
-    ) {
+    // 3. Режим "enhanced": если RNNoise процессор уже привязан к этому же треку — обновляем wet/dry и gain на лету
+    if (sameTrackAttached && this.processor && this.processor.enableRnnoise) {
       this.processor.updateStrength(config.strength);
+      this.processor.updateGain(micVolumePercent);
       return {
         appliedMode: "enhanced",
         engine: this.processor.engine,
@@ -391,12 +548,15 @@ export class NoiseSuppressionManager {
       };
     }
 
-    // 4. Иначе ставим новый NoiseSuppressionTrackProcessor (RNNoise WASM) на трек
-    if (this.boundTrack && this.boundTrack !== track) {
+    // 4. Иначе ставим новый NoiseSuppressionTrackProcessor (RNNoise WASM + gain) на трек
+    if (this.boundTrack && (this.boundTrack !== track || this.processor)) {
       await this.disposeInternal();
     }
 
-    const processor = new NoiseSuppressionTrackProcessor(config.strength);
+    const processor = new NoiseSuppressionTrackProcessor(config.strength, {
+      enableRnnoise: true,
+      gainPercent: micVolumePercent,
+    });
     try {
       await track.setProcessor(processor);
       this.processor = processor;

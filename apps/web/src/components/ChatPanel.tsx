@@ -380,6 +380,46 @@ export function ChatPanel({
   const onAgentStatusEventRef = useRef(onAgentStatusEvent);
   onAgentStatusEventRef.current = onAgentStatusEvent;
 
+  const myMember = useMemo(
+    () =>
+      currentUserId && members
+        ? members.find((m) => m.userId === currentUserId)
+        : undefined,
+    [currentUserId, members],
+  );
+  const currentSummary = useMemo(
+    () => conversations?.find((c) => c.id === conversationId),
+    [conversationId, conversations],
+  );
+  const myMemberRole = myMember?.role ?? currentSummary?.myRole ?? null;
+  const myMutedUntilRaw = myMember?.chatMutedUntil ?? currentSummary?.myChatMutedUntil ?? null;
+  const isChatMuted = Boolean(
+    myMutedUntilRaw &&
+      Number.isFinite(Date.parse(myMutedUntilRaw)) &&
+      Date.parse(myMutedUntilRaw) > Date.now(),
+  );
+  const isReadonlyOrMuted = isChatMuted || myMemberRole === "readonly";
+
+  const resolvedCanComment = useMemo(() => {
+    if (canCommentProp !== undefined) return Boolean(canCommentProp);
+    if (isReadonlyOrMuted) return false;
+    if (conversationType === "channel") {
+      if (!commentsEnabled) return false;
+      if (canPost) return true;
+      return Boolean(isBroadcast && isEmployee && myMemberRole !== null);
+    }
+    return canPost;
+  }, [
+    canCommentProp,
+    canPost,
+    commentsEnabled,
+    conversationType,
+    isBroadcast,
+    isEmployee,
+    isReadonlyOrMuted,
+    myMemberRole,
+  ]);
+
   const canModerate = useMemo(() => {
     if (canModerateProp) return true;
     if (!currentUserId || !members) return false;
@@ -2501,11 +2541,7 @@ export function ChatPanel({
           token={token}
           commentsEnabled={commentsEnabled}
           isEmployee={isEmployee}
-          canComment={
-            canCommentProp !== undefined
-              ? canCommentProp
-              : canPost || (conversationType === "channel" && commentsEnabled && isEmployee)
-          }
+          canComment={resolvedCanComment}
           commentReadOnlyReason={commentReadOnlyReason ?? readOnlyReason}
           canModerate={canModerate}
           currentUserId={currentUserId}

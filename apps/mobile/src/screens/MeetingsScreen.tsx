@@ -3,7 +3,9 @@ import {
   ActivityIndicator,
   Alert,
   FlatList,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   Share,
@@ -13,8 +15,10 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { mobileApi } from "../api";
+import { MobileUserAvatar } from "../components/MobileUserAvatar";
 import { MobileVideoStreamPicker } from "../components/MobileVideoStreamPicker";
 import { getVideoStreamConfig, saveVideoStreamConfig } from "../storage";
 import { formatShortDateTime, useAppTheme, type ThemePalette } from "../theme";
@@ -22,7 +26,9 @@ import type {
   AiMeetingDraftHistoryItem,
   AiMeetingDraftResponseDTO,
   CalendarEventDTO,
+  MeetingAccessPolicy,
   MeetingSummary,
+  PublicUser,
 } from "../types";
 import {
   DEFAULT_MOBILE_VIDEO_STREAM_CONFIG,
@@ -33,6 +39,8 @@ import {
 interface MeetingsScreenProps {
   serverUrl: string;
   token: string;
+  users?: PublicUser[];
+  currentUserId?: string;
   meetings: MeetingSummary[];
   calendarEvents: CalendarEventDTO[];
   refreshing: boolean;
@@ -41,6 +49,78 @@ interface MeetingsScreenProps {
   onJoinMeeting: (meetingId: string) => Promise<void>;
   onOpenMeetingChat: (meeting: MeetingSummary) => void;
   onMeetingScheduled?: () => void;
+}
+
+const DURATION_PRESETS = [
+  { label: "15м", minutes: 15 },
+  { label: "30м", minutes: 30 },
+  { label: "45м", minutes: 45 },
+  { label: "1ч", minutes: 60 },
+  { label: "1.5ч", minutes: 90 },
+  { label: "2ч", minutes: 120 },
+] as const;
+
+const RECURRENCE_OPTIONS: Array<{
+  value: "none" | "daily" | "weekdays" | "weekly" | "monthly";
+  label: string;
+}> = [
+  { value: "none", label: "Не повторять" },
+  { value: "daily", label: "Ежедневно" },
+  { value: "weekdays", label: "По будням" },
+  { value: "weekly", label: "Еженедельно" },
+  { value: "monthly", label: "Ежемесячно" },
+];
+
+const ACCESS_POLICY_OPTIONS: Array<{
+  value: MeetingAccessPolicy;
+  label: string;
+  shortLabel: string;
+}> = [
+  { value: "participants", label: "Участники встречи", shortLabel: "Участники" },
+  { value: "organizer_only", label: "Только организатор", shortLabel: "Организатор" },
+  { value: "all_employees", label: "Все сотрудники", shortLabel: "Все" },
+  { value: "selected_users", label: "Выбранные", shortLabel: "Выбранные" },
+];
+
+function formatDateInput(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function formatTimeInput(date: Date): string {
+  const h = String(date.getHours()).padStart(2, "0");
+  const min = String(date.getMinutes()).padStart(2, "0");
+  return `${h}:${min}`;
+}
+
+function getDefaultSlotDate(): Date {
+  const now = new Date();
+  const ms = 30 * 60_000;
+  return new Date(Math.ceil((now.getTime() + 5 * 60_000) / ms) * ms);
+}
+
+function parseLocalDateTimeToIso(dateStr: string, timeStr: string): string | null {
+  const dm = dateStr.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const tm = timeStr.trim().match(/^(\d{2}):(\d{2})$/);
+  if (!dm || !tm) return null;
+  const year = Number(dm[1]);
+  const month = Number(dm[2]);
+  const day = Number(dm[3]);
+  const hour = Number(tm[1]);
+  const minute = Number(tm[2]);
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59) return null;
+  const dt = new Date(year, month - 1, day, hour, minute, 0, 0);
+  if (
+    !Number.isFinite(dt.getTime()) ||
+    dt.getFullYear() !== year ||
+    dt.getMonth() !== month - 1 ||
+    dt.getDate() !== day
+  ) {
+    return null;
+  }
+  return dt.toISOString();
 }
 
 function getCalendarEventKey(ev: CalendarEventDTO, index: number): string {
@@ -78,6 +158,8 @@ function getCalendarEventStatus(
 export function MeetingsScreen({
   serverUrl,
   token,
+  users = [],
+  currentUserId,
   meetings,
   calendarEvents,
   refreshing,
@@ -87,6 +169,7 @@ export function MeetingsScreen({
   onOpenMeetingChat,
   onMeetingScheduled,
 }: MeetingsScreenProps) {
+  const insets = useSafeAreaInsets();
   const { colors } = useAppTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
   const [customTitle, setCustomTitle] = useState("");
@@ -99,9 +182,71 @@ export function MeetingsScreen({
   const [specialOpen, setSpecialOpen] = useState(false);
   const [breakoutRoomsEnabled, setBreakoutRoomsEnabled] = useState(false);
 
+  // Progressive disclosure "Новая встреча" modal state
+  const [scheduledModalVisible, setScheduledModalVisible] = useState(false);
+  const [createMode, setCreateMode] = useState<"scheduled" | "now">("scheduled");
+  const [modalTitle, setModalTitle] = useState("");
+  const [modalDateStr, setModalDateStr] = useState(() => formatDateInput(getDefaultSlotDate()));
+  const [modalTimeStr, setModalTimeStr] = useState(() => formatTimeInput(getDefaultSlotDate()));
+  const [modalDuration, setModalDuration] = useState(30);
+  const [participantSearch, setParticipantSearch] = useState("");
+  const [selectedParticipantIds, setSelectedParticipantIds] = useState<string[]>([]);
+  const [moderatorUserIds, setModeratorUserIds] = useState<string[]>([]);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [modalDescription, setModalDescription] = useState("");
+  const [recurrenceFreq, setRecurrenceFreq] = useState<
+    "none" | "daily" | "weekdays" | "weekly" | "monthly"
+  >("none");
+  const [allowExternalGuests, setAllowExternalGuests] = useState(true);
+  const [lobbyEnabled, setLobbyEnabled] = useState(false);
+  const [modalRecordingMode, setModalRecordingMode] = useState<"audio_video" | "audio_only">(
+    "audio_video",
+  );
+  const [modalRecordingLayout, setModalRecordingLayout] = useState<"smart" | "speaker">("smart");
+  const [modalRecordingAccess, setModalRecordingAccess] =
+    useState<MeetingAccessPolicy>("participants");
+  const [modalRecordingAccessUserIds, setModalRecordingAccessUserIds] = useState<string[]>([]);
+  const [modalTranscriptAccess, setModalTranscriptAccess] =
+    useState<MeetingAccessPolicy>("participants");
+  const [modalTranscriptAccessUserIds, setModalTranscriptAccessUserIds] = useState<string[]>([]);
+  const [modalBreakoutRoomsEnabled, setModalBreakoutRoomsEnabled] = useState(false);
+  const [creatingScheduled, setCreatingScheduled] = useState(false);
+  const [modalError, setModalError] = useState<string | null>(null);
+  const [fallbackUsers, setFallbackUsers] = useState<PublicUser[]>([]);
+
   useEffect(() => {
     void getVideoStreamConfig().then(setVideoStreamCfg);
   }, []);
+
+  useEffect(() => {
+    if (!scheduledModalVisible || users.length > 0) return;
+    let active = true;
+    void mobileApi
+      .listUsers(serverUrl, token)
+      .then((res) => {
+        if (active) setFallbackUsers(res.users);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [scheduledModalVisible, serverUrl, token, users.length]);
+
+  const availableUsers = useMemo(() => {
+    const source = users.length > 0 ? users : fallbackUsers;
+    return source.filter(
+      (u) => u.id !== currentUserId && u.role !== "ai_agent" && u.role !== "guest",
+    );
+  }, [currentUserId, fallbackUsers, users]);
+
+  const filteredParticipants = useMemo(() => {
+    const q = participantSearch.trim().toLowerCase();
+    if (!q) return availableUsers;
+    return availableUsers.filter((u) => {
+      const hay = `${u.displayName} ${u.email ?? ""} ${(u.tags ?? []).join(" ")}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [availableUsers, participantSearch]);
 
   const videoProfile = useMemo(() => resolveMobileVideoProfile(videoStreamCfg), [videoStreamCfg]);
 
@@ -109,6 +254,93 @@ export function MeetingsScreen({
     setVideoStreamCfg(next);
     void saveVideoStreamConfig(next);
   };
+
+  const openScheduledModal = (mode: "scheduled" | "now" = "scheduled") => {
+    const slot = getDefaultSlotDate();
+    setCreateMode(mode);
+    setModalTitle(customTitle.trim());
+    setModalDateStr(formatDateInput(slot));
+    setModalTimeStr(formatTimeInput(slot));
+    setModalDuration(30);
+    setParticipantSearch("");
+    setSelectedParticipantIds([]);
+    setModeratorUserIds([]);
+    setAdvancedOpen(false);
+    setModalDescription("");
+    setRecurrenceFreq("none");
+    setAllowExternalGuests(true);
+    setLobbyEnabled(false);
+    setModalRecordingMode("audio_video");
+    setModalRecordingLayout("smart");
+    setModalRecordingAccess("participants");
+    setModalRecordingAccessUserIds([]);
+    setModalTranscriptAccess("participants");
+    setModalTranscriptAccessUserIds([]);
+    setModalBreakoutRoomsEnabled(breakoutRoomsEnabled);
+    setModalError(null);
+    setScheduledModalVisible(true);
+  };
+
+  const toggleParticipant = (uid: string) => {
+    setSelectedParticipantIds((prev) => {
+      if (prev.includes(uid)) {
+        setModeratorUserIds((mods) => mods.filter((m) => m !== uid));
+        return prev.filter((id) => id !== uid);
+      }
+      return [...prev, uid];
+    });
+  };
+
+  const toggleModerator = (uid: string) => {
+    setModeratorUserIds((prev) =>
+      prev.includes(uid) ? prev.filter((id) => id !== uid) : [...prev, uid],
+    );
+  };
+
+  const toggleAccessUserId = (kind: "recording" | "transcript", uid: string) => {
+    const setter =
+      kind === "recording" ? setModalRecordingAccessUserIds : setModalTranscriptAccessUserIds;
+    setter((prev) => (prev.includes(uid) ? prev.filter((id) => id !== uid) : [...prev, uid]));
+  };
+
+  const advancedSummaryChips = useMemo(() => {
+    const chips: string[] = [];
+    if (modalDescription.trim()) chips.push("Повестка");
+    if (createMode === "scheduled" && recurrenceFreq !== "none") {
+      const lbl = RECURRENCE_OPTIONS.find((r) => r.value === recurrenceFreq)?.label;
+      if (lbl) chips.push(lbl);
+    }
+    if (!allowExternalGuests) chips.push("Без гостей");
+    if (allowExternalGuests && lobbyEnabled) chips.push("Лобби");
+    if (moderatorUserIds.length > 0) chips.push(`Модераторы: ${moderatorUserIds.length}`);
+    if (modalRecordingMode === "audio_only") {
+      chips.push("Запись: аудио");
+    } else if (modalRecordingLayout === "speaker") {
+      chips.push("Запись: спикер");
+    }
+    if (modalRecordingAccess !== "participants") {
+      const lbl = ACCESS_POLICY_OPTIONS.find((o) => o.value === modalRecordingAccess)?.shortLabel;
+      if (lbl) chips.push(`Доступ к записи: ${lbl}`);
+    }
+    if (modalTranscriptAccess !== "participants") {
+      const lbl = ACCESS_POLICY_OPTIONS.find((o) => o.value === modalTranscriptAccess)?.shortLabel;
+      if (lbl) chips.push(`Транскрипт: ${lbl}`);
+    }
+    if (modalBreakoutRoomsEnabled) chips.push("Залы");
+    return chips;
+  }, [
+    allowExternalGuests,
+    createMode,
+    lobbyEnabled,
+    modalBreakoutRoomsEnabled,
+    modalDescription,
+    modalRecordingAccess,
+    modalRecordingLayout,
+    modalRecordingMode,
+    modalTranscriptAccess,
+    moderatorUserIds.length,
+    recurrenceFreq,
+  ]);
 
   // AI Meeting modal state (supports iterative refinements & multi-day slot search)
   const [aiModalOpen, setAiModalOpen] = useState(false);
@@ -281,6 +513,80 @@ export function MeetingsScreen({
     }
   };
 
+  const handleCreateFromModal = async () => {
+    if (creatingScheduled) return;
+    const trimmed = modalTitle.trim();
+    if (createMode === "scheduled" && !trimmed) {
+      setModalError("Укажите название встречи.");
+      return;
+    }
+
+    let scheduledIso: string | null = null;
+    if (createMode === "scheduled") {
+      scheduledIso = parseLocalDateTimeToIso(modalDateStr, modalTimeStr);
+      if (!scheduledIso) {
+        setModalError("Некорректная дата или время (формат ГГГГ-ММ-ДД и ЧЧ:ММ).");
+        return;
+      }
+    }
+
+    const resolvedTitle =
+      trimmed ||
+      `Встреча ${new Date().toLocaleTimeString("ru-RU", {
+        hour: "2-digit",
+        minute: "2-digit",
+      })}`;
+
+    setCreatingScheduled(true);
+    setModalError(null);
+    try {
+      const validModerators = moderatorUserIds.filter((id) =>
+        selectedParticipantIds.includes(id),
+      );
+      const created = await mobileApi.createScheduledMeeting(serverUrl, token, {
+        title: resolvedTitle,
+        description: modalDescription.trim() || undefined,
+        scheduledAt: createMode === "now" ? null : scheduledIso,
+        durationMinutes: modalDuration,
+        timezone: deviceTimezone,
+        participantIds: selectedParticipantIds,
+        moderatorUserIds: validModerators.length > 0 ? validModerators : undefined,
+        allowExternalGuests,
+        lobbyEnabled: allowExternalGuests ? lobbyEnabled : false,
+        breakoutRoomsEnabled: modalBreakoutRoomsEnabled,
+        recordingMode: modalRecordingMode,
+        recordingLayout: modalRecordingMode === "audio_video" ? modalRecordingLayout : "smart",
+        recordingAccess: modalRecordingAccess,
+        recordingAccessUserIds:
+          modalRecordingAccess === "selected_users" ? modalRecordingAccessUserIds : [],
+        transcriptAccess: modalTranscriptAccess,
+        transcriptAccessUserIds:
+          modalTranscriptAccess === "selected_users" ? modalTranscriptAccessUserIds : [],
+        recurrence:
+          createMode === "scheduled" && recurrenceFreq !== "none"
+            ? { frequency: recurrenceFreq, interval: 1, endType: "never" }
+            : undefined,
+        ...(createMode === "now" && selectedParticipantIds.length > 0
+          ? { ringParticipants: true }
+          : {}),
+      });
+
+      setScheduledModalVisible(false);
+      setCustomTitle("");
+      onMeetingScheduled?.();
+
+      if (createMode === "now") {
+        await onJoinMeeting(created.meeting.id);
+      } else {
+        Alert.alert("Встреча запланирована", `«${created.meeting.title}» добавлена в календарь.`);
+      }
+    } catch (err) {
+      setModalError(err instanceof Error ? err.message : "Не удалось создать встречу");
+    } finally {
+      setCreatingScheduled(false);
+    }
+  };
+
   const upcomingEvents = calendarEvents.slice(0, 5);
 
   return (
@@ -310,54 +616,39 @@ export function MeetingsScreen({
               <ActivityIndicator color="#fff" size="small" />
             ) : (
               <>
-                <Ionicons name="videocam" size={18} color="#fff" />
-                <Text style={styles.instantBtnText}>Встреча сейчас</Text>
+                <Ionicons name="videocam" size={17} color="#fff" />
+                <Text style={styles.instantBtnText} numberOfLines={1}>
+                  Встреча сейчас
+                </Text>
               </>
             )}
           </Pressable>
           <Pressable
-            testID="meetings-ai-draft-btn"
+            testID="meetings-schedule-btn"
             style={({ pressed }) => [styles.aiDraftBtn, pressed && { opacity: 0.72 }]}
+            onPress={() => openScheduledModal("scheduled")}
+          >
+            <Ionicons name="calendar-outline" size={16} color={colors.primary} />
+            <Text style={styles.aiDraftBtnText} numberOfLines={1}>
+              Запланировать
+            </Text>
+          </Pressable>
+          <Pressable
+            testID="meetings-ai-draft-btn"
+            style={({ pressed }) => [
+              styles.aiDraftBtn,
+              { paddingHorizontal: 11 },
+              pressed && { opacity: 0.72 },
+            ]}
             onPress={() => {
               setAiError(null);
               setAiModalOpen(true);
             }}
           >
-            <Ionicons name="sparkles-outline" size={17} color={colors.primary} />
-            <Text style={styles.aiDraftBtnText}>Создать с ИИ</Text>
+            <Ionicons name="sparkles-outline" size={16} color={colors.primary} />
+            <Text style={styles.aiDraftBtnText}>ИИ</Text>
           </Pressable>
         </View>
-        <Pressable
-          testID="meetings-video-quality-btn"
-          onPress={() => setVideoQualityOpen(true)}
-          style={({ pressed }) => [
-            {
-              flexDirection: "row",
-              alignItems: "center",
-              justifyContent: "space-between",
-              paddingHorizontal: 10,
-              paddingVertical: 8,
-              borderRadius: 10,
-              backgroundColor: colors.bg,
-              borderWidth: 1,
-              borderColor: colors.surfaceBorder,
-            },
-            pressed && { opacity: 0.72 },
-          ]}
-        >
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flex: 1 }}>
-            <Ionicons name="options-outline" size={15} color={colors.primary} />
-            <Text style={{ color: colors.textMuted, fontSize: 12 }} numberOfLines={1}>
-              Стрим видео:{" "}
-              <Text style={{ color: colors.text, fontWeight: "700" }}>
-                {videoProfile.label} ({videoProfile.resLabel} · {videoProfile.frameRate} fps)
-              </Text>
-            </Text>
-          </View>
-          <Text style={{ color: colors.primary, fontSize: 11.5, fontWeight: "600" }}>
-            Настроить
-          </Text>
-        </Pressable>
         <Pressable
           testID="mobile-meetings-special-toggle"
           onPress={() => setSpecialOpen((prev) => !prev)}
@@ -367,7 +658,7 @@ export function MeetingsScreen({
               alignItems: "center",
               justifyContent: "space-between",
               paddingHorizontal: 10,
-              paddingVertical: 8,
+              paddingVertical: 7,
               borderRadius: 10,
               backgroundColor: colors.bg,
               borderWidth: 1,
@@ -377,41 +668,77 @@ export function MeetingsScreen({
           ]}
         >
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flex: 1 }}>
-            <Ionicons name="grid-outline" size={15} color={colors.textMuted} />
+            <Ionicons name="options-outline" size={14} color={colors.primary} />
             <Text style={{ color: colors.textMuted, fontSize: 12 }} numberOfLines={1}>
-              Особые настройки
-              {breakoutRoomsEnabled ? " · Сессионные залы вкл." : ""}
+              Параметры запуска ·{" "}
+              <Text style={{ color: colors.text, fontWeight: "600" }}>
+                {videoProfile.label}
+                {breakoutRoomsEnabled ? " · Залы вкл." : ""}
+              </Text>
             </Text>
           </View>
           <Ionicons
             name={specialOpen ? "chevron-up" : "chevron-down"}
-            size={16}
+            size={15}
             color={colors.textMuted}
           />
         </Pressable>
         {specialOpen && (
-          <View
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 10,
-              paddingHorizontal: 10,
-              paddingVertical: 8,
-              borderRadius: 10,
-              backgroundColor: colors.bg,
-              borderWidth: 1,
-              borderColor: colors.surfaceBorder,
-            }}
-          >
-            <Text style={{ color: colors.text, fontSize: 12.5, fontWeight: "500", flex: 1 }}>
-              Сессионные залы (разбиение по комнатам)
-            </Text>
-            <Switch
-              testID="mobile-meetings-breakout-switch"
-              value={breakoutRoomsEnabled}
-              onValueChange={setBreakoutRoomsEnabled}
-            />
+          <View style={{ gap: 6 }}>
+            <Pressable
+              testID="meetings-video-quality-btn"
+              onPress={() => setVideoQualityOpen(true)}
+              style={({ pressed }) => [
+                {
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  paddingHorizontal: 10,
+                  paddingVertical: 8,
+                  borderRadius: 10,
+                  backgroundColor: colors.bg,
+                  borderWidth: 1,
+                  borderColor: colors.surfaceBorder,
+                },
+                pressed && { opacity: 0.72 },
+              ]}
+            >
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flex: 1 }}>
+                <Ionicons name="videocam-outline" size={15} color={colors.primary} />
+                <Text style={{ color: colors.textMuted, fontSize: 12 }} numberOfLines={1}>
+                  Стрим видео:{" "}
+                  <Text style={{ color: colors.text, fontWeight: "700" }}>
+                    {videoProfile.label} ({videoProfile.resLabel} · {videoProfile.frameRate} fps)
+                  </Text>
+                </Text>
+              </View>
+              <Text style={{ color: colors.primary, fontSize: 11.5, fontWeight: "600" }}>
+                Настроить
+              </Text>
+            </Pressable>
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 10,
+                paddingHorizontal: 10,
+                paddingVertical: 8,
+                borderRadius: 10,
+                backgroundColor: colors.bg,
+                borderWidth: 1,
+                borderColor: colors.surfaceBorder,
+              }}
+            >
+              <Text style={{ color: colors.text, fontSize: 12.5, fontWeight: "500", flex: 1 }}>
+                Сессионные залы (разбиение по комнатам)
+              </Text>
+              <Switch
+                testID="mobile-meetings-breakout-switch"
+                value={breakoutRoomsEnabled}
+                onValueChange={setBreakoutRoomsEnabled}
+              />
+            </View>
           </View>
         )}
       </View>
@@ -588,6 +915,619 @@ export function MeetingsScreen({
           );
         }}
       />
+
+      <Modal
+        visible={scheduledModalVisible}
+        animationType="slide"
+        transparent
+        statusBarTranslucent
+        onRequestClose={() => !creatingScheduled && setScheduledModalVisible(false)}
+      >
+        <KeyboardAvoidingView
+          style={styles.modalBackdrop}
+          behavior={Platform.OS === "ios" ? "padding" : undefined}
+        >
+          <View style={[styles.modalSheet, { maxHeight: "92%" }]}>
+            <View style={styles.modalHeader}>
+              <View style={styles.modalHeaderTitleRow}>
+                <Ionicons name="calendar-outline" size={18} color={colors.primary} />
+                <Text style={styles.modalTitle}>Новая встреча</Text>
+              </View>
+              <Pressable
+                hitSlop={8}
+                onPress={() => !creatingScheduled && setScheduledModalVisible(false)}
+              >
+                <Ionicons name="close" size={20} color={colors.textMuted} />
+              </Pressable>
+            </View>
+
+            <ScrollView
+              contentContainerStyle={[
+                styles.modalBody,
+                { paddingBottom: Math.max(insets.bottom, 12) + 12 },
+              ]}
+              keyboardShouldPersistTaps="handled"
+            >
+              {/* Mode toggle: Запланировать / Сейчас */}
+              <View style={styles.segmentedRow}>
+                <Pressable
+                  testID="meeting-modal-mode-scheduled"
+                  style={[
+                    styles.segmentedBtn,
+                    createMode === "scheduled" && styles.segmentedBtnActive,
+                  ]}
+                  onPress={() => setCreateMode("scheduled")}
+                >
+                  <Ionicons
+                    name="calendar-outline"
+                    size={14}
+                    color={createMode === "scheduled" ? "#fff" : colors.textMuted}
+                  />
+                  <Text
+                    style={[
+                      styles.segmentedText,
+                      createMode === "scheduled" && styles.segmentedTextActive,
+                    ]}
+                  >
+                    Запланировать
+                  </Text>
+                </Pressable>
+                <Pressable
+                  testID="meeting-modal-mode-instant"
+                  style={[styles.segmentedBtn, createMode === "now" && styles.segmentedBtnActive]}
+                  onPress={() => setCreateMode("now")}
+                >
+                  <Ionicons
+                    name="videocam-outline"
+                    size={14}
+                    color={createMode === "now" ? "#fff" : colors.textMuted}
+                  />
+                  <Text
+                    style={[
+                      styles.segmentedText,
+                      createMode === "now" && styles.segmentedTextActive,
+                    ]}
+                  >
+                    Сейчас
+                  </Text>
+                </Pressable>
+              </View>
+
+              <View style={{ gap: 6 }}>
+                <Text style={styles.fieldLabel}>Название</Text>
+                <TextInput
+                  testID="meeting-modal-title-input"
+                  style={styles.input}
+                  value={modalTitle}
+                  onChangeText={setModalTitle}
+                  placeholder={
+                    createMode === "now"
+                      ? "Название встречи (необязательно)"
+                      : "Например: Синк по проекту"
+                  }
+                  placeholderTextColor={colors.textDim}
+                  maxLength={120}
+                />
+              </View>
+
+              {createMode === "scheduled" && (
+                <>
+                  <View style={{ flexDirection: "row", gap: 8 }}>
+                    <View style={{ flex: 1, gap: 6 }}>
+                      <Text style={styles.fieldLabel}>Дата (ГГГГ-ММ-ДД)</Text>
+                      <TextInput
+                        testID="meeting-modal-date-input"
+                        style={styles.input}
+                        value={modalDateStr}
+                        onChangeText={setModalDateStr}
+                        placeholder="2026-12-12"
+                        placeholderTextColor={colors.textDim}
+                        autoCapitalize="none"
+                      />
+                    </View>
+                    <View style={{ width: 112, gap: 6 }}>
+                      <Text style={styles.fieldLabel}>Время (ЧЧ:ММ)</Text>
+                      <TextInput
+                        testID="meeting-modal-time-input"
+                        style={styles.input}
+                        value={modalTimeStr}
+                        onChangeText={setModalTimeStr}
+                        placeholder="14:00"
+                        placeholderTextColor={colors.textDim}
+                        autoCapitalize="none"
+                      />
+                    </View>
+                  </View>
+
+                  <View style={{ gap: 6 }}>
+                    <Text style={styles.fieldLabel}>Длительность</Text>
+                    <View style={styles.slotsRow}>
+                      {DURATION_PRESETS.map((preset) => {
+                        const active = modalDuration === preset.minutes;
+                        return (
+                          <Pressable
+                            key={preset.minutes}
+                            testID={`meeting-modal-duration-${preset.minutes}`}
+                            style={[styles.slotChip, active && styles.slotChipActive]}
+                            onPress={() => setModalDuration(preset.minutes)}
+                          >
+                            <Text
+                              style={[
+                                styles.slotChipText,
+                                active && { color: "#fff", fontWeight: "700" },
+                              ]}
+                            >
+                              {preset.label}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  </View>
+                </>
+              )}
+
+              {/* Searchable Participants picker */}
+              <View style={{ gap: 6 }}>
+                <View style={styles.sectionHeaderInline}>
+                  <Text style={styles.fieldLabel}>
+                    Участники ({selectedParticipantIds.length})
+                  </Text>
+                  {createMode === "now" && selectedParticipantIds.length > 0 && (
+                    <Text style={{ color: colors.successText, fontSize: 11, fontWeight: "600" }}>
+                      Позвоним при запуске
+                    </Text>
+                  )}
+                </View>
+                <TextInput
+                  testID="meeting-modal-participants-search"
+                  style={styles.input}
+                  value={participantSearch}
+                  onChangeText={setParticipantSearch}
+                  placeholder="Поиск сотрудников..."
+                  placeholderTextColor={colors.textDim}
+                />
+                {selectedParticipantIds.length > 0 && (
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    contentContainerStyle={{ gap: 6 }}
+                  >
+                    {selectedParticipantIds.map((uid) => {
+                      const u = availableUsers.find((item) => item.id === uid);
+                      if (!u) return null;
+                      return (
+                        <Pressable
+                          key={uid}
+                          onPress={() => toggleParticipant(uid)}
+                          style={styles.selectedParticipantChip}
+                        >
+                          <Text style={styles.selectedParticipantChipText} numberOfLines={1}>
+                            {u.displayName}
+                          </Text>
+                          <Ionicons name="close" size={13} color={colors.primary} />
+                        </Pressable>
+                      );
+                    })}
+                  </ScrollView>
+                )}
+                <View style={styles.participantsListBox}>
+                  {filteredParticipants.length === 0 ? (
+                    <Text style={{ color: colors.textMuted, fontSize: 12, padding: 10 }}>
+                      Сотрудники не найдены
+                    </Text>
+                  ) : (
+                    <ScrollView nestedScrollEnabled style={{ maxHeight: 164 }}>
+                      {filteredParticipants.slice(0, 30).map((u) => {
+                        const selected = selectedParticipantIds.includes(u.id);
+                        return (
+                          <Pressable
+                            key={u.id}
+                            onPress={() => toggleParticipant(u.id)}
+                            style={({ pressed }) => [
+                              styles.participantPickerRow,
+                              selected && styles.participantPickerRowSelected,
+                              pressed && { opacity: 0.72 },
+                            ]}
+                          >
+                            <MobileUserAvatar
+                              serverUrl={serverUrl}
+                              displayName={u.displayName}
+                              avatarUrl={u.avatarUrl}
+                              size={30}
+                              fontSize={11}
+                            />
+                            <View style={{ flex: 1, minWidth: 0 }}>
+                              <Text style={styles.participantPickerName} numberOfLines={1}>
+                                {u.displayName}
+                              </Text>
+                              {u.email ? (
+                                <Text style={styles.participantPickerEmail} numberOfLines={1}>
+                                  {u.email}
+                                </Text>
+                              ) : null}
+                            </View>
+                            <Ionicons
+                              name={selected ? "checkmark-circle" : "ellipse-outline"}
+                              size={20}
+                              color={selected ? colors.primary : colors.textDim}
+                            />
+                          </Pressable>
+                        );
+                      })}
+                    </ScrollView>
+                  )}
+                </View>
+              </View>
+
+              {/* Collapsible Дополнительные настройки accordion */}
+              <View style={styles.advancedAccordion}>
+                <Pressable
+                  testID="meeting-modal-advanced-toggle"
+                  onPress={() => setAdvancedOpen((prev) => !prev)}
+                  style={({ pressed }) => [
+                    styles.advancedHeaderBtn,
+                    pressed && { opacity: 0.75 },
+                  ]}
+                >
+                  <View style={{ flex: 1, gap: 5 }}>
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                      <Ionicons name="options-outline" size={15} color={colors.primary} />
+                      <Text style={styles.advancedHeaderTitle}>Дополнительные настройки</Text>
+                    </View>
+                    {advancedSummaryChips.length > 0 && (
+                      <View style={styles.slotsRow}>
+                        {advancedSummaryChips.map((chip) => (
+                          <View key={chip} style={styles.summaryChip}>
+                            <Text style={styles.summaryChipText}>{chip}</Text>
+                          </View>
+                        ))}
+                      </View>
+                    )}
+                  </View>
+                  <Ionicons
+                    name={advancedOpen ? "chevron-up" : "chevron-down"}
+                    size={18}
+                    color={colors.textMuted}
+                  />
+                </Pressable>
+
+                {advancedOpen && (
+                  <View style={styles.advancedBody}>
+                    <View style={{ gap: 6 }}>
+                      <Text style={styles.fieldLabel}>Описание / повестка</Text>
+                      <TextInput
+                        testID="meeting-modal-description-input"
+                        style={[styles.input, { minHeight: 62, textAlignVertical: "top" }]}
+                        multiline
+                        value={modalDescription}
+                        onChangeText={setModalDescription}
+                        placeholder="Темы, ссылки или заметки к встрече"
+                        placeholderTextColor={colors.textDim}
+                        maxLength={2000}
+                      />
+                    </View>
+
+                    {createMode === "scheduled" && (
+                      <View style={{ gap: 6 }}>
+                        <Text style={styles.fieldLabel}>Повторение</Text>
+                        <View style={styles.slotsRow}>
+                          {RECURRENCE_OPTIONS.map((opt) => {
+                            const active = recurrenceFreq === opt.value;
+                            return (
+                              <Pressable
+                                key={opt.value}
+                                style={[styles.slotChip, active && styles.slotChipActive]}
+                                onPress={() => setRecurrenceFreq(opt.value)}
+                              >
+                                <Text
+                                  style={[
+                                    styles.slotChipText,
+                                    active && { color: "#fff", fontWeight: "700" },
+                                  ]}
+                                >
+                                  {opt.label}
+                                </Text>
+                              </Pressable>
+                            );
+                          })}
+                        </View>
+                      </View>
+                    )}
+
+                    {/* Безопасность */}
+                    <View style={styles.advancedSubCard}>
+                      <Text style={styles.advancedSubTitle}>Безопасность</Text>
+                      <View style={styles.switchRow}>
+                        <Text style={styles.switchLabel}>Разрешить внешних гостей</Text>
+                        <Switch
+                          value={allowExternalGuests}
+                          onValueChange={(next) => {
+                            setAllowExternalGuests(next);
+                            if (!next) setLobbyEnabled(false);
+                          }}
+                        />
+                      </View>
+                      <View style={styles.switchRow}>
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.switchLabel}>Комната ожидания (лобби)</Text>
+                          {!allowExternalGuests && (
+                            <Text style={{ color: colors.textDim, fontSize: 11 }}>
+                              Доступно только при включённых гостях
+                            </Text>
+                          )}
+                        </View>
+                        <Switch
+                          value={allowExternalGuests ? lobbyEnabled : false}
+                          disabled={!allowExternalGuests}
+                          onValueChange={setLobbyEnabled}
+                        />
+                      </View>
+                      {selectedParticipantIds.length > 0 && (
+                        <View style={{ gap: 6, marginTop: 2 }}>
+                          <Text style={styles.fieldLabel}>Со-модераторы встречи</Text>
+                          <View style={styles.slotsRow}>
+                            {selectedParticipantIds.map((uid) => {
+                              const u = availableUsers.find((item) => item.id === uid);
+                              if (!u) return null;
+                              const isMod = moderatorUserIds.includes(uid);
+                              return (
+                                <Pressable
+                                  key={uid}
+                                  style={[styles.slotChip, isMod && styles.slotChipActive]}
+                                  onPress={() => toggleModerator(uid)}
+                                >
+                                  <Text
+                                    style={[
+                                      styles.slotChipText,
+                                      isMod && { color: "#fff", fontWeight: "700" },
+                                    ]}
+                                  >
+                                    {isMod ? "★ " : ""}
+                                    {u.displayName}
+                                  </Text>
+                                </Pressable>
+                              );
+                            })}
+                          </View>
+                        </View>
+                      )}
+                    </View>
+
+                    {/* Запись и доступ */}
+                    <View style={styles.advancedSubCard}>
+                      <Text style={styles.advancedSubTitle}>Запись и доступ</Text>
+                      <View style={{ gap: 6 }}>
+                        <Text style={styles.fieldLabel}>Формат записи</Text>
+                        <View style={styles.slotsRow}>
+                          <Pressable
+                            style={[
+                              styles.slotChip,
+                              modalRecordingMode === "audio_video" && styles.slotChipActive,
+                            ]}
+                            onPress={() => setModalRecordingMode("audio_video")}
+                          >
+                            <Text
+                              style={[
+                                styles.slotChipText,
+                                modalRecordingMode === "audio_video" && {
+                                  color: "#fff",
+                                  fontWeight: "700",
+                                },
+                              ]}
+                            >
+                              Видео + звук
+                            </Text>
+                          </Pressable>
+                          <Pressable
+                            style={[
+                              styles.slotChip,
+                              modalRecordingMode === "audio_only" && styles.slotChipActive,
+                            ]}
+                            onPress={() => setModalRecordingMode("audio_only")}
+                          >
+                            <Text
+                              style={[
+                                styles.slotChipText,
+                                modalRecordingMode === "audio_only" && {
+                                  color: "#fff",
+                                  fontWeight: "700",
+                                },
+                              ]}
+                            >
+                              Только аудио
+                            </Text>
+                          </Pressable>
+                        </View>
+                      </View>
+
+                      {modalRecordingMode === "audio_video" && (
+                        <View style={{ gap: 6 }}>
+                          <Text style={styles.fieldLabel}>Раскладка видеозаписи</Text>
+                          <View style={styles.slotsRow}>
+                            <Pressable
+                              style={[
+                                styles.slotChip,
+                                modalRecordingLayout === "smart" && styles.slotChipActive,
+                              ]}
+                              onPress={() => setModalRecordingLayout("smart")}
+                            >
+                              <Text
+                                style={[
+                                  styles.slotChipText,
+                                  modalRecordingLayout === "smart" && {
+                                    color: "#fff",
+                                    fontWeight: "700",
+                                  },
+                                ]}
+                              >
+                                Сетка + экран
+                              </Text>
+                            </Pressable>
+                            <Pressable
+                              style={[
+                                styles.slotChip,
+                                modalRecordingLayout === "speaker" && styles.slotChipActive,
+                              ]}
+                              onPress={() => setModalRecordingLayout("speaker")}
+                            >
+                              <Text
+                                style={[
+                                  styles.slotChipText,
+                                  modalRecordingLayout === "speaker" && {
+                                    color: "#fff",
+                                    fontWeight: "700",
+                                  },
+                                ]}
+                              >
+                                Активный докладчик
+                              </Text>
+                            </Pressable>
+                          </View>
+                        </View>
+                      )}
+
+                      <View style={{ gap: 6 }}>
+                        <Text style={styles.fieldLabel}>Доступ к записи</Text>
+                        <View style={styles.slotsRow}>
+                          {ACCESS_POLICY_OPTIONS.map((opt) => {
+                            const active = modalRecordingAccess === opt.value;
+                            return (
+                              <Pressable
+                                key={`rec-${opt.value}`}
+                                style={[styles.slotChip, active && styles.slotChipActive]}
+                                onPress={() => setModalRecordingAccess(opt.value)}
+                              >
+                                <Text
+                                  style={[
+                                    styles.slotChipText,
+                                    active && { color: "#fff", fontWeight: "700" },
+                                  ]}
+                                >
+                                  {opt.label}
+                                </Text>
+                              </Pressable>
+                            );
+                          })}
+                        </View>
+                        {modalRecordingAccess === "selected_users" && availableUsers.length > 0 && (
+                          <View style={styles.slotsRow}>
+                            {availableUsers.slice(0, 20).map((u) => {
+                              const picked = modalRecordingAccessUserIds.includes(u.id);
+                              return (
+                                <Pressable
+                                  key={`rec-u-${u.id}`}
+                                  style={[styles.slotChip, picked && styles.slotChipActive]}
+                                  onPress={() => toggleAccessUserId("recording", u.id)}
+                                >
+                                  <Text
+                                    style={[
+                                      styles.slotChipText,
+                                      picked && { color: "#fff", fontWeight: "700" },
+                                    ]}
+                                  >
+                                    {u.displayName}
+                                  </Text>
+                                </Pressable>
+                              );
+                            })}
+                          </View>
+                        )}
+                      </View>
+
+                      <View style={{ gap: 6 }}>
+                        <Text style={styles.fieldLabel}>Доступ к транскрибации</Text>
+                        <View style={styles.slotsRow}>
+                          {ACCESS_POLICY_OPTIONS.map((opt) => {
+                            const active = modalTranscriptAccess === opt.value;
+                            return (
+                              <Pressable
+                                key={`tr-${opt.value}`}
+                                style={[styles.slotChip, active && styles.slotChipActive]}
+                                onPress={() => setModalTranscriptAccess(opt.value)}
+                              >
+                                <Text
+                                  style={[
+                                    styles.slotChipText,
+                                    active && { color: "#fff", fontWeight: "700" },
+                                  ]}
+                                >
+                                  {opt.label}
+                                </Text>
+                              </Pressable>
+                            );
+                          })}
+                        </View>
+                        {modalTranscriptAccess === "selected_users" && availableUsers.length > 0 && (
+                          <View style={styles.slotsRow}>
+                            {availableUsers.slice(0, 20).map((u) => {
+                              const picked = modalTranscriptAccessUserIds.includes(u.id);
+                              return (
+                                <Pressable
+                                  key={`tr-u-${u.id}`}
+                                  style={[styles.slotChip, picked && styles.slotChipActive]}
+                                  onPress={() => toggleAccessUserId("transcript", u.id)}
+                                >
+                                  <Text
+                                    style={[
+                                      styles.slotChipText,
+                                      picked && { color: "#fff", fontWeight: "700" },
+                                    ]}
+                                  >
+                                    {u.displayName}
+                                  </Text>
+                                </Pressable>
+                              );
+                            })}
+                          </View>
+                        )}
+                      </View>
+                    </View>
+
+                    {/* Сессионные залы */}
+                    <View style={styles.advancedSubCard}>
+                      <View style={styles.switchRow}>
+                        <Text style={styles.switchLabel}>Сессионные залы</Text>
+                        <Switch
+                          value={modalBreakoutRoomsEnabled}
+                          onValueChange={setModalBreakoutRoomsEnabled}
+                        />
+                      </View>
+                    </View>
+                  </View>
+                )}
+              </View>
+
+              {modalError && <Text style={styles.errorText}>{modalError}</Text>}
+
+              <Pressable
+                testID="meeting-modal-submit-btn"
+                style={({ pressed }) => [
+                  styles.instantBtn,
+                  { marginTop: 4 },
+                  creatingScheduled && { opacity: 0.6 },
+                  pressed && { opacity: 0.75 },
+                ]}
+                disabled={creatingScheduled}
+                onPress={() => void handleCreateFromModal()}
+              >
+                {creatingScheduled ? (
+                  <ActivityIndicator color="#fff" size="small" />
+                ) : (
+                  <>
+                    <Ionicons
+                      name={createMode === "now" ? "videocam" : "calendar-outline"}
+                      size={16}
+                      color="#fff"
+                    />
+                    <Text style={styles.instantBtnText}>Создать встречу</Text>
+                  </>
+                )}
+              </Pressable>
+            </ScrollView>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
 
       <Modal
         visible={aiModalOpen}
@@ -1056,4 +1996,108 @@ const createStyles = (colors: ThemePalette) =>
     },
     turnText: { color: colors.text, fontSize: 12, lineHeight: 16 },
     turnChanges: { color: colors.textMuted, fontSize: 10 },
+    segmentedRow: {
+      flexDirection: "row",
+      backgroundColor: colors.bg,
+      borderRadius: 10,
+      padding: 3,
+      borderWidth: 1,
+      borderColor: colors.surfaceBorder,
+      gap: 4,
+    },
+    segmentedBtn: {
+      flex: 1,
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "center",
+      gap: 6,
+      paddingVertical: 8,
+      borderRadius: 8,
+    },
+    segmentedBtnActive: {
+      backgroundColor: colors.primary,
+    },
+    segmentedText: { color: colors.textMuted, fontSize: 12.5, fontWeight: "600" },
+    segmentedTextActive: { color: "#fff", fontWeight: "700" },
+    sectionHeaderInline: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+    },
+    selectedParticipantChip: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 4,
+      backgroundColor: colors.primarySurface,
+      borderRadius: 999,
+      paddingHorizontal: 10,
+      paddingVertical: 5,
+    },
+    selectedParticipantChipText: { color: colors.primary, fontSize: 11.5, fontWeight: "600", maxWidth: 140 },
+    participantsListBox: {
+      backgroundColor: colors.bg,
+      borderRadius: 12,
+      borderWidth: 1,
+      borderColor: colors.surfaceBorder,
+      overflow: "hidden",
+    },
+    participantPickerRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 10,
+      paddingHorizontal: 10,
+      paddingVertical: 8,
+      borderBottomWidth: 1,
+      borderBottomColor: colors.rowSeparator,
+    },
+    participantPickerRowSelected: {
+      backgroundColor: colors.primarySurface,
+    },
+    participantPickerName: { color: colors.text, fontSize: 13, fontWeight: "600" },
+    participantPickerEmail: { color: colors.textMuted, fontSize: 11 },
+    advancedAccordion: {
+      backgroundColor: colors.bg,
+      borderRadius: 12,
+      borderWidth: 1,
+      borderColor: colors.surfaceBorder,
+      overflow: "hidden",
+    },
+    advancedHeaderBtn: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 10,
+      paddingHorizontal: 12,
+      paddingVertical: 10,
+    },
+    advancedHeaderTitle: { color: colors.text, fontSize: 13, fontWeight: "700" },
+    summaryChip: {
+      backgroundColor: colors.primarySurface,
+      borderRadius: 999,
+      paddingHorizontal: 8,
+      paddingVertical: 3,
+    },
+    summaryChipText: { color: colors.primary, fontSize: 10.5, fontWeight: "600" },
+    advancedBody: {
+      padding: 12,
+      paddingTop: 4,
+      gap: 10,
+      borderTopWidth: 1,
+      borderTopColor: colors.surfaceBorder,
+    },
+    advancedSubCard: {
+      backgroundColor: colors.surface,
+      borderRadius: 10,
+      borderWidth: 1,
+      borderColor: colors.surfaceBorder,
+      padding: 10,
+      gap: 8,
+    },
+    advancedSubTitle: { color: colors.text, fontSize: 12.5, fontWeight: "700" },
+    switchRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      gap: 10,
+    },
+    switchLabel: { color: colors.text, fontSize: 12.5, fontWeight: "500", flex: 1 },
   });

@@ -13,7 +13,6 @@ import type {
   PublicUser,
 } from "@lsm/shared";
 import {
-  BookUser,
   Calendar,
   CalendarPlus,
   Command,
@@ -21,11 +20,11 @@ import {
   Hash,
   Mail,
   Megaphone,
-  MessageSquare,
   MessageSquarePlus,
+  MessagesSquare,
   Moon,
   Search,
-  Shield,
+  ShieldCheck,
   Sparkles,
   Sun,
   UserPlus,
@@ -596,7 +595,7 @@ export function CommandPalette({
           subtitle: "Личные диалоги, группы и каналы",
           keywords: ["chats", "messages", "messenger", "чаты", "сообщения", "мессенджер"],
           shortcut: ["1"],
-          icon: <MessageSquare className="h-4 w-4 text-sky-400" />,
+          icon: <MessagesSquare className="h-4 w-4 text-sky-400" />,
         },
         {
           tab: "contacts",
@@ -604,7 +603,7 @@ export function CommandPalette({
           subtitle: "Адресная книга сотрудников и теги отделов",
           keywords: ["contacts", "people", "directory", "users", "контакты", "люди", "сотрудники"],
           shortcut: ["2"],
-          icon: <BookUser className="h-4 w-4 text-emerald-400" />,
+          icon: <Users className="h-4 w-4 text-emerald-400" />,
           hidden: isExternalUser,
         },
         {
@@ -640,7 +639,7 @@ export function CommandPalette({
           subtitle: "Пользователи, квоты, аудит, вебхуки и ИИ-агент",
           keywords: ["admin", "settings", "audit", "админ", "администрирование", "настройки"],
           shortcut: ["6"],
-          icon: <Shield className="h-4 w-4 text-violet-400" />,
+          icon: <ShieldCheck className="h-4 w-4 text-violet-400" />,
           hidden: !isAdmin,
         },
       ];

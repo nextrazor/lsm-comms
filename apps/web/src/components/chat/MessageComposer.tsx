@@ -1,5 +1,7 @@
 import {
   forwardRef,
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useImperativeHandle,
@@ -36,7 +38,9 @@ import type {
 } from "@lsm/shared";
 import { loadChatDraft, saveChatDraft } from "../../lib/chatDrafts";
 import { acquireSharedSocket } from "../../lib/sharedSocket";
-import { EmojiStickerGifPicker } from "../EmojiStickerGifPicker";
+const EmojiStickerGifPicker = lazy(() =>
+  import("../EmojiStickerGifPicker").then((m) => ({ default: m.EmojiStickerGifPicker })),
+);
 import { SelectionFormatBar, useRichTextareaFormatting } from "./TextFormattingMenu";
 import { formatMessagePreview } from "./chatUtils";
 
@@ -856,23 +860,25 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
             ref={mediaPickerWrapRef}
             className="absolute bottom-full left-3 z-30 mb-2 max-w-[calc(100%-1.5rem)]"
           >
-            <EmojiStickerGifPicker
-              open={mediaPickerOpen}
-              onClose={() => setMediaPickerOpen(false)}
-              token={token}
-              isEmployee={isEmployee}
-              onSelectEmoji={handleSelectEmoji}
-              onSelectSticker={async (item) => {
-                const ok = await onSelectMediaItem("sticker", item);
-                if (ok) setMediaPickerOpen(false);
-              }}
-              onSelectGif={async (item) => {
-                const ok = await onSelectMediaItem("gif", item);
-                if (ok) setMediaPickerOpen(false);
-              }}
-              loadMediaLibrary={loadMediaLibrary}
-              onUploadMedia={onUploadMediaLibraryItem}
-            />
+            <Suspense fallback={null}>
+              <EmojiStickerGifPicker
+                open={mediaPickerOpen}
+                onClose={() => setMediaPickerOpen(false)}
+                token={token}
+                isEmployee={isEmployee}
+                onSelectEmoji={handleSelectEmoji}
+                onSelectSticker={async (item) => {
+                  const ok = await onSelectMediaItem("sticker", item);
+                  if (ok) setMediaPickerOpen(false);
+                }}
+                onSelectGif={async (item) => {
+                  const ok = await onSelectMediaItem("gif", item);
+                  if (ok) setMediaPickerOpen(false);
+                }}
+                loadMediaLibrary={loadMediaLibrary}
+                onUploadMedia={onUploadMediaLibraryItem}
+              />
+            </Suspense>
           </div>
         )}
 

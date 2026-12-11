@@ -222,6 +222,7 @@ export function PostDiscussionDrawer({
                 deletedAt: payload.deletedAt,
                 attachments: [],
                 linkPreviews: [],
+                poll: null,
               }
             : prev,
         );
@@ -247,6 +248,21 @@ export function PostDiscussionDrawer({
     const onMessageBulkDeleted: ServerToClientEvents["message:bulk_deleted"] = (payload) => {
       if (!active || payload.conversationId !== conversationId) return;
       const idSet = new Set(payload.messageIds);
+      if (idSet.has(threadRootId)) {
+        setRootPost((prev) =>
+          prev
+            ? {
+                ...prev,
+                content: "",
+                deletedAt: payload.deletedAt,
+                attachments: [],
+                linkPreviews: [],
+                poll: null,
+              }
+            : prev,
+        );
+      }
+      if (payload.threadRootId && payload.threadRootId !== threadRootId) return;
       setComments((prev) =>
         prev.map((m) =>
           idSet.has(m.id)

@@ -35,6 +35,7 @@ import {
   RoomEvent,
   Track,
   type Participant,
+  type RemoteAudioTrack,
   type RemoteParticipant,
   type RemoteTrack,
   type RemoteTrackPublication,
@@ -134,6 +135,13 @@ interface MeetingRoomScreenProps {
   onExpand: () => void;
   onLeave: () => void;
   onCallEndedRemotely?: (reasonMessage?: string) => void;
+  onShowToast?: (toast: {
+    title: string;
+    body?: string;
+    kind?: "info" | "success" | "warning" | "error";
+    actionLabel?: string;
+    onAction?: () => void;
+  }) => void;
 }
 
 function formatDuration(totalSec: number): string {
@@ -162,6 +170,104 @@ function CallDurationText({ startedAt, style }: { startedAt: number; style?: obj
 }
 
 const CONTROL_DATA_TOPIC = "lsm.room.control";
+const MOBILE_AUDIO_VOL_MIN = 10;
+const MOBILE_AUDIO_VOL_MAX = 150;
+const MOBILE_AUDIO_VOL_DEFAULT = 100;
+const MOBILE_SCREEN_AUDIO_VOL_MIN = 0;
+
+function clampMobileVolumePercent(
+  value: unknown,
+  fallback = MOBILE_AUDIO_VOL_DEFAULT,
+  min = MOBILE_AUDIO_VOL_MIN,
+): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.min(MOBILE_AUDIO_VOL_MAX, Math.max(min, Math.round(value)));
+}
+
+function MobileVolumeControl({
+  label,
+  hint,
+  value,
+  min = MOBILE_AUDIO_VOL_MIN,
+  accentColor,
+  disabled = false,
+  onChange,
+  colors,
+  styles,
+}: {
+  label: string;
+  hint?: string;
+  value: number;
+  min?: number;
+  accentColor: string;
+  disabled?: boolean;
+  onChange: (next: number) => void;
+  colors: ReturnType<typeof useAppTheme>["colors"];
+  styles: ReturnType<typeof createStyles>;
+}) {
+  const safeVal = clampMobileVolumePercent(value, MOBILE_AUDIO_VOL_DEFAULT, min);
+  const fillPct = Math.max(
+    0,
+    Math.min(100, ((safeVal - min) / (MOBILE_AUDIO_VOL_MAX - min)) * 100),
+  );
+  return (
+    <View style={styles.volumeRowBox}>
+      <View style={styles.volumeRowHeader}>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text style={styles.volumeRowLabel} numberOfLines={1}>
+            {label}
+          </Text>
+          {hint ? (
+            <Text style={styles.volumeRowHint} numberOfLines={1}>
+              {hint}
+            </Text>
+          ) : null}
+        </View>
+        <Pressable
+          disabled={disabled}
+          onPress={() => onChange(MOBILE_AUDIO_VOL_DEFAULT)}
+          style={[styles.volumePctBadge, { borderColor: accentColor }]}
+        >
+          <Text style={[styles.volumePctText, { color: accentColor }]}>{safeVal}%</Text>
+        </Pressable>
+      </View>
+      <View style={styles.volumeStepperRow}>
+        <Pressable
+          disabled={disabled || safeVal <= min}
+          onPress={() => onChange(clampMobileVolumePercent(safeVal - 10, MOBILE_AUDIO_VOL_DEFAULT, min))}
+          style={({ pressed }) => [
+            styles.volumeStepBtn,
+            (disabled || safeVal <= min) && { opacity: 0.4 },
+            pressed && { opacity: 0.72 },
+          ]}
+          accessibilityLabel={`Уменьшить ${label}`}
+        >
+          <Ionicons name="remove" size={14} color={colors.text} />
+        </Pressable>
+        <View style={styles.volumeTrackBg}>
+          <View
+            style={[
+              styles.volumeTrackFill,
+              { width: `${fillPct}%`, backgroundColor: accentColor },
+            ]}
+          />
+        </View>
+        <Pressable
+          disabled={disabled || safeVal >= MOBILE_AUDIO_VOL_MAX}
+          onPress={() => onChange(clampMobileVolumePercent(safeVal + 10, MOBILE_AUDIO_VOL_DEFAULT, min))}
+          style={({ pressed }) => [
+            styles.volumeStepBtn,
+            (disabled || safeVal >= MOBILE_AUDIO_VOL_MAX) && { opacity: 0.4 },
+            pressed && { opacity: 0.72 },
+          ]}
+          accessibilityLabel={`Увеличить ${label}`}
+        >
+          <Ionicons name="add" size={14} color={colors.text} />
+        </Pressable>
+      </View>
+    </View>
+  );
+}
 
 function encodeUtf8(str: string): Uint8Array<ArrayBuffer> {
   if (typeof TextEncoder !== "undefined") {
@@ -405,13 +511,16 @@ function RoomContent({
   onDismissPendingBreakoutInvite,
   incomingHelpAlert = null,
   onDismissHelpAlert,
+  onResolveHelpAlert,
   onSwitchBreakoutRoom,
   onRequestBreakoutHelp,
   onOpenBreakouts,
   onReceiveBreakoutChat,
   sendBreakoutChatRef,
   breakoutChatUnread = 0,
+  mainChatUnread = 0,
   myDisplayName,
+  onShowToast,
   hasActiveAgent,
   hasActiveVoiceAgent,
   agentVoiceMuted,
@@ -481,13 +590,22 @@ function RoomContent({
   onDismissPendingBreakoutInvite?: () => void;
   incomingHelpAlert?: BreakoutHelpRequestDTO | null;
   onDismissHelpAlert?: (requestId: string) => void;
+  onResolveHelpAlert?: (requestId: string) => void;
   onSwitchBreakoutRoom?: (targetRoomId: string | null, targetRoomName?: string) => void;
   onRequestBreakoutHelp?: () => void;
   onOpenBreakouts?: () => void;
   onReceiveBreakoutChat?: (msg: BreakoutRoomChatMessage) => void;
   sendBreakoutChatRef?: { current: ((text: string) => Promise<void>) | null };
   breakoutChatUnread?: number;
+  mainChatUnread?: number;
   myDisplayName?: string;
+  onShowToast?: (toast: {
+    title: string;
+    body?: string;
+    kind?: "info" | "success" | "warning" | "error";
+    actionLabel?: string;
+    onAction?: () => void;
+  }) => void;
   hasActiveAgent: boolean;
   hasActiveVoiceAgent: boolean;
   agentVoiceMuted: boolean;
@@ -533,7 +651,7 @@ function RoomContent({
         if (!bundle.micPub || (!t.publication.isMuted && bundle.micPub.publication.isMuted)) {
           bundle.micPub = t;
         }
-      } else if (t.source === Track.Source.ScreenShare) {
+      } else if (t.source === Track.Source.ScreenShare && t.publication.kind === Track.Kind.Video) {
         if (
           !bundle.screenPub ||
           (!t.publication.isMuted && bundle.screenPub.publication.isMuted)
@@ -553,6 +671,19 @@ function RoomContent({
   const [noiseApplying, setNoiseApplying] = useState(false);
   const [videoApplying, setVideoApplying] = useState(false);
   const [reconnecting, setReconnecting] = useState(false);
+  const [selfMicVolumePercent, setSelfMicVolumePercent] = useState(MOBILE_AUDIO_VOL_DEFAULT);
+  const selfMicVolumeRef = useRef(selfMicVolumePercent);
+  selfMicVolumeRef.current = selfMicVolumePercent;
+  const [localParticipantVolumes, setLocalParticipantVolumes] = useState<Record<string, number>>(
+    {},
+  );
+  const [localScreenShareVolumes, setLocalScreenShareVolumes] = useState<Record<string, number>>(
+    {},
+  );
+  const [remoteMicVolumes, setRemoteMicVolumes] = useState<
+    Record<string, { volumePercent: number; appliedLocally: boolean }>
+  >({});
+  const [adminAllMicVolume, setAdminAllMicVolume] = useState(MOBILE_AUDIO_VOL_DEFAULT);
   const { height: windowHeight, width: windowWidth } = useWindowDimensions();
 
   const desiredMicRef = useRef(initialAudio);
@@ -710,8 +841,21 @@ function RoomContent({
           senderName?: string;
           text?: string;
           sentAt?: string;
+          volumePercent?: number;
+          appliedLocally?: boolean;
         };
         if (
+          parsed.type === "mic_volume" &&
+          typeof parsed.volumePercent === "number" &&
+          participant?.identity
+        ) {
+          const nextVol = clampMobileVolumePercent(parsed.volumePercent);
+          const appliedLocally = parsed.appliedLocally !== false;
+          setRemoteMicVolumes((prev) => ({
+            ...prev,
+            [participant.identity]: { volumePercent: nextVol, appliedLocally },
+          }));
+        } else if (
           parsed.type === "breakout_chat" &&
           typeof parsed.id === "string" &&
           typeof parsed.text === "string" &&
@@ -737,6 +881,80 @@ function RoomContent({
     };
   }, [room, onReceiveBreakoutChat]);
 
+  // Синхронизируем громкость своего микрофона по DataChannel (для Mobile используем согласованный receiver-gain)
+  useEffect(() => {
+    const broadcastMicVolume = () => {
+      const encoded = encodeUtf8(
+        JSON.stringify({
+          type: "mic_volume",
+          volumePercent: selfMicVolumeRef.current,
+          appliedLocally: false,
+        }),
+      );
+      void localParticipant
+        .publishData(encoded, { reliable: true, topic: CONTROL_DATA_TOPIC })
+        .catch(() => {});
+    };
+    broadcastMicVolume();
+    room.on(RoomEvent.ParticipantConnected, broadcastMicVolume);
+    room.on(RoomEvent.Connected, broadcastMicVolume);
+    room.on(RoomEvent.Reconnected, broadcastMicVolume);
+    return () => {
+      room.off(RoomEvent.ParticipantConnected, broadcastMicVolume);
+      room.off(RoomEvent.Connected, broadcastMicVolume);
+      room.off(RoomEvent.Reconnected, broadcastMicVolume);
+    };
+  }, [localParticipant, room, selfMicVolumePercent]);
+
+  // Применяем локальную громкость собеседников (10-150%) на нативных RemoteAudioTrack
+  useEffect(() => {
+    const syncRemoteVolumes = () => {
+      for (const remote of room.remoteParticipants.values()) {
+        const localPct = clampMobileVolumePercent(
+          localParticipantVolumes[remote.identity],
+          MOBILE_AUDIO_VOL_DEFAULT,
+        );
+        const remoteMic = remoteMicVolumes[remote.identity];
+        let gain = localPct / 100;
+        if (remoteMic && remoteMic.appliedLocally === false) {
+          gain *= clampMobileVolumePercent(remoteMic.volumePercent) / 100;
+        }
+        const safeGain = Math.min(2.25, Math.max(0.05, Number(gain.toFixed(4))));
+        const screenVolPct = clampMobileVolumePercent(
+          localScreenShareVolumes[remote.identity],
+          MOBILE_AUDIO_VOL_DEFAULT,
+          MOBILE_SCREEN_AUDIO_VOL_MIN,
+        );
+        const screenGain = Number((screenVolPct / 100).toFixed(4));
+        for (const pub of remote.audioTrackPublications.values()) {
+          const track = pub.track as RemoteAudioTrack | undefined;
+          if (track && typeof track.setVolume === "function") {
+            try {
+              track.setVolume(
+                pub.source === Track.Source.ScreenShareAudio ? screenGain : safeGain,
+              );
+            } catch {
+              // ignore platform track errors
+            }
+          }
+        }
+      }
+    };
+    syncRemoteVolumes();
+    room.on(RoomEvent.TrackSubscribed, syncRemoteVolumes);
+    room.on(RoomEvent.TrackUnmuted, syncRemoteVolumes);
+    room.on(RoomEvent.ParticipantConnected, syncRemoteVolumes);
+    room.on(RoomEvent.Connected, syncRemoteVolumes);
+    room.on(RoomEvent.Reconnected, syncRemoteVolumes);
+    return () => {
+      room.off(RoomEvent.TrackSubscribed, syncRemoteVolumes);
+      room.off(RoomEvent.TrackUnmuted, syncRemoteVolumes);
+      room.off(RoomEvent.ParticipantConnected, syncRemoteVolumes);
+      room.off(RoomEvent.Connected, syncRemoteVolumes);
+      room.off(RoomEvent.Reconnected, syncRemoteVolumes);
+    };
+  }, [room, localParticipantVolumes, localScreenShareVolumes, remoteMicVolumes]);
+
   useEffect(() => {
     if (!socket) return;
     let noticeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -751,38 +969,101 @@ function RoomContent({
 
     const onModerated = (ev: {
       meetingId: string;
-      action: "mute_participant" | "mute_video" | "mute_all" | "kick_participant" | "role_changed";
+      action:
+        | "mute_participant"
+        | "mute_video"
+        | "mute_all"
+        | "kick_participant"
+        | "role_changed"
+        | "set_participant_mic_volume"
+        | "set_all_mic_volume";
       actorName: string;
+      actorIdentity?: string | null;
       targetIdentity?: string | null;
       targetUserId?: string | null;
       newRole?: MeetingParticipantRole | null;
+      volumePercent?: number | null;
+      excludeIdentities?: string[];
     }) => {
       if (ev.meetingId !== meetingId) return;
       const myIdentity = localParticipant.identity;
       const targetsMeByIdentity = Boolean(ev.targetIdentity && ev.targetIdentity === myIdentity);
       const targetsMeByUser = Boolean(ev.targetUserId && ev.targetUserId === currentUserId);
 
-      if (ev.action === "mute_video" && targetsMeByIdentity) {
+      if (ev.action === "set_participant_mic_volume" && typeof ev.volumePercent === "number") {
+        const nextVol = clampMobileVolumePercent(ev.volumePercent);
+        if (targetsMeByIdentity || targetsMeByUser) {
+          setSelfMicVolumePercent(nextVol);
+          const msg = `Громкость вашего микрофона: ${nextVol}% (${ev.actorName})`;
+          showNotice(msg);
+          onShowToast?.({ title: "Модерация", body: msg, kind: "info" });
+        }
+        if (ev.targetIdentity) {
+          setRemoteMicVolumes((prev) => ({
+            ...prev,
+            [ev.targetIdentity!]: {
+              volumePercent: nextVol,
+              appliedLocally: prev[ev.targetIdentity!]?.appliedLocally ?? true,
+            },
+          }));
+        }
+      } else if (ev.action === "set_all_mic_volume" && typeof ev.volumePercent === "number") {
+        const nextVol = clampMobileVolumePercent(ev.volumePercent);
+        const excludedSet = new Set(ev.excludeIdentities ?? []);
+        const isActorSelf = Boolean(ev.actorIdentity && ev.actorIdentity === myIdentity);
+        const isSelfExcluded = isActorSelf || excludedSet.has(myIdentity);
+        if (!isSelfExcluded) {
+          setSelfMicVolumePercent(nextVol);
+          const msg = `Громкость микрофона всем: ${nextVol}% (${ev.actorName})`;
+          showNotice(msg);
+          onShowToast?.({ title: "Модерация", body: msg, kind: "info" });
+        }
+        setRemoteMicVolumes((prev) => {
+          const next = { ...prev };
+          for (const rp of room.remoteParticipants.values()) {
+            if (rp.identity.startsWith("agent:")) continue;
+            if ((ev.actorIdentity && rp.identity === ev.actorIdentity) || excludedSet.has(rp.identity)) {
+              continue;
+            }
+            next[rp.identity] = {
+              volumePercent: nextVol,
+              appliedLocally: prev[rp.identity]?.appliedLocally ?? true,
+            };
+          }
+          return next;
+        });
+      } else if (ev.action === "mute_video" && targetsMeByIdentity) {
         desiredCamRef.current = false;
         onDesiredVideoChange(false);
         void localParticipant.setCameraEnabled(false).catch(() => {});
-        showNotice(`Камера выключена (${ev.actorName})`);
+        const msg = `Камера выключена (${ev.actorName})`;
+        showNotice(msg);
+        onShowToast?.({ title: "Модерация", body: msg, kind: "warning" });
       } else if (ev.action === "mute_participant" && targetsMeByIdentity) {
         desiredMicRef.current = false;
         onDesiredAudioChange(false);
         void localParticipant.setMicrophoneEnabled(false).catch(() => {});
-        showNotice(`Микрофон выключен (${ev.actorName})`);
+        const msg = `Микрофон выключен (${ev.actorName})`;
+        showNotice(msg);
+        onShowToast?.({ title: "Модерация", body: msg, kind: "warning" });
       } else if (ev.action === "mute_all" && !isHost && !isMeetingModerator) {
         desiredMicRef.current = false;
         onDesiredAudioChange(false);
         void localParticipant.setMicrophoneEnabled(false).catch(() => {});
-        showNotice(`Микрофоны выключены (${ev.actorName})`);
+        const msg = `Микрофоны выключены (${ev.actorName})`;
+        showNotice(msg);
+        onShowToast?.({ title: "Модерация", body: msg, kind: "warning" });
       } else if (ev.action === "role_changed" && targetsMeByUser) {
-        showNotice(
+        const msg =
           ev.newRole === "moderator"
             ? `${ev.actorName} назначил(а) вас модератором`
-            : `${ev.actorName} снял(а) с вас роль модератора`,
-        );
+            : `${ev.actorName} снял(а) с вас роль модератора`;
+        showNotice(msg);
+        onShowToast?.({
+          title: ev.newRole === "moderator" ? "Назначены права" : "Права обновлены",
+          body: msg,
+          kind: "info",
+        });
       }
     };
 
@@ -800,6 +1081,7 @@ function RoomContent({
     isMeetingModerator,
     onDesiredAudioChange,
     onDesiredVideoChange,
+    onShowToast,
   ]);
 
   // Only run the 1.8s floor heartbeat and speaker tracking when an active_voice AI agent is in the room
@@ -1228,8 +1510,15 @@ function RoomContent({
 
   const handleModerateAction = useCallback(
     async (
-      action: "mute_participant" | "mute_video" | "mute_all" | "kick_participant",
+      action:
+        | "mute_participant"
+        | "mute_video"
+        | "mute_all"
+        | "kick_participant"
+        | "set_participant_mic_volume"
+        | "set_all_mic_volume",
       identity?: string,
+      volumePercent?: number,
     ) => {
       const busyKey = identity ? `${action}:${identity}` : action;
       if (moderationBusyKey) return;
@@ -1239,6 +1528,9 @@ function RoomContent({
         await mobileApi.moderateMeeting(serverUrl, token, meetingId, {
           action,
           ...(identity ? { identity } : {}),
+          ...(typeof volumePercent === "number"
+            ? { volumePercent: clampMobileVolumePercent(volumePercent) }
+            : {}),
         });
       } catch (err) {
         setModerationError(
@@ -1249,6 +1541,57 @@ function RoomContent({
       }
     },
     [meetingId, moderationBusyKey, serverUrl, token],
+  );
+
+  const handleSetLocalParticipantVolume = useCallback(
+    (identity: string, nextVolumePercent: number) => {
+      const clamped = clampMobileVolumePercent(nextVolumePercent);
+      setLocalParticipantVolumes((prev) => {
+        const next = { ...prev };
+        if (clamped === MOBILE_AUDIO_VOL_DEFAULT) {
+          delete next[identity];
+        } else {
+          next[identity] = clamped;
+        }
+        return next;
+      });
+    },
+    [],
+  );
+
+  const handleSetLocalScreenShareVolume = useCallback(
+    (identity: string, nextVolumePercent: number) => {
+      const clamped = clampMobileVolumePercent(
+        nextVolumePercent,
+        MOBILE_AUDIO_VOL_DEFAULT,
+        MOBILE_SCREEN_AUDIO_VOL_MIN,
+      );
+      setLocalScreenShareVolumes((prev) => {
+        const next = { ...prev };
+        if (clamped === MOBILE_AUDIO_VOL_DEFAULT) {
+          delete next[identity];
+        } else {
+          next[identity] = clamped;
+        }
+        return next;
+      });
+    },
+    [],
+  );
+
+  const handleModerateParticipantMicVolume = useCallback(
+    (identity: string, nextVolumePercent: number) => {
+      const clamped = clampMobileVolumePercent(nextVolumePercent);
+      setRemoteMicVolumes((prev) => ({
+        ...prev,
+        [identity]: {
+          volumePercent: clamped,
+          appliedLocally: prev[identity]?.appliedLocally ?? true,
+        },
+      }));
+      void handleModerateAction("set_participant_mic_volume", identity, clamped);
+    },
+    [handleModerateAction],
   );
 
   const handleToggleParticipantModerator = useCallback(
@@ -1462,15 +1805,18 @@ function RoomContent({
             />
           </Pressable>
           <Pressable
+            testID="call-chat-open-btn"
             hitSlop={8}
             style={({ pressed }) => [styles.headerChatBtn, pressed && { opacity: 0.72 }]}
             onPress={onOpenChat}
           >
             <Ionicons name="chatbubble-ellipses-outline" size={18} color={colors.text} />
             <Text style={styles.headerChatText}>Чат</Text>
-            {breakoutChatUnread > 0 && activeBreakoutRoomId !== null && (
+            {(mainChatUnread + (activeBreakoutRoomId !== null ? breakoutChatUnread : 0)) > 0 && (
               <View style={styles.ringingCountBadge}>
-                <Text style={styles.ringingCountText}>{breakoutChatUnread}</Text>
+                <Text style={styles.ringingCountText}>
+                  {mainChatUnread + (activeBreakoutRoomId !== null ? breakoutChatUnread : 0)}
+                </Text>
               </View>
             )}
           </Pressable>
@@ -1629,6 +1975,21 @@ function RoomContent({
               }
             >
               <Text style={styles.breakoutInviteGoText}>Войти</Text>
+            </Pressable>
+          )}
+          {onResolveHelpAlert && (
+            <Pressable
+              hitSlop={6}
+              style={({ pressed }) => [
+                styles.breakoutStripBtn,
+                { borderColor: colors.success, backgroundColor: colors.successSurface },
+                pressed && { opacity: 0.72 },
+              ]}
+              onPress={() => onResolveHelpAlert(incomingHelpAlert.id)}
+            >
+              <Text style={[styles.breakoutStripBtnText, { color: colors.successText }]}>
+                Решено
+              </Text>
             </Pressable>
           )}
           {onDismissHelpAlert && (
@@ -1913,6 +2274,16 @@ function RoomContent({
               </Text>
             </View>
 
+            <MobileVolumeControl
+              label="Громкость микрофона (для всех)"
+              hint="10–150% • Нажмите на % для сброса на 100%"
+              value={selfMicVolumePercent}
+              accentColor={selfMicVolumePercent > 100 ? colors.warning : colors.primary}
+              onChange={(next) => setSelfMicVolumePercent(next)}
+              colors={colors}
+              styles={styles}
+            />
+
             <Pressable
               onPress={() => void toggleSpeaker()}
               style={({ pressed }) => [
@@ -2119,6 +2490,40 @@ function RoomContent({
                   {moderationBusyKey === "mute_all" ? "Отключение..." : "Выключить звук всем"}
                 </Text>
               </Pressable>
+
+              {participants.filter((p) => !p.isLocal && !isAgentParticipant(p)).length >= 2 && (
+                <View style={{ marginTop: 10, gap: 6 }}>
+                  <MobileVolumeControl
+                    label="Микрофон всем участникам"
+                    hint="Меняет исходящую громкость у всех (10–150%)"
+                    value={adminAllMicVolume}
+                    accentColor={colors.warning}
+                    disabled={Boolean(moderationBusyKey)}
+                    onChange={(next) => setAdminAllMicVolume(next)}
+                    colors={colors}
+                    styles={styles}
+                  />
+                  <Pressable
+                    disabled={Boolean(moderationBusyKey)}
+                    style={({ pressed }) => [
+                      styles.muteAllBtn,
+                      { backgroundColor: colors.warning },
+                      pressed && { opacity: 0.78 },
+                      Boolean(moderationBusyKey) && { opacity: 0.5 },
+                    ]}
+                    onPress={() =>
+                      void handleModerateAction("set_all_mic_volume", undefined, adminAllMicVolume)
+                    }
+                  >
+                    <Ionicons name="volume-high-outline" size={16} color="#111" />
+                    <Text style={[styles.muteAllBtnText, { color: "#111" }]}>
+                      {moderationBusyKey === "set_all_mic_volume"
+                        ? "Применение..."
+                        : `Применить всем (${adminAllMicVolume}%)`}
+                    </Text>
+                  </Pressable>
+                </View>
+              )}
             </View>
           )}
 
@@ -2220,6 +2625,73 @@ function RoomContent({
                       </View>
                     </View>
                   </View>
+
+                  {p.isLocal ? (
+                    <MobileVolumeControl
+                      label="Мой микрофон (для всех)"
+                      value={selfMicVolumePercent}
+                      accentColor={selfMicVolumePercent > 100 ? colors.warning : colors.primary}
+                      onChange={(next) => setSelfMicVolumePercent(next)}
+                      colors={colors}
+                      styles={styles}
+                    />
+                  ) : (
+                    <View style={{ gap: 6 }}>
+                      <MobileVolumeControl
+                        label="Микрофон (для меня)"
+                        value={
+                          localParticipantVolumes[p.identity] ?? MOBILE_AUDIO_VOL_DEFAULT
+                        }
+                        accentColor={
+                          (localParticipantVolumes[p.identity] ?? MOBILE_AUDIO_VOL_DEFAULT) > 100
+                            ? colors.warning
+                            : colors.primary
+                        }
+                        onChange={(next) => handleSetLocalParticipantVolume(p.identity, next)}
+                        colors={colors}
+                        styles={styles}
+                      />
+                      {(Boolean(bundle?.screenPub) ||
+                        Boolean(p.getTrackPublication(Track.Source.ScreenShareAudio)?.track)) && (
+                        <MobileVolumeControl
+                          label="Звук стрима (для меня)"
+                          min={MOBILE_SCREEN_AUDIO_VOL_MIN}
+                          value={
+                            localScreenShareVolumes[p.identity] ?? MOBILE_AUDIO_VOL_DEFAULT
+                          }
+                          accentColor={
+                            (localScreenShareVolumes[p.identity] ?? MOBILE_AUDIO_VOL_DEFAULT) === 0
+                              ? colors.dangerText
+                              : (localScreenShareVolumes[p.identity] ?? MOBILE_AUDIO_VOL_DEFAULT) >
+                                  100
+                                ? colors.warning
+                                : colors.infoText
+                          }
+                          onChange={(next) => handleSetLocalScreenShareVolume(p.identity, next)}
+                          colors={colors}
+                          styles={styles}
+                        />
+                      )}
+                      {canModerateTarget &&
+                        participants.filter((item) => !item.isLocal && !isAgentParticipant(item))
+                          .length >= 2 && (
+                        <MobileVolumeControl
+                          label="Микрофон для всех"
+                          value={
+                            remoteMicVolumes[p.identity]?.volumePercent ??
+                            MOBILE_AUDIO_VOL_DEFAULT
+                          }
+                          accentColor={colors.warning}
+                          disabled={Boolean(moderationBusyKey)}
+                          onChange={(next) =>
+                            handleModerateParticipantMicVolume(p.identity, next)
+                          }
+                          colors={colors}
+                          styles={styles}
+                        />
+                      )}
+                    </View>
+                  )}
 
                   {(canModerateTarget || canToggleRole) && (
                     <View style={styles.participantActionRow}>
@@ -2419,6 +2891,7 @@ export function MeetingRoomScreen({
   onExpand,
   onLeave,
   onCallEndedRemotely,
+  onShowToast,
 }: MeetingRoomScreenProps) {
   const { colors } = useAppTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
@@ -2595,6 +3068,9 @@ export function MeetingRoomScreen({
     targetRoomName: string;
   } | null>(null);
   const [incomingHelpAlert, setIncomingHelpAlert] = useState<BreakoutHelpRequestDTO | null>(null);
+  const [dismissedHelpIds, setDismissedHelpIds] = useState<string[]>([]);
+  const dismissedHelpIdsRef = useRef<string[]>([]);
+  dismissedHelpIdsRef.current = dismissedHelpIds;
   const [breakoutRoomChatMessages, setBreakoutRoomChatMessages] = useState<
     BreakoutRoomChatMessage[]
   >([]);
@@ -2602,11 +3078,16 @@ export function MeetingRoomScreen({
   const [roomChatDraft, setRoomChatDraft] = useState("");
   const [sendingRoomChat, setSendingRoomChat] = useState(false);
   const [breakoutChatUnread, setBreakoutChatUnread] = useState(0);
+  const [mainChatUnread, setMainChatUnread] = useState(0);
   const sendBreakoutChatRef = useRef<((text: string) => Promise<void>) | null>(null);
   const chatOpenRef = useRef(false);
   chatOpenRef.current = chatOpen;
   const chatModalTabRef = useRef<"room" | "main">(chatModalTab);
   chatModalTabRef.current = chatModalTab;
+  const recordingActiveRef = useRef(recordingActive);
+  recordingActiveRef.current = recordingActive;
+  const onShowToastRef = useRef(onShowToast);
+  onShowToastRef.current = onShowToast;
   const [serverSttAvailable, setServerSttAvailable] = useState(true);
   const [plushkinTtsEngine, setPlushkinTtsEngine] = useState("auto");
   const [plushkinTtsVoice, setPlushkinTtsVoice] = useState("ru_m5");
@@ -2654,21 +3135,33 @@ export function MeetingRoomScreen({
   const conversationId = callState.session.meeting.conversationId;
   const breakoutAuthToken = callState.session.chatToken || token;
   const isHost = Boolean(callState.session.meeting.isOrganizer || currentUserRole === "admin");
-  const isMeetingModerator = useMemo(() => {
-    const matched = meetingParticipants.find((p) => p.userId === currentUserId);
-    if (matched) return matched.role === "moderator";
-    return Boolean(callState.session.meeting.isModerator);
-  }, [meetingParticipants, currentUserId, callState.session.meeting.isModerator]);
-  const canModerateMeeting = Boolean(
-    isHost || isMeetingModerator || callState.session.meeting.canModerate,
+  const canManageAgent = isHost || (currentUserRole !== "guest" && Boolean(callState.directCallId));
+  const myMeetingParticipant = useMemo(
+    () => meetingParticipants.find((p) => p.userId === currentUserId),
+    [meetingParticipants, currentUserId],
   );
-  const canManageBreakouts = Boolean(
-    callState.session.meeting.isOrganizer ||
-      callState.session.meeting.canModerate ||
-      callState.session.meeting.isModerator ||
-      isMeetingModerator ||
-      currentUserRole === "admin",
-  );
+  const isMeetingModerator = myMeetingParticipant
+    ? myMeetingParticipant.role === "moderator"
+    : Boolean(callState.session.meeting.isModerator);
+  const canModerateMeeting = myMeetingParticipant
+    ? Boolean(
+        isHost ||
+          myMeetingParticipant.role === "organizer" ||
+          myMeetingParticipant.role === "moderator",
+      )
+    : Boolean(isHost || isMeetingModerator || callState.session.meeting.canModerate);
+  const canManageBreakouts = myMeetingParticipant
+    ? Boolean(
+        isHost ||
+          myMeetingParticipant.role === "organizer" ||
+          myMeetingParticipant.role === "moderator",
+      )
+    : Boolean(
+        callState.session.meeting.isOrganizer ||
+          callState.session.meeting.canModerate ||
+          callState.session.meeting.isModerator ||
+          currentUserRole === "admin",
+      );
   const canManageBreakoutsRef = useRef(canManageBreakouts);
   canManageBreakoutsRef.current = canManageBreakouts;
   const myBreakoutIdentity = breakoutState?.myIdentity || callState.session.participant.identity;
@@ -2820,14 +3313,22 @@ export function MeetingRoomScreen({
     }
   }, [breakoutAuthToken, callSessionId, serverUrl]);
 
-  const handleDismissHelpAlert = useCallback(
+  const handleHideHelpAlert = useCallback((requestId: string) => {
+    setDismissedHelpIds((prev) => (prev.includes(requestId) ? prev : [...prev, requestId]));
+    setIncomingHelpAlert((prev) => (prev?.id === requestId ? null : prev));
+  }, []);
+
+  const handleResolveHelpAlert = useCallback(
     async (requestId: string) => {
       setIncomingHelpAlert((prev) => (prev?.id === requestId ? null : prev));
       try {
         await mobileApi.resolveBreakoutHelp(serverUrl, breakoutAuthToken, callSessionId, requestId);
         void refreshBreakouts();
-      } catch {
-        // Ignore transient resolve error
+      } catch (err) {
+        Alert.alert(
+          "Сессионные залы",
+          err instanceof Error ? err.message : "Не удалось отметить запрос решённым",
+        );
       }
     },
     [breakoutAuthToken, callSessionId, refreshBreakouts, serverUrl],
@@ -2856,7 +3357,10 @@ export function MeetingRoomScreen({
     if (chatOpen && chatModalTab === "room") {
       setBreakoutChatUnread(0);
     }
-  }, [chatOpen, chatModalTab]);
+    if (chatOpen && (activeBreakoutRoomId === null || chatModalTab === "main")) {
+      setMainChatUnread(0);
+    }
+  }, [chatOpen, chatModalTab, activeBreakoutRoomId]);
 
   const handleStartRecording = useCallback(
     async (mode: "audio_video" | "audio_only", layout?: "smart" | "speaker") => {
@@ -3137,12 +3641,24 @@ export function MeetingRoomScreen({
       layout?: "smart" | "speaker" | null;
     }) => {
       if (ev.meetingId !== callSessionId) return;
+      const wasActive = recordingActiveRef.current;
       const active = ev.status === "active";
       setRecordingActive(active);
       setRecordingMode(active ? (ev.mode ?? "audio_video") : null);
       setRecordingLayout(
         active && (ev.mode ?? "audio_video") === "audio_video" ? (ev.layout ?? "smart") : null,
       );
+      if (active && !wasActive) {
+        onShowToastRef.current?.({
+          title: ev.mode === "audio_only" ? "Запись аудио начата" : "Запись встречи начата",
+          kind: "info",
+        });
+      } else if (!active && wasActive) {
+        onShowToastRef.current?.({
+          title: "Запись встречи остановлена",
+          kind: "info",
+        });
+      }
       if (active && activeModalRef.current === "recording") {
         openOnlyModal(null);
       }
@@ -3259,7 +3775,7 @@ export function MeetingRoomScreen({
       request: BreakoutHelpRequestDTO;
     }) => {
       if (ev.meetingId !== callSessionId) return;
-      if (canManageBreakoutsRef.current) {
+      if (canManageBreakoutsRef.current && !dismissedHelpIdsRef.current.includes(ev.request.id)) {
         setIncomingHelpAlert(ev.request);
       }
     };
@@ -3286,6 +3802,37 @@ export function MeetingRoomScreen({
       });
     };
 
+    const onLobbyRequest = (req: {
+      id: string;
+      meetingId: string;
+      displayName: string;
+      status: string;
+    }) => {
+      if (req.meetingId !== callSessionId) return;
+      if (!canManageBreakoutsRef.current) return;
+      onShowToastRef.current?.({
+        title: "Запрос на вход в лобби",
+        body: `${req.displayName} ожидает допуска во встречу`,
+        kind: "warning",
+      });
+    };
+
+    const onMeetingChatMessage = (msg: {
+      conversationId: string;
+      senderId?: string | null;
+      threadRootId?: string | null;
+    }) => {
+      if (msg.conversationId !== conversationId) return;
+      if (msg.senderId && msg.senderId === currentUserId) return;
+      if (msg.threadRootId != null) return;
+      const viewingMain =
+        chatOpenRef.current &&
+        (activeBreakoutRoomIdRef.current === null || chatModalTabRef.current === "main");
+      if (!viewingMain) {
+        setMainChatUnread((c) => c + 1);
+      }
+    };
+
     socket.on("disconnect", onDisconnect);
     socket.on("connect", onConnect);
     socket.on("meeting:agent_status", onAgentStatus);
@@ -3304,6 +3851,8 @@ export function MeetingRoomScreen({
     socket.on("meeting:breakout_broadcast", onBreakoutBroadcast);
     socket.on("meeting:breakout_help_requested", onBreakoutHelpRequested);
     socket.on("meeting:breakout_help_resolved", onBreakoutHelpResolved);
+    socket.on("meeting:lobby_request", onLobbyRequest);
+    socket.on("message:new", onMeetingChatMessage);
 
     return () => {
       if (speechBannerTimer) clearTimeout(speechBannerTimer);
@@ -3329,10 +3878,13 @@ export function MeetingRoomScreen({
       socket.off("meeting:breakout_broadcast", onBreakoutBroadcast);
       socket.off("meeting:breakout_help_requested", onBreakoutHelpRequested);
       socket.off("meeting:breakout_help_resolved", onBreakoutHelpResolved);
+      socket.off("meeting:lobby_request", onLobbyRequest);
+      socket.off("message:new", onMeetingChatMessage);
     };
   }, [
     callSessionId,
     conversationId,
+    currentUserId,
     refreshBreakouts,
     refreshInsights,
     refreshTranscript,
@@ -3389,7 +3941,10 @@ export function MeetingRoomScreen({
         (agentId ? agents.find((a) => a.id === agentId) : undefined) ??
         agents.find((a) => a.slug === "plushkin") ??
         agents[0];
-      if (!target) return;
+      if (!target) {
+        Alert.alert("Плюшкин", "Агент пока недоступен в пуле сервера.");
+        return;
+      }
       setAgentBusy(true);
       try {
         const res = await mobileApi.inviteAgent(serverUrl, token, callSessionId, target.id, mode);
@@ -3400,8 +3955,10 @@ export function MeetingRoomScreen({
           mode,
           status: "requested",
         });
-      } catch {
-        // Ignore transient agent invite error
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Не удалось подключить ИИ-агента";
+        Alert.alert("Плюшкин", msg);
+        onShowToastRef.current?.({ title: "Ошибка Плюшкина", body: msg, kind: "error" });
       } finally {
         setAgentBusy(false);
       }
@@ -3416,8 +3973,10 @@ export function MeetingRoomScreen({
       try {
         await mobileApi.switchAgentMode(serverUrl, token, callSessionId, mode);
         setActiveAgent((prev) => (prev ? { ...prev, mode } : prev));
-      } catch {
-        // Ignore transient agent mode error
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Не удалось переключить режим Плюшкина";
+        Alert.alert("Плюшкин", msg);
+        onShowToastRef.current?.({ title: "Ошибка Плюшкина", body: msg, kind: "error" });
       } finally {
         setAgentBusy(false);
       }
@@ -3434,8 +3993,10 @@ export function MeetingRoomScreen({
       setActiveAgent(null);
       setToolProgress(null);
       mobileAudioPlayerRef.current?.stop();
-    } catch {
-      // Ignore transient disconnect error
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Не удалось отключить ИИ-агента";
+      Alert.alert("Плюшкин", msg);
+      onShowToastRef.current?.({ title: "Ошибка Плюшкина", body: msg, kind: "error" });
     } finally {
       setAgentBusy(false);
     }
@@ -3617,10 +4178,37 @@ export function MeetingRoomScreen({
     const handleInviteUpdated = (payload: { callSessionId: string; invite: CallInviteDTO }) => {
       if (payload.callSessionId !== callSessionId) return;
       const updated = payload.invite;
+      let statusChanged = false;
       setCallInvites((prev) => {
-        const exists = prev.some((i) => i.id === updated.id);
-        return exists ? prev.map((i) => (i.id === updated.id ? updated : i)) : [updated, ...prev];
+        const existing = prev.find((i) => i.id === updated.id);
+        if (!existing || existing.status !== updated.status) {
+          statusChanged = true;
+        }
+        return existing
+          ? prev.map((i) => (i.id === updated.id ? updated : i))
+          : [updated, ...prev];
       });
+      if (statusChanged && updated.inviterId === currentUserId) {
+        if (updated.status === "accepted") {
+          onShowToastRef.current?.({
+            title: "Приглашение принято",
+            body: `${updated.inviteeName} подключается к созвону`,
+            kind: "success",
+          });
+        } else if (updated.status === "declined") {
+          onShowToastRef.current?.({
+            title: "Приглашение отклонено",
+            body: `${updated.inviteeName} отклонил(а) вызов`,
+            kind: "warning",
+          });
+        } else if (updated.status === "missed") {
+          onShowToastRef.current?.({
+            title: "Нет ответа",
+            body: `${updated.inviteeName} не ответил(а) на приглашение`,
+            kind: "warning",
+          });
+        }
+      }
     };
 
     if (socket.connected) {
@@ -3636,7 +4224,7 @@ export function MeetingRoomScreen({
       socket.off("call:invite_updated", handleInviteUpdated);
       socket.emit("call:leave", callSessionId);
     };
-  }, [socket, callSessionId, refreshInvites]);
+  }, [socket, callSessionId, currentUserId, refreshInvites]);
 
   useEffect(() => {
     if (!inviteOpen) {
@@ -3652,12 +4240,20 @@ export function MeetingRoomScreen({
     let active = true;
     setInviteLoading(true);
     const delayMs = isInitialOpen ? 0 : 300;
+    const allowGuests = Boolean(callState.session.meeting.allowExternalGuests);
     const timer = setTimeout(() => {
       mobileApi
         .listUsers(serverUrl, token, inviteQuery.trim() || undefined)
         .then((res) => {
           if (active) {
-            setInviteUsers(res.users.filter((u) => u.id !== currentUserId && u.role !== "guest"));
+            setInviteUsers(
+              res.users.filter(
+                (u) =>
+                  u.id !== currentUserId &&
+                  u.role !== "ai_agent" &&
+                  (allowGuests || u.role !== "guest"),
+              ),
+            );
           }
         })
         .catch(() => {})
@@ -3670,7 +4266,15 @@ export function MeetingRoomScreen({
       active = false;
       clearTimeout(timer);
     };
-  }, [inviteOpen, inviteQuery, serverUrl, token, currentUserId, refreshInvites]);
+  }, [
+    inviteOpen,
+    inviteQuery,
+    serverUrl,
+    token,
+    currentUserId,
+    refreshInvites,
+    callState.session.meeting.allowExternalGuests,
+  ]);
 
   const ringingInvites = useMemo(
     () => callInvites.filter((i) => i.status === "ringing"),
@@ -3711,8 +4315,11 @@ export function MeetingRoomScreen({
           return Array.from(byId.values()).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
         });
       }
-    } catch {
-      // Ignore transient invite error
+    } catch (err) {
+      Alert.alert(
+        "Приглашение в созвон",
+        err instanceof Error ? err.message : "Не удалось позвонить участнику",
+      );
     }
   };
 
@@ -3728,8 +4335,11 @@ export function MeetingRoomScreen({
             prev.map((i) => (i.id === inviteId ? { ...i, status: "cancelled" } : i)),
           );
         }
-      } catch {
-        // Ignore
+      } catch (err) {
+        Alert.alert(
+          "Приглашение в созвон",
+          err instanceof Error ? err.message : "Не удалось отменить вызов",
+        );
       }
     },
     [serverUrl, token, callSessionId],
@@ -4222,7 +4832,8 @@ export function MeetingRoomScreen({
           pendingBreakoutInvite={pendingBreakoutInvite}
           onDismissPendingBreakoutInvite={() => setPendingBreakoutInvite(null)}
           incomingHelpAlert={incomingHelpAlert}
-          onDismissHelpAlert={(requestId) => void handleDismissHelpAlert(requestId)}
+          onDismissHelpAlert={handleHideHelpAlert}
+          onResolveHelpAlert={(requestId) => void handleResolveHelpAlert(requestId)}
           onSwitchBreakoutRoom={(targetRoomId, targetRoomName) =>
             void switchLiveKitRoom(targetRoomId, targetRoomName)
           }
@@ -4231,7 +4842,9 @@ export function MeetingRoomScreen({
           onReceiveBreakoutChat={handleReceiveBreakoutChat}
           sendBreakoutChatRef={sendBreakoutChatRef}
           breakoutChatUnread={breakoutChatUnread}
+          mainChatUnread={mainChatUnread}
           myDisplayName={callState.session.participant.displayName}
+          onShowToast={onShowToast}
           hasActiveAgent={Boolean(activeAgent)}
           hasActiveVoiceAgent={activeAgent?.mode === "active_voice" && activeBreakoutRoomId === null}
           agentVoiceMuted={agentVoiceMuted}
@@ -4281,7 +4894,7 @@ export function MeetingRoomScreen({
         visible={!minimized && plushkinOpen}
         onClose={() => openOnlyModal(null)}
         meetingTitle={meetingTitle}
-        isHost={isHost}
+        isHost={canManageAgent}
         canManageInsights={currentUserRole !== "guest"}
         agents={agents}
         activeAgent={activeAgent}
@@ -4398,9 +5011,18 @@ export function MeetingRoomScreen({
                       <Text style={styles.inviteAvatarText}>{getInitials(item.displayName)}</Text>
                     </View>
                     <View style={{ flex: 1 }}>
-                      <Text style={styles.inviteName} numberOfLines={1}>
-                        {item.displayName}
-                      </Text>
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                        <Text style={[styles.inviteName, { flexShrink: 1 }]} numberOfLines={1}>
+                          {item.displayName}
+                        </Text>
+                        {item.role === "guest" && (
+                          <View style={[styles.roleBadge, { backgroundColor: colors.chipBg }]}>
+                            <Text style={[styles.roleBadgeText, { color: colors.textMuted }]}>
+                              Гость
+                            </Text>
+                          </View>
+                        )}
+                      </View>
                       {item.email ? (
                         <Text style={styles.inviteEmail} numberOfLines={1}>
                           {item.email}
@@ -5393,5 +6015,63 @@ const createStyles = (colors: ThemePalette) =>
       backgroundColor: colors.primary,
       alignItems: "center",
       justifyContent: "center",
+    },
+    volumeRowBox: {
+      marginTop: 6,
+      paddingTop: 6,
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: colors.surfaceBorder,
+      gap: 6,
+    },
+    volumeRowHeader: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+      gap: 8,
+    },
+    volumeRowLabel: {
+      color: colors.textMuted,
+      fontSize: 11.5,
+      fontWeight: "600",
+    },
+    volumeRowHint: {
+      color: colors.textMuted,
+      fontSize: 10,
+      opacity: 0.8,
+      marginTop: 1,
+    },
+    volumePctBadge: {
+      paddingHorizontal: 7,
+      paddingVertical: 2,
+      borderRadius: 6,
+      borderWidth: 1,
+    },
+    volumePctText: {
+      fontSize: 11,
+      fontWeight: "700",
+    },
+    volumeStepperRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 8,
+    },
+    volumeStepBtn: {
+      width: 28,
+      height: 26,
+      borderRadius: 8,
+      backgroundColor: colors.chipBg,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    volumeTrackBg: {
+      flex: 1,
+      height: 6,
+      borderRadius: 3,
+      backgroundColor: colors.chipBg,
+      overflow: "hidden",
+    },
+    volumeTrackFill: {
+      height: "100%",
+      borderRadius: 3,
     },
   });

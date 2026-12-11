@@ -8,8 +8,10 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type Dispatch,
   type FormEvent,
   type MutableRefObject,
+  type SetStateAction,
 } from "react";
 import {
   RoomAudioRenderer,
@@ -135,6 +137,10 @@ import {
 } from "../lib/callResilience";
 import { acquireSharedSocket, retainSharedRoom } from "../lib/sharedSocket";
 import {
+  AUDIO_VOLUME_DEFAULT_PERCENT,
+  AUDIO_VOLUME_MAX_PERCENT,
+  AUDIO_VOLUME_MIN_PERCENT,
+  clampAudioVolumePercent,
   DEFAULT_BACKGROUND_EFFECT,
   DEFAULT_CAMERA_STREAM_CONFIG,
   DEFAULT_MEDIA_CONFIG,
@@ -150,6 +156,19 @@ import {
   type PreJoinMediaConfig,
 } from "../lib/mediaStudio";
 import { NoiseSuppressionManager } from "../lib/noiseSuppression";
+import {
+  clampScreenAudioVolumePercent,
+  loadSavedParticipantVolumes,
+  loadSavedScreenShareVolumes,
+  RemoteParticipantVolumeManager,
+  saveParticipantVolumes,
+  saveScreenShareVolumes,
+  SCREEN_AUDIO_VOLUME_DEFAULT_PERCENT,
+  SCREEN_AUDIO_VOLUME_MAX_PERCENT,
+  SCREEN_AUDIO_VOLUME_MIN_PERCENT,
+  ScreenShareAudioGainManager,
+  type RemoteMicVolumeInfo,
+} from "../lib/participantAudioVolume";
 import { getDesktopBridge } from "../lib/desktopBridge";
 import {
   applyVideoStreamConfigToLiveTrack,
@@ -225,7 +244,10 @@ interface MeetingRoomProps {
   onLeave: () => void;
 }
 
-type PushToastFn = (toast: Omit<CallToastItem, "id">, durationMs?: number) => void;
+type PushToastFn = (
+  toast: Omit<CallToastItem, "id"> & { id?: string },
+  durationMs?: number,
+) => void;
 type OpenPopover = null | "reactions" | "mic" | "camera" | "screen" | "layout" | "more" | "leave";
 type RightPanel = null | "chat" | "participants" | "plushkin" | "breakouts";
 
@@ -237,6 +259,74 @@ type ActiveAgentState = {
   status: AgentSessionStatus;
   detail?: string | null;
 } | null;
+
+let callToneAudioCtx: AudioContext | null = null;
+
+function getCallToneAudioContext(): AudioContext | null {
+  if (typeof window === "undefined") return null;
+  if (callToneAudioCtx && callToneAudioCtx.state !== "closed") {
+    return callToneAudioCtx;
+  }
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!AudioCtx) return null;
+  callToneAudioCtx = new AudioCtx();
+  return callToneAudioCtx;
+}
+
+function playCallTone(kind: "recording" | "recording_stop" | "lobby"): void {
+  try {
+    const ctx = getCallToneAudioContext();
+    if (!ctx) return;
+    if (ctx.state === "suspended") {
+      void ctx.resume().catch(() => {});
+    }
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+
+    let stopAt: number;
+    if (kind === "lobby") {
+      osc.frequency.setValueAtTime(880, now);
+      osc.frequency.exponentialRampToValueAtTime(1174.66, now + 0.09);
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.exponentialRampToValueAtTime(0.065, now + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
+      stopAt = now + 0.24;
+    } else if (kind === "recording") {
+      osc.frequency.setValueAtTime(659.25, now);
+      osc.frequency.exponentialRampToValueAtTime(880, now + 0.08);
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.exponentialRampToValueAtTime(0.045, now + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.18);
+      stopAt = now + 0.2;
+    } else {
+      osc.frequency.setValueAtTime(659.25, now);
+      osc.frequency.exponentialRampToValueAtTime(523.25, now + 0.08);
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.exponentialRampToValueAtTime(0.04, now + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+      stopAt = now + 0.18;
+    }
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.onended = () => {
+      try {
+        osc.disconnect();
+        gain.disconnect();
+      } catch {
+        // ignore
+      }
+    };
+    osc.start(now);
+    osc.stop(stopAt);
+  } catch {
+    // Ignore autoplay / audio context restrictions
+  }
+}
 
 function formatMediaError(kind: "mic" | "camera" | "screen", err: unknown): string {
   const name = err instanceof Error ? err.name : "";
@@ -330,6 +420,14 @@ interface CallParticipantTileProps {
   fit?: "cover" | "contain";
   style?: CSSProperties;
   className?: string;
+  localVolumePercent?: number;
+  onChangeLocalVolume?: (volumePercent: number) => void;
+  hasScreenShareAudio?: boolean;
+  localScreenShareVolumePercent?: number;
+  onChangeLocalScreenShareVolume?: (volumePercent: number) => void;
+  canModerateMicVolume?: boolean;
+  remoteMicVolumePercent?: number;
+  onChangeRemoteMicVolume?: (volumePercent: number, immediate?: boolean) => void;
 }
 
 const CallParticipantTile = memo(function CallParticipantTile({
@@ -341,8 +439,18 @@ const CallParticipantTile = memo(function CallParticipantTile({
   fit = "cover",
   style,
   className = "",
+  localVolumePercent = AUDIO_VOLUME_DEFAULT_PERCENT,
+  onChangeLocalVolume,
+  hasScreenShareAudio = false,
+  localScreenShareVolumePercent = SCREEN_AUDIO_VOLUME_DEFAULT_PERCENT,
+  onChangeLocalScreenShareVolume,
+  canModerateMicVolume = false,
+  remoteMicVolumePercent = AUDIO_VOLUME_DEFAULT_PERCENT,
+  onChangeRemoteMicVolume,
 }: CallParticipantTileProps) {
   const tileRef = useRef<HTMLDivElement>(null);
+  const volumePopoverRef = useRef<HTMLDivElement>(null);
+  const [volumeMenuOpen, setVolumeMenuOpen] = useState(false);
   const participant = trackRef.participant;
   const isSpeaking = participant.isSpeaking;
   const isLocal = participant.isLocal;
@@ -359,6 +467,38 @@ const CallParticipantTile = memo(function CallParticipantTile({
       // ignore malformed metadata
     }
   }
+
+  useEffect(() => {
+    if (!volumeMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (volumePopoverRef.current && !volumePopoverRef.current.contains(e.target as Node)) {
+        setVolumeMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setVolumeMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [volumeMenuOpen]);
+
+  const showTileVolumeControl = !isLocal && !compact && Boolean(onChangeLocalVolume);
+  const safeLocalVol = clampAudioVolumePercent(localVolumePercent, AUDIO_VOLUME_DEFAULT_PERCENT);
+  const safeLocalScreenVol = clampScreenAudioVolumePercent(
+    localScreenShareVolumePercent,
+    SCREEN_AUDIO_VOLUME_DEFAULT_PERCENT,
+  );
+  const safeRemoteMicVol = clampAudioVolumePercent(
+    remoteMicVolumePercent,
+    AUDIO_VOLUME_DEFAULT_PERCENT,
+  );
+  const hasCustomVolume =
+    safeLocalVol !== AUDIO_VOLUME_DEFAULT_PERCENT ||
+    (hasScreenShareAudio && safeLocalScreenVol !== SCREEN_AUDIO_VOLUME_DEFAULT_PERCENT);
 
   const hasActiveVideo =
     isTrackReference(trackRef) &&
@@ -387,10 +527,168 @@ const CallParticipantTile = memo(function CallParticipantTile({
       {isHandRaised && (
         <span
           data-testid="raised-hand-badge"
-          className="animate-lsm-pop pointer-events-none absolute right-3 top-3 z-20 inline-flex items-center gap-1 rounded-full border border-amber-400/50 bg-amber-500/95 px-2.5 py-0.5 text-xs font-semibold text-zinc-950 shadow-lg"
+          className={`animate-lsm-pop pointer-events-none absolute top-3 z-20 inline-flex items-center gap-1 rounded-full border border-amber-400/50 bg-amber-500/95 px-2.5 py-0.5 text-xs font-semibold text-zinc-950 shadow-lg ${
+            showTileVolumeControl ? "right-14" : "right-3"
+          }`}
         >
           ✋
         </span>
+      )}
+
+      {showTileVolumeControl && (
+        <div
+          ref={volumePopoverRef}
+          className="absolute right-3 top-3 z-30"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            data-testid={`tile-volume-btn-${participant.identity}`}
+            aria-label={`Громкость ${participantName}`}
+            aria-expanded={volumeMenuOpen}
+            title={`Громкость собеседника: ${safeLocalVol}%`}
+            onClick={() => setVolumeMenuOpen((prev) => !prev)}
+            className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium backdrop-blur-md transition cursor-pointer ${
+              volumeMenuOpen || hasCustomVolume
+                ? "border-sky-400/40 bg-[#18191B]/88 text-sky-200 shadow-lg"
+                : "border-white/10 bg-[#18191B]/65 text-zinc-200 opacity-75 hover:opacity-100 hover:bg-[#18191B]/85"
+            }`}
+          >
+            <Volume2 className="h-3.5 w-3.5 shrink-0" />
+            {hasCustomVolume && <span className="font-mono text-[10px]">{safeLocalVol}%</span>}
+          </button>
+
+          {volumeMenuOpen && (
+            <div
+              data-testid={`tile-volume-popover-${participant.identity}`}
+              className="animate-lsm-popover absolute right-0 top-full mt-1.5 w-64 max-w-[calc(100vw-2rem)] rounded-xl border border-white/15 bg-[#1B1E27]/96 p-3 text-zinc-100 shadow-2xl shadow-black/80 backdrop-blur-md space-y-3"
+            >
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <span className="font-medium text-zinc-200">Микрофон (для меня)</span>
+                  <button
+                    type="button"
+                    data-testid={`tile-local-volume-value-${participant.identity}`}
+                    onClick={() => onChangeLocalVolume?.(AUDIO_VOLUME_DEFAULT_PERCENT)}
+                    title="Сбросить на 100%"
+                    className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold cursor-pointer ${
+                      safeLocalVol > 100
+                        ? "bg-amber-500/20 text-amber-300"
+                        : safeLocalVol < 100
+                          ? "bg-sky-500/20 text-sky-300"
+                          : "bg-white/10 text-zinc-300"
+                    }`}
+                  >
+                    {safeLocalVol}%
+                  </button>
+                </div>
+                <input
+                  type="range"
+                  data-testid={`tile-local-volume-slider-${participant.identity}`}
+                  aria-label={`Локальная громкость ${participantName}`}
+                  min={AUDIO_VOLUME_MIN_PERCENT}
+                  max={AUDIO_VOLUME_MAX_PERCENT}
+                  step={5}
+                  value={safeLocalVol}
+                  onChange={(e) => onChangeLocalVolume?.(Number(e.target.value))}
+                  className="h-1.5 w-full cursor-pointer appearance-none rounded-lg bg-white/15 accent-sky-400"
+                />
+                <div className="flex items-center justify-between text-[10px] text-zinc-500">
+                  <span>10%</span>
+                  <span>Слышите только вы</span>
+                  <span>150%</span>
+                </div>
+              </div>
+
+              {hasScreenShareAudio && onChangeLocalScreenShareVolume && (
+                <div className="space-y-1.5 border-t border-white/10 pt-2.5">
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="inline-flex items-center gap-1 font-medium text-sky-200">
+                      <Monitor className="h-3 w-3 text-sky-400" />
+                      Звук стрима (для меня)
+                    </span>
+                    <button
+                      type="button"
+                      data-testid={`tile-screen-volume-value-${participant.identity}`}
+                      onClick={() =>
+                        onChangeLocalScreenShareVolume(SCREEN_AUDIO_VOLUME_DEFAULT_PERCENT)
+                      }
+                      title="Сбросить на 100%"
+                      className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold cursor-pointer ${
+                        safeLocalScreenVol === 0
+                          ? "bg-rose-500/20 text-rose-300"
+                          : safeLocalScreenVol > 100
+                            ? "bg-amber-500/20 text-amber-300"
+                            : safeLocalScreenVol < 100
+                              ? "bg-sky-500/20 text-sky-300"
+                              : "bg-white/10 text-zinc-300"
+                      }`}
+                    >
+                      {safeLocalScreenVol}%
+                    </button>
+                  </div>
+                  <input
+                    type="range"
+                    data-testid={`tile-screen-volume-slider-${participant.identity}`}
+                    aria-label={`Громкость звука стрима ${participantName}`}
+                    min={SCREEN_AUDIO_VOLUME_MIN_PERCENT}
+                    max={SCREEN_AUDIO_VOLUME_MAX_PERCENT}
+                    step={5}
+                    value={safeLocalScreenVol}
+                    onChange={(e) => onChangeLocalScreenShareVolume(Number(e.target.value))}
+                    className="h-1.5 w-full cursor-pointer appearance-none rounded-lg bg-white/15 accent-sky-400"
+                  />
+                  <div className="flex items-center justify-between text-[10px] text-zinc-500">
+                    <span>0%</span>
+                    <span>Отдельно от микрофона</span>
+                    <span>150%</span>
+                  </div>
+                </div>
+              )}
+
+              {canModerateMicVolume && onChangeRemoteMicVolume && (
+                <div className="space-y-1.5 border-t border-white/10 pt-2.5">
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="inline-flex items-center gap-1 font-medium text-amber-200">
+                      <Shield className="h-3 w-3 text-amber-400" />
+                      Микрофон для всех
+                    </span>
+                    <button
+                      type="button"
+                      data-testid={`tile-admin-mic-volume-value-${participant.identity}`}
+                      onClick={() =>
+                        onChangeRemoteMicVolume(AUDIO_VOLUME_DEFAULT_PERCENT, true)
+                      }
+                      title="Сбросить на 100%"
+                      className="rounded bg-amber-500/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-200 hover:bg-amber-500/30 cursor-pointer"
+                    >
+                      {safeRemoteMicVol}%
+                    </button>
+                  </div>
+                  <input
+                    type="range"
+                    data-testid={`tile-admin-mic-volume-slider-${participant.identity}`}
+                    aria-label={`Громкость микрофона ${participantName} для всех`}
+                    min={AUDIO_VOLUME_MIN_PERCENT}
+                    max={AUDIO_VOLUME_MAX_PERCENT}
+                    step={5}
+                    value={safeRemoteMicVol}
+                    onChange={(e) => onChangeRemoteMicVolume(Number(e.target.value), false)}
+                    onPointerUp={(e) =>
+                      onChangeRemoteMicVolume(Number(e.currentTarget.value), true)
+                    }
+                    className="h-1.5 w-full cursor-pointer appearance-none rounded-lg bg-white/15 accent-amber-400"
+                  />
+                  <div className="flex items-center justify-between text-[10px] text-zinc-500">
+                    <span>10%</span>
+                    <span>Меняет настройку участника</span>
+                    <span>150%</span>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       )}
 
       {recentReaction && (
@@ -490,6 +788,7 @@ interface MeetingWorkspaceProps {
   userToken: string | null;
   isEmployee: boolean;
   isHost: boolean;
+  canManageAgent: boolean;
   canModerateMeeting: boolean;
   meetingParticipants: MeetingParticipantDTO[];
   onMeetingParticipantsChange: (next: MeetingParticipantDTO[]) => void;
@@ -498,6 +797,11 @@ interface MeetingWorkspaceProps {
   directCallRinging?: boolean;
   mediaConfig: PreJoinMediaConfig;
   onChangeMediaConfig: (next: PreJoinMediaConfig) => void;
+  desiredCamRef: MutableRefObject<boolean>;
+  rightPanel: RightPanel;
+  onChangeRightPanel: Dispatch<SetStateAction<RightPanel>>;
+  unreadChatCount: number;
+  onIncrementUnreadChat: () => void;
   onLeave: () => void;
   leavingRef: MutableRefObject<boolean>;
   leaveHandlerRef: MutableRefObject<(() => Promise<void>) | null>;
@@ -512,6 +816,7 @@ interface MeetingWorkspaceProps {
   onManualReconnect: () => void;
   toasts: CallToastItem[];
   pushToast: PushToastFn;
+  onDismissToast: (id: string) => void;
   actionError: string | null;
   onActionError: (message: string | null) => void;
   copied: boolean;
@@ -530,7 +835,10 @@ interface MeetingWorkspaceProps {
   ) => void;
   activeAgent: ActiveAgentState;
   agents: RegisteredAgentDTO[];
+  agentsLoaded: boolean;
   agentBusy: boolean;
+  agentError: string | null;
+  onClearAgentError: () => void;
   onToggleAiAgent: () => void;
   onInviteAgentWithMode: (mode: AgentMode, agentId?: string) => void;
   onSwitchAgentMode: (mode: AgentMode) => void;
@@ -607,6 +915,12 @@ interface MeetingWorkspaceProps {
   onDismissBreakoutInvite: () => void;
   onDismissBroadcast: () => void;
   onDismissHelpRequest: (requestId: string) => void;
+  localParticipantVolumes: Record<string, number>;
+  onChangeLocalParticipantVolume: (identity: string, volumePercent: number) => void;
+  localScreenShareVolumes: Record<string, number>;
+  onChangeLocalScreenShareVolume: (identity: string, volumePercent: number) => void;
+  remoteMicVolumes: Record<string, RemoteMicVolumeInfo>;
+  onRemoteMicVolumeReceived: (identity: string, info: RemoteMicVolumeInfo) => void;
 }
 
 const CONTROL_DATA_TOPIC = "lsm.room.control";
@@ -662,6 +976,7 @@ function MeetingWorkspace({
   userToken,
   isEmployee,
   isHost,
+  canManageAgent,
   canModerateMeeting,
   meetingParticipants,
   onMeetingParticipantsChange,
@@ -670,6 +985,11 @@ function MeetingWorkspace({
   directCallRinging,
   mediaConfig,
   onChangeMediaConfig,
+  desiredCamRef,
+  rightPanel,
+  onChangeRightPanel: setRightPanel,
+  unreadChatCount,
+  onIncrementUnreadChat,
   onLeave,
   leavingRef,
   leaveHandlerRef,
@@ -684,6 +1004,7 @@ function MeetingWorkspace({
   onManualReconnect,
   toasts,
   pushToast,
+  onDismissToast,
   actionError,
   onActionError,
   copied,
@@ -698,7 +1019,10 @@ function MeetingWorkspace({
   onRecordingStateChange,
   activeAgent,
   agents,
+  agentsLoaded,
   agentBusy,
+  agentError,
+  onClearAgentError,
   onToggleAiAgent,
   onInviteAgentWithMode,
   onSwitchAgentMode,
@@ -770,6 +1094,12 @@ function MeetingWorkspace({
   onDismissBreakoutInvite,
   onDismissBroadcast,
   onDismissHelpRequest,
+  localParticipantVolumes,
+  onChangeLocalParticipantVolume,
+  localScreenShareVolumes,
+  onChangeLocalScreenShareVolume,
+  remoteMicVolumes,
+  onRemoteMicVolumeReceived,
 }: MeetingWorkspaceProps) {
   const [recordingMenuOpen, setRecordingMenuOpen] = useState(false);
   const recordingMenuRef = useRef<HTMLDivElement | null>(null);
@@ -801,6 +1131,17 @@ function MeetingWorkspace({
   const [inviteModalOpen, setInviteModalOpen] = useState(false);
   const [callInvites, setCallInvites] = useState<CallInviteDTO[]>([]);
 
+  // Регистрация присутствия в звонке (in_call) и комнаты call:/meeting: для всех авторизованных пользователей (включая внешних)
+  useEffect(() => {
+    if (!userToken) return;
+    const { socket, release } = acquireSharedSocket(userToken);
+    const releaseRoom = retainSharedRoom(socket, "call:join", "call:leave", session.meeting.id);
+    return () => {
+      releaseRoom();
+      release();
+    };
+  }, [userToken, session.meeting.id]);
+
   // Подписка на статусы звонков из созвона (дозвон, принял, отклонил, нет ответа)
   useEffect(() => {
     if (!isEmployee || !userToken) return;
@@ -817,7 +1158,6 @@ function MeetingWorkspace({
     refreshInvites();
 
     const { socket, release } = acquireSharedSocket(userToken);
-    const releaseRoom = retainSharedRoom(socket, "call:join", "call:leave", session.meeting.id);
 
     const onConnect = () => {
       refreshInvites();
@@ -863,7 +1203,6 @@ function MeetingWorkspace({
       detachLifecycle();
       socket.off("connect", onConnect);
       socket.off("call:invite_updated", onCallInviteUpdated);
-      releaseRoom();
       release();
     };
   }, [isEmployee, userToken, session.meeting.id, pushToast]);
@@ -924,6 +1263,21 @@ function MeetingWorkspace({
     () => new Set(participants.map((p) => p.identity)),
     [participants],
   );
+  const remoteHumanParticipantsCount = useMemo(
+    () =>
+      participants.filter((p) => {
+        if (p.isLocal || p.identity.startsWith("agent:")) return false;
+        if (p.metadata) {
+          try {
+            if ((JSON.parse(p.metadata) as { isAiAgent?: boolean }).isAiAgent) return false;
+          } catch {
+            // ignore
+          }
+        }
+        return true;
+      }).length,
+    [participants],
+  );
   const {
     localParticipant,
     isMicrophoneEnabled,
@@ -946,7 +1300,10 @@ function MeetingWorkspace({
   const [micRecoveryPrompt, setMicRecoveryPrompt] = useState(false);
   const [page, setPage] = useState(0);
   const [viewMode, setViewMode] = useState<"grid" | "speaker">("grid");
-  const [rightPanel, setRightPanel] = useState<RightPanel>(null);
+  const rightPanelRef = useRef<RightPanel>(rightPanel);
+  rightPanelRef.current = rightPanel;
+  const isMinimizedRef = useRef<boolean>(isMinimized);
+  isMinimizedRef.current = isMinimized;
   const [openPopover, setOpenPopover] = useState<OpenPopover>(null);
   const [showFullCallEmojiPicker, setShowFullCallEmojiPicker] = useState(false);
 
@@ -980,7 +1337,7 @@ function MeetingWorkspace({
 
   const initialAppliedRef = useRef(false);
   const desiredMicRef = useRef<boolean>(mediaConfig.audioEnabled);
-  const desiredCamRef = useRef<boolean>(mediaConfig.videoEnabled);
+  const seenBreakoutChatIdsRef = useRef<Set<string>>(new Set());
   const mediaConfigRef = useRef<PreJoinMediaConfig>(mediaConfig);
   mediaConfigRef.current = mediaConfig;
   const micRecoveryNeededRef = useRef(false);
@@ -1217,6 +1574,7 @@ function MeetingWorkspace({
         desiredCamRef.current = false;
         if (wasRemotelyMuted && room.state === ConnectionState.Connected) {
           pushToast({
+            id: "remote-cam-mute",
             message: "Камера отключена модератором",
             tone: "warning",
             icon: "mute",
@@ -1375,7 +1733,9 @@ function MeetingWorkspace({
     ? localParticipant.getTrackPublication(Track.Source.ScreenShare)
     : undefined;
   const localScreenVideoTrack =
-    isScreenShareEnabled && localScreenPub?.track
+    isScreenShareEnabled &&
+    localScreenPub?.track &&
+    localScreenPub.kind === Track.Kind.Video
       ? (localScreenPub.track as LocalVideoTrack)
       : undefined;
 
@@ -1578,6 +1938,61 @@ function MeetingWorkspace({
       : undefined;
 
   const activeNoiseConfig = mediaConfig.noiseSuppression ?? DEFAULT_NOISE_SUPPRESSION;
+  const activeMicVolumePercent = clampAudioVolumePercent(
+    mediaConfig.micVolumePercent,
+    AUDIO_VOLUME_DEFAULT_PERCENT,
+  );
+  const activeScreenShareAudioVolumePercent = clampScreenAudioVolumePercent(
+    mediaConfig.screenShareAudioVolumePercent,
+    SCREEN_AUDIO_VOLUME_DEFAULT_PERCENT,
+  );
+  const screenAudioGainManagerRef = useRef<ScreenShareAudioGainManager | null>(null);
+  if (!screenAudioGainManagerRef.current) {
+    screenAudioGainManagerRef.current = new ScreenShareAudioGainManager();
+  }
+  const lastNonZeroScreenVolRef = useRef<Record<string, number>>({});
+  const lastNonZeroSelfScreenVolRef = useRef(SCREEN_AUDIO_VOLUME_DEFAULT_PERCENT);
+  const localScreenAudioPub = isScreenShareEnabled
+    ? localParticipant.getTrackPublication(Track.Source.ScreenShareAudio)
+    : undefined;
+  const localScreenAudioTrack =
+    isScreenShareEnabled &&
+    localScreenAudioPub?.track &&
+    localScreenAudioPub.kind === Track.Kind.Audio
+      ? (localScreenAudioPub.track as LocalAudioTrack)
+      : undefined;
+
+  useEffect(() => {
+    const manager = screenAudioGainManagerRef.current;
+    if (!manager) return;
+    if (!localScreenAudioTrack || !isScreenShareEnabled) {
+      void manager.dispose();
+      return;
+    }
+    if (manager.updateVolumeFast(localScreenAudioTrack, activeScreenShareAudioVolumePercent)) {
+      return;
+    }
+    void manager.apply(localScreenAudioTrack, activeScreenShareAudioVolumePercent);
+  }, [localScreenAudioTrack, isScreenShareEnabled, activeScreenShareAudioVolumePercent]);
+
+  useEffect(() => {
+    return () => {
+      void screenAudioGainManagerRef.current?.dispose();
+    };
+  }, []);
+  const activeMicVolumeRef = useRef(activeMicVolumePercent);
+  activeMicVolumeRef.current = activeMicVolumePercent;
+  const [adminAllMicVolume, setAdminAllMicVolume] = useState(AUDIO_VOLUME_DEFAULT_PERCENT);
+  const [adminAllMicVolumeBusy, setAdminAllMicVolumeBusy] = useState(false);
+  const micVolDebounceTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+
+  useEffect(() => {
+    const timers = micVolDebounceTimersRef.current;
+    return () => {
+      for (const t of timers.values()) clearTimeout(t);
+      timers.clear();
+    };
+  }, []);
 
   useEffect(() => {
     const manager = noiseManagerRef.current;
@@ -1589,6 +2004,17 @@ function MeetingWorkspace({
       return;
     }
 
+    // Быстрый путь: если меняется только громкость и процессор уже привязан, обновляем gain синхронно
+    if (
+      activeNoiseConfig.mode !== "enhanced" &&
+      manager.updateVolumeFast(localMicAudioTrack, activeMicVolumePercent)
+    ) {
+      setProcessedMicTrack(
+        localMicAudioTrack.getProcessor()?.processedTrack ?? localMicAudioTrack.mediaStreamTrack,
+      );
+      return;
+    }
+
     const seq = ++noiseSeqRef.current;
     let cancelled = false;
 
@@ -1596,7 +2022,11 @@ function MeetingWorkspace({
       if (activeNoiseConfig.mode === "enhanced") {
         setNoiseBusy(true);
       }
-      const res = await manager.apply(localMicAudioTrack, activeNoiseConfig);
+      const res = await manager.apply(
+        localMicAudioTrack,
+        activeNoiseConfig,
+        activeMicVolumePercent,
+      );
       if (cancelled || seq !== noiseSeqRef.current) return;
       setNoiseWarning(res.warning);
       setProcessedMicTrack(
@@ -1614,7 +2044,30 @@ function MeetingWorkspace({
     isMicrophoneEnabled,
     activeNoiseConfig.mode,
     activeNoiseConfig.strength,
+    activeMicVolumePercent,
   ]);
+
+  // Синхронизируем текущую исходящую громкость своего микрофона с другими участниками и админом
+  useEffect(() => {
+    if (connectionState !== ConnectionState.Connected) return;
+    const broadcastMicVolume = () => {
+      const encoded = new TextEncoder().encode(
+        JSON.stringify({
+          type: "mic_volume",
+          volumePercent: activeMicVolumeRef.current,
+          appliedLocally: true,
+        }),
+      );
+      void localParticipant
+        .publishData(encoded, { reliable: true, topic: CONTROL_DATA_TOPIC })
+        .catch(() => {});
+    };
+    broadcastMicVolume();
+    room.on(RoomEvent.ParticipantConnected, broadcastMicVolume);
+    return () => {
+      room.off(RoomEvent.ParticipantConnected, broadcastMicVolume);
+    };
+  }, [activeMicVolumePercent, connectionState, localParticipant, room]);
 
   useEffect(() => {
     return () => {
@@ -1784,6 +2237,7 @@ function MeetingWorkspace({
     tileReactionTimersRef.current.clear();
     setRoomChatMessages([]);
     setRoomChatInput("");
+    seenBreakoutChatIdsRef.current.clear();
     setPage(0);
   }, [roomSwitchSeq]);
 
@@ -1818,8 +2272,18 @@ function MeetingWorkspace({
           senderName?: string;
           text?: string;
           sentAt?: string;
+          volumePercent?: number;
+          appliedLocally?: boolean;
         };
-        if (parsed.type === "hand" && typeof parsed.raised === "boolean") {
+        if (parsed.type === "mic_volume" && typeof parsed.volumePercent === "number") {
+          onRemoteMicVolumeReceived(participant.identity, {
+            volumePercent: clampAudioVolumePercent(
+              parsed.volumePercent,
+              AUDIO_VOLUME_DEFAULT_PERCENT,
+            ),
+            appliedLocally: parsed.appliedLocally !== false,
+          });
+        } else if (parsed.type === "hand" && typeof parsed.raised === "boolean") {
           setRaisedHands((prev) => {
             const next = new Set(prev);
             if (parsed.raised) next.add(participant.identity);
@@ -1851,6 +2315,8 @@ function MeetingWorkspace({
           const senderName = parsed.senderName || participant.name || participant.identity;
           const sentAt =
             typeof parsed.sentAt === "string" ? parsed.sentAt : new Date().toISOString();
+          if (seenBreakoutChatIdsRef.current.has(msgId)) return;
+          seenBreakoutChatIdsRef.current.add(msgId);
           setRoomChatMessages((prev) => {
             if (prev.some((m) => m.id === msgId)) return prev;
             return [
@@ -1864,6 +2330,16 @@ function MeetingWorkspace({
               },
             ];
           });
+          if (rightPanelRef.current !== "chat" || isMinimizedRef.current) {
+            onIncrementUnreadChat();
+            pushToast({
+              id: "meeting-chat-unread",
+              message: "Новое сообщение в чате встречи",
+              tone: "info",
+              icon: "chat",
+              onClick: () => setRightPanel("chat"),
+            });
+          }
         }
       } catch {
         // Ignore malformed payloads
@@ -1892,7 +2368,10 @@ function MeetingWorkspace({
       publication: RemoteTrackPublication,
       participant: RemoteParticipant,
     ) => {
-      if (publication.source === Track.Source.ScreenShare) {
+      if (
+        publication.source === Track.Source.ScreenShare &&
+        publication.kind === Track.Kind.Video
+      ) {
         const name = participant.name || participant.identity;
         pushToast({ message: `${name} начал(а) показ экрана`, tone: "info", icon: "screen" });
       }
@@ -1908,7 +2387,7 @@ function MeetingWorkspace({
       room.off(RoomEvent.ParticipantDisconnected, handleParticipantDisconnected);
       room.off(RoomEvent.TrackPublished, handleTrackPublished);
     };
-  }, [room, processReaction, pushToast]);
+  }, [room, processReaction, pushToast, onIncrementUnreadChat, onRemoteMicVolumeReceived, setRightPanel]);
 
   const tracks = useTracks(
     [
@@ -1922,7 +2401,9 @@ function MeetingWorkspace({
     () =>
       tracks.filter(
         (t): t is Extract<TrackReferenceOrPlaceholder, { publication: NonNullable<unknown> }> =>
-          isTrackReference(t) && t.source === Track.Source.ScreenShare,
+          isTrackReference(t) &&
+          t.source === Track.Source.ScreenShare &&
+          t.publication.kind === Track.Kind.Video,
       ),
     [tracks],
   );
@@ -2187,6 +2668,163 @@ function MeetingWorkspace({
       setMuteAllBusy(false);
     }
   }, [canModerateMeeting, muteAllBusy, onActionError, pushToast, session.meeting.id, userToken]);
+
+  const handleModerateParticipantMicVolume = useCallback(
+    (identity: string, volumePercent: number, immediate = false) => {
+      if (!userToken || !canModerateMeeting) return;
+      const clamped = clampAudioVolumePercent(volumePercent, AUDIO_VOLUME_DEFAULT_PERCENT);
+      const existingInfo = remoteMicVolumes[identity];
+      onRemoteMicVolumeReceived(identity, {
+        volumePercent: clamped,
+        appliedLocally: existingInfo?.appliedLocally ?? true,
+      });
+
+      const sendRequest = async () => {
+        onActionError(null);
+        try {
+          await api.moderateMeeting(userToken, session.meeting.id, {
+            action: "set_participant_mic_volume",
+            identity,
+            volumePercent: clamped,
+          });
+        } catch (err) {
+          onActionError(
+            err instanceof Error ? err.message : "Не удалось изменить громкость микрофона участника",
+          );
+        }
+      };
+
+      const prevTimer = micVolDebounceTimersRef.current.get(identity);
+      if (prevTimer) {
+        clearTimeout(prevTimer);
+        micVolDebounceTimersRef.current.delete(identity);
+      }
+
+      if (immediate) {
+        void sendRequest();
+      } else {
+        const timer = setTimeout(() => {
+          micVolDebounceTimersRef.current.delete(identity);
+          void sendRequest();
+        }, 180);
+        micVolDebounceTimersRef.current.set(identity, timer);
+      }
+    },
+    [
+      canModerateMeeting,
+      onActionError,
+      onRemoteMicVolumeReceived,
+      remoteMicVolumes,
+      session.meeting.id,
+      userToken,
+    ],
+  );
+
+  const handleModerateAllMicVolume = useCallback(
+    async (volumePercent: number) => {
+      if (!userToken || !canModerateMeeting || adminAllMicVolumeBusy) return;
+      const clamped = clampAudioVolumePercent(volumePercent, AUDIO_VOLUME_DEFAULT_PERCENT);
+      setAdminAllMicVolumeBusy(true);
+      onActionError(null);
+      try {
+        await api.moderateMeeting(userToken, session.meeting.id, {
+          action: "set_all_mic_volume",
+          volumePercent: clamped,
+        });
+        pushToast({
+          message: `Громкость микрофона для всех установлена: ${clamped}%`,
+          tone: "info",
+          icon: "join",
+        });
+      } catch (err) {
+        onActionError(
+          err instanceof Error ? err.message : "Не удалось изменить громкость микрофона всем",
+        );
+      } finally {
+        setAdminAllMicVolumeBusy(false);
+      }
+    },
+    [
+      adminAllMicVolumeBusy,
+      canModerateMeeting,
+      onActionError,
+      pushToast,
+      session.meeting.id,
+      userToken,
+    ],
+  );
+
+  const canModerateVolumeForParticipant = useCallback(
+    (p: Participant): boolean => {
+      if (remoteHumanParticipantsCount < 2) return false;
+      if (p.isLocal || !canModerateMeeting || !userToken) return false;
+      if (p.identity.startsWith("agent:")) return false;
+      if (p.metadata) {
+        try {
+          const parsedMeta = JSON.parse(p.metadata) as { isAiAgent?: boolean };
+          if (parsedMeta.isAiAgent) return false;
+        } catch {
+          // ignore
+        }
+      }
+      if (isHost) return true;
+      const targetUserId = p.identity.startsWith("user:") ? p.identity.slice(5) : null;
+      const targetDto = targetUserId
+        ? meetingParticipants.find((mp) => mp.userId === targetUserId)
+        : undefined;
+      const targetIsOrganizer = Boolean(
+        targetUserId &&
+          ((session.meeting.createdById && targetUserId === session.meeting.createdById) ||
+            targetDto?.role === "organizer"),
+      );
+      return !targetIsOrganizer;
+    },
+    [
+      canModerateMeeting,
+      isHost,
+      meetingParticipants,
+      remoteHumanParticipantsCount,
+      session.meeting.createdById,
+      userToken,
+    ],
+  );
+
+  const handleUpdateSelfMicVolume = useCallback(
+    (nextVolumePercent: number) => {
+      const clamped = clampAudioVolumePercent(nextVolumePercent, AUDIO_VOLUME_DEFAULT_PERCENT);
+      const nextCfg: PreJoinMediaConfig = {
+        ...mediaConfigRef.current,
+        micVolumePercent: clamped,
+      };
+      saveMediaConfig(nextCfg);
+      onChangeMediaConfig(nextCfg);
+    },
+    [onChangeMediaConfig],
+  );
+
+  const handleUpdateSelfScreenAudioVolume = useCallback(
+    (nextVolumePercent: number) => {
+      const clamped = clampScreenAudioVolumePercent(
+        nextVolumePercent,
+        SCREEN_AUDIO_VOLUME_DEFAULT_PERCENT,
+      );
+      if (clamped > 0) {
+        lastNonZeroSelfScreenVolRef.current = clamped;
+      }
+      const nextCfg: PreJoinMediaConfig = {
+        ...mediaConfigRef.current,
+        screenShareAudioVolumePercent: clamped,
+      };
+      saveMediaConfig(nextCfg);
+      onChangeMediaConfig(nextCfg);
+    },
+    [onChangeMediaConfig],
+  );
+
+  const participantHasScreenAudio = useCallback((p: Participant): boolean => {
+    if (p.getTrackPublication(Track.Source.ScreenShareAudio)?.track) return true;
+    return Boolean(p.getTrackPublication(Track.Source.ScreenShare)?.track);
+  }, []);
 
   const handleModerateParticipant = useCallback(
     async (
@@ -2509,6 +3147,7 @@ function MeetingWorkspace({
     toggleCamera,
     toggleRaiseHand,
     toggleScreenShare,
+    setRightPanel,
   ]);
 
   const gridLayout = useMemo(
@@ -2788,14 +3427,22 @@ function MeetingWorkspace({
             data-testid="toggle-chat-btn"
             onClick={() => setRightPanel((prev) => (prev === "chat" ? null : "chat"))}
             title="Чат (C)"
-            aria-label="Чат"
-            className={`inline-flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-lg transition cursor-pointer ${
+            aria-label={unreadChatCount > 0 ? `Чат (непрочитанных: ${unreadChatCount})` : "Чат"}
+            className={`relative inline-flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-lg transition cursor-pointer ${
               rightPanel === "chat"
                 ? "bg-white/14 text-white"
                 : "text-zinc-200 hover:bg-white/[0.08]"
             }`}
           >
             <MessageCircle className="h-[18px] w-[18px]" />
+            {unreadChatCount > 0 && (
+              <span
+                data-testid="meeting-chat-unread-badge"
+                className="absolute -right-1 -top-1 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-sky-500 px-1 text-[10px] font-bold leading-none text-white shadow ring-2 ring-[#12151C] tabular-nums"
+              >
+                {unreadChatCount > 99 ? "99+" : unreadChatCount}
+              </span>
+            )}
           </button>
 
           {/* ИИ-агент Плюшкин */}
@@ -3273,7 +3920,7 @@ function MeetingWorkspace({
         <div
           className="lsm-cinema-dark flex relative flex-1 min-w-0 flex-col bg-[#18191B] px-3 sm:px-5 py-2 gap-3 overflow-hidden"
         >
-          <CallToastStack toasts={toasts} />
+          <CallToastStack toasts={toasts} onDismiss={onDismissToast} />
           <CallReactionsLayer reactions={floatingReactions} />
 
           {(activeBreakoutRoomName ||
@@ -3346,6 +3993,114 @@ function MeetingWorkspace({
                   Экран:{" "}
                   {activeScreenTrack.participant.name || activeScreenTrack.participant.identity}
                 </div>
+                {(() => {
+                  const presenter = activeScreenTrack.participant;
+                  const isOwnScreen = presenter.isLocal;
+                  const hasRemoteAudioTrack = Boolean(
+                    !isOwnScreen &&
+                      presenter.getTrackPublication(Track.Source.ScreenShareAudio)?.track,
+                  );
+                  if (isOwnScreen && !localScreenAudioTrack) return null;
+                  const currentVol = isOwnScreen
+                    ? activeScreenShareAudioVolumePercent
+                    : clampScreenAudioVolumePercent(
+                        localScreenShareVolumes[presenter.identity],
+                        SCREEN_AUDIO_VOLUME_DEFAULT_PERCENT,
+                      );
+                  const setVol = (next: number) => {
+                    const clamped = clampScreenAudioVolumePercent(
+                      next,
+                      SCREEN_AUDIO_VOLUME_DEFAULT_PERCENT,
+                    );
+                    if (isOwnScreen) {
+                      handleUpdateSelfScreenAudioVolume(clamped);
+                    } else {
+                      if (clamped > 0) {
+                        lastNonZeroScreenVolRef.current[presenter.identity] = clamped;
+                      }
+                      onChangeLocalScreenShareVolume(presenter.identity, clamped);
+                    }
+                  };
+                  const toggleMute = () => {
+                    if (currentVol > 0) {
+                      setVol(0);
+                    } else {
+                      const restore = isOwnScreen
+                        ? lastNonZeroSelfScreenVolRef.current
+                        : (lastNonZeroScreenVolRef.current[presenter.identity] ??
+                          SCREEN_AUDIO_VOLUME_DEFAULT_PERCENT);
+                      setVol(restore > 0 ? restore : SCREEN_AUDIO_VOLUME_DEFAULT_PERCENT);
+                    }
+                  };
+                  return (
+                    <div
+                      data-testid="screen-share-audio-volume-control"
+                      onClick={(e) => e.stopPropagation()}
+                      onDoubleClick={(e) => e.stopPropagation()}
+                      className="absolute bottom-3.5 left-3.5 z-20 flex items-center gap-2 rounded-xl border border-white/15 bg-[#18191B]/85 px-2.5 py-1.5 text-xs text-zinc-100 shadow-lg backdrop-blur-md"
+                    >
+                      <button
+                        type="button"
+                        data-testid="screen-share-audio-mute-btn"
+                        onClick={toggleMute}
+                        title={currentVol === 0 ? "Включить звук стрима" : "Выключить звук стрима"}
+                        aria-label={
+                          currentVol === 0 ? "Включить звук стрима" : "Выключить звук стрима"
+                        }
+                        className={`rounded-md p-1 transition cursor-pointer ${
+                          currentVol === 0
+                            ? "bg-rose-500/20 text-rose-300 hover:bg-rose-500/30"
+                            : "text-sky-300 hover:bg-white/10"
+                        }`}
+                      >
+                        {currentVol === 0 ? (
+                          <VolumeX className="h-3.5 w-3.5" />
+                        ) : (
+                          <Volume2 className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                      <span className="hidden sm:inline text-[11px] font-medium text-zinc-300 whitespace-nowrap">
+                        {isOwnScreen
+                          ? "Звук стрима (для всех)"
+                          : hasRemoteAudioTrack
+                            ? "Звук стрима"
+                            : "Звук стрима"}
+                      </span>
+                      <input
+                        type="range"
+                        data-testid="screen-share-audio-volume-slider"
+                        aria-label={
+                          isOwnScreen
+                            ? "Громкость звука моего стрима для всех"
+                            : "Громкость звука стрима для меня"
+                        }
+                        min={SCREEN_AUDIO_VOLUME_MIN_PERCENT}
+                        max={SCREEN_AUDIO_VOLUME_MAX_PERCENT}
+                        step={5}
+                        value={currentVol}
+                        onChange={(e) => setVol(Number(e.target.value))}
+                        className="h-1.5 w-24 sm:w-28 cursor-pointer appearance-none rounded-lg bg-white/20 accent-sky-400"
+                      />
+                      <button
+                        type="button"
+                        data-testid="screen-share-audio-volume-value"
+                        onClick={() => setVol(SCREEN_AUDIO_VOLUME_DEFAULT_PERCENT)}
+                        title="Сбросить громкость стрима на 100%"
+                        className={`min-w-[38px] rounded px-1.5 py-0.5 text-center font-mono text-[10px] font-semibold transition cursor-pointer ${
+                          currentVol === 0
+                            ? "bg-rose-500/20 text-rose-300"
+                            : currentVol > 100
+                              ? "bg-amber-500/20 text-amber-300"
+                              : currentVol < 100
+                                ? "bg-sky-500/20 text-sky-300"
+                                : "bg-white/10 text-zinc-200 hover:bg-white/20"
+                        }`}
+                      >
+                        {currentVol}%
+                      </button>
+                    </div>
+                  );
+                })()}
                 <button
                   type="button"
                   data-testid="screen-share-fullscreen-btn"
@@ -3403,6 +4158,33 @@ function MeetingWorkspace({
                 isClownTarget={clownTarget?.identity === speakerTrack.participant.identity}
                 fit="contain"
                 className="flex-1 min-h-0"
+                localVolumePercent={
+                  localParticipantVolumes[speakerTrack.participant.identity] ??
+                  AUDIO_VOLUME_DEFAULT_PERCENT
+                }
+                onChangeLocalVolume={(vol) =>
+                  onChangeLocalParticipantVolume(speakerTrack.participant.identity, vol)
+                }
+                hasScreenShareAudio={participantHasScreenAudio(speakerTrack.participant)}
+                localScreenShareVolumePercent={
+                  localScreenShareVolumes[speakerTrack.participant.identity] ??
+                  SCREEN_AUDIO_VOLUME_DEFAULT_PERCENT
+                }
+                onChangeLocalScreenShareVolume={(vol) =>
+                  onChangeLocalScreenShareVolume(speakerTrack.participant.identity, vol)
+                }
+                canModerateMicVolume={canModerateVolumeForParticipant(speakerTrack.participant)}
+                remoteMicVolumePercent={
+                  remoteMicVolumes[speakerTrack.participant.identity]?.volumePercent ??
+                  AUDIO_VOLUME_DEFAULT_PERCENT
+                }
+                onChangeRemoteMicVolume={(vol, immediate) =>
+                  handleModerateParticipantMicVolume(
+                    speakerTrack.participant.identity,
+                    vol,
+                    immediate,
+                  )
+                }
               />
 
               {otherCameraTracks.length > 0 && (
@@ -3437,6 +4219,33 @@ function MeetingWorkspace({
                   compact={isCompactGridTile}
                   style={gridTileStyle}
                   className={gridLayout ? "shrink-0" : "aspect-video w-full max-w-2xl"}
+                  localVolumePercent={
+                    localParticipantVolumes[trackRef.participant.identity] ??
+                    AUDIO_VOLUME_DEFAULT_PERCENT
+                  }
+                  onChangeLocalVolume={(vol) =>
+                    onChangeLocalParticipantVolume(trackRef.participant.identity, vol)
+                  }
+                  hasScreenShareAudio={participantHasScreenAudio(trackRef.participant)}
+                  localScreenShareVolumePercent={
+                    localScreenShareVolumes[trackRef.participant.identity] ??
+                    SCREEN_AUDIO_VOLUME_DEFAULT_PERCENT
+                  }
+                  onChangeLocalScreenShareVolume={(vol) =>
+                    onChangeLocalScreenShareVolume(trackRef.participant.identity, vol)
+                  }
+                  canModerateMicVolume={canModerateVolumeForParticipant(trackRef.participant)}
+                  remoteMicVolumePercent={
+                    remoteMicVolumes[trackRef.participant.identity]?.volumePercent ??
+                    AUDIO_VOLUME_DEFAULT_PERCENT
+                  }
+                  onChangeRemoteMicVolume={(vol, immediate) =>
+                    handleModerateParticipantMicVolume(
+                      trackRef.participant.identity,
+                      vol,
+                      immediate,
+                    )
+                  }
                 />
               ))}
             </div>
@@ -3686,10 +4495,14 @@ function MeetingWorkspace({
               authToken={session.chatToken}
               mutationToken={userToken}
               canManageInsights={isEmployee}
-              isHost={isHost}
+              isHost={canManageAgent}
+              canManageAgent={canManageAgent}
               agents={agents}
+              agentsLoaded={agentsLoaded}
               activeAgent={activeAgent}
               agentBusy={agentBusy}
+              agentError={agentError}
+              onClearAgentError={onClearAgentError}
               onInviteAgent={onInviteAgentWithMode}
               onSwitchMode={onSwitchAgentMode}
               onDisconnectAgent={onDisconnectAgent}
@@ -3883,6 +4696,246 @@ function MeetingWorkspace({
                       </div>
                     </div>
 
+                    {/* Регулировка громкости: для себя (исходящий микрофон для всех) или для собеседника (локально + админ для всех) */}
+                    {p.isLocal ? (
+                      <div className="space-y-1 border-t border-white/[0.06] pt-1.5">
+                        <div className="flex items-center justify-between text-[10px] text-zinc-400">
+                          <span className="inline-flex items-center gap-1">
+                            <Mic className="h-3 w-3 text-sky-400" />
+                            Мой микрофон (для всех)
+                          </span>
+                          <button
+                            type="button"
+                            data-testid="participants-self-mic-volume-value"
+                            onClick={() => handleUpdateSelfMicVolume(AUDIO_VOLUME_DEFAULT_PERCENT)}
+                            title="Сбросить на 100%"
+                            className={`rounded px-1.5 py-0 font-mono text-[10px] font-semibold cursor-pointer ${
+                              activeMicVolumePercent > 100
+                                ? "bg-amber-500/20 text-amber-300"
+                                : activeMicVolumePercent < 100
+                                  ? "bg-sky-500/20 text-sky-300"
+                                  : "bg-white/[0.06] text-zinc-300"
+                            }`}
+                          >
+                            {activeMicVolumePercent}%
+                          </button>
+                        </div>
+                        <input
+                          type="range"
+                          data-testid="participants-self-mic-volume-slider"
+                          aria-label="Громкость моего микрофона для всех"
+                          min={AUDIO_VOLUME_MIN_PERCENT}
+                          max={AUDIO_VOLUME_MAX_PERCENT}
+                          step={5}
+                          value={activeMicVolumePercent}
+                          onChange={(e) => handleUpdateSelfMicVolume(Number(e.target.value))}
+                          className="h-1.5 w-full cursor-pointer appearance-none rounded-lg bg-white/12 accent-sky-400"
+                        />
+                        {isScreenShareEnabled && localScreenAudioTrack && (
+                          <div className="space-y-1 pt-1">
+                            <div className="flex items-center justify-between text-[10px] text-sky-300/90">
+                              <span className="inline-flex items-center gap-1">
+                                <Monitor className="h-3 w-3 text-sky-400" />
+                                Звук стрима (для всех)
+                              </span>
+                              <button
+                                type="button"
+                                data-testid="participants-self-screen-volume-value"
+                                onClick={() =>
+                                  handleUpdateSelfScreenAudioVolume(
+                                    SCREEN_AUDIO_VOLUME_DEFAULT_PERCENT,
+                                  )
+                                }
+                                title="Сбросить на 100%"
+                                className="rounded bg-white/[0.06] px-1.5 py-0 font-mono text-[10px] font-semibold text-sky-300 cursor-pointer"
+                              >
+                                {activeScreenShareAudioVolumePercent}%
+                              </button>
+                            </div>
+                            <input
+                              type="range"
+                              data-testid="participants-self-screen-volume-slider"
+                              aria-label="Громкость звука моего стрима для всех"
+                              min={SCREEN_AUDIO_VOLUME_MIN_PERCENT}
+                              max={SCREEN_AUDIO_VOLUME_MAX_PERCENT}
+                              step={5}
+                              value={activeScreenShareAudioVolumePercent}
+                              onChange={(e) =>
+                                handleUpdateSelfScreenAudioVolume(Number(e.target.value))
+                              }
+                              className="h-1.5 w-full cursor-pointer appearance-none rounded-lg bg-white/12 accent-sky-400"
+                            />
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="space-y-1.5 border-t border-white/[0.06] pt-1.5">
+                        {(() => {
+                          const localVol = clampAudioVolumePercent(
+                            localParticipantVolumes[p.identity],
+                            AUDIO_VOLUME_DEFAULT_PERCENT,
+                          );
+                          const hasScreenStream = participantHasScreenAudio(p);
+                          const localScreenVol = clampScreenAudioVolumePercent(
+                            localScreenShareVolumes[p.identity],
+                            SCREEN_AUDIO_VOLUME_DEFAULT_PERCENT,
+                          );
+                          const remoteMicVol = clampAudioVolumePercent(
+                            remoteMicVolumes[p.identity]?.volumePercent,
+                            AUDIO_VOLUME_DEFAULT_PERCENT,
+                          );
+                          return (
+                            <>
+                              <div className="space-y-1">
+                                <div className="flex items-center justify-between text-[10px] text-zinc-400">
+                                  <span className="inline-flex items-center gap-1">
+                                    <Volume2 className="h-3 w-3 text-sky-400" />
+                                    Микрофон (для меня)
+                                  </span>
+                                  <button
+                                    type="button"
+                                    data-testid={`participants-remote-volume-value-${p.identity}`}
+                                    onClick={() =>
+                                      onChangeLocalParticipantVolume(
+                                        p.identity,
+                                        AUDIO_VOLUME_DEFAULT_PERCENT,
+                                      )
+                                    }
+                                    title="Сбросить на 100%"
+                                    className={`rounded px-1.5 py-0 font-mono text-[10px] font-semibold cursor-pointer ${
+                                      localVol > 100
+                                        ? "bg-amber-500/20 text-amber-300"
+                                        : localVol < 100
+                                          ? "bg-sky-500/20 text-sky-300"
+                                          : "bg-white/[0.06] text-zinc-300"
+                                    }`}
+                                  >
+                                    {localVol}%
+                                  </button>
+                                </div>
+                                <input
+                                  type="range"
+                                  data-testid={`participants-remote-volume-slider-${p.identity}`}
+                                  aria-label={`Громкость ${name} для меня`}
+                                  min={AUDIO_VOLUME_MIN_PERCENT}
+                                  max={AUDIO_VOLUME_MAX_PERCENT}
+                                  step={5}
+                                  value={localVol}
+                                  onChange={(e) =>
+                                    onChangeLocalParticipantVolume(
+                                      p.identity,
+                                      Number(e.target.value),
+                                    )
+                                  }
+                                  className="h-1.5 w-full cursor-pointer appearance-none rounded-lg bg-white/12 accent-sky-400"
+                                />
+                              </div>
+
+                              {hasScreenStream && (
+                                <div className="space-y-1">
+                                  <div className="flex items-center justify-between text-[10px] text-sky-300/90">
+                                    <span className="inline-flex items-center gap-1">
+                                      <Monitor className="h-3 w-3 text-sky-400" />
+                                      Звук стрима (для меня)
+                                    </span>
+                                    <button
+                                      type="button"
+                                      data-testid={`participants-screen-volume-value-${p.identity}`}
+                                      onClick={() =>
+                                        onChangeLocalScreenShareVolume(
+                                          p.identity,
+                                          SCREEN_AUDIO_VOLUME_DEFAULT_PERCENT,
+                                        )
+                                      }
+                                      title="Сбросить на 100%"
+                                      className={`rounded px-1.5 py-0 font-mono text-[10px] font-semibold cursor-pointer ${
+                                        localScreenVol === 0
+                                          ? "bg-rose-500/20 text-rose-300"
+                                          : localScreenVol > 100
+                                            ? "bg-amber-500/20 text-amber-300"
+                                            : localScreenVol < 100
+                                              ? "bg-sky-500/20 text-sky-300"
+                                              : "bg-white/[0.06] text-zinc-300"
+                                      }`}
+                                    >
+                                      {localScreenVol}%
+                                    </button>
+                                  </div>
+                                  <input
+                                    type="range"
+                                    data-testid={`participants-screen-volume-slider-${p.identity}`}
+                                    aria-label={`Громкость звука стрима ${name}`}
+                                    min={SCREEN_AUDIO_VOLUME_MIN_PERCENT}
+                                    max={SCREEN_AUDIO_VOLUME_MAX_PERCENT}
+                                    step={5}
+                                    value={localScreenVol}
+                                    onChange={(e) =>
+                                      onChangeLocalScreenShareVolume(
+                                        p.identity,
+                                        Number(e.target.value),
+                                      )
+                                    }
+                                    className="h-1.5 w-full cursor-pointer appearance-none rounded-lg bg-white/12 accent-sky-400"
+                                  />
+                                </div>
+                              )}
+
+                              {canMuteTarget && remoteHumanParticipantsCount >= 2 && (
+                                <div className="space-y-1">
+                                  <div className="flex items-center justify-between text-[10px] text-amber-200/90">
+                                    <span className="inline-flex items-center gap-1">
+                                      <Shield className="h-3 w-3 text-amber-400" />
+                                      Микрофон для всех
+                                    </span>
+                                    <button
+                                      type="button"
+                                      data-testid={`participants-admin-mic-volume-value-${p.identity}`}
+                                      onClick={() =>
+                                        handleModerateParticipantMicVolume(
+                                          p.identity,
+                                          AUDIO_VOLUME_DEFAULT_PERCENT,
+                                          true,
+                                        )
+                                      }
+                                      title="Сбросить на 100%"
+                                      className="rounded bg-amber-500/20 px-1.5 py-0 font-mono text-[10px] font-semibold text-amber-200 hover:bg-amber-500/30 cursor-pointer"
+                                    >
+                                      {remoteMicVol}%
+                                    </button>
+                                  </div>
+                                  <input
+                                    type="range"
+                                    data-testid={`participants-admin-mic-volume-slider-${p.identity}`}
+                                    aria-label={`Громкость микрофона ${name} для всех`}
+                                    min={AUDIO_VOLUME_MIN_PERCENT}
+                                    max={AUDIO_VOLUME_MAX_PERCENT}
+                                    step={5}
+                                    value={remoteMicVol}
+                                    disabled={connectionState !== ConnectionState.Connected}
+                                    onChange={(e) =>
+                                      handleModerateParticipantMicVolume(
+                                        p.identity,
+                                        Number(e.target.value),
+                                        false,
+                                      )
+                                    }
+                                    onPointerUp={(e) =>
+                                      handleModerateParticipantMicVolume(
+                                        p.identity,
+                                        Number(e.currentTarget.value),
+                                        true,
+                                      )
+                                    }
+                                    className="h-1.5 w-full cursor-pointer appearance-none rounded-lg bg-white/12 accent-amber-400 disabled:opacity-40"
+                                  />
+                                </div>
+                              )}
+                            </>
+                          );
+                        })()}
+                      </div>
+                    )}
+
                     {(canMuteTarget || canKickTarget || canToggleRole) && (
                       <div className="flex flex-wrap items-center gap-1 border-t border-white/[0.06] pt-1.5">
                         {canMuteTarget && (
@@ -3971,7 +5024,50 @@ function MeetingWorkspace({
             </div>
 
             {canModerateMeeting && userToken && (
-              <div className="border-t border-white/[0.08] p-3">
+              <div className="border-t border-white/[0.08] p-3 space-y-2.5">
+                {remoteHumanParticipantsCount >= 2 && (
+                  <div
+                    data-testid="admin-all-mic-volume-section"
+                    className="rounded-xl border border-amber-500/20 bg-amber-500/[0.06] p-2.5 space-y-1.5"
+                  >
+                    <div className="flex items-center justify-between text-[11px] text-amber-200">
+                      <span className="inline-flex items-center gap-1 font-medium">
+                        <Shield className="h-3.5 w-3.5 text-amber-400" />
+                        Микрофон всем
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setAdminAllMicVolume(AUDIO_VOLUME_DEFAULT_PERCENT)}
+                        title="Сбросить ползунок на 100%"
+                        className="rounded bg-amber-500/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-amber-200 hover:bg-amber-500/30 cursor-pointer"
+                      >
+                        {adminAllMicVolume}%
+                      </button>
+                    </div>
+                    <input
+                      type="range"
+                      data-testid="admin-all-mic-volume-slider"
+                      aria-label="Установить громкость микрофона всем участникам"
+                      min={AUDIO_VOLUME_MIN_PERCENT}
+                      max={AUDIO_VOLUME_MAX_PERCENT}
+                      step={5}
+                      value={adminAllMicVolume}
+                      onChange={(e) => setAdminAllMicVolume(Number(e.target.value))}
+                      className="h-1.5 w-full cursor-pointer appearance-none rounded-lg bg-white/15 accent-amber-400"
+                    />
+                    <button
+                      type="button"
+                      data-testid="admin-all-mic-volume-apply"
+                      disabled={adminAllMicVolumeBusy || connectionState !== ConnectionState.Connected}
+                      onClick={() => void handleModerateAllMicVolume(adminAllMicVolume)}
+                      className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-amber-500/20 px-2.5 py-1.5 text-[11px] font-semibold text-amber-100 hover:bg-amber-500/30 disabled:opacity-40 transition cursor-pointer"
+                    >
+                      <Volume2 className="h-3.5 w-3.5" />
+                      Применить всем ({adminAllMicVolume}%)
+                    </button>
+                  </div>
+                )}
+
                 <button
                   type="button"
                   data-testid="moderate-mute-all-btn"
@@ -4518,70 +5614,70 @@ function MeetingWorkspace({
                   <span>Фон, размытие и устройства</span>
                 </button>
 
+                {(canModerateMeeting || canManageAgent) && (
+                  <div className="my-1 h-px bg-white/[0.08]" />
+                )}
+
                 {canModerateMeeting && (
-                  <>
-                    <div className="my-1 h-px bg-white/[0.08]" />
-
-                    <button
-                      type="button"
-                      data-testid="more-menu-breakouts-btn"
-                      onClick={() => {
-                        setOpenPopover(null);
-                        setRightPanel("breakouts");
-                      }}
-                      className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-xs text-zinc-200 hover:bg-white/[0.08] transition cursor-pointer"
-                    >
-                      <span className="inline-flex items-center gap-2.5">
-                        <Layers className="h-4 w-4 text-sky-400" />
-                        <span>Сессионные залы</span>
+                  <button
+                    type="button"
+                    data-testid="more-menu-breakouts-btn"
+                    onClick={() => {
+                      setOpenPopover(null);
+                      setRightPanel("breakouts");
+                    }}
+                    className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-xs text-zinc-200 hover:bg-white/[0.08] transition cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-2.5">
+                      <Layers className="h-4 w-4 text-sky-400" />
+                      <span>Сессионные залы</span>
+                    </span>
+                    {breakoutRoomsEnabled && (
+                      <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
+                        Вкл
                       </span>
-                      {breakoutRoomsEnabled && (
-                        <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
-                          Вкл
-                        </span>
-                      )}
-                    </button>
-
-                    {isHost && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setOpenPopover(null);
-                          onToggleAiAgent();
-                        }}
-                        disabled={agentBusy}
-                        className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-xs text-zinc-200 hover:bg-white/[0.08] disabled:opacity-40 transition cursor-pointer"
-                      >
-                        <span className="inline-flex items-center gap-2.5">
-                          <Bot className="h-4 w-4 text-zinc-300" />
-                          <span>{aiActive ? "Отключить ассистента" : "Пригласить ассистента"}</span>
-                        </span>
-                        {aiActive && (
-                          <span className="rounded bg-white/12 px-1.5 py-0.5 text-[10px] text-zinc-200">
-                            Вкл
-                          </span>
-                        )}
-                      </button>
                     )}
+                  </button>
+                )}
 
-                    {userToken && (
-                      <button
-                        type="button"
-                        data-testid="mute-all-btn"
-                        onClick={() => {
-                          setOpenPopover(null);
-                          void handleMuteAll();
-                        }}
-                        disabled={
-                          muteAllBusy || connectionState !== ConnectionState.Connected
-                        }
-                        className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs text-zinc-200 hover:bg-white/[0.08] disabled:opacity-40 transition cursor-pointer"
-                      >
-                        <VolumeX className="h-4 w-4 text-zinc-300" />
-                        <span>Выключить звук всем</span>
-                      </button>
+                {canManageAgent && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenPopover(null);
+                      onToggleAiAgent();
+                    }}
+                    disabled={agentBusy}
+                    className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-xs text-zinc-200 hover:bg-white/[0.08] disabled:opacity-40 transition cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-2.5">
+                      <Bot className="h-4 w-4 text-zinc-300" />
+                      <span>{aiActive ? "Отключить ассистента" : "Пригласить ассистента"}</span>
+                    </span>
+                    {aiActive && (
+                      <span className="rounded bg-white/12 px-1.5 py-0.5 text-[10px] text-zinc-200">
+                        Вкл
+                      </span>
                     )}
-                  </>
+                  </button>
+                )}
+
+                {canModerateMeeting && userToken && (
+                  <button
+                    type="button"
+                    data-testid="mute-all-btn"
+                    onClick={() => {
+                      setOpenPopover(null);
+                      void handleMuteAll();
+                    }}
+                    disabled={
+                      muteAllBusy || connectionState !== ConnectionState.Connected
+                    }
+                    className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs text-zinc-200 hover:bg-white/[0.08] disabled:opacity-40 transition cursor-pointer"
+                  >
+                    <VolumeX className="h-4 w-4 text-zinc-300" />
+                    <span>Выключить звук всем</span>
+                  </button>
                 )}
               </div>
             )}
@@ -4747,6 +5843,8 @@ export function MeetingRoom({
   const [recordingActive, setRecordingActive] = useState(
     Boolean(session.meeting.activeRecordingId),
   );
+  const recordingActiveRef = useRef(recordingActive);
+  recordingActiveRef.current = recordingActive;
   const [recordingMode, setRecordingMode] = useState<RecordingMode | null>(
     session.meeting.activeRecordingMode ?? null,
   );
@@ -4755,12 +5853,89 @@ export function MeetingRoom({
   );
   const [recordingBusy, setRecordingBusy] = useState(false);
   const [agents, setAgents] = useState<RegisteredAgentDTO[]>([]);
+  const [agentsLoaded, setAgentsLoaded] = useState(false);
   const [activeAgent, setActiveAgent] = useState<ActiveAgentState>(session.meeting.activeAgentSession);
   const [agentBusy, setAgentBusy] = useState(false);
+  const [agentError, setAgentError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
   // Phase 4: Plushkin client-localized STT, local TTS audio player, transcript, heartbeat & tools
   const [agentVoiceMuted, setAgentVoiceMuted] = useState(false);
+  const [localParticipantVolumes, setLocalParticipantVolumes] = useState<Record<string, number>>(
+    () => loadSavedParticipantVolumes(),
+  );
+  const [localScreenShareVolumes, setLocalScreenShareVolumes] = useState<Record<string, number>>(
+    () => loadSavedScreenShareVolumes(),
+  );
+  const [remoteMicVolumes, setRemoteMicVolumes] = useState<Record<string, RemoteMicVolumeInfo>>(
+    {},
+  );
+  const volumeManagerRef = useRef<RemoteParticipantVolumeManager | null>(null);
+  if (!volumeManagerRef.current) {
+    volumeManagerRef.current = new RemoteParticipantVolumeManager();
+  }
+
+  const handleChangeLocalParticipantVolume = useCallback(
+    (identity: string, volumePercent: number) => {
+      if (!identity) return;
+      const clamped = clampAudioVolumePercent(volumePercent, AUDIO_VOLUME_DEFAULT_PERCENT);
+      setLocalParticipantVolumes((prev) => {
+        if ((prev[identity] ?? AUDIO_VOLUME_DEFAULT_PERCENT) === clamped) return prev;
+        const next = { ...prev };
+        if (clamped === AUDIO_VOLUME_DEFAULT_PERCENT) {
+          delete next[identity];
+        } else {
+          next[identity] = clamped;
+        }
+        saveParticipantVolumes(next);
+        return next;
+      });
+    },
+    [],
+  );
+
+  const handleChangeLocalScreenShareVolume = useCallback(
+    (identity: string, volumePercent: number) => {
+      if (!identity) return;
+      const clamped = clampScreenAudioVolumePercent(
+        volumePercent,
+        SCREEN_AUDIO_VOLUME_DEFAULT_PERCENT,
+      );
+      setLocalScreenShareVolumes((prev) => {
+        if ((prev[identity] ?? SCREEN_AUDIO_VOLUME_DEFAULT_PERCENT) === clamped) return prev;
+        const next = { ...prev };
+        if (clamped === SCREEN_AUDIO_VOLUME_DEFAULT_PERCENT) {
+          delete next[identity];
+        } else {
+          next[identity] = clamped;
+        }
+        saveScreenShareVolumes(next);
+        return next;
+      });
+    },
+    [],
+  );
+
+  const handleRemoteMicVolumeReceived = useCallback(
+    (identity: string, info: RemoteMicVolumeInfo) => {
+      if (!identity) return;
+      const clamped = clampAudioVolumePercent(info.volumePercent, AUDIO_VOLUME_DEFAULT_PERCENT);
+      setRemoteMicVolumes((prev) => {
+        const cur = prev[identity];
+        if (cur && cur.volumePercent === clamped && cur.appliedLocally === info.appliedLocally) {
+          return prev;
+        }
+        return {
+          ...prev,
+          [identity]: {
+            volumePercent: clamped,
+            appliedLocally: info.appliedLocally,
+          },
+        };
+      });
+    },
+    [],
+  );
   const [isAgentPlayingAudio, setIsAgentPlayingAudio] = useState(false);
   const [sttMode, setSttMode] = useState<ClientSttMode>("auto");
   const [sttStatus, setSttStatus] = useState<{
@@ -4802,6 +5977,8 @@ export function MeetingRoom({
   const [lobbyEnabled, setLobbyEnabled] = useState(session.meeting.lobbyEnabled);
   const [lobbyBusy, setLobbyBusy] = useState(false);
   const [lobbyRequests, setLobbyRequests] = useState<LobbyRequestDTO[]>([]);
+  const lobbyRequestsRef = useRef<LobbyRequestDTO[]>(lobbyRequests);
+  lobbyRequestsRef.current = lobbyRequests;
   const [resolvingLobbyId, setResolvingLobbyId] = useState<string | null>(null);
 
   // Сессионные залы (Breakout Rooms)
@@ -4840,7 +6017,7 @@ export function MeetingRoom({
 
   // Animated toast stack (таймер звонка вынесен в CallDurationBadge, чтобы не ререндерить MeetingRoom каждую секунду)
   const [toasts, setToasts] = useState<CallToastItem[]>([]);
-  const toastTimersRef = useRef<Set<number>>(new Set());
+  const toastTimersRef = useRef<Map<string, number>>(new Map());
 
   const liveSessionRef = useRef(session);
   const userTokenRef = useRef(userToken);
@@ -4880,19 +6057,33 @@ export function MeetingRoom({
   const fatalDisconnectRef = useRef(false);
   const duplicateIdentityRef = useRef(false);
 
-  const pushToast = useCallback((toast: Omit<CallToastItem, "id">, durationMs = 4200) => {
-    const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    setToasts((prev) => [...prev.slice(-3), { ...toast, id }]);
+  const dismissToast = useCallback((id: string) => {
+    const existingTimer = toastTimersRef.current.get(id);
+    if (existingTimer !== undefined) {
+      window.clearTimeout(existingTimer);
+      toastTimersRef.current.delete(id);
+    }
+    setToasts((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
+  const pushToast: PushToastFn = useCallback((toast, durationMs = 4200) => {
+    const id = toast.id ?? `toast-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const prevTimer = toastTimersRef.current.get(id);
+    if (prevTimer !== undefined) {
+      window.clearTimeout(prevTimer);
+      toastTimersRef.current.delete(id);
+    }
+    setToasts((prev) => [...prev.filter((item) => item.id !== id).slice(-3), { ...toast, id }]);
     const timerId = window.setTimeout(() => {
-      toastTimersRef.current.delete(timerId);
+      toastTimersRef.current.delete(id);
       setToasts((prev) => prev.filter((item) => item.id !== id));
     }, durationMs);
-    toastTimersRef.current.add(timerId);
+    toastTimersRef.current.set(id, timerId);
   }, []);
 
   useEffect(() => {
     return () => {
-      for (const timerId of toastTimersRef.current) {
+      for (const timerId of toastTimersRef.current.values()) {
         window.clearTimeout(timerId);
       }
       toastTimersRef.current.clear();
@@ -4900,6 +6091,24 @@ export function MeetingRoom({
   }, []);
 
   const isEmployee = Boolean(userToken) && !session.participant.isExternal && userRole !== "guest";
+
+  const [rightPanel, setRightPanel] = useState<RightPanel>(null);
+  const rightPanelRef = useRef<RightPanel>(rightPanel);
+  rightPanelRef.current = rightPanel;
+  const isMinimizedRef = useRef<boolean>(isMinimized);
+  isMinimizedRef.current = isMinimized;
+  const [unreadChatCount, setUnreadChatCount] = useState(0);
+  const seenChatMessageIdsRef = useRef<Set<string>>(new Set());
+
+  const incrementUnreadChat = useCallback(() => {
+    setUnreadChatCount((c) => c + 1);
+  }, []);
+
+  useEffect(() => {
+    if (rightPanel === "chat" && !isMinimized) {
+      setUnreadChatCount(0);
+    }
+  }, [rightPanel, isMinimized]);
 
   const [mediaConfig, setMediaConfig] = useState<PreJoinMediaConfig>(() =>
     initialMediaConfig
@@ -4927,6 +6136,7 @@ export function MeetingRoom({
           screenShareStream: { ...DEFAULT_SCREEN_STREAM_CONFIG },
         },
   );
+  const desiredCamRef = useRef<boolean>(mediaConfig.videoEnabled);
 
   const [meetingParticipants, setMeetingParticipants] = useState<MeetingParticipantDTO[]>(
     () => session.meeting.participants ?? [],
@@ -4948,6 +6158,7 @@ export function MeetingRoom({
       userRole === "admin" ||
       !session.meeting.createdById ||
       session.participant.identity === `user:${session.meeting.createdById}`);
+  const canManageAgent = isHost || (isEmployee && Boolean(directCallId));
 
   const myMeetingParticipant = currentUserId
     ? meetingParticipants.find((p) => p.userId === currentUserId)
@@ -5596,12 +6807,26 @@ export function MeetingRoom({
   }, [clearOuterReconnectTimer, pushToast, refreshLiveKitCredentials, room, scheduleOuterReconnect]);
 
   useEffect(() => {
-    if (!isHost || !userToken) return;
+    if (!canManageAgent || !userToken) return;
+    let active = true;
     api
       .listAgents(userToken)
-      .then((res) => setAgents(res.agents))
-      .catch(() => {});
-  }, [isHost, userToken]);
+      .then((res) => {
+        if (!active) return;
+        setAgents(res.agents);
+        setAgentsLoaded(true);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setAgentsLoaded(true);
+        setAgentError(
+          err instanceof Error ? err.message : "Не удалось загрузить список ИИ-агентов",
+        );
+      });
+    return () => {
+      active = false;
+    };
+  }, [canManageAgent, userToken]);
 
   const refreshBreakouts = useCallback(async () => {
     try {
@@ -5668,14 +6893,22 @@ export function MeetingRoom({
 
     const onLobbyRequest: ServerToClientEvents["meeting:lobby_request"] = (req) => {
       if (!active || !canManageLobby || req.meetingId !== session.meeting.id) return;
+      const isNew = !lobbyRequestsRef.current.some((item) => item.id === req.id);
       setLobbyRequests((prev) =>
         prev.some((item) => item.id === req.id) ? prev : [...prev, req],
       );
-      pushToast({
-        message: `Гость ${req.displayName} ожидает допуска`,
-        tone: "warning",
-        icon: "lobby",
-      });
+      if (isNew) {
+        playCallTone("lobby");
+      }
+      pushToast(
+        {
+          id: `lobby-req-${req.id}`,
+          message: `Гость ${req.displayName} ожидает допуска во встречу`,
+          tone: "warning",
+          icon: "lobby",
+        },
+        6500,
+      );
     };
 
     const onLobbyResolved: ServerToClientEvents["meeting:lobby_resolved"] = (ev) => {
@@ -5863,10 +7096,13 @@ export function MeetingRoom({
           mode,
           mode === "audio_video" ? effectiveLayout : undefined,
         );
+        recordingActiveRef.current = true;
         setRecordingActive(true);
         setRecordingMode(mode);
         setRecordingLayout(mode === "audio_video" ? effectiveLayout : null);
+        playCallTone("recording");
         pushToast({
+          id: "meeting-recording-state",
           message:
             mode === "audio_only"
               ? "Запись встречи (только звук) запущена"
@@ -5916,10 +7152,17 @@ export function MeetingRoom({
     setActionError(null);
     try {
       await api.stopRecording(userToken, session.meeting.id);
+      recordingActiveRef.current = false;
       setRecordingActive(false);
       setRecordingMode(null);
       setRecordingLayout(null);
-      pushToast({ message: "Запись остановлена", tone: "info", icon: "record" });
+      playCallTone("recording_stop");
+      pushToast({
+        id: "meeting-recording-state",
+        message: "Запись остановлена",
+        tone: "info",
+        icon: "record",
+      });
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "Ошибка записи");
     } finally {
@@ -6114,14 +7357,70 @@ export function MeetingRoom({
       mergeInsightsIfNewer(ev.insights);
     };
 
+    const onChatMessageNew: ServerToClientEvents["message:new"] = (msg) => {
+      if (!active || msg.conversationId !== session.meeting.conversationId) return;
+      if (msg.threadRootId || msg.type === "system") return;
+      if (seenChatMessageIdsRef.current.has(msg.id)) return;
+      seenChatMessageIdsRef.current.add(msg.id);
+      if (seenChatMessageIdsRef.current.size > 400) {
+        const oldest = seenChatMessageIdsRef.current.values().next().value;
+        if (oldest) seenChatMessageIdsRef.current.delete(oldest);
+      }
+
+      const isSelfSender = Boolean(
+        (currentUserId && msg.senderId === currentUserId) ||
+          (!currentUserId &&
+            msg.senderId === null &&
+            msg.senderRole === "guest" &&
+            msg.senderName === session.participant.displayName),
+      );
+      if (isSelfSender) return;
+
+      if (rightPanelRef.current !== "chat" || isMinimizedRef.current) {
+        setUnreadChatCount((c) => c + 1);
+        pushToast({
+          id: "meeting-chat-unread",
+          message: "Новое сообщение в чате встречи",
+          tone: "info",
+          icon: "chat",
+          onClick: () => {
+            setRightPanel("chat");
+            setUnreadChatCount(0);
+          },
+        });
+      }
+    };
+
     const onMeetingRecording: ServerToClientEvents["meeting:recording"] = (ev) => {
       if (ev.meetingId !== session.meeting.id) return;
+      const wasActive = recordingActiveRef.current;
       const isRec = ev.status === "active";
+      recordingActiveRef.current = isRec;
       setRecordingActive(isRec);
       setRecordingMode(isRec ? (ev.mode ?? "audio_video") : null);
       setRecordingLayout(
         isRec && (ev.mode ?? "audio_video") === "audio_video" ? (ev.layout ?? "smart") : null,
       );
+      if (!wasActive && isRec) {
+        playCallTone("recording");
+        pushToast({
+          id: "meeting-recording-state",
+          message:
+            ev.mode === "audio_only"
+              ? "Включена аудиозапись встречи"
+              : "Включена запись встречи",
+          tone: "warning",
+          icon: "record",
+        });
+      } else if (wasActive && !isRec) {
+        playCallTone("recording_stop");
+        pushToast({
+          id: "meeting-recording-state",
+          message: "Запись встречи остановлена",
+          tone: "info",
+          icon: "record",
+        });
+      }
     };
 
     const onRoomUpdated: ServerToClientEvents["meeting:room_updated"] = (ev) => {
@@ -6221,6 +7520,16 @@ export function MeetingRoom({
           tone: "warning",
           icon: "mute",
         });
+      } else if (ev.action === "mute_video" && isSelfTarget) {
+        desiredCamRef.current = false;
+        setMediaConfig((prev) => (prev.videoEnabled ? { ...prev, videoEnabled: false } : prev));
+        void room.localParticipant.setCameraEnabled(false).catch(() => {});
+        pushToast({
+          id: "remote-cam-mute",
+          message: "Организатор выключил вашу камеру",
+          tone: "warning",
+          icon: "mute",
+        });
       } else if (ev.action === "kick_participant") {
         pushToast({
           message: isSelfTarget
@@ -6228,6 +7537,64 @@ export function MeetingRoom({
             : `${ev.actorName} удалил(а) участника из встречи`,
           tone: "warning",
           icon: "leave",
+        });
+      } else if (ev.action === "set_participant_mic_volume" && typeof ev.volumePercent === "number") {
+        const nextVol = clampAudioVolumePercent(ev.volumePercent, AUDIO_VOLUME_DEFAULT_PERCENT);
+        if (isSelfTarget) {
+          setMediaConfig((prev) => {
+            const next: PreJoinMediaConfig = { ...prev, micVolumePercent: nextVol };
+            saveMediaConfig(next);
+            return next;
+          });
+          pushToast({
+            id: "remote-mic-volume",
+            message: `${ev.actorName} установил(а) громкость вашего микрофона: ${nextVol}%`,
+            tone: "info",
+            icon: "join",
+          });
+        }
+        if (ev.targetIdentity) {
+          setRemoteMicVolumes((prev) => ({
+            ...prev,
+            [ev.targetIdentity!]: {
+              volumePercent: nextVol,
+              appliedLocally: prev[ev.targetIdentity!]?.appliedLocally ?? true,
+            },
+          }));
+        }
+      } else if (ev.action === "set_all_mic_volume" && typeof ev.volumePercent === "number") {
+        const nextVol = clampAudioVolumePercent(ev.volumePercent, AUDIO_VOLUME_DEFAULT_PERCENT);
+        const excludedSet = new Set(ev.excludeIdentities ?? []);
+        const isActorSelf = Boolean(
+          ev.actorIdentity && ev.actorIdentity === session.participant.identity,
+        );
+        const isSelfExcluded = isActorSelf || excludedSet.has(session.participant.identity);
+        if (!isSelfExcluded) {
+          setMediaConfig((prev) => {
+            const next: PreJoinMediaConfig = { ...prev, micVolumePercent: nextVol };
+            saveMediaConfig(next);
+            return next;
+          });
+          pushToast({
+            id: "remote-mic-volume-all",
+            message: `${ev.actorName} установил(а) громкость микрофона всем: ${nextVol}%`,
+            tone: "info",
+            icon: "join",
+          });
+        }
+        setRemoteMicVolumes((prev) => {
+          const next = { ...prev };
+          for (const rp of room.remoteParticipants.values()) {
+            if (rp.identity.startsWith("agent:")) continue;
+            if ((ev.actorIdentity && rp.identity === ev.actorIdentity) || excludedSet.has(rp.identity)) {
+              continue;
+            }
+            next[rp.identity] = {
+              volumePercent: nextVol,
+              appliedLocally: prev[rp.identity]?.appliedLocally ?? true,
+            };
+          }
+          return next;
         });
       } else if (ev.action === "role_changed") {
         const targetPart = meetingParticipantsRef.current.find(
@@ -6255,6 +7622,7 @@ export function MeetingRoom({
     };
 
     socket.on("connect", onConnect);
+    socket.on("message:new", onChatMessageNew);
     socket.on("meeting:agent_status", onAgentStatus);
     socket.on("meeting:transcript_segment", onTranscriptSegment);
     socket.on("meeting:agent_speech", onAgentSpeech);
@@ -6283,6 +7651,7 @@ export function MeetingRoom({
       }
       detachRecovery();
       socket.off("connect", onConnect);
+      socket.off("message:new", onChatMessageNew);
       socket.off("meeting:agent_status", onAgentStatus);
       socket.off("meeting:transcript_segment", onTranscriptSegment);
       socket.off("meeting:agent_speech", onAgentSpeech);
@@ -6309,54 +7678,54 @@ export function MeetingRoom({
     pushToast,
     refreshBreakouts,
     refreshInsights,
+    room,
     session.chatToken,
     session.meeting.conversationId,
     session.meeting.id,
+    session.participant.displayName,
     session.participant.identity,
   ]);
 
   useEffect(() => {
     audioPlayerRef.current?.setMuted(agentVoiceMuted);
-    const isAgentParticipant = (p: RemoteParticipant) => {
-      if (p.identity.startsWith("agent:")) return true;
-      if (!p.metadata) return false;
-      try {
-        const meta = JSON.parse(p.metadata) as { isAiAgent?: boolean };
-        return Boolean(meta?.isAiAgent);
-      } catch {
-        return false;
-      }
-    };
-    const syncAgentLivekitVolume = () => {
-      const targetVolume = agentVoiceMuted ? 0 : 1;
-      for (const p of room.remoteParticipants.values()) {
-        if (!isAgentParticipant(p)) continue;
-        for (const pub of p.audioTrackPublications.values()) {
-          const remoteTrack = pub.track as RemoteAudioTrack | undefined;
-          if (remoteTrack && typeof remoteTrack.setVolume === "function") {
-            remoteTrack.setVolume(targetVolume);
-          }
-        }
-      }
+    const manager = volumeManagerRef.current;
+    if (!manager) return;
+
+    const syncRemoteAudioVolumes = () => {
+      manager.syncRoom(room, {
+        localParticipantVolumes,
+        localScreenShareVolumes,
+        remoteMicVolumes,
+        agentVoiceMuted,
+      });
     };
 
-    syncAgentLivekitVolume();
-    room.on(RoomEvent.TrackSubscribed, syncAgentLivekitVolume);
-    room.on(RoomEvent.TrackUnmuted, syncAgentLivekitVolume);
-    room.on(RoomEvent.ParticipantConnected, syncAgentLivekitVolume);
-    room.on(RoomEvent.Connected, syncAgentLivekitVolume);
-    room.on(RoomEvent.Reconnected, syncAgentLivekitVolume);
+    syncRemoteAudioVolumes();
+    room.on(RoomEvent.TrackSubscribed, syncRemoteAudioVolumes);
+    room.on(RoomEvent.TrackUnmuted, syncRemoteAudioVolumes);
+    room.on(RoomEvent.ParticipantConnected, syncRemoteAudioVolumes);
+    room.on(RoomEvent.Connected, syncRemoteAudioVolumes);
+    room.on(RoomEvent.Reconnected, syncRemoteAudioVolumes);
+    room.on(RoomEvent.AudioPlaybackStatusChanged, syncRemoteAudioVolumes);
     return () => {
-      room.off(RoomEvent.TrackSubscribed, syncAgentLivekitVolume);
-      room.off(RoomEvent.TrackUnmuted, syncAgentLivekitVolume);
-      room.off(RoomEvent.ParticipantConnected, syncAgentLivekitVolume);
-      room.off(RoomEvent.Connected, syncAgentLivekitVolume);
-      room.off(RoomEvent.Reconnected, syncAgentLivekitVolume);
+      room.off(RoomEvent.TrackSubscribed, syncRemoteAudioVolumes);
+      room.off(RoomEvent.TrackUnmuted, syncRemoteAudioVolumes);
+      room.off(RoomEvent.ParticipantConnected, syncRemoteAudioVolumes);
+      room.off(RoomEvent.Connected, syncRemoteAudioVolumes);
+      room.off(RoomEvent.Reconnected, syncRemoteAudioVolumes);
+      room.off(RoomEvent.AudioPlaybackStatusChanged, syncRemoteAudioVolumes);
     };
-  }, [room, agentVoiceMuted]);
+  }, [room, agentVoiceMuted, localParticipantVolumes, localScreenShareVolumes, remoteMicVolumes]);
+
+  useEffect(() => {
+    return () => {
+      volumeManagerRef.current?.dispose();
+    };
+  }, []);
 
   useEffect(() => {
     audioPlayerRef.current?.setSinkId(mediaConfig.audioOutputDeviceId || "");
+    volumeManagerRef.current?.setSinkId(mediaConfig.audioOutputDeviceId || "");
   }, [mediaConfig.audioOutputDeviceId]);
 
   // Отслеживаем живое состояние локального микрофона (для приватности STT — НИКОГДА не слушать замьюченный микрофон)
@@ -6525,7 +7894,6 @@ export function MeetingRoom({
       activeBreakoutRoomId === null &&
       Boolean(activeAgent && activeAgent.mode === "active_voice") &&
       sttMode !== "off" &&
-      !directCallId &&
       localMicActive &&
       Boolean(localMicMediaTrack);
 
@@ -6609,7 +7977,6 @@ export function MeetingRoom({
     activeAgent?.sessionId,
     clientAiSettings.serverSttAvailable,
     clientAiSettings.wakeWords,
-    directCallId,
     localMicActive,
     localMicMediaTrack,
     session.chatToken,
@@ -6622,11 +7989,19 @@ export function MeetingRoom({
       if (!userToken || agentBusy) return;
       setAgentBusy(true);
       setActionError(null);
+      setAgentError(null);
       try {
+        let availableAgents = agents;
+        if (availableAgents.length === 0) {
+          const fresh = await api.listAgents(userToken);
+          availableAgents = fresh.agents;
+          setAgents(fresh.agents);
+          setAgentsLoaded(true);
+        }
         const targetAgent =
-          (explicitAgentId ? agents.find((a) => a.id === explicitAgentId) : null) ??
-          agents.find((a) => a.slug === "plushkin") ??
-          agents[0];
+          (explicitAgentId ? availableAgents.find((a) => a.id === explicitAgentId) : null) ??
+          availableAgents.find((a) => a.slug === "plushkin") ??
+          availableAgents[0];
         if (!targetAgent) {
           throw new Error("Нет зарегистрированных ИИ-агентов (запустите apps/ai-agent)");
         }
@@ -6644,7 +8019,9 @@ export function MeetingRoom({
           icon: "ai",
         });
       } catch (err) {
-        setActionError(err instanceof Error ? err.message : "Ошибка подключения ИИ-агента");
+        const msg = err instanceof Error ? err.message : "Ошибка подключения ИИ-агента";
+        setActionError(msg);
+        setAgentError(msg);
       } finally {
         setAgentBusy(false);
       }
@@ -6657,6 +8034,7 @@ export function MeetingRoom({
       if (!userToken || agentBusy || !activeAgent || activeAgent.mode === mode) return;
       setAgentBusy(true);
       setActionError(null);
+      setAgentError(null);
       try {
         await api.switchAgentMode(userToken, session.meeting.id, mode);
         setActiveAgent((prev) => (prev ? { ...prev, mode } : prev));
@@ -6666,7 +8044,9 @@ export function MeetingRoom({
           icon: "ai",
         });
       } catch (err) {
-        setActionError(err instanceof Error ? err.message : "Ошибка переключения режима агента");
+        const msg = err instanceof Error ? err.message : "Ошибка переключения режима агента";
+        setActionError(msg);
+        setAgentError(msg);
       } finally {
         setAgentBusy(false);
       }
@@ -6678,13 +8058,16 @@ export function MeetingRoom({
     if (!userToken || agentBusy || !activeAgent) return;
     setAgentBusy(true);
     setActionError(null);
+    setAgentError(null);
     try {
       await api.disconnectAgent(userToken, session.meeting.id, activeAgent.sessionId);
       setActiveAgent(null);
       audioPlayerRef.current?.stop();
       pushToast({ message: "ИИ-агент отключен", tone: "info", icon: "ai" });
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : "Ошибка отключения ИИ-агента");
+      const msg = err instanceof Error ? err.message : "Ошибка отключения ИИ-агента";
+      setActionError(msg);
+      setAgentError(msg);
     } finally {
       setAgentBusy(false);
     }
@@ -7032,6 +8415,7 @@ export function MeetingRoom({
           userToken={userToken}
           isEmployee={isEmployee}
           isHost={isHost}
+          canManageAgent={canManageAgent}
           canModerateMeeting={canModerateMeeting}
           meetingParticipants={meetingParticipants}
           onMeetingParticipantsChange={setMeetingParticipants}
@@ -7040,6 +8424,11 @@ export function MeetingRoom({
           directCallRinging={directCallRinging}
           mediaConfig={mediaConfig}
           onChangeMediaConfig={setMediaConfig}
+          desiredCamRef={desiredCamRef}
+          rightPanel={rightPanel}
+          onChangeRightPanel={setRightPanel}
+          unreadChatCount={unreadChatCount}
+          onIncrementUnreadChat={incrementUnreadChat}
           onLeave={onLeave}
           leavingRef={leavingRef}
           leaveHandlerRef={leaveHandlerRef}
@@ -7054,6 +8443,7 @@ export function MeetingRoom({
           onManualReconnect={handleManualReconnect}
           toasts={toasts}
           pushToast={pushToast}
+          onDismissToast={dismissToast}
           actionError={actionError}
           onActionError={setActionError}
           copied={copied}
@@ -7074,7 +8464,10 @@ export function MeetingRoom({
           }}
           activeAgent={activeAgent}
           agents={agents}
+          agentsLoaded={agentsLoaded}
           agentBusy={agentBusy}
+          agentError={agentError}
+          onClearAgentError={() => setAgentError(null)}
           onToggleAiAgent={() => void toggleAiAgent()}
           onInviteAgentWithMode={(mode, agentId) => void inviteAgentWithMode(mode, agentId)}
           onSwitchAgentMode={(mode) => void switchAgentMode(mode)}
@@ -7146,6 +8539,12 @@ export function MeetingRoom({
           onDismissBreakoutInvite={() => setPendingBreakoutInvite(null)}
           onDismissBroadcast={() => setBroadcastBanner(null)}
           onDismissHelpRequest={handleDismissHelpRequest}
+          localParticipantVolumes={localParticipantVolumes}
+          onChangeLocalParticipantVolume={handleChangeLocalParticipantVolume}
+          localScreenShareVolumes={localScreenShareVolumes}
+          onChangeLocalScreenShareVolume={handleChangeLocalScreenShareVolume}
+          remoteMicVolumes={remoteMicVolumes}
+          onRemoteMicVolumeReceived={handleRemoteMicVolumeReceived}
         />
       </div>
     </RoomContext.Provider>

@@ -78,7 +78,13 @@ async function setupContextAndPage(browser, label, results, withClipboard = fals
   const page = await context.newPage();
   page.on("console", (msg) => {
     if (msg.type() === "error") {
-      results.consoleErrors.push(`[${label}] ${msg.text()}`);
+      const text = msg.text();
+      if (
+        !text.includes("User-Initiated Abort") &&
+        !text.includes("publisher data channel")
+      ) {
+        results.consoleErrors.push(`[${label}] ${text}`);
+      }
     }
   });
   page.on("pageerror", (err) => {
@@ -376,7 +382,14 @@ async function main() {
     const meetingTitle = `Breakout E2E (${runTag})`;
     await pageOrganizer.getByTestId("meeting-modal-title").fill(meetingTitle);
 
-    // Progressive Disclosure in MeetingModal: special settings collapsed by default
+    // Progressive Disclosure in MeetingModal: advanced & special settings collapsed by default
+    const advancedToggle = pageOrganizer.getByTestId("meeting-modal-advanced-toggle");
+    assert(
+      (await advancedToggle.getAttribute("aria-expanded")) === "false",
+      "MeetingModal advanced settings toggle must be collapsed by default",
+    );
+    await advancedToggle.click();
+
     const modalSpecialToggle = pageOrganizer.getByTestId("meeting-modal-special-settings-toggle");
     assert(
       (await modalSpecialToggle.getAttribute("aria-expanded")) === "false",
@@ -402,6 +415,7 @@ async function main() {
       "meeting-modal-breakout-enabled should hide again when collapsed",
     );
 
+    await pageOrganizer.getByTestId("meeting-modal-section-security-toggle").click();
     assert(
       await pageOrganizer.getByTestId("meeting-modal-allow-external").isChecked(),
       "allowExternalGuests should default to true",

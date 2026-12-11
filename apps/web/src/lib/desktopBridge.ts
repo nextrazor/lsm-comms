@@ -29,6 +29,12 @@ export interface LsmDesktopBridge {
     body: string;
     urgent?: boolean;
   }) => Promise<boolean>;
+  notifyAlert?: (payload: {
+    title: string;
+    body: string;
+    urgency?: "low" | "normal" | "critical";
+    force?: boolean;
+  }) => Promise<boolean>;
   openServerSettings: () => void;
   checkForUpdates?: () => Promise<unknown>;
   openUpdater?: () => void;

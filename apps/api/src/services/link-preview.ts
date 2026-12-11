@@ -5,7 +5,7 @@ import { messages } from "../db/schema.js";
 import { env } from "../env.js";
 import { getSocketServer } from "../realtime/socket.js";
 import { hydrateMessages } from "../routes/conversations.js";
-import { validateOutboundUrl } from "./url-guard.js";
+import { pinnedOutboundRequest, validateOutboundUrl } from "./url-guard.js";
 
 const LINK_PREVIEW_TIMEOUT_MS = 3_000;
 const LINK_PREVIEW_MAX_BYTES = 256 * 1024;
@@ -160,97 +160,28 @@ async function parseHtmlPreview(html: string, finalUrl: string): Promise<LinkPre
   };
 }
 
-async function readHtmlHeadCapped(response: Response, maxBytes: number): Promise<string> {
-  const body = response.body;
-  if (!body) return "";
-
-  const reader = body.getReader();
-  const chunks: Uint8Array[] = [];
-  let totalBytes = 0;
-  const decoder = new TextDecoder("utf-8", { fatal: false });
-  let accumulated = "";
-
-  try {
-    while (totalBytes < maxBytes) {
-      const { done, value } = await reader.read();
-      if (done || !value) break;
-
-      const remaining = maxBytes - totalBytes;
-      const slice = value.byteLength > remaining ? value.subarray(0, remaining) : value;
-      chunks.push(slice);
-      totalBytes += slice.byteLength;
-      accumulated += decoder.decode(slice, { stream: true });
-
-      if (/<\/head>/i.test(accumulated)) {
-        break;
-      }
-    }
-  } finally {
-    await reader.cancel().catch(() => {});
-  }
-
-  accumulated += decoder.decode();
-  return accumulated;
-}
-
 async function fetchSingleLinkPreview(targetUrl: string): Promise<LinkPreviewDTO | null> {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), LINK_PREVIEW_TIMEOUT_MS);
-  timeout.unref?.();
-
   try {
-    let currentUrl = targetUrl;
-    let response: Response | null = null;
+    const res = await pinnedOutboundRequest(targetUrl, {
+      method: "GET",
+      headers: {
+        "user-agent": "LSM-Comms-LinkPreview/1.0 (+https://lsm.comms.local)",
+        accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
+      },
+      requireHttps: false,
+      allowPrivateNetwork: false,
+      timeoutMs: LINK_PREVIEW_TIMEOUT_MS,
+      maxRedirects: MAX_REDIRECTS,
+      maxBytes: LINK_PREVIEW_MAX_BYTES,
+      allowedContentTypes: ["text/html", "application/xhtml+xml"],
+      stopAtHeadClose: true,
+    });
 
-    for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
-      const check = await validateOutboundUrl(currentUrl, {
-        requireHttps: false,
-        allowPrivateNetwork: false,
-      });
-      if (!check.ok) {
-        return null;
-      }
-
-      response = await fetch(check.url.toString(), {
-        method: "GET",
-        redirect: "manual",
-        signal: controller.signal,
-        headers: {
-          "user-agent": "LSM-Comms-LinkPreview/1.0 (+https://lsm.comms.local)",
-          accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
-        },
-      });
-
-      if (response.status >= 300 && response.status < 400) {
-        const location = response.headers.get("location");
-        await response.body?.cancel().catch(() => {});
-        if (!location || hop === MAX_REDIRECTS) {
-          return null;
-        }
-        try {
-          currentUrl = new URL(location, check.url).toString();
-        } catch {
-          return null;
-        }
-        continue;
-      }
-
-      break;
-    }
-
-    if (!response || !response.ok) {
-      await response?.body?.cancel().catch(() => {});
+    if (!res.ok) {
       return null;
     }
 
-    const contentType = (response.headers.get("content-type") ?? "").toLowerCase();
-    if (!contentType.includes("text/html") && !contentType.includes("application/xhtml+xml")) {
-      await response.body?.cancel().catch(() => {});
-      return null;
-    }
-
-    const html = await readHtmlHeadCapped(response, LINK_PREVIEW_MAX_BYTES);
-    const preview = await parseHtmlPreview(html, currentUrl);
+    const preview = await parseHtmlPreview(res.bodyText, res.finalUrl);
     if (!preview) return null;
 
     // Preserve the originally posted URL as preview.url so clients match message text URLs directly
@@ -260,8 +191,6 @@ async function fetchSingleLinkPreview(targetUrl: string): Promise<LinkPreviewDTO
     };
   } catch {
     return null;
-  } finally {
-    clearTimeout(timeout);
   }
 }
 

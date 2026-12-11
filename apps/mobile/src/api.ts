@@ -25,6 +25,8 @@ import type {
   DirectCallDTO,
   GlobalSearchMessageDTO,
   JoinMeetingResponse,
+  MarkNotificationsReadInput,
+  MeetingAccessPolicy,
   MeetingActionItemDTO,
   MeetingActionItemStatus,
   MeetingAiInsightsDTO,
@@ -34,6 +36,7 @@ import type {
   MeetingSlugInfoDTO,
   MeetingSummary,
   MemberRole,
+  NotificationsListResponseDTO,
   PinScope,
   PollDTO,
   PublicUser,
@@ -1015,14 +1018,23 @@ export const mobileApi = {
     payload: {
       title: string;
       description?: string;
-      scheduledAt: string;
+      scheduledAt?: string | null;
       durationMinutes: number;
       timezone: string;
       participantIds?: string[];
+      moderatorUserIds?: string[];
       externalAttendeeEmails?: string[];
       allowExternalGuests?: boolean;
+      lobbyEnabled?: boolean;
       breakoutRoomsEnabled?: boolean;
+      recordingMode?: "audio_video" | "audio_only";
+      recordingLayout?: "smart" | "speaker";
+      recordingAccess?: MeetingAccessPolicy;
+      recordingAccessUserIds?: string[];
+      transcriptAccess?: MeetingAccessPolicy;
+      transcriptAccessUserIds?: string[];
       recurrence?: unknown;
+      ringParticipants?: boolean;
     },
   ) =>
     request<{ meeting: MeetingSummary }>(
@@ -1042,9 +1054,20 @@ export const mobileApi = {
       scheduledAt?: string | null;
       durationMinutes?: number;
       timezone?: string;
+      recurrence?: unknown;
+      participantIds?: string[];
+      moderatorUserIds?: string[];
+      externalAttendeeEmails?: string[];
       allowExternalGuests?: boolean;
       lobbyEnabled?: boolean;
       breakoutRoomsEnabled?: boolean;
+      recordingMode?: "audio_video" | "audio_only";
+      recordingLayout?: "smart" | "speaker";
+      recordingAccess?: MeetingAccessPolicy;
+      recordingAccessUserIds?: string[];
+      transcriptAccess?: MeetingAccessPolicy;
+      transcriptAccessUserIds?: string[];
+      ringAdded?: boolean;
     },
   ) =>
     request<{ meeting: MeetingSummary; exchangeSync?: unknown }>(
@@ -1106,11 +1129,18 @@ export const mobileApi = {
     token: string,
     meetingId: string,
     body: {
-      action: "mute_participant" | "mute_video" | "mute_all" | "kick_participant";
+      action:
+        | "mute_participant"
+        | "mute_video"
+        | "mute_all"
+        | "kick_participant"
+        | "set_participant_mic_volume"
+        | "set_all_mic_volume";
       identity?: string;
+      volumePercent?: number;
     },
   ) =>
-    request<{ ok: boolean; mutedCount?: number }>(
+    request<{ ok: boolean; mutedCount?: number; volumePercent?: number }>(
       baseUrl,
       `/api/v1/meetings/${meetingId}/moderate`,
       { method: "POST", body: JSON.stringify(body) },
@@ -1773,6 +1803,23 @@ export const mobileApi = {
       baseUrl,
       "/api/v1/admin/ai-config/pool/scale",
       { method: "POST", body: JSON.stringify({ action }) },
+      token,
+    ),
+
+  // --- User Notification Center ---
+
+  getNotifications: (baseUrl: string, token: string) =>
+    request<NotificationsListResponseDTO>(baseUrl, "/api/v1/notifications", {}, token),
+
+  markNotificationsRead: (
+    baseUrl: string,
+    token: string,
+    body: MarkNotificationsReadInput,
+  ) =>
+    request<{ ok: boolean; unreadCount: number }>(
+      baseUrl,
+      "/api/v1/notifications/read",
+      { method: "POST", body: JSON.stringify(body) },
       token,
     ),
 };

@@ -297,3 +297,218 @@ test("ChatUploadQueueManager: cancelling a failed file auto-commits remaining al
   assert.equal(queue.getSnapshot().length, 0);
   assert.deepEqual(committedPayloads, [["staged-good"]]);
 });
+
+test("ChatUploadQueueManager: retryJob after commit failure cancels stale staged items, resets to queued, and re-uploads cleanly", async () => {
+  let stageAttempt = 0;
+  const stageHistory: string[] = [];
+  const cancelledStagedIds: string[] = [];
+  const committedPayloads: string[][] = [];
+  const committedEvents: string[] = [];
+  const sawQueuedResetOnRetry: Array<{ status: string; progress: number; stagedId: string | null }> = [];
+
+  const queue = new ChatUploadQueueManager({
+    maxConcurrentFilesPerJob: 2,
+    prepareFile: async (f) => f,
+    stageFile: async (_token, _convId, file) => {
+      stageAttempt += 1;
+      stageHistory.push(file.name);
+      return {
+        staged: {
+          id: `staged-${file.name}-${stageAttempt}`,
+          fileName: file.name,
+          mimeType: "application/pdf",
+          sizeBytes: file.size,
+          kind: "file",
+        },
+      };
+    },
+    cancelStaged: async (_token, _convId, stagedId) => {
+      cancelledStagedIds.push(stagedId);
+      return { ok: true };
+    },
+    commitStaged: async (_token, convId, body) => {
+      committedPayloads.push([...body.stagedIds]);
+      if (committedPayloads.length === 1) {
+        throw new Error("Staged attachment expired");
+      }
+      return { message: makeFakeMessage("msg-retried", convId, body.stagedIds.length) };
+    },
+    createPreviewUrl: () => null,
+    revokePreviewUrl: () => {},
+  });
+
+  queue.subscribeCommitted((_convId, msg) => {
+    committedEvents.push(msg.id);
+  });
+
+  const jobId = queue.enqueue({
+    token: "tok",
+    conversationId: "conv-1",
+    files: [makeFakeFile("a.pdf", 400), makeFakeFile("b.pdf", 400)],
+    photoQuality: "fast",
+  })!;
+
+  await flushMicrotasks();
+
+  const snapErr = queue.getSnapshot();
+  assert.equal(snapErr.length, 1);
+  assert.equal(snapErr[0]!.status, "error");
+  assert.equal(snapErr[0]!.error, "Staged attachment expired");
+  assert.equal(snapErr[0]!.files[0]!.status, "uploaded");
+  assert.equal(snapErr[0]!.files[1]!.status, "uploaded");
+  assert.ok(snapErr[0]!.files[0]!.stagedId);
+  assert.ok(snapErr[0]!.files[1]!.stagedId);
+  const staleStagedIds = snapErr[0]!.files.map((f) => f.stagedId!);
+
+  let captureNextEmit = true;
+  const unsubscribe = queue.subscribe(() => {
+    if (!captureNextEmit) return;
+    captureNextEmit = false;
+    const snap = queue.getSnapshot()[0];
+    if (snap) {
+      for (const f of snap.files) {
+        sawQueuedResetOnRetry.push({
+          status: f.status,
+          progress: f.progress,
+          stagedId: f.stagedId,
+        });
+      }
+    }
+  });
+
+  queue.retryJob(jobId);
+  unsubscribe();
+
+  assert.deepEqual(sawQueuedResetOnRetry, [
+    { status: "queued", progress: 0, stagedId: null },
+    { status: "queued", progress: 0, stagedId: null },
+  ]);
+  assert.deepEqual(cancelledStagedIds, staleStagedIds);
+
+  await flushMicrotasks();
+
+  assert.equal(queue.getSnapshot().length, 0);
+  assert.equal(stageHistory.length, 4);
+  assert.equal(committedPayloads.length, 2);
+  assert.notDeepEqual(committedPayloads[1], committedPayloads[0]);
+  assert.deepEqual(committedEvents, ["msg-retried"]);
+});
+
+test("ChatUploadQueueManager: cancelFile after commit failure cancels remaining stale staged items and re-uploads cleanly", async () => {
+  let stageAttempt = 0;
+  const cancelledStagedIds: string[] = [];
+  const committedPayloads: string[][] = [];
+
+  const queue = new ChatUploadQueueManager({
+    maxConcurrentFilesPerJob: 2,
+    prepareFile: async (f) => f,
+    stageFile: async (_token, _convId, file) => {
+      stageAttempt += 1;
+      return {
+        staged: {
+          id: `staged-${file.name}-${stageAttempt}`,
+          fileName: file.name,
+          mimeType: "application/pdf",
+          sizeBytes: file.size,
+          kind: "file",
+        },
+      };
+    },
+    cancelStaged: async (_token, _convId, stagedId) => {
+      cancelledStagedIds.push(stagedId);
+      return { ok: true };
+    },
+    commitStaged: async (_token, convId, body) => {
+      committedPayloads.push([...body.stagedIds]);
+      if (committedPayloads.length === 1) {
+        throw new Error("Staged attachment expired");
+      }
+      return { message: makeFakeMessage("msg-recovered-commit", convId, body.stagedIds.length) };
+    },
+    createPreviewUrl: () => null,
+    revokePreviewUrl: () => {},
+  });
+
+  const jobId = queue.enqueue({
+    token: "tok",
+    conversationId: "conv-1",
+    files: [makeFakeFile("keep.pdf", 400), makeFakeFile("drop.pdf", 400)],
+    photoQuality: "fast",
+  })!;
+
+  await flushMicrotasks();
+
+  const snapErr = queue.getSnapshot();
+  assert.equal(snapErr.length, 1);
+  assert.equal(snapErr[0]!.status, "error");
+  const keepStaleId = snapErr[0]!.files[0]!.stagedId!;
+  const dropFile = snapErr[0]!.files[1]!;
+
+  queue.cancelFile(jobId, dropFile.id);
+  await flushMicrotasks();
+
+  assert.deepEqual(cancelledStagedIds, [dropFile.stagedId!, keepStaleId]);
+  assert.equal(queue.getSnapshot().length, 0);
+  assert.equal(committedPayloads.length, 2);
+  assert.equal(committedPayloads[1]!.length, 1);
+  assert.notEqual(committedPayloads[1]![0], keepStaleId);
+});
+
+test("ChatUploadQueueManager: retryJob after stage failure keeps already-uploaded files cached", async () => {
+  const stageHistory: string[] = [];
+  const cancelledStagedIds: string[] = [];
+  const committedPayloads: string[][] = [];
+  let failFlaky = true;
+
+  const queue = new ChatUploadQueueManager({
+    maxConcurrentFilesPerJob: 2,
+    prepareFile: async (f) => f,
+    stageFile: async (_token, _convId, file) => {
+      stageHistory.push(file.name);
+      if (file.name === "flaky.pdf" && failFlaky) {
+        throw new Error("Transient upload error");
+      }
+      return {
+        staged: {
+          id: `staged-${file.name}`,
+          fileName: file.name,
+          mimeType: "application/pdf",
+          sizeBytes: file.size,
+          kind: "file",
+        },
+      };
+    },
+    cancelStaged: async (_token, _convId, stagedId) => {
+      cancelledStagedIds.push(stagedId);
+      return { ok: true };
+    },
+    commitStaged: async (_token, convId, body) => {
+      committedPayloads.push([...body.stagedIds]);
+      return { message: makeFakeMessage("msg-partial-retry", convId, body.stagedIds.length) };
+    },
+    createPreviewUrl: () => null,
+    revokePreviewUrl: () => {},
+  });
+
+  const jobId = queue.enqueue({
+    token: "tok",
+    conversationId: "conv-1",
+    files: [makeFakeFile("ok.pdf", 400), makeFakeFile("flaky.pdf", 400)],
+    photoQuality: "fast",
+  })!;
+
+  await flushMicrotasks();
+  const snapErr = queue.getSnapshot();
+  assert.equal(snapErr[0]!.status, "error");
+  assert.equal(snapErr[0]!.files[0]!.status, "uploaded");
+  assert.equal(snapErr[0]!.files[1]!.status, "error");
+
+  failFlaky = false;
+  queue.retryJob(jobId);
+  await flushMicrotasks();
+
+  assert.equal(queue.getSnapshot().length, 0);
+  assert.deepEqual(cancelledStagedIds, []);
+  assert.deepEqual(stageHistory, ["ok.pdf", "flaky.pdf", "flaky.pdf"]);
+  assert.deepEqual(committedPayloads, [["staged-ok.pdf", "staged-flaky.pdf"]]);
+});

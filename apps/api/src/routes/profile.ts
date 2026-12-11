@@ -2,16 +2,31 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import type { FastifyInstance } from "fastify";
 import type {} from "@fastify/multipart";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, or } from "drizzle-orm";
 import { z } from "zod";
 import { updateProfileSchema } from "@lsm/shared";
 import { db } from "../db/index.js";
-import { conversationMembers, users } from "../db/schema.js";
+import {
+  callSessions,
+  conversationMembers,
+  meetingParticipants,
+  users,
+} from "../db/schema.js";
 import { emitUserProfileUpdated } from "../realtime/socket.js";
 import { recordAuditLog } from "../services/audit.js";
-import { invalidateUserAuthCache } from "../services/auth.js";
+import {
+  extractBearerToken,
+  invalidateUserAuthCache,
+  verifyAuthToken,
+  type AnyAuthToken,
+} from "../services/auth.js";
 import { deleteObjectFromS3, streamS3ToFastifyReply, uploadObjectToS3 } from "../services/s3.js";
-import { toPublicUser } from "../services/user-profile.js";
+import {
+  buildSignedAvatarUrl,
+  inspectImageMagicBytes,
+  toPublicUser,
+  verifyAvatarSignature,
+} from "../services/user-profile.js";
 import { requireUser } from "./auth.js";
 
 const uuidSchema = z.string().uuid();
@@ -23,6 +38,151 @@ const ALLOWED_AVATAR_MIMES = new Map<string, string>([
   ["image/webp", ".webp"],
   ["image/gif", ".gif"],
 ]);
+
+function extractCookieToken(cookieHeader: string | undefined): string | null {
+  if (!cookieHeader) return null;
+  for (const part of cookieHeader.split(";")) {
+    const eqIdx = part.indexOf("=");
+    if (eqIdx <= 0) continue;
+    const name = part.slice(0, eqIdx).trim();
+    if (name === "lsm_comms_token" || name === "token" || name === "auth_token") {
+      try {
+        const val = decodeURIComponent(part.slice(eqIdx + 1).trim());
+        if (val) return val;
+      } catch {
+        // ignore malformed percent encoding
+      }
+    }
+  }
+  return null;
+}
+
+function isFileTooLargeError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const code = (err as { code?: string }).code;
+  const statusCode = (err as { statusCode?: number }).statusCode;
+  return code === "FST_REQ_FILE_TOO_LARGE" || statusCode === 413;
+}
+
+async function canViewerAccessUserAvatar(auth: AnyAuthToken, targetId: string): Promise<boolean> {
+  if (auth.kind === "guest") {
+    const [convMember, mtgParticipant, mtgCreator] = await Promise.all([
+      auth.conversationId
+        ? db
+            .select({ id: conversationMembers.id })
+            .from(conversationMembers)
+            .where(
+              and(
+                eq(conversationMembers.conversationId, auth.conversationId),
+                eq(conversationMembers.userId, targetId),
+              ),
+            )
+            .limit(1)
+        : Promise.resolve([]),
+      auth.meetingId
+        ? db
+            .select({ id: meetingParticipants.id })
+            .from(meetingParticipants)
+            .where(
+              and(
+                eq(meetingParticipants.callSessionId, auth.meetingId),
+                eq(meetingParticipants.userId, targetId),
+              ),
+            )
+            .limit(1)
+        : Promise.resolve([]),
+      auth.meetingId
+        ? db
+            .select({ id: callSessions.id })
+            .from(callSessions)
+            .where(and(eq(callSessions.id, auth.meetingId), eq(callSessions.createdById, targetId)))
+            .limit(1)
+        : Promise.resolve([]),
+    ]);
+    return convMember.length > 0 || mtgParticipant.length > 0 || mtgCreator.length > 0;
+  }
+
+  if (auth.kind === "connector") {
+    if (!auth.conversationId) return false;
+    const [convMember] = await db
+      .select({ id: conversationMembers.id })
+      .from(conversationMembers)
+      .where(
+        and(
+          eq(conversationMembers.conversationId, auth.conversationId),
+          eq(conversationMembers.userId, targetId),
+        ),
+      )
+      .limit(1);
+    return Boolean(convMember);
+  }
+
+  if (auth.role !== "guest" || auth.sub === targetId) {
+    return true;
+  }
+
+  // Guest users may only view avatars of users sharing a conversation or meeting with them
+  const myConvs = await db
+    .select({ conversationId: conversationMembers.conversationId })
+    .from(conversationMembers)
+    .where(eq(conversationMembers.userId, auth.sub));
+  const convIds = myConvs.map((c) => c.conversationId);
+  if (convIds.length > 0) {
+    const sharedConv = await db
+      .select({ id: conversationMembers.id })
+      .from(conversationMembers)
+      .where(
+        and(
+          eq(conversationMembers.userId, targetId),
+          inArray(conversationMembers.conversationId, convIds),
+        ),
+      )
+      .limit(1);
+    if (sharedConv.length > 0) {
+      return true;
+    }
+  }
+
+  const [myParticipations, myCreatedMeetings] = await Promise.all([
+    db
+      .select({ callSessionId: meetingParticipants.callSessionId })
+      .from(meetingParticipants)
+      .where(eq(meetingParticipants.userId, auth.sub)),
+    db
+      .select({ id: callSessions.id })
+      .from(callSessions)
+      .where(eq(callSessions.createdById, auth.sub)),
+  ]);
+  const meetingIds = Array.from(
+    new Set([
+      ...myParticipations.map((m) => m.callSessionId),
+      ...myCreatedMeetings.map((m) => m.id),
+    ]),
+  );
+  if (meetingIds.length === 0) {
+    return false;
+  }
+
+  const [sharedParticipant, sharedCreator] = await Promise.all([
+    db
+      .select({ id: meetingParticipants.id })
+      .from(meetingParticipants)
+      .where(
+        and(
+          eq(meetingParticipants.userId, targetId),
+          inArray(meetingParticipants.callSessionId, meetingIds),
+        ),
+      )
+      .limit(1),
+    db
+      .select({ id: callSessions.id })
+      .from(callSessions)
+      .where(and(eq(callSessions.createdById, targetId), inArray(callSessions.id, meetingIds)))
+      .limit(1),
+  ]);
+
+  return sharedParticipant.length > 0 || sharedCreator.length > 0;
+}
 
 function normalizeOptionalField(value: string | null | undefined): string | null | undefined {
   if (value === undefined) return undefined;
@@ -127,23 +287,32 @@ export async function registerProfileRoutes(app: FastifyInstance): Promise<void>
     const auth = await requireUser(request, reply);
     if (!auth) return;
 
-    const file = await request.file({
-      limits: {
-        fileSize: MAX_AVATAR_BYTES,
-        files: 1,
-      },
-    });
+    if (!request.isMultipart()) {
+      return reply.code(400).send({ error: "Ожидается multipart/form-data запрос" });
+    }
+
+    let file: Awaited<ReturnType<typeof request.file>>;
+    try {
+      file = await request.file({
+        limits: {
+          fileSize: MAX_AVATAR_BYTES,
+          files: 1,
+        },
+      });
+    } catch (err) {
+      if (isFileTooLargeError(err)) {
+        return reply.code(413).send({ error: "Максимальный размер аватара — 5 МБ" });
+      }
+      throw err;
+    }
+
     if (!file) {
       return reply.code(400).send({ error: "Файл изображения не передан" });
     }
 
     const rawMime = (file.mimetype || "").split(";")[0]!.trim().toLowerCase();
-    const ext = ALLOWED_AVATAR_MIMES.get(rawMime);
-    if (!ext) {
-      // Drain stream before returning error
-      for await (const _chunk of file.file) {
-        // discard
-      }
+    if (rawMime && rawMime !== "application/octet-stream" && !ALLOWED_AVATAR_MIMES.has(rawMime)) {
+      file.file.resume();
       return reply
         .code(400)
         .send({ error: "Поддерживаются только изображения PNG, JPEG, WebP или GIF" });
@@ -151,62 +320,106 @@ export async function registerProfileRoutes(app: FastifyInstance): Promise<void>
 
     const chunks: Buffer[] = [];
     let totalBytes = 0;
-    for await (const chunk of file.file) {
-      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-      totalBytes += buf.length;
-      if (totalBytes > MAX_AVATAR_BYTES) {
+    try {
+      for await (const chunk of file.file) {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        totalBytes += buf.length;
+        if (totalBytes > MAX_AVATAR_BYTES) {
+          file.file.resume();
+          return reply.code(413).send({ error: "Максимальный размер аватара — 5 МБ" });
+        }
+        chunks.push(buf);
+      }
+    } catch (err) {
+      file.file.resume();
+      if (isFileTooLargeError(err)) {
         return reply.code(413).send({ error: "Максимальный размер аватара — 5 МБ" });
       }
-      chunks.push(buf);
+      throw err;
     }
 
-    if (file.file.truncated || totalBytes === 0) {
-      return reply.code(400).send({
-        error: file.file.truncated ? "Максимальный размер аватара — 5 МБ" : "Пустой файл изображения",
-      });
+    if (file.file.truncated) {
+      return reply.code(413).send({ error: "Максимальный размер аватара — 5 МБ" });
+    }
+    if (totalBytes === 0) {
+      return reply.code(400).send({ error: "Пустой файл изображения" });
     }
 
     const buffer = Buffer.concat(chunks);
-    const normalizedMime = rawMime === "image/jpg" ? "image/jpeg" : rawMime;
-    const s3Key = `avatars/${auth.sub}/${randomUUID()}${ext}`;
+    const detected = inspectImageMagicBytes(buffer);
+    if (!detected) {
+      return reply
+        .code(400)
+        .send({ error: "Файл не является допустимым изображением (PNG, JPEG, WebP или GIF)" });
+    }
 
-    const [existing] = await db.select().from(users).where(eq(users.id, auth.sub)).limit(1);
+    const [existing] = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.id, auth.sub))
+      .limit(1);
     if (!existing) {
       return reply.code(404).send({ error: "Пользователь не найден" });
     }
 
+    const s3Key = `avatars/${auth.sub}/${randomUUID()}${detected.ext}`;
+    const version = String(Date.now());
+    const avatarUrl = buildSignedAvatarUrl("user", auth.sub, version);
+
     await uploadObjectToS3({
       key: s3Key,
       body: buffer,
-      contentType: normalizedMime,
+      contentType: detected.mimeType,
     });
 
-    const avatarUrl = `/api/v1/users/${auth.sub}/avatar?v=${Date.now()}`;
-    const [updated] = await db
-      .update(users)
-      .set({
-        avatarUrl,
-        avatarS3Key: s3Key,
-        avatarMimeType: normalizedMime,
-      })
-      .where(eq(users.id, auth.sub))
-      .returning();
-
-    if (existing.avatarS3Key && existing.avatarS3Key !== s3Key) {
-      void deleteObjectFromS3(existing.avatarS3Key).catch(() => {});
+    let txResult: { updated: typeof users.$inferSelect; prevS3Key: string | null } | null = null;
+    try {
+      txResult = await db.transaction(async (tx) => {
+        const [prev] = await tx
+          .select({ id: users.id, avatarS3Key: users.avatarS3Key })
+          .from(users)
+          .where(eq(users.id, auth.sub))
+          .for("update")
+          .limit(1);
+        if (!prev) {
+          return null;
+        }
+        const [updated] = await tx
+          .update(users)
+          .set({
+            avatarUrl,
+            avatarS3Key: s3Key,
+            avatarMimeType: detected.mimeType,
+          })
+          .where(eq(users.id, auth.sub))
+          .returning();
+        return updated ? { updated, prevS3Key: prev.avatarS3Key } : null;
+      });
+    } catch (err) {
+      await deleteObjectFromS3(s3Key).catch(() => {});
+      throw err;
     }
 
-    const publicUser = toPublicUser(updated!);
+    if (!txResult) {
+      await deleteObjectFromS3(s3Key).catch(() => {});
+      return reply.code(404).send({ error: "Пользователь не найден" });
+    }
+
+    if (txResult.prevS3Key && txResult.prevS3Key !== s3Key) {
+      void deleteObjectFromS3(txResult.prevS3Key).catch(() => {});
+    }
+
+    const publicUser = toPublicUser(txResult.updated);
     void emitUserProfileUpdated(publicUser);
 
     void recordAuditLog({
-      actorId: updated!.id,
-      actorName: updated!.displayName,
-      actorRole: updated!.role,
+      actorId: txResult.updated.id,
+      actorName: txResult.updated.displayName,
+      actorRole: txResult.updated.role,
       action: "profile.avatar_uploaded",
       targetType: "user",
-      targetId: updated!.id,
-      summary: `Обновлён аватар пользователя ${updated!.displayName}`,
+      targetId: txResult.updated.id,
+      summary: `Обновлён аватар пользователя ${txResult.updated.displayName}`,
       ipAddress: request.ip,
     });
 
@@ -218,36 +431,47 @@ export async function registerProfileRoutes(app: FastifyInstance): Promise<void>
     const auth = await requireUser(request, reply);
     if (!auth) return;
 
-    const [existing] = await db.select().from(users).where(eq(users.id, auth.sub)).limit(1);
-    if (!existing) {
+    const txResult = await db.transaction(async (tx) => {
+      const [prev] = await tx
+        .select({ id: users.id, avatarS3Key: users.avatarS3Key })
+        .from(users)
+        .where(eq(users.id, auth.sub))
+        .for("update")
+        .limit(1);
+      if (!prev) {
+        return null;
+      }
+      const [updated] = await tx
+        .update(users)
+        .set({
+          avatarUrl: null,
+          avatarS3Key: null,
+          avatarMimeType: null,
+        })
+        .where(eq(users.id, auth.sub))
+        .returning();
+      return updated ? { updated, prevS3Key: prev.avatarS3Key } : null;
+    });
+
+    if (!txResult) {
       return reply.code(404).send({ error: "Пользователь не найден" });
     }
 
-    const [updated] = await db
-      .update(users)
-      .set({
-        avatarUrl: null,
-        avatarS3Key: null,
-        avatarMimeType: null,
-      })
-      .where(eq(users.id, auth.sub))
-      .returning();
-
-    if (existing.avatarS3Key) {
-      void deleteObjectFromS3(existing.avatarS3Key).catch(() => {});
+    if (txResult.prevS3Key) {
+      void deleteObjectFromS3(txResult.prevS3Key).catch(() => {});
     }
 
-    const publicUser = toPublicUser(updated!);
+    const publicUser = toPublicUser(txResult.updated);
     void emitUserProfileUpdated(publicUser);
 
     void recordAuditLog({
-      actorId: updated!.id,
-      actorName: updated!.displayName,
-      actorRole: updated!.role,
+      actorId: txResult.updated.id,
+      actorName: txResult.updated.displayName,
+      actorRole: txResult.updated.role,
       action: "profile.avatar_deleted",
       targetType: "user",
-      targetId: updated!.id,
-      summary: `Удалён аватар пользователя ${updated!.displayName}`,
+      targetId: txResult.updated.id,
+      summary: `Удалён аватар пользователя ${txResult.updated.displayName}`,
       ipAddress: request.ip,
     });
 
@@ -298,11 +522,62 @@ export async function registerProfileRoutes(app: FastifyInstance): Promise<void>
     return reply.send({ user: toPublicUser(target) });
   });
 
-  // Stream user's avatar image from S3 (cacheable by ?v=<ts>)
-  app.get<{ Params: { id: string } }>("/api/v1/users/:id/avatar", async (request, reply) => {
+  // Stream user's avatar image from S3 (requires signed ?v=&sig= or authorized session)
+  app.get<{
+    Params: { id: string };
+    Querystring: { v?: string; sig?: string; token?: string };
+  }>("/api/v1/users/:id/avatar", async (request, reply) => {
     const parsedId = uuidSchema.safeParse(request.params.id);
     if (!parsedId.success) {
       return reply.code(404).send({ error: "Аватар не найден" });
+    }
+
+    const v =
+      typeof request.query.v === "string" && request.query.v.length > 0
+        ? request.query.v
+        : undefined;
+    const sig =
+      typeof request.query.sig === "string" && request.query.sig.length > 0
+        ? request.query.sig
+        : undefined;
+    const hasValidSig = verifyAvatarSignature("user", parsedId.data, v, sig);
+
+    if (!hasValidSig) {
+      const queryToken =
+        typeof request.query.token === "string" && request.query.token.trim().length > 0
+          ? request.query.token.trim()
+          : null;
+      const token =
+        extractBearerToken(request.headers.authorization) ??
+        queryToken ??
+        extractCookieToken(request.headers.cookie);
+
+      if (!token) {
+        return reply
+          .code(sig !== undefined ? 403 : 401)
+          .send({ error: sig !== undefined ? "Недействительная подпись аватара" : "Unauthorized" });
+      }
+
+      const auth = await verifyAuthToken(token);
+      if (!auth) {
+        return reply.code(401).send({ error: "Unauthorized" });
+      }
+
+      if (auth.kind === "user") {
+        const [viewerRow] = await db
+          .select({ isBlocked: users.isBlocked })
+          .from(users)
+          .where(eq(users.id, auth.sub))
+          .limit(1);
+        if (!viewerRow || viewerRow.isBlocked) {
+          return reply.code(403).send({ error: "Доступ запрещён" });
+        }
+      }
+
+      const allowed = await canViewerAccessUserAvatar(auth, parsedId.data);
+      if (!allowed) {
+        return reply.code(403).send({ error: "Нет доступа к аватару пользователя" });
+      }
     }
 
     const [row] = await db
@@ -320,13 +595,15 @@ export async function registerProfileRoutes(app: FastifyInstance): Promise<void>
     }
 
     const fileName = `avatar${path.extname(row.avatarS3Key) || ".png"}`;
+    const cacheControl =
+      hasValidSig && v ? "private, max-age=31536000, immutable" : "private, no-cache";
     return streamS3ToFastifyReply({
       key: row.avatarS3Key,
       request,
       reply,
       fallbackContentType: row.avatarMimeType ?? "image/png",
       fileName,
-      cacheControl: "public, max-age=31536000, immutable",
+      cacheControl,
       etag: `"${row.avatarS3Key}"`,
     });
   });

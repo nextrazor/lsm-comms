@@ -15,6 +15,10 @@ import {
   X,
 } from "lucide-react";
 import {
+  AUDIO_VOLUME_DEFAULT_PERCENT,
+  AUDIO_VOLUME_MAX_PERCENT,
+  AUDIO_VOLUME_MIN_PERCENT,
+  clampAudioVolumePercent,
   DEFAULT_CAMERA_STREAM_CONFIG,
   DEFAULT_NOISE_SUPPRESSION,
   DEFAULT_SCREEN_STREAM_CONFIG,
@@ -29,6 +33,12 @@ import {
   type PreJoinMediaConfig,
   type VideoStreamConfig,
 } from "../lib/mediaStudio";
+import {
+  clampScreenAudioVolumePercent,
+  SCREEN_AUDIO_VOLUME_DEFAULT_PERCENT,
+  SCREEN_AUDIO_VOLUME_MAX_PERCENT,
+  SCREEN_AUDIO_VOLUME_MIN_PERCENT,
+} from "../lib/participantAudioVolume";
 import { useLiveVideoStreamStats } from "../lib/videoStreaming";
 import { VideoStreamSettingsPanel } from "./VideoStreamSettingsPanel";
 
@@ -117,10 +127,35 @@ export function DeviceSettingsPopover({
   };
 
   const activeNoise: NoiseSuppressionConfig = config.noiseSuppression ?? DEFAULT_NOISE_SUPPRESSION;
+  const activeMicVolumePercent = clampAudioVolumePercent(
+    config.micVolumePercent,
+    AUDIO_VOLUME_DEFAULT_PERCENT,
+  );
+  const activeScreenShareAudioVolumePercent = clampScreenAudioVolumePercent(
+    config.screenShareAudioVolumePercent,
+    SCREEN_AUDIO_VOLUME_DEFAULT_PERCENT,
+  );
   const activeCameraStream: VideoStreamConfig =
     config.cameraStream ?? DEFAULT_CAMERA_STREAM_CONFIG;
   const activeScreenStream: VideoStreamConfig =
     config.screenShareStream ?? DEFAULT_SCREEN_STREAM_CONFIG;
+
+  const updateMicVolumePercent = (nextVolume: number) => {
+    commitConfig({
+      ...config,
+      micVolumePercent: clampAudioVolumePercent(nextVolume, AUDIO_VOLUME_DEFAULT_PERCENT),
+    });
+  };
+
+  const updateScreenShareAudioVolumePercent = (nextVolume: number) => {
+    commitConfig({
+      ...config,
+      screenShareAudioVolumePercent: clampScreenAudioVolumePercent(
+        nextVolume,
+        SCREEN_AUDIO_VOLUME_DEFAULT_PERCENT,
+      ),
+    });
+  };
 
   const updateCameraStream = (nextStream: VideoStreamConfig) => {
     commitConfig({
@@ -299,6 +334,50 @@ export function DeviceSettingsPopover({
                   <span>{micBusy ? "Перезапуск микрофона..." : "Перезапустить микрофон"}</span>
                 </button>
               )}
+            </div>
+
+            {/* Outgoing microphone volume (10-150% — affects how everyone hears you) */}
+            <div
+              data-testid="mic-self-volume-section"
+              className="rounded-xl border border-white/[0.07] bg-[#1C1D20] p-3 space-y-2"
+            >
+              <div className="flex items-center justify-between gap-2 text-xs text-zinc-300">
+                <span className="inline-flex items-center gap-1.5 font-medium">
+                  <Volume2 className="h-3.5 w-3.5 text-sky-400" />
+                  Громкость микрофона
+                </span>
+                <button
+                  type="button"
+                  data-testid="mic-self-volume-value"
+                  onClick={() => updateMicVolumePercent(AUDIO_VOLUME_DEFAULT_PERCENT)}
+                  title="Нажмите, чтобы сбросить на 100%"
+                  className={`rounded-md px-1.5 py-0.5 font-mono text-[11px] font-semibold transition cursor-pointer ${
+                    activeMicVolumePercent > 100
+                      ? "bg-amber-500/20 text-amber-300 hover:bg-amber-500/30"
+                      : activeMicVolumePercent < 100
+                        ? "bg-sky-500/20 text-sky-300 hover:bg-sky-500/30"
+                        : "bg-white/[0.06] text-zinc-300 hover:bg-white/12"
+                  }`}
+                >
+                  {activeMicVolumePercent}%
+                </button>
+              </div>
+              <input
+                type="range"
+                data-testid="mic-self-volume-slider"
+                aria-label="Громкость своего микрофона для всех"
+                min={AUDIO_VOLUME_MIN_PERCENT}
+                max={AUDIO_VOLUME_MAX_PERCENT}
+                step={5}
+                value={activeMicVolumePercent}
+                onChange={(e) => updateMicVolumePercent(Number(e.target.value))}
+                className="h-1.5 w-full cursor-pointer appearance-none rounded-lg bg-white/12 accent-sky-400"
+              />
+              <div className="flex items-center justify-between text-[10px] text-zinc-500">
+                <span>10%</span>
+                <span>Влияет на звук для всех</span>
+                <span>150%</span>
+              </div>
             </div>
 
             {/* Noise suppression controls */}
@@ -592,6 +671,52 @@ export function DeviceSettingsPopover({
               isStreaming={screenShareEnabled}
               testIdPrefix="screen-stream"
             />
+
+            {/* Outgoing screen share audio volume (0-150% — independent from mic) */}
+            <div
+              data-testid="screen-audio-self-volume-section"
+              className="rounded-xl border border-white/[0.07] bg-[#1C1D20] p-3 space-y-2"
+            >
+              <div className="flex items-center justify-between gap-2 text-xs text-zinc-300">
+                <span className="inline-flex items-center gap-1.5 font-medium">
+                  <Volume2 className="h-3.5 w-3.5 text-sky-400" />
+                  Громкость звука стрима
+                </span>
+                <button
+                  type="button"
+                  data-testid="screen-audio-self-volume-value"
+                  onClick={() =>
+                    updateScreenShareAudioVolumePercent(SCREEN_AUDIO_VOLUME_DEFAULT_PERCENT)
+                  }
+                  title="Нажмите, чтобы сбросить на 100%"
+                  className={`rounded-md px-1.5 py-0.5 font-mono text-[11px] font-semibold transition cursor-pointer ${
+                    activeScreenShareAudioVolumePercent > 100
+                      ? "bg-amber-500/20 text-amber-300 hover:bg-amber-500/30"
+                      : activeScreenShareAudioVolumePercent < 100
+                        ? "bg-sky-500/20 text-sky-300 hover:bg-sky-500/30"
+                        : "bg-white/[0.06] text-zinc-300 hover:bg-white/12"
+                  }`}
+                >
+                  {activeScreenShareAudioVolumePercent}%
+                </button>
+              </div>
+              <input
+                type="range"
+                data-testid="screen-audio-self-volume-slider"
+                aria-label="Громкость звука моего стрима для всех"
+                min={SCREEN_AUDIO_VOLUME_MIN_PERCENT}
+                max={SCREEN_AUDIO_VOLUME_MAX_PERCENT}
+                step={5}
+                value={activeScreenShareAudioVolumePercent}
+                onChange={(e) => updateScreenShareAudioVolumePercent(Number(e.target.value))}
+                className="h-1.5 w-full cursor-pointer appearance-none rounded-lg bg-white/12 accent-sky-400"
+              />
+              <div className="flex items-center justify-between text-[10px] text-zinc-500">
+                <span>0%</span>
+                <span>Отдельно от микрофона (для всех)</span>
+                <span>150%</span>
+              </div>
+            </div>
 
             {screenShareEnabled ? (
               <p className="px-1 text-[11px] leading-snug text-emerald-300/90">

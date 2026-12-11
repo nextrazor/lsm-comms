@@ -6,7 +6,7 @@ import {
   type EmojiCategoryId,
   type MediaLibraryItemDTO,
 } from "@lsm/shared";
-import { recordRecentEmoji } from "./FullEmojiPicker";
+import { recordRecentEmoji } from "../lib/emojiStorage";
 
 export interface EmojiStickerGifPickerProps {
   open: boolean;

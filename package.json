@@ -57,7 +57,8 @@
     "test:e2e:profile": "node scripts/e2e-user-profile.mjs",
     "test:e2e:async-uploads": "node scripts/e2e-async-file-uploads.mjs",
     "test:e2e:moderation-formatting": "node scripts/e2e-discussions-moderation-formatting.mjs",
-    "test:e2e:breakouts": "node scripts/e2e-breakout-rooms.mjs"
+    "test:e2e:breakouts": "node scripts/e2e-breakout-rooms.mjs",
+    "test:e2e:user-fixes": "node scripts/e2e-user-fixes-verify.mjs"
   },
   "devDependencies": {
     "playwright-core": "^1.65.2",

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import dns from "node:dns/promises";
+import { EventEmitter } from "node:events";
 import http from "node:http";
 import test, { after, mock } from "node:test";
 import { db, pool } from "../src/db/index.js";
@@ -24,6 +25,7 @@ import {
   generateCalendarFeedIcs,
   generateMeetingIcs,
 } from "../src/services/ical.js";
+import { isLivekitRoomNotFoundError } from "../src/services/livekit.js";
 import {
   extractUserIdFromIdentity,
   getCallModerationRights,
@@ -33,7 +35,7 @@ import {
   resolveSpeakerTierForMeeting,
   verifyRequesterTierFromDb,
 } from "../src/services/meeting-security.js";
-import { validateOutboundUrl } from "../src/services/url-guard.js";
+import { pinnedOutboundRequest, validateOutboundUrl } from "../src/services/url-guard.js";
 
 after(async () => {
   await pool.end().catch(() => {});
@@ -1078,4 +1080,285 @@ test("ai-meeting-draft: iterative refinement preserves fields, adds/removes atte
   // First all-free working-hours slot should be Fri 2026-12-18 11:00 MSK (08:00Z)
   assert.equal(scanned[0]!.allFree, true);
   assert.equal(scanned[0]!.startAt, "2026-12-18T08:00:00.000Z");
+});
+
+test("url-guard: validateOutboundUrl returns resolvedIp/resolvedFamily and blocks private IPv4/IPv6 targets", async (t) => {
+  const ipLiteralV4 = await validateOutboundUrl("https://93.184.216.34/path", {
+    requireHttps: true,
+    allowPrivateNetwork: false,
+  });
+  assert.equal(ipLiteralV4.ok, true);
+  if (ipLiteralV4.ok) {
+    assert.equal(ipLiteralV4.resolvedIp, "93.184.216.34");
+    assert.equal(ipLiteralV4.resolvedFamily, 4);
+  }
+
+  const ipLiteralV6 = await validateOutboundUrl("https://[2001:4860:4860::8888]/dns", {
+    requireHttps: true,
+    allowPrivateNetwork: false,
+  });
+  assert.equal(ipLiteralV6.ok, true);
+  if (ipLiteralV6.ok) {
+    assert.equal(ipLiteralV6.resolvedIp, "2001:4860:4860::8888");
+    assert.equal(ipLiteralV6.resolvedFamily, 6);
+  }
+
+  for (const blockedTarget of [
+    "http://127.0.0.1/admin",
+    "http://[::1]/admin",
+    "https://10.20.30.40/api",
+    "https://[fc00::1]/ula",
+    "https://[fe80::1]/link-local",
+  ]) {
+    const res = await validateOutboundUrl(blockedTarget, {
+      requireHttps: false,
+      allowPrivateNetwork: false,
+    });
+    assert.equal(res.ok, false, `Expected ${blockedTarget} to be blocked`);
+  }
+
+  const lookupMock = mock.method(dns, "lookup", async (hostname: string) => {
+    if (hostname === "v4.example.com") {
+      return [{ address: "93.184.216.34", family: 4 }];
+    }
+    if (hostname === "v6.example.com") {
+      return [{ address: "2001:4860:4860::8888", family: 6 }];
+    }
+    if (hostname === "mixed-rebind.example.com") {
+      return [
+        { address: "93.184.216.34", family: 4 },
+        { address: "127.0.0.1", family: 4 },
+      ];
+    }
+    throw new Error("ENOTFOUND");
+  });
+  t.after(() => lookupMock.mock.restore());
+
+  const dnsV4 = await validateOutboundUrl("https://v4.example.com/page", {
+    requireHttps: true,
+    allowPrivateNetwork: false,
+  });
+  assert.equal(dnsV4.ok, true);
+  if (dnsV4.ok) {
+    assert.equal(dnsV4.resolvedIp, "93.184.216.34");
+    assert.equal(dnsV4.resolvedFamily, 4);
+  }
+
+  const dnsV6 = await validateOutboundUrl("https://v6.example.com/page", {
+    requireHttps: true,
+    allowPrivateNetwork: false,
+  });
+  assert.equal(dnsV6.ok, true);
+  if (dnsV6.ok) {
+    assert.equal(dnsV6.resolvedIp, "2001:4860:4860::8888");
+    assert.equal(dnsV6.resolvedFamily, 6);
+  }
+
+  // Even if first A record is public, any private/loopback record in the set must fail closed
+  const mixedRes = await validateOutboundUrl("https://mixed-rebind.example.com/page", {
+    requireHttps: true,
+    allowPrivateNetwork: false,
+  });
+  assert.equal(mixedRes.ok, false);
+});
+
+test("url-guard: pinnedOutboundRequest enforces allowPrivateNetwork, maxBytes, stopAtHeadClose, and redirect SSRF guard", async (t) => {
+  let receivedPaths: string[] = [];
+  const server = http.createServer((req, res) => {
+    receivedPaths.push(req.url ?? "/");
+    if (req.url === "/head") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.write("<html><head><title>Pinned Preview</title></head>");
+      // Write a large body after </head>; stopAtHeadClose should cut off early
+      const timer = setTimeout(() => {
+        if (!res.destroyed) {
+          res.end(`<body>${"x".repeat(50_000)}</body></html>`);
+        }
+      }, 20);
+      timer.unref();
+      return;
+    }
+    if (req.url === "/large") {
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+      res.end("A".repeat(4096));
+      return;
+    }
+    if (req.url === "/binary") {
+      res.writeHead(200, { "content-type": "application/octet-stream" });
+      res.end("binary");
+      return;
+    }
+    if (req.url === "/redir-ok") {
+      res.writeHead(302, { location: "/head" });
+      res.end();
+      return;
+    }
+    if (req.url === "/redir-meta") {
+      res.writeHead(302, { location: "http://169.254.169.254/latest/meta-data/" });
+      res.end();
+      return;
+    }
+    res.writeHead(404);
+    res.end("not found");
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  const port = (server.address() as { port: number }).port;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  // 1. allowPrivateNetwork: false blocks loopback before any connection hits the server
+  const blocked = await pinnedOutboundRequest(`${baseUrl}/head`, {
+    requireHttps: false,
+    allowPrivateNetwork: false,
+    timeoutMs: 2_000,
+    maxRedirects: 2,
+    maxBytes: 64 * 1024,
+  });
+  assert.equal(blocked.ok, false);
+  assert.equal(receivedPaths.length, 0);
+
+  // 2. stopAtHeadClose stops reading once </head> is decoded
+  const headRes = await pinnedOutboundRequest(`${baseUrl}/head`, {
+    requireHttps: false,
+    allowPrivateNetwork: true,
+    timeoutMs: 2_000,
+    maxRedirects: 2,
+    maxBytes: 64 * 1024,
+    allowedContentTypes: ["text/html"],
+    stopAtHeadClose: true,
+  });
+  assert.equal(headRes.ok, true);
+  if (headRes.ok) {
+    assert.equal(headRes.status, 200);
+    assert.ok(headRes.bodyText.includes("<title>Pinned Preview</title>"));
+    assert.ok(!headRes.bodyText.includes("xxxxxxxx"));
+  }
+
+  // 3. maxBytes caps downloaded bytes
+  const cappedRes = await pinnedOutboundRequest(`${baseUrl}/large`, {
+    requireHttps: false,
+    allowPrivateNetwork: true,
+    timeoutMs: 2_000,
+    maxRedirects: 2,
+    maxBytes: 64,
+  });
+  assert.equal(cappedRes.ok, true);
+  if (cappedRes.ok) {
+    assert.equal(Buffer.byteLength(cappedRes.bodyText, "utf8"), 64);
+  }
+
+  // 4. Disallowed content-type is rejected before reading body
+  const badCt = await pinnedOutboundRequest(`${baseUrl}/binary`, {
+    requireHttps: false,
+    allowPrivateNetwork: true,
+    timeoutMs: 2_000,
+    maxRedirects: 2,
+    maxBytes: 1024,
+    allowedContentTypes: ["text/html", "application/xhtml+xml"],
+  });
+  assert.equal(badCt.ok, false);
+
+  // 5. Valid redirect resolves finalUrl cleanly; metadata redirect is blocked
+  const okRedir = await pinnedOutboundRequest(`${baseUrl}/redir-ok`, {
+    requireHttps: false,
+    allowPrivateNetwork: true,
+    timeoutMs: 2_000,
+    maxRedirects: 2,
+    maxBytes: 64 * 1024,
+    stopAtHeadClose: true,
+  });
+  assert.equal(okRedir.ok, true);
+  if (okRedir.ok) {
+    assert.equal(okRedir.finalUrl, `${baseUrl}/head`);
+  }
+
+  const blockedMetaRedir = await pinnedOutboundRequest(`${baseUrl}/redir-meta`, {
+    requireHttps: false,
+    allowPrivateNetwork: true,
+    timeoutMs: 2_000,
+    maxRedirects: 2,
+    maxBytes: 64 * 1024,
+  });
+  assert.equal(blockedMetaRedir.ok, false);
+
+  // 6. Redirect from a public DNS host to 127.0.0.1 is blocked when allowPrivateNetwork: false,
+  //    and hop 0 receives pinned lookup (handling both {all: true} and scalar forms) + agent: false
+  receivedPaths = [];
+  const lookupMock = mock.method(dns, "lookup", async (hostname: string) => {
+    if (hostname === "public-redir.example.com") {
+      return [{ address: "93.184.216.34", family: 4 }];
+    }
+    throw new Error("ENOTFOUND");
+  });
+  let observedAgent: unknown;
+  let observedHostHeader: unknown;
+  let allLookupResult: unknown;
+  let scalarLookupResult: unknown;
+  const reqMock = mock.method(
+    http,
+    "request",
+    (opts: http.RequestOptions, cb?: (res: http.IncomingMessage) => void) => {
+      observedAgent = opts.agent;
+      observedHostHeader = (opts.headers as Record<string, unknown> | undefined)?.host;
+      if (typeof opts.lookup === "function") {
+        opts.lookup("public-redir.example.com", { all: true }, (err, addresses) => {
+          allLookupResult = err ? null : addresses;
+        });
+        opts.lookup("public-redir.example.com", {}, (err, address, family) => {
+          scalarLookupResult = err ? null : { address, family };
+        });
+      }
+      const fakeReq = Object.assign(new EventEmitter(), {
+        destroyed: false,
+        end() {
+          const fakeRes = Object.assign(new EventEmitter(), {
+            statusCode: 302,
+            headers: { location: `${baseUrl}/head` },
+            destroyed: false,
+            resume() {},
+            destroy() {
+              this.destroyed = true;
+            },
+          }) as unknown as http.IncomingMessage;
+          queueMicrotask(() => cb?.(fakeRes));
+        },
+        destroy() {
+          this.destroyed = true;
+        },
+      });
+      return fakeReq as unknown as http.ClientRequest;
+    },
+  );
+  t.after(() => {
+    reqMock.mock.restore();
+    lookupMock.mock.restore();
+  });
+
+  const blockedLoopbackRedir = await pinnedOutboundRequest("http://public-redir.example.com/start", {
+    requireHttps: false,
+    allowPrivateNetwork: false,
+    timeoutMs: 2_000,
+    maxRedirects: 2,
+    maxBytes: 64 * 1024,
+  });
+  assert.equal(blockedLoopbackRedir.ok, false);
+  assert.equal(observedAgent, false);
+  assert.equal(observedHostHeader, "public-redir.example.com");
+  assert.deepEqual(allLookupResult, [{ address: "93.184.216.34", family: 4 }]);
+  assert.deepEqual(scalarLookupResult, { address: "93.184.216.34", family: 4 });
+  assert.equal(receivedPaths.length, 0);
+});
+
+test("livekit: isLivekitRoomNotFoundError distinguishes 404 / missing room from transient network/503 errors", () => {
+  assert.equal(isLivekitRoomNotFoundError({ status: 404 }), true);
+  assert.equal(isLivekitRoomNotFoundError({ code: 404 }), true);
+  assert.equal(isLivekitRoomNotFoundError({ code: "not_found" }), true);
+  assert.equal(isLivekitRoomNotFoundError(new Error("requested room does not exist")), true);
+  assert.equal(isLivekitRoomNotFoundError("Room does not exist"), true);
+
+  assert.equal(isLivekitRoomNotFoundError({ code: "ECONNREFUSED" }), false);
+  assert.equal(isLivekitRoomNotFoundError(new Error("connect ECONNREFUSED 127.0.0.1:7880")), false);
+  assert.equal(isLivekitRoomNotFoundError({ status: 503, message: "Service Unavailable" }), false);
+  assert.equal(isLivekitRoomNotFoundError(null), false);
 });

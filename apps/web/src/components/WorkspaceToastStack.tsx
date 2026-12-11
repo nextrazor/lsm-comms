@@ -42,11 +42,12 @@ export interface WorkspaceToastStackProps {
   className?: string;
 }
 
-const DEFAULT_DURATION_MS = 4500;
+const DEFAULT_DURATION_MS = 7500;
 
 const TONE_META: Record<
   WorkspaceToastTone,
   {
+    accentBar: string;
     border: string;
     iconBg: string;
     actionClass: string;
@@ -54,31 +55,35 @@ const TONE_META: Record<
   }
 > = {
   info: {
-    border: "border-sky-500/35",
+    accentBar: "bg-sky-500",
+    border: "border-sky-500/40",
     iconBg: "bg-sky-500/15 text-sky-400",
     actionClass:
-      "border-sky-400/35 bg-sky-500/15 text-sky-300 hover:bg-sky-500/25 hover:text-sky-200",
+      "border-sky-400/40 bg-sky-500/15 text-sky-300 hover:bg-sky-500/25 hover:text-sky-200",
     icon: <Info className="h-4 w-4 shrink-0" />,
   },
   success: {
-    border: "border-emerald-500/35",
+    accentBar: "bg-emerald-500",
+    border: "border-emerald-500/40",
     iconBg: "bg-emerald-500/15 text-emerald-400",
     actionClass:
-      "border-emerald-400/35 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 hover:text-emerald-200",
+      "border-emerald-400/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 hover:text-emerald-200",
     icon: <CheckCircle2 className="h-4 w-4 shrink-0" />,
   },
   warning: {
-    border: "border-amber-500/40",
+    accentBar: "bg-amber-500",
+    border: "border-amber-500/45",
     iconBg: "bg-amber-500/15 text-amber-400",
     actionClass:
-      "border-amber-400/35 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25 hover:text-amber-200",
+      "border-amber-400/40 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25 hover:text-amber-200",
     icon: <AlertTriangle className="h-4 w-4 shrink-0" />,
   },
   error: {
-    border: "border-rose-500/45",
+    accentBar: "bg-rose-500",
+    border: "border-rose-500/50",
     iconBg: "bg-rose-500/15 text-rose-400",
     actionClass:
-      "border-rose-400/35 bg-rose-500/15 text-rose-300 hover:bg-rose-500/25 hover:text-rose-200",
+      "border-rose-400/40 bg-rose-500/15 text-rose-300 hover:bg-rose-500/25 hover:text-rose-200",
     icon: <AlertCircle className="h-4 w-4 shrink-0" />,
   },
 };
@@ -178,11 +183,15 @@ function WorkspaceToastCard({
       onMouseLeave={resumeTimer}
       onFocusCapture={pauseTimer}
       onBlurCapture={handleBlur}
-      className={`animate-lsm-toast-in pointer-events-auto flex items-start gap-2.5 rounded-2xl border bg-[#17212b]/95 p-3 text-slate-100 shadow-2xl backdrop-blur-md transition ${meta.border} ${
+      className={`animate-lsm-toast-in pointer-events-auto relative overflow-hidden flex items-start gap-3 rounded-2xl border bg-[#17212b]/98 p-3.5 pl-4 text-slate-100 shadow-2xl backdrop-blur-md transition ${meta.border} ${
         toast.onClick ? "cursor-pointer hover:border-sky-400/60" : ""
       }`}
       onClick={toast.onClick ? handleCardClick : undefined}
     >
+      <span
+        aria-hidden="true"
+        className={`absolute inset-y-0 left-0 w-1 ${meta.accentBar}`}
+      />
       {toast.avatarText ? (
         <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-sky-500 to-blue-600 text-xs font-semibold text-white">
           {toast.avatarText}
@@ -197,13 +206,13 @@ function WorkspaceToastCard({
 
       <div className="min-w-0 flex-1">
         {toast.title && (
-          <div className="truncate text-xs font-semibold text-slate-100">
+          <div className="truncate text-sm font-semibold leading-snug text-slate-100">
             {toast.title}
           </div>
         )}
         <div
           className={`text-xs leading-snug break-words ${
-            toast.title ? "mt-0.5 text-slate-300" : "text-slate-100"
+            toast.title ? "mt-0.5 text-slate-300" : "font-medium text-slate-100"
           }`}
         >
           {toast.message}
@@ -219,7 +228,7 @@ function WorkspaceToastCard({
                 toast.action!.onClick();
                 onDismiss(toast.id);
               }}
-              className={`inline-flex items-center rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition ${meta.actionClass}`}
+              className={`inline-flex items-center rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${meta.actionClass}`}
             >
               {toast.action.label}
             </button>
@@ -246,7 +255,7 @@ function WorkspaceToastCard({
 export function WorkspaceToastStack({
   toasts,
   onDismiss,
-  position = "bottom-right",
+  position = "top-right",
   maxVisible = 4,
   embedded = false,
   className = "",
@@ -265,8 +274,8 @@ export function WorkspaceToastStack({
       aria-label="Уведомления рабочего пространства"
       className={
         embedded
-          ? `pointer-events-none flex w-full flex-col gap-2 ${className}`
-          : `pointer-events-none fixed z-50 flex w-80 max-w-[calc(100vw-2rem)] flex-col gap-2 ${POSITION_CLASSES[position]} ${className}`
+          ? `pointer-events-none flex w-full flex-col gap-2.5 ${className}`
+          : `pointer-events-none fixed z-[110] flex w-[22rem] max-w-[calc(100vw-2rem)] flex-col gap-2.5 ${POSITION_CLASSES[position]} ${className}`
       }
     >
       {visibleToasts.map((toast) => (

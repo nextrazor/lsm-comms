@@ -77,7 +77,7 @@ async function installXssProbe(context, who, results) {
 
 async function waitForSocketConnected(page, timeout = 15_000) {
   await page.waitForSelector(
-    '[data-testid="self-socket-status-dot"][title="Live-соединение активно"]',
+    '[data-testid="self-socket-status-dot"][title="Соединение активно"]',
     { timeout },
   );
 }
@@ -85,9 +85,9 @@ async function waitForSocketConnected(page, timeout = 15_000) {
 async function registerUserViaUi(page, { displayName, email, password }) {
   await page.goto(WEB_URL, { waitUntil: "domcontentloaded" });
   await page.getByRole("button", { name: "Регистрация" }).click();
-  await page.getByPlaceholder("Имя и фамилия").fill(displayName);
+  await page.getByPlaceholder("Иван Петров").fill(displayName);
   await page.getByPlaceholder("name@company.local").fill(email);
-  await page.getByPlaceholder("Пароль (минимум 8 символов)").fill(password);
+  await page.getByPlaceholder("Минимум 8 символов").fill(password);
   await page.getByPlaceholder("Повторите пароль").fill(password);
   await page.getByRole("button", { name: "Создать аккаунт" }).click();
   await page.waitForSelector('[data-testid="nav-tab-chats"]', { timeout: 15_000 });

@@ -187,8 +187,12 @@ export function buildScreenSharePublishOptions(
   const { codec } = resolveSupportedCodec(profile.codec);
   const isSvcCodec = codec === "vp9" || codec === "av1";
 
+  // IMPORTANT: Do NOT set `source: Track.Source.ScreenShare` here!
+  // `localParticipant.setScreenShareEnabled(true, captureOpts, publishOpts)` passes the same
+  // `publishOpts` to `publishTrack()` for BOTH the screen video track (`Track.Source.ScreenShare`)
+  // and the screen audio track (`Track.Source.ScreenShareAudio`). Setting `source` here overwrites
+  // the audio track's source to `ScreenShare`, breaking simultaneous screen video + audio streaming.
   return {
-    source: Track.Source.ScreenShare,
     videoCodec: codec as VideoCodec,
     backupCodec: isSvcCodec ? { codec: "vp8" } : false,
     backupCodecPolicy: BackupCodecPolicy.PREFER_REGRESSION,
@@ -324,9 +328,12 @@ export async function applyVideoStreamConfigToLiveTrack(
   const desiredSimulcast = profile.useSimulcast && !isSvcCodec;
   const simulcastChanged = target === "camera" && Boolean(track.isSimulcast) !== desiredSimulcast;
 
-  const publishOpts =
+  const publishOpts: TrackPublishOptions =
     target === "screen"
-      ? buildScreenSharePublishOptions({ ...config, codec: targetCodec })
+      ? {
+          ...buildScreenSharePublishOptions({ ...config, codec: targetCodec }),
+          source: Track.Source.ScreenShare,
+        }
       : buildCameraPublishOptions({ ...config, codec: targetCodec });
 
   if (codecChanged || simulcastChanged) {
@@ -347,9 +354,12 @@ export async function applyVideoStreamConfigToLiveTrack(
     } catch (err) {
       // Guaranteed recovery: republish with VP8 if advanced codec negotiation failed
       try {
-        const safeOpts =
+        const safeOpts: TrackPublishOptions =
           target === "screen"
-            ? buildScreenSharePublishOptions({ ...config, codec: "vp8" })
+            ? {
+                ...buildScreenSharePublishOptions({ ...config, codec: "vp8" }),
+                source: Track.Source.ScreenShare,
+              }
             : buildCameraPublishOptions({ ...config, codec: "vp8" });
         const published = await room.localParticipant.publishTrack(rawMst, safeOpts);
         const nextTrack = published?.track as LocalVideoTrack | undefined;

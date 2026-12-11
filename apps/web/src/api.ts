@@ -66,6 +66,7 @@ import type {
   LinkPreviewDTO,
   LobbyRequestDTO,
   LobbyWaitingResponse,
+  MarkNotificationsReadInput,
   MediaLibraryItemDTO,
   MediaLibraryKind,
   MeetingActionItemDTO,
@@ -81,6 +82,7 @@ import type {
   MessageType,
   ModerateMeetingInput,
   MuteConversationMemberInput,
+  NotificationsListResponseDTO,
   PinScope,
   PollDTO,
   PublicUser,
@@ -729,14 +731,21 @@ export const api = {
   getMeeting: (token: string, meetingId: string) =>
     request<{ meeting: MeetingSummary }>(`/api/v1/meetings/${meetingId}`, {}, token),
 
-  createMeeting: (token: string, body: Partial<CreateMeetingInput> & { title: string }) =>
+  createMeeting: (
+    token: string,
+    body: Partial<CreateMeetingInput> & { title: string; ringParticipants?: boolean },
+  ) =>
     request<{ meeting: MeetingSummary }>(
       "/api/v1/meetings",
       { method: "POST", body: JSON.stringify(body) },
       token,
     ),
 
-  updateMeeting: (token: string, meetingId: string, body: UpdateMeetingInput) =>
+  updateMeeting: (
+    token: string,
+    meetingId: string,
+    body: UpdateMeetingInput & { ringAdded?: boolean },
+  ) =>
     request<{
       meeting: MeetingSummary;
       exchangeSync?: { synced: boolean; skipped?: boolean; sendMode?: string; error?: string };
@@ -2167,6 +2176,16 @@ export const api = {
   scaleAdminAiPool: (token: string, body: ScaleAgentPoolInput) =>
     request<{ ok: boolean; pool: AgentPoolStatusDTO }>(
       "/api/v1/admin/ai-config/pool/scale",
+      { method: "POST", body: JSON.stringify(body) },
+      token,
+    ),
+
+  getNotifications: (token: string) =>
+    request<NotificationsListResponseDTO>("/api/v1/notifications", {}, token),
+
+  markNotificationsRead: (token: string, body: MarkNotificationsReadInput) =>
+    request<{ ok: boolean; unreadCount: number }>(
+      "/api/v1/notifications/read",
       { method: "POST", body: JSON.stringify(body) },
       token,
     ),

@@ -40,6 +40,8 @@ const userRoles = new Map<string, UserRole>();
 const userLastSeen = new Map<string, string>();
 // userId -> Map<callSessionId, Set<socketId>>
 const userCallSockets = new Map<string, Map<string, Set<string>>>();
+// userId -> Map<callSessionId, Set<livekitPresenceKey>>
+const userLivekitCalls = new Map<string, Map<string, Set<string>>>();
 // socketId -> Set<callSessionId>
 const socketCalls = new Map<string, Set<string>>();
 
@@ -58,21 +60,48 @@ const typingPruneTimer = setInterval(() => {
 typingPruneTimer.unref?.();
 
 export function getUserPresence(userId: string): UserPresenceDTO {
-  const activeSockets = userSockets.get(userId);
-  if (!activeSockets || activeSockets.size === 0) {
+  const inLivekit = (userLivekitCalls.get(userId)?.size ?? 0) > 0;
+  const hasSocket = (userSockets.get(userId)?.size ?? 0) > 0;
+  const inSocketCall = hasSocket && (userCallSockets.get(userId)?.size ?? 0) > 0;
+
+  if (inLivekit || inSocketCall) {
     return {
       userId,
-      status: "offline",
-      lastSeenAt: userLastSeen.get(userId) ?? null,
+      status: "in_call",
+      lastSeenAt: null,
     };
   }
-  const calls = userCallSockets.get(userId);
-  const status: PresenceStatus = calls && calls.size > 0 ? "in_call" : "online";
+  if (hasSocket) {
+    return {
+      userId,
+      status: "online",
+      lastSeenAt: null,
+    };
+  }
   return {
     userId,
-    status,
-    lastSeenAt: null,
+    status: "offline",
+    lastSeenAt: userLastSeen.get(userId) ?? null,
   };
+}
+
+export function isUserInActiveCall(userId: string): boolean {
+  const inLivekit = (userLivekitCalls.get(userId)?.size ?? 0) > 0;
+  if (inLivekit) return true;
+  const hasSocket = (userSockets.get(userId)?.size ?? 0) > 0;
+  return hasSocket && (userCallSockets.get(userId)?.size ?? 0) > 0;
+}
+
+export function hasActiveCallSockets(callSessionId: string): boolean {
+  for (const [userId, calls] of userCallSockets) {
+    const sockets = calls.get(callSessionId);
+    if (!sockets || sockets.size === 0) continue;
+    const activeUserSockets = userSockets.get(userId);
+    if (activeUserSockets && activeUserSockets.size > 0) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function getUsersPresenceList(userIds: string[]): UserPresenceDTO[] {
@@ -84,9 +113,19 @@ async function emitPresenceUpdate(userId: string, knownRole?: UserRole): Promise
   if (!io) return;
 
   const dto = getUserPresence(userId);
-  const role = knownRole ?? userRoles.get(userId);
 
   try {
+    let role = knownRole ?? userRoles.get(userId);
+    if (!role) {
+      const [userRow] = await db
+        .select({ role: users.role })
+        .from(users)
+        .where(eq(users.id, userId))
+        .limit(1);
+      if (!userRow) return;
+      role = userRow.role;
+      userRoles.set(userId, role);
+    }
     if (role === "guest") {
       const convRows = await db
         .select({ conversationId: conversationMembers.conversationId })
@@ -242,29 +281,106 @@ function removeUserCallSocket(userId: string, callSessionId: string, socketId: s
   return prevStatus !== nextStatus;
 }
 
-export function clearCallPresence(callSessionId: string): void {
-  const affectedUsers: string[] = [];
-  for (const [userId, calls] of userCallSockets) {
-    if (!calls.has(callSessionId)) continue;
-    const prevStatus = getUserPresence(userId).status;
-    const removedSockets = calls.get(callSessionId);
-    calls.delete(callSessionId);
-    if (calls.size === 0) {
-      userCallSockets.delete(userId);
+export function markUserInLivekitCall(
+  userId: string,
+  callSessionId: string,
+  roomName: string,
+  participantSid?: string | null,
+): void {
+  if (!userId || !callSessionId || !roomName) return;
+  const presenceKey = participantSid ? `${roomName}:${participantSid}` : roomName;
+  const prevStatus = getUserPresence(userId).status;
+  let calls = userLivekitCalls.get(userId);
+  if (!calls) {
+    calls = new Map();
+    userLivekitCalls.set(userId, calls);
+  }
+  let rooms = calls.get(callSessionId);
+  if (!rooms) {
+    rooms = new Set();
+    calls.set(callSessionId, rooms);
+  }
+  rooms.add(presenceKey);
+
+  const nextStatus = getUserPresence(userId).status;
+  if (prevStatus !== nextStatus) {
+    void emitPresenceUpdate(userId);
+  }
+}
+
+export function unmarkUserInLivekitCall(
+  userId: string,
+  callSessionId: string,
+  roomName: string,
+  participantSid?: string | null,
+): void {
+  if (!userId || !callSessionId || !roomName) return;
+  const presenceKey = participantSid ? `${roomName}:${participantSid}` : roomName;
+  const prevStatus = getUserPresence(userId).status;
+  const calls = userLivekitCalls.get(userId);
+  if (calls) {
+    const rooms = calls.get(callSessionId);
+    if (rooms) {
+      rooms.delete(presenceKey);
+      if (rooms.size === 0) {
+        calls.delete(callSessionId);
+      }
     }
-    if (removedSockets) {
-      for (const sid of removedSockets) {
-        const sc = socketCalls.get(sid);
-        if (sc) {
-          sc.delete(callSessionId);
-          if (sc.size === 0) socketCalls.delete(sid);
+    if (calls.size === 0) {
+      userLivekitCalls.delete(userId);
+    }
+  }
+
+  const nextStatus = getUserPresence(userId).status;
+  if (prevStatus !== nextStatus) {
+    void emitPresenceUpdate(userId);
+  }
+}
+
+export function clearCallPresence(callSessionId: string): void {
+  const candidateUserIds = new Set<string>();
+  for (const [userId, calls] of userCallSockets) {
+    if (calls.has(callSessionId)) candidateUserIds.add(userId);
+  }
+  for (const [userId, lkCalls] of userLivekitCalls) {
+    if (lkCalls.has(callSessionId)) candidateUserIds.add(userId);
+  }
+
+  const affectedUsers: string[] = [];
+  for (const userId of candidateUserIds) {
+    const prevStatus = getUserPresence(userId).status;
+
+    const calls = userCallSockets.get(userId);
+    if (calls?.has(callSessionId)) {
+      const removedSockets = calls.get(callSessionId);
+      calls.delete(callSessionId);
+      if (calls.size === 0) {
+        userCallSockets.delete(userId);
+      }
+      if (removedSockets) {
+        for (const sid of removedSockets) {
+          const sc = socketCalls.get(sid);
+          if (sc) {
+            sc.delete(callSessionId);
+            if (sc.size === 0) socketCalls.delete(sid);
+          }
         }
       }
     }
+
+    const lkCalls = userLivekitCalls.get(userId);
+    if (lkCalls?.has(callSessionId)) {
+      lkCalls.delete(callSessionId);
+      if (lkCalls.size === 0) {
+        userLivekitCalls.delete(userId);
+      }
+    }
+
     if (getUserPresence(userId).status !== prevStatus) {
       affectedUsers.push(userId);
     }
   }
+
   for (const uid of affectedUsers) {
     void emitPresenceUpdate(uid);
   }
@@ -366,6 +482,11 @@ export function attachSocketServer(httpServer: HttpServer): AppSocketServer {
 
   io.on("connection", (socket) => {
     const auth = socket.data.auth as SocketAuth;
+    const callJoinGen = new Map<string, number>();
+    let socketDisconnected = false;
+    const bumpCallJoinGen = (callSessionId: string): void => {
+      callJoinGen.set(callSessionId, (callJoinGen.get(callSessionId) ?? 0) + 1);
+    };
 
     if (auth.kind === "user") {
       void socket.join(`user:${auth.sub}`);
@@ -374,16 +495,17 @@ export function attachSocketServer(httpServer: HttpServer): AppSocketServer {
       }
 
       userRoles.set(auth.sub, auth.role);
+      const prevPresence = getUserPresence(auth.sub).status;
       let socketsSet = userSockets.get(auth.sub);
-      const wasOffline = !socketsSet || socketsSet.size === 0;
       if (!socketsSet) {
         socketsSet = new Set();
         userSockets.set(auth.sub, socketsSet);
       }
       socketsSet.add(socket.id);
-      if (wasOffline) {
+      if (getUserPresence(auth.sub).status !== prevPresence) {
         void emitPresenceUpdate(auth.sub, auth.role);
       }
+      socket.emit("presence:update", getUserPresence(auth.sub));
 
       socket.on("meeting:join_host", async (meetingId) => {
         if (typeof meetingId !== "string" || !UUID_RE.test(meetingId)) return;
@@ -415,6 +537,9 @@ export function attachSocketServer(httpServer: HttpServer): AppSocketServer {
 
       socket.on("call:join", async (callSessionId) => {
         if (typeof callSessionId !== "string" || !UUID_RE.test(callSessionId)) return;
+        const gen = callJoinGen.get(callSessionId) ?? 0;
+        const isStale = () =>
+          socketDisconnected || !socket.connected || (callJoinGen.get(callSessionId) ?? 0) !== gen;
         try {
           const [session] = await db
             .select({
@@ -425,7 +550,7 @@ export function attachSocketServer(httpServer: HttpServer): AppSocketServer {
             .from(callSessions)
             .where(eq(callSessions.id, callSessionId))
             .limit(1);
-          if (!session) return;
+          if (!session || isStale()) return;
 
           let allowed = auth.role === "admin" || session.createdById === auth.sub;
           if (!allowed) {
@@ -467,7 +592,7 @@ export function attachSocketServer(httpServer: HttpServer): AppSocketServer {
               .limit(1);
             allowed = Boolean(invite);
           }
-          if (!allowed) return;
+          if (!allowed || isStale()) return;
           void socket.join(`call:${callSessionId}`);
           void socket.join(`meeting:${callSessionId}`);
 
@@ -481,6 +606,7 @@ export function attachSocketServer(httpServer: HttpServer): AppSocketServer {
 
       socket.on("call:leave", (callSessionId) => {
         if (typeof callSessionId !== "string") return;
+        bumpCallJoinGen(callSessionId);
         void socket.leave(`call:${callSessionId}`);
         void socket.leave(`meeting:${callSessionId}`);
         if (removeUserCallSocket(auth.sub, callSessionId, socket.id)) {
@@ -637,13 +763,16 @@ export function attachSocketServer(httpServer: HttpServer): AppSocketServer {
       }
 
       if (auth.kind === "user") {
-        let presenceChanged = false;
+        socketDisconnected = true;
+        for (const callSessionId of callJoinGen.keys()) {
+          bumpCallJoinGen(callSessionId);
+        }
+
+        const prevStatus = getUserPresence(auth.sub).status;
         const callsForSocket = socketCalls.get(socket.id);
         if (callsForSocket) {
           for (const callSessionId of Array.from(callsForSocket)) {
-            if (removeUserCallSocket(auth.sub, callSessionId, socket.id)) {
-              presenceChanged = true;
-            }
+            removeUserCallSocket(auth.sub, callSessionId, socket.id);
           }
           socketCalls.delete(socket.id);
         }
@@ -654,11 +783,10 @@ export function attachSocketServer(httpServer: HttpServer): AppSocketServer {
           if (socketsSet.size === 0) {
             userSockets.delete(auth.sub);
             userLastSeen.set(auth.sub, new Date().toISOString());
-            presenceChanged = true;
           }
         }
 
-        if (presenceChanged) {
+        if (getUserPresence(auth.sub).status !== prevStatus) {
           void emitPresenceUpdate(auth.sub, auth.role);
         }
       }

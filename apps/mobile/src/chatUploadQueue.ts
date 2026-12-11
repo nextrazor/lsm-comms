@@ -84,6 +84,7 @@ interface InternalMobileJob extends MobileQueuedUploadMessage {
   fileControllers: Map<string, AbortController>;
   commitController: AbortController | null;
   cancelled: boolean;
+  failedAtCommit: boolean;
 }
 
 type QueueListener = () => void;
@@ -222,6 +223,7 @@ export class MobileChatUploadQueueManager {
       fileControllers: new Map(),
       commitController: null,
       cancelled: false,
+      failedAtCommit: false,
     };
 
     this.jobs.push(job);
@@ -261,6 +263,23 @@ export class MobileChatUploadQueueManager {
     }
 
     if (job.status === "error" && job.files.every((f) => f.status !== "error")) {
+      if (job.failedAtCommit) {
+        for (const file of job.files) {
+          if (file.status === "uploaded") {
+            if (file.stagedId) {
+              const deadStagedId = file.stagedId;
+              void this.deps
+                .cancelStaged(job.serverUrl, job.token, job.conversationId, deadStagedId)
+                .catch(() => {});
+            }
+            file.status = "queued";
+            file.progress = 0;
+            file.error = null;
+            file.stagedId = null;
+          }
+        }
+        job.failedAtCommit = false;
+      }
       job.status = "queued";
       job.error = null;
       this.emit();
@@ -296,13 +315,25 @@ export class MobileChatUploadQueueManager {
     const job = this.jobs.find((j) => j.id === jobId);
     if (!job || job.cancelled) return;
 
+    const resetUploadedForReupload =
+      job.failedAtCommit ||
+      (job.status === "error" && job.files.every((f) => f.status !== "error"));
+
     for (const file of job.files) {
-      if (file.status === "error") {
+      if (file.status === "error" || (resetUploadedForReupload && file.status === "uploaded")) {
+        if (resetUploadedForReupload && file.stagedId) {
+          const deadStagedId = file.stagedId;
+          void this.deps
+            .cancelStaged(job.serverUrl, job.token, job.conversationId, deadStagedId)
+            .catch(() => {});
+        }
         file.status = "queued";
         file.progress = 0;
         file.error = null;
+        file.stagedId = null;
       }
     }
+    job.failedAtCommit = false;
     job.status = "queued";
     job.error = null;
     this.emit();
@@ -353,6 +384,7 @@ export class MobileChatUploadQueueManager {
   private async runJob(job: InternalMobileJob): Promise<void> {
     if (job.cancelled || job.files.length === 0) return;
 
+    job.failedAtCommit = false;
     job.status = "uploading";
     job.error = null;
     this.emit();
@@ -486,6 +518,7 @@ export class MobileChatUploadQueueManager {
       if (job.cancelled || commitController.signal.aborted || isAbortLikeError(err)) {
         return;
       }
+      job.failedAtCommit = true;
       job.status = "error";
       job.error = err instanceof Error ? err.message : "Не удалось завершить отправку файлов";
       this.emit();
