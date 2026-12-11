@@ -26,6 +26,7 @@ import {
   Moon,
   Search,
   Shield,
+  Sparkles,
   Sun,
   UserPlus,
   Users,
@@ -48,6 +49,7 @@ export interface CommandPaletteActions {
   newGroup?: () => void;
   instantMeeting?: () => void;
   scheduleMeeting?: () => void;
+  aiScheduleMeeting?: () => void;
   toggleTheme?: () => void;
   switchTab?: (tab: CommandPaletteTab) => void;
 }
@@ -69,6 +71,7 @@ export interface CommandPaletteProps {
   newGroup?: () => void;
   instantMeeting?: () => void;
   scheduleMeeting?: () => void;
+  aiScheduleMeeting?: () => void;
   toggleTheme?: () => void;
   switchTab?: (tab: CommandPaletteTab) => void;
   currentTheme?: "dark" | "light";
@@ -193,6 +196,7 @@ export function CommandPalette({
   newGroup: newGroupProp,
   instantMeeting: instantMeetingProp,
   scheduleMeeting: scheduleMeetingProp,
+  aiScheduleMeeting: aiScheduleMeetingProp,
   toggleTheme: toggleThemeProp,
   switchTab: switchTabProp,
   currentTheme = "dark",
@@ -212,6 +216,7 @@ export function CommandPalette({
   const newGroup = newGroupProp ?? actions?.newGroup;
   const instantMeeting = instantMeetingProp ?? actions?.instantMeeting;
   const scheduleMeeting = scheduleMeetingProp ?? actions?.scheduleMeeting;
+  const aiScheduleMeeting = aiScheduleMeetingProp ?? actions?.aiScheduleMeeting;
   const toggleTheme = toggleThemeProp ?? actions?.toggleTheme;
   const switchTab = switchTabProp ?? actions?.switchTab;
 
@@ -360,6 +365,26 @@ export function CommandPalette({
         shortcut: [modKey, "M"],
         icon: <Video className="h-4 w-4 text-violet-400" />,
         onSelect: instantMeeting,
+      });
+    }
+
+    if (aiScheduleMeeting && !isExternalUser) {
+      items.push({
+        id: "action-ai-schedule-meeting",
+        section: "actions",
+        label: "Создать встречу с ИИ",
+        subtitle: "Описать встречу текстом или голосом, уточнить правками и подобрать слот",
+        keywords: [
+          "ai meeting",
+          "ai draft",
+          "ии встреча",
+          "ии драфт",
+          "умная встреча",
+          "подобрать слот",
+          "запланировать с ии",
+        ],
+        icon: <Sparkles className="h-4 w-4 text-[var(--lsm-accent)]" />,
+        onSelect: aiScheduleMeeting,
       });
     }
 
@@ -654,6 +679,7 @@ export function CommandPalette({
     onSelectChat,
     onSelectContact,
     onSelectMeeting,
+    aiScheduleMeeting,
     query,
     scheduleMeeting,
     switchTab,

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   CalendarClock,
@@ -373,7 +373,6 @@ export interface SchedulingAssistantProps {
   externalError?: string | null;
   onRequestRefresh?: (forceRefresh?: boolean) => void;
   onCreateMeetingFromSlot?: () => void;
-  aiDraftSlot?: ReactNode;
   mode?: "embedded" | "standalone";
 }
 
@@ -401,7 +400,6 @@ export function SchedulingAssistant({
   externalError,
   onRequestRefresh,
   onCreateMeetingFromSlot,
-  aiDraftSlot,
   mode = "embedded",
 }: SchedulingAssistantProps) {
   const [showFullDay, setShowFullDay] = useState(false);
@@ -714,9 +712,6 @@ export function SchedulingAssistant({
       data-testid="scheduling-assistant"
       className={`flex flex-col gap-3 ${mode === "standalone" ? "flex-1 min-h-0 p-3 sm:p-4" : ""}`}
     >
-      {/* Optional AI Quick Meeting Draft Bar */}
-      {aiDraftSlot}
-
       {/* Compact Single-Row Controls Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.08] bg-[var(--lsm-surface)] px-3 py-2">
         <div className="flex flex-wrap items-center gap-2">

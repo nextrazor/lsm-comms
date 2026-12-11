@@ -102,6 +102,7 @@ const PROVIDER_COLOR: Record<AgentToolExecutionDTO["provider"], string> = {
   confluence: "#34d399",
   comms: "#c084fc",
   room: "#fbbf24",
+  web: "#38bdf8",
 };
 
 const PROVIDER_LABEL: Record<AgentToolExecutionDTO["provider"], string> = {
@@ -109,6 +110,7 @@ const PROVIDER_LABEL: Record<AgentToolExecutionDTO["provider"], string> = {
   confluence: "CONFLUENCE",
   comms: "COMMS",
   room: "ROOM",
+  web: "WEB",
 };
 
 const SOURCE_LABEL: Record<string, string> = {

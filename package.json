@@ -53,7 +53,11 @@
     "test:e2e:plushkin-ux": "node scripts/e2e-plushkin-ux.mjs",
     "test:e2e:server-stt": "node scripts/e2e-server-stt.mjs",
     "test:e2e:recording-studio": "node scripts/e2e-recording-studio.mjs",
-    "test:e2e:video-streaming": "node scripts/e2e-video-streaming.mjs"
+    "test:e2e:video-streaming": "node scripts/e2e-video-streaming.mjs",
+    "test:e2e:profile": "node scripts/e2e-user-profile.mjs",
+    "test:e2e:async-uploads": "node scripts/e2e-async-file-uploads.mjs",
+    "test:e2e:moderation-formatting": "node scripts/e2e-discussions-moderation-formatting.mjs",
+    "test:e2e:breakouts": "node scripts/e2e-breakout-rooms.mjs"
   },
   "devDependencies": {
     "playwright-core": "^1.65.2",

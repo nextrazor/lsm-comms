@@ -8,6 +8,7 @@ export interface IncomingCallPayload {
   conversationId: string;
   conversationTitle: string;
   callerName: string;
+  callerAvatarUrl?: string | null;
   withVideo: boolean;
   callKind?: "direct_call" | "meeting";
   inviteId?: string | null;
@@ -188,9 +189,17 @@ export function IncomingCallModal({
         <div className="relative mb-5 mt-2 flex items-center justify-center">
           <span className="absolute inline-flex h-28 w-28 rounded-full bg-[#3390ec]/20 animate-ping" />
           <span className="absolute inline-flex h-24 w-24 rounded-full bg-[#3390ec]/30 animate-pulse" />
-          <div className="relative h-20 w-20 rounded-full bg-gradient-to-br from-[#3390ec] to-[#1d6bb8] border-2 border-sky-400/60 shadow-lg flex items-center justify-center text-2xl font-bold text-white">
-            {getInitials(call.callerName)}
-          </div>
+          {call.callerAvatarUrl ? (
+            <img
+              src={call.callerAvatarUrl}
+              alt={call.callerName}
+              className="relative h-20 w-20 rounded-full object-cover border-2 border-sky-400/60 shadow-lg"
+            />
+          ) : (
+            <div className="relative h-20 w-20 rounded-full bg-gradient-to-br from-[#3390ec] to-[#1d6bb8] border-2 border-sky-400/60 shadow-lg flex items-center justify-center text-2xl font-bold text-white">
+              {getInitials(call.callerName)}
+            </div>
+          )}
           <div className="absolute -bottom-1 -right-1 h-8 w-8 rounded-full bg-[#0e1621] border border-white/15 flex items-center justify-center text-sky-400 shadow">
             {call.withVideo ? <Video className="w-4 h-4" /> : <Phone className="w-4 h-4" />}
           </div>

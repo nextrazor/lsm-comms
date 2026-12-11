@@ -31,6 +31,7 @@ import {
   dispatchCallEndedWebhooks,
 } from "./ai-connector.js";
 import { recordAuditLog } from "./audit.js";
+import { cleanupBreakoutsForEndedMeeting } from "./breakout-rooms.js";
 import {
   deleteLivekitRoom,
   listLivekitParticipants,
@@ -849,6 +850,7 @@ export async function controlRoomSettings(
     title: nextMeeting.title,
     lobbyEnabled: nextMeeting.lobbyEnabled,
     allowExternalGuests: nextMeeting.allowExternalGuests,
+    breakoutRoomsEnabled: nextMeeting.breakoutRoomsEnabled,
     status: nextMeeting.status,
   });
 
@@ -1126,6 +1128,8 @@ export async function controlRoomEndMeeting(
     });
   }
 
+  await cleanupBreakoutsForEndedMeeting(meeting.id);
+
   await deleteLivekitRoom(meeting.livekitRoomName);
 
   getSocketServer()?.to(`conversation:${meeting.conversationId}`).emit("meeting:room_updated", {
@@ -1133,6 +1137,7 @@ export async function controlRoomEndMeeting(
     title: meeting.title,
     lobbyEnabled: meeting.lobbyEnabled,
     allowExternalGuests: meeting.allowExternalGuests,
+    breakoutRoomsEnabled: meeting.breakoutRoomsEnabled,
     status: "ended",
   });
 

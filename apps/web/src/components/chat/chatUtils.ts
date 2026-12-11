@@ -1,4 +1,4 @@
-import type { ChatMessageDTO, MessageType } from "@lsm/shared";
+import { stripMarkdownForPreview, type ChatMessageDTO, type MessageType } from "@lsm/shared";
 import { isSameCalendarDay } from "../../lib/uiHelpers";
 
 export function withAuthToken(url: string, token: string, download = false): string {
@@ -51,9 +51,10 @@ export function formatMessagePreview(type: MessageType, content: string): string
     return title ? `GIF: ${title}` : "GIF";
   }
   if (type === "poll") {
-    return content.trim() ? `📊 ${content.trim()}` : "📊 Опрос";
+    const clean = stripMarkdownForPreview(content);
+    return clean ? `📊 ${clean}` : "📊 Опрос";
   }
-  return content;
+  return stripMarkdownForPreview(content);
 }
 
 export function formatTimeHHMM(iso: string): string {

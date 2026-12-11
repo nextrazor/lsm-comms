@@ -1,6 +1,18 @@
-import { Fragment, memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Check, Copy, ExternalLink } from "lucide-react";
 import {
+  Fragment,
+  memo,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+} from "react";
+import { createPortal } from "react-dom";
+import { Calendar, Check, Copy, ExternalLink } from "lucide-react";
+import {
+  formatDateEntityDisplay,
   parseMessageMarkdown,
   type LinkPreviewDTO,
   type MarkdownBlockNode,
@@ -77,6 +89,199 @@ function CodeBlockView({ language, code }: { language: string | null; code: stri
   );
 }
 
+function SpoilerSpan({ children }: { children: ReactNode }) {
+  const [revealed, setRevealed] = useState(false);
+
+  const toggle = (e: ReactMouseEvent | KeyboardEvent) => {
+    e.stopPropagation();
+    setRevealed((prev) => !prev);
+  };
+
+  return (
+    <span
+      role="button"
+      tabIndex={0}
+      data-testid="markdown-spoiler"
+      data-revealed={revealed ? "true" : "false"}
+      aria-pressed={revealed}
+      aria-label={
+        revealed
+          ? "Скрытый текст раскрыт, нажмите чтобы скрыть"
+          : "Скрытый текст, нажмите чтобы показать"
+      }
+      title={revealed ? "Нажмите, чтобы скрыть" : "Нажмите, чтобы показать скрытый текст"}
+      onClick={toggle}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          toggle(e);
+        }
+      }}
+      className={`inline cursor-pointer rounded px-1 py-0.25 transition-all duration-150 [box-decoration-break:clone] ${
+        revealed
+          ? "bg-[var(--lsm-accent-soft)]"
+          : "bg-[var(--lsm-border-strong)] hover:opacity-90"
+      }`}
+    >
+      <span
+        className={`transition-all duration-150 ${
+          revealed ? "blur-0 opacity-100" : "blur-[5px] opacity-65 select-none"
+        }`}
+      >
+        {children}
+      </span>
+    </span>
+  );
+}
+
+function DateEntitySpan({
+  iso,
+  label,
+  isOutgoing,
+}: {
+  iso: string;
+  label: string;
+  isOutgoing: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [coords, setCoords] = useState<{ left: number; top: number }>({ left: 0, top: 0 });
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const popoverRef = useRef<HTMLDivElement>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  const display = useMemo(() => formatDateEntityDisplay(iso), [iso]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: globalThis.MouseEvent) => {
+      const target = e.target as Node | null;
+      if (
+        target &&
+        !triggerRef.current?.contains(target) &&
+        !popoverRef.current?.contains(target)
+      ) {
+        setOpen(false);
+      }
+    };
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [open]);
+
+  const handleToggle = (e: ReactMouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    if (open) {
+      setOpen(false);
+      return;
+    }
+    const rect = e.currentTarget.getBoundingClientRect();
+    const width = 264;
+    const left = Math.max(12, Math.min(rect.left, window.innerWidth - width - 12));
+    const top = rect.bottom + 8 + 130 > window.innerHeight ? Math.max(12, rect.top - 120) : rect.bottom + 6;
+    setCoords({ left, top });
+    setOpen(true);
+  };
+
+  const handleCopy = async (e: ReactMouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    try {
+      await navigator.clipboard.writeText(display.full);
+      setCopied(true);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopied(false);
+        copyTimerRef.current = null;
+      }, 2000);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        data-testid="markdown-date-entity"
+        title={display.full}
+        onClick={handleToggle}
+        className={`inline cursor-pointer rounded px-0.5 text-left border-b border-dotted transition-colors ${
+          isOutgoing
+            ? "border-sky-200/75 hover:bg-white/15"
+            : "border-[var(--lsm-accent)]/75 text-[var(--lsm-accent)] hover:bg-[var(--lsm-accent-soft)]"
+        }`}
+      >
+        <time dateTime={iso}>{label}</time>
+      </button>
+      {open &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={popoverRef}
+            data-testid="markdown-date-popover"
+            onClick={(e) => e.stopPropagation()}
+            style={{ left: `${coords.left}px`, top: `${coords.top}px` }}
+            className="lsm-floating-surface animate-lsm-pop fixed z-[80] w-[264px] rounded-xl border border-[var(--lsm-border-strong)] bg-[var(--lsm-surface-elevated)] p-3 text-xs text-[var(--lsm-text)] shadow-2xl backdrop-blur-md"
+          >
+            <div className="flex items-start gap-2">
+              <Calendar className="mt-0.5 h-4 w-4 shrink-0 text-[var(--lsm-accent)]" />
+              <div className="min-w-0 flex-1">
+                <div className="font-medium leading-snug capitalize">{display.full}</div>
+                {display.relative && (
+                  <div className="mt-0.5 text-[11px] text-[var(--lsm-text-muted)]">
+                    {display.relative}
+                  </div>
+                )}
+              </div>
+            </div>
+            <div className="mt-2.5 flex items-center justify-end gap-1.5 border-t border-[var(--lsm-border)] pt-2">
+              <button
+                type="button"
+                data-testid="markdown-date-copy-btn"
+                onClick={(e) => void handleCopy(e)}
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--lsm-border)] bg-[var(--lsm-surface)] px-2.5 py-1 text-[11px] font-medium transition hover:bg-[var(--lsm-surface-hover)]"
+              >
+                {copied ? (
+                  <>
+                    <Check className="h-3 w-3 text-emerald-400" />
+                    <span>Скопировано</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3 w-3" />
+                    <span>Копировать</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>,
+          document.body,
+        )}
+    </>
+  );
+}
+
 function renderInlineNodes(
   nodes: MarkdownInlineNode[],
   opts: { isOutgoing: boolean; currentUserName?: string; inQuote?: boolean },
@@ -116,6 +321,13 @@ function renderInlineNodes(
           </em>
         );
 
+      case "underline":
+        return (
+          <u key={key} className="underline underline-offset-2">
+            {renderInlineNodes(node.children, opts, key)}
+          </u>
+        );
+
       case "strike":
         return (
           <del key={key} className="line-through opacity-80">
@@ -123,9 +335,30 @@ function renderInlineNodes(
           </del>
         );
 
+      case "spoiler":
+        return (
+          <SpoilerSpan key={key}>
+            {renderInlineNodes(node.children, opts, key)}
+          </SpoilerSpan>
+        );
+
+      case "date":
+        return (
+          <DateEntitySpan
+            key={key}
+            iso={node.iso}
+            label={node.label}
+            isOutgoing={opts.isOutgoing}
+          />
+        );
+
       case "link": {
         if (!isSafeHttpUrl(node.url)) {
-          return <Fragment key={key}>{node.label}</Fragment>;
+          return (
+            <Fragment key={key}>
+              {node.children ? renderInlineNodes(node.children, opts, key) : node.label}
+            </Fragment>
+          );
         }
         return (
           <a
@@ -133,13 +366,14 @@ function renderInlineNodes(
             href={node.url}
             target="_blank"
             rel="noopener noreferrer"
-            className={`break-all underline underline-offset-2 transition-colors ${
+            onClick={(e) => e.stopPropagation()}
+            className={`break-words underline underline-offset-2 transition-colors ${
               opts.isOutgoing
                 ? "text-sky-100 decoration-sky-200/60 hover:text-white"
                 : "text-sky-300 decoration-sky-400/50 hover:text-sky-200"
             }`}
           >
-            {node.label}
+            {node.children ? renderInlineNodes(node.children, opts, key) : node.label}
           </a>
         );
       }

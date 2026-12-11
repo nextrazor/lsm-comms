@@ -76,6 +76,11 @@ import {
   type UserTokenPayload,
 } from "../services/auth.js";
 import { getCalendarAvailability } from "../services/availability.js";
+import {
+  cleanupBreakoutsForEndedMeeting,
+  handleBreakoutLivekitParticipantWebhook,
+  hasActiveBreakoutSession,
+} from "../services/breakout-rooms.js";
 import { createLivekitParticipantToken, receiveLivekitWebhook } from "../services/livekit.js";
 import {
   controlRoomEndMeeting,
@@ -1091,6 +1096,7 @@ export async function registerConnectorRoutes(app: FastifyInstance): Promise<voi
         name: agent.displayName,
         isExternal: false,
         isAiAgent: true,
+        avatarUrl: agent.avatarUrl ?? null,
         canSubscribe: agent.capabilities.includes("voice_listen"),
         canPublish,
       });
@@ -2228,40 +2234,58 @@ export async function registerConnectorRoutes(app: FastifyInstance): Promise<voi
           .limit(1);
 
         if (meeting) {
-          const endedAt = new Date();
-          const [updatedMeeting] =
-            meeting.status !== "ended"
-              ? await db
-                  .update(callSessions)
-                  .set({ status: "ended", endedAt })
-                  .where(eq(callSessions.id, meeting.id))
-                  .returning()
-              : [meeting];
+          if (await hasActiveBreakoutSession(meeting.id)) {
+            app.log.info(
+              { meetingId: meeting.id, roomName: event.room.name },
+              "Ignoring room_finished while breakout rooms are active",
+            );
+          } else {
+            const endedAt = new Date();
+            const [updatedMeeting] =
+              meeting.status !== "ended"
+                ? await db
+                    .update(callSessions)
+                    .set({ status: "ended", endedAt })
+                    .where(eq(callSessions.id, meeting.id))
+                    .returning()
+                : [meeting];
 
-          await db
-            .update(aiAgentSessions)
-            .set({ status: "disconnected", endedAt })
-            .where(
-              and(
-                eq(aiAgentSessions.callSessionId, meeting.id),
-                ne(aiAgentSessions.status, "disconnected"),
-              ),
+            await db
+              .update(aiAgentSessions)
+              .set({ status: "disconnected", endedAt })
+              .where(
+                and(
+                  eq(aiAgentSessions.callSessionId, meeting.id),
+                  ne(aiAgentSessions.status, "disconnected"),
+                ),
+              );
+
+            await cleanupBreakoutsForEndedMeeting(meeting.id).catch((err) =>
+              app.log.error({ err }, "Failed to cleanup breakouts on room_finished"),
             );
 
-          void dispatchCallEndedWebhooks(updatedMeeting ?? meeting, "room_finished").catch((err) =>
-            app.log.error({ err }, "Failed to dispatch call.ended webhooks on room_finished"),
-          );
+            void dispatchCallEndedWebhooks(updatedMeeting ?? meeting, "room_finished").catch((err) =>
+              app.log.error({ err }, "Failed to dispatch call.ended webhooks on room_finished"),
+            );
 
-          void recordAuditLog({
-            actorName: "LiveKit",
-            actorRole: "system",
-            action: "meeting.ended",
-            targetType: "meeting",
-            targetId: meeting.id,
-            summary: `Комната встречи «${meeting.title}» завершена (room_finished)`,
-            metadata: { roomName: meeting.livekitRoomName },
-          });
+            void recordAuditLog({
+              actorName: "LiveKit",
+              actorRole: "system",
+              action: "meeting.ended",
+              targetType: "meeting",
+              targetId: meeting.id,
+              summary: `Комната встречи «${meeting.title}» завершена (room_finished)`,
+              metadata: { roomName: meeting.livekitRoomName },
+            });
+          }
         }
+      }
+
+      if (
+        (event.event === "participant_joined" || event.event === "participant_left") &&
+        event.room?.name
+      ) {
+        void handleBreakoutLivekitParticipantWebhook(event.room.name).catch(() => {});
       }
 
       return reply.send({ ok: true });

@@ -1244,6 +1244,73 @@ function runLocalHeuristic(input: {
     };
   }
 
+  // Weather lookup
+  if (
+    availableTools.has("web_weather") &&
+    /(погод[аеуы]|прогноз\s+погод|температур[аеу]|будет\s+ли\s+(?:дождь|снег))/i.test(cmdLower)
+  ) {
+    const cityMatch = commandFocus.match(
+      /(?:в|во|для)\s+([А-ЯЁA-Zа-яёa-z][А-ЯЁA-Zа-яёa-z\s-]{1,40}?)(?:\s+(?:на|сегодня|завтра|послезавтра|сейчас)|\?|$)/i,
+    );
+    const rawCity = (cityMatch?.[1] ?? "Москва").trim();
+    return {
+      content: "",
+      toolCalls: [
+        {
+          id: "heur_web_weather",
+          name: "web_weather",
+          arguments: { location: rawCity, days: 3 },
+        },
+      ],
+      providerUsed: "local_heuristic",
+      modelUsed: "builtin-ru-v2",
+    };
+  }
+
+  // Web URL fetch
+  if (availableTools.has("web_fetch")) {
+    const urlMatch = commandFocus.match(/https?:\/\/[^\s<>"']+/i);
+    if (urlMatch?.[0]) {
+      return {
+        content: "",
+        toolCalls: [
+          {
+            id: "heur_web_fetch",
+            name: "web_fetch",
+            arguments: { url: urlMatch[0] },
+          },
+        ],
+        providerUsed: "local_heuristic",
+        modelUsed: "builtin-ru-v2",
+      };
+    }
+  }
+
+  // Web search
+  if (
+    availableTools.has("web_search") &&
+    /(погугли|найди\s+в\s+интернете|поищи\s+в\s+интернете|поиск\s+в\s+сети|курс\s+(?:доллара|евро|рубля|валют)|последние\s+новости|что\s+нового\s+в|свежие\s+новости)/i.test(
+      cmdLower,
+    )
+  ) {
+    const query = commandFocus
+      .replace(/^.*?(?:погугли|найди\s+в\s+интернете|поищи\s+в\s+интернете)\s*/i, "")
+      .trim()
+      .slice(0, 140);
+    return {
+      content: "",
+      toolCalls: [
+        {
+          id: "heur_web_search",
+          name: "web_search",
+          arguments: { query: query || commandFocus.slice(0, 120) },
+        },
+      ],
+      providerUsed: "local_heuristic",
+      modelUsed: "builtin-ru-v2",
+    };
+  }
+
   // Transcript / chat history search
   if (
     availableTools.has("meeting_search_transcript") &&

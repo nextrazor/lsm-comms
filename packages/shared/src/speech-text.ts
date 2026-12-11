@@ -130,8 +130,12 @@ export function sanitizeTextForSpeech(
     .replace(/```[\s\S]*?```/g, ", код отправил в чат, ")
     // Unwrap inline code
     .replace(/`([^`]+)`/g, "$1")
-    // Convert markdown links [label](url) -> label
+    // Convert markdown date entities and links -> label
+    .replace(/\[([^\]]+)\]\(date:[^)]*\)/gi, "$1")
     .replace(/\[([^\]]+)\]\((?:https?:\/\/|mailto:|\/)[^)]*\)/gi, "$1")
+    // Unwrap underline & spoiler markers
+    .replace(/\|\|([^|]+)\|\|/g, "$1")
+    .replace(/(^|[^\p{L}\p{N}_])__([^_]+)__(?=$|[^\p{L}\p{N}_])/gu, "$1$2")
     // Remove raw URLs
     .replace(/https?:\/\/\S+/gi, "")
     // Remove UUIDs (e.g. session/meeting IDs)

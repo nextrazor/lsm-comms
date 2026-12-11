@@ -307,7 +307,7 @@ async function main() {
     // Тестируем размытие фона и пресет виртуального фона на Pre-Join
     await pageHost.getByTestId("bg-mode-blur").click();
     await pageHost.waitForTimeout(1500);
-    await pageHost.getByTestId("bg-preset-studio-indigo").click();
+    await pageHost.getByTestId("bg-preset-serious-modern-office").click();
     await pageHost.waitForTimeout(1500);
 
     const preJoinVideoDims = await pageHost.evaluate(() => {

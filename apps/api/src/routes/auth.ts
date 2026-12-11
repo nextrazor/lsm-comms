@@ -1,10 +1,11 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { count, eq, sql } from "drizzle-orm";
-import { loginSchema, registerSchema, type PublicUser } from "@lsm/shared";
+import { loginSchema, registerSchema } from "@lsm/shared";
 import { db } from "../db/index.js";
 import { users } from "../db/schema.js";
 import { env } from "../env.js";
 import { recordAuditLog } from "../services/audit.js";
+import { toPublicUser } from "../services/user-profile.js";
 import {
   extractBearerToken,
   hashPassword,
@@ -13,18 +14,6 @@ import {
   verifyPassword,
   type UserTokenPayload,
 } from "../services/auth.js";
-
-function toPublicUser(row: typeof users.$inferSelect): PublicUser {
-  return {
-    id: row.id,
-    email: row.email,
-    displayName: row.displayName,
-    avatarUrl: row.avatarUrl,
-    role: row.role,
-    authProvider: row.authProvider,
-    tags: Array.isArray(row.tags) ? row.tags : [],
-  };
-}
 
 export async function requireUser(
   request: FastifyRequest,

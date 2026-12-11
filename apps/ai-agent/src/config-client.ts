@@ -134,6 +134,16 @@ function buildFallbackConfig(): AiAgentRuntimeConfigDTO {
     confluenceDefaultSpaceKey: process.env.PLUSHKIN_CONFLUENCE_SPACE || "",
     confluenceAllowSelfSignedTls: process.env.PLUSHKIN_CONFLUENCE_SELF_SIGNED === "true",
 
+    webSearchEnabled: process.env.PLUSHKIN_WEB_SEARCH_ENABLED !== "false",
+    webFetchEnabled: process.env.PLUSHKIN_WEB_FETCH_ENABLED !== "false",
+    webSearchProvider:
+      (process.env.PLUSHKIN_WEB_SEARCH_PROVIDER as AiAgentRuntimeConfigDTO["webSearchProvider"]) ||
+      "auto",
+    webSearchBaseUrl: process.env.PLUSHKIN_WEB_SEARCH_URL || "",
+    hasWebSearchApiKey: Boolean(process.env.PLUSHKIN_WEB_SEARCH_API_KEY),
+    webSearchApiKey: process.env.PLUSHKIN_WEB_SEARCH_API_KEY || null,
+    webSearchMaxResults: Number(process.env.PLUSHKIN_WEB_SEARCH_MAX_RESULTS || 5),
+
     poolMode: (process.env.PLUSHKIN_POOL_MODE as "auto" | "manual") || "auto",
     poolMinWorkers: Number(process.env.PLUSHKIN_MIN_WORKERS || 1),
     poolMaxWorkers: Number(process.env.PLUSHKIN_MAX_WORKERS || 6),

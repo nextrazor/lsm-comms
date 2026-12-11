@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   Cpu,
   ExternalLink,
+  Globe,
   KeyRound,
   Link2,
   Loader2,
@@ -45,6 +46,7 @@ import {
   type ServerSttEngine,
   type TtsEngine,
   type UpdateAiAgentConfigInput,
+  type WebSearchProvider,
 } from "@lsm/shared";
 import { api, type OAuthPresetDTO } from "../api";
 import { AdminAiUsageSection } from "./AdminAiUsageSection";
@@ -279,6 +281,7 @@ export function AdminAiConfigTab({ token, onNotice, onError }: AdminAiConfigTabP
   const [ttsApiKey, setTtsApiKey] = useState("");
   const [jiraToken, setJiraToken] = useState("");
   const [confluenceToken, setConfluenceToken] = useState("");
+  const [webSearchApiKey, setWebSearchApiKey] = useState("");
 
   // Comma-separated inputs & glossary drafts
   const [wakeWordsText, setWakeWordsText] = useState("");
@@ -423,7 +426,8 @@ export function AdminAiConfigTab({ token, onNotice, onError }: AdminAiConfigTabP
         serverSttApiKey.trim() ||
         ttsApiKey.trim() ||
         jiraToken.trim() ||
-        confluenceToken.trim(),
+        confluenceToken.trim() ||
+        webSearchApiKey.trim(),
     );
     if (hasSecretEdits) return true;
     return (
@@ -432,6 +436,7 @@ export function AdminAiConfigTab({ token, onNotice, onError }: AdminAiConfigTabP
   }, [
     config,
     confluenceToken,
+    webSearchApiKey,
     fallbackModelsText,
     glossaryDrafts,
     jiraToken,
@@ -572,6 +577,12 @@ export function AdminAiConfigTab({ token, onNotice, onError }: AdminAiConfigTabP
         confluenceDefaultSpaceKey: config.confluenceDefaultSpaceKey,
         confluenceAllowSelfSignedTls: config.confluenceAllowSelfSignedTls,
 
+        webSearchEnabled: config.webSearchEnabled,
+        webFetchEnabled: config.webFetchEnabled,
+        webSearchProvider: config.webSearchProvider,
+        webSearchBaseUrl: config.webSearchBaseUrl,
+        webSearchMaxResults: Number(config.webSearchMaxResults),
+
         poolMode: config.poolMode,
         poolMinWorkers: Number(config.poolMinWorkers),
         poolMaxWorkers: Number(config.poolMaxWorkers),
@@ -588,6 +599,7 @@ export function AdminAiConfigTab({ token, onNotice, onError }: AdminAiConfigTabP
         ...(ttsApiKey.trim() ? { ttsApiKey: ttsApiKey.trim() } : {}),
         ...(jiraToken.trim() ? { jiraToken: jiraToken.trim() } : {}),
         ...(confluenceToken.trim() ? { confluenceToken: confluenceToken.trim() } : {}),
+        ...(webSearchApiKey.trim() ? { webSearchApiKey: webSearchApiKey.trim() } : {}),
       };
 
       const res = await api.updateAdminAiConfig(token, payload);
@@ -606,6 +618,7 @@ export function AdminAiConfigTab({ token, onNotice, onError }: AdminAiConfigTabP
       setTtsApiKey("");
       setJiraToken("");
       setConfluenceToken("");
+      setWebSearchApiKey("");
       onNotice("Настройки ИИ-агента «Плюшкин» сохранены (секреты зашифрованы AES-256-GCM)");
       window.setTimeout(() => void refreshPool(), 500);
     } catch (err) {
@@ -615,7 +628,7 @@ export function AdminAiConfigTab({ token, onNotice, onError }: AdminAiConfigTabP
     }
   };
 
-  const handleTest = async (kind: "llm" | "jira" | "confluence") => {
+  const handleTest = async (kind: "llm" | "jira" | "confluence" | "web") => {
     setTesting(kind);
     try {
       const res =
@@ -647,14 +660,20 @@ export function AdminAiConfigTab({ token, onNotice, onError }: AdminAiConfigTabP
                 jiraToken: jiraToken.trim() || undefined,
                 jiraAllowSelfSignedTls: config.jiraAllowSelfSignedTls,
               })
-            : await api.testAdminAiConfluence(token, {
-                confluenceDeployment: config.confluenceDeployment,
-                confluenceBaseUrl: config.confluenceBaseUrl,
-                confluenceAuthType: config.confluenceAuthType,
-                confluenceEmailOrUsername: config.confluenceEmailOrUsername,
-                confluenceToken: confluenceToken.trim() || undefined,
-                confluenceAllowSelfSignedTls: config.confluenceAllowSelfSignedTls,
-              });
+            : kind === "web"
+              ? await api.testAdminAiWeb(token, {
+                  webSearchProvider: config.webSearchProvider,
+                  webSearchBaseUrl: config.webSearchBaseUrl,
+                  webSearchApiKey: webSearchApiKey.trim() || undefined,
+                })
+              : await api.testAdminAiConfluence(token, {
+                  confluenceDeployment: config.confluenceDeployment,
+                  confluenceBaseUrl: config.confluenceBaseUrl,
+                  confluenceAuthType: config.confluenceAuthType,
+                  confluenceEmailOrUsername: config.confluenceEmailOrUsername,
+                  confluenceToken: confluenceToken.trim() || undefined,
+                  confluenceAllowSelfSignedTls: config.confluenceAllowSelfSignedTls,
+                });
       if (res.ok) {
         onNotice(res.detail || "Проверка соединения успешна");
       } else {
@@ -2436,6 +2455,120 @@ export function AdminAiConfigTab({ token, onNotice, onError }: AdminAiConfigTabP
               className="mt-0.5 rounded border-white/20 bg-slate-900"
             />
             <span className="leading-snug">Разрешить самоподписанный TLS (корпоративный контур)</span>
+          </label>
+        </section>
+
+        {/* Web Search & Internet Access */}
+        <section className="xl:col-span-2 rounded-2xl border border-white/10 bg-white/[0.02] p-4 sm:p-5 space-y-3.5 min-w-0">
+          <div className="flex flex-wrap items-center justify-between gap-2 min-h-[34px]">
+            <label className="flex items-center gap-2 text-sm font-semibold text-white cursor-pointer min-w-0">
+              <input
+                type="checkbox"
+                data-testid="admin-ai-web-search-enabled"
+                checked={config.webSearchEnabled}
+                onChange={(e) => patchLocal("webSearchEnabled", e.target.checked)}
+                className="shrink-0 rounded border-white/20 bg-slate-900"
+              />
+              <Globe className="h-4 w-4 shrink-0 text-sky-300" />
+              <span className="truncate">6. Поиск в интернете и погода</span>
+              <span
+                className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                  config.webSearchEnabled
+                    ? "bg-emerald-500/20 text-emerald-200"
+                    : "bg-white/[0.06] text-slate-400"
+                }`}
+              >
+                {config.webSearchEnabled ? "Вкл" : "Выкл"}
+              </span>
+            </label>
+            <button
+              type="button"
+              aria-label="Проверить поиск в интернете"
+              data-testid="admin-ai-web-test-btn"
+              disabled={testing !== null}
+              onClick={() => void handleTest("web")}
+              className="h-8 rounded-lg border border-sky-400/30 bg-sky-500/15 px-3 text-xs text-sky-200 hover:bg-sky-500/25 disabled:opacity-40 cursor-pointer shrink-0 whitespace-nowrap"
+            >
+              {testing === "web" ? "Проверка..." : "Проверить поиск"}
+            </button>
+          </div>
+
+          <p className="text-xs text-slate-400 leading-relaxed">
+            Позволяет Плюшкину искать актуальную информацию в интернете (новости, документацию, курсы),
+            проверять точный прогноз погоды (Open-Meteo) и читать публичные веб-страницы с защитой от SSRF.
+            В режиме «Авто» работает сразу без API-ключей.
+          </p>
+
+          <div
+            className={`grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 transition-opacity ${
+              config.webSearchEnabled ? "opacity-100" : "opacity-65 hover:opacity-100"
+            }`}
+          >
+            <Field label="Провайдер поиска">
+              <select
+                data-testid="admin-ai-web-provider"
+                value={config.webSearchProvider}
+                onChange={(e) => patchLocal("webSearchProvider", e.target.value as WebSearchProvider)}
+                className={CONTROL_BASE}
+              >
+                <option value="auto">Авто (SearXNG → API → DuckDuckGo)</option>
+                <option value="duckduckgo">DuckDuckGo (без ключей)</option>
+                <option value="searxng">SearXNG (self-hosted FOSS)</option>
+                <option value="tavily">Tavily Search API</option>
+                <option value="brave">Brave Search API</option>
+              </select>
+            </Field>
+            <Field label="Результатов на запрос (1–10)">
+              <input
+                type="number"
+                min={1}
+                max={10}
+                value={config.webSearchMaxResults}
+                onChange={(e) =>
+                  patchLocal(
+                    "webSearchMaxResults",
+                    Math.max(1, Math.min(10, Number(e.target.value) || 5)),
+                  )
+                }
+                className={CONTROL_BASE}
+              />
+            </Field>
+            <Field label="SearXNG Base URL (опционально)">
+              <input
+                type="text"
+                data-testid="admin-ai-web-url"
+                value={config.webSearchBaseUrl}
+                onChange={(e) => patchLocal("webSearchBaseUrl", e.target.value)}
+                placeholder="http://searxng:8080"
+                className={CONTROL_BASE}
+              />
+            </Field>
+            <Field
+              label="API Key (Tavily / Brave)"
+              badge={<SavedBadge saved={config.hasWebSearchApiKey} />}
+            >
+              <input
+                type="password"
+                data-testid="admin-ai-web-api-key"
+                value={webSearchApiKey}
+                onChange={(e) => setWebSearchApiKey(e.target.value)}
+                placeholder={config.hasWebSearchApiKey ? "••••••••" : "Опционально"}
+                className={CONTROL_BASE}
+              />
+            </Field>
+          </div>
+
+          <label className="flex items-start gap-2 text-xs text-slate-300 cursor-pointer pt-1">
+            <input
+              type="checkbox"
+              data-testid="admin-ai-web-fetch-enabled"
+              checked={config.webFetchEnabled}
+              onChange={(e) => patchLocal("webFetchEnabled", e.target.checked)}
+              className="mt-0.5 rounded border-white/20 bg-slate-900"
+            />
+            <span className="leading-snug">
+              Разрешить чтение публичных веб-страниц по ссылкам (web_fetch с блокировкой локальных и корпоративных IP)
+            </span>
           </label>
         </section>
       </div>

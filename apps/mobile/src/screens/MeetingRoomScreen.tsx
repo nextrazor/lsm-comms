@@ -3,12 +3,14 @@ import {
   ActivityIndicator,
   Alert,
   FlatList,
+  KeyboardAvoidingView,
   Modal,
   PermissionsAndroid,
   Platform,
   Pressable,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   View,
@@ -68,7 +70,28 @@ import {
   type MobileVideoStreamConfig,
 } from "../videoPresets";
 import { MobileVideoStreamPicker } from "../components/MobileVideoStreamPicker";
-import { getAvatarColor, getInitials, useAppTheme, type ThemePalette } from "../theme";
+import { MobileVirtualBackgroundPicker } from "../components/MobileVirtualBackgroundPicker";
+import {
+  DEFAULT_MOBILE_VIRTUAL_BACKGROUND,
+  loadMobileVirtualBackground,
+  saveMobileVirtualBackground,
+  type MobileVirtualBackgroundSelection,
+} from "../virtualBackgrounds";
+import { MobileUserAvatar } from "../components/MobileUserAvatar";
+import { MobileBreakoutModal } from "../components/MobileBreakoutModal";
+import {
+  canParticipantEnterRoom,
+  formatBreakoutCountdown,
+  getBreakoutDisplayTitle,
+  resolveBreakoutMoveAction,
+} from "../breakoutRooms";
+import {
+  formatShortTime,
+  getAvatarColor,
+  getInitials,
+  useAppTheme,
+  type ThemePalette,
+} from "../theme";
 import type {
   ActiveAgentSessionDTO,
   ActiveCallState,
@@ -77,12 +100,18 @@ import type {
   AgentSpeechEventDTO,
   AgentToolExecutionDTO,
   AgentToolProgressEventDTO,
+  BreakoutBroadcastDTO,
+  BreakoutHelpRequestDTO,
+  BreakoutRoomChatMessage,
+  BreakoutSessionStateDTO,
   CallInviteDTO,
   MeetingActionItemDTO,
   MeetingActionItemStatus,
   MeetingAgentInsightsEventDTO,
   MeetingAiInsightsDTO,
   MeetingCatchUpResponseDTO,
+  MeetingParticipantDTO,
+  MeetingParticipantRole,
   PublicUser,
   RegisteredAgentDTO,
   SpeakerTalkTimeDTO,
@@ -132,6 +161,69 @@ function CallDurationText({ startedAt, style }: { startedAt: number; style?: obj
   return <Text style={style}>{formatDuration(elapsedSec)}</Text>;
 }
 
+const CONTROL_DATA_TOPIC = "lsm.room.control";
+
+function encodeUtf8(str: string): Uint8Array<ArrayBuffer> {
+  if (typeof TextEncoder !== "undefined") {
+    const encoded = new TextEncoder().encode(str);
+    const copy = new Uint8Array(new ArrayBuffer(encoded.byteLength));
+    copy.set(encoded);
+    return copy;
+  }
+  const utf8 = unescape(encodeURIComponent(str));
+  const out = new Uint8Array(new ArrayBuffer(utf8.length));
+  for (let i = 0; i < utf8.length; i++) {
+    out[i] = utf8.charCodeAt(i);
+  }
+  return out;
+}
+
+function decodeUtf8(bytes: Uint8Array): string {
+  if (typeof TextDecoder !== "undefined") {
+    try {
+      return new TextDecoder("utf-8").decode(bytes);
+    } catch {
+      // Fallback below
+    }
+  }
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) {
+    binary += `%${bytes[i]!.toString(16).padStart(2, "0")}`;
+  }
+  return decodeURIComponent(binary);
+}
+
+/** Isolated 1s timer for breakout countdown so ticks never re-render the video grid */
+function BreakoutCountdownText({
+  targetIso,
+  prefix = "",
+  style,
+}: {
+  targetIso: string | null | undefined;
+  prefix?: string;
+  style?: object;
+}) {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!targetIso) return;
+    setNowMs(Date.now());
+    const id = setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => clearInterval(id);
+  }, [targetIso]);
+
+  const formatted = formatBreakoutCountdown(targetIso, nowMs);
+  if (!formatted) return null;
+  return (
+    <Text style={style}>
+      {prefix}
+      {formatted}
+    </Text>
+  );
+}
+
 const INVITE_STATUS_LABELS: Record<CallInviteDTO["status"], string> = {
   ringing: "Дозвон...",
   accepted: "Принял",
@@ -157,7 +249,35 @@ interface ParticipantTrackBundle {
   screenPub?: TrackReference;
 }
 
+function parseAvatarFromMetadata(metadata?: string | null): string | null {
+  if (!metadata) return null;
+  try {
+    const parsed = JSON.parse(metadata) as { avatarUrl?: unknown };
+    return typeof parsed.avatarUrl === "string" && parsed.avatarUrl.trim()
+      ? parsed.avatarUrl.trim()
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function isExternalFromMetadata(metadata?: string | null): boolean {
+  if (!metadata) return false;
+  try {
+    const parsed = JSON.parse(metadata) as { isExternal?: unknown };
+    return Boolean(parsed?.isExternal);
+  } catch {
+    return false;
+  }
+}
+
+function extractUserIdFromIdentity(identity: string): string | null {
+  return identity.startsWith("user:") ? identity.slice(5) : null;
+}
+
 interface ParticipantTileProps {
+  serverUrl: string;
+  avatarUrl?: string | null;
   videoTrackRef?: TrackReference;
   isScreenShare: boolean;
   useContainFit: boolean;
@@ -171,6 +291,8 @@ interface ParticipantTileProps {
 }
 
 const ParticipantTile = memo(function ParticipantTile({
+  serverUrl,
+  avatarUrl,
   videoTrackRef,
   isScreenShare,
   useContainFit,
@@ -198,14 +320,13 @@ const ParticipantTile = memo(function ParticipantTile({
         />
       ) : (
         <View style={styles.tilePlaceholder}>
-          <View
-            style={[
-              styles.tileAvatar,
-              { backgroundColor: getAvatarColor(displayName) },
-            ]}
-          >
-            <Text style={styles.tileAvatarText}>{getInitials(displayName)}</Text>
-          </View>
+          <MobileUserAvatar
+            serverUrl={serverUrl}
+            displayName={displayName}
+            avatarUrl={avatarUrl}
+            size={64}
+            fontSize={22}
+          />
         </View>
       )}
 
@@ -231,8 +352,17 @@ const ParticipantTile = memo(function ParticipantTile({
 });
 
 function RoomContent({
+  serverUrl,
+  token,
+  currentUserId,
+  meetingId,
+  createdById,
   title,
   isHost = false,
+  isMeetingModerator = false,
+  canModerateMeeting = false,
+  meetingParticipants,
+  onUpdateMeetingParticipants,
   recordingActive = false,
   recordingMode = null,
   recordingLayout = null,
@@ -242,6 +372,11 @@ function RoomContent({
   startedAt,
   initialAudio,
   initialVideo,
+  initialSpeakerEnabled = true,
+  onDesiredAudioChange,
+  onDesiredVideoChange,
+  onSpeakerChange,
+  switchingRoomRef,
   minimized,
   ringingInvites,
   socket,
@@ -250,6 +385,33 @@ function RoomContent({
   onOpenInvite,
   onOpenChat,
   onOpenPlushkin,
+  micSettingsOpen,
+  onOpenMicSettings,
+  onCloseMicSettings,
+  participantsModalOpen,
+  onOpenParticipants,
+  onCloseParticipants,
+  canManageBreakouts = false,
+  breakoutRoomsEnabled = false,
+  togglingBreakoutsEnabled = false,
+  onToggleBreakoutRoomsEnabled,
+  breakoutState = null,
+  activeBreakoutRoomId = null,
+  activeBreakoutRoomName = null,
+  switchingRoomLabel = null,
+  lastBreakoutBroadcast = null,
+  onDismissBreakoutBroadcast,
+  pendingBreakoutInvite = null,
+  onDismissPendingBreakoutInvite,
+  incomingHelpAlert = null,
+  onDismissHelpAlert,
+  onSwitchBreakoutRoom,
+  onRequestBreakoutHelp,
+  onOpenBreakouts,
+  onReceiveBreakoutChat,
+  sendBreakoutChatRef,
+  breakoutChatUnread = 0,
+  myDisplayName,
   hasActiveAgent,
   hasActiveVoiceAgent,
   agentVoiceMuted,
@@ -262,9 +424,21 @@ function RoomContent({
   onChangeNoiseMode,
   videoStreamConfig,
   onChangeVideoStreamConfig,
+  allowMemeBackgrounds,
+  virtualBackground,
+  onChangeVirtualBackground,
 }: {
+  serverUrl: string;
+  token: string;
+  currentUserId: string;
+  meetingId: string;
+  createdById?: string | null;
   title: string;
   isHost?: boolean;
+  isMeetingModerator?: boolean;
+  canModerateMeeting?: boolean;
+  meetingParticipants: MeetingParticipantDTO[];
+  onUpdateMeetingParticipants: (next: MeetingParticipantDTO[]) => void;
   recordingActive?: boolean;
   recordingMode?: "audio_video" | "audio_only" | null;
   recordingLayout?: "smart" | "speaker" | null;
@@ -274,6 +448,11 @@ function RoomContent({
   startedAt: number;
   initialAudio: boolean;
   initialVideo: boolean;
+  initialSpeakerEnabled?: boolean;
+  onDesiredAudioChange: (next: boolean) => void;
+  onDesiredVideoChange: (next: boolean) => void;
+  onSpeakerChange: (next: boolean) => void;
+  switchingRoomRef: { current: boolean };
   minimized: boolean;
   ringingInvites: CallInviteDTO[];
   socket: Socket | null;
@@ -282,6 +461,33 @@ function RoomContent({
   onOpenInvite: () => void;
   onOpenChat: () => void;
   onOpenPlushkin: () => void;
+  micSettingsOpen: boolean;
+  onOpenMicSettings: () => void;
+  onCloseMicSettings: () => void;
+  participantsModalOpen: boolean;
+  onOpenParticipants: () => void;
+  onCloseParticipants: () => void;
+  canManageBreakouts?: boolean;
+  breakoutRoomsEnabled?: boolean;
+  togglingBreakoutsEnabled?: boolean;
+  onToggleBreakoutRoomsEnabled?: (enabled: boolean) => void;
+  breakoutState?: BreakoutSessionStateDTO | null;
+  activeBreakoutRoomId?: string | null;
+  activeBreakoutRoomName?: string | null;
+  switchingRoomLabel?: string | null;
+  lastBreakoutBroadcast?: BreakoutBroadcastDTO | null;
+  onDismissBreakoutBroadcast?: () => void;
+  pendingBreakoutInvite?: { targetRoomId: string; targetRoomName: string } | null;
+  onDismissPendingBreakoutInvite?: () => void;
+  incomingHelpAlert?: BreakoutHelpRequestDTO | null;
+  onDismissHelpAlert?: (requestId: string) => void;
+  onSwitchBreakoutRoom?: (targetRoomId: string | null, targetRoomName?: string) => void;
+  onRequestBreakoutHelp?: () => void;
+  onOpenBreakouts?: () => void;
+  onReceiveBreakoutChat?: (msg: BreakoutRoomChatMessage) => void;
+  sendBreakoutChatRef?: { current: ((text: string) => Promise<void>) | null };
+  breakoutChatUnread?: number;
+  myDisplayName?: string;
   hasActiveAgent: boolean;
   hasActiveVoiceAgent: boolean;
   agentVoiceMuted: boolean;
@@ -294,6 +500,9 @@ function RoomContent({
   onChangeNoiseMode: (mode: MobileNoiseSuppressionMode) => void;
   videoStreamConfig: MobileVideoStreamConfig;
   onChangeVideoStreamConfig: (next: MobileVideoStreamConfig) => void;
+  allowMemeBackgrounds: boolean;
+  virtualBackground: MobileVirtualBackgroundSelection;
+  onChangeVirtualBackground: (next: MobileVirtualBackgroundSelection) => void;
 }) {
   const { colors } = useAppTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
@@ -336,20 +545,32 @@ function RoomContent({
     return map;
   }, [tracks]);
   const { localParticipant, isMicrophoneEnabled, isCameraEnabled } = useLocalParticipant();
-  const [speakerEnabled, setSpeakerEnabled] = useState(true);
-  const [micSettingsOpen, setMicSettingsOpen] = useState(false);
+  const [speakerEnabled, setSpeakerEnabled] = useState(initialSpeakerEnabled);
+  const [specialMeetingOpen, setSpecialMeetingOpen] = useState(false);
+  const [moderationBusyKey, setModerationBusyKey] = useState<string | null>(null);
+  const [moderationError, setModerationError] = useState<string | null>(null);
+  const [moderationNotice, setModerationNotice] = useState<string | null>(null);
   const [noiseApplying, setNoiseApplying] = useState(false);
   const [videoApplying, setVideoApplying] = useState(false);
   const [reconnecting, setReconnecting] = useState(false);
   const { height: windowHeight, width: windowWidth } = useWindowDimensions();
 
   const desiredMicRef = useRef(initialAudio);
+  desiredMicRef.current = initialAudio;
   const desiredCamRef = useRef(initialVideo);
+  desiredCamRef.current = initialVideo;
+  const speakerEnabledRef = useRef(speakerEnabled);
+  speakerEnabledRef.current = speakerEnabled;
   const noiseModeRef = useRef<MobileNoiseSuppressionMode>(noiseMode);
   noiseModeRef.current = noiseMode;
   const videoStreamRef = useRef<MobileVideoStreamConfig>(videoStreamConfig);
   videoStreamRef.current = videoStreamConfig;
   const syncInFlightRef = useRef(false);
+
+  useEffect(() => {
+    setSpeakerEnabled(initialSpeakerEnabled);
+    speakerEnabledRef.current = initialSpeakerEnabled;
+  }, [initialSpeakerEnabled]);
 
   useEffect(() => {
     onParticipantsChange(participants.map((p) => p.identity));
@@ -403,18 +624,183 @@ function RoomContent({
         void resyncLocalMedia();
       }, 300);
     };
-    const handleConnected = () => setReconnecting(false);
+    const handleConnected = () => {
+      setReconnecting(false);
+      void AudioSession.selectAudioOutput(
+        Platform.OS === "ios"
+          ? speakerEnabledRef.current
+            ? "force_speaker"
+            : "default"
+          : speakerEnabledRef.current
+            ? "speaker"
+            : "earpiece",
+      ).catch(() => {});
+    };
+    const handleTrackMuted = (pub: { source?: Track.Source }, participant: Participant) => {
+      if (!participant.isLocal) return;
+      if (switchingRoomRef.current || room.state === "disconnected") return;
+      if (pub.source === Track.Source.Microphone) {
+        desiredMicRef.current = false;
+        onDesiredAudioChange(false);
+      } else if (pub.source === Track.Source.Camera) {
+        desiredCamRef.current = false;
+        onDesiredVideoChange(false);
+      }
+    };
 
     room.on(RoomEvent.Reconnecting, handleReconnecting);
     room.on(RoomEvent.Reconnected, handleReconnected);
     room.on(RoomEvent.Connected, handleConnected);
+    room.on(RoomEvent.TrackMuted, handleTrackMuted);
     return () => {
       if (reconnectedTimer) clearTimeout(reconnectedTimer);
       room.off(RoomEvent.Reconnecting, handleReconnecting);
       room.off(RoomEvent.Reconnected, handleReconnected);
       room.off(RoomEvent.Connected, handleConnected);
+      room.off(RoomEvent.TrackMuted, handleTrackMuted);
     };
-  }, [room, resyncLocalMedia, onSyncInvites]);
+  }, [room, resyncLocalMedia, onSyncInvites, onDesiredAudioChange, onDesiredVideoChange, switchingRoomRef]);
+
+  useEffect(() => {
+    const sendFn = async (rawText: string) => {
+      const trimmed = rawText.trim();
+      if (!trimmed) return;
+      const msg: BreakoutRoomChatMessage = {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
+        senderIdentity: localParticipant.identity,
+        senderName: localParticipant.name || myDisplayName || localParticipant.identity,
+        text: trimmed,
+        sentAt: new Date().toISOString(),
+      };
+      const encoded = encodeUtf8(
+        JSON.stringify({
+          type: "breakout_chat",
+          ...msg,
+        }),
+      );
+      await localParticipant.publishData(encoded, {
+        reliable: true,
+        topic: CONTROL_DATA_TOPIC,
+      });
+      onReceiveBreakoutChat?.(msg);
+    };
+    if (sendBreakoutChatRef) {
+      sendBreakoutChatRef.current = sendFn;
+    }
+    return () => {
+      if (sendBreakoutChatRef && sendBreakoutChatRef.current === sendFn) {
+        sendBreakoutChatRef.current = null;
+      }
+    };
+  }, [localParticipant, myDisplayName, onReceiveBreakoutChat, sendBreakoutChatRef]);
+
+  useEffect(() => {
+    const handleDataReceived = (
+      payload: Uint8Array,
+      participant?: RemoteParticipant,
+      _kind?: unknown,
+      topic?: string,
+    ) => {
+      if (topic !== CONTROL_DATA_TOPIC) return;
+      try {
+        const parsed = JSON.parse(decodeUtf8(payload)) as {
+          type?: string;
+          id?: string;
+          senderIdentity?: string;
+          senderName?: string;
+          text?: string;
+          sentAt?: string;
+        };
+        if (
+          parsed.type === "breakout_chat" &&
+          typeof parsed.id === "string" &&
+          typeof parsed.text === "string" &&
+          parsed.text.trim().length > 0
+        ) {
+          onReceiveBreakoutChat?.({
+            id: parsed.id,
+            senderIdentity: parsed.senderIdentity || participant?.identity || "unknown",
+            senderName:
+              parsed.senderName || participant?.name || participant?.identity || "Участник",
+            text: parsed.text,
+            sentAt: parsed.sentAt || new Date().toISOString(),
+          });
+        }
+      } catch {
+        // Ignore malformed DataChannel packet
+      }
+    };
+
+    room.on(RoomEvent.DataReceived, handleDataReceived);
+    return () => {
+      room.off(RoomEvent.DataReceived, handleDataReceived);
+    };
+  }, [room, onReceiveBreakoutChat]);
+
+  useEffect(() => {
+    if (!socket) return;
+    let noticeTimer: ReturnType<typeof setTimeout> | null = null;
+    const showNotice = (msg: string) => {
+      setModerationNotice(msg);
+      if (noticeTimer) clearTimeout(noticeTimer);
+      noticeTimer = setTimeout(() => {
+        noticeTimer = null;
+        setModerationNotice(null);
+      }, 4500);
+    };
+
+    const onModerated = (ev: {
+      meetingId: string;
+      action: "mute_participant" | "mute_video" | "mute_all" | "kick_participant" | "role_changed";
+      actorName: string;
+      targetIdentity?: string | null;
+      targetUserId?: string | null;
+      newRole?: MeetingParticipantRole | null;
+    }) => {
+      if (ev.meetingId !== meetingId) return;
+      const myIdentity = localParticipant.identity;
+      const targetsMeByIdentity = Boolean(ev.targetIdentity && ev.targetIdentity === myIdentity);
+      const targetsMeByUser = Boolean(ev.targetUserId && ev.targetUserId === currentUserId);
+
+      if (ev.action === "mute_video" && targetsMeByIdentity) {
+        desiredCamRef.current = false;
+        onDesiredVideoChange(false);
+        void localParticipant.setCameraEnabled(false).catch(() => {});
+        showNotice(`Камера выключена (${ev.actorName})`);
+      } else if (ev.action === "mute_participant" && targetsMeByIdentity) {
+        desiredMicRef.current = false;
+        onDesiredAudioChange(false);
+        void localParticipant.setMicrophoneEnabled(false).catch(() => {});
+        showNotice(`Микрофон выключен (${ev.actorName})`);
+      } else if (ev.action === "mute_all" && !isHost && !isMeetingModerator) {
+        desiredMicRef.current = false;
+        onDesiredAudioChange(false);
+        void localParticipant.setMicrophoneEnabled(false).catch(() => {});
+        showNotice(`Микрофоны выключены (${ev.actorName})`);
+      } else if (ev.action === "role_changed" && targetsMeByUser) {
+        showNotice(
+          ev.newRole === "moderator"
+            ? `${ev.actorName} назначил(а) вас модератором`
+            : `${ev.actorName} снял(а) с вас роль модератора`,
+        );
+      }
+    };
+
+    socket.on("meeting:moderated", onModerated);
+    return () => {
+      if (noticeTimer) clearTimeout(noticeTimer);
+      socket.off("meeting:moderated", onModerated);
+    };
+  }, [
+    socket,
+    meetingId,
+    localParticipant,
+    currentUserId,
+    isHost,
+    isMeetingModerator,
+    onDesiredAudioChange,
+    onDesiredVideoChange,
+  ]);
 
   // Only run the 1.8s floor heartbeat and speaker tracking when an active_voice AI agent is in the room
   useEffect(() => {
@@ -546,6 +932,7 @@ function RoomContent({
   const toggleMic = async () => {
     const next = !isMicrophoneEnabled;
     desiredMicRef.current = next;
+    onDesiredAudioChange(next);
     if (next) {
       await localParticipant.setMicrophoneEnabled(
         true,
@@ -595,6 +982,7 @@ function RoomContent({
   const toggleCam = async () => {
     const next = !isCameraEnabled;
     desiredCamRef.current = next;
+    onDesiredVideoChange(next);
     if (next) {
       await localParticipant.setCameraEnabled(
         true,
@@ -641,6 +1029,8 @@ function RoomContent({
   const toggleSpeaker = async () => {
     const next = !speakerEnabled;
     setSpeakerEnabled(next);
+    speakerEnabledRef.current = next;
+    onSpeakerChange(next);
     try {
       await AudioSession.selectAudioOutput(
         Platform.OS === "ios"
@@ -811,12 +1201,15 @@ function RoomContent({
 
       const displayName = participant.name || participant.identity;
       const isAiAgent = isAgentParticipant(participant);
+      const avatarUrl = parseAvatarFromMetadata(participant.metadata);
       const isMicEnabled = bundle?.micPub
         ? !bundle.micPub.publication.isMuted
         : participant.isMicrophoneEnabled;
 
       return (
         <ParticipantTile
+          serverUrl={serverUrl}
+          avatarUrl={avatarUrl}
           videoTrackRef={videoTrackRef}
           isScreenShare={isScreenShare}
           useContainFit={useContainFit}
@@ -830,8 +1223,85 @@ function RoomContent({
         />
       );
     },
-    [trackByParticipantSid, computedTileHeight, isLandscape, styles],
+    [serverUrl, trackByParticipantSid, computedTileHeight, isLandscape, styles],
   );
+
+  const handleModerateAction = useCallback(
+    async (
+      action: "mute_participant" | "mute_video" | "mute_all" | "kick_participant",
+      identity?: string,
+    ) => {
+      const busyKey = identity ? `${action}:${identity}` : action;
+      if (moderationBusyKey) return;
+      setModerationBusyKey(busyKey);
+      setModerationError(null);
+      try {
+        await mobileApi.moderateMeeting(serverUrl, token, meetingId, {
+          action,
+          ...(identity ? { identity } : {}),
+        });
+      } catch (err) {
+        setModerationError(
+          err instanceof Error ? err.message : "Не удалось выполнить действие модерации",
+        );
+      } finally {
+        setModerationBusyKey(null);
+      }
+    },
+    [meetingId, moderationBusyKey, serverUrl, token],
+  );
+
+  const handleToggleParticipantModerator = useCallback(
+    async (userId: string, nextRole: "moderator" | "participant") => {
+      const busyKey = `role:${userId}`;
+      if (moderationBusyKey) return;
+      setModerationBusyKey(busyKey);
+      setModerationError(null);
+      try {
+        const res = await mobileApi.updateMeetingParticipantRole(
+          serverUrl,
+          token,
+          meetingId,
+          userId,
+          nextRole,
+        );
+        onUpdateMeetingParticipants(res.participants);
+      } catch (err) {
+        setModerationError(
+          err instanceof Error ? err.message : "Не удалось обновить роль участника",
+        );
+      } finally {
+        setModerationBusyKey(null);
+      }
+    },
+    [meetingId, moderationBusyKey, onUpdateMeetingParticipants, serverUrl, token],
+  );
+
+  const offlineInvitedParticipants = useMemo(() => {
+    const activeIds = new Set(participants.map((p) => p.identity));
+    return meetingParticipants.filter((mp) => !activeIds.has(`user:${mp.userId}`));
+  }, [meetingParticipants, participants]);
+
+  const breakoutSession = breakoutState?.session ?? null;
+  const isBreakoutOpenOrClosing =
+    breakoutSession?.status === "open" || breakoutSession?.status === "closing";
+  const showBreakoutsHeaderButton =
+    (canManageBreakouts && breakoutRoomsEnabled) || isBreakoutOpenOrClosing;
+  const openHelpCount = useMemo(
+    () => (breakoutSession?.helpRequests ?? []).filter((h) => h.status === "open").length,
+    [breakoutSession?.helpRequests],
+  );
+  const canReturnToMain = useMemo(
+    () =>
+      canParticipantEnterRoom({
+        canManage: canManageBreakouts,
+        session: breakoutSession,
+        myAssignedRoomId: breakoutState?.myAssignedRoomId ?? null,
+        targetRoomId: null,
+      }),
+    [canManageBreakouts, breakoutSession, breakoutState?.myAssignedRoomId],
+  );
+  const displayRoomTitle = getBreakoutDisplayTitle(title, activeBreakoutRoomName);
 
   return (
     <View style={styles.roomContainer}>
@@ -844,9 +1314,9 @@ function RoomContent({
         >
           <Ionicons name="chevron-down" size={20} color={colors.text} />
         </Pressable>
-        <View style={{ flex: 1, minWidth: 0 }}>
+        <View style={{ flex: 1, minWidth: 72 }}>
           <Text style={styles.roomTitle} numberOfLines={1}>
-            {title}
+            {displayRoomTitle}
           </Text>
           <View style={styles.roomSubtitleRow}>
             {reconnecting ? (
@@ -872,73 +1342,306 @@ function RoomContent({
             )}
           </View>
         </View>
-        {isHost && onPressRecording && (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          style={{ flexGrow: 0, maxWidth: "68%" }}
+          contentContainerStyle={{ flexDirection: "row", alignItems: "center", gap: 6 }}
+        >
+          {isHost && onPressRecording && (
+            <Pressable
+              testID="call-recording-btn"
+              hitSlop={8}
+              disabled={recordingBusy}
+              style={({ pressed }) => [
+                styles.headerChatBtn,
+                recordingActive && {
+                  backgroundColor: "rgba(244,63,94,0.22)",
+                  borderWidth: 1,
+                  borderColor: "rgba(244,63,94,0.55)",
+                },
+                recordingBusy && { opacity: 0.45 },
+                pressed && { opacity: 0.72 },
+              ]}
+              onPress={onPressRecording}
+              accessibilityLabel={recordingActive ? "Остановить запись" : "Начать запись"}
+            >
+              <Ionicons
+                name={recordingActive ? "stop-circle-outline" : "radio-button-on-outline"}
+                size={18}
+                color={recordingActive ? colors.dangerText : colors.text}
+              />
+            </Pressable>
+          )}
+          {showBreakoutsHeaderButton && onOpenBreakouts && (
+            <Pressable
+              testID="mobile-call-breakouts-btn"
+              hitSlop={8}
+              style={({ pressed }) => [
+                styles.headerChatBtn,
+                (activeBreakoutRoomId !== null || isBreakoutOpenOrClosing) && {
+                  backgroundColor: colors.infoSurface,
+                  borderWidth: 1,
+                  borderColor: colors.infoBorder,
+                },
+                pressed && { opacity: 0.72 },
+              ]}
+              onPress={onOpenBreakouts}
+              accessibilityLabel="Сессионные залы"
+            >
+              <Ionicons
+                name="grid-outline"
+                size={16}
+                color={
+                  activeBreakoutRoomId !== null || isBreakoutOpenOrClosing
+                    ? colors.infoText
+                    : colors.text
+                }
+              />
+              <Text
+                style={[
+                  styles.headerChatText,
+                  (activeBreakoutRoomId !== null || isBreakoutOpenOrClosing) && {
+                    color: colors.infoText,
+                  },
+                ]}
+              >
+                Залы
+              </Text>
+              {canManageBreakouts && openHelpCount > 0 && (
+                <View style={styles.helpHeaderBadge}>
+                  <Text style={styles.helpHeaderBadgeText}>{openHelpCount}</Text>
+                </View>
+              )}
+            </Pressable>
+          )}
           <Pressable
-            testID="call-recording-btn"
+            testID="call-participants-open-btn"
             hitSlop={8}
-            disabled={recordingBusy}
+            style={({ pressed }) => [styles.headerChatBtn, pressed && { opacity: 0.72 }]}
+            onPress={() => {
+              setModerationError(null);
+              onOpenParticipants();
+            }}
+            accessibilityLabel="Участники"
+          >
+            <Ionicons name="people-outline" size={18} color={colors.text} />
+            <Text style={styles.headerChatText}>{participants.length}</Text>
+          </Pressable>
+          <Pressable
+            testID="call-invite-open-btn"
+            hitSlop={8}
+            style={({ pressed }) => [styles.headerChatBtn, pressed && { opacity: 0.72 }]}
+            onPress={onOpenInvite}
+          >
+            <Ionicons name="person-add-outline" size={18} color={colors.text} />
+            {ringingInvites.length > 0 && (
+              <View style={styles.ringingCountBadge}>
+                <Text style={styles.ringingCountText}>{ringingInvites.length}</Text>
+              </View>
+            )}
+          </Pressable>
+          <Pressable
+            testID="call-plushkin-open-btn"
+            hitSlop={8}
             style={({ pressed }) => [
               styles.headerChatBtn,
-              recordingActive && {
-                backgroundColor: "rgba(244,63,94,0.22)",
+              hasActiveAgent && {
+                backgroundColor: colors.violetSurface,
                 borderWidth: 1,
-                borderColor: "rgba(244,63,94,0.55)",
+                borderColor: colors.violetBorder,
               },
-              recordingBusy && { opacity: 0.45 },
               pressed && { opacity: 0.72 },
             ]}
-            onPress={onPressRecording}
-            accessibilityLabel={recordingActive ? "Остановить запись" : "Начать запись"}
+            onPress={onOpenPlushkin}
           >
             <Ionicons
-              name={recordingActive ? "stop-circle-outline" : "radio-button-on-outline"}
+              name="sparkles-outline"
               size={18}
-              color={recordingActive ? colors.dangerText : colors.text}
+              color={hasActiveAgent ? colors.violetText : colors.text}
             />
           </Pressable>
-        )}
-        <Pressable
-          testID="call-invite-open-btn"
-          hitSlop={8}
-          style={({ pressed }) => [styles.headerChatBtn, pressed && { opacity: 0.72 }]}
-          onPress={onOpenInvite}
-        >
-          <Ionicons name="person-add-outline" size={18} color={colors.text} />
-          {ringingInvites.length > 0 && (
-            <View style={styles.ringingCountBadge}>
-              <Text style={styles.ringingCountText}>{ringingInvites.length}</Text>
-            </View>
-          )}
-        </Pressable>
-        <Pressable
-          testID="call-plushkin-open-btn"
-          hitSlop={8}
-          style={({ pressed }) => [
-            styles.headerChatBtn,
-            hasActiveAgent && {
-              backgroundColor: colors.violetSurface,
-              borderWidth: 1,
-              borderColor: colors.violetBorder,
-            },
-            pressed && { opacity: 0.72 },
-          ]}
-          onPress={onOpenPlushkin}
-        >
-          <Ionicons
-            name="sparkles-outline"
-            size={18}
-            color={hasActiveAgent ? colors.violetText : colors.text}
-          />
-        </Pressable>
-        <Pressable
-          hitSlop={8}
-          style={({ pressed }) => [styles.headerChatBtn, pressed && { opacity: 0.72 }]}
-          onPress={onOpenChat}
-        >
-          <Ionicons name="chatbubble-ellipses-outline" size={18} color={colors.text} />
-          <Text style={styles.headerChatText}>Чат</Text>
-        </Pressable>
+          <Pressable
+            hitSlop={8}
+            style={({ pressed }) => [styles.headerChatBtn, pressed && { opacity: 0.72 }]}
+            onPress={onOpenChat}
+          >
+            <Ionicons name="chatbubble-ellipses-outline" size={18} color={colors.text} />
+            <Text style={styles.headerChatText}>Чат</Text>
+            {breakoutChatUnread > 0 && activeBreakoutRoomId !== null && (
+              <View style={styles.ringingCountBadge}>
+                <Text style={styles.ringingCountText}>{breakoutChatUnread}</Text>
+              </View>
+            )}
+          </Pressable>
+        </ScrollView>
       </View>
+
+      {moderationNotice && (
+        <View style={styles.moderationNoticeBar}>
+          <Ionicons name="shield-checkmark-outline" size={15} color={colors.infoText} />
+          <Text style={styles.moderationNoticeText} numberOfLines={2}>
+            {moderationNotice}
+          </Text>
+        </View>
+      )}
+
+      {switchingRoomLabel && (
+        <View style={styles.breakoutSwitchBanner}>
+          <ActivityIndicator size="small" color={colors.infoText} />
+          <Text style={styles.breakoutSwitchText} numberOfLines={1}>
+            Переключение в «{switchingRoomLabel}»...
+          </Text>
+        </View>
+      )}
+
+      {activeBreakoutRoomId !== null && (
+        <View testID="mobile-breakout-active-strip" style={styles.breakoutActiveStrip}>
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+              <Ionicons name="grid-outline" size={14} color={colors.infoText} />
+              <Text style={styles.breakoutActiveTitle} numberOfLines={1}>
+                {activeBreakoutRoomName || "Сессионный зал"}
+              </Text>
+            </View>
+            {breakoutSession?.status === "closing" && breakoutSession.closingEndsAt ? (
+              <BreakoutCountdownText
+                targetIso={breakoutSession.closingEndsAt}
+                prefix="Закрытие через "
+                style={[styles.breakoutActiveTimer, { color: colors.warningText }]}
+              />
+            ) : breakoutSession?.autoCloseAt ? (
+              <BreakoutCountdownText
+                targetIso={breakoutSession.autoCloseAt}
+                prefix="Осталось "
+                style={styles.breakoutActiveTimer}
+              />
+            ) : null}
+          </View>
+          {!canManageBreakouts && onRequestBreakoutHelp && (
+            <Pressable
+              hitSlop={6}
+              style={({ pressed }) => [styles.breakoutStripBtn, pressed && { opacity: 0.72 }]}
+              onPress={onRequestBreakoutHelp}
+            >
+              <Ionicons name="hand-left-outline" size={13} color={colors.warningText} />
+              <Text style={[styles.breakoutStripBtnText, { color: colors.warningText }]}>
+                Помощь
+              </Text>
+            </Pressable>
+          )}
+          {canReturnToMain && onSwitchBreakoutRoom && (
+            <Pressable
+              hitSlop={6}
+              disabled={Boolean(switchingRoomLabel)}
+              style={({ pressed }) => [styles.breakoutStripBtn, pressed && { opacity: 0.72 }]}
+              onPress={() => onSwitchBreakoutRoom(null, "Общий зал")}
+            >
+              <Text style={styles.breakoutStripBtnText}>В общий зал</Text>
+            </Pressable>
+          )}
+        </View>
+      )}
+
+      {activeBreakoutRoomId === null &&
+        breakoutSession?.status === "closing" &&
+        breakoutSession.closingEndsAt && (
+          <View style={styles.breakoutClosingBanner}>
+            <Ionicons name="timer-outline" size={15} color={colors.warningText} />
+            <BreakoutCountdownText
+              targetIso={breakoutSession.closingEndsAt}
+              prefix="Сессионные залы закроются через "
+              style={styles.breakoutClosingText}
+            />
+          </View>
+        )}
+
+      {lastBreakoutBroadcast && (
+        <View style={styles.breakoutBroadcastBanner}>
+          <Ionicons name="megaphone-outline" size={15} color={colors.infoText} />
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text style={styles.breakoutBannerAuthor} numberOfLines={1}>
+              Объявление · {lastBreakoutBroadcast.senderName}
+            </Text>
+            <Text style={styles.breakoutBannerBody} numberOfLines={3}>
+              {lastBreakoutBroadcast.message}
+            </Text>
+          </View>
+          {onDismissBreakoutBroadcast && (
+            <Pressable hitSlop={8} onPress={onDismissBreakoutBroadcast}>
+              <Ionicons name="close" size={16} color={colors.textMuted} />
+            </Pressable>
+          )}
+        </View>
+      )}
+
+      {pendingBreakoutInvite && (
+        <View style={styles.breakoutInviteBanner}>
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text style={styles.breakoutBannerAuthor} numberOfLines={1}>
+              Приглашение в зал
+            </Text>
+            <Text style={styles.breakoutBannerBody} numberOfLines={2}>
+              Организатор приглашает вас в «{pendingBreakoutInvite.targetRoomName}»
+            </Text>
+          </View>
+          {onSwitchBreakoutRoom && (
+            <Pressable
+              hitSlop={6}
+              disabled={Boolean(switchingRoomLabel)}
+              style={({ pressed }) => [styles.breakoutInviteGoBtn, pressed && { opacity: 0.75 }]}
+              onPress={() =>
+                onSwitchBreakoutRoom(
+                  pendingBreakoutInvite.targetRoomId,
+                  pendingBreakoutInvite.targetRoomName,
+                )
+              }
+            >
+              <Text style={styles.breakoutInviteGoText}>Перейти</Text>
+            </Pressable>
+          )}
+          {onDismissPendingBreakoutInvite && (
+            <Pressable hitSlop={8} onPress={onDismissPendingBreakoutInvite}>
+              <Ionicons name="close" size={16} color={colors.textMuted} />
+            </Pressable>
+          )}
+        </View>
+      )}
+
+      {canManageBreakouts && incomingHelpAlert && (
+        <View style={styles.breakoutHelpBanner}>
+          <Ionicons name="hand-left" size={16} color={colors.warningText} />
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text style={[styles.breakoutBannerAuthor, { color: colors.warningText }]} numberOfLines={1}>
+              Нужна помощь · {incomingHelpAlert.roomName}
+            </Text>
+            <Text style={styles.breakoutBannerBody} numberOfLines={1}>
+              {incomingHelpAlert.requesterName} позвал(а) ведущего
+            </Text>
+          </View>
+          {onSwitchBreakoutRoom && (
+            <Pressable
+              hitSlop={6}
+              disabled={Boolean(switchingRoomLabel)}
+              style={({ pressed }) => [styles.breakoutInviteGoBtn, pressed && { opacity: 0.75 }]}
+              onPress={() =>
+                onSwitchBreakoutRoom(incomingHelpAlert.roomId, incomingHelpAlert.roomName)
+              }
+            >
+              <Text style={styles.breakoutInviteGoText}>Войти</Text>
+            </Pressable>
+          )}
+          {onDismissHelpAlert && (
+            <Pressable
+              hitSlop={6}
+              style={({ pressed }) => [styles.breakoutStripBtn, pressed && { opacity: 0.72 }]}
+              onPress={() => onDismissHelpAlert(incomingHelpAlert.id)}
+            >
+              <Text style={styles.breakoutStripBtnText}>Скрыть</Text>
+            </Pressable>
+          )}
+        </View>
+      )}
 
       {ringingInvites.length > 0 && (
         <ScrollView
@@ -1047,7 +1750,7 @@ function RoomContent({
         <Pressable
           testID="call-mic-settings-btn"
           style={({ pressed }) => [styles.ctrlCol, pressed && { opacity: 0.72 }]}
-          onPress={() => setMicSettingsOpen(true)}
+          onPress={onOpenMicSettings}
         >
           <View style={[styles.ctrlBtn, noiseMode === "enhanced" && styles.ctrlBtnActive]}>
             <Ionicons
@@ -1081,11 +1784,11 @@ function RoomContent({
       </View>
 
       <Modal
-        visible={micSettingsOpen}
+        visible={!minimized && micSettingsOpen}
         transparent
         statusBarTranslucent
         animationType="fade"
-        onRequestClose={() => setMicSettingsOpen(false)}
+        onRequestClose={onCloseMicSettings}
       >
         <Pressable
           style={{
@@ -1093,7 +1796,7 @@ function RoomContent({
             backgroundColor: colors.backdrop,
             justifyContent: "flex-end",
           }}
-          onPress={() => setMicSettingsOpen(false)}
+          onPress={onCloseMicSettings}
         >
           <Pressable
             style={{
@@ -1102,7 +1805,6 @@ function RoomContent({
               borderTopRightRadius: 20,
               padding: 18,
               paddingBottom: Math.max(insets.bottom, 16) + 6,
-              maxHeight: "86%",
               borderTopWidth: 1,
               borderColor: colors.surfaceBorder,
               gap: 14,
@@ -1117,13 +1819,13 @@ function RoomContent({
               }}
             >
               <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                <Ionicons name="options-outline" size={18} color={colors.successText} />
+                <Ionicons name="options-outline" size={18} color={colors.primary} />
                 <Text style={{ color: colors.text, fontSize: 16, fontWeight: "700" }}>
                   Настройки аудио и видео
                 </Text>
               </View>
               <Pressable
-                onPress={() => setMicSettingsOpen(false)}
+                onPress={onCloseMicSettings}
                 hitSlop={8}
                 style={({ pressed }) => [pressed && { opacity: 0.72 }]}
               >
@@ -1133,9 +1835,9 @@ function RoomContent({
 
             <ScrollView
               showsVerticalScrollIndicator={false}
-              contentContainerStyle={{ gap: 14, paddingBottom: 4 }}
+              style={{ maxHeight: Math.min(540, Math.round(windowHeight * 0.68)) }}
+              contentContainerStyle={{ gap: 16, paddingBottom: 6 }}
             >
-
             <View style={{ gap: 8 }}>
               <View
                 style={{
@@ -1255,9 +1957,451 @@ function RoomContent({
               applying={videoApplying}
               testIDPrefix="call-video"
             />
+
+            <View
+              style={{
+                height: 1,
+                backgroundColor: colors.surfaceBorder,
+              }}
+            />
+
+            <MobileVirtualBackgroundPicker
+              serverUrl={serverUrl}
+              selection={virtualBackground}
+              allowMemeBackgrounds={allowMemeBackgrounds}
+              onChange={onChangeVirtualBackground}
+              testIDPrefix="call-bg"
+            />
+
+            {canManageBreakouts && (
+              <>
+                <View
+                  style={{
+                    height: 1,
+                    backgroundColor: colors.surfaceBorder,
+                  }}
+                />
+                <View style={{ gap: 10 }}>
+                  <Pressable
+                    testID="mobile-call-special-settings-toggle"
+                    onPress={() => setSpecialMeetingOpen((prev) => !prev)}
+                    style={({ pressed }) => [
+                      {
+                        flexDirection: "row",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        padding: 12,
+                        borderRadius: 12,
+                        backgroundColor: colors.bg,
+                        borderWidth: 1,
+                        borderColor: colors.surfaceBorder,
+                      },
+                      pressed && { opacity: 0.72 },
+                    ]}
+                  >
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                      <Ionicons name="grid-outline" size={17} color={colors.primary} />
+                      <Text style={{ color: colors.text, fontSize: 13.5, fontWeight: "600" }}>
+                        Особые настройки встречи
+                      </Text>
+                    </View>
+                    <Ionicons
+                      name={specialMeetingOpen ? "chevron-up" : "chevron-down"}
+                      size={17}
+                      color={colors.textMuted}
+                    />
+                  </Pressable>
+
+                  {specialMeetingOpen && (
+                    <View
+                      style={{
+                        backgroundColor: colors.bg,
+                        borderRadius: 12,
+                        borderWidth: 1,
+                        borderColor: colors.surfaceBorder,
+                        padding: 12,
+                        gap: 12,
+                      }}
+                    >
+                      <View
+                        style={{
+                          flexDirection: "row",
+                          alignItems: "center",
+                          justifyContent: "space-between",
+                          gap: 10,
+                        }}
+                      >
+                        <View style={{ flex: 1 }}>
+                          <Text style={{ color: colors.text, fontSize: 13.5, fontWeight: "600" }}>
+                            Сессионные залы
+                          </Text>
+                          <Text style={{ color: colors.textMuted, fontSize: 11.5, marginTop: 1 }}>
+                            Показать кнопку управления залами в шапке встречи
+                          </Text>
+                        </View>
+                        <Switch
+                          testID="mobile-call-breakout-enabled-switch"
+                          value={breakoutRoomsEnabled}
+                          disabled={togglingBreakoutsEnabled || isBreakoutOpenOrClosing}
+                          onValueChange={(next) => onToggleBreakoutRoomsEnabled?.(next)}
+                        />
+                      </View>
+                      {onOpenBreakouts && (
+                        <Pressable
+                          testID="mobile-call-open-breakouts-from-options-btn"
+                          style={({ pressed }) => [
+                            {
+                              flexDirection: "row",
+                              alignItems: "center",
+                              justifyContent: "center",
+                              gap: 8,
+                              paddingVertical: 10,
+                              borderRadius: 10,
+                              backgroundColor: colors.primarySurface,
+                              borderWidth: 1,
+                              borderColor: colors.infoBorder,
+                            },
+                            pressed && { opacity: 0.72 },
+                          ]}
+                          onPress={onOpenBreakouts}
+                        >
+                          <Ionicons name="grid-outline" size={16} color={colors.primary} />
+                          <Text style={{ color: colors.primary, fontSize: 13, fontWeight: "700" }}>
+                            Открыть управление залами
+                          </Text>
+                        </Pressable>
+                      )}
+                    </View>
+                  )}
+                </View>
+              </>
+            )}
             </ScrollView>
           </Pressable>
         </Pressable>
+      </Modal>
+
+      <Modal
+        visible={!minimized && participantsModalOpen}
+        animationType="slide"
+        statusBarTranslucent
+        onRequestClose={onCloseParticipants}
+      >
+        <View style={styles.inviteModal}>
+          <View style={[styles.roomHeader, { paddingTop: Math.max(insets.top, 10) + 6 }]}>
+            <Text style={[styles.roomTitle, { flex: 1 }]}>
+              Участники ({participants.length})
+            </Text>
+            <Pressable
+              hitSlop={8}
+              style={({ pressed }) => [styles.headerChatBtn, pressed && { opacity: 0.72 }]}
+              onPress={onCloseParticipants}
+            >
+              <Ionicons name="close" size={18} color={colors.text} />
+              <Text style={styles.headerChatText}>Закрыть</Text>
+            </Pressable>
+          </View>
+
+          {canModerateMeeting && (
+            <View style={styles.moderationTopBar}>
+              <Pressable
+                testID="call-mute-all-btn"
+                disabled={Boolean(moderationBusyKey)}
+                style={({ pressed }) => [
+                  styles.muteAllBtn,
+                  Boolean(moderationBusyKey) && { opacity: 0.5 },
+                  pressed && { opacity: 0.72 },
+                ]}
+                onPress={() => void handleModerateAction("mute_all")}
+              >
+                <Ionicons name="mic-off-outline" size={16} color="#fff" />
+                <Text style={styles.muteAllBtnText}>
+                  {moderationBusyKey === "mute_all" ? "Отключение..." : "Выключить звук всем"}
+                </Text>
+              </Pressable>
+            </View>
+          )}
+
+          {moderationError && (
+            <View style={styles.moderationErrBanner}>
+              <Text style={styles.moderationErrText}>{moderationError}</Text>
+            </View>
+          )}
+
+          <ScrollView
+            contentContainerStyle={{
+              padding: 14,
+              paddingBottom: Math.max(insets.bottom, 14) + 12,
+              gap: 8,
+            }}
+          >
+            {participants.map((p) => {
+              const userId = extractUserIdFromIdentity(p.identity);
+              const mp = userId
+                ? meetingParticipants.find((item) => item.userId === userId)
+                : undefined;
+              const bundle = trackByParticipantSid.get(p.sid || p.identity);
+              const isAiAgent = isAgentParticipant(p);
+              const isGuest =
+                p.identity.startsWith("guest:") || isExternalFromMetadata(p.metadata);
+              const isOrg =
+                mp?.role === "organizer" || Boolean(createdById && userId === createdById);
+              const isMod = mp?.role === "moderator";
+              const displayName = p.name || p.identity;
+              const avatarUrl = parseAvatarFromMetadata(p.metadata) ?? mp?.avatarUrl ?? null;
+              const isMicOn = bundle?.micPub
+                ? !bundle.micPub.publication.isMuted
+                : p.isMicrophoneEnabled;
+              const isCamOn = bundle?.camPub
+                ? !bundle.camPub.publication.isMuted
+                : p.isCameraEnabled;
+
+              const canModerateTarget =
+                canModerateMeeting && !p.isLocal && !isAiAgent && !isOrg && (isHost || !isMod);
+              const canToggleRole =
+                isHost && !p.isLocal && !isAiAgent && !isGuest && !isOrg && Boolean(userId);
+
+              return (
+                <View key={p.identity} style={styles.participantMgmtCard}>
+                  <View style={styles.participantMgmtTop}>
+                    <MobileUserAvatar
+                      serverUrl={serverUrl}
+                      displayName={displayName}
+                      avatarUrl={avatarUrl}
+                      size={38}
+                      fontSize={13}
+                    />
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <View style={styles.participantBadgeLine}>
+                        <Text style={styles.inviteName} numberOfLines={1}>
+                          {displayName}
+                          {p.isLocal ? " (Вы)" : ""}
+                        </Text>
+                        {isAiAgent && (
+                          <View style={[styles.roleBadge, { backgroundColor: colors.violetSurface }]}>
+                            <Text style={[styles.roleBadgeText, { color: colors.violetText }]}>
+                              ИИ
+                            </Text>
+                          </View>
+                        )}
+                        {isOrg && (
+                          <View style={[styles.roleBadge, { backgroundColor: colors.warningSurface }]}>
+                            <Text style={[styles.roleBadgeText, { color: colors.warningText }]}>
+                              Организатор
+                            </Text>
+                          </View>
+                        )}
+                        {!isOrg && isMod && (
+                          <View style={[styles.roleBadge, { backgroundColor: colors.infoSurface }]}>
+                            <Text style={[styles.roleBadgeText, { color: colors.infoText }]}>
+                              Модератор
+                            </Text>
+                          </View>
+                        )}
+                        {isGuest && (
+                          <View style={[styles.roleBadge, { backgroundColor: colors.chipBg }]}>
+                            <Text style={[styles.roleBadgeText, { color: colors.textMuted }]}>
+                              Гость
+                            </Text>
+                          </View>
+                        )}
+                      </View>
+                      <View style={styles.participantStatusIcons}>
+                        <Ionicons
+                          name={isMicOn ? "mic-outline" : "mic-off-outline"}
+                          size={13}
+                          color={isMicOn ? colors.successText : colors.dangerText}
+                        />
+                        <Ionicons
+                          name={isCamOn ? "videocam-outline" : "videocam-off-outline"}
+                          size={13}
+                          color={isCamOn ? colors.successText : colors.textMuted}
+                        />
+                      </View>
+                    </View>
+                  </View>
+
+                  {(canModerateTarget || canToggleRole) && (
+                    <View style={styles.participantActionRow}>
+                      {canModerateTarget && (
+                        <>
+                          <Pressable
+                            hitSlop={6}
+                            disabled={Boolean(moderationBusyKey)}
+                            style={({ pressed }) => [
+                              styles.modIconChip,
+                              pressed && { opacity: 0.72 },
+                            ]}
+                            onPress={() =>
+                              void handleModerateAction("mute_participant", p.identity)
+                            }
+                            accessibilityLabel={`Выключить микрофон ${displayName}`}
+                          >
+                            <Ionicons name="mic-off-outline" size={14} color={colors.text} />
+                            <Text style={styles.modChipText}>Микр.</Text>
+                          </Pressable>
+                          <Pressable
+                            hitSlop={6}
+                            disabled={Boolean(moderationBusyKey)}
+                            style={({ pressed }) => [
+                              styles.modIconChip,
+                              pressed && { opacity: 0.72 },
+                            ]}
+                            onPress={() => void handleModerateAction("mute_video", p.identity)}
+                            accessibilityLabel={`Выключить камеру ${displayName}`}
+                          >
+                            <Ionicons name="videocam-off-outline" size={14} color={colors.text} />
+                            <Text style={styles.modChipText}>Камера</Text>
+                          </Pressable>
+                          <Pressable
+                            hitSlop={6}
+                            disabled={Boolean(moderationBusyKey)}
+                            style={({ pressed }) => [
+                              styles.modIconChip,
+                              styles.modIconChipDanger,
+                              pressed && { opacity: 0.72 },
+                            ]}
+                            onPress={() => {
+                              Alert.alert(
+                                "Удалить участника?",
+                                `Исключить ${displayName} из встречи?`,
+                                [
+                                  { text: "Отмена", style: "cancel" },
+                                  {
+                                    text: "Удалить",
+                                    style: "destructive",
+                                    onPress: () =>
+                                      void handleModerateAction("kick_participant", p.identity),
+                                  },
+                                ],
+                              );
+                            }}
+                            accessibilityLabel={`Удалить ${displayName}`}
+                          >
+                            <Ionicons
+                              name="person-remove-outline"
+                              size={14}
+                              color={colors.dangerText}
+                            />
+                            <Text style={[styles.modChipText, { color: colors.dangerText }]}>
+                              Удалить
+                            </Text>
+                          </Pressable>
+                        </>
+                      )}
+                      {canToggleRole && userId && (
+                        <Pressable
+                          hitSlop={6}
+                          disabled={Boolean(moderationBusyKey)}
+                          style={({ pressed }) => [
+                            styles.modIconChip,
+                            isMod && styles.modIconChipActive,
+                            pressed && { opacity: 0.72 },
+                          ]}
+                          onPress={() =>
+                            void handleToggleParticipantModerator(
+                              userId,
+                              isMod ? "participant" : "moderator",
+                            )
+                          }
+                        >
+                          <Ionicons
+                            name="shield-outline"
+                            size={14}
+                            color={isMod ? colors.infoText : colors.primary}
+                          />
+                          <Text
+                            style={[
+                              styles.modChipText,
+                              { color: isMod ? colors.infoText : colors.primary },
+                            ]}
+                          >
+                            {isMod ? "Снять модератора" : "Назначить модератором"}
+                          </Text>
+                        </Pressable>
+                      )}
+                    </View>
+                  )}
+                </View>
+              );
+            })}
+
+            {offlineInvitedParticipants.length > 0 && (
+              <View style={styles.offlineInvitedSection}>
+                <Text style={styles.offlineInvitedHeading}>
+                  Приглашённые ({offlineInvitedParticipants.length})
+                </Text>
+                {offlineInvitedParticipants.map((mp) => {
+                  const isOrg = mp.role === "organizer";
+                  const isMod = mp.role === "moderator";
+                  const canToggleRole = isHost && mp.userId !== currentUserId && !isOrg;
+                  return (
+                    <View key={mp.userId} style={styles.inviteRow}>
+                      <MobileUserAvatar
+                        serverUrl={serverUrl}
+                        displayName={mp.displayName}
+                        avatarUrl={mp.avatarUrl}
+                        size={34}
+                        fontSize={12}
+                      />
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <View style={styles.participantBadgeLine}>
+                          <Text style={styles.inviteName} numberOfLines={1}>
+                            {mp.displayName}
+                          </Text>
+                          {isOrg ? (
+                            <View style={[styles.roleBadge, { backgroundColor: colors.warningSurface }]}>
+                              <Text style={[styles.roleBadgeText, { color: colors.warningText }]}>
+                                Организатор
+                              </Text>
+                            </View>
+                          ) : isMod ? (
+                            <View style={[styles.roleBadge, { backgroundColor: colors.infoSurface }]}>
+                              <Text style={[styles.roleBadgeText, { color: colors.infoText }]}>
+                                Модератор
+                              </Text>
+                            </View>
+                          ) : null}
+                        </View>
+                        {mp.email ? (
+                          <Text style={styles.inviteEmail} numberOfLines={1}>
+                            {mp.email}
+                          </Text>
+                        ) : null}
+                      </View>
+                      {canToggleRole && (
+                        <Pressable
+                          hitSlop={6}
+                          disabled={Boolean(moderationBusyKey)}
+                          style={({ pressed }) => [
+                            styles.modIconChip,
+                            isMod && styles.modIconChipActive,
+                            pressed && { opacity: 0.72 },
+                          ]}
+                          onPress={() =>
+                            void handleToggleParticipantModerator(
+                              mp.userId,
+                              isMod ? "participant" : "moderator",
+                            )
+                          }
+                        >
+                          <Text
+                            style={[
+                              styles.modChipText,
+                              { color: isMod ? colors.infoText : colors.primary },
+                            ]}
+                          >
+                            {isMod ? "Снять модератора" : "Модератор"}
+                          </Text>
+                        </Pressable>
+                      )}
+                    </View>
+                  );
+                })}
+              </View>
+            )}
+          </ScrollView>
+        </View>
       </Modal>
     </View>
   );
@@ -1286,6 +2430,27 @@ export function MeetingRoomScreen({
   const [videoStreamConfig, setVideoStreamConfig] = useState<MobileVideoStreamConfig>(
     DEFAULT_MOBILE_VIDEO_STREAM_CONFIG,
   );
+  const allowMemeBackgrounds =
+    !callState.session.participant.isExternal && currentUserRole !== "guest";
+  const [virtualBackground, setVirtualBackground] = useState<MobileVirtualBackgroundSelection>(
+    DEFAULT_MOBILE_VIRTUAL_BACKGROUND,
+  );
+  useEffect(() => {
+    let active = true;
+    void loadMobileVirtualBackground(allowMemeBackgrounds).then((loaded) => {
+      if (active) setVirtualBackground(loaded);
+    });
+    return () => {
+      active = false;
+    };
+  }, [allowMemeBackgrounds]);
+  const handleChangeVirtualBackground = useCallback(
+    (next: MobileVirtualBackgroundSelection) => {
+      setVirtualBackground(next);
+      void saveMobileVirtualBackground(next);
+    },
+    [],
+  );
   const [livekitUrl, setLivekitUrl] = useState(() =>
     resolveLivekitUrlForDevice(serverUrl, callState.session.livekit.url),
   );
@@ -1298,14 +2463,82 @@ export function MeetingRoomScreen({
   const externalReconnectInFlightRef = useRef(false);
   const activeLkKeyRef = useRef(0);
   const externalReconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [chatOpen, setChatOpen] = useState(false);
-  const [plushkinOpen, setPlushkinOpen] = useState(false);
-  const [inviteOpen, setInviteOpen] = useState(false);
+
+  type MeetingModalType =
+    | "chat"
+    | "plushkin"
+    | "invite"
+    | "micSettings"
+    | "participants"
+    | "recording"
+    | "breakouts";
+  const [activeModal, setActiveModal] = useState<MeetingModalType | null>(null);
+  const activeModalRef = useRef<MeetingModalType | null>(null);
+  activeModalRef.current = activeModal;
+  const modalSwitchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const openOnlyModal = useCallback((next: MeetingModalType | null) => {
+    if (modalSwitchTimerRef.current) {
+      clearTimeout(modalSwitchTimerRef.current);
+      modalSwitchTimerRef.current = null;
+    }
+    if (next === null) {
+      setActiveModal(null);
+      return;
+    }
+    if (activeModalRef.current !== null && activeModalRef.current !== next) {
+      setActiveModal(null);
+      modalSwitchTimerRef.current = setTimeout(
+        () => {
+          modalSwitchTimerRef.current = null;
+          setActiveModal(next);
+        },
+        Platform.OS === "ios" ? 260 : 50,
+      );
+      return;
+    }
+    setActiveModal(next);
+  }, []);
+
+  const chatOpen = activeModal === "chat";
+  const plushkinOpen = activeModal === "plushkin";
+  const inviteOpen = activeModal === "invite";
+  const micSettingsOpen = activeModal === "micSettings";
+  const participantsModalOpen = activeModal === "participants";
+  const recordingModalOpen = activeModal === "recording";
+  const breakoutsOpen = activeModal === "breakouts";
+
+  const [desiredAudio, setDesiredAudio] = useState(callState.initialAudio);
+  const desiredAudioRef = useRef(desiredAudio);
+  desiredAudioRef.current = desiredAudio;
+  const [desiredVideo, setDesiredVideo] = useState(callState.initialVideo);
+  const desiredVideoRef = useRef(desiredVideo);
+  desiredVideoRef.current = desiredVideo;
+  const [speakerEnabled, setSpeakerEnabled] = useState(true);
+  const speakerEnabledRef = useRef(speakerEnabled);
+  speakerEnabledRef.current = speakerEnabled;
+
+  const handleDesiredAudioChange = useCallback((next: boolean) => {
+    desiredAudioRef.current = next;
+    setDesiredAudio(next);
+  }, []);
+  const handleDesiredVideoChange = useCallback((next: boolean) => {
+    desiredVideoRef.current = next;
+    setDesiredVideo(next);
+  }, []);
+  const handleSpeakerChange = useCallback((next: boolean) => {
+    speakerEnabledRef.current = next;
+    setSpeakerEnabled(next);
+  }, []);
+
   const [inviteQuery, setInviteQuery] = useState("");
   const [inviteUsers, setInviteUsers] = useState<PublicUser[]>([]);
   const [inviteLoading, setInviteLoading] = useState(false);
   const [callInvites, setCallInvites] = useState<CallInviteDTO[]>([]);
   const [participantIdentities, setParticipantIdentities] = useState<string[]>([]);
+  const [meetingParticipants, setMeetingParticipants] = useState<MeetingParticipantDTO[]>(
+    callState.session.meeting.participants ?? [],
+  );
   const [agents, setAgents] = useState<RegisteredAgentDTO[]>([]);
   const [activeAgent, setActiveAgent] = useState<ActiveAgentSessionDTO | null>(
     callState.session.meeting.activeAgentSession ?? null,
@@ -1336,8 +2569,44 @@ export function MeetingRoomScreen({
     callState.session.meeting.activeRecordingLayout ?? null,
   );
   const [recordingBusy, setRecordingBusy] = useState(false);
-  const [recordingModalOpen, setRecordingModalOpen] = useState(false);
   const [agentVoiceMuted, setAgentVoiceMuted] = useState(false);
+
+  // Breakout Rooms state
+  const [breakoutRoomsEnabled, setBreakoutRoomsEnabled] = useState(
+    Boolean(callState.session.meeting.breakoutRoomsEnabled),
+  );
+  const [togglingBreakoutsEnabled, setTogglingBreakoutsEnabled] = useState(false);
+  const [breakoutState, setBreakoutState] = useState<BreakoutSessionStateDTO | null>(null);
+  const breakoutStateRef = useRef<BreakoutSessionStateDTO | null>(null);
+  breakoutStateRef.current = breakoutState;
+  const [activeBreakoutRoomId, setActiveBreakoutRoomId] = useState<string | null>(null);
+  const activeBreakoutRoomIdRef = useRef<string | null>(null);
+  const [activeBreakoutRoomName, setActiveBreakoutRoomName] = useState<string | null>(null);
+  const [switchingRoomLabel, setSwitchingRoomLabel] = useState<string | null>(null);
+  const switchingRoomRef = useRef(false);
+  const switchingRoomFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const roomSwitchPromiseRef = useRef<Promise<void>>(Promise.resolve());
+  const [lastBreakoutBroadcast, setLastBreakoutBroadcast] = useState<BreakoutBroadcastDTO | null>(
+    null,
+  );
+  const dismissedBroadcastIdRef = useRef<string | null>(null);
+  const [pendingBreakoutInvite, setPendingBreakoutInvite] = useState<{
+    targetRoomId: string;
+    targetRoomName: string;
+  } | null>(null);
+  const [incomingHelpAlert, setIncomingHelpAlert] = useState<BreakoutHelpRequestDTO | null>(null);
+  const [breakoutRoomChatMessages, setBreakoutRoomChatMessages] = useState<
+    BreakoutRoomChatMessage[]
+  >([]);
+  const [chatModalTab, setChatModalTab] = useState<"room" | "main">("room");
+  const [roomChatDraft, setRoomChatDraft] = useState("");
+  const [sendingRoomChat, setSendingRoomChat] = useState(false);
+  const [breakoutChatUnread, setBreakoutChatUnread] = useState(0);
+  const sendBreakoutChatRef = useRef<((text: string) => Promise<void>) | null>(null);
+  const chatOpenRef = useRef(false);
+  chatOpenRef.current = chatOpen;
+  const chatModalTabRef = useRef<"room" | "main">(chatModalTab);
+  chatModalTabRef.current = chatModalTab;
   const [serverSttAvailable, setServerSttAvailable] = useState(true);
   const [plushkinTtsEngine, setPlushkinTtsEngine] = useState("auto");
   const [plushkinTtsVoice, setPlushkinTtsVoice] = useState("ru_m5");
@@ -1366,10 +2635,14 @@ export function MeetingRoomScreen({
     setRecordingActive(Boolean(callState.session.meeting.activeRecordingId));
     setRecordingMode(callState.session.meeting.activeRecordingMode ?? null);
     setRecordingLayout(callState.session.meeting.activeRecordingLayout ?? null);
+    if (callState.session.meeting.participants) {
+      setMeetingParticipants(callState.session.meeting.participants);
+    }
   }, [
     callState.session.meeting.activeRecordingId,
     callState.session.meeting.activeRecordingMode,
     callState.session.meeting.activeRecordingLayout,
+    callState.session.meeting.participants,
     callState.session.meeting.title,
   ]);
 
@@ -1379,13 +2652,217 @@ export function MeetingRoomScreen({
 
   const callSessionId = callState.session.meeting.id;
   const conversationId = callState.session.meeting.conversationId;
-  const isHost = callState.session.meeting.isOrganizer;
+  const breakoutAuthToken = callState.session.chatToken || token;
+  const isHost = Boolean(callState.session.meeting.isOrganizer || currentUserRole === "admin");
+  const isMeetingModerator = useMemo(() => {
+    const matched = meetingParticipants.find((p) => p.userId === currentUserId);
+    if (matched) return matched.role === "moderator";
+    return Boolean(callState.session.meeting.isModerator);
+  }, [meetingParticipants, currentUserId, callState.session.meeting.isModerator]);
+  const canModerateMeeting = Boolean(
+    isHost || isMeetingModerator || callState.session.meeting.canModerate,
+  );
+  const canManageBreakouts = Boolean(
+    callState.session.meeting.isOrganizer ||
+      callState.session.meeting.canModerate ||
+      callState.session.meeting.isModerator ||
+      isMeetingModerator ||
+      currentUserRole === "admin",
+  );
+  const canManageBreakoutsRef = useRef(canManageBreakouts);
+  canManageBreakoutsRef.current = canManageBreakouts;
+  const myBreakoutIdentity = breakoutState?.myIdentity || callState.session.participant.identity;
+  const myBreakoutIdentityRef = useRef(myBreakoutIdentity);
+  myBreakoutIdentityRef.current = myBreakoutIdentity;
+
+  const switchLiveKitRoom = useCallback(
+    async (targetRoomId: string | null, targetRoomName?: string) => {
+      if (leavingRef.current) return;
+      const run = async () => {
+        if (leavingRef.current) return;
+        if (activeBreakoutRoomIdRef.current === targetRoomId) {
+          return;
+        }
+        switchingRoomRef.current = true;
+        setSwitchingRoomLabel(
+          targetRoomId === null ? "Общий зал" : (targetRoomName ?? "Сессионный зал"),
+        );
+        setPendingBreakoutInvite(null);
+        try {
+          const res = await mobileApi.joinBreakoutRoom(
+            serverUrl,
+            breakoutAuthToken,
+            callSessionId,
+            targetRoomId,
+          );
+          if (leavingRef.current) {
+            switchingRoomRef.current = false;
+            setSwitchingRoomLabel(null);
+            return;
+          }
+          if (res.roomId !== activeBreakoutRoomIdRef.current) {
+            setBreakoutRoomChatMessages([]);
+            setBreakoutChatUnread(0);
+          }
+          activeBreakoutRoomIdRef.current = res.roomId;
+          setActiveBreakoutRoomId(res.roomId);
+          setActiveBreakoutRoomName(res.isMainRoom ? null : res.roomName);
+          setLivekitUrl(resolveLivekitUrlForDevice(serverUrl, res.livekit.url));
+          setLivekitToken(res.livekit.token);
+          setLkReconnectingExternal(false);
+          setLkErrorBanner(null);
+          externalReconnectAttemptRef.current = 0;
+          if (externalReconnectTimerRef.current) {
+            clearTimeout(externalReconnectTimerRef.current);
+            externalReconnectTimerRef.current = null;
+          }
+          if (switchingRoomFallbackTimerRef.current) {
+            clearTimeout(switchingRoomFallbackTimerRef.current);
+          }
+          switchingRoomFallbackTimerRef.current = setTimeout(() => {
+            switchingRoomFallbackTimerRef.current = null;
+            switchingRoomRef.current = false;
+            setSwitchingRoomLabel(null);
+          }, 12_000);
+
+          const nextKey = activeLkKeyRef.current + 1;
+          activeLkKeyRef.current = nextKey;
+          setLkReconnectKey(nextKey);
+        } catch (err) {
+          switchingRoomRef.current = false;
+          setSwitchingRoomLabel(null);
+          Alert.alert(
+            "Сессионные залы",
+            err instanceof Error ? err.message : "Не удалось переключить зал",
+          );
+        }
+      };
+
+      const nextPromise = roomSwitchPromiseRef.current.then(run, run);
+      roomSwitchPromiseRef.current = nextPromise;
+      await nextPromise;
+    },
+    [breakoutAuthToken, callSessionId, serverUrl],
+  );
+
+  const refreshBreakouts = useCallback(async () => {
+    try {
+      const state = await mobileApi.getBreakouts(serverUrl, breakoutAuthToken, callSessionId);
+      setBreakoutState(state);
+      setBreakoutRoomsEnabled(state.breakoutRoomsEnabled);
+      const sess = state.session;
+      if (activeBreakoutRoomIdRef.current !== null) {
+        if (!sess || (sess.status !== "open" && sess.status !== "closing")) {
+          if (!switchingRoomRef.current) {
+            void switchLiveKitRoom(null, "Общий зал");
+          }
+        } else {
+          const curRoom = sess.rooms.find((r) => r.id === activeBreakoutRoomIdRef.current);
+          if (!curRoom && !switchingRoomRef.current) {
+            void switchLiveKitRoom(null, "Общий зал");
+          } else if (curRoom) {
+            setActiveBreakoutRoomName(curRoom.name);
+          }
+        }
+      }
+      if (!sess || (sess.status !== "open" && sess.status !== "closing")) {
+        setPendingBreakoutInvite(null);
+        setIncomingHelpAlert(null);
+      } else if (
+        sess.lastBroadcast &&
+        dismissedBroadcastIdRef.current !== sess.lastBroadcast.id
+      ) {
+        setLastBreakoutBroadcast((prev) =>
+          prev?.id === sess.lastBroadcast?.id ? prev : sess.lastBroadcast,
+        );
+      }
+    } catch {
+      // Ignore transient breakout fetch errors
+    }
+  }, [breakoutAuthToken, callSessionId, serverUrl, switchLiveKitRoom]);
+
+  const handleToggleBreakoutRoomsEnabled = useCallback(
+    async (enabled: boolean) => {
+      if (togglingBreakoutsEnabled) return;
+      setTogglingBreakoutsEnabled(true);
+      try {
+        const res = await mobileApi.setBreakoutRoomsEnabled(
+          serverUrl,
+          breakoutAuthToken,
+          callSessionId,
+          enabled,
+        );
+        setBreakoutRoomsEnabled(res.breakoutRoomsEnabled);
+        setBreakoutState(res.state);
+      } catch (err) {
+        Alert.alert(
+          "Сессионные залы",
+          err instanceof Error ? err.message : "Не удалось изменить настройку залов",
+        );
+      } finally {
+        setTogglingBreakoutsEnabled(false);
+      }
+    },
+    [breakoutAuthToken, callSessionId, serverUrl, togglingBreakoutsEnabled],
+  );
+
+  const handleRequestBreakoutHelpFromRoom = useCallback(async () => {
+    const roomId = activeBreakoutRoomIdRef.current;
+    if (!roomId) return;
+    try {
+      await mobileApi.requestBreakoutHelp(serverUrl, breakoutAuthToken, callSessionId, roomId);
+      Alert.alert("Запрос отправлен", "Организатор и модераторы получили ваш вызов.");
+    } catch (err) {
+      Alert.alert(
+        "Сессионные залы",
+        err instanceof Error ? err.message : "Не удалось позвать ведущего",
+      );
+    }
+  }, [breakoutAuthToken, callSessionId, serverUrl]);
+
+  const handleDismissHelpAlert = useCallback(
+    async (requestId: string) => {
+      setIncomingHelpAlert((prev) => (prev?.id === requestId ? null : prev));
+      try {
+        await mobileApi.resolveBreakoutHelp(serverUrl, breakoutAuthToken, callSessionId, requestId);
+        void refreshBreakouts();
+      } catch {
+        // Ignore transient resolve error
+      }
+    },
+    [breakoutAuthToken, callSessionId, refreshBreakouts, serverUrl],
+  );
+
+  const handleReceiveBreakoutChat = useCallback((msg: BreakoutRoomChatMessage) => {
+    setBreakoutRoomChatMessages((prev) => {
+      if (prev.some((m) => m.id === msg.id)) return prev;
+      return [...prev.slice(-199), msg];
+    });
+    if (!(chatOpenRef.current && chatModalTabRef.current === "room")) {
+      setBreakoutChatUnread((c) => c + 1);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeBreakoutRoomId !== null) {
+      setChatModalTab("room");
+    } else {
+      setChatModalTab("main");
+      setBreakoutChatUnread(0);
+    }
+  }, [activeBreakoutRoomId]);
+
+  useEffect(() => {
+    if (chatOpen && chatModalTab === "room") {
+      setBreakoutChatUnread(0);
+    }
+  }, [chatOpen, chatModalTab]);
 
   const handleStartRecording = useCallback(
     async (mode: "audio_video" | "audio_only", layout?: "smart" | "speaker") => {
       if (recordingBusy) return;
       setRecordingBusy(true);
-      setRecordingModalOpen(false);
+      openOnlyModal(null);
       try {
         const effectiveLayout: "smart" | "speaker" =
           layout ?? callState.session.meeting.recordingLayout ?? "smart";
@@ -1415,7 +2892,7 @@ export function MeetingRoomScreen({
     async (layout: "smart" | "speaker") => {
       if (recordingBusy) return;
       setRecordingBusy(true);
-      setRecordingModalOpen(false);
+      openOnlyModal(null);
       try {
         await mobileApi.updateRecordingLayout(serverUrl, token, callSessionId, layout);
         setRecordingLayout(layout);
@@ -1434,7 +2911,7 @@ export function MeetingRoomScreen({
   const handleStopRecording = useCallback(async () => {
     if (recordingBusy) return;
     setRecordingBusy(true);
-    setRecordingModalOpen(false);
+    openOnlyModal(null);
     try {
       await mobileApi.stopRecording(serverUrl, token, callSessionId);
       setRecordingActive(false);
@@ -1504,13 +2981,43 @@ export function MeetingRoomScreen({
       .catch(() => {});
     refreshTranscript();
     refreshInsights();
-  }, [refreshInsights, refreshTranscript, serverUrl, token]);
+    void refreshBreakouts();
+  }, [refreshBreakouts, refreshInsights, refreshTranscript, serverUrl, token]);
+
+  useEffect(() => {
+    if (!socket) return;
+    const detach = attachMobileAppStateRecovery(socket, () => {
+      void refreshBreakouts();
+    });
+    return detach;
+  }, [socket, refreshBreakouts]);
+
+  useEffect(() => {
+    if (!socket || !canManageBreakouts) return;
+    const joinHostRoom = () => {
+      socket.emit("meeting:join_host", callSessionId);
+    };
+    if (socket.connected) {
+      joinHostRoom();
+    }
+    socket.on("connect", joinHostRoom);
+    return () => {
+      socket.off("connect", joinHostRoom);
+      socket.emit("meeting:leave_host", callSessionId);
+    };
+  }, [socket, callSessionId, canManageBreakouts]);
 
   useEffect(() => {
     if (plushkinOpen) {
       refreshInsights();
     }
   }, [plushkinOpen, refreshInsights]);
+
+  useEffect(() => {
+    if (breakoutsOpen) {
+      void refreshBreakouts();
+    }
+  }, [breakoutsOpen, refreshBreakouts]);
 
   useEffect(() => {
     if (!socket) return;
@@ -1531,6 +3038,7 @@ export function MeetingRoomScreen({
         refreshTranscript();
         refreshInsights();
       }
+      void refreshBreakouts();
     };
 
     const onAgentStatus = (ev: {
@@ -1601,6 +3109,7 @@ export function MeetingRoomScreen({
     };
     const onSpeech = (sp: AgentSpeechEventDTO) => {
       if (sp.meetingId !== callSessionId) return;
+      if (activeBreakoutRoomIdRef.current !== null) return;
       bargeInSentDuringSpeechRef.current = false;
       player.play(sp);
       setLastSpeechBanner(sp);
@@ -1634,17 +3143,21 @@ export function MeetingRoomScreen({
       setRecordingLayout(
         active && (ev.mode ?? "audio_video") === "audio_video" ? (ev.layout ?? "smart") : null,
       );
-      if (active) {
-        setRecordingModalOpen(false);
+      if (active && activeModalRef.current === "recording") {
+        openOnlyModal(null);
       }
     };
     const onRoomUpdated = (ev: {
       meetingId: string;
       title: string;
+      breakoutRoomsEnabled?: boolean;
       status: "ringing" | "active" | "ended";
     }) => {
       if (ev.meetingId !== callSessionId) return;
       if (ev.title) setMeetingTitle(ev.title);
+      if (typeof ev.breakoutRoomsEnabled === "boolean") {
+        setBreakoutRoomsEnabled(ev.breakoutRoomsEnabled);
+      }
       if (ev.status === "ended") {
         leavingRef.current = true;
         if (externalReconnectTimerRef.current) {
@@ -1659,6 +3172,120 @@ export function MeetingRoomScreen({
       }
     };
 
+    const onParticipantsUpdated = (ev: {
+      meetingId: string;
+      participants: MeetingParticipantDTO[];
+    }) => {
+      if (ev.meetingId !== callSessionId) return;
+      setMeetingParticipants(ev.participants);
+    };
+
+    const onBreakoutState = (ev: {
+      meetingId: string;
+      breakoutRoomsEnabled: boolean;
+      session: BreakoutSessionStateDTO["session"];
+    }) => {
+      if (ev.meetingId !== callSessionId) return;
+      setBreakoutRoomsEnabled(ev.breakoutRoomsEnabled);
+      const myId = myBreakoutIdentityRef.current;
+      const myPart = ev.session?.participants.find((p) => p.identity === myId);
+      setBreakoutState((prev) => ({
+        meetingId: ev.meetingId,
+        breakoutRoomsEnabled: ev.breakoutRoomsEnabled,
+        canManage: canManageBreakoutsRef.current,
+        myIdentity: prev?.myIdentity || myId,
+        myAssignedRoomId: myPart?.assignedRoomId ?? null,
+        myCurrentRoomId: myPart?.currentRoomId ?? null,
+        session: ev.session,
+      }));
+
+      if (!ev.session || (ev.session.status !== "open" && ev.session.status !== "closing")) {
+        setPendingBreakoutInvite(null);
+        setIncomingHelpAlert(null);
+        if (activeBreakoutRoomIdRef.current !== null && !switchingRoomRef.current) {
+          void switchLiveKitRoom(null, "Общий зал");
+        }
+      } else if (activeBreakoutRoomIdRef.current !== null) {
+        const curRoom = ev.session.rooms.find((r) => r.id === activeBreakoutRoomIdRef.current);
+        if (!curRoom && !switchingRoomRef.current) {
+          void switchLiveKitRoom(null, "Общий зал");
+        } else if (curRoom) {
+          setActiveBreakoutRoomName(curRoom.name);
+        }
+      }
+    };
+
+    const onBreakoutMove = (ev: {
+      meetingId: string;
+      moves: Array<{ targetIdentity: string; targetRoomId: string | null; targetRoomName: string }>;
+      autoMove: boolean;
+      reason: "opened" | "reassigned" | "room_deleted" | "closed";
+    }) => {
+      if (ev.meetingId !== callSessionId) return;
+      const decision = resolveBreakoutMoveAction({
+        moves: ev.moves,
+        autoMove: ev.autoMove,
+        reason: ev.reason,
+        myIdentity: myBreakoutIdentityRef.current,
+        activeBreakoutRoomId: activeBreakoutRoomIdRef.current,
+      });
+      if (decision.action === "switch") {
+        void switchLiveKitRoom(decision.targetRoomId, decision.targetRoomName);
+      } else if (decision.action === "prompt") {
+        setPendingBreakoutInvite({
+          targetRoomId: decision.targetRoomId,
+          targetRoomName: decision.targetRoomName,
+        });
+      }
+    };
+
+    const onBreakoutBroadcast = (ev: {
+      meetingId: string;
+      broadcast: BreakoutBroadcastDTO;
+    }) => {
+      if (ev.meetingId !== callSessionId) return;
+      if (dismissedBroadcastIdRef.current !== ev.broadcast.id) {
+        setLastBreakoutBroadcast(ev.broadcast);
+      }
+      setBreakoutState((prev) =>
+        prev && prev.session
+          ? { ...prev, session: { ...prev.session, lastBroadcast: ev.broadcast } }
+          : prev,
+      );
+    };
+
+    const onBreakoutHelpRequested = (ev: {
+      meetingId: string;
+      request: BreakoutHelpRequestDTO;
+    }) => {
+      if (ev.meetingId !== callSessionId) return;
+      if (canManageBreakoutsRef.current) {
+        setIncomingHelpAlert(ev.request);
+      }
+    };
+
+    const onBreakoutHelpResolved = (ev: {
+      meetingId: string;
+      requestId: string;
+      roomId: string;
+      resolvedByName: string;
+    }) => {
+      if (ev.meetingId !== callSessionId) return;
+      setIncomingHelpAlert((prev) =>
+        prev && (prev.id === ev.requestId || prev.roomId === ev.roomId) ? null : prev,
+      );
+      setBreakoutState((prev) => {
+        if (!prev?.session) return prev;
+        return {
+          ...prev,
+          session: {
+            ...prev.session,
+            helpRequests: prev.session.helpRequests.filter((h) => h.id !== ev.requestId),
+          },
+        };
+      });
+    };
+
     socket.on("disconnect", onDisconnect);
     socket.on("connect", onConnect);
     socket.on("meeting:agent_status", onAgentStatus);
@@ -1671,6 +3298,12 @@ export function MeetingRoomScreen({
     socket.on("meeting:agent_speech_cancel", onSpeechCancel);
     socket.on("meeting:recording", onRecording);
     socket.on("meeting:room_updated", onRoomUpdated);
+    socket.on("meeting:participants_updated", onParticipantsUpdated);
+    socket.on("meeting:breakout_state", onBreakoutState);
+    socket.on("meeting:breakout_move", onBreakoutMove);
+    socket.on("meeting:breakout_broadcast", onBreakoutBroadcast);
+    socket.on("meeting:breakout_help_requested", onBreakoutHelpRequested);
+    socket.on("meeting:breakout_help_resolved", onBreakoutHelpResolved);
 
     return () => {
       if (speechBannerTimer) clearTimeout(speechBannerTimer);
@@ -1690,12 +3323,30 @@ export function MeetingRoomScreen({
       socket.off("meeting:agent_speech_cancel", onSpeechCancel);
       socket.off("meeting:recording", onRecording);
       socket.off("meeting:room_updated", onRoomUpdated);
+      socket.off("meeting:participants_updated", onParticipantsUpdated);
+      socket.off("meeting:breakout_state", onBreakoutState);
+      socket.off("meeting:breakout_move", onBreakoutMove);
+      socket.off("meeting:breakout_broadcast", onBreakoutBroadcast);
+      socket.off("meeting:breakout_help_requested", onBreakoutHelpRequested);
+      socket.off("meeting:breakout_help_resolved", onBreakoutHelpResolved);
     };
-  }, [callSessionId, conversationId, refreshInsights, refreshTranscript, socket]);
+  }, [
+    callSessionId,
+    conversationId,
+    refreshBreakouts,
+    refreshInsights,
+    refreshTranscript,
+    socket,
+    switchLiveKitRoom,
+  ]);
 
   const handleFloorUpdate = useCallback(
     (samples: MobileFloorSpeakerSample[], forceSend = false): boolean => {
-      if (!activeAgentRef.current || activeAgentRef.current.mode !== "active_voice") {
+      if (
+        activeBreakoutRoomIdRef.current !== null ||
+        !activeAgentRef.current ||
+        activeAgentRef.current.mode !== "active_voice"
+      ) {
         mobileBargeInTrackerRef.current.reset();
         lastMobileFloorKeyRef.current = "";
         return false;
@@ -2104,19 +3755,20 @@ export function MeetingRoomScreen({
       if (active) {
         setNoiseMode(savedNoiseMode);
         setVideoStreamConfig(savedVideoStream);
-        videoStreamConfigRef.current = savedVideoStream;
       }
       try {
         await AudioSession.configureAudio({
           android: {
-            preferredOutputList: ["speaker", "earpiece"],
+            preferredOutputList: speakerEnabledRef.current
+              ? ["speaker", "earpiece"]
+              : ["earpiece", "speaker"],
             audioTypeOptions:
               savedNoiseMode === "off"
                 ? AndroidAudioTypePresets.media
                 : AndroidAudioTypePresets.communication,
           },
           ios: {
-            defaultOutput: "speaker",
+            defaultOutput: speakerEnabledRef.current ? "speaker" : "earpiece",
           },
         });
         await AudioSession.startAudioSession();
@@ -2133,6 +3785,14 @@ export function MeetingRoomScreen({
       if (externalReconnectTimerRef.current) {
         clearTimeout(externalReconnectTimerRef.current);
         externalReconnectTimerRef.current = null;
+      }
+      if (modalSwitchTimerRef.current) {
+        clearTimeout(modalSwitchTimerRef.current);
+        modalSwitchTimerRef.current = null;
+      }
+      if (switchingRoomFallbackTimerRef.current) {
+        clearTimeout(switchingRoomFallbackTimerRef.current);
+        switchingRoomFallbackTimerRef.current = null;
       }
       void AudioSession.stopAudioSession().catch(() => {});
     };
@@ -2153,6 +3813,43 @@ export function MeetingRoomScreen({
       setLkReconnectingExternal(true);
       setLkErrorBanner("Восстановление соединения со звонком...");
       try {
+        if (activeBreakoutRoomIdRef.current !== null) {
+          try {
+            const res = await mobileApi.joinBreakoutRoom(
+              serverUrl,
+              breakoutAuthToken,
+              callSessionId,
+              activeBreakoutRoomIdRef.current,
+            );
+            if (leavingRef.current) return;
+            activeBreakoutRoomIdRef.current = res.roomId;
+            setActiveBreakoutRoomId(res.roomId);
+            setActiveBreakoutRoomName(res.isMainRoom ? null : res.roomName);
+            setLivekitUrl(resolveLivekitUrlForDevice(serverUrl, res.livekit.url));
+            setLivekitToken(res.livekit.token);
+            externalReconnectAttemptRef.current = 0;
+            setLkReconnectingExternal(false);
+            setLkErrorBanner(null);
+            setLkReconnectKey((k) => {
+              const next = k + 1;
+              activeLkKeyRef.current = next;
+              return next;
+            });
+            return;
+          } catch (boErr) {
+            const boStatus = (boErr as { status?: number })?.status;
+            if (boStatus === 404 || boStatus === 409 || boStatus === 403) {
+              activeBreakoutRoomIdRef.current = null;
+              setActiveBreakoutRoomId(null);
+              setActiveBreakoutRoomName(null);
+              setBreakoutRoomChatMessages([]);
+              setBreakoutChatUnread(0);
+            } else {
+              throw boErr;
+            }
+          }
+        }
+
         if (callState.directCallId) {
           const res = await mobileApi.rejoinDirectCall(serverUrl, token, callState.directCallId);
           if (leavingRef.current) return;
@@ -2170,7 +3867,9 @@ export function MeetingRoomScreen({
           setLivekitUrl(resolveLivekitUrlForDevice(serverUrl, res.session.livekit.url));
           setLivekitToken(res.session.livekit.token);
         } else {
-          const res = await mobileApi.joinMeeting(serverUrl, token, callSessionId);
+          const res = token
+            ? await mobileApi.joinMeeting(serverUrl, token, callSessionId)
+            : await mobileApi.joinBreakoutRoom(serverUrl, breakoutAuthToken, callSessionId, null);
           if (leavingRef.current) return;
           setLivekitUrl(resolveLivekitUrlForDevice(serverUrl, res.livekit.url));
           setLivekitToken(res.livekit.token);
@@ -2210,7 +3909,7 @@ export function MeetingRoomScreen({
         externalReconnectInFlightRef.current = false;
       }
     },
-    [callSessionId, callState.directCallId, serverUrl, token],
+    [breakoutAuthToken, callSessionId, callState.directCallId, serverUrl, token],
   );
 
   const handleLeaveExplicit = useCallback(() => {
@@ -2221,6 +3920,48 @@ export function MeetingRoomScreen({
     }
     onLeaveRef.current();
   }, []);
+
+  const handlePressHangup = useCallback(() => {
+    if (activeBreakoutRoomIdRef.current !== null) {
+      const canReturn = canParticipantEnterRoom({
+        canManage: canManageBreakoutsRef.current,
+        session: breakoutStateRef.current?.session ?? null,
+        myAssignedRoomId: breakoutStateRef.current?.myAssignedRoomId ?? null,
+        targetRoomId: null,
+      });
+      const buttons: Array<{
+        text: string;
+        style?: "default" | "cancel" | "destructive";
+        onPress?: () => void;
+      }> = [];
+      if (canReturn) {
+        buttons.push({
+          text: "Вернуться в общий зал",
+          onPress: () => {
+            void switchLiveKitRoom(null, "Общий зал");
+          },
+        });
+      }
+      buttons.push({
+        text: "Покинуть встречу",
+        style: "destructive",
+        onPress: handleLeaveExplicit,
+      });
+      buttons.push({
+        text: "Отмена",
+        style: "cancel",
+      });
+      Alert.alert(
+        "Выход из зала",
+        canReturn
+          ? "Вы находитесь в сессионном зале. Вернуться в общий зал или покинуть встречу?"
+          : "Организатор отключил возврат в общий зал. Вы можете покинуть встречу.",
+        buttons,
+      );
+      return;
+    }
+    handleLeaveExplicit();
+  }, [handleLeaveExplicit, switchLiveKitRoom]);
 
   const roomOptions = useMemo<RoomOptions>(() => {
     const camPub = buildMobileVideoPublishOptions(videoStreamConfigRef.current);
@@ -2264,6 +4005,12 @@ export function MeetingRoomScreen({
   );
 
   const handleRoomConnected = useCallback(() => {
+    if (switchingRoomFallbackTimerRef.current) {
+      clearTimeout(switchingRoomFallbackTimerRef.current);
+      switchingRoomFallbackTimerRef.current = null;
+    }
+    switchingRoomRef.current = false;
+    setSwitchingRoomLabel(null);
     externalReconnectAttemptRef.current = 0;
     setLkReconnectingExternal(false);
     setLkErrorBanner(null);
@@ -2272,6 +4019,14 @@ export function MeetingRoomScreen({
   const handleRoomDisconnected = useCallback(
     (reason?: DisconnectReason) => {
       if (leavingRef.current || lkReconnectKey !== activeLkKeyRef.current) return;
+      if (switchingRoomRef.current) return;
+      if (
+        activeBreakoutRoomIdRef.current !== null &&
+        (reason === DisconnectReason.ROOM_DELETED || reason === DisconnectReason.ROOM_CLOSED)
+      ) {
+        void switchLiveKitRoom(null, "Общий зал");
+        return;
+      }
       const classification = classifyMobileDisconnectReason(reason, leavingRef.current);
       if (classification.fatal) {
         leavingRef.current = true;
@@ -2290,8 +4045,35 @@ export function MeetingRoomScreen({
       }
       void triggerExternalReconnect(false);
     },
-    [lkReconnectKey, triggerExternalReconnect],
+    [lkReconnectKey, switchLiveKitRoom, triggerExternalReconnect],
   );
+
+  const nonAgentIdentities = useMemo(
+    () => participantIdentities.filter((id) => !id.startsWith("agent:")),
+    [participantIdentities],
+  );
+  const liveParticipantCount = Math.max(1, nonAgentIdentities.length);
+  const liveNonManagerCount = useMemo(() => {
+    if (nonAgentIdentities.length === 0) {
+      return canManageBreakouts ? 0 : 1;
+    }
+    return nonAgentIdentities.filter((id) => {
+      if (id === myBreakoutIdentity && canManageBreakouts) return false;
+      const uid = extractUserIdFromIdentity(id);
+      if (!uid) return true;
+      if (callState.session.meeting.createdById && uid === callState.session.meeting.createdById) {
+        return false;
+      }
+      const mp = meetingParticipants.find((m) => m.userId === uid);
+      return mp?.role !== "organizer" && mp?.role !== "moderator";
+    }).length;
+  }, [
+    nonAgentIdentities,
+    myBreakoutIdentity,
+    canManageBreakouts,
+    callState.session.meeting.createdById,
+    meetingParticipants,
+  ]);
 
   if (!permissionsReady) {
     if (minimized) return null;
@@ -2311,8 +4093,12 @@ export function MeetingRoomScreen({
     isPublic: false,
     isExternalAllowed: callState.session.meeting.allowExternalGuests,
     hasExternalParticipants: false,
-    myRole: "member" as const,
-    memberCount: 1,
+    myRole: isHost
+      ? ("owner" as const)
+      : isMeetingModerator
+        ? ("moderator" as const)
+        : ("member" as const),
+    memberCount: Math.max(1, meetingParticipants.length),
     unreadCount: 0,
     isPinned: false,
     pinOrder: null,
@@ -2331,8 +4117,8 @@ export function MeetingRoomScreen({
         serverUrl={livekitUrl}
         token={livekitToken}
         connect={true}
-        audio={callState.initialAudio}
-        video={callState.initialVideo}
+        audio={desiredAudio}
+        video={desiredVideo}
         options={roomOptions}
         connectOptions={roomConnectOptions}
         onConnected={handleRoomConnected}
@@ -2373,8 +4159,17 @@ export function MeetingRoomScreen({
           </View>
         )}
         <RoomContent
+          serverUrl={serverUrl}
+          token={token}
+          currentUserId={currentUserId}
+          meetingId={callSessionId}
+          createdById={callState.session.meeting.createdById}
           title={meetingTitle}
           isHost={isHost}
+          isMeetingModerator={isMeetingModerator}
+          canModerateMeeting={canModerateMeeting}
+          meetingParticipants={meetingParticipants}
+          onUpdateMeetingParticipants={setMeetingParticipants}
           recordingActive={recordingActive}
           recordingMode={recordingMode}
           recordingLayout={recordingLayout}
@@ -2383,39 +4178,81 @@ export function MeetingRoomScreen({
             if (recordingActive && recordingMode === "audio_only") {
               void handleStopRecording();
             } else {
-              setRecordingModalOpen(true);
+              openOnlyModal("recording");
             }
           }}
           directCallRinging={callState.directCallRinging}
           startedAt={startedAtRef.current}
-          initialAudio={callState.initialAudio}
-          initialVideo={callState.initialVideo}
+          initialAudio={desiredAudio}
+          initialVideo={desiredVideo}
+          initialSpeakerEnabled={speakerEnabled}
+          onDesiredAudioChange={handleDesiredAudioChange}
+          onDesiredVideoChange={handleDesiredVideoChange}
+          onSpeakerChange={handleSpeakerChange}
+          switchingRoomRef={switchingRoomRef}
           minimized={minimized}
           ringingInvites={ringingInvites}
           socket={socket}
           onSyncInvites={refreshInvites}
           onCancelInvite={(id) => void handleCancelInvite(id)}
-          onOpenInvite={() => setInviteOpen(true)}
-          onOpenChat={() => setChatOpen(true)}
-          onOpenPlushkin={() => setPlushkinOpen(true)}
+          onOpenInvite={() => openOnlyModal("invite")}
+          onOpenChat={() => openOnlyModal("chat")}
+          onOpenPlushkin={() => openOnlyModal("plushkin")}
+          micSettingsOpen={micSettingsOpen}
+          onOpenMicSettings={() => openOnlyModal("micSettings")}
+          onCloseMicSettings={() => openOnlyModal(null)}
+          participantsModalOpen={participantsModalOpen}
+          onOpenParticipants={() => openOnlyModal("participants")}
+          onCloseParticipants={() => openOnlyModal(null)}
+          canManageBreakouts={canManageBreakouts}
+          breakoutRoomsEnabled={breakoutRoomsEnabled}
+          togglingBreakoutsEnabled={togglingBreakoutsEnabled}
+          onToggleBreakoutRoomsEnabled={(enabled) => void handleToggleBreakoutRoomsEnabled(enabled)}
+          breakoutState={breakoutState}
+          activeBreakoutRoomId={activeBreakoutRoomId}
+          activeBreakoutRoomName={activeBreakoutRoomName}
+          switchingRoomLabel={switchingRoomLabel}
+          lastBreakoutBroadcast={lastBreakoutBroadcast}
+          onDismissBreakoutBroadcast={() => {
+            if (lastBreakoutBroadcast) {
+              dismissedBroadcastIdRef.current = lastBreakoutBroadcast.id;
+            }
+            setLastBreakoutBroadcast(null);
+          }}
+          pendingBreakoutInvite={pendingBreakoutInvite}
+          onDismissPendingBreakoutInvite={() => setPendingBreakoutInvite(null)}
+          incomingHelpAlert={incomingHelpAlert}
+          onDismissHelpAlert={(requestId) => void handleDismissHelpAlert(requestId)}
+          onSwitchBreakoutRoom={(targetRoomId, targetRoomName) =>
+            void switchLiveKitRoom(targetRoomId, targetRoomName)
+          }
+          onRequestBreakoutHelp={() => void handleRequestBreakoutHelpFromRoom()}
+          onOpenBreakouts={() => openOnlyModal("breakouts")}
+          onReceiveBreakoutChat={handleReceiveBreakoutChat}
+          sendBreakoutChatRef={sendBreakoutChatRef}
+          breakoutChatUnread={breakoutChatUnread}
+          myDisplayName={callState.session.participant.displayName}
           hasActiveAgent={Boolean(activeAgent)}
-          hasActiveVoiceAgent={activeAgent?.mode === "active_voice"}
+          hasActiveVoiceAgent={activeAgent?.mode === "active_voice" && activeBreakoutRoomId === null}
           agentVoiceMuted={agentVoiceMuted}
           onFloorUpdate={handleFloorUpdate}
           onMinimize={onMinimize}
           onExpand={onExpand}
-          onLeave={handleLeaveExplicit}
+          onLeave={handlePressHangup}
           onParticipantsChange={setParticipantIdentities}
           noiseMode={noiseMode}
           onChangeNoiseMode={setNoiseMode}
           videoStreamConfig={videoStreamConfig}
           onChangeVideoStreamConfig={setVideoStreamConfig}
+          allowMemeBackgrounds={allowMemeBackgrounds}
+          virtualBackground={virtualBackground}
+          onChangeVirtualBackground={handleChangeVirtualBackground}
         />
       </LiveKitRoom>
 
       {!minimized && lastSpeechBanner && (
         <Pressable
-          onPress={() => setPlushkinOpen(true)}
+          onPress={() => openOnlyModal("plushkin")}
           style={({ pressed }) => [
             {
               position: "absolute",
@@ -2442,7 +4279,7 @@ export function MeetingRoomScreen({
 
       <PlushkinModal
         visible={!minimized && plushkinOpen}
-        onClose={() => setPlushkinOpen(false)}
+        onClose={() => openOnlyModal(null)}
         meetingTitle={meetingTitle}
         isHost={isHost}
         canManageInsights={currentUserRole !== "guest"}
@@ -2455,7 +4292,7 @@ export function MeetingRoomScreen({
         onStopSpeech={handleStopAgentSpeech}
         voiceMuted={agentVoiceMuted}
         onToggleVoiceMuted={() => setAgentVoiceMuted((prev) => !prev)}
-        serverSttAvailable={serverSttAvailable}
+        serverSttAvailable={serverSttAvailable && activeBreakoutRoomId === null}
         segments={transcriptSegments}
         latestHeartbeat={latestHeartbeat}
         toolLogs={toolLogs}
@@ -2482,11 +4319,34 @@ export function MeetingRoomScreen({
         onChangeVoice={handleChangePlushkinVoice}
       />
 
+      <MobileBreakoutModal
+        visible={!minimized && breakoutsOpen}
+        onClose={() => openOnlyModal(null)}
+        serverUrl={serverUrl}
+        token={breakoutAuthToken}
+        meetingId={callSessionId}
+        meetingTitle={meetingTitle}
+        canManage={canManageBreakouts}
+        myIdentity={myBreakoutIdentity}
+        breakoutState={breakoutState}
+        activeBreakoutRoomId={activeBreakoutRoomId}
+        liveParticipantCount={liveParticipantCount}
+        liveNonManagerCount={liveNonManagerCount}
+        recordingActive={recordingActive}
+        agentActive={Boolean(activeAgent)}
+        switchingRoom={Boolean(switchingRoomLabel)}
+        onStateChange={(nextState) => {
+          setBreakoutState(nextState);
+          setBreakoutRoomsEnabled(nextState.breakoutRoomsEnabled);
+        }}
+        onSwitchRoom={switchLiveKitRoom}
+      />
+
       <Modal
         visible={!minimized && inviteOpen}
         animationType="slide"
         statusBarTranslucent
-        onRequestClose={() => setInviteOpen(false)}
+        onRequestClose={() => openOnlyModal(null)}
       >
         <View style={styles.inviteModal}>
           <View style={[styles.roomHeader, { paddingTop: Math.max(insets.top, 10) + 6 }]}>
@@ -2494,7 +4354,7 @@ export function MeetingRoomScreen({
             <Pressable
               hitSlop={8}
               style={({ pressed }) => [styles.headerChatBtn, pressed && { opacity: 0.72 }]}
-              onPress={() => setInviteOpen(false)}
+              onPress={() => openOnlyModal(null)}
             >
               <Ionicons name="close" size={18} color={colors.text} />
               <Text style={styles.headerChatText}>Закрыть</Text>
@@ -2604,11 +4464,11 @@ export function MeetingRoomScreen({
         transparent
         animationType="fade"
         statusBarTranslucent
-        onRequestClose={() => setRecordingModalOpen(false)}
+        onRequestClose={() => openOnlyModal(null)}
       >
         <Pressable
           style={styles.recordingBackdrop}
-          onPress={() => setRecordingModalOpen(false)}
+          onPress={() => openOnlyModal(null)}
         >
           <Pressable style={styles.recordingCard} onPress={() => {}}>
             <View style={styles.recordingHeader}>
@@ -2617,7 +4477,7 @@ export function MeetingRoomScreen({
               </Text>
               <Pressable
                 hitSlop={8}
-                onPress={() => setRecordingModalOpen(false)}
+                onPress={() => openOnlyModal(null)}
                 style={({ pressed }) => [pressed && { opacity: 0.72 }]}
               >
                 <Ionicons name="close" size={20} color={colors.textMuted} />
@@ -2757,7 +4617,7 @@ export function MeetingRoomScreen({
         visible={!minimized && chatOpen}
         animationType="slide"
         statusBarTranslucent
-        onRequestClose={() => setChatOpen(false)}
+        onRequestClose={() => openOnlyModal(null)}
       >
         <View
           style={{
@@ -2767,15 +4627,144 @@ export function MeetingRoomScreen({
             paddingBottom: insets.bottom,
           }}
         >
-          <ChatDetailScreen
-            serverUrl={serverUrl}
-            token={token}
-            currentUserId={currentUserId}
-            currentUserRole={currentUserRole}
-            conversation={meetingConv}
-            socket={socket}
-            onBack={() => setChatOpen(false)}
-          />
+          {activeBreakoutRoomId !== null && (
+            <View style={styles.chatTabBar}>
+              <Pressable
+                testID="mobile-chat-tab-room"
+                style={({ pressed }) => [
+                  styles.chatTabBtn,
+                  chatModalTab === "room" && styles.chatTabBtnActive,
+                  pressed && { opacity: 0.75 },
+                ]}
+                onPress={() => setChatModalTab("room")}
+              >
+                <Text
+                  style={[
+                    styles.chatTabText,
+                    chatModalTab === "room" && styles.chatTabTextActive,
+                  ]}
+                  numberOfLines={1}
+                >
+                  Чат зала
+                </Text>
+              </Pressable>
+              <Pressable
+                testID="mobile-chat-tab-main"
+                style={({ pressed }) => [
+                  styles.chatTabBtn,
+                  chatModalTab === "main" && styles.chatTabBtnActive,
+                  pressed && { opacity: 0.75 },
+                ]}
+                onPress={() => setChatModalTab("main")}
+              >
+                <Text
+                  style={[
+                    styles.chatTabText,
+                    chatModalTab === "main" && styles.chatTabTextActive,
+                  ]}
+                  numberOfLines={1}
+                >
+                  Общий чат
+                </Text>
+              </Pressable>
+              <Pressable
+                hitSlop={8}
+                style={({ pressed }) => [styles.headerIconBtn, pressed && { opacity: 0.72 }]}
+                onPress={() => openOnlyModal(null)}
+              >
+                <Ionicons name="close" size={18} color={colors.text} />
+              </Pressable>
+            </View>
+          )}
+
+          {activeBreakoutRoomId !== null && chatModalTab === "room" ? (
+            <KeyboardAvoidingView
+              style={{ flex: 1 }}
+              behavior={Platform.OS === "ios" ? "padding" : "height"}
+            >
+              <View style={[styles.roomHeader, { backgroundColor: colors.surface }]}>
+                <Ionicons name="grid-outline" size={16} color={colors.primary} />
+                <Text style={[styles.roomTitle, { flex: 1 }]} numberOfLines={1}>
+                  {activeBreakoutRoomName || "Сессионный зал"}
+                </Text>
+              </View>
+              <FlatList
+                data={breakoutRoomChatMessages}
+                keyExtractor={(item) => item.id}
+                contentContainerStyle={{ padding: 14, gap: 8, flexGrow: 1 }}
+                ListEmptyComponent={
+                  <View style={[styles.loadingBox, { backgroundColor: colors.bg }]}>
+                    <Text style={{ color: colors.textMuted, fontSize: 13, textAlign: "center" }}>
+                      Чат зала виден только участникам этого зала и очищается при выходе.
+                    </Text>
+                  </View>
+                }
+                renderItem={({ item }) => {
+                  const isOwn = item.senderIdentity === myBreakoutIdentity;
+                  return (
+                    <View
+                      style={[
+                        styles.roomChatBubble,
+                        isOwn && styles.roomChatBubbleOwn,
+                      ]}
+                    >
+                      <Text style={styles.roomChatSender}>
+                        {isOwn ? "Вы" : item.senderName} · {formatShortTime(item.sentAt)}
+                      </Text>
+                      <Text style={styles.roomChatText}>{item.text}</Text>
+                    </View>
+                  );
+                }}
+              />
+              <View style={styles.roomChatInputBar}>
+                <TextInput
+                  testID="mobile-breakout-room-chat-input"
+                  value={roomChatDraft}
+                  onChangeText={setRoomChatDraft}
+                  placeholder="Сообщение участникам зала..."
+                  placeholderTextColor={colors.textDim}
+                  style={styles.roomChatInput}
+                  multiline
+                  maxLength={2000}
+                />
+                <Pressable
+                  testID="mobile-breakout-room-chat-send"
+                  disabled={sendingRoomChat || !roomChatDraft.trim()}
+                  style={({ pressed }) => [
+                    styles.roomChatSendBtn,
+                    (sendingRoomChat || !roomChatDraft.trim()) && { opacity: 0.45 },
+                    pressed && { opacity: 0.75 },
+                  ]}
+                  onPress={() => {
+                    const text = roomChatDraft.trim();
+                    if (!text || sendingRoomChat || !sendBreakoutChatRef.current) return;
+                    setSendingRoomChat(true);
+                    void sendBreakoutChatRef
+                      .current(text)
+                      .then(() => setRoomChatDraft(""))
+                      .catch(() => {})
+                      .finally(() => setSendingRoomChat(false));
+                  }}
+                >
+                  {sendingRoomChat ? (
+                    <ActivityIndicator size="small" color="#fff" />
+                  ) : (
+                    <Ionicons name="send" size={16} color="#fff" />
+                  )}
+                </Pressable>
+              </View>
+            </KeyboardAvoidingView>
+          ) : (
+            <ChatDetailScreen
+              serverUrl={serverUrl}
+              token={token}
+              currentUserId={currentUserId}
+              currentUserRole={currentUserRole}
+              conversation={meetingConv}
+              socket={socket}
+              onBack={() => openOnlyModal(null)}
+            />
+          )}
         </View>
       </Modal>
     </View>
@@ -3122,5 +5111,287 @@ const createStyles = (colors: ThemePalette) =>
       color: colors.textMuted,
       fontSize: 12,
       marginTop: 2,
+    },
+    moderationNoticeBar: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 8,
+      paddingHorizontal: 14,
+      paddingVertical: 8,
+      backgroundColor: colors.infoSurface,
+      borderBottomWidth: 1,
+      borderBottomColor: colors.infoBorder,
+    },
+    moderationNoticeText: {
+      flex: 1,
+      color: colors.infoText,
+      fontSize: 12.5,
+      fontWeight: "600",
+    },
+    moderationTopBar: {
+      paddingHorizontal: 14,
+      paddingTop: 12,
+    },
+    muteAllBtn: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "center",
+      gap: 8,
+      backgroundColor: colors.danger,
+      borderRadius: 12,
+      paddingVertical: 11,
+      paddingHorizontal: 14,
+    },
+    muteAllBtnText: {
+      color: "#fff",
+      fontSize: 13.5,
+      fontWeight: "700",
+    },
+    moderationErrBanner: {
+      marginHorizontal: 14,
+      marginTop: 10,
+      backgroundColor: colors.dangerSurface,
+      borderRadius: 10,
+      padding: 10,
+    },
+    moderationErrText: {
+      color: colors.dangerText,
+      fontSize: 12.5,
+    },
+    participantMgmtCard: {
+      backgroundColor: colors.surface,
+      borderRadius: 12,
+      padding: 10,
+      borderWidth: 1,
+      borderColor: colors.surfaceBorder,
+      gap: 8,
+    },
+    participantMgmtTop: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 10,
+    },
+    participantBadgeLine: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 6,
+      flexWrap: "wrap",
+    },
+    roleBadge: {
+      borderRadius: 6,
+      paddingHorizontal: 6,
+      paddingVertical: 2,
+    },
+    roleBadgeText: {
+      fontSize: 10,
+      fontWeight: "700",
+    },
+    participantStatusIcons: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 8,
+      marginTop: 3,
+    },
+    participantActionRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      flexWrap: "wrap",
+      gap: 6,
+      paddingTop: 6,
+      borderTopWidth: 1,
+      borderTopColor: colors.surfaceBorder,
+    },
+    modIconChip: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 4,
+      backgroundColor: colors.surfaceAlt,
+      borderRadius: 8,
+      paddingHorizontal: 9,
+      paddingVertical: 6,
+    },
+    modIconChipActive: {
+      backgroundColor: colors.infoSurface,
+    },
+    modIconChipDanger: {
+      backgroundColor: colors.dangerSurface,
+    },
+    modChipText: {
+      color: colors.text,
+      fontSize: 11.5,
+      fontWeight: "600",
+    },
+    offlineInvitedSection: {
+      marginTop: 10,
+      gap: 8,
+    },
+    offlineInvitedHeading: {
+      color: colors.textMuted,
+      fontSize: 12,
+      fontWeight: "700",
+    },
+    helpHeaderBadge: {
+      backgroundColor: colors.warning,
+      borderRadius: 999,
+      minWidth: 16,
+      height: 16,
+      paddingHorizontal: 4,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    helpHeaderBadgeText: { color: "#111827", fontSize: 10, fontWeight: "800" },
+    breakoutSwitchBanner: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 8,
+      paddingHorizontal: 14,
+      paddingVertical: 8,
+      backgroundColor: colors.infoSurface,
+      borderBottomWidth: 1,
+      borderBottomColor: colors.infoBorder,
+    },
+    breakoutSwitchText: { color: colors.infoText, fontSize: 12.5, fontWeight: "600", flex: 1 },
+    breakoutActiveStrip: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 8,
+      paddingHorizontal: 12,
+      paddingVertical: 8,
+      backgroundColor: colors.surface,
+      borderBottomWidth: 1,
+      borderBottomColor: colors.infoBorder,
+    },
+    breakoutActiveTitle: { color: colors.infoText, fontSize: 13, fontWeight: "700", flexShrink: 1 },
+    breakoutActiveTimer: { color: colors.textMuted, fontSize: 11.5, fontWeight: "600", marginTop: 1 },
+    breakoutStripBtn: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 4,
+      backgroundColor: colors.surfaceAlt,
+      borderRadius: 8,
+      paddingHorizontal: 9,
+      paddingVertical: 6,
+      borderWidth: 1,
+      borderColor: colors.surfaceBorder,
+    },
+    breakoutStripBtnText: { color: colors.text, fontSize: 11.5, fontWeight: "600" },
+    breakoutClosingBanner: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 8,
+      paddingHorizontal: 14,
+      paddingVertical: 8,
+      backgroundColor: colors.warningSurface,
+      borderBottomWidth: 1,
+      borderBottomColor: colors.surfaceBorder,
+    },
+    breakoutClosingText: { color: colors.warningText, fontSize: 12.5, fontWeight: "700", flex: 1 },
+    breakoutBroadcastBanner: {
+      flexDirection: "row",
+      alignItems: "flex-start",
+      gap: 8,
+      paddingHorizontal: 14,
+      paddingVertical: 9,
+      backgroundColor: colors.infoSurface,
+      borderBottomWidth: 1,
+      borderBottomColor: colors.infoBorder,
+    },
+    breakoutInviteBanner: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 8,
+      paddingHorizontal: 14,
+      paddingVertical: 9,
+      backgroundColor: colors.primarySurface,
+      borderBottomWidth: 1,
+      borderBottomColor: colors.infoBorder,
+    },
+    breakoutHelpBanner: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 8,
+      paddingHorizontal: 14,
+      paddingVertical: 9,
+      backgroundColor: colors.warningSurface,
+      borderBottomWidth: 1,
+      borderBottomColor: colors.surfaceBorder,
+    },
+    breakoutBannerAuthor: { color: colors.infoText, fontSize: 11.5, fontWeight: "700" },
+    breakoutBannerBody: { color: colors.text, fontSize: 12.5, marginTop: 1 },
+    breakoutInviteGoBtn: {
+      backgroundColor: colors.primary,
+      borderRadius: 8,
+      paddingHorizontal: 11,
+      paddingVertical: 6,
+    },
+    breakoutInviteGoText: { color: "#fff", fontSize: 12, fontWeight: "700" },
+    chatTabBar: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 8,
+      paddingHorizontal: 12,
+      paddingVertical: 8,
+      backgroundColor: colors.surface,
+      borderBottomWidth: 1,
+      borderBottomColor: colors.surfaceBorder,
+    },
+    chatTabBtn: {
+      flex: 1,
+      alignItems: "center",
+      justifyContent: "center",
+      paddingVertical: 8,
+      borderRadius: 10,
+      backgroundColor: colors.surfaceAlt,
+    },
+    chatTabBtnActive: {
+      backgroundColor: colors.primary,
+    },
+    chatTabText: { color: colors.textMuted, fontSize: 13, fontWeight: "600" },
+    chatTabTextActive: { color: "#fff", fontWeight: "700" },
+    roomChatBubble: {
+      alignSelf: "flex-start",
+      maxWidth: "84%",
+      backgroundColor: colors.incomingBubble,
+      borderRadius: 12,
+      borderWidth: 1,
+      borderColor: colors.surfaceBorder,
+      paddingHorizontal: 12,
+      paddingVertical: 8,
+      gap: 3,
+    },
+    roomChatBubbleOwn: {
+      alignSelf: "flex-end",
+      backgroundColor: colors.outgoingBubble,
+    },
+    roomChatSender: { color: colors.textMuted, fontSize: 11, fontWeight: "600" },
+    roomChatText: { color: colors.text, fontSize: 13.5, lineHeight: 18 },
+    roomChatInputBar: {
+      flexDirection: "row",
+      alignItems: "flex-end",
+      gap: 8,
+      padding: 10,
+      backgroundColor: colors.surface,
+      borderTopWidth: 1,
+      borderTopColor: colors.surfaceBorder,
+    },
+    roomChatInput: {
+      flex: 1,
+      backgroundColor: colors.bg,
+      color: colors.text,
+      borderRadius: 12,
+      borderWidth: 1,
+      borderColor: colors.surfaceBorder,
+      paddingHorizontal: 12,
+      paddingVertical: 8,
+      fontSize: 14,
+      maxHeight: 100,
+    },
+    roomChatSendBtn: {
+      width: 40,
+      height: 40,
+      borderRadius: 12,
+      backgroundColor: colors.primary,
+      alignItems: "center",
+      justifyContent: "center",
     },
   });

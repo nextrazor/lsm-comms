@@ -38,6 +38,7 @@ import type {
   ConversationTypingEventDTO,
   IncomingCallPayload,
   MeetingSummary,
+  MemberRole,
   PublicUser,
   UserPresenceDTO,
 } from "./types";
@@ -522,7 +523,7 @@ function AppContent() {
     });
     socket.on("disconnect", () => setSocketConnected(false));
 
-    socket.on("conversation:updated", () => {
+    const refreshConversationsDebounced = () => {
       if (convRefreshTimer) clearTimeout(convRefreshTimer);
       convRefreshTimer = setTimeout(() => {
         convRefreshTimer = null;
@@ -531,7 +532,10 @@ function AppContent() {
           .then((r) => setConversations(r.conversations))
           .catch(() => {});
       }, 200);
-    });
+    };
+
+    socket.on("conversation:updated", refreshConversationsDebounced);
+    socket.on("conversation:members_updated", refreshConversationsDebounced);
 
     socket.on("folders:updated", () => {
       void mobileApi
@@ -556,6 +560,25 @@ function AppContent() {
         ...prev,
         [payload.userId]: payload,
       }));
+    });
+
+    socket.on("user:profile_updated", (updatedUser: PublicUser) => {
+      if (!updatedUser?.id) return;
+      setUser((prev) => {
+        if (prev && prev.id === updatedUser.id) {
+          void saveStoredUser(updatedUser);
+          return updatedUser;
+        }
+        return prev;
+      });
+      setUsers((prev) => prev.map((u) => (u.id === updatedUser.id ? updatedUser : u)));
+      setConversations((prev) =>
+        prev.map((c) =>
+          c.type === "dm" && (c.peerUser?.id === updatedUser.id || c.peerUserId === updatedUser.id)
+            ? { ...c, title: updatedUser.displayName, peerUser: updatedUser }
+            : c,
+        ),
+      );
     });
 
     socket.on("conversation:typing", (payload: ConversationTypingEventDTO) => {
@@ -924,6 +947,18 @@ function AppContent() {
       setActiveMeetingConversation(null);
       setSelectedConversationId(found.id);
     } else {
+      const isMeetingModerator = Boolean(
+        meeting.isModerator ||
+          meeting.participants?.some(
+            (p) => p.userId === user?.id && p.role === "moderator",
+          ),
+      );
+      const resolvedMyRole: MemberRole =
+        meeting.isOrganizer || user?.role === "admin"
+          ? "owner"
+          : isMeetingModerator
+            ? "moderator"
+            : "member";
       const syntheticMeetingConv: ConversationSummaryDTO = {
         id: meeting.conversationId,
         type: "meeting",
@@ -933,8 +968,8 @@ function AppContent() {
         isPublic: false,
         isExternalAllowed: meeting.allowExternalGuests,
         hasExternalParticipants: false,
-        myRole: "member",
-        memberCount: 1,
+        myRole: resolvedMyRole,
+        memberCount: Math.max(1, meeting.participants?.length ?? 1),
         unreadCount: 0,
         isPinned: false,
         pinOrder: null,
@@ -1138,6 +1173,7 @@ function AppContent() {
                   )}
                   {activeTab === "contacts" && (
                     <ContactsScreen
+                      serverUrl={serverUrl}
                       users={users}
                       currentUserId={user.id}
                       presenceMap={presenceMap}
@@ -1173,6 +1209,13 @@ function AppContent() {
                       token={token}
                       user={user}
                       socketConnected={socketConnected}
+                      onUserUpdated={(updatedUser) => {
+                        setUser(updatedUser);
+                        void saveStoredUser(updatedUser);
+                        setUsers((prev) =>
+                          prev.map((u) => (u.id === updatedUser.id ? updatedUser : u)),
+                        );
+                      }}
                       onChangeServerUrl={handleChangeServerUrl}
                       onCheckForUpdates={() => runUpdateCheck(serverUrl, true)}
                       onLogout={() => void handleLogout()}
@@ -1279,6 +1322,7 @@ function AppContent() {
         )}
 
         <IncomingCallOverlay
+          serverUrl={serverUrl}
           call={incomingCall}
           onAccept={(c) => void handleAcceptIncoming(c)}
           onDecline={(c) => void handleDeclineIncoming(c)}

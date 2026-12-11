@@ -34,20 +34,24 @@ import {
   DEFAULT_CAMERA_STREAM_CONFIG,
   DEFAULT_NOISE_SUPPRESSION,
   DEFAULT_SCREEN_STREAM_CONFIG,
+  getVirtualBackgroundsByPack,
+  isMemeVirtualBackground,
   loadSavedMediaConfig,
   pickBrowserAudioOutput,
   playSpeakerTestTone,
   readImageFileAsDataUrl,
+  sanitizeBackgroundEffectForAudience,
   saveMediaConfig,
   useAudioLevel,
   useBackgroundEffectManager,
   useMediaDevicesList,
-  VIRTUAL_BACKGROUNDS,
+  VIRTUAL_BACKGROUND_PACK_META,
   type BackgroundEffectConfig,
   type NoiseSuppressionConfig,
   type NoiseSuppressionMode,
   type PreJoinMediaConfig,
   type VideoStreamConfig,
+  type VirtualBackgroundPack,
 } from "../lib/mediaStudio";
 import {
   buildAudioCaptureOptions,
@@ -65,6 +69,7 @@ export interface PreJoinScreenProps {
   meetingSlug: string;
   lobbyEnabled?: boolean;
   isGuest: boolean;
+  allowMemeBackgrounds?: boolean;
   initialDisplayName?: string;
   initialConfig?: PreJoinMediaConfig;
   error?: string | null;
@@ -143,6 +148,7 @@ export function PreJoinScreen({
   meetingSlug,
   lobbyEnabled = false,
   isGuest,
+  allowMemeBackgrounds,
   initialDisplayName = "",
   initialConfig,
   error,
@@ -150,8 +156,22 @@ export function PreJoinScreen({
   onBack,
   onJoin,
 }: PreJoinScreenProps) {
-  const [config, setConfig] = useState<PreJoinMediaConfig>(() =>
-    initialConfig ? { ...initialConfig } : loadSavedMediaConfig(),
+  const effectiveAllowMemeBackgrounds = allowMemeBackgrounds ?? !isGuest;
+  const [config, setConfig] = useState<PreJoinMediaConfig>(() => {
+    const base = initialConfig ? { ...initialConfig } : loadSavedMediaConfig();
+    return {
+      ...base,
+      backgroundEffect: sanitizeBackgroundEffectForAudience(
+        base.backgroundEffect,
+        effectiveAllowMemeBackgrounds,
+      ),
+    };
+  });
+  const [bgPack, setBgPack] = useState<VirtualBackgroundPack>(() =>
+    effectiveAllowMemeBackgrounds &&
+    isMemeVirtualBackground(config.backgroundEffect.presetId ?? config.backgroundEffect.imageUrl)
+      ? "meme"
+      : "serious",
   );
   const [displayName, setDisplayName] = useState(initialDisplayName);
   const [localError, setLocalError] = useState<string | null>(null);
@@ -882,9 +902,58 @@ export function PreJoinScreen({
                 />
               </div>
 
+              {/* Pack tabs: Serious (external + internal) / Meme (internal only) */}
+              <div className="flex items-center justify-between gap-2 pt-0.5">
+                {effectiveAllowMemeBackgrounds ? (
+                  <div
+                    role="tablist"
+                    aria-label="Пак виртуальных фонов"
+                    className="inline-flex rounded-lg border border-white/[0.08] bg-[#0e1621]/80 p-0.5"
+                  >
+                    {(["serious", "meme"] as const).map((packId) => {
+                      const active = bgPack === packId;
+                      const count = getVirtualBackgroundsByPack(packId).length;
+                      return (
+                        <button
+                          key={packId}
+                          type="button"
+                          role="tab"
+                          aria-selected={active}
+                          data-testid={`bg-pack-${packId}`}
+                          onClick={() => setBgPack(packId)}
+                          className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
+                            active
+                              ? "bg-[#3390ec] text-white shadow-sm"
+                              : "text-slate-300 hover:text-white"
+                          }`}
+                        >
+                          {VIRTUAL_BACKGROUND_PACK_META[packId].label} ({count})
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <span
+                    data-testid="bg-pack-external-only"
+                    className="text-[11px] font-medium text-slate-400"
+                  >
+                    {VIRTUAL_BACKGROUND_PACK_META.serious.label} ({getVirtualBackgroundsByPack("serious").length})
+                  </span>
+                )}
+                <span className="text-[10.5px] text-slate-400 hidden sm:inline">
+                  {
+                    VIRTUAL_BACKGROUND_PACK_META[
+                      effectiveAllowMemeBackgrounds ? bgPack : "serious"
+                    ].audienceLabel
+                  }
+                </span>
+              </div>
+
               {/* Preset thumbnails */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                {VIRTUAL_BACKGROUNDS.map((bg) => {
+              <div className="lsm-scroll grid grid-cols-2 sm:grid-cols-3 gap-2.5 max-h-[250px] overflow-y-auto pr-1">
+                {getVirtualBackgroundsByPack(
+                  effectiveAllowMemeBackgrounds ? bgPack : "serious",
+                ).map((bg) => {
                   const selected =
                     activeEffect.mode === "image" &&
                     (activeEffect.presetId === bg.id || activeEffect.imageUrl === bg.url);
@@ -910,6 +979,7 @@ export function PreJoinScreen({
                       <img
                         src={bg.url}
                         alt={bg.label}
+                        loading="lazy"
                         className="aspect-video w-full object-cover"
                       />
                       <div className="lsm-cinema-dark absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/75 to-transparent px-2 pt-6 pb-1.5">

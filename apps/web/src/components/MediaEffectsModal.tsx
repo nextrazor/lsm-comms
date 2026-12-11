@@ -5,6 +5,8 @@ import {
   AudioLines,
   Camera,
   Check,
+  ChevronDown,
+  Layers,
   Loader2,
   Mic,
   MicOff,
@@ -21,18 +23,21 @@ import {
   DEFAULT_CAMERA_STREAM_CONFIG,
   DEFAULT_NOISE_SUPPRESSION,
   DEFAULT_SCREEN_STREAM_CONFIG,
+  getVirtualBackgroundsByPack,
+  isMemeVirtualBackground,
   pickBrowserAudioOutput,
   playSpeakerTestTone,
   readImageFileAsDataUrl,
   saveMediaConfig,
   useAudioLevel,
   useMediaDevicesList,
-  VIRTUAL_BACKGROUNDS,
+  VIRTUAL_BACKGROUND_PACK_META,
   type BackgroundEffectConfig,
   type NoiseSuppressionConfig,
   type NoiseSuppressionMode,
   type PreJoinMediaConfig,
   type VideoStreamConfig,
+  type VirtualBackgroundPack,
 } from "../lib/mediaStudio";
 import { useModalA11y } from "../lib/useModalA11y";
 import { useLiveVideoStreamStats, type VideoStreamTarget } from "../lib/videoStreaming";
@@ -60,6 +65,12 @@ export interface MediaEffectsModalProps {
   lobbyEnabled?: boolean;
   lobbyBusy?: boolean;
   onToggleLobby?: () => void;
+  showBreakoutControl?: boolean;
+  breakoutRoomsEnabled?: boolean;
+  breakoutBusy?: boolean;
+  onToggleBreakoutRooms?: () => void;
+  onOpenBreakoutPanel?: () => void;
+  allowMemeBackgrounds?: boolean;
 }
 
 export function MediaEffectsModal({
@@ -84,12 +95,26 @@ export function MediaEffectsModal({
   lobbyEnabled = false,
   lobbyBusy = false,
   onToggleLobby,
+  showBreakoutControl = false,
+  breakoutRoomsEnabled = false,
+  breakoutBusy = false,
+  onToggleBreakoutRooms,
+  onOpenBreakoutPanel,
+  allowMemeBackgrounds = false,
 }: MediaEffectsModalProps) {
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [speakerTesting, setSpeakerTesting] = useState(false);
   const [speakerError, setSpeakerError] = useState<string | null>(null);
   const [customOutputLabel, setCustomOutputLabel] = useState<string | null>(null);
   const [streamTarget, setStreamTarget] = useState<VideoStreamTarget>("screen");
+  const [specialOpen, setSpecialOpen] = useState(() => Boolean(breakoutRoomsEnabled));
+  const wasOpenRef = useRef(open);
+  const [bgPack, setBgPack] = useState<VirtualBackgroundPack>(() =>
+    allowMemeBackgrounds &&
+    isMemeVirtualBackground(config.backgroundEffect.presetId ?? config.backgroundEffect.imageUrl)
+      ? "meme"
+      : "serious",
+  );
   const [customBgPreview, setCustomBgPreview] = useState<string | null>(() =>
     config.backgroundEffect.mode === "image" &&
     config.backgroundEffect.presetId === "custom" &&
@@ -117,9 +142,14 @@ export function MediaEffectsModal({
   useModalA11y({ open, onClose, containerRef: dialogRef });
 
   useEffect(() => {
+    const justOpened = open && !wasOpenRef.current;
+    wasOpenRef.current = open;
     if (!open) return;
+    if (justOpened) {
+      setSpecialOpen(Boolean(breakoutRoomsEnabled));
+    }
     void refreshDevices();
-  }, [open, refreshDevices]);
+  }, [open, breakoutRoomsEnabled, refreshDevices]);
 
   if (!open) return null;
 
@@ -224,7 +254,11 @@ export function MediaEffectsModal({
         ref={dialogRef}
         role="dialog"
         aria-modal="true"
-        aria-label={showLobbyControl ? "Настройки встречи и устройств" : "Эффекты фона и устройства"}
+        aria-label={
+          showLobbyControl || showBreakoutControl
+            ? "Настройки встречи и устройств"
+            : "Эффекты фона и устройства"
+        }
         className="lsm-scroll animate-lsm-pop w-full max-w-xl max-h-[90vh] overflow-y-auto rounded-2xl border border-white/10 bg-[#17212b] text-slate-100 shadow-2xl"
       >
         {/* Header */}
@@ -232,7 +266,9 @@ export function MediaEffectsModal({
           <div className="flex items-center gap-2.5">
             <SlidersHorizontal className="h-4 w-4 text-sky-400" />
             <h2 className="text-base font-semibold text-white">
-              {showLobbyControl ? "Настройки встречи и устройств" : "Эффекты фона и устройства"}
+              {showLobbyControl || showBreakoutControl
+                ? "Настройки встречи и устройств"
+                : "Эффекты фона и устройства"}
             </h2>
           </div>
           <button
@@ -276,6 +312,77 @@ export function MediaEffectsModal({
                   <span className="h-5 w-5 rounded-full bg-white shadow" />
                 </button>
               </div>
+            </div>
+          )}
+
+          {/* Special meeting capabilities (breakout rooms toggle, collapsed by default) */}
+          {showBreakoutControl && onToggleBreakoutRooms && (
+            <div className="rounded-xl border border-white/[0.08] bg-[#0e1621]/75 overflow-hidden">
+              <button
+                type="button"
+                data-testid="media-modal-special-settings-toggle"
+                aria-expanded={specialOpen}
+                onClick={() => setSpecialOpen((prev) => !prev)}
+                className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left hover:bg-white/[0.04] transition cursor-pointer"
+              >
+                <div className="flex items-center gap-2 text-sm font-medium text-slate-200">
+                  <Layers className="h-4 w-4 text-sky-400" />
+                  <span>Особые возможности встречи</span>
+                  {breakoutRoomsEnabled && (
+                    <span className="rounded-full border border-sky-500/35 bg-sky-500/15 px-2 py-0.5 text-[10px] font-semibold text-sky-300">
+                      Залы вкл
+                    </span>
+                  )}
+                </div>
+                <ChevronDown
+                  className={`h-4 w-4 shrink-0 text-slate-400 transition-transform ${
+                    specialOpen ? "rotate-180" : ""
+                  }`}
+                />
+              </button>
+
+              {specialOpen && (
+                <div className="border-t border-white/[0.06] px-4 py-3.5 space-y-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="space-y-0.5">
+                      <div className="text-sm font-medium text-slate-100">
+                        Сессионные залы (разбиение по комнатам)
+                      </div>
+                      <div className="text-xs text-slate-400">
+                        Позволяет делить участников на отдельные аудио/видео-комнаты
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={breakoutRoomsEnabled}
+                      data-testid="toggle-breakout-rooms-btn"
+                      disabled={breakoutBusy}
+                      onClick={onToggleBreakoutRooms}
+                      className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full p-0.5 transition-colors disabled:opacity-50 cursor-pointer ${
+                        breakoutRoomsEnabled ? "bg-sky-500 justify-end" : "bg-[#242f3d] justify-start"
+                      }`}
+                    >
+                      <span className="h-5 w-5 rounded-full bg-white shadow" />
+                    </button>
+                  </div>
+
+                  {breakoutRoomsEnabled && onOpenBreakoutPanel && (
+                    <button
+                      type="button"
+                      data-testid="media-modal-open-breakouts-btn"
+                      onClick={() => {
+                        onClose();
+                        onOpenBreakoutPanel();
+                      }}
+                      className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-sky-500/35 bg-sky-500/15 px-3 py-2 text-xs font-medium text-sky-200 hover:bg-sky-500/25 transition cursor-pointer"
+                    >
+                      <Layers className="h-3.5 w-3.5" />
+                      Открыть управление залами
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           )}
           {/* Background effects section */}
@@ -373,8 +480,54 @@ export function MediaEffectsModal({
               />
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-              {VIRTUAL_BACKGROUNDS.map((bg) => {
+            {/* Pack switcher */}
+            <div className="flex items-center justify-between gap-2 pt-0.5">
+              {allowMemeBackgrounds ? (
+                <div
+                  role="tablist"
+                  aria-label="Пак виртуальных фонов"
+                  className="inline-flex rounded-lg border border-white/10 bg-[#0e1621]/80 p-0.5"
+                >
+                  {(["serious", "meme"] as const).map((packId) => {
+                    const active = bgPack === packId;
+                    const count = getVirtualBackgroundsByPack(packId).length;
+                    return (
+                      <button
+                        key={packId}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        data-testid={`modal-bg-pack-${packId}`}
+                        onClick={() => setBgPack(packId)}
+                        className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
+                          active
+                            ? "bg-[#3390ec] text-white shadow-sm"
+                            : "text-slate-300 hover:text-white"
+                        }`}
+                      >
+                        {VIRTUAL_BACKGROUND_PACK_META[packId].label} ({count})
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <span
+                  data-testid="modal-bg-pack-external-only"
+                  className="text-[11px] font-medium text-slate-400"
+                >
+                  {VIRTUAL_BACKGROUND_PACK_META.serious.label} ({getVirtualBackgroundsByPack("serious").length})
+                </span>
+              )}
+              <span className="text-[10.5px] text-slate-400 hidden sm:inline">
+                {
+                  VIRTUAL_BACKGROUND_PACK_META[allowMemeBackgrounds ? bgPack : "serious"]
+                    .audienceLabel
+                }
+              </span>
+            </div>
+
+            <div className="lsm-scroll grid grid-cols-2 sm:grid-cols-3 gap-2.5 max-h-[250px] overflow-y-auto pr-1">
+              {getVirtualBackgroundsByPack(allowMemeBackgrounds ? bgPack : "serious").map((bg) => {
                 const selected =
                   activeEffect.mode === "image" &&
                   (activeEffect.presetId === bg.id || activeEffect.imageUrl === bg.url);
@@ -400,9 +553,10 @@ export function MediaEffectsModal({
                     <img
                       src={bg.url}
                       alt={bg.label}
+                      loading="lazy"
                       className="aspect-video w-full object-cover"
                     />
-                    <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 via-black/40 to-transparent px-2 py-1">
+                    <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/45 to-transparent px-2 py-1">
                       <span className="block truncate text-[11px] font-medium text-slate-100">
                         {bg.label}
                       </span>

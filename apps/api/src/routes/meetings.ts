@@ -25,6 +25,7 @@ import {
   transcriptExportFormatSchema,
   updateMeetingActionItemSchema,
   updateMeetingOccurrenceSchema,
+  updateMeetingParticipantRoleSchema,
   updateMeetingRsvpSchema,
   updateMeetingSchema,
   updateRecordingLayoutSchema,
@@ -90,6 +91,7 @@ import {
 import { recordAuditLog } from "../services/audit.js";
 import { generateAiMeetingDraft } from "../services/ai-meeting-draft.js";
 import { getCalendarAvailability } from "../services/availability.js";
+import { cleanupBreakoutsForEndedMeeting } from "../services/breakout-rooms.js";
 import { checkRecordingQuota } from "../services/quotas.js";
 import {
   deleteMeetingFromExchangeForAllLinks,
@@ -108,14 +110,23 @@ import {
 } from "../services/auth.js";
 import {
   createLivekitParticipantToken,
+  listLivekitParticipants,
   muteAllLivekitAudio,
   muteLivekitParticipantAudio,
+  muteLivekitParticipantVideo,
   removeLivekitParticipant,
   startMeetingRecording,
   stopMeetingRecording,
   updateMeetingRecordingLayout,
 } from "../services/livekit.js";
-import { resolveSpeakerTierForMeeting } from "../services/meeting-security.js";
+import {
+  extractUserIdFromIdentity,
+  getCallModerationRights,
+  getOrganizerIdentitiesForMeeting,
+  isModeratorTarget,
+  isProtectedMeetingTarget,
+  resolveSpeakerTierForMeeting,
+} from "../services/meeting-security.js";
 import { stopAndFinalizeRecording } from "../services/recording-control.js";
 import { streamS3ToFastifyReply } from "../services/s3.js";
 import { requireUser } from "./auth.js";
@@ -558,10 +569,15 @@ export async function buildMeetingSummariesBatch(
       organizerFromParticipants?.displayName ??
       (row.createdById ? (userById.get(row.createdById)?.displayName ?? null) : null);
 
-    const isOrganizer = Boolean(
-      viewer && (viewer.role === "admin" || (row.createdById && row.createdById === viewer.sub)),
-    );
     const myParticipantRow = viewer ? participants.find((p) => p.userId === viewer.sub) : undefined;
+    const isOrganizer = Boolean(
+      viewer &&
+        (viewer.role === "admin" ||
+          (row.createdById && row.createdById === viewer.sub) ||
+          myParticipantRow?.role === "organizer"),
+    );
+    const isModerator = Boolean(viewer && !isOrganizer && myParticipantRow?.role === "moderator");
+    const canModerate = isOrganizer || isModerator;
     const isParticipant = Boolean(
       viewer &&
         ((row.createdById && row.createdById === viewer.sub) ||
@@ -601,6 +617,7 @@ export async function buildMeetingSummariesBatch(
       recurrence: row.recurrence ?? null,
       allowExternalGuests: row.allowExternalGuests,
       lobbyEnabled: row.lobbyEnabled,
+      breakoutRoomsEnabled: row.breakoutRoomsEnabled,
       recordingMode: row.recordingMode,
       recordingLayout: row.recordingLayout === "speaker" ? "speaker" : "smart",
       recordingAccess: row.recordingAccess,
@@ -617,6 +634,8 @@ export async function buildMeetingSummariesBatch(
       createdById: row.createdById,
       createdAt: row.createdAt.toISOString(),
       isOrganizer,
+      isModerator,
+      canModerate,
       isParticipant,
       myRsvpStatus: myParticipantRow?.rsvpStatus ?? null,
       canAccessRecordings,
@@ -632,6 +651,38 @@ export async function buildMeetingSummariesBatch(
       activeAgentSession: activeAgent,
     };
   });
+}
+
+/**
+ * Fetches and serializes meeting/call participants ordered by addition timestamp.
+ */
+export async function listMeetingParticipantsDto(
+  callSessionId: string,
+): Promise<MeetingParticipantDTO[]> {
+  const rows = await db
+    .select({
+      userId: meetingParticipants.userId,
+      role: meetingParticipants.role,
+      rsvpStatus: meetingParticipants.rsvpStatus,
+      displayName: users.displayName,
+      email: users.email,
+      avatarUrl: users.avatarUrl,
+      tags: users.tags,
+    })
+    .from(meetingParticipants)
+    .innerJoin(users, eq(meetingParticipants.userId, users.id))
+    .where(eq(meetingParticipants.callSessionId, callSessionId))
+    .orderBy(asc(meetingParticipants.addedAt));
+
+  return rows.map((p) => ({
+    userId: p.userId,
+    displayName: p.displayName,
+    email: p.email,
+    avatarUrl: p.avatarUrl,
+    role: p.role,
+    rsvpStatus: p.rsvpStatus,
+    tags: Array.isArray(p.tags) ? p.tags : [],
+  }));
 }
 
 export async function buildMeetingSummary(
@@ -1557,16 +1608,18 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
     const allowExternalGuests = data.allowExternalGuests;
     const lobbyEnabled = allowExternalGuests ? data.lobbyEnabled : false;
 
-    const [validParticipantIds, validRecAccessIds, validTransAccessIds, splitExt] =
+    const [validParticipantIds, validModeratorIds, validRecAccessIds, validTransAccessIds, splitExt] =
       await Promise.all([
         resolveValidEmployeeIds(data.participantIds),
+        resolveValidEmployeeIds(data.moderatorUserIds),
         resolveValidEmployeeIds(data.recordingAccessUserIds),
         resolveValidEmployeeIds(data.transcriptAccessUserIds),
         splitExternalAttendeeEmails(data.externalAttendeeEmails, auth.sub),
       ]);
 
+    const moderatorSet = new Set(validModeratorIds.filter((uid) => uid !== auth.sub));
     const invitedIds = Array.from(
-      new Set([...validParticipantIds, ...splitExt.matchedUserIds]),
+      new Set([...validParticipantIds, ...validModeratorIds, ...splitExt.matchedUserIds]),
     ).filter((uid) => uid !== auth.sub);
     const externalAttendeeEmails = splitExt.externalEmails;
     const recordingAccessUserIds =
@@ -1614,6 +1667,7 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
         recurrence,
         allowExternalGuests,
         lobbyEnabled,
+        breakoutRoomsEnabled: data.breakoutRoomsEnabled,
         recordingMode: data.recordingMode,
         recordingLayout: data.recordingLayout,
         recordingAccess: data.recordingAccess,
@@ -1635,7 +1689,7 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
       ...invitedIds.map((uid) => ({
         callSessionId: meeting!.id,
         userId: uid,
-        role: "participant" as const,
+        role: moderatorSet.has(uid) ? ("moderator" as const) : ("participant" as const),
         rsvpStatus: "pending" as const,
       })),
     ];
@@ -1691,13 +1745,28 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
     if (!meeting) {
       return reply.code(404).send({ error: "Встреча не найдена" });
     }
-    if (!isMeetingHostOrAdmin(auth, meeting)) {
+
+    const data = parsed.data;
+    const modifiesOnlyModeratorControls =
+      (data.breakoutRoomsEnabled !== undefined || data.lobbyEnabled !== undefined) &&
+      Object.entries(data).every(
+        ([key, value]) =>
+          value === undefined || key === "breakoutRoomsEnabled" || key === "lobbyEnabled",
+      );
+
+    if (modifiesOnlyModeratorControls) {
+      const rights = await getCallModerationRights(auth, meeting);
+      if (!rights.canModerate) {
+        return reply.code(403).send({
+          error: "Действие доступно только организатору, модератору или администратору",
+        });
+      }
+    } else if (!isMeetingHostOrAdmin(auth, meeting)) {
       return reply
         .code(403)
         .send({ error: "Действие доступно только организатору встречи или администратору" });
     }
 
-    const data = parsed.data;
     const updates: Partial<typeof callSessions.$inferInsert> = {};
     const convUpdates: Partial<typeof conversations.$inferInsert> = {};
 
@@ -1746,6 +1815,9 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
           ? data.allowExternalGuests
           : meeting.allowExternalGuests;
       updates.lobbyEnabled = effectiveExternal ? data.lobbyEnabled : false;
+    }
+    if (data.breakoutRoomsEnabled !== undefined) {
+      updates.breakoutRoomsEnabled = data.breakoutRoomsEnabled;
     }
     if (data.recordingMode !== undefined) {
       updates.recordingMode = data.recordingMode;
@@ -1825,12 +1897,29 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
     let participantsChanged = externalEmailsChanged;
     let finalParticipantIds = new Set<string>(existingParticipants.map((p) => p.userId));
 
-    if (data.participantIds !== undefined || extraMatchedParticipantIds.length > 0) {
+    if (
+      data.participantIds !== undefined ||
+      extraMatchedParticipantIds.length > 0 ||
+      data.moderatorUserIds !== undefined
+    ) {
+      const validModeratorIds =
+        data.moderatorUserIds !== undefined
+          ? await resolveValidEmployeeIds(data.moderatorUserIds)
+          : null;
+      const existingModeratorIds = existingParticipants
+        .filter((p) => p.role === "moderator")
+        .map((p) => p.userId);
+      const desiredModeratorSet = new Set(
+        (validModeratorIds ?? existingModeratorIds).filter((uid) => uid !== meeting.createdById),
+      );
+
       const baseIds =
         data.participantIds !== undefined
           ? await resolveValidEmployeeIds(data.participantIds)
           : existingParticipants.filter((p) => p.role !== "organizer").map((p) => p.userId);
-      const validIds = Array.from(new Set([...baseIds, ...extraMatchedParticipantIds]));
+      const validIds = Array.from(
+        new Set([...baseIds, ...extraMatchedParticipantIds, ...(validModeratorIds ?? [])]),
+      );
       const organizerId = meeting.createdById;
       const desiredNonOrganizers = new Set(validIds.filter((uid) => uid !== organizerId));
       const existingByUserId = new Map(existingParticipants.map((p) => [p.userId, p]));
@@ -1873,7 +1962,9 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
             toAdd.map((uid) => ({
               callSessionId: meeting.id,
               userId: uid,
-              role: "participant" as const,
+              role: desiredModeratorSet.has(uid)
+                ? ("moderator" as const)
+                : ("participant" as const),
               rsvpStatus: "pending" as const,
             })),
           )
@@ -1893,6 +1984,25 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
         for (const uid of toAdd) {
           affectedUserIds.add(uid);
           finalParticipantIds.add(uid);
+        }
+      }
+
+      if (data.moderatorUserIds !== undefined) {
+        for (const existing of existingParticipants) {
+          if (existing.role === "organizer" || !desiredNonOrganizers.has(existing.userId)) {
+            continue;
+          }
+          const nextRole = desiredModeratorSet.has(existing.userId)
+            ? ("moderator" as const)
+            : ("participant" as const);
+          if (existing.role !== nextRole) {
+            await db
+              .update(meetingParticipants)
+              .set({ role: nextRole })
+              .where(eq(meetingParticipants.id, existing.id));
+            participantsChanged = true;
+            affectedUserIds.add(existing.userId);
+          }
         }
       }
     }
@@ -1949,16 +2059,28 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
     }
 
     emitMeetingEventToUsers(affectedUserIds, "meeting:updated", meeting.id);
+    if (participantsChanged) {
+      const updatedParticipants = await listMeetingParticipantsDto(meeting.id);
+      getSocketServer()
+        ?.to(`meeting:${meeting.id}`)
+        .to(`conversation:${meeting.conversationId}`)
+        .emit("meeting:participants_updated", {
+          meetingId: meeting.id,
+          participants: updatedParticipants,
+        });
+    }
     if (
       meeting.title !== updatedMeeting.title ||
       meeting.lobbyEnabled !== updatedMeeting.lobbyEnabled ||
-      meeting.allowExternalGuests !== updatedMeeting.allowExternalGuests
+      meeting.allowExternalGuests !== updatedMeeting.allowExternalGuests ||
+      meeting.breakoutRoomsEnabled !== updatedMeeting.breakoutRoomsEnabled
     ) {
       getSocketServer()?.to(`conversation:${meeting.conversationId}`).emit("meeting:room_updated", {
         meetingId: meeting.id,
         title: updatedMeeting.title,
         lobbyEnabled: updatedMeeting.lobbyEnabled,
         allowExternalGuests: updatedMeeting.allowExternalGuests,
+        breakoutRoomsEnabled: updatedMeeting.breakoutRoomsEnabled,
         status: updatedMeeting.status,
       });
     }
@@ -2361,6 +2483,8 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
         await stopMeetingRecording(rec.egressId).catch(() => {});
       }
 
+      await cleanupBreakoutsForEndedMeeting(meeting.id);
+
       const activeAgentRows = await db
         .select({ session: aiAgentSessions, agent: aiAgents })
         .from(aiAgentSessions)
@@ -2564,12 +2688,19 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
     ]);
     emitMeetingEventToUsers([auth.sub], "meeting:updated", meeting.id);
 
+    const [userAvatarRow] = await db
+      .select({ avatarUrl: users.avatarUrl })
+      .from(users)
+      .where(eq(users.id, auth.sub))
+      .limit(1);
+
     const identity = `user:${auth.sub}`;
     const lkToken = await createLivekitParticipantToken({
       roomName: meeting.livekitRoomName,
       identity,
       name: auth.displayName,
       isExternal: false,
+      avatarUrl: userAvatarRow?.avatarUrl ?? null,
     });
 
     const summary = await buildMeetingSummary(meeting, auth);
@@ -3110,14 +3241,143 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
     });
   });
 
-  // Модерация встречи (выключить микрофон всем / участнику, удалить участника)
+  // Назначение или снятие роли модератора во встрече или прямом/групповом звонке
+  app.patch<{ Params: { id: string; userId: string } }>(
+    "/api/v1/meetings/:id/participants/:userId/role",
+    async (request, reply) => {
+      const auth = await requireEmployee(request, reply);
+      if (!auth) return;
+      if (!isValidUuid(request.params.id) || !isValidUuid(request.params.userId)) {
+        return reply.code(404).send({ error: "Созвон или участник не найдены" });
+      }
+
+      const [session] = await db
+        .select()
+        .from(callSessions)
+        .where(eq(callSessions.id, request.params.id))
+        .limit(1);
+
+      if (!session) {
+        return reply.code(404).send({ error: "Встреча или звонок не найдены" });
+      }
+
+      const rights = await getCallModerationRights(auth, session);
+      if (!rights.canAssignModerators) {
+        return reply.code(403).send({
+          error: "Назначать модераторов может только организатор или администратор",
+        });
+      }
+
+      const parsed = updateMeetingParticipantRoleSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.code(400).send({ error: "Validation error", details: parsed.error.flatten() });
+      }
+
+      const [targetUser] = await db
+        .select({ id: users.id, role: users.role, displayName: users.displayName })
+        .from(users)
+        .where(eq(users.id, request.params.userId))
+        .limit(1);
+
+      if (!targetUser) {
+        return reply.code(404).send({ error: "Пользователь не найден" });
+      }
+      if (targetUser.role === "guest" || targetUser.role === "ai_agent") {
+        return reply.code(403).send({
+          error: "Роль модератора доступна только для сотрудников",
+        });
+      }
+      if (session.createdById === targetUser.id) {
+        return reply.code(403).send({
+          error: "Нельзя изменить роль создателя созвона",
+        });
+      }
+
+      const [existingParticipant] = await db
+        .select({ id: meetingParticipants.id, role: meetingParticipants.role })
+        .from(meetingParticipants)
+        .where(
+          and(
+            eq(meetingParticipants.callSessionId, session.id),
+            eq(meetingParticipants.userId, targetUser.id),
+          ),
+        )
+        .limit(1);
+
+      if (existingParticipant?.role === "organizer") {
+        return reply.code(403).send({
+          error: "Нельзя изменить роль организатора",
+        });
+      }
+
+      await db
+        .insert(meetingParticipants)
+        .values({
+          callSessionId: session.id,
+          userId: targetUser.id,
+          role: parsed.data.role,
+          rsvpStatus: "accepted",
+        })
+        .onConflictDoUpdate({
+          target: [meetingParticipants.callSessionId, meetingParticipants.userId],
+          set: { role: parsed.data.role },
+        });
+
+      const participants = await listMeetingParticipantsDto(session.id);
+
+      const io = getSocketServer();
+      if (io) {
+        io.to(`meeting:${session.id}`)
+          .to(`conversation:${session.conversationId}`)
+          .emit("meeting:participants_updated", {
+            meetingId: session.id,
+            participants,
+          });
+        io.to(`meeting:${session.id}`)
+          .to(`conversation:${session.conversationId}`)
+          .emit("meeting:moderated", {
+            meetingId: session.id,
+            action: "role_changed",
+            actorName: auth.displayName,
+            targetIdentity: `user:${targetUser.id}`,
+            targetUserId: targetUser.id,
+            newRole: parsed.data.role,
+          });
+      }
+
+      const notifyIds = new Set<string>(participants.map((p) => p.userId));
+      if (session.createdById) notifyIds.add(session.createdById);
+      notifyIds.add(auth.sub);
+      emitMeetingEventToUsers(notifyIds, "meeting:updated", session.id);
+
+      void recordAuditLog({
+        actorId: auth.sub,
+        actorName: auth.displayName,
+        actorRole: auth.role,
+        action: "meeting.participant_role_changed",
+        targetType: session.kind === "meeting" ? "meeting" : "call",
+        targetId: session.id,
+        summary: `Роль участника ${targetUser.displayName} изменена на «${parsed.data.role}»`,
+        metadata: {
+          targetUserId: targetUser.id,
+          role: parsed.data.role,
+          kind: session.kind,
+        },
+        ipAddress: request.ip,
+      });
+
+      return reply.send({ ok: true, participants });
+    },
+  );
+
+  // Модерация встречи или звонка (выключить микрофон/камеру всем или участнику, удалить участника)
   app.post<{ Params: { id: string } }>(
     "/api/v1/meetings/:id/moderate",
     async (request, reply) => {
       const auth = await requireEmployee(request, reply);
       if (!auth) return;
       if (!isValidUuid(request.params.id)) {
-        return reply.code(404).send({ error: "Встреча не найдена" });
+        return reply.code(404).send({ error: "Встреча или звонок не найдены" });
       }
 
       const parsed = moderateMeetingSchema.safeParse(request.body);
@@ -3125,34 +3385,119 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
         return reply.code(400).send({ error: "Validation error", details: parsed.error.flatten() });
       }
 
-      const [meeting] = await db
+      const [session] = await db
         .select()
         .from(callSessions)
-        .where(and(eq(callSessions.id, request.params.id), eq(callSessions.kind, "meeting")))
+        .where(eq(callSessions.id, request.params.id))
         .limit(1);
 
-      if (!meeting) {
-        return reply.code(404).send({ error: "Встреча не найдена" });
+      if (!session) {
+        return reply.code(404).send({ error: "Встреча или звонок не найдены" });
       }
-      if (!isMeetingHostOrAdmin(auth, meeting)) {
-        return reply.code(403).send({ error: "Модерация доступна только организатору встречи" });
+
+      const rights = await getCallModerationRights(auth, session);
+      if (!rights.canModerate) {
+        return reply.code(403).send({
+          error: "Модерация доступна только организатору или модератору",
+        });
       }
 
       if (parsed.data.action === "mute_all") {
-        const mutedCount = await muteAllLivekitAudio(meeting.livekitRoomName, `user:${auth.sub}`);
+        const roomParticipants = await listLivekitParticipants(session.livekitRoomName);
+        const organizerIdentities = await getOrganizerIdentitiesForMeeting(
+          session,
+          roomParticipants.map((p) => p.identity),
+        );
+        const excludeIdentities = Array.from(new Set([...organizerIdentities, `user:${auth.sub}`]));
+        const mutedCount = await muteAllLivekitAudio(session.livekitRoomName, excludeIdentities);
+
+        getSocketServer()?.to(`meeting:${session.id}`).emit("meeting:moderated", {
+          meetingId: session.id,
+          action: "mute_all",
+          actorName: auth.displayName,
+        });
+
+        void recordAuditLog({
+          actorId: auth.sub,
+          actorName: auth.displayName,
+          actorRole: auth.role,
+          action: "meeting.moderate.mute_all",
+          targetType: session.kind === "meeting" ? "meeting" : "call",
+          targetId: session.id,
+          summary: `Выключен звук всем участникам в «${session.title}» (${mutedCount})`,
+          metadata: { mutedCount, kind: session.kind },
+          ipAddress: request.ip,
+        });
+
         return reply.send({ ok: true, mutedCount });
       }
 
-      if (!parsed.data.identity) {
+      const targetIdentity = parsed.data.identity?.trim();
+      if (!targetIdentity) {
         return reply.code(400).send({ error: "Не указан identity участника" });
       }
 
       if (parsed.data.action === "mute_participant") {
-        await muteLivekitParticipantAudio(meeting.livekitRoomName, parsed.data.identity);
-        return reply.send({ ok: true });
+        if (!rights.isOrganizer) {
+          const protection = await isProtectedMeetingTarget(session, targetIdentity);
+          if (protection.isProtected) {
+            return reply.code(403).send({
+              error: "Нельзя отключить микрофон организатору, администратору или ИИ-агенту",
+            });
+          }
+        }
+        await muteLivekitParticipantAudio(session.livekitRoomName, targetIdentity);
+      } else if (parsed.data.action === "mute_video") {
+        if (!rights.isOrganizer) {
+          const protection = await isProtectedMeetingTarget(session, targetIdentity);
+          if (protection.isProtected) {
+            return reply.code(403).send({
+              error: "Нельзя отключить видео организатору, администратору или ИИ-агенту",
+            });
+          }
+        }
+        await muteLivekitParticipantVideo(session.livekitRoomName, targetIdentity);
+      } else if (parsed.data.action === "kick_participant") {
+        const protection = await isProtectedMeetingTarget(session, targetIdentity);
+        if (protection.isProtected) {
+          return reply.code(403).send({
+            error: "Нельзя удалить из комнаты организатора, администратора или ИИ-агента",
+          });
+        }
+        if (!rights.isOrganizer) {
+          const targetIsMod = await isModeratorTarget(session.id, targetIdentity, {
+            conversationId: session.conversationId,
+            kind: session.kind,
+          });
+          if (targetIsMod) {
+            return reply.code(403).send({
+              error: "Модератор не может удалить другого модератора",
+            });
+          }
+        }
+        await removeLivekitParticipant(session.livekitRoomName, targetIdentity);
       }
 
-      await removeLivekitParticipant(meeting.livekitRoomName, parsed.data.identity);
+      getSocketServer()?.to(`meeting:${session.id}`).emit("meeting:moderated", {
+        meetingId: session.id,
+        action: parsed.data.action,
+        actorName: auth.displayName,
+        targetIdentity,
+        targetUserId: extractUserIdFromIdentity(targetIdentity),
+      });
+
+      void recordAuditLog({
+        actorId: auth.sub,
+        actorName: auth.displayName,
+        actorRole: auth.role,
+        action: `meeting.moderate.${parsed.data.action}`,
+        targetType: session.kind === "meeting" ? "meeting" : "call",
+        targetId: session.id,
+        summary: `Модерация (${parsed.data.action}) участника ${targetIdentity} в «${session.title}»`,
+        metadata: { targetIdentity, action: parsed.data.action, kind: session.kind },
+        ipAddress: request.ip,
+      });
+
       return reply.send({ ok: true });
     },
   );
@@ -3478,6 +3823,7 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
         name: agent.displayName,
         isExternal: false,
         isAiAgent: true,
+        avatarUrl: agent.avatarUrl ?? null,
         canSubscribe: agent.capabilities.includes("voice_listen"),
         canPublish,
       });
@@ -3735,6 +4081,17 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
         stoppedAt: endedAt,
       });
     }
+
+    await cleanupBreakoutsForEndedMeeting(meeting.id);
+
+    getSocketServer()?.to(`conversation:${meeting.conversationId}`).emit("meeting:room_updated", {
+      meetingId: meeting.id,
+      title: meeting.title,
+      lobbyEnabled: meeting.lobbyEnabled,
+      allowExternalGuests: meeting.allowExternalGuests,
+      breakoutRoomsEnabled: meeting.breakoutRoomsEnabled,
+      status: "ended",
+    });
 
     const webhooksDispatched = await dispatchCallEndedWebhooks(
       updatedMeeting ?? meeting,

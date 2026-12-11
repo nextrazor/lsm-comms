@@ -25,6 +25,7 @@ import {
   Send,
   Sticker,
   Trash2,
+  Type,
   X,
 } from "lucide-react";
 import type {
@@ -36,6 +37,7 @@ import type {
 import { loadChatDraft, saveChatDraft } from "../../lib/chatDrafts";
 import { acquireSharedSocket } from "../../lib/sharedSocket";
 import { EmojiStickerGifPicker } from "../EmojiStickerGifPicker";
+import { SelectionFormatBar, useRichTextareaFormatting } from "./TextFormattingMenu";
 import { formatMessagePreview } from "./chatUtils";
 
 export interface MessageComposerHandle {
@@ -46,10 +48,13 @@ export interface MessageComposerHandle {
 
 export interface MessageComposerProps {
   conversationId: string;
+  draftKey?: string;
   token: string;
   isEmployee: boolean;
   canPost: boolean;
   readOnlyReason?: string;
+  allowPolls?: boolean;
+  allowSchedule?: boolean;
   members?: ConversationMemberDTO[];
   replyTo: ReplyPreviewDTO | null;
   editingMessage: ChatMessageDTO | null;
@@ -123,10 +128,13 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
   function MessageComposer(
     {
       conversationId,
+      draftKey,
       token,
       isEmployee,
       canPost,
       readOnlyReason,
+      allowPolls = true,
+      allowSchedule = true,
       members,
       replyTo,
       editingMessage,
@@ -152,22 +160,23 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
     },
     ref,
   ) {
-    const conversationIdRef = useRef(conversationId);
-    conversationIdRef.current = conversationId;
-    const [draftState, setDraftState] = useState<{ conversationId: string; text: string }>(() => ({
-      conversationId,
-      text: loadChatDraft(conversationId).text,
+    const effectiveDraftKey = draftKey ?? conversationId;
+    const effectiveDraftKeyRef = useRef(effectiveDraftKey);
+    effectiveDraftKeyRef.current = effectiveDraftKey;
+    const [draftState, setDraftState] = useState<{ draftKey: string; text: string }>(() => ({
+      draftKey: effectiveDraftKey,
+      text: loadChatDraft(effectiveDraftKey).text,
     }));
     const text =
-      draftState.conversationId === conversationId
+      draftState.draftKey === effectiveDraftKey
         ? draftState.text
         : editingMessage
           ? editingMessage.content
-          : loadChatDraft(conversationId).text;
+          : loadChatDraft(effectiveDraftKey).text;
     const setText = useCallback((nextText: string) => {
-      setDraftState({ conversationId: conversationIdRef.current, text: nextText });
+      setDraftState({ draftKey: effectiveDraftKeyRef.current, text: nextText });
     }, []);
-    const [cursorPos, setCursorPos] = useState(() => loadChatDraft(conversationId).text.length);
+    const [cursorPos, setCursorPos] = useState(() => loadChatDraft(effectiveDraftKey).text.length);
     const [mentionIndex, setMentionIndex] = useState(0);
     const [dismissedMentionKey, setDismissedMentionKey] = useState<string | null>(null);
     const [mediaPickerOpen, setMediaPickerOpen] = useState(false);
@@ -196,7 +205,7 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
     const typingIdleTimerRef = useRef<number | null>(null);
     const lastTypingStartAtRef = useRef(0);
     const isTypingActiveRef = useRef(false);
-    const prevConversationIdRef = useRef(conversationId);
+    const prevDraftKeyRef = useRef(effectiveDraftKey);
     const prevEditingIdRef = useRef<string | null>(null);
     const textRef = useRef(text);
     textRef.current = text;
@@ -245,26 +254,26 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
         clearAfterSend: () => {
           setText("");
           setCursorPos(0);
-          saveChatDraft(conversationId, { text: "", replyTo: null });
+          saveChatDraft(effectiveDraftKeyRef.current, { text: "", replyTo: null });
           emitTypingStop();
         },
         getText: () => textRef.current,
       }),
-      [conversationId, emitTypingStop, setText],
+      [emitTypingStop, setText],
     );
 
-    // Load draft on conversation change
+    // Load draft on conversation / thread change
     useEffect(() => {
-      if (prevConversationIdRef.current !== conversationId) {
-        prevConversationIdRef.current = conversationId;
-        const draft = loadChatDraft(conversationId);
+      if (prevDraftKeyRef.current !== effectiveDraftKey) {
+        prevDraftKeyRef.current = effectiveDraftKey;
+        const draft = loadChatDraft(effectiveDraftKey);
         setText(draft.text);
         setCursorPos(draft.text.length);
         setMediaPickerOpen(false);
         setDismissedMentionKey(null);
         setMentionIndex(0);
       }
-    }, [conversationId, setText]);
+    }, [effectiveDraftKey, setText]);
 
     // Sync editingMessage <-> textarea
     useEffect(() => {
@@ -285,19 +294,19 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
           }
         });
       } else {
-        const draft = loadChatDraft(conversationId);
+        const draft = loadChatDraft(effectiveDraftKey);
         setText(draft.text);
         setCursorPos(draft.text.length);
       }
-    }, [editingMessage, conversationId, setText]);
+    }, [editingMessage, effectiveDraftKey, setText]);
 
     // Persist draft (when not editing) + auto-resize textarea
     useEffect(() => {
-      if (draftState.conversationId !== conversationId) {
+      if (draftState.draftKey !== effectiveDraftKey) {
         return;
       }
       if (!editingMessage) {
-        saveChatDraft(conversationId, { text: draftState.text, replyTo });
+        saveChatDraft(effectiveDraftKey, { text: draftState.text, replyTo });
       }
       const ta = textInputRef.current;
       if (ta) {
@@ -310,7 +319,7 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
           }
         }
       }
-    }, [conversationId, draftState, replyTo, editingMessage]);
+    }, [effectiveDraftKey, draftState, replyTo, editingMessage]);
 
     useEffect(() => {
       if (!canPost) {
@@ -469,8 +478,34 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
       setMentionIndex(0);
     }, [activeMentionMatch?.key]);
 
+    const {
+      hasSelection,
+      isMenuOpen: formatMenuOpen,
+      syncSelectionFromTextarea,
+      handleTextareaContextMenu,
+      handleFormattingKeyDown,
+      openMenuNearButton,
+      applyFormatAction,
+      formattingOverlays,
+    } = useRichTextareaFormatting({
+      textareaRef: textInputRef,
+      value: text,
+      enabled: canPost && !isRecordingVoice && !uploading && !sending,
+      onApplyText: (result) => {
+        setText(result.text);
+        setCursorPos(result.selectionEnd);
+        if (dismissedMentionKey) {
+          setDismissedMentionKey(null);
+        }
+        if (!editingMessage && result.text.trim().length > 0) {
+          emitTypingStart();
+        }
+      },
+    });
+
     function updateCursorFromTarget(ta: HTMLTextAreaElement) {
       setCursorPos(ta.selectionStart ?? ta.value.length);
+      syncSelectionFromTextarea(ta);
     }
 
     function handleSelectMention(insertName: string) {
@@ -520,31 +555,6 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
       });
     }
 
-    function applyInlineMarkdownFormat(delimiter: string) {
-      const ta = textInputRef.current;
-      const start = ta?.selectionStart ?? cursorPos ?? text.length;
-      const end = ta?.selectionEnd ?? start;
-      const safeStart = Math.max(0, Math.min(start, text.length));
-      const safeEnd = Math.max(safeStart, Math.min(end, text.length));
-
-      const selected = text.slice(safeStart, safeEnd);
-      const wrapped = `${delimiter}${selected}${delimiter}`;
-      const nextText = `${text.slice(0, safeStart)}${wrapped}${text.slice(safeEnd)}`;
-
-      setText(nextText);
-      const nextSelStart = safeStart + delimiter.length;
-      const nextSelEnd = safeEnd + delimiter.length;
-      setCursorPos(nextSelEnd);
-
-      requestAnimationFrame(() => {
-        const input = textInputRef.current;
-        if (input) {
-          input.focus();
-          input.setSelectionRange(nextSelStart, nextSelEnd);
-        }
-      });
-    }
-
     async function handleSubmitForm(e?: FormEvent) {
       e?.preventDefault();
       if (!canPost) return;
@@ -555,7 +565,7 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
       if (editingMessage) {
         const ok = await onSaveEdit(editingMessage.id, trimmed);
         if (ok) {
-          const draft = loadChatDraft(conversationId);
+          const draft = loadChatDraft(effectiveDraftKey);
           setText(draft.text);
           setCursorPos(draft.text.length);
         }
@@ -566,32 +576,15 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
       if (ok) {
         setText("");
         setCursorPos(0);
-        saveChatDraft(conversationId, { text: "", replyTo: null });
+        saveChatDraft(effectiveDraftKey, { text: "", replyTo: null });
       }
     }
 
     function handleTextareaKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
       if (e.nativeEvent.isComposing) return;
 
-      // Formatting shortcuts: Cmd/Ctrl + B, I, E
-      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
-        const code = e.code;
-        const lower = e.key.toLowerCase();
-        if (code === "KeyB" || lower === "b") {
-          e.preventDefault();
-          applyInlineMarkdownFormat("**");
-          return;
-        }
-        if (code === "KeyI" || lower === "i") {
-          e.preventDefault();
-          applyInlineMarkdownFormat("*");
-          return;
-        }
-        if (code === "KeyE" || lower === "e") {
-          e.preventDefault();
-          applyInlineMarkdownFormat("`");
-          return;
-        }
+      if (handleFormattingKeyDown(e)) {
+        return;
       }
 
       // Keyboard-navigable @mention dropdown
@@ -849,6 +842,15 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
 
     return (
       <div className="relative border-t border-white/[0.06] bg-[#17212b]">
+        {hasSelection && !isRecordingVoice && !showMentionDropdown && !mediaPickerOpen && (
+          <div className="absolute bottom-full left-3 z-25 mb-2 max-w-[calc(100%-1.5rem)]">
+            <SelectionFormatBar
+              onSelectAction={applyFormatAction}
+              onOpenFullMenu={openMenuNearButton}
+            />
+          </div>
+        )}
+        {formattingOverlays}
         {mediaPickerOpen && (
           <div
             ref={mediaPickerWrapRef}
@@ -1049,6 +1051,24 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
                 <Sticker className="h-4 w-4" />
               </button>
 
+              <button
+                type="button"
+                data-testid="composer-format-btn"
+                disabled={uploading || sending}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={openMenuNearButton}
+                title="Форматировать текст"
+                aria-label="Форматировать текст"
+                aria-expanded={formatMenuOpen}
+                className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors disabled:opacity-40 ${
+                  formatMenuOpen
+                    ? "bg-[var(--lsm-accent-soft)] text-[var(--lsm-accent)]"
+                    : "text-slate-400 hover:bg-white/[0.06] hover:text-slate-100"
+                }`}
+              >
+                <Type className="h-4 w-4" />
+              </button>
+
               <textarea
                 ref={textInputRef}
                 rows={1}
@@ -1057,13 +1077,14 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
                 onClick={(e) => updateCursorFromTarget(e.currentTarget)}
                 onKeyUp={(e) => updateCursorFromTarget(e.currentTarget)}
                 onSelect={(e) => updateCursorFromTarget(e.currentTarget)}
+                onContextMenu={handleTextareaContextMenu}
                 onKeyDown={handleTextareaKeyDown}
                 onPaste={handleComposerPaste}
                 placeholder="Написать в чат..."
                 className="min-h-[36px] max-h-32 w-full min-w-0 flex-1 resize-none bg-transparent px-1.5 py-2 text-sm leading-5 text-slate-100 placeholder-slate-400 focus:outline-none"
               />
 
-              {isEmployee && !editingMessage && scheduledCount > 0 && (
+              {allowSchedule && isEmployee && !editingMessage && scheduledCount > 0 && (
                 <button
                   type="button"
                   data-testid="scheduled-messages-btn"
@@ -1076,7 +1097,7 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
                 </button>
               )}
 
-              {isEmployee && !editingMessage && text.trim().length > 0 && (
+              {allowSchedule && isEmployee && !editingMessage && text.trim().length > 0 && (
                 <button
                   type="button"
                   data-testid="schedule-open-btn"
@@ -1089,7 +1110,7 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
                 </button>
               )}
 
-              {isEmployee && !editingMessage && (
+              {allowPolls && isEmployee && !editingMessage && (
                 <button
                   type="button"
                   data-testid="chat-poll-btn"

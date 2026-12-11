@@ -269,6 +269,7 @@ export async function registerAiConfigRoutes(app: FastifyInstance): Promise<void
       ["ttsApiUrl", parsed.data.ttsApiUrl],
       ["jiraBaseUrl", parsed.data.jiraBaseUrl],
       ["confluenceBaseUrl", parsed.data.confluenceBaseUrl],
+      ["webSearchBaseUrl", parsed.data.webSearchBaseUrl],
     ] as const;
 
     for (const [label, value] of urlFields) {
@@ -299,6 +300,9 @@ export async function registerAiConfigRoutes(app: FastifyInstance): Promise<void
         llmModel: updated.llmModel,
         jiraEnabled: updated.jiraEnabled,
         confluenceEnabled: updated.confluenceEnabled,
+        webSearchEnabled: updated.webSearchEnabled,
+        webFetchEnabled: updated.webFetchEnabled,
+        webSearchProvider: updated.webSearchProvider,
         ttsEngine: updated.ttsEngine,
         ttsVoice: updated.ttsVoice,
         clientSttDefault: updated.clientSttDefault,
@@ -1219,6 +1223,90 @@ export async function registerAiConfigRoutes(app: FastifyInstance): Promise<void
       return reply.code(502).send({
         ok: false,
         error: err instanceof Error ? err.message : "Не удалось подключиться к Confluence",
+      });
+    }
+  });
+
+  // Тест поиска в интернете для Плюшкина (через сервис агента)
+  app.post("/api/v1/admin/ai-config/test-web", async (request, reply) => {
+    const auth = await requireUser(request, reply);
+    if (!auth) return;
+    if (auth.role !== "admin") {
+      return reply.code(403).send({ error: "Доступ только для администраторов" });
+    }
+
+    const ctrl = await resolvePlushkinControl();
+    if (!ctrl) {
+      return reply.code(502).send({
+        ok: false,
+        error: "Сервис агента «Плюшкин» не зарегистрирован",
+      });
+    }
+
+    const cfg = await getRuntimeAiConfig();
+    const body = (request.body ?? {}) as {
+      webSearchProvider?: string;
+      webSearchBaseUrl?: string;
+      webSearchApiKey?: string;
+      query?: string;
+    };
+
+    const webSearchBaseUrl =
+      body.webSearchBaseUrl !== undefined ? body.webSearchBaseUrl : cfg.webSearchBaseUrl;
+    if (webSearchBaseUrl && webSearchBaseUrl.trim().length > 0) {
+      const urlCheck = await validateOutboundUrl(webSearchBaseUrl.trim(), {
+        requireHttps: false,
+        allowPrivateNetwork: true,
+      });
+      if (!urlCheck.ok) {
+        return reply
+          .code(400)
+          .send({ ok: false, error: `Недопустимый URL поискового сервиса: ${urlCheck.error}` });
+      }
+    }
+
+    try {
+      const res = await fetch(`${ctrl.baseUrl}/web/test`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-lsm-agent-secret": ctrl.secret,
+        },
+        body: JSON.stringify({
+          webSearchProvider: body.webSearchProvider || cfg.webSearchProvider,
+          webSearchBaseUrl,
+          webSearchApiKey: body.webSearchApiKey?.trim() || cfg.webSearchApiKey,
+          query: body.query?.trim() || "погода в Москве",
+        }),
+        signal: AbortSignal.timeout(15_000),
+      });
+
+      const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!res.ok) {
+        return reply.code(502).send({
+          ok: false,
+          error:
+            typeof data.error === "string"
+              ? data.error
+              : typeof data.summary === "string"
+                ? data.summary
+                : `Ошибка проверки поиска (HTTP ${res.status})`,
+        });
+      }
+      return reply.send({
+        ok: true,
+        provider: data.provider,
+        latencyMs: data.latencyMs,
+        resultsCount: data.resultsCount,
+        detail:
+          typeof data.summary === "string"
+            ? `${data.summary}${typeof data.latencyMs === "number" ? ` (${data.latencyMs} мс)` : ""}`
+            : "Поиск в интернете работает",
+      });
+    } catch (err) {
+      return reply.code(502).send({
+        ok: false,
+        error: err instanceof Error ? err.message : "Не удалось выполнить проверку поиска в интернете",
       });
     }
   });

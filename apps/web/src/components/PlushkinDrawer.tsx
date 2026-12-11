@@ -133,6 +133,7 @@ const PROVIDER_BADGE: Record<AgentToolExecutionDTO["provider"], string> = {
   confluence: "bg-cyan-500/20 text-cyan-200 border-cyan-400/25",
   comms: "bg-emerald-500/20 text-emerald-200 border-emerald-400/25",
   room: "bg-amber-500/20 text-amber-200 border-amber-400/25",
+  web: "bg-sky-500/20 text-sky-200 border-sky-400/25",
 };
 
 const TALK_BAR_COLORS = [

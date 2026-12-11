@@ -8,6 +8,7 @@ import {
   ScrollView,
   Share,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   View,
@@ -17,7 +18,12 @@ import { mobileApi } from "../api";
 import { MobileVideoStreamPicker } from "../components/MobileVideoStreamPicker";
 import { getVideoStreamConfig, saveVideoStreamConfig } from "../storage";
 import { formatShortDateTime, useAppTheme, type ThemePalette } from "../theme";
-import type { AiMeetingDraftResponseDTO, CalendarEventDTO, MeetingSummary } from "../types";
+import type {
+  AiMeetingDraftHistoryItem,
+  AiMeetingDraftResponseDTO,
+  CalendarEventDTO,
+  MeetingSummary,
+} from "../types";
 import {
   DEFAULT_MOBILE_VIDEO_STREAM_CONFIG,
   resolveMobileVideoProfile,
@@ -90,6 +96,8 @@ export function MeetingsScreen({
     DEFAULT_MOBILE_VIDEO_STREAM_CONFIG,
   );
   const [videoQualityOpen, setVideoQualityOpen] = useState(false);
+  const [specialOpen, setSpecialOpen] = useState(false);
+  const [breakoutRoomsEnabled, setBreakoutRoomsEnabled] = useState(false);
 
   useEffect(() => {
     void getVideoStreamConfig().then(setVideoStreamCfg);
@@ -102,12 +110,15 @@ export function MeetingsScreen({
     void saveVideoStreamConfig(next);
   };
 
-  // AI Meeting Draft modal state
+  // AI Meeting modal state (supports iterative refinements & multi-day slot search)
   const [aiModalOpen, setAiModalOpen] = useState(false);
   const [aiPrompt, setAiPrompt] = useState("");
   const [aiGenerating, setAiGenerating] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
   const [aiResult, setAiResult] = useState<AiMeetingDraftResponseDTO | null>(null);
+  const [aiTurns, setAiTurns] = useState<
+    Array<{ id: string; role: "user" | "assistant"; text: string; changes?: string[] }>
+  >([]);
   const [draftTitle, setDraftTitle] = useState("");
   const [draftDescription, setDraftDescription] = useState("");
   const [selectedStartAt, setSelectedStartAt] = useState("");
@@ -121,27 +132,72 @@ export function MeetingsScreen({
     }
   }, []);
 
-  const handleGenerateAiDraft = async () => {
-    const text = aiPrompt.trim();
+  const resetAiDraft = () => {
+    setAiPrompt("");
+    setAiError(null);
+    setAiResult(null);
+    setAiTurns([]);
+    setDraftTitle("");
+    setDraftDescription("");
+    setSelectedStartAt("");
+  };
+
+  const handleGenerateAiDraft = async (overrideText?: string) => {
+    const text = (overrideText ?? aiPrompt).trim();
     if (text.length < 2) {
-      setAiError("Опишите встречу: тему, участников и время.");
+      setAiError("Опишите встречу или правку (минимум 2 символа).");
       return;
     }
     setAiGenerating(true);
     setAiError(null);
+    const userTurn = { id: `u-${Date.now()}`, role: "user" as const, text };
+    setAiTurns((prev) => [...prev, userTurn]);
+    setAiPrompt("");
     try {
+      const historyPayload: AiMeetingDraftHistoryItem[] = aiTurns.slice(-8).map((t) => ({
+        role: t.role,
+        text: t.text,
+      }));
+      const currentDraftPayload = aiResult
+        ? {
+            title: draftTitle.trim() || aiResult.draft.title,
+            description: draftDescription.trim(),
+            dateStr: aiResult.draft.dateStr,
+            timeStr: aiResult.draft.timeStr,
+            durationMinutes: aiResult.draft.durationMinutes,
+            participantIds: aiResult.draft.participantIds,
+            externalAttendeeEmails: aiResult.draft.externalAttendeeEmails,
+            matchedTags: aiResult.draft.matchedTags,
+            recurrence: aiResult.draft.recurrence,
+            allowExternalGuests: aiResult.draft.allowExternalGuests,
+          }
+        : null;
+
       const res = await mobileApi.generateAiMeetingDraft(serverUrl, token, {
         prompt: text,
         timezone: deviceTimezone,
         referenceNowIso: new Date().toISOString(),
         preferFreeSlot: true,
+        currentDraft: currentDraftPayload,
+        history: historyPayload,
       });
       setAiResult(res);
       setDraftTitle(res.draft.title);
       setDraftDescription(res.draft.description);
       setSelectedStartAt(res.draft.startAt);
+      setAiTurns((prev) => [
+        ...prev,
+        {
+          id: `a-${Date.now()}`,
+          role: "assistant",
+          text: res.reasoning,
+          changes: res.changesSummary,
+        },
+      ]);
     } catch (err) {
       setAiError(err instanceof Error ? err.message : "Не удалось собрать черновик");
+      setAiPrompt(text);
+      setAiTurns((prev) => prev.filter((t) => t.id !== userTurn.id));
     } finally {
       setAiGenerating(false);
     }
@@ -164,8 +220,7 @@ export function MeetingsScreen({
         recurrence: aiResult.draft.recurrence ?? undefined,
       });
       setAiModalOpen(false);
-      setAiPrompt("");
-      setAiResult(null);
+      resetAiDraft();
       onMeetingScheduled?.();
       Alert.alert("Встреча запланирована", `«${draftTitle.trim()}» добавлена в календарь.`);
     } catch (err) {
@@ -178,8 +233,28 @@ export function MeetingsScreen({
   const handleInstant = async () => {
     setStartingInstant(true);
     try {
-      await onStartInstantMeeting(customTitle.trim() || undefined);
+      const trimmedTitle = customTitle.trim();
+      if (breakoutRoomsEnabled) {
+        const label =
+          trimmedTitle ||
+          `Встреча ${new Date().toLocaleTimeString("ru-RU", {
+            hour: "2-digit",
+            minute: "2-digit",
+          })}`;
+        const created = await mobileApi.createMeeting(serverUrl, token, label, {
+          breakoutRoomsEnabled,
+        });
+        onMeetingScheduled?.();
+        await onJoinMeeting(created.meeting.id);
+      } else {
+        await onStartInstantMeeting(trimmedTitle || undefined);
+      }
       setCustomTitle("");
+    } catch (err) {
+      Alert.alert(
+        "Ошибка создания встречи",
+        err instanceof Error ? err.message : "Не удалось создать встречу",
+      );
     } finally {
       setStartingInstant(false);
     }
@@ -249,7 +324,7 @@ export function MeetingsScreen({
             }}
           >
             <Ionicons name="sparkles-outline" size={17} color={colors.primary} />
-            <Text style={styles.aiDraftBtnText}>ИИ-драфт</Text>
+            <Text style={styles.aiDraftBtnText}>Создать с ИИ</Text>
           </Pressable>
         </View>
         <Pressable
@@ -283,6 +358,62 @@ export function MeetingsScreen({
             Настроить
           </Text>
         </Pressable>
+        <Pressable
+          testID="mobile-meetings-special-toggle"
+          onPress={() => setSpecialOpen((prev) => !prev)}
+          style={({ pressed }) => [
+            {
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              paddingHorizontal: 10,
+              paddingVertical: 8,
+              borderRadius: 10,
+              backgroundColor: colors.bg,
+              borderWidth: 1,
+              borderColor: colors.surfaceBorder,
+            },
+            pressed && { opacity: 0.72 },
+          ]}
+        >
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flex: 1 }}>
+            <Ionicons name="grid-outline" size={15} color={colors.textMuted} />
+            <Text style={{ color: colors.textMuted, fontSize: 12 }} numberOfLines={1}>
+              Особые настройки
+              {breakoutRoomsEnabled ? " · Сессионные залы вкл." : ""}
+            </Text>
+          </View>
+          <Ionicons
+            name={specialOpen ? "chevron-up" : "chevron-down"}
+            size={16}
+            color={colors.textMuted}
+          />
+        </Pressable>
+        {specialOpen && (
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 10,
+              paddingHorizontal: 10,
+              paddingVertical: 8,
+              borderRadius: 10,
+              backgroundColor: colors.bg,
+              borderWidth: 1,
+              borderColor: colors.surfaceBorder,
+            }}
+          >
+            <Text style={{ color: colors.text, fontSize: 12.5, fontWeight: "500", flex: 1 }}>
+              Сессионные залы (разбиение по комнатам)
+            </Text>
+            <Switch
+              testID="mobile-meetings-breakout-switch"
+              value={breakoutRoomsEnabled}
+              onValueChange={setBreakoutRoomsEnabled}
+            />
+          </View>
+        )}
       </View>
 
       <Modal
@@ -469,30 +600,89 @@ export function MeetingsScreen({
             <View style={styles.modalHeader}>
               <View style={styles.modalHeaderTitleRow}>
                 <Ionicons name="sparkles-outline" size={18} color={colors.primary} />
-                <Text style={styles.modalTitle}>ИИ-черновик встречи</Text>
+                <Text style={styles.modalTitle}>Создать встречу с ИИ</Text>
               </View>
-              <Pressable
-                hitSlop={8}
-                onPress={() => !creatingFromDraft && setAiModalOpen(false)}
-              >
-                <Ionicons name="close" size={20} color={colors.textMuted} />
-              </Pressable>
+              <View style={styles.modalHeaderTitleRow}>
+                {aiResult && (
+                  <Pressable
+                    hitSlop={8}
+                    disabled={aiGenerating || creatingFromDraft}
+                    onPress={resetAiDraft}
+                    style={styles.resetPill}
+                  >
+                    <Text style={styles.resetPillText}>Заново</Text>
+                  </Pressable>
+                )}
+                <Pressable
+                  hitSlop={8}
+                  onPress={() => !creatingFromDraft && setAiModalOpen(false)}
+                >
+                  <Ionicons name="close" size={20} color={colors.textMuted} />
+                </Pressable>
+              </View>
             </View>
 
             <ScrollView contentContainerStyle={styles.modalBody} keyboardShouldPersistTaps="handled">
-              <Text style={styles.modalHint}>
-                Опишите встречу текстом или через голосовую диктовку на клавиатуре — агент соберёт
-                черновик и проверит занятость участников.
-              </Text>
+              {!aiResult ? (
+                <Text style={styles.modalHint}>
+                  Опишите встречу текстом или голосовой диктовкой — проверим занятость и подберём
+                  свободный слот. После этого можно вносить правки.
+                </Text>
+              ) : (
+                <View style={styles.turnsList}>
+                  {aiTurns.map((t) => (
+                    <View
+                      key={t.id}
+                      style={[
+                        styles.turnBubble,
+                        t.role === "user" ? styles.turnBubbleUser : styles.turnBubbleAssistant,
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.turnText,
+                          t.role === "user" && { color: "#fff" },
+                        ]}
+                      >
+                        {t.text}
+                      </Text>
+                      {t.changes && t.changes.length > 0 && (
+                        <Text style={styles.turnChanges}>{t.changes.join(" · ")}</Text>
+                      )}
+                    </View>
+                  ))}
+                </View>
+              )}
+
               <TextInput
                 testID="mobile-ai-draft-prompt"
                 style={[styles.input, styles.multilineInput]}
                 multiline
-                placeholder="Например: Завтра в 15:00 с Дмитрием и Еленой на 45 мин — синк по релизу"
+                placeholder={
+                  aiResult
+                    ? "Попросите правку: «добавь ещё Елену и найди слот после среды»"
+                    : "Например: Завтра в 15:00 с Дмитрием и Еленой на 45 мин — синк по релизу"
+                }
                 placeholderTextColor={colors.textDim}
                 value={aiPrompt}
                 onChangeText={setAiPrompt}
               />
+
+              {aiResult && (
+                <View style={styles.slotsRow}>
+                  {["Другой слот", "Найти слот после среды", "На 30 мин"].map((chip) => (
+                    <Pressable
+                      key={chip}
+                      disabled={aiGenerating || creatingFromDraft}
+                      style={styles.slotChip}
+                      onPress={() => void handleGenerateAiDraft(chip)}
+                    >
+                      <Text style={styles.slotChipText}>{chip}</Text>
+                    </Pressable>
+                  ))}
+                </View>
+              )}
+
               <Pressable
                 testID="mobile-ai-draft-generate-btn"
                 style={({ pressed }) => [
@@ -508,7 +698,9 @@ export function MeetingsScreen({
                 ) : (
                   <>
                     <Ionicons name="sparkles" size={16} color="#fff" />
-                    <Text style={styles.instantBtnText}>Собрать драфт</Text>
+                    <Text style={styles.instantBtnText}>
+                      {aiResult ? "Применить правку" : "Собрать черновик"}
+                    </Text>
                   </>
                 )}
               </Pressable>
@@ -573,33 +765,40 @@ export function MeetingsScreen({
                     </View>
                   )}
 
-                  {aiResult.availability && aiResult.availability.suggestedSlots.length > 0 && (
-                    <View style={{ gap: 6 }}>
-                      <Text style={styles.fieldLabel}>Свободные слоты</Text>
-                      <View style={styles.slotsRow}>
-                        {aiResult.availability.suggestedSlots.slice(0, 4).map((slot) => {
-                          const active = selectedStartAt === slot.startAt;
-                          return (
-                            <Pressable
-                              key={slot.startAt}
-                              style={[styles.slotChip, active && styles.slotChipActive]}
-                              onPress={() => setSelectedStartAt(slot.startAt)}
-                            >
-                              <Text
-                                style={[
-                                  styles.slotChipText,
-                                  active && { color: "#fff", fontWeight: "700" },
-                                ]}
+                  {(() => {
+                    const slots =
+                      aiResult.candidateSlots && aiResult.candidateSlots.length > 0
+                        ? aiResult.candidateSlots
+                        : (aiResult.availability?.suggestedSlots ?? []);
+                    if (slots.length === 0) return null;
+                    return (
+                      <View style={{ gap: 6 }}>
+                        <Text style={styles.fieldLabel}>Свободные слоты</Text>
+                        <View style={styles.slotsRow}>
+                          {slots.slice(0, 6).map((slot) => {
+                            const active = selectedStartAt === slot.startAt;
+                            return (
+                              <Pressable
+                                key={slot.startAt}
+                                style={[styles.slotChip, active && styles.slotChipActive]}
+                                onPress={() => setSelectedStartAt(slot.startAt)}
                               >
-                                {formatShortDateTime(slot.startAt)} ({slot.availableCount}/
-                                {slot.totalCount})
-                              </Text>
-                            </Pressable>
-                          );
-                        })}
+                                <Text
+                                  style={[
+                                    styles.slotChipText,
+                                    active && { color: "#fff", fontWeight: "700" },
+                                  ]}
+                                >
+                                  {formatShortDateTime(slot.startAt)} ({slot.availableCount}/
+                                  {slot.totalCount})
+                                </Text>
+                              </Pressable>
+                            );
+                          })}
+                        </View>
                       </View>
-                    </View>
-                  )}
+                    );
+                  })()}
 
                   <Pressable
                     testID="mobile-ai-draft-confirm-btn"
@@ -617,7 +816,7 @@ export function MeetingsScreen({
                     ) : (
                       <>
                         <Ionicons name="calendar-outline" size={16} color="#fff" />
-                        <Text style={styles.instantBtnText}>Запланировать встречу</Text>
+                        <Text style={styles.instantBtnText}>Создать встречу</Text>
                       </>
                     )}
                   </Pressable>
@@ -827,4 +1026,34 @@ const createStyles = (colors: ThemePalette) =>
       borderColor: colors.primary,
     },
     slotChipText: { color: colors.text, fontSize: 11 },
+    resetPill: {
+      borderRadius: 8,
+      borderWidth: 1,
+      borderColor: colors.surfaceBorder,
+      backgroundColor: colors.surfaceAlt,
+      paddingHorizontal: 9,
+      paddingVertical: 4,
+    },
+    resetPillText: { color: colors.textMuted, fontSize: 11, fontWeight: "600" },
+    turnsList: { gap: 6 },
+    turnBubble: {
+      borderRadius: 10,
+      paddingHorizontal: 10,
+      paddingVertical: 7,
+      gap: 3,
+    },
+    turnBubbleUser: {
+      backgroundColor: colors.primary,
+      alignSelf: "flex-end",
+      maxWidth: "88%",
+    },
+    turnBubbleAssistant: {
+      backgroundColor: colors.bg,
+      borderWidth: 1,
+      borderColor: colors.surfaceBorder,
+      alignSelf: "flex-start",
+      maxWidth: "94%",
+    },
+    turnText: { color: colors.text, fontSize: 12, lineHeight: 16 },
+    turnChanges: { color: colors.textMuted, fontSize: 10 },
   });

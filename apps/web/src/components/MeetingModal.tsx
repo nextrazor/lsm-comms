@@ -2,10 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import {
   CalendarClock,
   Check,
+  ChevronDown,
   Clock,
   FileText,
   Film,
   Globe,
+  Layers,
   LayoutGrid,
   Loader2,
   Lock,
@@ -14,6 +16,8 @@ import {
   Search,
   Server,
   Shield,
+  SlidersHorizontal,
+  Sparkles,
   Tag,
   Users,
   Video,
@@ -24,7 +28,6 @@ import {
   getZonedParts,
   ISO_WEEKDAY_SHORT_RU,
   zonedPartsToUtcDate,
-  type AiMeetingDraftResponseDTO,
   type CalendarAvailabilityResponseDTO,
   type CreateMeetingInput,
   type ExchangeContactDTO,
@@ -43,7 +46,6 @@ import { api } from "../api";
 import { getAvatarGradient, getInitials, getTagBadgeClass } from "../lib/uiHelpers";
 import { useModalA11y } from "../lib/useModalA11y";
 import { ExchangeContactInput } from "./ExchangeContactInput";
-import { AiMeetingDraftBar } from "./AiMeetingDraftBar";
 import {
   AvailabilityStatusStrip,
   getDayWindowInTimezone,
@@ -175,8 +177,9 @@ function getBrowserTimezone(): string {
   }
 }
 
-export interface MeetingModalSubmitPayload extends CreateMeetingInput {
+export interface MeetingModalSubmitPayload extends Omit<CreateMeetingInput, "breakoutRoomsEnabled"> {
   title: string;
+  breakoutRoomsEnabled?: boolean;
   notifyAttendees?: ExchangeNotifyMode;
 }
 
@@ -202,6 +205,7 @@ export interface MeetingModalProps {
   exchangeConnected?: boolean;
   defaultSyncToExchange?: boolean;
   busy?: boolean;
+  onOpenAiModal?: () => void;
   onSubmit: (payload: MeetingModalSubmitPayload, editingMeetingId?: string) => Promise<void>;
 }
 
@@ -211,12 +215,16 @@ function SelectedUsersPicker({
   currentUserId,
   selectedIds,
   onChange,
+  summaryLabel = "Выбрано дополнительно",
+  summaryHint = "организатор всегда имеет доступ",
 }: {
   testIdPrefix: string;
   users: PublicUser[];
   currentUserId: string;
   selectedIds: string[];
   onChange: (next: string[]) => void;
+  summaryLabel?: string;
+  summaryHint?: string;
 }) {
   const [search, setSearch] = useState("");
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
@@ -294,8 +302,8 @@ function SelectedUsersPicker({
         )}
       </div>
       <div className="text-[11px] text-slate-400">
-        Выбрано дополнительно: <span className="font-semibold text-slate-200">{selectedIds.length}</span>{" "}
-        (организатор всегда имеет доступ)
+        {summaryLabel}: <span className="font-semibold text-slate-200">{selectedIds.length}</span>{" "}
+        ({summaryHint})
       </div>
     </div>
   );
@@ -315,6 +323,7 @@ export function MeetingModal({
   exchangeConnected = false,
   defaultSyncToExchange = true,
   busy = false,
+  onOpenAiModal,
   onSubmit,
 }: MeetingModalProps) {
   const isEdit = Boolean(initialMeeting);
@@ -355,6 +364,7 @@ export function MeetingModal({
 
   // Participants & Scheduling Assistant state
   const [participantIds, setParticipantIds] = useState<string[]>([]);
+  const [moderatorUserIds, setModeratorUserIds] = useState<string[]>([]);
   const [extraEmails, setExtraEmails] = useState<string[]>([]);
   const [externalContactNames, setExternalContactNames] = useState<Record<string, string>>({});
   const [participantSearch, setParticipantSearch] = useState("");
@@ -365,11 +375,12 @@ export function MeetingModal({
   const [availabilityError, setAvailabilityError] = useState<string | null>(null);
   const [availabilityRefreshTick, setAvailabilityRefreshTick] = useState(0);
   const [availabilityForceRefresh, setAvailabilityForceRefresh] = useState(false);
-  const [modalAiDraft, setModalAiDraft] = useState<AiMeetingDraftResponseDTO | null>(null);
 
   // External & Access policies
   const [allowExternalGuests, setAllowExternalGuests] = useState(true);
   const [lobbyEnabled, setLobbyEnabled] = useState(false);
+  const [breakoutRoomsEnabled, setBreakoutRoomsEnabled] = useState(false);
+  const [specialSettingsExpanded, setSpecialSettingsExpanded] = useState(false);
   const [recordingMode, setRecordingMode] = useState<RecordingMode>("audio_video");
   const [recordingLayout, setRecordingLayout] = useState<RecordingLayout>("smart");
   const [recordingAccess, setRecordingAccess] = useState<MeetingAccessPolicy>("participants");
@@ -389,7 +400,6 @@ export function MeetingModal({
     setExtraEmails([]);
     setAvailabilityData(null);
     setAvailabilityError(null);
-    setModalAiDraft(null);
     setNotifyAttendees("auto");
 
     if (initialMeeting) {
@@ -440,9 +450,16 @@ export function MeetingModal({
           .filter((p) => p.role !== "organizer" && p.userId !== currentUserId)
           .map((p) => p.userId),
       );
+      setModeratorUserIds(
+        initialMeeting.participants
+          .filter((p) => p.role === "moderator" && p.userId !== currentUserId)
+          .map((p) => p.userId),
+      );
       setExtraEmails(initialMeeting.externalAttendeeEmails ?? []);
       setAllowExternalGuests(initialMeeting.allowExternalGuests);
       setLobbyEnabled(initialMeeting.lobbyEnabled);
+      setBreakoutRoomsEnabled(Boolean(initialMeeting.breakoutRoomsEnabled));
+      setSpecialSettingsExpanded(Boolean(initialMeeting.breakoutRoomsEnabled));
       setRecordingMode(initialMeeting.recordingMode ?? "audio_video");
       setRecordingLayout(initialMeeting.recordingLayout ?? "smart");
       setRecordingAccess(initialMeeting.recordingAccess);
@@ -486,10 +503,12 @@ export function MeetingModal({
       setRecurrenceUntilDate(toLocalDateInput(untilDefault));
       setRecurrenceCount(10);
       setParticipantIds(initialDraft?.participantIds ?? []);
+      setModeratorUserIds([]);
       setExtraEmails(initialDraft?.externalAttendeeEmails ?? []);
       setAllowExternalGuests(initialDraft?.allowExternalGuests ?? true);
-      setModalAiDraft(null);
       setLobbyEnabled(false);
+      setBreakoutRoomsEnabled(false);
+      setSpecialSettingsExpanded(false);
       setRecordingMode("audio_video");
       setRecordingLayout("smart");
       setRecordingAccess("participants");
@@ -670,7 +689,18 @@ export function MeetingModal({
   if (!open) return null;
 
   function toggleParticipant(userId: string) {
-    setParticipantIds((prev) =>
+    setParticipantIds((prev) => {
+      const removing = prev.includes(userId);
+      if (removing) {
+        setModeratorUserIds((mods) => mods.filter((id) => id !== userId));
+        return prev.filter((id) => id !== userId);
+      }
+      return [...prev, userId];
+    });
+  }
+
+  function toggleModerator(userId: string) {
+    setModeratorUserIds((prev) =>
       prev.includes(userId) ? prev.filter((id) => id !== userId) : [...prev, userId],
     );
   }
@@ -751,9 +781,11 @@ export function MeetingModal({
       timezone,
       recurrence: builtRecurrence,
       participantIds,
+      moderatorUserIds: moderatorUserIds.filter((id) => participantSet.has(id)),
       externalAttendeeEmails: extraEmails,
       allowExternalGuests,
       lobbyEnabled: allowExternalGuests ? lobbyEnabled : false,
+      breakoutRoomsEnabled,
       recordingMode,
       recordingLayout,
       recordingAccess,
@@ -806,15 +838,29 @@ export function MeetingModal({
                 </p>
               </div>
             </div>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={onClose}
-              aria-label="Закрыть"
-              className="rounded-lg p-1.5 text-slate-400 transition hover:bg-white/[0.07] hover:text-white"
-            >
-              <X className="h-4 w-4" />
-            </button>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {!isEdit && onOpenAiModal && (
+                <button
+                  type="button"
+                  data-testid="meeting-modal-switch-ai-btn"
+                  disabled={busy}
+                  onClick={onOpenAiModal}
+                  className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-white/[0.1] bg-[var(--lsm-surface)] px-2.5 text-xs font-medium text-slate-200 hover:bg-[var(--lsm-surface-hover)] hover:text-white transition"
+                >
+                  <Sparkles className="h-3.5 w-3.5 text-[var(--lsm-accent)]" />
+                  <span className="hidden sm:inline">Создать с ИИ</span>
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={busy}
+                onClick={onClose}
+                aria-label="Закрыть"
+                className="rounded-lg p-1.5 text-slate-400 transition hover:bg-white/[0.07] hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
           </div>
 
           {/* Tabs: Details | Scheduling Assistant */}
@@ -879,55 +925,6 @@ export function MeetingModal({
               >
                 {formError}
               </div>
-            )}
-
-            {!isEdit && (
-              <AiMeetingDraftBar
-                token={token}
-                timezone={timezone}
-                compact
-                activeDraft={modalAiDraft}
-                draftTitle={title}
-                draftDescription={description}
-                onChangeDraftTitle={setTitle}
-                onChangeDraftDescription={setDescription}
-                onClearDraft={() => setModalAiDraft(null)}
-                onDraftGenerated={(res) => {
-                  setModalAiDraft(res);
-                  setTitle(res.draft.title);
-                  setDescription(res.draft.description);
-                  setIsScheduled(true);
-                  setDateStr(res.draft.dateStr);
-                  setTimeStr(res.draft.timeStr);
-                  setDurationMinutes(res.draft.durationMinutes);
-                  setParticipantIds(res.draft.participantIds);
-                  setExtraEmails(res.draft.externalAttendeeEmails);
-                  setAllowExternalGuests(res.draft.allowExternalGuests);
-                  const rec = res.draft.recurrence;
-                  if (!rec) {
-                    setRecurrencePreset("none");
-                    setRecurrenceInterval(1);
-                    setRecurrenceWeekdays([getIsoDowFromDateString(res.draft.dateStr)]);
-                  } else if (rec.frequency === "weekly" && (rec.interval ?? 1) === 2) {
-                    setRecurrencePreset("biweekly");
-                    setRecurrenceInterval(2);
-                    setRecurrenceWeekdays(
-                      rec.byWeekday?.length
-                        ? rec.byWeekday
-                        : [getIsoDowFromDateString(res.draft.dateStr)],
-                    );
-                  } else {
-                    setRecurrencePreset(rec.frequency);
-                    setRecurrenceInterval(rec.interval ?? 1);
-                    setRecurrenceWeekdays(
-                      rec.byWeekday?.length
-                        ? rec.byWeekday
-                        : [getIsoDowFromDateString(res.draft.dateStr)],
-                    );
-                  }
-                  setActiveTab("assistant");
-                }}
-              />
             )}
 
             {activeTab === "assistant" && isScheduled ? (
@@ -1265,22 +1262,44 @@ export function MeetingModal({
               {/* Выбранные чипы (сотрудники LSM + внешние участники Exchange/Outlook) */}
               {(selectedParticipantUsers.length > 0 || extraEmails.length > 0) && (
                 <div className="flex flex-wrap gap-1.5">
-                  {selectedParticipantUsers.map((u) => (
-                    <span
-                      key={u.id}
-                      className="inline-flex items-center gap-1.5 rounded-full border border-sky-500/30 bg-sky-500/15 pl-2 pr-1.5 py-0.5 text-xs text-sky-100"
-                    >
-                      <span>{u.displayName}</span>
-                      <button
-                        type="button"
-                        onClick={() => toggleParticipant(u.id)}
-                        className="rounded-full p-0.5 text-sky-300 hover:bg-sky-500/30 hover:text-white"
-                        aria-label={`Удалить ${u.displayName}`}
+                  {selectedParticipantUsers.map((u) => {
+                    const isMod = moderatorUserIds.includes(u.id);
+                    return (
+                      <span
+                        key={u.id}
+                        className={`inline-flex items-center gap-1.5 rounded-full border pl-2 pr-1.5 py-0.5 text-xs ${
+                          isMod
+                            ? "border-violet-500/45 bg-violet-500/20 text-violet-100"
+                            : "border-sky-500/30 bg-sky-500/15 text-sky-100"
+                        }`}
                       >
-                        <X className="h-3 w-3" />
-                      </button>
-                    </span>
-                  ))}
+                        <span>{u.displayName}</span>
+                        <button
+                          type="button"
+                          data-testid={`meeting-modal-moderator-toggle-${u.id}`}
+                          aria-pressed={isMod}
+                          onClick={() => toggleModerator(u.id)}
+                          title={isMod ? "Убрать права модератора" : "Назначить модератором встречи"}
+                          className={`inline-flex items-center gap-0.5 rounded-full px-1.5 py-0 text-[10px] font-semibold transition ${
+                            isMod
+                              ? "bg-violet-500/40 text-violet-100 hover:bg-violet-500/60"
+                              : "bg-white/10 text-slate-300 hover:bg-violet-500/30 hover:text-violet-100"
+                          }`}
+                        >
+                          <Shield className="h-2.5 w-2.5" />
+                          Модератор
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => toggleParticipant(u.id)}
+                          className="rounded-full p-0.5 text-sky-300 hover:bg-sky-500/30 hover:text-white"
+                          aria-label={`Удалить ${u.displayName}`}
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </span>
+                    );
+                  })}
                   {extraEmails.map((email) => {
                     const resolvedName = externalContactNames[email.toLowerCase()];
                     return (
@@ -1660,6 +1679,89 @@ export function MeetingModal({
                   )}
                 </div>
               </div>
+            </section>
+
+            {/* 6. Особые настройки (свёрнуты по умолчанию) */}
+            <section className="rounded-2xl border border-white/[0.06] bg-[#131c26]/70 overflow-hidden">
+              <button
+                type="button"
+                data-testid="meeting-modal-special-settings-toggle"
+                aria-expanded={specialSettingsExpanded}
+                onClick={() => setSpecialSettingsExpanded((prev) => !prev)}
+                className="flex w-full items-center justify-between gap-3 p-4 text-left hover:bg-white/[0.03] transition cursor-pointer"
+              >
+                <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
+                  <SlidersHorizontal className="h-3.5 w-3.5 text-sky-400" />
+                  <span>Особые настройки</span>
+                  {breakoutRoomsEnabled && (
+                    <span className="rounded-full border border-sky-500/35 bg-sky-500/15 px-2 py-0.5 text-[10px] font-semibold normal-case tracking-normal text-sky-200">
+                      Вкл: Сессионные залы
+                    </span>
+                  )}
+                </div>
+                <ChevronDown
+                  className={`h-4 w-4 shrink-0 text-slate-400 transition-transform ${
+                    specialSettingsExpanded ? "rotate-180" : ""
+                  }`}
+                />
+              </button>
+
+              {specialSettingsExpanded && (
+                <div className="border-t border-white/[0.06] p-4 pt-3 space-y-3">
+                  <label className="flex items-start justify-between gap-3 rounded-xl border border-white/[0.06] bg-[#0e1621]/75 p-3 cursor-pointer">
+                    <div className="space-y-0.5">
+                      <div className="flex items-center gap-1.5 text-xs font-medium text-slate-100">
+                        <Layers className="h-3.5 w-3.5 text-sky-400" />
+                        Сессионные залы (разбиение по комнатам)
+                      </div>
+                      <div className="text-[11px] text-slate-400">
+                        Позволяет ведущим и модераторам делить участников на отдельные комнаты во время встречи
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      data-testid="meeting-modal-breakout-enabled"
+                      checked={breakoutRoomsEnabled}
+                      onChange={(e) => setBreakoutRoomsEnabled(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 shrink-0 rounded border-white/20 bg-[#17212b] text-sky-500 focus:ring-sky-500"
+                    />
+                  </label>
+
+                  <div className="rounded-xl border border-white/[0.06] bg-[#0e1621]/75 p-3 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-1.5 text-xs font-medium text-slate-100">
+                        <Shield className="h-3.5 w-3.5 text-violet-400" />
+                        Модераторы встречи
+                      </span>
+                      <span className="text-[11px] text-slate-400">
+                        {moderatorUserIds.length > 0
+                          ? users
+                              .filter((u) => moderatorUserIds.includes(u.id))
+                              .map((u) => u.displayName)
+                              .slice(0, 2)
+                              .join(", ") +
+                            (moderatorUserIds.length > 2 ? ` +${moderatorUserIds.length - 2}` : "")
+                          : "Только организатор"}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-400">
+                      Модераторы могут управлять микрофонами, лобби, записью и сессионными залами.
+                    </p>
+                    <SelectedUsersPicker
+                      testIdPrefix="special-moderators"
+                      users={users}
+                      currentUserId={currentUserId}
+                      selectedIds={moderatorUserIds}
+                      onChange={(nextModIds) => {
+                        setModeratorUserIds(nextModIds);
+                        setParticipantIds((prev) => Array.from(new Set([...prev, ...nextModIds])));
+                      }}
+                      summaryLabel="Назначено модераторов"
+                      summaryHint="организатор всегда обладает правами модератора"
+                    />
+                  </div>
+                </div>
+              )}
             </section>
 
             {exchangeConnected && isScheduled && !isEdit && (

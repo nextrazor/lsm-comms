@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { Film, Loader2, Search, Smile, Sticker, Upload, X } from "lucide-react";
-import type { MediaLibraryItemDTO } from "@lsm/shared";
+import {
+  FULL_EMOJI_CATEGORIES,
+  searchFullEmojiCatalog,
+  type EmojiCategoryId,
+  type MediaLibraryItemDTO,
+} from "@lsm/shared";
+import { recordRecentEmoji } from "./FullEmojiPicker";
 
 export interface EmojiStickerGifPickerProps {
   open: boolean;
@@ -15,41 +21,6 @@ export interface EmojiStickerGifPickerProps {
 }
 
 type PickerTab = "emoji" | "stickers" | "gifs";
-
-interface EmojiCategory {
-  id: string;
-  label: string;
-  emojis: string[];
-}
-
-const EMOJI_CATEGORIES: EmojiCategory[] = [
-  {
-    id: "reactions",
-    label: "Реакции",
-    emojis: [
-      "😀", "😄", "😊", "😉", "😍", "🤩", "😎", "🥳",
-      "🤔", "😅", "😂", "😮", "😢", "😤", "🔥", "❤️",
-      "💯", "✨", "🎉", "⭐", "⚡", "💥", "❤️‍🔥", "🙏",
-    ],
-  },
-  {
-    id: "work",
-    label: "Работа",
-    emojis: [
-      "💻", "📅", "📌", "📎", "📝", "📊", "📈", "📉",
-      "🚀", "🛠️", "⚙️", "🧪", "🐛", "✅", "❌", "⚠️",
-      "🔔", "📞", "🎥", "🎧", "☕", "💡", "🔒", "📦",
-    ],
-  },
-  {
-    id: "gestures",
-    label: "Жесты",
-    emojis: [
-      "👍", "👎", "👏", "🙌", "🤝", "👌", "✌️", "🤞",
-      "👋", "💪", "🫶", "🫡", "☝️", "👉", "👈", "👀",
-    ],
-  },
-];
 
 function buildMediaUrl(url: string, token: string): string {
   if (!url.startsWith("/api/") || !token) {
@@ -71,6 +42,7 @@ export function EmojiStickerGifPicker({
   onUploadMedia,
 }: EmojiStickerGifPickerProps) {
   const [activeTab, setActiveTab] = useState<PickerTab>("emoji");
+  const [activeEmojiCat, setActiveEmojiCat] = useState<EmojiCategoryId>("smileys-emotion");
   const [search, setSearch] = useState("");
   const [stickers, setStickers] = useState<MediaLibraryItemDTO[]>([]);
   const [gifs, setGifs] = useState<MediaLibraryItemDTO[]>([]);
@@ -238,44 +210,63 @@ export function EmojiStickerGifPicker({
         </button>
       </div>
 
-      {/* Search bar for Stickers & GIFs */}
-      {activeTab !== "emoji" && (
-        <div className="px-3 pt-2.5 pb-1.5 flex items-center gap-2">
-          <div className="relative flex-1">
-            <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+      {/* Search bar */}
+      <div className="px-3 pt-2.5 pb-1.5 flex items-center gap-2">
+        <div className="relative flex-1">
+          <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder={activeTab === "emoji" ? "Поиск эмодзи..." : "Поиск..."}
+            className="w-full rounded-lg bg-zinc-900 border border-zinc-800 pl-8 pr-3 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-indigo-500"
+          />
+        </div>
+        {activeTab !== "emoji" && canUpload && (
+          <>
             <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Поиск..."
-              className="w-full rounded-lg bg-zinc-900 border border-zinc-800 pl-8 pr-3 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-indigo-500"
+              ref={fileInputRef}
+              type="file"
+              accept={uploadKind === "gif" ? "image/gif" : "image/png,image/webp,image/jpeg"}
+              onChange={handleFileChange}
+              className="hidden"
             />
-          </div>
-          {canUpload && (
-            <>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept={uploadKind === "gif" ? "image/gif" : "image/png,image/webp,image/jpeg"}
-                onChange={handleFileChange}
-                className="hidden"
-              />
-              <button
-                type="button"
-                disabled={uploading}
-                onClick={() => fileInputRef.current?.click()}
-                title={uploadKind === "gif" ? "Загрузить свой GIF" : "Загрузить свой стикер"}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-medium text-zinc-200 transition-colors disabled:opacity-50"
-              >
-                {uploading ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-400" />
-                ) : (
-                  <Upload className="w-3.5 h-3.5 text-indigo-400" />
-                )}
-                <span>Загрузить</span>
-              </button>
-            </>
-          )}
+            <button
+              type="button"
+              disabled={uploading}
+              onClick={() => fileInputRef.current?.click()}
+              title={uploadKind === "gif" ? "Загрузить свой GIF" : "Загрузить свой стикер"}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-medium text-zinc-200 transition-colors disabled:opacity-50"
+            >
+              {uploading ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-400" />
+              ) : (
+                <Upload className="w-3.5 h-3.5 text-indigo-400" />
+              )}
+              <span>Загрузить</span>
+            </button>
+          </>
+        )}
+      </div>
+
+      {activeTab === "emoji" && !query && (
+        <div className="flex items-center justify-between gap-0.5 px-2.5 pb-1.5 border-b border-zinc-800/80">
+          {FULL_EMOJI_CATEGORIES.map((cat) => (
+            <button
+              key={cat.id}
+              type="button"
+              title={cat.label}
+              aria-label={cat.label}
+              onClick={() => setActiveEmojiCat(cat.id)}
+              className={`h-7 w-7 flex items-center justify-center rounded-lg text-sm transition-colors ${
+                activeEmojiCat === cat.id
+                  ? "bg-indigo-600/30 ring-1 ring-indigo-400/50"
+                  : "opacity-75 hover:opacity-100 hover:bg-zinc-800"
+              }`}
+            >
+              {cat.icon}
+            </button>
+          ))}
         </div>
       )}
 
@@ -288,27 +279,63 @@ export function EmojiStickerGifPicker({
       {/* Tab content */}
       <div className="p-3 h-72 overflow-y-auto">
         {activeTab === "emoji" && (
-          <div className="space-y-3">
-            {EMOJI_CATEGORIES.map((category) => (
-              <div key={category.id}>
-                <div className="text-[11px] font-medium uppercase tracking-wider text-zinc-500 mb-1.5 px-1">
-                  {category.label}
-                </div>
-                <div className="grid grid-cols-8 gap-1">
-                  {category.emojis.map((emoji) => (
-                    <button
-                      key={emoji}
-                      type="button"
-                      onClick={() => onSelectEmoji(emoji)}
-                      className="h-8 w-8 flex items-center justify-center rounded-lg text-lg hover:bg-zinc-800/90 active:scale-95 transition"
-                      title={emoji}
-                    >
-                      {emoji}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            ))}
+          <div className="space-y-2">
+            {query ? (
+              (() => {
+                const hits = searchFullEmojiCatalog(query, 160);
+                return hits.length === 0 ? (
+                  <div className="h-56 flex items-center justify-center text-xs text-zinc-500">
+                    Эмодзи не найдены
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-8 gap-1">
+                    {hits.map(([emoji, label]) => (
+                      <button
+                        key={emoji}
+                        type="button"
+                        onClick={() => {
+                          recordRecentEmoji(emoji);
+                          onSelectEmoji(emoji);
+                        }}
+                        className="h-8 w-8 flex items-center justify-center rounded-lg text-lg hover:bg-zinc-800/90 active:scale-95 transition"
+                        title={label}
+                      >
+                        {emoji}
+                      </button>
+                    ))}
+                  </div>
+                );
+              })()
+            ) : (
+              (() => {
+                const cat =
+                  FULL_EMOJI_CATEGORIES.find((c) => c.id === activeEmojiCat) ??
+                  FULL_EMOJI_CATEGORIES[0]!;
+                return (
+                  <div>
+                    <div className="text-[11px] font-medium uppercase tracking-wider text-zinc-500 mb-1.5 px-1">
+                      {cat.label}
+                    </div>
+                    <div className="grid grid-cols-8 gap-1">
+                      {cat.items.map(([emoji, label]) => (
+                        <button
+                          key={emoji}
+                          type="button"
+                          onClick={() => {
+                            recordRecentEmoji(emoji);
+                            onSelectEmoji(emoji);
+                          }}
+                          className="h-8 w-8 flex items-center justify-center rounded-lg text-lg hover:bg-zinc-800/90 active:scale-95 transition"
+                          title={label}
+                        >
+                          {emoji}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()
+            )}
           </div>
         )}
 

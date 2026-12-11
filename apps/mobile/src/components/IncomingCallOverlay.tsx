@@ -13,14 +13,17 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { getAvatarColor, getInitials, useAppTheme, type ThemePalette } from "../theme";
 import type { IncomingCallPayload } from "../types";
+import { MobileUserAvatar } from "./MobileUserAvatar";
 
 interface IncomingCallOverlayProps {
+  serverUrl?: string;
   call: IncomingCallPayload | null;
   onAccept: (call: IncomingCallPayload) => void;
   onDecline: (call: IncomingCallPayload) => void;
 }
 
 export function IncomingCallOverlay({
+  serverUrl = "",
   call,
   onAccept,
   onDecline,
@@ -146,9 +149,19 @@ export function IncomingCallOverlay({
               pointerEvents="none"
               style={[styles.haloRing, { borderColor: avatarBg, backgroundColor: `${avatarBg}1c` }, ring2Style]}
             />
-            <View style={[styles.avatar, { backgroundColor: avatarBg }]}>
-              <Text style={styles.avatarText}>{getInitials(call.callerName)}</Text>
-            </View>
+            {call.callerAvatarUrl && serverUrl ? (
+              <MobileUserAvatar
+                serverUrl={serverUrl}
+                displayName={call.callerName}
+                avatarUrl={call.callerAvatarUrl}
+                size={88}
+                fontSize={30}
+              />
+            ) : (
+              <View style={[styles.avatar, { backgroundColor: avatarBg }]}>
+                <Text style={styles.avatarText}>{getInitials(call.callerName)}</Text>
+              </View>
+            )}
           </View>
 
           <Text style={styles.caller}>{call.callerName}</Text>

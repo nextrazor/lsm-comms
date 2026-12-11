@@ -21,6 +21,7 @@ import {
   isConversationMuted,
   subscribeChatDrafts,
 } from "../chatUtils";
+import { MobileUserAvatar } from "../components/MobileUserAvatar";
 import {
   formatShortDateTime,
   formatShortTime,
@@ -134,6 +135,7 @@ export function ChatsScreen({
   const [channelDesc, setChannelDesc] = useState("");
   const [channelPublic, setChannelPublic] = useState(true);
   const [channelBroadcast, setChannelBroadcast] = useState(true);
+  const [channelCommentsEnabled, setChannelCommentsEnabled] = useState(false);
 
   // Conversation long-press actions modal
   const [actionConv, setActionConv] = useState<ConversationSummaryDTO | null>(null);
@@ -282,6 +284,7 @@ export function ChatsScreen({
     setCreateChannelOpen(false);
     setChannelTitle("");
     setChannelDesc("");
+    setChannelCommentsEnabled(false);
     setModalError(null);
   };
 
@@ -335,6 +338,7 @@ export function ChatsScreen({
         description: channelDesc.trim() || undefined,
         isPublic: channelPublic,
         isBroadcast: channelBroadcast,
+        commentsEnabled: channelCommentsEnabled,
       });
       onChannelJoinedOrCreated?.(res.conversation, true);
       resetNewChatModal();
@@ -407,9 +411,27 @@ export function ChatsScreen({
         onLongPress={() => setActionConv(item)}
       >
         <View style={styles.avatarWrap}>
-          <View style={[styles.avatar, { backgroundColor: getAvatarColor(item.title) }]}>
-            <Text style={styles.avatarText}>{getInitials(item.title)}</Text>
-          </View>
+          {item.type === "dm" && item.peerUser ? (
+            <MobileUserAvatar
+              serverUrl={serverUrl}
+              displayName={item.peerUser.displayName || item.title}
+              avatarUrl={item.peerUser.avatarUrl}
+              size={48}
+              fontSize={16}
+            />
+          ) : item.avatarUrl ? (
+            <MobileUserAvatar
+              serverUrl={serverUrl}
+              displayName={item.title}
+              avatarUrl={item.avatarUrl}
+              size={48}
+              fontSize={16}
+            />
+          ) : (
+            <View style={[styles.avatar, { backgroundColor: getAvatarColor(item.title) }]}>
+              <Text style={styles.avatarText}>{getInitials(item.title)}</Text>
+            </View>
+          )}
           {item.type === "dm" &&
             (peerPresence?.status === "online" || peerPresence?.status === "in_call") && (
               <View
@@ -444,6 +466,9 @@ export function ChatsScreen({
               )}
               <Text style={styles.rowTitle} numberOfLines={1}>
                 {item.title}
+                {item.type === "dm" && item.peerUser?.statusEmoji
+                  ? ` ${item.peerUser.statusEmoji}`
+                  : ""}
               </Text>
               {muted && (
                 <Ionicons
@@ -855,6 +880,14 @@ export function ChatsScreen({
                       <Switch
                         value={channelBroadcast}
                         onValueChange={setChannelBroadcast}
+                        trackColor={{ false: colors.surfaceAlt, true: colors.primary }}
+                      />
+                    </View>
+                    <View style={styles.switchRow}>
+                      <Text style={styles.switchLabel}>Обсуждения под постами</Text>
+                      <Switch
+                        value={channelCommentsEnabled}
+                        onValueChange={setChannelCommentsEnabled}
                         trackColor={{ false: colors.surfaceAlt, true: colors.primary }}
                       />
                     </View>

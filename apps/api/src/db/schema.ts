@@ -20,6 +20,10 @@ import type {
   AiUsageCostSource,
   AiUsageOperation,
   AiUsageServiceType,
+  BreakoutAssignmentMode,
+  BreakoutBroadcastDTO,
+  BreakoutHelpStatus,
+  BreakoutSessionStatus,
   ChatFolderConversationType,
   ChatFolderIcon,
   ExchangeCalendarAttendeeDTO,
@@ -44,7 +48,13 @@ export const conversationTypeEnum = pgEnum("conversation_type", [
   "channel",
   "meeting",
 ]);
-export const memberRoleEnum = pgEnum("member_role", ["owner", "admin", "member", "readonly"]);
+export const memberRoleEnum = pgEnum("member_role", [
+  "owner",
+  "admin",
+  "member",
+  "readonly",
+  "moderator",
+]);
 export const messageTypeEnum = pgEnum("message_type", [
   "text",
   "file",
@@ -90,6 +100,7 @@ export const meetingAccessPolicyEnum = pgEnum("meeting_access_policy", [
 export const meetingParticipantRoleEnum = pgEnum("meeting_participant_role", [
   "organizer",
   "participant",
+  "moderator",
 ]);
 export const meetingRsvpStatusEnum = pgEnum("meeting_rsvp_status", [
   "pending",
@@ -119,6 +130,18 @@ export const clientReleasePlatformEnum = pgEnum("client_release_platform", [
   "android_universal",
 ]);
 export const clientReleaseChannelEnum = pgEnum("client_release_channel", ["stable", "beta"]);
+export const breakoutSessionStatusEnum = pgEnum("breakout_session_status", [
+  "draft",
+  "open",
+  "closing",
+  "closed",
+]);
+export const breakoutAssignmentModeEnum = pgEnum("breakout_assignment_mode", [
+  "automatic",
+  "manual",
+  "self_select",
+]);
+export const breakoutHelpStatusEnum = pgEnum("breakout_help_status", ["open", "resolved"]);
 
 export const users = pgTable(
   "users",
@@ -127,7 +150,16 @@ export const users = pgTable(
     email: text("email"),
     passwordHash: text("password_hash"),
     displayName: text("display_name").notNull(),
+    fullName: text("full_name"),
     avatarUrl: text("avatar_url"),
+    avatarS3Key: text("avatar_s3_key"),
+    avatarMimeType: text("avatar_mime_type"),
+    jobTitle: text("job_title"),
+    phone: text("phone"),
+    address: text("address"),
+    bio: text("bio"),
+    statusText: text("status_text"),
+    statusEmoji: text("status_emoji"),
     role: userRoleEnum("role").notNull().default("employee"),
     authProvider: authProviderEnum("auth_provider").notNull().default("local"),
     oidcSubject: text("oidc_subject"),
@@ -152,8 +184,13 @@ export const conversations = pgTable(
     dmKey: text("dm_key"),
     title: text("title"),
     description: text("description"),
+    avatarUrl: text("avatar_url"),
+    avatarS3Key: text("avatar_s3_key"),
+    avatarMimeType: text("avatar_mime_type"),
+    tags: jsonb("tags").$type<string[]>().notNull().default([]),
     isBroadcast: boolean("is_broadcast").notNull().default(false),
     isPublic: boolean("is_public").notNull().default(false),
+    commentsEnabled: boolean("comments_enabled").notNull().default(false),
     isExternalAllowed: boolean("is_external_allowed").notNull().default(false),
     createdById: uuid("created_by_id").references(() => users.id, { onDelete: "set null" }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
@@ -175,6 +212,8 @@ export const conversationMembers = pgTable(
     isPinned: boolean("is_pinned").notNull().default(false),
     pinOrder: integer("pin_order"),
     mutedUntil: timestamp("muted_until", { withTimezone: true }),
+    chatMutedUntil: timestamp("chat_muted_until", { withTimezone: true }),
+    chatMutedById: uuid("chat_muted_by_id").references(() => users.id, { onDelete: "set null" }),
     isArchived: boolean("is_archived").notNull().default(false),
     markedUnread: boolean("marked_unread").notNull().default(false),
     lastReadAt: timestamp("last_read_at", { withTimezone: true }).defaultNow().notNull(),
@@ -237,6 +276,7 @@ export const messages = pgTable(
     type: messageTypeEnum("type").notNull().default("text"),
     content: text("content").notNull(),
     replyToId: uuid("reply_to_id"),
+    threadRootId: uuid("thread_root_id"),
     pinnedAt: timestamp("pinned_at", { withTimezone: true }),
     editedAt: timestamp("edited_at", { withTimezone: true }),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
@@ -250,6 +290,12 @@ export const messages = pgTable(
   },
   (table) => [
     index("messages_conv_created_id_idx").on(table.conversationId, table.createdAt, table.id),
+    index("messages_conv_thread_created_idx").on(
+      table.conversationId,
+      table.threadRootId,
+      table.createdAt,
+      table.id,
+    ),
     index("messages_sender_idx").on(table.senderId),
     index("messages_conv_type_idx").on(table.conversationId, table.type),
     index("messages_conv_pinned_idx").on(table.conversationId, table.pinnedAt),
@@ -364,6 +410,7 @@ export const callSessions = pgTable(
     recurrence: jsonb("recurrence").$type<MeetingRecurrenceRule | null>(),
     allowExternalGuests: boolean("allow_external_guests").notNull().default(true),
     lobbyEnabled: boolean("lobby_enabled").notNull().default(false),
+    breakoutRoomsEnabled: boolean("breakout_rooms_enabled").notNull().default(false),
     recordingMode: recordingModeEnum("recording_mode").notNull().default("audio_video"),
     recordingLayout: text("recording_layout").notNull().default("smart"),
     recordingAccess: meetingAccessPolicyEnum("recording_access").notNull().default("participants"),
@@ -1029,5 +1076,112 @@ export const aiAgentUsageLogs = pgTable(
     index("ai_agent_usage_created_idx").on(table.createdAt),
     index("ai_agent_usage_service_created_idx").on(table.serviceType, table.createdAt),
     index("ai_agent_usage_call_created_idx").on(table.callSessionId, table.createdAt),
+  ],
+);
+
+export const breakoutSessions = pgTable(
+  "breakout_sessions",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    callSessionId: uuid("call_session_id")
+      .notNull()
+      .references(() => callSessions.id, { onDelete: "cascade" }),
+    status: breakoutSessionStatusEnum("status")
+      .$type<BreakoutSessionStatus>()
+      .notNull()
+      .default("draft"),
+    assignmentMode: breakoutAssignmentModeEnum("assignment_mode")
+      .$type<BreakoutAssignmentMode>()
+      .notNull()
+      .default("automatic"),
+    allowSelfSelect: boolean("allow_self_select").notNull().default(false),
+    allowReturnToMain: boolean("allow_return_to_main").notNull().default(true),
+    autoMoveParticipants: boolean("auto_move_participants").notNull().default(true),
+    durationMinutes: integer("duration_minutes"),
+    countdownSeconds: integer("countdown_seconds").notNull().default(30),
+    openedAt: timestamp("opened_at", { withTimezone: true }),
+    autoCloseAt: timestamp("auto_close_at", { withTimezone: true }),
+    closingStartedAt: timestamp("closing_started_at", { withTimezone: true }),
+    closingEndsAt: timestamp("closing_ends_at", { withTimezone: true }),
+    closedAt: timestamp("closed_at", { withTimezone: true }),
+    lastBroadcast: jsonb("last_broadcast").$type<BreakoutBroadcastDTO | null>(),
+    createdById: uuid("created_by_id").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index("breakout_sessions_call_status_idx").on(table.callSessionId, table.status)],
+);
+
+export const breakoutRooms = pgTable(
+  "breakout_rooms",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    breakoutSessionId: uuid("breakout_session_id")
+      .notNull()
+      .references(() => breakoutSessions.id, { onDelete: "cascade" }),
+    callSessionId: uuid("call_session_id")
+      .notNull()
+      .references(() => callSessions.id, { onDelete: "cascade" }),
+    name: text("name").notNull(),
+    sortOrder: integer("sort_order").notNull().default(0),
+    livekitRoomName: text("livekit_room_name").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("breakout_rooms_lk_unique").on(table.livekitRoomName),
+    index("breakout_rooms_session_order_idx").on(table.breakoutSessionId, table.sortOrder),
+  ],
+);
+
+export const breakoutAssignments = pgTable(
+  "breakout_assignments",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    breakoutSessionId: uuid("breakout_session_id")
+      .notNull()
+      .references(() => breakoutSessions.id, { onDelete: "cascade" }),
+    breakoutRoomId: uuid("breakout_room_id").references(() => breakoutRooms.id, {
+      onDelete: "set null",
+    }),
+    participantIdentity: text("participant_identity").notNull(),
+    userId: uuid("user_id").references(() => users.id, { onDelete: "set null" }),
+    displayName: text("display_name").notNull(),
+    isExternal: boolean("is_external").notNull().default(false),
+    currentRoomId: uuid("current_room_id").references(() => breakoutRooms.id, {
+      onDelete: "set null",
+    }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex("breakout_assignments_session_identity_unique").on(
+      table.breakoutSessionId,
+      table.participantIdentity,
+    ),
+    index("breakout_assignments_room_idx").on(table.breakoutRoomId),
+  ],
+);
+
+export const breakoutHelpRequests = pgTable(
+  "breakout_help_requests",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    breakoutSessionId: uuid("breakout_session_id")
+      .notNull()
+      .references(() => breakoutSessions.id, { onDelete: "cascade" }),
+    breakoutRoomId: uuid("breakout_room_id")
+      .notNull()
+      .references(() => breakoutRooms.id, { onDelete: "cascade" }),
+    requesterIdentity: text("requester_identity").notNull(),
+    requesterName: text("requester_name").notNull(),
+    status: breakoutHelpStatusEnum("status")
+      .$type<BreakoutHelpStatus>()
+      .notNull()
+      .default("open"),
+    resolvedById: uuid("resolved_by_id").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+  },
+  (table) => [
+    index("breakout_help_session_status_idx").on(table.breakoutSessionId, table.status),
   ],
 );

@@ -26,6 +26,7 @@ import {
 import { useModalA11y } from "../lib/useModalA11y";
 import { EmptyState } from "./EmptyState";
 import { ContactsListSkeleton } from "./Skeletons";
+import { StatusEmojiBadge, UserAvatar } from "./UserAvatar";
 
 export interface ContactsPanelProps {
   users: PublicUser[];
@@ -41,6 +42,8 @@ export interface ContactsPanelProps {
   onStartDm: (userId: string) => Promise<void> | void;
   onStartCall: (userId: string) => Promise<void> | void;
   onSendEmail?: (email: string) => void;
+  onOpenUserProfile?: (user: PublicUser) => void;
+  onEditOwnProfile?: () => void;
   onUpdateUserTags?: (userId: string, tags: string[]) => Promise<void>;
   onResetUserPassword?: (userId: string, newPassword: string) => Promise<void>;
 }
@@ -104,6 +107,8 @@ export function ContactsPanel({
   onStartDm,
   onStartCall,
   onSendEmail,
+  onOpenUserProfile,
+  onEditOwnProfile,
   onUpdateUserTags,
   onResetUserPassword,
 }: ContactsPanelProps) {
@@ -363,12 +368,19 @@ export function ContactsPanel({
                   className="group flex items-center justify-between gap-4 px-4 py-2.5 transition hover:bg-white/[0.03]"
                 >
                   <div className="flex min-w-0 flex-1 items-center gap-3">
-                    <div className="relative shrink-0">
-                      <div
-                        className={`flex h-9 w-9 items-center justify-center rounded-full bg-gradient-to-br text-xs font-semibold text-white ${getAvatarGradient(u.displayName)}`}
-                      >
-                        {getInitials(u.displayName)}
-                      </div>
+                    <button
+                      type="button"
+                      data-testid={`contact-profile-trigger-${u.id}`}
+                      onClick={() => onOpenUserProfile?.(u)}
+                      title={`Открыть профиль: ${u.displayName}`}
+                      className="relative shrink-0 rounded-full focus:outline-none focus:ring-2 focus:ring-sky-400/60"
+                    >
+                      <UserAvatar
+                        displayName={u.displayName}
+                        avatarUrl={u.avatarUrl}
+                        size="lg"
+                        testId={`contact-avatar-${u.id}`}
+                      />
                       {presenceStatus !== "offline" && (
                         <span
                           data-testid={`contact-presence-${u.id}`}
@@ -379,13 +391,25 @@ export function ContactsPanel({
                           }`}
                         />
                       )}
-                    </div>
+                    </button>
 
                     <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="truncate text-[13px] font-medium text-slate-100">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => onOpenUserProfile?.(u)}
+                          className="truncate text-[13px] font-medium text-slate-100 hover:underline text-left"
+                        >
                           {u.displayName}
-                        </span>
+                        </button>
+                        {u.statusEmoji && (
+                          <StatusEmojiBadge
+                            emoji={u.statusEmoji}
+                            statusText={u.statusText}
+                            className="text-sm"
+                            testId={`contact-status-emoji-${u.id}`}
+                          />
+                        )}
                         {u.role === "admin" && (
                           <span className="inline-flex items-center gap-1 rounded bg-white/[0.06] px-1.5 py-0.5 text-[10px] font-medium text-slate-300">
                             <ShieldCheck className="h-2.5 w-2.5" />
@@ -406,10 +430,22 @@ export function ContactsPanel({
                           <span className="text-[11px] text-emerald-400">В сети</span>
                         )}
                       </div>
+                      {(u.jobTitle || u.statusText) && (
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-300/90">
+                          {u.jobTitle && <span className="truncate">{u.jobTitle}</span>}
+                          {u.jobTitle && u.statusText && <span className="text-slate-500">·</span>}
+                          {u.statusText && (
+                            <span className="truncate text-sky-300/90">{u.statusText}</span>
+                          )}
+                        </div>
+                      )}
                       <div className="mt-0.5 flex flex-wrap items-center gap-2">
                         <span className="truncate text-xs text-slate-400">
                           {u.email ?? "Нет email"}
                         </span>
+                        {u.phone && (
+                          <span className="truncate text-xs text-slate-400">· {u.phone}</span>
+                        )}
                         {u.tags.length > 0 && (
                           <div className="flex flex-wrap items-center gap-1">
                             {u.tags.map((tag) => (
@@ -431,6 +467,16 @@ export function ContactsPanel({
 
                   {/* Action Buttons */}
                   <div className="flex shrink-0 items-center gap-1">
+                    {isSelf && onEditOwnProfile && (
+                      <button
+                        type="button"
+                        data-testid="contact-edit-own-profile-btn"
+                        onClick={onEditOwnProfile}
+                        className="rounded-lg border border-white/10 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:bg-white/[0.07] transition"
+                      >
+                        Мой профиль
+                      </button>
+                    )}
                     {!isSelf && (
                       <>
                         <button

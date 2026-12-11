@@ -10,10 +10,13 @@ import {
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { formatLastSeenLabel } from "../chatUtils";
+import { MobileUserAvatar } from "../components/MobileUserAvatar";
+import { MobileUserProfileModal } from "../components/MobileUserProfileModal";
 import { getAvatarColor, getInitials, useAppTheme, type ThemePalette } from "../theme";
 import type { PublicUser, UserPresenceDTO } from "../types";
 
 interface ContactsScreenProps {
+  serverUrl: string;
   users: PublicUser[];
   currentUserId: string;
   presenceMap?: Record<string, UserPresenceDTO>;
@@ -24,6 +27,7 @@ interface ContactsScreenProps {
 }
 
 export function ContactsScreen({
+  serverUrl,
   users,
   currentUserId,
   presenceMap = {},
@@ -36,6 +40,7 @@ export function ContactsScreen({
   const styles = useMemo(() => createStyles(colors), [colors]);
   const [search, setSearch] = useState("");
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
+  const [profileUser, setProfileUser] = useState<PublicUser | null>(null);
 
   const allTags = useMemo(() => {
     const set = new Set<string>();
@@ -164,11 +169,15 @@ export function ContactsScreen({
           const presenceText = formatLastSeenLabel(presence?.status, presence?.lastSeenAt);
 
           return (
-            <View style={styles.row}>
+            <Pressable style={styles.row} onPress={() => setProfileUser(item)}>
               <View style={styles.avatarWrap}>
-                <View style={[styles.avatar, { backgroundColor: getAvatarColor(item.displayName) }]}>
-                  <Text style={styles.avatarText}>{getInitials(item.displayName)}</Text>
-                </View>
+                <MobileUserAvatar
+                  serverUrl={serverUrl}
+                  displayName={item.displayName}
+                  avatarUrl={item.avatarUrl}
+                  size={44}
+                  fontSize={15}
+                />
                 {(isOnline || isInCall) && (
                   <View
                     style={[
@@ -181,7 +190,13 @@ export function ContactsScreen({
               <View style={{ flex: 1, minWidth: 0 }}>
                 <Text style={styles.name} numberOfLines={1}>
                   {item.displayName}
+                  {item.statusEmoji ? ` ${item.statusEmoji}` : ""}
                 </Text>
+                {item.jobTitle || item.statusText ? (
+                  <Text style={[styles.email, { color: colors.text }]} numberOfLines={1}>
+                    {[item.jobTitle, item.statusText].filter(Boolean).join(" · ")}
+                  </Text>
+                ) : null}
                 <Text
                   style={[
                     styles.email,
@@ -220,9 +235,19 @@ export function ContactsScreen({
                   <Ionicons name="videocam-outline" size={18} color={colors.primary} />
                 </Pressable>
               </View>
-            </View>
+            </Pressable>
           );
         }}
+      />
+      <MobileUserProfileModal
+        visible={Boolean(profileUser)}
+        serverUrl={serverUrl}
+        user={profileUser}
+        currentUserId={currentUserId}
+        presence={profileUser ? (presenceMap[profileUser.id] ?? null) : null}
+        onClose={() => setProfileUser(null)}
+        onStartDm={onStartDm}
+        onStartCall={(uid) => onStartCall(uid, true)}
       />
     </View>
   );

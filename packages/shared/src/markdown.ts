@@ -8,8 +8,11 @@ export type MarkdownInlineNode =
   | { type: "code"; code: string }
   | { type: "bold"; children: MarkdownInlineNode[] }
   | { type: "italic"; children: MarkdownInlineNode[] }
+  | { type: "underline"; children: MarkdownInlineNode[] }
   | { type: "strike"; children: MarkdownInlineNode[] }
-  | { type: "link"; url: string; label: string }
+  | { type: "spoiler"; children: MarkdownInlineNode[] }
+  | { type: "link"; url: string; label: string; children?: MarkdownInlineNode[] }
+  | { type: "date"; iso: string; timestampMs: number; label: string }
   | {
       type: "mention";
       raw: string;
@@ -27,6 +30,7 @@ const TRAILING_PUNCTUATION_RE = /[.,;:!?'"\u00BB\u201D\u2019\u2026<>]+$/;
 const URL_START_RE = /^https?:\/\/[^\s<>"'`]+/i;
 const MENTION_BODY_RE = /^@([\p{L}\p{N}_-]{1,64})/u;
 const WORD_OR_EMAIL_PREFIX_RE = /[\p{L}\p{N}._%+-]/u;
+const WORD_OR_UNDERSCORE_RE = /[\p{L}\p{N}_]/u;
 
 /**
  * Strips unbalanced closing delimiters and trailing sentence punctuation from a candidate URL.
@@ -89,19 +93,67 @@ export function cleanMatchedUrl(rawCandidate: string): { url: string; trailing: 
 
 /**
  * Extracts clean unique HTTP/HTTPS URLs from message text in order of appearance.
+ * Supports both raw URLs and markdown `[label](url)` links without trailing `)`.
  */
 export function extractUrlsFromText(text: string): string[] {
   if (!text) return [];
   const urls: string[] = [];
   const seen = new Set<string>();
-  const re = /https?:\/\/[^\s<>"'`]+/gi;
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(text)) !== null) {
-    const cleaned = cleanMatchedUrl(match[0]);
+  const addUrl = (rawCandidate: string) => {
+    const cleaned = cleanMatchedUrl(rawCandidate);
     if (cleaned && !seen.has(cleaned.url)) {
       seen.add(cleaned.url);
       urls.push(cleaned.url);
     }
+  };
+
+  // Scan explicit markdown links `[label](url)` (with balanced parens in URL) and raw URLs in order
+  let i = 0;
+  while (i < text.length) {
+    if (text[i] === "[") {
+      const closeBracket = text.indexOf("]", i + 1);
+      if (closeBracket > i + 1 && text[closeBracket + 1] === "(") {
+        const label = text.slice(i + 1, closeBracket);
+        if (!label.includes("\n") && !label.includes("[")) {
+          let depthParen = 1;
+          let j = closeBracket + 2;
+          while (j < text.length && depthParen > 0) {
+            const c = text[j]!;
+            if (c === "\n") break;
+            if (c === "(") depthParen += 1;
+            else if (c === ")") depthParen -= 1;
+            if (depthParen === 0) break;
+            j += 1;
+          }
+          if (depthParen === 0) {
+            const target = text.slice(closeBracket + 2, j).trim();
+            if (/^https?:\/\//i.test(target)) {
+              addUrl(target);
+              i = j + 1;
+              continue;
+            }
+          }
+        }
+      }
+    }
+
+    if (
+      (text[i] === "h" || text[i] === "H") &&
+      (text.slice(i, i + 7).toLowerCase() === "http://" ||
+        text.slice(i, i + 8).toLowerCase() === "https://")
+    ) {
+      const prevChar = i > 0 ? text[i - 1]! : "";
+      if (!prevChar || !/[\p{L}\p{N}]/u.test(prevChar)) {
+        const match = URL_START_RE.exec(text.slice(i));
+        if (match) {
+          addUrl(match[0]);
+          i += match[0].length;
+          continue;
+        }
+      }
+    }
+
+    i += 1;
   }
   return urls;
 }
@@ -211,6 +263,57 @@ function parseInlineNodes(text: string, depth = 0): MarkdownInlineNode[] {
       continue;
     }
 
+    // 1b. Markdown links & Date entities: [label](https://...) or [label](date:ISO)
+    if (ch === "[") {
+      const closeBracket = text.indexOf("]", i + 1);
+      if (closeBracket > i + 1 && text[closeBracket + 1] === "(") {
+        const label = text.slice(i + 1, closeBracket);
+        // Only single-line labels without nested unbalanced brackets
+        if (!label.includes("\n") && !label.includes("[")) {
+          // Find closing ')' balancing nested parens inside URL
+          let depthParen = 1;
+          let j = closeBracket + 2;
+          while (j < text.length && depthParen > 0) {
+            const c = text[j]!;
+            if (c === "\n") break;
+            if (c === "(") depthParen += 1;
+            else if (c === ")") depthParen -= 1;
+            if (depthParen === 0) break;
+            j += 1;
+          }
+          if (depthParen === 0) {
+            const target = text.slice(closeBracket + 2, j).trim();
+            if (target.toLowerCase().startsWith("date:")) {
+              const isoRaw = target.slice(5).trim();
+              const timestampMs = Date.parse(isoRaw);
+              if (isoRaw && Number.isFinite(timestampMs)) {
+                nodes.push({
+                  type: "date",
+                  iso: new Date(timestampMs).toISOString(),
+                  timestampMs,
+                  label,
+                });
+                i = j + 1;
+                continue;
+              }
+            } else {
+              const cleaned = cleanMatchedUrl(target);
+              if (cleaned && cleaned.trailing === "") {
+                nodes.push({
+                  type: "link",
+                  url: cleaned.url,
+                  label,
+                  children: parseInlineNodes(label, depth + 1),
+                });
+                i = j + 1;
+                continue;
+              }
+            }
+          }
+        }
+      }
+    }
+
     // 2. Auto-linked HTTP/HTTPS URL (matched BEFORE formatting/mentions so URLs with * or _ or @ stay intact)
     if (
       (ch === "h" || ch === "H") &&
@@ -284,6 +387,56 @@ function parseInlineNodes(text: string, depth = 0): MarkdownInlineNode[] {
       }
     }
 
+    // 5b. Underline (__...__) with word-boundary guards so snake_case / __dunder__ stay untouched
+    if (ch === "_" && text[i + 1] === "_") {
+      const prevChar = i > 0 ? text[i - 1]! : "";
+      const nextChar = text[i + 2];
+      if (
+        (!prevChar || !WORD_OR_UNDERSCORE_RE.test(prevChar)) &&
+        nextChar &&
+        !/\s/.test(nextChar) &&
+        nextChar !== "_"
+      ) {
+        let searchFrom = i + 2;
+        while (searchFrom < text.length) {
+          const closeIdx = findInlineDelimiterClose(text, searchFrom, "__");
+          if (closeIdx <= i + 2) break;
+          const afterChar = text[closeIdx + 2] ?? "";
+          if (!afterChar || !WORD_OR_UNDERSCORE_RE.test(afterChar)) {
+            const inner = text.slice(i + 2, closeIdx);
+            nodes.push({
+              type: "underline",
+              children: parseInlineNodes(inner, depth + 1),
+            });
+            i = closeIdx + 2;
+            searchFrom = -1;
+            break;
+          }
+          searchFrom = closeIdx + 2;
+        }
+        if (searchFrom === -1) {
+          continue;
+        }
+      }
+    }
+
+    // 5c. Spoiler (||...||)
+    if (ch === "|" && text[i + 1] === "|") {
+      const nextChar = text[i + 2];
+      if (nextChar && !/\s/.test(nextChar) && nextChar !== "|") {
+        const closeIdx = findInlineDelimiterClose(text, i + 2, "||");
+        if (closeIdx > i + 2) {
+          const inner = text.slice(i + 2, closeIdx);
+          nodes.push({
+            type: "spoiler",
+            children: parseInlineNodes(inner, depth + 1),
+          });
+          i = closeIdx + 2;
+          continue;
+        }
+      }
+    }
+
     // 6. @mentions (@all, @Плюшкин, @Name) — avoid matching emails like user@domain.com
     if (ch === "@") {
       const prevChar = i > 0 ? text[i - 1]! : "";
@@ -312,8 +465,11 @@ function parseInlineNodes(text: string, depth = 0): MarkdownInlineNode[] {
       const c = text[nextSpecial]!;
       if (
         c === "`" ||
+        c === "[" ||
         c === "*" ||
         c === "~" ||
+        c === "_" ||
+        c === "|" ||
         c === "@" ||
         c === "h" ||
         c === "H"

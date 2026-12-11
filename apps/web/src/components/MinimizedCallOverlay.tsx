@@ -56,6 +56,7 @@ export interface MinimizedCallOverlayProps {
   cameraTracks: TrackReferenceOrPlaceholder[];
   desktopHeaderSlot: HTMLElement | null;
   mobileHeaderSlot: HTMLElement | null;
+  activeBreakoutRoomName?: string | null;
   onToggleMicrophone: () => void;
   onToggleCamera: () => void;
   onExpand: () => void;
@@ -152,6 +153,7 @@ export function MinimizedCallOverlay({
   cameraTracks,
   desktopHeaderSlot,
   mobileHeaderSlot,
+  activeBreakoutRoomName = null,
   onToggleMicrophone,
   onToggleCamera,
   onExpand,
@@ -500,6 +502,15 @@ export function MinimizedCallOverlay({
             <span className="truncate max-w-[160px] lg:max-w-[220px] font-semibold text-white">
               {title}
             </span>
+            {activeBreakoutRoomName && (
+              <span
+                data-testid="minimized-call-breakout-badge"
+                title={`Зал: ${activeBreakoutRoomName}`}
+                className="inline-flex max-w-[120px] truncate items-center rounded-full border border-sky-400/35 bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-medium text-sky-200"
+              >
+                Зал: {activeBreakoutRoomName}
+              </span>
+            )}
             <span className="text-[11px] font-medium text-emerald-300/90">
               <CompactDuration startedAt={callStartedAt} />
             </span>
@@ -613,7 +624,17 @@ export function MinimizedCallOverlay({
           >
             {statusIndicator}
             <div className="min-w-0 flex-1">
-              <div className="truncate font-semibold text-white">{title}</div>
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="truncate font-semibold text-white">{title}</span>
+                {activeBreakoutRoomName && (
+                  <span
+                    data-testid="minimized-call-mobile-breakout-badge"
+                    className="shrink-0 max-w-[110px] truncate rounded-full border border-sky-400/35 bg-sky-500/20 px-1.5 py-0 text-[10px] font-medium text-sky-200"
+                  >
+                    Зал: {activeBreakoutRoomName}
+                  </span>
+                )}
+              </div>
               <div className="flex items-center gap-2 text-[11px] text-emerald-300/90">
                 <CompactDuration startedAt={callStartedAt} />
                 <span>•</span>
@@ -726,7 +747,11 @@ export function MinimizedCallOverlay({
           <GripHorizontal className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
           {!isMobileViewport && statusIndicator}
           <span className="truncate text-[11px] font-medium text-zinc-100">
-            {isMobileViewport ? featuredLabel : title}
+            {activeBreakoutRoomName
+              ? `Зал: ${activeBreakoutRoomName} · ${isMobileViewport ? featuredLabel : title}`
+              : isMobileViewport
+                ? featuredLabel
+                : title}
           </span>
         </div>
 

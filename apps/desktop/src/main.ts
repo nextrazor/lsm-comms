@@ -594,6 +594,27 @@ function setupTray(): void {
   tray.on("double-click", () => focusMainWindow());
 }
 
+type DesktopFormatAction =
+  | "clear"
+  | "strikethrough"
+  | "underline"
+  | "spoiler"
+  | "monospace"
+  | "italic"
+  | "bold"
+  | "link"
+  | "date"
+  | "quote"
+  | "uppercase"
+  | "lowercase"
+  | "capitalize";
+
+function sendFormatActionToRenderer(action: DesktopFormatAction): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send("desktop:format-action", action);
+  }
+}
+
 function setupApplicationMenu(): void {
   const isMac = process.platform === "darwin";
   const template: MenuItemConstructorOptions[] = [
@@ -674,6 +695,73 @@ function setupApplicationMenu(): void {
       ],
     },
     {
+      label: "Формат",
+      submenu: [
+        {
+          label: "Убрать форматирование",
+          click: () => sendFormatActionToRenderer("clear"),
+        },
+        { type: "separator" },
+        {
+          label: "Зачёркнутый",
+          accelerator: "CmdOrCtrl+Shift+X",
+          click: () => sendFormatActionToRenderer("strikethrough"),
+        },
+        {
+          label: "Подчёркнутый",
+          accelerator: "CmdOrCtrl+Shift+U",
+          click: () => sendFormatActionToRenderer("underline"),
+        },
+        {
+          label: "Скрытый",
+          accelerator: "CmdOrCtrl+Shift+P",
+          click: () => sendFormatActionToRenderer("spoiler"),
+        },
+        {
+          label: "Моноширинный",
+          accelerator: "CmdOrCtrl+Shift+K",
+          click: () => sendFormatActionToRenderer("monospace"),
+        },
+        {
+          label: "Курсив",
+          accelerator: "CmdOrCtrl+I",
+          click: () => sendFormatActionToRenderer("italic"),
+        },
+        {
+          label: "Жирный",
+          accelerator: "CmdOrCtrl+B",
+          click: () => sendFormatActionToRenderer("bold"),
+        },
+        {
+          label: "Добавить ссылку",
+          accelerator: "CmdOrCtrl+U",
+          click: () => sendFormatActionToRenderer("link"),
+        },
+        {
+          label: "Дата",
+          click: () => sendFormatActionToRenderer("date"),
+        },
+        {
+          label: "Цитата",
+          accelerator: "CmdOrCtrl+Shift+I",
+          click: () => sendFormatActionToRenderer("quote"),
+        },
+        { type: "separator" },
+        {
+          label: "Make Upper Case",
+          click: () => sendFormatActionToRenderer("uppercase"),
+        },
+        {
+          label: "Make Lower Case",
+          click: () => sendFormatActionToRenderer("lowercase"),
+        },
+        {
+          label: "Capitalize",
+          click: () => sendFormatActionToRenderer("capitalize"),
+        },
+      ],
+    },
+    {
       label: "Вид",
       submenu: [
         {
@@ -681,7 +769,11 @@ function setupApplicationMenu(): void {
           accelerator: "CmdOrCtrl+R",
           click: () => loadMainServerUrl(),
         },
-        { role: "toggleDevTools", label: "Инструменты разработчика" },
+        {
+          role: "toggleDevTools",
+          label: "Инструменты разработчика",
+          ...(isMac ? {} : { accelerator: "F12" }),
+        },
         { type: "separator" },
         { role: "resetZoom", label: "Сбросить масштаб" },
         { role: "zoomIn", label: "Увеличить" },
@@ -986,6 +1078,45 @@ function registerIpcHandlers(): void {
         },
       },
     );
+  });
+
+  ipcMain.handle("desktop:notify-breakout-alert", (_event, payload: unknown): boolean => {
+    if (!payload || typeof payload !== "object") return false;
+    const p = payload as { title?: unknown; body?: unknown; urgent?: unknown };
+    if (typeof p.title !== "string" || typeof p.body !== "string") return false;
+    const title = p.title.trim();
+    const body = p.body.trim();
+    if (!title) return false;
+    const urgent = p.urgent === true;
+
+    const windowHiddenOrUnfocused =
+      !mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible() || !mainWindow.isFocused();
+
+    if (urgent && mainWindow && !mainWindow.isDestroyed() && windowHiddenOrUnfocused) {
+      mainWindow.flashFrame(true);
+    }
+
+    if (Notification.isSupported() && windowHiddenOrUnfocused) {
+      const notif = showTrackedNotification(
+        {
+          title,
+          body,
+          urgency: urgent ? "critical" : "normal",
+          silent: false,
+        },
+        {
+          onClick: () => {
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              mainWindow.flashFrame(false);
+            }
+            focusMainWindow();
+          },
+        },
+      );
+      return Boolean(notif);
+    }
+
+    return false;
   });
 
   ipcMain.on("desktop:open-server-settings", () => {

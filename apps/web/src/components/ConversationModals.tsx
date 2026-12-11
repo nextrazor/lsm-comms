@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
+  Camera,
   Check,
   Copy,
   Globe,
@@ -9,11 +10,15 @@ import {
   Lock,
   LogOut,
   MessageSquarePlus,
-  Pencil,
+  Plus,
   Search,
+  Shield,
+  Tag,
   Trash2,
   UserPlus,
   Users,
+  Volume2,
+  VolumeX,
   X,
 } from "lucide-react";
 import type {
@@ -21,14 +26,27 @@ import type {
   ConversationSummaryDTO,
   ExternalInviteDTO,
   MemberRole,
+  MuteConversationMemberInput,
   PublicUser,
 } from "@lsm/shared";
 import { getAvatarGradient, getInitials, getTagBadgeClass } from "../lib/uiHelpers";
 import { useModalA11y } from "../lib/useModalA11y";
 
+function formatMuteBadgeLabel(chatMutedUntil?: string | null): string | null {
+  if (!chatMutedUntil) return null;
+  const ts = Date.parse(chatMutedUntil);
+  if (!Number.isFinite(ts) || ts <= Date.now()) return null;
+  const dt = new Date(ts);
+  if (dt.getUTCFullYear() >= 2090 || ts - Date.now() > 10 * 365 * 24 * 60 * 60 * 1000) {
+    return "Мут навсегда";
+  }
+  return `Мут до ${dt.toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}`;
+}
+
 const ROLE_LABELS: Record<MemberRole, string> = {
   owner: "Владелец",
   admin: "Администратор",
+  moderator: "Модератор",
   member: "Участник",
   readonly: "Только чтение",
 };
@@ -378,9 +396,12 @@ export interface NewGroupOrChannelModalProps {
   onSubmit: (data: {
     title: string;
     description?: string;
+    tags?: string[];
+    avatarFile?: File | null;
     memberIds: string[];
     isBroadcast?: boolean;
     isPublic?: boolean;
+    commentsEnabled?: boolean;
   }) => Promise<void> | void;
 }
 
@@ -395,21 +416,45 @@ export function NewGroupOrChannelModal({
 }: NewGroupOrChannelModalProps) {
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
+  const [tags, setTags] = useState<string[]>([]);
+  const [tagInput, setTagInput] = useState("");
+  const [avatarFile, setAvatarFile] = useState<File | null>(null);
+  const [avatarPreviewUrl, setAvatarPreviewUrl] = useState<string | null>(null);
+  const avatarInputRef = useRef<HTMLInputElement>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [isBroadcast, setIsBroadcast] = useState(true);
   const [isPublic, setIsPublic] = useState(true);
+  const [commentsEnabled, setCommentsEnabled] = useState(false);
   const [search, setSearch] = useState("");
 
   useEffect(() => {
     if (!open) {
       setTitle("");
       setDescription("");
+      setTags([]);
+      setTagInput("");
+      setAvatarFile(null);
+      setAvatarPreviewUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return null;
+      });
       setSelectedIds([]);
       setIsBroadcast(true);
       setIsPublic(true);
+      setCommentsEnabled(false);
       setSearch("");
     }
   }, [open, mode]);
+
+  const appendTag = (raw: string) => {
+    const clean = raw.trim().replace(/^#+/, "").trim().slice(0, 32);
+    if (!clean) return;
+    setTags((prev) => {
+      if (prev.length >= 20) return prev;
+      if (prev.some((t) => t.toLowerCase() === clean.toLowerCase())) return prev;
+      return [...prev, clean];
+    });
+  };
 
   const colleagues = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -428,11 +473,22 @@ export function NewGroupOrChannelModal({
     e.preventDefault();
     const trimmedTitle = title.trim();
     if (!trimmedTitle) return;
+    const finalTags = tagInput.trim()
+      ? (() => {
+          const clean = tagInput.trim().replace(/^#+/, "").trim().slice(0, 32);
+          if (clean && !tags.some((t) => t.toLowerCase() === clean.toLowerCase())) {
+            return [...tags, clean];
+          }
+          return tags;
+        })()
+      : tags;
     await onSubmit({
       title: trimmedTitle,
       description: description.trim() || undefined,
+      tags: finalTags,
+      avatarFile,
       memberIds: selectedIds,
-      ...(mode === "channel" ? { isBroadcast, isPublic } : {}),
+      ...(mode === "channel" ? { isBroadcast, isPublic, commentsEnabled } : {}),
     });
   };
 
@@ -452,20 +508,52 @@ export function NewGroupOrChannelModal({
       icon={isChannel ? <Hash className="h-4 w-4" /> : <Users className="h-4 w-4" />}
     >
       <form onSubmit={handleSubmit} className="space-y-4">
-        <div>
-          <label className="mb-1.5 block text-xs font-medium text-slate-300">
-            Название
-          </label>
+        {/* Avatar & Title row (Telegram-style) */}
+        <div className="flex items-center gap-3">
           <input
-            type="text"
-            required
-            maxLength={100}
-            data-testid="conv-title-input"
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            placeholder={isChannel ? "Например: Анонсы релизов" : "Например: Команда разработки"}
-            className="w-full rounded-xl border border-white/[0.08] bg-[#0e1621] px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:border-sky-500/60 focus:outline-none"
+            ref={avatarInputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif"
+            data-testid="new-conv-avatar-input"
+            onChange={(e) => {
+              const file = e.target.files?.[0] ?? null;
+              e.target.value = "";
+              setAvatarFile(file);
+              setAvatarPreviewUrl((prev) => {
+                if (prev) URL.revokeObjectURL(prev);
+                return file ? URL.createObjectURL(file) : null;
+              });
+            }}
+            className="hidden"
           />
+          <button
+            type="button"
+            data-testid="new-conv-avatar-btn"
+            onClick={() => avatarInputRef.current?.click()}
+            title="Загрузить аватарку"
+            className="relative flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-full border border-white/15 bg-gradient-to-br from-sky-500/25 to-indigo-500/25 text-sky-300 hover:brightness-110 transition"
+          >
+            {avatarPreviewUrl ? (
+              <img src={avatarPreviewUrl} alt="Аватар" className="h-full w-full object-cover" />
+            ) : (
+              <Camera className="h-5 w-5" />
+            )}
+          </button>
+          <div className="flex-1 min-w-0">
+            <label className="mb-1.5 block text-xs font-medium text-slate-300">
+              Название
+            </label>
+            <input
+              type="text"
+              required
+              maxLength={100}
+              data-testid="conv-title-input"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder={isChannel ? "Например: Анонсы релизов" : "Например: Команда разработки"}
+              className="w-full rounded-xl border border-white/[0.08] bg-[#0e1621] px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:border-sky-500/60 focus:outline-none"
+            />
+          </div>
         </div>
 
         <div>
@@ -475,11 +563,66 @@ export function NewGroupOrChannelModal({
           <textarea
             rows={2}
             maxLength={300}
+            data-testid="conv-desc-input"
             value={description}
             onChange={(e) => setDescription(e.target.value)}
             placeholder="Краткое описание назначения..."
             className="w-full resize-none rounded-xl border border-white/[0.08] bg-[#0e1621] px-3 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:border-sky-500/60 focus:outline-none"
           />
+        </div>
+
+        <div>
+          <label className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-slate-300">
+            <Tag className="h-3.5 w-3.5 text-slate-400" />
+            Теги (необязательно)
+          </label>
+          {tags.length > 0 && (
+            <div className="mb-2 flex flex-wrap gap-1.5">
+              {tags.map((tag) => (
+                <span
+                  key={tag}
+                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium ${getTagBadgeClass(tag)}`}
+                >
+                  #{tag}
+                  <button
+                    type="button"
+                    onClick={() => setTags((prev) => prev.filter((t) => t !== tag))}
+                    className="opacity-70 hover:opacity-100"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+          <div className="flex items-center gap-2">
+            <input
+              type="text"
+              maxLength={32}
+              data-testid="new-conv-tag-input"
+              value={tagInput}
+              onChange={(e) => setTagInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  appendTag(tagInput);
+                  setTagInput("");
+                }
+              }}
+              placeholder="Добавить тег (Enter)..."
+              className="flex-1 rounded-xl border border-white/[0.08] bg-[#0e1621] px-3 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-500/60 focus:outline-none"
+            />
+            <button
+              type="button"
+              onClick={() => {
+                appendTag(tagInput);
+                setTagInput("");
+              }}
+              className="inline-flex items-center gap-1 rounded-xl border border-white/10 bg-white/[0.05] px-2.5 py-1.5 text-xs text-slate-200 hover:bg-white/[0.1]"
+            >
+              <Plus className="h-3.5 w-3.5" />
+            </button>
+          </div>
         </div>
 
         {isChannel && (
@@ -516,6 +659,24 @@ export function NewGroupOrChannelModal({
                 </div>
                 <div className="text-[11px] text-slate-400">
                   Отображается в каталоге каналов для всех сотрудников
+                </div>
+              </div>
+            </label>
+
+            <label className="flex cursor-pointer items-start gap-2.5">
+              <input
+                type="checkbox"
+                data-testid="channel-comments-checkbox"
+                checked={commentsEnabled}
+                onChange={(e) => setCommentsEnabled(e.target.checked)}
+                className="mt-0.5 rounded border-slate-600 bg-[#17212b] text-sky-500 focus:ring-sky-500"
+              />
+              <div>
+                <div className="text-xs font-medium text-slate-200">
+                  Включить чаты-обсуждения под постами
+                </div>
+                <div className="text-[11px] text-slate-400">
+                  Подписчики смогут оставлять комментарии к каждому посту канала
                 </div>
               </div>
             </label>
@@ -753,18 +914,22 @@ export interface MembersModalProps {
   description?: string | null;
   isBroadcast?: boolean;
   isPublic?: boolean;
+  commentsEnabled?: boolean;
   currentUserId?: string;
   members: ConversationMemberDTO[];
   canManage: boolean;
+  canModerate?: boolean;
   availableUsers: PublicUser[];
   onAddMembers: (userIds: string[]) => Promise<void>;
   onChangeRole: (userId: string, role: MemberRole) => Promise<void>;
+  onMuteMember?: (userId: string, payload: MuteConversationMemberInput) => Promise<void>;
   onRemoveMember: (userId: string) => Promise<void>;
   onUpdateConversation?: (data: {
     title?: string;
     description?: string | null;
     isBroadcast?: boolean;
     isPublic?: boolean;
+    commentsEnabled?: boolean;
   }) => Promise<void>;
   onLeaveConversation?: () => Promise<void>;
 }
@@ -776,16 +941,19 @@ export function MembersModal({
   conversationId: _conversationId,
   conversationType = "group",
   description = null,
-  isBroadcast = false,
-  isPublic = true,
+  isBroadcast: _isBroadcast = false,
+  isPublic: _isPublic = true,
+  commentsEnabled: _commentsEnabled = false,
   currentUserId,
   members,
   canManage,
+  canModerate = false,
   availableUsers,
   onAddMembers,
   onChangeRole,
+  onMuteMember,
   onRemoveMember,
-  onUpdateConversation,
+  onUpdateConversation: _onUpdateConversation,
   onLeaveConversation,
 }: MembersModalProps) {
   const [selectedToAdd, setSelectedToAdd] = useState<string[]>([]);
@@ -793,15 +961,9 @@ export function MembersModal({
   const [addSearch, setAddSearch] = useState("");
   const [adding, setAdding] = useState(false);
   const [busyUserId, setBusyUserId] = useState<string | null>(null);
+  const [openMuteMenuUserId, setOpenMuteMenuUserId] = useState<string | null>(null);
   const [leaving, setLeaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  const [editOpen, setEditOpen] = useState(false);
-  const [editTitle, setEditTitle] = useState(title);
-  const [editDescription, setEditDescription] = useState(description ?? "");
-  const [editBroadcast, setEditBroadcast] = useState(isBroadcast);
-  const [editPublic, setEditPublic] = useState(isPublic);
-  const [savingSettings, setSavingSettings] = useState(false);
 
   useEffect(() => {
     if (!open) {
@@ -810,17 +972,27 @@ export function MembersModal({
       setAddSearch("");
       setAdding(false);
       setBusyUserId(null);
+      setOpenMuteMenuUserId(null);
       setLeaving(false);
       setError(null);
-      setEditOpen(false);
-      setSavingSettings(false);
-    } else {
-      setEditTitle(title);
-      setEditDescription(description ?? "");
-      setEditBroadcast(isBroadcast);
-      setEditPublic(isPublic);
     }
-  }, [open, title, description, isBroadcast, isPublic]);
+  }, [open]);
+
+  useEffect(() => {
+    if (!openMuteMenuUserId) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        !target.closest('[data-testid="member-mute-menu"]') &&
+        !target.closest('[data-testid="member-mute-btn"]')
+      ) {
+        setOpenMuteMenuUserId(null);
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    return () => document.removeEventListener("mousedown", onPointerDown);
+  }, [openMuteMenuUserId]);
 
   const filteredMembers = useMemo(() => {
     const q = memberSearch.trim().toLowerCase();
@@ -847,7 +1019,6 @@ export function MembersModal({
   );
   const isSelfOwner = myMembership?.role === "owner";
   const isGroupOrChannel = conversationType === "group" || conversationType === "channel";
-  const canEditInfo = Boolean(canManage && onUpdateConversation && isGroupOrChannel);
   const canLeave = Boolean(!isSelfOwner && onLeaveConversation && isGroupOrChannel);
 
   const toggleAddUser = (userId: string) => {
@@ -894,26 +1065,17 @@ export function MembersModal({
     }
   };
 
-  const handleSaveSettings = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!onUpdateConversation || savingSettings) return;
-    const trimmedTitle = editTitle.trim();
-    if (!trimmedTitle) return;
-    setSavingSettings(true);
+  const handleMute = async (userId: string, payload: MuteConversationMemberInput) => {
+    if (!onMuteMember) return;
+    setOpenMuteMenuUserId(null);
+    setBusyUserId(userId);
     setError(null);
     try {
-      await onUpdateConversation({
-        title: trimmedTitle,
-        description: editDescription.trim() || null,
-        ...(conversationType === "channel"
-          ? { isBroadcast: editBroadcast, isPublic: editPublic }
-          : {}),
-      });
-      setEditOpen(false);
+      await onMuteMember(userId, payload);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Не удалось сохранить настройки");
+      setError(err instanceof Error ? err.message : "Не удалось обновить ограничение отправки");
     } finally {
-      setSavingSettings(false);
+      setBusyUserId(null);
     }
   };
 
@@ -947,107 +1109,6 @@ export function MembersModal({
           </div>
         )}
 
-        {/* Edit Group/Channel title & description */}
-        {canEditInfo && (
-          <div className="rounded-xl border border-white/[0.06] bg-[#0e1621]/75 p-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <div className="text-xs font-semibold text-slate-200">
-                  {conversationType === "channel" ? "Настройки канала" : "Настройки группы"}
-                </div>
-                {!editOpen && (
-                  <div className="mt-0.5 truncate text-[11px] text-slate-400">
-                    {description || "Без описания"}
-                  </div>
-                )}
-              </div>
-              <button
-                type="button"
-                data-testid="toggle-edit-conv-btn"
-                onClick={() => setEditOpen((v) => !v)}
-                className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-white/10 bg-[#17212b] px-2.5 py-1 text-xs font-medium text-sky-300 transition hover:bg-[#202d3b]"
-              >
-                <Pencil className="h-3 w-3" />
-                {editOpen ? "Скрыть" : "Редактировать"}
-              </button>
-            </div>
-
-            {editOpen && (
-              <form onSubmit={(e) => void handleSaveSettings(e)} className="mt-3 space-y-2.5">
-                <div>
-                  <label className="mb-1 block text-[11px] font-medium text-slate-300">
-                    Название
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    maxLength={100}
-                    data-testid="edit-conv-title-input"
-                    value={editTitle}
-                    onChange={(e) => setEditTitle(e.target.value)}
-                    className="w-full rounded-xl border border-white/[0.08] bg-[#17212b] px-3 py-1.5 text-xs text-slate-100 focus:border-sky-500/60 focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-[11px] font-medium text-slate-300">
-                    Описание
-                  </label>
-                  <textarea
-                    rows={2}
-                    maxLength={300}
-                    data-testid="edit-conv-desc-input"
-                    value={editDescription}
-                    onChange={(e) => setEditDescription(e.target.value)}
-                    placeholder="Описание..."
-                    className="w-full resize-none rounded-xl border border-white/[0.08] bg-[#17212b] px-3 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-500/60 focus:outline-none"
-                  />
-                </div>
-                {conversationType === "channel" && (
-                  <div className="space-y-1.5 pt-0.5">
-                    <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-200">
-                      <input
-                        type="checkbox"
-                        checked={editBroadcast}
-                        onChange={(e) => setEditBroadcast(e.target.checked)}
-                        className="rounded border-slate-600 bg-[#17212b] text-sky-500"
-                      />
-                      Режим трансляции (пишут только админы)
-                    </label>
-                    <label className="flex cursor-pointer items-center gap-2 text-xs text-slate-200">
-                      <input
-                        type="checkbox"
-                        checked={editPublic}
-                        onChange={(e) => setEditPublic(e.target.checked)}
-                        className="rounded border-slate-600 bg-[#17212b] text-sky-500"
-                      />
-                      Публичный канал
-                    </label>
-                  </div>
-                )}
-                <div className="flex justify-end gap-2 pt-1">
-                  <button
-                    type="button"
-                    disabled={savingSettings}
-                    onClick={() => setEditOpen(false)}
-                    className="rounded-lg px-3 py-1.5 text-xs text-slate-400 hover:bg-white/[0.05] hover:text-slate-200"
-                  >
-                    Отмена
-                  </button>
-                  <button
-                    type="submit"
-                    data-testid="save-conv-settings-btn"
-                    disabled={savingSettings || !editTitle.trim()}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#3390ec] px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-[#2b7fd4] disabled:opacity-50"
-                  >
-                    {savingSettings && <Loader2 className="h-3 w-3 animate-spin" />}
-                    Сохранить
-                  </button>
-                </div>
-              </form>
-            )}
-          </div>
-        )}
-
         {/* Member search filter */}
         <div className="relative">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
@@ -1070,10 +1131,35 @@ export function MembersModal({
           ) : (
             filteredMembers.map((member) => {
               const isOwner = member.role === "owner";
+              const isSelf = Boolean(currentUserId && member.userId === currentUserId);
               const isBusy = busyUserId === member.userId;
+              const muteBadge = member.chatMutedUntil
+                ? formatMuteBadgeLabel(member.chatMutedUntil)
+                : null;
+              const isMuted = Boolean(muteBadge);
+              const actorIsOnlyModerator = !canManage && Boolean(canModerate);
+              const isMuteProtected =
+                isOwner ||
+                isSelf ||
+                member.userRole === "ai_agent" ||
+                (actorIsOnlyModerator &&
+                  (member.role === "admin" ||
+                    member.role === "moderator" ||
+                    member.userRole === "admin"));
+              const canShowMute = Boolean((canManage || canModerate) && onMuteMember && !isMuteProtected);
+              const roleBadgeClass =
+                member.role === "owner"
+                  ? "border border-amber-500/35 bg-amber-500/15 text-amber-200"
+                  : member.role === "admin"
+                    ? "border border-sky-500/35 bg-sky-500/15 text-sky-200"
+                    : member.role === "moderator"
+                      ? "border border-violet-500/35 bg-violet-500/15 text-violet-200"
+                      : "bg-[#242f3d] text-slate-300";
+
               return (
                 <div
                   key={member.userId}
+                  data-testid={`member-row-${member.userId}`}
                   className="flex items-center justify-between gap-2 rounded-xl border border-white/[0.06] bg-[#0e1621]/75 px-3 py-2.5"
                 >
                   <div className="flex min-w-0 flex-1 items-center gap-2.5">
@@ -1083,13 +1169,30 @@ export function MembersModal({
                       {getInitials(member.displayName)}
                     </div>
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <span className="truncate text-sm font-medium text-slate-100">
                           {member.displayName}
                         </span>
+                        {member.role === "moderator" && (
+                          <span
+                            data-testid="member-role-badge-moderator"
+                            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-violet-500/35 bg-violet-500/15 px-1.5 py-0.5 text-[10px] font-medium text-violet-200"
+                          >
+                            <Shield className="h-2.5 w-2.5" />
+                            Модератор
+                          </span>
+                        )}
                         {member.isExternal && (
                           <span className="shrink-0 rounded-md border border-amber-500/30 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
                             Внешний
+                          </span>
+                        )}
+                        {muteBadge && (
+                          <span
+                            data-testid="member-muted-badge"
+                            className="shrink-0 rounded-md border border-red-500/35 bg-red-500/15 px-1.5 py-0.5 text-[10px] font-medium text-red-200"
+                          >
+                            {muteBadge}
                           </span>
                         )}
                       </div>
@@ -1099,7 +1202,87 @@ export function MembersModal({
                     </div>
                   </div>
 
-                  <div className="flex shrink-0 items-center gap-2">
+                  <div className="relative flex shrink-0 items-center gap-1.5">
+                    {canShowMute && (
+                      <div className="relative">
+                        <button
+                          type="button"
+                          data-testid="member-mute-btn"
+                          disabled={isBusy}
+                          onClick={() =>
+                            setOpenMuteMenuUserId((prev) =>
+                              prev === member.userId ? null : member.userId,
+                            )
+                          }
+                          title={isMuted ? "Управление мутом" : "Ограничить отправку сообщений"}
+                          aria-label={`Ограничить отправку сообщений для ${member.displayName}`}
+                          className={`rounded-lg p-1.5 transition disabled:opacity-50 ${
+                            isMuted
+                              ? "bg-red-500/15 text-red-300 hover:bg-red-500/25"
+                              : "text-slate-400 hover:bg-white/[0.08] hover:text-amber-300"
+                          }`}
+                        >
+                          {isMuted ? (
+                            <Volume2 className="h-3.5 w-3.5" />
+                          ) : (
+                            <VolumeX className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                        {openMuteMenuUserId === member.userId && (
+                          <div
+                            data-testid="member-mute-menu"
+                            className="lsm-floating-surface animate-lsm-pop absolute right-0 top-full z-40 mt-1 w-40 rounded-xl border border-white/15 bg-[#17212b] p-1 text-xs text-slate-100 shadow-2xl"
+                          >
+                            <button
+                              type="button"
+                              data-testid="mute-option-15m"
+                              onClick={() => void handleMute(member.userId, { durationMinutes: 15 })}
+                              className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left hover:bg-white/[0.08]"
+                            >
+                              15 мин
+                            </button>
+                            <button
+                              type="button"
+                              data-testid="mute-option-1h"
+                              onClick={() => void handleMute(member.userId, { durationMinutes: 60 })}
+                              className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left hover:bg-white/[0.08]"
+                            >
+                              1 час
+                            </button>
+                            <button
+                              type="button"
+                              data-testid="mute-option-24h"
+                              onClick={() => void handleMute(member.userId, { durationMinutes: 1440 })}
+                              className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left hover:bg-white/[0.08]"
+                            >
+                              24 часа
+                            </button>
+                            <button
+                              type="button"
+                              data-testid="mute-option-forever"
+                              onClick={() => void handleMute(member.userId, { forever: true })}
+                              className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-red-300 hover:bg-red-500/15"
+                            >
+                              Навсегда
+                            </button>
+                            {isMuted && (
+                              <>
+                                <div className="my-1 border-t border-white/10" />
+                                <button
+                                  type="button"
+                                  data-testid="mute-option-unmute"
+                                  onClick={() => void handleMute(member.userId, { unmute: true })}
+                                  className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-emerald-300 hover:bg-emerald-500/15"
+                                >
+                                  Снять мут
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
                     {canManage && !isOwner ? (
                       <>
                         <select
@@ -1112,6 +1295,7 @@ export function MembersModal({
                           className="rounded-lg border border-white/[0.1] bg-[#17212b] px-2 py-1 text-xs text-slate-200 focus:border-sky-500/60 focus:outline-none disabled:opacity-50"
                         >
                           <option value="admin">{ROLE_LABELS.admin}</option>
+                          <option value="moderator">{ROLE_LABELS.moderator}</option>
                           <option value="member">{ROLE_LABELS.member}</option>
                           <option value="readonly">{ROLE_LABELS.readonly}</option>
                         </select>
@@ -1131,7 +1315,7 @@ export function MembersModal({
                         </button>
                       </>
                     ) : (
-                      <span className="rounded-lg bg-[#242f3d] px-2 py-0.5 text-[11px] font-medium text-slate-300">
+                      <span className={`rounded-lg px-2 py-0.5 text-[11px] font-medium ${roleBadgeClass}`}>
                         {ROLE_LABELS[member.role]}
                       </span>
                     )}

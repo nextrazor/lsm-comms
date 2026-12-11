@@ -17,6 +17,15 @@ import {
 } from "../src/session-manager.js";
 import { cleanServerSttText } from "../src/stt/transcriber.js";
 import { executeAgentTool, getEnabledToolDefinitions } from "../src/tools/registry.js";
+import {
+  extractReadableTextFromHtml,
+  parseDuckDuckGoHtml,
+  resolveEffectiveWebSearchProvider,
+  validatePublicWebUrl,
+  webFetch,
+  webSearch,
+  webWeather,
+} from "../src/tools/web.js";
 
 function makeRuntimeConfig(
   overrides: Partial<AiAgentRuntimeConfigDTO> = {},
@@ -89,6 +98,12 @@ function makeRuntimeConfig(
     hasConfluenceToken: false,
     confluenceDefaultSpaceKey: "DEV",
     confluenceAllowSelfSignedTls: false,
+    webSearchEnabled: true,
+    webFetchEnabled: true,
+    webSearchProvider: "auto",
+    webSearchBaseUrl: "",
+    hasWebSearchApiKey: false,
+    webSearchMaxResults: 5,
     poolMode: "auto",
     poolMinWorkers: 1,
     poolMaxWorkers: 2,
@@ -107,6 +122,7 @@ function makeRuntimeConfig(
     ttsApiKey: null,
     jiraToken: null,
     confluenceToken: null,
+    webSearchApiKey: null,
     ...overrides,
   };
 }
@@ -543,4 +559,94 @@ test("session-manager & router: bounded history compaction and abortable heartbe
       }),
     (err: unknown) => err instanceof Error && err.name === "AbortError",
   );
+});
+
+test("web tools: registry gating, provider resolution, DDG HTML parsing, HTML extraction, and SSRF guard", async () => {
+  // 1. Registry exposes web_search, web_weather, web_fetch when enabled, hides when disabled
+  const enabledCfg = makeRuntimeConfig({ webSearchEnabled: true, webFetchEnabled: true });
+  const chatTools = getEnabledToolDefinitions(enabledCfg, {
+    speakerTier: "internal",
+    isChatMention: true,
+  }).map((t) => t.name);
+  assert.ok(chatTools.includes("web_search"));
+  assert.ok(chatTools.includes("web_weather"));
+  assert.ok(chatTools.includes("web_fetch"));
+
+  const disabledWebCfg = makeRuntimeConfig({ webSearchEnabled: false, webFetchEnabled: false });
+  const disabledTools = getEnabledToolDefinitions(disabledWebCfg, {
+    speakerTier: "organizer",
+    isChatMention: true,
+  }).map((t) => t.name);
+  assert.ok(!disabledTools.includes("web_search"));
+  assert.ok(!disabledTools.includes("web_weather"));
+  assert.ok(!disabledTools.includes("web_fetch"));
+
+  // Disabled tools return clear error if invoked directly
+  const disabledSearch = await webSearch(disabledWebCfg, { query: "Москва" });
+  assert.equal(disabledSearch.ok, false);
+  const disabledWeather = await webWeather(disabledWebCfg, { location: "Москва" });
+  assert.equal(disabledWeather.ok, false);
+  const disabledFetch = await webFetch(disabledWebCfg, { url: "https://example.com" });
+  assert.equal(disabledFetch.ok, false);
+
+  // 2. Auto provider resolution priority: SearXNG -> Tavily -> Brave -> DuckDuckGo
+  assert.equal(resolveEffectiveWebSearchProvider(makeRuntimeConfig()), "duckduckgo");
+  assert.equal(
+    resolveEffectiveWebSearchProvider(
+      makeRuntimeConfig({ webSearchBaseUrl: "http://searxng:8080" }),
+    ),
+    "searxng",
+  );
+  assert.equal(
+    resolveEffectiveWebSearchProvider(
+      makeRuntimeConfig({ webSearchApiKey: "tvly-secret-key" }),
+    ),
+    "tavily",
+  );
+  assert.equal(
+    resolveEffectiveWebSearchProvider(
+      makeRuntimeConfig({ webSearchApiKey: "BSA-brave-secret" }),
+    ),
+    "brave",
+  );
+
+  // 3. DuckDuckGo HTML parsing + uddg URL unwrapping
+  const sampleDdgHtml = `
+    <div class="result results_links results_links_deep web-result">
+      <a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%2Fweather%3Fcity%3Dmoscow&amp;rut=abc">
+        Погода в <b>Москве</b> &mdash; Прогноз
+      </a>
+      <a class="result__snippet">Завтра в Москве +5&deg;C, облачно.</a>
+    </div>
+  `;
+  const parsed = parseDuckDuckGoHtml(sampleDdgHtml, 5);
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0]?.url, "https://example.org/weather?city=moscow");
+  assert.equal(parsed[0]?.title, "Погода в Москве — Прогноз");
+  assert.ok(parsed[0]?.snippet.includes("Завтра в Москве"));
+
+  // 4. HTML readable text extraction strips scripts/styles
+  const extracted = extractReadableTextFromHtml(
+    "<html><head><title>Тест &laquo;Страница&raquo;</title><style>body{color:red}</style></head><body><script>alert(1)</script><h1>Заголовок</h1><p>Основной текст.</p></body></html>",
+  );
+  assert.equal(extracted.title, "Тест «Страница»");
+  assert.ok(extracted.text.includes("Заголовок"));
+  assert.ok(extracted.text.includes("Основной текст."));
+  assert.ok(!extracted.text.includes("alert(1)"));
+  assert.ok(!extracted.text.includes("color:red"));
+
+  // 5. Strict SSRF protection blocks localhost, private IPs, metadata, internal hostnames
+  for (const blockedUrl of [
+    "http://127.0.0.1:4000/api/v1/health",
+    "http://localhost:4150/health",
+    "http://169.254.169.254/latest/meta-data/",
+    "http://10.0.0.1/secret",
+    "http://192.168.1.1/admin",
+    "http://api:4000/internal",
+    "http://metadata.google.internal/computeMetadata/v1/",
+    "file:///etc/passwd",
+  ]) {
+    const check = await validatePublicWebUrl(blockedUrl);
+    assert.equal(check.ok, false, `Expected SSRF guard to block ${blockedUrl}`);
+  }
 });

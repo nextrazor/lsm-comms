@@ -11,8 +11,9 @@ import {
   UserMinus,
   UserPlus,
 } from "lucide-react";
+import { QUICK_CALL_REACTIONS } from "@lsm/shared";
 
-export const CALL_REACTION_EMOJIS = ["👍", "❤️", "🔥", "😂", "👏", "🎉", "🤡"] as const;
+export const CALL_REACTION_EMOJIS = QUICK_CALL_REACTIONS;
 export const CLOWN_EMOJI = "🤡" as const;
 export const CLOWN_WINDOW_MS = 20_000;
 export const CLOWN_MASK_DURATION_MS = 20_000;

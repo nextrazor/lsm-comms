@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type FormEvent,
   type MutableRefObject,
 } from "react";
 import {
@@ -41,13 +42,16 @@ import {
 } from "livekit-client";
 import {
   AlertTriangle,
+  ArrowLeft,
   Bot,
   Briefcase,
   Check,
   ChevronUp,
   Circle,
   CircleDot,
+  DoorOpen,
   Hand,
+  Layers,
   LayoutGrid,
   Link2,
   Maximize2,
@@ -64,6 +68,7 @@ import {
   PhoneOff,
   Plus,
   RefreshCw,
+  Send,
   Settings,
   Shield,
   SmilePlus,
@@ -72,6 +77,7 @@ import {
   Timer,
   User,
   UserPlus,
+  UserX,
   Users,
   Video,
   VideoOff,
@@ -89,18 +95,24 @@ import {
   type AgentSessionStatus,
   type AgentToolExecutionDTO,
   type AgentToolProgressEventDTO,
+  type BreakoutBroadcastDTO,
+  type BreakoutHelpRequestDTO,
+  type BreakoutSessionPublicDTO,
   type CallInviteDTO,
   type ClientSttMode,
+  type CreateBreakoutSessionInput,
   type FloorSpeakerSample,
   type JoinMeetingResponse,
   type LobbyRequestDTO,
   type MeetingAiInsightsDTO,
+  type MeetingParticipantDTO,
   type RecordingLayout,
   type RecordingMode,
   type ServerToClientEvents,
   type SpeakerTalkTimeDTO,
   type TranscriptUtteranceDTO,
   type TtsEngine,
+  type UpdateBreakoutOptionsInput,
   type UserRole,
 } from "@lsm/shared";
 import { api, ApiError, type RegisteredAgentDTO } from "../api";
@@ -128,6 +140,7 @@ import {
   DEFAULT_MEDIA_CONFIG,
   DEFAULT_NOISE_SUPPRESSION,
   DEFAULT_SCREEN_STREAM_CONFIG,
+  sanitizeBackgroundEffectForAudience,
   sanitizeNoiseSuppressionConfig,
   sanitizeVideoStreamConfig,
   saveMediaConfig,
@@ -164,9 +177,21 @@ import {
 } from "./CallReactionsLayer";
 import { ChatPanel } from "./ChatPanel";
 import { CallInviteModal } from "./CallInviteModal";
+import {
+  BreakoutActiveBanner,
+  BreakoutBroadcastBanner,
+  BreakoutClosingBanner,
+  BreakoutHelpToastStack,
+  BreakoutInviteModal,
+  BreakoutLeavePopover,
+  BreakoutSwitchingOverlay,
+} from "./BreakoutOverlays";
+import { BreakoutRoomsPanel, type BreakoutRoomChatMessage } from "./BreakoutRoomsPanel";
 import { DeviceSettingsPopover, type DeviceSettingsPopoverProps } from "./DeviceSettingsPopover";
+import { FullEmojiPicker, recordRecentEmoji } from "./FullEmojiPicker";
 import { MediaEffectsModal } from "./MediaEffectsModal";
 import { MinimizedCallOverlay } from "./MinimizedCallOverlay";
+import { getBreakoutDisplayTitle, resolveBreakoutMoveAction } from "../lib/breakoutRooms";
 
 const ClownMaskOverlay = lazy(() =>
   import("./ClownMaskOverlay").then((m) => ({ default: m.ClownMaskOverlay })),
@@ -196,12 +221,13 @@ interface MeetingRoomProps {
   mobileHeaderSlot?: HTMLElement | null;
   onSessionRefreshed?: (session: JoinMeetingResponse, directCallStatus?: string) => void;
   onCallEndedRemotely?: (reasonMessage?: string) => void;
+  onBreakoutRoomChange?: (roomName: string | null) => void;
   onLeave: () => void;
 }
 
 type PushToastFn = (toast: Omit<CallToastItem, "id">, durationMs?: number) => void;
-type OpenPopover = null | "reactions" | "mic" | "camera" | "screen" | "layout" | "more";
-type RightPanel = null | "chat" | "participants" | "plushkin";
+type OpenPopover = null | "reactions" | "mic" | "camera" | "screen" | "layout" | "more" | "leave";
+type RightPanel = null | "chat" | "participants" | "plushkin" | "breakouts";
 
 type ActiveAgentState = {
   sessionId: string;
@@ -464,6 +490,9 @@ interface MeetingWorkspaceProps {
   userToken: string | null;
   isEmployee: boolean;
   isHost: boolean;
+  canModerateMeeting: boolean;
+  meetingParticipants: MeetingParticipantDTO[];
+  onMeetingParticipantsChange: (next: MeetingParticipantDTO[]) => void;
   currentUserId?: string;
   directCallId?: string | null;
   directCallRinging?: boolean;
@@ -473,6 +502,8 @@ interface MeetingWorkspaceProps {
   leavingRef: MutableRefObject<boolean>;
   leaveHandlerRef: MutableRefObject<(() => Promise<void>) | null>;
   suppressMediaDeviceErrorRef: MutableRefObject<boolean>;
+  switchingRoomRef: MutableRefObject<boolean>;
+  suppressNextMicRestoredToastRef: MutableRefObject<boolean>;
   wakeLock: ScreenWakeLockState;
   reconnectPhase: ReconnectPhase;
   reconnectAttempt: number;
@@ -547,6 +578,35 @@ interface MeetingWorkspaceProps {
   onExpand?: () => void;
   desktopHeaderSlot: HTMLElement | null;
   mobileHeaderSlot: HTMLElement | null;
+  breakoutRoomsEnabled: boolean;
+  breakoutSession: BreakoutSessionPublicDTO | null;
+  activeBreakoutRoomId: string | null;
+  activeBreakoutRoomName: string | null;
+  switchingRoomLabel: string | null;
+  breakoutBusyAction: string | null;
+  joiningBreakoutRoomId: string | null;
+  pendingBreakoutInvite: { roomId: string; roomName: string } | null;
+  broadcastBanner: BreakoutBroadcastDTO | null;
+  dismissedHelpIds: Set<string>;
+  roomSwitchSeq: number;
+  onToggleBreakoutRooms: () => void;
+  onDisableBreakoutRooms: () => Promise<void>;
+  onCreateBreakoutSession: (input: CreateBreakoutSessionInput) => Promise<void>;
+  onUpdateBreakoutOptions: (input: UpdateBreakoutOptionsInput) => Promise<void>;
+  onAddBreakoutRoom: (name?: string) => Promise<void>;
+  onRenameBreakoutRoom: (roomId: string, name: string) => Promise<void>;
+  onDeleteBreakoutRoom: (roomId: string) => Promise<void>;
+  onAssignBreakoutParticipant: (identity: string, roomId: string | null) => Promise<void>;
+  onAutoAssignBreakout: (onlyUnassigned?: boolean, includeManagers?: boolean) => Promise<void>;
+  onOpenBreakoutSession: () => Promise<void>;
+  onCloseBreakoutSession: (immediate?: boolean) => Promise<void>;
+  onJoinBreakoutRoom: (roomId: string | null) => Promise<void>;
+  onBroadcastBreakout: (message: string) => Promise<void>;
+  onRequestBreakoutHelp: () => Promise<void>;
+  onResolveBreakoutHelp: (requestId: string) => Promise<void>;
+  onDismissBreakoutInvite: () => void;
+  onDismissBroadcast: () => void;
+  onDismissHelpRequest: (requestId: string) => void;
 }
 
 const CONTROL_DATA_TOPIC = "lsm.room.control";
@@ -602,6 +662,9 @@ function MeetingWorkspace({
   userToken,
   isEmployee,
   isHost,
+  canModerateMeeting,
+  meetingParticipants,
+  onMeetingParticipantsChange,
   currentUserId,
   directCallId,
   directCallRinging,
@@ -611,6 +674,8 @@ function MeetingWorkspace({
   leavingRef,
   leaveHandlerRef,
   suppressMediaDeviceErrorRef,
+  switchingRoomRef,
+  suppressNextMicRestoredToastRef,
   wakeLock,
   reconnectPhase,
   reconnectAttempt,
@@ -676,6 +741,35 @@ function MeetingWorkspace({
   onExpand,
   desktopHeaderSlot,
   mobileHeaderSlot,
+  breakoutRoomsEnabled,
+  breakoutSession,
+  activeBreakoutRoomId,
+  activeBreakoutRoomName,
+  switchingRoomLabel,
+  breakoutBusyAction,
+  joiningBreakoutRoomId,
+  pendingBreakoutInvite,
+  broadcastBanner,
+  dismissedHelpIds,
+  roomSwitchSeq,
+  onToggleBreakoutRooms,
+  onDisableBreakoutRooms,
+  onCreateBreakoutSession,
+  onUpdateBreakoutOptions,
+  onAddBreakoutRoom,
+  onRenameBreakoutRoom,
+  onDeleteBreakoutRoom,
+  onAssignBreakoutParticipant,
+  onAutoAssignBreakout,
+  onOpenBreakoutSession,
+  onCloseBreakoutSession,
+  onJoinBreakoutRoom,
+  onBroadcastBreakout,
+  onRequestBreakoutHelp,
+  onResolveBreakoutHelp,
+  onDismissBreakoutInvite,
+  onDismissBroadcast,
+  onDismissHelpRequest,
 }: MeetingWorkspaceProps) {
   const [recordingMenuOpen, setRecordingMenuOpen] = useState(false);
   const recordingMenuRef = useRef<HTMLDivElement | null>(null);
@@ -848,11 +942,19 @@ function MeetingWorkspace({
   const [camBusy, setCamBusy] = useState(false);
   const [screenBusy, setScreenBusy] = useState(false);
   const [muteAllBusy, setMuteAllBusy] = useState(false);
+  const [moderatingIdentity, setModeratingIdentity] = useState<string | null>(null);
   const [micRecoveryPrompt, setMicRecoveryPrompt] = useState(false);
   const [page, setPage] = useState(0);
   const [viewMode, setViewMode] = useState<"grid" | "speaker">("grid");
   const [rightPanel, setRightPanel] = useState<RightPanel>(null);
   const [openPopover, setOpenPopover] = useState<OpenPopover>(null);
+  const [showFullCallEmojiPicker, setShowFullCallEmojiPicker] = useState(false);
+
+  useEffect(() => {
+    if (openPopover !== "reactions") {
+      setShowFullCallEmojiPicker(false);
+    }
+  }, [openPopover]);
   const [mediaModalOpen, setMediaModalOpen] = useState(false);
   const [handRaised, setHandRaised] = useState(false);
   const [raisedHands, setRaisedHands] = useState<Set<string>>(() => new Set());
@@ -869,6 +971,12 @@ function MeetingWorkspace({
   const [floatingReactions, setFloatingReactions] = useState<FloatingReactionItem[]>([]);
   const [recentReactions, setRecentReactions] = useState<Record<string, string>>({});
   const [clownTarget, setClownTarget] = useState<{ identity: string; name: string } | null>(null);
+
+  // Breakout room isolated DataChannel chat
+  const [roomChatMessages, setRoomChatMessages] = useState<BreakoutRoomChatMessage[]>([]);
+  const [chatScope, setChatScope] = useState<"room" | "main">("main");
+  const [roomChatInput, setRoomChatInput] = useState("");
+  const roomChatBottomRef = useRef<HTMLDivElement | null>(null);
 
   const initialAppliedRef = useRef(false);
   const desiredMicRef = useRef<boolean>(mediaConfig.audioEnabled);
@@ -1022,9 +1130,10 @@ function MeetingWorkspace({
               if (res.clearedStaleDeviceId) {
                 clearStaleDevicePreference("audio");
               }
-              if (reason !== "initial" && res.recreated) {
+              if (reason !== "initial" && res.recreated && !suppressNextMicRestoredToastRef.current) {
                 pushToast({ message: "Микрофон восстановлен", tone: "success" }, 3000);
               }
+              suppressNextMicRestoredToastRef.current = false;
             } catch (err) {
               micRecoveryNeededRef.current = true;
               setMicRecoveryPrompt(true);
@@ -1064,11 +1173,20 @@ function MeetingWorkspace({
           }
         }
       } finally {
+        suppressNextMicRestoredToastRef.current = false;
         mediaSyncInFlightRef.current = false;
         suppressMediaDeviceErrorRef.current = false;
       }
     },
-    [clearStaleDevicePreference, leavingRef, onActionError, pushToast, room, suppressMediaDeviceErrorRef],
+    [
+      clearStaleDevicePreference,
+      leavingRef,
+      onActionError,
+      pushToast,
+      room,
+      suppressMediaDeviceErrorRef,
+      suppressNextMicRestoredToastRef,
+    ],
   );
 
   // Применяем настройки Pre-Join при первом подключении и восстанавливаем треки после внешнего реконнекта
@@ -1091,7 +1209,22 @@ function MeetingWorkspace({
     };
 
     const handleTrackMuted = (publication: TrackPublication, participant: Participant) => {
-      if (!participant.isLocal || publication.source !== Track.Source.Microphone) return;
+      if (!participant.isLocal || switchingRoomRef.current) return;
+      if (publication.source === Track.Source.Camera) {
+        if (room.state !== ConnectionState.Connected) return;
+        const wasRemotelyMuted =
+          desiredCamRef.current && !camBusyRef.current && !mediaSyncInFlightRef.current;
+        desiredCamRef.current = false;
+        if (wasRemotelyMuted && room.state === ConnectionState.Connected) {
+          pushToast({
+            message: "Камера отключена модератором",
+            tone: "warning",
+            icon: "mute",
+          });
+        }
+        return;
+      }
+      if (publication.source !== Track.Source.Microphone) return;
       const mst = publication.track?.mediaStreamTrack;
       // Если трек жив и вкладка видна — это осознанный mute (пользователем или модератором)
       if (
@@ -1144,7 +1277,7 @@ function MeetingWorkspace({
       window.removeEventListener("pageshow", handleForeground);
       window.removeEventListener("online", handleOnline);
     };
-  }, [room, syncDesiredMediaTracks, wakeLock]);
+  }, [pushToast, room, switchingRoomRef, syncDesiredMediaTracks, wakeLock]);
 
   // Следим за системным завершением/глушением аудиотрека (GSM-звонок, Siri, блокировка экрана, Bluetooth)
   useEffect(() => {
@@ -1160,7 +1293,7 @@ function MeetingWorkspace({
 
     const handleTrackEnded = () => {
       clearMutedTimer();
-      if (leavingRef.current || !desiredMicRef.current) return;
+      if (leavingRef.current || switchingRoomRef.current || !desiredMicRef.current) return;
       micRecoveryNeededRef.current = true;
       if (document.visibilityState === "visible" && room.state === ConnectionState.Connected) {
         void syncDesiredMediaTracks("track-ended");
@@ -1203,7 +1336,7 @@ function MeetingWorkspace({
       micStreamTrack.removeEventListener("mute", handleTrackMute);
       micStreamTrack.removeEventListener("unmute", handleTrackUnmute);
     };
-  }, [leavingRef, micStreamTrack, room, syncDesiredMediaTracks]);
+  }, [leavingRef, micStreamTrack, room, switchingRoomRef, syncDesiredMediaTracks]);
 
   // Реакция на подключение/отключение гарнитуры (Bluetooth AirPods / наушники) во время звонка
   useEffect(() => {
@@ -1594,6 +1727,79 @@ function MeetingWorkspace({
     [localParticipant, processReaction, session.participant.displayName],
   );
 
+  const sendRoomChatMessage = useCallback(
+    (rawText: string) => {
+      const text = rawText.trim();
+      if (!text) return;
+      const id = `${localParticipant.identity}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const senderName = session.participant.displayName;
+      const sentAt = new Date().toISOString();
+      setRoomChatMessages((prev) => {
+        if (prev.some((m) => m.id === id)) return prev;
+        return [
+          ...prev,
+          {
+            id,
+            senderIdentity: localParticipant.identity,
+            senderName,
+            text,
+            sentAt,
+          },
+        ];
+      });
+      const encoded = new TextEncoder().encode(
+        JSON.stringify({
+          type: "breakout_chat",
+          id,
+          text,
+          senderName,
+          sentAt,
+        }),
+      );
+      void localParticipant
+        .publishData(encoded, { reliable: true, topic: CONTROL_DATA_TOPIC })
+        .catch(() => {});
+    },
+    [localParticipant, session.participant.displayName],
+  );
+
+  useEffect(() => {
+    setHandRaised(false);
+    setRaisedHands(new Set());
+    setFloatingReactions([]);
+    setRecentReactions({});
+    setClownTarget(null);
+    clownVotesRef.current.clear();
+    if (clownClearTimerRef.current !== null) {
+      window.clearTimeout(clownClearTimerRef.current);
+      clownClearTimerRef.current = null;
+    }
+    for (const id of reactionTimersRef.current) {
+      window.clearTimeout(id);
+    }
+    reactionTimersRef.current.clear();
+    for (const id of tileReactionTimersRef.current.values()) {
+      window.clearTimeout(id);
+    }
+    tileReactionTimersRef.current.clear();
+    setRoomChatMessages([]);
+    setRoomChatInput("");
+    setPage(0);
+  }, [roomSwitchSeq]);
+
+  useEffect(() => {
+    setChatScope(activeBreakoutRoomId !== null ? "room" : "main");
+    if (activeBreakoutRoomId === null) {
+      setOpenPopover((prev) => (prev === "leave" ? null : prev));
+    }
+  }, [activeBreakoutRoomId]);
+
+  useEffect(() => {
+    if (rightPanel === "chat" && chatScope === "room") {
+      roomChatBottomRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
+  }, [chatScope, rightPanel, roomChatMessages.length]);
+
   // DataChannel события (поднятая рука + реакции) и события комнаты (тосты)
   useEffect(() => {
     const handleDataReceived = (
@@ -1610,6 +1816,8 @@ function MeetingWorkspace({
           id?: string;
           emoji?: string;
           senderName?: string;
+          text?: string;
+          sentAt?: string;
         };
         if (parsed.type === "hand" && typeof parsed.raised === "boolean") {
           setRaisedHands((prev) => {
@@ -1632,6 +1840,29 @@ function MeetingWorkspace({
             emoji: parsed.emoji,
             senderIdentity: participant.identity,
             senderName: parsed.senderName || participant.name || participant.identity,
+          });
+        } else if (
+          parsed.type === "breakout_chat" &&
+          typeof parsed.id === "string" &&
+          typeof parsed.text === "string"
+        ) {
+          const msgId = parsed.id;
+          const msgText = parsed.text;
+          const senderName = parsed.senderName || participant.name || participant.identity;
+          const sentAt =
+            typeof parsed.sentAt === "string" ? parsed.sentAt : new Date().toISOString();
+          setRoomChatMessages((prev) => {
+            if (prev.some((m) => m.id === msgId)) return prev;
+            return [
+              ...prev,
+              {
+                id: msgId,
+                senderIdentity: participant.identity,
+                senderName,
+                text: msgText,
+                sentAt,
+              },
+            ];
           });
         }
       } catch {
@@ -1944,7 +2175,7 @@ function MeetingWorkspace({
   }, [handRaised, localParticipant]);
 
   const handleMuteAll = useCallback(async () => {
-    if (!userToken || !isHost || muteAllBusy) return;
+    if (!userToken || !canModerateMeeting || muteAllBusy) return;
     setMuteAllBusy(true);
     onActionError(null);
     try {
@@ -1955,7 +2186,74 @@ function MeetingWorkspace({
     } finally {
       setMuteAllBusy(false);
     }
-  }, [isHost, muteAllBusy, onActionError, pushToast, session.meeting.id, userToken]);
+  }, [canModerateMeeting, muteAllBusy, onActionError, pushToast, session.meeting.id, userToken]);
+
+  const handleModerateParticipant = useCallback(
+    async (
+      identity: string,
+      displayName: string,
+      action: "mute_participant" | "mute_video" | "kick_participant",
+    ) => {
+      if (!userToken || !canModerateMeeting || moderatingIdentity) return;
+      setModeratingIdentity(identity);
+      onActionError(null);
+      try {
+        await api.moderateMeeting(userToken, session.meeting.id, { action, identity });
+        const msg =
+          action === "mute_participant"
+            ? `Микрофон отключён у ${displayName}`
+            : action === "mute_video"
+              ? `Камера отключена у ${displayName}`
+              : `${displayName} удалён(а) из встречи`;
+        pushToast({ message: msg, tone: "info", icon: action === "kick_participant" ? "leave" : "mute" });
+      } catch (err) {
+        onActionError(err instanceof Error ? err.message : "Не удалось применить действие модерации");
+      } finally {
+        setModeratingIdentity(null);
+      }
+    },
+    [canModerateMeeting, moderatingIdentity, onActionError, pushToast, session.meeting.id, userToken],
+  );
+
+  const handleToggleParticipantRole = useCallback(
+    async (userId: string, displayName: string, nextRole: "moderator" | "participant") => {
+      if (!userToken || !isHost || moderatingIdentity) return;
+      setModeratingIdentity(`user:${userId}`);
+      onActionError(null);
+      try {
+        const res = await api.updateMeetingParticipantRole(
+          userToken,
+          session.meeting.id,
+          userId,
+          nextRole,
+        );
+        if (Array.isArray(res.participants)) {
+          onMeetingParticipantsChange(res.participants);
+        }
+        pushToast({
+          message:
+            nextRole === "moderator"
+              ? `${displayName} назначен(а) модератором`
+              : `${displayName} больше не модератор`,
+          tone: "success",
+          icon: nextRole === "moderator" ? "join" : "mute",
+        });
+      } catch (err) {
+        onActionError(err instanceof Error ? err.message : "Не удалось обновить роль участника");
+      } finally {
+        setModeratingIdentity(null);
+      }
+    },
+    [
+      isHost,
+      moderatingIdentity,
+      onActionError,
+      onMeetingParticipantsChange,
+      pushToast,
+      session.meeting.id,
+      userToken,
+    ],
+  );
 
   const handleLeaveClick = useCallback(async () => {
     if (leavingRef.current) return;
@@ -2139,7 +2437,15 @@ function MeetingWorkspace({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.repeat || e.defaultPrevented) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
-      if (mediaModalOpen || inviteModalOpen || getOpenModalCount() > 0) return;
+      if (
+        mediaModalOpen ||
+        inviteModalOpen ||
+        Boolean(pendingBreakoutInvite) ||
+        Boolean(switchingRoomLabel) ||
+        getOpenModalCount() > 0
+      ) {
+        return;
+      }
 
       const target = e.target as HTMLElement | null;
       if (
@@ -2193,6 +2499,8 @@ function MeetingWorkspace({
     isMinimized,
     mediaModalOpen,
     inviteModalOpen,
+    pendingBreakoutInvite,
+    switchingRoomLabel,
     micBusy,
     camBusy,
     screenBusy,
@@ -2224,6 +2532,31 @@ function MeetingWorkspace({
     : visibleCameraTracks.length > 4;
 
   const aiActive = Boolean(activeAgent && activeAgent.status !== "disconnected");
+  const isBreakoutSessionActive = Boolean(
+    breakoutSession && (breakoutSession.status === "open" || breakoutSession.status === "closing"),
+  );
+  const showBreakoutButton =
+    (canModerateMeeting && breakoutRoomsEnabled) || isBreakoutSessionActive;
+  const openHelpRequests = useMemo(
+    () => (breakoutSession?.helpRequests ?? []).filter((req) => req.status === "open"),
+    [breakoutSession?.helpRequests],
+  );
+  const visibleHelpRequests = useMemo(
+    () =>
+      canModerateMeeting
+        ? openHelpRequests.filter((req) => !dismissedHelpIds.has(req.id))
+        : [],
+    [canModerateMeeting, dismissedHelpIds, openHelpRequests],
+  );
+  const myAssignedRoomId = useMemo(
+    () =>
+      breakoutSession?.participants.find((p) => p.identity === session.participant.identity)
+        ?.assignedRoomId ?? null,
+    [breakoutSession?.participants, session.participant.identity],
+  );
+  const activeRoomHasOpenHelp = Boolean(
+    activeBreakoutRoomId && openHelpRequests.some((req) => req.roomId === activeBreakoutRoomId),
+  );
   const togglePopover = (target: Exclude<OpenPopover, null>) =>
     setOpenPopover((prev) => (prev === target ? null : target));
 
@@ -2248,6 +2581,7 @@ function MeetingWorkspace({
           cameraTracks={cameraTracks}
           desktopHeaderSlot={desktopHeaderSlot}
           mobileHeaderSlot={mobileHeaderSlot}
+          activeBreakoutRoomName={activeBreakoutRoomName}
           onToggleMicrophone={() => void toggleMic()}
           onToggleCamera={() => void toggleCamera()}
           onExpand={onExpand}
@@ -2495,6 +2829,35 @@ function MeetingWorkspace({
               />
             )}
           </button>
+
+          {/* Сессионные залы */}
+          {showBreakoutButton && (
+            <button
+              type="button"
+              data-testid="toggle-breakouts-btn"
+              onClick={() => setRightPanel((prev) => (prev === "breakouts" ? null : "breakouts"))}
+              title="Сессионные залы"
+              aria-label="Сессионные залы"
+              className={`relative inline-flex h-8 sm:h-9 items-center gap-1.5 rounded-lg px-2 text-xs font-medium transition cursor-pointer ${
+                rightPanel === "breakouts"
+                  ? "bg-white/[0.14] text-white"
+                  : isBreakoutSessionActive
+                    ? "bg-sky-500/15 text-sky-200 hover:bg-sky-500/25"
+                    : "text-zinc-300 hover:bg-white/[0.08] hover:text-white"
+              }`}
+            >
+              <Layers className="h-[17px] w-[17px]" />
+              <span className="hidden md:inline">Залы</span>
+              {isBreakoutSessionActive && breakoutSession && (
+                <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-sky-500/30 px-1 text-[10px] font-semibold tabular-nums text-sky-100">
+                  {breakoutSession.rooms.length}
+                </span>
+              )}
+              {canModerateMeeting && openHelpRequests.length > 0 && (
+                <span className="absolute right-1 top-1 h-2 w-2 rounded-full bg-amber-400" />
+              )}
+            </button>
+          )}
 
           <span className="hidden sm:block mx-1.5 h-4 w-px bg-white/12" aria-hidden="true" />
 
@@ -2913,6 +3276,50 @@ function MeetingWorkspace({
           <CallToastStack toasts={toasts} />
           <CallReactionsLayer reactions={floatingReactions} />
 
+          {(activeBreakoutRoomName ||
+            (activeBreakoutRoomId !== null && breakoutSession?.status === "closing") ||
+            broadcastBanner) && (
+            <div className="relative z-20 flex flex-col gap-2 shrink-0">
+              <BreakoutActiveBanner
+                activeRoomName={activeBreakoutRoomName}
+                autoCloseAt={breakoutSession?.autoCloseAt ?? null}
+                closingEndsAt={breakoutSession?.closingEndsAt ?? null}
+                isClosing={breakoutSession?.status === "closing"}
+                canManage={canModerateMeeting}
+                allowReturnToMain={breakoutSession?.allowReturnToMain ?? true}
+                helpRequested={activeRoomHasOpenHelp}
+                switchingRoom={Boolean(switchingRoomLabel)}
+                onAskHelp={() => {
+                  void onRequestBreakoutHelp().catch(() => {});
+                }}
+                onOpenPanel={() => setRightPanel("breakouts")}
+                onReturnToMain={() => {
+                  void onJoinBreakoutRoom(null).catch(() => {});
+                }}
+              />
+              <BreakoutClosingBanner
+                visible={Boolean(activeBreakoutRoomId && breakoutSession?.status === "closing")}
+                closingEndsAt={breakoutSession?.closingEndsAt ?? null}
+                canManage={canModerateMeeting}
+                switchingRoom={Boolean(switchingRoomLabel)}
+                onReturnNow={() => {
+                  void onJoinBreakoutRoom(null).catch(() => {});
+                }}
+                onCloseImmediately={
+                  canModerateMeeting
+                    ? () => {
+                        void onCloseBreakoutSession(true).catch(() => {});
+                      }
+                    : undefined
+                }
+              />
+              <BreakoutBroadcastBanner
+                broadcast={broadcastBanner}
+                onDismiss={onDismissBroadcast}
+              />
+            </div>
+          )}
+
           {activeScreenTrack ? (
             <div className="flex flex-1 min-h-0 flex-col gap-3">
               <div
@@ -3063,39 +3470,209 @@ function MeetingWorkspace({
         {/* Правая панель: Чат */}
         {rightPanel === "chat" && (
           <aside className="fixed inset-0 z-40 pt-safe pb-safe sm:pt-0 sm:pb-0 sm:static sm:z-auto animate-lsm-slide-in-right flex w-full sm:max-w-sm shrink-0 flex-col border-l border-white/[0.08] bg-[#1E2023]">
-            <ChatPanel
-              conversationId={session.meeting.conversationId}
-              token={session.chatToken}
-              isEmployee={isEmployee}
-              currentUserId={currentUserId}
-              currentUserName={session.participant.displayName}
-              onMobileBack={() => setRightPanel(null)}
-              onRecordingEvent={(ev) => {
-                if (ev.meetingId === session.meeting.id) {
-                  onRecordingStateChange(
-                    ev.status === "active",
-                    ev.mode ?? null,
-                    ev.layout ?? null,
-                  );
-                }
-              }}
-              onAgentStatusEvent={(ev) => {
-                if (ev.meetingId !== session.meeting.id) return;
-                if (ev.status === "disconnected" || ev.status === "error") {
-                  onActiveAgentChange(null);
-                } else {
-                  onActiveAgentChange({
-                    sessionId: ev.sessionId,
-                    agentId: ev.agentId,
-                    displayName: ev.displayName,
-                    mode: ev.mode,
-                    status: ev.status as NonNullable<typeof activeAgent>["status"],
-                    detail: ev.detail ?? null,
-                  });
-                }
-              }}
-            />
+            {activeBreakoutRoomId !== null && (
+              <div className="flex shrink-0 items-center gap-1 border-b border-white/[0.08] bg-[#16181D] px-3 py-2">
+                <button
+                  type="button"
+                  data-testid="breakout-chat-tab-room"
+                  onClick={() => setChatScope("room")}
+                  className={`flex-1 rounded-lg px-2.5 py-1.5 text-xs font-medium transition cursor-pointer ${
+                    chatScope === "room"
+                      ? "border border-sky-400/35 bg-sky-500/20 text-sky-200"
+                      : "text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-200"
+                  }`}
+                >
+                  Чат зала
+                </button>
+                <button
+                  type="button"
+                  data-testid="breakout-chat-tab-main"
+                  onClick={() => setChatScope("main")}
+                  className={`flex-1 rounded-lg px-2.5 py-1.5 text-xs font-medium transition cursor-pointer ${
+                    chatScope === "main"
+                      ? "border border-white/15 bg-white/12 text-white"
+                      : "text-zinc-400 hover:bg-white/[0.06] hover:text-zinc-200"
+                  }`}
+                >
+                  Общий чат
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRightPanel(null)}
+                  aria-label="Закрыть чат"
+                  className="ml-1 rounded-lg p-1 text-zinc-400 hover:bg-white/10 hover:text-white transition cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            )}
+
+            {activeBreakoutRoomId !== null && chatScope === "room" ? (
+              <div className="flex flex-1 min-h-0 flex-col">
+                <div className="flex items-center justify-between gap-2 border-b border-white/[0.07] px-4 py-2.5">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <DoorOpen className="h-4 w-4 shrink-0 text-sky-400" />
+                    <div className="min-w-0">
+                      <div className="truncate text-xs font-semibold text-white">
+                        {activeBreakoutRoomName || "Сессионный зал"}
+                      </div>
+                      <div className="text-[10px] text-zinc-400">
+                        Сообщения видны только участникам этого зала
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="lsm-scroll flex-1 overflow-y-auto p-3 space-y-2.5">
+                  {roomChatMessages.length === 0 ? (
+                    <div className="flex h-full flex-col items-center justify-center px-4 py-8 text-center text-xs text-zinc-400">
+                      <MessageCircle className="mb-2 h-6 w-6 text-zinc-500" />
+                      <div>В этом зале пока нет сообщений</div>
+                      <div className="mt-1 text-[11px] text-zinc-500">
+                        Переписка очистится после выхода из зала
+                      </div>
+                    </div>
+                  ) : (
+                    roomChatMessages.map((msg) => {
+                      const isMine = msg.senderIdentity === localParticipant.identity;
+                      const timeStr = (() => {
+                        const d = new Date(msg.sentAt);
+                        return Number.isNaN(d.getTime())
+                          ? ""
+                          : d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+                      })();
+                      return (
+                        <div
+                          key={msg.id}
+                          data-testid="breakout-room-chat-message"
+                          className={`flex flex-col ${isMine ? "items-end" : "items-start"}`}
+                        >
+                          <div className="mb-0.5 flex items-center gap-1.5 px-1 text-[10px] text-zinc-400">
+                            <span className="font-medium text-zinc-300">
+                              {isMine ? "Вы" : msg.senderName}
+                            </span>
+                            {timeStr && <span>{timeStr}</span>}
+                          </div>
+                          <div
+                            className={`max-w-[85%] rounded-2xl px-3 py-2 text-xs whitespace-pre-wrap break-words ${
+                              isMine
+                                ? "rounded-br-sm bg-sky-600 text-white"
+                                : "rounded-bl-sm bg-white/[0.08] text-zinc-100"
+                            }`}
+                          >
+                            {msg.text}
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                  <div ref={roomChatBottomRef} />
+                </div>
+
+                <form
+                  onSubmit={(e: FormEvent) => {
+                    e.preventDefault();
+                    if (!roomChatInput.trim() || connectionState !== ConnectionState.Connected) {
+                      return;
+                    }
+                    sendRoomChatMessage(roomChatInput);
+                    setRoomChatInput("");
+                  }}
+                  className="flex items-center gap-2 border-t border-white/[0.08] p-3"
+                >
+                  <input
+                    type="text"
+                    data-testid="breakout-room-chat-input"
+                    value={roomChatInput}
+                    onChange={(e) => setRoomChatInput(e.target.value)}
+                    placeholder="Написать в зал..."
+                    disabled={connectionState !== ConnectionState.Connected}
+                    className="flex-1 rounded-xl border border-white/12 bg-[#16181D] px-3 py-2 text-xs text-white placeholder:text-zinc-500 focus:border-sky-500/60 focus:outline-none disabled:opacity-50"
+                  />
+                  <button
+                    type="submit"
+                    data-testid="breakout-room-chat-send-btn"
+                    disabled={!roomChatInput.trim() || connectionState !== ConnectionState.Connected}
+                    aria-label="Отправить в чат зала"
+                    className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-sky-600 text-white hover:bg-sky-500 disabled:opacity-40 transition cursor-pointer"
+                  >
+                    <Send className="h-3.5 w-3.5" />
+                  </button>
+                </form>
+              </div>
+            ) : (
+              <div className="flex-1 min-h-0 overflow-hidden">
+                <ChatPanel
+                  conversationId={session.meeting.conversationId}
+                  token={session.chatToken}
+                  conversationType="meeting"
+                  isEmployee={isEmployee}
+                  canModerate={canModerateMeeting}
+                  currentUserId={currentUserId}
+                  currentUserName={session.participant.displayName}
+                  onMobileBack={() => setRightPanel(null)}
+                  onRecordingEvent={(ev) => {
+                    if (ev.meetingId === session.meeting.id) {
+                      onRecordingStateChange(
+                        ev.status === "active",
+                        ev.mode ?? null,
+                        ev.layout ?? null,
+                      );
+                    }
+                  }}
+                  onAgentStatusEvent={(ev) => {
+                    if (ev.meetingId !== session.meeting.id) return;
+                    if (ev.status === "disconnected" || ev.status === "error") {
+                      onActiveAgentChange(null);
+                    } else {
+                      onActiveAgentChange({
+                        sessionId: ev.sessionId,
+                        agentId: ev.agentId,
+                        displayName: ev.displayName,
+                        mode: ev.mode,
+                        status: ev.status as NonNullable<typeof activeAgent>["status"],
+                        detail: ev.detail ?? null,
+                      });
+                    }
+                  }}
+                />
+              </div>
+            )}
           </aside>
+        )}
+
+        {/* Правая панель: Сессионные залы */}
+        {rightPanel === "breakouts" && (
+          <BreakoutRoomsPanel
+            session={breakoutSession}
+            breakoutRoomsEnabled={breakoutRoomsEnabled}
+            canManage={canModerateMeeting}
+            myIdentity={session.participant.identity}
+            myAssignedRoomId={myAssignedRoomId}
+            activeBreakoutRoomId={activeBreakoutRoomId}
+            switchingRoom={Boolean(switchingRoomLabel)}
+            busyAction={breakoutBusyAction}
+            recordingActive={recordingActive}
+            agentActive={aiActive}
+            mainParticipantCount={
+              participants.filter((p) => !p.identity.startsWith("agent:")).length
+            }
+            onClose={() => setRightPanel(null)}
+            onCreateSession={onCreateBreakoutSession}
+            onUpdateOptions={onUpdateBreakoutOptions}
+            onAddRoom={onAddBreakoutRoom}
+            onRenameRoom={onRenameBreakoutRoom}
+            onDeleteRoom={onDeleteBreakoutRoom}
+            onAssignParticipant={onAssignBreakoutParticipant}
+            onAutoAssign={onAutoAssignBreakout}
+            onOpenAllRooms={onOpenBreakoutSession}
+            onCloseAllRooms={onCloseBreakoutSession}
+            onJoinRoom={onJoinBreakoutRoom}
+            onBroadcast={onBroadcastBreakout}
+            onRequestHelp={onRequestBreakoutHelp}
+            onResolveHelp={onResolveBreakoutHelp}
+            onDisableBreakouts={onDisableBreakoutRooms}
+          />
         )}
 
         {/* Правая панель: ИИ-агент Плюшкин */}
@@ -3206,50 +3783,198 @@ function MeetingWorkspace({
               {participants.map((p) => {
                 const name = p.name || p.identity;
                 const raised = raisedHands.has(p.identity);
+                let metaAi = false;
+                let metaGuest = false;
+                if (p.metadata) {
+                  try {
+                    const parsedMeta = JSON.parse(p.metadata) as {
+                      isAiAgent?: boolean;
+                      isExternal?: boolean;
+                    };
+                    metaAi = Boolean(parsedMeta.isAiAgent);
+                    metaGuest = Boolean(parsedMeta.isExternal);
+                  } catch {
+                    // ignore invalid metadata
+                  }
+                }
+                const targetIsAi = p.identity.startsWith("agent:") || metaAi;
+                const targetIsGuest = p.identity.startsWith("guest:") || metaGuest;
+                const targetUserId = p.identity.startsWith("user:") ? p.identity.slice(5) : null;
+                const targetDto = targetUserId
+                  ? meetingParticipants.find((mp) => mp.userId === targetUserId)
+                  : undefined;
+                const targetIsOrganizer = Boolean(
+                  targetUserId &&
+                    ((session.meeting.createdById && targetUserId === session.meeting.createdById) ||
+                      targetDto?.role === "organizer"),
+                );
+                const targetIsModerator = Boolean(!targetIsOrganizer && targetDto?.role === "moderator");
+
+                const showControls = Boolean(!p.isLocal && canModerateMeeting && userToken && !targetIsAi);
+                const canMuteTarget = showControls && (isHost || !targetIsOrganizer);
+                const canKickTarget =
+                  showControls && (isHost || (!targetIsOrganizer && !targetIsModerator));
+                const canToggleRole = Boolean(
+                  !p.isLocal && isHost && userToken && targetUserId && !targetIsAi && !targetIsGuest && !targetIsOrganizer,
+                );
+                const rowBusy = moderatingIdentity === p.identity;
+
                 return (
                   <div
                     key={p.identity}
-                    className="flex items-center justify-between gap-2 rounded-xl bg-white/[0.04] px-3 py-2"
+                    data-testid={`meeting-participant-row-${p.identity}`}
+                    className="rounded-xl bg-white/[0.04] px-3 py-2 space-y-1.5"
                   >
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      <div
-                        className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br text-xs font-semibold text-white ${getAvatarGradient(
-                          p.identity || name,
-                        )}`}
-                      >
-                        {getInitials(name)}
-                      </div>
-                      <div className="min-w-0">
-                        <div className="truncate text-xs font-medium text-white">
-                          {p.isLocal ? `${name} (Вы)` : name}
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <div
+                          className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br text-xs font-semibold text-white ${getAvatarGradient(
+                            p.identity || name,
+                          )}`}
+                        >
+                          {getInitials(name)}
                         </div>
-                        {p.isSpeaking && (
-                          <div className="text-[10px] text-emerald-400">Говорит</div>
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="truncate text-xs font-medium text-white">
+                              {p.isLocal ? `${name} (Вы)` : name}
+                            </span>
+                            {targetIsOrganizer && (
+                              <span className="rounded border border-amber-500/35 bg-amber-500/15 px-1.5 py-0 text-[9px] font-semibold text-amber-200">
+                                Организатор
+                              </span>
+                            )}
+                            {targetIsModerator && (
+                              <span
+                                data-testid="meeting-participant-moderator-badge"
+                                className="rounded border border-violet-500/35 bg-violet-500/20 px-1.5 py-0 text-[9px] font-semibold text-violet-200"
+                              >
+                                Модератор
+                              </span>
+                            )}
+                            {targetIsGuest && (
+                              <span className="rounded border border-amber-500/30 bg-amber-500/15 px-1.5 py-0 text-[9px] font-semibold text-amber-300">
+                                Гость
+                              </span>
+                            )}
+                            {targetIsAi && (
+                              <span className="rounded border border-indigo-500/35 bg-indigo-500/20 px-1.5 py-0 text-[9px] font-semibold text-indigo-200">
+                                ИИ
+                              </span>
+                            )}
+                          </div>
+                          {p.isSpeaking && (
+                            <div className="text-[10px] text-emerald-400">Говорит</div>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5 text-zinc-400">
+                        {raised && <span title="Поднял(а) руку">✋</span>}
+                        {p.isMicrophoneEnabled ? (
+                          <Mic className="h-3.5 w-3.5 text-emerald-400" />
+                        ) : (
+                          <MicOff className="h-3.5 w-3.5 text-zinc-500" />
+                        )}
+                        {p.isCameraEnabled ? (
+                          <Video className="h-3.5 w-3.5 text-zinc-200" />
+                        ) : (
+                          <VideoOff className="h-3.5 w-3.5 text-zinc-500" />
                         )}
                       </div>
                     </div>
-                    <div className="flex shrink-0 items-center gap-1.5 text-zinc-400">
-                      {raised && <span title="Поднял(а) руку">✋</span>}
-                      {p.isMicrophoneEnabled ? (
-                        <Mic className="h-3.5 w-3.5 text-emerald-400" />
-                      ) : (
-                        <MicOff className="h-3.5 w-3.5 text-zinc-500" />
-                      )}
-                      {p.isCameraEnabled ? (
-                        <Video className="h-3.5 w-3.5 text-zinc-200" />
-                      ) : (
-                        <VideoOff className="h-3.5 w-3.5 text-zinc-500" />
-                      )}
-                    </div>
+
+                    {(canMuteTarget || canKickTarget || canToggleRole) && (
+                      <div className="flex flex-wrap items-center gap-1 border-t border-white/[0.06] pt-1.5">
+                        {canMuteTarget && (
+                          <>
+                            <button
+                              type="button"
+                              data-testid="moderate-mute-audio-btn"
+                              disabled={Boolean(moderatingIdentity) || connectionState !== ConnectionState.Connected}
+                              onClick={() =>
+                                void handleModerateParticipant(p.identity, name, "mute_participant")
+                              }
+                              title="Выключить микрофон участнику"
+                              aria-label={`Выключить микрофон ${name}`}
+                              className="inline-flex items-center gap-1 rounded-md bg-white/[0.06] px-2 py-1 text-[10px] font-medium text-zinc-200 hover:bg-white/[0.12] disabled:opacity-40 cursor-pointer transition"
+                            >
+                              <MicOff className="h-3 w-3 text-amber-300" />
+                              <span>Микрофон</span>
+                            </button>
+                            <button
+                              type="button"
+                              data-testid="moderate-mute-video-btn"
+                              disabled={Boolean(moderatingIdentity) || connectionState !== ConnectionState.Connected}
+                              onClick={() =>
+                                void handleModerateParticipant(p.identity, name, "mute_video")
+                              }
+                              title="Выключить камеру участнику"
+                              aria-label={`Выключить камеру ${name}`}
+                              className="inline-flex items-center gap-1 rounded-md bg-white/[0.06] px-2 py-1 text-[10px] font-medium text-zinc-200 hover:bg-white/[0.12] disabled:opacity-40 cursor-pointer transition"
+                            >
+                              <VideoOff className="h-3 w-3 text-sky-300" />
+                              <span>Камера</span>
+                            </button>
+                          </>
+                        )}
+                        {canToggleRole && targetUserId && (
+                          <button
+                            type="button"
+                            data-testid="moderate-toggle-role-btn"
+                            disabled={Boolean(moderatingIdentity)}
+                            onClick={() =>
+                              void handleToggleParticipantRole(
+                                targetUserId,
+                                name,
+                                targetIsModerator ? "participant" : "moderator",
+                              )
+                            }
+                            title={
+                              targetIsModerator ? "Снять права модератора" : "Назначить модератором"
+                            }
+                            aria-label={
+                              targetIsModerator
+                                ? `Снять права модератора с ${name}`
+                                : `Назначить модератором ${name}`
+                            }
+                            className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10px] font-medium disabled:opacity-40 cursor-pointer transition ${
+                              targetIsModerator
+                                ? "bg-violet-500/25 text-violet-200 hover:bg-violet-500/35"
+                                : "bg-white/[0.06] text-zinc-200 hover:bg-violet-500/20 hover:text-violet-200"
+                            }`}
+                          >
+                            <Shield className="h-3 w-3" />
+                            <span>{targetIsModerator ? "Снять мод." : "Модератор"}</span>
+                          </button>
+                        )}
+                        {canKickTarget && (
+                          <button
+                            type="button"
+                            data-testid="moderate-kick-btn"
+                            disabled={Boolean(moderatingIdentity) || rowBusy || connectionState !== ConnectionState.Connected}
+                            onClick={() =>
+                              void handleModerateParticipant(p.identity, name, "kick_participant")
+                            }
+                            title="Удалить участника из встречи"
+                            aria-label={`Удалить ${name} из встречи`}
+                            className="ml-auto inline-flex items-center gap-1 rounded-md bg-rose-500/15 px-2 py-1 text-[10px] font-medium text-rose-300 hover:bg-rose-500/25 disabled:opacity-40 cursor-pointer transition"
+                          >
+                            <UserX className="h-3 w-3" />
+                            <span>Удалить</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                 );
               })}
             </div>
 
-            {isHost && userToken && (
+            {canModerateMeeting && userToken && (
               <div className="border-t border-white/[0.08] p-3">
                 <button
                   type="button"
+                  data-testid="moderate-mute-all-btn"
                   onClick={() => void handleMuteAll()}
                   disabled={muteAllBusy || connectionState !== ConnectionState.Connected}
                   className="flex w-full items-center justify-center gap-2 rounded-xl bg-white/[0.08] px-3 py-2 text-xs font-medium text-zinc-100 hover:bg-white/[0.14] disabled:opacity-40 transition cursor-pointer"
@@ -3301,22 +4026,51 @@ function MeetingWorkspace({
                 data-testid="call-reactions-tray"
                 className="animate-lsm-popover absolute bottom-full left-0 z-50 mb-3 flex flex-col items-start gap-2"
               >
-                {CALL_REACTION_EMOJIS.map((emoji) => (
-                  <button
-                    key={emoji}
-                    type="button"
-                    data-testid={`call-react-${emoji}`}
-                    onClick={() => {
+                {showFullCallEmojiPicker && (
+                  <FullEmojiPicker
+                    compact
+                    onSelect={(emoji) => {
                       sendReaction(emoji);
+                      setShowFullCallEmojiPicker(false);
                       setOpenPopover(null);
                     }}
-                    title={`Реакция ${emoji}`}
-                    aria-label={`Реакция ${emoji}`}
-                    className="flex h-9 w-9 items-center justify-center rounded-lg text-xl transition-transform duration-150 hover:scale-120 hover:bg-white/10 active:scale-95 cursor-pointer"
+                    onClose={() => setShowFullCallEmojiPicker(false)}
+                  />
+                )}
+                <div className="flex items-center gap-1 rounded-xl border border-white/12 bg-[#1B1E27] px-2 py-1.5 shadow-2xl shadow-black/80">
+                  {CALL_REACTION_EMOJIS.map((emoji) => (
+                    <button
+                      key={emoji}
+                      type="button"
+                      data-testid={`call-react-${emoji}`}
+                      onClick={() => {
+                        recordRecentEmoji(emoji);
+                        sendReaction(emoji);
+                        setOpenPopover(null);
+                      }}
+                      title={`Реакция ${emoji}`}
+                      aria-label={`Реакция ${emoji}`}
+                      className="flex h-9 w-9 items-center justify-center rounded-lg text-xl transition-transform duration-150 hover:scale-120 hover:bg-white/10 active:scale-95 cursor-pointer"
+                    >
+                      {emoji}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    data-testid="call-react-more-btn"
+                    title="Все эмодзи"
+                    aria-label="Выбрать любую реакцию из полного набора эмодзи"
+                    aria-expanded={showFullCallEmojiPicker}
+                    onClick={() => setShowFullCallEmojiPicker((prev) => !prev)}
+                    className={`ml-0.5 flex h-9 w-9 items-center justify-center rounded-lg border transition-colors cursor-pointer ${
+                      showFullCallEmojiPicker
+                        ? "border-sky-400/50 bg-sky-500/20 text-sky-200"
+                        : "border-white/10 bg-white/5 text-zinc-300 hover:bg-white/15 hover:text-white"
+                    }`}
                   >
-                    {emoji}
+                    <Plus className="h-4 w-4" />
                   </button>
-                ))}
+                </div>
               </div>
             )}
 
@@ -3588,11 +4342,34 @@ function MeetingWorkspace({
           </div>
 
           {/* Покинуть */}
-          <div className="flex flex-col items-center gap-1">
+          <div className="relative flex flex-col items-center gap-1">
+            {activeBreakoutRoomId !== null && (
+              <BreakoutLeavePopover
+                open={openPopover === "leave"}
+                activeRoomName={activeBreakoutRoomName}
+                switchingRoom={Boolean(switchingRoomLabel)}
+                onReturnToMain={() => {
+                  setOpenPopover(null);
+                  void onJoinBreakoutRoom(null).catch(() => {});
+                }}
+                onLeaveMeeting={() => {
+                  setOpenPopover(null);
+                  void handleLeaveClick();
+                }}
+                onClose={() => setOpenPopover(null)}
+              />
+            )}
             <button
               type="button"
               data-testid="leave-meeting"
-              onClick={handleLeaveClick}
+              aria-expanded={activeBreakoutRoomId !== null ? openPopover === "leave" : undefined}
+              onClick={() => {
+                if (activeBreakoutRoomId !== null) {
+                  togglePopover("leave");
+                } else {
+                  void handleLeaveClick();
+                }
+              }}
               title="Покинуть"
               className="inline-flex h-10 sm:h-11 items-center justify-center gap-1.5 rounded-xl bg-rose-600 px-3.5 sm:px-4 text-xs font-medium text-white hover:bg-rose-500 transition active:scale-95 cursor-pointer"
             >
@@ -3741,29 +4518,51 @@ function MeetingWorkspace({
                   <span>Фон, размытие и устройства</span>
                 </button>
 
-                {isHost && (
+                {canModerateMeeting && (
                   <>
                     <div className="my-1 h-px bg-white/[0.08]" />
 
                     <button
                       type="button"
+                      data-testid="more-menu-breakouts-btn"
                       onClick={() => {
                         setOpenPopover(null);
-                        onToggleAiAgent();
+                        setRightPanel("breakouts");
                       }}
-                      disabled={agentBusy}
-                      className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-xs text-zinc-200 hover:bg-white/[0.08] disabled:opacity-40 transition cursor-pointer"
+                      className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-xs text-zinc-200 hover:bg-white/[0.08] transition cursor-pointer"
                     >
                       <span className="inline-flex items-center gap-2.5">
-                        <Bot className="h-4 w-4 text-zinc-300" />
-                        <span>{aiActive ? "Отключить ассистента" : "Пригласить ассистента"}</span>
+                        <Layers className="h-4 w-4 text-sky-400" />
+                        <span>Сессионные залы</span>
                       </span>
-                      {aiActive && (
-                        <span className="rounded bg-white/12 px-1.5 py-0.5 text-[10px] text-zinc-200">
+                      {breakoutRoomsEnabled && (
+                        <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
                           Вкл
                         </span>
                       )}
                     </button>
+
+                    {isHost && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOpenPopover(null);
+                          onToggleAiAgent();
+                        }}
+                        disabled={agentBusy}
+                        className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-xs text-zinc-200 hover:bg-white/[0.08] disabled:opacity-40 transition cursor-pointer"
+                      >
+                        <span className="inline-flex items-center gap-2.5">
+                          <Bot className="h-4 w-4 text-zinc-300" />
+                          <span>{aiActive ? "Отключить ассистента" : "Пригласить ассистента"}</span>
+                        </span>
+                        {aiActive && (
+                          <span className="rounded bg-white/12 px-1.5 py-0.5 text-[10px] text-zinc-200">
+                            Вкл
+                          </span>
+                        )}
+                      </button>
+                    )}
 
                     {userToken && (
                       <button
@@ -3848,8 +4647,41 @@ function MeetingWorkspace({
         lobbyEnabled={lobbyEnabled}
         lobbyBusy={lobbyBusy}
         onToggleLobby={onToggleLobby}
+        showBreakoutControl={canModerateMeeting}
+        breakoutRoomsEnabled={breakoutRoomsEnabled}
+        breakoutBusy={breakoutBusyAction === "toggle-enabled"}
+        onToggleBreakoutRooms={onToggleBreakoutRooms}
+        onOpenBreakoutPanel={() => {
+          setMediaModalOpen(false);
+          setRightPanel("breakouts");
+        }}
+        allowMemeBackgrounds={isEmployee}
       />
       </div>
+
+      <BreakoutSwitchingOverlay switchingRoomLabel={switchingRoomLabel} />
+
+      <BreakoutInviteModal
+        open={Boolean(pendingBreakoutInvite)}
+        roomName={pendingBreakoutInvite?.roomName ?? ""}
+        busy={Boolean(switchingRoomLabel)}
+        onAccept={() => {
+          if (!pendingBreakoutInvite) return;
+          void onJoinBreakoutRoom(pendingBreakoutInvite.roomId).catch(() => {});
+        }}
+        onLater={onDismissBreakoutInvite}
+      />
+
+      {canModerateMeeting && (
+        <BreakoutHelpToastStack
+          requests={visibleHelpRequests}
+          joiningRoomId={joiningBreakoutRoomId}
+          onJoinRoom={(roomId) => {
+            void onJoinBreakoutRoom(roomId).catch(() => {});
+          }}
+          onDismiss={onDismissHelpRequest}
+        />
+      )}
     </>
   );
 }
@@ -3874,6 +4706,7 @@ export function MeetingRoom({
   mobileHeaderSlot = null,
   onSessionRefreshed,
   onCallEndedRemotely,
+  onBreakoutRoomChange,
   onLeave,
 }: MeetingRoomProps) {
   const [callStartedAt] = useState(() => Date.now());
@@ -3882,6 +4715,10 @@ export function MeetingRoom({
   const unmountedRef = useRef(false);
   const suppressMediaDeviceErrorRef = useRef(false);
   const forcingManualReconnectRef = useRef(false);
+  const switchingRoomRef = useRef(false);
+  const suppressNextMicRestoredToastRef = useRef(false);
+  const roomSwitchPromiseRef = useRef<Promise<void>>(Promise.resolve());
+  const activeLivekitCredentialsRef = useRef<{ url: string; token: string } | null>(null);
 
   // Стабильный экземпляр LiveKit Room с мобильными настройками (disconnectOnPageLeave: false,
   // устойчивый ReconnectPolicy, speech audio preset). Управляется напрямую через RoomContext.Provider,
@@ -3967,6 +4804,34 @@ export function MeetingRoom({
   const [lobbyRequests, setLobbyRequests] = useState<LobbyRequestDTO[]>([]);
   const [resolvingLobbyId, setResolvingLobbyId] = useState<string | null>(null);
 
+  // Сессионные залы (Breakout Rooms)
+  const [breakoutRoomsEnabled, setBreakoutRoomsEnabled] = useState(() =>
+    Boolean(session.meeting.breakoutRoomsEnabled),
+  );
+  useEffect(() => {
+    setBreakoutRoomsEnabled(Boolean(session.meeting.breakoutRoomsEnabled));
+  }, [session.meeting.breakoutRoomsEnabled]);
+
+  const [breakoutSession, setBreakoutSession] = useState<BreakoutSessionPublicDTO | null>(null);
+  const breakoutSessionRef = useRef<BreakoutSessionPublicDTO | null>(breakoutSession);
+  breakoutSessionRef.current = breakoutSession;
+
+  const [activeBreakoutRoomId, setActiveBreakoutRoomId] = useState<string | null>(null);
+  const activeBreakoutRoomIdRef = useRef<string | null>(activeBreakoutRoomId);
+  activeBreakoutRoomIdRef.current = activeBreakoutRoomId;
+
+  const [activeBreakoutRoomName, setActiveBreakoutRoomName] = useState<string | null>(null);
+  const [switchingRoomLabel, setSwitchingRoomLabel] = useState<string | null>(null);
+  const [breakoutBusyAction, setBreakoutBusyAction] = useState<string | null>(null);
+  const [joiningBreakoutRoomId, setJoiningBreakoutRoomId] = useState<string | null>(null);
+  const [pendingBreakoutInvite, setPendingBreakoutInvite] = useState<{
+    roomId: string;
+    roomName: string;
+  } | null>(null);
+  const [broadcastBanner, setBroadcastBanner] = useState<BreakoutBroadcastDTO | null>(null);
+  const [dismissedHelpIds, setDismissedHelpIds] = useState<Set<string>>(() => new Set());
+  const [roomSwitchSeq, setRoomSwitchSeq] = useState(0);
+
   // Состояние подключения и внешнего авто-реконнекта с обновлением LiveKit-токена
   const [reconnectPhase, setReconnectPhase] = useState<ReconnectPhase>("connecting");
   const [reconnectAttempt, setReconnectAttempt] = useState(0);
@@ -3982,13 +4847,31 @@ export function MeetingRoom({
   const directCallIdRef = useRef(directCallId);
   const onSessionRefreshedRef = useRef(onSessionRefreshed);
   const onCallEndedRemotelyRef = useRef(onCallEndedRemotely);
+  const onBreakoutRoomChangeRef = useRef(onBreakoutRoomChange);
   const onLeaveRef = useRef(onLeave);
 
   userTokenRef.current = userToken;
   directCallIdRef.current = directCallId;
   onSessionRefreshedRef.current = onSessionRefreshed;
   onCallEndedRemotelyRef.current = onCallEndedRemotely;
+  onBreakoutRoomChangeRef.current = onBreakoutRoomChange;
   onLeaveRef.current = onLeave;
+
+  useEffect(() => {
+    onBreakoutRoomChangeRef.current?.(activeBreakoutRoomName);
+    if (!activeBreakoutRoomName) return;
+    const previousTitle = document.title;
+    document.title = getBreakoutDisplayTitle(meetingTitle, activeBreakoutRoomName);
+    return () => {
+      document.title = previousTitle || "LSM.Comms";
+    };
+  }, [activeBreakoutRoomName, meetingTitle]);
+
+  useEffect(() => {
+    return () => {
+      onBreakoutRoomChangeRef.current?.(null);
+    };
+  }, []);
 
   const hasConnectedOnceRef = useRef(false);
   const outerAttemptRef = useRef(0);
@@ -4016,11 +4899,16 @@ export function MeetingRoom({
     };
   }, []);
 
+  const isEmployee = Boolean(userToken) && !session.participant.isExternal && userRole !== "guest";
+
   const [mediaConfig, setMediaConfig] = useState<PreJoinMediaConfig>(() =>
     initialMediaConfig
       ? {
           ...initialMediaConfig,
-          backgroundEffect: { ...initialMediaConfig.backgroundEffect },
+          backgroundEffect: sanitizeBackgroundEffectForAudience(
+            { ...initialMediaConfig.backgroundEffect },
+            isEmployee,
+          ),
           noiseSuppression: sanitizeNoiseSuppressionConfig(initialMediaConfig.noiseSuppression),
           cameraStream: sanitizeVideoStreamConfig(
             initialMediaConfig.cameraStream,
@@ -4040,16 +4928,39 @@ export function MeetingRoom({
         },
   );
 
-  const isEmployee = Boolean(userToken) && !session.participant.isExternal && userRole !== "guest";
-  const isHost =
-    isEmployee &&
-    (userRole === "admin" ||
-      !session.meeting.createdById ||
-      session.participant.identity === `user:${session.meeting.createdById}`);
+  const [meetingParticipants, setMeetingParticipants] = useState<MeetingParticipantDTO[]>(
+    () => session.meeting.participants ?? [],
+  );
+  const meetingParticipantsRef = useRef(meetingParticipants);
+  meetingParticipantsRef.current = meetingParticipants;
+
+  useEffect(() => {
+    setMeetingParticipants(session.meeting.participants ?? []);
+  }, [session.meeting.participants]);
 
   const currentUserId = session.participant.identity.startsWith("user:")
     ? session.participant.identity.slice(5)
     : undefined;
+
+  const isHost =
+    isEmployee &&
+    (session.meeting.isOrganizer ||
+      userRole === "admin" ||
+      !session.meeting.createdById ||
+      session.participant.identity === `user:${session.meeting.createdById}`);
+
+  const myMeetingParticipant = currentUserId
+    ? meetingParticipants.find((p) => p.userId === currentUserId)
+    : undefined;
+  const isModerator =
+    isEmployee &&
+    (myMeetingParticipant
+      ? myMeetingParticipant.role === "moderator"
+      : Boolean(session.meeting.isModerator));
+  const canModerateMeeting =
+    isHost || isModerator || Boolean(isEmployee && !myMeetingParticipant && session.meeting.canModerate);
+  const canModerateMeetingRef = useRef(canModerateMeeting);
+  canModerateMeetingRef.current = canModerateMeeting;
 
   const clearOuterReconnectTimer = useCallback(() => {
     if (outerReconnectTimerRef.current !== null) {
@@ -4068,9 +4979,42 @@ export function MeetingRoom({
     const callId = directCallIdRef.current;
 
     try {
+      if (activeBreakoutRoomIdRef.current !== null) {
+        try {
+          const joined = await api.joinBreakoutRoom(
+            curSession.chatToken,
+            curSession.meeting.id,
+            activeBreakoutRoomIdRef.current,
+          );
+          activeLivekitCredentialsRef.current = {
+            url: joined.livekit.url,
+            token: joined.livekit.token,
+          };
+          setActiveBreakoutRoomName(joined.isMainRoom ? null : joined.roomName);
+          return {
+            status: "ok",
+            url: joined.livekit.url,
+            token: joined.livekit.token,
+          };
+        } catch (err) {
+          if (
+            err instanceof ApiError &&
+            (err.status === 403 || err.status === 404 || err.status === 409)
+          ) {
+            activeBreakoutRoomIdRef.current = null;
+            setActiveBreakoutRoomId(null);
+            setActiveBreakoutRoomName(null);
+            activeLivekitCredentialsRef.current = null;
+          } else {
+            throw err;
+          }
+        }
+      }
+
       if (callId && authToken) {
         const res = await api.rejoinDirectCall(authToken, callId, { timeoutMs: 10_000 });
         liveSessionRef.current = res.session;
+        activeLivekitCredentialsRef.current = null;
         onSessionRefreshedRef.current?.(res.session, res.status);
         return {
           status: "ok",
@@ -4084,6 +5028,7 @@ export function MeetingRoom({
           timeoutMs: 10_000,
         });
         liveSessionRef.current = fresh;
+        activeLivekitCredentialsRef.current = null;
         onSessionRefreshedRef.current?.(fresh);
         return {
           status: "ok",
@@ -4097,6 +5042,7 @@ export function MeetingRoom({
           timeoutMs: 10_000,
         });
         liveSessionRef.current = fresh;
+        activeLivekitCredentialsRef.current = null;
         onSessionRefreshedRef.current?.(fresh);
         return {
           status: "ok",
@@ -4116,8 +5062,8 @@ export function MeetingRoom({
 
     return {
       status: "fallback",
-      url: curSession.livekit.url,
-      token: curSession.livekit.token,
+      url: activeLivekitCredentialsRef.current?.url ?? curSession.livekit.url,
+      token: activeLivekitCredentialsRef.current?.token ?? curSession.livekit.token,
     };
   }, []);
 
@@ -4207,8 +5153,10 @@ export function MeetingRoom({
           setReconnectPhase("connecting");
         }
 
-        let targetUrl = liveSessionRef.current.livekit.url;
-        let targetToken = liveSessionRef.current.livekit.token;
+        let targetUrl =
+          activeLivekitCredentialsRef.current?.url ?? liveSessionRef.current.livekit.url;
+        let targetToken =
+          activeLivekitCredentialsRef.current?.token ?? liveSessionRef.current.livekit.token;
 
         if (refreshToken) {
           const creds = await refreshLiveKitCredentials();
@@ -4293,6 +5241,130 @@ export function MeetingRoom({
     void runReconnectAttempt({ refreshToken: true, manual: true });
   }, [room, runReconnectAttempt, wakeLock]);
 
+  const switchLiveKitRoom = useCallback(
+    (
+      targetRoomId: string | null,
+      opts?: { label?: string; toastMessage?: string },
+    ): Promise<void> => {
+      const nextTask = roomSwitchPromiseRef.current
+        .catch(() => {})
+        .then(async () => {
+          if (unmountedRef.current || leavingRef.current) return;
+          if (
+            activeBreakoutRoomIdRef.current === targetRoomId &&
+            room.state === ConnectionState.Connected
+          ) {
+            return;
+          }
+
+          switchingRoomRef.current = true;
+          const label =
+            opts?.label ??
+            (targetRoomId
+              ? (breakoutSessionRef.current?.rooms.find((r) => r.id === targetRoomId)?.name ??
+                "Сессионный зал")
+              : "Общий зал");
+          setSwitchingRoomLabel(label);
+
+          clearOuterReconnectTimer();
+          fatalDisconnectRef.current = false;
+          duplicateIdentityRef.current = false;
+          outerAttemptRef.current = 0;
+
+          try {
+            if (targetRoomId !== null) {
+              audioPlayerRef.current?.stop();
+            }
+
+            if (room.localParticipant.isScreenShareEnabled) {
+              await withTimeout(
+                room.localParticipant.setScreenShareEnabled(false),
+                5_000,
+                "breakout-stop-share",
+              ).catch(() => {});
+            }
+
+            const joined = await api.joinBreakoutRoom(
+              liveSessionRef.current.chatToken,
+              session.meeting.id,
+              targetRoomId,
+            );
+            if (unmountedRef.current || leavingRef.current) return;
+
+            activeBreakoutRoomIdRef.current = joined.roomId;
+            setActiveBreakoutRoomId(joined.roomId);
+            setActiveBreakoutRoomName(joined.isMainRoom ? null : joined.roomName);
+            activeLivekitCredentialsRef.current = {
+              url: joined.livekit.url,
+              token: joined.livekit.token,
+            };
+            setPendingBreakoutInvite(null);
+
+            if (room.state !== ConnectionState.Disconnected) {
+              await withTimeout(room.disconnect(true), 5_000, "breakout-disconnect").catch(
+                () => {},
+              );
+            }
+            if (unmountedRef.current || leavingRef.current) return;
+
+            setRoomSwitchSeq((n) => n + 1);
+            suppressNextMicRestoredToastRef.current = true;
+
+            await withTimeout(
+              room.connect(joined.livekit.url, joined.livekit.token, MOBILE_CONNECT_OPTIONS),
+              25_000,
+              "breakout-connect",
+            );
+            if (unmountedRef.current || leavingRef.current) {
+              void room.disconnect().catch(() => {});
+              return;
+            }
+
+            setReconnectPhase("connected");
+            setReconnectAttempt(0);
+            setReconnectMessage(null);
+            setActionError(null);
+            pushToast({
+              message:
+                opts?.toastMessage ??
+                (joined.isMainRoom
+                  ? "Вы вернулись в общий зал"
+                  : `Вы перешли в «${joined.roomName}»`),
+              tone: "info",
+              icon: "join",
+            });
+          } catch (err) {
+            switchingRoomRef.current = false;
+            if (!unmountedRef.current) {
+              setSwitchingRoomLabel(null);
+              setActionError(
+                err instanceof Error ? err.message : "Не удалось переключить зал",
+              );
+            }
+            if (
+              !unmountedRef.current &&
+              !leavingRef.current &&
+              room.state === ConnectionState.Disconnected
+            ) {
+              scheduleOuterReconnect(800);
+            }
+          } finally {
+            switchingRoomRef.current = false;
+            if (!unmountedRef.current) {
+              setSwitchingRoomLabel(null);
+            }
+          }
+        });
+
+      roomSwitchPromiseRef.current = nextTask;
+      return nextTask;
+    },
+    [clearOuterReconnectTimer, pushToast, room, scheduleOuterReconnect, session.meeting.id],
+  );
+
+  const switchLiveKitRoomRef = useRef(switchLiveKitRoom);
+  switchLiveKitRoomRef.current = switchLiveKitRoom;
+
   // Основной жизненный цикл подключения Room + реакция на сеть/видимость/сон
   useEffect(() => {
     unmountedRef.current = false;
@@ -4334,7 +5406,7 @@ export function MeetingRoom({
       setReconnectPhase("connected");
       setReconnectMessage(null);
       setActionError(null);
-      if (hasConnectedOnceRef.current) {
+      if (hasConnectedOnceRef.current && !switchingRoomRef.current) {
         pushToast({ message: "Связь восстановлена", tone: "success" }, 3000);
       }
       hasConnectedOnceRef.current = true;
@@ -4371,10 +5443,27 @@ export function MeetingRoom({
     };
 
     const handleDisconnected = (reason?: DisconnectReason) => {
-      if (unmountedRef.current || leavingRef.current || forcingManualReconnectRef.current) return;
+      if (
+        unmountedRef.current ||
+        leavingRef.current ||
+        forcingManualReconnectRef.current ||
+        switchingRoomRef.current
+      ) {
+        return;
+      }
       if (offlineSettleTimer !== null) {
         window.clearTimeout(offlineSettleTimer);
         offlineSettleTimer = null;
+      }
+      if (
+        activeBreakoutRoomIdRef.current !== null &&
+        (reason === DisconnectReason.ROOM_DELETED || reason === DisconnectReason.ROOM_CLOSED)
+      ) {
+        void switchLiveKitRoomRef.current(null, {
+          label: "Общий зал",
+          toastMessage: "Зал закрыт — вы возвращены в общий зал",
+        });
+        return;
       }
       const classification = classifyDisconnectReason(reason, leavingRef.current);
 
@@ -4514,12 +5603,44 @@ export function MeetingRoom({
       .catch(() => {});
   }, [isHost, userToken]);
 
-  // Socket.IO подписка организатора на запросы в комнату ожидания (лобби) с мобильным авто-реконнектом
+  const refreshBreakouts = useCallback(async () => {
+    try {
+      const res = await api.getBreakouts(session.chatToken, session.meeting.id);
+      if (unmountedRef.current || leavingRef.current) return;
+      setBreakoutRoomsEnabled(res.breakoutRoomsEnabled);
+      setBreakoutSession(res.session);
+      if (activeBreakoutRoomIdRef.current !== null && res.session) {
+        const currentRoom = res.session.rooms.find(
+          (r) => r.id === activeBreakoutRoomIdRef.current,
+        );
+        if (currentRoom) {
+          setActiveBreakoutRoomName(currentRoom.name);
+        }
+      }
+      if (
+        (!res.session || res.session.status === "closed") &&
+        activeBreakoutRoomIdRef.current !== null
+      ) {
+        setPendingBreakoutInvite(null);
+        setBroadcastBanner(null);
+        void switchLiveKitRoomRef.current(null, {
+          label: "Общий зал",
+          toastMessage: "Сессионные залы закрыты — вы в общем зале",
+        });
+      }
+    } catch {
+      // Ignore transient breakouts fetch errors
+    }
+  }, [session.chatToken, session.meeting.id]);
+
+  // Socket.IO подписка организатора и модераторов (лобби + запросы помощи из сессионных залов)
   useEffect(() => {
-    if (!isHost || !userToken || directCallId) return;
+    if (!canModerateMeeting || !userToken) return;
     let active = true;
 
+    const canManageLobby = Boolean(isHost && !directCallId);
     const refreshLobby = () => {
+      if (!canManageLobby) return;
       api
         .listLobbyRequests(userToken, session.meeting.id)
         .then((res) => {
@@ -4528,6 +5649,7 @@ export function MeetingRoom({
         .catch(() => {});
     };
     refreshLobby();
+    void refreshBreakouts();
 
     const { socket, release } = acquireSharedSocket(userToken);
     const releaseRoom = retainSharedRoom(
@@ -4539,10 +5661,13 @@ export function MeetingRoom({
 
     const onConnect = () => {
       refreshLobby();
+      if (active) {
+        void refreshBreakouts();
+      }
     };
 
     const onLobbyRequest: ServerToClientEvents["meeting:lobby_request"] = (req) => {
-      if (!active || req.meetingId !== session.meeting.id) return;
+      if (!active || !canManageLobby || req.meetingId !== session.meeting.id) return;
       setLobbyRequests((prev) =>
         prev.some((item) => item.id === req.id) ? prev : [...prev, req],
       );
@@ -4554,15 +5679,94 @@ export function MeetingRoom({
     };
 
     const onLobbyResolved: ServerToClientEvents["meeting:lobby_resolved"] = (ev) => {
-      if (!active || ev.meetingId !== session.meeting.id) return;
+      if (!active || !canManageLobby || ev.meetingId !== session.meeting.id) return;
       setLobbyRequests((prev) => prev.filter((item) => item.id !== ev.requestId));
+    };
+
+    const onBreakoutHelpRequested: ServerToClientEvents["meeting:breakout_help_requested"] = (
+      ev,
+    ) => {
+      if (!active || ev.meetingId !== session.meeting.id) return;
+      const req = ev.request;
+      setBreakoutSession((prev) => {
+        if (!prev) return prev;
+        const exists = prev.helpRequests.some((item) => item.id === req.id);
+        const nextHelpRequests = exists
+          ? prev.helpRequests.map((item) => (item.id === req.id ? req : item))
+          : [...prev.helpRequests, req];
+        const nextRooms = prev.rooms.map((roomItem) =>
+          roomItem.id === req.roomId
+            ? {
+                ...roomItem,
+                openHelpRequestCount: nextHelpRequests.filter(
+                  (h) => h.roomId === roomItem.id && h.status === "open",
+                ).length,
+              }
+            : roomItem,
+        );
+        return {
+          ...prev,
+          rooms: nextRooms,
+          helpRequests: nextHelpRequests,
+        };
+      });
+      setDismissedHelpIds((prev) => {
+        if (!prev.has(req.id)) return prev;
+        const next = new Set(prev);
+        next.delete(req.id);
+        return next;
+      });
+      pushToast({
+        message: `${req.requesterName} просит помощи в «${req.roomName}»`,
+        tone: "warning",
+        icon: "hand",
+      });
+      void getDesktopBridge()?.notifyBreakoutAlert?.({
+        title: `Запрос помощи: ${req.roomName}`,
+        body: `${req.requesterName} зовёт ведущего`,
+        urgent: true,
+      });
+    };
+
+    const onBreakoutHelpResolved: ServerToClientEvents["meeting:breakout_help_resolved"] = (
+      ev,
+    ) => {
+      if (!active || ev.meetingId !== session.meeting.id) return;
+      setBreakoutSession((prev) => {
+        if (!prev) return prev;
+        const nextHelpRequests = prev.helpRequests.map((item) =>
+          item.id === ev.requestId ? { ...item, status: "resolved" as const } : item,
+        );
+        const nextRooms = prev.rooms.map((roomItem) =>
+          roomItem.id === ev.roomId
+            ? {
+                ...roomItem,
+                openHelpRequestCount: nextHelpRequests.filter(
+                  (h) => h.roomId === roomItem.id && h.status === "open",
+                ).length,
+              }
+            : roomItem,
+        );
+        return {
+          ...prev,
+          rooms: nextRooms,
+          helpRequests: nextHelpRequests,
+        };
+      });
     };
 
     socket.on("connect", onConnect);
     socket.on("meeting:lobby_request", onLobbyRequest);
     socket.on("meeting:lobby_resolved", onLobbyResolved);
+    socket.on("meeting:breakout_help_requested", onBreakoutHelpRequested);
+    socket.on("meeting:breakout_help_resolved", onBreakoutHelpResolved);
 
-    const detachLifecycle = attachSocketLifecycleRecovery(socket, refreshLobby);
+    const detachLifecycle = attachSocketLifecycleRecovery(socket, () => {
+      refreshLobby();
+      if (active) {
+        void refreshBreakouts();
+      }
+    });
 
     return () => {
       active = false;
@@ -4570,10 +5774,12 @@ export function MeetingRoom({
       socket.off("connect", onConnect);
       socket.off("meeting:lobby_request", onLobbyRequest);
       socket.off("meeting:lobby_resolved", onLobbyResolved);
+      socket.off("meeting:breakout_help_requested", onBreakoutHelpRequested);
+      socket.off("meeting:breakout_help_resolved", onBreakoutHelpResolved);
       releaseRoom();
       release();
     };
-  }, [isHost, userToken, directCallId, session.meeting.id, pushToast]);
+  }, [canModerateMeeting, directCallId, isHost, pushToast, refreshBreakouts, session.meeting.id, userToken]);
 
   const copyInviteLink = useCallback(async () => {
     const url = `${window.location.origin}/m/${session.meeting.inviteSlug}`;
@@ -4791,6 +5997,7 @@ export function MeetingRoom({
     };
 
     reloadTranscriptAndInsights();
+    void refreshBreakouts();
 
     const { socket, release } = acquireSharedSocket(session.chatToken);
     const releaseRoom = retainSharedRoom(
@@ -4800,11 +6007,17 @@ export function MeetingRoom({
       session.meeting.conversationId,
     );
     const detachRecovery = attachSocketLifecycleRecovery(socket, () => {
-      if (active) reloadTranscriptAndInsights();
+      if (active) {
+        reloadTranscriptAndInsights();
+        void refreshBreakouts();
+      }
     });
 
     const onConnect = () => {
-      if (active) reloadTranscriptAndInsights();
+      if (active) {
+        reloadTranscriptAndInsights();
+        void refreshBreakouts();
+      }
     };
 
     const onAgentStatus: ServerToClientEvents["meeting:agent_status"] = (ev) => {
@@ -4852,6 +6065,7 @@ export function MeetingRoom({
 
     const onAgentSpeech: ServerToClientEvents["meeting:agent_speech"] = (speech) => {
       if (speech.meetingId !== session.meeting.id) return;
+      if (activeBreakoutRoomIdRef.current !== null) return;
       player.play(speech);
       pushToast({
         message: `${speech.agentName}: ${speech.text.slice(0, 90)}${speech.text.length > 90 ? "…" : ""}`,
@@ -4914,8 +6128,129 @@ export function MeetingRoom({
       if (ev.meetingId !== session.meeting.id) return;
       setMeetingTitle(ev.title);
       setLobbyEnabled(ev.lobbyEnabled);
+      if (typeof ev.breakoutRoomsEnabled === "boolean") {
+        setBreakoutRoomsEnabled(ev.breakoutRoomsEnabled);
+      }
       if (ev.status === "ended") {
         onCallEndedRemotelyRef.current?.("Встреча завершена");
+      }
+    };
+
+    const onBreakoutState: ServerToClientEvents["meeting:breakout_state"] = (ev) => {
+      if (!active || ev.meetingId !== session.meeting.id) return;
+      const prevStatus = breakoutSessionRef.current?.status;
+      if (prevStatus !== "closing" && ev.session?.status === "closing") {
+        void getDesktopBridge()?.notifyBreakoutAlert?.({
+          title: "Сессионные залы закрываются",
+          body: `Возврат в общий зал через ${ev.session.countdownSeconds} сек`,
+          urgent: false,
+        });
+      }
+      setBreakoutRoomsEnabled(ev.breakoutRoomsEnabled);
+      setBreakoutSession(ev.session);
+      if (activeBreakoutRoomIdRef.current !== null && ev.session) {
+        const currentRoom = ev.session.rooms.find(
+          (r) => r.id === activeBreakoutRoomIdRef.current,
+        );
+        if (currentRoom) {
+          setActiveBreakoutRoomName(currentRoom.name);
+        }
+      }
+      if (!ev.session || ev.session.status === "closed") {
+        setPendingBreakoutInvite(null);
+        setBroadcastBanner(null);
+        if (activeBreakoutRoomIdRef.current !== null) {
+          void switchLiveKitRoomRef.current(null, {
+            label: "Общий зал",
+            toastMessage: "Сессионные залы закрыты — вы в общем зале",
+          });
+        }
+      }
+    };
+
+    const onBreakoutMove: ServerToClientEvents["meeting:breakout_move"] = (ev) => {
+      if (!active || ev.meetingId !== session.meeting.id) return;
+      const res = resolveBreakoutMoveAction({
+        moves: ev.moves,
+        autoMove: ev.autoMove,
+        reason: ev.reason,
+        myIdentity: session.participant.identity,
+        activeBreakoutRoomId: activeBreakoutRoomIdRef.current,
+        canManage: canModerateMeetingRef.current,
+      });
+      if (res.action === "switch") {
+        void switchLiveKitRoomRef.current(res.targetRoomId, {
+          label: res.targetRoomName,
+        });
+      } else if (res.action === "prompt") {
+        setPendingBreakoutInvite({
+          roomId: res.targetRoomId,
+          roomName: res.targetRoomName,
+        });
+      }
+    };
+
+    const onBreakoutBroadcast: ServerToClientEvents["meeting:breakout_broadcast"] = (ev) => {
+      if (!active || ev.meetingId !== session.meeting.id) return;
+      setBroadcastBanner(ev.broadcast);
+      void getDesktopBridge()?.notifyBreakoutAlert?.({
+        title: `Объявление (${ev.broadcast.senderName})`,
+        body: ev.broadcast.message,
+      });
+    };
+
+    const onParticipantsUpdated: ServerToClientEvents["meeting:participants_updated"] = (ev) => {
+      if (ev.meetingId !== session.meeting.id) return;
+      setMeetingParticipants(ev.participants);
+    };
+
+    const onMeetingModerated: ServerToClientEvents["meeting:moderated"] = (ev) => {
+      if (ev.meetingId !== session.meeting.id) return;
+      const isSelfTarget =
+        (ev.targetIdentity && ev.targetIdentity === session.participant.identity) ||
+        (ev.targetUserId && currentUserId && ev.targetUserId === currentUserId);
+      if (ev.action === "mute_all") {
+        pushToast({
+          message: `${ev.actorName} выключил(а) звук всем участникам`,
+          tone: "info",
+          icon: "mute",
+        });
+      } else if (ev.action === "mute_participant" && isSelfTarget) {
+        pushToast({
+          message: `${ev.actorName} выключил(а) ваш микрофон`,
+          tone: "warning",
+          icon: "mute",
+        });
+      } else if (ev.action === "kick_participant") {
+        pushToast({
+          message: isSelfTarget
+            ? `${ev.actorName} удалил(а) вас из встречи`
+            : `${ev.actorName} удалил(а) участника из встречи`,
+          tone: "warning",
+          icon: "leave",
+        });
+      } else if (ev.action === "role_changed") {
+        const targetPart = meetingParticipantsRef.current.find(
+          (mp) => mp.userId === ev.targetUserId,
+        );
+        const targetLabel = isSelfTarget ? "Вам" : (targetPart?.displayName ?? "Участнику");
+        if (ev.newRole === "moderator") {
+          pushToast({
+            message: isSelfTarget
+              ? `${ev.actorName} назначил(а) вас модератором встречи`
+              : `${ev.actorName} назначил(а) ${targetLabel} модератором`,
+            tone: "info",
+            icon: "join",
+          });
+        } else if (ev.newRole === "participant") {
+          pushToast({
+            message: isSelfTarget
+              ? `${ev.actorName} снял(а) с вас права модератора`
+              : `${ev.actorName} снял(а) права модератора у ${targetLabel}`,
+            tone: "info",
+            icon: "mute",
+          });
+        }
       }
     };
 
@@ -4930,6 +6265,11 @@ export function MeetingRoom({
     socket.on("meeting:agent_insights", onAgentInsights);
     socket.on("meeting:recording", onMeetingRecording);
     socket.on("meeting:room_updated", onRoomUpdated);
+    socket.on("meeting:breakout_state", onBreakoutState);
+    socket.on("meeting:breakout_move", onBreakoutMove);
+    socket.on("meeting:breakout_broadcast", onBreakoutBroadcast);
+    socket.on("meeting:participants_updated", onParticipantsUpdated);
+    socket.on("meeting:moderated", onMeetingModerated);
 
     return () => {
       active = false;
@@ -4953,12 +6293,27 @@ export function MeetingRoom({
       socket.off("meeting:agent_insights", onAgentInsights);
       socket.off("meeting:recording", onMeetingRecording);
       socket.off("meeting:room_updated", onRoomUpdated);
+      socket.off("meeting:breakout_state", onBreakoutState);
+      socket.off("meeting:breakout_move", onBreakoutMove);
+      socket.off("meeting:breakout_broadcast", onBreakoutBroadcast);
+      socket.off("meeting:participants_updated", onParticipantsUpdated);
+      socket.off("meeting:moderated", onMeetingModerated);
       player.stop();
       audioPlayerRef.current = null;
       releaseRoom();
       release();
     };
-  }, [isEmployee, pushToast, refreshInsights, session.chatToken, session.meeting.conversationId, session.meeting.id]);
+  }, [
+    currentUserId,
+    isEmployee,
+    pushToast,
+    refreshBreakouts,
+    refreshInsights,
+    session.chatToken,
+    session.meeting.conversationId,
+    session.meeting.id,
+    session.participant.identity,
+  ]);
 
   useEffect(() => {
     audioPlayerRef.current?.setMuted(agentVoiceMuted);
@@ -5063,7 +6418,11 @@ export function MeetingRoom({
     };
 
     const sendFloor = (samples: FloorSpeakerSample[], force = false) => {
-      if (!activeAgentRef.current || activeAgentRef.current.mode !== "active_voice") {
+      if (
+        activeBreakoutRoomIdRef.current !== null ||
+        !activeAgentRef.current ||
+        activeAgentRef.current.mode !== "active_voice"
+      ) {
         clearBargeInPoll();
         bargeInTracker.reset();
         lastSentIdentities = [];
@@ -5122,7 +6481,13 @@ export function MeetingRoom({
     // Периодическая ре-синхронизация пока есть активные спикеры:
     // продлевает свежий TTL на сервере при долгой речи и сбрасывает зависшее состояние при пропущенном событии
     const floorHeartbeat = window.setInterval(() => {
-      if (!activeAgentRef.current || activeAgentRef.current.mode !== "active_voice") return;
+      if (
+        activeBreakoutRoomIdRef.current !== null ||
+        !activeAgentRef.current ||
+        activeAgentRef.current.mode !== "active_voice"
+      ) {
+        return;
+      }
       const current = readCurrentHumanSpeakerSamples();
       if (current.length > 0 || lastSentIdentities.length > 0) {
         sendFloor(current, current.length > 0);
@@ -5157,6 +6522,7 @@ export function MeetingRoom({
   // ВАЖНО: запускается ТОЛЬКО когда микрофон реально включён (localMicActive === true).
   useEffect(() => {
     const shouldRun =
+      activeBreakoutRoomId === null &&
       Boolean(activeAgent && activeAgent.mode === "active_voice") &&
       sttMode !== "off" &&
       !directCallId &&
@@ -5238,6 +6604,7 @@ export function MeetingRoom({
       }
     };
   }, [
+    activeBreakoutRoomId,
     activeAgent?.mode,
     activeAgent?.sessionId,
     clientAiSettings.serverSttAvailable,
@@ -5375,6 +6742,278 @@ export function MeetingRoom({
     [pushToast, userRole, userToken],
   );
 
+  const handleToggleBreakoutRooms = useCallback(async () => {
+    const authToken = userToken ?? session.chatToken;
+    if (!authToken || !canModerateMeeting || breakoutBusyAction) return;
+    setBreakoutBusyAction("toggle-enabled");
+    setActionError(null);
+    try {
+      const res = await api.setBreakoutRoomsEnabled(
+        authToken,
+        session.meeting.id,
+        !breakoutRoomsEnabled,
+      );
+      setBreakoutRoomsEnabled(res.breakoutRoomsEnabled);
+      setBreakoutSession(res.state.session);
+      pushToast({
+        message: res.breakoutRoomsEnabled
+          ? "Сессионные залы включены"
+          : "Сессионные залы выключены",
+        tone: "info",
+        icon: "join",
+      });
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : "Не удалось обновить настройку сессионных залов",
+      );
+    } finally {
+      setBreakoutBusyAction(null);
+    }
+  }, [
+    breakoutBusyAction,
+    breakoutRoomsEnabled,
+    canModerateMeeting,
+    pushToast,
+    session.chatToken,
+    session.meeting.id,
+    userToken,
+  ]);
+
+  const handleDisableBreakoutRooms = useCallback(async () => {
+    const authToken = userToken ?? session.chatToken;
+    if (!authToken || !canModerateMeeting) return;
+    const res = await api.setBreakoutRoomsEnabled(authToken, session.meeting.id, false);
+    setBreakoutRoomsEnabled(res.breakoutRoomsEnabled);
+    setBreakoutSession(res.state.session);
+    pushToast({
+      message: "Сессионные залы выключены",
+      tone: "info",
+      icon: "join",
+    });
+  }, [canModerateMeeting, pushToast, session.chatToken, session.meeting.id, userToken]);
+
+  const handleCreateBreakoutSession = useCallback(
+    async (input: CreateBreakoutSessionInput) => {
+      const authToken = userToken ?? session.chatToken;
+      if (!authToken || !canModerateMeeting) return;
+      const res = await api.createBreakoutSession(authToken, session.meeting.id, input);
+      setBreakoutRoomsEnabled(res.breakoutRoomsEnabled);
+      setBreakoutSession(res.session);
+    },
+    [canModerateMeeting, session.chatToken, session.meeting.id, userToken],
+  );
+
+  const handleUpdateBreakoutOptions = useCallback(
+    async (input: UpdateBreakoutOptionsInput) => {
+      const authToken = userToken ?? session.chatToken;
+      if (!authToken || !canModerateMeeting) return;
+      const res = await api.updateBreakoutOptions(authToken, session.meeting.id, input);
+      setBreakoutSession(res.session);
+    },
+    [canModerateMeeting, session.chatToken, session.meeting.id, userToken],
+  );
+
+  const handleAddBreakoutRoom = useCallback(
+    async (name?: string) => {
+      const authToken = userToken ?? session.chatToken;
+      if (!authToken || !canModerateMeeting) return;
+      const res = await api.addBreakoutRoom(
+        authToken,
+        session.meeting.id,
+        name ? { name } : undefined,
+      );
+      setBreakoutSession(res.session);
+    },
+    [canModerateMeeting, session.chatToken, session.meeting.id, userToken],
+  );
+
+  const handleRenameBreakoutRoom = useCallback(
+    async (roomId: string, name: string) => {
+      const authToken = userToken ?? session.chatToken;
+      if (!authToken || !canModerateMeeting) return;
+      const res = await api.renameBreakoutRoom(authToken, session.meeting.id, roomId, { name });
+      setBreakoutSession(res.session);
+      if (activeBreakoutRoomIdRef.current === roomId) {
+        setActiveBreakoutRoomName(name);
+      }
+    },
+    [canModerateMeeting, session.chatToken, session.meeting.id, userToken],
+  );
+
+  const handleDeleteBreakoutRoom = useCallback(
+    async (roomId: string) => {
+      const authToken = userToken ?? session.chatToken;
+      if (!authToken || !canModerateMeeting) return;
+      const res = await api.deleteBreakoutRoom(authToken, session.meeting.id, roomId);
+      setBreakoutSession(res.session);
+    },
+    [canModerateMeeting, session.chatToken, session.meeting.id, userToken],
+  );
+
+  const handleAssignBreakoutParticipant = useCallback(
+    async (identity: string, roomId: string | null) => {
+      const authToken = userToken ?? session.chatToken;
+      if (!authToken || !canModerateMeeting) return;
+      const res = await api.assignBreakoutParticipants(authToken, session.meeting.id, {
+        assignments: [{ identity, roomId }],
+      });
+      setBreakoutSession(res.session);
+    },
+    [canModerateMeeting, session.chatToken, session.meeting.id, userToken],
+  );
+
+  const handleAutoAssignBreakout = useCallback(
+    async (onlyUnassigned = false, includeManagers = false) => {
+      const authToken = userToken ?? session.chatToken;
+      if (!authToken || !canModerateMeeting) return;
+      const res = await api.autoAssignBreakout(authToken, session.meeting.id, {
+        onlyUnassigned,
+        includeManagers,
+      });
+      setBreakoutSession(res.session);
+    },
+    [canModerateMeeting, session.chatToken, session.meeting.id, userToken],
+  );
+
+  const handleOpenBreakoutSession = useCallback(async () => {
+    const authToken = userToken ?? session.chatToken;
+    if (!authToken || !canModerateMeeting) return;
+    const res = await api.openBreakoutSession(authToken, session.meeting.id);
+    setBreakoutSession(res.session);
+  }, [canModerateMeeting, session.chatToken, session.meeting.id, userToken]);
+
+  const handleCloseBreakoutSession = useCallback(
+    async (immediate = false) => {
+      const authToken = userToken ?? session.chatToken;
+      if (!authToken || !canModerateMeeting) return;
+      setActionError(null);
+      try {
+        const res = await api.closeBreakoutSession(authToken, session.meeting.id, { immediate });
+        setBreakoutSession(res.session);
+      } catch (err) {
+        setActionError(
+          err instanceof Error ? err.message : "Не удалось закрыть сессионные залы",
+        );
+        throw err;
+      }
+    },
+    [canModerateMeeting, session.chatToken, session.meeting.id, userToken],
+  );
+
+  const handleJoinBreakoutRoom = useCallback(
+    async (roomId: string | null) => {
+      setJoiningBreakoutRoomId(roomId);
+      setActionError(null);
+      try {
+        await switchLiveKitRoom(roomId);
+      } finally {
+        setJoiningBreakoutRoomId((prev) => (prev === roomId ? null : prev));
+      }
+    },
+    [switchLiveKitRoom],
+  );
+
+  const handleBroadcastBreakout = useCallback(
+    async (message: string) => {
+      const authToken = userToken ?? session.chatToken;
+      if (!authToken || !canModerateMeeting) return;
+      const res = await api.broadcastBreakout(authToken, session.meeting.id, { message });
+      setBreakoutSession(res.state.session);
+      pushToast({
+        message: "Объявление отправлено во все залы",
+        tone: "info",
+        icon: "join",
+      });
+    },
+    [canModerateMeeting, pushToast, session.chatToken, session.meeting.id, userToken],
+  );
+
+  const handleRequestBreakoutHelp = useCallback(async () => {
+    setActionError(null);
+    try {
+      const res = await api.requestBreakoutHelp(
+        session.chatToken,
+        session.meeting.id,
+        activeBreakoutRoomIdRef.current ?? undefined,
+      );
+      setBreakoutSession((prev) => {
+        if (!prev) return prev;
+        const exists = prev.helpRequests.some((item) => item.id === res.request.id);
+        const nextHelpRequests = exists
+          ? prev.helpRequests.map((item) => (item.id === res.request.id ? res.request : item))
+          : [...prev.helpRequests, res.request];
+        const nextRooms = prev.rooms.map((roomItem) =>
+          roomItem.id === res.request.roomId
+            ? {
+                ...roomItem,
+                openHelpRequestCount: nextHelpRequests.filter(
+                  (h) => h.roomId === roomItem.id && h.status === "open",
+                ).length,
+              }
+            : roomItem,
+        );
+        return {
+          ...prev,
+          rooms: nextRooms,
+          helpRequests: nextHelpRequests,
+        };
+      });
+      pushToast({
+        message: "Запрос помощи отправлен ведущему",
+        tone: "info",
+        icon: "hand",
+      });
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Не удалось позвать ведущего");
+      throw err;
+    }
+  }, [pushToast, session.chatToken, session.meeting.id]);
+
+  const handleResolveBreakoutHelp = useCallback(
+    async (requestId: string) => {
+      const authToken = userToken ?? session.chatToken;
+      if (!authToken || !canModerateMeeting) return;
+      const res = await api.resolveBreakoutHelp(authToken, session.meeting.id, requestId);
+      setBreakoutSession((prev) => {
+        if (!prev) return prev;
+        const nextHelpRequests = prev.helpRequests.map((item) =>
+          item.id === requestId ? { ...item, status: "resolved" as const } : item,
+        );
+        const nextRooms = prev.rooms.map((roomItem) =>
+          roomItem.id === res.roomId
+            ? {
+                ...roomItem,
+                openHelpRequestCount: nextHelpRequests.filter(
+                  (h) => h.roomId === roomItem.id && h.status === "open",
+                ).length,
+              }
+            : roomItem,
+        );
+        return {
+          ...prev,
+          rooms: nextRooms,
+          helpRequests: nextHelpRequests,
+        };
+      });
+      setDismissedHelpIds((prev) => {
+        if (!prev.has(requestId)) return prev;
+        const next = new Set(prev);
+        next.delete(requestId);
+        return next;
+      });
+    },
+    [canModerateMeeting, session.chatToken, session.meeting.id, userToken],
+  );
+
+  const handleDismissHelpRequest = useCallback((requestId: string) => {
+    setDismissedHelpIds((prev) => {
+      if (prev.has(requestId)) return prev;
+      const next = new Set(prev);
+      next.add(requestId);
+      return next;
+    });
+  }, []);
+
   return (
     <RoomContext.Provider value={room}>
       <div
@@ -5393,6 +7032,9 @@ export function MeetingRoom({
           userToken={userToken}
           isEmployee={isEmployee}
           isHost={isHost}
+          canModerateMeeting={canModerateMeeting}
+          meetingParticipants={meetingParticipants}
+          onMeetingParticipantsChange={setMeetingParticipants}
           currentUserId={currentUserId}
           directCallId={directCallId}
           directCallRinging={directCallRinging}
@@ -5402,6 +7044,8 @@ export function MeetingRoom({
           leavingRef={leavingRef}
           leaveHandlerRef={leaveHandlerRef}
           suppressMediaDeviceErrorRef={suppressMediaDeviceErrorRef}
+          switchingRoomRef={switchingRoomRef}
+          suppressNextMicRestoredToastRef={suppressNextMicRestoredToastRef}
           wakeLock={wakeLock}
           reconnectPhase={reconnectPhase}
           reconnectAttempt={reconnectAttempt}
@@ -5473,6 +7117,35 @@ export function MeetingRoom({
           onExpand={onExpand}
           desktopHeaderSlot={desktopHeaderSlot}
           mobileHeaderSlot={mobileHeaderSlot}
+          breakoutRoomsEnabled={breakoutRoomsEnabled}
+          breakoutSession={breakoutSession}
+          activeBreakoutRoomId={activeBreakoutRoomId}
+          activeBreakoutRoomName={activeBreakoutRoomName}
+          switchingRoomLabel={switchingRoomLabel}
+          breakoutBusyAction={breakoutBusyAction}
+          joiningBreakoutRoomId={joiningBreakoutRoomId}
+          pendingBreakoutInvite={pendingBreakoutInvite}
+          broadcastBanner={broadcastBanner}
+          dismissedHelpIds={dismissedHelpIds}
+          roomSwitchSeq={roomSwitchSeq}
+          onToggleBreakoutRooms={() => void handleToggleBreakoutRooms()}
+          onDisableBreakoutRooms={handleDisableBreakoutRooms}
+          onCreateBreakoutSession={handleCreateBreakoutSession}
+          onUpdateBreakoutOptions={handleUpdateBreakoutOptions}
+          onAddBreakoutRoom={handleAddBreakoutRoom}
+          onRenameBreakoutRoom={handleRenameBreakoutRoom}
+          onDeleteBreakoutRoom={handleDeleteBreakoutRoom}
+          onAssignBreakoutParticipant={handleAssignBreakoutParticipant}
+          onAutoAssignBreakout={handleAutoAssignBreakout}
+          onOpenBreakoutSession={handleOpenBreakoutSession}
+          onCloseBreakoutSession={handleCloseBreakoutSession}
+          onJoinBreakoutRoom={handleJoinBreakoutRoom}
+          onBroadcastBreakout={handleBroadcastBreakout}
+          onRequestBreakoutHelp={handleRequestBreakoutHelp}
+          onResolveBreakoutHelp={handleResolveBreakoutHelp}
+          onDismissBreakoutInvite={() => setPendingBreakoutInvite(null)}
+          onDismissBroadcast={() => setBroadcastBanner(null)}
+          onDismissHelpRequest={handleDismissHelpRequest}
         />
       </div>
     </RoomContext.Provider>

@@ -33,6 +33,7 @@ export async function createLivekitParticipantToken(input: {
   name: string;
   isExternal: boolean;
   isAiAgent?: boolean;
+  avatarUrl?: string | null;
   canPublish?: boolean;
   canSubscribe?: boolean;
 }): Promise<string> {
@@ -42,6 +43,7 @@ export async function createLivekitParticipantToken(input: {
     metadata: JSON.stringify({
       isExternal: input.isExternal,
       isAiAgent: Boolean(input.isAiAgent),
+      avatarUrl: input.avatarUrl ?? null,
     }),
     ttl: "4h",
   });

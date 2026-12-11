@@ -1,7 +1,9 @@
 export type UserRole = "admin" | "employee" | "guest" | "ai_agent";
 export type AuthProvider = "local" | "oidc";
 export type ConversationType = "dm" | "group" | "channel" | "meeting";
-export type MemberRole = "owner" | "admin" | "member" | "readonly";
+export type MemberRole = "owner" | "admin" | "moderator" | "member" | "readonly";
+export type MeetingParticipantRole = "organizer" | "participant" | "moderator";
+export type MeetingRsvpStatus = "pending" | "accepted" | "declined" | "tentative";
 export type PinScope = "all" | "self";
 export type PresenceStatus = "online" | "in_call" | "offline";
 export type MessageType =
@@ -20,11 +22,46 @@ export interface PublicUser {
   id: string;
   email: string | null;
   displayName: string;
+  fullName?: string | null;
   avatarUrl: string | null;
   role: UserRole;
   authProvider: AuthProvider;
   tags: string[];
+  jobTitle?: string | null;
+  phone?: string | null;
+  address?: string | null;
+  bio?: string | null;
+  statusText?: string | null;
+  statusEmoji?: string | null;
 }
+
+export interface UpdateProfileInput {
+  displayName?: string;
+  fullName?: string | null;
+  jobTitle?: string | null;
+  phone?: string | null;
+  address?: string | null;
+  bio?: string | null;
+  statusText?: string | null;
+  statusEmoji?: string | null;
+}
+
+export const MOBILE_STATUS_PRESETS = [
+  { emoji: "💼", text: "В офисе" },
+  { emoji: "🏠", text: "Работаю удалённо" },
+  { emoji: "📅", text: "На встрече" },
+  { emoji: "🎯", text: "В фокусе" },
+  { emoji: "☕", text: "На перерыве" },
+  { emoji: "🔇", text: "Не беспокоить" },
+  { emoji: "🏖️", text: "В отпуске" },
+  { emoji: "🤒", text: "На больничном" },
+] as const;
+
+export const MOBILE_STATUS_EMOJIS = [
+  "💼", "🏠", "📅", "🎯", "☕", "🔇", "🏖️", "🤒",
+  "🚀", "💻", "🔥", "⚡", "✨", "🎧", "📞", "✈️",
+  "🧠", "🛠️", "📊", "🎉", "😎", "🙂", "🤝", "🌙",
+] as const;
 
 export interface UserPresenceDTO {
   userId: string;
@@ -91,16 +128,29 @@ export interface PollDTO {
   options: PollOptionDTO[];
 }
 
+export interface ThreadCommentAuthorDTO {
+  senderId: string | null;
+  senderName: string;
+  senderAvatarUrl?: string | null;
+}
+
 export interface ChatMessageDTO {
   id: string;
   conversationId: string;
   senderId: string | null;
   senderName: string;
   senderRole: UserRole;
+  senderAvatarUrl?: string | null;
+  senderStatusEmoji?: string | null;
+  senderStatusText?: string | null;
   type: MessageType;
   content: string;
   replyToId: string | null;
   replyTo?: ReplyPreviewDTO | null;
+  threadRootId?: string | null;
+  commentCount?: number;
+  lastCommentAt?: string | null;
+  recentCommentAuthors?: ThreadCommentAuthorDTO[];
   pinnedAt: string | null;
   personalPinnedAt?: string | null;
   createdAt: string;
@@ -152,6 +202,7 @@ export interface ConversationMemberDTO {
   role: MemberRole;
   userRole: UserRole;
   isExternal: boolean;
+  chatMutedUntil?: string | null;
   joinedAt: string;
 }
 
@@ -160,12 +211,16 @@ export interface ConversationSummaryDTO {
   type: ConversationType;
   title: string;
   description: string | null;
+  avatarUrl?: string | null;
+  tags?: string[];
   isBroadcast: boolean;
   isPublic: boolean;
+  commentsEnabled?: boolean;
   isExternalAllowed: boolean;
   hasExternalMember?: boolean;
   hasExternalParticipants?: boolean;
   myRole: MemberRole | null;
+  myChatMutedUntil?: string | null;
   memberCount: number;
   unreadCount: number;
   isPinned: boolean;
@@ -270,7 +325,7 @@ export interface AgentToolExecutionDTO {
   id: string;
   meetingId: string | null;
   toolName: string;
-  provider: "jira" | "confluence" | "comms" | "room";
+  provider: "jira" | "confluence" | "comms" | "room" | "web";
   status: "ok" | "error";
   summary: string;
   url: string | null;
@@ -543,6 +598,16 @@ export interface AiAgentUsageStatsDTO {
   }>;
 }
 
+export interface MeetingParticipantDTO {
+  userId: string;
+  displayName: string;
+  email: string | null;
+  avatarUrl: string | null;
+  role: MeetingParticipantRole;
+  rsvpStatus: MeetingRsvpStatus;
+  tags: string[];
+}
+
 export interface MeetingSummary {
   id: string;
   conversationId: string;
@@ -556,7 +621,12 @@ export interface MeetingSummary {
   timezone: string;
   allowExternalGuests: boolean;
   lobbyEnabled: boolean;
+  breakoutRoomsEnabled?: boolean;
   isOrganizer: boolean;
+  isModerator?: boolean;
+  canModerate?: boolean;
+  createdById?: string | null;
+  participants?: MeetingParticipantDTO[];
   recordingMode?: "audio_video" | "audio_only";
   recordingLayout?: "smart" | "speaker";
   activeRecordingId?: string | null;
@@ -637,6 +707,7 @@ export interface IncomingCallPayload {
   conversationTitle: string;
   callerName: string;
   callerId: string;
+  callerAvatarUrl?: string | null;
   withVideo: boolean;
   callKind?: "direct_call" | "meeting";
   inviteId?: string | null;
@@ -722,6 +793,24 @@ export interface MobileAttendeeAvailabilityDTO {
   selectedSlotStatus: "free" | "tentative" | "busy" | "oof" | "working_elsewhere" | "no_data";
 }
 
+export interface AiMeetingDraftStateInput {
+  title?: string;
+  description?: string;
+  dateStr?: string;
+  timeStr?: string;
+  durationMinutes?: number;
+  participantIds?: string[];
+  externalAttendeeEmails?: string[];
+  matchedTags?: string[];
+  recurrence?: MobileMeetingRecurrenceRule | null;
+  allowExternalGuests?: boolean;
+}
+
+export interface AiMeetingDraftHistoryItem {
+  role: "user" | "assistant";
+  text: string;
+}
+
 export interface AiMeetingDraftResponseDTO {
   draft: {
     title: string;
@@ -741,6 +830,9 @@ export interface AiMeetingDraftResponseDTO {
   slotAdjustedForConflict: boolean;
   timeExplicit: boolean;
   reasoning: string;
+  changesSummary?: string[];
+  searchedDateRange?: { fromDateStr: string; toDateStr: string } | null;
+  candidateSlots?: MobileSuggestedSlotDTO[];
   provider: string;
   model: string;
   latencyMs: number;
@@ -757,4 +849,138 @@ export interface AiMeetingDraftResponseDTO {
       totalCount: number;
     } | null;
   } | null;
+}
+
+// --- Breakout Rooms ---
+
+export type BreakoutSessionStatus = "draft" | "open" | "closing" | "closed";
+export type BreakoutAssignmentMode = "automatic" | "manual" | "self_select";
+export type BreakoutHelpStatus = "open" | "resolved";
+
+export interface BreakoutBroadcastDTO {
+  id: string;
+  message: string;
+  senderName: string;
+  senderIdentity: string;
+  sentAt: string;
+}
+
+export interface BreakoutHelpRequestDTO {
+  id: string;
+  roomId: string;
+  roomName: string;
+  requesterIdentity: string;
+  requesterName: string;
+  status: BreakoutHelpStatus;
+  createdAt: string;
+}
+
+export interface BreakoutParticipantDTO {
+  identity: string;
+  userId: string | null;
+  displayName: string;
+  avatarUrl: string | null;
+  isExternal: boolean;
+  isManager: boolean;
+  assignedRoomId: string | null;
+  currentRoomId: string | null;
+  isConnected: boolean;
+}
+
+export interface BreakoutRoomDTO {
+  id: string;
+  name: string;
+  sortOrder: number;
+  livekitRoomName: string;
+  assignedIdentities: string[];
+  connectedIdentities: string[];
+  openHelpRequestCount: number;
+}
+
+export interface BreakoutSessionPublicDTO {
+  id: string;
+  status: BreakoutSessionStatus;
+  assignmentMode: BreakoutAssignmentMode;
+  allowSelfSelect: boolean;
+  allowReturnToMain: boolean;
+  autoMoveParticipants: boolean;
+  durationMinutes: number | null;
+  countdownSeconds: number;
+  openedAt: string | null;
+  autoCloseAt: string | null;
+  closingStartedAt: string | null;
+  closingEndsAt: string | null;
+  closedAt: string | null;
+  lastBroadcast: BreakoutBroadcastDTO | null;
+  rooms: BreakoutRoomDTO[];
+  participants: BreakoutParticipantDTO[];
+  helpRequests: BreakoutHelpRequestDTO[];
+}
+
+export interface BreakoutSessionStateDTO {
+  meetingId: string;
+  breakoutRoomsEnabled: boolean;
+  canManage: boolean;
+  myIdentity: string;
+  myAssignedRoomId: string | null;
+  myCurrentRoomId: string | null;
+  session: BreakoutSessionPublicDTO | null;
+}
+
+export interface BreakoutJoinTokenResponse {
+  meetingId: string;
+  roomId: string | null;
+  roomName: string;
+  isMainRoom: boolean;
+  livekit: {
+    url: string;
+    roomName: string;
+    token: string;
+  };
+  participant: {
+    identity: string;
+    displayName: string;
+    isExternal: boolean;
+  };
+}
+
+export interface CreateBreakoutSessionInput {
+  roomCount?: number;
+  roomNames?: string[];
+  assignmentMode?: BreakoutAssignmentMode;
+  allowSelfSelect?: boolean;
+  allowReturnToMain?: boolean;
+  autoMoveParticipants?: boolean;
+  durationMinutes?: number | null;
+  countdownSeconds?: number;
+  includeManagersInAutoAssign?: boolean;
+  openImmediately?: boolean;
+}
+
+export interface UpdateBreakoutOptionsInput {
+  assignmentMode?: BreakoutAssignmentMode;
+  allowSelfSelect?: boolean;
+  allowReturnToMain?: boolean;
+  autoMoveParticipants?: boolean;
+  durationMinutes?: number | null;
+  countdownSeconds?: number;
+}
+
+export interface AssignBreakoutParticipantsInput {
+  assignments: Array<{
+    identity: string;
+    roomId: string | null;
+  }>;
+}
+
+export interface CloseBreakoutSessionInput {
+  immediate?: boolean;
+}
+
+export interface BreakoutRoomChatMessage {
+  id: string;
+  senderIdentity: string;
+  senderName: string;
+  text: string;
+  sentAt: string;
 }

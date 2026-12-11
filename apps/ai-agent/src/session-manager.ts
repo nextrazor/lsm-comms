@@ -990,7 +990,9 @@ function getToolProgressMeta(
         ? "calendar"
         : toolName.startsWith("room_")
           ? "room"
-          : "comms";
+          : toolName.startsWith("web_")
+            ? "web"
+            : "comms";
 
   const labels: Record<string, { running: string; done: string; error: string }> = {
     jira_search_issues: {
@@ -1112,6 +1114,21 @@ function getToolProgressMeta(
       running: "Завершаю встречу...",
       done: "Встреча завершена",
       error: "Ошибка завершения встречи",
+    },
+    web_search: {
+      running: "Ищу в интернете...",
+      done: "Поиск в интернете завершён",
+      error: "Ошибка поиска в интернете",
+    },
+    web_weather: {
+      running: "Проверяю прогноз погоды...",
+      done: "Прогноз погоды получен",
+      error: "Ошибка получения погоды",
+    },
+    web_fetch: {
+      running: "Открываю веб-страницу...",
+      done: "Страница прочитана",
+      error: "Ошибка загрузки страницы",
     },
   };
 
@@ -1641,13 +1658,16 @@ async function runAgentTurnWithTools(input: {
   let postedToChat = false;
   let meetingEnded = false;
 
-  for (let step = 0; step < 3; step++) {
+  const maxSteps = input.isChatMention ? 4 : 3;
+  const stepTimeoutMs = input.isChatMention ? 22_000 : 16_000;
+
+  for (let step = 0; step < maxSteps; step++) {
     const completion = await runLlmCompletion({
       config: cfg,
       messages,
       tools,
       maxTokens: input.maxTokens ?? 350,
-      timeoutMs: 16_000,
+      timeoutMs: stepTimeoutMs,
       abortSignal: input.abortSignal,
       preferFastModel: true,
       speakerTier,
@@ -1761,6 +1781,39 @@ async function runAgentTurnWithTools(input: {
       ? `${answer}\n\n${toolResultsLinks.join("\n")}`
       : answer;
   return { spokenText: answer, chatText, postedToChat, meetingEnded };
+}
+
+function buildInternetAndDatePrompt(cfg: AiAgentRuntimeConfigDTO, speakerTier: SpeakerPrivilegeTier): string {
+  const now = new Date();
+  const dateStr = now.toLocaleDateString("ru-RU", {
+    weekday: "long",
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+    timeZone: "Europe/Moscow",
+  });
+  const timeStr = now.toLocaleTimeString("ru-RU", {
+    hour: "2-digit",
+    minute: "2-digit",
+    timeZone: "Europe/Moscow",
+  });
+  const lines = [`Текущая дата и время (Москва, UTC+3): ${dateStr}, ${timeStr}.`];
+  if (speakerTier !== "external") {
+    const webCapabilities: string[] = [];
+    if (cfg.webSearchEnabled) {
+      webCapabilities.push("web_search (поиск в интернете)", "web_weather (актуальная погода и прогноз)");
+    }
+    if (cfg.webFetchEnabled) {
+      webCapabilities.push("web_fetch (чтение содержимого веб-страниц по URL)");
+    }
+    if (webCapabilities.length > 0) {
+      lines.push(
+        `У тебя ЕСТЬ доступ в интернет через инструменты: ${webCapabilities.join(", ")}.`,
+        "Если пользователь спрашивает про погоду, новости, курсы валют, актуальные события, свежую документацию или присылает ссылку — ОБЯЗАТЕЛЬНО вызови соответствующий инструмент, а не отвечай, что у тебя нет доступа.",
+      );
+    }
+  }
+  return lines.join("\n");
 }
 
 function buildSecurityPromptForTier(tier: SpeakerPrivilegeTier): string {
@@ -1893,6 +1946,7 @@ async function handleDirectWakeCommand(
       "- Не повторяй фразу пользователя дословно («Вы сказали...»). Сразу отвечай по делу или делай действие.",
       "- Ты помнишь ход встречи и всё, что сам говорил или пытался сказать до перебивания. Если тебя просят «повтори», «договори» или спрашивают «что ты хотел сказать?» — сразу повтори или договори суть своей перебитой/последней реплики, НЕ говори, что ничего не пытался сказать.",
       buildSecurityPromptForTier(speakerTier),
+      buildInternetAndDatePrompt(cfg, speakerTier),
       glossaryBlock,
       cfg.systemPromptExtra || "",
     ]
@@ -2812,6 +2866,7 @@ export async function handleChatMention(payload: AgentChatMentionWebhook): Promi
       "Тебя упомянули через @Плюшкин в текстовом чате. Отвечай чётко, по делу и дружелюбно.",
       "Так как это текстовый чат, разрешено использовать аккуратный Markdown, списки и полные ссылки (URL) на созданные задачи/документы/встречи.",
       buildSecurityPromptForTier(speakerTier),
+      buildInternetAndDatePrompt(cfg, speakerTier),
       glossaryBlock,
       cfg.systemPromptExtra || "",
     ]

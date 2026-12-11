@@ -7,7 +7,7 @@ import type {
 export interface IcsMeetingParticipant {
   displayName: string;
   email: string | null;
-  role: "organizer" | "participant";
+  role: "organizer" | "moderator" | "participant";
   rsvpStatus: MeetingRsvpStatus;
 }
 

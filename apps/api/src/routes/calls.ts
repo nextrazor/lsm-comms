@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import type { FastifyInstance } from "fastify";
-import { and, desc, eq, gte, inArray, lt, ne } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, lt, ne } from "drizzle-orm";
 import { z } from "zod";
 import {
   inviteToCallSchema,
@@ -9,6 +9,8 @@ import {
   type ChatMessageDTO,
   type DirectCallDTO,
   type JoinMeetingResponse,
+  type MeetingParticipantDTO,
+  type MeetingParticipantRole,
   type MeetingSummary,
   type ServerToClientEvents,
 } from "@lsm/shared";
@@ -28,14 +30,16 @@ import {
 import { env } from "../env.js";
 import { clearCallPresence, getSocketServer } from "../realtime/socket.js";
 import { extractBearerToken, type UserTokenPayload } from "../services/auth.js";
+import { cleanupBreakoutsForEndedMeeting } from "../services/breakout-rooms.js";
 import { createLivekitParticipantToken } from "../services/livekit.js";
+import { getCallModerationRights } from "../services/meeting-security.js";
 import {
   sendCallEndedPush,
   sendCallMissedPush,
   startIncomingCallPushPulse,
 } from "../services/web-push.js";
 import { requireUser } from "./auth.js";
-import { buildMeetingSummary } from "./meetings.js";
+import { buildMeetingSummary, listMeetingParticipantsDto } from "./meetings.js";
 
 const MISSED_CALL_TIMEOUT_MS = 40_000;
 const uuidSchema = z.string().uuid();
@@ -133,6 +137,7 @@ async function postCallLogMessage(
     type: inserted!.type,
     content: inserted!.content,
     replyToId: inserted!.replyToId,
+    threadRootId: inserted!.threadRootId ?? null,
     pinnedAt: inserted!.pinnedAt?.toISOString() ?? null,
     createdAt: inserted!.createdAt.toISOString(),
     attachments: [],
@@ -154,44 +159,105 @@ async function postCallLogMessage(
 
 async function buildDirectCallSessionSummary(
   callRow: typeof callSessions.$inferSelect,
+  viewer?: UserTokenPayload | null,
 ): Promise<MeetingSummary> {
-  const [activeRec] = await db
-    .select()
-    .from(recordings)
-    .where(
-      and(
-        eq(recordings.callSessionId, callRow.id),
-        inArray(recordings.status, ["starting", "active"]),
-      ),
-    )
-    .orderBy(desc(recordings.createdAt))
-    .limit(1);
+  const [activeRecRows, activeAgentRows, participantDtos, convMemberRows, rights] =
+    await Promise.all([
+      db
+        .select()
+        .from(recordings)
+        .where(
+          and(
+            eq(recordings.callSessionId, callRow.id),
+            inArray(recordings.status, ["starting", "active"]),
+          ),
+        )
+        .orderBy(desc(recordings.createdAt))
+        .limit(1),
+      db
+        .select({
+          sessionId: aiAgentSessions.id,
+          agentId: aiAgentSessions.agentId,
+          mode: aiAgentSessions.mode,
+          status: aiAgentSessions.status,
+          displayName: aiAgents.displayName,
+        })
+        .from(aiAgentSessions)
+        .innerJoin(aiAgents, eq(aiAgentSessions.agentId, aiAgents.id))
+        .where(
+          and(
+            eq(aiAgentSessions.callSessionId, callRow.id),
+            inArray(aiAgentSessions.status, [
+              "requested",
+              "joining",
+              "listening",
+              "thinking",
+              "waiting_for_silence",
+              "speaking",
+              "summarizing",
+            ]),
+          ),
+        )
+        .orderBy(desc(aiAgentSessions.createdAt))
+        .limit(1),
+      listMeetingParticipantsDto(callRow.id),
+      db
+        .select({
+          userId: conversationMembers.userId,
+          role: conversationMembers.role,
+          displayName: users.displayName,
+          email: users.email,
+          avatarUrl: users.avatarUrl,
+          tags: users.tags,
+        })
+        .from(conversationMembers)
+        .innerJoin(users, eq(conversationMembers.userId, users.id))
+        .where(eq(conversationMembers.conversationId, callRow.conversationId))
+        .orderBy(asc(conversationMembers.joinedAt)),
+      viewer ? getCallModerationRights(viewer, callRow) : Promise.resolve(null),
+    ]);
 
-  const [activeAgent] = await db
-    .select({
-      sessionId: aiAgentSessions.id,
-      agentId: aiAgentSessions.agentId,
-      mode: aiAgentSessions.mode,
-      status: aiAgentSessions.status,
-      displayName: aiAgents.displayName,
-    })
-    .from(aiAgentSessions)
-    .innerJoin(aiAgents, eq(aiAgentSessions.agentId, aiAgents.id))
-    .where(
-      and(
-        eq(aiAgentSessions.callSessionId, callRow.id),
-        inArray(aiAgentSessions.status, [
-          "requested",
-          "joining",
-          "listening",
-          "thinking",
-          "speaking",
-          "summarizing",
-        ]),
-      ),
-    )
-    .orderBy(desc(aiAgentSessions.createdAt))
-    .limit(1);
+  const activeRec = activeRecRows[0];
+  const activeAgent = activeAgentRows[0];
+
+  const byUserId = new Map<string, MeetingParticipantDTO>();
+  for (const p of participantDtos) {
+    byUserId.set(p.userId, { ...p });
+  }
+  for (const m of convMemberRows) {
+    const convCallRole: MeetingParticipantRole =
+      m.role === "owner" || m.role === "admin" || callRow.createdById === m.userId
+        ? "organizer"
+        : m.role === "moderator"
+          ? "moderator"
+          : "participant";
+    const existing = byUserId.get(m.userId);
+    if (!existing) {
+      byUserId.set(m.userId, {
+        userId: m.userId,
+        displayName: m.displayName,
+        email: m.email,
+        avatarUrl: m.avatarUrl,
+        role: convCallRole,
+        rsvpStatus: "accepted",
+        tags: Array.isArray(m.tags) ? m.tags : [],
+      });
+    } else if (existing.role === "participant" && convCallRole !== "participant") {
+      existing.role = convCallRole;
+    }
+  }
+
+  const participants = Array.from(byUserId.values());
+  const organizerFromParticipants = participants.find((p) => p.role === "organizer");
+  let organizerName = organizerFromParticipants?.displayName ?? null;
+  if (!organizerName && callRow.createdById) {
+    const [creatorRow] = await db
+      .select({ displayName: users.displayName })
+      .from(users)
+      .where(eq(users.id, callRow.createdById))
+      .limit(1);
+    organizerName = creatorRow?.displayName ?? null;
+  }
 
   return {
     id: callRow.id,
@@ -207,6 +273,7 @@ async function buildDirectCallSessionSummary(
     recurrence: callRow.recurrence ?? null,
     allowExternalGuests: callRow.allowExternalGuests,
     lobbyEnabled: callRow.lobbyEnabled,
+    breakoutRoomsEnabled: callRow.breakoutRoomsEnabled,
     recordingMode: callRow.recordingMode,
     recordingLayout: callRow.recordingLayout === "speaker" ? "speaker" : "smart",
     recordingAccess: callRow.recordingAccess,
@@ -219,16 +286,18 @@ async function buildDirectCallSessionSummary(
       ? callRow.transcriptAccessUserIds
       : [],
     transcriptAccessUsers: [],
-    participants: [],
+    participants,
     externalAttendeeEmails: Array.isArray(callRow.externalAttendeeEmails)
       ? callRow.externalAttendeeEmails
       : [],
-    organizerName: null,
+    organizerName,
     createdById: callRow.createdById,
     createdAt: callRow.createdAt.toISOString(),
-    isOrganizer: false,
-    isParticipant: true,
-    myRsvpStatus: null,
+    isOrganizer: rights?.isOrganizer ?? false,
+    isModerator: rights?.isModerator ?? false,
+    canModerate: rights?.canModerate ?? false,
+    isParticipant: viewer ? byUserId.has(viewer.sub) || Boolean(rights?.isOrganizer) : true,
+    myRsvpStatus: viewer ? (byUserId.get(viewer.sub)?.rsvpStatus ?? null) : null,
     canAccessRecordings: true,
     canAccessTranscript: true,
     activeRecordingId: activeRec?.id ?? null,
@@ -249,15 +318,21 @@ async function buildParticipantJoinResponse(
 ): Promise<JoinMeetingResponse> {
   const identity = `user:${auth.sub}`;
   const isExternal = auth.role === "guest";
+  const [userAvatarRow] = await db
+    .select({ avatarUrl: users.avatarUrl })
+    .from(users)
+    .where(eq(users.id, auth.sub))
+    .limit(1);
 
   const lkToken = await createLivekitParticipantToken({
     roomName: callRow.livekitRoomName,
     identity,
     name: auth.displayName,
     isExternal,
+    avatarUrl: userAvatarRow?.avatarUrl ?? null,
   });
 
-  const meeting = await buildDirectCallSessionSummary(callRow);
+  const meeting = await buildDirectCallSessionSummary(callRow, auth);
 
   return {
     meeting,
@@ -541,6 +616,11 @@ export async function dispatchMeetingCallInvites(input: {
 
   const dtos = await hydrateCallInvites(createdRows);
   const callTitle = call.title?.trim() || "Созвон";
+  const [inviterAvatarRow] = await db
+    .select({ avatarUrl: users.avatarUrl })
+    .from(users)
+    .where(eq(users.id, inviterId))
+    .limit(1);
 
   for (const dto of dtos) {
     if (existingByInvitee.has(dto.inviteeId)) {
@@ -555,6 +635,7 @@ export async function dispatchMeetingCallInvites(input: {
       conversationTitle: callTitle,
       callerId: inviterId,
       callerName: inviterName,
+      callerAvatarUrl: inviterAvatarRow?.avatarUrl ?? null,
       withVideo: dto.withVideo,
       callKind: call.kind,
       inviteId: dto.id,
@@ -754,6 +835,16 @@ export async function registerCallRoutes(app: FastifyInstance): Promise<void> {
         })
         .returning();
 
+      await db
+        .insert(meetingParticipants)
+        .values({
+          callSessionId: created!.id,
+          userId: auth.sub,
+          role: "organizer",
+          rsvpStatus: "accepted",
+        })
+        .onConflictDoNothing();
+
       callWithVideoMap.set(created!.id, withVideo);
 
       const session = await buildParticipantJoinResponse(created!, auth, chatToken);
@@ -762,12 +853,19 @@ export async function registerCallRoutes(app: FastifyInstance): Promise<void> {
       const otherMemberIds = memberIds.filter((uid) => uid !== auth.sub);
       const otherMemberRooms = otherMemberIds.map((uid) => `user:${uid}`);
 
+      const [callerAvatarRow] = await db
+        .select({ avatarUrl: users.avatarUrl })
+        .from(users)
+        .where(eq(users.id, auth.sub))
+        .limit(1);
+
       emitToRooms(otherMemberRooms, "call:incoming", {
         callId: created!.id,
         conversationId: conv.id,
         conversationTitle,
         callerId: auth.sub,
         callerName: auth.displayName,
+        callerAvatarUrl: callerAvatarRow?.avatarUrl ?? null,
         withVideo,
       });
 
@@ -918,12 +1016,19 @@ export async function registerCallRoutes(app: FastifyInstance): Promise<void> {
             }),
         ]);
 
+        const [acceptAvatarRow] = await db
+          .select({ avatarUrl: users.avatarUrl })
+          .from(users)
+          .where(eq(users.id, auth.sub))
+          .limit(1);
+
         const identity = `user:${auth.sub}`;
         const lkToken = await createLivekitParticipantToken({
           roomName: activeCall.livekitRoomName,
           identity,
           name: auth.displayName,
           isExternal: auth.role === "guest",
+          avatarUrl: acceptAvatarRow?.avatarUrl ?? null,
         });
         const meeting = await buildMeetingSummary(activeCall, auth);
         const session: JoinMeetingResponse = {
@@ -951,6 +1056,16 @@ export async function registerCallRoutes(app: FastifyInstance): Promise<void> {
       }
 
       clearMissedTimer(activeCall.id);
+
+      await db
+        .insert(meetingParticipants)
+        .values({
+          callSessionId: activeCall.id,
+          userId: auth.sub,
+          role: activeCall.createdById === auth.sub ? "organizer" : "participant",
+          rsvpStatus: "accepted",
+        })
+        .onConflictDoNothing();
 
       const session = await buildParticipantJoinResponse(activeCall, auth, chatToken);
 
@@ -1158,6 +1273,7 @@ export async function registerCallRoutes(app: FastifyInstance): Promise<void> {
           callWithVideoMap.delete(call.id);
           clearCallPresence(call.id);
           await cancelAllRingingInvitesForCall(call);
+          await cleanupBreakoutsForEndedMeeting(call.id);
 
           const logContent = wasRinging
             ? "Отмененный звонок"

@@ -5,6 +5,7 @@ import test, { after, mock } from "node:test";
 import { db, pool } from "../src/db/index.js";
 import {
   callSessions,
+  conversationMembers,
   exchangeAccounts,
   exchangeExternalEvents,
   meetingOccurrenceOverrides,
@@ -15,6 +16,7 @@ import { getCalendarAvailability } from "../src/services/availability.js";
 import {
   matchEmployeesFromPrompt,
   parseMeetingPromptHeuristic,
+  scanCandidateSlotsInAvailability,
 } from "../src/services/ai-meeting-draft.js";
 import { encryptExchangePassword } from "../src/services/exchange-sync.js";
 import {
@@ -24,7 +26,9 @@ import {
 } from "../src/services/ical.js";
 import {
   extractUserIdFromIdentity,
+  getCallModerationRights,
   getOrganizerIdentitiesForMeeting,
+  isModeratorTarget,
   isProtectedMeetingTarget,
   resolveSpeakerTierForMeeting,
   verifyRequesterTierFromDb,
@@ -343,6 +347,177 @@ test("meeting-security: 3-tier organizer/internal/external checks & protected ta
     "guest:999",
   ]);
   assert.deepEqual(orgIds, [`user:${creatorId}`, `user:${coOrgId}`, `user:${adminId}`]);
+});
+
+test("meeting-security: getCallModerationRights, isModeratorTarget & direct_call protection", async (t) => {
+  const creatorId = "11111111-1111-4111-8111-111111111111";
+  const adminId = "22222222-2222-4222-8222-222222222222";
+  const moderatorId = "33333333-3333-4333-8333-333333333333";
+  const participantId = "44444444-4444-4444-8444-444444444444";
+  const convOwnerId = "55555555-5555-4555-8555-555555555555";
+  const guestId = "66666666-6666-4666-8666-666666666666";
+
+  const meetingSession = {
+    id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    conversationId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    kind: "meeting" as const,
+    createdById: creatorId,
+  };
+  const directCallSession = {
+    id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+    conversationId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+    kind: "direct_call" as const,
+    createdById: creatorId,
+  };
+
+  let nextUsersRows: unknown[] = [];
+  let nextParticipantRows: unknown[] = [];
+  let nextConvMemberRows: unknown[] = [];
+  const selectMock = installDbSelectMock((table) => {
+    if (table === users) return nextUsersRows;
+    if (table === meetingParticipants) return nextParticipantRows;
+    if (table === conversationMembers) return nextConvMemberRows;
+    return [];
+  });
+  t.after(() => selectMock.mock.restore());
+
+  // Guest and creator/admin shortcuts
+  assert.deepEqual(
+    await getCallModerationRights(
+      { kind: "user", sub: guestId, role: "guest", displayName: "Гость" },
+      meetingSession,
+    ),
+    { isOrganizer: false, isModerator: false, canModerate: false, canAssignModerators: false },
+  );
+  assert.deepEqual(
+    await getCallModerationRights(
+      { kind: "user", sub: creatorId, role: "employee", displayName: "Создатель" },
+      meetingSession,
+    ),
+    { isOrganizer: true, isModerator: false, canModerate: true, canAssignModerators: true },
+  );
+  assert.deepEqual(
+    await getCallModerationRights(
+      { kind: "user", sub: adminId, role: "admin", displayName: "Админ" },
+      directCallSession,
+    ),
+    { isOrganizer: true, isModerator: false, canModerate: true, canAssignModerators: true },
+  );
+
+  // Meeting: organizer vs moderator vs regular participant
+  nextParticipantRows = [{ role: "organizer" }];
+  assert.deepEqual(
+    await getCallModerationRights(
+      { kind: "user", sub: convOwnerId, role: "employee", displayName: "Со-орг" },
+      meetingSession,
+    ),
+    { isOrganizer: true, isModerator: false, canModerate: true, canAssignModerators: true },
+  );
+
+  nextParticipantRows = [{ role: "moderator" }];
+  assert.deepEqual(
+    await getCallModerationRights(
+      { kind: "user", sub: moderatorId, role: "employee", displayName: "Модератор" },
+      meetingSession,
+    ),
+    { isOrganizer: false, isModerator: true, canModerate: true, canAssignModerators: false },
+  );
+
+  nextParticipantRows = [{ role: "participant" }];
+  assert.deepEqual(
+    await getCallModerationRights(
+      { kind: "user", sub: participantId, role: "employee", displayName: "Участник" },
+      meetingSession,
+    ),
+    { isOrganizer: false, isModerator: false, canModerate: false, canAssignModerators: false },
+  );
+
+  // Direct call: inherits owner/admin/moderator from conversationMembers + meetingParticipants
+  nextParticipantRows = [];
+  nextConvMemberRows = [{ role: "owner" }];
+  assert.deepEqual(
+    await getCallModerationRights(
+      { kind: "user", sub: convOwnerId, role: "employee", displayName: "Владелец группы" },
+      directCallSession,
+    ),
+    { isOrganizer: true, isModerator: false, canModerate: true, canAssignModerators: true },
+  );
+
+  nextParticipantRows = [];
+  nextConvMemberRows = [{ role: "admin" }];
+  assert.deepEqual(
+    await getCallModerationRights(
+      { kind: "user", sub: convOwnerId, role: "employee", displayName: "Админ группы" },
+      directCallSession,
+    ),
+    { isOrganizer: true, isModerator: false, canModerate: true, canAssignModerators: true },
+  );
+
+  nextParticipantRows = [];
+  nextConvMemberRows = [{ role: "moderator" }];
+  assert.deepEqual(
+    await getCallModerationRights(
+      { kind: "user", sub: moderatorId, role: "employee", displayName: "Модератор группы" },
+      directCallSession,
+    ),
+    { isOrganizer: false, isModerator: true, canModerate: true, canAssignModerators: false },
+  );
+
+  nextParticipantRows = [{ role: "moderator" }];
+  nextConvMemberRows = [{ role: "member" }];
+  assert.deepEqual(
+    await getCallModerationRights(
+      { kind: "user", sub: moderatorId, role: "employee", displayName: "Назначенный модератор" },
+      directCallSession,
+    ),
+    { isOrganizer: false, isModerator: true, canModerate: true, canAssignModerators: false },
+  );
+
+  nextParticipantRows = [];
+  nextConvMemberRows = [{ role: "member" }];
+  assert.deepEqual(
+    await getCallModerationRights(
+      { kind: "user", sub: participantId, role: "employee", displayName: "Участник группы" },
+      directCallSession,
+    ),
+    { isOrganizer: false, isModerator: false, canModerate: false, canAssignModerators: false },
+  );
+
+  // isModeratorTarget
+  assert.equal(await isModeratorTarget(meetingSession.id, "guest:anon"), false);
+  assert.equal(await isModeratorTarget(meetingSession.id, "agent:plushkin"), false);
+
+  nextParticipantRows = [{ role: "moderator" }];
+  nextConvMemberRows = [];
+  assert.equal(await isModeratorTarget(meetingSession.id, `user:${moderatorId}`), true);
+
+  nextParticipantRows = [{ role: "participant" }];
+  assert.equal(await isModeratorTarget(meetingSession.id, `user:${participantId}`), false);
+
+  nextParticipantRows = [];
+  nextConvMemberRows = [{ role: "moderator" }];
+  assert.equal(
+    await isModeratorTarget(directCallSession.id, `user:${moderatorId}`, {
+      conversationId: directCallSession.conversationId,
+      kind: directCallSession.kind,
+    }),
+    true,
+  );
+
+  // isProtectedMeetingTarget for direct_call checks conversationMembers owner/admin vs moderator
+  nextUsersRows = [{ role: "employee" }];
+  nextParticipantRows = [];
+  nextConvMemberRows = [{ role: "owner" }];
+  assert.deepEqual(await isProtectedMeetingTarget(directCallSession, `user:${convOwnerId}`), {
+    isProtected: true,
+    isAgent: false,
+  });
+
+  nextConvMemberRows = [{ role: "moderator" }];
+  assert.deepEqual(await isProtectedMeetingTarget(directCallSession, `user:${moderatorId}`), {
+    isProtected: false,
+    isAgent: false,
+  });
 });
 
 test("availability: Free/Busy slot merging, near-duplicate dedup & IsPrivate masking", async (t) => {
@@ -761,4 +936,146 @@ test("ai-meeting-draft: parses Russian date/time/duration, inflected names, tags
   assert.ok(matched.participantIds.includes("u-bob"));
   assert.ok(matched.participantIds.includes("u-elena"));
   assert.deepEqual(matched.externalAttendeeEmails, []);
+});
+
+test("ai-meeting-draft: iterative refinement preserves fields, adds/removes attendees & searches after Wednesday", () => {
+  const employees = [
+    { id: "u-org", displayName: "Алексей Смирнов", email: "alexey@lsm.local", tags: ["Management"] },
+    { id: "u-bob", displayName: "Дмитрий Орлов", email: "dmitry@lsm.local", tags: ["Backend"] },
+    { id: "u-elena", displayName: "Елена Волкова", email: "elena@lsm.local", tags: ["Frontend", "Design"] },
+    { id: "u-ivan", displayName: "Иван Петров", email: "ivan@lsm.local", tags: ["Backend"] },
+  ];
+  // 2026-12-14 is Monday 10:00 MSK -> Wednesday is 2026-12-16 -> "после среды" starts Thu 2026-12-17
+  const refNow = new Date("2026-12-14T07:00:00.000Z");
+
+  const currentDraft = {
+    title: "Синк по релизу v2.5",
+    description: "Обсудить готовность API",
+    dateStr: "2026-12-15",
+    timeStr: "14:00",
+    durationMinutes: 45,
+    participantIds: ["u-bob"],
+    externalAttendeeEmails: [],
+    matchedTags: [],
+    recurrence: null,
+    allowExternalGuests: false,
+  };
+
+  // 1. Add two colleagues + find free slot after Wednesday
+  const refined1 = parseMeetingPromptHeuristic(
+    "Добавь еще Елену Волкову и Ивана Петрова и найди где у всех есть слот после среды",
+    employees,
+    "u-org",
+    "Europe/Moscow",
+    refNow,
+    currentDraft,
+  );
+
+  assert.equal(refined1.title, "Синк по релизу v2.5");
+  assert.equal(refined1.description, "Обсудить готовность API");
+  assert.equal(refined1.durationMinutes, 45);
+  assert.deepEqual(new Set(refined1.participantIds), new Set(["u-bob", "u-elena", "u-ivan"]));
+  assert.equal(refined1.wantsFreeSlotSearch, true);
+  assert.equal(refined1.timeExplicit, false);
+  assert.equal(refined1.searchRange?.fromDateStr, "2026-12-17");
+  assert.equal(refined1.searchRange?.toDateStr, "2026-12-23");
+
+  // 2. Remove one colleague + shorten duration + keep title & other attendees
+  const refined2 = parseMeetingPromptHeuristic(
+    "Убери Ивана и сделай на 30 минут",
+    employees,
+    "u-org",
+    "Europe/Moscow",
+    refNow,
+    {
+      ...currentDraft,
+      participantIds: ["u-bob", "u-elena", "u-ivan"],
+    },
+  );
+  assert.equal(refined2.title, "Синк по релизу v2.5");
+  assert.equal(refined2.durationMinutes, 30);
+  assert.deepEqual(new Set(refined2.participantIds), new Set(["u-bob", "u-elena"]));
+  assert.ok(!refined2.participantIds.includes("u-ivan"));
+
+  // 3. Ask for another slot after 14:00
+  const refined3 = parseMeetingPromptHeuristic(
+    "Найди другой слот после 14:00",
+    employees,
+    "u-org",
+    "Europe/Moscow",
+    refNow,
+    currentDraft,
+  );
+  assert.equal(refined3.excludeCurrentSlot, true);
+  assert.equal(refined3.wantsFreeSlotSearch, true);
+  assert.equal(refined3.preferredTimeFromMinutes, 14 * 60);
+
+  // 4. Multi-day slot scanner skips busy blocks and returns earliest all-free working-hours slot
+  const tz = "Europe/Moscow"; // UTC+3
+  const wh = { daysOfWeek: [1, 2, 3, 4, 5], startMinutes: 9 * 60, endMinutes: 18 * 60, timezone: tz };
+  const attendees = [
+    {
+      key: "user:u-org",
+      userId: "u-org",
+      email: "alexey@lsm.local",
+      displayName: "Алексей Смирнов",
+      isOrganizer: true,
+      isExternalMailbox: false,
+      sourceFlags: { lsm: true, exchangeEws: false, exchangeCache: false },
+      ewsError: null,
+      workingHours: wh,
+      // Busy all Thu 09:00..18:00 MSK (06:00..15:00Z)
+      blocks: [
+        {
+          startAt: "2026-12-17T06:00:00.000Z",
+          endAt: "2026-12-17T15:00:00.000Z",
+          busyType: "busy" as const,
+          source: "lsm" as const,
+          subject: "Workshop",
+          location: null,
+          isPrivate: false,
+          meetingId: null,
+        },
+      ],
+      selectedSlotStatus: "free" as const,
+    },
+    {
+      key: "user:u-elena",
+      userId: "u-elena",
+      email: "elena@lsm.local",
+      displayName: "Елена Волкова",
+      isOrganizer: false,
+      isExternalMailbox: false,
+      sourceFlags: { lsm: true, exchangeEws: false, exchangeCache: false },
+      ewsError: null,
+      workingHours: wh,
+      // Busy Fri 09:00..11:00 MSK (06:00..08:00Z)
+      blocks: [
+        {
+          startAt: "2026-12-18T06:00:00.000Z",
+          endAt: "2026-12-18T08:00:00.000Z",
+          busyType: "busy" as const,
+          source: "lsm" as const,
+          subject: "Sync",
+          location: null,
+          isPrivate: false,
+          meetingId: null,
+        },
+      ],
+      selectedSlotStatus: "free" as const,
+    },
+  ];
+
+  const scanned = scanCandidateSlotsInAvailability({
+    attendees,
+    fromMs: Date.parse("2026-12-16T21:00:00.000Z"), // Thu 2026-12-17 00:00 MSK
+    toMs: Date.parse("2026-12-23T21:00:00.000Z"),
+    durationMinutes: 45,
+    timezone: tz,
+    nowMs: refNow.getTime(),
+  });
+  assert.ok(scanned.length > 0);
+  // First all-free working-hours slot should be Fri 2026-12-18 11:00 MSK (08:00Z)
+  assert.equal(scanned[0]!.allFree, true);
+  assert.equal(scanned[0]!.startAt, "2026-12-18T08:00:00.000Z");
 });

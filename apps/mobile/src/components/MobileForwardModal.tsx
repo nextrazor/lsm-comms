@@ -51,6 +51,9 @@ export function MobileForwardModal({
     return conversations.filter((c) => {
       if (c.type === "meeting") return false;
       if (c.myRole === "readonly") return false;
+      if (c.myChatMutedUntil && Date.parse(c.myChatMutedUntil) > Date.now()) {
+        return false;
+      }
       if (
         c.type === "channel" &&
         c.isBroadcast &&

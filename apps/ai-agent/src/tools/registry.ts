@@ -26,6 +26,7 @@ import {
   roomRecording,
   roomUpdateSettings,
 } from "./room.js";
+import { webFetch, webSearch, webWeather } from "./web.js";
 
 export interface ToolFilterOptions {
   speakerTier?: SpeakerPrivilegeTier;
@@ -430,6 +431,80 @@ export function getEnabledToolDefinitions(
     );
   }
 
+  if (cfg.webSearchEnabled) {
+    tools.push(
+      {
+        name: "web_search",
+        description:
+          "Поиск актуальной информации в интернете: новости, факты, документация, цены, курсы валют, свежие события и релизы.",
+        parameters: {
+          type: "object",
+          properties: {
+            query: {
+              type: "string",
+              description: "Конкретный поисковый запрос",
+            },
+            maxResults: {
+              type: "number",
+              description: "Сколько результатов вернуть (1-10, по умолчанию 5)",
+            },
+            timeRange: {
+              type: "string",
+              enum: ["day", "week", "month", "year"],
+              description: "Фильтр по свежести результатов (опционально)",
+            },
+            language: {
+              type: "string",
+              description: "Язык поиска, например ru-RU или en-US (опционально)",
+            },
+          },
+          required: ["query"],
+        },
+      },
+      {
+        name: "web_weather",
+        description:
+          "Получить актуальную погоду и точный прогноз (до 7 дней) для любого города через Open-Meteo.",
+        parameters: {
+          type: "object",
+          properties: {
+            location: {
+              type: "string",
+              description: "Название города или локации, например «Москва» или «Санкт-Петербург»",
+            },
+            days: {
+              type: "number",
+              description: "На сколько дней нужен прогноз (1-7, по умолчанию 3)",
+            },
+          },
+          required: ["location"],
+        },
+      },
+    );
+  }
+
+  if (cfg.webFetchEnabled) {
+    tools.push({
+      name: "web_fetch",
+      description:
+        "Открыть публичную веб-страницу по URL и извлечь её текстовое содержимое (для чтения статей, документации, результатов поиска или ссылок от пользователя).",
+      parameters: {
+        type: "object",
+        properties: {
+          url: {
+            type: "string",
+            description: "Полный HTTP/HTTPS URL публичной страницы",
+          },
+          maxChars: {
+            type: "number",
+            description: "Максимум символов текста (500-12000, по умолчанию 6000)",
+          },
+        },
+        required: ["url"],
+      },
+    });
+  }
+
   return tools;
 }
 
@@ -437,6 +512,7 @@ function inferProvider(toolName: string): AgentToolProvider {
   if (toolName.startsWith("jira_")) return "jira";
   if (toolName.startsWith("confluence_")) return "confluence";
   if (toolName.startsWith("room_")) return "room";
+  if (toolName.startsWith("web_")) return "web";
   return "comms";
 }
 
@@ -689,6 +765,26 @@ export async function executeAgentTool(
         case "room_end_meeting":
           result = await roomEndMeeting(ctx, {
             reason: typeof args.reason === "string" ? args.reason : undefined,
+          });
+          break;
+        case "web_search":
+          result = await webSearch(cfg, {
+            query: String(args.query ?? ""),
+            maxResults: typeof args.maxResults === "number" ? args.maxResults : undefined,
+            timeRange: typeof args.timeRange === "string" ? args.timeRange : undefined,
+            language: typeof args.language === "string" ? args.language : undefined,
+          });
+          break;
+        case "web_weather":
+          result = await webWeather(cfg, {
+            location: String(args.location ?? ""),
+            days: typeof args.days === "number" ? args.days : undefined,
+          });
+          break;
+        case "web_fetch":
+          result = await webFetch(cfg, {
+            url: String(args.url ?? ""),
+            maxChars: typeof args.maxChars === "number" ? args.maxChars : undefined,
           });
           break;
         default:

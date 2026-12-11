@@ -15,6 +15,17 @@ import {
   type MarkdownInlineNode,
 } from "../src/markdown.js";
 import {
+  applyDateFormat,
+  applyLinkFormat,
+  clearTextFormatting,
+  formatDateEntityDisplay,
+  normalizeSafeHttpUrlInput,
+  stripMarkdownForPreview,
+  toggleBlockquoteFormat,
+  toggleInlineFormat,
+  transformTextCase,
+} from "../src/text-formatting.js";
+import {
   expandMeetingOccurrences,
   formatRecurrenceSummary,
   getIsoWeekday,
@@ -30,6 +41,12 @@ import {
 } from "../src/ai-pricing.js";
 import { FloorBargeInTracker, isExplicitStopOnlyCommand } from "../src/barge-in.js";
 import {
+  FULL_EMOJI_CATEGORIES,
+  QUICK_CALL_REACTIONS,
+  QUICK_CHAT_REACTIONS,
+  searchFullEmojiCatalog,
+} from "../src/emoji-catalog.js";
+import {
   connectorReportAiUsageSchema,
   createMeetingSchema,
   createPollSchema,
@@ -37,6 +54,7 @@ import {
   registerSchema,
   semverStringSchema,
   sendMessageSchema,
+  toggleReactionSchema,
   updateAiAgentConfigSchema,
   updateScheduledMessageSchema,
 } from "../src/schemas.js";
@@ -697,4 +715,141 @@ test("barge-in: FloorBargeInTracker ignores brief noise/echo and requires sustai
   assert.equal(isExplicitStopOnlyCommand("подожди секунду"), true);
   assert.equal(isExplicitStopOnlyCommand("подожди, повтори что ты хотел сказать"), false);
   assert.equal(isExplicitStopOnlyCommand("создай задачу в Jira"), false);
+});
+
+test("emoji-catalog & reactions: quick sets include salute & clown, full catalog search & schema accept any emoji", () => {
+  assert.ok((QUICK_CHAT_REACTIONS as readonly string[]).includes("🫡"));
+  assert.ok((QUICK_CHAT_REACTIONS as readonly string[]).includes("🤡"));
+  assert.ok((QUICK_CALL_REACTIONS as readonly string[]).includes("🫡"));
+  assert.ok((QUICK_CALL_REACTIONS as readonly string[]).includes("🤡"));
+
+  assert.equal(FULL_EMOJI_CATEGORIES.length, 9);
+  const totalCount = FULL_EMOJI_CATEGORIES.reduce((sum, c) => sum + c.items.length, 0);
+  assert.ok(totalCount >= 1800, `expected full Unicode emoji catalog (>=1800), got ${totalCount}`);
+
+  assert.ok(searchFullEmojiCatalog("честь").some(([e]) => e === "🫡"));
+  assert.ok(searchFullEmojiCatalog("salute").some(([e]) => e === "🫡"));
+  assert.ok(searchFullEmojiCatalog("клоун").some(([e]) => e === "🤡"));
+  assert.ok(searchFullEmojiCatalog("clown").some(([e]) => e === "🤡"));
+  assert.ok(searchFullEmojiCatalog("единорог").some(([e]) => e === "🦄"));
+  assert.ok(searchFullEmojiCatalog("unicorn").some(([e]) => e === "🦄"));
+
+  for (const emoji of ["🫡", "🤡", "🦄", "👨‍👩‍👧‍👦", "🏴󠁧󠁢󠁥󠁮󠁧󠁿", "👩🏻‍❤️‍💋‍👨🏿"]) {
+    const parsed = toggleReactionSchema.safeParse({ emoji });
+    assert.equal(parsed.success, true, `toggleReactionSchema should accept ${emoji}`);
+  }
+  assert.equal(toggleReactionSchema.safeParse({ emoji: "   " }).success, false);
+});
+
+test("markdown: underline, spoiler, labeled link, date entity, and XSS protection", () => {
+  const richMsg =
+    "__подчёркнутый__ ||скрытый *секрет*|| [Документация](https://docs.example.com/guide_(v2)) [завтра в 10](date:2026-12-12T10:00:00.000Z) и foo__bar__baz";
+  const ast = parseMessageMarkdown(richMsg);
+  const inlines = collectInlineNodes(ast);
+
+  assert.ok(inlines.some((n) => n.type === "underline"));
+  assert.ok(inlines.some((n) => n.type === "spoiler"));
+  const labeledLink = inlines.find(
+    (n) => n.type === "link" && n.label === "Документация",
+  );
+  assert.ok(
+    labeledLink &&
+      labeledLink.type === "link" &&
+      labeledLink.url === "https://docs.example.com/guide_(v2)",
+  );
+
+  const dateNode = inlines.find((n) => n.type === "date");
+  assert.ok(
+    dateNode &&
+      dateNode.type === "date" &&
+      dateNode.iso === "2026-12-12T10:00:00.000Z" &&
+      dateNode.label === "завтра в 10",
+  );
+
+  // Word-boundary guard on __ inside snake/dunder identifier
+  assert.ok(
+    inlines.some((n) => n.type === "text" && n.text.includes("foo__bar__baz")),
+  );
+
+  assert.deepEqual(
+    extractUrlsFromText("См. [Гайд](https://example.com/path_(1)) и https://test.org/x!"),
+    ["https://example.com/path_(1)", "https://test.org/x"],
+  );
+
+  // Unsafe link schemes and invalid dates stay plain text
+  const badAst = parseMessageMarkdown("[x](javascript:alert(1)) [y](date:not-a-date)");
+  const badInlines = collectInlineNodes(badAst);
+  assert.equal(badInlines.some((n) => n.type === "link"), false);
+  assert.equal(badInlines.some((n) => n.type === "date"), false);
+});
+
+test("text-formatting: all 13 Telegram-like transforms and preview stripping", () => {
+  // Bold / Italic / Underline / Strike / Spoiler toggle on and off
+  const boldOn = toggleInlineFormat("привет мир", 7, 10, "**");
+  assert.equal(boldOn.text, "привет **мир**");
+  const boldOff = toggleInlineFormat(boldOn.text, boldOn.selectionStart, boldOn.selectionEnd, "**");
+  assert.equal(boldOff.text, "привет мир");
+
+  const under = toggleInlineFormat("слово", 0, 5, "__");
+  assert.equal(under.text, "__слово__");
+  const strike = toggleInlineFormat("слово", 0, 5, "~~");
+  assert.equal(strike.text, "~~слово~~");
+  const spoiler = toggleInlineFormat("секрет", 0, 6, "||");
+  assert.equal(spoiler.text, "||секрет||");
+  const italic = toggleInlineFormat("курсив", 0, 6, "*");
+  assert.equal(italic.text, "*курсив*");
+
+  // Monospace: inline for single line, fenced for multiline
+  const monoInline = toggleInlineFormat("code", 0, 4, "`");
+  assert.equal(monoInline.text, "`code`");
+  const monoBlock = toggleInlineFormat("line1\nline2", 0, 11, "`");
+  assert.equal(monoBlock.text, "```\nline1\nline2\n```");
+  const monoBlockOff = toggleInlineFormat(
+    monoBlock.text,
+    monoBlock.selectionStart,
+    monoBlock.selectionEnd,
+    "`",
+  );
+  assert.equal(monoBlockOff.text, "line1\nline2");
+
+  // Blockquote toggle
+  const quoted = toggleBlockquoteFormat("первая\nвторая", 0, 13);
+  assert.equal(quoted.text, "> первая\n> вторая");
+  const unquoted = toggleBlockquoteFormat(quoted.text, quoted.selectionStart, quoted.selectionEnd);
+  assert.equal(unquoted.text, "первая\nвторая");
+
+  // Link & safe URL validation
+  assert.equal(normalizeSafeHttpUrlInput("javascript:alert(1)"), null);
+  assert.equal(normalizeSafeHttpUrlInput("example.com/docs"), "https://example.com/docs");
+  const linked = applyLinkFormat("смотри тут док", 7, 10, "example.com/doc");
+  assert.equal(linked?.text, "смотри [тут](https://example.com/doc) док");
+  assert.equal(applyLinkFormat("текст", 0, 5, "javascript:alert(1)"), null);
+
+  // Date entity & display
+  const dated = applyDateFormat("созвон тут", 7, 10, "2026-12-12T15:00:00.000Z");
+  assert.equal(dated?.text, "созвон [тут](date:2026-12-12T15:00:00.000Z)");
+  const dateDisplay = formatDateEntityDisplay("2026-12-12T15:00:00.000Z", "ru-RU", Date.parse("2026-12-12T14:00:00.000Z"));
+  assert.ok(dateDisplay.full.length > 5);
+  assert.equal(dateDisplay.relative, "через 1 ч");
+
+  // Clear formatting
+  const dirty = "> **жирный** __подчёркнутый__ ||тайна|| [док](https://a.test) [12 дек](date:2026-12-12T10:00:00.000Z)";
+  assert.equal(
+    clearTextFormatting(dirty, 0, dirty.length).text,
+    "жирный подчёркнутый тайна док 12 дек",
+  );
+
+  // Case transforms (Cyrillic + Latin)
+  assert.equal(transformTextCase("привет World", 0, 12, "upper").text, "ПРИВЕТ WORLD");
+  assert.equal(transformTextCase("ПРИВЕТ WORLD", 0, 12, "lower").text, "привет world");
+  assert.equal(
+    transformTextCase("привет МИР hello world", 0, 22, "capitalize").text,
+    "Привет Мир Hello World",
+  );
+
+  // Preview stripping hides spoilers
+  assert.equal(
+    stripMarkdownForPreview("**Важно:** ||пароль123|| в [доке](https://a.test)"),
+    "Важно: ••• в доке",
+  );
 });

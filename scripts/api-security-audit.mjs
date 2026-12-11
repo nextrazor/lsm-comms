@@ -383,7 +383,8 @@ async function run() {
     "/mediapipe/selfie_segmenter.tflite",
     "/mediapipe/blaze_face_short_range.tflite",
     "/mediapipe/wasm/vision_wasm_internal.wasm",
-    "/backgrounds/studio-indigo.png",
+    "/backgrounds/serious-modern-office.jpg",
+    "/backgrounds/meme-this-is-fine.jpg",
   ];
   for (const assetPath of assetPaths) {
     const res = await fetch(`${WEB_BASE}${assetPath}`);

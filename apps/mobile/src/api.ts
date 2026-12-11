@@ -6,15 +6,22 @@ import type {
   AiAgentUsageStatsDTO,
   AiMeetingDraftResponseDTO,
   AiUsageRange,
+  AssignBreakoutParticipantsInput,
   AttachmentDTO,
+  BreakoutBroadcastDTO,
+  BreakoutHelpRequestDTO,
+  BreakoutJoinTokenResponse,
+  BreakoutSessionStateDTO,
   CalendarEventDTO,
   CallInviteDTO,
   ChatFolderDTO,
   ChatMessageDTO,
+  CloseBreakoutSessionInput,
   ConversationAttachmentItemDTO,
   ConversationLinkItemDTO,
   ConversationMemberDTO,
   ConversationSummaryDTO,
+  CreateBreakoutSessionInput,
   DirectCallDTO,
   GlobalSearchMessageDTO,
   JoinMeetingResponse,
@@ -23,13 +30,17 @@ import type {
   MeetingAiInsightsDTO,
   MeetingCatchUpResponseDTO,
   MeetingInsightsResponseDTO,
+  MeetingParticipantDTO,
   MeetingSlugInfoDTO,
   MeetingSummary,
+  MemberRole,
   PinScope,
   PollDTO,
   PublicUser,
+  UpdateProfileInput,
   RegisteredAgentDTO,
   TranscriptUtteranceDTO,
+  UpdateBreakoutOptionsInput,
   UserPresenceDTO,
 } from "./types";
 
@@ -40,6 +51,21 @@ export class ApiError extends Error {
     this.name = "ApiError";
     this.status = status;
   }
+}
+
+export class MobileUploadAbortedError extends Error {
+  constructor(message = "Загрузка файла отменена") {
+    super(message);
+    this.name = "MobileUploadAbortedError";
+  }
+}
+
+export interface MobileStagedAttachmentDTO {
+  id: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  kind: "image" | "video" | "audio" | "file";
 }
 
 async function request<T>(
@@ -186,6 +212,59 @@ export const mobileApi = {
   me: (baseUrl: string, token: string) =>
     request<{ user: PublicUser }>(baseUrl, "/api/v1/auth/me", {}, token),
 
+  getMyProfile: (baseUrl: string, token: string) =>
+    request<{ user: PublicUser }>(baseUrl, "/api/v1/users/me/profile", {}, token),
+
+  updateMyProfile: (baseUrl: string, token: string, body: UpdateProfileInput) =>
+    request<{ user: PublicUser }>(
+      baseUrl,
+      "/api/v1/users/me/profile",
+      { method: "PATCH", body: JSON.stringify(body) },
+      token,
+    ),
+
+  uploadMyAvatar: async (
+    baseUrl: string,
+    token: string,
+    file: { uri: string; name: string; type: string },
+  ): Promise<{ user: PublicUser }> => {
+    const cleanBase = baseUrl.replace(/\/+$/, "");
+    const formData = new FormData();
+    formData.append("file", {
+      uri: file.uri,
+      name: file.name,
+      type: file.type,
+    } as unknown as Blob);
+    const res = await fetch(`${cleanBase}/api/v1/users/me/avatar`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+      body: formData,
+    });
+    const text = await res.text();
+    let parsed: unknown = null;
+    if (text) {
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        parsed = { error: text };
+      }
+    }
+    if (!res.ok) {
+      const msg =
+        (parsed as { error?: string } | null)?.error || `Ошибка загрузки аватара (${res.status})`;
+      throw new Error(msg);
+    }
+    return parsed as { user: PublicUser };
+  },
+
+  deleteMyAvatar: (baseUrl: string, token: string) =>
+    request<{ user: PublicUser }>(baseUrl, "/api/v1/users/me/avatar", { method: "DELETE" }, token),
+
+  getUserProfile: (baseUrl: string, token: string, userId: string) =>
+    request<{ user: PublicUser }>(baseUrl, `/api/v1/users/${userId}/profile`, {}, token),
+
   listUsers: (baseUrl: string, token: string, q?: string) => {
     const qs = q?.trim() ? `?q=${encodeURIComponent(q.trim())}` : "";
     return request<{ users: PublicUser[]; availableTags?: string[] }>(
@@ -261,6 +340,7 @@ export const mobileApi = {
       description?: string;
       isBroadcast?: boolean;
       isPublic?: boolean;
+      commentsEnabled?: boolean;
       memberIds?: string[];
     },
   ) =>
@@ -278,14 +358,61 @@ export const mobileApi = {
     body: {
       title?: string;
       description?: string | null;
+      tags?: string[];
       isBroadcast?: boolean;
       isPublic?: boolean;
+      commentsEnabled?: boolean;
     },
   ) =>
     request<{ conversation: ConversationSummaryDTO }>(
       baseUrl,
       `/api/v1/conversations/${conversationId}`,
       { method: "PATCH", body: JSON.stringify(body) },
+      token,
+    ),
+
+  uploadConversationAvatar: async (
+    baseUrl: string,
+    token: string,
+    conversationId: string,
+    file: { uri: string; name: string; type: string },
+  ): Promise<{ conversation: ConversationSummaryDTO }> => {
+    const cleanBase = baseUrl.replace(/\/+$/, "");
+    const formData = new FormData();
+    formData.append("file", {
+      uri: file.uri,
+      name: file.name,
+      type: file.type,
+    } as unknown as Blob);
+    const res = await fetch(`${cleanBase}/api/v1/conversations/${conversationId}/avatar`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+      body: formData,
+    });
+    const text = await res.text();
+    let parsed: unknown = null;
+    if (text) {
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        parsed = { error: text };
+      }
+    }
+    if (!res.ok) {
+      const msg =
+        (parsed as { error?: string } | null)?.error || `Ошибка загрузки аватара (${res.status})`;
+      throw new Error(msg);
+    }
+    return parsed as { conversation: ConversationSummaryDTO };
+  },
+
+  deleteConversationAvatar: (baseUrl: string, token: string, conversationId: string) =>
+    request<{ conversation: ConversationSummaryDTO }>(
+      baseUrl,
+      `/api/v1/conversations/${conversationId}/avatar`,
+      { method: "DELETE" },
       token,
     ),
 
@@ -334,6 +461,34 @@ export const mobileApi = {
       token,
     ),
 
+  updateConversationMemberRole: (
+    baseUrl: string,
+    token: string,
+    conversationId: string,
+    userId: string,
+    role: MemberRole,
+  ) =>
+    request<{ ok: boolean }>(
+      baseUrl,
+      `/api/v1/conversations/${conversationId}/members/${userId}`,
+      { method: "PATCH", body: JSON.stringify({ role }) },
+      token,
+    ),
+
+  muteConversationMember: (
+    baseUrl: string,
+    token: string,
+    conversationId: string,
+    userId: string,
+    body: { durationMinutes?: number; forever?: boolean; unmute?: boolean },
+  ) =>
+    request<{ ok: boolean; chatMutedUntil: string | null }>(
+      baseUrl,
+      `/api/v1/conversations/${conversationId}/members/${userId}/mute`,
+      { method: "PATCH", body: JSON.stringify(body) },
+      token,
+    ),
+
   removeConversationMember: (
     baseUrl: string,
     token: string,
@@ -375,6 +530,7 @@ export const mobileApi = {
           before?: string;
           after?: string;
           limit?: number;
+          threadRootId?: string;
           signal?: AbortSignal;
         },
   ) => {
@@ -388,10 +544,16 @@ export const mobileApi = {
       if (options.before) params.set("before", options.before);
       if (options.after) params.set("after", options.after);
       if (options.limit) params.set("limit", String(options.limit));
+      if (options.threadRootId) params.set("threadRootId", options.threadRootId);
       signal = options.signal;
     }
     const qs = params.toString();
-    return request<{ messages: ChatMessageDTO[]; hasMore?: boolean; nextCursor?: string | null }>(
+    return request<{
+      messages: ChatMessageDTO[];
+      hasMore?: boolean;
+      nextCursor?: string | null;
+      rootMessage?: ChatMessageDTO | null;
+    }>(
       baseUrl,
       `/api/v1/conversations/${conversationId}/messages${qs ? `?${qs}` : ""}`,
       { signal },
@@ -479,12 +641,36 @@ export const mobileApi = {
     baseUrl: string,
     token: string,
     conversationId: string,
-    body: { content: string; replyToId?: string },
+    body: { content: string; replyToId?: string; threadRootId?: string },
   ) =>
     request<{ message: ChatMessageDTO }>(
       baseUrl,
       `/api/v1/conversations/${conversationId}/messages`,
       { method: "POST", body: JSON.stringify({ ...body, type: "text" }) },
+      token,
+    ),
+
+  cleanConversationMessages: (
+    baseUrl: string,
+    token: string,
+    conversationId: string,
+    body: {
+      mode: "selected" | "by_user" | "last_n" | "all";
+      messageIds?: string[];
+      targetUserId?: string;
+      count?: number;
+      threadRootId?: string | null;
+    },
+  ) =>
+    request<{
+      ok: boolean;
+      deletedCount: number;
+      messageIds: string[];
+      deletedAt: string;
+    }>(
+      baseUrl,
+      `/api/v1/conversations/${conversationId}/messages/clean`,
+      { method: "POST", body: JSON.stringify(body) },
       token,
     ),
 
@@ -540,6 +726,7 @@ export const mobileApi = {
       | {
           caption?: string;
           replyToId?: string;
+          threadRootId?: string;
           isVoice?: boolean;
           durationSec?: number;
           waveform?: number[];
@@ -556,6 +743,9 @@ export const mobileApi = {
     }
     if (opts?.replyToId) {
       form.append("replyToId", opts.replyToId);
+    }
+    if (opts?.threadRootId) {
+      form.append("threadRootId", opts.threadRootId);
     }
     if (opts?.isVoice) {
       form.append("isVoice", "true");
@@ -574,6 +764,102 @@ export const mobileApi = {
     );
   },
 
+  stageAttachment: (
+    baseUrl: string,
+    token: string,
+    conversationId: string,
+    file: { uri: string; name: string; type: string },
+    options?: { onProgress?: (pct: number) => void; signal?: AbortSignal; threadRootId?: string },
+  ): Promise<{ staged: MobileStagedAttachmentDTO }> => {
+    const cleanBase = baseUrl.replace(/\/+$/, "");
+    const form = new FormData();
+    form.append("file", file as unknown as Blob);
+    if (options?.threadRootId) {
+      form.append("threadRootId", options.threadRootId);
+    }
+
+    return new Promise((resolve, reject) => {
+      if (options?.signal?.aborted) {
+        reject(new MobileUploadAbortedError());
+        return;
+      }
+
+      const xhr = new XMLHttpRequest();
+      const onAbort = () => xhr.abort();
+      const cleanup = () => {
+        options?.signal?.removeEventListener("abort", onAbort);
+      };
+      options?.signal?.addEventListener("abort", onAbort, { once: true });
+
+      xhr.open("POST", `${cleanBase}/api/v1/conversations/${conversationId}/attachments/stage`);
+      xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+      xhr.timeout = 180_000;
+
+      xhr.upload.onprogress = (evt) => {
+        if (options?.onProgress && evt.lengthComputable && evt.total > 0) {
+          options.onProgress(Math.min(100, Math.round((evt.loaded / evt.total) * 100)));
+        }
+      };
+
+      xhr.onload = () => {
+        cleanup();
+        let data: { staged?: MobileStagedAttachmentDTO; error?: string } = {};
+        try {
+          data = JSON.parse(xhr.responseText || "{}");
+        } catch {
+          // ignore invalid JSON
+        }
+        if (xhr.status >= 200 && xhr.status < 300 && data.staged) {
+          options?.onProgress?.(100);
+          resolve({ staged: data.staged });
+        } else {
+          reject(new ApiError(data.error || `HTTP ${xhr.status}`, xhr.status || 500));
+        }
+      };
+
+      xhr.onerror = () => {
+        cleanup();
+        reject(new Error("Ошибка сети при загрузке файла"));
+      };
+      xhr.ontimeout = () => {
+        cleanup();
+        reject(new Error("Превышено время ожидания загрузки файла"));
+      };
+      xhr.onabort = () => {
+        cleanup();
+        reject(new MobileUploadAbortedError());
+      };
+      xhr.send(form);
+    });
+  },
+
+  cancelStagedAttachment: (
+    baseUrl: string,
+    token: string,
+    conversationId: string,
+    stagedId: string,
+  ) =>
+    request<{ ok: boolean; deleted: boolean }>(
+      baseUrl,
+      `/api/v1/conversations/${conversationId}/attachments/stage/${stagedId}`,
+      { method: "DELETE" },
+      token,
+    ),
+
+  commitStagedAttachments: (
+    baseUrl: string,
+    token: string,
+    conversationId: string,
+    body: { stagedIds: string[]; caption?: string; replyToId?: string; threadRootId?: string },
+    signal?: AbortSignal,
+  ) =>
+    request<{ message: ChatMessageDTO; attachment?: AttachmentDTO; attachments?: AttachmentDTO[] }>(
+      baseUrl,
+      `/api/v1/conversations/${conversationId}/attachments/commit`,
+      { method: "POST", body: JSON.stringify(body), signal },
+      token,
+    ),
+
   uploadVoiceAttachment: (
     baseUrl: string,
     token: string,
@@ -583,6 +869,7 @@ export const mobileApi = {
       durationSec?: number;
       waveform?: number[];
       replyToId?: string;
+      threadRootId?: string;
     },
   ) => {
     const form = new FormData();
@@ -600,6 +887,9 @@ export const mobileApi = {
     }
     if (options?.replyToId) {
       form.append("replyToId", options.replyToId);
+    }
+    if (options?.threadRootId) {
+      form.append("threadRootId", options.threadRootId);
     }
     return request<{ message: ChatMessageDTO; attachment?: AttachmentDTO; attachments?: AttachmentDTO[] }>(
       baseUrl,
@@ -698,11 +988,24 @@ export const mobileApi = {
   listMeetings: (baseUrl: string, token: string) =>
     request<{ meetings: MeetingSummary[] }>(baseUrl, "/api/v1/meetings", {}, token),
 
-  createMeeting: (baseUrl: string, token: string, title: string) =>
+  createMeeting: (
+    baseUrl: string,
+    token: string,
+    title: string,
+    options?: { breakoutRoomsEnabled?: boolean },
+  ) =>
     request<{ meeting: MeetingSummary }>(
       baseUrl,
       "/api/v1/meetings",
-      { method: "POST", body: JSON.stringify({ title }) },
+      {
+        method: "POST",
+        body: JSON.stringify({
+          title,
+          ...(options?.breakoutRoomsEnabled !== undefined
+            ? { breakoutRoomsEnabled: options.breakoutRoomsEnabled }
+            : {}),
+        }),
+      },
       token,
     ),
 
@@ -718,6 +1021,7 @@ export const mobileApi = {
       participantIds?: string[];
       externalAttendeeEmails?: string[];
       allowExternalGuests?: boolean;
+      breakoutRoomsEnabled?: boolean;
       recurrence?: unknown;
     },
   ) =>
@@ -725,6 +1029,28 @@ export const mobileApi = {
       baseUrl,
       "/api/v1/meetings",
       { method: "POST", body: JSON.stringify(payload) },
+      token,
+    ),
+
+  updateMeeting: (
+    baseUrl: string,
+    token: string,
+    meetingId: string,
+    body: {
+      title?: string;
+      description?: string | null;
+      scheduledAt?: string | null;
+      durationMinutes?: number;
+      timezone?: string;
+      allowExternalGuests?: boolean;
+      lobbyEnabled?: boolean;
+      breakoutRoomsEnabled?: boolean;
+    },
+  ) =>
+    request<{ meeting: MeetingSummary; exchangeSync?: unknown }>(
+      baseUrl,
+      `/api/v1/meetings/${meetingId}`,
+      { method: "PATCH", body: JSON.stringify(body) },
       token,
     ),
 
@@ -736,6 +1062,19 @@ export const mobileApi = {
       timezone: string;
       referenceNowIso?: string;
       preferFreeSlot?: boolean;
+      currentDraft?: {
+        title?: string;
+        description?: string;
+        dateStr?: string;
+        timeStr?: string;
+        durationMinutes?: number;
+        participantIds?: string[];
+        externalAttendeeEmails?: string[];
+        matchedTags?: string[];
+        recurrence?: unknown;
+        allowExternalGuests?: boolean;
+      } | null;
+      history?: Array<{ role: "user" | "assistant"; text: string }>;
     },
   ) =>
     request<AiMeetingDraftResponseDTO>(
@@ -761,6 +1100,230 @@ export const mobileApi = {
 
   endMeeting: (baseUrl: string, token: string, meetingId: string) =>
     request<{ ok: boolean }>(baseUrl, `/api/v1/meetings/${meetingId}/end`, { method: "POST" }, token),
+
+  moderateMeeting: (
+    baseUrl: string,
+    token: string,
+    meetingId: string,
+    body: {
+      action: "mute_participant" | "mute_video" | "mute_all" | "kick_participant";
+      identity?: string;
+    },
+  ) =>
+    request<{ ok: boolean; mutedCount?: number }>(
+      baseUrl,
+      `/api/v1/meetings/${meetingId}/moderate`,
+      { method: "POST", body: JSON.stringify(body) },
+      token,
+    ),
+
+  updateMeetingParticipantRole: (
+    baseUrl: string,
+    token: string,
+    meetingId: string,
+    userId: string,
+    role: "moderator" | "participant",
+  ) =>
+    request<{ ok: boolean; participants: MeetingParticipantDTO[] }>(
+      baseUrl,
+      `/api/v1/meetings/${meetingId}/participants/${userId}/role`,
+      { method: "PATCH", body: JSON.stringify({ role }) },
+      token,
+    ),
+
+  // --- Breakout Rooms (Сессионные залы) ---
+
+  getBreakouts: (baseUrl: string, token: string, meetingId: string) =>
+    request<BreakoutSessionStateDTO>(
+      baseUrl,
+      `/api/v1/meetings/${meetingId}/breakouts`,
+      {},
+      token,
+    ),
+
+  setBreakoutRoomsEnabled: (
+    baseUrl: string,
+    token: string,
+    meetingId: string,
+    enabled: boolean,
+  ) =>
+    request<{ breakoutRoomsEnabled: boolean; state: BreakoutSessionStateDTO }>(
+      baseUrl,
+      `/api/v1/meetings/${meetingId}/breakouts/enabled`,
+      { method: "PATCH", body: JSON.stringify({ enabled }) },
+      token,
+    ),
+
+  createBreakoutSession: (
+    baseUrl: string,
+    token: string,
+    meetingId: string,
+    body: CreateBreakoutSessionInput = {},
+  ) =>
+    request<BreakoutSessionStateDTO>(
+      baseUrl,
+      `/api/v1/meetings/${meetingId}/breakouts`,
+      { method: "POST", body: JSON.stringify(body) },
+      token,
+    ),
+
+  updateBreakoutOptions: (
+    baseUrl: string,
+    token: string,
+    meetingId: string,
+    body: UpdateBreakoutOptionsInput,
+  ) =>
+    request<BreakoutSessionStateDTO>(
+      baseUrl,
+      `/api/v1/meetings/${meetingId}/breakouts/options`,
+      { method: "PATCH", body: JSON.stringify(body) },
+      token,
+    ),
+
+  addBreakoutRoom: (
+    baseUrl: string,
+    token: string,
+    meetingId: string,
+    name?: string,
+  ) =>
+    request<BreakoutSessionStateDTO>(
+      baseUrl,
+      `/api/v1/meetings/${meetingId}/breakouts/rooms`,
+      { method: "POST", body: JSON.stringify(name?.trim() ? { name: name.trim() } : {}) },
+      token,
+    ),
+
+  renameBreakoutRoom: (
+    baseUrl: string,
+    token: string,
+    meetingId: string,
+    roomId: string,
+    name: string,
+  ) =>
+    request<BreakoutSessionStateDTO>(
+      baseUrl,
+      `/api/v1/meetings/${meetingId}/breakouts/rooms/${roomId}`,
+      { method: "PATCH", body: JSON.stringify({ name }) },
+      token,
+    ),
+
+  deleteBreakoutRoom: (
+    baseUrl: string,
+    token: string,
+    meetingId: string,
+    roomId: string,
+  ) =>
+    request<BreakoutSessionStateDTO>(
+      baseUrl,
+      `/api/v1/meetings/${meetingId}/breakouts/rooms/${roomId}`,
+      { method: "DELETE" },
+      token,
+    ),
+
+  assignBreakoutParticipants: (
+    baseUrl: string,
+    token: string,
+    meetingId: string,
+    bodyOrAssignments:
+      | AssignBreakoutParticipantsInput
+      | AssignBreakoutParticipantsInput["assignments"],
+  ) => {
+    const body = Array.isArray(bodyOrAssignments)
+      ? { assignments: bodyOrAssignments }
+      : bodyOrAssignments;
+    return request<BreakoutSessionStateDTO>(
+      baseUrl,
+      `/api/v1/meetings/${meetingId}/breakouts/assign`,
+      { method: "POST", body: JSON.stringify(body) },
+      token,
+    );
+  },
+
+  autoAssignBreakout: (
+    baseUrl: string,
+    token: string,
+    meetingId: string,
+    body: { onlyUnassigned?: boolean; includeManagers?: boolean } = {},
+  ) =>
+    request<BreakoutSessionStateDTO>(
+      baseUrl,
+      `/api/v1/meetings/${meetingId}/breakouts/auto-assign`,
+      { method: "POST", body: JSON.stringify(body) },
+      token,
+    ),
+
+  openBreakoutSession: (baseUrl: string, token: string, meetingId: string) =>
+    request<BreakoutSessionStateDTO>(
+      baseUrl,
+      `/api/v1/meetings/${meetingId}/breakouts/open`,
+      { method: "POST" },
+      token,
+    ),
+
+  closeBreakoutSession: (
+    baseUrl: string,
+    token: string,
+    meetingId: string,
+    body: CloseBreakoutSessionInput = {},
+  ) =>
+    request<BreakoutSessionStateDTO>(
+      baseUrl,
+      `/api/v1/meetings/${meetingId}/breakouts/close`,
+      { method: "POST", body: JSON.stringify(body) },
+      token,
+    ),
+
+  joinBreakoutRoom: (
+    baseUrl: string,
+    token: string,
+    meetingId: string,
+    roomId: string | null,
+  ) =>
+    request<BreakoutJoinTokenResponse>(
+      baseUrl,
+      `/api/v1/meetings/${meetingId}/breakouts/join`,
+      { method: "POST", body: JSON.stringify({ roomId }) },
+      token,
+    ),
+
+  broadcastBreakout: (
+    baseUrl: string,
+    token: string,
+    meetingId: string,
+    message: string,
+  ) =>
+    request<{ broadcast: BreakoutBroadcastDTO; state: BreakoutSessionStateDTO }>(
+      baseUrl,
+      `/api/v1/meetings/${meetingId}/breakouts/broadcast`,
+      { method: "POST", body: JSON.stringify({ message }) },
+      token,
+    ),
+
+  requestBreakoutHelp: (
+    baseUrl: string,
+    token: string,
+    meetingId: string,
+    roomId?: string,
+  ) =>
+    request<{ request: BreakoutHelpRequestDTO }>(
+      baseUrl,
+      `/api/v1/meetings/${meetingId}/breakouts/help`,
+      { method: "POST", body: JSON.stringify(roomId ? { roomId } : {}) },
+      token,
+    ),
+
+  resolveBreakoutHelp: (
+    baseUrl: string,
+    token: string,
+    meetingId: string,
+    requestId: string,
+  ) =>
+    request<{ ok: true; requestId: string; roomId: string }>(
+      baseUrl,
+      `/api/v1/meetings/${meetingId}/breakouts/help/${requestId}/resolve`,
+      { method: "POST" },
+      token,
+    ),
 
   startRecording: (
     baseUrl: string,
@@ -973,19 +1536,31 @@ export const mobileApi = {
         ttsEngine: string;
         ttsVoice: string;
         ttsSpeed: number;
+        webSearchEnabled?: boolean;
+        webFetchEnabled?: boolean;
+        webSearchProvider?: string;
       };
     }>(baseUrl, "/api/v1/admin/ai-config", {}, token),
 
   updateAdminAiConfig: (
     baseUrl: string,
     token: string,
-    body: { ttsEngine?: string; ttsVoice?: string; ttsSpeed?: number },
+    body: {
+      ttsEngine?: string;
+      ttsVoice?: string;
+      ttsSpeed?: number;
+      webSearchEnabled?: boolean;
+      webFetchEnabled?: boolean;
+    },
   ) =>
     request<{
       config: {
         ttsEngine: string;
         ttsVoice: string;
         ttsSpeed: number;
+        webSearchEnabled?: boolean;
+        webFetchEnabled?: boolean;
+        webSearchProvider?: string;
       };
     }>(
       baseUrl,

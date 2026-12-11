@@ -1,28 +1,38 @@
-import { Fragment, memo } from "react";
+import { Fragment, memo, useEffect, useRef, useState } from "react";
 import {
   Ban,
   Bot,
   Check,
   CheckCheck,
+  ChevronRight,
   Download,
   FileText,
   Forward,
+  MessageSquare,
   Pencil,
   Phone,
   Pin,
   PinOff,
+  Plus,
   Reply,
   Smile,
   Trash2,
 } from "lucide-react";
-import type { AttachmentDTO, ChatMessageDTO } from "@lsm/shared";
+import {
+  QUICK_CHAT_REACTIONS,
+  type AttachmentDTO,
+  type ChatMessageDTO,
+  type ConversationType,
+} from "@lsm/shared";
 import {
   formatDateSeparator,
   getAvatarGradient,
   getInitials,
   getSenderNameColor,
 } from "../../lib/uiHelpers";
+import { FullEmojiPicker, recordRecentEmoji } from "../FullEmojiPicker";
 import { VoiceMessagePlayer } from "../VoiceMessagePlayer";
+import { StatusEmojiBadge, UserAvatar } from "../UserAvatar";
 import { MarkdownMessage } from "./MarkdownMessage";
 import { PollCard } from "./PollCard";
 import {
@@ -34,16 +44,34 @@ import {
   withAuthToken,
 } from "./chatUtils";
 
-const QUICK_EMOJIS = ["👍", "❤️", "🔥", "😂", "👏", "👀"] as const;
+const QUICK_EMOJIS = QUICK_CHAT_REACTIONS;
+
+function formatDiscussionCountLabel(count: number): string {
+  if (count <= 0) return "Прокомментировать";
+  const mod100 = count % 100;
+  const mod10 = count % 10;
+  if (mod10 === 1 && mod100 !== 11) return `${count} комментарий`;
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 10 || mod100 >= 20)) return `${count} комментария`;
+  return `${count} комментариев`;
+}
 
 export interface MessageRowProps {
   msg: ChatMessageDTO;
   token: string;
   currentUserId?: string;
   currentUserName?: string;
+  senderAvatarUrl?: string | null;
+  senderStatusEmoji?: string | null;
+  senderStatusText?: string | null;
   isEmployee: boolean;
   canPost: boolean;
   canModerate: boolean;
+  conversationType?: ConversationType;
+  commentsEnabled?: boolean;
+  selectionMode?: boolean;
+  isSelected?: boolean;
+  onToggleSelect?: (messageId: string) => void;
+  onOpenDiscussion?: (msg: ChatMessageDTO) => void;
   isSamePrev: boolean;
   isSameNext: boolean;
   showDateSeparator: boolean;
@@ -66,6 +94,7 @@ export interface MessageRowProps {
     mode?: "toggle" | "replace",
   ) => Promise<void> | void;
   onMediaLoad: () => void;
+  onOpenUserProfile?: (userId: string) => void;
 }
 
 export const MessageRow = memo(function MessageRow({
@@ -73,9 +102,18 @@ export const MessageRow = memo(function MessageRow({
   token,
   currentUserId,
   currentUserName,
+  senderAvatarUrl,
+  senderStatusEmoji,
+  senderStatusText,
   isEmployee,
   canPost,
   canModerate,
+  conversationType,
+  commentsEnabled = false,
+  selectionMode = false,
+  isSelected = false,
+  onToggleSelect,
+  onOpenDiscussion,
   isSamePrev,
   isSameNext,
   showDateSeparator,
@@ -94,7 +132,18 @@ export const MessageRow = memo(function MessageRow({
   onOpenLightbox,
   onVotePoll,
   onMediaLoad,
+  onOpenUserProfile,
 }: MessageRowProps) {
+  const [showFullEmojiPicker, setShowFullEmojiPicker] = useState(false);
+  const [fullPickerPlacement, setFullPickerPlacement] = useState<"top" | "bottom">("top");
+  const reactionPopoverRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!isReactionPickerOpen) {
+      setShowFullEmojiPicker(false);
+    }
+  }, [isReactionPickerOpen]);
+
   const dateLabel = showDateSeparator ? formatDateSeparator(msg.createdAt) : "";
   const datePill =
     showDateSeparator && dateLabel ? (
@@ -155,7 +204,83 @@ export const MessageRow = memo(function MessageRow({
   const canEdit = !isDeleted && isOwnById && msg.type === "text" && canPost;
   const canDelete = !isDeleted && Boolean(currentUserId) && (isOwnById || canModerate);
   const canForward = !isDeleted && Boolean(currentUserId);
-  const hasQuickActions = !isDeleted && (canPost || isEmployee || canEdit || canDelete || canForward);
+  const hasQuickActions =
+    !selectionMode && !isDeleted && (canPost || isEmployee || canEdit || canDelete || canForward);
+  const showDiscussionFooter =
+    conversationType === "channel" &&
+    !msg.threadRootId &&
+    !isDeleted &&
+    Boolean(onOpenDiscussion) &&
+    (Boolean(commentsEnabled) || (msg.commentCount ?? 0) > 0);
+  const commentCount = msg.commentCount ?? 0;
+  const recentAuthors = msg.recentCommentAuthors ?? [];
+
+  const discussionFooter = showDiscussionFooter ? (
+    <button
+      type="button"
+      data-testid="post-discussion-btn"
+      onClick={(e) => {
+        e.stopPropagation();
+        onOpenDiscussion?.(msg);
+      }}
+      className={`mt-2 flex w-full items-center justify-between gap-2 border-t pt-2 text-left text-xs font-medium transition-colors ${
+        isOutgoing
+          ? "border-white/15 text-sky-100 hover:text-white"
+          : "border-[var(--lsm-border)] text-[var(--lsm-accent)] hover:opacity-85"
+      }`}
+    >
+      <span className="flex min-w-0 items-center gap-2">
+        {recentAuthors.length > 0 ? (
+          <span className="flex -space-x-1.5 overflow-hidden">
+            {recentAuthors.slice(0, 3).map((author, idx) => (
+              <span
+                key={`${author.senderId ?? author.senderName}-${idx}`}
+                title={author.senderName}
+                className={`inline-flex h-5 w-5 items-center justify-center rounded-full border border-[var(--lsm-surface)] bg-gradient-to-br text-[9px] font-semibold text-white ${getAvatarGradient(
+                  author.senderName,
+                )}`}
+              >
+                {author.senderAvatarUrl ? (
+                  <img
+                    src={resolveMediaSrc(author.senderAvatarUrl, token)}
+                    alt={author.senderName}
+                    className="h-full w-full rounded-full object-cover"
+                  />
+                ) : (
+                  getInitials(author.senderName)
+                )}
+              </span>
+            ))}
+          </span>
+        ) : (
+          <MessageSquare className="h-3.5 w-3.5 shrink-0" />
+        )}
+        <span className="truncate">{formatDiscussionCountLabel(commentCount)}</span>
+      </span>
+      <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-75" />
+    </button>
+  ) : null;
+
+  const selectionCheckbox =
+    selectionMode && !isDeleted ? (
+      <button
+        type="button"
+        data-testid="message-select-checkbox"
+        aria-pressed={isSelected}
+        aria-label={isSelected ? "Снять выделение" : "Выбрать сообщение"}
+        onClick={(e) => {
+          e.stopPropagation();
+          onToggleSelect?.(msg.id);
+        }}
+        className={`mr-2 mt-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition-colors ${
+          isSelected
+            ? "border-[var(--lsm-accent)] bg-[var(--lsm-accent)] text-white"
+            : "border-white/25 bg-black/20 text-transparent hover:border-[var(--lsm-accent)]"
+        }`}
+      >
+        <Check className="h-3 w-3" />
+      </button>
+    ) : null;
 
   const attachments = isDeleted ? [] : (msg.attachments ?? []);
   const reactions = msg.reactions ?? [];
@@ -275,22 +400,76 @@ export const MessageRow = memo(function MessageRow({
   const reactionPickerPopover =
     isReactionPickerOpen && isEmployee && !isDeleted ? (
       <div
+        ref={reactionPopoverRef}
         data-testid="reaction-picker-popover"
-        className={`lsm-floating-surface animate-lsm-pop absolute -top-11 z-20 inline-flex items-center gap-1 rounded-full border border-white/10 bg-[#1c2a3a]/95 px-1.5 py-1 shadow-xl backdrop-blur-md ${
-          isOutgoing ? "right-0" : "left-0"
+        className={`absolute bottom-full mb-1.5 z-30 flex flex-col ${
+          isOutgoing ? "right-0 items-end" : "left-0 items-start"
         }`}
       >
-        {QUICK_EMOJIS.map((emoji) => (
+        {showFullEmojiPicker && fullPickerPlacement === "top" && (
+          <div className="mb-1.5 animate-lsm-pop">
+            <FullEmojiPicker
+              compact
+              onSelect={(emoji) => {
+                setShowFullEmojiPicker(false);
+                onToggleReaction(msg.id, emoji);
+              }}
+              onClose={() => setShowFullEmojiPicker(false)}
+            />
+          </div>
+        )}
+        <div className="lsm-floating-surface animate-lsm-pop inline-flex items-center gap-0.5 rounded-full border border-white/10 bg-[#1c2a3a]/95 px-1.5 py-1 shadow-xl backdrop-blur-md">
+          {QUICK_EMOJIS.map((emoji) => (
+            <button
+              key={emoji}
+              type="button"
+              data-testid={`react-emoji-${emoji}`}
+              onClick={() => {
+                recordRecentEmoji(emoji);
+                onToggleReaction(msg.id, emoji);
+              }}
+              className="rounded-full p-1 text-base leading-none transition-transform hover:scale-115 hover:bg-white/10"
+            >
+              {emoji}
+            </button>
+          ))}
           <button
-            key={emoji}
             type="button"
-            data-testid={`react-emoji-${emoji}`}
-            onClick={() => onToggleReaction(msg.id, emoji)}
-            className="rounded-full p-1 text-base leading-none transition-transform hover:scale-115 hover:bg-white/10"
+            data-testid="react-more-emoji-btn"
+            title="Все эмодзи"
+            aria-label="Выбрать любую реакцию из полного набора эмодзи"
+            aria-expanded={showFullEmojiPicker}
+            onClick={() => {
+              setShowFullEmojiPicker((prev) => {
+                const next = !prev;
+                if (next && reactionPopoverRef.current) {
+                  const rect = reactionPopoverRef.current.getBoundingClientRect();
+                  setFullPickerPlacement(rect.top < 360 ? "bottom" : "top");
+                }
+                return next;
+              });
+            }}
+            className={`ml-0.5 flex h-7 w-7 items-center justify-center rounded-full border border-white/10 transition-colors ${
+              showFullEmojiPicker
+                ? "bg-sky-500/25 text-sky-200 border-sky-400/50"
+                : "bg-white/5 text-slate-300 hover:bg-white/15 hover:text-white"
+            }`}
           >
-            {emoji}
+            <Plus className="h-3.5 w-3.5" />
           </button>
-        ))}
+        </div>
+        {showFullEmojiPicker && fullPickerPlacement === "bottom" && (
+          <div className="absolute top-full mt-1.5 z-40 animate-lsm-pop">
+            <FullEmojiPicker
+              compact
+              onSelect={(emoji) => {
+                setShowFullEmojiPicker(false);
+                onToggleReaction(msg.id, emoji);
+              }}
+              onClose={() => setShowFullEmojiPicker(false)}
+            />
+          </div>
+        )}
       </div>
     ) : null;
 
@@ -342,13 +521,39 @@ export const MessageRow = memo(function MessageRow({
     )
   ) : null;
 
+  const effectiveSenderAvatar =
+    senderAvatarUrl !== undefined ? senderAvatarUrl : (msg.senderAvatarUrl ?? null);
+  const effectiveSenderEmoji =
+    senderStatusEmoji !== undefined ? senderStatusEmoji : (msg.senderStatusEmoji ?? null);
+  const effectiveSenderStatusText =
+    senderStatusText !== undefined ? senderStatusText : (msg.senderStatusText ?? null);
+  const canOpenProfile = Boolean(!isAi && msg.senderId && onOpenUserProfile);
+
   const senderHeader =
     !isOutgoing && !isSamePrev ? (
       <div className="mb-1 flex flex-wrap items-center gap-1.5 text-xs font-medium">
         {isAi && <Bot className="h-3.5 w-3.5 text-indigo-300" />}
-        <span className={isAi ? "text-indigo-300" : getSenderNameColor(msg.senderName)}>
-          {msg.senderName}
-        </span>
+        {canOpenProfile ? (
+          <button
+            type="button"
+            onClick={() => onOpenUserProfile?.(msg.senderId!)}
+            className={`hover:underline ${getSenderNameColor(msg.senderName)}`}
+          >
+            {msg.senderName}
+          </button>
+        ) : (
+          <span className={isAi ? "text-indigo-300" : getSenderNameColor(msg.senderName)}>
+            {msg.senderName}
+          </span>
+        )}
+        {!isAi && effectiveSenderEmoji && (
+          <StatusEmojiBadge
+            emoji={effectiveSenderEmoji}
+            statusText={effectiveSenderStatusText}
+            className="text-xs"
+            testId="message-sender-status-emoji"
+          />
+        )}
         {isAi && (
           <span className="rounded bg-indigo-500/25 px-1.5 py-0.25 text-[10px] text-indigo-200">
             AI
@@ -470,6 +675,7 @@ export const MessageRow = memo(function MessageRow({
         </div>
 
         {reactionPills}
+        {discussionFooter}
       </div>
     );
   } else {
@@ -675,6 +881,7 @@ export const MessageRow = memo(function MessageRow({
           <span>{timeLabel}</span>
           {readTick}
         </div>
+        {discussionFooter}
       </div>
     );
   }
@@ -686,10 +893,14 @@ export const MessageRow = memo(function MessageRow({
         <div
           data-message-id={msg.id}
           data-bubble-side="outgoing"
-          className={`group relative flex justify-end ${spacingClass} ${
+          onClick={selectionMode && !isDeleted ? () => onToggleSelect?.(msg.id) : undefined}
+          className={`group relative flex items-start justify-end ${spacingClass} ${
+            selectionMode && !isDeleted ? "cursor-pointer rounded-xl px-1 py-0.5 hover:bg-white/[0.03]" : ""
+          } ${isSelected ? "bg-[var(--lsm-accent-soft)]" : ""} ${
             animateEntrance ? "animate-lsm-msg-in" : ""
           }`}
         >
+          {selectionCheckbox && <div className="mr-auto flex items-center">{selectionCheckbox}</div>}
           <div className="relative flex min-w-0 max-w-[88%] flex-col items-end sm:max-w-[74%] lg:max-w-[66%]">
             {reactionPickerPopover}
             {bubbleContent}
@@ -705,19 +916,40 @@ export const MessageRow = memo(function MessageRow({
       <div
         data-message-id={msg.id}
         data-bubble-side="incoming"
-        className={`group relative flex justify-start ${spacingClass} ${
+        onClick={selectionMode && !isDeleted ? () => onToggleSelect?.(msg.id) : undefined}
+        className={`group relative flex items-start justify-start ${spacingClass} ${
+          selectionMode && !isDeleted ? "cursor-pointer rounded-xl px-1 py-0.5 hover:bg-white/[0.03]" : ""
+        } ${isSelected ? "bg-[var(--lsm-accent-soft)]" : ""} ${
           animateEntrance ? "animate-lsm-msg-in" : ""
         }`}
       >
+        {selectionCheckbox}
         <div className="flex min-w-0 max-w-[88%] items-end gap-2 sm:max-w-[74%] lg:max-w-[66%]">
           {!isSameNext ? (
-            <div
-              className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br text-[11px] font-semibold text-white ${
-                isAi ? "from-[#334155] to-[#1e293b]" : getAvatarGradient(msg.senderName)
-              }`}
-            >
-              {isAi ? <Bot className="h-4 w-4" /> : getInitials(msg.senderName)}
-            </div>
+            canOpenProfile ? (
+              <button
+                type="button"
+                onClick={() => onOpenUserProfile?.(msg.senderId!)}
+                title={`Открыть профиль: ${msg.senderName}`}
+                className="shrink-0 rounded-full focus:outline-none focus:ring-2 focus:ring-sky-400/60"
+              >
+                <UserAvatar
+                  displayName={msg.senderName}
+                  avatarUrl={effectiveSenderAvatar}
+                  size="md"
+                  isAi={isAi}
+                  testId="message-sender-avatar"
+                />
+              </button>
+            ) : (
+              <UserAvatar
+                displayName={msg.senderName}
+                avatarUrl={effectiveSenderAvatar}
+                size="md"
+                isAi={isAi}
+                testId="message-sender-avatar"
+              />
+            )
           ) : (
             <div className="w-8 shrink-0" />
           )}

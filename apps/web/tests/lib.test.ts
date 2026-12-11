@@ -90,7 +90,7 @@ test("callResilience: DisconnectReason permanent vs recoverable classification &
   assert.deepEqual(classifyDisconnectReason(DisconnectReason.PARTICIPANT_REMOVED, false), {
     fatal: true,
     duplicateIdentity: false,
-    message: "Вы были удалены из встречи организатором.",
+    message: "Вы были удалены из встречи организатором или модератором.",
   });
   assert.deepEqual(classifyDisconnectReason(DisconnectReason.ROOM_DELETED, false), {
     fatal: true,
@@ -245,4 +245,93 @@ test("agentAudioPlayer: echo detection, LiveKit playback lifecycle & muted guard
   player.play(makeSpeechEvent({ speechId: "sp-2", text: "Статус спринта обновлён" }));
   assert.equal(player.getIsPlaying(), false);
   assert.equal(player.isLikelyOwnEcho("статус спринта обновлен"), true);
+});
+
+test("virtual backgrounds: 12 serious + 12 meme packs, audience filtering, sanitization & legacy migration", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const {
+    VIRTUAL_BACKGROUNDS,
+    getVirtualBackgroundsByPack,
+    getVirtualBackgroundsForAudience,
+    isMemeVirtualBackground,
+    sanitizeBackgroundEffectForAudience,
+    loadSavedMediaConfig,
+  } = await import("../src/lib/mediaStudio.ts");
+
+  const serious = getVirtualBackgroundsByPack("serious");
+  const meme = getVirtualBackgroundsByPack("meme");
+  assert.equal(serious.length, 12);
+  assert.equal(meme.length, 12);
+  assert.equal(VIRTUAL_BACKGROUNDS.length, 24);
+
+  // External audience only sees serious backgrounds (zero meme backgrounds)
+  const externalList = getVirtualBackgroundsForAudience(false);
+  assert.equal(externalList.length, 12);
+  assert.ok(externalList.every((item) => item.pack === "serious" && item.audience === "all"));
+
+  // Internal audience sees both packs (24 total)
+  const internalList = getVirtualBackgroundsForAudience(true);
+  assert.equal(internalList.length, 24);
+
+  // Every preset asset exists on disk in apps/web/public/backgrounds/
+  const publicDir = path.resolve(import.meta.dirname, "../public");
+  for (const bg of VIRTUAL_BACKGROUNDS) {
+    const filePath = path.join(publicDir, bg.url.replace(/^\/+/, ""));
+    assert.ok(fs.existsSync(filePath), `Missing virtual background asset: ${filePath}`);
+    assert.ok(fs.statSync(filePath).size > 10_000, `Asset looks unexpectedly small: ${filePath}`);
+  }
+
+  // Audience sanitizer strips meme backgrounds for external users, keeps serious & custom
+  const memeEffect = {
+    mode: "image" as const,
+    blurRadius: 10,
+    imageUrl: "/backgrounds/meme-this-is-fine.jpg",
+    presetId: "meme-this-is-fine",
+  };
+  assert.equal(isMemeVirtualBackground(memeEffect.presetId), true);
+  assert.equal(isMemeVirtualBackground(memeEffect.imageUrl), true);
+
+  const sanitizedForExternal = sanitizeBackgroundEffectForAudience(memeEffect, false);
+  assert.equal(sanitizedForExternal.mode, "none");
+  assert.equal(sanitizedForExternal.imageUrl, null);
+  assert.equal(sanitizedForExternal.presetId, null);
+
+  const sanitizedForInternal = sanitizeBackgroundEffectForAudience(memeEffect, true);
+  assert.equal(sanitizedForInternal.mode, "image");
+  assert.equal(sanitizedForInternal.presetId, "meme-this-is-fine");
+
+  const seriousEffect = {
+    mode: "image" as const,
+    blurRadius: 10,
+    imageUrl: "/backgrounds/serious-modern-office.jpg",
+    presetId: "serious-modern-office",
+  };
+  assert.deepEqual(sanitizeBackgroundEffectForAudience(seriousEffect, false), seriousEffect);
+
+  // Legacy preset IDs in localStorage migrate gracefully to new serious presets
+  const prevWindow = (globalThis as Record<string, unknown>).window;
+  try {
+    (globalThis as Record<string, unknown>).window = {
+      localStorage: {
+        getItem: () =>
+          JSON.stringify({
+            backgroundEffect: {
+              mode: "image",
+              blurRadius: 10,
+              imageUrl: "/backgrounds/studio-indigo.png",
+              presetId: "studio-indigo",
+            },
+          }),
+        setItem: () => {},
+      },
+    };
+    const migrated = loadSavedMediaConfig();
+    assert.equal(migrated.backgroundEffect.mode, "image");
+    assert.equal(migrated.backgroundEffect.presetId, "serious-branded-studio");
+    assert.equal(migrated.backgroundEffect.imageUrl, "/backgrounds/serious-branded-studio.jpg");
+  } finally {
+    if (prevWindow === undefined) delete (globalThis as Record<string, unknown>).window;
+    else (globalThis as Record<string, unknown>).window = prevWindow;
+  }
 });

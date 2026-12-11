@@ -27,6 +27,7 @@ interface AiAgentSecrets {
   ttsApiKey: string | null;
   jiraToken: string | null;
   confluenceToken: string | null;
+  webSearchApiKey: string | null;
 }
 
 const EMPTY_SECRETS: AiAgentSecrets = {
@@ -39,6 +40,7 @@ const EMPTY_SECRETS: AiAgentSecrets = {
   ttsApiKey: null,
   jiraToken: null,
   confluenceToken: null,
+  webSearchApiKey: null,
 };
 
 export interface OAuthPresetDefinition {
@@ -151,6 +153,7 @@ function defaultNonSecretConfig(): Omit<
   | "hasTtsApiKey"
   | "hasJiraToken"
   | "hasConfluenceToken"
+  | "hasWebSearchApiKey"
   | "updatedAt"
 > {
   return {
@@ -229,6 +232,14 @@ function defaultNonSecretConfig(): Omit<
     confluenceDefaultSpaceKey: process.env.PLUSHKIN_CONFLUENCE_SPACE || "",
     confluenceAllowSelfSignedTls: process.env.PLUSHKIN_CONFLUENCE_SELF_SIGNED === "true",
 
+    webSearchEnabled: process.env.PLUSHKIN_WEB_SEARCH_ENABLED !== "false",
+    webFetchEnabled: process.env.PLUSHKIN_WEB_FETCH_ENABLED !== "false",
+    webSearchProvider:
+      (process.env.PLUSHKIN_WEB_SEARCH_PROVIDER as AiAgentPublicConfigDTO["webSearchProvider"]) ||
+      "auto",
+    webSearchBaseUrl: process.env.PLUSHKIN_WEB_SEARCH_URL || "",
+    webSearchMaxResults: Number(process.env.PLUSHKIN_WEB_SEARCH_MAX_RESULTS || 5),
+
     poolMode: (process.env.PLUSHKIN_POOL_MODE as "auto" | "manual") || "auto",
     poolMinWorkers: Number(process.env.PLUSHKIN_MIN_WORKERS || 1),
     poolMaxWorkers: Number(process.env.PLUSHKIN_MAX_WORKERS || 6),
@@ -251,6 +262,7 @@ function defaultEnvSecrets(): AiAgentSecrets {
     ttsApiKey: process.env.PLUSHKIN_TTS_API_KEY || null,
     jiraToken: process.env.PLUSHKIN_JIRA_TOKEN || null,
     confluenceToken: process.env.PLUSHKIN_CONFLUENCE_TOKEN || null,
+    webSearchApiKey: process.env.PLUSHKIN_WEB_SEARCH_API_KEY || null,
   };
 }
 
@@ -302,6 +314,7 @@ export async function getRuntimeAiConfig(): Promise<AiAgentRuntimeConfigDTO> {
     ttsApiKey: storedSecrets.ttsApiKey ?? envSecrets.ttsApiKey,
     jiraToken: storedSecrets.jiraToken ?? envSecrets.jiraToken,
     confluenceToken: storedSecrets.confluenceToken ?? envSecrets.confluenceToken,
+    webSearchApiKey: storedSecrets.webSearchApiKey ?? envSecrets.webSearchApiKey,
   };
 
   return {
@@ -315,6 +328,7 @@ export async function getRuntimeAiConfig(): Promise<AiAgentRuntimeConfigDTO> {
     hasTtsApiKey: Boolean(secrets.ttsApiKey),
     hasJiraToken: Boolean(secrets.jiraToken),
     hasConfluenceToken: Boolean(secrets.confluenceToken),
+    hasWebSearchApiKey: Boolean(secrets.webSearchApiKey),
     updatedAt: row?.updatedAt?.toISOString() ?? new Date().toISOString(),
     ...secrets,
   };
@@ -332,6 +346,7 @@ export async function getPublicAiConfig(): Promise<AiAgentPublicConfigDTO> {
     ttsApiKey: _7,
     jiraToken: _8,
     confluenceToken: _9,
+    webSearchApiKey: _10,
     ...pub
   } = runtime;
   return pub;
@@ -359,6 +374,7 @@ export async function updateAiConfig(
     ttsApiKey,
     jiraToken,
     confluenceToken,
+    webSearchApiKey,
     ...nonSecretPatch
   } = patch;
 
@@ -397,6 +413,7 @@ export async function updateAiConfig(
     ttsApiKey: applySecret(existingSecrets.ttsApiKey, ttsApiKey),
     jiraToken: applySecret(existingSecrets.jiraToken, jiraToken),
     confluenceToken: applySecret(existingSecrets.confluenceToken, confluenceToken),
+    webSearchApiKey: applySecret(existingSecrets.webSearchApiKey, webSearchApiKey),
   };
 
   const encryptedSecrets = encryptSecret(JSON.stringify(nextSecrets), getEncryptionKey());

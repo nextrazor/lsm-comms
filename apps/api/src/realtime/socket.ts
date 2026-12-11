@@ -5,6 +5,7 @@ import { Server } from "socket.io";
 import type {
   ClientToServerEvents,
   PresenceStatus,
+  PublicUser,
   ServerToClientEvents,
   UserPresenceDTO,
   UserRole,
@@ -21,6 +22,7 @@ import {
 import { env } from "../env.js";
 import { assertConversationAccess } from "../routes/messenger.js";
 import { verifyAuthToken, type AnyAuthToken } from "../services/auth.js";
+import { getCallModerationRights } from "../services/meeting-security.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const TYPING_THROTTLE_MS = 1_500;
@@ -132,6 +134,60 @@ async function emitPresenceUpdate(userId: string, knownRole?: UserRole): Promise
     }
   } catch {
     // Ignore transient DB failures during disconnect/presence broadcast
+  }
+}
+
+export async function emitUserProfileUpdated(user: PublicUser): Promise<void> {
+  const io = ioInstance;
+  if (!io) return;
+
+  try {
+    if (user.role === "guest") {
+      const convRows = await db
+        .select({ conversationId: conversationMembers.conversationId })
+        .from(conversationMembers)
+        .where(eq(conversationMembers.userId, user.id));
+      const convIds = convRows.map((r) => r.conversationId);
+      const targetRooms = new Set<string>([`user:${user.id}`]);
+      if (convIds.length > 0) {
+        const peerRows = await db
+          .select({ userId: conversationMembers.userId })
+          .from(conversationMembers)
+          .where(inArray(conversationMembers.conversationId, convIds));
+        for (const peer of peerRows) {
+          targetRooms.add(`user:${peer.userId}`);
+        }
+      }
+      for (const room of targetRooms) {
+        io.to(room).emit("user:profile_updated", user);
+      }
+      return;
+    }
+
+    io.to("employees").to(`user:${user.id}`).emit("user:profile_updated", user);
+
+    const convRows = await db
+      .select({ conversationId: conversationMembers.conversationId })
+      .from(conversationMembers)
+      .where(eq(conversationMembers.userId, user.id));
+    const convIds = convRows.map((r) => r.conversationId);
+    if (convIds.length > 0) {
+      const guestPeers = await db
+        .select({ userId: conversationMembers.userId })
+        .from(conversationMembers)
+        .innerJoin(users, eq(conversationMembers.userId, users.id))
+        .where(
+          and(
+            inArray(conversationMembers.conversationId, convIds),
+            eq(users.role, "guest"),
+          ),
+        );
+      for (const peer of guestPeers) {
+        io.to(`user:${peer.userId}`).emit("user:profile_updated", user);
+      }
+    }
+  } catch {
+    // Ignore transient DB failures during profile broadcast
   }
 }
 
@@ -333,28 +389,19 @@ export function attachSocketServer(httpServer: HttpServer): AppSocketServer {
         if (typeof meetingId !== "string" || !UUID_RE.test(meetingId)) return;
         try {
           const [meeting] = await db
-            .select({ id: callSessions.id, createdById: callSessions.createdById })
+            .select({
+              id: callSessions.id,
+              conversationId: callSessions.conversationId,
+              kind: callSessions.kind,
+              createdById: callSessions.createdById,
+            })
             .from(callSessions)
-            .where(and(eq(callSessions.id, meetingId), eq(callSessions.kind, "meeting")))
+            .where(eq(callSessions.id, meetingId))
             .limit(1);
           if (!meeting) return;
 
-          let isHost = auth.role === "admin" || meeting.createdById === auth.sub;
-          if (!isHost) {
-            const [org] = await db
-              .select({ role: meetingParticipants.role })
-              .from(meetingParticipants)
-              .where(
-                and(
-                  eq(meetingParticipants.callSessionId, meetingId),
-                  eq(meetingParticipants.userId, auth.sub),
-                  eq(meetingParticipants.role, "organizer"),
-                ),
-              )
-              .limit(1);
-            isHost = Boolean(org);
-          }
-          if (!isHost) return;
+          const rights = await getCallModerationRights(auth, meeting);
+          if (!rights.canModerate) return;
           void socket.join(`meeting-host:${meetingId}`);
         } catch {
           // ignore invalid/transient db errors

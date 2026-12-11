@@ -48,6 +48,7 @@ import {
   Search,
   Shield,
   SlidersHorizontal,
+  Sparkles,
   SquarePen,
   Sun,
   Tag,
@@ -59,6 +60,7 @@ import {
 import {
   ACCESS_POLICY_LABELS_RU,
   formatRecurrenceSummary,
+  stripMarkdownForPreview,
   type CalendarEventDTO,
   type CancelMeetingOccurrenceInput,
   type ChatFolderConversationType,
@@ -81,6 +83,7 @@ import {
   type MeetingRsvpStatus,
   type MeetingSummary,
   type MemberRole,
+  type MuteConversationMemberInput,
   type PublicUser,
   type RecordingDTO,
   type SendExchangeMailInput,
@@ -114,9 +117,14 @@ import {
 } from "./components/ConversationModals";
 import { ExchangeSettingsModal } from "./components/ExchangeSettingsModal";
 import { IncomingCallModal, type IncomingCallPayload } from "./components/IncomingCallModal";
+import { AiMeetingModal } from "./components/AiMeetingModal";
 import type { MailComposeInitial } from "./components/MailPanel";
 import type { MeetingModalSubmitPayload } from "./components/MeetingModal";
 import { NotificationSettingsModal } from "./components/NotificationSettingsModal";
+import { ConversationInfoModal } from "./components/ConversationInfoModal";
+import { ProfileSettingsModal } from "./components/ProfileSettingsModal";
+import { StatusEmojiBadge, UserAvatar } from "./components/UserAvatar";
+import { UserProfileModal } from "./components/UserProfileModal";
 import {
   attachSocketLifecycleRecovery,
   clearActiveCallRecovery,
@@ -312,18 +320,22 @@ function formatLastMessageSnippet(conv: ConversationSummaryDTO): string {
     case "voice":
       body = "Голосовое сообщение";
       break;
-    case "poll":
-      body = last.content?.trim() ? `📊 ${last.content.trim()}` : "📊 Опрос";
+    case "poll": {
+      const clean = stripMarkdownForPreview(last.content);
+      body = clean ? `📊 ${clean}` : "📊 Опрос";
       break;
+    }
     case "media":
-    case "file":
-      body = last.content?.trim() ? last.content.trim() : "Файл";
+    case "file": {
+      const clean = stripMarkdownForPreview(last.content);
+      body = clean || "Файл";
       break;
+    }
     case "call_log":
     case "system":
-      return last.content;
+      return stripMarkdownForPreview(last.content);
     default:
-      body = last.content;
+      body = stripMarkdownForPreview(last.content);
       break;
   }
 
@@ -402,6 +414,8 @@ export function App() {
   const [selectedConversationId, setSelectedConversationId] = useState<string | null>(null);
   const [selectedMembers, setSelectedMembers] = useState<ConversationMemberDTO[]>([]);
   const [directoryUsers, setDirectoryUsers] = useState<PublicUser[]>([]);
+  const [profileSettingsOpen, setProfileSettingsOpen] = useState(false);
+  const [viewingProfileUser, setViewingProfileUser] = useState<PublicUser | null>(null);
   const [availableTags, setAvailableTags] = useState<string[]>([]);
   const [contactsSearch, setContactsSearch] = useState("");
   const [contactsTagFilter, setContactsTagFilter] = useState<string | null>(null);
@@ -446,6 +460,7 @@ export function App() {
   );
   const [discoverOpen, setDiscoverOpen] = useState(false);
   const [membersModalOpen, setMembersModalOpen] = useState(false);
+  const [conversationInfoOpen, setConversationInfoOpen] = useState(false);
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
   const [pendingJumpTarget, setPendingJumpTarget] = useState<{
     conversationId: string;
@@ -504,6 +519,7 @@ export function App() {
     directCallRinging?: boolean;
   } | null>(null);
   const [isCallMinimized, setIsCallMinimized] = useState(false);
+  const [activeBreakoutRoomName, setActiveBreakoutRoomName] = useState<string | null>(null);
   const [desktopCallHeaderSlot, setDesktopCallHeaderSlot] = useState<HTMLDivElement | null>(null);
   const [mobileCallHeaderSlot, setMobileCallHeaderSlot] = useState<HTMLDivElement | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -566,6 +582,7 @@ export function App() {
     exchangeAccount?.mailSettings ?? DEFAULT_EXCHANGE_MAIL_SETTINGS;
 
   const [meetingModalOpen, setMeetingModalOpen] = useState(false);
+  const [aiMeetingModalOpen, setAiMeetingModalOpen] = useState(false);
   const [meetingModalInitial, setMeetingModalInitial] = useState<MeetingSummary | null>(null);
   const [meetingModalDate, setMeetingModalDate] = useState<Date | null>(null);
   const [meetingModalDraft, setMeetingModalDraft] = useState<{
@@ -833,10 +850,12 @@ export function App() {
   }, [pinnedInView.length, pinReorderMode]);
 
   useEffect(() => {
-    document.title =
-      totalUnreadMessages > 0 ? `(${totalUnreadMessages}) LSM.Comms` : "LSM.Comms";
+    if (!activeBreakoutRoomName) {
+      document.title =
+        totalUnreadMessages > 0 ? `(${totalUnreadMessages}) LSM.Comms` : "LSM.Comms";
+    }
     getDesktopBridge()?.setUnreadCount(totalUnreadMessages);
-  }, [totalUnreadMessages]);
+  }, [activeBreakoutRoomName, totalUnreadMessages]);
 
   useEffect(() => {
     const bridge = getDesktopBridge();
@@ -851,6 +870,9 @@ export function App() {
 
   const isInCall = Boolean(activeCall);
   useEffect(() => {
+    if (!isInCall) {
+      setActiveBreakoutRoomName(null);
+    }
     setWebAutoUpdaterBusy(isInCall);
     getDesktopBridge()?.setCallActive?.(isInCall);
     return () => {
@@ -1693,6 +1715,42 @@ export function App() {
       }));
     };
 
+    const onUserProfileUpdated: ServerToClientEvents["user:profile_updated"] = (updatedUser) => {
+      if (!active || !updatedUser?.id) return;
+      setUser((prev) => (prev && prev.id === updatedUser.id ? updatedUser : prev));
+      setDirectoryUsers((prev) =>
+        prev.map((u) => (u.id === updatedUser.id ? updatedUser : u)),
+      );
+      setConversations((prev) =>
+        prev.map((c) => {
+          if (c.type === "dm" && (c.peerUser?.id === updatedUser.id || c.peerUserId === updatedUser.id)) {
+            return {
+              ...c,
+              title: updatedUser.displayName,
+              peerUser: updatedUser,
+            };
+          }
+          return c;
+        }),
+      );
+      setSelectedMembers((prev) =>
+        prev.map((m) =>
+          m.userId === updatedUser.id
+            ? {
+                ...m,
+                displayName: updatedUser.displayName,
+                fullName: updatedUser.fullName,
+                avatarUrl: updatedUser.avatarUrl,
+                jobTitle: updatedUser.jobTitle,
+                statusText: updatedUser.statusText,
+                statusEmoji: updatedUser.statusEmoji,
+              }
+            : m,
+        ),
+      );
+      setViewingProfileUser((prev) => (prev && prev.id === updatedUser.id ? updatedUser : prev));
+    };
+
     const onConversationTyping: ServerToClientEvents["conversation:typing"] = (payload) => {
       if (!active || !payload?.conversationId || payload.userId === user.id) return;
       setTypingByConv((prev) => {
@@ -1751,6 +1809,7 @@ export function App() {
         conversationId: payload.conversationId,
         conversationTitle: payload.conversationTitle,
         callerName: payload.callerName,
+        callerAvatarUrl: payload.callerAvatarUrl ?? null,
         withVideo: payload.withVideo,
         callKind: payload.callKind,
         inviteId: payload.inviteId ?? null,
@@ -1995,6 +2054,7 @@ export function App() {
     socket.on("conversation:updated", onConversationUpdated);
     (socket as Socket).on("conversation:members_updated", onConversationMembersUpdated);
     socket.on("presence:update", onPresenceUpdate);
+    socket.on("user:profile_updated", onUserProfileUpdated);
     socket.on("conversation:typing", onConversationTyping);
     socket.on("conversation:read", onConversationRead);
     socket.on("call:incoming", onCallIncoming);
@@ -2035,6 +2095,7 @@ export function App() {
       socket.off("conversation:updated", onConversationUpdated);
       (socket as Socket).off("conversation:members_updated", onConversationMembersUpdated);
       socket.off("presence:update", onPresenceUpdate);
+      socket.off("user:profile_updated", onUserProfileUpdated);
       socket.off("conversation:typing", onConversationTyping);
       socket.off("conversation:read", onConversationRead);
       socket.off("call:incoming", onCallIncoming);
@@ -2327,6 +2388,13 @@ export function App() {
     setMeetingModalDraft(null);
     setMeetingModalDate(initialDate ?? null);
     setMeetingModalOpen(true);
+  }
+
+  function handleOpenAiMeetingModal() {
+    if (token && !isExternalUser && directoryUsers.length === 0) {
+      void loadDirectoryUsers(token);
+    }
+    setAiMeetingModalOpen(true);
   }
 
   function handleOpenEditMeetingModal(meeting: MeetingSummary) {
@@ -2999,9 +3067,12 @@ export function App() {
   async function handleCreateGroupOrChannel(data: {
     title: string;
     description?: string;
+    tags?: string[];
+    avatarFile?: File | null;
     memberIds: string[];
     isBroadcast?: boolean;
     isPublic?: boolean;
+    commentsEnabled?: boolean;
   }) {
     if (!token || !newGroupOrChannelMode || modalBusy) return;
     setModalBusy(true);
@@ -3012,24 +3083,36 @@ export function App() {
           ? await api.createGroup(token, {
               title: data.title,
               description: data.description,
+              tags: data.tags,
               memberIds: data.memberIds,
             })
           : await api.createChannel(token, {
               title: data.title,
               description: data.description,
+              tags: data.tags,
               memberIds: data.memberIds,
               isBroadcast: data.isBroadcast,
               isPublic: data.isPublic,
+              commentsEnabled: data.commentsEnabled,
             });
+      let createdConv = res.conversation;
+      if (data.avatarFile) {
+        try {
+          const avRes = await api.uploadConversationAvatar(token, createdConv.id, data.avatarFile);
+          createdConv = avRes.conversation;
+        } catch {
+          // Non-fatal: conversation is created even if avatar upload fails
+        }
+      }
       setConversations((prev) => [
-        res.conversation,
-        ...prev.filter((c) => c.id !== res.conversation.id),
+        createdConv,
+        ...prev.filter((c) => c.id !== createdConv.id),
       ]);
       setActiveNav("chats");
-      if (activeFolder && !doesConversationMatchFolder(res.conversation, activeFolder)) {
+      if (activeFolder && !doesConversationMatchFolder(createdConv, activeFolder)) {
         setActiveFolderId("all");
       }
-      setSelectedConversationId(res.conversation.id);
+      setSelectedConversationId(createdConv.id);
       setNewGroupOrChannelMode(null);
     } catch (err) {
       setWorkspaceError(
@@ -3317,6 +3400,16 @@ export function App() {
     await refreshConversations(token);
   }
 
+  async function handleMuteConversationMember(
+    userId: string,
+    payload: MuteConversationMemberInput,
+  ) {
+    if (!token || !selectedConversation) return;
+    await api.muteConversationMember(token, selectedConversation.id, userId, payload);
+    await refreshMembers(token, selectedConversation.id);
+    await refreshConversations(token);
+  }
+
   async function handleRemoveMember(userId: string) {
     if (!token || !selectedConversation) return;
     await api.removeConversationMember(token, selectedConversation.id, userId);
@@ -3329,6 +3422,7 @@ export function App() {
     description?: string | null;
     isBroadcast?: boolean;
     isPublic?: boolean;
+    commentsEnabled?: boolean;
   }) {
     if (!token || !selectedConversation) return;
     const res = await api.updateConversation(token, selectedConversation.id, data);
@@ -3646,6 +3740,7 @@ export function App() {
     setAssignFoldersConv(null);
     setMobileDetailOpen(false);
     setMeetingModalOpen(false);
+    setAiMeetingModalOpen(false);
     setMeetingModalInitial(null);
     setMeetingModalDate(null);
     setMeetingModalDraft(null);
@@ -3734,6 +3829,53 @@ export function App() {
     dashboardTab,
   ]);
 
+  const usersById = useMemo(() => {
+    const map: Record<string, PublicUser> = {};
+    if (user) map[user.id] = user;
+    for (const u of directoryUsers) {
+      map[u.id] = u;
+    }
+    for (const c of conversations) {
+      if (c.peerUser && !map[c.peerUser.id]) {
+        map[c.peerUser.id] = c.peerUser;
+      }
+    }
+    return map;
+  }, [user, directoryUsers, conversations]);
+
+  const handleProfileUpdated = useCallback((updatedUser: PublicUser) => {
+    setUser((prev) => (prev && prev.id === updatedUser.id ? updatedUser : prev));
+    setDirectoryUsers((prev) => prev.map((u) => (u.id === updatedUser.id ? updatedUser : u)));
+    setConversations((prev) =>
+      prev.map((c) =>
+        c.type === "dm" && (c.peerUser?.id === updatedUser.id || c.peerUserId === updatedUser.id)
+          ? { ...c, title: updatedUser.displayName, peerUser: updatedUser }
+          : c,
+      ),
+    );
+    setViewingProfileUser((prev) => (prev && prev.id === updatedUser.id ? updatedUser : prev));
+  }, []);
+
+  const handleOpenUserProfileById = useCallback(
+    (userId: string) => {
+      if (!token) return;
+      const cached = usersById[userId] ?? null;
+      if (cached) {
+        setViewingProfileUser(cached);
+      }
+      void api
+        .getUserProfile(token, userId)
+        .then((res) => {
+          setViewingProfileUser(res.user);
+          handleProfileUpdated(res.user);
+        })
+        .catch(() => {
+          // Keep cached user if fetch fails
+        });
+    },
+    [token, usersById, handleProfileUpdated],
+  );
+
   const renderActiveMeetingRoom = (canMinimize: boolean) => {
     if (!activeCall) return null;
     return (
@@ -3779,6 +3921,7 @@ export function App() {
           onCallEndedRemotely={(reasonMessage) => {
             clearActiveCallRecovery();
             setIsCallMinimized(false);
+            setActiveBreakoutRoomName(null);
             if (reasonMessage) {
               setWorkspaceError(reasonMessage);
             }
@@ -3788,9 +3931,11 @@ export function App() {
               void refreshConversations(token);
             }
           }}
+          onBreakoutRoomChange={setActiveBreakoutRoomName}
           onLeave={() => {
             clearActiveCallRecovery();
             setIsCallMinimized(false);
+            setActiveBreakoutRoomName(null);
             setActiveCall(null);
             setRecordingsRefreshNonce((n) => n + 1);
             if (token) {
@@ -3864,6 +4009,7 @@ export function App() {
       >
         <PreJoinScreen
           isGuest={false}
+          allowMemeBackgrounds={!isExternalUser}
           meetingTitle={preJoinMeeting.title}
           meetingSlug={preJoinMeeting.inviteSlug}
           lobbyEnabled={preJoinMeeting.lobbyEnabled}
@@ -3928,6 +4074,7 @@ export function App() {
       >
         <PreJoinScreen
           isGuest={false}
+          allowMemeBackgrounds={!isExternalUser}
           meetingTitle={guestMeetingInfo.title}
           meetingSlug={guestMeetingInfo.inviteSlug}
           lobbyEnabled={guestMeetingInfo.lobbyEnabled}
@@ -4022,6 +4169,7 @@ export function App() {
       >
         <PreJoinScreen
           isGuest={true}
+          allowMemeBackgrounds={false}
           meetingTitle={guestMeetingInfo?.title ?? `Встреча ${guestSlug}`}
           meetingSlug={guestSlug}
           lobbyEnabled={guestMeetingInfo?.lobbyEnabled}
@@ -4315,8 +4463,27 @@ export function App() {
       ? selectedConversation
       : null;
 
+  const myChatMutedUntilMs = activeConversation?.myChatMutedUntil
+    ? Date.parse(activeConversation.myChatMutedUntil)
+    : NaN;
+  const isMyChatMuted = Number.isFinite(myChatMutedUntilMs) && myChatMutedUntilMs > Date.now();
+  const myChatMutedReason = isMyChatMuted
+    ? new Date(myChatMutedUntilMs).getUTCFullYear() >= 2090
+      ? "Модератор ограничил отправку сообщений в этом чате"
+      : `Модератор ограничил отправку сообщений до ${new Date(myChatMutedUntilMs).toLocaleString(
+          "ru-RU",
+          {
+            day: "2-digit",
+            month: "short",
+            hour: "2-digit",
+            minute: "2-digit",
+          },
+        )}`
+    : undefined;
+
   const canPostToConversation = activeConversation
     ? !(
+        isMyChatMuted ||
         activeConversation.myRole === "readonly" ||
         (activeConversation.type === "channel" &&
           activeConversation.isBroadcast &&
@@ -4326,11 +4493,27 @@ export function App() {
       )
     : true;
 
+  const canCommentInConversation = activeConversation
+    ? !(
+        isMyChatMuted ||
+        activeConversation.myRole === "readonly" ||
+        (activeConversation.type === "channel" && !activeConversation.commentsEnabled)
+      )
+    : true;
+
   const conversationReadOnlyReason = !canPostToConversation
-    ? activeConversation?.type === "channel" && activeConversation.isBroadcast
-      ? "В этом канале публиковать сообщения могут только администраторы"
-      : "У вас права только на чтение в этом чате"
+    ? isMyChatMuted
+      ? myChatMutedReason
+      : activeConversation?.type === "channel" && activeConversation.isBroadcast
+        ? "В этом канале публиковать сообщения могут только администраторы"
+        : "У вас права только на чтение в этом чате"
     : undefined;
+
+  const commentReadOnlyReason = isMyChatMuted
+    ? myChatMutedReason
+    : activeConversation?.myRole === "readonly"
+      ? "У вас права только на чтение в этом чате"
+      : undefined;
 
   const conversationSubtitle = activeConversation
     ? activeConversation.type === "dm"
@@ -4351,12 +4534,35 @@ export function App() {
         user.role === "admin")
     : false;
 
+  const canModerateConversation = activeConversation
+    ? !isExternalUser &&
+      (activeConversation.myRole === "owner" ||
+        activeConversation.myRole === "admin" ||
+        activeConversation.myRole === "moderator" ||
+        user.role === "admin")
+    : false;
+
+  const selectedMeetingCanModerate = Boolean(
+    selectedMeeting &&
+      (selectedMeeting.canModerate ||
+        selectedMeeting.isOrganizer ||
+        selectedMeeting.isModerator ||
+        user.role === "admin" ||
+        selectedMeeting.participants.some(
+          (p) => p.userId === user.id && (p.role === "organizer" || p.role === "moderator"),
+        )),
+  );
+
   const activePeerUserId =
     activeConversation?.type === "dm"
       ? (activeConversation.peerUser?.id ?? activeConversation.peerUserId ?? null)
       : null;
   const activePeerPresence = activePeerUserId ? (userPresences[activePeerUserId] ?? null) : null;
   const activeConversationMuted = isConversationMuted(activeConversation);
+
+  const activePeerUser = activePeerUserId
+    ? (usersById[activePeerUserId] ?? activeConversation?.peerUser ?? null)
+    : null;
 
   const conversationHeaderActions = activeConversation ? (
     <div className="flex items-center gap-1">
@@ -4691,11 +4897,12 @@ export function App() {
                 aria-label="Профиль"
                 className="relative flex h-8 w-8 items-center justify-center rounded-lg hover:bg-white/[0.06] transition"
               >
-                <div
-                  className={`flex h-7 w-7 items-center justify-center rounded-full bg-gradient-to-br text-[11px] font-semibold text-white ${getAvatarGradient(user.displayName)}`}
-                >
-                  {getInitials(user.displayName)}
-                </div>
+                <UserAvatar
+                  displayName={user.displayName}
+                  avatarUrl={user.avatarUrl}
+                  size="sm"
+                  testId="mobile-self-avatar"
+                />
                 <span
                   data-testid="self-socket-status-dot"
                   className={`absolute bottom-0.5 right-0.5 h-2 w-2 rounded-full ring-2 ring-[var(--lsm-surface)] ${
@@ -4704,11 +4911,48 @@ export function App() {
                 />
               </button>
               {railProfileOpen && (
-                <div className="animate-lsm-popover absolute right-0 top-full z-50 mt-1.5 w-56 rounded-xl border border-white/[0.1] bg-[var(--lsm-surface)] p-1.5 text-xs shadow-xl">
+                <div className="animate-lsm-popover absolute right-0 top-full z-50 mt-1.5 w-60 rounded-xl border border-white/[0.1] bg-[var(--lsm-surface)] p-1.5 text-xs shadow-xl">
                   <div className="border-b border-white/[0.07] px-2.5 py-2">
-                    <div className="truncate font-semibold text-white">{user.displayName}</div>
+                    <div className="flex items-center gap-1.5">
+                      <span className="truncate font-semibold text-white">{user.displayName}</span>
+                      <StatusEmojiBadge
+                        emoji={user.statusEmoji}
+                        statusText={user.statusText}
+                        className="text-sm"
+                        testId="mobile-profile-status-emoji"
+                      />
+                    </div>
+                    {user.statusText && (
+                      <div className="mt-0.5 truncate text-[11px] text-sky-300/90">
+                        {user.statusText}
+                      </div>
+                    )}
                     <div className="truncate text-[11px] text-slate-400">{user.email}</div>
                   </div>
+                  <button
+                    type="button"
+                    data-testid="open-profile-settings-btn"
+                    onClick={() => {
+                      setRailProfileOpen(false);
+                      setProfileSettingsOpen(true);
+                    }}
+                    className="mt-1 flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-slate-200 hover:bg-white/[0.06] transition"
+                  >
+                    <Pencil className="h-3.5 w-3.5 text-slate-400" />
+                    <span>Настройки профиля</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="open-own-profile-btn"
+                    onClick={() => {
+                      setRailProfileOpen(false);
+                      setViewingProfileUser(user);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-slate-200 hover:bg-white/[0.06] transition"
+                  >
+                    <BookUser className="h-3.5 w-3.5 text-slate-400" />
+                    <span>Мой профиль</span>
+                  </button>
                   <button
                     type="button"
                     data-testid="toggle-theme-btn"
@@ -4951,6 +5195,7 @@ export function App() {
               <div className="relative mt-1" data-ui-popover-root>
                 <button
                   type="button"
+                  data-testid="rail-profile-btn"
                   onClick={() => {
                     setRailNotificationsOpen(false);
                     setRailProfileOpen((v) => !v);
@@ -4959,11 +5204,12 @@ export function App() {
                   aria-label="Профиль пользователя"
                   className="relative flex h-9 w-9 items-center justify-center rounded-lg hover:bg-white/[0.06] transition"
                 >
-                  <div
-                    className={`flex h-7 w-7 items-center justify-center rounded-full bg-gradient-to-br text-[11px] font-semibold text-white ${getAvatarGradient(user.displayName)}`}
-                  >
-                    {getInitials(user.displayName)}
-                  </div>
+                  <UserAvatar
+                    displayName={user.displayName}
+                    avatarUrl={user.avatarUrl}
+                    size="sm"
+                    testId="rail-self-avatar"
+                  />
                   <span
                     data-testid="self-socket-status-dot"
                     title={socketConnected ? "Соединение активно" : "Переподключение..."}
@@ -4973,12 +5219,20 @@ export function App() {
                   />
                 </button>
                 {railProfileOpen && (
-                  <div className="animate-lsm-popover absolute bottom-0 left-full z-50 ml-2 w-60 rounded-xl border border-white/[0.1] bg-[var(--lsm-surface)] p-1.5 text-xs shadow-2xl">
+                  <div className="animate-lsm-popover absolute bottom-0 left-full z-50 ml-2 w-64 rounded-xl border border-white/[0.1] bg-[var(--lsm-surface)] p-1.5 text-xs shadow-2xl">
                     <div className="border-b border-white/[0.07] px-2.5 py-2">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="truncate font-semibold text-white">
-                          {user.displayName}
-                        </span>
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <span className="truncate font-semibold text-white">
+                            {user.displayName}
+                          </span>
+                          <StatusEmojiBadge
+                            emoji={user.statusEmoji}
+                            statusText={user.statusText}
+                            className="text-sm"
+                            testId="rail-profile-status-emoji"
+                          />
+                        </div>
                         {user.role === "admin" && (
                           <span className="rounded bg-white/[0.07] px-1.5 py-0.5 text-[10px] font-medium text-slate-300">
                             Админ
@@ -4990,14 +5244,48 @@ export function App() {
                           </span>
                         )}
                       </div>
+                      {user.statusText && (
+                        <div className="mt-0.5 truncate text-[11px] text-sky-300/90">
+                          {user.statusText}
+                        </div>
+                      )}
+                      {user.jobTitle && (
+                        <div className="mt-0.5 truncate text-[11px] text-slate-300/80">
+                          {user.jobTitle}
+                        </div>
+                      )}
                       <div className="mt-0.5 truncate text-[11px] text-slate-400">
                         {user.email}
                       </div>
                     </div>
                     <button
                       type="button"
+                      data-testid="open-profile-settings-btn"
+                      onClick={() => {
+                        setRailProfileOpen(false);
+                        setProfileSettingsOpen(true);
+                      }}
+                      className="mt-1 flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-slate-200 hover:bg-white/[0.06] transition"
+                    >
+                      <Pencil className="h-3.5 w-3.5 text-slate-400" />
+                      <span>Настройки профиля</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="open-own-profile-btn"
+                      onClick={() => {
+                        setRailProfileOpen(false);
+                        setViewingProfileUser(user);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-slate-200 hover:bg-white/[0.06] transition"
+                    >
+                      <BookUser className="h-3.5 w-3.5 text-slate-400" />
+                      <span>Мой профиль</span>
+                    </button>
+                    <button
+                      type="button"
                       onClick={logout}
-                      className="mt-1 flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-rose-400 hover:bg-rose-500/10 transition"
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-rose-400 hover:bg-rose-500/10 transition"
                     >
                       <LogOut className="h-3.5 w-3.5" />
                       <span>Выйти из аккаунта</span>
@@ -5395,21 +5683,41 @@ export function App() {
                             }`}
                           >
                             <div className="relative shrink-0">
-                              <div
-                                className={`flex h-11 w-11 items-center justify-center rounded-full bg-gradient-to-br text-sm font-semibold text-white shadow-sm ${getAvatarGradient(c.title)}`}
-                              >
-                                {c.type === "channel" ? (
-                                  c.isBroadcast ? (
-                                    <Megaphone className="h-5 w-5" />
+                              {c.type === "dm" && c.peerUser ? (
+                                <UserAvatar
+                                  displayName={c.peerUser.displayName || c.title}
+                                  avatarUrl={
+                                    (peerId ? usersById[peerId]?.avatarUrl : undefined) ??
+                                    c.peerUser.avatarUrl
+                                  }
+                                  size="lg"
+                                  className="h-11 w-11 shadow-sm"
+                                  testId={`conv-avatar-${c.id}`}
+                                />
+                              ) : c.avatarUrl ? (
+                                <img
+                                  src={c.avatarUrl}
+                                  alt={c.title}
+                                  data-testid={`conv-avatar-${c.id}`}
+                                  className="h-11 w-11 rounded-full object-cover shadow-sm ring-1 ring-white/10"
+                                />
+                              ) : (
+                                <div
+                                  className={`flex h-11 w-11 items-center justify-center rounded-full bg-gradient-to-br text-sm font-semibold text-white shadow-sm ${getAvatarGradient(c.title)}`}
+                                >
+                                  {c.type === "channel" ? (
+                                    c.isBroadcast ? (
+                                      <Megaphone className="h-5 w-5" />
+                                    ) : (
+                                      <Hash className="h-5 w-5" />
+                                    )
+                                  ) : c.type === "group" ? (
+                                    <Users className="h-5 w-5" />
                                   ) : (
-                                    <Hash className="h-5 w-5" />
-                                  )
-                                ) : c.type === "group" ? (
-                                  <Users className="h-5 w-5" />
-                                ) : (
-                                  getInitials(c.title)
-                                )}
-                              </div>
+                                    getInitials(c.title)
+                                  )}
+                                </div>
+                              )}
                               {peerPresence &&
                                 (peerPresence.status === "online" ||
                                   peerPresence.status === "in_call") && (
@@ -5428,6 +5736,22 @@ export function App() {
                               <div className="flex items-center justify-between gap-2">
                                 <div className="flex min-w-0 items-center gap-1">
                                   <span className="truncate text-sm font-semibold">{c.title}</span>
+                                  {c.type === "dm" &&
+                                    ((peerId ? usersById[peerId]?.statusEmoji : null) ??
+                                      c.peerUser?.statusEmoji) && (
+                                      <StatusEmojiBadge
+                                        emoji={
+                                          (peerId ? usersById[peerId]?.statusEmoji : null) ??
+                                          c.peerUser?.statusEmoji
+                                        }
+                                        statusText={
+                                          (peerId ? usersById[peerId]?.statusText : null) ??
+                                          c.peerUser?.statusText
+                                        }
+                                        className="text-sm"
+                                        testId={`conv-status-emoji-${c.id}`}
+                                      />
+                                    )}
                                   {muted && (
                                     <BellOff
                                       data-testid={`conv-muted-icon-${c.id}`}
@@ -5950,28 +6274,40 @@ export function App() {
           {/* Содержимое вкладки ВСТРЕЧИ (только для сотрудников) */}
           {effectiveNav === "meetings" && !isExternalUser && (
             <>
-              <div className="grid grid-cols-2 gap-1.5 border-b border-white/[0.07] px-3 pb-3">
-                <button
-                  type="button"
-                  data-testid="instant-meeting-btn"
-                  disabled={startingInstantMeeting}
-                  onClick={() => void handleStartInstantMeeting()}
-                  className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg bg-[var(--lsm-accent)] px-2.5 text-xs font-medium text-white hover:bg-[var(--lsm-accent-hover)] disabled:opacity-50 transition cursor-pointer"
-                >
-                  <Video className="h-3.5 w-3.5 shrink-0" />
-                  <span className="truncate">
-                    {startingInstantMeeting ? "Запуск..." : "Начать"}
-                  </span>
-                </button>
+              <div className="space-y-1.5 border-b border-white/[0.07] px-3 pb-3">
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="instant-meeting-btn"
+                    disabled={startingInstantMeeting}
+                    onClick={() => void handleStartInstantMeeting()}
+                    className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg bg-[var(--lsm-accent)] px-2.5 text-xs font-medium text-white hover:bg-[var(--lsm-accent-hover)] disabled:opacity-50 transition cursor-pointer"
+                  >
+                    <Video className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">
+                      {startingInstantMeeting ? "Запуск..." : "Начать"}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="open-schedule-meeting-modal-btn"
+                    onClick={() => handleOpenCreateMeetingModal()}
+                    className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-white/[0.09] bg-[var(--lsm-surface-elevated)] px-2.5 text-xs font-medium text-slate-200 hover:bg-[var(--lsm-surface-hover)] transition cursor-pointer"
+                  >
+                    <CalendarClock className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                    <span className="truncate">Запланировать</span>
+                  </button>
+                </div>
 
                 <button
                   type="button"
-                  data-testid="open-schedule-meeting-modal-btn"
-                  onClick={() => handleOpenCreateMeetingModal()}
-                  className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-white/[0.09] bg-[var(--lsm-surface-elevated)] px-2.5 text-xs font-medium text-slate-200 hover:bg-[var(--lsm-surface-hover)] transition cursor-pointer"
+                  data-testid="meetings-ai-create-btn"
+                  onClick={handleOpenAiMeetingModal}
+                  className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-[var(--lsm-border-strong)] bg-[var(--lsm-surface-elevated)] px-2.5 text-xs font-medium text-[var(--lsm-text)] hover:bg-[var(--lsm-surface-hover)] transition cursor-pointer"
                 >
-                  <CalendarClock className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                  <span className="truncate">Запланировать</span>
+                  <Sparkles className="h-3.5 w-3.5 shrink-0 text-[var(--lsm-accent)]" />
+                  <span className="truncate">Создать встречу с ИИ</span>
                 </button>
               </div>
 
@@ -6125,6 +6461,7 @@ export function App() {
                 reschedulingMeetingId={reschedulingMeetingId}
                 syncingMeetingId={syncingMeetingId}
                 onCreateMeetingAt={handleOpenCreateMeetingModal}
+                onOpenAiMeetingModal={handleOpenAiMeetingModal}
                 onCreateMeetingFromAssistant={({
                   startDate,
                   durationMinutes,
@@ -6270,6 +6607,8 @@ export function App() {
                       ? handleComposeToEmail
                       : undefined
                   }
+                  onOpenUserProfile={(u) => handleOpenUserProfileById(u.id)}
+                  onEditOwnProfile={() => setProfileSettingsOpen(true)}
                   onUpdateUserTags={user.role === "admin" ? handleUpdateContactTags : undefined}
                   onResetUserPassword={user.role === "admin" ? handleResetUserPassword : undefined}
                 />
@@ -6646,10 +6985,14 @@ export function App() {
                         conversationId={selectedMeeting.conversationId}
                         token={token}
                         title={`Чат: ${selectedMeeting.title}`}
+                        conversationType="meeting"
                         hideHeader
                         isEmployee={true}
                         currentUserId={user.id}
                         currentUserName={user.displayName}
+                        canModerate={selectedMeetingCanModerate}
+                        usersById={usersById}
+                        onOpenUserProfile={handleOpenUserProfileById}
                       />
                     )}
                   </div>
@@ -6686,17 +7029,25 @@ export function App() {
                   subtitle={conversationSubtitle}
                   conversationType={activeConversation.type}
                   isBroadcast={activeConversation.isBroadcast}
+                  commentsEnabled={Boolean(activeConversation.commentsEnabled)}
                   isEmployee={!isExternalUser}
                   currentUserId={user.id}
                   currentUserName={user.displayName}
                   currentUserRole={user.role}
                   canPost={canPostToConversation}
-                  canModerate={canManageConversationMembers}
+                  canComment={canCommentInConversation}
+                  canModerate={canModerateConversation}
                   readOnlyReason={conversationReadOnlyReason}
+                  commentReadOnlyReason={commentReadOnlyReason}
                   members={selectedMembers}
                   conversations={messengerConversations}
                   peerPresence={activePeerPresence}
                   peerLastReadAt={activeConversation.peerLastReadAt ?? null}
+                  peerUser={activePeerUser}
+                  usersById={usersById}
+                  onOpenUserProfile={handleOpenUserProfileById}
+                  conversationAvatarUrl={activeConversation.avatarUrl}
+                  onOpenConversationInfo={() => setConversationInfoOpen(true)}
                   initialJumpMessageId={
                     pendingJumpTarget?.conversationId === activeConversation.id
                       ? pendingJumpTarget.messageId
@@ -6829,6 +7180,35 @@ export function App() {
         }}
       />
 
+      {/* Настройки профиля пользователя */}
+      <ProfileSettingsModal
+        open={profileSettingsOpen}
+        token={token}
+        user={user}
+        onClose={() => setProfileSettingsOpen(false)}
+        onUpdated={handleProfileUpdated}
+      />
+
+      {/* Карточка профиля пользователя */}
+      <UserProfileModal
+        user={viewingProfileUser}
+        currentUserId={user.id}
+        presence={viewingProfileUser ? (userPresences[viewingProfileUser.id] ?? null) : null}
+        onClose={() => setViewingProfileUser(null)}
+        onStartDm={
+          !isExternalUser ? (uid) => void handleStartDmFromContact(uid) : undefined
+        }
+        onStartCall={
+          !isExternalUser ? (uid) => void handleStartCallFromContact(uid) : undefined
+        }
+        onSendEmail={
+          !isExternalUser && exchangeAccount && exchangeAccount.status !== "disconnected"
+            ? handleComposeToEmail
+            : undefined
+        }
+        onEditOwnProfile={() => setProfileSettingsOpen(true)}
+      />
+
       {/* Входящий звонок (модальное окно с рингтоном) */}
       <IncomingCallModal
         call={incomingCall}
@@ -6931,10 +7311,51 @@ export function App() {
                 exchangeConnected={exchangeAccount?.status === "connected"}
                 defaultSyncToExchange={exchangeAccount?.pushMeetingsEnabled ?? true}
                 busy={meetingModalBusy}
+                onOpenAiModal={() => {
+                  setMeetingModalOpen(false);
+                  setMeetingModalInitial(null);
+                  setMeetingModalDate(null);
+                  setMeetingModalDraft(null);
+                  handleOpenAiMeetingModal();
+                }}
                 onSubmit={handleSubmitMeetingModal}
               />
             </Suspense>
           )}
+
+          <AiMeetingModal
+            open={aiMeetingModalOpen}
+            onClose={() => setAiMeetingModalOpen(false)}
+            token={token}
+            users={directoryUsers}
+            currentUserId={user.id}
+            exchangeConnected={exchangeAccount?.status === "connected"}
+            defaultSyncToExchange={exchangeAccount?.pushMeetingsEnabled ?? true}
+            busy={meetingModalBusy}
+            onCreateMeeting={async (payload) => {
+              await handleSubmitMeetingModal(payload);
+              pushToast({
+                tone: "success",
+                title: "Встреча создана",
+                message: `«${payload.title}» добавлена в календарь`,
+                durationMs: 4500,
+              });
+            }}
+            onOpenFullForm={(draft) => {
+              setMeetingModalInitial(null);
+              setMeetingModalDate(draft.startDate);
+              setMeetingModalDraft({
+                title: draft.title,
+                description: draft.description,
+                durationMinutes: draft.durationMinutes,
+                participantIds: draft.participantIds,
+                externalAttendeeEmails: draft.externalAttendeeEmails,
+                recurrence: draft.recurrence,
+                allowExternalGuests: draft.allowExternalGuests,
+              });
+              setMeetingModalOpen(true);
+            }}
+          />
 
           <ExchangeSettingsModal
             open={exchangeModalOpen}
@@ -6971,6 +7392,23 @@ export function App() {
         </>
       )}
 
+      {activeConversation && (activeConversation.type === "group" || activeConversation.type === "channel") && (
+        <ConversationInfoModal
+          open={conversationInfoOpen}
+          token={token}
+          conversation={activeConversation}
+          canManage={canManageConversationMembers}
+          onClose={() => setConversationInfoOpen(false)}
+          onUpdated={(updatedConv) => {
+            setConversations((prev) =>
+              prev.map((c) => (c.id === updatedConv.id ? updatedConv : c)),
+            );
+          }}
+          onOpenMembers={() => setMembersModalOpen(true)}
+          onLeaveConversation={handleLeaveConversation}
+        />
+      )}
+
       {activeConversation && (
         <MembersModal
           open={membersModalOpen}
@@ -6981,12 +7419,15 @@ export function App() {
           description={activeConversation.description}
           isBroadcast={activeConversation.isBroadcast}
           isPublic={activeConversation.isPublic}
+          commentsEnabled={Boolean(activeConversation.commentsEnabled)}
           currentUserId={user.id}
           members={selectedMembers}
           canManage={canManageConversationMembers}
+          canModerate={canModerateConversation}
           availableUsers={directoryUsers}
           onAddMembers={handleAddMembers}
           onChangeRole={handleChangeMemberRole}
+          onMuteMember={handleMuteConversationMember}
           onRemoveMember={handleRemoveMember}
           onUpdateConversation={handleUpdateConversation}
           onLeaveConversation={handleLeaveConversation}
@@ -7060,6 +7501,9 @@ export function App() {
         }
         scheduleMeeting={
           isExternalUser ? undefined : () => handleOpenCreateMeetingModal()
+        }
+        aiScheduleMeeting={
+          isExternalUser ? undefined : () => handleOpenAiMeetingModal()
         }
         toggleTheme={toggleTheme}
         switchTab={(tab) => handleSelectNavSection(tab)}

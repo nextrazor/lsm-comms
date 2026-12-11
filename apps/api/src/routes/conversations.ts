@@ -12,11 +12,13 @@ import {
   isNull,
   lt,
   ne,
+  notInArray,
   or,
   sql,
 } from "drizzle-orm";
 import { z } from "zod";
 import {
+  cleanMessagesSchema,
   createPollSchema,
   createScheduledMessageSchema,
   editMessageSchema,
@@ -38,8 +40,9 @@ import {
   type ReplyPreviewDTO,
   type ScheduledMessageDTO,
   type SpeakerPrivilegeTier,
+  type ThreadCommentAuthorDTO,
 } from "@lsm/shared";
-import { db } from "../db/index.js";
+import { db, pool } from "../db/index.js";
 import {
   aiAgents,
   aiAgentSessions,
@@ -59,6 +62,7 @@ import {
 import { env } from "../env.js";
 import { getSocketServer } from "../realtime/socket.js";
 import { enqueueAndDispatchAgentWebhook } from "../services/ai-connector.js";
+import { recordAuditLog } from "../services/audit.js";
 import {
   extractBearerToken,
   signConnectorToken,
@@ -381,6 +385,293 @@ async function buildPollsMap(
   return map;
 }
 
+interface ThreadSummaryData {
+  commentCount: number;
+  lastCommentAt: string | null;
+  recentCommentAuthors: ThreadCommentAuthorDTO[];
+}
+
+/**
+ * Batch-aggregates comment counts, last comment timestamps, and up to 3 most recent distinct authors
+ * for a list of root post IDs.
+ */
+async function buildThreadSummariesMap(rootIds: string[]): Promise<Map<string, ThreadSummaryData>> {
+  const uniqueIds = Array.from(new Set(rootIds));
+  if (uniqueIds.length === 0) {
+    return new Map();
+  }
+
+  const [aggRows, authorRes] = await Promise.all([
+    db
+      .select({
+        threadRootId: messages.threadRootId,
+        commentCount: sql<number>`count(*)::int`,
+        lastCommentAt: sql<Date | string>`max(${messages.createdAt})`,
+      })
+      .from(messages)
+      .where(and(inArray(messages.threadRootId, uniqueIds), isNull(messages.deletedAt)))
+      .groupBy(messages.threadRootId),
+    pool.query<{
+      threadRootId: string;
+      senderId: string | null;
+      senderName: string;
+      senderAvatarUrl: string | null;
+    }>(
+      `WITH author_latest AS (
+         SELECT DISTINCT ON (m.thread_root_id, COALESCE(m.sender_id::text, 'name:' || m.sender_name))
+           m.thread_root_id AS "threadRootId",
+           m.sender_id AS "senderId",
+           m.sender_name AS "senderName",
+           m.created_at AS "createdAt"
+         FROM messages m
+         WHERE m.thread_root_id = ANY($1::uuid[])
+           AND m.deleted_at IS NULL
+         ORDER BY
+           m.thread_root_id,
+           COALESCE(m.sender_id::text, 'name:' || m.sender_name),
+           m.created_at DESC,
+           m.id DESC
+       ),
+       ranked AS (
+         SELECT
+           "threadRootId",
+           "senderId",
+           "senderName",
+           "createdAt",
+           ROW_NUMBER() OVER (PARTITION BY "threadRootId" ORDER BY "createdAt" DESC) AS rn
+         FROM author_latest
+       )
+       SELECT r."threadRootId", r."senderId", r."senderName", u.avatar_url AS "senderAvatarUrl"
+       FROM ranked r
+       LEFT JOIN users u ON u.id = r."senderId"
+       WHERE r.rn <= 3
+       ORDER BY r."threadRootId", r."createdAt" DESC`,
+      [uniqueIds],
+    ),
+  ]);
+
+  const authorsByRoot = new Map<string, ThreadCommentAuthorDTO[]>();
+  for (const row of authorRes.rows) {
+    const list = authorsByRoot.get(row.threadRootId) ?? [];
+    list.push({
+      senderId: row.senderId,
+      senderName: row.senderName,
+      senderAvatarUrl: row.senderAvatarUrl ?? null,
+    });
+    authorsByRoot.set(row.threadRootId, list);
+  }
+
+  const map = new Map<string, ThreadSummaryData>();
+  for (const row of aggRows) {
+    if (!row.threadRootId) continue;
+    const lastCommentAt =
+      row.lastCommentAt instanceof Date
+        ? row.lastCommentAt.toISOString()
+        : row.lastCommentAt
+          ? new Date(row.lastCommentAt).toISOString()
+          : null;
+    map.set(row.threadRootId, {
+      commentCount: Number(row.commentCount ?? 0),
+      lastCommentAt,
+      recentCommentAuthors: authorsByRoot.get(row.threadRootId) ?? [],
+    });
+  }
+
+  return map;
+}
+
+/**
+ * Recomputes thread summary metadata for a root post and broadcasts `thread:updated` to the conversation.
+ */
+export async function emitThreadSummaryUpdate(
+  conversationId: string,
+  rootMessageId: string,
+): Promise<void> {
+  const io = getSocketServer();
+  if (!io) return;
+
+  const summaryMap = await buildThreadSummariesMap([rootMessageId]);
+  const summary = summaryMap.get(rootMessageId);
+  io.to(`conversation:${conversationId}`).emit("thread:updated", {
+    conversationId,
+    rootMessageId,
+    commentCount: summary?.commentCount ?? 0,
+    lastCommentAt: summary?.lastCommentAt ?? null,
+    recentCommentAuthors: summary?.recentCommentAuthors ?? [],
+  });
+}
+
+/**
+ * Validates optional threadRootId and replyToId references for a new message or attachment commit.
+ */
+export async function validateMessageParentReferences(params: {
+  conversationId: string;
+  threadRootId?: string | null;
+  replyToId?: string | null;
+}): Promise<
+  | { ok: true; threadRootId: string | null; replyToId: string | null }
+  | { ok: false; status: 400 | 404; error: string }
+> {
+  const rawThreadRootId = params.threadRootId?.trim() || null;
+  if (rawThreadRootId) {
+    if (!uuidSchema.safeParse(rawThreadRootId).success) {
+      return { ok: false, status: 400, error: "Некорректный threadRootId" };
+    }
+    const [rootPost] = await db
+      .select({ id: messages.id })
+      .from(messages)
+      .where(
+        and(
+          eq(messages.id, rawThreadRootId),
+          eq(messages.conversationId, params.conversationId),
+          isNull(messages.threadRootId),
+          isNull(messages.deletedAt),
+          notInArray(messages.type, ["system", "call_log"]),
+        ),
+      )
+      .limit(1);
+
+    if (!rootPost) {
+      return { ok: false, status: 404, error: "Пост для обсуждения не найден или удалён" };
+    }
+  }
+
+  let validReplyToId: string | null = null;
+  const rawReplyToId = params.replyToId?.trim() || null;
+  if (rawReplyToId && uuidSchema.safeParse(rawReplyToId).success) {
+    const [parent] = await db
+      .select({ id: messages.id })
+      .from(messages)
+      .where(
+        and(
+          eq(messages.id, rawReplyToId),
+          eq(messages.conversationId, params.conversationId),
+          rawThreadRootId
+            ? or(eq(messages.id, rawThreadRootId), eq(messages.threadRootId, rawThreadRootId))!
+            : isNull(messages.threadRootId),
+        ),
+      )
+      .limit(1);
+    if (parent) {
+      validReplyToId = parent.id;
+    }
+  }
+
+  return {
+    ok: true,
+    threadRootId: rawThreadRootId,
+    replyToId: validReplyToId,
+  };
+}
+
+/**
+ * Soft-deletes messages in a transaction, removes personal pins and attachment records,
+ * and cleans up unreferenced S3 objects.
+ */
+async function softDeleteMessages(params: {
+  conversationId: string;
+  messageIds: string[];
+  deletedById: string;
+}): Promise<{
+  deletedIds: string[];
+  affectedThreadRootIds: string[];
+  deletedAt: Date;
+}> {
+  const uniqueIds = Array.from(new Set(params.messageIds));
+  const now = new Date();
+  if (uniqueIds.length === 0) {
+    return { deletedIds: [], affectedThreadRootIds: [], deletedAt: now };
+  }
+
+  const txResult = await db.transaction(async (tx) => {
+    const updatedRows = await tx
+      .update(messages)
+      .set({
+        content: "",
+        deletedAt: now,
+        deletedById: params.deletedById,
+        pinnedAt: null,
+        linkPreviews: [],
+      })
+      .where(
+        and(
+          eq(messages.conversationId, params.conversationId),
+          inArray(messages.id, uniqueIds),
+          isNull(messages.deletedAt),
+        ),
+      )
+      .returning({ id: messages.id, threadRootId: messages.threadRootId });
+
+    if (updatedRows.length === 0) {
+      return {
+        deletedIds: [] as string[],
+        affectedThreadRootIds: [] as string[],
+        attRows: [] as Array<{ id: string; s3Key: string }>,
+      };
+    }
+
+    const deletedIds = updatedRows.map((row) => row.id);
+    const affectedThreadRootIds = Array.from(
+      new Set(
+        updatedRows
+          .map((row) => row.threadRootId)
+          .filter((id): id is string => Boolean(id)),
+      ),
+    );
+
+    const attRows = await tx
+      .select({ id: attachments.id, s3Key: attachments.s3Key })
+      .from(attachments)
+      .where(
+        and(
+          eq(attachments.conversationId, params.conversationId),
+          inArray(attachments.messageId, deletedIds),
+        ),
+      );
+
+    await tx
+      .delete(personalMessagePins)
+      .where(
+        and(
+          eq(personalMessagePins.conversationId, params.conversationId),
+          inArray(personalMessagePins.messageId, deletedIds),
+        ),
+      );
+
+    if (attRows.length > 0) {
+      await tx
+        .delete(attachments)
+        .where(
+          and(
+            eq(attachments.conversationId, params.conversationId),
+            inArray(attachments.messageId, deletedIds),
+          ),
+        );
+    }
+
+    return { deletedIds, affectedThreadRootIds, attRows };
+  });
+
+  const uniqueS3Keys = Array.from(new Set(txResult.attRows.map((a) => a.s3Key)));
+  if (uniqueS3Keys.length > 0) {
+    const remainingRows = await db
+      .select({ s3Key: attachments.s3Key })
+      .from(attachments)
+      .where(inArray(attachments.s3Key, uniqueS3Keys));
+    const referencedSet = new Set(remainingRows.map((r) => r.s3Key));
+    const unreferencedKeys = uniqueS3Keys.filter((k) => !referencedSet.has(k));
+    if (unreferencedKeys.length > 0) {
+      await Promise.allSettled(unreferencedKeys.map((s3Key) => deleteObjectFromS3(s3Key)));
+    }
+  }
+
+  return {
+    deletedIds: txResult.deletedIds,
+    affectedThreadRootIds: txResult.affectedThreadRootIds,
+    deletedAt: now,
+  };
+}
+
 export async function hydrateMessages(
   rows: Array<typeof messages.$inferSelect>,
   currentUserId: string | null,
@@ -391,6 +682,12 @@ export async function hydrateMessages(
   }
 
   const msgIds = rows.map((row) => row.id);
+  const rootIds = Array.from(
+    new Set(rows.filter((row) => row.threadRootId === null).map((row) => row.id)),
+  );
+  const senderIds = Array.from(
+    new Set(rows.map((row) => row.senderId).filter((id): id is string => Boolean(id))),
+  );
   const replyIds = Array.from(
     new Set(rows.map((row) => row.replyToId).filter((id): id is string => Boolean(id))),
   );
@@ -402,7 +699,15 @@ export async function hydrateMessages(
     ),
   );
 
-  const [attachmentRows, reactionRows, parentRows, personalPinRows, pollsById] = await Promise.all([
+  const [
+    attachmentRows,
+    reactionRows,
+    parentRows,
+    personalPinRows,
+    pollsById,
+    senderProfileRows,
+    threadSummaries,
+  ] = await Promise.all([
     db
       .select()
       .from(attachments)
@@ -446,7 +751,21 @@ export async function hydrateMessages(
           )
       : Promise.resolve([]),
     buildPollsMap(pollIds, currentUserId),
+    senderIds.length > 0
+      ? db
+          .select({
+            id: users.id,
+            avatarUrl: users.avatarUrl,
+            statusEmoji: users.statusEmoji,
+            statusText: users.statusText,
+          })
+          .from(users)
+          .where(inArray(users.id, senderIds))
+      : Promise.resolve([]),
+    rootIds.length > 0 ? buildThreadSummariesMap(rootIds) : Promise.resolve(new Map()),
   ]);
+
+  const senderProfileById = new Map(senderProfileRows.map((u) => [u.id, u]));
 
   const personalPinsByMessage = new Map<string, string>();
   for (const pin of personalPinRows) {
@@ -503,15 +822,28 @@ export async function hydrateMessages(
           }
         : null;
 
+    const senderProfile = row.senderId ? senderProfileById.get(row.senderId) : undefined;
+    const threadSummary = row.threadRootId === null ? threadSummaries.get(row.id) : undefined;
     return {
       id: row.id,
       conversationId: row.conversationId,
       senderId: row.senderId,
       senderName: row.senderName,
       senderRole: row.senderRole,
+      senderAvatarUrl: senderProfile?.avatarUrl ?? null,
+      senderStatusEmoji: senderProfile?.statusEmoji ?? null,
+      senderStatusText: senderProfile?.statusText ?? null,
       type: row.type,
       content: isDeleted ? "" : row.content,
       replyToId: row.replyToId,
+      threadRootId: row.threadRootId ?? null,
+      ...(row.threadRootId === null
+        ? {
+            commentCount: threadSummary?.commentCount ?? 0,
+            lastCommentAt: threadSummary?.lastCommentAt ?? null,
+            recentCommentAuthors: threadSummary?.recentCommentAuthors ?? [],
+          }
+        : {}),
       pinnedAt: row.pinnedAt?.toISOString() ?? null,
       personalPinnedAt: personalPinsByMessage.get(row.id) ?? null,
       createdAt: row.createdAt.toISOString(),
@@ -570,6 +902,7 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
       before?: string;
       after?: string;
       limit?: string;
+      threadRootId?: string;
     };
   }>(
     "/api/v1/conversations/:id/messages",
@@ -587,6 +920,7 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
 
       const pinnedOnly = request.query.pinnedOnly === "true";
       const q = request.query.q?.trim();
+      const threadRootIdRaw = request.query.threadRootId?.trim() || null;
       const currentUserId = auth.kind === "user" ? auth.sub : null;
       const conditions = [eq(messages.conversationId, request.params.id)];
 
@@ -600,6 +934,35 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
           hideAiSummary = true;
           conditions.push(ne(messages.type, "ai_summary"));
         }
+      }
+
+      let hydratedRootMessage: ChatMessageDTO | null = null;
+      if (threadRootIdRaw) {
+        if (!uuidSchema.safeParse(threadRootIdRaw).success) {
+          return reply.code(400).send({ error: "Некорректный threadRootId" });
+        }
+        const [rootRow] = await db
+          .select()
+          .from(messages)
+          .where(
+            and(
+              eq(messages.id, threadRootIdRaw),
+              eq(messages.conversationId, request.params.id),
+              isNull(messages.threadRootId),
+              ...(hideAiSummary ? [ne(messages.type, "ai_summary")] : []),
+            ),
+          )
+          .limit(1);
+
+        if (!rootRow) {
+          return reply.code(404).send({ error: "Исходное сообщение не найдено" });
+        }
+
+        const [hydratedRoot] = await hydrateMessages([rootRow], currentUserId, { hideAiSummary });
+        hydratedRootMessage = hydratedRoot ?? null;
+        conditions.push(eq(messages.threadRootId, threadRootIdRaw));
+      } else if (!q) {
+        conditions.push(isNull(messages.threadRootId));
       }
 
       if (pinnedOnly) {
@@ -685,6 +1048,15 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
       const nextCursor =
         hasMore && edgeRow ? `${edgeRow.exactCreatedAt}|${edgeRow.message.id}` : null;
 
+      if (threadRootIdRaw) {
+        return reply.send({
+          messages: hydrated,
+          hasMore,
+          nextCursor,
+          rootMessage: hydratedRootMessage,
+        });
+      }
+
       return reply.send({ messages: hydrated, hasMore, nextCursor });
     },
   );
@@ -698,9 +1070,9 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
         return reply.code(401).send({ error: "Unauthorized" });
       }
 
-      const access = await assertConversationAccess(auth, request.params.id, "post");
-      if (!access.ok) {
-        return reply.code(access.status).send({ error: access.error });
+      const readAccess = await assertConversationAccess(auth, request.params.id, "read");
+      if (!readAccess.ok) {
+        return reply.code(readAccess.status).send({ error: readAccess.error });
       }
 
       const parsed = sendMessageSchema.safeParse(request.body);
@@ -708,21 +1080,23 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
         return reply.code(400).send({ error: "Validation error", details: parsed.error.flatten() });
       }
 
-      let validReplyToId: string | null = null;
-      if (parsed.data.replyToId) {
-        const [parent] = await db
-          .select({ id: messages.id })
-          .from(messages)
-          .where(
-            and(
-              eq(messages.id, parsed.data.replyToId),
-              eq(messages.conversationId, request.params.id),
-            ),
-          )
-          .limit(1);
-        if (parent) {
-          validReplyToId = parent.id;
-        }
+      const threadRootId = parsed.data.threadRootId ?? null;
+      const access = await assertConversationAccess(
+        auth,
+        request.params.id,
+        threadRootId ? "comment" : "post",
+      );
+      if (!access.ok) {
+        return reply.code(access.status).send({ error: access.error });
+      }
+
+      const parentRefs = await validateMessageParentReferences({
+        conversationId: request.params.id,
+        threadRootId,
+        replyToId: parsed.data.replyToId ?? null,
+      });
+      if (!parentRefs.ok) {
+        return reply.code(parentRefs.status).send({ error: parentRefs.error });
       }
 
       const senderId = auth.kind === "user" ? auth.sub : null;
@@ -738,14 +1112,19 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
           senderRole,
           type: parsed.data.type,
           content: parsed.data.content,
-          replyToId: validReplyToId,
+          replyToId: parentRefs.replyToId,
+          threadRootId: parentRefs.threadRootId,
         })
         .returning();
 
       const [dto] = await hydrateMessages([inserted!], senderId);
 
       getSocketServer()?.to(`conversation:${request.params.id}`).emit("message:new", dto!);
-      void markSenderReadAndNotifyNewMessage(request.params.id, dto!);
+      if (parentRefs.threadRootId) {
+        void emitThreadSummaryUpdate(request.params.id, parentRefs.threadRootId);
+      } else {
+        void markSenderReadAndNotifyNewMessage(request.params.id, dto!);
+      }
 
       if (parsed.data.type === "text") {
         scheduleLinkPreviewUnfurl({
@@ -756,6 +1135,7 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
       }
 
       if (
+        !parentRefs.threadRootId &&
         auth.kind === "user" &&
         auth.role !== "guest" &&
         auth.role !== "ai_agent" &&
@@ -789,9 +1169,9 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
           .send({ error: "Редактирование сообщений доступно только авторизованным пользователям" });
       }
 
-      const access = await assertConversationAccess(auth, request.params.id, "post");
-      if (!access.ok) {
-        return reply.code(access.status).send({ error: access.error });
+      const readAccess = await assertConversationAccess(auth, request.params.id, "read");
+      if (!readAccess.ok) {
+        return reply.code(readAccess.status).send({ error: readAccess.error });
       }
 
       if (!uuidSchema.safeParse(request.params.messageId).success) {
@@ -825,6 +1205,15 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
       }
       if (!existing.senderId || existing.senderId !== auth.sub) {
         return reply.code(403).send({ error: "Можно редактировать только собственные сообщения" });
+      }
+
+      const writeAccess = await assertConversationAccess(
+        auth,
+        request.params.id,
+        existing.threadRootId ? "comment" : "post",
+      );
+      if (!writeAccess.ok) {
+        return reply.code(writeAccess.status).send({ error: writeAccess.error });
       }
 
       if (existing.content === parsed.data.content) {
@@ -863,7 +1252,9 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
       getSocketServer()
         ?.to(`conversation:${request.params.id}`)
         .emit("message:updated", broadcastDto ?? userDto!);
-      void emitConversationSummaryUpdatedForMembers(request.params.id);
+      if (!updated.threadRootId) {
+        void emitConversationSummaryUpdatedForMembers(request.params.id);
+      }
 
       if (urlsChanged && nextUrls.length > 0) {
         scheduleLinkPreviewUnfurl({
@@ -918,8 +1309,8 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
       const isAuthor = existing.senderId === auth.sub;
       let canDelete = isAuthor;
       if (!canDelete) {
-        const manageAccess = await assertConversationAccess(auth, request.params.id, "manage");
-        canDelete = manageAccess.ok;
+        const modAccess = await assertConversationAccess(auth, request.params.id, "moderate");
+        canDelete = modAccess.ok;
       }
 
       if (!canDelete) {
@@ -934,63 +1325,158 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
         });
       }
 
-      const now = new Date();
-      const deletedAttachmentRows = await db.transaction(async (tx) => {
-        const attRows = await tx
-          .select({ id: attachments.id, s3Key: attachments.s3Key })
-          .from(attachments)
-          .where(eq(attachments.messageId, existing.id));
-
-        await tx
-          .update(messages)
-          .set({
-            content: "",
-            deletedAt: now,
-            deletedById: auth.sub,
-            pinnedAt: null,
-            linkPreviews: [],
-          })
-          .where(eq(messages.id, existing.id));
-
-        await tx
-          .delete(personalMessagePins)
-          .where(eq(personalMessagePins.messageId, existing.id));
-
-        if (attRows.length > 0) {
-          await tx.delete(attachments).where(eq(attachments.messageId, existing.id));
-        }
-
-        return attRows;
+      const result = await softDeleteMessages({
+        conversationId: request.params.id,
+        messageIds: [existing.id],
+        deletedById: auth.sub,
       });
 
-      const uniqueS3Keys = Array.from(new Set(deletedAttachmentRows.map((a) => a.s3Key)));
-      if (uniqueS3Keys.length > 0) {
-        await Promise.allSettled(
-          uniqueS3Keys.map(async (s3Key) => {
-            // Forwarded messages may reference the same S3 object; only delete if unreferenced
-            const [remaining] = await db
-              .select({ id: attachments.id })
-              .from(attachments)
-              .where(eq(attachments.s3Key, s3Key))
-              .limit(1);
-            if (!remaining) {
-              await deleteObjectFromS3(s3Key);
-            }
-          }),
-        );
-      }
-
-      const deletedAtIso = now.toISOString();
+      const deletedAtIso = result.deletedAt.toISOString();
       getSocketServer()?.to(`conversation:${request.params.id}`).emit("message:deleted", {
         conversationId: request.params.id,
         messageId: existing.id,
         deletedAt: deletedAtIso,
+        threadRootId: existing.threadRootId ?? null,
       });
-      void emitConversationSummaryUpdatedForMembers(request.params.id);
+      if (existing.threadRootId) {
+        void emitThreadSummaryUpdate(request.params.id, existing.threadRootId);
+      } else {
+        void emitConversationSummaryUpdatedForMembers(request.params.id);
+      }
 
       return reply.send({
         ok: true,
         messageId: existing.id,
+        deletedAt: deletedAtIso,
+      });
+    },
+  );
+
+  app.post<{ Params: { id: string } }>(
+    "/api/v1/conversations/:id/messages/clean",
+    async (request, reply) => {
+      const token = extractBearerToken(request.headers.authorization);
+      const auth = token ? await verifyAuthToken(token) : null;
+      if (!auth) {
+        return reply.code(401).send({ error: "Unauthorized" });
+      }
+      if (auth.kind !== "user") {
+        return reply
+          .code(403)
+          .send({ error: "Очистка сообщений доступна только авторизованным пользователям" });
+      }
+
+      const access = await assertConversationAccess(auth, request.params.id, "moderate");
+      if (!access.ok) {
+        return reply.code(access.status).send({ error: access.error });
+      }
+
+      const parsed = cleanMessagesSchema.safeParse(request.body ?? {});
+      if (!parsed.success) {
+        return reply.code(400).send({ error: "Validation error", details: parsed.error.flatten() });
+      }
+
+      const baseConditions = [
+        eq(messages.conversationId, request.params.id),
+        isNull(messages.deletedAt),
+        ne(messages.type, "system"),
+      ];
+      if (parsed.data.threadRootId) {
+        baseConditions.push(eq(messages.threadRootId, parsed.data.threadRootId));
+      } else if (parsed.data.threadRootId === null) {
+        baseConditions.push(isNull(messages.threadRootId));
+      }
+
+      let targetRows: Array<{ id: string }> = [];
+      switch (parsed.data.mode) {
+        case "selected": {
+          const uniqueIds = Array.from(new Set(parsed.data.messageIds ?? []));
+          targetRows = await db
+            .select({ id: messages.id })
+            .from(messages)
+            .where(and(...baseConditions, inArray(messages.id, uniqueIds)));
+          break;
+        }
+        case "by_user": {
+          targetRows = await db
+            .select({ id: messages.id })
+            .from(messages)
+            .where(and(...baseConditions, eq(messages.senderId, parsed.data.targetUserId!)))
+            .orderBy(desc(messages.createdAt), desc(messages.id))
+            .limit(500);
+          break;
+        }
+        case "last_n": {
+          const limitN = Math.min(Math.max(1, parsed.data.count ?? 1), 200);
+          targetRows = await db
+            .select({ id: messages.id })
+            .from(messages)
+            .where(and(...baseConditions))
+            .orderBy(desc(messages.createdAt), desc(messages.id))
+            .limit(limitN);
+          break;
+        }
+        case "all": {
+          targetRows = await db
+            .select({ id: messages.id })
+            .from(messages)
+            .where(and(...baseConditions));
+          break;
+        }
+      }
+
+      const targetIds = targetRows.map((row) => row.id);
+      if (targetIds.length === 0) {
+        return reply.send({
+          ok: true,
+          deletedCount: 0,
+          messageIds: [],
+          deletedAt: new Date().toISOString(),
+        });
+      }
+
+      const result = await softDeleteMessages({
+        conversationId: request.params.id,
+        messageIds: targetIds,
+        deletedById: auth.sub,
+      });
+
+      const deletedAtIso = result.deletedAt.toISOString();
+      if (result.deletedIds.length > 0) {
+        getSocketServer()?.to(`conversation:${request.params.id}`).emit("message:bulk_deleted", {
+          conversationId: request.params.id,
+          messageIds: result.deletedIds,
+          deletedAt: deletedAtIso,
+          threadRootId: parsed.data.threadRootId ?? null,
+        });
+
+        for (const rootId of result.affectedThreadRootIds) {
+          void emitThreadSummaryUpdate(request.params.id, rootId);
+        }
+        void emitConversationSummaryUpdatedForMembers(request.params.id);
+
+        void recordAuditLog({
+          actorId: auth.sub,
+          actorName: auth.displayName,
+          actorRole: auth.role,
+          action: "conversation.messages_cleaned",
+          targetType: "conversation",
+          targetId: request.params.id,
+          summary: `Очищено сообщений (${result.deletedIds.length}) в чате`,
+          metadata: {
+            mode: parsed.data.mode,
+            deletedCount: result.deletedIds.length,
+            targetUserId: parsed.data.targetUserId ?? null,
+            threadRootId: parsed.data.threadRootId ?? null,
+          },
+          ipAddress: request.ip,
+        });
+      }
+
+      return reply.send({
+        ok: true,
+        deletedCount: result.deletedIds.length,
+        messageIds: result.deletedIds,
         deletedAt: deletedAtIso,
       });
     },
@@ -1214,6 +1700,9 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
       };
       const baseConditions = [
         eq(messages.conversationId, request.params.id),
+        anchorRow.message.threadRootId
+          ? eq(messages.threadRootId, anchorRow.message.threadRootId)
+          : isNull(messages.threadRootId),
         ...(hideAiSummary ? [ne(messages.type, "ai_summary")] : []),
       ];
 
@@ -1948,11 +2437,17 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
       }
 
       const scope: PinScope = parsed.data.scope;
-      const access = await assertConversationAccess(
+      let access = await assertConversationAccess(
         auth,
         request.params.id,
         scope === "self" ? "read" : "post",
       );
+      if (!access.ok && scope === "all") {
+        const modAccess = await assertConversationAccess(auth, request.params.id, "moderate");
+        if (modAccess.ok) {
+          access = modAccess;
+        }
+      }
       if (!access.ok) {
         return reply.code(access.status).send({ error: access.error });
       }

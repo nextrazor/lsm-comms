@@ -1,4 +1,5 @@
 import { File, Paths } from "expo-file-system";
+import { stripMarkdownForPreview } from "./textFormatting";
 import type { ConversationSummaryDTO, MessageType, PresenceStatus } from "./types";
 
 export function parseMediaContent(content: string): { url: string; title?: string } | null {
@@ -38,11 +39,13 @@ export function formatMobilePreview(
   }
   if (type === "voice") return "Голосовое сообщение";
   if (type === "poll") {
-    const q = content?.trim();
+    const q = stripMarkdownForPreview(content ?? "");
     return q ? `Опрос: ${q}` : "Опрос";
   }
-  if (type === "media" || type === "file") return content?.trim() || "Файл";
-  return content;
+  if (type === "media" || type === "file") {
+    return stripMarkdownForPreview(content ?? "") || "Файл";
+  }
+  return stripMarkdownForPreview(content);
 }
 
 export function isConversationMuted(conv: Pick<ConversationSummaryDTO, "mutedUntil">): boolean {

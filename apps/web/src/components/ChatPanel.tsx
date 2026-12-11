@@ -5,6 +5,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type DragEvent,
   type ReactNode,
 } from "react";
@@ -14,6 +15,7 @@ import {
   ChevronDown,
   Clock,
   Download,
+  Eraser,
   Hash,
   List,
   Loader2,
@@ -32,11 +34,13 @@ import {
 import type {
   AttachmentDTO,
   ChatMessageDTO,
+  CleanMessagesInput,
   ConversationMemberDTO,
   ConversationSummaryDTO,
   MediaLibraryItemDTO,
   PinScope,
   PollDTO,
+  PublicUser,
   ReplyPreviewDTO,
   ScheduledMessageDTO,
   ServerToClientEvents,
@@ -44,7 +48,8 @@ import type {
 } from "@lsm/shared";
 import { api } from "../api";
 import { loadChatDraft } from "../lib/chatDrafts";
-import { prepareFileForUpload, type PhotoUploadQuality } from "../lib/imageUpload";
+import { chatUploadQueue } from "../lib/chatUploadQueue";
+import { type PhotoUploadQuality } from "../lib/imageUpload";
 import { acquireSharedSocket, retainSharedRoom } from "../lib/sharedSocket";
 import {
   getAvatarGradient,
@@ -56,6 +61,7 @@ import { AttachmentComposerModal } from "./AttachmentComposerModal";
 import { EmptyState } from "./EmptyState";
 import { ScheduleMessageModal } from "./ScheduleMessageModal";
 import { ChatMessagesSkeleton } from "./Skeletons";
+import { StatusEmojiBadge, UserAvatar } from "./UserAvatar";
 import { CreatePollModal } from "./chat/CreatePollModal";
 import { ForwardModal } from "./chat/ForwardModal";
 import {
@@ -63,7 +69,9 @@ import {
   type MessageComposerHandle,
 } from "./chat/MessageComposer";
 import { MessageRow } from "./chat/MessageRow";
+import { PostDiscussionDrawer } from "./chat/PostDiscussionDrawer";
 import { SharedMediaDrawer } from "./chat/SharedMediaDrawer";
+import { UploadingMessageRow, UploadQueueBar } from "./chat/UploadingMessageRow";
 import {
   formatMessagePreview,
   formatScheduledDateTime,
@@ -80,18 +88,26 @@ interface ChatPanelProps {
   subtitle?: string;
   conversationType?: "dm" | "group" | "channel" | "meeting";
   isBroadcast?: boolean;
+  commentsEnabled?: boolean;
   hideHeader?: boolean;
   isEmployee?: boolean;
   currentUserId?: string;
   currentUserName?: string;
   currentUserRole?: string;
   canPost?: boolean;
+  canComment?: boolean;
   canModerate?: boolean;
   readOnlyReason?: string;
+  commentReadOnlyReason?: string;
   members?: ConversationMemberDTO[];
   conversations?: ConversationSummaryDTO[];
   peerPresence?: UserPresenceDTO | null;
   peerLastReadAt?: string | null;
+  peerUser?: PublicUser | null;
+  usersById?: Record<string, PublicUser>;
+  onOpenUserProfile?: (userId: string) => void;
+  conversationAvatarUrl?: string | null;
+  onOpenConversationInfo?: () => void;
   initialJumpMessageId?: string | null;
   onJumpHandled?: () => void;
   headerActions?: ReactNode;
@@ -198,18 +214,26 @@ export function ChatPanel({
   subtitle = "История сохраняется после завершения звонка",
   conversationType,
   isBroadcast = false,
+  commentsEnabled = false,
   hideHeader = false,
   isEmployee = true,
   currentUserId,
   currentUserName,
   currentUserRole,
   canPost = true,
+  canComment: canCommentProp,
   canModerate: canModerateProp,
   readOnlyReason,
+  commentReadOnlyReason,
   members,
   conversations,
   peerPresence,
   peerLastReadAt: propPeerLastReadAt,
+  peerUser,
+  usersById,
+  onOpenUserProfile,
+  conversationAvatarUrl,
+  onOpenConversationInfo,
   initialJumpMessageId,
   onJumpHandled,
   headerActions,
@@ -233,6 +257,15 @@ export function ChatPanel({
   const [uploadProgress, setUploadProgress] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
+
+  const allUploadJobs = useSyncExternalStore(
+    chatUploadQueue.subscribe,
+    chatUploadQueue.getSnapshot,
+  );
+  const conversationUploadJobs = useMemo(
+    () => allUploadJobs.filter((job) => job.conversationId === conversationId && !job.threadRootId),
+    [allUploadJobs, conversationId],
+  );
 
   const conversationIdRef = useRef(conversationId);
   conversationIdRef.current = conversationId;
@@ -282,6 +315,14 @@ export function ChatPanel({
 
   const [pollModalOpen, setPollModalOpen] = useState(false);
   const [sharedMediaOpen, setSharedMediaOpen] = useState(false);
+  const [activeDiscussionPost, setActiveDiscussionPost] = useState<ChatMessageDTO | null>(null);
+  const [cleanModalOpen, setCleanModalOpen] = useState(false);
+  const [cleanLastCountInput, setCleanLastCountInput] = useState("25");
+  const [cleanTargetUserId, setCleanTargetUserId] = useState("");
+  const [cleanAllConfirm, setCleanAllConfirm] = useState(false);
+  const [cleaningMessages, setCleaningMessages] = useState(false);
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedMessageIds, setSelectedMessageIds] = useState<string[]>([]);
 
   const [typingUsers, setTypingUsers] = useState<Record<string, TypingUserEntry>>({});
   const [livePeerLastReadAt, setLivePeerLastReadAt] = useState<string | null>(
@@ -293,6 +334,7 @@ export function ChatPanel({
   const composerRef = useRef<MessageComposerHandle>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const deleteDialogRef = useRef<HTMLDivElement>(null);
+  const cleanModalRef = useRef<HTMLDivElement>(null);
   const pinDialogRef = useRef<HTMLDivElement>(null);
   const pinnedDrawerRef = useRef<HTMLDivElement>(null);
   const scheduledDrawerRef = useRef<HTMLDivElement>(null);
@@ -342,9 +384,36 @@ export function ChatPanel({
     if (canModerateProp) return true;
     if (!currentUserId || !members) return false;
     return members.some(
-      (m) => m.userId === currentUserId && (m.role === "owner" || m.role === "admin"),
+      (m) =>
+        m.userId === currentUserId &&
+        (m.role === "owner" || m.role === "admin" || m.role === "moderator"),
     );
   }, [canModerateProp, currentUserId, members]);
+
+  const applyBulkDeletedLocally = useCallback((messageIds: string[], deletedAt: string) => {
+    if (messageIds.length === 0) return;
+    const idSet = new Set(messageIds);
+    setMessages((prev) =>
+      prev.map((m) =>
+        idSet.has(m.id)
+          ? {
+              ...m,
+              content: "",
+              deletedAt,
+              attachments: [],
+              linkPreviews: [],
+              poll: null,
+              forwardedFrom: null,
+              pinnedAt: null,
+              personalPinnedAt: null,
+            }
+          : m,
+      ),
+    );
+    setPinnedMessagesState((prev) => prev.filter((m) => !idSet.has(m.id)));
+    setEditingMessage((prev) => (prev && idSet.has(prev.id) ? null : prev));
+    setSelectedMessageIds((prev) => prev.filter((id) => !idSet.has(id)));
+  }, []);
 
   useEffect(() => {
     if (!propPeerLastReadAt) return;
@@ -579,6 +648,11 @@ export function ChatPanel({
     setScheduleModalPreview(null);
     setScheduledDrawerOpen(false);
     setPollModalOpen(false);
+    setActiveDiscussionPost(null);
+    setCleanModalOpen(false);
+    setCleanAllConfirm(false);
+    setSelectionMode(false);
+    setSelectedMessageIds([]);
     setSearchOpen(false);
     setSearchQuery("");
     setSearching(false);
@@ -670,6 +744,7 @@ export function ChatPanel({
 
     const onMessageNew: ServerToClientEvents["message:new"] = (msg) => {
       if (msg.conversationId !== conversationId) return;
+      if (msg.threadRootId) return;
       if (activeSearchQueryRef.current) return;
 
       const alreadyLoaded = messagesRef.current.some((m) => m.id === msg.id);
@@ -737,25 +812,30 @@ export function ChatPanel({
 
     const onMessageDeleted: ServerToClientEvents["message:deleted"] = (payload) => {
       if (payload.conversationId !== conversationId) return;
-      setMessages((prev) =>
-        prev.map((m) =>
-          m.id === payload.messageId
-            ? {
-                ...m,
-                content: "",
-                deletedAt: payload.deletedAt,
-                attachments: [],
-                linkPreviews: [],
-                poll: null,
-                forwardedFrom: null,
-                pinnedAt: null,
-                personalPinnedAt: null,
-              }
-            : m,
-        ),
-      );
-      setPinnedMessagesState((prev) => prev.filter((m) => m.id !== payload.messageId));
-      setEditingMessage((prev) => (prev?.id === payload.messageId ? null : prev));
+      if (payload.threadRootId) return;
+      applyBulkDeletedLocally([payload.messageId], payload.deletedAt);
+    };
+
+    const onMessageBulkDeleted: ServerToClientEvents["message:bulk_deleted"] = (payload) => {
+      if (payload.conversationId !== conversationId) return;
+      if (payload.threadRootId) return;
+      applyBulkDeletedLocally(payload.messageIds, payload.deletedAt);
+    };
+
+    const onThreadUpdated: ServerToClientEvents["thread:updated"] = (payload) => {
+      if (payload.conversationId !== conversationId) return;
+      const patchThread = (m: ChatMessageDTO): ChatMessageDTO =>
+        m.id === payload.rootMessageId
+          ? {
+              ...m,
+              commentCount: payload.commentCount,
+              lastCommentAt: payload.lastCommentAt,
+              recentCommentAuthors: payload.recentCommentAuthors,
+            }
+          : m;
+      setMessages((prev) => prev.map(patchThread));
+      setPinnedMessagesState((prev) => prev.map(patchThread));
+      setActiveDiscussionPost((prev) => (prev ? patchThread(prev) : prev));
     };
 
     const onMessageReaction: ServerToClientEvents["message:reaction"] = (payload) => {
@@ -895,6 +975,8 @@ export function ChatPanel({
     socket.on("message:new", onMessageNew);
     socket.on("message:updated", onMessageUpdated);
     socket.on("message:deleted", onMessageDeleted);
+    socket.on("message:bulk_deleted", onMessageBulkDeleted);
+    socket.on("thread:updated", onThreadUpdated);
     socket.on("message:reaction", onMessageReaction);
     socket.on("message:pinned", onMessagePinned);
     socket.on("poll:updated", onPollUpdated);
@@ -911,6 +993,8 @@ export function ChatPanel({
       socket.off("message:new", onMessageNew);
       socket.off("message:updated", onMessageUpdated);
       socket.off("message:deleted", onMessageDeleted);
+      socket.off("message:bulk_deleted", onMessageBulkDeleted);
+      socket.off("thread:updated", onThreadUpdated);
       socket.off("message:reaction", onMessageReaction);
       socket.off("message:pinned", onMessagePinned);
       socket.off("poll:updated", onPollUpdated);
@@ -923,7 +1007,7 @@ export function ChatPanel({
       releaseRoom();
       release();
     };
-  }, [conversationId, token]);
+  }, [conversationId, token, applyBulkDeletedLocally]);
 
   // In-chat search
   useEffect(() => {
@@ -1064,6 +1148,16 @@ export function ChatPanel({
       if (!deletingMessage) setDeleteConfirmMessage(null);
     },
     containerRef: deleteDialogRef,
+  });
+  useModalA11y({
+    open: cleanModalOpen,
+    onClose: () => {
+      if (!cleaningMessages) {
+        setCleanModalOpen(false);
+        setCleanAllConfirm(false);
+      }
+    },
+    containerRef: cleanModalRef,
   });
   useModalA11y({
     open: Boolean(pinDialogMessage),
@@ -1355,44 +1449,53 @@ export function ChatPanel({
     [canPost],
   );
 
-  async function handleSendPendingAttachments(options: {
+  useEffect(() => {
+    return chatUploadQueue.subscribeCommitted((targetConversationId, message) => {
+      if (targetConversationId !== conversationIdRef.current) return;
+      if (message.threadRootId) return;
+      if (hasMoreNewerRef.current) {
+        void reloadLatestMessages();
+        return;
+      }
+      isNearBottomRef.current = true;
+      animatedMessageIdsRef.current.add(message.id);
+      setMessages((prev) => (prev.some((m) => m.id === message.id) ? prev : [...prev, message]));
+    });
+  }, [reloadLatestMessages]);
+
+  function handleSendPendingAttachments(options: {
     caption: string;
     photoQuality: PhotoUploadQuality;
   }) {
-    if (!canPost || pendingFiles.length === 0 || uploading) return;
-    setUploading(true);
-    setUploadProgress(0);
+    if (!canPost || pendingFiles.length === 0) return;
     setError(null);
     const captionText = options.caption.trim() || undefined;
-    const replyId = replyTo?.id;
+    const filesToSend = pendingFiles;
+    const replyPreview = replyTo
+      ? {
+          id: replyTo.id,
+          senderName: replyTo.senderName,
+          content: replyTo.content,
+          type: replyTo.type,
+        }
+      : null;
 
-    try {
-      const preparedFiles = await Promise.all(
-        pendingFiles.map((file) => prepareFileForUpload(file, options.photoQuality)),
-      );
-      const res = await api.uploadMessageAttachments(token, conversationId, preparedFiles, {
-        caption: captionText,
-        replyToId: replyId,
-        onProgress: (pct) => setUploadProgress(pct),
-      });
-      if (hasMoreNewerRef.current) {
-        await reloadLatestMessages();
-      } else {
-        isNearBottomRef.current = true;
-        animatedMessageIdsRef.current.add(res.message.id);
-        setMessages((prev) =>
-          prev.some((m) => m.id === res.message.id) ? prev : [...prev, res.message],
-        );
-      }
-      setPendingFiles([]);
-      setReplyTo(null);
-      composerRef.current?.clearAfterSend();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Не удалось загрузить файл");
-    } finally {
-      setUploading(false);
-      setUploadProgress(0);
-    }
+    // Close modal & clear composer immediately so UI is never blocked
+    setPendingFiles([]);
+    setReplyTo(null);
+    composerRef.current?.clearAfterSend();
+
+    chatUploadQueue.enqueue({
+      token,
+      conversationId,
+      files: filesToSend,
+      caption: captionText,
+      replyTo: replyPreview,
+      photoQuality: options.photoQuality,
+    });
+
+    isNearBottomRef.current = true;
+    requestAnimationFrame(() => scrollToBottom("smooth"));
   }
 
   function handleDragEnter(e: DragEvent<HTMLDivElement>) {
@@ -1578,6 +1681,57 @@ export function ChatPanel({
     setForwardMessagesTarget([msg]);
   }, []);
 
+  const handleToggleSelectMessage = useCallback((messageId: string) => {
+    setSelectedMessageIds((prev) =>
+      prev.includes(messageId) ? prev.filter((id) => id !== messageId) : [...prev, messageId],
+    );
+  }, []);
+
+  const selectedMessageSet = useMemo(() => new Set(selectedMessageIds), [selectedMessageIds]);
+
+  const cleanableAuthors = useMemo(() => {
+    const map = new Map<string, { userId: string; displayName: string }>();
+    for (const m of members ?? []) {
+      map.set(m.userId, { userId: m.userId, displayName: m.displayName });
+    }
+    for (const msg of messages) {
+      if (msg.senderId && !msg.deletedAt && !map.has(msg.senderId)) {
+        map.set(msg.senderId, { userId: msg.senderId, displayName: msg.senderName });
+      }
+    }
+    return Array.from(map.values());
+  }, [members, messages]);
+
+  useEffect(() => {
+    if (!cleanModalOpen) return;
+    if (!cleanTargetUserId && cleanableAuthors.length > 0) {
+      setCleanTargetUserId(cleanableAuthors[0]!.userId);
+    }
+  }, [cleanModalOpen, cleanTargetUserId, cleanableAuthors]);
+
+  const handleCleanMessages = useCallback(
+    async (payload: CleanMessagesInput) => {
+      if (!canModerate || cleaningMessages) return;
+      setCleaningMessages(true);
+      setError(null);
+      try {
+        const res = await api.cleanConversationMessages(token, conversationId, payload);
+        if (res.messageIds?.length) {
+          applyBulkDeletedLocally(res.messageIds, res.deletedAt);
+        }
+        setCleanModalOpen(false);
+        setCleanAllConfirm(false);
+        setSelectionMode(false);
+        setSelectedMessageIds([]);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Не удалось выполнить чистку сообщений");
+      } finally {
+        setCleaningMessages(false);
+      }
+    },
+    [applyBulkDeletedLocally, canModerate, cleaningMessages, conversationId, token],
+  );
+
   const handleVotePoll = useCallback(
     async (pollId: string, optionIds: string[], mode?: "toggle" | "replace") => {
       if (!isEmployee) return;
@@ -1735,52 +1889,162 @@ export function ChatPanel({
                 <ArrowLeft className="h-4.5 w-4.5" />
               </button>
             )}
-            <div className="relative shrink-0">
-              <div
-                className={`flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br text-[11px] font-semibold text-white ${getAvatarGradient(title)}`}
+            {conversationType === "group" || conversationType === "channel" ? (
+              <button
+                type="button"
+                data-testid="chat-header-info-btn"
+                onClick={() => onOpenConversationInfo?.()}
+                title={
+                  conversationType === "channel"
+                    ? "Информация и настройки канала"
+                    : "Информация и настройки группы"
+                }
+                className="flex min-w-0 flex-1 items-center gap-2 sm:gap-2.5 rounded-lg px-1 py-0.5 -mx-1 text-left hover:bg-white/[0.04] transition"
               >
-                {conversationType === "channel" ? (
-                  isBroadcast ? (
-                    <Megaphone className="h-4 w-4" />
+                <div className="relative shrink-0">
+                  {conversationAvatarUrl ? (
+                    <img
+                      src={conversationAvatarUrl}
+                      alt={title}
+                      data-testid="chat-header-conv-avatar"
+                      className="h-8 w-8 rounded-full object-cover ring-1 ring-white/10"
+                    />
                   ) : (
-                    <Hash className="h-4 w-4" />
-                  )
-                ) : conversationType === "group" ? (
-                  <Users className="h-4 w-4" />
-                ) : (
-                  getInitials(title)
-                )}
-              </div>
-              {peerPresence && peerPresence.status !== "offline" && (
-                <span
-                  data-testid="chat-header-presence-dot"
-                  title={peerPresence.status === "in_call" ? "В звонке" : "В сети"}
-                  className={`absolute -right-0.5 -bottom-0.5 h-2.5 w-2.5 rounded-full border-2 border-[var(--lsm-surface)] ${
-                    peerPresence.status === "in_call" ? "bg-[var(--lsm-accent)]" : "bg-emerald-500"
-                  }`}
-                />
-              )}
-            </div>
-            <div className="min-w-0 flex-1">
-              <h3 className="truncate text-sm font-semibold leading-tight text-slate-100">{title}</h3>
-              <p
-                data-testid="chat-header-subtitle"
-                className={`mt-0.5 truncate text-[11px] leading-tight ${
-                  typingText
-                    ? "font-medium text-[var(--lsm-accent)]"
-                    : peerPresence?.status === "in_call"
-                      ? "text-[var(--lsm-accent)]"
-                      : peerPresence?.status === "online"
-                        ? "text-emerald-400"
-                        : "text-slate-400"
-                }`}
-              >
-                {headerSubtitleText}
-              </p>
-            </div>
+                    <div
+                      className={`flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br text-[11px] font-semibold text-white ${getAvatarGradient(title)}`}
+                    >
+                      {conversationType === "channel" ? (
+                        isBroadcast ? (
+                          <Megaphone className="h-4 w-4" />
+                        ) : (
+                          <Hash className="h-4 w-4" />
+                        )
+                      ) : (
+                        <Users className="h-4 w-4" />
+                      )}
+                    </div>
+                  )}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <h3 className="truncate text-sm font-semibold leading-tight text-slate-100">
+                    {title}
+                  </h3>
+                  <p
+                    data-testid="chat-header-subtitle"
+                    className={`mt-0.5 truncate text-[11px] leading-tight ${
+                      typingText ? "font-medium text-[var(--lsm-accent)]" : "text-slate-400"
+                    }`}
+                  >
+                    {headerSubtitleText}
+                  </p>
+                </div>
+              </button>
+            ) : (
+              <>
+                <div className="relative shrink-0">
+                  {conversationType === "dm" && peerUser ? (
+                    <button
+                      type="button"
+                      data-testid="chat-header-peer-avatar-btn"
+                      onClick={() => onOpenUserProfile?.(peerUser.id)}
+                      title={`Открыть профиль: ${peerUser.displayName}`}
+                      className="rounded-full focus:outline-none focus:ring-2 focus:ring-sky-400/60"
+                    >
+                      <UserAvatar
+                        displayName={peerUser.displayName}
+                        avatarUrl={peerUser.avatarUrl}
+                        size="md"
+                        testId="chat-header-peer-avatar"
+                      />
+                    </button>
+                  ) : (
+                    <div
+                      className={`flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br text-[11px] font-semibold text-white ${getAvatarGradient(title)}`}
+                    >
+                      {getInitials(title)}
+                    </div>
+                  )}
+                  {peerPresence && peerPresence.status !== "offline" && (
+                    <span
+                      data-testid="chat-header-presence-dot"
+                      title={peerPresence.status === "in_call" ? "В звонке" : "В сети"}
+                      className={`absolute -right-0.5 -bottom-0.5 h-2.5 w-2.5 rounded-full border-2 border-[var(--lsm-surface)] ${
+                        peerPresence.status === "in_call"
+                          ? "bg-[var(--lsm-accent)]"
+                          : "bg-emerald-500"
+                      }`}
+                    />
+                  )}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    {conversationType === "dm" && peerUser && onOpenUserProfile ? (
+                      <button
+                        type="button"
+                        data-testid="chat-header-peer-name-btn"
+                        onClick={() => onOpenUserProfile(peerUser.id)}
+                        className="truncate text-sm font-semibold leading-tight text-slate-100 hover:underline text-left"
+                      >
+                        {title}
+                      </button>
+                    ) : (
+                      <h3 className="truncate text-sm font-semibold leading-tight text-slate-100">
+                        {title}
+                      </h3>
+                    )}
+                    {conversationType === "dm" && peerUser?.statusEmoji && (
+                      <StatusEmojiBadge
+                        emoji={peerUser.statusEmoji}
+                        statusText={peerUser.statusText}
+                        className="text-sm"
+                        testId="chat-header-status-emoji"
+                      />
+                    )}
+                  </div>
+                  <p
+                    data-testid="chat-header-subtitle"
+                    className={`mt-0.5 truncate text-[11px] leading-tight ${
+                      typingText
+                        ? "font-medium text-[var(--lsm-accent)]"
+                        : peerPresence?.status === "in_call"
+                          ? "text-[var(--lsm-accent)]"
+                          : peerPresence?.status === "online"
+                            ? "text-emerald-400"
+                            : "text-slate-400"
+                    }`}
+                  >
+                    {typingText
+                      ? typingText
+                      : conversationType === "dm" && peerUser?.statusText
+                        ? `${headerSubtitleText} · ${peerUser.statusText}`
+                        : headerSubtitleText}
+                  </p>
+                </div>
+              </>
+            )}
           </div>
           <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
             {headerActions}
+            {canModerate && (
+              <button
+                type="button"
+                data-testid="clean-messages-btn"
+                onClick={() => {
+                  setCleanAllConfirm(false);
+                  setCleanModalOpen(true);
+                }}
+                title="Чистка сообщений"
+                aria-label="Чистка сообщений"
+                className={`inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs font-medium transition-colors ${
+                  selectionMode || cleanModalOpen
+                    ? "bg-[var(--lsm-accent-soft)] text-[var(--lsm-accent)]"
+                    : "text-slate-400 hover:bg-white/[0.06] hover:text-slate-100"
+                }`}
+              >
+                <Eraser className="h-4 w-4" />
+                <span className="hidden lg:inline">Чистка</span>
+              </button>
+            )}
             <button
               type="button"
               data-testid="chat-shared-media-btn"
@@ -1809,6 +2073,23 @@ export function ChatPanel({
               <Search className="h-4 w-4" />
             </button>
           </div>
+        </div>
+      )}
+
+      {hideHeader && canModerate && (
+        <div className="flex shrink-0 items-center justify-end gap-1.5 border-b border-white/[0.06] bg-[var(--lsm-surface)] px-3 py-1.5">
+          <button
+            type="button"
+            data-testid="clean-messages-btn"
+            onClick={() => {
+              setCleanAllConfirm(false);
+              setCleanModalOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 py-1 text-[11px] font-medium text-slate-300 transition hover:bg-white/[0.08] hover:text-white"
+          >
+            <Eraser className="h-3.5 w-3.5 text-sky-400" />
+            <span>Чистка сообщений</span>
+          </button>
         </div>
       )}
 
@@ -1971,7 +2252,7 @@ export function ChatPanel({
 
               {loadedConversationId !== conversationId && !error ? (
                 <ChatMessagesSkeleton />
-              ) : messages.length === 0 && !error ? (
+              ) : messages.length === 0 && conversationUploadJobs.length === 0 && !error ? (
                 <div className="flex h-full items-center justify-center py-10">
                   <EmptyState
                     compact
@@ -2017,6 +2298,8 @@ export function ChatPanel({
                 const isReadByPeer =
                   Number.isFinite(peerReadMs) && Date.parse(msg.createdAt) <= peerReadMs;
 
+                const liveSender = msg.senderId ? usersById?.[msg.senderId] : undefined;
+
                 return (
                   <MessageRow
                     key={msg.id}
@@ -2024,9 +2307,21 @@ export function ChatPanel({
                     token={token}
                     currentUserId={currentUserId}
                     currentUserName={currentUserName}
+                    senderAvatarUrl={liveSender ? liveSender.avatarUrl : msg.senderAvatarUrl}
+                    senderStatusEmoji={liveSender ? liveSender.statusEmoji : msg.senderStatusEmoji}
+                    senderStatusText={liveSender ? liveSender.statusText : msg.senderStatusText}
                     isEmployee={isEmployee}
                     canPost={canPost}
                     canModerate={canModerate}
+                    conversationType={conversationType}
+                    commentsEnabled={commentsEnabled}
+                    selectionMode={selectionMode}
+                    isSelected={selectedMessageSet.has(msg.id)}
+                    onToggleSelect={handleToggleSelectMessage}
+                    onOpenDiscussion={(targetPost) => {
+                      setSharedMediaOpen(false);
+                      setActiveDiscussionPost(targetPost);
+                    }}
                     isSamePrev={isSamePrev}
                     isSameNext={isSameNext}
                     showDateSeparator={showDateSeparator}
@@ -2045,9 +2340,21 @@ export function ChatPanel({
                     onOpenLightbox={setLightboxAtt}
                     onVotePoll={handleVotePoll}
                     onMediaLoad={handleMediaLoadScroll}
+                    onOpenUserProfile={onOpenUserProfile}
                   />
                 );
               })}
+
+              {!searchQuery.trim() &&
+                conversationUploadJobs.map((job) => (
+                  <UploadingMessageRow
+                    key={job.id}
+                    job={job}
+                    onCancelFile={(jobId, fileId) => chatUploadQueue.cancelFile(jobId, fileId)}
+                    onCancelJob={(jobId) => chatUploadQueue.cancelJob(jobId)}
+                    onRetryJob={(jobId) => chatUploadQueue.retryJob(jobId)}
+                  />
+                ))}
 
               {hasMoreNewer && !searchQuery.trim() && (
                 <div className="mt-3 flex justify-center">
@@ -2098,6 +2405,52 @@ export function ChatPanel({
             )}
           </div>
 
+          <UploadQueueBar
+            allJobs={allUploadJobs}
+            currentConversationId={conversationId}
+            onCancelAll={() => chatUploadQueue.cancelAll()}
+          />
+
+          {selectionMode && canModerate && (
+            <div
+              data-testid="selection-clean-bar"
+              className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.08] bg-[var(--lsm-surface-elevated)] px-4 py-2.5 text-xs"
+            >
+              <span className="font-medium text-slate-200">
+                Выбрано сообщений: <strong className="text-[var(--lsm-accent)]">{selectedMessageIds.length}</strong>
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="clean-selected-cancel-btn"
+                  disabled={cleaningMessages}
+                  onClick={() => {
+                    setSelectionMode(false);
+                    setSelectedMessageIds([]);
+                  }}
+                  className="rounded-lg border border-white/10 px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-white/[0.06] disabled:opacity-50"
+                >
+                  Отмена
+                </button>
+                <button
+                  type="button"
+                  data-testid="clean-selected-submit-btn"
+                  disabled={cleaningMessages || selectedMessageIds.length === 0}
+                  onClick={() =>
+                    void handleCleanMessages({
+                      mode: "selected",
+                      messageIds: selectedMessageIds,
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-red-500 disabled:opacity-40"
+                >
+                  {cleaningMessages && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  Удалить выбранные ({selectedMessageIds.length})
+                </button>
+              </div>
+            </div>
+          )}
+
           <MessageComposer
             ref={composerRef}
             conversationId={conversationId}
@@ -2139,22 +2492,238 @@ export function ChatPanel({
           onOpenLightbox={setLightboxAtt}
           onJumpToMessage={(id) => void jumpToMessage(id)}
         />
+
+        {/* Channel Post Discussion Drawer */}
+        <PostDiscussionDrawer
+          open={Boolean(activeDiscussionPost)}
+          post={activeDiscussionPost}
+          conversationId={conversationId}
+          token={token}
+          commentsEnabled={commentsEnabled}
+          isEmployee={isEmployee}
+          canComment={
+            canCommentProp !== undefined
+              ? canCommentProp
+              : canPost || (conversationType === "channel" && commentsEnabled && isEmployee)
+          }
+          commentReadOnlyReason={commentReadOnlyReason ?? readOnlyReason}
+          canModerate={canModerate}
+          currentUserId={currentUserId}
+          currentUserName={currentUserName}
+          members={members}
+          usersById={usersById}
+          onClose={() => setActiveDiscussionPost(null)}
+          onOpenUserProfile={onOpenUserProfile}
+          onOpenLightbox={setLightboxAtt}
+          onForwardMessage={handleStartForward}
+        />
       </div>
+
+      {/* Clean Messages Modal */}
+      {cleanModalOpen && canModerate && (
+        <div
+          data-testid="clean-messages-modal"
+          onClick={() => {
+            if (!cleaningMessages) {
+              setCleanModalOpen(false);
+              setCleanAllConfirm(false);
+            }
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
+        >
+          <div
+            ref={cleanModalRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Чистка сообщений"
+            onClick={(e) => e.stopPropagation()}
+            className="animate-lsm-pop w-full max-w-md overflow-hidden rounded-2xl border border-white/10 bg-[#17212b] text-slate-100 shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-white/[0.07] px-4 py-3">
+              <div className="flex items-center gap-2 text-sm font-semibold">
+                <Eraser className="h-4 w-4 text-sky-400" />
+                <span>Чистка сообщений</span>
+              </div>
+              <button
+                type="button"
+                disabled={cleaningMessages}
+                onClick={() => {
+                  setCleanModalOpen(false);
+                  setCleanAllConfirm(false);
+                }}
+                aria-label="Закрыть"
+                className="rounded-full p-1 text-slate-400 transition-colors hover:bg-white/[0.06] hover:text-white disabled:opacity-40"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-4 p-4 text-xs">
+              {/* 1. Manual selection */}
+              <div className="rounded-xl border border-white/[0.07] bg-[#0e1621]/80 p-3">
+                <div className="font-semibold text-slate-100">Выбрать сообщения вручную</div>
+                <p className="mt-0.5 text-[11px] text-slate-400">
+                  Включает чекбоксы в ленте сообщений для точечного удаления.
+                </p>
+                <button
+                  type="button"
+                  data-testid="clean-mode-select-btn"
+                  disabled={cleaningMessages}
+                  onClick={() => {
+                    setCleanModalOpen(false);
+                    setSelectionMode(true);
+                  }}
+                  className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-sky-500/35 bg-sky-500/15 px-3 py-1.5 font-medium text-sky-200 transition hover:bg-sky-500/25 disabled:opacity-50"
+                >
+                  Выбрать в чате
+                </button>
+              </div>
+
+              {/* 2. Last N messages */}
+              <div className="rounded-xl border border-white/[0.07] bg-[#0e1621]/80 p-3 space-y-2">
+                <div className="font-semibold text-slate-100">Удалить последние N сообщений</div>
+                <div className="flex flex-wrap gap-1.5">
+                  {[10, 25, 50].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      data-testid={`clean-last-${preset}-btn`}
+                      disabled={cleaningMessages}
+                      onClick={() => setCleanLastCountInput(String(preset))}
+                      className={`rounded-lg border px-2.5 py-1 font-medium transition ${
+                        cleanLastCountInput === String(preset)
+                          ? "border-sky-400/60 bg-sky-500/20 text-sky-200"
+                          : "border-white/10 bg-white/[0.04] text-slate-300 hover:bg-white/[0.08]"
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    min={1}
+                    max={200}
+                    data-testid="clean-last-custom-input"
+                    value={cleanLastCountInput}
+                    onChange={(e) => setCleanLastCountInput(e.target.value)}
+                    className="w-24 rounded-lg border border-white/10 bg-[#17212b] px-2.5 py-1.5 text-xs text-slate-100 focus:border-sky-500/60 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    data-testid="clean-last-n-submit-btn"
+                    disabled={
+                      cleaningMessages ||
+                      !Number.isFinite(Number(cleanLastCountInput)) ||
+                      Number(cleanLastCountInput) < 1 ||
+                      Number(cleanLastCountInput) > 200
+                    }
+                    onClick={() =>
+                      void handleCleanMessages({
+                        mode: "last_n",
+                        count: Math.max(1, Math.min(200, Math.round(Number(cleanLastCountInput)))),
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 font-semibold text-white transition hover:bg-amber-500 disabled:opacity-40"
+                  >
+                    {cleaningMessages && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                    Удалить последние
+                  </button>
+                </div>
+              </div>
+
+              {/* 3. By member */}
+              {cleanableAuthors.length > 0 && (
+                <div className="rounded-xl border border-white/[0.07] bg-[#0e1621]/80 p-3 space-y-2">
+                  <div className="font-semibold text-slate-100">Все сообщения участника</div>
+                  <div className="flex items-center gap-2">
+                    <select
+                      data-testid="clean-by-user-select"
+                      value={cleanTargetUserId}
+                      onChange={(e) => setCleanTargetUserId(e.target.value)}
+                      className="min-w-0 flex-1 rounded-lg border border-white/10 bg-[#17212b] px-2.5 py-1.5 text-xs text-slate-100 focus:border-sky-500/60 focus:outline-none"
+                    >
+                      {cleanableAuthors.map((a) => (
+                        <option key={a.userId} value={a.userId}>
+                          {a.displayName}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      data-testid="clean-by-user-submit-btn"
+                      disabled={cleaningMessages || !cleanTargetUserId}
+                      onClick={() =>
+                        void handleCleanMessages({
+                          mode: "by_user",
+                          targetUserId: cleanTargetUserId,
+                        })
+                      }
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 font-semibold text-white transition hover:bg-amber-500 disabled:opacity-40"
+                    >
+                      Удалить
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* 4. Clear entire chat */}
+              <div className="rounded-xl border border-red-500/25 bg-red-950/20 p-3">
+                <div className="font-semibold text-red-200">Очистить весь чат</div>
+                <p className="mt-0.5 text-[11px] text-slate-400">
+                  Удалит всю историю переписки для всех участников этого чата.
+                </p>
+                {cleanAllConfirm ? (
+                  <div className="mt-2 flex items-center gap-2">
+                    <button
+                      type="button"
+                      data-testid="clean-all-confirm-btn"
+                      disabled={cleaningMessages}
+                      onClick={() => void handleCleanMessages({ mode: "all" })}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3 py-1.5 font-semibold text-white transition hover:bg-red-500 disabled:opacity-50"
+                    >
+                      {cleaningMessages && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                      Подтвердить полную очистку
+                    </button>
+                    <button
+                      type="button"
+                      disabled={cleaningMessages}
+                      onClick={() => setCleanAllConfirm(false)}
+                      className="rounded-lg px-2.5 py-1.5 text-slate-300 hover:bg-white/[0.06]"
+                    >
+                      Отмена
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    data-testid="clean-all-start-btn"
+                    disabled={cleaningMessages}
+                    onClick={() => setCleanAllConfirm(true)}
+                    className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-red-500/35 bg-red-500/15 px-3 py-1.5 font-semibold text-red-200 transition hover:bg-red-500/25 disabled:opacity-50"
+                  >
+                    Очистить весь чат
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Telegram Attachment Composer Modal */}
       {pendingFiles.length > 0 && (
         <AttachmentComposerModal
           files={pendingFiles}
           initialCaption={attachmentCaptionSeed}
-          submitting={uploading}
+          submitting={false}
           onAddFiles={(extra) => setPendingFiles((prev) => [...prev, ...extra].slice(0, 10))}
           onRemoveFile={(idx) =>
             setPendingFiles((prev) => prev.filter((_, fileIdx) => fileIdx !== idx))
           }
-          onClose={() => {
-            if (!uploading) setPendingFiles([]);
-          }}
-          onSend={(opts) => void handleSendPendingAttachments(opts)}
+          onClose={() => setPendingFiles([])}
+          onSend={(opts) => handleSendPendingAttachments(opts)}
         />
       )}
 

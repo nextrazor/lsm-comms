@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { FileText, Film, Image as ImageIcon, Loader2, Plus, Send, Sparkles, X, Zap } from "lucide-react";
+import { FileText, Film, Image as ImageIcon, Loader2, Plus, Send, Sparkles, Type, X, Zap } from "lucide-react";
 import {
   getImageDimensions,
   isCompressibleImage,
@@ -7,6 +7,7 @@ import {
   type PhotoUploadQuality,
 } from "../lib/imageUpload";
 import { useModalA11y } from "../lib/useModalA11y";
+import { SelectionFormatBar, useRichTextareaFormatting } from "./chat/TextFormattingMenu";
 
 export interface PendingAttachmentItem {
   id: string;
@@ -57,6 +58,24 @@ export function AttachmentComposerModal({
     },
     containerRef: dialogRef,
     initialFocusRef: captionInputRef,
+  });
+
+  const {
+    hasSelection,
+    isMenuOpen: formatMenuOpen,
+    syncSelectionFromTextarea,
+    handleTextareaContextMenu,
+    handleFormattingKeyDown,
+    openMenuNearButton,
+    applyFormatAction,
+    formattingOverlays,
+  } = useRichTextareaFormatting({
+    textareaRef: captionInputRef,
+    value: caption,
+    enabled: !submitting,
+    onApplyText: (result) => {
+      setCaption(result.text);
+    },
   });
 
   const [previewUrls, setPreviewUrls] = useState<Array<string | null>>([]);
@@ -127,6 +146,9 @@ export function AttachmentComposerModal({
   }
 
   function handleCaptionKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
+    if (handleFormattingKeyDown(e)) {
+      return;
+    }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       handleSubmit();
@@ -337,18 +359,50 @@ export function AttachmentComposerModal({
         </div>
 
         {/* Caption & Actions */}
-        <div className="border-t border-white/[0.07] bg-[#131c26] px-4 py-3">
-          <textarea
-            ref={captionInputRef}
-            rows={2}
-            value={caption}
-            disabled={submitting}
-            data-testid="attachment-caption-input"
-            onChange={(e) => setCaption(e.target.value)}
-            onKeyDown={handleCaptionKeyDown}
-            placeholder="Добавить подпись к вложению..."
-            className="w-full resize-none rounded-xl border border-white/10 bg-[#0e1621] px-3 py-2 text-sm text-slate-100 placeholder-slate-400 focus:border-sky-500/60 focus:outline-none disabled:opacity-50"
-          />
+        <div className="relative border-t border-white/[0.07] bg-[#131c26] px-4 py-3">
+          {hasSelection && (
+            <div className="mb-2">
+              <SelectionFormatBar
+                onSelectAction={applyFormatAction}
+                onOpenFullMenu={openMenuNearButton}
+              />
+            </div>
+          )}
+          {formattingOverlays}
+          <div className="flex items-start gap-1.5 rounded-xl border border-white/10 bg-[#0e1621] px-2.5 py-1.5 focus-within:border-sky-500/60">
+            <button
+              type="button"
+              data-testid="attachment-format-btn"
+              disabled={submitting}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={openMenuNearButton}
+              title="Форматировать подпись"
+              aria-label="Форматировать подпись"
+              aria-expanded={formatMenuOpen}
+              className={`mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors disabled:opacity-40 ${
+                formatMenuOpen
+                  ? "bg-[var(--lsm-accent-soft)] text-[var(--lsm-accent)]"
+                  : "text-slate-400 hover:bg-white/[0.06] hover:text-slate-100"
+              }`}
+            >
+              <Type className="h-4 w-4" />
+            </button>
+            <textarea
+              ref={captionInputRef}
+              rows={2}
+              value={caption}
+              disabled={submitting}
+              data-testid="attachment-caption-input"
+              onChange={(e) => setCaption(e.target.value)}
+              onClick={(e) => syncSelectionFromTextarea(e.currentTarget)}
+              onKeyUp={(e) => syncSelectionFromTextarea(e.currentTarget)}
+              onSelect={(e) => syncSelectionFromTextarea(e.currentTarget)}
+              onContextMenu={handleTextareaContextMenu}
+              onKeyDown={handleCaptionKeyDown}
+              placeholder="Добавить подпись к вложению..."
+              className="w-full resize-none bg-transparent py-1 text-sm text-slate-100 placeholder-slate-400 focus:outline-none disabled:opacity-50"
+            />
+          </div>
           <div className="mt-2.5 flex items-center justify-between gap-2">
             <span className="text-[11px] text-slate-500">Enter — отправить · Shift+Enter — перенос</span>
             <div className="flex items-center gap-2">

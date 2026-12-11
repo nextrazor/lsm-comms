@@ -1,4 +1,5 @@
 import type {
+  AddBreakoutRoomInput,
   AdminAgentDTO,
   AdminOverviewDTO,
   AdminUpdateAgentInput,
@@ -13,8 +14,16 @@ import type {
   AiMeetingDraftRequestInput,
   AiMeetingDraftResponseDTO,
   AiUsageRange,
+  AssignBreakoutParticipantsInput,
   AttachmentDTO,
+  AttachmentKind,
   AuditLogDTO,
+  AutoAssignBreakoutInput,
+  BreakoutBroadcastDTO,
+  BreakoutHelpRequestDTO,
+  BreakoutJoinTokenResponse,
+  BreakoutSessionStateDTO,
+  BroadcastBreakoutInput,
   CallInviteDTO,
   CalendarAvailabilityQueryInput,
   CalendarAvailabilityResponseDTO,
@@ -25,9 +34,12 @@ import type {
   ChatFolderDTO,
   ChatFolderIcon,
   ChatMessageDTO,
+  CleanMessagesInput,
   ClientReleaseChannel,
   ClientReleaseDTO,
   ClientSttMode,
+  CloseBreakoutSessionInput,
+  CreateBreakoutSessionInput,
   CreateJiraFromActionItemInput,
   LatestClientReleasesDTO,
   OAuthExchangeInput,
@@ -62,14 +74,17 @@ import type {
   MeetingCatchUpResponseDTO,
   MeetingInsightsResponseDTO,
   MeetingOccurrenceOverrideDTO,
+  MeetingParticipantDTO,
   MeetingRsvpStatus,
   MeetingSummary,
   MemberRole,
   MessageType,
   ModerateMeetingInput,
+  MuteConversationMemberInput,
   PinScope,
   PollDTO,
   PublicUser,
+  UpdateProfileInput,
   PushPublicConfigDTO,
   PushSubscriptionDTO,
   ReactionSummaryDTO,
@@ -77,6 +92,7 @@ import type {
   RecordingLayout,
   RecordingMode,
   RegisterAgentInput,
+  RenameBreakoutRoomInput,
   RoomFloorUpdateInput,
   ScaleAgentPoolInput,
   SendExchangeMailInput,
@@ -88,6 +104,7 @@ import type {
   TranscriptUtteranceDTO,
   TtsEngine,
   UpdateAiAgentConfigInput,
+  UpdateBreakoutOptionsInput,
   UpdateClientReleaseInput,
   UpdateConversationInput,
   UpdateConversationPreferencesInput,
@@ -139,10 +156,27 @@ export type ConversationAttachmentsResponseDTO =
 export interface UploadMessageAttachmentsOptions {
   caption?: string;
   replyToId?: string;
+  threadRootId?: string;
   isVoice?: boolean;
   durationSec?: number;
   waveform?: number[];
   onProgress?: (pct: number) => void;
+  signal?: AbortSignal;
+}
+
+export interface StagedAttachmentDTO {
+  id: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  kind: AttachmentKind;
+}
+
+export class UploadAbortedError extends Error {
+  constructor(message = "Загрузка файла отменена") {
+    super(message);
+    this.name = "UploadAbortedError";
+  }
 }
 
 export interface OAuthPresetDTO {
@@ -257,6 +291,7 @@ function uploadMessageAttachmentsImpl(
   const form = new FormData();
   if (options?.caption) form.append("caption", options.caption);
   if (options?.replyToId) form.append("replyToId", options.replyToId);
+  if (options?.threadRootId) form.append("threadRootId", options.threadRootId);
   if (options?.isVoice) form.append("isVoice", "true");
   if (options?.durationSec !== undefined) form.append("durationSec", String(options.durationSec));
   if (options?.waveform && options.waveform.length > 0) {
@@ -268,7 +303,18 @@ function uploadMessageAttachmentsImpl(
   }
 
   return new Promise((resolve, reject) => {
+    if (options?.signal?.aborted) {
+      reject(new UploadAbortedError());
+      return;
+    }
+
     const xhr = new XMLHttpRequest();
+    const onAbort = () => xhr.abort();
+    const cleanup = () => {
+      options?.signal?.removeEventListener("abort", onAbort);
+    };
+    options?.signal?.addEventListener("abort", onAbort, { once: true });
+
     xhr.open("POST", `/api/v1/conversations/${conversationId}/attachments`);
     xhr.setRequestHeader("Authorization", `Bearer ${token}`);
     xhr.timeout = 120_000;
@@ -280,6 +326,7 @@ function uploadMessageAttachmentsImpl(
     };
 
     xhr.onload = () => {
+      cleanup();
       let data: {
         message?: ChatMessageDTO;
         attachment?: AttachmentDTO;
@@ -305,9 +352,83 @@ function uploadMessageAttachmentsImpl(
       }
     };
 
-    xhr.onerror = () => reject(new Error("Ошибка сети при загрузке файла"));
-    xhr.ontimeout = () => reject(new Error("Превышено время ожидания загрузки файла"));
-    xhr.onabort = () => reject(new Error("Загрузка файла отменена"));
+    xhr.onerror = () => {
+      cleanup();
+      reject(new Error("Ошибка сети при загрузке файла"));
+    };
+    xhr.ontimeout = () => {
+      cleanup();
+      reject(new Error("Превышено время ожидания загрузки файла"));
+    };
+    xhr.onabort = () => {
+      cleanup();
+      reject(new UploadAbortedError());
+    };
+    xhr.send(form);
+  });
+}
+
+function stageMessageAttachmentImpl(
+  token: string,
+  conversationId: string,
+  file: File,
+  options?: { onProgress?: (pct: number) => void; signal?: AbortSignal; threadRootId?: string },
+): Promise<{ staged: StagedAttachmentDTO }> {
+  const form = new FormData();
+  if (options?.threadRootId) form.append("threadRootId", options.threadRootId);
+  form.append("file", file);
+
+  return new Promise((resolve, reject) => {
+    if (options?.signal?.aborted) {
+      reject(new UploadAbortedError());
+      return;
+    }
+
+    const xhr = new XMLHttpRequest();
+    const onAbort = () => xhr.abort();
+    const cleanup = () => {
+      options?.signal?.removeEventListener("abort", onAbort);
+    };
+    options?.signal?.addEventListener("abort", onAbort, { once: true });
+
+    xhr.open("POST", `/api/v1/conversations/${conversationId}/attachments/stage`);
+    xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+    xhr.timeout = 180_000;
+
+    xhr.upload.onprogress = (evt) => {
+      if (options?.onProgress && evt.lengthComputable && evt.total > 0) {
+        options.onProgress(Math.min(100, Math.round((evt.loaded / evt.total) * 100)));
+      }
+    };
+
+    xhr.onload = () => {
+      cleanup();
+      let data: { staged?: StagedAttachmentDTO; error?: string } = {};
+      try {
+        data = JSON.parse(xhr.responseText || "{}");
+      } catch {
+        // ignore invalid JSON
+      }
+      if (xhr.status >= 200 && xhr.status < 300 && data.staged) {
+        options?.onProgress?.(100);
+        resolve({ staged: data.staged });
+      } else {
+        reject(new ApiError(data.error || `HTTP ${xhr.status}`, xhr.status || 500));
+      }
+    };
+
+    xhr.onerror = () => {
+      cleanup();
+      reject(new Error("Ошибка сети при загрузке файла"));
+    };
+    xhr.ontimeout = () => {
+      cleanup();
+      reject(new Error("Превышено время ожидания загрузки файла"));
+    };
+    xhr.onabort = () => {
+      cleanup();
+      reject(new UploadAbortedError());
+    };
     xhr.send(form);
   });
 }
@@ -328,6 +449,49 @@ export const api = {
     }),
 
   me: (token: string) => request<{ user: PublicUser }>("/api/v1/auth/me", {}, token),
+
+  getMyProfile: (token: string) =>
+    request<{ user: PublicUser }>("/api/v1/users/me/profile", {}, token),
+
+  updateMyProfile: (token: string, body: UpdateProfileInput) =>
+    request<{ user: PublicUser }>(
+      "/api/v1/users/me/profile",
+      { method: "PATCH", body: JSON.stringify(body) },
+      token,
+    ),
+
+  uploadMyAvatar: async (token: string, file: File): Promise<{ user: PublicUser }> => {
+    const formData = new FormData();
+    formData.append("file", file);
+    const res = await fetch("/api/v1/users/me/avatar", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+      body: formData,
+    });
+    const text = await res.text();
+    let parsed: unknown = null;
+    if (text) {
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        parsed = { error: text };
+      }
+    }
+    if (!res.ok) {
+      const msg =
+        (parsed as { error?: string } | null)?.error || `Ошибка загрузки аватара (${res.status})`;
+      throw new Error(msg);
+    }
+    return parsed as { user: PublicUser };
+  },
+
+  deleteMyAvatar: (token: string) =>
+    request<{ user: PublicUser }>("/api/v1/users/me/avatar", { method: "DELETE" }, token),
+
+  getUserProfile: (token: string, userId: string) =>
+    request<{ user: PublicUser }>(`/api/v1/users/${userId}/profile`, {}, token),
 
   listUsers: (token: string, options?: string | { q?: string; tag?: string }) => {
     const opts = typeof options === "string" ? { q: options } : options;
@@ -403,6 +567,7 @@ export const api = {
     body: {
       title: string;
       description?: string;
+      tags?: string[];
       memberIds?: string[];
       isExternalAllowed?: boolean;
     },
@@ -418,8 +583,10 @@ export const api = {
     body: {
       title: string;
       description?: string;
+      tags?: string[];
       isBroadcast?: boolean;
       isPublic?: boolean;
+      commentsEnabled?: boolean;
       memberIds?: string[];
     },
   ) =>
@@ -459,6 +626,18 @@ export const api = {
     request<{ ok: boolean }>(
       `/api/v1/conversations/${conversationId}/members/${userId}`,
       { method: "PATCH", body: JSON.stringify({ role }) },
+      token,
+    ),
+
+  muteConversationMember: (
+    token: string,
+    conversationId: string,
+    userId: string,
+    payload: MuteConversationMemberInput,
+  ) =>
+    request<{ ok: boolean; chatMutedUntil: string | null }>(
+      `/api/v1/conversations/${conversationId}/members/${userId}/mute`,
+      { method: "PATCH", body: JSON.stringify(payload) },
       token,
     ),
 
@@ -885,6 +1064,136 @@ export const api = {
       token,
     ),
 
+  updateMeetingParticipantRole: (
+    token: string,
+    meetingId: string,
+    userId: string,
+    role: "moderator" | "participant",
+  ) =>
+    request<{ ok: boolean; participants: MeetingParticipantDTO[] }>(
+      `/api/v1/meetings/${meetingId}/participants/${userId}/role`,
+      { method: "PATCH", body: JSON.stringify({ role }) },
+      token,
+    ),
+
+  getBreakouts: (token: string, meetingId: string) =>
+    request<BreakoutSessionStateDTO>(`/api/v1/meetings/${meetingId}/breakouts`, {}, token),
+
+  setBreakoutRoomsEnabled: (token: string, meetingId: string, enabled: boolean) =>
+    request<{ breakoutRoomsEnabled: boolean; state: BreakoutSessionStateDTO }>(
+      `/api/v1/meetings/${meetingId}/breakouts/enabled`,
+      { method: "PATCH", body: JSON.stringify({ enabled }) },
+      token,
+    ),
+
+  createBreakoutSession: (token: string, meetingId: string, body: CreateBreakoutSessionInput) =>
+    request<BreakoutSessionStateDTO>(
+      `/api/v1/meetings/${meetingId}/breakouts`,
+      { method: "POST", body: JSON.stringify(body) },
+      token,
+    ),
+
+  updateBreakoutOptions: (token: string, meetingId: string, body: UpdateBreakoutOptionsInput) =>
+    request<BreakoutSessionStateDTO>(
+      `/api/v1/meetings/${meetingId}/breakouts/options`,
+      { method: "PATCH", body: JSON.stringify(body) },
+      token,
+    ),
+
+  addBreakoutRoom: (token: string, meetingId: string, body?: AddBreakoutRoomInput) =>
+    request<BreakoutSessionStateDTO>(
+      `/api/v1/meetings/${meetingId}/breakouts/rooms`,
+      { method: "POST", body: JSON.stringify(body ?? {}) },
+      token,
+    ),
+
+  renameBreakoutRoom: (
+    token: string,
+    meetingId: string,
+    roomId: string,
+    body: RenameBreakoutRoomInput,
+  ) =>
+    request<BreakoutSessionStateDTO>(
+      `/api/v1/meetings/${meetingId}/breakouts/rooms/${roomId}`,
+      { method: "PATCH", body: JSON.stringify(body) },
+      token,
+    ),
+
+  deleteBreakoutRoom: (token: string, meetingId: string, roomId: string) =>
+    request<BreakoutSessionStateDTO>(
+      `/api/v1/meetings/${meetingId}/breakouts/rooms/${roomId}`,
+      { method: "DELETE" },
+      token,
+    ),
+
+  assignBreakoutParticipants: (
+    token: string,
+    meetingId: string,
+    body: AssignBreakoutParticipantsInput,
+  ) =>
+    request<BreakoutSessionStateDTO>(
+      `/api/v1/meetings/${meetingId}/breakouts/assign`,
+      { method: "POST", body: JSON.stringify(body) },
+      token,
+    ),
+
+  autoAssignBreakout: (
+    token: string,
+    meetingId: string,
+    body?: Partial<AutoAssignBreakoutInput>,
+  ) =>
+    request<BreakoutSessionStateDTO>(
+      `/api/v1/meetings/${meetingId}/breakouts/auto-assign`,
+      { method: "POST", body: JSON.stringify(body ?? {}) },
+      token,
+    ),
+
+  openBreakoutSession: (token: string, meetingId: string) =>
+    request<BreakoutSessionStateDTO>(
+      `/api/v1/meetings/${meetingId}/breakouts/open`,
+      { method: "POST" },
+      token,
+    ),
+
+  closeBreakoutSession: (
+    token: string,
+    meetingId: string,
+    body?: Partial<CloseBreakoutSessionInput>,
+  ) =>
+    request<BreakoutSessionStateDTO>(
+      `/api/v1/meetings/${meetingId}/breakouts/close`,
+      { method: "POST", body: JSON.stringify(body ?? {}) },
+      token,
+    ),
+
+  joinBreakoutRoom: (token: string, meetingId: string, roomId: string | null) =>
+    request<BreakoutJoinTokenResponse>(
+      `/api/v1/meetings/${meetingId}/breakouts/join`,
+      { method: "POST", body: JSON.stringify({ roomId }) },
+      token,
+    ),
+
+  broadcastBreakout: (token: string, meetingId: string, body: BroadcastBreakoutInput) =>
+    request<{ broadcast: BreakoutBroadcastDTO; state: BreakoutSessionStateDTO }>(
+      `/api/v1/meetings/${meetingId}/breakouts/broadcast`,
+      { method: "POST", body: JSON.stringify(body) },
+      token,
+    ),
+
+  requestBreakoutHelp: (token: string, meetingId: string, roomId?: string) =>
+    request<{ request: BreakoutHelpRequestDTO }>(
+      `/api/v1/meetings/${meetingId}/breakouts/help`,
+      { method: "POST", body: JSON.stringify(roomId ? { roomId } : {}) },
+      token,
+    ),
+
+  resolveBreakoutHelp: (token: string, meetingId: string, requestId: string) =>
+    request<{ ok: boolean; requestId: string; roomId: string }>(
+      `/api/v1/meetings/${meetingId}/breakouts/help/${requestId}/resolve`,
+      { method: "POST" },
+      token,
+    ),
+
   startDirectCall: (token: string, conversationId: string, withVideo = true) =>
     request<{ call: DirectCallDTO; session: JoinMeetingResponse }>(
       `/api/v1/conversations/${conversationId}/call`,
@@ -974,7 +1283,14 @@ export const api = {
   listMessages: (
     token: string,
     conversationId: string,
-    options?: { q?: string; pinnedOnly?: boolean; before?: string; after?: string; limit?: number },
+    options?: {
+      q?: string;
+      pinnedOnly?: boolean;
+      before?: string;
+      after?: string;
+      limit?: number;
+      threadRootId?: string;
+    },
   ) => {
     const params = new URLSearchParams();
     if (options?.q) params.set("q", options.q);
@@ -982,8 +1298,14 @@ export const api = {
     if (options?.before) params.set("before", options.before);
     if (options?.after) params.set("after", options.after);
     if (options?.limit) params.set("limit", String(options.limit));
+    if (options?.threadRootId) params.set("threadRootId", options.threadRootId);
     const qs = params.toString();
-    return request<{ messages: ChatMessageDTO[]; hasMore?: boolean; nextCursor?: string | null }>(
+    return request<{
+      messages: ChatMessageDTO[];
+      hasMore?: boolean;
+      nextCursor?: string | null;
+      rootMessage?: ChatMessageDTO | null;
+    }>(
       `/api/v1/conversations/${conversationId}/messages${qs ? `?${qs}` : ""}`,
       {},
       token,
@@ -1035,7 +1357,7 @@ export const api = {
     token: string,
     conversationId: string,
     content: string,
-    options?: { type?: MessageType; replyToId?: string },
+    options?: { type?: MessageType; replyToId?: string; threadRootId?: string },
   ) =>
     request<{ message: ChatMessageDTO }>(
       `/api/v1/conversations/${conversationId}/messages`,
@@ -1045,6 +1367,7 @@ export const api = {
           content,
           ...(options?.type ? { type: options.type } : {}),
           ...(options?.replyToId ? { replyToId: options.replyToId } : {}),
+          ...(options?.threadRootId ? { threadRootId: options.threadRootId } : {}),
         }),
       },
       token,
@@ -1064,6 +1387,17 @@ export const api = {
       token,
     ),
 
+  cleanConversationMessages: (
+    token: string,
+    conversationId: string,
+    payload: CleanMessagesInput,
+  ) =>
+    request<{ ok: boolean; deletedCount: number; messageIds: string[]; deletedAt: string }>(
+      `/api/v1/conversations/${conversationId}/messages/clean`,
+      { method: "POST", body: JSON.stringify(payload) },
+      token,
+    ),
+
   forwardMessages: (
     token: string,
     sourceConversationId: string,
@@ -1077,11 +1411,67 @@ export const api = {
 
   uploadMessageAttachments: uploadMessageAttachmentsImpl,
   uploadAttachment: uploadMessageAttachmentsImpl,
+  stageMessageAttachment: stageMessageAttachmentImpl,
+  cancelStagedAttachment: (token: string, conversationId: string, stagedId: string) =>
+    request<{ ok: boolean; deleted: boolean }>(
+      `/api/v1/conversations/${conversationId}/attachments/stage/${stagedId}`,
+      { method: "DELETE" },
+      token,
+    ),
+  commitStagedAttachments: (
+    token: string,
+    conversationId: string,
+    body: { stagedIds: string[]; caption?: string; replyToId?: string; threadRootId?: string },
+    signal?: AbortSignal,
+  ) =>
+    request<{ message: ChatMessageDTO; attachment: AttachmentDTO; attachments?: AttachmentDTO[] }>(
+      `/api/v1/conversations/${conversationId}/attachments/commit`,
+      { method: "POST", body: JSON.stringify(body), signal },
+      token,
+    ),
 
   updateConversation: (token: string, conversationId: string, body: UpdateConversationInput) =>
     request<{ conversation: ConversationSummaryDTO }>(
       `/api/v1/conversations/${conversationId}`,
       { method: "PATCH", body: JSON.stringify(body) },
+      token,
+    ),
+
+  uploadConversationAvatar: async (
+    token: string,
+    conversationId: string,
+    file: File,
+  ): Promise<{ conversation: ConversationSummaryDTO }> => {
+    const formData = new FormData();
+    formData.append("file", file);
+    const res = await fetch(`/api/v1/conversations/${conversationId}/avatar`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+      body: formData,
+    });
+    const text = await res.text();
+    let parsed: unknown = null;
+    if (text) {
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        parsed = { error: text };
+      }
+    }
+    if (!res.ok) {
+      const msg =
+        (parsed as { error?: string } | null)?.error || `Ошибка загрузки аватара (${res.status})`;
+      throw new Error(msg);
+    }
+    return parsed as { conversation: ConversationSummaryDTO };
+  },
+
+  deleteConversationAvatar: (token: string, conversationId: string) =>
+    request<{ conversation: ConversationSummaryDTO }>(
+      `/api/v1/conversations/${conversationId}/avatar`,
+      { method: "DELETE" },
       token,
     ),
 
@@ -1662,6 +2052,28 @@ export const api = {
       error?: string;
     }>(
       "/api/v1/admin/ai-config/test-stt",
+      { method: "POST", body: JSON.stringify(body ?? {}) },
+      token,
+    ),
+
+  testAdminAiWeb: (
+    token: string,
+    body?: {
+      webSearchProvider?: string;
+      webSearchBaseUrl?: string;
+      webSearchApiKey?: string;
+      query?: string;
+    },
+  ) =>
+    request<{
+      ok: boolean;
+      provider?: string;
+      latencyMs?: number;
+      resultsCount?: number;
+      detail?: string;
+      error?: string;
+    }>(
+      "/api/v1/admin/ai-config/test-web",
       { method: "POST", body: JSON.stringify(body ?? {}) },
       token,
     ),

@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import Constants, { ExecutionEnvironment } from "expo-constants";
+import * as ImagePicker from "expo-image-picker";
 import * as Notifications from "expo-notifications";
 import { Ionicons } from "@expo/vector-icons";
 import { MobileAgentAudioPlayer } from "../agentAudio";
 import { mobileApi } from "../api";
+import { MobileUserAvatar } from "../components/MobileUserAvatar";
 import {
   DEFAULT_MOBILE_NOISE_SUPPRESSION_MODE,
   getNoiseSuppressionMode,
@@ -22,6 +24,8 @@ import { getAvatarColor, getInitials, useAppTheme, type ThemeMode, type ThemePal
 import {
   findMobileTtsVoicePreset,
   getDefaultMobileVoiceForEngine,
+  MOBILE_STATUS_EMOJIS,
+  MOBILE_STATUS_PRESETS,
   MOBILE_TTS_VOICES,
   type AgentPoolStatusDTO,
   type AiAgentUsageStatsDTO,
@@ -36,6 +40,7 @@ interface SettingsScreenProps {
   token: string;
   user: PublicUser;
   socketConnected: boolean;
+  onUserUpdated?: (user: PublicUser) => void;
   onChangeServerUrl: (nextUrl: string) => Promise<void>;
   onCheckForUpdates: () => Promise<MobileUpdateCheckResult | null>;
   onLogout: () => void;
@@ -46,6 +51,7 @@ export function SettingsScreen({
   token,
   user,
   socketConnected,
+  onUserUpdated,
   onChangeServerUrl,
   onCheckForUpdates,
   onLogout,
@@ -72,7 +78,112 @@ export function SettingsScreen({
   const [ttsVoice, setTtsVoice] = useState<string>("ru_m5");
   const [ttsBusy, setTtsBusy] = useState(false);
   const [ttsMsg, setTtsMsg] = useState<string | null>(null);
+  const [webSearchEnabled, setWebSearchEnabled] = useState<boolean>(true);
+  const [webFetchEnabled, setWebFetchEnabled] = useState<boolean>(true);
+  const [webBusy, setWebBusy] = useState(false);
+  const [webMsg, setWebMsg] = useState<string | null>(null);
   const previewPlayerRef = useRef<MobileAgentAudioPlayer | null>(null);
+
+  // Profile editor state
+  const [profileDisplayName, setProfileDisplayName] = useState(user.displayName);
+  const [profileFullName, setProfileFullName] = useState(user.fullName ?? "");
+  const [profileJobTitle, setProfileJobTitle] = useState(user.jobTitle ?? "");
+  const [profilePhone, setProfilePhone] = useState(user.phone ?? "");
+  const [profileAddress, setProfileAddress] = useState(user.address ?? "");
+  const [profileBio, setProfileBio] = useState(user.bio ?? "");
+  const [profileStatusText, setProfileStatusText] = useState(user.statusText ?? "");
+  const [profileStatusEmoji, setProfileStatusEmoji] = useState(user.statusEmoji ?? "");
+  const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
+  const [profileSaving, setProfileSaving] = useState(false);
+  const [avatarBusy, setAvatarBusy] = useState(false);
+  const [profileMsg, setProfileMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    setProfileDisplayName(user.displayName);
+    setProfileFullName(user.fullName ?? "");
+    setProfileJobTitle(user.jobTitle ?? "");
+    setProfilePhone(user.phone ?? "");
+    setProfileAddress(user.address ?? "");
+    setProfileBio(user.bio ?? "");
+    setProfileStatusText(user.statusText ?? "");
+    setProfileStatusEmoji(user.statusEmoji ?? "");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user.id]);
+
+  const handleSaveProfile = async () => {
+    const trimmed = profileDisplayName.trim();
+    if (trimmed.length < 2) {
+      setProfileMsg("Отображаемое имя должно содержать минимум 2 символа");
+      return;
+    }
+    setProfileSaving(true);
+    setProfileMsg(null);
+    try {
+      const res = await mobileApi.updateMyProfile(serverUrl, token, {
+        displayName: trimmed,
+        fullName: profileFullName.trim() || null,
+        jobTitle: profileJobTitle.trim() || null,
+        phone: profilePhone.trim() || null,
+        address: profileAddress.trim() || null,
+        bio: profileBio.trim() || null,
+        statusText: profileStatusText.trim() || null,
+        statusEmoji: profileStatusEmoji.trim() || null,
+      });
+      onUserUpdated?.(res.user);
+      setProfileMsg("Профиль сохранён.");
+    } catch (err) {
+      setProfileMsg(err instanceof Error ? err.message : "Не удалось сохранить профиль");
+    } finally {
+      setProfileSaving(false);
+    }
+  };
+
+  const handlePickAvatar = async () => {
+    setAvatarBusy(true);
+    setProfileMsg(null);
+    try {
+      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!perm.granted) {
+        setProfileMsg("Нет доступа к галерее для выбора аватара.");
+        return;
+      }
+      const picked = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ["images"],
+        allowsEditing: true,
+        aspect: [1, 1],
+        quality: 0.85,
+      });
+      if (picked.canceled || !picked.assets?.[0]) return;
+      const asset = picked.assets[0];
+      const mime = asset.mimeType || "image/jpeg";
+      const ext = mime.includes("png") ? "png" : mime.includes("webp") ? "webp" : "jpg";
+      const res = await mobileApi.uploadMyAvatar(serverUrl, token, {
+        uri: asset.uri,
+        name: asset.fileName || `avatar.${ext}`,
+        type: mime,
+      });
+      onUserUpdated?.(res.user);
+      setProfileMsg("Аватар обновлён.");
+    } catch (err) {
+      setProfileMsg(err instanceof Error ? err.message : "Не удалось загрузить аватар");
+    } finally {
+      setAvatarBusy(false);
+    }
+  };
+
+  const handleDeleteAvatar = async () => {
+    setAvatarBusy(true);
+    setProfileMsg(null);
+    try {
+      const res = await mobileApi.deleteMyAvatar(serverUrl, token);
+      onUserUpdated?.(res.user);
+      setProfileMsg("Аватар удалён.");
+    } catch (err) {
+      setProfileMsg(err instanceof Error ? err.message : "Не удалось удалить аватар");
+    } finally {
+      setAvatarBusy(false);
+    }
+  };
 
   useEffect(() => {
     void getAppVersionInfo().then((info) => {
@@ -110,6 +221,12 @@ export function SettingsScreen({
       .then((res) => {
         if (res.config?.ttsEngine) setTtsEngine(res.config.ttsEngine as TtsEngine);
         if (res.config?.ttsVoice) setTtsVoice(res.config.ttsVoice);
+        if (typeof res.config?.webSearchEnabled === "boolean") {
+          setWebSearchEnabled(res.config.webSearchEnabled);
+        }
+        if (typeof res.config?.webFetchEnabled === "boolean") {
+          setWebFetchEnabled(res.config.webFetchEnabled);
+        }
       })
       .catch(() => {});
   }, [serverUrl, token, user.role]);
@@ -139,6 +256,28 @@ export function SettingsScreen({
       setTtsMsg(err instanceof Error ? err.message : "Ошибка сохранения голоса");
     } finally {
       setTtsBusy(false);
+    }
+  };
+
+  const handleToggleWebAccess = async (patch: {
+    webSearchEnabled?: boolean;
+    webFetchEnabled?: boolean;
+  }) => {
+    setWebBusy(true);
+    setWebMsg(null);
+    try {
+      const res = await mobileApi.updateAdminAiConfig(serverUrl, token, patch);
+      if (typeof res.config.webSearchEnabled === "boolean") {
+        setWebSearchEnabled(res.config.webSearchEnabled);
+      }
+      if (typeof res.config.webFetchEnabled === "boolean") {
+        setWebFetchEnabled(res.config.webFetchEnabled);
+      }
+      setWebMsg("Настройки интернет-доступа Плюшкина сохранены.");
+    } catch (err) {
+      setWebMsg(err instanceof Error ? err.message : "Ошибка сохранения настроек интернета");
+    } finally {
+      setWebBusy(false);
     }
   };
 
@@ -345,11 +484,23 @@ export function SettingsScreen({
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
       <View style={styles.profileCard}>
-        <View style={[styles.avatar, { backgroundColor: getAvatarColor(user.displayName) }]}>
-          <Text style={styles.avatarText}>{getInitials(user.displayName)}</Text>
-        </View>
+        <MobileUserAvatar
+          serverUrl={serverUrl}
+          displayName={user.displayName}
+          avatarUrl={user.avatarUrl}
+          size={56}
+          fontSize={20}
+        />
         <View style={{ flex: 1 }}>
-          <Text style={styles.name}>{user.displayName}</Text>
+          <Text style={styles.name}>
+            {user.displayName}
+            {user.statusEmoji ? ` ${user.statusEmoji}` : ""}
+          </Text>
+          {user.statusText ? (
+            <Text style={[styles.email, { color: colors.primary }]} numberOfLines={1}>
+              {user.statusText}
+            </Text>
+          ) : null}
           <Text style={styles.email}>{user.email || "Сотрудник"}</Text>
           <View style={styles.badges}>
             <View style={styles.roleBadge}>
@@ -364,6 +515,188 @@ export function SettingsScreen({
             </View>
           </View>
         </View>
+      </View>
+
+      <View style={styles.section}>
+        <Text style={styles.sectionTitle}>Настройки профиля</Text>
+        <Text style={styles.hint}>
+          Аватар и эмодзи видны в корпоративном чате; в созвонах отображается только аватар.
+        </Text>
+        <View style={{ flexDirection: "row", gap: 8, marginTop: 8 }}>
+          <Pressable
+            disabled={avatarBusy}
+            style={({ pressed }) => [styles.primaryBtn, { flex: 1 }, pressed && { opacity: 0.72 }]}
+            onPress={() => void handlePickAvatar()}
+          >
+            <Text style={styles.primaryBtnText}>
+              {avatarBusy ? "Загрузка..." : user.avatarUrl ? "Сменить аватар" : "Загрузить аватар"}
+            </Text>
+          </Pressable>
+          {user.avatarUrl ? (
+            <Pressable
+              disabled={avatarBusy}
+              style={({ pressed }) => [styles.secondaryBtn, pressed && { opacity: 0.72 }]}
+              onPress={() => void handleDeleteAvatar()}
+            >
+              <Text style={styles.secondaryBtnText}>Удалить</Text>
+            </Pressable>
+          ) : null}
+        </View>
+
+        <Text style={[styles.hint, { marginTop: 12 }]}>Статус и эмодзи</Text>
+        <View style={{ flexDirection: "row", gap: 8, alignItems: "center", marginTop: 6 }}>
+          <Pressable
+            onPress={() => setEmojiPickerOpen((v) => !v)}
+            style={[
+              styles.input,
+              { width: 48, alignItems: "center", justifyContent: "center", paddingHorizontal: 0 },
+            ]}
+          >
+            <Text style={{ fontSize: 18 }}>{profileStatusEmoji || "🙂"}</Text>
+          </Pressable>
+          <TextInput
+            value={profileStatusText}
+            onChangeText={setProfileStatusText}
+            placeholder="Например: В офисе, На встрече..."
+            placeholderTextColor={colors.textDim}
+            style={[styles.input, { flex: 1 }]}
+            maxLength={120}
+          />
+        </View>
+
+        {emojiPickerOpen ? (
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 8 }}>
+            {MOBILE_STATUS_EMOJIS.map((em) => (
+              <Pressable
+                key={em}
+                onPress={() => {
+                  setProfileStatusEmoji(em);
+                  setEmojiPickerOpen(false);
+                }}
+                style={{
+                  paddingHorizontal: 8,
+                  paddingVertical: 6,
+                  borderRadius: 8,
+                  backgroundColor:
+                    profileStatusEmoji === em ? colors.primarySurface : colors.surfaceAlt,
+                }}
+              >
+                <Text style={{ fontSize: 18 }}>{em}</Text>
+              </Pressable>
+            ))}
+            <Pressable
+              onPress={() => {
+                setProfileStatusEmoji("");
+                setEmojiPickerOpen(false);
+              }}
+              style={{
+                paddingHorizontal: 10,
+                paddingVertical: 6,
+                borderRadius: 8,
+                backgroundColor: colors.surfaceAlt,
+              }}
+            >
+              <Text style={{ fontSize: 12, color: colors.textMuted }}>Убрать</Text>
+            </Pressable>
+          </View>
+        ) : null}
+
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 8 }}>
+          {MOBILE_STATUS_PRESETS.map((preset) => (
+            <Pressable
+              key={preset.text}
+              onPress={() => {
+                setProfileStatusEmoji(preset.emoji);
+                setProfileStatusText(preset.text);
+              }}
+              style={{
+                paddingHorizontal: 10,
+                paddingVertical: 5,
+                borderRadius: 14,
+                backgroundColor: colors.surfaceAlt,
+              }}
+            >
+              <Text style={{ fontSize: 12, color: colors.text }}>
+                {preset.emoji} {preset.text}
+              </Text>
+            </Pressable>
+          ))}
+        </View>
+
+        <Text style={[styles.hint, { marginTop: 12 }]}>Отображаемое имя</Text>
+        <TextInput
+          value={profileDisplayName}
+          onChangeText={setProfileDisplayName}
+          placeholder="Иван Иванов"
+          placeholderTextColor={colors.textDim}
+          style={[styles.input, { marginTop: 4 }]}
+          maxLength={80}
+        />
+
+        <Text style={[styles.hint, { marginTop: 10 }]}>ФИО</Text>
+        <TextInput
+          value={profileFullName}
+          onChangeText={setProfileFullName}
+          placeholder="Иванов Иван Иванович"
+          placeholderTextColor={colors.textDim}
+          style={[styles.input, { marginTop: 4 }]}
+          maxLength={160}
+        />
+
+        <Text style={[styles.hint, { marginTop: 10 }]}>Должность</Text>
+        <TextInput
+          value={profileJobTitle}
+          onChangeText={setProfileJobTitle}
+          placeholder="Ведущий инженер"
+          placeholderTextColor={colors.textDim}
+          style={[styles.input, { marginTop: 4 }]}
+          maxLength={120}
+        />
+
+        <Text style={[styles.hint, { marginTop: 10 }]}>Номер телефона</Text>
+        <TextInput
+          value={profilePhone}
+          onChangeText={setProfilePhone}
+          placeholder="+7 (999) 123-45-67"
+          placeholderTextColor={colors.textDim}
+          keyboardType="phone-pad"
+          style={[styles.input, { marginTop: 4 }]}
+          maxLength={40}
+        />
+
+        <Text style={[styles.hint, { marginTop: 10 }]}>Адрес / Офис</Text>
+        <TextInput
+          value={profileAddress}
+          onChangeText={setProfileAddress}
+          placeholder="Москва, офис 402"
+          placeholderTextColor={colors.textDim}
+          style={[styles.input, { marginTop: 4 }]}
+          maxLength={240}
+        />
+
+        <Text style={[styles.hint, { marginTop: 10 }]}>Описание / О себе</Text>
+        <TextInput
+          value={profileBio}
+          onChangeText={setProfileBio}
+          placeholder="Зона ответственности, проекты..."
+          placeholderTextColor={colors.textDim}
+          multiline
+          numberOfLines={3}
+          style={[styles.input, { marginTop: 4, minHeight: 72, textAlignVertical: "top" }]}
+          maxLength={500}
+        />
+
+        {profileMsg ? <Text style={[styles.hint, { marginTop: 8, color: colors.primary }]}>{profileMsg}</Text> : null}
+
+        <Pressable
+          disabled={profileSaving}
+          style={({ pressed }) => [styles.primaryBtn, { marginTop: 10 }, pressed && { opacity: 0.72 }]}
+          onPress={() => void handleSaveProfile()}
+        >
+          <Text style={styles.primaryBtnText}>
+            {profileSaving ? "Сохранение..." : "Сохранить профиль"}
+          </Text>
+        </Pressable>
       </View>
 
       <View style={styles.section}>
@@ -415,15 +748,6 @@ export function SettingsScreen({
             ? "Тёмная тема снижает нагрузку на глаза при слабом освещении."
             : "Светлая тема для комфортной работы при ярком свете."}
         </Text>
-      </View>
-
-      <View style={styles.section}>
-        <Text style={styles.sectionTitle}>Качество стриминга видео</Text>
-        <MobileVideoStreamPicker
-          config={videoStreamCfg}
-          onChange={handleChangeVideoStream}
-          testIDPrefix="settings-video"
-        />
       </View>
 
       <View style={styles.section}>
@@ -496,6 +820,15 @@ export function SettingsScreen({
               ? "Встроенное шумоподавление WebRTC для повседневных звонков."
               : "Аппаратная изоляция голоса ОС (Voice Isolation + режим голосовой связи)."}
         </Text>
+      </View>
+
+      <View style={styles.section}>
+        <Text style={styles.sectionTitle}>Качество стриминга видео</Text>
+        <MobileVideoStreamPicker
+          config={videoStreamCfg}
+          onChange={handleChangeVideoStream}
+          testIDPrefix="settings-video"
+        />
       </View>
 
       <View style={styles.section}>
@@ -641,6 +974,78 @@ export function SettingsScreen({
             </Pressable>
           </View>
           {ttsMsg && <Text style={styles.statusMsg}>{ttsMsg}</Text>}
+        </View>
+      )}
+
+      {user.role === "admin" && (
+        <View style={styles.section}>
+          <Text style={styles.sectionTitle}>Доступ Плюшкина к интернету</Text>
+          <View style={{ flexDirection: "row", gap: 8 }}>
+            <Pressable
+              testID="settings-ai-web-search-toggle"
+              style={({ pressed }) => [
+                styles.secondaryBtn,
+                {
+                  flex: 1,
+                  backgroundColor: webSearchEnabled ? colors.successSurface : colors.bg,
+                  borderWidth: 1,
+                  borderColor: webSearchEnabled ? colors.success : colors.surfaceBorder,
+                },
+                webBusy && { opacity: 0.5 },
+                pressed && { opacity: 0.72 },
+              ]}
+              disabled={webBusy}
+              onPress={() => void handleToggleWebAccess({ webSearchEnabled: !webSearchEnabled })}
+            >
+              <Ionicons
+                name="globe-outline"
+                size={16}
+                color={webSearchEnabled ? colors.successText : colors.textMuted}
+              />
+              <Text
+                style={[
+                  styles.secondaryBtnText,
+                  { fontSize: 12, color: webSearchEnabled ? colors.successText : colors.text },
+                ]}
+              >
+                Поиск и погода: {webSearchEnabled ? "Вкл" : "Выкл"}
+              </Text>
+            </Pressable>
+            <Pressable
+              testID="settings-ai-web-fetch-toggle"
+              style={({ pressed }) => [
+                styles.secondaryBtn,
+                {
+                  flex: 1,
+                  backgroundColor: webFetchEnabled ? colors.successSurface : colors.bg,
+                  borderWidth: 1,
+                  borderColor: webFetchEnabled ? colors.success : colors.surfaceBorder,
+                },
+                webBusy && { opacity: 0.5 },
+                pressed && { opacity: 0.72 },
+              ]}
+              disabled={webBusy}
+              onPress={() => void handleToggleWebAccess({ webFetchEnabled: !webFetchEnabled })}
+            >
+              <Ionicons
+                name="link-outline"
+                size={16}
+                color={webFetchEnabled ? colors.successText : colors.textMuted}
+              />
+              <Text
+                style={[
+                  styles.secondaryBtnText,
+                  { fontSize: 12, color: webFetchEnabled ? colors.successText : colors.text },
+                ]}
+              >
+                Чтение URL: {webFetchEnabled ? "Вкл" : "Выкл"}
+              </Text>
+            </Pressable>
+          </View>
+          <Text style={styles.metaText}>
+            Провайдер (DuckDuckGo / SearXNG / Tavily / Brave) и ключи настраиваются в веб-админке.
+          </Text>
+          {webMsg && <Text style={styles.statusMsg}>{webMsg}</Text>}
         </View>
       )}
 
@@ -866,6 +1271,7 @@ const createStyles = (colors: ThemePalette) =>
       gap: 10,
     },
     sectionTitle: { color: colors.text, fontSize: 14, fontWeight: "700" },
+    hint: { color: colors.textMuted, fontSize: 12 },
     input: {
       backgroundColor: colors.surfaceAlt,
       color: colors.text,

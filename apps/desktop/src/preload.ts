@@ -38,6 +38,12 @@ contextBridge.exposeInMainWorld("lsmDesktop", {
     ipcRenderer.send("desktop:notify-message", payload);
   },
 
+  notifyBreakoutAlert: (payload: {
+    title: string;
+    body: string;
+    urgent?: boolean;
+  }): Promise<boolean> => ipcRenderer.invoke("desktop:notify-breakout-alert", payload),
+
   openServerSettings: (): void => {
     ipcRenderer.send("desktop:open-server-settings");
   },
@@ -107,6 +113,21 @@ contextBridge.exposeInMainWorld("lsmDesktop", {
     ipcRenderer.on("desktop:screen-share-preset-selected", listener);
     return () => {
       ipcRenderer.removeListener("desktop:screen-share-preset-selected", listener);
+    };
+  },
+
+  onFormatAction: (callback: (action: string) => void): (() => void) => {
+    if (typeof callback !== "function") {
+      return () => {};
+    }
+    const listener = (_event: Electron.IpcRendererEvent, action: string) => {
+      if (typeof action === "string" && action.length > 0) {
+        callback(action);
+      }
+    };
+    ipcRenderer.on("desktop:format-action", listener);
+    return () => {
+      ipcRenderer.removeListener("desktop:format-action", listener);
     };
   },
 });

@@ -12,6 +12,7 @@ import { registerAdminRoutes } from "./routes/admin.js";
 import { registerAiConfigRoutes } from "./routes/ai-config.js";
 import { registerAttachmentRoutes } from "./routes/attachments.js";
 import { registerAuthRoutes } from "./routes/auth.js";
+import { registerBreakoutRoutes } from "./routes/breakouts.js";
 import { registerCallRoutes } from "./routes/calls.js";
 import { registerConnectorRoutes } from "./routes/connector.js";
 import { registerConversationRoutes } from "./routes/conversations.js";
@@ -21,9 +22,14 @@ import { registerFolderRoutes } from "./routes/folders.js";
 import { registerMediaLibraryRoutes } from "./routes/media-library.js";
 import { registerMeetingRoutes } from "./routes/meetings.js";
 import { registerMessengerRoutes } from "./routes/messenger.js";
+import { registerProfileRoutes } from "./routes/profile.js";
 import { registerPushRoutes } from "./routes/push.js";
 import { registerUpdateRoutes } from "./routes/updates.js";
 import { startWebhookRetryDispatcher } from "./services/ai-connector.js";
+import {
+  startBreakoutTimerReaper,
+  stopBreakoutTimerReaper,
+} from "./services/breakout-rooms.js";
 import { startScheduledMessagesDispatcher } from "./services/scheduler.js";
 import { startExchangeBackgroundSync } from "./services/exchange-sync.js";
 
@@ -161,9 +167,11 @@ async function main(): Promise<void> {
   }));
 
   await registerAuthRoutes(app);
+  await registerProfileRoutes(app);
   await registerAdminRoutes(app);
   await registerAiConfigRoutes(app);
   await registerMeetingRoutes(app);
+  await registerBreakoutRoutes(app);
   await registerMessengerRoutes(app);
   await registerFolderRoutes(app);
   await registerCallRoutes(app);
@@ -180,6 +188,7 @@ async function main(): Promise<void> {
   startScheduledMessagesDispatcher();
   startWebhookRetryDispatcher();
   startExchangeBackgroundSync();
+  startBreakoutTimerReaper();
 
   try {
     await seedDefaultAgents();
@@ -195,6 +204,7 @@ async function main(): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
     app.log.info({ signal }, "Shutting down LSM.Comms API...");
+    stopBreakoutTimerReaper();
 
     const forceTimer = setTimeout(() => {
       app.log.error("Graceful shutdown timed out, forcing exit");

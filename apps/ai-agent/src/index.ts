@@ -6,6 +6,7 @@ import {
   scaleAgentPoolSchema,
   serverSttEngineSchema,
   ttsEngineSchema,
+  webSearchProviderSchema,
   type AgentSessionRequestedWebhook,
   type AgentWebhookPayload,
 } from "@lsm/shared";
@@ -19,6 +20,7 @@ import {
   warmupServerStt,
 } from "./stt/transcriber.js";
 import { jiraCreateIssue } from "./tools/jira.js";
+import { webSearch } from "./tools/web.js";
 import { synthesizeLocalSpeech, warmupLocalTts } from "./tts/synthesizer.js";
 
 config({ path: path.resolve(import.meta.dirname, "../../../.env") });
@@ -279,6 +281,53 @@ async function main() {
 
     const result = await testServerStt(effectiveCfg);
     return reply.code(result.ok ? 200 : 502).send(result);
+  });
+
+  app.post("/web/test", async (request, reply) => {
+    if (!verifyAdminHeader(request, reply)) return;
+    let bodyObj: {
+      webSearchEnabled?: boolean;
+      webSearchProvider?: string;
+      webSearchBaseUrl?: string;
+      webSearchApiKey?: string;
+      query?: string;
+    } = {};
+    try {
+      bodyObj = typeof request.body === "string" && request.body ? JSON.parse(request.body) : {};
+    } catch {
+      return reply.code(400).send({ ok: false, error: "Invalid JSON body" });
+    }
+
+    const baseCfg = await getPlushkinConfig(true);
+    const parsedProvider = bodyObj.webSearchProvider
+      ? webSearchProviderSchema.safeParse(bodyObj.webSearchProvider)
+      : null;
+    const effectiveCfg = {
+      ...baseCfg,
+      webSearchEnabled: true,
+      webSearchProvider: parsedProvider?.success ? parsedProvider.data : baseCfg.webSearchProvider,
+      webSearchBaseUrl:
+        bodyObj.webSearchBaseUrl !== undefined ? bodyObj.webSearchBaseUrl : baseCfg.webSearchBaseUrl,
+      webSearchApiKey:
+        bodyObj.webSearchApiKey !== undefined && bodyObj.webSearchApiKey !== ""
+          ? bodyObj.webSearchApiKey
+          : baseCfg.webSearchApiKey,
+    };
+
+    const startedAt = Date.now();
+    const res = await webSearch(effectiveCfg, {
+      query: bodyObj.query?.trim() || "LSM.Comms",
+      maxResults: 3,
+    });
+    return reply.code(res.ok ? 200 : 502).send({
+      ok: res.ok,
+      provider: res.provider,
+      latencyMs: Date.now() - startedAt,
+      resultsCount: res.results?.length ?? 0,
+      summary: res.summary,
+      sampleTitle: res.results?.[0]?.title ?? null,
+      error: res.error,
+    });
   });
 
   app.get("/debug/sessions", async (request, reply) => {

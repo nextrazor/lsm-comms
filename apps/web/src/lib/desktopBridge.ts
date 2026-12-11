@@ -1,3 +1,5 @@
+import type { TextFormatAction } from "@lsm/shared";
+
 export interface LsmDesktopInfo {
   version: string;
   platform: string;
@@ -22,6 +24,11 @@ export interface LsmDesktopBridge {
     body: string;
     conversationId: string;
   }) => void;
+  notifyBreakoutAlert?: (payload: {
+    title: string;
+    body: string;
+    urgent?: boolean;
+  }) => Promise<boolean>;
   openServerSettings: () => void;
   checkForUpdates?: () => Promise<unknown>;
   openUpdater?: () => void;
@@ -33,6 +40,7 @@ export interface LsmDesktopBridge {
   onOpenConversation?: (cb: (conversationId: string) => void) => () => void;
   onSystemResumed?: (cb: () => void) => () => void;
   onScreenSharePresetSelected?: (cb: (presetId: string) => void) => () => void;
+  onFormatAction?: (cb: (action: TextFormatAction) => void) => () => void;
 }
 
 export type DesktopBridge = LsmDesktopBridge;

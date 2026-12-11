@@ -78,7 +78,7 @@ export function classifyMobileDisconnectReason(
         fatal: true,
         duplicateIdentity: false,
         userInitiated: false,
-        message: "Вы были удалены из встречи организатором.",
+        message: "Вы были удалены из встречи организатором или модератором.",
       };
     case DisconnectReason.ROOM_DELETED:
     case DisconnectReason.ROOM_CLOSED:

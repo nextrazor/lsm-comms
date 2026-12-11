@@ -5,6 +5,18 @@ import type {
   SwitchBackgroundProcessorOptions,
 } from "@livekit/track-processors";
 import {
+  findVirtualBackgroundPreset,
+  getVirtualBackgroundsByPack,
+  getVirtualBackgroundsForAudience,
+  isMemeVirtualBackground,
+  VIRTUAL_BACKGROUND_PACK_META,
+  VIRTUAL_BACKGROUNDS,
+  type VirtualBackgroundAudience,
+  type VirtualBackgroundPack,
+  type VirtualBackgroundPackMeta,
+  type VirtualBackgroundPreset,
+} from "@lsm/shared";
+import {
   DEFAULT_NOISE_SUPPRESSION,
   sanitizeNoiseSuppressionConfig,
   type NoiseSuppressionConfig,
@@ -21,11 +33,21 @@ export {
   DEFAULT_CAMERA_STREAM_CONFIG,
   DEFAULT_NOISE_SUPPRESSION,
   DEFAULT_SCREEN_STREAM_CONFIG,
+  findVirtualBackgroundPreset,
+  getVirtualBackgroundsByPack,
+  getVirtualBackgroundsForAudience,
+  isMemeVirtualBackground,
   sanitizeNoiseSuppressionConfig,
   sanitizeVideoStreamConfig,
+  VIRTUAL_BACKGROUND_PACK_META,
+  VIRTUAL_BACKGROUNDS,
   type NoiseSuppressionConfig,
   type NoiseSuppressionMode,
   type VideoStreamConfig,
+  type VirtualBackgroundAudience,
+  type VirtualBackgroundPack,
+  type VirtualBackgroundPackMeta,
+  type VirtualBackgroundPreset,
 };
 
 export type BackgroundEffectMode = "none" | "blur" | "image";
@@ -49,34 +71,34 @@ export interface PreJoinMediaConfig {
   screenShareStream?: VideoStreamConfig;
 }
 
-export interface VirtualBackgroundPreset {
-  id: string;
-  label: string;
-  url: string;
-}
+const LEGACY_PRESET_MIGRATION: Record<string, string> = {
+  "studio-indigo": "serious-branded-studio",
+  "/backgrounds/studio-indigo.png": "serious-branded-studio",
+  "office-soft": "serious-modern-office",
+  "/backgrounds/office-soft.png": "serious-modern-office",
+  "warm-minimal": "serious-architectural-minimal",
+  "/backgrounds/warm-minimal.png": "serious-architectural-minimal",
+  "dark-boardroom": "serious-executive-boardroom",
+  "/backgrounds/dark-boardroom.png": "serious-executive-boardroom",
+};
 
-export const VIRTUAL_BACKGROUNDS: readonly VirtualBackgroundPreset[] = [
-  {
-    id: "studio-indigo",
-    label: "Индиго студия",
-    url: "/backgrounds/studio-indigo.png",
-  },
-  {
-    id: "office-soft",
-    label: "Светлый офис",
-    url: "/backgrounds/office-soft.png",
-  },
-  {
-    id: "warm-minimal",
-    label: "Минимализм",
-    url: "/backgrounds/warm-minimal.png",
-  },
-  {
-    id: "dark-boardroom",
-    label: "Переговорная",
-    url: "/backgrounds/dark-boardroom.png",
-  },
-] as const;
+export function sanitizeBackgroundEffectForAudience(
+  effect: BackgroundEffectConfig,
+  allowMemePack: boolean,
+): BackgroundEffectConfig {
+  if (allowMemePack || effect.mode !== "image") {
+    return effect;
+  }
+  if (isMemeVirtualBackground(effect.presetId) || isMemeVirtualBackground(effect.imageUrl)) {
+    return {
+      mode: "none",
+      blurRadius: effect.blurRadius,
+      imageUrl: null,
+      presetId: null,
+    };
+  }
+  return effect;
+}
 
 export const DEFAULT_BACKGROUND_EFFECT: BackgroundEffectConfig = {
   mode: "none",
@@ -123,6 +145,19 @@ function sanitizeBackgroundEffect(
   if (mode === "image") {
     if (!imageUrl) {
       return { mode: "none", blurRadius, imageUrl: null, presetId: null };
+    }
+    const migratedId =
+      (presetId && LEGACY_PRESET_MIGRATION[presetId]) || LEGACY_PRESET_MIGRATION[imageUrl] || null;
+    if (migratedId) {
+      const migratedPreset = findVirtualBackgroundPreset(migratedId);
+      if (migratedPreset) {
+        return {
+          mode: "image",
+          blurRadius,
+          imageUrl: migratedPreset.url,
+          presetId: migratedPreset.id,
+        };
+      }
     }
     if (
       imageUrl.startsWith("blob:") ||
