@@ -32,6 +32,7 @@ import {
   type MeetingRecurrenceRule,
   type MeetingSummary,
   type PublicUser,
+  type RecordingLayout,
   type RecordingMode,
   type RecurrenceEndType,
   type RecurrenceFrequency,
@@ -365,6 +366,7 @@ export function MeetingModal({
   const [allowExternalGuests, setAllowExternalGuests] = useState(true);
   const [lobbyEnabled, setLobbyEnabled] = useState(false);
   const [recordingMode, setRecordingMode] = useState<RecordingMode>("audio_video");
+  const [recordingLayout, setRecordingLayout] = useState<RecordingLayout>("smart");
   const [recordingAccess, setRecordingAccess] = useState<MeetingAccessPolicy>("participants");
   const [recordingAccessUserIds, setRecordingAccessUserIds] = useState<string[]>([]);
   const [transcriptAccess, setTranscriptAccess] = useState<MeetingAccessPolicy>("participants");
@@ -436,6 +438,7 @@ export function MeetingModal({
       setAllowExternalGuests(initialMeeting.allowExternalGuests);
       setLobbyEnabled(initialMeeting.lobbyEnabled);
       setRecordingMode(initialMeeting.recordingMode ?? "audio_video");
+      setRecordingLayout(initialMeeting.recordingLayout ?? "smart");
       setRecordingAccess(initialMeeting.recordingAccess);
       setRecordingAccessUserIds(initialMeeting.recordingAccessUserIds ?? []);
       setTranscriptAccess(initialMeeting.transcriptAccess);
@@ -462,6 +465,7 @@ export function MeetingModal({
       setAllowExternalGuests(true);
       setLobbyEnabled(false);
       setRecordingMode("audio_video");
+      setRecordingLayout("smart");
       setRecordingAccess("participants");
       setRecordingAccessUserIds([]);
       setTranscriptAccess("participants");
@@ -725,6 +729,7 @@ export function MeetingModal({
       allowExternalGuests,
       lobbyEnabled: allowExternalGuests ? lobbyEnabled : false,
       recordingMode,
+      recordingLayout,
       recordingAccess,
       recordingAccessUserIds:
         recordingAccess === "selected_users" ? recordingAccessUserIds : [],
@@ -1471,6 +1476,48 @@ export function MeetingModal({
                     </div>
                   </button>
                 </div>
+
+                {recordingMode === "audio_video" && (
+                  <div className="pt-1.5 border-t border-white/[0.06] space-y-1.5">
+                    <div className="text-[11px] text-slate-400">
+                      Раскладка видеозаписи (как в Zoom — экран всегда в фокусе, без чёрного экрана)
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        data-testid="meeting-modal-recording-layout-smart"
+                        onClick={() => setRecordingLayout("smart")}
+                        className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left transition cursor-pointer ${
+                          recordingLayout === "smart"
+                            ? "border-sky-500/60 bg-sky-500/15 text-sky-100"
+                            : "border-white/[0.08] bg-[#17212b] text-slate-300 hover:bg-[#1d2a38]"
+                        }`}
+                      >
+                        <LayoutGrid className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+                        <div className="min-w-0">
+                          <div className="text-[11px] font-medium">Сетка + экран</div>
+                          <div className="text-[10px] text-slate-400">Плитки, при шаре — фокус</div>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="meeting-modal-recording-layout-speaker"
+                        onClick={() => setRecordingLayout("speaker")}
+                        className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left transition cursor-pointer ${
+                          recordingLayout === "speaker"
+                            ? "border-sky-500/60 bg-sky-500/15 text-sky-100"
+                            : "border-white/[0.08] bg-[#17212b] text-slate-300 hover:bg-[#1d2a38]"
+                        }`}
+                      >
+                        <Users className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                        <div className="min-w-0">
+                          <div className="text-[11px] font-medium">Активный докладчик</div>
+                          <div className="text-[10px] text-slate-400">Крупно говорящий + экран</div>
+                        </div>
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">

@@ -35,6 +35,8 @@ const envSchema = z.object({
   LIVEKIT_API_SECRET: z.string().default(DEV_DEFAULTS.LIVEKIT_API_SECRET),
   LIVEKIT_HOST: z.string().url().default("http://localhost:7880"),
   LIVEKIT_PUBLIC_URL: z.string().default("ws://localhost:7880"),
+  EGRESS_TEMPLATE_URL: z.string().url().optional(),
+  EGRESS_VIDEO_PRESET: z.enum(["720p", "1080p"]).default("720p"),
 
   OIDC_ENABLED: z
     .enum(["true", "false"])

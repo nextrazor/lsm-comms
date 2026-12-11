@@ -58,12 +58,18 @@ export async function roomGetState(ctx: CommsSessionContext): Promise<RoomToolRe
 
 export async function roomRecording(
   ctx: CommsSessionContext,
-  args: { action: "start" | "stop"; mode?: "audio_video" | "audio_only"; reason?: string },
+  args: {
+    action: "start" | "stop";
+    mode?: "audio_video" | "audio_only";
+    layout?: "smart" | "speaker";
+    reason?: string;
+  },
 ): Promise<RoomToolResponse> {
   return callRoomEndpoint(ctx, "/room/recording", "POST", {
     ...buildRequesterPayload(ctx, args.reason),
     action: args.action,
     ...(args.mode ? { mode: args.mode } : {}),
+    ...(args.layout ? { layout: args.layout } : {}),
   });
 }
 

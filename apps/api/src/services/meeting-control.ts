@@ -261,6 +261,8 @@ export async function controlRoomRecording(
     }
 
     const mode: RecordingMode = input.mode ?? meeting.recordingMode ?? "audio_video";
+    const defaultLayout = meeting.recordingLayout === "speaker" ? "speaker" : "smart";
+    const layout = input.layout ?? defaultLayout;
     if (actor.userId) {
       const quotaCheck = await checkRecordingQuota({ userId: actor.userId, mode });
       if (!quotaCheck.ok) {
@@ -281,6 +283,7 @@ export async function controlRoomRecording(
         roomName: meeting.livekitRoomName,
         s3Key,
         mode,
+        layout,
       });
 
       const [rec] = await db
@@ -289,6 +292,7 @@ export async function controlRoomRecording(
           callSessionId: meeting.id,
           egressId,
           mode,
+          layout,
           status: "active",
           s3Key,
           startedById: actor.userId ?? meeting.createdById,
@@ -299,10 +303,16 @@ export async function controlRoomRecording(
         meetingId: meeting.id,
         recordingId: rec!.id,
         mode,
+        layout: mode === "audio_only" ? null : layout,
         status: "active",
       });
 
-      const modeLabel = mode === "audio_only" ? "только звук" : "видео + звук";
+      const modeLabel =
+        mode === "audio_only"
+          ? "только звук"
+          : layout === "speaker"
+            ? "видео + звук (активный докладчик)"
+            : "видео + звук (сетка + экран)";
       await postSystemMessage(
         meeting.conversationId,
         `Запись встречи (${modeLabel}) запущена по запросу ${actor.displayName} через Плюшкина.`,
@@ -320,6 +330,7 @@ export async function controlRoomRecording(
           meetingId: meeting.id,
           tier: actor.tier,
           mode,
+          layout,
           s3Key,
           reason: input.reason ?? null,
         },

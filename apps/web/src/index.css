@@ -1119,6 +1119,47 @@ html[data-theme="light"] .lsm-floating-surface button:hover {
   animation: lsm-shimmer 1.6s ease-in-out infinite;
 }
 
+@keyframes lsm-eq-bar {
+  0%,
+  100% {
+    transform: scaleY(0.32);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.lsm-eq-bar {
+  transform-origin: bottom center;
+  animation: lsm-eq-bar 0.72s ease-in-out infinite;
+}
+
+.lsm-eq-bar-2 {
+  animation-delay: 0.16s;
+  animation-duration: 0.62s;
+}
+
+.lsm-eq-bar-3 {
+  animation-delay: 0.31s;
+  animation-duration: 0.8s;
+}
+
+@keyframes lsm-speak-halo {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.52;
+  }
+  50% {
+    transform: scale(1.13);
+    opacity: 0.16;
+  }
+}
+
+.animate-lsm-speak-halo {
+  animation: lsm-speak-halo 1.45s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

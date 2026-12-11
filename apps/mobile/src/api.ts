@@ -727,11 +727,33 @@ export const mobileApi = {
     token: string,
     meetingId: string,
     mode?: "audio_video" | "audio_only",
+    layout?: "smart" | "speaker",
   ) =>
-    request<{ recording: { id: string; mode: "audio_video" | "audio_only" } }>(
+    request<{
+      recording: { id: string; mode: "audio_video" | "audio_only"; layout?: "smart" | "speaker" };
+    }>(
       baseUrl,
       `/api/v1/meetings/${meetingId}/recording/start`,
-      { method: "POST", body: JSON.stringify(mode ? { mode } : {}) },
+      {
+        method: "POST",
+        body: JSON.stringify({
+          ...(mode ? { mode } : {}),
+          ...(layout ? { layout } : {}),
+        }),
+      },
+      token,
+    ),
+
+  updateRecordingLayout: (
+    baseUrl: string,
+    token: string,
+    meetingId: string,
+    layout: "smart" | "speaker",
+  ) =>
+    request<{ ok: boolean; recordingId: string; layout: "smart" | "speaker" }>(
+      baseUrl,
+      `/api/v1/meetings/${meetingId}/recording/layout`,
+      { method: "PATCH", body: JSON.stringify({ layout }) },
       token,
     ),
 

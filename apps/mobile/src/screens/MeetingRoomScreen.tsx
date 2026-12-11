@@ -226,6 +226,7 @@ function RoomContent({
   isHost = false,
   recordingActive = false,
   recordingMode = null,
+  recordingLayout = null,
   recordingBusy = false,
   onPressRecording,
   directCallRinging,
@@ -255,6 +256,7 @@ function RoomContent({
   isHost?: boolean;
   recordingActive?: boolean;
   recordingMode?: "audio_video" | "audio_only" | null;
+  recordingLayout?: "smart" | "speaker" | null;
   recordingBusy?: boolean;
   onPressRecording?: () => void;
   directCallRinging: boolean;
@@ -805,7 +807,11 @@ function RoomContent({
                 <Text style={styles.roomSubtitle}>• Участников: {participants.length}</Text>
                 {recordingActive && (
                   <Text style={[styles.roomSubtitle, { color: colors.danger, fontWeight: "700" }]}>
-                    {recordingMode === "audio_only" ? "• REC (Аудио)" : "• REC"}
+                    {recordingMode === "audio_only"
+                      ? "• REC (Аудио)"
+                      : recordingLayout === "speaker"
+                        ? "• REC (Спикер)"
+                        : "• REC (Сетка)"}
                   </Text>
                 )}
               </>
@@ -1248,6 +1254,9 @@ export function MeetingRoomScreen({
   const [recordingMode, setRecordingMode] = useState<"audio_video" | "audio_only" | null>(
     callState.session.meeting.activeRecordingMode ?? null,
   );
+  const [recordingLayout, setRecordingLayout] = useState<"smart" | "speaker" | null>(
+    callState.session.meeting.activeRecordingLayout ?? null,
+  );
   const [recordingBusy, setRecordingBusy] = useState(false);
   const [recordingModalOpen, setRecordingModalOpen] = useState(false);
   const [agentVoiceMuted, setAgentVoiceMuted] = useState(false);
@@ -1276,9 +1285,11 @@ export function MeetingRoomScreen({
     setMeetingTitle(callState.session.meeting.title);
     setRecordingActive(Boolean(callState.session.meeting.activeRecordingId));
     setRecordingMode(callState.session.meeting.activeRecordingMode ?? null);
+    setRecordingLayout(callState.session.meeting.activeRecordingLayout ?? null);
   }, [
     callState.session.meeting.activeRecordingId,
     callState.session.meeting.activeRecordingMode,
+    callState.session.meeting.activeRecordingLayout,
     callState.session.meeting.title,
   ]);
 
@@ -1291,18 +1302,47 @@ export function MeetingRoomScreen({
   const isHost = callState.session.meeting.isOrganizer;
 
   const handleStartRecording = useCallback(
-    async (mode: "audio_video" | "audio_only") => {
+    async (mode: "audio_video" | "audio_only", layout?: "smart" | "speaker") => {
       if (recordingBusy) return;
       setRecordingBusy(true);
       setRecordingModalOpen(false);
       try {
-        await mobileApi.startRecording(serverUrl, token, callSessionId, mode);
+        const effectiveLayout: "smart" | "speaker" =
+          layout ?? callState.session.meeting.recordingLayout ?? "smart";
+        await mobileApi.startRecording(
+          serverUrl,
+          token,
+          callSessionId,
+          mode,
+          mode === "audio_video" ? effectiveLayout : undefined,
+        );
         setRecordingActive(true);
         setRecordingMode(mode);
+        setRecordingLayout(mode === "audio_video" ? effectiveLayout : null);
       } catch (err) {
         Alert.alert(
           "Запись встречи",
           err instanceof Error ? err.message : "Не удалось запустить запись встречи",
+        );
+      } finally {
+        setRecordingBusy(false);
+      }
+    },
+    [callSessionId, callState.session.meeting.recordingLayout, recordingBusy, serverUrl, token],
+  );
+
+  const handleSwitchRecordingLayout = useCallback(
+    async (layout: "smart" | "speaker") => {
+      if (recordingBusy) return;
+      setRecordingBusy(true);
+      setRecordingModalOpen(false);
+      try {
+        await mobileApi.updateRecordingLayout(serverUrl, token, callSessionId, layout);
+        setRecordingLayout(layout);
+      } catch (err) {
+        Alert.alert(
+          "Раскладка записи",
+          err instanceof Error ? err.message : "Не удалось переключить раскладку записи",
         );
       } finally {
         setRecordingBusy(false);
@@ -1314,10 +1354,12 @@ export function MeetingRoomScreen({
   const handleStopRecording = useCallback(async () => {
     if (recordingBusy) return;
     setRecordingBusy(true);
+    setRecordingModalOpen(false);
     try {
       await mobileApi.stopRecording(serverUrl, token, callSessionId);
       setRecordingActive(false);
       setRecordingMode(null);
+      setRecordingLayout(null);
     } catch (err) {
       Alert.alert(
         "Запись встречи",
@@ -1503,11 +1545,15 @@ export function MeetingRoomScreen({
       recordingId: string | null;
       status: string;
       mode?: "audio_video" | "audio_only" | null;
+      layout?: "smart" | "speaker" | null;
     }) => {
       if (ev.meetingId !== callSessionId) return;
       const active = ev.status === "active";
       setRecordingActive(active);
       setRecordingMode(active ? (ev.mode ?? "audio_video") : null);
+      setRecordingLayout(
+        active && (ev.mode ?? "audio_video") === "audio_video" ? (ev.layout ?? "smart") : null,
+      );
       if (active) {
         setRecordingModalOpen(false);
       }
@@ -2239,9 +2285,10 @@ export function MeetingRoomScreen({
           isHost={isHost}
           recordingActive={recordingActive}
           recordingMode={recordingMode}
+          recordingLayout={recordingLayout}
           recordingBusy={recordingBusy}
           onPressRecording={() => {
-            if (recordingActive) {
+            if (recordingActive && recordingMode === "audio_only") {
               void handleStopRecording();
             } else {
               setRecordingModalOpen(true);
@@ -2471,7 +2518,9 @@ export function MeetingRoomScreen({
         >
           <Pressable style={styles.recordingCard} onPress={() => {}}>
             <View style={styles.recordingHeader}>
-              <Text style={styles.recordingTitle}>Серверная запись встречи</Text>
+              <Text style={styles.recordingTitle}>
+                {recordingActive ? "Управление видеозаписью" : "Серверная запись встречи"}
+              </Text>
               <Pressable
                 hitSlop={8}
                 onPress={() => setRecordingModalOpen(false)}
@@ -2480,42 +2529,132 @@ export function MeetingRoomScreen({
                 <Ionicons name="close" size={20} color={colors.textMuted} />
               </Pressable>
             </View>
-            <Pressable
-              testID="mobile-start-recording-audio-video-btn"
-              disabled={recordingBusy}
-              onPress={() => void handleStartRecording("audio_video")}
-              style={({ pressed }) => [
-                styles.recordingOptionBtn,
-                pressed && { opacity: 0.78 },
-                recordingBusy && { opacity: 0.5 },
-              ]}
-            >
-              <Ionicons name="videocam-outline" size={20} color="#38bdf8" />
-              <View style={{ flex: 1 }}>
-                <Text style={styles.recordingOptionTitle}>Видео + звук</Text>
-                <Text style={styles.recordingOptionDesc}>
-                  MP4 • камеры, показ экрана и аудио
-                </Text>
-              </View>
-            </Pressable>
-            <Pressable
-              testID="mobile-start-recording-audio-only-btn"
-              disabled={recordingBusy}
-              onPress={() => void handleStartRecording("audio_only")}
-              style={({ pressed }) => [
-                styles.recordingOptionBtn,
-                pressed && { opacity: 0.78 },
-                recordingBusy && { opacity: 0.5 },
-              ]}
-            >
-              <Ionicons name="mic-outline" size={20} color="#34d399" />
-              <View style={{ flex: 1 }}>
-                <Text style={styles.recordingOptionTitle}>Только звук</Text>
-                <Text style={styles.recordingOptionDesc}>
-                  MP3 • только аудиодорожка на сервере
-                </Text>
-              </View>
-            </Pressable>
+            {recordingActive ? (
+              <>
+                <Pressable
+                  testID="mobile-switch-recording-layout-smart-btn"
+                  disabled={recordingBusy || (recordingLayout ?? "smart") === "smart"}
+                  onPress={() => void handleSwitchRecordingLayout("smart")}
+                  style={({ pressed }) => [
+                    styles.recordingOptionBtn,
+                    (recordingLayout ?? "smart") === "smart" && {
+                      borderColor: "#38bdf8",
+                      backgroundColor: "rgba(56,189,248,0.14)",
+                    },
+                    pressed && { opacity: 0.78 },
+                  ]}
+                >
+                  <Ionicons name="grid-outline" size={20} color="#38bdf8" />
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.recordingOptionTitle}>Сетка + экран</Text>
+                    <Text style={styles.recordingOptionDesc}>
+                      Плитки участников, при показе экрана — фокус 80% + колонка
+                    </Text>
+                  </View>
+                </Pressable>
+                <Pressable
+                  testID="mobile-switch-recording-layout-speaker-btn"
+                  disabled={recordingBusy || recordingLayout === "speaker"}
+                  onPress={() => void handleSwitchRecordingLayout("speaker")}
+                  style={({ pressed }) => [
+                    styles.recordingOptionBtn,
+                    recordingLayout === "speaker" && {
+                      borderColor: "#34d399",
+                      backgroundColor: "rgba(52,211,153,0.14)",
+                    },
+                    pressed && { opacity: 0.78 },
+                  ]}
+                >
+                  <Ionicons name="person-outline" size={20} color="#34d399" />
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.recordingOptionTitle}>Активный докладчик</Text>
+                    <Text style={styles.recordingOptionDesc}>
+                      Крупно говорящий, при показе экрана — экран + спикер
+                    </Text>
+                  </View>
+                </Pressable>
+                <Pressable
+                  testID="mobile-stop-recording-modal-btn"
+                  disabled={recordingBusy}
+                  onPress={() => void handleStopRecording()}
+                  style={({ pressed }) => [
+                    styles.recordingOptionBtn,
+                    {
+                      borderColor: "rgba(244,63,94,0.45)",
+                      backgroundColor: "rgba(244,63,94,0.16)",
+                    },
+                    pressed && { opacity: 0.78 },
+                  ]}
+                >
+                  <Ionicons name="stop-circle-outline" size={20} color="#fb7185" />
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.recordingOptionTitle, { color: "#fda4af" }]}>
+                      Остановить запись
+                    </Text>
+                    <Text style={styles.recordingOptionDesc}>
+                      Завершить запись и сохранить MP4 в хранилище
+                    </Text>
+                  </View>
+                </Pressable>
+              </>
+            ) : (
+              <>
+                <Pressable
+                  testID="mobile-start-recording-audio-video-btn"
+                  disabled={recordingBusy}
+                  onPress={() => void handleStartRecording("audio_video", "smart")}
+                  style={({ pressed }) => [
+                    styles.recordingOptionBtn,
+                    pressed && { opacity: 0.78 },
+                    recordingBusy && { opacity: 0.5 },
+                  ]}
+                >
+                  <Ionicons name="grid-outline" size={20} color="#38bdf8" />
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.recordingOptionTitle}>Видео • Сетка + экран</Text>
+                    <Text style={styles.recordingOptionDesc}>
+                      MP4 • плитки участников, при шаре — фокус на экране (как в Zoom)
+                    </Text>
+                  </View>
+                </Pressable>
+                <Pressable
+                  testID="mobile-start-recording-speaker-btn"
+                  disabled={recordingBusy}
+                  onPress={() => void handleStartRecording("audio_video", "speaker")}
+                  style={({ pressed }) => [
+                    styles.recordingOptionBtn,
+                    pressed && { opacity: 0.78 },
+                    recordingBusy && { opacity: 0.5 },
+                  ]}
+                >
+                  <Ionicons name="videocam-outline" size={20} color="#818cf8" />
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.recordingOptionTitle}>Видео • Активный докладчик</Text>
+                    <Text style={styles.recordingOptionDesc}>
+                      MP4 • крупно говорящий + лента, при шаре — экран + спикер
+                    </Text>
+                  </View>
+                </Pressable>
+                <Pressable
+                  testID="mobile-start-recording-audio-only-btn"
+                  disabled={recordingBusy}
+                  onPress={() => void handleStartRecording("audio_only")}
+                  style={({ pressed }) => [
+                    styles.recordingOptionBtn,
+                    pressed && { opacity: 0.78 },
+                    recordingBusy && { opacity: 0.5 },
+                  ]}
+                >
+                  <Ionicons name="mic-outline" size={20} color="#34d399" />
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.recordingOptionTitle}>Только звук</Text>
+                    <Text style={styles.recordingOptionDesc}>
+                      MP3 • только аудиодорожка на сервере
+                    </Text>
+                  </View>
+                </Pressable>
+              </>
+            )}
           </Pressable>
         </Pressable>
       </Modal>

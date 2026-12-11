@@ -208,6 +208,7 @@ async function buildDirectCallSessionSummary(
     allowExternalGuests: callRow.allowExternalGuests,
     lobbyEnabled: callRow.lobbyEnabled,
     recordingMode: callRow.recordingMode,
+    recordingLayout: callRow.recordingLayout === "speaker" ? "speaker" : "smart",
     recordingAccess: callRow.recordingAccess,
     recordingAccessUserIds: Array.isArray(callRow.recordingAccessUserIds)
       ? callRow.recordingAccessUserIds
@@ -232,6 +233,11 @@ async function buildDirectCallSessionSummary(
     canAccessTranscript: true,
     activeRecordingId: activeRec?.id ?? null,
     activeRecordingMode: activeRec?.mode ?? null,
+    activeRecordingLayout: activeRec
+      ? activeRec.layout === "speaker"
+        ? "speaker"
+        : "smart"
+      : null,
     activeAgentSession: activeAgent ?? null,
   };
 }

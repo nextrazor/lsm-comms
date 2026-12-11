@@ -3,13 +3,14 @@ import {
   EgressClient,
   EncodedFileOutput,
   EncodedFileType,
+  EncodingOptionsPreset,
   RoomServiceClient,
   S3Upload,
   TrackSource,
   TrackType,
   WebhookReceiver,
 } from "livekit-server-sdk";
-import type { RecordingMode } from "@lsm/shared";
+import type { RecordingLayout, RecordingMode } from "@lsm/shared";
 import { env } from "../env.js";
 
 const roomService = new RoomServiceClient(
@@ -56,12 +57,35 @@ export async function createLivekitParticipantToken(input: {
   return token.toJwt();
 }
 
+export function resolveEgressTemplateUrl(): string {
+  if (env.EGRESS_TEMPLATE_URL) {
+    return env.EGRESS_TEMPLATE_URL.replace(/\/+$/, "");
+  }
+
+  // В production Docker Compose контейнеры livekit-egress и web находятся в одной внутренней сети
+  if (process.env.NODE_ENV === "production" && env.LIVEKIT_HOST.includes("://livekit")) {
+    return "http://web/egress-recorder";
+  }
+
+  // В локальном dev LiveKit Egress работает в Docker и обращается к Vite на хосте через host.docker.internal
+  const url = new URL(env.WEB_URL);
+  if (url.hostname === "localhost" || url.hostname === "127.0.0.1") {
+    url.hostname = "host.docker.internal";
+  }
+  url.pathname = "/egress-recorder";
+  url.search = "";
+  url.hash = "";
+  return url.toString().replace(/\/+$/, "");
+}
+
 export async function startMeetingRecording(input: {
   roomName: string;
   s3Key: string;
   mode?: RecordingMode;
-}): Promise<{ egressId: string }> {
+  layout?: RecordingLayout;
+}): Promise<{ egressId: string; layout: RecordingLayout }> {
   const mode: RecordingMode = input.mode ?? "audio_video";
+  const layout: RecordingLayout = input.layout ?? "smart";
   const isAudioOnly = mode === "audio_only";
 
   // Внутри Docker сети Egress обращается к SeaweedFS S3 по http://seaweedfs:8333
@@ -86,13 +110,31 @@ export async function startMeetingRecording(input: {
     },
   });
 
+  const encodingOptions =
+    env.EGRESS_VIDEO_PRESET === "1080p"
+      ? EncodingOptionsPreset.H264_1080P_30
+      : EncodingOptionsPreset.H264_720P_30;
+
   const info = await egressClient.startRoomCompositeEgress(
     input.roomName,
     { file: fileOutput },
-    isAudioOnly ? { audioOnly: true } : undefined,
+    isAudioOnly
+      ? { audioOnly: true }
+      : {
+          layout,
+          customBaseUrl: resolveEgressTemplateUrl(),
+          encodingOptions,
+        },
   );
 
-  return { egressId: info.egressId };
+  return { egressId: info.egressId, layout };
+}
+
+export async function updateMeetingRecordingLayout(
+  egressId: string,
+  layout: RecordingLayout,
+): Promise<void> {
+  await egressClient.updateLayout(egressId, layout);
 }
 
 export async function stopMeetingRecording(egressId: string): Promise<void> {

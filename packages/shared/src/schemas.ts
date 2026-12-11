@@ -76,10 +76,19 @@ export type MeetingRecurrenceRule = z.infer<typeof meetingRecurrenceSchema>;
 export const recordingModeSchema = z.enum(["audio_video", "audio_only"]);
 export type RecordingMode = z.infer<typeof recordingModeSchema>;
 
+export const recordingLayoutSchema = z.enum(["smart", "speaker"]);
+export type RecordingLayout = z.infer<typeof recordingLayoutSchema>;
+
 export const startRecordingSchema = z.object({
   mode: recordingModeSchema.optional(),
+  layout: recordingLayoutSchema.optional(),
 });
 export type StartRecordingInput = z.infer<typeof startRecordingSchema>;
+
+export const updateRecordingLayoutSchema = z.object({
+  layout: recordingLayoutSchema,
+});
+export type UpdateRecordingLayoutInput = z.infer<typeof updateRecordingLayoutSchema>;
 
 export const createMeetingSchema = z.object({
   title: z.string().trim().min(1).max(120),
@@ -93,6 +102,7 @@ export const createMeetingSchema = z.object({
   allowExternalGuests: z.boolean().default(true),
   lobbyEnabled: z.boolean().default(false),
   recordingMode: recordingModeSchema.default("audio_video"),
+  recordingLayout: recordingLayoutSchema.default("smart"),
   recordingAccess: meetingAccessPolicySchema.default("participants"),
   recordingAccessUserIds: z.array(z.string().uuid()).max(200).default([]),
   transcriptAccess: meetingAccessPolicySchema.default("participants"),
@@ -137,6 +147,7 @@ export interface MeetingSummary {
   allowExternalGuests: boolean;
   lobbyEnabled: boolean;
   recordingMode: RecordingMode;
+  recordingLayout?: RecordingLayout;
   recordingAccess: MeetingAccessPolicy;
   recordingAccessUserIds: string[];
   recordingAccessUsers: MeetingAccessUserDTO[];
@@ -156,6 +167,7 @@ export interface MeetingSummary {
   exchangeSynced?: boolean;
   activeRecordingId: string | null;
   activeRecordingMode?: RecordingMode | null;
+  activeRecordingLayout?: RecordingLayout | null;
   activeAgentSession: {
     sessionId: string;
     agentId: string;
@@ -263,6 +275,7 @@ export interface RecordingDTO {
   id: string;
   callSessionId: string;
   mode: RecordingMode;
+  layout?: RecordingLayout | null;
   status: "starting" | "active" | "completed" | "failed";
   s3Key: string;
   durationSec: number | null;
@@ -283,6 +296,7 @@ export const updateMeetingSchema = z.object({
   allowExternalGuests: z.boolean().optional(),
   lobbyEnabled: z.boolean().optional(),
   recordingMode: recordingModeSchema.optional(),
+  recordingLayout: recordingLayoutSchema.optional(),
   recordingAccess: meetingAccessPolicySchema.optional(),
   recordingAccessUserIds: z.array(z.string().uuid()).max(200).optional(),
   transcriptAccess: meetingAccessPolicySchema.optional(),
@@ -708,6 +722,7 @@ export interface ServerToClientEvents {
     meetingId: string;
     recordingId: string | null;
     mode?: RecordingMode | null;
+    layout?: RecordingLayout | null;
     status: string;
   }) => void;
   "meeting:agent_status": (payload: {
@@ -2350,6 +2365,7 @@ export const connectorRoomRecordingSchema = z.object({
   ...connectorRequesterMetaFields,
   action: z.enum(["start", "stop"]),
   mode: recordingModeSchema.optional(),
+  layout: recordingLayoutSchema.optional(),
 });
 export type ConnectorRoomRecordingInput = z.infer<typeof connectorRoomRecordingSchema>;
 

@@ -95,6 +95,7 @@ interface ChatPanelProps {
     meetingId: string;
     recordingId: string | null;
     mode?: "audio_video" | "audio_only" | null;
+    layout?: "smart" | "speaker" | null;
     status: string;
   }) => void;
   onAgentStatusEvent?: (payload: {

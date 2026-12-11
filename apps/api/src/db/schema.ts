@@ -365,6 +365,7 @@ export const callSessions = pgTable(
     allowExternalGuests: boolean("allow_external_guests").notNull().default(true),
     lobbyEnabled: boolean("lobby_enabled").notNull().default(false),
     recordingMode: recordingModeEnum("recording_mode").notNull().default("audio_video"),
+    recordingLayout: text("recording_layout").notNull().default("smart"),
     recordingAccess: meetingAccessPolicyEnum("recording_access").notNull().default("participants"),
     recordingAccessUserIds: jsonb("recording_access_user_ids")
       .$type<string[]>()
@@ -470,6 +471,7 @@ export const recordings = pgTable(
       .references(() => callSessions.id, { onDelete: "cascade" }),
     egressId: text("egress_id").notNull(),
     mode: recordingModeEnum("mode").notNull().default("audio_video"),
+    layout: text("layout").notNull().default("smart"),
     status: recordingStatusEnum("status").notNull().default("starting"),
     s3Key: text("s3_key").notNull(),
     sizeBytes: bigint("size_bytes", { mode: "number" }),

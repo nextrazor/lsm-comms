@@ -223,6 +223,12 @@ export function getEnabledToolDefinitions(
               enum: ["audio_video", "audio_only"],
               description: "Режим записи (опционально)",
             },
+            layout: {
+              type: "string",
+              enum: ["smart", "speaker"],
+              description:
+                "Раскладка видеозаписи: smart (сетка + экран как в Zoom) или speaker (активный докладчик + экран)",
+            },
             reason: { type: "string", description: "Контекстная причина действия" },
           },
           required: ["action"],
@@ -609,6 +615,8 @@ export async function executeAgentTool(
             action: args.action === "stop" ? "stop" : "start",
             mode:
               args.mode === "audio_only" || args.mode === "audio_video" ? args.mode : undefined,
+            layout:
+              args.layout === "smart" || args.layout === "speaker" ? args.layout : undefined,
             reason: typeof args.reason === "string" ? args.reason : undefined,
           });
           break;

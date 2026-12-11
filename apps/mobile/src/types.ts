@@ -557,8 +557,11 @@ export interface MeetingSummary {
   allowExternalGuests: boolean;
   lobbyEnabled: boolean;
   isOrganizer: boolean;
+  recordingMode?: "audio_video" | "audio_only";
+  recordingLayout?: "smart" | "speaker";
   activeRecordingId?: string | null;
   activeRecordingMode?: "audio_video" | "audio_only" | null;
+  activeRecordingLayout?: "smart" | "speaker" | null;
   createdAt: string;
   activeAgentSession?: ActiveAgentSessionDTO | null;
 }

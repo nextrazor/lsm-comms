@@ -2201,6 +2201,7 @@ export async function registerConnectorRoutes(app: FastifyInstance): Promise<voi
                 meetingId: meeting.id,
                 recordingId: null,
                 mode: null,
+                layout: null,
                 status: nextStatus,
               });
             await postSystemMessage(

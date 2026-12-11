@@ -72,6 +72,7 @@ import type {
   PushSubscriptionDTO,
   ReactionSummaryDTO,
   RecordingDTO,
+  RecordingLayout,
   RecordingMode,
   RegisterAgentInput,
   RoomFloorUpdateInput,
@@ -1182,10 +1183,28 @@ export const api = {
       token,
     ),
 
-  startRecording: (token: string, meetingId: string, mode?: RecordingMode) =>
-    request<{ recording: { id: string; mode: RecordingMode } }>(
+  startRecording: (
+    token: string,
+    meetingId: string,
+    mode?: RecordingMode,
+    layout?: RecordingLayout,
+  ) =>
+    request<{ recording: { id: string; mode: RecordingMode; layout?: RecordingLayout } }>(
       `/api/v1/meetings/${meetingId}/recording/start`,
-      { method: "POST", body: JSON.stringify(mode ? { mode } : {}) },
+      {
+        method: "POST",
+        body: JSON.stringify({
+          ...(mode ? { mode } : {}),
+          ...(layout ? { layout } : {}),
+        }),
+      },
+      token,
+    ),
+
+  updateRecordingLayout: (token: string, meetingId: string, layout: RecordingLayout) =>
+    request<{ ok: boolean; recordingId: string; layout: RecordingLayout }>(
+      `/api/v1/meetings/${meetingId}/recording/layout`,
+      { method: "PATCH", body: JSON.stringify({ layout }) },
       token,
     ),
 

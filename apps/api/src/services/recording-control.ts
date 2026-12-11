@@ -121,6 +121,7 @@ function scheduleRecordingCompletionFallback(
           meetingId: meeting.id,
           recordingId: null,
           mode: null,
+          layout: null,
           status: "completed",
         });
 
@@ -178,6 +179,7 @@ export async function stopAndFinalizeRecording(input: {
       meetingId: meeting.id,
       recordingId: null,
       mode: null,
+      layout: null,
       status: "stopping",
     });
 
@@ -211,6 +213,7 @@ export async function stopAndFinalizeRecording(input: {
     meetingId: meeting.id,
     recordingId: null,
     mode: null,
+    layout: null,
     status: "completed",
   });
 

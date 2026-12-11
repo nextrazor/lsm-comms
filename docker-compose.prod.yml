@@ -134,6 +134,8 @@ services:
       S3_ENDPOINT: http://seaweedfs:8333
       S3_PUBLIC_ENDPOINT: http://seaweedfs:8333
       LIVEKIT_HOST: http://livekit:7880
+      EGRESS_TEMPLATE_URL: ${EGRESS_TEMPLATE_URL:-http://web/egress-recorder}
+      EGRESS_VIDEO_PRESET: ${EGRESS_VIDEO_PRESET:-720p}
       PLUSHKIN_WEBHOOK_URL: ${PLUSHKIN_WEBHOOK_URL:-http://ai-agent:4150/v1/lsm-hook}
       APP_REVISION: ${APP_REVISION:-}
     healthcheck:

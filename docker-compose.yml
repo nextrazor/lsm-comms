@@ -99,6 +99,8 @@ services:
         condition: service_started
     cap_add:
       - SYS_ADMIN
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     environment:
       EGRESS_CONFIG_FILE: /etc/egress.yaml
     volumes:

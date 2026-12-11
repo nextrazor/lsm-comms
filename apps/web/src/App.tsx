@@ -6128,7 +6128,11 @@ export function App() {
                                         : "bg-sky-500/15 text-sky-300"
                                     }`}
                                   >
-                                    {isAudioOnly ? "Только звук (MP3)" : "Видео + звук (MP4)"}
+                                    {isAudioOnly
+                                      ? "Только звук (MP3)"
+                                      : rec.layout === "speaker"
+                                        ? "Видео • Докладчик (MP4)"
+                                        : "Видео • Сетка + экран (MP4)"}
                                   </span>
                                   <span
                                     className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${

@@ -26,6 +26,7 @@ import {
   updateMeetingOccurrenceSchema,
   updateMeetingRsvpSchema,
   updateMeetingSchema,
+  updateRecordingLayoutSchema,
   type AgentToolExecutionDTO,
   type CalendarEventDTO,
   type ChatMessageDTO,
@@ -45,6 +46,7 @@ import {
   type MeetingRecurrenceRule,
   type MeetingSummary,
   type RecordingDTO,
+  type RecordingLayout,
   type RecordingMode,
   type ServerToClientEvents,
   type SpeakerTalkTimeDTO,
@@ -109,6 +111,7 @@ import {
   removeLivekitParticipant,
   startMeetingRecording,
   stopMeetingRecording,
+  updateMeetingRecordingLayout,
 } from "../services/livekit.js";
 import { resolveSpeakerTierForMeeting } from "../services/meeting-security.js";
 import { stopAndFinalizeRecording } from "../services/recording-control.js";
@@ -597,6 +600,7 @@ export async function buildMeetingSummariesBatch(
       allowExternalGuests: row.allowExternalGuests,
       lobbyEnabled: row.lobbyEnabled,
       recordingMode: row.recordingMode,
+      recordingLayout: row.recordingLayout === "speaker" ? "speaker" : "smart",
       recordingAccess: row.recordingAccess,
       recordingAccessUserIds: recAccessIds,
       recordingAccessUsers,
@@ -618,6 +622,11 @@ export async function buildMeetingSummariesBatch(
       exchangeSynced: exchangeStatusByMeeting.get(row.id) === "synced",
       activeRecordingId: activeRec?.id ?? null,
       activeRecordingMode: activeRec?.mode ?? null,
+      activeRecordingLayout: activeRec
+        ? activeRec.layout === "speaker"
+          ? "speaker"
+          : "smart"
+        : null,
       activeAgentSession: activeAgent,
     };
   });
@@ -1581,6 +1590,7 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
         allowExternalGuests,
         lobbyEnabled,
         recordingMode: data.recordingMode,
+        recordingLayout: data.recordingLayout,
         recordingAccess: data.recordingAccess,
         recordingAccessUserIds,
         transcriptAccess: data.transcriptAccess,
@@ -1714,6 +1724,9 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
     }
     if (data.recordingMode !== undefined) {
       updates.recordingMode = data.recordingMode;
+    }
+    if (data.recordingLayout !== undefined) {
+      updates.recordingLayout = data.recordingLayout;
     }
     if (data.recordingAccess !== undefined) {
       updates.recordingAccess = data.recordingAccess;
@@ -2939,6 +2952,7 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
         id: r.id,
         callSessionId: r.callSessionId,
         mode: r.mode,
+        layout: r.mode === "audio_only" ? null : r.layout === "speaker" ? "speaker" : "smart",
         status: r.status,
         s3Key: r.s3Key,
         durationSec: r.durationSec,
@@ -3164,6 +3178,9 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
       }
 
       const mode: RecordingMode = parsedBody.data.mode ?? meeting.recordingMode ?? "audio_video";
+      const defaultLayout: RecordingLayout =
+        meeting.recordingLayout === "speaker" ? "speaker" : "smart";
+      const layout: RecordingLayout = parsedBody.data.layout ?? defaultLayout;
       const quotaCheck = await checkRecordingQuota({ userId: auth.sub, mode });
       if (!quotaCheck.ok) {
         return reply.code(quotaCheck.status).send({ error: quotaCheck.error });
@@ -3176,6 +3193,7 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
           roomName: meeting.livekitRoomName,
           s3Key,
           mode,
+          layout,
         });
 
         const [rec] = await db
@@ -3184,6 +3202,7 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
             callSessionId: meeting.id,
             egressId,
             mode,
+            layout,
             status: "active",
             s3Key,
             startedById: auth.sub,
@@ -3194,10 +3213,16 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
           meetingId: meeting.id,
           recordingId: rec!.id,
           mode,
+          layout: mode === "audio_only" ? null : layout,
           status: "active",
         });
 
-        const modeLabel = mode === "audio_only" ? "только звук" : "видео + звук";
+        const modeLabel =
+          mode === "audio_only"
+            ? "только звук"
+            : layout === "speaker"
+              ? "видео + звук (активный докладчик)"
+              : "видео + звук (сетка + экран)";
         await postSystemMessage(
           meeting.conversationId,
           `Запись встречи (${modeLabel}) запущена (${auth.displayName}).`,
@@ -3211,7 +3236,7 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
           targetType: "recording",
           targetId: rec!.id,
           summary: `Запущена запись (${modeLabel}) встречи «${meeting.title}»`,
-          metadata: { meetingId: meeting.id, mode, s3Key },
+          metadata: { meetingId: meeting.id, mode, layout, s3Key },
           ipAddress: request.ip,
         });
 
@@ -3223,6 +3248,82 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
           detail: err instanceof Error ? err.message : String(err),
         });
       }
+    },
+  );
+
+  // Переключение раскладки активной видеозаписи на лету (Zoom-style: smart <-> speaker)
+  app.patch<{ Params: { id: string } }>(
+    "/api/v1/meetings/:id/recording/layout",
+    async (request, reply) => {
+      const auth = await requireEmployee(request, reply);
+      if (!auth) return;
+      if (!isValidUuid(request.params.id)) {
+        return reply.code(404).send({ error: "Встреча не найдена" });
+      }
+
+      const parsedBody = updateRecordingLayoutSchema.safeParse(request.body ?? {});
+      if (!parsedBody.success) {
+        return reply
+          .code(400)
+          .send({ error: "Некорректная раскладка записи", details: parsedBody.error.flatten() });
+      }
+
+      const [meeting] = await db
+        .select()
+        .from(callSessions)
+        .where(and(eq(callSessions.id, request.params.id), eq(callSessions.kind, "meeting")))
+        .limit(1);
+
+      if (!meeting) {
+        return reply.code(404).send({ error: "Встреча не найдена" });
+      }
+      if (!isMeetingHostOrAdmin(auth, meeting)) {
+        return reply.code(403).send({ error: "Управление записью доступно только организатору" });
+      }
+
+      const [activeRec] = await db
+        .select()
+        .from(recordings)
+        .where(
+          and(
+            eq(recordings.callSessionId, meeting.id),
+            inArray(recordings.status, ["starting", "active"]),
+          ),
+        )
+        .orderBy(desc(recordings.createdAt))
+        .limit(1);
+
+      if (!activeRec) {
+        return reply.code(404).send({ error: "Активная запись не найдена" });
+      }
+      if (activeRec.mode !== "audio_video") {
+        return reply.code(400).send({ error: "Смена раскладки доступна только для видеозаписи" });
+      }
+
+      const nextLayout = parsedBody.data.layout;
+      try {
+        await updateMeetingRecordingLayout(activeRec.egressId, nextLayout);
+      } catch (err) {
+        return reply.code(502).send({
+          error: "Не удалось переключить раскладку LiveKit Egress",
+          detail: err instanceof Error ? err.message : String(err),
+        });
+      }
+
+      await db
+        .update(recordings)
+        .set({ layout: nextLayout })
+        .where(eq(recordings.id, activeRec.id));
+
+      getSocketServer()?.to(`conversation:${meeting.conversationId}`).emit("meeting:recording", {
+        meetingId: meeting.id,
+        recordingId: activeRec.id,
+        mode: activeRec.mode,
+        layout: nextLayout,
+        status: activeRec.status,
+      });
+
+      return reply.send({ ok: true, recordingId: activeRec.id, layout: nextLayout });
     },
   );
 

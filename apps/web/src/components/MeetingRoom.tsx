@@ -94,6 +94,7 @@ import {
   type JoinMeetingResponse,
   type LobbyRequestDTO,
   type MeetingAiInsightsDTO,
+  type RecordingLayout,
   type RecordingMode,
   type ServerToClientEvents,
   type SpeakerTalkTimeDTO,
@@ -338,10 +339,8 @@ const CallParticipantTile = memo(function CallParticipantTile({
       ref={tileRef}
       style={style}
       data-testid="participant-tile"
-      className={`relative min-h-0 min-w-0 overflow-hidden rounded-2xl bg-[#323336] transition-[box-shadow,border-color] duration-200 ${
-        isSpeaking
-          ? "ring-2 ring-emerald-400/80 shadow-[0_0_24px_rgba(52,211,153,0.2)]"
-          : "ring-1 ring-white/[0.05]"
+      className={`relative min-h-0 min-w-0 overflow-hidden rounded-2xl bg-[#323336] transition-shadow duration-200 ${
+        isSpeaking ? "shadow-[0_0_20px_rgba(52,211,153,0.2)]" : ""
       } ${className}`}
     >
       {isHandRaised && (
@@ -430,6 +429,16 @@ const CallParticipantTile = memo(function CallParticipantTile({
           />
         </Suspense>
       )}
+
+      {/* Inset speaking/idle border strictly inside tile bounds so overflow containers never clip it */}
+      <div
+        aria-hidden="true"
+        className={`pointer-events-none absolute inset-0 z-20 rounded-[inherit] transition-all duration-200 ${
+          isSpeaking
+            ? "border-2 border-emerald-400/90 shadow-[inset_0_0_20px_rgba(52,211,153,0.18)]"
+            : "border border-white/[0.06]"
+        }`}
+      />
     </div>
   );
 });
@@ -463,10 +472,16 @@ interface MeetingWorkspaceProps {
   onCopyInviteLink: () => void;
   recordingActive: boolean;
   recordingMode: RecordingMode | null;
+  recordingLayout: RecordingLayout | null;
   recordingBusy: boolean;
-  onStartRecording: (mode: RecordingMode) => void;
+  onStartRecording: (mode: RecordingMode, layout?: RecordingLayout) => void;
+  onChangeRecordingLayout: (layout: RecordingLayout) => void;
   onStopRecording: () => void;
-  onRecordingStateChange: (active: boolean, mode?: RecordingMode | null) => void;
+  onRecordingStateChange: (
+    active: boolean,
+    mode?: RecordingMode | null,
+    layout?: RecordingLayout | null,
+  ) => void;
   activeAgent: ActiveAgentState;
   agents: RegisteredAgentDTO[];
   agentBusy: boolean;
@@ -595,8 +610,10 @@ function MeetingWorkspace({
   onCopyInviteLink,
   recordingActive,
   recordingMode,
+  recordingLayout,
   recordingBusy,
   onStartRecording,
+  onChangeRecordingLayout,
   onStopRecording,
   onRecordingStateChange,
   activeAgent,
@@ -2167,7 +2184,11 @@ function MeetingWorkspace({
               className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-rose-500/20 px-2.5 py-0.5 text-[11px] font-semibold text-rose-300"
             >
               <Circle className="h-2 w-2 fill-rose-500 text-rose-500 animate-pulse" />
-              {recordingMode === "audio_only" ? "REC • Аудио" : "REC • Видео"}
+              {recordingMode === "audio_only"
+                ? "REC • Аудио"
+                : recordingLayout === "speaker"
+                  ? "REC • Спикер"
+                  : "REC • Сетка"}
             </span>
           )}
 
@@ -2300,16 +2321,22 @@ function MeetingWorkspace({
                 type="button"
                 data-testid="toggle-recording-btn"
                 onClick={() => {
-                  if (recordingActive) {
+                  if (recordingActive && recordingMode === "audio_only") {
                     onStopRecording();
                   } else {
                     setRecordingMenuOpen((prev) => !prev);
                   }
                 }}
                 disabled={recordingBusy}
-                title={recordingActive ? "Остановить запись" : "Начать серверную запись"}
-                aria-label={recordingActive ? "Остановить запись" : "Начать запись"}
-                aria-expanded={!recordingActive && recordingMenuOpen}
+                title={
+                  recordingActive
+                    ? recordingMode === "audio_only"
+                      ? "Остановить запись"
+                      : "Управление видеозаписью (раскладка / стоп)"
+                    : "Начать серверную запись"
+                }
+                aria-label={recordingActive ? "Управление записью" : "Начать запись"}
+                aria-expanded={recordingMenuOpen}
                 className={`inline-flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-lg transition cursor-pointer disabled:opacity-40 ${
                   recordingActive
                     ? "bg-rose-500/20 text-rose-400 hover:bg-rose-500/30"
@@ -2323,66 +2350,174 @@ function MeetingWorkspace({
                 />
               </button>
 
-              {!recordingActive && recordingMenuOpen && (
+              {recordingMenuOpen && (
                 <div
                   data-testid="recording-mode-menu"
-                  className="animate-lsm-popover absolute right-0 top-11 z-50 w-64 max-w-[calc(100vw-1rem)] rounded-xl border border-white/12 bg-[#1e2229]/95 p-2 shadow-2xl backdrop-blur-xl"
+                  className="animate-lsm-popover absolute right-0 top-11 z-50 w-72 max-w-[calc(100vw-1rem)] rounded-xl border border-white/12 bg-[#1e2229]/95 p-2 shadow-2xl backdrop-blur-xl"
                 >
-                  <div className="px-2 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-                    Серверная запись встречи
-                  </div>
-                  <div className="space-y-1">
-                    <button
-                      type="button"
-                      data-testid="start-recording-audio-video-btn"
-                      disabled={recordingBusy}
-                      onClick={() => {
-                        setRecordingMenuOpen(false);
-                        onStartRecording("audio_video");
-                      }}
-                      className="flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition hover:bg-white/[0.08] cursor-pointer disabled:opacity-50"
-                    >
-                      <Video className="mt-0.5 h-4 w-4 shrink-0 text-sky-400" />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-100">
-                          <span>Видео + звук</span>
-                          {(session.meeting.recordingMode ?? "audio_video") === "audio_video" && (
-                            <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] text-sky-300">
-                              по умолч.
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-[11px] text-zinc-400">
-                          MP4 • камеры, показ экрана и аудио
-                        </div>
+                  {recordingActive ? (
+                    <>
+                      <div className="px-2 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                        Раскладка видеозаписи
                       </div>
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="start-recording-audio-only-btn"
-                      disabled={recordingBusy}
-                      onClick={() => {
-                        setRecordingMenuOpen(false);
-                        onStartRecording("audio_only");
-                      }}
-                      className="flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition hover:bg-white/[0.08] cursor-pointer disabled:opacity-50"
-                    >
-                      <Mic className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-100">
-                          <span>Только звук</span>
-                          {session.meeting.recordingMode === "audio_only" && (
-                            <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] text-emerald-300">
-                              по умолч.
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-[11px] text-zinc-400">
-                          MP3 • только аудиодорожка на сервере
-                        </div>
+                      <div className="space-y-1">
+                        <button
+                          type="button"
+                          data-testid="switch-recording-layout-smart-btn"
+                          disabled={recordingBusy || recordingLayout === "smart"}
+                          onClick={() => {
+                            setRecordingMenuOpen(false);
+                            onChangeRecordingLayout("smart");
+                          }}
+                          className={`flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition cursor-pointer disabled:opacity-70 ${
+                            (recordingLayout ?? "smart") === "smart"
+                              ? "bg-sky-500/18 text-sky-100 ring-1 ring-sky-400/30"
+                              : "hover:bg-white/[0.08] text-zinc-200"
+                          }`}
+                        >
+                          <LayoutGrid className="mt-0.5 h-4 w-4 shrink-0 text-sky-400" />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between gap-1.5 text-xs font-medium">
+                              <span>Сетка + экран</span>
+                              {(recordingLayout ?? "smart") === "smart" && (
+                                <Check className="h-3.5 w-3.5 text-sky-400" />
+                              )}
+                            </div>
+                            <div className="text-[11px] text-zinc-400">
+                              Плитки участников, при шаре — экран 80% + колонка
+                            </div>
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="switch-recording-layout-speaker-btn"
+                          disabled={recordingBusy || recordingLayout === "speaker"}
+                          onClick={() => {
+                            setRecordingMenuOpen(false);
+                            onChangeRecordingLayout("speaker");
+                          }}
+                          className={`flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition cursor-pointer disabled:opacity-70 ${
+                            recordingLayout === "speaker"
+                              ? "bg-emerald-500/18 text-emerald-100 ring-1 ring-emerald-400/30"
+                              : "hover:bg-white/[0.08] text-zinc-200"
+                          }`}
+                        >
+                          <Users className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between gap-1.5 text-xs font-medium">
+                              <span>Активный докладчик</span>
+                              {recordingLayout === "speaker" && (
+                                <Check className="h-3.5 w-3.5 text-emerald-400" />
+                              )}
+                            </div>
+                            <div className="text-[11px] text-zinc-400">
+                              Крупно говорящий, при шаре — экран + спикер
+                            </div>
+                          </div>
+                        </button>
                       </div>
-                    </button>
-                  </div>
+                      <div className="mt-2 border-t border-white/10 pt-2">
+                        <button
+                          type="button"
+                          data-testid="stop-recording-menu-btn"
+                          disabled={recordingBusy}
+                          onClick={() => {
+                            setRecordingMenuOpen(false);
+                            onStopRecording();
+                          }}
+                          className="flex w-full items-center justify-center gap-2 rounded-lg bg-rose-500/20 px-3 py-2 text-xs font-semibold text-rose-300 transition hover:bg-rose-500/30 cursor-pointer disabled:opacity-50"
+                        >
+                          <CircleDot className="h-3.5 w-3.5" />
+                          Остановить запись
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="px-2 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
+                        Серверная запись встречи
+                      </div>
+                      <div className="space-y-1">
+                        <button
+                          type="button"
+                          data-testid="start-recording-audio-video-btn"
+                          disabled={recordingBusy}
+                          onClick={() => {
+                            setRecordingMenuOpen(false);
+                            onStartRecording("audio_video", "smart");
+                          }}
+                          className="flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition hover:bg-white/[0.08] cursor-pointer disabled:opacity-50"
+                        >
+                          <LayoutGrid className="mt-0.5 h-4 w-4 shrink-0 text-sky-400" />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-100">
+                              <span>Видео • Сетка + экран</span>
+                              {(session.meeting.recordingMode ?? "audio_video") === "audio_video" &&
+                                (session.meeting.recordingLayout ?? "smart") === "smart" && (
+                                  <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] text-sky-300">
+                                    по умолч.
+                                  </span>
+                                )}
+                            </div>
+                            <div className="text-[11px] text-zinc-400">
+                              MP4 • плитки с говорящим, при шаре — экран 80% + колонка
+                            </div>
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="start-recording-speaker-btn"
+                          disabled={recordingBusy}
+                          onClick={() => {
+                            setRecordingMenuOpen(false);
+                            onStartRecording("audio_video", "speaker");
+                          }}
+                          className="flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition hover:bg-white/[0.08] cursor-pointer disabled:opacity-50"
+                        >
+                          <Video className="mt-0.5 h-4 w-4 shrink-0 text-indigo-400" />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-100">
+                              <span>Видео • Активный докладчик</span>
+                              {(session.meeting.recordingMode ?? "audio_video") === "audio_video" &&
+                                session.meeting.recordingLayout === "speaker" && (
+                                  <span className="rounded bg-indigo-500/20 px-1.5 py-0.5 text-[10px] text-indigo-300">
+                                    по умолч.
+                                  </span>
+                                )}
+                            </div>
+                            <div className="text-[11px] text-zinc-400">
+                              MP4 • крупно спикер + лента, при шаре — экран + спикер
+                            </div>
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="start-recording-audio-only-btn"
+                          disabled={recordingBusy}
+                          onClick={() => {
+                            setRecordingMenuOpen(false);
+                            onStartRecording("audio_only");
+                          }}
+                          className="flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left transition hover:bg-white/[0.08] cursor-pointer disabled:opacity-50"
+                        >
+                          <Mic className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-100">
+                              <span>Только звук</span>
+                              {session.meeting.recordingMode === "audio_only" && (
+                                <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] text-emerald-300">
+                                  по умолч.
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-zinc-400">
+                              MP3 • только аудиодорожка на сервере
+                            </div>
+                          </div>
+                        </button>
+                      </div>
+                    </>
+                  )}
                 </div>
               )}
             </div>
@@ -2753,7 +2888,11 @@ function MeetingWorkspace({
               onMobileBack={() => setRightPanel(null)}
               onRecordingEvent={(ev) => {
                 if (ev.meetingId === session.meeting.id) {
-                  onRecordingStateChange(ev.status === "active", ev.mode ?? null);
+                  onRecordingStateChange(
+                    ev.status === "active",
+                    ev.mode ?? null,
+                    ev.layout ?? null,
+                  );
                 }
               }}
               onAgentStatusEvent={(ev) => {
@@ -3545,6 +3684,9 @@ export function MeetingRoom({
   const [recordingMode, setRecordingMode] = useState<RecordingMode | null>(
     session.meeting.activeRecordingMode ?? null,
   );
+  const [recordingLayout, setRecordingLayout] = useState<RecordingLayout | null>(
+    session.meeting.activeRecordingLayout ?? null,
+  );
   const [recordingBusy, setRecordingBusy] = useState(false);
   const [agents, setAgents] = useState<RegisteredAgentDTO[]>([]);
   const [activeAgent, setActiveAgent] = useState<ActiveAgentState>(session.meeting.activeAgentSession);
@@ -4263,24 +4405,59 @@ export function MeetingRoom({
   );
 
   const startRecording = useCallback(
-    async (mode: RecordingMode) => {
+    async (mode: RecordingMode, layout?: RecordingLayout) => {
       if (!userToken || recordingBusy) return;
       setRecordingBusy(true);
       setActionError(null);
       try {
-        await api.startRecording(userToken, session.meeting.id, mode);
+        const effectiveLayout: RecordingLayout =
+          layout ?? session.meeting.recordingLayout ?? "smart";
+        await api.startRecording(
+          userToken,
+          session.meeting.id,
+          mode,
+          mode === "audio_video" ? effectiveLayout : undefined,
+        );
         setRecordingActive(true);
         setRecordingMode(mode);
+        setRecordingLayout(mode === "audio_video" ? effectiveLayout : null);
         pushToast({
           message:
             mode === "audio_only"
               ? "Запись встречи (только звук) запущена"
-              : "Запись встречи (видео + звук) запущена",
+              : effectiveLayout === "speaker"
+                ? "Запись запущена (Активный докладчик + экран)"
+                : "Запись запущена (Сетка + экран)",
           tone: "warning",
           icon: "record",
         });
       } catch (err) {
         setActionError(err instanceof Error ? err.message : "Ошибка записи");
+      } finally {
+        setRecordingBusy(false);
+      }
+    },
+    [pushToast, recordingBusy, session.meeting.id, session.meeting.recordingLayout, userToken],
+  );
+
+  const changeRecordingLayout = useCallback(
+    async (layout: RecordingLayout) => {
+      if (!userToken || recordingBusy) return;
+      setRecordingBusy(true);
+      setActionError(null);
+      try {
+        await api.updateRecordingLayout(userToken, session.meeting.id, layout);
+        setRecordingLayout(layout);
+        pushToast({
+          message:
+            layout === "speaker"
+              ? "Раскладка записи: Активный докладчик"
+              : "Раскладка записи: Сетка + экран",
+          tone: "info",
+          icon: "record",
+        });
+      } catch (err) {
+        setActionError(err instanceof Error ? err.message : "Не удалось сменить раскладку записи");
       } finally {
         setRecordingBusy(false);
       }
@@ -4296,6 +4473,7 @@ export function MeetingRoom({
       await api.stopRecording(userToken, session.meeting.id);
       setRecordingActive(false);
       setRecordingMode(null);
+      setRecordingLayout(null);
       pushToast({ message: "Запись остановлена", tone: "info", icon: "record" });
     } catch (err) {
       setActionError(err instanceof Error ? err.message : "Ошибка записи");
@@ -4488,6 +4666,9 @@ export function MeetingRoom({
       const isRec = ev.status === "active";
       setRecordingActive(isRec);
       setRecordingMode(isRec ? (ev.mode ?? "audio_video") : null);
+      setRecordingLayout(
+        isRec && (ev.mode ?? "audio_video") === "audio_video" ? (ev.layout ?? "smart") : null,
+      );
     };
 
     const onRoomUpdated: ServerToClientEvents["meeting:room_updated"] = (ev) => {
@@ -4996,12 +5177,17 @@ export function MeetingRoom({
           onCopyInviteLink={() => void copyInviteLink()}
           recordingActive={recordingActive}
           recordingMode={recordingMode}
+          recordingLayout={recordingLayout}
           recordingBusy={recordingBusy}
-          onStartRecording={(mode) => void startRecording(mode)}
+          onStartRecording={(mode, layout) => void startRecording(mode, layout)}
+          onChangeRecordingLayout={(layout) => void changeRecordingLayout(layout)}
           onStopRecording={() => void stopRecording()}
-          onRecordingStateChange={(active, mode) => {
+          onRecordingStateChange={(active, mode, layout) => {
             setRecordingActive(active);
             setRecordingMode(active ? (mode ?? "audio_video") : null);
+            setRecordingLayout(
+              active && (mode ?? "audio_video") === "audio_video" ? (layout ?? "smart") : null,
+            );
           }}
           activeAgent={activeAgent}
           agents={agents}
