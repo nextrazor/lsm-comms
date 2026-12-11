@@ -60,6 +60,12 @@ contextBridge.exposeInMainWorld("lsmDesktop", {
     ipcRenderer.send("desktop:set-theme", safeTheme);
   },
 
+  setScreenSharePreset: (presetId: string): void => {
+    if (typeof presetId === "string" && presetId.length > 0 && presetId.length <= 32) {
+      ipcRenderer.send("desktop:set-screen-share-preset", presetId);
+    }
+  },
+
   dismissIncomingCall: (): void => {
     ipcRenderer.send("desktop:dismiss-incoming-call");
   },
@@ -86,6 +92,21 @@ contextBridge.exposeInMainWorld("lsmDesktop", {
     ipcRenderer.on("desktop:system-resumed", listener);
     return () => {
       ipcRenderer.removeListener("desktop:system-resumed", listener);
+    };
+  },
+
+  onScreenSharePresetSelected: (callback: (presetId: string) => void): (() => void) => {
+    if (typeof callback !== "function") {
+      return () => {};
+    }
+    const listener = (_event: Electron.IpcRendererEvent, presetId: string) => {
+      if (typeof presetId === "string" && presetId.length > 0) {
+        callback(presetId);
+      }
+    };
+    ipcRenderer.on("desktop:screen-share-preset-selected", listener);
+    return () => {
+      ipcRenderer.removeListener("desktop:screen-share-preset-selected", listener);
     };
   },
 });

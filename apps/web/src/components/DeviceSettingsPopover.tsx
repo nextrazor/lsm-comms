@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import type { LocalVideoTrack } from "livekit-client";
 import {
   AudioLines,
   Camera,
@@ -6,6 +7,7 @@ import {
   Loader2,
   Mic,
   MicOff,
+  Monitor,
   RefreshCw,
   SlidersHorizontal,
   Sparkles,
@@ -13,7 +15,9 @@ import {
   X,
 } from "lucide-react";
 import {
+  DEFAULT_CAMERA_STREAM_CONFIG,
   DEFAULT_NOISE_SUPPRESSION,
+  DEFAULT_SCREEN_STREAM_CONFIG,
   pickBrowserAudioOutput,
   playSpeakerTestTone,
   saveMediaConfig,
@@ -23,9 +27,12 @@ import {
   type NoiseSuppressionConfig,
   type NoiseSuppressionMode,
   type PreJoinMediaConfig,
+  type VideoStreamConfig,
 } from "../lib/mediaStudio";
+import { useLiveVideoStreamStats } from "../lib/videoStreaming";
+import { VideoStreamSettingsPanel } from "./VideoStreamSettingsPanel";
 
-export type DevicePopoverKind = "mic" | "camera";
+export type DevicePopoverKind = "mic" | "camera" | "screen";
 
 export interface DeviceSettingsPopoverProps {
   kind: DevicePopoverKind;
@@ -35,11 +42,18 @@ export interface DeviceSettingsPopoverProps {
   onChangeConfig: (next: PreJoinMediaConfig) => void;
   micEnabled: boolean;
   micLevel: AudioLevelState;
+  cameraEnabled?: boolean;
+  screenShareEnabled?: boolean;
+  cameraVideoTrack?: LocalVideoTrack | null;
+  screenVideoTrack?: LocalVideoTrack | null;
   effectBusy?: boolean;
   noiseBusy?: boolean;
   noiseWarning?: string | null;
+  streamBusy?: boolean;
+  streamWarning?: string | null;
   micBusy?: boolean;
   onRestartMic?: () => void;
+  onStartScreenShare?: () => void;
   onOpenFullSettings: () => void;
 }
 
@@ -51,11 +65,18 @@ export function DeviceSettingsPopover({
   onChangeConfig,
   micEnabled,
   micLevel,
+  cameraEnabled = false,
+  screenShareEnabled = false,
+  cameraVideoTrack = null,
+  screenVideoTrack = null,
   effectBusy = false,
   noiseBusy = false,
   noiseWarning = null,
+  streamBusy = false,
+  streamWarning = null,
   micBusy = false,
   onRestartMic,
+  onStartScreenShare,
   onOpenFullSettings,
 }: DeviceSettingsPopoverProps) {
   const [speakerTesting, setSpeakerTesting] = useState(false);
@@ -69,6 +90,12 @@ export function DeviceSettingsPopover({
     supportsSelectAudioOutput,
     refresh: refreshDevices,
   } = useMediaDevicesList();
+
+  const activeLiveTrack =
+    kind === "screen" ? screenVideoTrack : kind === "camera" ? cameraVideoTrack : null;
+  const isTrackLive =
+    kind === "screen" ? screenShareEnabled : kind === "camera" ? cameraEnabled : false;
+  const liveStats = useLiveVideoStreamStats(activeLiveTrack, open && isTrackLive);
 
   useEffect(() => {
     if (!open) return;
@@ -90,6 +117,24 @@ export function DeviceSettingsPopover({
   };
 
   const activeNoise: NoiseSuppressionConfig = config.noiseSuppression ?? DEFAULT_NOISE_SUPPRESSION;
+  const activeCameraStream: VideoStreamConfig =
+    config.cameraStream ?? DEFAULT_CAMERA_STREAM_CONFIG;
+  const activeScreenStream: VideoStreamConfig =
+    config.screenShareStream ?? DEFAULT_SCREEN_STREAM_CONFIG;
+
+  const updateCameraStream = (nextStream: VideoStreamConfig) => {
+    commitConfig({
+      ...config,
+      cameraStream: nextStream,
+    });
+  };
+
+  const updateScreenStream = (nextStream: VideoStreamConfig) => {
+    commitConfig({
+      ...config,
+      screenShareStream: nextStream,
+    });
+  };
 
   const updateNoiseSuppression = (patch: Partial<NoiseSuppressionConfig>) => {
     commitConfig({
@@ -123,23 +168,39 @@ export function DeviceSettingsPopover({
   };
 
   const activeEffect = config.backgroundEffect;
+  const popoverTestId =
+    kind === "mic"
+      ? "mic-settings-popover"
+      : kind === "camera"
+        ? "camera-settings-popover"
+        : "screen-settings-popover";
+  const popoverTitle =
+    kind === "mic"
+      ? "Настройки микрофона"
+      : kind === "camera"
+        ? "Настройки камеры"
+        : "Настройки показа экрана";
 
   return (
     <div
-      data-testid={kind === "mic" ? "mic-settings-popover" : "camera-settings-popover"}
+      data-testid={popoverTestId}
       role="dialog"
-      aria-label={kind === "mic" ? "Настройки микрофона" : "Настройки камеры"}
-      className="animate-lsm-popover absolute bottom-full left-1/2 z-50 mb-3 w-80 max-w-[calc(100vw-2rem)] -translate-x-1/2 overflow-hidden rounded-2xl border border-white/15 bg-[#25272A] text-zinc-100 shadow-2xl shadow-black/80"
+      aria-label={popoverTitle}
+      className={`animate-lsm-popover absolute bottom-full left-1/2 z-50 mb-3 ${
+        kind === "mic" ? "w-80" : "w-[412px]"
+      } max-w-[calc(100vw-2rem)] -translate-x-1/2 overflow-hidden rounded-2xl border border-white/15 bg-[#25272A] text-zinc-100 shadow-2xl shadow-black/80`}
     >
       {/* Header */}
       <div className="flex items-center justify-between border-b border-white/[0.08] px-4 py-3">
         <div className="flex items-center gap-2 text-sm font-semibold text-white">
           {kind === "mic" ? (
             <Mic className="h-4 w-4 text-zinc-300" />
-          ) : (
+          ) : kind === "camera" ? (
             <Camera className="h-4 w-4 text-zinc-300" />
+          ) : (
+            <Monitor className="h-4 w-4 text-sky-400" />
           )}
-          <span>{kind === "mic" ? "Настройки микрофона" : "Настройки камеры"}</span>
+          <span>{popoverTitle}</span>
         </div>
         <button
           type="button"
@@ -152,7 +213,7 @@ export function DeviceSettingsPopover({
       </div>
 
       {/* Body */}
-      <div className="lsm-scroll max-h-[60vh] overflow-y-auto p-3.5 space-y-4">
+      <div className="lsm-scroll max-h-[64vh] overflow-y-auto p-3.5 space-y-3.5">
         {kind === "mic" ? (
           <>
             {/* Audio input sources */}
@@ -392,7 +453,7 @@ export function DeviceSettingsPopover({
               {speakerError && <p className="px-1 text-[11px] text-rose-400">{speakerError}</p>}
             </div>
           </>
-        ) : (
+        ) : kind === "camera" ? (
           <>
             {/* Camera sources */}
             <div className="space-y-1.5">
@@ -436,6 +497,19 @@ export function DeviceSettingsPopover({
                 })}
               </div>
             </div>
+
+            {/* Camera streaming quality presets & resolution/FPS */}
+            <VideoStreamSettingsPanel
+              target="camera"
+              config={activeCameraStream}
+              onChange={updateCameraStream}
+              variant="compact"
+              busy={streamBusy}
+              warning={streamWarning}
+              liveStats={liveStats}
+              isStreaming={cameraEnabled}
+              testIdPrefix="camera-stream"
+            />
 
             {/* Quick background effects */}
             <div className="space-y-2 rounded-xl border border-white/[0.07] bg-[#1C1D20] p-3">
@@ -504,6 +578,43 @@ export function DeviceSettingsPopover({
               </div>
             </div>
           </>
+        ) : (
+          <>
+            {/* Screen share streaming quality presets & resolution/FPS */}
+            <VideoStreamSettingsPanel
+              target="screen"
+              config={activeScreenStream}
+              onChange={updateScreenStream}
+              variant="compact"
+              busy={streamBusy}
+              warning={streamWarning}
+              liveStats={liveStats}
+              isStreaming={screenShareEnabled}
+              testIdPrefix="screen-stream"
+            />
+
+            {screenShareEnabled ? (
+              <p className="px-1 text-[11px] leading-snug text-emerald-300/90">
+                Показ активен — пресет, разрешение, FPS и кодек применяются на лету без остановки
+                демонстрации.
+              </p>
+            ) : (
+              onStartScreenShare && (
+                <button
+                  type="button"
+                  data-testid="screen-popover-start-btn"
+                  onClick={() => {
+                    onClose();
+                    onStartScreenShare();
+                  }}
+                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-sky-600 px-3 py-2 text-xs font-medium text-white hover:bg-sky-500 transition cursor-pointer"
+                >
+                  <Monitor className="h-3.5 w-3.5" />
+                  <span>Начать показ с этим профилем</span>
+                </button>
+              )
+            )}
+          </>
         )}
       </div>
 
@@ -511,7 +622,13 @@ export function DeviceSettingsPopover({
       <div className="border-t border-white/[0.08] p-2">
         <button
           type="button"
-          data-testid={kind === "mic" ? "mic-open-full-settings" : "camera-open-full-settings"}
+          data-testid={
+            kind === "mic"
+              ? "mic-open-full-settings"
+              : kind === "camera"
+                ? "camera-open-full-settings"
+                : "screen-open-full-settings"
+          }
           onClick={() => {
             onClose();
             onOpenFullSettings();
@@ -520,7 +637,11 @@ export function DeviceSettingsPopover({
         >
           <SlidersHorizontal className="h-3.5 w-3.5 text-zinc-400" />
           <span>
-            {kind === "mic" ? "Все настройки аудио и видео…" : "Виртуальные фоны и все настройки…"}
+            {kind === "mic"
+              ? "Все настройки аудио и видео…"
+              : kind === "camera"
+                ? "Виртуальные фоны и все настройки…"
+                : "Все настройки аудио, видео и стрима…"}
           </span>
         </button>
       </div>

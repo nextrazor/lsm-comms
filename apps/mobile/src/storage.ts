@@ -1,4 +1,9 @@
 import * as SecureStore from "expo-secure-store";
+import {
+  DEFAULT_MOBILE_VIDEO_STREAM_CONFIG,
+  sanitizeMobileVideoStreamConfig,
+  type MobileVideoStreamConfig,
+} from "./videoPresets";
 
 export const DEFAULT_SERVER_URL = "https://comms.countryclub.dev";
 
@@ -6,6 +11,7 @@ const KEY_SERVER_URL = "lsm_comms_server_url";
 const KEY_AUTH_TOKEN = "lsm_comms_auth_token";
 const KEY_ACTIVE_CALL_RECOVERY = "lsm_comms_active_call_recovery_v1";
 const KEY_NOISE_SUPPRESSION_MODE = "lsm_comms_noise_suppression_mode_v1";
+const KEY_VIDEO_STREAM_CONFIG = "lsm_comms_video_stream_config_v1";
 const ACTIVE_CALL_RECOVERY_TTL_MS = 4 * 60 * 60 * 1000;
 
 export type MobileNoiseSuppressionMode = "off" | "standard" | "enhanced";
@@ -150,4 +156,20 @@ export function buildMobileAudioCaptureOptions(mode: MobileNoiseSuppressionMode)
     noiseSuppression: mode !== "off",
     voiceIsolation: mode === "enhanced",
   };
+}
+
+export async function getVideoStreamConfig(): Promise<MobileVideoStreamConfig> {
+  const raw = await readKey(KEY_VIDEO_STREAM_CONFIG);
+  if (!raw) return { ...DEFAULT_MOBILE_VIDEO_STREAM_CONFIG };
+  try {
+    const parsed = JSON.parse(raw) as Partial<MobileVideoStreamConfig>;
+    return sanitizeMobileVideoStreamConfig(parsed);
+  } catch {
+    return { ...DEFAULT_MOBILE_VIDEO_STREAM_CONFIG };
+  }
+}
+
+export async function saveVideoStreamConfig(config: MobileVideoStreamConfig): Promise<void> {
+  const sanitized = sanitizeMobileVideoStreamConfig(config);
+  await writeKey(KEY_VIDEO_STREAM_CONFIG, JSON.stringify(sanitized));
 }

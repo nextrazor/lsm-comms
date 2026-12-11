@@ -409,6 +409,110 @@
         margin-bottom: 14px;
       }
 
+      .preset-bar {
+        padding: 10px 20px;
+        border-top: 1px solid var(--lsm-border);
+        background: var(--lsm-surface);
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+
+      .preset-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+
+      .preset-label {
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--lsm-text-muted);
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+      }
+
+      .preset-chips {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .preset-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        border: 1px solid var(--lsm-border-strong);
+        background: var(--lsm-surface-control);
+        color: var(--lsm-text-secondary);
+        border-radius: 8px;
+        padding: 5px 9px;
+        font-size: 11px;
+        font-weight: 500;
+        cursor: pointer;
+        transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+      }
+
+      .preset-chip:hover:not(.active) {
+        background: var(--lsm-surface-hover);
+        color: var(--lsm-text);
+      }
+
+      .preset-chip.active {
+        background: var(--lsm-accent);
+        border-color: var(--lsm-accent);
+        color: #ffffff;
+        font-weight: 600;
+      }
+
+      .preset-chip .badge {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 10px;
+        opacity: 0.85;
+      }
+
+      .preset-more-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        border: 1px solid var(--lsm-border-strong);
+        background: transparent;
+        color: var(--lsm-text-muted);
+        border-radius: 8px;
+        padding: 5px 9px;
+        font-size: 11px;
+        font-weight: 500;
+        cursor: pointer;
+        transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+      }
+
+      .preset-more-btn:hover {
+        background: var(--lsm-surface-hover);
+        color: var(--lsm-text);
+      }
+
+      .preset-more-btn.has-extra {
+        border-color: var(--lsm-accent-border);
+        color: var(--lsm-accent);
+      }
+
+      .preset-extra-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 6px;
+        padding-top: 6px;
+        border-top: 1px solid var(--lsm-border);
+      }
+
+      .preset-extra-row[hidden] {
+        display: none;
+      }
+
       footer {
         padding: 12px 20px;
         border-top: 1px solid var(--lsm-border);
@@ -593,6 +697,91 @@
       <div id="grid" class="grid"></div>
     </main>
 
+    <section class="preset-bar" aria-label="Пресет качества стриминга экрана">
+      <div class="preset-row">
+        <span class="preset-label">Качество стрима</span>
+        <div class="preset-chips" id="presetChips">
+          <button
+            type="button"
+            class="preset-chip"
+            data-preset="active"
+            title="720p 60 fps, низкая компрессия (до 6 Мбит/с) — для видео и анимаций"
+          >
+            <span>Активный</span>
+            <span class="badge">720p·60</span>
+          </button>
+          <button
+            type="button"
+            class="preset-chip active"
+            data-preset="universal"
+            title="1080p 30 fps — универсальный баланс чёткости и плавности"
+          >
+            <span>Универсальный</span>
+            <span class="badge">1080p·30</span>
+          </button>
+          <button
+            type="button"
+            class="preset-chip"
+            data-preset="clean_text"
+            title="4K 12 fps (VP9, режим текста) — идеальная резкость кода и таблиц"
+          >
+            <span>Чистый текст</span>
+            <span class="badge">4K·12</span>
+          </button>
+          <button
+            type="button"
+            id="presetMoreBtn"
+            class="preset-more-btn"
+            aria-expanded="false"
+            aria-controls="presetExtraRow"
+            title="Раскрыть дополнительные профили качества"
+          >
+            <span id="presetMoreLabel">Настройки</span>
+            <span id="presetMoreArrow" aria-hidden="true">▾</span>
+          </button>
+        </div>
+      </div>
+
+      <div id="presetExtraRow" class="preset-extra-row" hidden>
+        <button
+          type="button"
+          class="preset-chip"
+          data-preset="cinema_fhd"
+          title="1080p 60 fps с низкой компрессией"
+        >
+          <span>Плавный FHD</span>
+          <span class="badge">1080p·60</span>
+        </button>
+        <button
+          type="button"
+          class="preset-chip"
+          data-preset="retina_qhd"
+          title="1440p 2K 30 fps (VP9)"
+        >
+          <span>2K Retina</span>
+          <span class="badge">1440p·30</span>
+        </button>
+        <button
+          type="button"
+          class="preset-chip"
+          data-preset="slides_4k"
+          title="4K 5 fps для статичных слайдов"
+        >
+          <span>Слайды 4K</span>
+          <span class="badge">4K·5</span>
+        </button>
+        <button
+          type="button"
+          class="preset-chip"
+          data-preset="data_saver"
+          title="540p 15 fps для слабого интернета или VPN"
+        >
+          <span>Экономия</span>
+          <span class="badge">540p·15</span>
+        </button>
+      </div>
+    </section>
+
     <footer>
       <label class="audio-toggle" for="audioCheckbox">
         <input id="audioCheckbox" class="switch-input" type="checkbox" checked />
@@ -612,6 +801,7 @@
       let allSources = [];
       let filterKind = "all";
       let selectedId = null;
+      let selectedPreset = "universal";
       let isLoading = true;
 
       const grid = document.getElementById("grid");
@@ -619,6 +809,66 @@
       const cancelBtn = document.getElementById("cancelBtn");
       const refreshBtn = document.getElementById("refreshBtn");
       const audioCheckbox = document.getElementById("audioCheckbox");
+      const presetMoreBtn = document.getElementById("presetMoreBtn");
+      const presetMoreLabel = document.getElementById("presetMoreLabel");
+      const presetMoreArrow = document.getElementById("presetMoreArrow");
+      const presetExtraRow = document.getElementById("presetExtraRow");
+      const presetButtons = Array.from(document.querySelectorAll(".preset-chip"));
+      const PRIMARY_PRESETS = new Set(["active", "universal", "clean_text"]);
+      const EXTRA_LABELS = {
+        cinema_fhd: "FHD 60fps",
+        retina_qhd: "2K Retina",
+        slides_4k: "Слайды 4K",
+        data_saver: "Экономия",
+      };
+      let extraOpen = false;
+
+      function setExtraExpanded(open) {
+        extraOpen = Boolean(open);
+        if (presetExtraRow) {
+          presetExtraRow.hidden = !extraOpen;
+        }
+        if (presetMoreBtn) {
+          presetMoreBtn.setAttribute("aria-expanded", extraOpen ? "true" : "false");
+        }
+        if (presetMoreArrow) {
+          presetMoreArrow.textContent = extraOpen ? "▴" : "▾";
+        }
+      }
+
+      function syncPresetUi(presetId) {
+        selectedPreset = presetId || "universal";
+        for (const btn of presetButtons) {
+          const isMatch = btn.getAttribute("data-preset") === selectedPreset;
+          btn.classList.toggle("active", isMatch);
+          btn.setAttribute("aria-pressed", isMatch ? "true" : "false");
+        }
+        const isExtra = !PRIMARY_PRESETS.has(selectedPreset) && selectedPreset !== "custom";
+        if (presetMoreBtn) {
+          presetMoreBtn.classList.toggle("has-extra", isExtra);
+        }
+        if (presetMoreLabel) {
+          presetMoreLabel.textContent = isExtra
+            ? EXTRA_LABELS[selectedPreset] || "Настройки"
+            : "Настройки";
+        }
+        if (isExtra) {
+          setExtraExpanded(true);
+        }
+      }
+
+      for (const btn of presetButtons) {
+        btn.addEventListener("click", () => {
+          const next = btn.getAttribute("data-preset") || "universal";
+          syncPresetUi(next);
+        });
+      }
+
+      if (presetMoreBtn) {
+        presetMoreBtn.addEventListener("click", () => {
+          setExtraExpanded(!extraOpen);
+        });
+      }
 
       function renderLoading() {
         grid.innerHTML = "";
@@ -716,7 +966,11 @@
           };
           btn.ondblclick = () => {
             selectedId = src.id;
-            void window.lsmScreenPicker.selectSource(selectedId, audioCheckbox.checked);
+            void window.lsmScreenPicker.selectSource(
+              selectedId,
+              audioCheckbox.checked,
+              selectedPreset,
+            );
           };
 
           const thumbWrap = document.createElement("div");
@@ -763,6 +1017,9 @@
           if (data && !Array.isArray(data) && data.theme && window.__lsmApplyTheme) {
             window.__lsmApplyTheme(data.theme);
           }
+          if (data && !Array.isArray(data) && typeof data.selectedPreset === "string") {
+            syncPresetUi(data.selectedPreset);
+          }
           allSources = Array.isArray(data) ? data : data.sources || [];
           window.__pickerError = Array.isArray(data) ? null : data.permissionError || null;
           window.__pickerPlatform = Array.isArray(data) ? "" : data.platform || "";
@@ -799,7 +1056,11 @@
 
       shareBtn.addEventListener("click", () => {
         if (isLoading || !selectedId) return;
-        void window.lsmScreenPicker.selectSource(selectedId, audioCheckbox.checked);
+        void window.lsmScreenPicker.selectSource(
+          selectedId,
+          audioCheckbox.checked,
+          selectedPreset,
+        );
       });
 
       cancelBtn.addEventListener("click", () => {
@@ -822,16 +1083,24 @@
               if (!focusedId) return;
               e.preventDefault();
               selectedId = focusedId;
-              void window.lsmScreenPicker.selectSource(selectedId, audioCheckbox.checked);
+              void window.lsmScreenPicker.selectSource(
+                selectedId,
+                audioCheckbox.checked,
+                selectedPreset,
+              );
               return;
             }
-            if (target.tagName === "BUTTON" || target.tagName === "A") {
+            if (target.tagName === "BUTTON" || target.tagName === "A" || target.tagName === "SELECT") {
               return;
             }
           }
           if (!isLoading && selectedId && !shareBtn.disabled) {
             e.preventDefault();
-            void window.lsmScreenPicker.selectSource(selectedId, audioCheckbox.checked);
+            void window.lsmScreenPicker.selectSource(
+              selectedId,
+              audioCheckbox.checked,
+              selectedPreset,
+            );
           }
         }
       });

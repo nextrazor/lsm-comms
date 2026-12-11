@@ -22,6 +22,14 @@ import {
   DEFAULT_NOISE_SUPPRESSION,
   type NoiseSuppressionConfig,
 } from "./noiseSuppression";
+import {
+  buildCameraCaptureOptions,
+  buildCameraPublishOptions,
+  buildScreenSharePublishOptions,
+  DEFAULT_CAMERA_STREAM_CONFIG,
+  DEFAULT_SCREEN_STREAM_CONFIG,
+  type VideoStreamConfig,
+} from "./videoStreaming";
 
 const ACTIVE_CALL_RECOVERY_KEY = "lsm_comms_active_call_recovery_v1";
 const ACTIVE_CALL_RECOVERY_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
@@ -110,7 +118,11 @@ export class MobileResilientReconnectPolicy implements ReconnectPolicy {
 
 export function createMobileRoomOptions(
   noiseSuppression: NoiseSuppressionConfig = DEFAULT_NOISE_SUPPRESSION,
+  cameraStream: VideoStreamConfig = DEFAULT_CAMERA_STREAM_CONFIG,
+  screenShareStream: VideoStreamConfig = DEFAULT_SCREEN_STREAM_CONFIG,
 ): RoomOptions {
+  const camPub = buildCameraPublishOptions(cameraStream);
+  const screenPub = buildScreenSharePublishOptions(screenShareStream);
   return {
     singlePeerConnection: false,
     adaptiveStream: true,
@@ -124,13 +136,18 @@ export function createMobileRoomOptions(
     disconnectOnPageLeave: false,
     reconnectPolicy: new MobileResilientReconnectPolicy(),
     audioCaptureDefaults: buildAudioCaptureOptions(noiseSuppression),
+    videoCaptureDefaults: buildCameraCaptureOptions(cameraStream),
     publishDefaults: {
       audioPreset: AudioPresets.speech,
       dtx: true,
       red: true,
       stopMicTrackOnMute: false,
-      videoCodec: "vp8",
-      simulcast: true,
+      videoCodec: camPub.videoCodec ?? "vp8",
+      simulcast: camPub.simulcast ?? true,
+      videoEncoding: camPub.videoEncoding,
+      videoSimulcastLayers: camPub.videoSimulcastLayers,
+      degradationPreference: camPub.degradationPreference,
+      screenShareEncoding: screenPub.screenShareEncoding,
       screenShareSimulcastLayers: [],
     },
   };
@@ -439,6 +456,7 @@ export async function enableCameraResilient(
   room: Room,
   opts: {
     deviceId?: string;
+    cameraStream?: VideoStreamConfig;
     forceRecreate?: boolean;
     timeoutMs?: number;
   } = {},
@@ -467,15 +485,21 @@ export async function enableCameraResilient(
     await cleanupBrokenPublication(room, existingPub, 4_000);
   }
 
-  const buildCaptureOpts = (deviceId?: string): VideoCaptureOptions | undefined =>
-    deviceId ? { deviceId } : undefined;
+  const streamCfg = opts.cameraStream ?? DEFAULT_CAMERA_STREAM_CONFIG;
+  const buildCaptureOpts = (deviceId?: string): VideoCaptureOptions =>
+    buildCameraCaptureOptions(streamCfg, deviceId);
+  const publishOpts = buildCameraPublishOptions(streamCfg);
 
   let lastErr: unknown = null;
   let succeeded = false;
 
   try {
     await withTimeout(
-      room.localParticipant.setCameraEnabled(true, buildCaptureOpts(opts.deviceId || undefined)),
+      room.localParticipant.setCameraEnabled(
+        true,
+        buildCaptureOpts(opts.deviceId || undefined),
+        publishOpts,
+      ),
       timeoutMs,
       "cam-enable",
     );
@@ -490,7 +514,11 @@ export async function enableCameraResilient(
         3_000,
       );
       try {
-        await withTimeout(room.localParticipant.setCameraEnabled(true), timeoutMs, "cam-fallback");
+        await withTimeout(
+          room.localParticipant.setCameraEnabled(true, buildCaptureOpts(undefined), publishOpts),
+          timeoutMs,
+          "cam-fallback",
+        );
         succeeded = true;
         lastErr = null;
       } catch (fallbackErr) {
@@ -508,17 +536,17 @@ export async function enableCameraResilient(
     recreated = true;
     await cleanupBrokenPublication(room, postPub, 4_000);
 
-    const freshTrack = await withTimeout(createLocalVideoTrack(), timeoutMs, "cam-recreate");
+    const freshTrack = await withTimeout(
+      createLocalVideoTrack(buildCaptureOpts(undefined)).catch(() => createLocalVideoTrack()),
+      timeoutMs,
+      "cam-recreate",
+    );
     if (opts.deviceId) {
       clearedStaleDeviceId = true;
     }
     try {
       await withTimeout(
-        room.localParticipant.publishTrack(freshTrack, {
-          source: Track.Source.Camera,
-          videoCodec: "vp8",
-          simulcast: true,
-        }),
+        room.localParticipant.publishTrack(freshTrack, publishOpts),
         timeoutMs,
         "cam-publish",
       );
@@ -529,6 +557,16 @@ export async function enableCameraResilient(
         // ignore
       }
       throw pubErr;
+    }
+  }
+
+  const finalPub = room.localParticipant.getTrackPublication(Track.Source.Camera);
+  const rawMst = finalPub?.track?.mediaStreamTrack;
+  if (rawMst && "contentHint" in rawMst) {
+    try {
+      rawMst.contentHint = streamCfg.contentHint;
+    } catch {
+      // ignore
     }
   }
 

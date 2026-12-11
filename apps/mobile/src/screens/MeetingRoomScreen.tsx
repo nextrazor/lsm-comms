@@ -56,9 +56,18 @@ import {
   buildMobileAudioCaptureOptions,
   DEFAULT_MOBILE_NOISE_SUPPRESSION_MODE,
   getNoiseSuppressionMode,
+  getVideoStreamConfig,
   saveNoiseSuppressionMode,
+  saveVideoStreamConfig,
   type MobileNoiseSuppressionMode,
 } from "../storage";
+import {
+  buildMobileVideoCaptureOptions,
+  buildMobileVideoPublishOptions,
+  DEFAULT_MOBILE_VIDEO_STREAM_CONFIG,
+  type MobileVideoStreamConfig,
+} from "../videoPresets";
+import { MobileVideoStreamPicker } from "../components/MobileVideoStreamPicker";
 import { getAvatarColor, getInitials, useAppTheme, type ThemePalette } from "../theme";
 import type {
   ActiveAgentSessionDTO,
@@ -251,6 +260,8 @@ function RoomContent({
   onParticipantsChange,
   noiseMode,
   onChangeNoiseMode,
+  videoStreamConfig,
+  onChangeVideoStreamConfig,
 }: {
   title: string;
   isHost?: boolean;
@@ -281,6 +292,8 @@ function RoomContent({
   onParticipantsChange: (identities: string[]) => void;
   noiseMode: MobileNoiseSuppressionMode;
   onChangeNoiseMode: (mode: MobileNoiseSuppressionMode) => void;
+  videoStreamConfig: MobileVideoStreamConfig;
+  onChangeVideoStreamConfig: (next: MobileVideoStreamConfig) => void;
 }) {
   const { colors } = useAppTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
@@ -326,6 +339,7 @@ function RoomContent({
   const [speakerEnabled, setSpeakerEnabled] = useState(true);
   const [micSettingsOpen, setMicSettingsOpen] = useState(false);
   const [noiseApplying, setNoiseApplying] = useState(false);
+  const [videoApplying, setVideoApplying] = useState(false);
   const [reconnecting, setReconnecting] = useState(false);
   const { height: windowHeight, width: windowWidth } = useWindowDimensions();
 
@@ -333,6 +347,8 @@ function RoomContent({
   const desiredCamRef = useRef(initialVideo);
   const noiseModeRef = useRef<MobileNoiseSuppressionMode>(noiseMode);
   noiseModeRef.current = noiseMode;
+  const videoStreamRef = useRef<MobileVideoStreamConfig>(videoStreamConfig);
+  videoStreamRef.current = videoStreamConfig;
   const syncInFlightRef = useRef(false);
 
   useEffect(() => {
@@ -361,7 +377,13 @@ function RoomContent({
         const camPub = localParticipant.getTrackPublication(Track.Source.Camera);
         const mst = camPub?.track?.mediaStreamTrack;
         if (!camPub || camPub.isMuted || !mst || mst.readyState !== "live") {
-          await localParticipant.setCameraEnabled(true).catch(() => {});
+          await localParticipant
+            .setCameraEnabled(
+              true,
+              buildMobileVideoCaptureOptions(videoStreamRef.current),
+              buildMobileVideoPublishOptions(videoStreamRef.current),
+            )
+            .catch(() => {});
         }
       }
     } finally {
@@ -573,7 +595,39 @@ function RoomContent({
   const toggleCam = async () => {
     const next = !isCameraEnabled;
     desiredCamRef.current = next;
-    await localParticipant.setCameraEnabled(next);
+    if (next) {
+      await localParticipant.setCameraEnabled(
+        true,
+        buildMobileVideoCaptureOptions(videoStreamRef.current),
+        buildMobileVideoPublishOptions(videoStreamRef.current),
+      );
+    } else {
+      await localParticipant.setCameraEnabled(false);
+    }
+  };
+
+  const handleSelectVideoStream = async (nextConfig: MobileVideoStreamConfig) => {
+    if (videoApplying) return;
+    setVideoApplying(true);
+    videoStreamRef.current = nextConfig;
+    onChangeVideoStreamConfig(nextConfig);
+    try {
+      await saveVideoStreamConfig(nextConfig);
+      if (isCameraEnabled && desiredCamRef.current) {
+        await localParticipant.setCameraEnabled(false).catch(() => {});
+        if (desiredCamRef.current) {
+          await localParticipant
+            .setCameraEnabled(
+              true,
+              buildMobileVideoCaptureOptions(nextConfig),
+              buildMobileVideoPublishOptions(nextConfig),
+            )
+            .catch(() => {});
+        }
+      }
+    } finally {
+      setVideoApplying(false);
+    }
   };
 
   const flipCamera = () => {
@@ -1048,6 +1102,7 @@ function RoomContent({
               borderTopRightRadius: 20,
               padding: 18,
               paddingBottom: Math.max(insets.bottom, 16) + 6,
+              maxHeight: "86%",
               borderTopWidth: 1,
               borderColor: colors.surfaceBorder,
               gap: 14,
@@ -1062,9 +1117,9 @@ function RoomContent({
               }}
             >
               <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                <Ionicons name="mic-outline" size={18} color={colors.successText} />
+                <Ionicons name="options-outline" size={18} color={colors.successText} />
                 <Text style={{ color: colors.text, fontSize: 16, fontWeight: "700" }}>
-                  Настройки микрофона
+                  Настройки аудио и видео
                 </Text>
               </View>
               <Pressable
@@ -1075,6 +1130,11 @@ function RoomContent({
                 <Ionicons name="close" size={22} color={colors.textMuted} />
               </Pressable>
             </View>
+
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={{ gap: 14, paddingBottom: 4 }}
+            >
 
             <View style={{ gap: 8 }}>
               <View
@@ -1181,6 +1241,21 @@ function RoomContent({
                 Переключить
               </Text>
             </Pressable>
+
+            <View
+              style={{
+                height: 1,
+                backgroundColor: colors.surfaceBorder,
+              }}
+            />
+
+            <MobileVideoStreamPicker
+              config={videoStreamConfig}
+              onChange={(next) => void handleSelectVideoStream(next)}
+              applying={videoApplying}
+              testIDPrefix="call-video"
+            />
+            </ScrollView>
           </Pressable>
         </Pressable>
       </Modal>
@@ -1207,6 +1282,9 @@ export function MeetingRoomScreen({
   const [permissionsReady, setPermissionsReady] = useState(false);
   const [noiseMode, setNoiseMode] = useState<MobileNoiseSuppressionMode>(
     DEFAULT_MOBILE_NOISE_SUPPRESSION_MODE,
+  );
+  const [videoStreamConfig, setVideoStreamConfig] = useState<MobileVideoStreamConfig>(
+    DEFAULT_MOBILE_VIDEO_STREAM_CONFIG,
   );
   const [livekitUrl, setLivekitUrl] = useState(() =>
     resolveLivekitUrlForDevice(serverUrl, callState.session.livekit.url),
@@ -1279,6 +1357,8 @@ export function MeetingRoomScreen({
   activeAgentRef.current = activeAgent;
   const noiseModeRef = useRef(noiseMode);
   noiseModeRef.current = noiseMode;
+  const videoStreamConfigRef = useRef(videoStreamConfig);
+  videoStreamConfigRef.current = videoStreamConfig;
   const wasInviteOpenRef = useRef(false);
 
   useEffect(() => {
@@ -2017,8 +2097,15 @@ export function MeetingRoomScreen({
           // Proceed even if permissions denied so user can at least listen/leave
         }
       }
-      const savedNoiseMode = await getNoiseSuppressionMode();
-      if (active) setNoiseMode(savedNoiseMode);
+      const [savedNoiseMode, savedVideoStream] = await Promise.all([
+        getNoiseSuppressionMode(),
+        getVideoStreamConfig(),
+      ]);
+      if (active) {
+        setNoiseMode(savedNoiseMode);
+        setVideoStreamConfig(savedVideoStream);
+        videoStreamConfigRef.current = savedVideoStream;
+      }
       try {
         await AudioSession.configureAudio({
           android: {
@@ -2135,20 +2222,26 @@ export function MeetingRoomScreen({
     onLeaveRef.current();
   }, []);
 
-  const roomOptions = useMemo<RoomOptions>(
-    () => ({
+  const roomOptions = useMemo<RoomOptions>(() => {
+    const camPub = buildMobileVideoPublishOptions(videoStreamConfigRef.current);
+    return {
       adaptiveStream: true,
       dynacast: true,
       stopLocalTrackOnUnpublish: true,
       disconnectOnPageLeave: false,
       audioCaptureDefaults: buildMobileAudioCaptureOptions(noiseModeRef.current),
+      videoCaptureDefaults: buildMobileVideoCaptureOptions(videoStreamConfigRef.current),
       publishDefaults: {
         audioPreset: AudioPresets.speech,
         dtx: true,
         red: true,
-        simulcast: true,
+        simulcast: camPub.simulcast ?? true,
         stopMicTrackOnMute: false,
-        videoCodec: "vp8",
+        videoCodec: camPub.videoCodec ?? "vp8",
+        videoEncoding: camPub.videoEncoding,
+        videoSimulcastLayers: camPub.videoSimulcastLayers,
+        degradationPreference: camPub.degradationPreference,
+        backupCodec: camPub.backupCodec,
         screenShareSimulcastLayers: [],
       },
       reconnectPolicy: {
@@ -2157,9 +2250,8 @@ export function MeetingRoomScreen({
           return Math.min(10_000, 1000 * 2 ** ctx.retryCount);
         },
       },
-    }),
-    [lkReconnectKey, permissionsReady],
-  );
+    };
+  }, [lkReconnectKey, permissionsReady]);
 
   const roomConnectOptions = useMemo<RoomConnectOptions>(
     () => ({
@@ -2316,6 +2408,8 @@ export function MeetingRoomScreen({
           onParticipantsChange={setParticipantIdentities}
           noiseMode={noiseMode}
           onChangeNoiseMode={setNoiseMode}
+          videoStreamConfig={videoStreamConfig}
+          onChangeVideoStreamConfig={setVideoStreamConfig}
         />
       </LiveKitRoom>
 

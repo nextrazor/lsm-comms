@@ -58,6 +58,17 @@ let tray: Tray | null = null;
 let isQuitting = false;
 let lastLoadError: string | null = null;
 let currentUnreadCount = 0;
+let currentScreenSharePreset = "universal";
+const VALID_SCREEN_PRESETS = new Set([
+  "active",
+  "universal",
+  "clean_text",
+  "cinema_fhd",
+  "retina_qhd",
+  "slides_4k",
+  "data_saver",
+  "custom",
+]);
 let updater: ReturnType<typeof createDesktopUpdater> | null = null;
 let pendingDeepLinkUrl: string | null = null;
 let activeCallPowerSaveId: number | null = null;
@@ -463,10 +474,10 @@ async function openScreenPickerDialog(): Promise<{
     };
 
     pickerWindow = new BrowserWindow({
-      width: 760,
-      height: 560,
-      minWidth: 620,
-      minHeight: 440,
+      width: 780,
+      height: 620,
+      minWidth: 640,
+      minHeight: 480,
       show: false,
       parent: mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined,
       modal: Boolean(mainWindow && !mainWindow.isDestroyed()),
@@ -895,6 +906,12 @@ function registerIpcHandlers(): void {
     applyDesktopTheme(theme);
   });
 
+  ipcMain.on("desktop:set-screen-share-preset", (_event, presetId: unknown) => {
+    if (typeof presetId === "string" && VALID_SCREEN_PRESETS.has(presetId)) {
+      currentScreenSharePreset = presetId;
+    }
+  });
+
   ipcMain.on("desktop:dismiss-incoming-call", () => {
     dismissIncomingCallIndicators();
   });
@@ -1134,6 +1151,7 @@ function registerIpcHandlers(): void {
       permissionError: result.permissionError,
       platform: process.platform,
       theme: getActiveTheme(),
+      selectedPreset: currentScreenSharePreset,
     };
   });
 
@@ -1147,10 +1165,20 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(
     "desktop:select-screen-source",
-    (_event, payload: { sourceId?: unknown; withSystemAudio?: unknown }) => {
+    (_event, payload: { sourceId?: unknown; withSystemAudio?: unknown; presetId?: unknown }) => {
       if (!pendingScreenPick) return;
       const sourceId = typeof payload?.sourceId === "string" ? payload.sourceId : "";
       const withSystemAudio = Boolean(payload?.withSystemAudio);
+      const presetId =
+        typeof payload?.presetId === "string" && VALID_SCREEN_PRESETS.has(payload.presetId)
+          ? payload.presetId
+          : null;
+      if (presetId && presetId !== "custom") {
+        currentScreenSharePreset = presetId;
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send("desktop:screen-share-preset-selected", presetId);
+        }
+      }
       const selected = pendingScreenPick.sources.find((s) => s.id === sourceId);
       resolvePendingPick(
         selected

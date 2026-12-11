@@ -6,3 +6,4 @@ export * from "./speech-text.js";
 export * from "./tts-voices.js";
 export * from "./ai-pricing.js";
 export * from "./barge-in.js";
+export * from "./video-presets.js";

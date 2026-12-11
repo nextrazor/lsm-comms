@@ -62,6 +62,7 @@ import {
   Phone,
   PhoneCall,
   PhoneOff,
+  Plus,
   RefreshCw,
   Settings,
   Shield,
@@ -123,9 +124,12 @@ import {
 import { acquireSharedSocket, retainSharedRoom } from "../lib/sharedSocket";
 import {
   DEFAULT_BACKGROUND_EFFECT,
+  DEFAULT_CAMERA_STREAM_CONFIG,
   DEFAULT_MEDIA_CONFIG,
   DEFAULT_NOISE_SUPPRESSION,
+  DEFAULT_SCREEN_STREAM_CONFIG,
   sanitizeNoiseSuppressionConfig,
+  sanitizeVideoStreamConfig,
   saveMediaConfig,
   useAudioLevel,
   useBackgroundEffectManager,
@@ -133,6 +137,17 @@ import {
   type PreJoinMediaConfig,
 } from "../lib/mediaStudio";
 import { NoiseSuppressionManager } from "../lib/noiseSuppression";
+import { getDesktopBridge } from "../lib/desktopBridge";
+import {
+  applyVideoStreamConfigToLiveTrack,
+  buildScreenShareCaptureOptions,
+  buildScreenSharePublishOptions,
+  buildVideoStreamConfigFromPreset,
+  getVideoResolutionSpec,
+  getVideoStreamConfigSignature,
+  getVideoStreamPreset,
+  resolveVideoStreamProfile,
+} from "../lib/videoStreaming";
 import { useScreenWakeLock, type ScreenWakeLockState } from "../lib/screenWakeLock";
 import { getAvatarGradient, getInitials } from "../lib/uiHelpers";
 import { getOpenModalCount } from "../lib/useModalA11y";
@@ -185,7 +200,7 @@ interface MeetingRoomProps {
 }
 
 type PushToastFn = (toast: Omit<CallToastItem, "id">, durationMs?: number) => void;
-type OpenPopover = null | "reactions" | "mic" | "camera" | "layout" | "more";
+type OpenPopover = null | "reactions" | "mic" | "camera" | "screen" | "layout" | "more";
 type RightPanel = null | "chat" | "participants" | "plushkin";
 
 type ActiveAgentState = {
@@ -845,6 +860,9 @@ function MeetingWorkspace({
   const [effectWarning, setEffectWarning] = useState<string | null>(null);
   const [noiseBusy, setNoiseBusy] = useState(false);
   const [noiseWarning, setNoiseWarning] = useState<string | null>(null);
+  const [camStreamBusy, setCamStreamBusy] = useState(false);
+  const [screenStreamBusy, setScreenStreamBusy] = useState(false);
+  const [streamWarning, setStreamWarning] = useState<string | null>(null);
   const [processedMicTrack, setProcessedMicTrack] = useState<MediaStreamTrack | null>(null);
 
   // Floating reactions, tile corner pop badges, and 5+ clown mask easter egg
@@ -863,6 +881,11 @@ function MeetingWorkspace({
   const camBusyRef = useRef(false);
   const effectSeqRef = useRef(0);
   const noiseSeqRef = useRef(0);
+  const camStreamSeqRef = useRef(0);
+  const screenStreamSeqRef = useRef(0);
+  const lastAppliedCamStreamSigRef = useRef<string | null>(null);
+  const lastAppliedScreenStreamSigRef = useRef<string | null>(null);
+  const lastPublishedScreenSigRef = useRef<string | null>(null);
   const bgManager = useBackgroundEffectManager();
   const noiseManagerRef = useRef<NoiseSuppressionManager | null>(null);
   if (!noiseManagerRef.current) {
@@ -1022,6 +1045,7 @@ function MeetingWorkspace({
             try {
               const res = await enableCameraResilient(room, {
                 deviceId: cfg.videoInputDeviceId || undefined,
+                cameraStream: cfg.cameraStream ?? DEFAULT_CAMERA_STREAM_CONFIG,
                 forceRecreate:
                   reason !== "initial" && Boolean(camPub && !isLocalVideoTrackHealthy(camPub)),
               });
@@ -1213,6 +1237,171 @@ function MeetingWorkspace({
     isCameraEnabled && cameraTrack?.track
       ? (cameraTrack.track as LocalVideoTrack)
       : undefined;
+
+  const localScreenPub = isScreenShareEnabled
+    ? localParticipant.getTrackPublication(Track.Source.ScreenShare)
+    : undefined;
+  const localScreenVideoTrack =
+    isScreenShareEnabled && localScreenPub?.track
+      ? (localScreenPub.track as LocalVideoTrack)
+      : undefined;
+
+  const activeCameraStream = mediaConfig.cameraStream ?? DEFAULT_CAMERA_STREAM_CONFIG;
+  const activeScreenStream = mediaConfig.screenShareStream ?? DEFAULT_SCREEN_STREAM_CONFIG;
+  const activeCameraStreamSig = getVideoStreamConfigSignature(activeCameraStream);
+  const activeScreenStreamSig = getVideoStreamConfigSignature(activeScreenStream);
+  const resolvedScreenProfile = useMemo(
+    () => resolveVideoStreamProfile(activeScreenStream, "screen"),
+    [activeScreenStream],
+  );
+
+  // Sync current screen-share preset to Desktop native Screen Picker & listen for changes from it
+  useEffect(() => {
+    const desktop = getDesktopBridge();
+    desktop?.setScreenSharePreset?.(activeScreenStream.presetId);
+  }, [activeScreenStream.presetId]);
+
+  useEffect(() => {
+    const desktop = getDesktopBridge();
+    if (!desktop?.onScreenSharePresetSelected) return;
+    return desktop.onScreenSharePresetSelected((presetId) => {
+      if (presetId === "custom") return;
+      const preset = getVideoStreamPreset(presetId as Parameters<typeof getVideoStreamPreset>[0]);
+      if (!preset) return;
+      const cur = mediaConfigRef.current;
+      const nextScreen = buildVideoStreamConfigFromPreset(
+        preset.id,
+        cur.screenShareStream?.codec ?? "auto",
+      );
+      const nextCfg: PreJoinMediaConfig = {
+        ...cur,
+        screenShareStream: nextScreen,
+      };
+      saveMediaConfig(nextCfg);
+      onChangeMediaConfig(nextCfg);
+    });
+  }, [onChangeMediaConfig]);
+
+  // Живое применение настроек стриминга (разрешение, FPS, битрейт, кодек) к активной камере
+  useEffect(() => {
+    if (!localCamVideoTrack || !isCameraEnabled) {
+      lastAppliedCamStreamSigRef.current = null;
+      return;
+    }
+    if (lastAppliedCamStreamSigRef.current === null) {
+      lastAppliedCamStreamSigRef.current = activeCameraStreamSig;
+      return;
+    }
+    if (lastAppliedCamStreamSigRef.current === activeCameraStreamSig) {
+      setCamStreamBusy(false);
+      return;
+    }
+    lastAppliedCamStreamSigRef.current = activeCameraStreamSig;
+
+    const seq = ++camStreamSeqRef.current;
+    setCamStreamBusy(true);
+    setStreamWarning(null);
+
+    void applyVideoStreamConfigToLiveTrack(room, localCamVideoTrack, "camera", activeCameraStream)
+      .then((res) => {
+        if (seq !== camStreamSeqRef.current) return;
+        setStreamWarning(res.warning);
+        if (res.applied) {
+          const prof = resolveVideoStreamProfile(activeCameraStream, "camera");
+          const resLabel = getVideoResolutionSpec(prof.resolutionId).shortLabel;
+          pushToast(
+            {
+              message: `Камера: ${prof.label} (${resLabel} · ${prof.frameRate} fps · ${res.effectiveCodec.toUpperCase()})`,
+              tone: "info",
+            },
+            2800,
+          );
+        }
+      })
+      .finally(() => {
+        if (seq === camStreamSeqRef.current) {
+          setCamStreamBusy(false);
+        }
+      });
+  }, [localCamVideoTrack, isCameraEnabled, activeCameraStream, activeCameraStreamSig, pushToast, room]);
+
+  // Живое применение настроек стриминга к активной демонстрации экрана без перезапуска выбора окна
+  useEffect(() => {
+    if (!localScreenVideoTrack || !isScreenShareEnabled) {
+      lastAppliedScreenStreamSigRef.current = null;
+      lastPublishedScreenSigRef.current = null;
+      setScreenStreamBusy(false);
+      return;
+    }
+    if (lastAppliedScreenStreamSigRef.current === null) {
+      lastAppliedScreenStreamSigRef.current = activeScreenStreamSig;
+      const presetChangedInDesktopPicker =
+        Boolean(lastPublishedScreenSigRef.current) &&
+        lastPublishedScreenSigRef.current !== activeScreenStreamSig;
+      const settings = localScreenVideoTrack.mediaStreamTrack?.getSettings?.();
+      const targetProf = resolveVideoStreamProfile(activeScreenStream, "screen");
+      const srcLargerThanTarget =
+        Boolean(settings?.width && settings?.height) &&
+        (Math.max(settings!.width!, settings!.height!) > Math.max(targetProf.width, targetProf.height) * 1.04 ||
+          Math.min(settings!.width!, settings!.height!) > Math.min(targetProf.width, targetProf.height) * 1.04);
+
+      if (presetChangedInDesktopPicker || srcLargerThanTarget) {
+        void applyVideoStreamConfigToLiveTrack(
+          room,
+          localScreenVideoTrack,
+          "screen",
+          activeScreenStream,
+        ).then((res) => {
+          if (res.warning) setStreamWarning(res.warning);
+        });
+      }
+      setScreenStreamBusy(false);
+      return;
+    }
+    if (lastAppliedScreenStreamSigRef.current === activeScreenStreamSig) {
+      setScreenStreamBusy(false);
+      return;
+    }
+    lastAppliedScreenStreamSigRef.current = activeScreenStreamSig;
+
+    const seq = ++screenStreamSeqRef.current;
+    setScreenStreamBusy(true);
+    setStreamWarning(null);
+
+    void applyVideoStreamConfigToLiveTrack(
+      room,
+      localScreenVideoTrack,
+      "screen",
+      activeScreenStream,
+    )
+      .then((res) => {
+        if (seq !== screenStreamSeqRef.current) return;
+        setStreamWarning(res.warning);
+        if (res.applied) {
+          const prof = resolveVideoStreamProfile(activeScreenStream, "screen");
+          const resLabel = getVideoResolutionSpec(prof.resolutionId).shortLabel;
+          pushToast(
+            {
+              message: `Экран: ${prof.label} (${resLabel} · ${prof.frameRate} fps · ${res.effectiveCodec.toUpperCase()})`,
+              tone: "info",
+            },
+            3000,
+          );
+        }
+      })
+      .finally(() => {
+        if (seq === screenStreamSeqRef.current) {
+          setScreenStreamBusy(false);
+        }
+      });
+  }, [
+    localScreenVideoTrack,
+    isScreenShareEnabled,
+    activeScreenStream,
+    activeScreenStreamSig,
+    pushToast,
+    room,
+  ]);
 
   useEffect(() => {
     if (!localCamVideoTrack || !isCameraEnabled) {
@@ -1563,9 +1752,10 @@ function MeetingWorkspace({
             .switchActiveDevice("videoinput", next.videoInputDeviceId)
             .catch((err) => onActionError(formatMediaError("camera", err)));
         } else if (isCameraEnabled) {
-          void enableCameraResilient(room, { forceRecreate: true }).catch((err) =>
-            onActionError(formatMediaError("camera", err)),
-          );
+          void enableCameraResilient(room, {
+            cameraStream: next.cameraStream ?? DEFAULT_CAMERA_STREAM_CONFIG,
+            forceRecreate: true,
+          }).catch((err) => onActionError(formatMediaError("camera", err)));
         }
       }
       if (next.audioOutputDeviceId !== mediaConfig.audioOutputDeviceId) {
@@ -1685,6 +1875,7 @@ function MeetingWorkspace({
       if (nextEnabled) {
         const res = await enableCameraResilient(room, {
           deviceId: mediaConfigRef.current.videoInputDeviceId || undefined,
+          cameraStream: mediaConfigRef.current.cameraStream ?? DEFAULT_CAMERA_STREAM_CONFIG,
           forceRecreate: Boolean(currentPub && !isLocalVideoTrackHealthy(currentPub)),
         });
         if (res.clearedStaleDeviceId) {
@@ -1705,23 +1896,29 @@ function MeetingWorkspace({
     if (screenBusy) return;
     setScreenBusy(true);
     onActionError(null);
+    setStreamWarning(null);
     try {
       if (isScreenShareEnabled) {
         await withTimeout(localParticipant.setScreenShareEnabled(false), 10_000, "screen-stop");
       } else {
+        const streamCfg = mediaConfigRef.current.screenShareStream ?? DEFAULT_SCREEN_STREAM_CONFIG;
+        lastPublishedScreenSigRef.current = getVideoStreamConfigSignature(streamCfg);
+        const publishOpts = buildScreenSharePublishOptions(streamCfg);
         try {
-          await localParticipant.setScreenShareEnabled(true, {
-            audio: true,
-            contentHint: "detail",
-          });
+          await localParticipant.setScreenShareEnabled(
+            true,
+            buildScreenShareCaptureOptions(streamCfg, true),
+            publishOpts,
+          );
         } catch (err) {
           if (err instanceof Error && err.name === "NotAllowedError") {
             throw err;
           }
-          await localParticipant.setScreenShareEnabled(true, {
-            audio: false,
-            contentHint: "detail",
-          });
+          await localParticipant.setScreenShareEnabled(
+            true,
+            buildScreenShareCaptureOptions(streamCfg, false),
+            publishOpts,
+          );
         }
       }
     } catch (err) {
@@ -3102,7 +3299,7 @@ function MeetingWorkspace({
             {openPopover === "reactions" && (
               <div
                 data-testid="call-reactions-tray"
-                className="animate-lsm-popover absolute bottom-full left-0 z-50 mb-3 flex items-center gap-1 rounded-xl border border-white/12 bg-[#1B1E27] px-2 py-1.5 shadow-2xl shadow-black/80"
+                className="animate-lsm-popover absolute bottom-full left-0 z-50 mb-3 flex flex-col items-start gap-2"
               >
                 {CALL_REACTION_EMOJIS.map((emoji) => (
                   <button
@@ -3234,7 +3431,11 @@ function MeetingWorkspace({
               onChangeConfig={handleModalConfigChange}
               micEnabled={isMicrophoneEnabled}
               micLevel={IDLE_AUDIO_LEVEL}
+              cameraEnabled={isCameraEnabled}
+              cameraVideoTrack={localCamVideoTrack ?? null}
               effectBusy={effectBusy}
+              streamBusy={camStreamBusy}
+              streamWarning={streamWarning}
               onOpenFullSettings={() => setMediaModalOpen(true)}
             />
 
@@ -3298,29 +3499,89 @@ function MeetingWorkspace({
             </span>
           </div>
 
-          {/* Демонстрация экрана */}
-          <div className="hidden sm:flex flex-col items-center gap-1">
-            <button
-              type="button"
-              data-testid="toggle-screen"
-              data-active={isScreenShareEnabled ? "true" : "false"}
-              aria-pressed={isScreenShareEnabled}
-              onClick={toggleScreenShare}
-              disabled={screenBusy || connectionState !== ConnectionState.Connected}
-              title={isScreenShareEnabled ? "Остановить демонстрацию (S)" : "Демонстрация экрана (S)"}
-              className={`flex h-11 w-11 items-center justify-center rounded-xl transition active:scale-95 disabled:opacity-40 cursor-pointer ${
+          {/* Демонстрация экрана (split-кнопка с настройками стриминга) */}
+          <div className="relative hidden sm:flex flex-col items-center gap-1">
+            <DeviceSettingsPopover
+              kind="screen"
+              open={openPopover === "screen"}
+              onClose={() => setOpenPopover(null)}
+              config={mediaConfig}
+              onChangeConfig={handleModalConfigChange}
+              micEnabled={isMicrophoneEnabled}
+              micLevel={IDLE_AUDIO_LEVEL}
+              screenShareEnabled={isScreenShareEnabled}
+              screenVideoTrack={localScreenVideoTrack ?? null}
+              streamBusy={screenStreamBusy}
+              streamWarning={streamWarning}
+              onStartScreenShare={() => void toggleScreenShare()}
+              onOpenFullSettings={() => setMediaModalOpen(true)}
+            />
+
+            <div
+              className={`inline-flex h-10 sm:h-11 items-center overflow-hidden rounded-xl transition ${
                 isScreenShareEnabled
-                  ? "bg-blue-600 text-white hover:bg-blue-500"
-                  : "bg-[#222630] text-zinc-100 hover:bg-[#2C313E]"
+                  ? "bg-blue-600 text-white"
+                  : "bg-[#222630] text-zinc-100"
               }`}
             >
-              {isScreenShareEnabled ? (
-                <MonitorOff className="h-[18px] w-[18px]" />
-              ) : (
-                <MonitorUp className="h-[18px] w-[18px]" />
-              )}
-              <span className="sr-only">Демонстрация</span>
-            </button>
+              <button
+                type="button"
+                data-testid="toggle-screen"
+                data-active={isScreenShareEnabled ? "true" : "false"}
+                aria-pressed={isScreenShareEnabled}
+                onClick={toggleScreenShare}
+                disabled={screenBusy || connectionState !== ConnectionState.Connected}
+                title={
+                  isScreenShareEnabled
+                    ? `Остановить демонстрацию (S) · ${resolvedScreenProfile.label} (${getVideoResolutionSpec(resolvedScreenProfile.resolutionId).shortLabel} ${resolvedScreenProfile.frameRate}fps)`
+                    : `Демонстрация экрана (S) · ${resolvedScreenProfile.label} (${getVideoResolutionSpec(resolvedScreenProfile.resolutionId).shortLabel} ${resolvedScreenProfile.frameRate}fps)`
+                }
+                className={`inline-flex h-full items-center justify-center gap-1.5 px-3 sm:px-3.5 transition disabled:opacity-40 cursor-pointer ${
+                  isScreenShareEnabled ? "hover:bg-blue-500" : "hover:bg-[#2C313E]"
+                }`}
+              >
+                {isScreenShareEnabled ? (
+                  <MonitorOff className="h-[18px] w-[18px]" />
+                ) : (
+                  <MonitorUp className="h-[18px] w-[18px]" />
+                )}
+                {isScreenShareEnabled && (
+                  <span
+                    data-testid="screen-active-profile-pill"
+                    className="rounded bg-black/25 px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none text-white/95"
+                  >
+                    {getVideoResolutionSpec(resolvedScreenProfile.resolutionId).shortLabel}·
+                    {resolvedScreenProfile.frameRate}
+                  </span>
+                )}
+                <span className="sr-only">Демонстрация</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="screen-settings-chevron"
+                aria-expanded={openPopover === "screen"}
+                aria-label="Настройки качества демонстрации экрана"
+                title="Настройки разрешения, частоты кадров и пресета показа экрана"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  togglePopover("screen");
+                }}
+                className={`inline-flex h-full w-7 items-center justify-center border-l border-white/10 transition cursor-pointer ${
+                  openPopover === "screen"
+                    ? "bg-white/20 text-white"
+                    : isScreenShareEnabled
+                      ? "hover:bg-blue-500 text-white/90"
+                      : "hover:bg-[#2C313E] text-zinc-300"
+                }`}
+              >
+                <ChevronUp
+                  className={`h-3.5 w-3.5 transition-transform duration-150 ${
+                    openPopover === "screen" ? "rotate-180" : ""
+                  }`}
+                />
+              </button>
+            </div>
             <span className="hidden sm:block text-[11px] text-zinc-400 whitespace-nowrap">
               Экран
             </span>
@@ -3572,10 +3833,17 @@ function MeetingWorkspace({
         onChangeConfig={handleModalConfigChange}
         micStreamTrack={micStreamTrack}
         micEnabled={isMicrophoneEnabled}
+        cameraEnabled={isCameraEnabled}
+        screenShareEnabled={isScreenShareEnabled}
+        cameraVideoTrack={localCamVideoTrack ?? null}
+        screenVideoTrack={localScreenVideoTrack ?? null}
         effectWarning={effectWarning}
         effectBusy={effectBusy}
         noiseWarning={noiseWarning}
         noiseBusy={noiseBusy}
+        streamWarning={streamWarning}
+        cameraStreamBusy={camStreamBusy}
+        screenStreamBusy={screenStreamBusy}
         showLobbyControl={isHost && !directCallId}
         lobbyEnabled={lobbyEnabled}
         lobbyBusy={lobbyBusy}
@@ -3623,6 +3891,14 @@ export function MeetingRoom({
       new Room(
         createMobileRoomOptions(
           sanitizeNoiseSuppressionConfig(initialMediaConfig?.noiseSuppression),
+          sanitizeVideoStreamConfig(
+            initialMediaConfig?.cameraStream,
+            DEFAULT_CAMERA_STREAM_CONFIG,
+          ),
+          sanitizeVideoStreamConfig(
+            initialMediaConfig?.screenShareStream,
+            DEFAULT_SCREEN_STREAM_CONFIG,
+          ),
         ),
       ),
   );
@@ -3746,11 +4022,21 @@ export function MeetingRoom({
           ...initialMediaConfig,
           backgroundEffect: { ...initialMediaConfig.backgroundEffect },
           noiseSuppression: sanitizeNoiseSuppressionConfig(initialMediaConfig.noiseSuppression),
+          cameraStream: sanitizeVideoStreamConfig(
+            initialMediaConfig.cameraStream,
+            DEFAULT_CAMERA_STREAM_CONFIG,
+          ),
+          screenShareStream: sanitizeVideoStreamConfig(
+            initialMediaConfig.screenShareStream,
+            DEFAULT_SCREEN_STREAM_CONFIG,
+          ),
         }
       : {
           ...DEFAULT_MEDIA_CONFIG,
           backgroundEffect: { ...DEFAULT_BACKGROUND_EFFECT },
           noiseSuppression: { ...DEFAULT_NOISE_SUPPRESSION },
+          cameraStream: { ...DEFAULT_CAMERA_STREAM_CONFIG },
+          screenShareStream: { ...DEFAULT_SCREEN_STREAM_CONFIG },
         },
   );
 

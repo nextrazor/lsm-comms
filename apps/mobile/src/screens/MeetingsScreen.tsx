@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -14,8 +14,15 @@ import {
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { mobileApi } from "../api";
+import { MobileVideoStreamPicker } from "../components/MobileVideoStreamPicker";
+import { getVideoStreamConfig, saveVideoStreamConfig } from "../storage";
 import { formatShortDateTime, useAppTheme, type ThemePalette } from "../theme";
 import type { AiMeetingDraftResponseDTO, CalendarEventDTO, MeetingSummary } from "../types";
+import {
+  DEFAULT_MOBILE_VIDEO_STREAM_CONFIG,
+  resolveMobileVideoProfile,
+  type MobileVideoStreamConfig,
+} from "../videoPresets";
 
 interface MeetingsScreenProps {
   serverUrl: string;
@@ -79,6 +86,21 @@ export function MeetingsScreen({
   const [customTitle, setCustomTitle] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [startingInstant, setStartingInstant] = useState(false);
+  const [videoStreamCfg, setVideoStreamCfg] = useState<MobileVideoStreamConfig>(
+    DEFAULT_MOBILE_VIDEO_STREAM_CONFIG,
+  );
+  const [videoQualityOpen, setVideoQualityOpen] = useState(false);
+
+  useEffect(() => {
+    void getVideoStreamConfig().then(setVideoStreamCfg);
+  }, []);
+
+  const videoProfile = useMemo(() => resolveMobileVideoProfile(videoStreamCfg), [videoStreamCfg]);
+
+  const handleVideoStreamChange = (next: MobileVideoStreamConfig) => {
+    setVideoStreamCfg(next);
+    void saveVideoStreamConfig(next);
+  };
 
   // AI Meeting Draft modal state
   const [aiModalOpen, setAiModalOpen] = useState(false);
@@ -230,7 +252,91 @@ export function MeetingsScreen({
             <Text style={styles.aiDraftBtnText}>ИИ-драфт</Text>
           </Pressable>
         </View>
+        <Pressable
+          testID="meetings-video-quality-btn"
+          onPress={() => setVideoQualityOpen(true)}
+          style={({ pressed }) => [
+            {
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              paddingHorizontal: 10,
+              paddingVertical: 8,
+              borderRadius: 10,
+              backgroundColor: colors.bg,
+              borderWidth: 1,
+              borderColor: colors.surfaceBorder,
+            },
+            pressed && { opacity: 0.72 },
+          ]}
+        >
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flex: 1 }}>
+            <Ionicons name="options-outline" size={15} color={colors.primary} />
+            <Text style={{ color: colors.textMuted, fontSize: 12 }} numberOfLines={1}>
+              Стрим видео:{" "}
+              <Text style={{ color: colors.text, fontWeight: "700" }}>
+                {videoProfile.label} ({videoProfile.resLabel} · {videoProfile.frameRate} fps)
+              </Text>
+            </Text>
+          </View>
+          <Text style={{ color: colors.primary, fontSize: 11.5, fontWeight: "600" }}>
+            Настроить
+          </Text>
+        </Pressable>
       </View>
+
+      <Modal
+        visible={videoQualityOpen}
+        transparent
+        statusBarTranslucent
+        animationType="fade"
+        onRequestClose={() => setVideoQualityOpen(false)}
+      >
+        <Pressable
+          style={{
+            flex: 1,
+            backgroundColor: colors.backdrop,
+            justifyContent: "flex-end",
+          }}
+          onPress={() => setVideoQualityOpen(false)}
+        >
+          <Pressable
+            style={{
+              backgroundColor: colors.surface,
+              borderTopLeftRadius: 20,
+              borderTopRightRadius: 20,
+              padding: 18,
+              maxHeight: "82%",
+              borderTopWidth: 1,
+              borderColor: colors.surfaceBorder,
+            }}
+            onPress={() => {}}
+          >
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                marginBottom: 12,
+              }}
+            >
+              <Text style={{ color: colors.text, fontSize: 16, fontWeight: "700" }}>
+                Качество стриминга перед входом
+              </Text>
+              <Pressable onPress={() => setVideoQualityOpen(false)} hitSlop={8}>
+                <Ionicons name="close" size={22} color={colors.textMuted} />
+              </Pressable>
+            </View>
+            <ScrollView showsVerticalScrollIndicator={false}>
+              <MobileVideoStreamPicker
+                config={videoStreamCfg}
+                onChange={handleVideoStreamChange}
+                testIDPrefix="prejoin-mobile-video"
+              />
+            </ScrollView>
+          </Pressable>
+        </Pressable>
+      </Modal>
 
       <FlatList
         data={meetings}

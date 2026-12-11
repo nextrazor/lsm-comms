@@ -10,12 +10,22 @@ import {
   type NoiseSuppressionConfig,
   type NoiseSuppressionMode,
 } from "./noiseSuppression";
+import {
+  DEFAULT_CAMERA_STREAM_CONFIG,
+  DEFAULT_SCREEN_STREAM_CONFIG,
+  sanitizeVideoStreamConfig,
+  type VideoStreamConfig,
+} from "./videoStreaming";
 
 export {
+  DEFAULT_CAMERA_STREAM_CONFIG,
   DEFAULT_NOISE_SUPPRESSION,
+  DEFAULT_SCREEN_STREAM_CONFIG,
   sanitizeNoiseSuppressionConfig,
+  sanitizeVideoStreamConfig,
   type NoiseSuppressionConfig,
   type NoiseSuppressionMode,
+  type VideoStreamConfig,
 };
 
 export type BackgroundEffectMode = "none" | "blur" | "image";
@@ -35,6 +45,8 @@ export interface PreJoinMediaConfig {
   audioOutputDeviceId: string;
   backgroundEffect: BackgroundEffectConfig;
   noiseSuppression: NoiseSuppressionConfig;
+  cameraStream?: VideoStreamConfig;
+  screenShareStream?: VideoStreamConfig;
 }
 
 export interface VirtualBackgroundPreset {
@@ -81,6 +93,8 @@ export const DEFAULT_MEDIA_CONFIG: PreJoinMediaConfig = {
   audioOutputDeviceId: "",
   backgroundEffect: { ...DEFAULT_BACKGROUND_EFFECT },
   noiseSuppression: { ...DEFAULT_NOISE_SUPPRESSION },
+  cameraStream: { ...DEFAULT_CAMERA_STREAM_CONFIG },
+  screenShareStream: { ...DEFAULT_SCREEN_STREAM_CONFIG },
 };
 
 const STORAGE_KEY = "lsm_comms_media_prefs";
@@ -134,6 +148,8 @@ export function loadSavedMediaConfig(): PreJoinMediaConfig {
       ...DEFAULT_MEDIA_CONFIG,
       backgroundEffect: { ...DEFAULT_BACKGROUND_EFFECT },
       noiseSuppression: { ...DEFAULT_NOISE_SUPPRESSION },
+      cameraStream: { ...DEFAULT_CAMERA_STREAM_CONFIG },
+      screenShareStream: { ...DEFAULT_SCREEN_STREAM_CONFIG },
     };
   }
   try {
@@ -143,6 +159,8 @@ export function loadSavedMediaConfig(): PreJoinMediaConfig {
         ...DEFAULT_MEDIA_CONFIG,
         backgroundEffect: { ...DEFAULT_BACKGROUND_EFFECT },
         noiseSuppression: { ...DEFAULT_NOISE_SUPPRESSION },
+        cameraStream: { ...DEFAULT_CAMERA_STREAM_CONFIG },
+        screenShareStream: { ...DEFAULT_SCREEN_STREAM_CONFIG },
       };
     }
     const parsed = JSON.parse(raw) as Partial<PreJoinMediaConfig>;
@@ -163,12 +181,19 @@ export function loadSavedMediaConfig(): PreJoinMediaConfig {
         typeof parsed.audioOutputDeviceId === "string" ? parsed.audioOutputDeviceId : "",
       backgroundEffect: sanitizeBackgroundEffect(parsed.backgroundEffect, true),
       noiseSuppression: sanitizeNoiseSuppressionConfig(parsed.noiseSuppression),
+      cameraStream: sanitizeVideoStreamConfig(parsed.cameraStream, DEFAULT_CAMERA_STREAM_CONFIG),
+      screenShareStream: sanitizeVideoStreamConfig(
+        parsed.screenShareStream,
+        DEFAULT_SCREEN_STREAM_CONFIG,
+      ),
     };
   } catch {
     return {
       ...DEFAULT_MEDIA_CONFIG,
       backgroundEffect: { ...DEFAULT_BACKGROUND_EFFECT },
       noiseSuppression: { ...DEFAULT_NOISE_SUPPRESSION },
+      cameraStream: { ...DEFAULT_CAMERA_STREAM_CONFIG },
+      screenShareStream: { ...DEFAULT_SCREEN_STREAM_CONFIG },
     };
   }
 }
@@ -184,6 +209,11 @@ export function saveMediaConfig(cfg: PreJoinMediaConfig): void {
       audioOutputDeviceId: cfg.audioOutputDeviceId || "",
       backgroundEffect: sanitizeBackgroundEffect(cfg.backgroundEffect, true),
       noiseSuppression: sanitizeNoiseSuppressionConfig(cfg.noiseSuppression),
+      cameraStream: sanitizeVideoStreamConfig(cfg.cameraStream, DEFAULT_CAMERA_STREAM_CONFIG),
+      screenShareStream: sanitizeVideoStreamConfig(
+        cfg.screenShareStream,
+        DEFAULT_SCREEN_STREAM_CONFIG,
+      ),
     };
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(toStore));
   } catch {

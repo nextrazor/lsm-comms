@@ -10,7 +10,6 @@ import {
 import {
   createLocalAudioTrack,
   createLocalVideoTrack,
-  VideoPresets,
   type LocalAudioTrack,
   type LocalVideoTrack,
 } from "livekit-client";
@@ -24,6 +23,7 @@ import {
   Loader2,
   Mic,
   MicOff,
+  Monitor,
   Shield,
   Sparkles,
   Upload,
@@ -31,7 +31,9 @@ import {
   Volume2,
 } from "lucide-react";
 import {
+  DEFAULT_CAMERA_STREAM_CONFIG,
   DEFAULT_NOISE_SUPPRESSION,
+  DEFAULT_SCREEN_STREAM_CONFIG,
   loadSavedMediaConfig,
   pickBrowserAudioOutput,
   playSpeakerTestTone,
@@ -45,11 +47,18 @@ import {
   type NoiseSuppressionConfig,
   type NoiseSuppressionMode,
   type PreJoinMediaConfig,
+  type VideoStreamConfig,
 } from "../lib/mediaStudio";
 import {
   buildAudioCaptureOptions,
   NoiseSuppressionManager,
 } from "../lib/noiseSuppression";
+import {
+  buildCameraCaptureOptions,
+  resolveVideoStreamProfile,
+  type VideoStreamTarget,
+} from "../lib/videoStreaming";
+import { VideoStreamSettingsPanel } from "./VideoStreamSettingsPanel";
 
 export interface PreJoinScreenProps {
   meetingTitle: string;
@@ -155,6 +164,12 @@ export function PreJoinScreen({
   const [processedMicTrack, setProcessedMicTrack] = useState<MediaStreamTrack | null>(null);
   const [speakerTesting, setSpeakerTesting] = useState(false);
   const [customOutputLabel, setCustomOutputLabel] = useState<string | null>(null);
+  const [streamTarget, setStreamTarget] = useState<VideoStreamTarget>("screen");
+  const [previewDimensions, setPreviewDimensions] = useState<{
+    width: number;
+    height: number;
+    fps: number;
+  } | null>(null);
   const [customBgPreview, setCustomBgPreview] = useState<string | null>(() =>
     config.backgroundEffect.mode === "image" &&
     config.backgroundEffect.presetId === "custom" &&
@@ -275,11 +290,11 @@ export function PreJoinScreen({
       if (cancelled) return;
       try {
         let track: LocalVideoTrack;
+        const camStreamCfg = config.cameraStream ?? DEFAULT_CAMERA_STREAM_CONFIG;
         try {
-          track = await createLocalVideoTrack({
-            deviceId: config.videoInputDeviceId || undefined,
-            resolution: VideoPresets.h720.resolution,
-          });
+          track = await createLocalVideoTrack(
+            buildCameraCaptureOptions(camStreamCfg, config.videoInputDeviceId || undefined),
+          );
         } catch (err) {
           if (
             config.videoInputDeviceId &&
@@ -287,9 +302,7 @@ export function PreJoinScreen({
             err.name !== "NotAllowedError"
           ) {
             setConfig((prev) => ({ ...prev, videoInputDeviceId: "" }));
-            track = await createLocalVideoTrack({
-              resolution: VideoPresets.h720.resolution,
-            });
+            track = await createLocalVideoTrack(buildCameraCaptureOptions(camStreamCfg));
           } else {
             throw err;
           }
@@ -305,6 +318,14 @@ export function PreJoinScreen({
         createdTrack = track;
         videoTrackRef.current = track;
         setVideoTrack(track);
+        const s = track.mediaStreamTrack?.getSettings?.();
+        if (s?.width && s?.height) {
+          setPreviewDimensions({
+            width: Math.round(s.width),
+            height: Math.round(s.height),
+            fps: Math.round(s.frameRate || 30),
+          });
+        }
         void refreshDevices();
       } catch (err) {
         if (cancelled) return;
@@ -446,6 +467,48 @@ export function PreJoinScreen({
       void noiseManagerRef.current?.dispose();
     };
   }, []);
+
+  // Dynamically apply camera resolution / FPS changes to live preview track without blinking
+  useEffect(() => {
+    if (!videoTrack || !config.videoEnabled || releasedForJoin) {
+      if (!config.videoEnabled) setPreviewDimensions(null);
+      return;
+    }
+    const rawMst = videoTrack.mediaStreamTrack;
+    if (!rawMst || rawMst.readyState !== "live") return;
+
+    const camProfile = resolveVideoStreamProfile(
+      config.cameraStream ?? DEFAULT_CAMERA_STREAM_CONFIG,
+      "camera",
+    );
+    let cancelled = false;
+    void (async () => {
+      try {
+        if (typeof rawMst.applyConstraints === "function") {
+          await rawMst.applyConstraints({
+            width: { ideal: camProfile.width },
+            height: { ideal: camProfile.height },
+            frameRate: { ideal: camProfile.frameRate },
+          });
+        }
+      } catch {
+        // ignore if webcam cannot satisfy exact constraint; ideal gracefully adapts
+      }
+      if (cancelled) return;
+      const s = rawMst.getSettings?.();
+      if (s?.width && s?.height) {
+        setPreviewDimensions({
+          width: Math.round(s.width),
+          height: Math.round(s.height),
+          fps: Math.round(s.frameRate || camProfile.frameRate),
+        });
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [videoTrack, config.videoEnabled, config.cameraStream, releasedForJoin]);
 
   // Attach local video track to preview <video> element (updates automatically when processor swaps stream)
   useEffect(() => {
@@ -657,6 +720,15 @@ export function PreJoinScreen({
                 <div className="absolute top-3 left-3 inline-flex items-center gap-2 rounded-full bg-[#0b1119]/85 border border-white/15 px-3 py-1 text-xs text-slate-200 backdrop-blur">
                   <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-400" />
                   Применяем фон...
+                </div>
+              )}
+
+              {config.videoEnabled && !videoPermissionError && previewDimensions && (
+                <div
+                  data-testid="prejoin-video-resolution-badge"
+                  className="absolute top-3 right-3 rounded-full bg-[#0b1119]/80 border border-white/15 px-2.5 py-1 font-mono text-[10px] text-slate-200 backdrop-blur"
+                >
+                  {previewDimensions.width}×{previewDimensions.height} · {previewDimensions.fps} fps
                 </div>
               )}
 
@@ -1130,6 +1202,65 @@ export function PreJoinScreen({
                   <Volume2 className="h-3.5 w-3.5 text-slate-400" />
                   {speakerTesting ? "Воспроизведение..." : "Проверить звук"}
                 </button>
+              </div>
+
+              {/* Video streaming presets & resolution/FPS (before joining) */}
+              <div
+                data-testid="prejoin-video-stream-section"
+                className="space-y-2 border-t border-white/[0.07] pt-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-medium text-slate-300">
+                    Качество стриминга
+                  </span>
+                  <div className="inline-flex rounded-lg border border-white/10 bg-[#0e1621] p-0.5">
+                    <button
+                      type="button"
+                      data-testid="prejoin-stream-target-screen"
+                      onClick={() => setStreamTarget("screen")}
+                      className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium transition cursor-pointer ${
+                        streamTarget === "screen"
+                          ? "bg-[#3390ec] text-white"
+                          : "text-slate-400 hover:text-slate-200"
+                      }`}
+                    >
+                      <Monitor className="h-3 w-3" />
+                      Экран
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="prejoin-stream-target-camera"
+                      onClick={() => setStreamTarget("camera")}
+                      className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium transition cursor-pointer ${
+                        streamTarget === "camera"
+                          ? "bg-[#3390ec] text-white"
+                          : "text-slate-400 hover:text-slate-200"
+                      }`}
+                    >
+                      <Video className="h-3 w-3" />
+                      Камера
+                    </button>
+                  </div>
+                </div>
+
+                <VideoStreamSettingsPanel
+                  target={streamTarget}
+                  config={
+                    streamTarget === "screen"
+                      ? (config.screenShareStream ?? DEFAULT_SCREEN_STREAM_CONFIG)
+                      : (config.cameraStream ?? DEFAULT_CAMERA_STREAM_CONFIG)
+                  }
+                  onChange={(nextStream: VideoStreamConfig) =>
+                    setConfig((prev) => ({
+                      ...prev,
+                      ...(streamTarget === "screen"
+                        ? { screenShareStream: nextStream }
+                        : { cameraStream: nextStream }),
+                    }))
+                  }
+                  variant="compact"
+                  testIdPrefix={`prejoin-stream-${streamTarget}`}
+                />
               </div>
             </div>
 

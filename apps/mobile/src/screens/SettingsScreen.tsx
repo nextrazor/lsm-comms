@@ -8,9 +8,16 @@ import { mobileApi } from "../api";
 import {
   DEFAULT_MOBILE_NOISE_SUPPRESSION_MODE,
   getNoiseSuppressionMode,
+  getVideoStreamConfig,
   saveNoiseSuppressionMode,
+  saveVideoStreamConfig,
   type MobileNoiseSuppressionMode,
 } from "../storage";
+import {
+  DEFAULT_MOBILE_VIDEO_STREAM_CONFIG,
+  type MobileVideoStreamConfig,
+} from "../videoPresets";
+import { MobileVideoStreamPicker } from "../components/MobileVideoStreamPicker";
 import { getAvatarColor, getInitials, useAppTheme, type ThemeMode, type ThemePalette } from "../theme";
 import {
   findMobileTtsVoicePreset,
@@ -52,6 +59,9 @@ export function SettingsScreen({
   const [noiseMode, setNoiseMode] = useState<MobileNoiseSuppressionMode>(
     DEFAULT_MOBILE_NOISE_SUPPRESSION_MODE,
   );
+  const [videoStreamCfg, setVideoStreamCfg] = useState<MobileVideoStreamConfig>(
+    DEFAULT_MOBILE_VIDEO_STREAM_CONFIG,
+  );
   const [busy, setBusy] = useState(false);
   const [aiPool, setAiPool] = useState<AgentPoolStatusDTO | null>(null);
   const [poolBusy, setPoolBusy] = useState(false);
@@ -71,6 +81,9 @@ export function SettingsScreen({
     void getNoiseSuppressionMode().then((mode) => {
       setNoiseMode(mode);
     });
+    void getVideoStreamConfig().then((cfg) => {
+      setVideoStreamCfg(cfg);
+    });
     return () => {
       previewPlayerRef.current?.stop();
     };
@@ -79,6 +92,11 @@ export function SettingsScreen({
   const handleSelectNoiseMode = async (mode: MobileNoiseSuppressionMode) => {
     setNoiseMode(mode);
     await saveNoiseSuppressionMode(mode);
+  };
+
+  const handleChangeVideoStream = (next: MobileVideoStreamConfig) => {
+    setVideoStreamCfg(next);
+    void saveVideoStreamConfig(next);
   };
 
   useEffect(() => {
@@ -397,6 +415,15 @@ export function SettingsScreen({
             ? "Тёмная тема снижает нагрузку на глаза при слабом освещении."
             : "Светлая тема для комфортной работы при ярком свете."}
         </Text>
+      </View>
+
+      <View style={styles.section}>
+        <Text style={styles.sectionTitle}>Качество стриминга видео</Text>
+        <MobileVideoStreamPicker
+          config={videoStreamCfg}
+          onChange={handleChangeVideoStream}
+          testIDPrefix="settings-video"
+        />
       </View>
 
       <View style={styles.section}>

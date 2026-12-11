@@ -52,7 +52,8 @@
     "test:e2e:voice-scheduled": "node scripts/e2e-voice-scheduled.mjs",
     "test:e2e:plushkin-ux": "node scripts/e2e-plushkin-ux.mjs",
     "test:e2e:server-stt": "node scripts/e2e-server-stt.mjs",
-    "test:e2e:recording-studio": "node scripts/e2e-recording-studio.mjs"
+    "test:e2e:recording-studio": "node scripts/e2e-recording-studio.mjs",
+    "test:e2e:video-streaming": "node scripts/e2e-video-streaming.mjs"
   },
   "devDependencies": {
     "playwright-core": "^1.65.2",

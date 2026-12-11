@@ -28,9 +28,11 @@ export interface LsmDesktopBridge {
   clearCacheAndReload?: () => Promise<unknown>;
   setCallActive?: (active: boolean) => void;
   setTheme?: (theme: "dark" | "light") => void;
+  setScreenSharePreset?: (presetId: string) => void;
   dismissIncomingCall?: () => void;
   onOpenConversation?: (cb: (conversationId: string) => void) => () => void;
   onSystemResumed?: (cb: () => void) => () => void;
+  onScreenSharePresetSelected?: (cb: (presetId: string) => void) => () => void;
 }
 
 export type DesktopBridge = LsmDesktopBridge;

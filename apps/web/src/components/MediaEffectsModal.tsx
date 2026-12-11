@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
+import type { LocalVideoTrack } from "livekit-client";
 import {
   AlertTriangle,
   AudioLines,
@@ -7,15 +8,19 @@ import {
   Loader2,
   Mic,
   MicOff,
+  Monitor,
   Shield,
   SlidersHorizontal,
   Sparkles,
   Upload,
+  Video,
   Volume2,
   X,
 } from "lucide-react";
 import {
+  DEFAULT_CAMERA_STREAM_CONFIG,
   DEFAULT_NOISE_SUPPRESSION,
+  DEFAULT_SCREEN_STREAM_CONFIG,
   pickBrowserAudioOutput,
   playSpeakerTestTone,
   readImageFileAsDataUrl,
@@ -27,8 +32,11 @@ import {
   type NoiseSuppressionConfig,
   type NoiseSuppressionMode,
   type PreJoinMediaConfig,
+  type VideoStreamConfig,
 } from "../lib/mediaStudio";
 import { useModalA11y } from "../lib/useModalA11y";
+import { useLiveVideoStreamStats, type VideoStreamTarget } from "../lib/videoStreaming";
+import { VideoStreamSettingsPanel } from "./VideoStreamSettingsPanel";
 
 export interface MediaEffectsModalProps {
   open: boolean;
@@ -37,10 +45,17 @@ export interface MediaEffectsModalProps {
   onChangeConfig: (next: PreJoinMediaConfig) => void;
   micStreamTrack?: MediaStreamTrack | null;
   micEnabled: boolean;
+  cameraEnabled?: boolean;
+  screenShareEnabled?: boolean;
+  cameraVideoTrack?: LocalVideoTrack | null;
+  screenVideoTrack?: LocalVideoTrack | null;
   effectWarning?: string | null;
   effectBusy?: boolean;
   noiseWarning?: string | null;
   noiseBusy?: boolean;
+  streamWarning?: string | null;
+  cameraStreamBusy?: boolean;
+  screenStreamBusy?: boolean;
   showLobbyControl?: boolean;
   lobbyEnabled?: boolean;
   lobbyBusy?: boolean;
@@ -54,10 +69,17 @@ export function MediaEffectsModal({
   onChangeConfig,
   micStreamTrack,
   micEnabled,
+  cameraEnabled = false,
+  screenShareEnabled = false,
+  cameraVideoTrack = null,
+  screenVideoTrack = null,
   effectWarning,
   effectBusy = false,
   noiseWarning = null,
   noiseBusy = false,
+  streamWarning = null,
+  cameraStreamBusy = false,
+  screenStreamBusy = false,
   showLobbyControl = false,
   lobbyEnabled = false,
   lobbyBusy = false,
@@ -67,6 +89,7 @@ export function MediaEffectsModal({
   const [speakerTesting, setSpeakerTesting] = useState(false);
   const [speakerError, setSpeakerError] = useState<string | null>(null);
   const [customOutputLabel, setCustomOutputLabel] = useState<string | null>(null);
+  const [streamTarget, setStreamTarget] = useState<VideoStreamTarget>("screen");
   const [customBgPreview, setCustomBgPreview] = useState<string | null>(() =>
     config.backgroundEffect.mode === "image" &&
     config.backgroundEffect.presetId === "custom" &&
@@ -87,6 +110,9 @@ export function MediaEffectsModal({
   } = useMediaDevicesList();
 
   const audioLevel = useAudioLevel(open ? micStreamTrack : null, open && micEnabled);
+  const activeStreamTrack = streamTarget === "screen" ? screenVideoTrack : cameraVideoTrack;
+  const activeStreamLive = streamTarget === "screen" ? screenShareEnabled : cameraEnabled;
+  const liveVideoStats = useLiveVideoStreamStats(activeStreamTrack, open && activeStreamLive);
 
   useModalA11y({ open, onClose, containerRef: dialogRef });
 
@@ -111,6 +137,19 @@ export function MediaEffectsModal({
   };
 
   const activeNoise: NoiseSuppressionConfig = config.noiseSuppression ?? DEFAULT_NOISE_SUPPRESSION;
+  const activeCameraStream: VideoStreamConfig =
+    config.cameraStream ?? DEFAULT_CAMERA_STREAM_CONFIG;
+  const activeScreenStream: VideoStreamConfig =
+    config.screenShareStream ?? DEFAULT_SCREEN_STREAM_CONFIG;
+
+  const updateVideoStream = (target: VideoStreamTarget, nextStream: VideoStreamConfig) => {
+    commitConfig({
+      ...config,
+      ...(target === "screen"
+        ? { screenShareStream: nextStream }
+        : { cameraStream: nextStream }),
+    });
+  };
 
   const updateNoiseSuppression = (patch: Partial<NoiseSuppressionConfig>) => {
     commitConfig({
@@ -412,6 +451,55 @@ export function MediaEffectsModal({
                 <span>{combinedWarning}</span>
               </div>
             )}
+          </div>
+
+          {/* Video streaming quality presets & resolution/FPS */}
+          <div data-testid="modal-video-stream-section" className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2 px-0.5">
+              <span className="text-xs font-medium text-slate-300">
+                Качество стриминга видео
+              </span>
+              <div className="inline-flex rounded-lg border border-white/10 bg-[#0e1621] p-0.5">
+                <button
+                  type="button"
+                  data-testid="modal-stream-target-screen"
+                  onClick={() => setStreamTarget("screen")}
+                  className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
+                    streamTarget === "screen"
+                      ? "bg-[#3390ec] text-white"
+                      : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  <Monitor className="h-3 w-3" />
+                  Экран
+                </button>
+                <button
+                  type="button"
+                  data-testid="modal-stream-target-camera"
+                  onClick={() => setStreamTarget("camera")}
+                  className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
+                    streamTarget === "camera"
+                      ? "bg-[#3390ec] text-white"
+                      : "text-slate-400 hover:text-slate-200"
+                  }`}
+                >
+                  <Video className="h-3 w-3" />
+                  Камера
+                </button>
+              </div>
+            </div>
+
+            <VideoStreamSettingsPanel
+              target={streamTarget}
+              config={streamTarget === "screen" ? activeScreenStream : activeCameraStream}
+              onChange={(nextStream) => updateVideoStream(streamTarget, nextStream)}
+              variant="full"
+              busy={streamTarget === "screen" ? screenStreamBusy : cameraStreamBusy}
+              warning={streamWarning}
+              liveStats={liveVideoStats}
+              isStreaming={activeStreamLive}
+              testIdPrefix={`modal-stream-${streamTarget}`}
+            />
           </div>
 
           {/* Live Microphone Level Meter */}
