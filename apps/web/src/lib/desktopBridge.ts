@@ -25,6 +25,7 @@ export interface LsmDesktopBridge {
   openServerSettings: () => void;
   checkForUpdates?: () => Promise<unknown>;
   openUpdater?: () => void;
+  clearCacheAndReload?: () => Promise<unknown>;
   setCallActive?: (active: boolean) => void;
   setTheme?: (theme: "dark" | "light") => void;
   dismissIncomingCall?: () => void;

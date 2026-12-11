@@ -234,22 +234,14 @@ export function CalendarSidebar({
 
   return (
     <div className="flex flex-1 min-h-0 flex-col">
-      {/* Create button */}
-      <div className="border-b border-white/[0.06] p-3">
-        <button
-          type="button"
-          data-testid="calendar-create-meeting-btn"
-          onClick={() => onCreateMeeting()}
-          className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#3390ec] px-3.5 py-2.5 text-xs font-semibold text-white shadow-sm shadow-sky-500/20 hover:bg-[#2b82da] transition"
-        >
-          <Plus className="h-4 w-4" />
-          Запланировать встречу
-        </button>
+      {/* Header */}
+      <div className="flex h-12 shrink-0 items-center justify-between px-3.5 pt-1">
+        <h2 className="text-[15px] font-semibold tracking-tight text-white">Календарь</h2>
       </div>
 
       {/* Scope filter */}
-      <div className="border-b border-white/[0.06] px-3 py-2.5 space-y-2">
-        <div className="grid grid-cols-2 rounded-xl bg-[#0e1621] p-1 text-[11px] font-medium">
+      <div className="border-b border-white/[0.07] px-3 pb-3 space-y-2.5">
+        <div className="lsm-segment-track grid grid-cols-2 rounded-lg p-0.5 text-xs font-medium">
           {(
             [
               { id: "mine", label: "Мои встречи" },
@@ -261,9 +253,9 @@ export function CalendarSidebar({
               type="button"
               data-testid={`calendar-scope-${item.id}`}
               onClick={() => onScopeChange(item.id)}
-              className={`rounded-lg py-1.5 transition ${
+              className={`rounded-md py-1.5 transition ${
                 scope === item.id
-                  ? "bg-[#2b5278] text-white shadow-sm"
+                  ? "lsm-segment-active"
                   : "text-slate-400 hover:text-slate-200"
               }`}
             >
@@ -271,13 +263,13 @@ export function CalendarSidebar({
             </button>
           ))}
         </div>
-        <label className="inline-flex items-center gap-2 text-[11px] text-slate-400 cursor-pointer select-none px-0.5">
+        <label className="inline-flex items-center gap-2 text-xs text-slate-400 cursor-pointer select-none px-0.5">
           <input
             type="checkbox"
             data-testid="calendar-include-instant-toggle"
             checked={includeInstant}
             onChange={(e) => onIncludeInstantChange(e.target.checked)}
-            className="h-3.5 w-3.5 rounded border-white/20 bg-[#0e1621] text-sky-500 focus:ring-sky-500"
+            className="h-3.5 w-3.5 rounded border-white/20 bg-[var(--lsm-bg)] text-[var(--lsm-accent)] focus:ring-[var(--lsm-accent)]"
           />
           <span>Показывать мгновенные встречи</span>
         </label>
@@ -332,14 +324,14 @@ export function CalendarSidebar({
                 key={key}
                 type="button"
                 onClick={() => onSelectDate(day)}
-                className={`relative flex h-7 flex-col items-center justify-center rounded-lg text-[11px] transition ${
+                className={`relative mx-auto flex h-7 w-7 flex-col items-center justify-center rounded-full text-[11px] tabular-nums transition ${
                   isSelected
                     ? "bg-[#3390ec] font-semibold text-white"
                     : isToday
-                      ? "border border-sky-400/60 bg-sky-500/15 font-semibold text-sky-300"
+                      ? "border border-blue-400/60 bg-blue-500/15 font-semibold text-blue-300"
                       : inMonth
                         ? "text-slate-200 hover:bg-white/[0.08]"
-                        : "text-slate-600 hover:bg-white/[0.04]"
+                        : "text-slate-500 hover:bg-white/[0.04]"
                 }`}
               >
                 <span>{day.getDate()}</span>
@@ -839,14 +831,14 @@ export function CalendarPanel({
   return (
     <div data-testid="calendar-panel" className="flex flex-1 min-h-0 flex-col bg-[#0e1621]">
       {/* Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] bg-[#17212b] px-4 py-3 shrink-0">
+      <div className="flex h-[54px] flex-wrap items-center justify-between gap-2 border-b border-white/[0.07] bg-[var(--lsm-surface)] px-4 shrink-0">
         <div className="flex items-center gap-2.5">
-          <div className="flex items-center gap-1 rounded-xl border border-white/[0.08] bg-[#0e1621] p-0.5">
+          <div className="flex h-8 items-center rounded-lg border border-white/[0.08] bg-[var(--lsm-bg)] p-0.5">
             <button
               type="button"
               data-testid="calendar-prev-btn"
               onClick={() => handleNavigate(-1)}
-              className="rounded-lg p-1.5 text-slate-300 hover:bg-white/[0.08] hover:text-white transition"
+              className="flex h-7 w-7 items-center justify-center rounded-md text-slate-400 hover:bg-white/[0.07] hover:text-white transition"
               aria-label="Назад"
             >
               <ChevronLeft className="h-4 w-4" />
@@ -855,7 +847,7 @@ export function CalendarPanel({
               type="button"
               data-testid="calendar-today-btn"
               onClick={() => onAnchorDateChange(new Date())}
-              className="rounded-lg px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-white/[0.08] transition"
+              className="h-7 rounded-md px-2.5 text-xs font-medium text-slate-200 hover:bg-white/[0.07] transition"
             >
               Сегодня
             </button>
@@ -863,7 +855,7 @@ export function CalendarPanel({
               type="button"
               data-testid="calendar-next-btn"
               onClick={() => handleNavigate(1)}
-              className="rounded-lg p-1.5 text-slate-300 hover:bg-white/[0.08] hover:text-white transition"
+              className="flex h-7 w-7 items-center justify-center rounded-md text-slate-400 hover:bg-white/[0.07] hover:text-white transition"
               aria-label="Вперёд"
             >
               <ChevronRight className="h-4 w-4" />
@@ -872,16 +864,16 @@ export function CalendarPanel({
 
           <h1
             data-testid="calendar-header-title"
-            className="text-sm sm:text-base font-semibold text-white"
+            className="text-[15px] font-semibold tracking-tight text-white tabular-nums"
           >
             {headerTitle}
           </h1>
 
-          {loading && <Loader2 className="h-4 w-4 animate-spin text-sky-400" />}
+          {loading && <Loader2 className="h-4 w-4 animate-spin text-[var(--lsm-accent)]" />}
         </div>
 
         <div className="flex items-center gap-2">
-          <div className="flex items-center rounded-xl border border-white/[0.08] bg-[#0e1621] p-0.5 text-xs font-medium">
+          <div className="lsm-segment-track flex h-8 items-center rounded-lg p-0.5 text-xs font-medium">
             {(
               [
                 { id: "month", label: "Месяц", icon: CalendarIcon },
@@ -895,9 +887,9 @@ export function CalendarPanel({
                 type="button"
                 data-testid={`calendar-view-${id}`}
                 onClick={() => onViewModeChange(id)}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 transition ${
+                className={`inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 transition ${
                   viewMode === id
-                    ? "bg-[#2b5278] text-white"
+                    ? "lsm-segment-active"
                     : "text-slate-400 hover:text-slate-200"
                 }`}
               >
@@ -911,18 +903,16 @@ export function CalendarPanel({
             type="button"
             data-testid="calendar-exchange-settings-btn"
             onClick={onOpenExchangeSettings}
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition ${
+            className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition ${
               exchangeAccount?.status === "connected"
-                ? "border-cyan-500/35 bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/25"
-                : "border-white/10 bg-[#242f3d] text-slate-200 hover:bg-[#2c394a]"
+                ? "border-white/[0.1] bg-[var(--lsm-surface-elevated)] text-slate-200 hover:bg-[var(--lsm-surface-hover)]"
+                : "border-white/[0.08] bg-[var(--lsm-surface-elevated)] text-slate-300 hover:bg-[var(--lsm-surface-hover)]"
             }`}
           >
-            <Server className="h-3.5 w-3.5 text-cyan-400" />
-            <span className="hidden md:inline">
-              {exchangeAccount?.status === "connected" ? "Outlook / Exchange" : "Подключить Outlook"}
-            </span>
+            <Server className="h-3.5 w-3.5 text-slate-400" />
+            <span className="hidden md:inline">Exchange</span>
             {exchangeAccount?.status === "connected" && (
-              <span className="h-2 w-2 rounded-full bg-emerald-400" />
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
             )}
           </button>
 
@@ -933,17 +923,17 @@ export function CalendarPanel({
               disabled={exchangeSyncing}
               onClick={onSyncExchangeCalendar}
               title="Синхронизировать календарь с Exchange"
-              className="rounded-xl border border-white/10 bg-[#242f3d] p-1.5 text-slate-200 hover:bg-[#2c394a] disabled:opacity-50 transition"
+              className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/[0.08] bg-[var(--lsm-surface-elevated)] text-slate-300 hover:bg-[var(--lsm-surface-hover)] disabled:opacity-50 transition"
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${exchangeSyncing ? "animate-spin text-cyan-400" : ""}`} />
+              <RefreshCw className={`h-3.5 w-3.5 ${exchangeSyncing ? "animate-spin text-[var(--lsm-accent)]" : ""}`} />
             </button>
           )}
 
           <button
             type="button"
-            data-testid="calendar-toolbar-new-btn"
+            data-testid="calendar-create-meeting-btn"
             onClick={() => onCreateMeetingAt()}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-[#3390ec] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#2b82da] transition"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--lsm-accent)] px-3 text-xs font-medium text-white hover:bg-[var(--lsm-accent-hover)] transition"
           >
             <Plus className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">Новая встреча</span>
@@ -1009,12 +999,12 @@ export function CalendarPanel({
                     >
                       <div className="mb-1 flex items-center justify-between px-0.5">
                         <span
-                          className={`inline-flex h-6 w-6 items-center justify-center rounded-full text-xs font-medium ${
+                          className={`inline-flex h-6 w-6 items-center justify-center rounded-full text-xs font-medium tabular-nums ${
                             isToday
-                              ? "bg-[#3390ec] text-white font-semibold shadow-sm"
+                              ? "bg-[#3390ec] text-white font-semibold"
                               : inMonth
                                 ? "text-slate-200"
-                                : "text-slate-600"
+                                : "text-slate-500"
                           }`}
                         >
                           {day.getDate()}

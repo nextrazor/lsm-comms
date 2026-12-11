@@ -177,10 +177,10 @@ export const MessageRow = memo(function MessageRow({
   const spacingClass = isSamePrev ? "mt-0.5" : "mt-2.5";
 
   const bubbleSurfaceClass = isAi
-    ? `bg-[#1f2347] border border-indigo-400/30 text-slate-100 rounded-2xl ${!isSameNext ? "rounded-bl-xs" : ""}`
+    ? `lsm-bubble-ai rounded-2xl ${!isSameNext ? "rounded-bl-xs" : ""}`
     : isOutgoing
-      ? `bg-[#2b5278] text-white rounded-2xl ${!isSameNext ? "rounded-br-xs" : ""}`
-      : `bg-[#182533] border border-white/[0.05] text-slate-100 rounded-2xl ${!isSameNext ? "rounded-bl-xs" : ""}`;
+      ? `lsm-bubble-out rounded-2xl ${!isSameNext ? "rounded-br-xs" : ""}`
+      : `lsm-bubble-in rounded-2xl ${!isSameNext ? "rounded-bl-xs" : ""}`;
 
   const quickActionsPill = hasQuickActions ? (
     <div
@@ -647,19 +647,19 @@ export const MessageRow = memo(function MessageRow({
         {reactionPills}
 
         <div
-          className={`mt-1 flex items-center justify-end gap-1 text-[10px] leading-none ${
-            isOutgoing ? "text-sky-200/80" : "text-slate-400"
+          className={`mt-1.5 flex items-center justify-end gap-1 text-[10px] leading-none tabular-nums ${
+            isOutgoing ? "opacity-65" : "text-slate-400"
           }`}
         >
           {msg.pinnedAt && (
             <span title="Закреплено для всех">
-              <Pin className="h-2.5 w-2.5 text-sky-300/90" aria-label="Закреплено для всех" />
+              <Pin className="h-2.5 w-2.5 text-[var(--lsm-accent)]" aria-label="Закреплено для всех" />
             </span>
           )}
           {msg.personalPinnedAt && (
             <span title="Закреплено для меня">
               <Pin
-                className="h-2.5 w-2.5 text-amber-300/90"
+                className="h-2.5 w-2.5 text-amber-500"
                 aria-label="Закреплено для меня"
               />
             </span>
@@ -667,7 +667,7 @@ export const MessageRow = memo(function MessageRow({
           {msg.editedAt && (
             <span
               data-testid="message-edited-badge"
-              className={isOutgoing ? "text-sky-100/75" : "text-slate-400/90"}
+              className="opacity-85"
             >
               изменено
             </span>
@@ -690,7 +690,7 @@ export const MessageRow = memo(function MessageRow({
             animateEntrance ? "animate-lsm-msg-in" : ""
           }`}
         >
-          <div className="relative flex min-w-0 max-w-[85%] flex-col items-end sm:max-w-[78%]">
+          <div className="relative flex min-w-0 max-w-[88%] flex-col items-end sm:max-w-[74%] lg:max-w-[66%]">
             {reactionPickerPopover}
             {bubbleContent}
           </div>
@@ -709,11 +709,11 @@ export const MessageRow = memo(function MessageRow({
           animateEntrance ? "animate-lsm-msg-in" : ""
         }`}
       >
-        <div className="flex min-w-0 max-w-[85%] items-end gap-2 sm:max-w-[78%]">
+        <div className="flex min-w-0 max-w-[88%] items-end gap-2 sm:max-w-[74%] lg:max-w-[66%]">
           {!isSameNext ? (
             <div
-              className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br text-[11px] font-semibold text-white shadow-sm ${
-                isAi ? "from-indigo-500 to-violet-600" : getAvatarGradient(msg.senderName)
+              className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br text-[11px] font-semibold text-white ${
+                isAi ? "from-[#334155] to-[#1e293b]" : getAvatarGradient(msg.senderName)
               }`}
             >
               {isAi ? <Bot className="h-4 w-4" /> : getInitials(msg.senderName)}

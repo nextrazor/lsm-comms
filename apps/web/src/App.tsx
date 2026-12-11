@@ -36,6 +36,7 @@ import {
   Megaphone,
   MessageSquare,
   Moon,
+  MoreHorizontal,
   MoreVertical,
   Pencil,
   Phone,
@@ -46,6 +47,8 @@ import {
   Repeat,
   Search,
   Shield,
+  SlidersHorizontal,
+  SquarePen,
   Sun,
   Tag,
   UserPlus,
@@ -93,6 +96,7 @@ import {
   FolderIconGlyph,
 } from "./components/ChatFoldersModal";
 import { ChatPanel } from "./components/ChatPanel";
+import { LsmLogoMark } from "./components/LsmLogoMark";
 import { CommandPalette } from "./components/CommandPalette";
 import { EmptyState } from "./components/EmptyState";
 import { GlobalSearchModal } from "./components/chat/GlobalSearchModal";
@@ -122,6 +126,7 @@ import {
 import { CHAT_DRAFT_CHANGED_EVENT, loadAllChatDraftSummaries } from "./lib/chatDrafts";
 import { acquireSharedSocket, retainSharedRoom } from "./lib/sharedSocket";
 import { getDesktopBridge } from "./lib/desktopBridge";
+import { setWebAutoUpdaterBusy } from "./lib/webAutoUpdater";
 import { useTheme } from "./lib/theme";
 import { getOpenModalCount } from "./lib/useModalA11y";
 import {
@@ -452,6 +457,22 @@ export function App() {
   const [draftSnippets, setDraftSnippets] = useState<Record<string, string>>({});
   const [archiveExpanded, setArchiveExpanded] = useState(false);
   const [openConvMenuId, setOpenConvMenuId] = useState<string | null>(null);
+  const [composeMenuOpen, setComposeMenuOpen] = useState(false);
+  const [chatHeaderMenuOpen, setChatHeaderMenuOpen] = useState(false);
+  const [railNotificationsOpen, setRailNotificationsOpen] = useState(false);
+  const [railProfileOpen, setRailProfileOpen] = useState(false);
+  const [isDesktopViewport, setIsDesktopViewport] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth >= 768 : true,
+  );
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const mq = window.matchMedia("(min-width: 768px)");
+    const onChange = () => setIsDesktopViewport(mq.matches);
+    onChange();
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
   const [prefBusyId, setPrefBusyId] = useState<string | null>(null);
 
   // Direct calls state
@@ -817,9 +838,11 @@ export function App() {
 
   const isInCall = Boolean(activeCall);
   useEffect(() => {
+    setWebAutoUpdaterBusy(isInCall);
     getDesktopBridge()?.setCallActive?.(isInCall);
     return () => {
       if (isInCall) {
+        setWebAutoUpdaterBusy(false);
         getDesktopBridge()?.setCallActive?.(false);
       }
     };
@@ -951,16 +974,34 @@ export function App() {
     return () => window.clearInterval(timer);
   }, [hasAnyTyping]);
 
-  // Close open per-chat actions popover on outside click or Escape
+  // Close open popovers on outside click or Escape
   useEffect(() => {
-    if (!openConvMenuId) return;
+    const anyOpen =
+      Boolean(openConvMenuId) ||
+      composeMenuOpen ||
+      chatHeaderMenuOpen ||
+      railNotificationsOpen ||
+      railProfileOpen;
+    if (!anyOpen) return;
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as HTMLElement | null;
-      if (target?.closest("[data-conv-menu-root]")) return;
+      if (target?.closest("[data-conv-menu-root]") || target?.closest("[data-ui-popover-root]")) {
+        return;
+      }
       setOpenConvMenuId(null);
+      setComposeMenuOpen(false);
+      setChatHeaderMenuOpen(false);
+      setRailNotificationsOpen(false);
+      setRailProfileOpen(false);
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpenConvMenuId(null);
+      if (e.key === "Escape") {
+        setOpenConvMenuId(null);
+        setComposeMenuOpen(false);
+        setChatHeaderMenuOpen(false);
+        setRailNotificationsOpen(false);
+        setRailProfileOpen(false);
+      }
     };
     window.addEventListener("pointerdown", onPointerDown);
     window.addEventListener("keydown", onKeyDown);
@@ -968,7 +1009,13 @@ export function App() {
       window.removeEventListener("pointerdown", onPointerDown);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [openConvMenuId]);
+  }, [
+    openConvMenuId,
+    composeMenuOpen,
+    chatHeaderMenuOpen,
+    railNotificationsOpen,
+    railProfileOpen,
+  ]);
 
   const refreshChatFolders = useCallback(async (authToken: string) => {
     try {
@@ -4095,21 +4142,17 @@ export function App() {
   // 7. Экран авторизации / регистрации сотрудника
   if (!user || !token) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#0e1621] p-4">
-        <div className="w-full max-w-md rounded-2xl border border-white/[0.08] bg-[#17212b] p-6 shadow-2xl">
-          <div className="mb-6 flex items-center justify-between">
-            <div className="flex items-center gap-2.5">
-              <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-sky-500 to-blue-600 text-white shadow-sm shadow-sky-500/25">
-                <Video className="h-5 w-5" />
-              </div>
-              <div>
-                <h1 className="text-lg font-bold text-white">LSM.Comms</h1>
-                <p className="text-xs text-slate-400">Корпоративные ВКС, чаты и звонки</p>
-              </div>
+      <div className="flex min-h-screen items-center justify-center bg-[var(--lsm-bg)] p-5">
+        <div className="w-full max-w-[400px] rounded-xl border border-white/[0.08] bg-[var(--lsm-surface)] p-7 shadow-xl">
+          <div className="mb-6 flex items-center gap-3">
+            <LsmLogoMark className="h-9 w-9" iconClassName="h-[18px] w-[18px]" />
+            <div>
+              <h1 className="text-[17px] font-semibold tracking-tight text-white">LSM.Comms</h1>
+              <p className="text-xs text-slate-400">Корпоративные коммуникации</p>
             </div>
           </div>
 
-          <div className="mb-5 grid grid-cols-2 rounded-lg bg-[#0e1621] p-1 text-xs font-medium">
+          <div className="lsm-segment-track mb-5 grid grid-cols-2 rounded-lg p-1 text-xs font-medium">
             <button
               type="button"
               onClick={() => {
@@ -4118,7 +4161,9 @@ export function App() {
                 setAuthError(null);
               }}
               className={`rounded-md py-1.5 transition ${
-                authMode === "login" ? "bg-[#242f3d] text-white" : "text-slate-400 hover:text-slate-200"
+                authMode === "login"
+                  ? "lsm-segment-active"
+                  : "text-slate-400 hover:text-slate-200"
               }`}
             >
               Вход
@@ -4131,7 +4176,9 @@ export function App() {
                 setAuthError(null);
               }}
               className={`rounded-md py-1.5 transition ${
-                authMode === "register" ? "bg-[#242f3d] text-white" : "text-slate-400 hover:text-slate-200"
+                authMode === "register"
+                  ? "lsm-segment-active"
+                  : "text-slate-400 hover:text-slate-200"
               }`}
             >
               Регистрация
@@ -4141,43 +4188,53 @@ export function App() {
           {authError && (
             <div
               data-testid="auth-error"
-              className="mb-4 rounded-lg border border-rose-500/35 bg-rose-500/10 p-3 text-xs text-rose-200"
+              className="mb-4 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2.5 text-xs text-rose-200"
             >
               {authError}
             </div>
           )}
 
-          <form onSubmit={handleAuthSubmit} className="space-y-3">
+          <form onSubmit={handleAuthSubmit} className="space-y-3.5">
             {authMode === "register" && (
-              <input
-                type="text"
-                required
-                value={displayName}
-                onChange={(e) => setDisplayName(e.target.value)}
-                placeholder="Имя и фамилия"
-                className="w-full rounded-lg border border-white/10 bg-[#0e1621] px-3 py-2 text-sm text-slate-100 placeholder-slate-400 focus:border-sky-500 focus:outline-none"
-              />
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-slate-300">Имя и фамилия</label>
+                <input
+                  type="text"
+                  required
+                  value={displayName}
+                  onChange={(e) => setDisplayName(e.target.value)}
+                  placeholder="Иван Петров"
+                  className="h-10 w-full rounded-lg border border-white/[0.12] bg-[var(--lsm-bg)] px-3 text-sm text-slate-100 placeholder-slate-400 focus:border-[var(--lsm-accent)] focus:outline-none transition"
+                />
+              </div>
             )}
-            <input
-              type="email"
-              required
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="name@company.local"
-              className="w-full rounded-lg border border-white/10 bg-[#0e1621] px-3 py-2 text-sm text-slate-100 placeholder-slate-400 focus:border-sky-500 focus:outline-none"
-            />
-            <input
-              type="password"
-              required
-              minLength={authMode === "register" ? 8 : 1}
-              data-testid="auth-password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder={authMode === "register" ? "Пароль (минимум 8 символов)" : "Пароль"}
-              className="w-full rounded-lg border border-white/10 bg-[#0e1621] px-3 py-2 text-sm text-slate-100 placeholder-slate-400 focus:border-sky-500 focus:outline-none"
-            />
+            <div className="space-y-1">
+              <label className="block text-xs font-medium text-slate-300">Корпоративный email</label>
+              <input
+                type="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="name@company.local"
+                className="h-10 w-full rounded-lg border border-white/[0.12] bg-[var(--lsm-bg)] px-3 text-sm text-slate-100 placeholder-slate-400 focus:border-[var(--lsm-accent)] focus:outline-none transition"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="block text-xs font-medium text-slate-300">Пароль</label>
+              <input
+                type="password"
+                required
+                minLength={authMode === "register" ? 8 : 1}
+                data-testid="auth-password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder={authMode === "register" ? "Минимум 8 символов" : "Введите пароль"}
+                className="h-10 w-full rounded-lg border border-white/[0.12] bg-[var(--lsm-bg)] px-3 text-sm text-slate-100 placeholder-slate-400 focus:border-[var(--lsm-accent)] focus:outline-none transition"
+              />
+            </div>
             {authMode === "register" && (
-              <div>
+              <div className="space-y-1">
+                <label className="block text-xs font-medium text-slate-300">Повторите пароль</label>
                 <input
                   type="password"
                   required
@@ -4186,10 +4243,10 @@ export function App() {
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
                   placeholder="Повторите пароль"
-                  className={`w-full rounded-lg border bg-[#0e1621] px-3 py-2 text-sm text-slate-100 placeholder-slate-400 focus:outline-none ${
+                  className={`h-10 w-full rounded-lg border bg-[var(--lsm-bg)] px-3 text-sm text-slate-100 placeholder-slate-400 focus:outline-none transition ${
                     confirmPassword && password !== confirmPassword
                       ? "border-rose-500/70 focus:border-rose-500"
-                      : "border-white/10 focus:border-sky-500"
+                      : "border-white/[0.12] focus:border-[var(--lsm-accent)]"
                   }`}
                 />
                 {confirmPassword && password !== confirmPassword && (
@@ -4199,27 +4256,26 @@ export function App() {
             )}
             <button
               type="submit"
-              className="w-full rounded-lg bg-[#3390ec] px-4 py-2.5 text-sm font-medium text-white hover:bg-[#2b82da] transition"
+              className="mt-1 h-10 w-full rounded-lg bg-[var(--lsm-accent)] px-4 text-sm font-medium text-white hover:bg-[var(--lsm-accent-hover)] transition"
             >
               {authMode === "register" ? "Создать аккаунт" : "Войти"}
             </button>
           </form>
 
-          <div className="mt-5 border-t border-white/[0.08] pt-4">
-            <button
-              type="button"
-              disabled={!oidcEnabled}
-              onClick={() => {
-                window.location.href = "/api/v1/auth/oidc/login";
-              }}
-              className="flex w-full items-center justify-center gap-2 rounded-lg border border-white/10 bg-[#0e1621] px-4 py-2 text-xs font-medium text-slate-300 hover:bg-[#242f3d] disabled:cursor-not-allowed disabled:opacity-50 transition"
-            >
-              <Shield className="h-4 w-4 text-slate-400" />
-              {oidcEnabled
-                ? "Войти через корпоративный SSO (OIDC)"
-                : "Корпоративный SSO (OIDC) — не включен"}
-            </button>
-          </div>
+          {oidcEnabled && (
+            <div className="mt-5 border-t border-white/[0.08] pt-4">
+              <button
+                type="button"
+                onClick={() => {
+                  window.location.href = "/api/v1/auth/oidc/login";
+                }}
+                className="flex h-9 w-full items-center justify-center gap-2 rounded-lg border border-white/[0.1] bg-transparent px-4 text-xs font-medium text-slate-200 hover:bg-white/[0.05] transition"
+              >
+                <Shield className="h-3.5 w-3.5 text-slate-400" />
+                Войти через корпоративный SSO
+              </button>
+            </div>
+          )}
         </div>
       </div>
     );
@@ -4278,62 +4334,7 @@ export function App() {
   const activeConversationMuted = isConversationMuted(activeConversation);
 
   const conversationHeaderActions = activeConversation ? (
-    <div className="flex items-center gap-1 sm:gap-2">
-      <button
-        type="button"
-        data-testid="conv-header-mute-btn"
-        disabled={prefBusyId === activeConversation.id}
-        onClick={() => void handleToggleMuteConversation(activeConversation)}
-        title={activeConversationMuted ? "Включить звук уведомлений" : "Отключить звук уведомлений"}
-        aria-label={activeConversationMuted ? "Включить звук" : "Отключить звук"}
-        className={`inline-flex items-center gap-1.5 rounded-full border px-2 sm:px-3 py-1.5 text-xs font-medium transition disabled:opacity-50 ${
-          activeConversationMuted
-            ? "border-amber-500/40 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25"
-            : "border-white/10 bg-white/[0.06] text-slate-200 hover:bg-white/[0.12]"
-        }`}
-      >
-        {activeConversationMuted ? (
-          <BellOff className="h-3.5 w-3.5" />
-        ) : (
-          <Bell className="h-3.5 w-3.5 text-slate-300" />
-        )}
-        <span className="hidden xl:inline">
-          {activeConversationMuted ? "Без звука" : "Звук"}
-        </span>
-      </button>
-      <button
-        type="button"
-        data-testid="conv-header-pin-btn"
-        disabled={pinBusyId === activeConversation.id}
-        onClick={() => void handleTogglePinConversation(activeConversation)}
-        title={activeConversation.isPinned ? "Открепить чат" : "Закрепить чат сверху"}
-        aria-label={activeConversation.isPinned ? "Открепить чат" : "Закрепить чат сверху"}
-        className={`inline-flex items-center gap-1.5 rounded-full border px-2 sm:px-3 py-1.5 text-xs font-medium transition disabled:opacity-50 ${
-          activeConversation.isPinned
-            ? "border-sky-500/40 bg-sky-500/15 text-sky-300 hover:bg-sky-500/25"
-            : "border-white/10 bg-white/[0.06] text-slate-200 hover:bg-white/[0.12]"
-        }`}
-      >
-        {activeConversation.isPinned ? (
-          <PinOff className="h-3.5 w-3.5" />
-        ) : (
-          <Pin className="h-3.5 w-3.5 text-sky-400" />
-        )}
-        <span className="hidden sm:inline">
-          {activeConversation.isPinned ? "Открепить" : "Закрепить"}
-        </span>
-      </button>
-      <button
-        type="button"
-        data-testid="conv-header-folders-btn"
-        onClick={() => setAssignFoldersConv(activeConversation)}
-        title="Добавить или убрать из папок"
-        aria-label="Добавить или убрать из папок"
-        className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.06] px-2 sm:px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-white/[0.12] transition"
-      >
-        <Folder className="h-3.5 w-3.5 text-sky-400" />
-        <span className="hidden sm:inline">Папки</span>
-      </button>
+    <div className="flex items-center gap-1">
       {(activeConversation.type === "dm" || activeConversation.type === "group") && (
         <button
           type="button"
@@ -4342,12 +4343,12 @@ export function App() {
           onClick={() => void handleStartDirectCall(activeConversation.id)}
           title="Позвонить"
           aria-label="Позвонить"
-          className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/15 px-2 sm:px-3 py-1.5 text-xs font-medium text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-50 transition"
+          className="lsm-call-btn inline-flex h-8 items-center gap-1.5 rounded-lg px-2 sm:px-2.5 text-xs font-medium disabled:opacity-50 transition"
         >
           {startingCall ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-500" />
           ) : (
-            <Phone className="h-3.5 w-3.5" />
+            <Phone className="h-3.5 w-3.5 text-emerald-500" />
           )}
           <span className="hidden sm:inline">Позвонить</span>
         </button>
@@ -4359,470 +4360,868 @@ export function App() {
           onClick={() => void handleOpenMembersModal()}
           title="Участники"
           aria-label="Участники"
-          className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.06] px-2 sm:px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-white/[0.12] transition"
+          className="hidden sm:inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-white/[0.06] hover:text-slate-100 transition"
         >
-          <Users className="h-3.5 w-3.5" />
-          <span className="hidden sm:inline">Участники</span>
+          <Users className="h-4 w-4" />
         </button>
       )}
+      <div className="relative" data-ui-popover-root>
+        <button
+          type="button"
+          data-testid="conv-header-more-btn"
+          onClick={() => setChatHeaderMenuOpen((v) => !v)}
+          title="Действия с чатом"
+          aria-label="Действия с чатом"
+          className={`inline-flex h-8 w-8 items-center justify-center rounded-lg transition ${
+            chatHeaderMenuOpen
+              ? "bg-white/[0.08] text-slate-100"
+              : "text-slate-400 hover:bg-white/[0.06] hover:text-slate-100"
+          }`}
+        >
+          <MoreHorizontal className="h-4 w-4" />
+        </button>
+        {chatHeaderMenuOpen && (
+          <div className="animate-lsm-popover absolute right-0 top-full z-40 mt-1.5 w-48 rounded-xl border border-white/[0.1] bg-[var(--lsm-surface)] p-1 text-xs text-slate-200 shadow-xl">
+            <button
+              type="button"
+              data-testid="conv-header-mute-btn"
+              disabled={prefBusyId === activeConversation.id}
+              onClick={() => {
+                setChatHeaderMenuOpen(false);
+                void handleToggleMuteConversation(activeConversation);
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-white/[0.06] disabled:opacity-50 transition"
+            >
+              {activeConversationMuted ? (
+                <BellOff className="h-3.5 w-3.5 text-amber-400" />
+              ) : (
+                <Bell className="h-3.5 w-3.5 text-slate-400" />
+              )}
+              <span>{activeConversationMuted ? "Включить звук" : "Без звука"}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="conv-header-pin-btn"
+              disabled={pinBusyId === activeConversation.id}
+              onClick={() => {
+                setChatHeaderMenuOpen(false);
+                void handleTogglePinConversation(activeConversation);
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-white/[0.06] disabled:opacity-50 transition"
+            >
+              {activeConversation.isPinned ? (
+                <PinOff className="h-3.5 w-3.5 text-slate-400" />
+              ) : (
+                <Pin className="h-3.5 w-3.5 text-slate-400" />
+              )}
+              <span>{activeConversation.isPinned ? "Открепить чат" : "Закрепить чат"}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="conv-header-folders-btn"
+              onClick={() => {
+                setChatHeaderMenuOpen(false);
+                setAssignFoldersConv(activeConversation);
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-white/[0.06] transition"
+            >
+              <Folder className="h-3.5 w-3.5 text-slate-400" />
+              <span>Папки чата</span>
+            </button>
+            {(activeConversation.type === "group" || activeConversation.type === "channel") && (
+              <button
+                type="button"
+                onClick={() => {
+                  setChatHeaderMenuOpen(false);
+                  void handleOpenMembersModal();
+                }}
+                className="flex sm:hidden w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-white/[0.06] transition"
+              >
+                <Users className="h-3.5 w-3.5 text-slate-400" />
+                <span>Участники</span>
+              </button>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   ) : undefined;
 
-  // 8. Единое рабочее пространство (Telegram Night): Чаты, Каналы, Контакты, Встречи
+  // 8. Единое рабочее пространство (Obsidian & Paper)
   const showMobileMain =
     effectiveNav === "contacts" ||
     effectiveNav === "calendar" ||
     effectiveNav === "admin" ||
+    (effectiveNav === "mail" && !exchangeAccount) ||
     mobileDetailOpen;
   const showMobileBottomNav =
     !mobileDetailOpen ||
     effectiveNav === "contacts" ||
     effectiveNav === "calendar" ||
     effectiveNav === "admin";
+  const showMobileTopHeader = !isDesktopViewport && !mobileDetailOpen;
+  const hideDesktopSidebar = effectiveNav === "mail" && !exchangeAccount;
 
   const handleSelectNavSection = (section: NavSection) => {
     setActiveNav(section);
     setMobileDetailOpen(false);
   };
 
+  const navSectionTitle: Record<NavSection, string> = {
+    chats: "Чаты",
+    contacts: "Контакты",
+    meetings: "Встречи",
+    calendar: "Календарь",
+    mail: "Почта",
+    admin: "Администрирование",
+  };
+
   return (
-    <div className="flex h-[100dvh] flex-col bg-[#0e1621] text-slate-100">
-      <header className="flex items-center justify-between gap-1.5 sm:gap-2 border-b border-white/[0.06] bg-[#17212b] px-2.5 sm:px-4 pt-[calc(env(safe-area-inset-top,0px)+0.75rem)] pb-3 shrink-0">
-        <div className="flex min-w-0 items-center gap-2 sm:gap-2.5">
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-sky-500 to-blue-600 text-white shadow-sm shadow-sky-500/25">
-            <Video className="h-4 w-4" />
+    <div className="flex h-[100dvh] flex-col bg-[var(--lsm-bg)] text-[var(--lsm-text)]">
+      {/* Мобильный верхний бар (скрыт на десктопе и в открытом чате/встрече) */}
+      {showMobileTopHeader && (
+        <header className="flex md:hidden h-[52px] items-center justify-between gap-2 border-b border-white/[0.07] bg-[var(--lsm-surface)] px-3 pt-[env(safe-area-inset-top,0px)] shrink-0">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <LsmLogoMark className="h-7 w-7" iconClassName="h-3.5 w-3.5" />
+            <span className="truncate text-[15px] font-semibold tracking-tight text-white">
+              {navSectionTitle[effectiveNav]}
+            </span>
           </div>
-          <span className="truncate text-sm sm:text-base font-bold tracking-tight text-white">LSM.Comms</span>
-        </div>
 
-        {/* Слот свёрнутого созвона в шапке (Desktop) */}
-        <div
-          ref={setDesktopCallHeaderSlot}
-          className="hidden md:flex min-w-0 flex-1 items-center justify-center px-2"
-        />
-
-        <div className="flex items-center gap-1 sm:gap-2.5 md:gap-3 shrink-0">
-          {user.role === "admin" && (
-            <button
-              type="button"
-              data-testid="nav-tab-admin"
-              onClick={() =>
-                handleSelectNavSection(effectiveNav === "admin" ? "chats" : "admin")
-              }
-              title="Админ-панель: пользователи, квоты, аудит и вебхуки"
-              aria-label="Админ-панель"
-              className={`flex h-8 w-8 sm:w-auto items-center justify-center gap-1.5 rounded-full border px-0 sm:px-2.5 text-xs font-medium transition ${
-                effectiveNav === "admin"
-                  ? "border-violet-400/60 bg-violet-500/25 text-violet-100"
-                  : "border-violet-500/35 bg-violet-500/10 text-violet-300 hover:bg-violet-500/20"
-              }`}
-            >
-              <Shield className="h-3.5 w-3.5 shrink-0" />
-              <span className="hidden sm:inline">Админ</span>
-            </button>
-          )}
-          {!isElectronDesktop && (
-            <button
-              type="button"
-              data-testid="open-push-settings-btn"
-              onClick={() => setNotificationModalOpen(true)}
-              title="Настройки Push-уведомлений и мобильного PWA"
-              aria-label="Настройки Push-уведомлений и PWA"
-              className="flex h-8 w-8 sm:w-auto items-center justify-center gap-1.5 rounded-full border border-sky-500/30 bg-sky-500/10 px-0 sm:px-2.5 text-xs font-medium text-sky-300 hover:bg-sky-500/20 transition"
-            >
-              <BellRing className="h-3.5 w-3.5 shrink-0" />
-              <span className="hidden sm:inline">Push / PWA</span>
-            </button>
-          )}
-          <button
-            type="button"
-            data-testid="toggle-theme-btn"
-            onClick={toggleTheme}
-            title={theme === "dark" ? "Включить светлую тему" : "Включить тёмную тему"}
-            aria-label={theme === "dark" ? "Включить светлую тему" : "Включить тёмную тему"}
-            className="flex h-8 w-8 items-center justify-center rounded-full border border-white/[0.08] bg-white/[0.04] text-slate-300 hover:bg-white/[0.1] hover:text-white transition cursor-pointer"
-          >
-            {theme === "dark" ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-          </button>
-          <button
-            type="button"
-            data-testid="toggle-notifications-sound-btn"
-            onClick={handleToggleSoundNotifications}
-            title={
-              soundEnabled
-                ? "Уведомления со звуком включены (нажмите, чтобы отключить)"
-                : "Звук уведомлений отключён (нажмите, чтобы включить)"
-            }
-            aria-label={soundEnabled ? "Отключить звук уведомлений" : "Включить звук уведомлений"}
-            className={`flex h-8 w-8 items-center justify-center rounded-full border transition ${
-              soundEnabled
-                ? "border-sky-500/30 bg-sky-500/10 text-sky-300 hover:bg-sky-500/20"
-                : "border-white/[0.08] bg-white/[0.04] text-slate-400 hover:bg-white/[0.1] hover:text-slate-200"
-            }`}
-          >
-            {soundEnabled ? <Bell className="h-4 w-4" /> : <BellOff className="h-4 w-4" />}
-          </button>
-          <div className="flex items-center gap-2.5">
-            <div className="relative shrink-0">
-              <div
-                className={`flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br text-xs font-semibold text-white shadow-sm ${getAvatarGradient(user.displayName)}`}
-              >
-                {getInitials(user.displayName)}
+          <div className="flex items-center gap-1 shrink-0">
+            {effectiveNav === "chats" && !isExternalUser && (
+              <div className="relative" data-ui-popover-root>
+                <button
+                  type="button"
+                  data-testid="open-compose-menu-btn"
+                  onClick={() => {
+                    setRailNotificationsOpen(false);
+                    setRailProfileOpen(false);
+                    setComposeMenuOpen((v) => !v);
+                  }}
+                  title="Новый чат, группа или канал"
+                  aria-label="Новый чат, группа или канал"
+                  className={`flex h-8 w-8 items-center justify-center rounded-lg transition ${
+                    composeMenuOpen
+                      ? "bg-white/[0.08] text-slate-100"
+                      : "text-slate-300 hover:bg-white/[0.06] hover:text-white"
+                  }`}
+                >
+                  <Plus className="h-[18px] w-[18px]" />
+                </button>
+                {composeMenuOpen && (
+                  <div className="animate-lsm-popover absolute right-0 top-full z-50 mt-1.5 w-52 rounded-xl border border-white/[0.1] bg-[var(--lsm-surface)] p-1 text-xs text-slate-200 shadow-xl">
+                    <button
+                      type="button"
+                      data-testid="open-new-dm-btn"
+                      onClick={() => {
+                        setComposeMenuOpen(false);
+                        void handleOpenNewDm();
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left hover:bg-white/[0.06] transition"
+                    >
+                      <SquarePen className="h-3.5 w-3.5 text-slate-400" />
+                      <span>Личное сообщение</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="open-new-group-btn"
+                      onClick={() => {
+                        setComposeMenuOpen(false);
+                        void handleOpenNewGroupOrChannel("group");
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left hover:bg-white/[0.06] transition"
+                    >
+                      <Users className="h-3.5 w-3.5 text-slate-400" />
+                      <span>Новая группа</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="open-new-channel-btn"
+                      onClick={() => {
+                        setComposeMenuOpen(false);
+                        void handleOpenNewGroupOrChannel("channel");
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left hover:bg-white/[0.06] transition"
+                    >
+                      <Hash className="h-3.5 w-3.5 text-slate-400" />
+                      <span>Новый канал</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="open-discover-channels-btn"
+                      onClick={() => {
+                        setComposeMenuOpen(false);
+                        void handleOpenDiscoverChannels();
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left hover:bg-white/[0.06] transition"
+                    >
+                      <Compass className="h-3.5 w-3.5 text-slate-400" />
+                      <span>Каталог каналов</span>
+                    </button>
+                    <div className="my-1 border-t border-white/[0.07]" />
+                    <button
+                      type="button"
+                      data-testid="open-external-invite-btn"
+                      onClick={() => {
+                        setComposeMenuOpen(false);
+                        setExternalInviteOpen(true);
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left hover:bg-white/[0.06] transition"
+                    >
+                      <UserPlus className="h-3.5 w-3.5 text-slate-400" />
+                      <span>Пригласить внешнего</span>
+                    </button>
+                  </div>
+                )}
               </div>
-              <span
-                data-testid="self-socket-status-dot"
-                title={socketConnected ? "Live-соединение активно" : "Переподключение к серверу..."}
-                className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#17212b] transition-colors ${
-                  socketConnected ? "bg-emerald-400" : "bg-amber-400 animate-pulse"
+            )}
+            {user.role === "admin" && (
+              <button
+                type="button"
+                data-testid="nav-tab-admin"
+                onClick={() =>
+                  handleSelectNavSection(effectiveNav === "admin" ? "chats" : "admin")
+                }
+                title="Администрирование"
+                aria-label="Администрирование"
+                className={`flex h-8 w-8 items-center justify-center rounded-lg transition ${
+                  effectiveNav === "admin"
+                    ? "bg-[var(--lsm-accent-soft)] text-[var(--lsm-accent)]"
+                    : "text-slate-400 hover:bg-white/[0.06] hover:text-slate-100"
                 }`}
-              />
-            </div>
-            <div className="hidden sm:flex items-center gap-2">
-              <span className="text-sm font-medium text-slate-100">{user.displayName}</span>
-              {user.role === "admin" && (
-                <span className="rounded-full border border-violet-500/40 bg-violet-500/15 px-2 py-0.5 text-[11px] font-semibold text-violet-300">
-                  Админ
-                </span>
+              >
+                <Shield className="h-4 w-4" />
+              </button>
+            )}
+            <div className="relative" data-ui-popover-root>
+              <button
+                type="button"
+                onClick={() => {
+                  setComposeMenuOpen(false);
+                  setRailProfileOpen(false);
+                  setRailNotificationsOpen((v) => !v);
+                }}
+                title="Уведомления"
+                aria-label="Уведомления"
+                className={`flex h-8 w-8 items-center justify-center rounded-lg transition ${
+                  railNotificationsOpen
+                    ? "bg-white/[0.08] text-slate-100"
+                    : "text-slate-400 hover:bg-white/[0.06] hover:text-slate-100"
+                }`}
+              >
+                {soundEnabled ? <Bell className="h-4 w-4" /> : <BellOff className="h-4 w-4" />}
+              </button>
+              {railNotificationsOpen && (
+                <div className="animate-lsm-popover absolute right-0 top-full z-50 mt-1.5 w-56 rounded-xl border border-white/[0.1] bg-[var(--lsm-surface)] p-1.5 text-xs shadow-xl">
+                  <button
+                    type="button"
+                    data-testid="toggle-notifications-sound-btn"
+                    onClick={handleToggleSoundNotifications}
+                    className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-slate-200 hover:bg-white/[0.06] transition"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      {soundEnabled ? (
+                        <Bell className="h-3.5 w-3.5 text-slate-400" />
+                      ) : (
+                        <BellOff className="h-3.5 w-3.5 text-slate-400" />
+                      )}
+                      Звук уведомлений
+                    </span>
+                    <span className="text-[11px] text-slate-400">
+                      {soundEnabled ? "Вкл" : "Выкл"}
+                    </span>
+                  </button>
+                  {!isElectronDesktop && (
+                    <button
+                      type="button"
+                      data-testid="open-push-settings-btn"
+                      onClick={() => {
+                        setRailNotificationsOpen(false);
+                        setNotificationModalOpen(true);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-slate-200 hover:bg-white/[0.06] transition"
+                    >
+                      <BellRing className="h-3.5 w-3.5 text-slate-400" />
+                      <span>Уведомления на устройстве</span>
+                    </button>
+                  )}
+                </div>
               )}
-              {user.role === "guest" && (
-                <span className="rounded-full border border-amber-500/40 bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-amber-300">
-                  Внешний аккаунт
-                </span>
+            </div>
+            <div className="relative" data-ui-popover-root>
+              <button
+                type="button"
+                data-testid="mobile-profile-btn"
+                onClick={() => {
+                  setComposeMenuOpen(false);
+                  setRailNotificationsOpen(false);
+                  setRailProfileOpen((v) => !v);
+                }}
+                aria-label="Профиль"
+                className="relative flex h-8 w-8 items-center justify-center rounded-lg hover:bg-white/[0.06] transition"
+              >
+                <div
+                  className={`flex h-7 w-7 items-center justify-center rounded-full bg-gradient-to-br text-[11px] font-semibold text-white ${getAvatarGradient(user.displayName)}`}
+                >
+                  {getInitials(user.displayName)}
+                </div>
+                <span
+                  data-testid="self-socket-status-dot"
+                  className={`absolute bottom-0.5 right-0.5 h-2 w-2 rounded-full ring-2 ring-[var(--lsm-surface)] ${
+                    socketConnected ? "bg-emerald-500" : "bg-amber-400 animate-pulse"
+                  }`}
+                />
+              </button>
+              {railProfileOpen && (
+                <div className="animate-lsm-popover absolute right-0 top-full z-50 mt-1.5 w-56 rounded-xl border border-white/[0.1] bg-[var(--lsm-surface)] p-1.5 text-xs shadow-xl">
+                  <div className="border-b border-white/[0.07] px-2.5 py-2">
+                    <div className="truncate font-semibold text-white">{user.displayName}</div>
+                    <div className="truncate text-[11px] text-slate-400">{user.email}</div>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="toggle-theme-btn"
+                    onClick={() => {
+                      toggleTheme();
+                      setRailProfileOpen(false);
+                    }}
+                    className="mt-1 flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-slate-200 hover:bg-white/[0.06] transition"
+                  >
+                    {theme === "dark" ? (
+                      <Sun className="h-3.5 w-3.5 text-slate-400" />
+                    ) : (
+                      <Moon className="h-3.5 w-3.5 text-slate-400" />
+                    )}
+                    <span>{theme === "dark" ? "Светлая тема" : "Тёмная тема"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={logout}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-rose-400 hover:bg-rose-500/10 transition"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                    <span>Выйти из аккаунта</span>
+                  </button>
+                </div>
               )}
             </div>
           </div>
-          <button
-            type="button"
-            onClick={logout}
-            className="flex h-8 w-8 items-center justify-center rounded-full border border-white/[0.08] bg-white/[0.04] text-slate-400 hover:bg-white/[0.1] hover:text-white transition"
-            title="Выйти"
-            aria-label="Выйти"
-          >
-            <LogOut className="h-4 w-4" />
-          </button>
-        </div>
-      </header>
+        </header>
+      )}
 
       {/* Слот свёрнутого созвона под шапкой (Mobile) */}
       <div ref={setMobileCallHeaderSlot} className="shrink-0" />
 
+      {/* Слот свёрнутого созвона (Desktop — рендерится только когда активен) */}
+      <div
+        ref={setDesktopCallHeaderSlot}
+        className="hidden md:flex empty:hidden shrink-0 items-center justify-center border-b border-white/[0.07] bg-[var(--lsm-surface)] px-4 py-1.5"
+      />
+
       <div className="flex flex-1 min-h-0 overflow-hidden">
-        {/* Левая колонка: Telegram Desktop Sidebar */}
-        <aside
-          className={`${
-            showMobileMain ? "hidden md:flex" : "flex"
-          } w-full md:w-[340px] lg:w-[368px] shrink-0 min-h-0 flex-col border-r border-white/[0.06] bg-[#17212b]`}
-        >
-          {/* Глобальный быстрый поиск по сайдбару */}
-          {effectiveNav !== "calendar" && effectiveNav !== "mail" && effectiveNav !== "admin" && (
-            <div className="px-3 pt-2.5 pb-2">
-              <div className="flex items-center gap-1.5">
-                <div className="relative flex flex-1 items-center">
-                  <Search className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-slate-400" />
-                  <input
-                    type="text"
-                    value={sidebarSearch}
-                    onChange={(e) => setSidebarSearch(e.target.value)}
-                    placeholder={
-                      effectiveNav === "meetings"
-                        ? "Поиск встреч..."
-                        : effectiveNav === "contacts"
-                          ? "Фильтр тегов..."
-                          : "Поиск..."
-                    }
-                    className="w-full rounded-full bg-[#242f3d] py-1.5 pl-8 pr-7 text-xs text-slate-100 placeholder-slate-400 outline-none ring-1 ring-transparent focus:ring-sky-500/50 transition"
-                  />
-                  {sidebarSearch && (
-                    <button
-                      type="button"
-                      onClick={() => setSidebarSearch("")}
-                      aria-label="Очистить поиск"
-                      className="absolute right-2 flex h-4 w-4 items-center justify-center rounded-full text-slate-400 hover:bg-white/10 hover:text-slate-100"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  )}
-                </div>
-                {effectiveNav === "chats" && (
-                  <button
-                    type="button"
-                    data-testid="global-search-btn"
-                    onClick={() => {
-                      setGlobalSearchInitialQuery("");
-                      setGlobalSearchOpen(true);
-                    }}
-                    title="Поиск сообщений во всех чатах"
-                    aria-label="Поиск сообщений во всех чатах"
-                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#242f3d] text-slate-300 ring-1 ring-white/[0.06] transition hover:bg-[#2d3b4d] hover:text-sky-300"
-                  >
-                    <FileSearch className="h-3.5 w-3.5" />
-                  </button>
-                )}
-                <button
-                  type="button"
-                  data-testid="open-command-palette-btn"
-                  onClick={() => setCommandPaletteOpen(true)}
-                  title="Командная палитра (⌘K / Ctrl+K)"
-                  aria-label="Открыть командную палитру"
-                  className="inline-flex h-7 shrink-0 items-center rounded-full border border-white/[0.08] bg-[#242f3d] px-2 font-mono text-[11px] font-medium text-slate-300 transition hover:bg-[#2d3b4d] hover:text-sky-300 cursor-pointer"
-                >
-                  ⌘K
-                </button>
+        {/* Левый вертикальный Navigation Rail (Desktop — Linear / Slack Pro style) */}
+        {isDesktopViewport && (
+          <nav
+            aria-label="Основная навигация"
+            className="hidden md:flex w-[58px] shrink-0 flex-col items-center justify-between border-r border-white/[0.07] bg-[var(--lsm-rail)] py-3 select-none"
+          >
+            <div className="flex flex-col items-center gap-2">
+              <div className="mb-2" title="LSM.Comms">
+                <LsmLogoMark className="h-8 w-8" iconClassName="h-4 w-4" />
               </div>
-            </div>
-          )}
 
-          {/* Folder Tab Bar (на мобильном заменён нижним таббаром) */}
-          <div className="hidden md:flex items-center border-b border-white/[0.06] px-1">
-            <button
-              type="button"
-              data-testid="nav-tab-chats"
-              onClick={() => setActiveNav("chats")}
-              className={`relative flex-1 inline-flex flex-col items-center justify-center gap-0.5 px-1.5 py-2 text-[11px] font-medium transition border-b-2 ${
-                effectiveNav === "chats"
-                  ? "text-sky-400 border-sky-400 bg-sky-500/10"
-                  : "text-slate-400 border-transparent hover:text-slate-200 hover:bg-white/[0.03]"
-              }`}
-            >
-              <MessageSquare className="h-4 w-4 shrink-0" />
-              <span>Чаты</span>
-              {totalUnreadMessages > 0 && (
-                <span
-                  data-testid="nav-chats-unread-badge"
-                  className="absolute right-1.5 top-1 rounded-full bg-[#3390ec] px-1.5 text-[9px] font-bold leading-tight text-white shadow-sm"
-                >
-                  +{totalUnreadMessages > 99 ? "99" : totalUnreadMessages}
-                </span>
-              )}
-            </button>
-
-            {!isExternalUser && (
-              <>
-                <button
-                  type="button"
-                  data-testid="nav-tab-contacts"
-                  onClick={() => setActiveNav("contacts")}
-                  className={`flex-1 inline-flex flex-col items-center justify-center gap-0.5 px-1.5 py-2 text-[11px] font-medium transition border-b-2 ${
-                    effectiveNav === "contacts"
-                      ? "text-sky-400 border-sky-400 bg-sky-500/10"
-                      : "text-slate-400 border-transparent hover:text-slate-200 hover:bg-white/[0.03]"
-                  }`}
-                >
-                  <BookUser className="h-4 w-4 shrink-0" />
-                  <span>Контакты</span>
-                </button>
-
-                <button
-                  type="button"
-                  data-testid="nav-tab-meetings"
-                  onClick={() => setActiveNav("meetings")}
-                  className={`flex-1 inline-flex flex-col items-center justify-center gap-0.5 px-1.5 py-2 text-[11px] font-medium transition border-b-2 ${
-                    effectiveNav === "meetings"
-                      ? "text-sky-400 border-sky-400 bg-sky-500/10"
-                      : "text-slate-400 border-transparent hover:text-slate-200 hover:bg-white/[0.03]"
-                  }`}
-                >
-                  <Video className="h-4 w-4 shrink-0" />
-                  <span>Встречи</span>
-                </button>
-
-                <button
-                  type="button"
-                  data-testid="nav-tab-calendar"
-                  onClick={() => setActiveNav("calendar")}
-                  className={`flex-1 inline-flex flex-col items-center justify-center gap-0.5 px-1 py-2 text-[10px] font-medium transition border-b-2 ${
-                    effectiveNav === "calendar"
-                      ? "text-sky-400 border-sky-400 bg-sky-500/10"
-                      : "text-slate-400 border-transparent hover:text-slate-200 hover:bg-white/[0.03]"
-                  }`}
-                >
-                  <CalendarDays className="h-4 w-4 shrink-0" />
-                  <span>Календарь</span>
-                </button>
-
-                <button
-                  type="button"
-                  data-testid="nav-tab-mail"
-                  onClick={() => setActiveNav("mail")}
-                  className={`relative flex-1 inline-flex flex-col items-center justify-center gap-0.5 px-1 py-2 text-[10px] font-medium transition border-b-2 ${
-                    effectiveNav === "mail"
-                      ? "text-sky-400 border-sky-400 bg-sky-500/10"
-                      : "text-slate-400 border-transparent hover:text-slate-200 hover:bg-white/[0.03]"
-                  }`}
-                >
-                  <Mail className="h-4 w-4 shrink-0" />
-                  <span>Почта</span>
-                  {unreadInboxCount > 0 && (
-                    <span className="absolute right-1.5 top-1 rounded-full bg-sky-500 px-1 text-[9px] font-bold leading-tight text-white">
-                      {unreadInboxCount > 99 ? "99+" : unreadInboxCount}
-                    </span>
-                  )}
-                </button>
-              </>
-            )}
-          </div>
-
-          {/* Содержимое вкладки ЧАТЫ (объединяет ЛС, группы и каналы + пользовательские папки) */}
-          {effectiveNav === "chats" && (
-            <>
-              {!isExternalUser && (
-                <div className="flex flex-wrap items-center gap-1.5 border-b border-white/[0.06] px-3 py-2.5">
-                  <button
-                    type="button"
-                    data-testid="open-new-dm-btn"
-                    onClick={() => void handleOpenNewDm()}
-                    className="inline-flex items-center gap-1 rounded-full bg-[#3390ec] px-2.5 py-1.5 text-xs font-medium text-white hover:bg-[#2b82da] transition"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    ЛС
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="open-new-group-btn"
-                    onClick={() => void handleOpenNewGroupOrChannel("group")}
-                    className="inline-flex items-center gap-1 rounded-full border border-white/[0.08] bg-[#242f3d] px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-[#2c394a] transition"
-                  >
-                    <Users className="h-3.5 w-3.5" />
-                    Группа
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="open-new-channel-btn"
-                    onClick={() => void handleOpenNewGroupOrChannel("channel")}
-                    className="inline-flex items-center gap-1 rounded-full border border-sky-500/30 bg-sky-500/12 px-2.5 py-1.5 text-xs font-medium text-sky-300 hover:bg-sky-500/20 transition"
-                  >
-                    <Hash className="h-3.5 w-3.5" />
-                    Канал
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="open-discover-channels-btn"
-                    onClick={() => void handleOpenDiscoverChannels()}
-                    className="inline-flex items-center gap-1 rounded-full border border-white/[0.08] bg-[#242f3d] px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-[#2c394a] transition"
-                  >
-                    <Compass className="h-3.5 w-3.5" />
-                    Каталог
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="open-external-invite-btn"
-                    onClick={() => setExternalInviteOpen(true)}
-                    className="inline-flex items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/12 px-2.5 py-1.5 text-xs font-medium text-amber-300 hover:bg-amber-500/20 transition"
-                  >
-                    <UserPlus className="h-3.5 w-3.5" />
-                    Внешний
-                  </button>
-                </div>
-              )}
-
-              {/* Лента пользовательских папок */}
-              <div
-                data-testid="chat-folders-bar"
-                className="flex items-center border-b border-white/[0.06] bg-[#131c26]/60"
+              <button
+                type="button"
+                data-testid="nav-tab-chats"
+                onClick={() => handleSelectNavSection("chats")}
+                title="Чаты"
+                aria-label="Чаты"
+                className={`relative flex h-10 w-10 items-center justify-center rounded-lg transition ${
+                  effectiveNav === "chats"
+                    ? "bg-[var(--lsm-accent-soft)] text-[var(--lsm-accent)] ring-1 ring-[var(--lsm-accent)]/20"
+                    : "text-slate-400 hover:bg-white/[0.06] hover:text-slate-100"
+                }`}
               >
-                <div className="lsm-scroll flex min-w-0 flex-1 items-center gap-1 overflow-x-auto px-2.5 py-2">
+                <MessageSquare className="h-[19px] w-[19px]" />
+                {totalUnreadMessages > 0 && (
+                  <span
+                    data-testid="nav-chats-unread-badge"
+                    className="absolute -right-0.5 -top-0.5 flex min-w-[17px] items-center justify-center rounded-full bg-[var(--lsm-accent)] px-1 py-0.25 text-[9px] font-semibold leading-tight text-white tabular-nums"
+                  >
+                    {totalUnreadMessages > 99 ? "99+" : totalUnreadMessages}
+                  </span>
+                )}
+              </button>
+
+              {!isExternalUser && (
+                <>
                   <button
                     type="button"
-                    data-testid="folder-tab-all"
-                    onClick={() => setActiveFolderId("all")}
-                    className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition ${
-                      activeFolderId === "all"
-                        ? "bg-[#3390ec] text-white shadow-sm"
-                        : "bg-white/[0.04] text-slate-300 hover:bg-white/[0.08] hover:text-slate-100"
+                    data-testid="nav-tab-contacts"
+                    onClick={() => handleSelectNavSection("contacts")}
+                    title="Контакты"
+                    aria-label="Контакты"
+                    className={`relative flex h-10 w-10 items-center justify-center rounded-lg transition ${
+                      effectiveNav === "contacts"
+                        ? "bg-[var(--lsm-accent-soft)] text-[var(--lsm-accent)] ring-1 ring-[var(--lsm-accent)]/20"
+                        : "text-slate-400 hover:bg-white/[0.06] hover:text-slate-100"
                     }`}
                   >
-                    <span>Все</span>
-                    <span
-                      className={`rounded-full px-1.5 py-0.25 text-[10px] tabular-nums ${
-                        activeFolderId === "all"
-                          ? "bg-white/20 text-white"
-                          : "bg-white/[0.06] text-slate-400"
-                      }`}
-                    >
-                      {messengerConversations.length}
-                    </span>
+                    <BookUser className="h-[19px] w-[19px]" />
                   </button>
 
-                  {chatFolders.map((folder) => {
-                    const isActive = activeFolderId === folder.id;
-                    const count = folderCounts.get(folder.id) ?? 0;
-                    const folderUnread = folderUnreadCounts.get(folder.id) ?? 0;
-                    return (
-                      <div
-                        key={folder.id}
-                        className={`inline-flex shrink-0 items-center rounded-full transition ${
-                          isActive
-                            ? "bg-[#3390ec] text-white shadow-sm"
-                            : "bg-white/[0.04] text-slate-300 hover:bg-white/[0.08] hover:text-slate-100"
-                        }`}
+                  <button
+                    type="button"
+                    data-testid="nav-tab-meetings"
+                    onClick={() => handleSelectNavSection("meetings")}
+                    title="Встречи"
+                    aria-label="Встречи"
+                    className={`relative flex h-10 w-10 items-center justify-center rounded-lg transition ${
+                      effectiveNav === "meetings"
+                        ? "bg-[var(--lsm-accent-soft)] text-[var(--lsm-accent)] ring-1 ring-[var(--lsm-accent)]/20"
+                        : "text-slate-400 hover:bg-white/[0.06] hover:text-slate-100"
+                    }`}
+                  >
+                    <Video className="h-[19px] w-[19px]" />
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="nav-tab-calendar"
+                    onClick={() => handleSelectNavSection("calendar")}
+                    title="Календарь"
+                    aria-label="Календарь"
+                    className={`relative flex h-10 w-10 items-center justify-center rounded-lg transition ${
+                      effectiveNav === "calendar"
+                        ? "bg-[var(--lsm-accent-soft)] text-[var(--lsm-accent)] ring-1 ring-[var(--lsm-accent)]/20"
+                        : "text-slate-400 hover:bg-white/[0.06] hover:text-slate-100"
+                    }`}
+                  >
+                    <CalendarDays className="h-[19px] w-[19px]" />
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="nav-tab-mail"
+                    onClick={() => handleSelectNavSection("mail")}
+                    title="Почта"
+                    aria-label="Почта"
+                    className={`relative flex h-10 w-10 items-center justify-center rounded-lg transition ${
+                      effectiveNav === "mail"
+                        ? "bg-[var(--lsm-accent-soft)] text-[var(--lsm-accent)] ring-1 ring-[var(--lsm-accent)]/20"
+                        : "text-slate-400 hover:bg-white/[0.06] hover:text-slate-100"
+                    }`}
+                  >
+                    <Mail className="h-[19px] w-[19px]" />
+                    {unreadInboxCount > 0 && (
+                      <span className="absolute -right-0.5 -top-0.5 flex min-w-[17px] items-center justify-center rounded-full bg-[var(--lsm-accent)] px-1 py-0.25 text-[9px] font-semibold leading-tight text-white tabular-nums">
+                        {unreadInboxCount > 99 ? "99+" : unreadInboxCount}
+                      </span>
+                    )}
+                  </button>
+                </>
+              )}
+
+              {user.role === "admin" && (
+                <button
+                  type="button"
+                  data-testid="nav-tab-admin"
+                  onClick={() =>
+                    handleSelectNavSection(effectiveNav === "admin" ? "chats" : "admin")
+                  }
+                  title="Администрирование"
+                  aria-label="Администрирование"
+                  className={`relative mt-1 flex h-10 w-10 items-center justify-center rounded-lg transition ${
+                    effectiveNav === "admin"
+                      ? "bg-[var(--lsm-accent-soft)] text-[var(--lsm-accent)] ring-1 ring-[var(--lsm-accent)]/20"
+                      : "text-slate-400 hover:bg-white/[0.06] hover:text-slate-100"
+                  }`}
+                >
+                  <Shield className="h-[19px] w-[19px]" />
+                </button>
+              )}
+            </div>
+
+            {/* Нижний блок утилитарных иконок Rail */}
+            <div className="flex flex-col items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="toggle-theme-btn"
+                onClick={toggleTheme}
+                title={theme === "dark" ? "Светлая тема" : "Тёмная тема"}
+                aria-label={theme === "dark" ? "Включить светлую тему" : "Включить тёмную тему"}
+                className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 hover:bg-white/[0.06] hover:text-slate-100 transition"
+              >
+                {theme === "dark" ? <Sun className="h-[18px] w-[18px]" /> : <Moon className="h-[18px] w-[18px]" />}
+              </button>
+
+              <div className="relative" data-ui-popover-root>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRailProfileOpen(false);
+                    setRailNotificationsOpen((v) => !v);
+                  }}
+                  title="Уведомления"
+                  aria-label="Уведомления"
+                  className={`flex h-9 w-9 items-center justify-center rounded-lg transition ${
+                    railNotificationsOpen
+                      ? "bg-white/[0.08] text-slate-100"
+                      : "text-slate-400 hover:bg-white/[0.06] hover:text-slate-100"
+                  }`}
+                >
+                  {soundEnabled ? (
+                    <Bell className="h-[18px] w-[18px]" />
+                  ) : (
+                    <BellOff className="h-[18px] w-[18px]" />
+                  )}
+                </button>
+                {railNotificationsOpen && (
+                  <div className="animate-lsm-popover absolute bottom-0 left-full z-50 ml-2 w-60 rounded-xl border border-white/[0.1] bg-[var(--lsm-surface)] p-1.5 text-xs shadow-2xl">
+                    <div className="px-2.5 py-1.5 text-[11px] font-medium text-slate-400">
+                      Уведомления
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="toggle-notifications-sound-btn"
+                      onClick={handleToggleSoundNotifications}
+                      className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-slate-200 hover:bg-white/[0.06] transition"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        {soundEnabled ? (
+                          <Bell className="h-3.5 w-3.5 text-slate-400" />
+                        ) : (
+                          <BellOff className="h-3.5 w-3.5 text-slate-400" />
+                        )}
+                        Звук сообщений
+                      </span>
+                      <span className="text-[11px] text-slate-400">
+                        {soundEnabled ? "Вкл" : "Выкл"}
+                      </span>
+                    </button>
+                    {!isElectronDesktop && (
+                      <button
+                        type="button"
+                        data-testid="open-push-settings-btn"
+                        onClick={() => {
+                          setRailNotificationsOpen(false);
+                          setNotificationModalOpen(true);
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-slate-200 hover:bg-white/[0.06] transition"
                       >
+                        <BellRing className="h-3.5 w-3.5 text-slate-400" />
+                        <span>Уведомления на устройстве</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="relative mt-1" data-ui-popover-root>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRailNotificationsOpen(false);
+                    setRailProfileOpen((v) => !v);
+                  }}
+                  title={`${user.displayName} (${socketConnected ? "в сети" : "переподключение..."})`}
+                  aria-label="Профиль пользователя"
+                  className="relative flex h-9 w-9 items-center justify-center rounded-lg hover:bg-white/[0.06] transition"
+                >
+                  <div
+                    className={`flex h-7 w-7 items-center justify-center rounded-full bg-gradient-to-br text-[11px] font-semibold text-white ${getAvatarGradient(user.displayName)}`}
+                  >
+                    {getInitials(user.displayName)}
+                  </div>
+                  <span
+                    data-testid="self-socket-status-dot"
+                    title={socketConnected ? "Соединение активно" : "Переподключение..."}
+                    className={`absolute bottom-0.5 right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[var(--lsm-rail)] transition-colors ${
+                      socketConnected ? "bg-emerald-500" : "bg-amber-400 animate-pulse"
+                    }`}
+                  />
+                </button>
+                {railProfileOpen && (
+                  <div className="animate-lsm-popover absolute bottom-0 left-full z-50 ml-2 w-60 rounded-xl border border-white/[0.1] bg-[var(--lsm-surface)] p-1.5 text-xs shadow-2xl">
+                    <div className="border-b border-white/[0.07] px-2.5 py-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate font-semibold text-white">
+                          {user.displayName}
+                        </span>
+                        {user.role === "admin" && (
+                          <span className="rounded bg-white/[0.07] px-1.5 py-0.5 text-[10px] font-medium text-slate-300">
+                            Админ
+                          </span>
+                        )}
+                        {user.role === "guest" && (
+                          <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                            Гость
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-0.5 truncate text-[11px] text-slate-400">
+                        {user.email}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={logout}
+                      className="mt-1 flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-rose-400 hover:bg-rose-500/10 transition"
+                    >
+                      <LogOut className="h-3.5 w-3.5" />
+                      <span>Выйти из аккаунта</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          </nav>
+        )}
+
+        {/* Левая колонка раздела */}
+        {!hideDesktopSidebar && (
+          <aside
+            className={`${
+              showMobileMain ? "hidden md:flex" : "flex"
+            } w-full md:w-[312px] lg:w-[336px] shrink-0 min-h-0 flex-col border-r border-white/[0.07] bg-[var(--lsm-surface)]`}
+          >
+            {/* Заголовок колонки + единая кнопка создания (только на Desktop; на Mobile уже в шапке) */}
+            {effectiveNav !== "calendar" && effectiveNav !== "mail" && (
+              <div className="hidden md:flex h-12 shrink-0 items-center justify-between px-3.5 pt-1">
+                <h2 className="text-[15px] font-semibold tracking-tight text-white">
+                  {navSectionTitle[effectiveNav]}
+                </h2>
+
+                {effectiveNav === "chats" && !isExternalUser && isDesktopViewport && (
+                  <div className="relative" data-ui-popover-root>
+                    <button
+                      type="button"
+                      data-testid="open-compose-menu-btn"
+                      onClick={() => setComposeMenuOpen((v) => !v)}
+                      title="Новый чат, группа или канал"
+                      aria-label="Новый чат, группа или канал"
+                      className={`flex h-7 w-7 items-center justify-center rounded-lg transition ${
+                        composeMenuOpen
+                          ? "bg-white/[0.08] text-slate-100"
+                          : "text-slate-400 hover:bg-white/[0.06] hover:text-slate-100"
+                      }`}
+                    >
+                      <Plus className="h-4 w-4" />
+                    </button>
+                    {composeMenuOpen && (
+                      <div className="animate-lsm-popover absolute right-0 top-full z-40 mt-1.5 w-52 rounded-xl border border-white/[0.1] bg-[var(--lsm-surface)] p-1 text-xs text-slate-200 shadow-xl">
                         <button
                           type="button"
-                          data-testid={`folder-tab-${folder.id}`}
-                          onClick={() => setActiveFolderId(folder.id)}
-                          className="inline-flex items-center gap-1.5 py-1 pl-2.5 pr-1.5 text-xs font-medium"
+                          data-testid="open-new-dm-btn"
+                          onClick={() => {
+                            setComposeMenuOpen(false);
+                            void handleOpenNewDm();
+                          }}
+                          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left hover:bg-white/[0.06] transition"
                         >
-                          <FolderIconGlyph icon={folder.icon} className="h-3.5 w-3.5 shrink-0" />
-                          <span className="max-w-[110px] truncate">{folder.name}</span>
-                          {folderUnread > 0 ? (
-                            <span
-                              data-testid={`folder-unread-${folder.id}`}
-                              className={`rounded-full px-1.5 py-0.25 text-[10px] font-bold tabular-nums ${
-                                isActive
-                                  ? "bg-white text-[#2b5278]"
-                                  : "bg-[#3390ec] text-white"
-                              }`}
-                            >
-                              +{folderUnread > 99 ? "99" : folderUnread}
-                            </span>
-                          ) : (
-                            <span
-                              className={`rounded-full px-1.5 py-0.25 text-[10px] tabular-nums ${
-                                isActive
-                                  ? "bg-white/20 text-white"
-                                  : "bg-white/[0.06] text-slate-400"
-                              }`}
-                            >
-                              {count}
-                            </span>
-                          )}
+                          <SquarePen className="h-3.5 w-3.5 text-slate-400" />
+                          <span>Личное сообщение</span>
                         </button>
                         <button
                           type="button"
-                          data-testid={`folder-edit-${folder.id}`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleOpenEditFolder(folder);
+                          data-testid="open-new-group-btn"
+                          onClick={() => {
+                            setComposeMenuOpen(false);
+                            void handleOpenNewGroupOrChannel("group");
                           }}
-                          title={`Настроить папку «${folder.name}»`}
-                          aria-label={`Настроить папку ${folder.name}`}
-                          className={`mr-1 rounded-full p-1 transition ${
-                            isActive
-                              ? "text-white/80 hover:bg-white/20 hover:text-white"
-                              : "text-slate-400 hover:bg-white/10 hover:text-slate-100"
-                          }`}
+                          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left hover:bg-white/[0.06] transition"
                         >
-                          <Pencil className="h-2.5 w-2.5" />
+                          <Users className="h-3.5 w-3.5 text-slate-400" />
+                          <span>Новая группа</span>
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="open-new-channel-btn"
+                          onClick={() => {
+                            setComposeMenuOpen(false);
+                            void handleOpenNewGroupOrChannel("channel");
+                          }}
+                          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left hover:bg-white/[0.06] transition"
+                        >
+                          <Hash className="h-3.5 w-3.5 text-slate-400" />
+                          <span>Новый канал</span>
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="open-discover-channels-btn"
+                          onClick={() => {
+                            setComposeMenuOpen(false);
+                            void handleOpenDiscoverChannels();
+                          }}
+                          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left hover:bg-white/[0.06] transition"
+                        >
+                          <Compass className="h-3.5 w-3.5 text-slate-400" />
+                          <span>Каталог каналов</span>
+                        </button>
+                        <div className="my-1 border-t border-white/[0.07]" />
+                        <button
+                          type="button"
+                          data-testid="open-external-invite-btn"
+                          onClick={() => {
+                            setComposeMenuOpen(false);
+                            setExternalInviteOpen(true);
+                          }}
+                          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left hover:bg-white/[0.06] transition"
+                        >
+                          <UserPlus className="h-3.5 w-3.5 text-slate-400" />
+                          <span>Пригласить внешнего</span>
                         </button>
                       </div>
-                    );
-                  })}
-                </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
 
-                <div className="shrink-0 border-l border-white/[0.06] px-2 py-1.5">
+            {/* Поиск по сайдбару (в Контактах поиск в основной области, не дублируем) */}
+            {effectiveNav !== "calendar" &&
+              effectiveNav !== "mail" &&
+              effectiveNav !== "admin" &&
+              effectiveNav !== "contacts" && (
+                <div className="px-3 pt-2.5 md:pt-0 pb-2">
+                  <div className="flex items-center gap-1.5">
+                    <div className="relative flex flex-1 items-center">
+                      <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-slate-400" />
+                      <input
+                        type="text"
+                        value={sidebarSearch}
+                        onChange={(e) => setSidebarSearch(e.target.value)}
+                        placeholder={effectiveNav === "meetings" ? "Поиск встреч..." : "Поиск..."}
+                        className="h-8 w-full rounded-lg border border-white/[0.07] bg-[var(--lsm-surface-elevated)] pl-8 pr-7 md:pr-12 text-xs text-slate-100 placeholder-slate-400 outline-none focus:border-[var(--lsm-accent)]/60 transition"
+                      />
+                      {sidebarSearch ? (
+                        <button
+                          type="button"
+                          onClick={() => setSidebarSearch("")}
+                          aria-label="Очистить поиск"
+                          className="absolute right-2 flex h-4 w-4 items-center justify-center rounded text-slate-400 hover:bg-white/10 hover:text-slate-100"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          data-testid="open-command-palette-btn"
+                          onClick={() => setCommandPaletteOpen(true)}
+                          title="Командная палитра (⌘K / Ctrl+K)"
+                          aria-label="Открыть командную палитру"
+                          className="hidden md:inline-flex absolute right-1.5 h-5 items-center rounded border border-white/[0.08] bg-white/[0.03] px-1.5 font-mono text-[10px] font-medium text-slate-400 transition hover:bg-white/[0.08] hover:text-slate-200 cursor-pointer"
+                        >
+                          ⌘K
+                        </button>
+                      )}
+                    </div>
+                    {effectiveNav === "chats" && (
+                      <button
+                        type="button"
+                        data-testid="global-search-btn"
+                        onClick={() => {
+                          setGlobalSearchInitialQuery("");
+                          setGlobalSearchOpen(true);
+                        }}
+                        title="Поиск по сообщениям во всех чатах"
+                        aria-label="Поиск по сообщениям во всех чатах"
+                        className="hidden md:flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/[0.07] bg-[var(--lsm-surface-elevated)] text-slate-400 transition hover:bg-white/[0.08] hover:text-slate-100"
+                      >
+                        <FileSearch className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+            {/* Содержимое вкладки ЧАТЫ (объединяет ЛС, группы и каналы + пользовательские папки) */}
+            {effectiveNav === "chats" && (
+              <>
+                {/* Компактная полоса папок без визуального шума */}
+                <div
+                  data-testid="chat-folders-bar"
+                  className="flex items-center border-b border-white/[0.07] px-2.5 pb-2"
+                >
+                  <div className="lsm-scroll flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+                    <button
+                      type="button"
+                      data-testid="folder-tab-all"
+                      onClick={() => setActiveFolderId("all")}
+                      className={`inline-flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition ${
+                        activeFolderId === "all"
+                          ? "bg-[var(--lsm-selection-bg)] text-[var(--lsm-selection-text)]"
+                          : "text-slate-400 hover:bg-white/[0.05] hover:text-slate-200"
+                      }`}
+                    >
+                      <span>Все</span>
+                      <span className="text-[11px] opacity-70 tabular-nums">
+                        {messengerConversations.length}
+                      </span>
+                    </button>
+
+                    {chatFolders.map((folder) => {
+                      const isActive = activeFolderId === folder.id;
+                      const count = folderCounts.get(folder.id) ?? 0;
+                      const folderUnread = folderUnreadCounts.get(folder.id) ?? 0;
+                      return (
+                        <div
+                          key={folder.id}
+                          className={`inline-flex shrink-0 items-center rounded-md transition ${
+                            isActive
+                              ? "bg-[var(--lsm-selection-bg)] text-[var(--lsm-selection-text)]"
+                              : "text-slate-400 hover:bg-white/[0.05] hover:text-slate-200"
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            data-testid={`folder-tab-${folder.id}`}
+                            onClick={() => setActiveFolderId(folder.id)}
+                            className="inline-flex items-center gap-1.5 py-1 pl-2.5 pr-1.5 text-xs font-medium"
+                          >
+                            <FolderIconGlyph icon={folder.icon} className="h-3.5 w-3.5 shrink-0" />
+                            <span className="max-w-[110px] truncate">{folder.name}</span>
+                            {folderUnread > 0 ? (
+                              <span
+                                data-testid={`folder-unread-${folder.id}`}
+                                className="rounded-full bg-[var(--lsm-accent)] px-1.5 py-0.25 text-[10px] font-semibold text-white tabular-nums"
+                              >
+                                {folderUnread > 99 ? "99+" : folderUnread}
+                              </span>
+                            ) : (
+                              <span className="text-[11px] opacity-65 tabular-nums">{count}</span>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            data-testid={`folder-edit-${folder.id}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleOpenEditFolder(folder);
+                            }}
+                            title={`Настроить папку «${folder.name}»`}
+                            aria-label={`Настроить папку ${folder.name}`}
+                            className="mr-1 rounded p-0.5 opacity-60 hover:opacity-100 transition"
+                          >
+                            <Pencil className="h-2.5 w-2.5" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+
                   <button
                     type="button"
                     data-testid="open-new-folder-btn"
                     onClick={handleOpenNewFolder}
-                    title="Создать новую папку"
-                    aria-label="Создать новую папку"
-                    className="inline-flex items-center gap-1 rounded-full border border-dashed border-white/15 px-2 py-1 text-xs font-medium text-slate-300 hover:border-sky-400/50 hover:bg-sky-500/10 hover:text-sky-300 transition"
+                    title="Новая папка чатов"
+                    aria-label="Новая папка чатов"
+                    className="ml-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-slate-400 hover:bg-white/[0.06] hover:text-slate-100 transition"
                   >
                     <FolderPlus className="h-3.5 w-3.5" />
-                    {chatFolders.length === 0 && <span>Папка</span>}
                   </button>
                 </div>
-              </div>
 
               <div className="lsm-scroll flex-1 overflow-y-auto p-1.5 space-y-0.5">
                 {filteredMessengerConversations.length === 0 ? (
@@ -5056,7 +5455,9 @@ export function App() {
                                 ) : (
                                   <span
                                     className={`truncate text-xs ${
-                                      isSelected ? "text-sky-100/90" : "text-slate-400"
+                                      isSelected
+                                        ? "text-[var(--lsm-text-secondary)]"
+                                        : "text-slate-400"
                                     }`}
                                   >
                                     {formatLastMessageSnippet(c)}
@@ -5064,50 +5465,30 @@ export function App() {
                                 )}
                                 <div className="flex items-center gap-1 shrink-0">
                                   {c.hasExternalMember && (
-                                    <span
-                                      className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
-                                        isSelected
-                                          ? "bg-amber-400/25 text-amber-100"
-                                          : "border border-amber-500/35 bg-amber-500/15 text-amber-300"
-                                      }`}
-                                    >
+                                    <span className="rounded px-1.5 py-0.5 text-[10px] font-medium border border-amber-500/30 bg-amber-500/12 text-amber-400">
                                       Внешний
                                     </span>
                                   )}
                                   {c.type === "group" && (
-                                    <span
-                                      className={`rounded-full px-1.5 py-0.5 text-[10px] ${
-                                        isSelected
-                                          ? "bg-white/15 text-white"
-                                          : "bg-white/[0.06] text-slate-400"
-                                      }`}
-                                    >
+                                    <span className="rounded bg-white/[0.06] px-1.5 py-0.5 text-[10px] text-slate-400 tabular-nums">
                                       {c.memberCount} уч.
                                     </span>
                                   )}
                                   {c.type === "channel" && (
-                                    <span
-                                      className={`rounded-full px-1.5 py-0.5 text-[10px] font-medium ${
-                                        isSelected
-                                          ? "bg-white/15 text-white"
-                                          : "border border-sky-500/30 bg-sky-500/15 text-sky-300"
-                                      }`}
-                                    >
+                                    <span className="rounded bg-white/[0.06] px-1.5 py-0.5 text-[10px] font-medium text-slate-400">
                                       {c.isBroadcast ? "Трансляция" : "Канал"}
                                     </span>
                                   )}
                                   {unread > 0 ? (
                                     <span
                                       data-testid={`conv-unread-badge-${c.id}`}
-                                      className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums shadow-sm ${
-                                        isSelected
-                                          ? "bg-white text-[#2b5278]"
-                                          : muted
-                                            ? "bg-slate-600/80 text-slate-200"
-                                            : "bg-[#3390ec] text-white"
+                                      className={`flex min-w-[18px] items-center justify-center rounded-full px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${
+                                        muted
+                                          ? "bg-slate-600/80 text-slate-200"
+                                          : "bg-[var(--lsm-accent)] text-white"
                                       }`}
                                     >
-                                      +{unread > 99 ? "99" : unread}
+                                      {unread > 99 ? "99+" : unread}
                                     </span>
                                   ) : hasMarkedUnread ? (
                                     <span
@@ -5360,16 +5741,20 @@ export function App() {
               <div className="lsm-scroll flex-1 overflow-y-auto p-2 space-y-1">
                 <button
                   type="button"
+                  data-testid="contacts-tag-filter-all"
                   onClick={() => setContactsTagFilter(null)}
-                  className={`w-full flex items-center justify-between rounded-xl px-3 py-2 text-xs font-medium transition ${
+                  className={`w-full flex items-center justify-between rounded-lg px-2.5 py-2 text-xs font-medium transition ${
                     contactsTagFilter === null
-                      ? "bg-[#2b5278] text-white"
-                      : "text-slate-200 hover:bg-[#202b36]"
+                      ? "bg-[var(--lsm-selection-bg)] text-[var(--lsm-selection-text)]"
+                      : "text-slate-300 hover:bg-white/[0.05] hover:text-slate-100"
                   }`}
                 >
                   <span className="inline-flex items-center gap-2">
-                    <Users className="h-4 w-4 text-sky-400" />
+                    <Users className="h-3.5 w-3.5 text-slate-400" />
                     Все сотрудники
+                  </span>
+                  <span className="shrink-0 text-[11px] text-slate-400 tabular-nums">
+                    {directoryUsers.length}
                   </span>
                 </button>
 
@@ -5386,22 +5771,19 @@ export function App() {
                       <button
                         key={tag}
                         type="button"
+                        data-testid={`contacts-tag-filter-${tag}`}
                         onClick={() => setContactsTagFilter(isSelected ? null : tag)}
-                        className={`w-full flex items-center justify-between rounded-xl px-3 py-2 text-xs font-medium transition ${
+                        className={`w-full flex items-center justify-between rounded-lg px-2.5 py-2 text-xs font-medium transition ${
                           isSelected
-                            ? "bg-[#2b5278] text-white"
-                            : "text-slate-200 hover:bg-[#202b36]"
+                            ? "bg-[var(--lsm-selection-bg)] text-[var(--lsm-selection-text)]"
+                            : "text-slate-300 hover:bg-white/[0.05] hover:text-slate-100"
                         }`}
                       >
                         <span className="inline-flex items-center gap-2 truncate">
                           <Tag className="h-3.5 w-3.5 shrink-0 text-slate-400" />
                           <span className="truncate">#{tag}</span>
                         </span>
-                        <span
-                          className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] tabular-nums ${
-                            isSelected ? "bg-white/20 text-white" : "bg-white/[0.06] text-slate-400"
-                          }`}
-                        >
+                        <span className="shrink-0 text-[11px] text-slate-400 tabular-nums">
                           {tagCount}
                         </span>
                       </button>
@@ -5538,26 +5920,28 @@ export function App() {
           {/* Содержимое вкладки ВСТРЕЧИ (только для сотрудников) */}
           {effectiveNav === "meetings" && !isExternalUser && (
             <>
-              <div className="border-b border-white/[0.06] p-3.5 space-y-2">
+              <div className="grid grid-cols-2 gap-1.5 border-b border-white/[0.07] px-3 pb-3">
                 <button
                   type="button"
                   data-testid="instant-meeting-btn"
                   disabled={startingInstantMeeting}
                   onClick={() => void handleStartInstantMeeting()}
-                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#3390ec] px-3 py-2.5 text-xs font-semibold text-white hover:bg-[#2b82da] disabled:opacity-50 transition cursor-pointer"
+                  className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg bg-[var(--lsm-accent)] px-2.5 text-xs font-medium text-white hover:bg-[var(--lsm-accent-hover)] disabled:opacity-50 transition cursor-pointer"
                 >
-                  <Video className="h-4 w-4" />
-                  {startingInstantMeeting ? "Запуск встречи..." : "Встреча сейчас"}
+                  <Video className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">
+                    {startingInstantMeeting ? "Запуск..." : "Начать"}
+                  </span>
                 </button>
 
                 <button
                   type="button"
                   data-testid="open-schedule-meeting-modal-btn"
                   onClick={() => handleOpenCreateMeetingModal()}
-                  className="flex w-full items-center justify-center gap-2 rounded-xl border border-sky-500/35 bg-sky-500/15 px-3 py-2 text-xs font-semibold text-sky-200 hover:bg-sky-500/25 transition cursor-pointer"
+                  className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-white/[0.09] bg-[var(--lsm-surface-elevated)] px-2.5 text-xs font-medium text-slate-200 hover:bg-[var(--lsm-surface-hover)] transition cursor-pointer"
                 >
-                  <CalendarClock className="h-4 w-4 text-sky-400" />
-                  Запланировать встречу с настройками
+                  <CalendarClock className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                  <span className="truncate">Запланировать</span>
                 </button>
               </div>
 
@@ -5597,62 +5981,57 @@ export function App() {
                         setSelectedMeeting(m);
                         setMobileDetailOpen(true);
                       }}
-                      className={`cursor-pointer rounded-xl border p-3 transition ${
+                      className={`cursor-pointer rounded-lg border px-3 py-2.5 transition ${
                         isSelected
-                          ? "border-sky-400/50 bg-[#2b5278]/85"
-                          : "border-white/[0.06] bg-[#1b2733]/75 hover:bg-[#202b36]"
+                          ? "border-white/[0.09] bg-[var(--lsm-selection-bg)] text-[var(--lsm-selection-text)]"
+                          : "border-transparent hover:bg-white/[0.04]"
                       }`}
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="truncate font-semibold text-sm text-white">
+                            <span className="truncate font-medium text-[13px] text-[var(--lsm-text)]">
                               {m.title}
                             </span>
                             {!m.allowExternalGuests && (
                               <span
                                 title="Только для сотрудников"
-                                className="shrink-0 inline-flex items-center gap-0.5 rounded-full border border-amber-500/35 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300"
+                                className="shrink-0 inline-flex items-center gap-0.5 rounded bg-white/[0.06] px-1.5 py-0.5 text-[10px] font-medium text-slate-400"
                               >
                                 <Lock className="h-2.5 w-2.5" />
                                 Внутр.
                               </span>
                             )}
                             {m.lobbyEnabled && m.allowExternalGuests && (
-                              <span className="shrink-0 rounded-full border border-amber-500/35 bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-300">
+                              <span className="shrink-0 rounded bg-white/[0.06] px-1.5 py-0.5 text-[10px] font-medium text-slate-400">
                                 Лобби
                               </span>
                             )}
                             {m.recurrence && m.recurrence.frequency !== "none" && (
                               <span
                                 title={formatRecurrenceSummary(m.recurrence, m.scheduledAt)}
-                                className="shrink-0 inline-flex items-center rounded-full border border-sky-400/30 bg-sky-500/15 px-1.5 py-0.5 text-[10px] text-sky-200"
+                                className="shrink-0 inline-flex items-center rounded bg-white/[0.06] px-1.5 py-0.5 text-[10px] text-slate-400"
                               >
                                 <Repeat className="h-2.5 w-2.5" />
                               </span>
                             )}
                           </div>
-                          <div
-                            className={`mt-0.5 text-xs ${
-                              isSelected ? "text-sky-100/80" : "text-slate-400"
-                            }`}
-                          >
+                          <div className="mt-1 text-[11px] text-slate-400 tabular-nums">
                             {m.scheduledAt ? (
                               <>
-                                Код: {m.inviteSlug} •{" "}
                                 {new Date(m.scheduledAt).toLocaleString("ru-RU", {
                                   day: "2-digit",
                                   month: "2-digit",
                                   hour: "2-digit",
                                   minute: "2-digit",
                                 })}{" "}
-                                • {m.durationMinutes} мин
-                                {m.participants.length > 0 && ` • ${m.participants.length} уч.`}
+                                · {m.durationMinutes} мин
+                                {m.participants.length > 0 && ` · ${m.participants.length} уч.`}
                               </>
                             ) : (
                               <>
-                                Код: {m.inviteSlug} •{" "}
-                                {new Date(m.createdAt).toLocaleDateString([], {
+                                {m.inviteSlug} ·{" "}
+                                {new Date(m.createdAt).toLocaleDateString("ru-RU", {
                                   day: "2-digit",
                                   month: "2-digit",
                                   hour: "2-digit",
@@ -5662,54 +6041,6 @@ export function App() {
                             )}
                           </div>
                         </div>
-
-                        {m.isOrganizer && (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleOpenEditMeetingModal(m);
-                            }}
-                            className="rounded-lg p-1 text-slate-300 hover:bg-white/10 hover:text-white transition"
-                            title="Редактировать настройки встречи"
-                            aria-label="Редактировать встречу"
-                          >
-                            <Edit3 className="h-3.5 w-3.5" />
-                          </button>
-                        )}
-                      </div>
-
-                      <div className="mt-2.5 flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleOpenPreJoin(m);
-                          }}
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-[#3390ec] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#2b82da] transition"
-                        >
-                          <Video className="h-3.5 w-3.5" />
-                          Войти в ВКС
-                        </button>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void copyLink(m);
-                          }}
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-[#242f3d] px-2.5 py-1.5 text-xs text-slate-200 hover:bg-[#2e3c4e] transition"
-                        >
-                          {copiedId === m.id ? (
-                            <Check className="h-3.5 w-3.5 text-emerald-400" />
-                          ) : (
-                            <Copy className="h-3.5 w-3.5" />
-                          )}
-                          {copiedId === m.id
-                            ? "Скопировано"
-                            : m.allowExternalGuests
-                              ? "Гостевая ссылка"
-                              : "Ссылка (внутр.)"}
-                        </button>
                       </div>
                     </div>
                   );
@@ -5717,7 +6048,8 @@ export function App() {
               </div>
             </>
           )}
-        </aside>
+          </aside>
+        )}
 
         {/* Правая область */}
         <main
@@ -5950,77 +6282,85 @@ export function App() {
                     </div>
 
                     <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        data-testid={`join-meeting-${selectedMeeting.id}`}
+                        onClick={() => handleOpenPreJoin(selectedMeeting)}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--lsm-accent)] px-3 text-xs font-medium text-white hover:bg-[var(--lsm-accent-hover)] transition"
+                      >
+                        <Video className="h-3.5 w-3.5" />
+                        Войти в ВКС
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void copyLink(selectedMeeting)}
+                        title="Скопировать ссылку на встречу"
+                        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.09] bg-[var(--lsm-surface-elevated)] px-2.5 text-xs font-medium text-slate-200 hover:bg-[var(--lsm-surface-hover)] transition"
+                      >
+                        {copiedId === selectedMeeting.id ? (
+                          <Check className="h-3.5 w-3.5 text-emerald-400" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5 text-slate-400" />
+                        )}
+                        <span className="hidden sm:inline">
+                          {copiedId === selectedMeeting.id ? "Скопировано" : "Ссылка"}
+                        </span>
+                      </button>
+                      {selectedMeeting.isOrganizer && (
+                        <button
+                          type="button"
+                          data-testid="meeting-header-edit-btn"
+                          onClick={() => handleOpenEditMeetingModal(selectedMeeting)}
+                          className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.09] bg-[var(--lsm-surface-elevated)] px-2.5 text-xs font-medium text-slate-200 hover:bg-[var(--lsm-surface-hover)] transition"
+                        >
+                          <SlidersHorizontal className="h-3.5 w-3.5 text-slate-400" />
+                          <span className="hidden sm:inline">Настройки</span>
+                        </button>
+                      )}
                       {(selectedMeeting.isOrganizer || user.role === "admin") &&
                         selectedMeeting.status !== "ended" && (
                           <button
                             type="button"
                             data-testid="meeting-header-end-btn"
                             onClick={() => void handleEndMeeting(selectedMeeting.id)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 bg-rose-500/15 px-2.5 py-1 text-xs font-medium text-rose-200 hover:bg-rose-500/25 transition"
+                            className="inline-flex h-8 items-center gap-1 rounded-lg border border-rose-500/25 bg-rose-500/10 px-2.5 text-xs font-medium text-rose-300 hover:bg-rose-500/20 transition"
                           >
                             <PhoneOff className="h-3.5 w-3.5" />
-                            Завершить
+                            <span className="hidden md:inline">Завершить</span>
                           </button>
                         )}
-                      {selectedMeeting.isOrganizer && (
-                        <button
-                          type="button"
-                          data-testid="meeting-header-edit-btn"
-                          onClick={() => handleOpenEditMeetingModal(selectedMeeting)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-[#242f3d] px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-[#2c394a] transition"
-                        >
-                          <Edit3 className="h-3.5 w-3.5 text-sky-400" />
-                          Настройки
-                        </button>
-                      )}
                     </div>
                   </div>
 
                   {selectedMeeting.description && (
-                    <p className="text-xs text-slate-300 line-clamp-2">
+                    <p className="text-xs text-slate-400 line-clamp-2">
                       {selectedMeeting.description}
                     </p>
                   )}
 
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-400">
-                    <span className="inline-flex items-center gap-1">
-                      <Users className="h-3 w-3" />
-                      Участники: {Math.max(1, selectedMeeting.participants.length)}
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-400 tabular-nums">
+                    <span>{Math.max(1, selectedMeeting.participants.length)} участника</span>
+                    <span className="opacity-40">·</span>
+                    <span>
+                      {selectedMeeting.allowExternalGuests
+                        ? selectedMeeting.lobbyEnabled
+                          ? "Внешний доступ с лобби"
+                          : "Внешний доступ"
+                        : "Только сотрудники"}
                     </span>
-                    <span className="inline-flex items-center gap-1">
-                      {selectedMeeting.allowExternalGuests ? (
-                        <>
-                          <Globe className="h-3 w-3 text-emerald-400" />
-                          {selectedMeeting.lobbyEnabled
-                            ? "Внешние (с лобби)"
-                            : "Внешние разрешены"}
-                        </>
-                      ) : (
-                        <>
-                          <Lock className="h-3 w-3 text-amber-400" />
-                          Только сотрудники
-                        </>
-                      )}
-                    </span>
-                    <span className="inline-flex items-center gap-1">
-                      <Film className="h-3 w-3 text-sky-400" />
-                      Запись: {ACCESS_POLICY_LABELS_RU[selectedMeeting.recordingAccess]}
-                    </span>
-                    <span className="inline-flex items-center gap-1">
-                      <FileText className="h-3 w-3 text-violet-400" />
-                      Транскрибация: {ACCESS_POLICY_LABELS_RU[selectedMeeting.transcriptAccess]}
-                    </span>
+                    <span className="opacity-40">·</span>
+                    <span>Запись и транскрибация</span>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-1 border-b border-white/[0.06] bg-[#17212b] px-4 py-2">
+                <div className="flex items-center gap-1 border-b border-white/[0.07] bg-[var(--lsm-surface)] px-4 py-1.5">
                   <button
                     type="button"
                     onClick={() => setDashboardTab("chat")}
-                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                    className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-medium transition ${
                       dashboardTab === "chat"
-                        ? "bg-[#242f3d] text-white"
-                        : "text-slate-400 hover:text-slate-200"
+                        ? "bg-[var(--lsm-selection-bg)] text-[var(--lsm-selection-text)]"
+                        : "text-slate-400 hover:bg-white/[0.05] hover:text-slate-200"
                     }`}
                   >
                     <MessageSquare className="h-3.5 w-3.5" />
@@ -6030,35 +6370,39 @@ export function App() {
                     type="button"
                     data-testid="dashboard-recordings-tab"
                     onClick={() => setDashboardTab("recordings")}
-                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                    className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-medium transition ${
                       dashboardTab === "recordings"
-                        ? "bg-[#242f3d] text-white"
-                        : "text-slate-400 hover:text-slate-200"
+                        ? "bg-[var(--lsm-selection-bg)] text-[var(--lsm-selection-text)]"
+                        : "text-slate-400 hover:bg-white/[0.05] hover:text-slate-200"
                     }`}
                   >
                     {selectedMeeting.canAccessRecordings ? (
-                      <Film className="h-3.5 w-3.5 text-sky-400" />
+                      <Film className="h-3.5 w-3.5" />
                     ) : (
-                      <Lock className="h-3.5 w-3.5 text-amber-400" />
+                      <Lock className="h-3.5 w-3.5 opacity-70" />
                     )}
-                    Записи ({selectedMeeting.canAccessRecordings ? recordings.length : "—"})
+                    <span className="tabular-nums">
+                      Записи ({selectedMeeting.canAccessRecordings ? recordings.length : "—"})
+                    </span>
                   </button>
                   <button
                     type="button"
                     data-testid="dashboard-transcripts-tab"
                     onClick={() => setDashboardTab("transcripts")}
-                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                    className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-medium transition ${
                       dashboardTab === "transcripts"
-                        ? "bg-[#242f3d] text-white"
-                        : "text-slate-400 hover:text-slate-200"
+                        ? "bg-[var(--lsm-selection-bg)] text-[var(--lsm-selection-text)]"
+                        : "text-slate-400 hover:bg-white/[0.05] hover:text-slate-200"
                     }`}
                   >
                     {selectedMeeting.canAccessTranscript ? (
-                      <FileText className="h-3.5 w-3.5 text-violet-400" />
+                      <FileText className="h-3.5 w-3.5" />
                     ) : (
-                      <Lock className="h-3.5 w-3.5 text-amber-400" />
+                      <Lock className="h-3.5 w-3.5 opacity-70" />
                     )}
-                    Транскрибация ({selectedMeeting.canAccessTranscript ? transcripts.length : "—"})
+                    <span className="tabular-nums">
+                      Транскрибация ({selectedMeeting.canAccessTranscript ? transcripts.length : "—"})
+                    </span>
                   </button>
                 </div>
 
@@ -6264,6 +6608,7 @@ export function App() {
                         conversationId={selectedMeeting.conversationId}
                         token={token}
                         title={`Чат: ${selectedMeeting.title}`}
+                        hideHeader
                         isEmployee={true}
                         currentUserId={user.id}
                         currentUserName={user.displayName}
@@ -6301,6 +6646,8 @@ export function App() {
                   token={token}
                   title={activeConversation.title}
                   subtitle={conversationSubtitle}
+                  conversationType={activeConversation.type}
+                  isBroadcast={activeConversation.isBroadcast}
                   isEmployee={!isExternalUser}
                   currentUserId={user.id}
                   currentUserName={user.displayName}
@@ -6350,20 +6697,20 @@ export function App() {
         <nav
           data-testid="mobile-bottom-nav"
           aria-label="Основная навигация"
-          className="md:hidden pb-safe flex items-center border-t border-white/[0.08] bg-[#17212b] shrink-0"
+          className="md:hidden pb-safe flex items-center border-t border-white/[0.08] bg-[var(--lsm-surface)] shrink-0"
         >
           <button
             type="button"
             data-testid="mobile-nav-chats"
             onClick={() => handleSelectNavSection("chats")}
             className={`relative flex-1 inline-flex flex-col items-center justify-center gap-0.5 py-2 text-[10px] font-medium transition ${
-              effectiveNav === "chats" ? "text-sky-400" : "text-slate-400"
+              effectiveNav === "chats" ? "text-[var(--lsm-accent)]" : "text-slate-400"
             }`}
           >
             <MessageSquare className="h-5 w-5" />
             <span>Чаты</span>
             {totalUnreadMessages > 0 && (
-              <span className="absolute right-3 top-1 rounded-full bg-[#3390ec] px-1.5 text-[9px] font-bold leading-tight text-white">
+              <span className="absolute right-3 top-1 rounded-full bg-[var(--lsm-accent)] px-1.5 text-[9px] font-semibold leading-tight text-white tabular-nums">
                 {totalUnreadMessages > 99 ? "99+" : totalUnreadMessages}
               </span>
             )}
@@ -6376,7 +6723,7 @@ export function App() {
                 data-testid="mobile-nav-contacts"
                 onClick={() => handleSelectNavSection("contacts")}
                 className={`flex-1 inline-flex flex-col items-center justify-center gap-0.5 py-2 text-[10px] font-medium transition ${
-                  effectiveNav === "contacts" ? "text-sky-400" : "text-slate-400"
+                  effectiveNav === "contacts" ? "text-[var(--lsm-accent)]" : "text-slate-400"
                 }`}
               >
                 <BookUser className="h-5 w-5" />
@@ -6388,7 +6735,7 @@ export function App() {
                 data-testid="mobile-nav-meetings"
                 onClick={() => handleSelectNavSection("meetings")}
                 className={`flex-1 inline-flex flex-col items-center justify-center gap-0.5 py-2 text-[10px] font-medium transition ${
-                  effectiveNav === "meetings" ? "text-sky-400" : "text-slate-400"
+                  effectiveNav === "meetings" ? "text-[var(--lsm-accent)]" : "text-slate-400"
                 }`}
               >
                 <Video className="h-5 w-5" />
@@ -6400,7 +6747,7 @@ export function App() {
                 data-testid="mobile-nav-calendar"
                 onClick={() => handleSelectNavSection("calendar")}
                 className={`flex-1 inline-flex flex-col items-center justify-center gap-0.5 py-2 text-[10px] font-medium transition ${
-                  effectiveNav === "calendar" ? "text-sky-400" : "text-slate-400"
+                  effectiveNav === "calendar" ? "text-[var(--lsm-accent)]" : "text-slate-400"
                 }`}
               >
                 <CalendarDays className="h-5 w-5" />
@@ -6412,7 +6759,7 @@ export function App() {
                 data-testid="mobile-nav-mail"
                 onClick={() => handleSelectNavSection("mail")}
                 className={`relative flex-1 inline-flex flex-col items-center justify-center gap-0.5 py-2 text-[10px] font-medium transition ${
-                  effectiveNav === "mail" ? "text-sky-400" : "text-slate-400"
+                  effectiveNav === "mail" ? "text-[var(--lsm-accent)]" : "text-slate-400"
                 }`}
               >
                 <Mail className="h-5 w-5" />

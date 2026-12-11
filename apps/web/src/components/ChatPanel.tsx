@@ -14,8 +14,10 @@ import {
   ChevronDown,
   Clock,
   Download,
+  Hash,
   List,
   Loader2,
+  Megaphone,
   MessageCircle,
   PanelRight,
   Pin,
@@ -76,6 +78,9 @@ interface ChatPanelProps {
   token: string;
   title?: string;
   subtitle?: string;
+  conversationType?: "dm" | "group" | "channel" | "meeting";
+  isBroadcast?: boolean;
+  hideHeader?: boolean;
   isEmployee?: boolean;
   currentUserId?: string;
   currentUserName?: string;
@@ -191,6 +196,9 @@ export function ChatPanel({
   token,
   title = "Чат встречи",
   subtitle = "История сохраняется после завершения звонка",
+  conversationType,
+  isBroadcast = false,
+  hideHeader = false,
   isEmployee = true,
   currentUserId,
   currentUserName,
@@ -1712,85 +1720,97 @@ export function ChatPanel({
         </div>
       )}
 
-      {/* Telegram Header */}
-      <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 sm:gap-3 border-b border-white/[0.06] bg-[#17212b] px-2.5 sm:px-4 py-2 sm:py-2.5">
-        <div className="flex min-w-[160px] flex-1 items-center gap-2 sm:gap-3">
-          {onMobileBack && (
+      {/* Clean single-row Chat Header */}
+      {!hideHeader && (
+        <div className="flex h-[54px] shrink-0 items-center justify-between gap-2 border-b border-white/[0.07] bg-[var(--lsm-surface)] px-2.5 sm:px-4">
+          <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-2.5">
+            {onMobileBack && (
+              <button
+                type="button"
+                data-testid="mobile-chat-back-btn"
+                onClick={onMobileBack}
+                aria-label="Назад к списку чатов"
+                className="md:hidden inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-300 hover:bg-white/[0.06] hover:text-white transition"
+              >
+                <ArrowLeft className="h-4.5 w-4.5" />
+              </button>
+            )}
+            <div className="relative shrink-0">
+              <div
+                className={`flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br text-[11px] font-semibold text-white ${getAvatarGradient(title)}`}
+              >
+                {conversationType === "channel" ? (
+                  isBroadcast ? (
+                    <Megaphone className="h-4 w-4" />
+                  ) : (
+                    <Hash className="h-4 w-4" />
+                  )
+                ) : conversationType === "group" ? (
+                  <Users className="h-4 w-4" />
+                ) : (
+                  getInitials(title)
+                )}
+              </div>
+              {peerPresence && peerPresence.status !== "offline" && (
+                <span
+                  data-testid="chat-header-presence-dot"
+                  title={peerPresence.status === "in_call" ? "В звонке" : "В сети"}
+                  className={`absolute -right-0.5 -bottom-0.5 h-2.5 w-2.5 rounded-full border-2 border-[var(--lsm-surface)] ${
+                    peerPresence.status === "in_call" ? "bg-[var(--lsm-accent)]" : "bg-emerald-500"
+                  }`}
+                />
+              )}
+            </div>
+            <div className="min-w-0 flex-1">
+              <h3 className="truncate text-sm font-semibold leading-tight text-slate-100">{title}</h3>
+              <p
+                data-testid="chat-header-subtitle"
+                className={`mt-0.5 truncate text-[11px] leading-tight ${
+                  typingText
+                    ? "font-medium text-[var(--lsm-accent)]"
+                    : peerPresence?.status === "in_call"
+                      ? "text-[var(--lsm-accent)]"
+                      : peerPresence?.status === "online"
+                        ? "text-emerald-400"
+                        : "text-slate-400"
+                }`}
+              >
+                {headerSubtitleText}
+              </p>
+            </div>
+          </div>
+          <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
+            {headerActions}
             <button
               type="button"
-              data-testid="mobile-chat-back-btn"
-              onClick={onMobileBack}
-              aria-label="Назад к списку чатов"
-              className="md:hidden inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-slate-300 hover:bg-white/[0.08] hover:text-white transition"
-            >
-              <ArrowLeft className="h-5 w-5" />
-            </button>
-          )}
-          <div className="relative shrink-0">
-            <div
-              className={`flex h-[38px] w-[38px] items-center justify-center rounded-full bg-gradient-to-br text-xs font-semibold text-white shadow-sm ${getAvatarGradient(title)}`}
-            >
-              {getInitials(title)}
-            </div>
-            {peerPresence && peerPresence.status !== "offline" && (
-              <span
-                data-testid="chat-header-presence-dot"
-                title={peerPresence.status === "in_call" ? "В звонке" : "В сети"}
-                className={`absolute -right-0.5 -bottom-0.5 h-3 w-3 rounded-full border-2 border-[#17212b] ${
-                  peerPresence.status === "in_call" ? "bg-sky-400" : "bg-emerald-400"
-                }`}
-              />
-            )}
-          </div>
-          <div className="min-w-0 flex-1">
-            <h3 className="truncate text-sm font-semibold leading-tight text-slate-100">{title}</h3>
-            <p
-              data-testid="chat-header-subtitle"
-              className={`mt-0.5 truncate text-xs leading-tight ${
-                typingText
-                  ? "font-medium text-sky-400"
-                  : peerPresence?.status === "in_call"
-                    ? "text-sky-300"
-                    : peerPresence?.status === "online"
-                      ? "text-emerald-400"
-                      : "text-slate-400"
+              data-testid="chat-shared-media-btn"
+              onClick={() => setSharedMediaOpen((v) => !v)}
+              title="Медиа, файлы и ссылки"
+              aria-label="Медиа, файлы и ссылки"
+              className={`hidden sm:inline-flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
+                sharedMediaOpen
+                  ? "bg-[var(--lsm-accent-soft)] text-[var(--lsm-accent)]"
+                  : "text-slate-400 hover:bg-white/[0.06] hover:text-slate-100"
               }`}
             >
-              {headerSubtitleText}
-            </p>
+              <PanelRight className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              data-testid="chat-search-toggle"
+              onClick={handleToggleSearch}
+              title={searchOpen ? "Скрыть поиск" : "Поиск по сообщениям"}
+              className={`inline-flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
+                searchOpen
+                  ? "bg-[var(--lsm-accent-soft)] text-[var(--lsm-accent)]"
+                  : "text-slate-400 hover:bg-white/[0.06] hover:text-slate-100"
+              }`}
+            >
+              <Search className="h-4 w-4" />
+            </button>
           </div>
         </div>
-        <div className="flex w-full sm:w-auto flex-wrap sm:flex-nowrap justify-end sm:justify-start shrink-0 items-center gap-1 sm:gap-1.5 border-t border-white/[0.05] pt-1.5 sm:border-t-0 sm:pt-0">
-          {headerActions}
-          <button
-            type="button"
-            data-testid="chat-shared-media-btn"
-            onClick={() => setSharedMediaOpen((v) => !v)}
-            title="Медиа, файлы и ссылки"
-            aria-label="Медиа, файлы и ссылки"
-            className={`inline-flex items-center justify-center rounded-full p-2 transition-colors ${
-              sharedMediaOpen
-                ? "bg-sky-500/20 text-sky-300"
-                : "text-slate-400 hover:bg-white/[0.06] hover:text-slate-100"
-            }`}
-          >
-            <PanelRight className="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            data-testid="chat-search-toggle"
-            onClick={handleToggleSearch}
-            title={searchOpen ? "Скрыть поиск" : "Поиск по сообщениям"}
-            className={`inline-flex items-center justify-center rounded-full p-2 transition-colors ${
-              searchOpen
-                ? "bg-sky-500/20 text-sky-300"
-                : "text-slate-400 hover:bg-white/[0.06] hover:text-slate-100"
-            }`}
-          >
-            <Search className="h-4 w-4" />
-          </button>
-        </div>
-      </div>
+      )}
 
       {/* Collapsible Search Bar */}
       {searchOpen && (
@@ -1912,7 +1932,7 @@ export function ChatPanel({
               ref={listRef}
               data-testid="chat-message-list"
               onScroll={handleListScroll}
-              className="tg-chat-bg lsm-scroll flex-1 overflow-y-auto px-3 py-3 sm:px-4"
+              className="tg-chat-bg lsm-scroll flex-1 overflow-y-auto px-3 py-4 sm:px-6"
             >
               {hasMoreOlder && !searchQuery.trim() && (
                 <div className="mb-3 flex justify-center">

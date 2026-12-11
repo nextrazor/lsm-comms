@@ -89,6 +89,7 @@ async function main() {
     });
 
     // Open DM between Alice and Bob
+    await pageAlice.getByTestId("open-compose-menu-btn").click();
     await pageAlice.getByTestId("open-new-dm-btn").click();
     await pageAlice.waitForSelector('[data-testid="new-dm-modal"]', { timeout: 5_000 });
     await pageAlice.locator('[data-testid^="dm-user-"]', { hasText: bobEmail }).first().click();

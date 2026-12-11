@@ -286,91 +286,45 @@ export function ContactsPanel({
   return (
     <div
       data-testid="contacts-panel"
-      className="flex h-full min-h-0 flex-col bg-[#0e1621] text-slate-100"
+      className="flex h-full min-h-0 flex-col bg-[var(--lsm-bg)] text-[var(--lsm-text)]"
     >
-      {/* Header Bar */}
-      <div className="shrink-0 border-b border-white/[0.06] bg-[#17212b] px-5 py-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#3390ec]/15 text-[#3390ec]">
-              <Users className="h-5 w-5" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-base font-semibold text-white">
-                  Книга контактов
-                </h1>
-                <span className="inline-flex items-center rounded-full bg-white/[0.07] px-2 py-0.5 text-xs font-medium text-slate-300">
-                  {users.length}
-                </span>
-              </div>
-              <p className="text-xs text-slate-400">
-                Сотрудники, отделы и быстрые звонки
-              </p>
-            </div>
-          </div>
-
-          <div className="relative w-full sm:w-72 md:w-80">
-            <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
-            <input
-              type="text"
-              data-testid="contacts-search"
-              value={searchQuery}
-              onChange={(e) => onSearchChange(e.target.value)}
-              placeholder="Поиск по имени, email или тегу..."
-              className="w-full rounded-xl border border-white/[0.08] bg-[#242f3d] py-2 pr-8 pl-9 text-sm text-slate-100 placeholder-slate-400 outline-none transition focus:border-[#3390ec]/70 focus:ring-2 focus:ring-[#3390ec]/25"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => onSearchChange("")}
-                title="Очистить поиск"
-                aria-label="Очистить поиск"
-                className="absolute top-1/2 right-2.5 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-full text-slate-400 transition hover:bg-white/10 hover:text-slate-100"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            )}
-          </div>
+      {/* Header Bar (clean single-row, tag filter lives in the left sidebar) */}
+      <div className="flex h-[54px] shrink-0 items-center justify-between gap-3 border-b border-white/[0.07] bg-[var(--lsm-surface)] px-5">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <h1 className="truncate text-[15px] font-semibold tracking-tight text-white">
+            {selectedTag ? `#${selectedTag}` : "Все сотрудники"}
+          </h1>
+          <span className="inline-flex items-center rounded-md bg-white/[0.06] px-2 py-0.5 text-xs font-medium text-slate-400 tabular-nums">
+            {users.length}
+          </span>
         </div>
 
-        {/* Tag Filter Bar */}
-        <div className="lsm-scroll mt-3.5 flex items-center gap-1.5 overflow-x-auto pb-0.5">
-          <button
-            type="button"
-            data-testid="contacts-tag-filter-all"
-            onClick={() => onSelectTag(null)}
-            className={`shrink-0 rounded-full px-3 py-1 text-xs font-medium transition ${
-              selectedTag === null
-                ? "bg-[#3390ec] text-white shadow-sm shadow-[#3390ec]/30"
-                : "border border-white/[0.08] bg-[#242f3d] text-slate-300 hover:bg-[#2b3849] hover:text-white"
-            }`}
-          >
-            Все
-          </button>
-          {availableTags.map((tag) => {
-            const isActive = selectedTag === tag;
-            return (
-              <button
-                key={tag}
-                type="button"
-                data-testid={`contacts-tag-filter-${tag}`}
-                onClick={() => onSelectTag(isActive ? null : tag)}
-                className={`shrink-0 rounded-full px-3 py-1 text-xs font-medium transition ${
-                  isActive
-                    ? "bg-[#3390ec] text-white shadow-sm shadow-[#3390ec]/30"
-                    : "border border-white/[0.08] bg-[#242f3d] text-slate-300 hover:bg-[#2b3849] hover:text-white"
-                }`}
-              >
-                #{tag}
-              </button>
-            );
-          })}
+        <div className="relative w-56 sm:w-72">
+          <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+          <input
+            type="text"
+            data-testid="contacts-search"
+            value={searchQuery}
+            onChange={(e) => onSearchChange(e.target.value)}
+            placeholder="Поиск по имени, email или тегу..."
+            className="h-8 w-full rounded-lg border border-white/[0.08] bg-[var(--lsm-surface-elevated)] pr-7 pl-8 text-xs text-slate-100 placeholder-slate-400 outline-none transition focus:border-[var(--lsm-accent)]/60"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => onSearchChange("")}
+              title="Очистить поиск"
+              aria-label="Очистить поиск"
+              className="absolute top-1/2 right-2 flex h-4 w-4 -translate-y-1/2 items-center justify-center rounded text-slate-400 transition hover:bg-white/10 hover:text-slate-100"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          )}
         </div>
       </div>
 
-      {/* Contacts List / Grid */}
-      <div className="lsm-scroll min-h-0 flex-1 overflow-y-auto p-5">
+      {/* Contacts Directory Table/List */}
+      <div className="lsm-scroll min-h-0 flex-1 overflow-y-auto px-5 py-3">
         {loading ? (
           <ContactsListSkeleton />
         ) : users.length === 0 ? (
@@ -396,7 +350,7 @@ export function ContactsPanel({
             }
           />
         ) : (
-          <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
+          <div className="mx-auto max-w-3xl divide-y divide-white/[0.06] rounded-xl border border-white/[0.07] bg-[var(--lsm-surface)]">
             {users.map((u) => {
               const isSelf = u.id === currentUser.id;
               const isBusy = busyUserId === u.id;
@@ -406,12 +360,12 @@ export function ContactsPanel({
                 <div
                   key={u.id}
                   data-testid={`contact-card-${u.id}`}
-                  className="group flex items-start justify-between gap-3 rounded-2xl border border-white/[0.06] bg-[#17212b] p-4 transition hover:border-white/[0.12] hover:bg-[#1b2733]"
+                  className="group flex items-center justify-between gap-4 px-4 py-2.5 transition hover:bg-white/[0.03]"
                 >
-                  <div className="flex min-w-0 flex-1 items-start gap-3.5">
+                  <div className="flex min-w-0 flex-1 items-center gap-3">
                     <div className="relative shrink-0">
                       <div
-                        className={`flex h-11 w-11 items-center justify-center rounded-full bg-gradient-to-br text-sm font-semibold text-white shadow-sm ${getAvatarGradient(u.displayName)}`}
+                        className={`flex h-9 w-9 items-center justify-center rounded-full bg-gradient-to-br text-xs font-semibold text-white ${getAvatarGradient(u.displayName)}`}
                       >
                         {getInitials(u.displayName)}
                       </div>
@@ -420,69 +374,63 @@ export function ContactsPanel({
                           data-testid={`contact-presence-${u.id}`}
                           data-presence={presenceStatus}
                           title={presenceStatus === "in_call" ? "В звонке" : "В сети"}
-                          className={`absolute -right-0.5 -bottom-0.5 h-3.5 w-3.5 rounded-full border-2 border-[#17212b] ${
-                            presenceStatus === "in_call" ? "bg-sky-400" : "bg-emerald-400"
+                          className={`absolute -right-0.5 -bottom-0.5 h-2.5 w-2.5 rounded-full border-2 border-[var(--lsm-surface)] ${
+                            presenceStatus === "in_call" ? "bg-[var(--lsm-accent)]" : "bg-emerald-500"
                           }`}
                         />
                       )}
                     </div>
 
                     <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="truncate text-sm font-semibold text-slate-100">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="truncate text-[13px] font-medium text-slate-100">
                           {u.displayName}
                         </span>
-                        {presenceStatus === "in_call" && (
-                          <span className="inline-flex items-center rounded-full border border-sky-500/30 bg-sky-500/15 px-1.5 py-0.25 text-[10px] font-medium text-sky-300">
-                            В звонке
-                          </span>
-                        )}
-                        {presenceStatus === "online" && (
-                          <span className="inline-flex items-center rounded-full border border-emerald-500/30 bg-emerald-500/15 px-1.5 py-0.25 text-[10px] font-medium text-emerald-300">
-                            В сети
-                          </span>
-                        )}
                         {u.role === "admin" && (
-                          <span className="inline-flex items-center gap-1 rounded-full border border-sky-500/30 bg-sky-500/15 px-2 py-0.5 text-[11px] font-medium text-sky-300">
-                            <ShieldCheck className="h-3 w-3" />
+                          <span className="inline-flex items-center gap-1 rounded bg-white/[0.06] px-1.5 py-0.5 text-[10px] font-medium text-slate-300">
+                            <ShieldCheck className="h-2.5 w-2.5" />
                             Админ
                           </span>
                         )}
                         {isSelf && (
-                          <span className="inline-flex items-center rounded-full bg-white/[0.08] px-2 py-0.5 text-[11px] font-medium text-slate-300">
+                          <span className="inline-flex items-center rounded bg-white/[0.06] px-1.5 py-0.5 text-[10px] font-medium text-slate-400">
                             Вы
                           </span>
                         )}
-                      </div>
-
-                      <p className="mt-0.5 truncate text-xs text-slate-400">
-                        {u.email ?? "Нет email"}
-                      </p>
-
-                      <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-                        {u.tags.length > 0 ? (
-                          u.tags.map((tag) => (
-                            <button
-                              key={tag}
-                              type="button"
-                              data-testid="contact-tag-pill"
-                              onClick={() => onSelectTag(tag)}
-                              className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium transition hover:brightness-115 ${getTagBadgeClass(tag)}`}
-                            >
-                              #{tag}
-                            </button>
-                          ))
-                        ) : (
-                          <span className="text-[11px] text-slate-400">
-                            Нет тегов
+                        {presenceStatus === "in_call" && (
+                          <span className="text-[11px] font-medium text-[var(--lsm-accent)]">
+                            В звонке
                           </span>
+                        )}
+                        {presenceStatus === "online" && (
+                          <span className="text-[11px] text-emerald-400">В сети</span>
+                        )}
+                      </div>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-2">
+                        <span className="truncate text-xs text-slate-400">
+                          {u.email ?? "Нет email"}
+                        </span>
+                        {u.tags.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1">
+                            {u.tags.map((tag) => (
+                              <button
+                                key={tag}
+                                type="button"
+                                data-testid="contact-tag-pill"
+                                onClick={() => onSelectTag(tag)}
+                                className={`inline-flex items-center rounded border px-1.5 py-0.25 text-[10px] font-medium transition hover:border-white/25 ${getTagBadgeClass(tag)}`}
+                              >
+                                #{tag}
+                              </button>
+                            ))}
+                          </div>
                         )}
                       </div>
                     </div>
                   </div>
 
                   {/* Action Buttons */}
-                  <div className="flex shrink-0 items-center gap-1.5">
+                  <div className="flex shrink-0 items-center gap-1">
                     {!isSelf && (
                       <>
                         <button
@@ -492,7 +440,7 @@ export function ContactsPanel({
                           onClick={() => void onStartDm(u.id)}
                           title="Написать"
                           aria-label="Написать"
-                          className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/[0.07] bg-[#242f3d] text-slate-200 transition hover:border-[#3390ec]/50 hover:bg-[#3390ec]/20 hover:text-sky-300 disabled:cursor-not-allowed disabled:opacity-50"
+                          className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 transition hover:bg-white/[0.07] hover:text-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
                         >
                           <MessageSquare className="h-4 w-4" />
                         </button>
@@ -503,7 +451,7 @@ export function ContactsPanel({
                           onClick={() => void onStartCall(u.id)}
                           title="Позвонить"
                           aria-label="Позвонить"
-                          className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/[0.07] bg-[#242f3d] text-slate-200 transition hover:border-emerald-500/50 hover:bg-emerald-500/20 hover:text-emerald-300 disabled:cursor-not-allowed disabled:opacity-50"
+                          className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 transition hover:bg-white/[0.07] hover:text-emerald-400 disabled:cursor-not-allowed disabled:opacity-50"
                         >
                           <Phone className="h-4 w-4" />
                         </button>
@@ -515,7 +463,7 @@ export function ContactsPanel({
                             onClick={() => onSendEmail(u.email!)}
                             title={`Написать письмо (${u.email})`}
                             aria-label="Написать письмо"
-                            className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/[0.07] bg-[#242f3d] text-slate-200 transition hover:border-cyan-500/50 hover:bg-cyan-500/20 hover:text-cyan-300 disabled:cursor-not-allowed disabled:opacity-50"
+                            className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 transition hover:bg-white/[0.07] hover:text-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
                           >
                             <Mail className="h-4 w-4" />
                           </button>
@@ -530,9 +478,9 @@ export function ContactsPanel({
                         onClick={() => openTagEditor(u)}
                         title="Редактировать теги"
                         aria-label="Редактировать теги"
-                        className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/[0.07] bg-[#242f3d] text-slate-300 transition hover:border-violet-400/50 hover:bg-violet-500/20 hover:text-violet-300 disabled:cursor-not-allowed disabled:opacity-50"
+                        className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 transition hover:bg-white/[0.07] hover:text-slate-100 disabled:cursor-not-allowed disabled:opacity-50"
                       >
-                        <Tag className="h-4 w-4" />
+                        <Tag className="h-3.5 w-3.5" />
                       </button>
                     )}
                     {canResetPassword && u.authProvider === "local" && (
@@ -543,9 +491,9 @@ export function ContactsPanel({
                         onClick={() => openResetPasswordModal(u)}
                         title="Сбросить пароль"
                         aria-label="Сбросить пароль"
-                        className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/[0.07] bg-[#242f3d] text-slate-300 transition hover:border-amber-400/50 hover:bg-amber-500/20 hover:text-amber-300 disabled:cursor-not-allowed disabled:opacity-50"
+                        className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 transition hover:bg-white/[0.07] hover:text-amber-400 disabled:cursor-not-allowed disabled:opacity-50"
                       >
-                        <KeyRound className="h-4 w-4" />
+                        <KeyRound className="h-3.5 w-3.5" />
                       </button>
                     )}
                   </div>

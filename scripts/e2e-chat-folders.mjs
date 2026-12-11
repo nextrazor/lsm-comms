@@ -96,6 +96,7 @@ async function main() {
       (await pageAlice.locator('[data-testid="nav-tab-channels"]').count()) === 0,
       "Separate nav-tab-channels should be removed",
     );
+    await pageAlice.getByTestId("open-compose-menu-btn").click();
     assert(
       (await pageAlice.locator('[data-testid="open-new-channel-btn"]').count()) === 1,
       "Channel creation button should be inside unified Chats tab",
@@ -105,7 +106,7 @@ async function main() {
       "Channel catalog button should be inside unified Chats tab",
     );
 
-    // Create DM with Bob
+    // Create DM with Bob (compose menu is already open)
     await pageAlice.getByTestId("open-new-dm-btn").click();
     await pageAlice.waitForSelector('[data-testid="new-dm-modal"]', { timeout: 5_000 });
     await pageAlice
@@ -118,6 +119,7 @@ async function main() {
 
     // Create Group
     const groupTitle = `Проект Альфа (${runTag})`;
+    await pageAlice.getByTestId("open-compose-menu-btn").click();
     await pageAlice.getByTestId("open-new-group-btn").click();
     await pageAlice.waitForSelector('[data-testid="new-group-modal"]', { timeout: 5_000 });
     await pageAlice.getByTestId("conv-title-input").fill(groupTitle);
@@ -132,6 +134,7 @@ async function main() {
 
     // Create Channel #1
     const channelTitle = `Новости (${runTag})`;
+    await pageAlice.getByTestId("open-compose-menu-btn").click();
     await pageAlice.getByTestId("open-new-channel-btn").click();
     await pageAlice.waitForSelector('[data-testid="new-channel-modal"]', { timeout: 5_000 });
     await pageAlice.getByTestId("conv-title-input").fill(channelTitle);
@@ -212,6 +215,7 @@ async function main() {
 
     // Create a second channel — it should auto-appear in "Каналы" folder
     const channel2Title = `Релизы (${runTag})`;
+    await pageAlice.getByTestId("open-compose-menu-btn").click();
     await pageAlice.getByTestId("open-new-channel-btn").click();
     await pageAlice.waitForSelector('[data-testid="new-channel-modal"]', { timeout: 5_000 });
     await pageAlice.getByTestId("conv-title-input").fill(channel2Title);

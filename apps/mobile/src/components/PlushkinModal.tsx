@@ -617,7 +617,7 @@ export function PlushkinModal({
                 {activeAgent
                   ? activeAgent.detail ||
                     (activeAgent.mode === "active_voice"
-                      ? "Активный режим · Wake-word + Heartbeat"
+                      ? "Активный ассистент встречи"
                       : "Постобработка (запись → саммари)")
                   : "Постобработка и активный ассистент"}
               </Text>
@@ -766,7 +766,7 @@ export function PlushkinModal({
                         onPress={() => onInvite("active_voice", effectiveAgentId)}
                       >
                         <Text style={styles.modeBtnTitle}>Активный Плюшкин</Text>
-                        <Text style={styles.modeBtnDesc}>Серверный STT, Heartbeat, Jira</Text>
+                        <Text style={styles.modeBtnDesc}>Голосовые ответы и команды во встрече</Text>
                       </Pressable>
                       <Pressable
                         style={({ pressed }) => [styles.modeBtn, pressed && { opacity: 0.72 }]}
@@ -1085,7 +1085,7 @@ export function PlushkinModal({
                 <View style={styles.heartbeatCard}>
                   <View style={styles.heartbeatHeader}>
                     <Text style={styles.sectionTitle} numberOfLines={1}>
-                      Heartbeat #{latestHeartbeat.tickNumber} •{" "}
+                      Текущая сводка •{" "}
                       {Math.round(latestHeartbeat.confidence * 100)}%
                     </Text>
                     {latestHeartbeat.summary.length > 180 && (
@@ -1160,7 +1160,7 @@ export function PlushkinModal({
                 <View style={styles.emptyBox}>
                   <Text style={styles.mutedText}>
                     Отправьте голосовую или текстовую команду Плюшкину ниже — здесь появятся
-                    живой прогресс, Heartbeat-сводка и журнал действий.
+                    живой прогресс, текущая сводка и журнал действий.
                   </Text>
                 </View>
               )}

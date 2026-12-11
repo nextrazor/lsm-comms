@@ -1,31 +1,31 @@
 const AVATAR_GRADIENTS = [
-  "from-sky-500 to-blue-600",
-  "from-emerald-500 to-teal-600",
-  "from-violet-500 to-purple-600",
-  "from-rose-500 to-pink-600",
-  "from-amber-500 to-orange-600",
-  "from-cyan-500 to-indigo-600",
-  "from-fuchsia-500 to-rose-600",
+  "from-[#335C85] to-[#284B6E]",
+  "from-[#2D6A65] to-[#235450]",
+  "from-[#4C568B] to-[#3B4473]",
+  "from-[#8B524A] to-[#714039]",
+  "from-[#826438] to-[#6B512C]",
+  "from-[#684E79] to-[#533D62]",
+  "from-[#3D6B53] to-[#2E5440]",
 ] as const;
 
 const SENDER_NAME_COLORS = [
   "text-sky-400",
   "text-emerald-400",
-  "text-violet-400",
-  "text-rose-400",
-  "text-amber-400",
-  "text-cyan-400",
-  "text-pink-400",
+  "text-indigo-300",
+  "text-rose-300",
+  "text-amber-300",
+  "text-cyan-300",
+  "text-teal-300",
 ] as const;
 
 const TAG_BADGE_CLASSES = [
-  "border-sky-500/30 bg-sky-500/12 text-sky-300",
-  "border-emerald-500/30 bg-emerald-500/12 text-emerald-300",
-  "border-violet-500/30 bg-violet-500/12 text-violet-300",
-  "border-amber-500/30 bg-amber-500/12 text-amber-300",
-  "border-rose-500/30 bg-rose-500/12 text-rose-300",
-  "border-cyan-500/30 bg-cyan-500/12 text-cyan-300",
-  "border-fuchsia-500/30 bg-fuchsia-500/12 text-fuchsia-300",
+  "border-white/[0.1] bg-white/[0.04] text-slate-300",
+  "border-white/[0.1] bg-white/[0.04] text-slate-300",
+  "border-white/[0.1] bg-white/[0.04] text-slate-300",
+  "border-white/[0.1] bg-white/[0.04] text-slate-300",
+  "border-white/[0.1] bg-white/[0.04] text-slate-300",
+  "border-white/[0.1] bg-white/[0.04] text-slate-300",
+  "border-white/[0.1] bg-white/[0.04] text-slate-300",
 ] as const;
 
 function hashString(seed: string): number {

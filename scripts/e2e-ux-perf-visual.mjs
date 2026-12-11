@@ -623,6 +623,7 @@ async function main() {
     };
 
     // 4. UX Check: Escape closes an open modal (role="dialog")
+    await page.getByTestId("open-compose-menu-btn").click();
     await page.getByTestId("open-new-dm-btn").click();
     const dialogModal = page.locator('[data-testid="new-dm-modal"][role="dialog"]');
     await dialogModal.waitFor({ state: "visible", timeout: 5_000 });
@@ -670,12 +671,17 @@ async function main() {
     await page.screenshot({ path: mobileLightPath });
     results.screenshots.push(mobileLightPath);
 
-    // Toggle back to Dark theme on mobile & capture mobile-dark-chat.png
+    // Toggle back to Dark theme on mobile via profile menu & capture mobile-dark-chat.png
+    await page.getByTestId("mobile-chat-back-btn").click();
+    await page.waitForSelector('[data-testid="mobile-profile-btn"]', { timeout: 5_000 });
+    await page.getByTestId("mobile-profile-btn").click();
     await page.getByTestId("toggle-theme-btn").click();
     await page.waitForFunction(
       () => document.documentElement.dataset.theme === "dark",
       { timeout: 5_000 },
     );
+    await page.locator(convSelector).click();
+    await waitForChatVisualsReady(page);
     await page.mouse.move(0, 0);
     await page.waitForTimeout(300);
     await checkNoOverflow(page, "mobile-dark-chat", results);

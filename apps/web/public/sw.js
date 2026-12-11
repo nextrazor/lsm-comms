@@ -1,8 +1,8 @@
-/* LSM.Comms Service Worker — PWA shell + Web Push (VAPID) */
+/* LSM.Comms Service Worker — PWA shell + Web Push (VAPID) + Auto-Update Cache Busting */
 
-const CACHE_NAME = "lsm-comms-shell-v1";
+const SW_BUILD_ID = "__LSM_SW_BUILD_ID__";
+const CACHE_NAME = `lsm-comms-shell-${SW_BUILD_ID}`;
 const SHELL_ASSETS = [
-  "/",
   "/manifest.webmanifest",
   "/favicon.svg",
   "/icon-192.png",
@@ -20,28 +20,78 @@ self.addEventListener("install", (event) => {
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
-    caches
-      .keys()
-      .then((keys) =>
-        Promise.all(
-          keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)),
-        ),
-      )
-      .then(() => self.clients.claim()),
+    (async () => {
+      const keys = await caches.keys();
+      await Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)));
+      await self.clients.claim();
+      const windowClients = await self.clients.matchAll({
+        type: "window",
+        includeUncontrolled: true,
+      });
+      for (const client of windowClients) {
+        try {
+          client.postMessage({
+            type: "LSM_SW_ACTIVATED",
+            buildId: SW_BUILD_ID,
+          });
+        } catch {
+          // ignore closed clients
+        }
+      }
+    })(),
   );
 });
 
-// Network-first для навигации, не перехватываем /api и /socket.io
+self.addEventListener("message", (event) => {
+  const data = event.data;
+  if (!data || typeof data !== "object") return;
+
+  if (data.type === "SKIP_WAITING") {
+    void self.skipWaiting();
+    return;
+  }
+
+  if (data.type === "CLEAR_ALL_CACHES") {
+    event.waitUntil(
+      (async () => {
+        const keys = await caches.keys();
+        await Promise.all(keys.map((k) => caches.delete(k)));
+        if (event.ports && event.ports[0]) {
+          event.ports[0].postMessage({ ok: true, cleared: keys.length });
+        }
+      })(),
+    );
+  }
+});
+
+// Network-first (no-store) для навигации, не перехватываем /api, /socket.io и /version.json
 self.addEventListener("fetch", (event) => {
   const req = event.request;
   if (req.method !== "GET") return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/socket.io/")) return;
+  if (
+    url.pathname.startsWith("/api/") ||
+    url.pathname.startsWith("/socket.io/") ||
+    url.pathname === "/version.json"
+  ) {
+    return;
+  }
 
   if (req.mode === "navigate") {
     event.respondWith(
-      fetch(req).catch(async () => (await caches.match("/")) || Response.error()),
+      fetch(new Request(req, { cache: "no-store" }))
+        .then((res) => {
+          if (res && res.ok) {
+            const copy = res.clone();
+            void caches
+              .open(CACHE_NAME)
+              .then((cache) => cache.put("/", copy))
+              .catch(() => {});
+          }
+          return res;
+        })
+        .catch(async () => (await caches.match("/")) || Response.error()),
     );
   }
 });

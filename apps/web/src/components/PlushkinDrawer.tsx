@@ -108,22 +108,22 @@ const STATUS_META: Record<
   AgentSessionStatus,
   { label: string; badgeClass: string }
 > = {
-  requested: { label: "Подключается...", badgeClass: "bg-amber-500/20 text-amber-200" },
-  joining: { label: "Входит...", badgeClass: "bg-amber-500/20 text-amber-200" },
-  listening: { label: "Слушает", badgeClass: "bg-emerald-500/20 text-emerald-200" },
-  thinking: { label: "Думает...", badgeClass: "bg-violet-500/25 text-violet-200" },
-  waiting_for_silence: { label: "Ждёт паузу", badgeClass: "bg-sky-500/20 text-sky-200" },
-  speaking: { label: "Говорит", badgeClass: "bg-fuchsia-500/25 text-fuchsia-200" },
-  summarizing: { label: "Саммари...", badgeClass: "bg-indigo-500/25 text-indigo-200" },
-  disconnected: { label: "Отключён", badgeClass: "bg-zinc-600/30 text-zinc-300" },
-  error: { label: "Ошибка", badgeClass: "bg-rose-500/25 text-rose-200" },
+  requested: { label: "Подключается...", badgeClass: "bg-amber-500/15 text-amber-200" },
+  joining: { label: "Входит...", badgeClass: "bg-amber-500/15 text-amber-200" },
+  listening: { label: "Слушает", badgeClass: "bg-emerald-500/15 text-emerald-300" },
+  thinking: { label: "Думает...", badgeClass: "bg-blue-500/15 text-blue-200" },
+  waiting_for_silence: { label: "Ждёт паузу", badgeClass: "bg-white/10 text-zinc-200" },
+  speaking: { label: "Говорит", badgeClass: "bg-blue-500/20 text-blue-200" },
+  summarizing: { label: "Готовит итоги...", badgeClass: "bg-white/10 text-zinc-200" },
+  disconnected: { label: "Не в звонке", badgeClass: "bg-white/[0.06] text-zinc-400" },
+  error: { label: "Ошибка", badgeClass: "bg-rose-500/15 text-rose-200" },
 };
 
 const SOURCE_LABELS: Record<TranscriptUtteranceDTO["source"], string> = {
-  server_stt: "Сервер STT",
-  client_whisper: "Whisper",
-  client_webspeech: "Браузер STT",
-  client_mobile: "Mobile",
+  server_stt: "Распознано",
+  client_whisper: "Распознано",
+  client_webspeech: "Браузер",
+  client_mobile: "Мобильный",
   server_whisper: "Запись",
   manual: "Текст",
 };
@@ -143,6 +143,15 @@ const TALK_BAR_COLORS = [
   "bg-fuchsia-400",
   "bg-cyan-400",
 ] as const;
+
+function formatHumanVoiceName(shortLabel: string | undefined | null): string {
+  if (!shortLabel) return "Стандартный";
+  const cleaned = shortLabel
+    .replace(/^[^·]+·\s*/u, "")
+    .replace(/\s*\([^)]*\)\s*/g, "")
+    .trim();
+  return cleaned || "Стандартный";
+}
 
 function formatDurationShort(seconds: number): string {
   const safe = Math.max(1, Math.round(seconds));
@@ -515,40 +524,39 @@ export function PlushkinDrawer({
   return (
     <aside
       data-testid="plushkin-drawer"
-      className="flex h-full w-full max-w-full sm:w-[376px] sm:shrink-0 min-w-0 flex-col overflow-hidden border-l border-white/10 bg-[#17212b]/98 text-slate-100 backdrop-blur-xl"
+      className="lsm-cinema-dark flex h-full w-full max-w-full sm:w-[368px] sm:shrink-0 min-w-0 flex-col overflow-hidden border-l border-white/[0.08] bg-[#12151C] text-zinc-100"
     >
       {/* Header */}
-      <div className="flex items-center justify-between gap-2 border-b border-white/10 px-4 py-3 shrink-0 min-w-0">
+      <div className="flex items-center justify-between gap-2 border-b border-white/[0.08] px-4 py-3 shrink-0 min-w-0">
         <div className="flex items-center gap-2.5 min-w-0 flex-1">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-violet-500/30 to-fuchsia-500/30 border border-violet-400/30">
-            <Bot className="h-5 w-5 text-violet-200" />
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/[0.1] bg-white/[0.05]">
+            <Bot className="h-4 w-4 text-zinc-200" />
           </div>
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2 min-w-0">
-              <span className="truncate text-sm font-semibold">
-                {activeAgent?.displayName || "Плюшкин (ИИ-агент)"}
+              <span className="truncate text-sm font-semibold text-white">
+                {activeAgent?.displayName || "Плюшкин"}
               </span>
               <span
                 data-testid="plushkin-status-badge"
-                className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${statusInfo.badgeClass}`}
+                className={`shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-medium ${statusInfo.badgeClass}`}
               >
                 {statusInfo.label}
               </span>
             </div>
             <p className="truncate text-[11px] text-zinc-400">
-              {activeAgent?.detail ||
-                (activeAgent
-                  ? activeAgent.mode === "active_voice"
-                    ? "Активный режим · Wake-word + Heartbeat"
-                    : "Режим постобработки (запись → саммари)"
-                  : "Постобработка записей и активный ассистент")}
+              {activeAgent
+                ? activeAgent.mode === "active_voice"
+                  ? "Активный ассистент встречи"
+                  : "Тихий протокол встречи"
+                : "Ассистент и протокол встречи"}
             </p>
           </div>
         </div>
         <button
           type="button"
           onClick={onClose}
-          className="shrink-0 rounded-lg p-1.5 text-zinc-400 hover:bg-white/10 hover:text-white cursor-pointer"
+          className="shrink-0 rounded-lg p-1.5 text-zinc-400 hover:bg-white/[0.08] hover:text-white cursor-pointer"
           aria-label="Закрыть панель Плюшкина"
         >
           <X className="h-4 w-4" />
@@ -556,11 +564,11 @@ export function PlushkinDrawer({
       </div>
 
       {/* 3-Tab Switcher */}
-      <div className="border-b border-white/10 px-4 py-2 bg-white/[0.02] shrink-0 min-w-0">
+      <div className="border-b border-white/[0.08] px-4 py-2 shrink-0 min-w-0">
         <div
           role="tablist"
           aria-label="Разделы Плюшкина"
-          className="flex items-center gap-1 rounded-xl border border-white/10 bg-black/30 p-1 min-w-0"
+          className="flex items-center gap-1 rounded-lg bg-white/[0.04] p-0.5 min-w-0"
         >
           <button
             type="button"
@@ -568,9 +576,9 @@ export function PlushkinDrawer({
             aria-selected={activeTab === "overview"}
             data-testid="plushkin-tab-overview"
             onClick={() => handleSelectTab("overview")}
-            className={`shrink-0 rounded-lg px-2.5 py-1.5 text-[11px] font-medium transition cursor-pointer ${
+            className={`shrink-0 rounded-md px-2.5 py-1.5 text-[11px] font-medium transition cursor-pointer ${
               activeTab === "overview"
-                ? "bg-violet-500/30 text-white shadow-sm"
+                ? "bg-white/[0.12] text-white"
                 : "text-zinc-400 hover:text-zinc-200"
             }`}
           >
@@ -582,15 +590,15 @@ export function PlushkinDrawer({
             aria-selected={activeTab === "insights"}
             data-testid="plushkin-tab-insights"
             onClick={() => handleSelectTab("insights")}
-            className={`flex flex-1 min-w-0 items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[11px] font-medium transition cursor-pointer ${
+            className={`flex flex-1 min-w-0 items-center justify-center gap-1 rounded-md px-2 py-1.5 text-[11px] font-medium transition cursor-pointer ${
               activeTab === "insights"
-                ? "bg-violet-500/30 text-white shadow-sm"
+                ? "bg-white/[0.12] text-white"
                 : "text-zinc-400 hover:text-zinc-200"
             }`}
           >
             <span className="truncate">Задачи и решения</span>
             {openActionItemsCount > 0 && (
-              <span className="shrink-0 rounded-full bg-violet-400/30 px-1.5 py-0.2 text-[9px] font-semibold text-violet-100">
+              <span className="shrink-0 rounded bg-white/15 px-1.5 py-0.2 text-[10px] font-semibold text-white tabular-nums">
                 {openActionItemsCount}
               </span>
             )}
@@ -601,15 +609,15 @@ export function PlushkinDrawer({
             aria-selected={activeTab === "transcript"}
             data-testid="plushkin-tab-transcript"
             onClick={() => handleSelectTab("transcript")}
-            className={`shrink-0 inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-medium transition cursor-pointer ${
+            className={`shrink-0 inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 text-[11px] font-medium transition cursor-pointer ${
               activeTab === "transcript"
-                ? "bg-violet-500/30 text-white shadow-sm"
+                ? "bg-white/[0.12] text-white"
                 : "text-zinc-400 hover:text-zinc-200"
             }`}
           >
             <span>Транскрипт</span>
             {segments.length > 0 && (
-              <span className="text-[9px] text-zinc-300/80 tabular-nums">
+              <span className="text-[10px] text-zinc-400 tabular-nums">
                 {segments.length}
               </span>
             )}
@@ -618,67 +626,57 @@ export function PlushkinDrawer({
       </div>
 
       {/* Scrollable Body */}
-      <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3 min-w-0">
+      <div className="lsm-scroll flex flex-1 flex-col overflow-y-auto px-4 py-3.5 space-y-4 min-w-0">
         {activeTab === "overview" && (
           <>
             {/* Mode & Controls */}
-            <div className="space-y-2.5 min-w-0">
+            <div className="space-y-3 min-w-0">
               {isHost && !activeAgent && (
-                <div className="space-y-2 min-w-0">
+                <div className="space-y-2.5 min-w-0">
                   {agents.length > 1 && (
                     <select
                       data-testid="plushkin-agent-select"
                       value={effectiveAgentId}
                       onChange={(e) => setSelectedAgentId(e.target.value)}
-                      className="h-8 w-full min-w-0 rounded-lg border border-white/10 bg-[#242f3d] px-2.5 text-xs text-slate-100"
+                      className="h-8 w-full min-w-0 rounded-lg border border-white/[0.09] bg-[#1A1E28] px-2.5 text-xs text-zinc-100"
                     >
                       {agents.map((a) => (
                         <option key={a.id} value={a.id}>
-                          {a.displayName} ({a.slug})
+                          {a.displayName}
                         </option>
                       ))}
                     </select>
                   )}
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="space-y-1.5">
                     <button
                       type="button"
                       data-testid="invite-plushkin-active-btn"
                       disabled={agentBusy || !effectiveAgentId}
                       onClick={() => onInviteAgent("active_voice", effectiveAgentId)}
-                      className="flex flex-col items-start rounded-xl border border-violet-400/35 bg-violet-500/20 px-3 py-2 text-left hover:bg-violet-500/30 disabled:opacity-50 transition cursor-pointer min-w-0"
+                      className="flex h-9 w-full items-center justify-center gap-2 rounded-lg bg-blue-600 px-3 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-50 transition cursor-pointer"
                     >
-                      <span className="flex items-center gap-1.5 text-xs font-semibold text-violet-100">
-                        <Sparkles className="h-3.5 w-3.5 shrink-0" />
-                        <span className="truncate">Активный</span>
-                      </span>
-                      <span className="mt-0.5 text-[10px] leading-snug text-violet-200/80">
-                        Голос, «Плюшкин», Heartbeat, Jira
-                      </span>
+                      <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                      <span>Подключить к встрече (Активный)</span>
                     </button>
                     <button
                       type="button"
                       data-testid="invite-plushkin-post-btn"
                       disabled={agentBusy || !effectiveAgentId}
                       onClick={() => onInviteAgent("passive_notetaker", effectiveAgentId)}
-                      className="flex flex-col items-start rounded-xl border border-white/15 bg-white/[0.05] px-3 py-2 text-left hover:bg-white/[0.1] disabled:opacity-50 transition cursor-pointer min-w-0"
+                      className="flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 text-xs font-medium text-zinc-300 hover:bg-white/[0.08] hover:text-white disabled:opacity-50 transition cursor-pointer"
                     >
-                      <span className="flex items-center gap-1.5 text-xs font-semibold text-zinc-100">
-                        <Activity className="h-3.5 w-3.5 shrink-0 text-sky-300" />
-                        <span className="truncate">Постобработка</span>
-                      </span>
-                      <span className="mt-0.5 text-[10px] leading-snug text-zinc-400">
-                        Тихо · Запись → STT → Саммари
-                      </span>
+                      <Activity className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+                      <span>Только тихий протокол и итоги</span>
                     </button>
                   </div>
                 </div>
               )}
 
               {activeAgent && (
-                <div className="space-y-2 min-w-0">
+                <div className="space-y-2.5 min-w-0">
                   <div className="flex flex-wrap items-center justify-between gap-1.5 min-w-0">
                     {isHost ? (
-                      <div className="inline-flex rounded-lg border border-white/10 bg-black/30 p-0.5 text-[11px] min-w-0">
+                      <div className="inline-flex rounded-lg bg-white/[0.05] p-0.5 text-[11px] min-w-0">
                         <button
                           type="button"
                           data-testid="switch-mode-active-btn"
@@ -686,7 +684,7 @@ export function PlushkinDrawer({
                           onClick={() => onSwitchMode("active_voice")}
                           className={`rounded-md px-2.5 py-1 transition cursor-pointer ${
                             activeAgent.mode === "active_voice"
-                              ? "bg-violet-500/35 text-violet-100 font-medium"
+                              ? "bg-white/[0.12] text-white font-medium"
                               : "text-zinc-400 hover:text-zinc-200"
                           }`}
                         >
@@ -699,16 +697,16 @@ export function PlushkinDrawer({
                           onClick={() => onSwitchMode("passive_notetaker")}
                           className={`rounded-md px-2.5 py-1 transition cursor-pointer ${
                             activeAgent.mode === "passive_notetaker"
-                              ? "bg-sky-500/30 text-sky-100 font-medium"
+                              ? "bg-white/[0.12] text-white font-medium"
                               : "text-zinc-400 hover:text-zinc-200"
                           }`}
                         >
-                          Постобработка
+                          Тихий протокол
                         </button>
                       </div>
                     ) : (
                       <span className="text-[11px] text-zinc-400">
-                        {activeAgent.mode === "active_voice" ? "Активный режим" : "Постобработка"}
+                        {activeAgent.mode === "active_voice" ? "Активный ассистент" : "Тихий протокол"}
                       </span>
                     )}
 
@@ -718,7 +716,7 @@ export function PlushkinDrawer({
                         data-testid="disconnect-plushkin-btn"
                         disabled={agentBusy}
                         onClick={onDisconnectAgent}
-                        className="shrink-0 rounded-lg border border-rose-400/25 bg-rose-500/15 px-2.5 py-1 text-[11px] text-rose-200 hover:bg-rose-500/25 cursor-pointer"
+                        className="shrink-0 rounded-lg border border-rose-500/25 bg-rose-500/10 px-2.5 py-1 text-[11px] font-medium text-rose-300 hover:bg-rose-500/20 cursor-pointer"
                       >
                         Отключить
                       </button>
@@ -732,8 +730,8 @@ export function PlushkinDrawer({
                       title={agentVoiceMuted ? "Включить голос Плюшкина" : "Выключить голос Плюшкина"}
                       className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] transition cursor-pointer ${
                         agentVoiceMuted
-                          ? "border-rose-400/30 bg-rose-500/15 text-rose-200"
-                          : "border-white/10 bg-white/[0.05] text-zinc-200 hover:bg-white/10"
+                          ? "border-rose-500/25 bg-rose-500/10 text-rose-300"
+                          : "border-white/[0.08] bg-white/[0.04] text-zinc-200 hover:bg-white/[0.08]"
                       }`}
                     >
                       {agentVoiceMuted ? (
@@ -749,7 +747,7 @@ export function PlushkinDrawer({
                         type="button"
                         data-testid="stop-plushkin-speech-btn"
                         onClick={onStopSpeech}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400/40 bg-amber-500/20 px-2.5 py-1 text-[11px] text-amber-100 hover:bg-amber-500/30 cursor-pointer"
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/15 px-2.5 py-1 text-[11px] text-amber-200 hover:bg-amber-500/25 cursor-pointer"
                       >
                         <Square className="h-3 w-3 fill-current" />
                         <span>Прервать речь</span>
@@ -759,14 +757,14 @@ export function PlushkinDrawer({
                 </div>
               )}
 
-              {/* Unified compact Speech & Voice controls */}
-              <div className="rounded-xl border border-white/10 bg-black/25 divide-y divide-white/[0.07] min-w-0">
+              {/* Clean flat Speech & Voice controls */}
+              <div className="border-y border-white/[0.08] py-3 space-y-2.5 min-w-0">
                 {/* Per-user VAD / STT selector */}
-                <div className="px-3 py-2 space-y-1.5 min-w-0">
-                  <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] items-center gap-2">
-                    <span className="inline-flex items-center gap-1.5 min-w-0 text-[11px] font-medium text-zinc-300">
+                <div className="space-y-1.5 min-w-0">
+                  <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] items-center gap-2">
+                    <span className="inline-flex items-center gap-1.5 min-w-0 text-xs text-zinc-300">
                       {sttStatus.state === "listening" ? (
-                        <Mic className="h-3.5 w-3.5 shrink-0 text-emerald-400 animate-pulse" />
+                        <Mic className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
                       ) : (
                         <MicOff className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
                       )}
@@ -776,97 +774,85 @@ export function PlushkinDrawer({
                       data-testid="client-stt-mode-select"
                       value={sttMode === "whisper_local" ? "server_vad" : sttMode}
                       onChange={(e) => onChangeSttMode(e.target.value as ClientSttMode)}
-                      className="h-7 w-full min-w-0 rounded-md border border-white/10 bg-[#242f3d] px-2 text-[11px] text-slate-100 focus:border-violet-400/50 focus:outline-none"
+                      className="h-7 w-full min-w-0 rounded-md border border-white/[0.09] bg-[#1A1E28] px-2 text-[11px] text-zinc-100 focus:border-blue-500/60 focus:outline-none"
                     >
-                      <option value="auto">Авто (Серверный STT)</option>
-                      <option value="server_vad">Серверный STT (VAD)</option>
-                      <option value="web_speech">Браузерный STT</option>
+                      <option value="auto">Авто</option>
+                      <option value="server_vad">Серверное</option>
+                      <option value="web_speech">Браузер</option>
                       <option value="off">Выкл</option>
                     </select>
                   </div>
-                  {sttStatus.detail && (
-                    <p className="truncate text-[10px] text-zinc-400" title={sttStatus.detail}>
-                      {sttStatus.detail}
-                    </p>
-                  )}
                   {interimCaption && (
                     <div
-                      className={`rounded-lg px-2 py-1 text-[11px] break-words [overflow-wrap:anywhere] ${
+                      className={`rounded-lg px-2.5 py-1.5 text-[11px] break-words [overflow-wrap:anywhere] ${
                         interimWakeDetected
-                          ? "bg-violet-500/25 text-violet-100 border border-violet-400/40"
+                          ? "bg-blue-500/15 text-blue-100 border border-blue-400/30"
                           : "bg-white/[0.04] text-zinc-300"
                       }`}
                     >
                       {interimWakeDetected && (
-                        <span className="mr-1.5 font-semibold text-violet-200">[Плюшкин!]</span>
+                        <span className="mr-1.5 font-semibold text-blue-300">[Плюшкин]</span>
                       )}
                       {interimCaption}
                     </div>
                   )}
                 </div>
 
-                {/* Plushkin TTS voice indicator / live selector for admins */}
-                <div className="px-3 py-2 space-y-1 min-w-0">
-                  <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] items-center gap-2">
-                    <span className="inline-flex items-center gap-1.5 min-w-0 text-[11px] font-medium text-zinc-300">
-                      <Volume2 className="h-3.5 w-3.5 shrink-0 text-violet-300" />
-                      <span className="truncate">Голос бота</span>
+                {/* Plushkin TTS voice indicator / live selector */}
+                <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] items-center gap-2 min-w-0">
+                  <span className="inline-flex items-center gap-1.5 min-w-0 text-xs text-zinc-300">
+                    <Volume2 className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+                    <span className="truncate">Голос</span>
+                  </span>
+                  {canChangeVoice && onChangeVoice ? (
+                    <select
+                      data-testid="plushkin-drawer-voice-select"
+                      aria-label="Выбор голоса Плюшкина"
+                      disabled={voiceChanging}
+                      value={activeVoicePreset?.id ?? ""}
+                      onChange={(e) => {
+                        const preset = findTtsVoicePreset(e.target.value);
+                        if (preset) {
+                          void onChangeVoice(preset.engine, preset.id);
+                        }
+                      }}
+                      className="h-7 w-full min-w-0 rounded-md border border-white/[0.09] bg-[#1A1E28] px-2 text-[11px] text-zinc-100 disabled:opacity-50 focus:border-blue-500/60 focus:outline-none"
+                    >
+                      {!activeVoicePreset && ttsVoice && (
+                        <option value="">{ttsVoice}</option>
+                      )}
+                      <optgroup label="Студийный HD">
+                        {TTS_VOICE_CATALOG.filter((v) => v.engine === "teratts_v2").map((v) => (
+                          <option key={v.id} value={v.id}>
+                            {formatHumanVoiceName(v.shortLabel)}
+                          </option>
+                        ))}
+                      </optgroup>
+                      <optgroup label="Быстрый нейронный">
+                        {TTS_VOICE_CATALOG.filter((v) => v.engine === "silero_v5").map((v) => (
+                          <option key={v.id} value={v.id}>
+                            {formatHumanVoiceName(v.shortLabel)}
+                          </option>
+                        ))}
+                      </optgroup>
+                      <optgroup label="Дополнительные">
+                        {TTS_VOICE_CATALOG.filter(
+                          (v) => v.engine === "piper" || v.engine === "edge_neural",
+                        ).map((v) => (
+                          <option key={v.id} value={v.id}>
+                            {formatHumanVoiceName(v.shortLabel)}
+                          </option>
+                        ))}
+                      </optgroup>
+                    </select>
+                  ) : (
+                    <span
+                      data-testid="plushkin-drawer-voice-badge"
+                      className="truncate text-right text-xs text-zinc-300"
+                    >
+                      {formatHumanVoiceName(activeVoicePreset?.shortLabel)}
                     </span>
-                    {canChangeVoice && onChangeVoice ? (
-                      <select
-                        data-testid="plushkin-drawer-voice-select"
-                        aria-label="Выбор голоса Плюшкина"
-                        disabled={voiceChanging}
-                        value={activeVoicePreset?.id ?? ""}
-                        onChange={(e) => {
-                          const preset = findTtsVoicePreset(e.target.value);
-                          if (preset) {
-                            void onChangeVoice(preset.engine, preset.id);
-                          }
-                        }}
-                        className="h-7 w-full min-w-0 rounded-md border border-white/10 bg-[#242f3d] px-2 text-[11px] text-slate-100 disabled:opacity-50 focus:border-violet-400/50 focus:outline-none"
-                      >
-                        {!activeVoicePreset && ttsVoice && (
-                          <option value="">{ttsVoice}</option>
-                        )}
-                        <optgroup label="TeraTTSv2 (44.1 кГц · Open RAIL-M)">
-                          {TTS_VOICE_CATALOG.filter((v) => v.engine === "teratts_v2").map((v) => (
-                            <option key={v.id} value={v.id}>
-                              {v.shortLabel}
-                            </option>
-                          ))}
-                        </optgroup>
-                        <optgroup label="Silero TTS v5 (48 кГц · ~100 мс)">
-                          {TTS_VOICE_CATALOG.filter((v) => v.engine === "silero_v5").map((v) => (
-                            <option key={v.id} value={v.id}>
-                              {v.shortLabel}
-                            </option>
-                          ))}
-                        </optgroup>
-                        <optgroup label="Piper / Edge">
-                          {TTS_VOICE_CATALOG.filter(
-                            (v) => v.engine === "piper" || v.engine === "edge_neural",
-                          ).map((v) => (
-                            <option key={v.id} value={v.id}>
-                              {v.shortLabel}
-                            </option>
-                          ))}
-                        </optgroup>
-                      </select>
-                    ) : (
-                      <span
-                        data-testid="plushkin-drawer-voice-badge"
-                        className="truncate text-right text-[11px] text-zinc-300"
-                      >
-                        {activeVoicePreset?.shortLabel || ttsVoice || ttsEngine || "Авто"}
-                      </span>
-                    )}
-                  </div>
-                  <p className="h-3.5 truncate text-[10px] text-zinc-400">
-                    {activeVoicePreset
-                      ? `${Math.round(activeVoicePreset.sampleRateHz / 100) / 10} кГц · ${activeVoicePreset.licenseNote}`
-                      : ttsVoice || "Голос по умолчанию"}
-                  </p>
+                  )}
                 </div>
               </div>
             </div>
@@ -875,20 +861,20 @@ export function PlushkinDrawer({
             {toolProgress && (
               <div
                 data-testid="plushkin-tool-progress"
-                className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-xs min-w-0 ${
+                className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-xs min-w-0 ${
                   toolProgress.status === "error"
-                    ? "border-rose-400/35 bg-rose-500/15 text-rose-100"
+                    ? "border-rose-400/30 bg-rose-500/10 text-rose-200"
                     : toolProgress.status === "done"
-                      ? "border-emerald-400/35 bg-emerald-500/15 text-emerald-100"
-                      : "border-sky-400/35 bg-sky-500/15 text-sky-100"
+                      ? "border-emerald-400/30 bg-emerald-500/10 text-emerald-200"
+                      : "border-white/[0.1] bg-white/[0.05] text-zinc-200"
                 }`}
               >
                 {toolProgress.status === "running" ? (
-                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-sky-300" />
+                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-blue-400" />
                 ) : toolProgress.status === "done" ? (
-                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-300" />
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
                 ) : (
-                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-300" />
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-400" />
                 )}
                 <span className="shrink-0 rounded bg-white/10 px-1.5 py-0.5 text-[9px] font-semibold uppercase">
                   {toolProgress.provider}
@@ -908,20 +894,20 @@ export function PlushkinDrawer({
                   disabled={!canManageInsights || catchUpLoading || !authToken}
                   title={!canManageInsights ? "Доступно только сотрудникам" : undefined}
                   onClick={() => void handleCatchUp()}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-indigo-400/35 bg-indigo-500/20 px-3 text-xs font-medium text-indigo-100 hover:bg-indigo-500/30 disabled:opacity-50 transition cursor-pointer min-w-0"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.05] px-3 text-xs font-medium text-zinc-100 hover:bg-white/[0.1] disabled:opacity-50 transition cursor-pointer min-w-0"
                 >
                   {catchUpLoading ? (
                     <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
                   ) : (
-                    <History className="h-3.5 w-3.5 shrink-0" />
+                    <History className="h-3.5 w-3.5 shrink-0 text-zinc-300" />
                   )}
                   <span className="truncate">
                     {catchUpLoading ? "Готовлю сводку..." : "Что я пропустил?"}
                   </span>
                 </button>
-                <span className="inline-flex items-center gap-1 shrink-0 text-[10px] text-zinc-400">
+                <span className="inline-flex items-center gap-1 shrink-0 text-[11px] text-zinc-500">
                   <Lock className="h-3 w-3" />
-                  Приватно
+                  Только для вас
                 </span>
               </div>
 
@@ -1016,7 +1002,7 @@ export function PlushkinDrawer({
                 <div className="flex items-center justify-between gap-2 text-[11px]">
                   <span className="inline-flex items-center gap-1.5 font-semibold text-violet-200 min-w-0">
                     <Activity className="h-3.5 w-3.5 shrink-0" />
-                    <span className="truncate">Heartbeat #{latestHeartbeat.tickNumber}</span>
+                    <span className="truncate">Текущая сводка</span>
                   </span>
                   <span className="shrink-0 rounded-full bg-white/10 px-2 py-0.5 text-[10px] text-zinc-200">
                     {latestHeartbeat.decision === "silent"
@@ -1107,14 +1093,14 @@ export function PlushkinDrawer({
             )}
 
             {/* Latest Per-Speaker Transcript Preview */}
-            <div className="space-y-1.5 min-w-0">
+            <div className="flex flex-1 flex-col space-y-2 min-w-0">
               <div className="flex items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
                 <span className="truncate">Транскрипт ({segments.length})</span>
                 {segments.length > 0 ? (
                   <button
                     type="button"
                     onClick={() => handleSelectTab("transcript")}
-                    className="shrink-0 text-[10px] font-medium normal-case text-violet-300 hover:text-violet-200 cursor-pointer"
+                    className="shrink-0 text-[10px] font-medium normal-case text-blue-400 hover:text-blue-300 cursor-pointer"
                   >
                     Весь и экспорт →
                   </button>
@@ -1126,9 +1112,9 @@ export function PlushkinDrawer({
               </div>
 
               {segments.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-white/10 p-4 text-center text-xs text-zinc-400">
-                  Реплики участников появятся здесь автоматически при распознавании речи или
-                  отправке команды ниже.
+                <div className="flex flex-1 flex-col items-center justify-center rounded-lg bg-white/[0.02] px-5 py-10 text-center text-xs leading-relaxed text-zinc-500">
+                  Реплики участников появятся здесь автоматически, как только начнётся обсуждение
+                  или вы отправите команду ниже.
                 </div>
               ) : (
                 <div data-testid="plushkin-transcript-list" className="space-y-1.5 min-w-0">
@@ -1197,11 +1183,11 @@ export function PlushkinDrawer({
             )}
 
             {!hasAnyInsights ? (
-              <div className="rounded-xl border border-dashed border-white/10 p-5 text-center space-y-2 text-xs text-zinc-400">
-                <Sparkles className="h-5 w-5 mx-auto text-violet-300/70" />
+              <div className="flex flex-1 flex-col items-center justify-center rounded-lg bg-white/[0.02] px-5 py-10 text-center space-y-2 text-xs text-zinc-400">
+                <Sparkles className="h-5 w-5 mx-auto text-zinc-400" />
                 <p className="leading-relaxed">
-                  Здесь появятся принятые решения, список задач (Action Items) с созданием в Jira
-                  в 1 клик и открытые вопросы, когда Плюшкин проанализирует встречу.
+                  Здесь появятся принятые решения, список задач и открытые вопросы после анализа
+                  встречи.
                 </p>
               </div>
             ) : (
@@ -1514,7 +1500,7 @@ export function PlushkinDrawer({
       {/* Direct utterance / command composer (always pinned for instant commands) */}
       <form
         onSubmit={(e) => void handleSubmit(e, true)}
-        className="border-t border-white/10 p-3 bg-[#131c26]/80 shrink-0"
+        className="border-t border-white/[0.08] p-3 bg-[#0F1218] shrink-0"
       >
         <div className="flex items-center gap-2 min-w-0">
           <input
@@ -1522,14 +1508,14 @@ export function PlushkinDrawer({
             data-testid="plushkin-command-input"
             value={commandInput}
             onChange={(e) => setCommandInput(e.target.value)}
-            placeholder="Плюшкин, поставь запись / замьють / создай задачу..."
-            className="h-9 flex-1 min-w-0 rounded-xl border border-white/10 bg-[#242f3d] px-3 text-xs text-slate-100 placeholder:text-slate-400 focus:border-violet-400/50 focus:outline-none"
+            placeholder="Спросите Плюшкина или дайте команду..."
+            className="h-9 flex-1 min-w-0 rounded-lg border border-white/[0.09] bg-[#1A1E28] px-3 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-blue-500/60 focus:outline-none"
           />
           <button
             type="submit"
             data-testid="plushkin-command-send"
             disabled={sending || !commandInput.trim()}
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-violet-600 text-white hover:bg-violet-500 disabled:opacity-40 cursor-pointer"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-40 cursor-pointer transition"
             title="Отправить Плюшкину"
           >
             <Send className="h-4 w-4" />

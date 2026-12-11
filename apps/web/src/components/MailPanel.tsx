@@ -994,24 +994,25 @@ export function MailPanel({
         data-testid="mail-panel-unconnected"
         className="flex flex-1 items-center justify-center p-6"
       >
-        <div className="max-w-md rounded-2xl border border-white/[0.06] bg-[#17212b] p-8 text-center space-y-4">
-          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-cyan-500/30 bg-cyan-500/15 text-cyan-400">
-            <Server className="h-7 w-7" />
+        <div className="max-w-sm rounded-xl border border-white/[0.08] bg-[var(--lsm-surface)] p-7 text-center space-y-4">
+          <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-xl border border-white/[0.08] bg-[var(--lsm-surface-elevated)] text-slate-300">
+            <Mail className="h-5 w-5" />
           </div>
           <div className="space-y-1.5">
-            <h2 className="text-base font-semibold text-white">Корпоративная почта Exchange</h2>
+            <h2 className="text-[15px] font-semibold text-white">Корпоративная почта</h2>
             <p className="text-xs leading-relaxed text-slate-400">
-              Подключите ваш аккаунт On-Premise Exchange (EWS), чтобы синхронизировать папки и
-              переписки, просматривать HTML-письма, отвечать коллегам и назначать ВКС-встречи.
+              Подключите учётную запись Exchange, чтобы читать и отправлять письма, работать с
+              папками и назначать встречи прямо из LSM.Comms.
             </p>
           </div>
           <button
             type="button"
+            data-testid="mail-connect-exchange-btn"
             onClick={onOpenExchangeSettings}
-            className="inline-flex items-center gap-2 rounded-xl bg-[#3390ec] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#2b82da] transition"
+            className="inline-flex h-9 items-center gap-2 rounded-lg bg-[var(--lsm-accent)] px-4 text-xs font-medium text-white hover:bg-[var(--lsm-accent-hover)] transition"
           >
-            <Server className="h-4 w-4" />
-            Настроить Exchange (EWS)
+            <Server className="h-3.5 w-3.5" />
+            Подключить Exchange
           </button>
         </div>
       </div>

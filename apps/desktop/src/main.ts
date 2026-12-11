@@ -90,7 +90,7 @@ function getActiveTheme(): DesktopTheme {
 }
 
 function getThemeBackgroundColor(theme: DesktopTheme = getActiveTheme()): string {
-  return theme === "light" ? "#f1f5f9" : "#0e1621";
+  return theme === "light" ? "#f5f6f8" : "#0b0d11";
 }
 
 /**
@@ -982,6 +982,26 @@ function registerIpcHandlers(): void {
   ipcMain.handle("desktop:check-updates", async () => {
     if (!updater) return null;
     return updater.checkForUpdates({ silent: false });
+  });
+
+  ipcMain.handle("desktop:clear-cache-and-reload", async (event) => {
+    try {
+      await session.defaultSession.clearCache();
+    } catch {
+      // ignore HTTP cache clear errors
+    }
+    try {
+      await session.defaultSession.clearStorageData({ storages: ["cachestorage"] });
+    } catch {
+      // ignore CacheStorage clear errors
+    }
+    const sender = event.sender;
+    if (!sender.isDestroyed()) {
+      sender.reloadIgnoringCache();
+    } else if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.reloadIgnoringCache();
+    }
+    return { ok: true };
   });
 
   ipcMain.handle("desktop:updater-get-state", () => {

@@ -2,6 +2,7 @@ import { StrictMode, Suspense, lazy } from "react";
 import { createRoot } from "react-dom/client";
 import "./index.css";
 import { App } from "./App";
+import { WebAutoUpdateBanner } from "./components/WebAutoUpdateBanner";
 
 const EgressRecorderPage = lazy(() => import("./components/EgressRecorderPage"));
 const isEgressRecorderRoute = window.location.pathname.startsWith("/egress-recorder");
@@ -19,7 +20,10 @@ createRoot(document.getElementById("root")!).render(
         <EgressRecorderPage />
       </Suspense>
     ) : (
-      <App />
+      <>
+        <App />
+        <WebAutoUpdateBanner />
+      </>
     )}
   </StrictMode>,
 );

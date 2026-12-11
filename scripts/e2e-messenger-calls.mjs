@@ -140,6 +140,7 @@ async function main() {
     // -----------------------------------------------------------------------
     // Scenario 1: Internal 1-on-1 DM + Text + Sticker + GIF + In-Chat Search
     // -----------------------------------------------------------------------
+    await pageAlice.getByTestId("open-compose-menu-btn").click();
     await pageAlice.getByTestId("open-new-dm-btn").click();
     await pageAlice.waitForSelector('[data-testid="new-dm-modal"]', { timeout: 5_000 });
     await pageAlice.locator('[data-testid^="dm-user-"]', { hasText: bobEmail }).first().click();
@@ -205,6 +206,7 @@ async function main() {
     // -----------------------------------------------------------------------
     // Scenario 2: External 1-on-1 Invite & Strict Guest Isolation
     // -----------------------------------------------------------------------
+    await pageAlice.getByTestId("open-compose-menu-btn").click();
     await pageAlice.getByTestId("open-external-invite-btn").click();
     await pageAlice.waitForSelector('[data-testid="external-invite-modal"]', { timeout: 5_000 });
     await pageAlice.getByTestId("create-external-invite-btn").click();
@@ -259,6 +261,7 @@ async function main() {
     // Scenario 3: Group Chat + @Mention Autocomplete + Members Modal
     // -----------------------------------------------------------------------
     const groupTitle = `Команда (${runTag})`;
+    await pageAlice.getByTestId("open-compose-menu-btn").click();
     await pageAlice.getByTestId("open-new-group-btn").click();
     await pageAlice.waitForSelector('[data-testid="new-group-modal"]', { timeout: 5_000 });
     await pageAlice.getByTestId("conv-title-input").fill(groupTitle);
@@ -293,6 +296,7 @@ async function main() {
     // Scenario 4: Broadcast Public Channel (Read-Only Subscribers + Reactions)
     // -----------------------------------------------------------------------
     const channelTitle = `Анонсы (${runTag})`;
+    await pageAlice.getByTestId("open-compose-menu-btn").click();
     await pageAlice.getByTestId("open-new-channel-btn").click();
     await pageAlice.waitForSelector('[data-testid="new-channel-modal"]', { timeout: 5_000 });
     await pageAlice.getByTestId("conv-title-input").fill(channelTitle);
@@ -309,6 +313,7 @@ async function main() {
       timeout: 8_000,
     });
 
+    await pageBob.getByTestId("open-compose-menu-btn").click();
     await pageBob.getByTestId("open-discover-channels-btn").click();
     await pageBob.waitForSelector('[data-testid="discover-channels-modal"]', { timeout: 5_000 });
     const discoverRow = pageBob

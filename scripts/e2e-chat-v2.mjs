@@ -232,6 +232,7 @@ async function main() {
 
     // 1a. Create Group Chat with Bob
     const groupTitle = `Группа E2E ${runTag.slice(-5)}`;
+    await pageA.getByTestId("open-compose-menu-btn").click();
     await pageA.getByTestId("open-new-group-btn").click();
     const groupModal = pageA.getByTestId("new-group-modal");
     await groupModal.waitFor({ state: "visible", timeout: 8_000 });
@@ -267,6 +268,7 @@ async function main() {
       .waitFor({ state: "visible", timeout: 10_000 });
 
     // 1b. Create 1-on-1 DM between Alice and Bob (Bob stays in Group Chat!)
+    await pageA.getByTestId("open-compose-menu-btn").click();
     await pageA.getByTestId("open-new-dm-btn").click();
     const dmModal = pageA.getByTestId("new-dm-modal");
     await dmModal.waitFor({ state: "visible", timeout: 8_000 });

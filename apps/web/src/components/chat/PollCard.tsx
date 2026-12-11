@@ -36,31 +36,23 @@ export const PollCard = memo(function PollCard({
   return (
     <div
       data-testid="poll-card"
-      className="min-w-[230px] max-w-[340px] space-y-2.5 py-0.5"
+      className="min-w-[230px] max-w-[360px] space-y-2.5 py-0.5"
     >
       <div className="space-y-1">
         <div className="flex items-start gap-2">
-          <BarChart2
-            className={`mt-0.5 h-4 w-4 shrink-0 ${
-              isOutgoing ? "text-sky-200" : "text-sky-400"
-            }`}
-          />
-          <div className="text-sm font-semibold leading-snug text-white break-words">
+          <BarChart2 className="mt-0.5 h-4 w-4 shrink-0 text-[var(--lsm-accent)]" />
+          <div className="text-sm font-semibold leading-snug text-[var(--lsm-text)] break-words">
             {poll.question}
           </div>
         </div>
-        <div
-          className={`flex flex-wrap items-center gap-1.5 text-[10px] ${
-            isOutgoing ? "text-sky-100/75" : "text-slate-400"
-          }`}
-        >
+        <div className="flex flex-wrap items-center gap-1.5 text-[11px] opacity-70">
           <span>{poll.isAnonymous ? "Анонимный опрос" : "Публичный опрос"}</span>
           <span>·</span>
           <span>{poll.allowMultiple ? "Несколько вариантов" : "Один вариант"}</span>
           {isClosed && (
             <>
               <span>·</span>
-              <span className="inline-flex items-center gap-0.5 text-amber-300">
+              <span className="inline-flex items-center gap-0.5 text-amber-500">
                 <Lock className="h-2.5 w-2.5" />
                 Завершён
               </span>
@@ -82,14 +74,12 @@ export const PollCard = memo(function PollCard({
               data-testid={`poll-option-${opt.id}`}
               disabled={!interactive || Boolean(pendingOptionId)}
               onClick={() => void handleOptionClick(opt.id, opt.votedByMe)}
-              className={`relative w-full overflow-hidden rounded-xl border px-3 py-2 text-left transition-all disabled:cursor-default ${
+              className={`relative w-full overflow-hidden rounded-lg border px-3 py-2 text-left transition-all disabled:cursor-default ${
                 opt.votedByMe
-                  ? isOutgoing
-                    ? "border-sky-200/70 bg-white/15"
-                    : "border-sky-400/70 bg-sky-500/15"
+                  ? "border-[var(--lsm-accent)]/50 bg-[var(--lsm-accent-soft)]"
                   : isOutgoing
-                    ? "border-white/15 bg-black/20 hover:bg-black/30"
-                    : "border-white/10 bg-black/25 hover:bg-white/[0.06]"
+                    ? "border-white/[0.12] bg-black/15 hover:bg-black/25"
+                    : "border-white/[0.1] bg-white/[0.03] hover:bg-white/[0.06]"
               }`}
             >
               {/* Progress fill */}
@@ -97,12 +87,8 @@ export const PollCard = memo(function PollCard({
                 style={{ width: `${pct}%` }}
                 className={`pointer-events-none absolute inset-y-0 left-0 transition-all duration-300 ${
                   opt.votedByMe
-                    ? isOutgoing
-                      ? "bg-white/20"
-                      : "bg-sky-500/25"
-                    : isOutgoing
-                      ? "bg-white/10"
-                      : "bg-white/[0.07]"
+                    ? "bg-[var(--lsm-accent)]/20"
+                    : "bg-[var(--lsm-accent)]/10"
                 }`}
               />
 
@@ -113,8 +99,8 @@ export const PollCard = memo(function PollCard({
                       poll.allowMultiple ? "rounded" : "rounded-full"
                     } ${
                       opt.votedByMe
-                        ? "border-sky-300 bg-[#3390ec] text-white"
-                        : "border-white/35 bg-transparent"
+                        ? "border-[var(--lsm-accent)] bg-[var(--lsm-accent)] text-white"
+                        : "border-current opacity-40 bg-transparent"
                     }`}
                   >
                     {isPending ? (
@@ -123,14 +109,12 @@ export const PollCard = memo(function PollCard({
                       <Check className="h-2.5 w-2.5" />
                     ) : null}
                   </span>
-                  <span className="truncate font-medium text-slate-100">{opt.text}</span>
+                  <span className="truncate font-medium text-[var(--lsm-text)]">{opt.text}</span>
                 </div>
 
                 <div className="flex shrink-0 items-center gap-1.5 text-[11px] tabular-nums">
-                  <span className={isOutgoing ? "text-sky-100/80" : "text-slate-400"}>
-                    {opt.voteCount}
-                  </span>
-                  <span className="font-semibold text-white">{pct}%</span>
+                  <span className="opacity-65">{opt.voteCount}</span>
+                  <span className="font-semibold text-[var(--lsm-text)]">{pct}%</span>
                 </div>
               </div>
             </button>
@@ -138,11 +122,7 @@ export const PollCard = memo(function PollCard({
         })}
       </div>
 
-      <div
-        className={`text-[11px] ${
-          isOutgoing ? "text-sky-100/75" : "text-slate-400"
-        }`}
-      >
+      <div className="text-[11px] opacity-65 tabular-nums">
         Всего голосов: {poll.totalVotes}
       </div>
     </div>

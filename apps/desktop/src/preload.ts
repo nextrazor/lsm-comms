@@ -48,6 +48,9 @@ contextBridge.exposeInMainWorld("lsmDesktop", {
     ipcRenderer.send("desktop:open-updater");
   },
 
+  clearCacheAndReload: (): Promise<unknown> =>
+    ipcRenderer.invoke("desktop:clear-cache-and-reload"),
+
   setCallActive: (active: boolean): void => {
     ipcRenderer.send("desktop:set-call-active", Boolean(active));
   },

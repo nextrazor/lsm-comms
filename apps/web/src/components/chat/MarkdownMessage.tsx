@@ -64,16 +64,22 @@ function CodeBlockView({ language, code }: { language: string | null; code: stri
           )}
         </button>
       </div>
-      <pre className="lsm-scroll max-w-full overflow-x-auto px-3 py-2.5 font-mono text-xs leading-relaxed text-slate-100">
-        <code>{code}</code>
-      </pre>
+      <div className="relative">
+        <pre className="lsm-scroll max-w-full overflow-x-auto pl-3 pr-7 py-2.5 font-mono text-xs leading-relaxed text-slate-100">
+          <code>{code}</code>
+        </pre>
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-0 right-0 w-6 bg-gradient-to-l from-[#0b121b] to-transparent"
+        />
+      </div>
     </div>
   );
 }
 
 function renderInlineNodes(
   nodes: MarkdownInlineNode[],
-  opts: { isOutgoing: boolean; currentUserName?: string },
+  opts: { isOutgoing: boolean; currentUserName?: string; inQuote?: boolean },
   keyPrefix: string,
 ): ReactNode[] {
   return nodes.map((node, idx) => {
@@ -86,11 +92,11 @@ function renderInlineNodes(
         return (
           <code
             key={key}
-            className={`rounded-md px-1.5 py-0.5 font-mono text-[0.86em] ${
-              opts.isOutgoing
-                ? "bg-black/25 text-sky-100"
-                : "border border-white/10 bg-black/30 text-sky-200"
-            }`}
+            className={
+              opts.inQuote
+                ? "font-mono text-[0.86em] break-words [overflow-wrap:anywhere] text-[var(--lsm-text)]"
+                : "rounded px-1.5 py-0.5 font-mono text-[0.85em] border border-white/[0.08] bg-black/15 text-[var(--lsm-text)] [box-decoration-break:clone]"
+            }
           >
             {node.code}
           </code>
@@ -171,7 +177,7 @@ function renderInlineNodes(
 
 function renderBlockNodes(
   blocks: MarkdownBlockNode[],
-  opts: { isOutgoing: boolean; currentUserName?: string },
+  opts: { isOutgoing: boolean; currentUserName?: string; inQuote?: boolean },
   keyPrefix: string,
 ): ReactNode[] {
   return blocks.map((block, idx) => {
@@ -184,13 +190,9 @@ function renderBlockNodes(
         return (
           <blockquote
             key={key}
-            className={`my-1.5 space-y-1 rounded-r-lg border-l-2 py-1 pl-2.5 pr-2 ${
-              opts.isOutgoing
-                ? "border-sky-200/70 bg-black/15 text-sky-50/95"
-                : "border-sky-400/70 bg-black/20 text-slate-200/95"
-            }`}
+            className="my-1.5 space-y-1 rounded-r-lg border-l-2 border-[var(--lsm-accent)]/60 bg-black/15 py-1.5 pl-2.5 pr-2.5 text-[var(--lsm-text)] opacity-90"
           >
-            {renderBlockNodes(block.children, opts, key)}
+            {renderBlockNodes(block.children, { ...opts, inQuote: true }, key)}
           </blockquote>
         );
 

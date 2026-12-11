@@ -301,8 +301,14 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
       }
       const ta = textInputRef.current;
       if (ta) {
-        ta.style.height = "auto";
-        ta.style.height = `${Math.min(ta.scrollHeight, 128)}px`;
+        if (!draftState.text) {
+          ta.style.height = "";
+        } else {
+          ta.style.height = "auto";
+          if (ta.scrollHeight > 0) {
+            ta.style.height = `${Math.max(36, Math.min(ta.scrollHeight, 128))}px`;
+          }
+        }
       }
     }, [conversationId, draftState, replyTo, editingMessage]);
 
@@ -1026,7 +1032,7 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
               className="hidden"
             />
 
-            <div className="flex min-w-0 flex-1 items-end gap-1 rounded-3xl border border-white/[0.08] bg-[#0e1621] px-2 py-1 transition focus-within:border-sky-500/60">
+            <div className="flex min-w-0 flex-1 items-center gap-1 rounded-xl border border-white/[0.09] bg-[var(--lsm-bg)] px-2 py-1 transition focus-within:border-[var(--lsm-accent)]/60">
               <button
                 type="button"
                 data-testid="chat-media-picker-btn"
@@ -1034,9 +1040,9 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
                 onClick={() => setMediaPickerOpen((prev) => !prev)}
                 title="Эмодзи, стикеры и GIF"
                 aria-label="Эмодзи, стикеры и GIF"
-                className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors disabled:opacity-40 ${
+                className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors disabled:opacity-40 ${
                   mediaPickerOpen
-                    ? "bg-sky-500/20 text-sky-300"
+                    ? "bg-[var(--lsm-accent-soft)] text-[var(--lsm-accent)]"
                     : "text-slate-400 hover:bg-white/[0.06] hover:text-slate-100"
                 }`}
               >
@@ -1054,7 +1060,7 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
                 onKeyDown={handleTextareaKeyDown}
                 onPaste={handleComposerPaste}
                 placeholder="Написать в чат..."
-                className="max-h-32 w-full min-w-0 flex-1 resize-none bg-transparent px-1.5 py-1.5 text-sm leading-5 text-slate-100 placeholder-slate-400 focus:outline-none"
+                className="min-h-[36px] max-h-32 w-full min-w-0 flex-1 resize-none bg-transparent px-1.5 py-2 text-sm leading-5 text-slate-100 placeholder-slate-400 focus:outline-none"
               />
 
               {isEmployee && !editingMessage && scheduledCount > 0 && (

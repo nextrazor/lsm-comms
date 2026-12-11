@@ -165,7 +165,7 @@ function getConversationSubtitle(conv: ConversationSummaryDTO): string {
         ? "Канал"
         : "Открытый канал"
       : conv.type === "group"
-        ? `Группа · ${conv.memberCount}`
+        ? `Группа · ${conv.memberCount} уч.`
         : conv.type === "meeting"
           ? "Чат встречи"
           : conv.peerUser?.email || "Личный чат";
@@ -393,8 +393,8 @@ export function CommandPalette({
             : "Переключить на светлую тему",
         subtitle:
           currentTheme === "light"
-            ? "Midnight Slate / Telegram Night"
-            : "Daylight — светлая рабочая тема",
+            ? "Obsidian — тёмная рабочая тема"
+            : "Paper — светлая рабочая тема",
         keywords: [
           "theme",
           "dark",
@@ -839,8 +839,8 @@ export function CommandPalette({
               <X className="h-3.5 w-3.5" />
             </button>
           )}
-          <kbd className="hidden sm:inline-flex items-center gap-0.5 rounded-md border border-white/12 bg-white/[0.05] px-1.5 py-0.5 text-[10px] font-medium text-slate-400">
-            {modKey}K
+          <kbd className="hidden sm:inline-flex items-center rounded border border-white/12 bg-white/[0.05] px-1.5 py-0.5 text-[10px] font-medium text-slate-400">
+            Esc
           </kbd>
           <button
             type="button"
@@ -887,13 +887,13 @@ export function CommandPalette({
                       data-testid={`command-palette-item-${item.id}`}
                       onMouseEnter={() => setActiveIndex(flatIndex)}
                       onClick={() => executeItem(item)}
-                      className={`flex w-full items-center gap-3 rounded-xl px-2.5 py-2 text-left transition ${
+                      className={`flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left transition ${
                         isActive
-                          ? "bg-[#2b5278] text-white shadow-xs"
-                          : "text-slate-200 hover:bg-[#202b36]"
+                          ? "bg-[var(--lsm-selection-bg)] text-[var(--lsm-selection-text)]"
+                          : "text-slate-200 hover:bg-white/[0.04]"
                       }`}
                     >
-                      <div className={`shrink-0 ${isActive ? "[&_svg]:text-white" : ""}`}>
+                      <div className="shrink-0">
                         {item.icon}
                       </div>
 
@@ -977,9 +977,8 @@ export function CommandPalette({
               Закрыть
             </span>
           </div>
-          <span className="hidden sm:inline-flex items-center gap-1 text-slate-500">
-            <Command className="h-3 w-3" />
-            <span>{isMac ? "⌘K" : "Ctrl+K"}</span>
+          <span className="hidden sm:inline-flex items-center text-[11px] font-mono text-slate-500">
+            {isMac ? "⌘K" : "Ctrl+K"}
           </span>
         </div>
       </div>
