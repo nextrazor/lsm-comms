@@ -1,4 +1,4 @@
-import type { MessageType, ReplyPreviewDTO } from "@lsm/shared";
+import type { MessageType, ReplyPreviewDTO } from "@lsm/shared/client";
 
 const DRAFT_STORAGE_PREFIX = "lsm_chat_draft_v2:";
 export const CHAT_DRAFT_CHANGED_EVENT = "lsm:chat-draft-changed";

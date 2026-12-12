@@ -1,210 +1,125 @@
-import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { FastifyInstance } from "fastify";
 import { count, eq, sql } from "drizzle-orm";
 import { loginSchema, registerSchema } from "@lsm/shared";
 import { db } from "../db/index.js";
 import { users } from "../db/schema.js";
 import { env } from "../env.js";
+import { HttpError, parseBody, pgErrorCode, requireUser as requireUserHttp } from "../lib/http.js";
 import { recordAuditLog } from "../services/audit.js";
+import { hashPassword, signUserToken, verifyPassword } from "../services/auth.js";
 import { toPublicUser } from "../services/user-profile.js";
-import {
-  extractBearerToken,
-  hashPassword,
-  signUserToken,
-  verifyAuthToken,
-  verifyPassword,
-  type UserTokenPayload,
-} from "../services/auth.js";
 
-export async function requireUser(
-  request: FastifyRequest,
-  reply: FastifyReply,
-): Promise<UserTokenPayload | null> {
-  const token = extractBearerToken(request.headers.authorization);
-  if (!token) {
-    await reply.code(401).send({ error: "Unauthorized" });
-    return null;
+const RATE_WINDOW_MS = 60_000;
+const ipRateMap = new Map<string, { count: number; resetAt: number }>();
+const emailFailMap = new Map<string, { count: number; resetAt: number }>();
+
+function consumeRateSlot(map: Map<string, { count: number; resetAt: number }>, key: string, max: number): boolean {
+  const now = Date.now();
+  if (map.size > 1_000) for (const [k, v] of map) if (v.resetAt <= now) map.delete(k);
+  const cur = map.get(key);
+  if (!cur || cur.resetAt <= now) {
+    map.set(key, { count: 1, resetAt: now + RATE_WINDOW_MS });
+    return true;
   }
-  const auth = await verifyAuthToken(token);
-  if (!auth || auth.kind !== "user") {
-    await reply.code(401).send({ error: "Invalid user token" });
-    return null;
-  }
-  return auth;
+  if (cur.count >= max) return false;
+  cur.count += 1;
+  return true;
+}
+
+export async function getPublicUserOrThrow(userId: string, notFoundMsg = "User not found") {
+  const [user] = await db.select().from(users).where(eq(users.id, userId)).limit(1);
+  if (!user) throw new HttpError(404, notFoundMsg);
+  return toPublicUser(user);
 }
 
 export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
-  app.get("/api/v1/auth/providers", async () => {
-    return {
-      local: true,
-      oidc: env.OIDC_ENABLED,
-    };
-  });
+  app.get("/api/v1/auth/providers", async () => ({ local: true, oidc: env.OIDC_ENABLED }));
 
   app.get("/api/v1/auth/oidc/login", async (_request, reply) => {
-    if (!env.OIDC_ENABLED || !env.OIDC_ISSUER_URL || !env.OIDC_CLIENT_ID) {
-      return reply.code(501).send({
-        error: "OIDC SSO is not configured yet. Set OIDC_ENABLED=true and OIDC_* env variables.",
-      });
-    }
+    const enabled = env.OIDC_ENABLED && env.OIDC_ISSUER_URL && env.OIDC_CLIENT_ID;
     return reply.code(501).send({
-      error: "OIDC authorization redirect will be enabled once corporate IdP metadata is linked.",
+      error: enabled
+        ? "OIDC authorization redirect will be enabled once corporate IdP metadata is linked."
+        : "OIDC SSO is not configured yet. Set OIDC_ENABLED=true and OIDC_* env variables.",
     });
   });
 
   app.post("/api/v1/auth/register", async (request, reply) => {
-    const parsed = registerSchema.safeParse(request.body);
-    if (!parsed.success) {
-      return reply.code(400).send({ error: "Validation error", details: parsed.error.flatten() });
+    if (!consumeRateSlot(ipRateMap, request.ip, 100)) {
+      throw new HttpError(429, "Слишком много попыток регистрации. Повторите позже.");
     }
-
-    const email = parsed.data.email.toLowerCase();
-    const passwordHash = await hashPassword(parsed.data.password);
+    const data = parseBody(registerSchema, request.body);
+    const email = data.email.toLowerCase();
+    const passwordHash = await hashPassword(data.password);
 
     let created: typeof users.$inferSelect | undefined;
     try {
       created = await db.transaction(async (tx) => {
         await tx.execute(sql`SELECT pg_advisory_xact_lock(742091823)`);
         const existing = await tx.select({ id: users.id }).from(users).where(eq(users.email, email)).limit(1);
-        if (existing.length > 0) {
-          return undefined;
-        }
+        if (existing.length > 0) return undefined;
         const [totalRow] = await tx.select({ total: count() }).from(users);
-        const isFirstUser = (totalRow?.total ?? 0) === 0;
-        const [inserted] = await tx
-          .insert(users)
-          .values({
-            email,
-            passwordHash,
-            displayName: parsed.data.displayName,
-            role: isFirstUser ? "admin" : "employee",
-            authProvider: "local",
-          })
-          .returning();
+        const [inserted] = await tx.insert(users).values({
+          email, passwordHash, displayName: data.displayName,
+          role: (totalRow?.total ?? 0) === 0 ? "admin" : "employee", authProvider: "local",
+        }).returning();
         return inserted;
       });
-    } catch (err: unknown) {
-      const pgCode =
-        (err as { code?: string; cause?: { code?: string } })?.code ??
-        (err as { cause?: { code?: string } })?.cause?.code;
-      if (pgCode === "23505") {
-        return reply.code(409).send({ error: "Пользователь с таким email уже существует" });
-      }
+    } catch (err) {
+      if (pgErrorCode(err) === "23505") throw new HttpError(409, "Пользователь с таким email уже существует");
       throw err;
     }
+    if (!created) throw new HttpError(409, "Пользователь с таким email уже существует");
 
-    if (!created) {
-      return reply.code(409).send({ error: "Пользователь с таким email уже существует" });
-    }
-
-    const token = await signUserToken({
-      id: created.id,
-      role: created.role,
-      displayName: created.displayName,
-    });
-
+    const token = await signUserToken({ id: created.id, role: created.role, displayName: created.displayName });
     void recordAuditLog({
-      actorId: created.id,
-      actorName: created.displayName,
-      actorRole: created.role,
-      action: "auth.register",
-      targetType: "user",
-      targetId: created.id,
+      actorId: created.id, actorName: created.displayName, actorRole: created.role, action: "auth.register",
+      targetType: "user", targetId: created.id,
       summary: `Регистрация пользователя ${created.displayName} (${created.email ?? "без email"}) с ролью ${created.role}`,
       ipAddress: request.ip,
     });
-
-    return reply.code(201).send({
-      token,
-      user: toPublicUser(created),
-    });
+    return reply.code(201).send({ token, user: toPublicUser(created) });
   });
 
-  app.post("/api/v1/auth/login", async (request, reply) => {
-    const parsed = loginSchema.safeParse(request.body);
-    if (!parsed.success) {
-      return reply.code(400).send({ error: "Validation error", details: parsed.error.flatten() });
+  app.post("/api/v1/auth/login", async (request) => {
+    if (!consumeRateSlot(ipRateMap, request.ip, 100)) {
+      throw new HttpError(429, "Слишком много попыток входа. Повторите позже.");
+    }
+    const data = parseBody(loginSchema, request.body);
+    const email = data.email.toLowerCase();
+    const emailEntry = emailFailMap.get(email);
+    if (emailEntry && emailEntry.resetAt > Date.now() && emailEntry.count >= 15) {
+      throw new HttpError(429, "Слишком много неудачных попыток входа. Повторите через минуту.");
     }
 
-    const email = parsed.data.email.toLowerCase();
     const [user] = await db.select().from(users).where(eq(users.email, email)).limit(1);
     if (!user || !user.passwordHash) {
-      void recordAuditLog({
-        actorName: email,
-        actorRole: "anonymous",
-        action: "auth.login_failed",
-        targetType: "user",
-        summary: `Неудачная попытка входа для ${email} (пользователь не найден)`,
-        ipAddress: request.ip,
-      });
-      return reply.code(401).send({ error: "Неверный email или пароль" });
+      consumeRateSlot(emailFailMap, email, 15);
+      void recordAuditLog({ actorName: email, actorRole: "anonymous", action: "auth.login_failed", targetType: "user", summary: `Неудачная попытка входа для ${email} (пользователь не найден)`, ipAddress: request.ip });
+      throw new HttpError(401, "Неверный email или пароль");
     }
-
     if (user.isBlocked) {
       void recordAuditLog({
-        actorId: user.id,
-        actorName: user.displayName,
-        actorRole: user.role,
-        action: "auth.login_blocked",
-        targetType: "user",
-        targetId: user.id,
-        summary: `Попытка входа заблокированного пользователя ${user.displayName}`,
-        metadata: { reason: user.blockedReason ?? null },
-        ipAddress: request.ip,
+        actorId: user.id, actorName: user.displayName, actorRole: user.role, action: "auth.login_blocked",
+        targetType: "user", targetId: user.id, summary: `Попытка входа заблокированного пользователя ${user.displayName}`,
+        metadata: { reason: user.blockedReason ?? null }, ipAddress: request.ip,
       });
-      return reply.code(403).send({
-        error: user.blockedReason
-          ? `Учетная запись заблокирована администратором: ${user.blockedReason}`
-          : "Учетная запись заблокирована администратором",
-      });
+      throw new HttpError(403, user.blockedReason ? `Учетная запись заблокирована администратором: ${user.blockedReason}` : "Учетная запись заблокирована администратором");
+    }
+    if (!(await verifyPassword(data.password, user.passwordHash))) {
+      consumeRateSlot(emailFailMap, email, 15);
+      void recordAuditLog({ actorId: user.id, actorName: user.displayName, actorRole: user.role, action: "auth.login_failed", targetType: "user", targetId: user.id, summary: `Неудачная попытка входа для ${user.displayName} (неверный пароль)`, ipAddress: request.ip });
+      throw new HttpError(401, "Неверный email или пароль");
     }
 
-    const valid = await verifyPassword(parsed.data.password, user.passwordHash);
-    if (!valid) {
-      void recordAuditLog({
-        actorId: user.id,
-        actorName: user.displayName,
-        actorRole: user.role,
-        action: "auth.login_failed",
-        targetType: "user",
-        targetId: user.id,
-        summary: `Неудачная попытка входа для ${user.displayName} (неверный пароль)`,
-        ipAddress: request.ip,
-      });
-      return reply.code(401).send({ error: "Неверный email или пароль" });
-    }
-
-    const token = await signUserToken({
-      id: user.id,
-      role: user.role,
-      displayName: user.displayName,
-    });
-
-    void recordAuditLog({
-      actorId: user.id,
-      actorName: user.displayName,
-      actorRole: user.role,
-      action: "auth.login_success",
-      targetType: "user",
-      targetId: user.id,
-      summary: `Успешный вход пользователя ${user.displayName}`,
-      ipAddress: request.ip,
-    });
-
-    return reply.send({
-      token,
-      user: toPublicUser(user),
-    });
+    emailFailMap.delete(email);
+    const token = await signUserToken({ id: user.id, role: user.role, displayName: user.displayName });
+    void recordAuditLog({ actorId: user.id, actorName: user.displayName, actorRole: user.role, action: "auth.login_success", targetType: "user", targetId: user.id, summary: `Успешный вход пользователя ${user.displayName}`, ipAddress: request.ip });
+    return { token, user: toPublicUser(user) };
   });
 
-  app.get("/api/v1/auth/me", async (request, reply) => {
-    const auth = await requireUser(request, reply);
-    if (!auth) return;
-
-    const [user] = await db.select().from(users).where(eq(users.id, auth.sub)).limit(1);
-    if (!user) {
-      return reply.code(404).send({ error: "User not found" });
-    }
-
-    return reply.send({ user: toPublicUser(user) });
+  app.get("/api/v1/auth/me", async (request) => {
+    const auth = await requireUserHttp(request);
+    return { user: await getPublicUserOrThrow(auth.sub, "User not found") };
   });
 }

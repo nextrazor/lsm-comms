@@ -1,216 +1,109 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
-  app,
-  BrowserWindow,
-  desktopCapturer,
-  ipcMain,
-  Menu,
-  nativeImage,
-  nativeTheme,
-  Notification,
-  powerMonitor,
-  powerSaveBlocker,
-  screen,
-  session,
-  shell,
-  Tray,
-  type DesktopCapturerSource,
-  type MenuItemConstructorOptions,
+  app, BrowserWindow, desktopCapturer, ipcMain, Menu, nativeImage, nativeTheme, Notification,
+  powerMonitor, powerSaveBlocker, screen, session, shell, Tray, type DesktopCapturerSource, type MenuItemConstructorOptions,
 } from "electron";
 import {
-  DEFAULT_SERVER_URL,
-  loadConfig,
-  normalizeDesktopTheme,
-  normalizeServerUrl,
-  saveConfig,
-  validateBoundsForDisplays,
-  type DesktopConfig,
-  type DesktopTheme,
-  type WindowBounds,
+  DEFAULT_SERVER_URL, loadConfig, normalizeDesktopTheme, normalizeServerUrl, saveConfig,
+  validateBoundsForDisplays, type DesktopConfig, type DesktopTheme, type WindowBounds,
 } from "./config";
 import { createDesktopUpdater, type UpdaterReleaseInfo, type UpdaterState } from "./updater";
 
 declare const __APP_VERSION__: string;
-
 const APP_VERSION = typeof __APP_VERSION__ === "string" ? __APP_VERSION__ : "0.1.0";
+const TEST_USER_DATA_DIR = process.env.LSM_TEST_USER_DATA_DIR;
 
-if (process.env.LSM_TEST_USER_DATA_DIR) {
-  app.setPath("userData", process.env.LSM_TEST_USER_DATA_DIR);
-}
-
+if (TEST_USER_DATA_DIR) app.setPath("userData", TEST_USER_DATA_DIR);
 app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
-
 app.setName("LSM.Comms");
-if (process.platform === "win32") {
-  app.setAppUserModelId("dev.countryclub.lsmcomms.desktop");
-}
-if (!process.env.LSM_TEST_USER_DATA_DIR) {
-  app.setAsDefaultProtocolClient("lsmcomms");
-}
+if (process.platform === "win32") app.setAppUserModelId("dev.countryclub.lsmcomms.desktop");
+if (!TEST_USER_DATA_DIR) app.setAsDefaultProtocolClient("lsmcomms");
+
+const VALID_SCREEN_PRESETS = new Set(["active", "universal", "clean_text", "cinema_fhd", "retina_qhd", "slides_4k", "data_saver", "custom"]);
+const ALLOWED_PERMISSIONS = new Set([
+  "media", "display-capture", "notifications", "audioCapture", "speaker-selection",
+  "speech-recognition", "clipboard-read", "clipboard-sanitized-write", "fullscreen", "pointerLock",
+]);
 
 let config: DesktopConfig | null = null;
-let mainWindow: BrowserWindow | null = null;
-let settingsWindow: BrowserWindow | null = null;
-let updaterWindow: BrowserWindow | null = null;
-let pickerWindow: BrowserWindow | null = null;
-let tray: Tray | null = null;
-let isQuitting = false;
-let lastLoadError: string | null = null;
-let currentUnreadCount = 0;
-let currentScreenSharePreset = "universal";
-const VALID_SCREEN_PRESETS = new Set([
-  "active",
-  "universal",
-  "clean_text",
-  "cinema_fhd",
-  "retina_qhd",
-  "slides_4k",
-  "data_saver",
-  "custom",
-]);
-let updater: ReturnType<typeof createDesktopUpdater> | null = null;
-let pendingDeepLinkUrl: string | null = null;
-let activeCallPowerSaveId: number | null = null;
-let isCallActive = false;
-let boundsPersistTimer: ReturnType<typeof setTimeout> | null = null;
+let mainWindow: BrowserWindow | null = null, settingsWindow: BrowserWindow | null = null;
+let updaterWindow: BrowserWindow | null = null, pickerWindow: BrowserWindow | null = null;
+let tray: Tray | null = null, updater: ReturnType<typeof createDesktopUpdater> | null = null;
+let isQuitting = false, isCallActive = false, currentUnreadCount = 0, incomingCallNotifiedAt = 0;
+let lastLoadError: string | null = null, pendingDeepLinkUrl: string | null = null;
+let currentScreenSharePreset = "universal", activeIncomingCallTooltip: string | null = null;
+let activeCallPowerSaveId: number | null = null, boundsPersistTimer: ReturnType<typeof setTimeout> | null = null;
 let pendingWindowBounds: WindowBounds | null = null;
+const activeNotifications = new Set<Notification>(), incomingCallNotifications = new Set<Notification>();
 
-// Retain active OS notifications until close/click/failed so V8 GC never drops listeners prematurely
-const activeNotifications = new Set<Notification>();
-const incomingCallNotifications = new Set<Notification>();
-let activeIncomingCallTooltip: string | null = null;
-let incomingCallNotifiedAt = 0;
-
-interface ScreenSourcesFetchResult {
-  sources: DesktopCapturerSource[];
-  permissionError: string | null;
-}
-
-interface PendingScreenPick {
-  sources: DesktopCapturerSource[];
-  permissionError: string | null;
+interface ScreenSourcesFetchResult { sources: DesktopCapturerSource[]; permissionError: string | null; }
+let pendingScreenPick: {
+  sources: DesktopCapturerSource[]; permissionError: string | null;
   initialFetchPromise: Promise<ScreenSourcesFetchResult> | null;
   resolve: (result: { video?: DesktopCapturerSource; audio?: "loopback" }) => void;
-}
-let pendingScreenPick: PendingScreenPick | null = null;
+} | null = null;
 
-function getActiveTheme(): DesktopTheme {
-  if (config?.theme === "light" || config?.theme === "dark") {
-    return config.theme;
-  }
-  return nativeTheme.themeSource === "light" ? "light" : "dark";
-}
+const alive = (w: BrowserWindow | null): BrowserWindow | null => (w && !w.isDestroyed() ? w : null);
+const closeWin = (w: BrowserWindow | null) => alive(w)?.close();
+const sendMain = (ch: string, ...args: unknown[]) => alive(mainWindow)?.webContents.send(ch, ...args);
+const getActiveTheme = (): DesktopTheme =>
+  config?.theme === "light" || config?.theme === "dark" ? config.theme : nativeTheme.themeSource === "light" ? "light" : "dark";
+const getThemeBg = (theme: DesktopTheme = getActiveTheme()): string => (theme === "light" ? "#f5f6f8" : "#0b0d11");
+const getActiveServerUrl = (): string => config?.serverUrl || DEFAULT_SERVER_URL;
+const getActiveOrigin = (): string => { try { return new URL(getActiveServerUrl()).origin; } catch { return DEFAULT_SERVER_URL; } };
+const isMainHiddenOrUnfocused = (): boolean => { const w = alive(mainWindow); return !w || !w.isVisible() || !w.isFocused(); };
+const showWhenReady = (win: BrowserWindow) => win.once("ready-to-show", () => { if (!win.isDestroyed()) win.show(); });
 
-function getThemeBackgroundColor(theme: DesktopTheme = getActiveTheme()): string {
-  return theme === "light" ? "#f5f6f8" : "#0b0d11";
-}
-
-/**
- * Reveal a BrowserWindow once its first frame has painted to prevent a white flash.
- */
-function showWhenReady(win: BrowserWindow): void {
-  win.once("ready-to-show", () => {
-    if (!win.isDestroyed()) {
-      win.show();
-    }
-  });
-}
-
-/**
- * Sync Electron's nativeTheme, persisted config, window background colors,
- * and any open native modal dialogs with the chosen UI theme.
- */
 function applyDesktopTheme(rawTheme: unknown): void {
-  const nextTheme: DesktopTheme = normalizeDesktopTheme(rawTheme);
+  const nextTheme = normalizeDesktopTheme(rawTheme);
   nativeTheme.themeSource = nextTheme;
-
-  const baseConfig = config ?? loadConfig();
-  if (baseConfig.theme !== nextTheme) {
-    config = { ...baseConfig, theme: nextTheme };
-    try {
-      saveConfig(config);
-    } catch {
-      // Ignore transient disk write errors
-    }
+  const base = config ?? loadConfig();
+  if (base.theme !== nextTheme) {
+    config = { ...base, theme: nextTheme };
+    try { saveConfig(config); } catch { /* ignore */ }
   }
-
-  const bg = getThemeBackgroundColor(nextTheme);
-  for (const win of [mainWindow, settingsWindow, updaterWindow, pickerWindow]) {
-    if (win && !win.isDestroyed()) {
-      win.setBackgroundColor(bg);
-    }
-  }
-  for (const modalWin of [settingsWindow, updaterWindow, pickerWindow]) {
-    if (modalWin && !modalWin.isDestroyed()) {
-      void modalWin.webContents
-        .executeJavaScript(
-          `window.__lsmApplyTheme && window.__lsmApplyTheme(${JSON.stringify(nextTheme)})`,
-        )
-        .catch(() => {});
-    }
+  const bg = getThemeBg(nextTheme);
+  for (const w of [mainWindow, settingsWindow, updaterWindow, pickerWindow]) alive(w)?.setBackgroundColor(bg);
+  for (const mw of [settingsWindow, updaterWindow, pickerWindow]) {
+    alive(mw)?.webContents.executeJavaScript(`window.__lsmApplyTheme && window.__lsmApplyTheme(${JSON.stringify(nextTheme)})`).catch(() => {});
   }
 }
 
 function resolveBuildAsset(fileName: string): string | null {
-  const candidates = [
-    path.join(__dirname, "..", "build", fileName),
-    path.join(process.resourcesPath || "", "build", fileName),
-  ];
-  for (const candidate of candidates) {
-    if (candidate && fs.existsSync(candidate)) {
-      return candidate;
-    }
+  for (const dir of [path.join(__dirname, "..", "build"), path.join(process.resourcesPath || "", "build")]) {
+    const candidate = path.join(dir, fileName);
+    if (dir && fs.existsSync(candidate)) return candidate;
   }
   return null;
 }
 
-function getActiveServerUrl(): string {
-  return config?.serverUrl || DEFAULT_SERVER_URL;
-}
-
-function getActiveOrigin(): string {
-  try {
-    return new URL(getActiveServerUrl()).origin;
-  } catch {
-    return DEFAULT_SERVER_URL;
-  }
-}
-
 function isAllowedOrigin(rawUrl: string | undefined): boolean {
   if (!rawUrl) return false;
-  try {
-    const parsed = new URL(rawUrl);
-    if (parsed.protocol === "file:") return true;
-    return parsed.origin === getActiveOrigin();
-  } catch {
-    return false;
-  }
+  try { const p = new URL(rawUrl); return p.protocol === "file:" || p.origin === getActiveOrigin(); } catch { return false; }
 }
 
 function mapDeepLinkToServerPath(deepLinkUrl: string): string | null {
   try {
-    const parsed = new URL(deepLinkUrl);
-    if (parsed.protocol !== "lsmcomms:") return null;
-    const hostPart = parsed.hostname ? `/${parsed.hostname}` : "";
-    const pathPart = parsed.pathname === "/" ? "" : parsed.pathname;
-    const targetPath = `${hostPart}${pathPart}${parsed.search}${parsed.hash}` || "/";
-    return `${getActiveOrigin()}${targetPath.startsWith("/") ? targetPath : `/${targetPath}`}`;
-  } catch {
-    return null;
-  }
+    const p = new URL(deepLinkUrl);
+    if (p.protocol !== "lsmcomms:") return null;
+    const target = `${p.hostname ? `/${p.hostname}` : ""}${p.pathname === "/" ? "" : p.pathname}${p.search}${p.hash}` || "/";
+    return `${getActiveOrigin()}${target.startsWith("/") ? target : `/${target}`}`;
+  } catch { return null; }
 }
 
 function loadMainServerUrl(targetUrl?: string): void {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const w = alive(mainWindow);
+  if (!w) return;
   lastLoadError = null;
-  const dest = targetUrl || getActiveServerUrl();
-  void mainWindow.loadURL(dest);
+  void w.loadURL(targetUrl || getActiveServerUrl());
 }
 
-/**
- * Show an OS notification and retain its reference until click, close, or failure.
- */
+function clearFlashAndFocusMain(): void {
+  alive(mainWindow)?.flashFrame(false);
+  focusMainWindow();
+}
+
 function showTrackedNotification(
   options: Electron.NotificationConstructorOptions,
   handlers?: { isIncomingCall?: boolean; onClick?: () => void },
@@ -218,67 +111,52 @@ function showTrackedNotification(
   if (!Notification.isSupported()) return null;
   const notif = new Notification(options);
   activeNotifications.add(notif);
-  if (handlers?.isIncomingCall) {
-    incomingCallNotifications.add(notif);
-  }
-
-  const cleanup = () => {
-    activeNotifications.delete(notif);
-    incomingCallNotifications.delete(notif);
-  };
-
-  notif.on("click", () => {
-    cleanup();
-    handlers?.onClick?.();
-  });
-  notif.on("close", () => {
-    cleanup();
-  });
-  notif.on("failed", () => {
-    cleanup();
-  });
-
+  if (handlers?.isIncomingCall) incomingCallNotifications.add(notif);
+  const cleanup = () => { activeNotifications.delete(notif); incomingCallNotifications.delete(notif); };
+  notif.on("click", () => { cleanup(); handlers?.onClick?.(); });
+  notif.on("close", cleanup);
+  notif.on("failed", cleanup);
   notif.show();
   return notif;
 }
 
+function showAlertNotification(payload: unknown): boolean {
+  if (!payload || typeof payload !== "object") return false;
+  const p = payload as { title?: unknown; body?: unknown; urgency?: unknown; force?: unknown };
+  if (typeof p.title !== "string") return false;
+  const title = p.title.trim();
+  const body = typeof p.body === "string" ? p.body.trim() : "";
+  if (!title) return false;
+  const urgency = p.urgency === "critical" ? "critical" : p.urgency === "low" ? "low" : "normal";
+  const shouldTrigger = p.force === true || isMainHiddenOrUnfocused();
+  if (urgency === "critical" && shouldTrigger) {
+    alive(mainWindow)?.flashFrame(true);
+    if (process.platform === "darwin") app.dock?.bounce("informational");
+  }
+  return Notification.isSupported() && shouldTrigger
+    ? Boolean(showTrackedNotification({ title, body, urgency, silent: false }, { onClick: clearFlashAndFocusMain }))
+    : false;
+}
+
 function refreshTrayTooltip(): void {
   if (!tray || tray.isDestroyed()) return;
-  if (activeIncomingCallTooltip) {
-    tray.setToolTip(activeIncomingCallTooltip);
-    return;
-  }
   tray.setToolTip(
-    currentUnreadCount > 0
-      ? `LSM.Comms — непрочитанных: ${currentUnreadCount}`
-      : `LSM.Comms (${getActiveServerUrl()})`,
+    activeIncomingCallTooltip ?? (currentUnreadCount > 0 ? `LSM.Comms — непрочитанных: ${currentUnreadCount}` : `LSM.Comms (${getActiveServerUrl()})`),
   );
 }
 
-/**
- * Clear main window flash state, tray incoming call indicator, and close active incoming-call notifications.
- */
 function dismissIncomingCallIndicators(): void {
   activeIncomingCallTooltip = null;
   incomingCallNotifiedAt = 0;
   refreshTrayTooltip();
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.flashFrame(false);
-  }
+  alive(mainWindow)?.flashFrame(false);
   for (const notif of Array.from(incomingCallNotifications)) {
     incomingCallNotifications.delete(notif);
     activeNotifications.delete(notif);
-    try {
-      notif.close();
-    } catch {
-      // Ignore if OS notification was already dismissed
-    }
+    try { notif.close(); } catch { /* ignore */ }
   }
 }
 
-/**
- * Keep display awake and disable renderer background throttling only while a call is active.
- */
 function setCallActiveState(active: boolean): void {
   isCallActive = active;
   if (active) {
@@ -286,149 +164,71 @@ function setCallActiveState(active: boolean): void {
       activeCallPowerSaveId = powerSaveBlocker.start("prevent-display-sleep");
     }
   } else if (activeCallPowerSaveId !== null) {
-    if (powerSaveBlocker.isStarted(activeCallPowerSaveId)) {
-      powerSaveBlocker.stop(activeCallPowerSaveId);
-    }
+    if (powerSaveBlocker.isStarted(activeCallPowerSaveId)) powerSaveBlocker.stop(activeCallPowerSaveId);
     activeCallPowerSaveId = null;
   }
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.setBackgroundThrottling(!active);
-  }
+  alive(mainWindow)?.webContents.setBackgroundThrottling(!active);
 }
 
-/**
- * Flush any debounced window bounds change to config.json immediately.
- */
 function flushPersistBounds(): void {
-  if (boundsPersistTimer) {
-    clearTimeout(boundsPersistTimer);
-    boundsPersistTimer = null;
-  }
-  if (!pendingWindowBounds || !config) {
-    return;
-  }
-  config = {
-    ...config,
-    windowBounds: pendingWindowBounds,
-  };
+  if (boundsPersistTimer) { clearTimeout(boundsPersistTimer); boundsPersistTimer = null; }
+  if (!pendingWindowBounds || !config) return;
+  config = { ...config, windowBounds: pendingWindowBounds };
   pendingWindowBounds = null;
-  try {
-    saveConfig(config);
-  } catch {
-    // Ignore transient disk write errors during window move/close
-  }
+  try { saveConfig(config); } catch { /* ignore */ }
 }
 
 function showConnectErrorPage(errorDesc: string): void {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
+  const w = alive(mainWindow);
+  if (!w) return;
   lastLoadError = errorDesc;
-  const htmlPath = path.join(__dirname, "ui", "connect.html");
-  void mainWindow.loadFile(htmlPath, {
-    query: { mode: "error", theme: getActiveTheme() },
-  });
+  void w.loadFile(path.join(__dirname, "ui", "connect.html"), { query: { mode: "error", theme: getActiveTheme() } });
 }
 
-function openServerSettingsWindow(): void {
-  if (settingsWindow && !settingsWindow.isDestroyed()) {
-    settingsWindow.show();
-    settingsWindow.focus();
-    return;
-  }
+type ModalOpts = { width: number; height: number; minWidth?: number; minHeight?: number; resizable?: boolean; title: string; html: string; query?: Record<string, string> };
 
-  settingsWindow = new BrowserWindow({
-    width: 500,
-    height: 460,
-    show: false,
-    resizable: false,
-    minimizable: false,
-    maximizable: false,
-    parent: mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined,
-    modal: Boolean(mainWindow && !mainWindow.isDestroyed()),
-    backgroundColor: getThemeBackgroundColor(),
-    title: "Подключение к серверу — LSM.Comms",
-    autoHideMenuBar: true,
-    webPreferences: {
-      preload: path.join(__dirname, "connect-preload.cjs"),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-    },
+function openModalWindow(opts: ModalOpts): BrowserWindow {
+  const parent = alive(mainWindow);
+  const win = new BrowserWindow({
+    width: opts.width, height: opts.height, minWidth: opts.minWidth, minHeight: opts.minHeight,
+    resizable: opts.resizable ?? false, minimizable: false, maximizable: false, show: false,
+    parent: parent ?? undefined, modal: Boolean(parent), backgroundColor: getThemeBg(), title: opts.title, autoHideMenuBar: true,
+    webPreferences: { preload: path.join(__dirname, "dialog-preload.cjs"), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
-
-  showWhenReady(settingsWindow);
-  const htmlPath = path.join(__dirname, "ui", "connect.html");
-  void settingsWindow.loadFile(htmlPath, {
-    query: { mode: "settings", theme: getActiveTheme() },
-  });
-  settingsWindow.on("closed", () => {
-    settingsWindow = null;
-  });
+  showWhenReady(win);
+  void win.loadFile(path.join(__dirname, "ui", opts.html), { query: { ...opts.query, theme: getActiveTheme() } });
+  return win;
 }
 
-function openUpdaterWindow(): void {
-  if (updaterWindow && !updaterWindow.isDestroyed()) {
-    updaterWindow.show();
-    updaterWindow.focus();
-    return;
-  }
-
-  updaterWindow = new BrowserWindow({
-    width: 520,
-    height: 480,
-    show: false,
-    resizable: false,
-    minimizable: false,
-    maximizable: false,
-    parent: mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined,
-    modal: Boolean(mainWindow && !mainWindow.isDestroyed()),
-    backgroundColor: getThemeBackgroundColor(),
-    title: "Обновление LSM.Comms",
-    autoHideMenuBar: true,
-    webPreferences: {
-      preload: path.join(__dirname, "updater-preload.cjs"),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-    },
-  });
-
-  showWhenReady(updaterWindow);
-  const htmlPath = path.join(__dirname, "ui", "updater.html");
-  void updaterWindow.loadFile(htmlPath, {
-    query: { theme: getActiveTheme() },
-  });
-  updaterWindow.on("close", (event) => {
-    if (!isQuitting && updater?.getState().mandatory) {
-      event.preventDefault();
-    }
-  });
-  updaterWindow.on("closed", () => {
-    updaterWindow = null;
-  });
+function openSingletonModal(getWin: () => BrowserWindow | null, setWin: (w: BrowserWindow | null) => void, opts: ModalOpts, onCreate?: (w: BrowserWindow) => void): void {
+  const existing = alive(getWin());
+  if (existing) { existing.show(); existing.focus(); return; }
+  const win = openModalWindow(opts);
+  setWin(win);
+  onCreate?.(win);
+  win.on("closed", () => setWin(null));
 }
 
-function broadcastUpdaterState(state: UpdaterState): void {
-  if (updaterWindow && !updaterWindow.isDestroyed()) {
-    updaterWindow.webContents.send("desktop:updater-state", state);
-  }
-}
+const openServerSettingsWindow = () => openSingletonModal(
+  () => settingsWindow, (w) => { settingsWindow = w; },
+  { width: 500, height: 460, title: "Подключение к серверу — LSM.Comms", html: "connect.html", query: { mode: "settings" } },
+);
+
+const openUpdaterWindow = () => openSingletonModal(
+  () => updaterWindow, (w) => { updaterWindow = w; },
+  { width: 520, height: 480, title: "Обновление LSM.Comms", html: "updater.html" },
+  (win) => win.on("close", (e) => { if (!isQuitting && updater?.getState().mandatory) e.preventDefault(); }),
+);
+
+const broadcastUpdaterState = (state: UpdaterState) => alive(updaterWindow)?.webContents.send("desktop:updater-state", state);
 
 function notifyUpdateAvailable(release: UpdaterReleaseInfo, mandatory: boolean): void {
   showTrackedNotification(
     {
-      title: mandatory
-        ? `Обязательное обновление LSM.Comms v${release.version}`
-        : `Доступно обновление LSM.Comms v${release.version}`,
-      body: release.releaseNotes
-        ? release.releaseNotes.slice(0, 140)
-        : "Нажмите, чтобы скачать и установить обновление.",
+      title: `${mandatory ? "Обязательное обновление" : "Доступно обновление"} LSM.Comms v${release.version}`,
+      body: release.releaseNotes ? release.releaseNotes.slice(0, 140) : "Нажмите, чтобы скачать и установить обновление.",
     },
-    {
-      onClick: () => {
-        focusMainWindow();
-        openUpdaterWindow();
-      },
-    },
+    { onClick: () => { focusMainWindow(); openUpdaterWindow(); } },
   );
 }
 
@@ -439,1076 +239,350 @@ function resolvePendingPick(result: { video?: DesktopCapturerSource; audio?: "lo
   resolve(result);
 }
 
-/**
- * Enumerate available screens and application windows for the screen picker dialog.
- */
 async function fetchScreenSources(): Promise<ScreenSourcesFetchResult> {
-  let sources: DesktopCapturerSource[] = [];
-  let permissionError: string | null = null;
-
   try {
-    sources = await desktopCapturer.getSources({
-      types: ["screen", "window"],
-      thumbnailSize: { width: 360, height: 210 },
-      fetchWindowIcons: true,
-    });
+    return {
+      sources: await desktopCapturer.getSources({ types: ["screen", "window"], thumbnailSize: { width: 360, height: 210 }, fetchWindowIcons: true }),
+      permissionError: null,
+    };
   } catch (err) {
     try {
-      sources = await desktopCapturer.getSources({
-        types: ["screen"],
-        thumbnailSize: { width: 360, height: 210 },
-      });
+      return { sources: await desktopCapturer.getSources({ types: ["screen"], thumbnailSize: { width: 360, height: 210 } }), permissionError: null };
     } catch (screenErr) {
-      permissionError =
-        screenErr instanceof Error
-          ? screenErr.message
-          : err instanceof Error
-            ? err.message
-            : "Не удалось получить список экранов";
+      const e = screenErr instanceof Error ? screenErr : err instanceof Error ? err : null;
+      return { sources: [], permissionError: e ? e.message : "Не удалось получить список экранов" };
     }
   }
-
-  return { sources, permissionError };
 }
 
-async function openScreenPickerDialog(): Promise<{
-  video?: DesktopCapturerSource;
-  audio?: "loopback";
-}> {
-  if (pickerWindow && !pickerWindow.isDestroyed()) {
-    pickerWindow.close();
-  }
+async function openScreenPickerDialog(): Promise<{ video?: DesktopCapturerSource; audio?: "loopback" }> {
+  closeWin(pickerWindow);
   resolvePendingPick({});
-
-  // Kick off enumeration in parallel with window creation so shimmer loading renders immediately
   const initialFetchPromise = fetchScreenSources();
-
   return new Promise((resolve) => {
-    pendingScreenPick = {
-      sources: [],
-      permissionError: null,
-      initialFetchPromise,
-      resolve,
-    };
-
-    pickerWindow = new BrowserWindow({
-      width: 780,
-      height: 620,
-      minWidth: 640,
-      minHeight: 480,
-      show: false,
-      parent: mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined,
-      modal: Boolean(mainWindow && !mainWindow.isDestroyed()),
-      backgroundColor: getThemeBackgroundColor(),
-      title: "Выбор экрана или окна для показа",
-      autoHideMenuBar: true,
-      webPreferences: {
-        preload: path.join(__dirname, "picker-preload.cjs"),
-        contextIsolation: true,
-        nodeIntegration: false,
-        sandbox: true,
-      },
+    pendingScreenPick = { sources: [], permissionError: null, initialFetchPromise, resolve };
+    pickerWindow = openModalWindow({
+      width: 780, height: 620, minWidth: 640, minHeight: 480, resizable: true,
+      title: "Выбор экрана или окна для показа", html: "screen-picker.html",
     });
-
-    showWhenReady(pickerWindow);
-    const htmlPath = path.join(__dirname, "ui", "screen-picker.html");
-    void pickerWindow.loadFile(htmlPath, {
-      query: { theme: getActiveTheme() },
-    });
-
-    pickerWindow.on("closed", () => {
-      pickerWindow = null;
-      resolvePendingPick({});
-    });
+    pickerWindow.on("closed", () => { pickerWindow = null; resolvePendingPick({}); });
   });
 }
 
 function updateUnreadBadge(count: number): void {
   currentUnreadCount = Math.max(0, Math.floor(count));
-  if (process.platform === "darwin") {
-    app.dock?.setBadge(currentUnreadCount > 0 ? String(currentUnreadCount) : "");
-  }
-  try {
-    app.setBadgeCount(currentUnreadCount);
-  } catch {
-    // Ignore on platforms where setBadgeCount is unsupported
-  }
+  if (process.platform === "darwin") app.dock?.setBadge(currentUnreadCount > 0 ? String(currentUnreadCount) : "");
+  try { app.setBadgeCount(currentUnreadCount); } catch { /* ignore */ }
   refreshTrayTooltip();
 }
 
 function focusMainWindow(): void {
-  if (!app.isReady() || !config) {
-    return;
-  }
-  if (!mainWindow || mainWindow.isDestroyed()) {
-    createMainWindow();
-    return;
-  }
-  if (mainWindow.isMinimized()) {
-    mainWindow.restore();
-  }
-  mainWindow.show();
-  mainWindow.focus();
+  if (!app.isReady() || !config) return;
+  const w = alive(mainWindow);
+  if (!w) return createMainWindow();
+  if (w.isMinimized()) w.restore();
+  w.show();
+  w.focus();
 }
+
+const quitApp = () => { isQuitting = true; app.quit(); };
+const checkUpdatesFromMenu = () => { openUpdaterWindow(); void updater?.checkForUpdates({ silent: false }); };
 
 function setupTray(): void {
-  const iconFile =
-    process.platform === "darwin"
-      ? resolveBuildAsset("tray-mac.png") || resolveBuildAsset("tray.png")
-      : resolveBuildAsset("tray.png") || resolveBuildAsset("icon.png");
-
-  const image = iconFile
-    ? nativeImage.createFromPath(iconFile)
-    : nativeImage.createEmpty();
-
-  tray = new Tray(image);
+  const iconFile = process.platform === "darwin"
+    ? resolveBuildAsset("tray-mac.png") || resolveBuildAsset("tray.png")
+    : resolveBuildAsset("tray.png") || resolveBuildAsset("icon.png");
+  tray = new Tray(iconFile ? nativeImage.createFromPath(iconFile) : nativeImage.createEmpty());
   tray.setToolTip(`LSM.Comms (${getActiveServerUrl()})`);
-
-  const contextMenu = Menu.buildFromTemplate([
-    {
-      label: "Открыть LSM.Comms",
-      click: () => focusMainWindow(),
-    },
-    {
-      label: "Сменить сервер…",
-      click: () => {
-        focusMainWindow();
-        openServerSettingsWindow();
-      },
-    },
-    {
-      label: "Проверить обновления…",
-      click: () => {
-        focusMainWindow();
-        openUpdaterWindow();
-        void updater?.checkForUpdates({ silent: false });
-      },
-    },
-    {
-      label: "Перезагрузить страницу",
-      click: () => {
-        focusMainWindow();
-        loadMainServerUrl();
-      },
-    },
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: "Открыть LSM.Comms", click: focusMainWindow },
+    { label: "Сменить сервер…", click: () => { focusMainWindow(); openServerSettingsWindow(); } },
+    { label: "Проверить обновления…", click: () => { focusMainWindow(); checkUpdatesFromMenu(); } },
+    { label: "Перезагрузить страницу", click: () => { focusMainWindow(); loadMainServerUrl(); } },
     { type: "separator" },
-    {
-      label: "Выйти",
-      click: () => {
-        isQuitting = true;
-        app.quit();
-      },
-    },
-  ]);
-
-  tray.setContextMenu(contextMenu);
-  tray.on("click", () => focusMainWindow());
-  tray.on("double-click", () => focusMainWindow());
+    { label: "Выйти", click: quitApp },
+  ]));
+  tray.on("click", focusMainWindow);
+  tray.on("double-click", focusMainWindow);
 }
 
-type DesktopFormatAction =
-  | "clear"
-  | "strikethrough"
-  | "underline"
-  | "spoiler"
-  | "monospace"
-  | "italic"
-  | "bold"
-  | "link"
-  | "date"
-  | "quote"
-  | "uppercase"
-  | "lowercase"
-  | "capitalize";
-
-function sendFormatActionToRenderer(action: DesktopFormatAction): void {
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send("desktop:format-action", action);
-  }
-}
+const FORMAT_ITEMS: Array<readonly [string, string, string?] | null> = [
+  ["Убрать форматирование", "clear"], null,
+  ["Зачёркнутый", "strikethrough", "CmdOrCtrl+Shift+X"], ["Подчёркнутый", "underline", "CmdOrCtrl+Shift+U"],
+  ["Скрытый", "spoiler", "CmdOrCtrl+Shift+P"], ["Моноширинный", "monospace", "CmdOrCtrl+Shift+K"],
+  ["Курсив", "italic", "CmdOrCtrl+I"], ["Жирный", "bold", "CmdOrCtrl+B"],
+  ["Добавить ссылку", "link", "CmdOrCtrl+U"], ["Дата", "date"], ["Цитата", "quote", "CmdOrCtrl+Shift+I"], null,
+  ["Make Upper Case", "uppercase"], ["Make Lower Case", "lowercase"], ["Capitalize", "capitalize"],
+];
+const roleItems = (items: Array<readonly [MenuItemConstructorOptions["role"], string] | null>): MenuItemConstructorOptions[] =>
+  items.map((x) => (x ? { role: x[0], label: x[1] } : { type: "separator" }));
 
 function setupApplicationMenu(): void {
   const isMac = process.platform === "darwin";
+  const sharedActions: MenuItemConstructorOptions[] = [
+    { label: "Настройки сервера…", accelerator: "CmdOrCtrl+,", click: openServerSettingsWindow },
+    { label: "Проверить обновления…", click: checkUpdatesFromMenu },
+  ];
   const template: MenuItemConstructorOptions[] = [
-    ...(isMac
-      ? [
-          {
-            label: app.name,
-            submenu: [
-              { role: "about" as const, label: "О LSM.Comms" },
-              { type: "separator" as const },
-              {
-                label: "Настройки сервера…",
-                accelerator: "CmdOrCtrl+,",
-                click: () => openServerSettingsWindow(),
-              },
-              {
-                label: "Проверить обновления…",
-                click: () => {
-                  openUpdaterWindow();
-                  void updater?.checkForUpdates({ silent: false });
-                },
-              },
-              { type: "separator" as const },
-              { role: "hide" as const, label: "Скрыть" },
-              { role: "hideOthers" as const, label: "Скрыть остальные" },
-              { role: "unhide" as const, label: "Показать все" },
-              { type: "separator" as const },
-              {
-                label: "Выйти из LSM.Comms",
-                accelerator: "CmdOrCtrl+Q",
-                click: () => {
-                  isQuitting = true;
-                  app.quit();
-                },
-              },
-            ],
-          },
-        ]
-      : []),
-    {
-      label: "Файл",
+    ...(isMac ? [{
+      label: app.name,
       submenu: [
-        {
-          label: "Настройки сервера…",
-          accelerator: "CmdOrCtrl+,",
-          click: () => openServerSettingsWindow(),
-        },
-        {
-          label: "Проверить обновления…",
-          click: () => {
-            openUpdaterWindow();
-            void updater?.checkForUpdates({ silent: false });
-          },
-        },
-        { type: "separator" },
-        isMac
-          ? { role: "close", label: "Скрыть окно" }
-          : {
-              label: "Выход",
-              accelerator: "Alt+F4",
-              click: () => {
-                isQuitting = true;
-                app.quit();
-              },
-            },
+        { role: "about" as const, label: "О LSM.Comms" }, { type: "separator" as const }, ...sharedActions, { type: "separator" as const },
+        ...roleItems([["hide", "Скрыть"], ["hideOthers", "Скрыть остальные"], ["unhide", "Показать все"], null]),
+        { label: "Выйти из LSM.Comms", accelerator: "CmdOrCtrl+Q", click: quitApp },
       ],
-    },
-    {
-      label: "Правка",
-      submenu: [
-        { role: "undo", label: "Отменить" },
-        { role: "redo", label: "Повторить" },
-        { type: "separator" },
-        { role: "cut", label: "Вырезать" },
-        { role: "copy", label: "Копировать" },
-        { role: "paste", label: "Вставить" },
-        { role: "selectAll", label: "Выделить всё" },
-      ],
-    },
+    }] : []),
+    { label: "Файл", submenu: [...sharedActions, { type: "separator" }, isMac ? { role: "close", label: "Скрыть окно" } : { label: "Выход", accelerator: "Alt+F4", click: quitApp }] },
+    { label: "Правка", submenu: roleItems([["undo", "Отменить"], ["redo", "Повторить"], null, ["cut", "Вырезать"], ["copy", "Копировать"], ["paste", "Вставить"], ["selectAll", "Выделить всё"]]) },
     {
       label: "Формат",
-      submenu: [
-        {
-          label: "Убрать форматирование",
-          click: () => sendFormatActionToRenderer("clear"),
-        },
-        { type: "separator" },
-        {
-          label: "Зачёркнутый",
-          accelerator: "CmdOrCtrl+Shift+X",
-          click: () => sendFormatActionToRenderer("strikethrough"),
-        },
-        {
-          label: "Подчёркнутый",
-          accelerator: "CmdOrCtrl+Shift+U",
-          click: () => sendFormatActionToRenderer("underline"),
-        },
-        {
-          label: "Скрытый",
-          accelerator: "CmdOrCtrl+Shift+P",
-          click: () => sendFormatActionToRenderer("spoiler"),
-        },
-        {
-          label: "Моноширинный",
-          accelerator: "CmdOrCtrl+Shift+K",
-          click: () => sendFormatActionToRenderer("monospace"),
-        },
-        {
-          label: "Курсив",
-          accelerator: "CmdOrCtrl+I",
-          click: () => sendFormatActionToRenderer("italic"),
-        },
-        {
-          label: "Жирный",
-          accelerator: "CmdOrCtrl+B",
-          click: () => sendFormatActionToRenderer("bold"),
-        },
-        {
-          label: "Добавить ссылку",
-          accelerator: "CmdOrCtrl+U",
-          click: () => sendFormatActionToRenderer("link"),
-        },
-        {
-          label: "Дата",
-          click: () => sendFormatActionToRenderer("date"),
-        },
-        {
-          label: "Цитата",
-          accelerator: "CmdOrCtrl+Shift+I",
-          click: () => sendFormatActionToRenderer("quote"),
-        },
-        { type: "separator" },
-        {
-          label: "Make Upper Case",
-          click: () => sendFormatActionToRenderer("uppercase"),
-        },
-        {
-          label: "Make Lower Case",
-          click: () => sendFormatActionToRenderer("lowercase"),
-        },
-        {
-          label: "Capitalize",
-          click: () => sendFormatActionToRenderer("capitalize"),
-        },
-      ],
+      submenu: FORMAT_ITEMS.map((item): MenuItemConstructorOptions =>
+        item ? { label: item[0], ...(item[2] ? { accelerator: item[2] } : {}), click: () => sendMain("desktop:format-action", item[1]) } : { type: "separator" },
+      ),
     },
     {
       label: "Вид",
       submenu: [
-        {
-          label: "Перезагрузить",
-          accelerator: "CmdOrCtrl+R",
-          click: () => loadMainServerUrl(),
-        },
-        {
-          role: "toggleDevTools",
-          label: "Инструменты разработчика",
-          ...(isMac ? {} : { accelerator: "F12" }),
-        },
+        { label: "Перезагрузить", accelerator: "CmdOrCtrl+R", click: () => loadMainServerUrl() },
+        { role: "toggleDevTools", label: "Инструменты разработчика", ...(isMac ? {} : { accelerator: "F12" }) },
         { type: "separator" },
-        { role: "resetZoom", label: "Сбросить масштаб" },
-        { role: "zoomIn", label: "Увеличить" },
-        { role: "zoomOut", label: "Уменьшить" },
-        { type: "separator" },
-        { role: "togglefullscreen", label: "Полноэкранный режим" },
+        ...roleItems([["resetZoom", "Сбросить масштаб"], ["zoomIn", "Увеличить"], ["zoomOut", "Уменьшить"], null, ["togglefullscreen", "Полноэкранный режим"]]),
       ],
     },
-    {
-      label: "Окно",
-      submenu: [
-        { role: "minimize", label: "Свернуть" },
-        { role: "zoom", label: "Масштаб" },
-      ],
-    },
+    { label: "Окно", submenu: roleItems([["minimize", "Свернуть"], ["zoom", "Масштаб"]]) },
   ];
-
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
 function setupPermissionsAndMedia(): void {
-  const allowedPermissions = new Set([
-    "media",
-    "display-capture",
-    "notifications",
-    "audioCapture",
-    "speaker-selection",
-    "speech-recognition",
-    "clipboard-read",
-    "clipboard-sanitized-write",
-    "fullscreen",
-    "pointerLock",
-  ]);
-
-  session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback, details) => {
-    const reqOrigin = details.requestingUrl || _webContents.getURL();
-    if (allowedPermissions.has(permission) && isAllowedOrigin(reqOrigin)) {
-      callback(true);
-      return;
-    }
-    callback(false);
-  });
-
-  session.defaultSession.setPermissionCheckHandler((_webContents, permission, requestingOrigin) => {
-    if (!allowedPermissions.has(permission)) return false;
-    return isAllowedOrigin(requestingOrigin || _webContents?.getURL());
-  });
-
-  session.defaultSession.setDisplayMediaRequestHandler(
-    async (_request, callback) => {
-      try {
-        const picked = await openScreenPickerDialog();
-        if (!picked.video) {
-          callback({});
-          return;
-        }
-        callback({
-          video: picked.video,
-          ...(picked.audio ? { audio: picked.audio } : {}),
-        });
-      } catch {
-        callback({});
-      }
-    },
-    { useSystemPicker: false },
-  );
+  session.defaultSession.setPermissionRequestHandler((wc, perm, cb, details) => cb(ALLOWED_PERMISSIONS.has(perm) && isAllowedOrigin(details.requestingUrl || wc.getURL())));
+  session.defaultSession.setPermissionCheckHandler((wc, perm, origin) => ALLOWED_PERMISSIONS.has(perm) && isAllowedOrigin(origin || wc?.getURL()));
+  session.defaultSession.setDisplayMediaRequestHandler(async (_req, cb) => {
+    try {
+      const picked = await openScreenPickerDialog();
+      cb(picked.video ? { video: picked.video, ...(picked.audio ? { audio: picked.audio } : {}) } : {});
+    } catch { cb({}); }
+  }, { useSystemPicker: false });
 }
 
 function createMainWindow(): void {
-  if (!app.isReady() || !config) {
-    return;
-  }
-
-  const validatedBounds = validateBoundsForDisplays(
-    config.windowBounds,
-    screen.getAllDisplays(),
-    screen.getPrimaryDisplay(),
-  );
-  config = {
-    ...config,
-    windowBounds: validatedBounds,
-  };
-
+  if (!app.isReady() || !config) return;
+  const bounds = validateBoundsForDisplays(config.windowBounds, screen.getAllDisplays(), screen.getPrimaryDisplay());
+  config = { ...config, windowBounds: bounds };
   const iconPath = resolveBuildAsset("icon.png");
 
   mainWindow = new BrowserWindow({
-    width: validatedBounds.width,
-    height: validatedBounds.height,
-    ...(validatedBounds.x !== undefined ? { x: validatedBounds.x } : {}),
-    ...(validatedBounds.y !== undefined ? { y: validatedBounds.y } : {}),
-    minWidth: 960,
-    minHeight: 620,
-    show: false,
-    backgroundColor: getThemeBackgroundColor(),
-    title: "LSM.Comms",
-    ...(iconPath ? { icon: iconPath } : {}),
-    webPreferences: {
-      preload: path.join(__dirname, "preload.cjs"),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-      backgroundThrottling: !isCallActive,
-    },
+    width: bounds.width, height: bounds.height,
+    ...(bounds.x !== undefined ? { x: bounds.x } : {}), ...(bounds.y !== undefined ? { y: bounds.y } : {}),
+    minWidth: 960, minHeight: 620, show: false, backgroundColor: getThemeBg(), title: "LSM.Comms", ...(iconPath ? { icon: iconPath } : {}),
+    webPreferences: { preload: path.join(__dirname, "preload.cjs"), contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: !isCallActive },
   });
-
   showWhenReady(mainWindow);
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (isAllowedOrigin(url)) {
-      return { action: "allow" };
-    }
-    if (/^https?:\/\//i.test(url)) {
-      void shell.openExternal(url);
-    }
+    if (isAllowedOrigin(url)) return { action: "allow" };
+    if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
     return { action: "deny" };
   });
-
   mainWindow.webContents.on("will-navigate", (details) => {
-    const targetUrl = details.url;
     let allowed = false;
     try {
-      const parsed = new URL(targetUrl);
-      if (parsed.origin === getActiveOrigin()) {
-        allowed = true;
-      } else if (parsed.protocol === "file:") {
-        const currentUrl = mainWindow?.webContents.getURL() || "";
-        allowed = currentUrl.startsWith("file://");
-      }
-    } catch {
-      allowed = false;
-    }
-    if (allowed) {
-      return;
-    }
+      const p = new URL(details.url);
+      allowed = p.origin === getActiveOrigin() || (p.protocol === "file:" && (mainWindow?.webContents.getURL() || "").startsWith("file://"));
+    } catch { allowed = false; }
+    if (allowed) return;
     details.preventDefault();
-    if (/^https?:\/\//i.test(targetUrl)) {
-      void shell.openExternal(targetUrl);
-    }
+    if (/^https?:\/\//i.test(details.url)) void shell.openExternal(details.url);
   });
-
-  mainWindow.webContents.on(
-    "did-fail-load",
-    (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
-      if (!isMainFrame) return;
-      // Ignore ERR_ABORTED (-3) caused by intentional navigation
-      if (errorCode === -3) return;
-      if (validatedURL.startsWith("file://")) return;
-      showConnectErrorPage(`${errorDescription} (код ${errorCode})`);
-    },
-  );
-
-  mainWindow.webContents.on("render-process-gone", () => {
-    setCallActiveState(false);
+  mainWindow.webContents.on("did-fail-load", (_e, code, desc, url, isMainFrame) => {
+    if (isMainFrame && code !== -3 && !url.startsWith("file://")) showConnectErrorPage(`${desc} (код ${code})`);
   });
+  mainWindow.webContents.on("render-process-gone", () => setCallActiveState(false));
 
   const schedulePersistBounds = () => {
-    if (!mainWindow || mainWindow.isDestroyed() || mainWindow.isMinimized() || !config) {
-      return;
-    }
-    const b = mainWindow.getBounds();
-    pendingWindowBounds = {
-      width: b.width,
-      height: b.height,
-      x: b.x,
-      y: b.y,
-    };
-    if (boundsPersistTimer) {
-      clearTimeout(boundsPersistTimer);
-    }
-    boundsPersistTimer = setTimeout(() => {
-      boundsPersistTimer = null;
-      flushPersistBounds();
-    }, 300);
+    const w = alive(mainWindow);
+    if (!w || w.isMinimized() || !config) return;
+    const b = w.getBounds();
+    pendingWindowBounds = { width: b.width, height: b.height, x: b.x, y: b.y };
+    if (boundsPersistTimer) clearTimeout(boundsPersistTimer);
+    boundsPersistTimer = setTimeout(() => { boundsPersistTimer = null; flushPersistBounds(); }, 300);
   };
-
   mainWindow.on("resize", schedulePersistBounds);
   mainWindow.on("move", schedulePersistBounds);
-
   mainWindow.on("focus", () => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.flashFrame(false);
-    }
+    alive(mainWindow)?.flashFrame(false);
     if (activeIncomingCallTooltip && Date.now() - incomingCallNotifiedAt > 400) {
-      activeIncomingCallTooltip = null;
-      incomingCallNotifiedAt = 0;
-      refreshTrayTooltip();
+      activeIncomingCallTooltip = null; incomingCallNotifiedAt = 0; refreshTrayTooltip();
     }
   });
-
-  mainWindow.on("close", (event) => {
+  mainWindow.on("close", (e) => {
     flushPersistBounds();
-    if (!isQuitting && config?.minimizeToTray && !process.env.LSM_TEST_USER_DATA_DIR) {
-      event.preventDefault();
-      mainWindow?.hide();
-    }
+    if (!isQuitting && config?.minimizeToTray && !TEST_USER_DATA_DIR) { e.preventDefault(); mainWindow?.hide(); }
   });
-
   mainWindow.on("closed", () => {
-    if (boundsPersistTimer) {
-      clearTimeout(boundsPersistTimer);
-      boundsPersistTimer = null;
-    }
-    pendingWindowBounds = null;
-    setCallActiveState(false);
-    mainWindow = null;
+    if (boundsPersistTimer) { clearTimeout(boundsPersistTimer); boundsPersistTimer = null; }
+    pendingWindowBounds = null; setCallActiveState(false); mainWindow = null;
   });
 
-  const deepLinkArg =
-    pendingDeepLinkUrl || process.argv.find((arg) => arg.startsWith("lsmcomms://")) || null;
+  const deepLinkArg = pendingDeepLinkUrl || process.argv.find((a) => a.startsWith("lsmcomms://")) || null;
   pendingDeepLinkUrl = null;
-  const initialUrl = deepLinkArg ? mapDeepLinkToServerPath(deepLinkArg) : null;
-  loadMainServerUrl(initialUrl || config.serverUrl);
+  loadMainServerUrl((deepLinkArg && mapDeepLinkToServerPath(deepLinkArg)) || config.serverUrl);
+}
+
+function handleIncomingCallNotification(payload: unknown): void {
+  if (!payload || typeof payload !== "object") return;
+  const p = payload as { callerName?: unknown; withVideo?: unknown; callKind?: unknown; conversationTitle?: unknown };
+  const callerName = typeof p.callerName === "string" ? p.callerName : "Коллега";
+  const isMeeting = p.callKind === "meeting";
+  const convTitle = typeof p.conversationTitle === "string" ? p.conversationTitle.trim() : "";
+
+  activeIncomingCallTooltip = isMeeting && convTitle ? `LSM.Comms — Приглашение в созвон: ${convTitle}` : `LSM.Comms — Входящий звонок: ${callerName}`;
+  incomingCallNotifiedAt = Date.now();
+  refreshTrayTooltip();
+  focusMainWindow();
+  alive(mainWindow)?.flashFrame(true);
+  if (process.platform === "darwin") app.dock?.bounce("critical");
+  showTrackedNotification(
+    {
+      title: isMeeting ? "Приглашение в созвон" : `Входящий ${p.withVideo ? "видеозвонок" : "аудиозвонок"}`,
+      body: isMeeting && convTitle ? `${callerName} приглашает вас в созвон «${convTitle}»` : `${callerName} приглашает вас в звонок LSM.Comms`,
+      urgency: "critical",
+    },
+    { isIncomingCall: true, onClick: clearFlashAndFocusMain },
+  );
 }
 
 function registerIpcHandlers(): void {
-  ipcMain.handle("desktop:get-info", () => ({
-    version: APP_VERSION,
-    platform: process.platform,
-    serverUrl: getActiveServerUrl(),
-  }));
-
-  ipcMain.on("desktop:set-unread-count", (_event, count: unknown) => {
-    if (typeof count === "number") {
-      updateUnreadBadge(count);
-    }
-  });
-
-  ipcMain.on("desktop:set-call-active", (_event, active: unknown) => {
-    setCallActiveState(Boolean(active));
-  });
-
-  ipcMain.on("desktop:set-theme", (_event, theme: unknown) => {
-    applyDesktopTheme(theme);
-  });
-
-  ipcMain.on("desktop:set-screen-share-preset", (_event, presetId: unknown) => {
-    if (typeof presetId === "string" && VALID_SCREEN_PRESETS.has(presetId)) {
-      currentScreenSharePreset = presetId;
-    }
-  });
-
-  ipcMain.on("desktop:dismiss-incoming-call", () => {
-    dismissIncomingCallIndicators();
-  });
-
-  ipcMain.on("desktop:notify-incoming-call", (_event, payload: unknown) => {
-    if (!payload || typeof payload !== "object") return;
-    const p = payload as {
-      callerName?: unknown;
-      withVideo?: unknown;
-      callKind?: unknown;
-      conversationTitle?: unknown;
-    };
-    const callerName = typeof p.callerName === "string" ? p.callerName : "Коллега";
-    const withVideo = Boolean(p.withVideo);
-    const isMeeting = p.callKind === "meeting";
-    const conversationTitle =
-      typeof p.conversationTitle === "string" ? p.conversationTitle.trim() : "";
-
-    activeIncomingCallTooltip =
-      isMeeting && conversationTitle
-        ? `LSM.Comms — Приглашение в созвон: ${conversationTitle}`
-        : `LSM.Comms — Входящий звонок: ${callerName}`;
-    incomingCallNotifiedAt = Date.now();
-    refreshTrayTooltip();
-
-    focusMainWindow();
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.flashFrame(true);
-    }
-    if (process.platform === "darwin") {
-      app.dock?.bounce("critical");
-    }
-    showTrackedNotification(
-      {
-        title: isMeeting
-          ? "Приглашение в созвон"
-          : `Входящий ${withVideo ? "видеозвонок" : "аудиозвонок"}`,
-        body:
-          isMeeting && conversationTitle
-            ? `${callerName} приглашает вас в созвон «${conversationTitle}»`
-            : `${callerName} приглашает вас в звонок LSM.Comms`,
-        urgency: "critical",
-      },
-      {
-        isIncomingCall: true,
-        onClick: () => {
-          if (mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.flashFrame(false);
-          }
-          focusMainWindow();
-        },
-      },
-    );
-  });
-
-  ipcMain.on("desktop:notify-message", (_event, payload: unknown) => {
-    if (!payload || typeof payload !== "object") return;
-    const p = payload as { title?: unknown; body?: unknown; conversationId?: unknown };
-    const title = typeof p.title === "string" ? p.title : "Новое сообщение";
-    const body = typeof p.body === "string" ? p.body : "";
-    const conversationId = typeof p.conversationId === "string" ? p.conversationId : "";
-
-    const windowHiddenOrUnfocused =
-      !mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible() || !mainWindow.isFocused();
-
-    if (!windowHiddenOrUnfocused) return;
-
-    showTrackedNotification(
-      {
-        title,
-        body,
-      },
-      {
-        onClick: () => {
-          focusMainWindow();
-          if (conversationId && mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.webContents.send("desktop:open-conversation", conversationId);
-          }
-        },
-      },
-    );
-  });
-
-  ipcMain.handle("desktop:notify-breakout-alert", (_event, payload: unknown): boolean => {
-    if (!payload || typeof payload !== "object") return false;
-    const p = payload as { title?: unknown; body?: unknown; urgent?: unknown };
-    if (typeof p.title !== "string" || typeof p.body !== "string") return false;
-    const title = p.title.trim();
-    const body = p.body.trim();
-    if (!title) return false;
-    const urgent = p.urgent === true;
-
-    const windowHiddenOrUnfocused =
-      !mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible() || !mainWindow.isFocused();
-
-    if (urgent && mainWindow && !mainWindow.isDestroyed() && windowHiddenOrUnfocused) {
-      mainWindow.flashFrame(true);
-    }
-
-    if (Notification.isSupported() && windowHiddenOrUnfocused) {
-      const notif = showTrackedNotification(
-        {
-          title,
-          body,
-          urgency: urgent ? "critical" : "normal",
-          silent: false,
-        },
-        {
-          onClick: () => {
-            if (mainWindow && !mainWindow.isDestroyed()) {
-              mainWindow.flashFrame(false);
-            }
-            focusMainWindow();
-          },
-        },
+  const onMap: Array<[string, (...args: unknown[]) => void]> = [
+    ["desktop:set-unread-count", (c) => { if (typeof c === "number") updateUnreadBadge(c); }],
+    ["desktop:set-call-active", (a) => setCallActiveState(Boolean(a))],
+    ["desktop:set-theme", applyDesktopTheme],
+    ["desktop:set-screen-share-preset", (id) => { if (typeof id === "string" && VALID_SCREEN_PRESETS.has(id)) currentScreenSharePreset = id; }],
+    ["desktop:dismiss-incoming-call", dismissIncomingCallIndicators],
+    ["desktop:open-server-settings", openServerSettingsWindow],
+    ["desktop:notify-incoming-call", handleIncomingCallNotification],
+    ["desktop:notify-message", (payload) => {
+      if (!payload || typeof payload !== "object" || !isMainHiddenOrUnfocused()) return;
+      const p = payload as { title?: unknown; body?: unknown; conversationId?: unknown };
+      const convId = typeof p.conversationId === "string" ? p.conversationId : "";
+      showTrackedNotification(
+        { title: typeof p.title === "string" ? p.title : "Новое сообщение", body: typeof p.body === "string" ? p.body : "" },
+        { onClick: () => { focusMainWindow(); if (convId) sendMain("desktop:open-conversation", convId); } },
       );
-      return Boolean(notif);
-    }
+    }],
+  ];
+  for (const [ch, fn] of onMap) ipcMain.on(ch, (_e, ...args) => fn(...args));
 
-    return false;
-  });
-
-  ipcMain.handle("desktop:notify-alert", (_event, payload: unknown): boolean => {
-    if (!payload || typeof payload !== "object") return false;
-    const p = payload as {
-      title?: unknown;
-      body?: unknown;
-      urgency?: unknown;
-      force?: unknown;
-    };
-    if (typeof p.title !== "string") return false;
-    const title = p.title.trim();
-    const body = typeof p.body === "string" ? p.body.trim() : "";
-    if (!title) return false;
-    const urgency: "low" | "normal" | "critical" =
-      p.urgency === "critical" ? "critical" : p.urgency === "low" ? "low" : "normal";
-    const force = p.force === true;
-
-    const windowHiddenOrUnfocused =
-      !mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible() || !mainWindow.isFocused();
-
-    if (
-      urgency === "critical" &&
-      mainWindow &&
-      !mainWindow.isDestroyed() &&
-      (force || windowHiddenOrUnfocused)
-    ) {
-      mainWindow.flashFrame(true);
-      if (process.platform === "darwin") {
-        app.dock?.bounce("informational");
-      }
-    }
-
-    if (Notification.isSupported() && (force || windowHiddenOrUnfocused)) {
-      const notif = showTrackedNotification(
-        {
-          title,
-          body,
-          urgency,
-          silent: false,
-        },
-        {
-          onClick: () => {
-            if (mainWindow && !mainWindow.isDestroyed()) {
-              mainWindow.flashFrame(false);
-            }
-            focusMainWindow();
-          },
-        },
-      );
-      return Boolean(notif);
-    }
-
-    return false;
-  });
-
-  ipcMain.on("desktop:open-server-settings", () => {
-    openServerSettingsWindow();
-  });
-
-  ipcMain.on("desktop:open-updater", () => {
-    openUpdaterWindow();
-  });
-
-  ipcMain.handle("desktop:check-updates", async () => {
-    if (!updater) return null;
-    return updater.checkForUpdates({ silent: false });
-  });
-
-  ipcMain.handle("desktop:clear-cache-and-reload", async (event) => {
-    try {
-      await session.defaultSession.clearCache();
-    } catch {
-      // ignore HTTP cache clear errors
-    }
-    try {
-      await session.defaultSession.clearStorageData({ storages: ["cachestorage"] });
-    } catch {
-      // ignore CacheStorage clear errors
-    }
-    const sender = event.sender;
-    if (!sender.isDestroyed()) {
-      sender.reloadIgnoringCache();
-    } else if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.reloadIgnoringCache();
-    }
-    return { ok: true };
-  });
-
-  ipcMain.handle("desktop:updater-get-state", () => {
-    return updater?.getState() ?? null;
-  });
-
-  ipcMain.handle("desktop:updater-download", async () => {
-    if (!updater) return null;
-    return updater.downloadUpdate();
-  });
-
-  ipcMain.handle("desktop:updater-install", async () => {
-    if (!updater) return { ok: false, error: "Updater is not ready" };
-    return updater.installDownloadedUpdate();
-  });
-
-  ipcMain.handle("desktop:updater-close", () => {
-    if (updater?.getState().mandatory) {
-      return;
-    }
-    if (updaterWindow && !updaterWindow.isDestroyed()) {
-      updaterWindow.close();
-    }
-  });
-
-  ipcMain.handle("desktop:get-connect-state", (event) => {
-    let mode: "error" | "settings" = "settings";
-    try {
-      const u = new URL(event.sender.getURL());
-      if (u.searchParams.get("mode") === "error") {
-        mode = "error";
-      }
-    } catch {
-      // default settings
-    }
-    return {
-      serverUrl: getActiveServerUrl(),
-      defaultServerUrl: DEFAULT_SERVER_URL,
-      version: APP_VERSION,
-      platform: process.platform,
-      errorMessage: lastLoadError,
-      mode,
-      theme: getActiveTheme(),
-    };
-  });
-
-  ipcMain.handle("desktop:test-server-url", async (_event, rawUrl: unknown) => {
-    if (typeof rawUrl !== "string") {
-      return { ok: false, error: "Некорректный URL" };
-    }
-    try {
-      const normalizedUrl = normalizeServerUrl(rawUrl);
-      const res = await fetch(`${normalizedUrl}/api/v1/auth/providers`, {
-        signal: AbortSignal.timeout(6000),
-      });
-      if (!res.ok) {
-        return { ok: false, error: `Сервер ответил HTTP ${res.status}` };
-      }
-      return { ok: true, normalizedUrl };
-    } catch (err) {
-      return {
-        ok: false,
-        error: err instanceof Error ? err.message : "Сервер недоступен",
-      };
-    }
-  });
-
-  ipcMain.handle("desktop:set-server-url", (_event, rawUrl: unknown) => {
-    if (typeof rawUrl !== "string") {
-      return { ok: false, error: "Некорректный URL" };
-    }
-    try {
-      const normalized = normalizeServerUrl(rawUrl);
-      const baseConfig = config ?? loadConfig();
-      config = { ...baseConfig, serverUrl: normalized };
-      saveConfig(config);
-      if (settingsWindow && !settingsWindow.isDestroyed()) {
-        settingsWindow.close();
-      }
-      loadMainServerUrl(normalized);
+  const badUrl = { ok: false, error: "Некорректный URL" };
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const handleMap: Record<string, (event: Electron.IpcMainInvokeEvent, ...args: any[]) => unknown> = {
+    "desktop:get-info": () => ({ version: APP_VERSION, platform: process.platform, serverUrl: getActiveServerUrl() }),
+    "desktop:notify-alert": (_e, p) => showAlertNotification(p),
+    "desktop:check-updates": () => updater?.checkForUpdates({ silent: false }) ?? null,
+    "desktop:updater-get-state": () => updater?.getState() ?? null,
+    "desktop:updater-download": () => updater?.downloadUpdate() ?? null,
+    "desktop:updater-install": () => (updater ? updater.installDownloadedUpdate() : { ok: false, error: "Updater is not ready" }),
+    "desktop:updater-close": () => { if (!updater?.getState().mandatory) closeWin(updaterWindow); },
+    "desktop:retry-connect": () => loadMainServerUrl(),
+    "desktop:close-connect-window": () => closeWin(settingsWindow),
+    "desktop:open-screen-privacy": () => { if (process.platform === "darwin") void shell.openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"); },
+    "desktop:cancel-screen-source": () => { resolvePendingPick({}); closeWin(pickerWindow); },
+    "desktop:clear-cache-and-reload": async (event) => {
+      await session.defaultSession.clearCache().catch(() => {});
+      await session.defaultSession.clearStorageData({ storages: ["cachestorage"] }).catch(() => {});
+      if (!event.sender.isDestroyed()) event.sender.reloadIgnoringCache();
+      else alive(mainWindow)?.webContents.reloadIgnoringCache();
       return { ok: true };
-    } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : "Ошибка сохранения URL" };
-    }
-  });
-
-  ipcMain.handle("desktop:retry-connect", () => {
-    loadMainServerUrl();
-  });
-
-  ipcMain.handle("desktop:close-connect-window", () => {
-    if (settingsWindow && !settingsWindow.isDestroyed()) {
-      settingsWindow.close();
-    }
-  });
-
-  ipcMain.handle("desktop:get-screen-sources", async () => {
-    const currentPick = pendingScreenPick;
-    if (!currentPick) {
+    },
+    "desktop:get-connect-state": (event) => {
+      let mode: "error" | "settings" = "settings";
+      try { if (new URL(event.sender.getURL()).searchParams.get("mode") === "error") mode = "error"; } catch { /* default */ }
+      return { serverUrl: getActiveServerUrl(), defaultServerUrl: DEFAULT_SERVER_URL, version: APP_VERSION, platform: process.platform, errorMessage: lastLoadError, mode, theme: getActiveTheme() };
+    },
+    "desktop:test-server-url": async (_e, rawUrl: unknown) => {
+      if (typeof rawUrl !== "string") return badUrl;
+      try {
+        const normalizedUrl = normalizeServerUrl(rawUrl);
+        const res = await fetch(`${normalizedUrl}/api/v1/auth/providers`, { signal: AbortSignal.timeout(6000) });
+        return res.ok ? { ok: true, normalizedUrl } : { ok: false, error: `Сервер ответил HTTP ${res.status}` };
+      } catch (err) { return { ok: false, error: err instanceof Error ? err.message : "Сервер недоступен" }; }
+    },
+    "desktop:set-server-url": (_e, rawUrl: unknown) => {
+      if (typeof rawUrl !== "string") return badUrl;
+      try {
+        const normalized = normalizeServerUrl(rawUrl);
+        config = { ...(config ?? loadConfig()), serverUrl: normalized };
+        saveConfig(config); closeWin(settingsWindow); loadMainServerUrl(normalized);
+        return { ok: true };
+      } catch (err) { return { ok: false, error: err instanceof Error ? err.message : "Ошибка сохранения URL" }; }
+    },
+    "desktop:get-screen-sources": async () => {
+      const pick = pendingScreenPick;
+      if (!pick) return { sources: [], permissionError: null, platform: process.platform, theme: getActiveTheme() };
+      const pendingFetch = pick.initialFetchPromise; pick.initialFetchPromise = null;
+      const result = pendingFetch ? await pendingFetch : await fetchScreenSources();
+      if (pendingScreenPick === pick) { pick.sources = result.sources; pick.permissionError = result.permissionError; }
       return {
-        sources: [],
-        permissionError: null,
-        platform: process.platform,
-        theme: getActiveTheme(),
+        sources: result.sources.map((s) => ({
+          id: s.id, name: s.name, kind: s.id.startsWith("screen:") ? ("screen" as const) : ("window" as const),
+          thumbnailDataUrl: s.thumbnail.toDataURL(), appIconDataUrl: s.appIcon && !s.appIcon.isEmpty() ? s.appIcon.toDataURL() : null,
+        })),
+        permissionError: result.permissionError, platform: process.platform, theme: getActiveTheme(), selectedPreset: currentScreenSharePreset,
       };
-    }
-
-    let result: ScreenSourcesFetchResult;
-    if (currentPick.initialFetchPromise) {
-      const pendingFetch = currentPick.initialFetchPromise;
-      currentPick.initialFetchPromise = null;
-      result = await pendingFetch;
-    } else {
-      result = await fetchScreenSources();
-    }
-
-    if (pendingScreenPick === currentPick) {
-      currentPick.sources = result.sources;
-      currentPick.permissionError = result.permissionError;
-    }
-
-    return {
-      sources: result.sources.map((src) => ({
-        id: src.id,
-        name: src.name,
-        kind: src.id.startsWith("screen:") ? ("screen" as const) : ("window" as const),
-        thumbnailDataUrl: src.thumbnail.toDataURL(),
-        appIconDataUrl: src.appIcon && !src.appIcon.isEmpty() ? src.appIcon.toDataURL() : null,
-      })),
-      permissionError: result.permissionError,
-      platform: process.platform,
-      theme: getActiveTheme(),
-      selectedPreset: currentScreenSharePreset,
-    };
-  });
-
-  ipcMain.handle("desktop:open-screen-privacy", () => {
-    if (process.platform === "darwin") {
-      void shell.openExternal(
-        "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
-      );
-    }
-  });
-
-  ipcMain.handle(
-    "desktop:select-screen-source",
-    (_event, payload: { sourceId?: unknown; withSystemAudio?: unknown; presetId?: unknown }) => {
+    },
+    "desktop:select-screen-source": (_e, payload: { sourceId?: unknown; withSystemAudio?: unknown; presetId?: unknown }) => {
       if (!pendingScreenPick) return;
       const sourceId = typeof payload?.sourceId === "string" ? payload.sourceId : "";
-      const withSystemAudio = Boolean(payload?.withSystemAudio);
-      const presetId =
-        typeof payload?.presetId === "string" && VALID_SCREEN_PRESETS.has(payload.presetId)
-          ? payload.presetId
-          : null;
-      if (presetId && presetId !== "custom") {
-        currentScreenSharePreset = presetId;
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send("desktop:screen-share-preset-selected", presetId);
-        }
-      }
+      const presetId = typeof payload?.presetId === "string" && VALID_SCREEN_PRESETS.has(payload.presetId) ? payload.presetId : null;
+      if (presetId && presetId !== "custom") { currentScreenSharePreset = presetId; sendMain("desktop:screen-share-preset-selected", presetId); }
       const selected = pendingScreenPick.sources.find((s) => s.id === sourceId);
-      resolvePendingPick(
-        selected
-          ? { video: selected, ...(withSystemAudio ? { audio: "loopback" } : {}) }
-          : {},
-      );
-      if (pickerWindow && !pickerWindow.isDestroyed()) {
-        pickerWindow.close();
-      }
+      resolvePendingPick(selected ? { video: selected, ...(payload?.withSystemAudio ? { audio: "loopback" } : {}) } : {});
+      closeWin(pickerWindow);
     },
-  );
-
-  ipcMain.handle("desktop:cancel-screen-source", () => {
-    resolvePendingPick({});
-    if (pickerWindow && !pickerWindow.isDestroyed()) {
-      pickerWindow.close();
-    }
-  });
+  };
+  for (const [ch, fn] of Object.entries(handleMap)) ipcMain.handle(ch, fn);
 }
 
-/**
- * Focus the main window and open a deep link once initialized, or queue it until app.whenReady().
- */
 function handleDeepLink(deepLinkUrl?: string): void {
-  if (!app.isReady() || !config) {
-    if (deepLinkUrl) {
-      pendingDeepLinkUrl = deepLinkUrl;
-    }
-    return;
-  }
-  if (!mainWindow || mainWindow.isDestroyed()) {
-    if (deepLinkUrl) {
-      pendingDeepLinkUrl = deepLinkUrl;
-    }
-    focusMainWindow();
+  if (!app.isReady() || !config || !alive(mainWindow)) {
+    if (deepLinkUrl) pendingDeepLinkUrl = deepLinkUrl;
+    if (app.isReady() && config) focusMainWindow();
     return;
   }
   focusMainWindow();
-  if (deepLinkUrl) {
-    const target = mapDeepLinkToServerPath(deepLinkUrl);
-    if (target) loadMainServerUrl(target);
-  }
+  const target = deepLinkUrl ? mapDeepLinkToServerPath(deepLinkUrl) : null;
+  if (target) loadMainServerUrl(target);
 }
 
-const hasSingleLock = process.env.LSM_TEST_USER_DATA_DIR
-  ? true
-  : app.requestSingleInstanceLock();
-
-if (!hasSingleLock) {
+if (!(TEST_USER_DATA_DIR ? true : app.requestSingleInstanceLock())) {
   app.quit();
 } else {
-  app.on("second-instance", (_event, argv) => {
-    handleDeepLink(argv.find((a) => a.startsWith("lsmcomms://")));
-  });
-
-  app.on("open-url", (event, url) => {
-    event.preventDefault();
-    handleDeepLink(url);
-  });
-
+  app.on("second-instance", (_e, argv) => handleDeepLink(argv.find((a) => a.startsWith("lsmcomms://"))));
+  app.on("open-url", (e, url) => { e.preventDefault(); handleDeepLink(url); });
   app.on("before-quit", () => {
-    isQuitting = true;
-    flushPersistBounds();
-    setCallActiveState(false);
-    dismissIncomingCallIndicators();
-    activeNotifications.clear();
-    updater?.abortDownload();
+    isQuitting = true; flushPersistBounds(); setCallActiveState(false);
+    dismissIncomingCallIndicators(); activeNotifications.clear(); updater?.abortDownload();
   });
-
-  app.on("activate", () => {
-    focusMainWindow();
-  });
-
-  app.on("window-all-closed", () => {
-    if (process.platform !== "darwin" && (!config?.minimizeToTray || isQuitting)) {
-      app.quit();
-    }
-  });
+  app.on("activate", focusMainWindow);
+  app.on("window-all-closed", () => { if (process.platform !== "darwin" && (!config?.minimizeToTray || isQuitting)) app.quit(); });
 
   void app.whenReady().then(() => {
     config = loadConfig();
     nativeTheme.themeSource = config.theme || "dark";
     updater = createDesktopUpdater({
-      appVersion: APP_VERSION,
-      getServerUrl: () => getActiveServerUrl(),
-      onStateChange: broadcastUpdaterState,
-      onOpenUpdaterWindow: () => {
-        focusMainWindow();
-        openUpdaterWindow();
-      },
-      onNotifyAvailable: notifyUpdateAvailable,
-      onBeforeQuitForInstall: () => {
-        isQuitting = true;
-      },
+      appVersion: APP_VERSION, getServerUrl: getActiveServerUrl, onStateChange: broadcastUpdaterState,
+      onOpenUpdaterWindow: () => { focusMainWindow(); openUpdaterWindow(); },
+      onNotifyAvailable: notifyUpdateAvailable, onBeforeQuitForInstall: () => { isQuitting = true; },
     });
-    powerMonitor.on("resume", () => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send("desktop:system-resumed");
-      }
-    });
+    powerMonitor.on("resume", () => sendMain("desktop:system-resumed"));
     setupApplicationMenu();
     setupPermissionsAndMedia();
     registerIpcHandlers();
-    if (!process.env.LSM_TEST_USER_DATA_DIR) {
-      setupTray();
-    }
+    if (!TEST_USER_DATA_DIR) setupTray();
     createMainWindow();
-
     if (process.env.LSM_DISABLE_AUTO_UPDATE_CHECK !== "1") {
-      setTimeout(() => {
-        void updater?.checkForUpdates({ silent: true });
-      }, 8000);
-      setInterval(() => {
-        void updater?.checkForUpdates({ silent: true });
-      }, 4 * 60 * 60 * 1000).unref();
+      setTimeout(() => void updater?.checkForUpdates({ silent: true }), 8000);
+      setInterval(() => void updater?.checkForUpdates({ silent: true }), 4 * 60 * 60 * 1000).unref();
     }
   });
 }

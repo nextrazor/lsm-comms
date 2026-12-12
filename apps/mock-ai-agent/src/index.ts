@@ -1,275 +1,108 @@
 import { config } from "dotenv";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
-import Fastify from "fastify";
-import type {
-  AgentCallEndedWebhook,
-  AgentRecordingReadyWebhook,
-  AgentSessionRequestedWebhook,
-  AgentSessionTerminatedWebhook,
-} from "@lsm/shared";
+import type { AgentCallEndedWebhook, AgentRecordingReadyWebhook, AgentSessionRequestedWebhook, AgentSessionTerminatedWebhook } from "@lsm/shared/agent";
 import { LSM_SIGNATURE_HEADER, verifyWebhookSignature } from "@lsm/shared/crypto";
 
 config({ path: path.resolve(import.meta.dirname, "../../../.env") });
 
 const PORT = Number(process.env.MOCK_AI_AGENT_PORT ?? 4100);
-const WEBHOOK_SECRET =
-  process.env.MOCK_AI_AGENT_WEBHOOK_SECRET ?? "dev_ai_webhook_secret_change_me";
+const WEBHOOK_SECRET = process.env.MOCK_AI_AGENT_WEBHOOK_SECRET ?? "dev_ai_webhook_secret_change_me";
 
 interface ActiveSession {
-  sessionId: string;
-  meetingId: string;
-  conversationId: string;
-  apiBaseUrl: string;
-  bearerToken: string;
-  livekitRoomName: string;
-  mode: string;
-  createdAt: number;
+  sessionId: string; meetingId: string; conversationId: string;
+  apiBaseUrl: string; bearerToken: string; livekitRoomName: string; mode: string; createdAt: number;
   timer?: ReturnType<typeof setTimeout>;
 }
 
 const sessions = new Map<string, ActiveSession>();
-const receivedEvents: Array<{
-  receivedAt: string;
-  event: string;
-  payload: Record<string, unknown>;
-}> = [];
+const receivedEvents: Array<{ receivedAt: string; event: string; payload: Record<string, unknown> }> = [];
 let remainingSimulatedFailures = 0;
 
-const SESSION_TTL_MS = 4 * 60 * 60 * 1000;
-const cleanupInterval = setInterval(() => {
-  const now = Date.now();
-  for (const [id, session] of sessions.entries()) {
-    if (now - session.createdAt > SESSION_TTL_MS) {
-      if (session.timer) clearTimeout(session.timer);
-      sessions.delete(id);
-    }
-  }
-}, 5 * 60 * 1000);
-cleanupInterval.unref?.();
+setInterval(() => {
+  const cutoff = Date.now() - 4 * 60 * 60 * 1000;
+  for (const [id, s] of sessions) if (s.createdAt < cutoff) { if (s.timer) clearTimeout(s.timer); sessions.delete(id); }
+}, 5 * 60 * 1000).unref?.();
 
-async function postConnectorStatus(
-  session: ActiveSession,
-  status: "joining" | "listening" | "summarizing" | "disconnected",
-  detail?: string,
-) {
-  const res = await fetch(`${session.apiBaseUrl}/sessions/${session.sessionId}/status`, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      authorization: `Bearer ${session.bearerToken}`,
-    },
-    body: JSON.stringify({ status, detail }),
-    signal: AbortSignal.timeout(10_000),
+async function postConnector(s: ActiveSession, subPath: string, body: Record<string, unknown>) {
+  const res = await fetch(`${s.apiBaseUrl}${subPath}`, {
+    method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${s.bearerToken}` },
+    body: JSON.stringify(body), signal: AbortSignal.timeout(10_000),
   });
-  if (!res.ok) {
-    throw new Error(`Connector status HTTP ${res.status}`);
-  }
+  if (!res.ok) throw new Error(`Connector ${subPath} HTTP ${res.status}`);
 }
 
-async function postConnectorMessage(
-  session: ActiveSession,
-  content: string,
-  type: "text" | "ai_summary" = "text",
-) {
-  const res = await fetch(`${session.apiBaseUrl}/conversations/${session.conversationId}/messages`, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      authorization: `Bearer ${session.bearerToken}`,
-    },
-    body: JSON.stringify({ content, type }),
-    signal: AbortSignal.timeout(10_000),
-  });
-  if (!res.ok) {
-    throw new Error(`Connector message HTTP ${res.status}`);
-  }
+const send = (res: ServerResponse, code: number, data: unknown) => res.writeHead(code, { "content-type": "application/json" }).end(JSON.stringify(data));
+async function readBody(req: IncomingMessage): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const c of req) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c));
+  return Buffer.concat(chunks).toString("utf8");
 }
+const checkSig = (req: IncomingMessage, raw: string, res: ServerResponse) => {
+  const sig = req.headers[LSM_SIGNATURE_HEADER];
+  if (verifyWebhookSignature(raw, WEBHOOK_SECRET, Array.isArray(sig) ? sig[0] : sig)) return true;
+  send(res, 401, { error: "Invalid HMAC signature" });
+  return false;
+};
 
-async function main() {
-  const app = Fastify({ logger: true });
-
-  // Сохраняем rawBody для строгой проверки HMAC-SHA256 подписи
-  app.addContentTypeParser("application/json", { parseAs: "string" }, (_req, body, done) => {
-    done(null, body);
-  });
-
-  app.get("/health", async () => ({
-    status: "ok",
-    service: "lsm-mock-ai-agent",
-    activeSessions: sessions.size,
-    receivedEventsCount: receivedEvents.length,
-  }));
-
-  app.get("/debug/events", async () => ({
-    events: receivedEvents,
-  }));
-
-  app.post("/debug/fail-next", async (request) => {
-    const rawBody = typeof request.body === "string" ? request.body : "";
-    let count = 1;
-    try {
-      const parsed = JSON.parse(rawBody) as { count?: number };
-      if (typeof parsed.count === "number" && parsed.count >= 0 && parsed.count <= 10) {
-        count = Math.floor(parsed.count);
-      }
-    } catch {
-      // default 1
+createServer(async (req, res) => {
+  try {
+    const pathname = new URL(req.url || "/", "http://localhost").pathname;
+    if (req.method === "GET" && pathname === "/health") {
+      return send(res, 200, { status: "ok", service: "lsm-mock-ai-agent", activeSessions: sessions.size, receivedEventsCount: receivedEvents.length });
     }
-    remainingSimulatedFailures = count;
-    return { ok: true, remainingSimulatedFailures };
-  });
-
-  app.post("/v1/lsm-hook/sessions", async (request, reply) => {
-    const rawBody = typeof request.body === "string" ? request.body : "";
-    const sig = request.headers[LSM_SIGNATURE_HEADER];
-    const signature = Array.isArray(sig) ? sig[0] : sig;
-
-    if (!verifyWebhookSignature(rawBody, WEBHOOK_SECRET, signature)) {
-      return reply.code(401).send({ error: "Invalid HMAC signature" });
+    if (req.method === "GET" && pathname === "/debug/events") return send(res, 200, { events: receivedEvents });
+    if (req.method === "POST" && pathname === "/debug/fail-next") {
+      const raw = await readBody(req);
+      let count = 1;
+      try { const c = (JSON.parse(raw) as { count?: number }).count; if (typeof c === "number" && c >= 0 && c <= 10) count = Math.floor(c); } catch {}
+      remainingSimulatedFailures = count;
+      return send(res, 200, { ok: true, remainingSimulatedFailures });
     }
-
-    let payload: AgentSessionRequestedWebhook;
-    try {
-      payload = JSON.parse(rawBody) as AgentSessionRequestedWebhook;
-    } catch {
-      return reply.code(400).send({ error: "Invalid JSON body" });
+    if (req.method === "POST" && pathname === "/v1/lsm-hook/sessions") {
+      const raw = await readBody(req);
+      if (!checkSig(req, raw, res)) return;
+      let p: AgentSessionRequestedWebhook;
+      try { p = JSON.parse(raw) as AgentSessionRequestedWebhook; } catch { return send(res, 400, { error: "Invalid JSON body" }); }
+      if (p.event !== "agent.session.requested") return send(res, 400, { error: "Unexpected event" });
+      const s: ActiveSession = { sessionId: p.sessionId, meetingId: p.meetingId, conversationId: p.conversationId, apiBaseUrl: p.api.baseUrl, bearerToken: p.api.bearerToken, livekitRoomName: p.livekit.roomName, mode: p.mode, createdAt: Date.now() };
+      sessions.set(s.sessionId, s);
+      void (async () => {
+        try {
+          if (!sessions.has(s.sessionId)) return;
+          await postConnector(s, `/sessions/${s.sessionId}/status`, { status: "joining" });
+          await new Promise<void>((r) => { s.timer = setTimeout(r, 400); });
+          if (!sessions.has(s.sessionId)) return;
+          await postConnector(s, `/sessions/${s.sessionId}/status`, { status: "listening", detail: "Connected via AI Agent Connector v1" });
+          if (!sessions.has(s.sessionId)) return;
+          await postConnector(s, `/conversations/${s.conversationId}/messages`, { content: `Привет! Я подключился к комнате \`${s.livekitRoomName}\` через AI Agent Connector v1 (режим: ${s.mode}). Готов слушать аудиопотоки участников и фиксировать итоги встречи.`, type: "text" });
+        } catch (err) { console.error("Failed to report agent status/message:", err); }
+      })();
+      return send(res, 202, { accepted: true, sessionId: s.sessionId });
     }
-    if (payload.event !== "agent.session.requested") {
-      return reply.code(400).send({ error: "Unexpected event" });
-    }
-
-    const session: ActiveSession = {
-      sessionId: payload.sessionId,
-      meetingId: payload.meetingId,
-      conversationId: payload.conversationId,
-      apiBaseUrl: payload.api.baseUrl,
-      bearerToken: payload.api.bearerToken,
-      livekitRoomName: payload.livekit.roomName,
-      mode: payload.mode,
-      createdAt: Date.now(),
-    };
-    sessions.set(session.sessionId, session);
-
-    app.log.info(
-      {
-        sessionId: session.sessionId,
-        room: payload.livekit.roomName,
-        livekitUrl: payload.livekit.url,
-        mode: payload.mode,
-      },
-      "AI Agent received session dispatch with LiveKit token + scoped Chat API token",
-    );
-
-    // Асинхронно подтверждаем подключение и пишем приветствие в персистентный чат встречи.
-    // Реальный сервис ИИ-агента здесь подключится к LiveKit по payload.livekit.url + token
-    // (например, через Python `livekit-agents` или Node `@livekit/rtc-node`).
-    void (async () => {
-      try {
-        if (!sessions.has(session.sessionId)) return;
-        await postConnectorStatus(session, "joining");
-        await new Promise<void>((resolve) => {
-          session.timer = setTimeout(resolve, 400);
-        });
-        if (!sessions.has(session.sessionId)) return;
-        await postConnectorStatus(session, "listening", "Connected via AI Agent Connector v1");
-        if (!sessions.has(session.sessionId)) return;
-        await postConnectorMessage(
-          session,
-          `Привет! Я подключился к комнате \`${session.livekitRoomName}\` через AI Agent Connector v1 (режим: ${session.mode}). Готов слушать аудиопотоки участников и фиксировать итоги встречи.`,
-          "text",
-        );
-      } catch (err) {
-        app.log.error({ err }, "Failed to report agent status/message");
-      }
-    })();
-
-    return reply.code(202).send({ accepted: true, sessionId: session.sessionId });
-  });
-
-  app.post("/v1/lsm-hook/events", async (request, reply) => {
-    const rawBody = typeof request.body === "string" ? request.body : "";
-    const sig = request.headers[LSM_SIGNATURE_HEADER];
-    const signature = Array.isArray(sig) ? sig[0] : sig;
-
-    if (!verifyWebhookSignature(rawBody, WEBHOOK_SECRET, signature)) {
-      return reply.code(401).send({ error: "Invalid HMAC signature" });
-    }
-
-    if (remainingSimulatedFailures > 0) {
-      remainingSimulatedFailures--;
-      app.log.warn({ remainingSimulatedFailures }, "Simulating transient 503 failure for retry test");
-      return reply.code(503).send({ error: "Simulated transient webhook outage" });
-    }
-
-    type EventWebhook =
-      | AgentSessionTerminatedWebhook
-      | AgentCallEndedWebhook
-      | AgentRecordingReadyWebhook;
-
-    let payload: EventWebhook;
-    try {
-      payload = JSON.parse(rawBody) as EventWebhook;
-    } catch {
-      return reply.code(400).send({ error: "Invalid JSON body" });
-    }
-
-    receivedEvents.unshift({
-      receivedAt: new Date().toISOString(),
-      event: payload.event,
-      payload: payload as unknown as Record<string, unknown>,
-    });
-    if (receivedEvents.length > 50) {
-      receivedEvents.length = 50;
-    }
-
-    if (payload.event === "agent.session.terminated") {
-      const session = sessions.get(payload.sessionId);
-      if (session) {
-        if (session.timer) clearTimeout(session.timer);
-        sessions.delete(payload.sessionId);
-        void postConnectorMessage(
-          session,
-          "### Итоги встречи (Mock AI Summary)\n- Коннектор отработал штатно (HMAC-подпись + LiveKit token + scoped Chat API).\n- Сессия агента завершена по запросу организатора.",
-          "ai_summary",
-        ).catch((err) => app.log.error({ err }, "Failed to post summary"));
-      }
-    } else if (payload.event === "call.ended") {
-      for (const [id, session] of sessions.entries()) {
-        if (session.meetingId === payload.meetingId) {
-          if (session.timer) clearTimeout(session.timer);
-          sessions.delete(id);
+    if (req.method === "POST" && pathname === "/v1/lsm-hook/events") {
+      const raw = await readBody(req);
+      if (!checkSig(req, raw, res)) return;
+      if (remainingSimulatedFailures > 0) { remainingSimulatedFailures--; return send(res, 503, { error: "Simulated transient webhook outage" }); }
+      type Ev = AgentSessionTerminatedWebhook | AgentCallEndedWebhook | AgentRecordingReadyWebhook;
+      let p: Ev;
+      try { p = JSON.parse(raw) as Ev; } catch { return send(res, 400, { error: "Invalid JSON body" }); }
+      receivedEvents.unshift({ receivedAt: new Date().toISOString(), event: p.event, payload: p as unknown as Record<string, unknown> });
+      if (receivedEvents.length > 50) receivedEvents.length = 50;
+      if (p.event === "agent.session.terminated") {
+        const s = sessions.get(p.sessionId);
+        if (s) {
+          if (s.timer) clearTimeout(s.timer);
+          sessions.delete(p.sessionId);
+          void postConnector(s, `/conversations/${s.conversationId}/messages`, { content: "### Итоги встречи (Mock AI Summary)\n- Коннектор отработал штатно (HMAC-подпись + LiveKit token + scoped Chat API).\n- Сессия агента завершена по запросу организатора.", type: "ai_summary" }).catch((err) => console.error("Failed to post summary:", err));
         }
+      } else if (p.event === "call.ended") {
+        for (const [id, s] of sessions) if (s.meetingId === p.meetingId) { if (s.timer) clearTimeout(s.timer); sessions.delete(id); }
       }
-      app.log.info(
-        {
-          meetingId: payload.meetingId,
-          reason: payload.reason,
-          durationSec: payload.durationSec,
-          recordingCount: payload.recordingCount,
-        },
-        "AI Agent received post-meeting webhook call.ended",
-      );
-    } else if (payload.event === "recording.ready") {
-      app.log.info(
-        {
-          meetingId: payload.meetingId,
-          recordingId: payload.recordingId,
-          mode: payload.mode,
-          sizeBytes: payload.sizeBytes,
-          expiresAt: payload.expiresAt,
-        },
-        "AI Agent received post-meeting webhook recording.ready",
-      );
+      return send(res, 200, { ok: true });
     }
-
-    return reply.send({ ok: true });
-  });
-
-  await app.listen({ port: PORT, host: "0.0.0.0" });
-  app.log.info(`Mock AI Agent listening on http://localhost:${PORT}`);
-}
-
-main().catch((err) => {
-  console.error("Failed to start Mock AI Agent:", err);
-  process.exit(1);
-});
+    send(res, 404, { error: "Not found" });
+  } catch (err) {
+    if (!res.headersSent) send(res, 500, { error: err instanceof Error ? err.message : "Internal error" });
+  }
+}).listen(PORT, "0.0.0.0", () => console.log(`Mock AI Agent listening on http://localhost:${PORT}`));

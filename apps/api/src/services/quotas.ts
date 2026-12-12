@@ -2,301 +2,133 @@ import { eq, sql } from "drizzle-orm";
 import type { SystemSettingsDTO, UpdateSystemSettingsInput } from "@lsm/shared";
 import { db } from "../db/index.js";
 import { attachments, messages, recordings, systemSettings, users } from "../db/schema.js";
+import { HttpError } from "../lib/http.js";
+import { toIso } from "../lib/serializers.js";
 
+type DbExecutor = typeof db | Parameters<Parameters<typeof db.transaction>[0]>[0];
 const SETTINGS_ID = "default";
 const MB = 1024 * 1024;
 const GB = 1024 * 1024 * 1024;
-
 let cachedSettings: { value: SystemSettingsDTO; expiresAt: number } | null = null;
 
-export function invalidateSystemSettingsCache(): void {
-  cachedSettings = null;
-}
+export const invalidateSystemSettingsCache = (): void => { cachedSettings = null; };
 
-function toSettingsDto(row: typeof systemSettings.$inferSelect): SystemSettingsDTO {
-  return {
-    maxAttachmentMb: row.maxAttachmentMb,
-    defaultUserStorageQuotaMb: row.defaultUserStorageQuotaMb,
-    globalStorageQuotaGb: row.globalStorageQuotaGb,
-    allowAudioVideoRecording: row.allowAudioVideoRecording,
-    maxRecordingDurationMinutes: row.maxRecordingDurationMinutes,
-    updatedAt: row.updatedAt.toISOString(),
-  };
-}
+const toSettingsDto = (row: typeof systemSettings.$inferSelect): SystemSettingsDTO => ({
+  maxAttachmentMb: row.maxAttachmentMb, defaultUserStorageQuotaMb: row.defaultUserStorageQuotaMb,
+  globalStorageQuotaGb: row.globalStorageQuotaGb, allowAudioVideoRecording: row.allowAudioVideoRecording,
+  maxRecordingDurationMinutes: row.maxRecordingDurationMinutes, updatedAt: toIso(row.updatedAt),
+});
 
 export async function getSystemSettings(bypassCache = false): Promise<SystemSettingsDTO> {
   const now = Date.now();
-  if (!bypassCache && cachedSettings && cachedSettings.expiresAt > now) {
-    return cachedSettings.value;
-  }
-
-  let [row] = await db
-    .select()
-    .from(systemSettings)
-    .where(eq(systemSettings.id, SETTINGS_ID))
-    .limit(1);
-
+  if (!bypassCache && cachedSettings && cachedSettings.expiresAt > now) return cachedSettings.value;
+  let [row] = await db.select().from(systemSettings).where(eq(systemSettings.id, SETTINGS_ID)).limit(1);
   if (!row) {
-    const [inserted] = await db
-      .insert(systemSettings)
-      .values({ id: SETTINGS_ID })
-      .onConflictDoNothing()
-      .returning();
-
-    if (inserted) {
-      row = inserted;
-    } else {
-      [row] = await db
-        .select()
-        .from(systemSettings)
-        .where(eq(systemSettings.id, SETTINGS_ID))
-        .limit(1);
-    }
+    const [inserted] = await db.insert(systemSettings).values({ id: SETTINGS_ID }).onConflictDoNothing().returning();
+    row = inserted ?? (await db.select().from(systemSettings).where(eq(systemSettings.id, SETTINGS_ID)).limit(1))[0];
   }
-
-  const dto: SystemSettingsDTO = row
-    ? toSettingsDto(row)
-    : {
-        maxAttachmentMb: 50,
-        defaultUserStorageQuotaMb: 2048,
-        globalStorageQuotaGb: 25,
-        allowAudioVideoRecording: true,
-        maxRecordingDurationMinutes: 180,
-        updatedAt: new Date().toISOString(),
-      };
-
+  const dto: SystemSettingsDTO = row ? toSettingsDto(row) : {
+    maxAttachmentMb: 50, defaultUserStorageQuotaMb: 2048, globalStorageQuotaGb: 25,
+    allowAudioVideoRecording: true, maxRecordingDurationMinutes: 180, updatedAt: new Date().toISOString(),
+  };
   cachedSettings = { value: dto, expiresAt: now + 5_000 };
   return dto;
 }
 
-export async function updateSystemSettings(
-  input: UpdateSystemSettingsInput,
-  updatedById: string,
-): Promise<SystemSettingsDTO> {
+export async function updateSystemSettings(input: UpdateSystemSettingsInput, updatedById: string): Promise<SystemSettingsDTO> {
   await getSystemSettings(true);
-
   const updates: Partial<typeof systemSettings.$inferInsert> = {
-    updatedById,
-    updatedAt: new Date(),
+    updatedById, updatedAt: new Date(),
+    ...(input.maxAttachmentMb !== undefined ? { maxAttachmentMb: input.maxAttachmentMb } : {}),
+    ...(input.defaultUserStorageQuotaMb !== undefined ? { defaultUserStorageQuotaMb: input.defaultUserStorageQuotaMb } : {}),
+    ...(input.globalStorageQuotaGb !== undefined ? { globalStorageQuotaGb: input.globalStorageQuotaGb } : {}),
+    ...(input.allowAudioVideoRecording !== undefined ? { allowAudioVideoRecording: input.allowAudioVideoRecording } : {}),
+    ...(input.maxRecordingDurationMinutes !== undefined ? { maxRecordingDurationMinutes: input.maxRecordingDurationMinutes } : {}),
   };
-  if (input.maxAttachmentMb !== undefined) updates.maxAttachmentMb = input.maxAttachmentMb;
-  if (input.defaultUserStorageQuotaMb !== undefined) {
-    updates.defaultUserStorageQuotaMb = input.defaultUserStorageQuotaMb;
-  }
-  if (input.globalStorageQuotaGb !== undefined) {
-    updates.globalStorageQuotaGb = input.globalStorageQuotaGb;
-  }
-  if (input.allowAudioVideoRecording !== undefined) {
-    updates.allowAudioVideoRecording = input.allowAudioVideoRecording;
-  }
-  if (input.maxRecordingDurationMinutes !== undefined) {
-    updates.maxRecordingDurationMinutes = input.maxRecordingDurationMinutes;
-  }
-
-  const [updated] = await db
-    .update(systemSettings)
-    .set(updates)
-    .where(eq(systemSettings.id, SETTINGS_ID))
-    .returning();
-
+  const [updated] = await db.update(systemSettings).set(updates).where(eq(systemSettings.id, SETTINGS_ID)).returning();
   invalidateSystemSettingsCache();
   return updated ? toSettingsDto(updated) : getSystemSettings(true);
 }
 
-export async function getGlobalStorageUsage(): Promise<{
-  attachmentsBytes: number;
-  recordingsBytes: number;
-  totalBytes: number;
-}> {
-  const [[attRow], [recRow]] = await Promise.all([
-    db
-      .select({
-        total: sql<number>`coalesce(sum(${attachments.sizeBytes}), 0)::double precision`,
-      })
-      .from(attachments),
-    db
-      .select({
-        total: sql<number>`coalesce(sum(${recordings.sizeBytes}), 0)::double precision`,
-      })
-      .from(recordings),
-  ]);
+const sumAttSql = () => sql<number>`coalesce(sum(${attachments.sizeBytes}), 0)::double precision`;
+const sumRecSql = () => sql<number>`coalesce(sum(${recordings.sizeBytes}), 0)::double precision`;
+const toBytes = (v: unknown) => Math.max(0, Math.round(Number(v ?? 0)));
 
-  const attachmentsBytes = Math.max(0, Math.round(Number(attRow?.total ?? 0)));
-  const recordingsBytes = Math.max(0, Math.round(Number(recRow?.total ?? 0)));
-  return {
-    attachmentsBytes,
-    recordingsBytes,
-    totalBytes: attachmentsBytes + recordingsBytes,
-  };
+export async function getGlobalStorageUsage(exec: DbExecutor = db): Promise<{ attachmentsBytes: number; recordingsBytes: number; totalBytes: number }> {
+  const [[att], [rec]] = await Promise.all([exec.select({ total: sumAttSql() }).from(attachments), exec.select({ total: sumRecSql() }).from(recordings)]);
+  const attachmentsBytes = toBytes(att?.total), recordingsBytes = toBytes(rec?.total);
+  return { attachmentsBytes, recordingsBytes, totalBytes: attachmentsBytes + recordingsBytes };
 }
 
-export async function getUserStorageUsage(userId: string): Promise<{
-  attachmentsBytes: number;
-  recordingsBytes: number;
-  totalBytes: number;
-}> {
-  const [[attRow], [recRow]] = await Promise.all([
-    db
-      .select({
-        total: sql<number>`coalesce(sum(${attachments.sizeBytes}), 0)::double precision`,
-      })
-      .from(attachments)
-      .innerJoin(messages, eq(attachments.messageId, messages.id))
-      .where(eq(messages.senderId, userId)),
-    db
-      .select({
-        total: sql<number>`coalesce(sum(${recordings.sizeBytes}), 0)::double precision`,
-      })
-      .from(recordings)
-      .where(eq(recordings.startedById, userId)),
+export async function getUserStorageUsage(userId: string, exec: DbExecutor = db): Promise<{ attachmentsBytes: number; recordingsBytes: number; totalBytes: number }> {
+  const [[att], [rec]] = await Promise.all([
+    exec.select({ total: sumAttSql() }).from(attachments).innerJoin(messages, eq(attachments.messageId, messages.id)).where(eq(messages.senderId, userId)),
+    exec.select({ total: sumRecSql() }).from(recordings).where(eq(recordings.startedById, userId)),
   ]);
-
-  const attachmentsBytes = Math.max(0, Math.round(Number(attRow?.total ?? 0)));
-  const recordingsBytes = Math.max(0, Math.round(Number(recRow?.total ?? 0)));
-  return {
-    attachmentsBytes,
-    recordingsBytes,
-    totalBytes: attachmentsBytes + recordingsBytes,
-  };
+  const attachmentsBytes = toBytes(att?.total), recordingsBytes = toBytes(rec?.total);
+  return { attachmentsBytes, recordingsBytes, totalBytes: attachmentsBytes + recordingsBytes };
 }
 
-export async function getAllUsersStorageUsage(): Promise<
-  Map<string, { attachmentsBytes: number; recordingsBytes: number; totalBytes: number }>
-> {
+export async function getAllUsersStorageUsage(): Promise<Map<string, { attachmentsBytes: number; recordingsBytes: number; totalBytes: number }>> {
   const [attRows, recRows] = await Promise.all([
-    db
-      .select({
-        userId: messages.senderId,
-        total: sql<number>`coalesce(sum(${attachments.sizeBytes}), 0)::double precision`,
-      })
-      .from(attachments)
-      .innerJoin(messages, eq(attachments.messageId, messages.id))
-      .groupBy(messages.senderId),
-    db
-      .select({
-        userId: recordings.startedById,
-        total: sql<number>`coalesce(sum(${recordings.sizeBytes}), 0)::double precision`,
-      })
-      .from(recordings)
-      .groupBy(recordings.startedById),
+    db.select({ userId: messages.senderId, total: sumAttSql() }).from(attachments).innerJoin(messages, eq(attachments.messageId, messages.id)).groupBy(messages.senderId),
+    db.select({ userId: recordings.startedById, total: sumRecSql() }).from(recordings).groupBy(recordings.startedById),
   ]);
-
-  const map = new Map<
-    string,
-    { attachmentsBytes: number; recordingsBytes: number; totalBytes: number }
-  >();
-
-  for (const row of attRows) {
-    if (!row.userId) continue;
-    const bytes = Math.max(0, Math.round(Number(row.total ?? 0)));
-    map.set(row.userId, { attachmentsBytes: bytes, recordingsBytes: 0, totalBytes: bytes });
+  const map = new Map<string, { attachmentsBytes: number; recordingsBytes: number; totalBytes: number }>();
+  for (const r of attRows) if (r.userId) { const b = toBytes(r.total); map.set(r.userId, { attachmentsBytes: b, recordingsBytes: 0, totalBytes: b }); }
+  for (const r of recRows) if (r.userId) {
+    const b = toBytes(r.total), prev = map.get(r.userId) ?? { attachmentsBytes: 0, recordingsBytes: 0, totalBytes: 0 };
+    map.set(r.userId, { attachmentsBytes: prev.attachmentsBytes, recordingsBytes: b, totalBytes: prev.attachmentsBytes + b });
   }
-
-  for (const row of recRows) {
-    if (!row.userId) continue;
-    const bytes = Math.max(0, Math.round(Number(row.total ?? 0)));
-    const prev = map.get(row.userId) ?? {
-      attachmentsBytes: 0,
-      recordingsBytes: 0,
-      totalBytes: 0,
-    };
-    prev.recordingsBytes = bytes;
-    prev.totalBytes = prev.attachmentsBytes + prev.recordingsBytes;
-    map.set(row.userId, prev);
-  }
-
   return map;
 }
 
-export async function checkAttachmentUploadQuota(input: {
-  userId: string | null;
-  fileSizes: number[];
-}): Promise<{ ok: true; settings: SystemSettingsDTO } | { ok: false; status: number; error: string }> {
-  const settings = await getSystemSettings();
-  const maxFileBytes = settings.maxAttachmentMb * MB;
-  let batchBytes = 0;
-
-  for (const size of input.fileSizes) {
-    if (size > maxFileBytes) {
-      return {
-        ok: false,
-        status: 413,
-        error: `Размер файла превышает установленный администратором лимит (${settings.maxAttachmentMb} МБ)`,
-      };
-    }
-    batchBytes += size;
+async function checkQuotaLimits(exec: DbExecutor, settings: SystemSettingsDTO, userId: string | null, deltaBytes: number, isRecording: boolean): Promise<string | null> {
+  const globalUsage = await getGlobalStorageUsage(exec);
+  const globalLimit = settings.globalStorageQuotaGb * GB;
+  if (isRecording ? globalUsage.totalBytes >= globalLimit : globalUsage.totalBytes + deltaBytes > globalLimit) {
+    return isRecording
+      ? `Невозможно начать запись: достигнута общая квота хранилища (${settings.globalStorageQuotaGb} ГБ).`
+      : `Превышена общая квота хранилища платформы (${settings.globalStorageQuotaGb} ГБ). Обратитесь к администратору.`;
   }
-
-  const globalUsage = await getGlobalStorageUsage();
-  const globalLimitBytes = settings.globalStorageQuotaGb * GB;
-  if (globalUsage.totalBytes + batchBytes > globalLimitBytes) {
-    return {
-      ok: false,
-      status: 413,
-      error: `Превышена общая квота хранилища платформы (${settings.globalStorageQuotaGb} ГБ). Обратитесь к администратору.`,
-    };
-  }
-
-  if (input.userId) {
-    const [userRow] = await db
-      .select({ storageQuotaMb: users.storageQuotaMb })
-      .from(users)
-      .where(eq(users.id, input.userId))
-      .limit(1);
-
-    const quotaMb = userRow?.storageQuotaMb ?? settings.defaultUserStorageQuotaMb;
-    const quotaBytes = quotaMb * MB;
-    const userUsage = await getUserStorageUsage(input.userId);
-    if (userUsage.totalBytes + batchBytes > quotaBytes) {
-      return {
-        ok: false,
-        status: 413,
-        error: `Превышена ваша квота хранилища (${quotaMb} МБ). Удалите старые файлы или обратитесь к администратору.`,
-      };
+  if (userId) {
+    const [[u], userUsage] = await Promise.all([
+      exec.select({ storageQuotaMb: users.storageQuotaMb }).from(users).where(eq(users.id, userId)).limit(1),
+      getUserStorageUsage(userId, exec),
+    ]);
+    const quotaMb = u?.storageQuotaMb ?? settings.defaultUserStorageQuotaMb, quotaBytes = quotaMb * MB;
+    if (isRecording ? userUsage.totalBytes >= quotaBytes : userUsage.totalBytes + deltaBytes > quotaBytes) {
+      return isRecording
+        ? `Невозможно начать запись: превышена ваша квота хранилища (${quotaMb} МБ).`
+        : `Превышена ваша квота хранилища (${quotaMb} МБ). Удалите старые файлы или обратитесь к администратору.`;
     }
   }
-
-  return { ok: true, settings };
+  return null;
 }
 
-export async function checkRecordingQuota(input: {
-  userId: string;
-  mode: "audio_video" | "audio_only";
-}): Promise<{ ok: true; settings: SystemSettingsDTO } | { ok: false; status: number; error: string }> {
+export async function checkAttachmentUploadQuota(input: { userId: string | null; fileSizes: number[] }): Promise<{ ok: true; settings: SystemSettingsDTO } | { ok: false; status: number; error: string }> {
+  const settings = await getSystemSettings(), maxBytes = settings.maxAttachmentMb * MB;
+  let batchBytes = 0;
+  for (const size of input.fileSizes) {
+    if (size > maxBytes) return { ok: false, status: 413, error: `Размер файла превышает установленный администратором лимит (${settings.maxAttachmentMb} МБ)` };
+    batchBytes += size;
+  }
+  const err = await checkQuotaLimits(db, settings, input.userId, batchBytes, false);
+  return err ? { ok: false, status: 413, error: err } : { ok: true, settings };
+}
+
+export async function assertUploadQuotaInTx(tx: DbExecutor, input: { userId: string | null; batchBytes: number }): Promise<void> {
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(71829301)`);
+  const settings = await getSystemSettings();
+  const err = await checkQuotaLimits(tx, settings, input.userId, input.batchBytes, false);
+  if (err) throw new HttpError(413, err);
+}
+
+export async function checkRecordingQuota(input: { userId: string; mode: "audio_video" | "audio_only" }): Promise<{ ok: true; settings: SystemSettingsDTO } | { ok: false; status: number; error: string }> {
   const settings = await getSystemSettings();
   if (input.mode === "audio_video" && !settings.allowAudioVideoRecording) {
-    return {
-      ok: false,
-      status: 403,
-      error:
-        "Видеозапись встреч (audio_video) отключена политикой администратора. Используйте режим «Только звук».",
-    };
+    return { ok: false, status: 403, error: "Видеозапись встреч (audio_video) отключена политикой администратора. Используйте режим «Только звук»." };
   }
-
-  const globalUsage = await getGlobalStorageUsage();
-  const globalLimitBytes = settings.globalStorageQuotaGb * GB;
-  if (globalUsage.totalBytes >= globalLimitBytes) {
-    return {
-      ok: false,
-      status: 413,
-      error: `Невозможно начать запись: достигнута общая квота хранилища (${settings.globalStorageQuotaGb} ГБ).`,
-    };
-  }
-
-  const [userRow] = await db
-    .select({ storageQuotaMb: users.storageQuotaMb })
-    .from(users)
-    .where(eq(users.id, input.userId))
-    .limit(1);
-  const quotaMb = userRow?.storageQuotaMb ?? settings.defaultUserStorageQuotaMb;
-  const userUsage = await getUserStorageUsage(input.userId);
-  if (userUsage.totalBytes >= quotaMb * MB) {
-    return {
-      ok: false,
-      status: 413,
-      error: `Невозможно начать запись: превышена ваша квота хранилища (${quotaMb} МБ).`,
-    };
-  }
-
-  return { ok: true, settings };
+  const err = await checkQuotaLimits(db, settings, input.userId, 0, true);
+  return err ? { ok: false, status: 413, error: err } : { ok: true, settings };
 }

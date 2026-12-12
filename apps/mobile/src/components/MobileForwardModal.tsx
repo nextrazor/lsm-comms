@@ -1,18 +1,9 @@
+import Ionicons from "@expo/vector-icons/Ionicons";
 import { useEffect, useMemo, useState } from "react";
-import {
-  ActivityIndicator,
-  FlatList,
-  Modal,
-  Pressable,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { Ionicons } from "@expo/vector-icons";
-import { getAvatarColor, getInitials, useAppTheme, type ThemePalette } from "../theme";
+import { FlatList, Pressable, Text, View } from "react-native";
+import { getAvatarColor, getInitials, useAppTheme } from "../theme";
 import type { ConversationSummaryDTO, UserRole } from "../types";
+import { Btn, EmptyState, ErrorBanner, ModalSheet, SearchBar, createThemedStyles } from "../ui";
 
 interface MobileForwardModalProps {
   visible: boolean;
@@ -23,245 +14,84 @@ interface MobileForwardModalProps {
   onForward: (targetConversationIds: string[]) => Promise<void>;
 }
 
-export function MobileForwardModal({
-  visible,
-  conversations,
-  currentUserRole,
-  busy,
-  onClose,
-  onForward,
-}: MobileForwardModalProps) {
-  const insets = useSafeAreaInsets();
+const TYPE_LABELS: Record<ConversationSummaryDTO["type"], string> = { dm: "Личный чат", channel: "Канал", group: "Группа", meeting: "Встреча" };
+
+export function MobileForwardModal({ visible, conversations, currentUserRole, busy, onClose, onForward }: MobileForwardModalProps) {
   const { colors } = useAppTheme();
-  const styles = useMemo(() => createStyles(colors), [colors]);
+  const s = useStyles();
   const [query, setQuery] = useState("");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [localError, setLocalError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!visible) {
-      setQuery("");
-      setSelectedIds([]);
-      setLocalError(null);
-    }
+    if (!visible) { setQuery(""); setSelectedIds([]); setLocalError(null); }
   }, [visible]);
 
   const candidates = useMemo(() => {
     const q = query.trim().toLowerCase();
     return conversations.filter((c) => {
-      if (c.type === "meeting") return false;
-      if (c.myRole === "readonly") return false;
-      if (c.myChatMutedUntil && Date.parse(c.myChatMutedUntil) > Date.now()) {
-        return false;
-      }
-      if (
-        c.type === "channel" &&
-        c.isBroadcast &&
-        c.myRole !== "owner" &&
-        c.myRole !== "admin" &&
-        currentUserRole !== "admin"
-      ) {
-        return false;
-      }
-      if (!q) return true;
-      return c.title.toLowerCase().includes(q);
+      if (c.type === "meeting" || c.myRole === "readonly") return false;
+      if (c.myChatMutedUntil && Date.parse(c.myChatMutedUntil) > Date.now()) return false;
+      if (c.type === "channel" && c.isBroadcast && c.myRole !== "owner" && c.myRole !== "admin" && currentUserRole !== "admin") return false;
+      return !q || c.title.toLowerCase().includes(q);
     });
   }, [conversations, currentUserRole, query]);
 
-  const toggleTarget = (id: string) => {
-    setSelectedIds((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : prev.length < 10 ? [...prev, id] : prev,
-    );
-  };
+  const toggleTarget = (id: string) =>
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : prev.length < 10 ? [...prev, id] : prev));
 
   const handleSubmit = async () => {
     if (selectedIds.length === 0 || busy) return;
     setLocalError(null);
-    try {
-      await onForward(selectedIds);
-    } catch (err) {
+    try { await onForward(selectedIds); } catch (err) {
       setLocalError(err instanceof Error ? err.message : "Не удалось переслать сообщение");
     }
   };
 
   return (
-    <Modal
-      visible={visible}
-      transparent
-      statusBarTranslucent
-      animationType="slide"
-      onRequestClose={onClose}
+    <ModalSheet
+      visible={visible} onClose={onClose} title="Переслать в чат"
+      footer={
+        <Btn
+          label={`Переслать${selectedIds.length > 0 ? ` (${selectedIds.length})` : ""}`}
+          loading={busy} disabled={selectedIds.length === 0} onPress={() => void handleSubmit()}
+        />
+      }
     >
-      <View style={styles.backdrop}>
-        <View style={[styles.card, { paddingBottom: Math.max(insets.bottom, 16) + 4 }]}>
-          <View style={styles.header}>
-            <Text style={styles.title}>Переслать в чат</Text>
-            <Pressable
-              hitSlop={8}
-              style={({ pressed }) => [pressed && { opacity: 0.72 }]}
-              onPress={onClose}
-            >
-              <Ionicons name="close" size={22} color={colors.textMuted} />
-            </Pressable>
-          </View>
-
-          {localError && (
-            <View style={styles.errBanner}>
-              <Text style={styles.errText}>{localError}</Text>
-            </View>
-          )}
-
-          <View style={styles.searchBox}>
-            <Ionicons name="search" size={16} color={colors.textMuted} />
-            <TextInput
-              style={styles.searchInput}
-              placeholder="Поиск чата..."
-              placeholderTextColor={colors.textDim}
-              value={query}
-              onChangeText={setQuery}
-            />
-            {query.length > 0 && (
-              <Pressable
-                hitSlop={8}
-                style={({ pressed }) => [pressed && { opacity: 0.72 }]}
-                onPress={() => setQuery("")}
-              >
-                <Ionicons name="close-circle" size={16} color={colors.textMuted} />
+      <View style={s.content}>
+        <ErrorBanner message={localError} onDismiss={() => setLocalError(null)} />
+        <SearchBar value={query} onChangeText={setQuery} placeholder="Поиск чата..." />
+        <FlatList
+          data={candidates} keyExtractor={(c) => c.id} style={s.list} keyboardShouldPersistTaps="handled"
+          ListEmptyComponent={<EmptyState icon="chatbubbles-outline" title="Нет доступных чатов для пересылки" />}
+          renderItem={({ item }) => {
+            const selected = selectedIds.includes(item.id);
+            return (
+              <Pressable onPress={() => toggleTarget(item.id)} style={({ pressed }) => [s.row, selected && s.rowSelected, pressed && { opacity: 0.72 }]}>
+                <View style={[s.avatar, { backgroundColor: getAvatarColor(item.title) }]}>
+                  <Text style={s.avatarText}>{getInitials(item.title)}</Text>
+                </View>
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text style={s.rowTitle} numberOfLines={1}>{item.title}</Text>
+                  <Text style={s.rowSub}>{TYPE_LABELS[item.type]}</Text>
+                </View>
+                <Ionicons name={selected ? "checkbox" : "square-outline"} size={21} color={selected ? colors.primary : colors.textDim} />
               </Pressable>
-            )}
-          </View>
-
-          <FlatList
-            data={candidates}
-            keyExtractor={(c) => c.id}
-            style={{ maxHeight: 300 }}
-            ListEmptyComponent={
-              <Text style={styles.emptyText}>Нет доступных чатов для пересылки</Text>
-            }
-            renderItem={({ item }) => {
-              const picked = selectedIds.includes(item.id);
-              return (
-                <Pressable
-                  style={({ pressed }) => [styles.row, pressed && { opacity: 0.72 }]}
-                  onPress={() => toggleTarget(item.id)}
-                >
-                  <View style={[styles.avatar, { backgroundColor: getAvatarColor(item.title) }]}>
-                    <Text style={styles.avatarText}>{getInitials(item.title)}</Text>
-                  </View>
-                  <View style={{ flex: 1, minWidth: 0 }}>
-                    <Text style={styles.rowTitle} numberOfLines={1}>
-                      {item.title}
-                    </Text>
-                    <Text style={styles.rowSub}>
-                      {item.type === "dm"
-                        ? "Личный чат"
-                        : item.type === "channel"
-                          ? "Канал"
-                          : "Группа"}
-                    </Text>
-                  </View>
-                  <Ionicons
-                    name={picked ? "checkbox" : "square-outline"}
-                    size={21}
-                    color={picked ? colors.primary : colors.textDim}
-                  />
-                </Pressable>
-              );
-            }}
-          />
-
-          <Pressable
-            style={({ pressed }) => [
-              styles.submitBtn,
-              (selectedIds.length === 0 || busy) && { opacity: 0.45 },
-              pressed && { opacity: 0.72 },
-            ]}
-            disabled={selectedIds.length === 0 || busy}
-            onPress={() => void handleSubmit()}
-          >
-            {busy ? (
-              <ActivityIndicator size="small" color="#fff" />
-            ) : (
-              <Text style={styles.submitText}>
-                Переслать{selectedIds.length > 0 ? ` (${selectedIds.length})` : ""}
-              </Text>
-            )}
-          </Pressable>
-        </View>
+            );
+          }}
+        />
       </View>
-    </Modal>
+    </ModalSheet>
   );
 }
 
-const createStyles = (colors: ThemePalette) =>
-  StyleSheet.create({
-    backdrop: {
-      flex: 1,
-      backgroundColor: colors.backdrop,
-      justifyContent: "flex-end",
-    },
-    card: {
-      backgroundColor: colors.surface,
-      borderTopLeftRadius: 20,
-      borderTopRightRadius: 20,
-      padding: 16,
-      maxHeight: "82%",
-    },
-    header: {
-      flexDirection: "row",
-      alignItems: "center",
-      justifyContent: "space-between",
-      marginBottom: 10,
-    },
-    title: { color: colors.text, fontSize: 17, fontWeight: "700" },
-    errBanner: {
-      backgroundColor: colors.dangerSurface,
-      borderRadius: 8,
-      padding: 8,
-      marginBottom: 8,
-    },
-    errText: { color: colors.dangerText, fontSize: 12 },
-    searchBox: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 8,
-      backgroundColor: colors.surfaceAlt,
-      borderRadius: 12,
-      paddingHorizontal: 10,
-      height: 38,
-      marginBottom: 10,
-    },
-    searchInput: { flex: 1, color: colors.text, fontSize: 13 },
-    row: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 10,
-      paddingVertical: 9,
-      borderBottomWidth: 1,
-      borderBottomColor: colors.surfaceBorder,
-    },
-    avatar: {
-      width: 36,
-      height: 36,
-      borderRadius: 18,
-      alignItems: "center",
-      justifyContent: "center",
-    },
-    avatarText: { color: "#fff", fontWeight: "700", fontSize: 12 },
-    rowTitle: { color: colors.text, fontSize: 14, fontWeight: "600" },
-    rowSub: { color: colors.textMuted, fontSize: 11 },
-    emptyText: {
-      color: colors.textMuted,
-      fontSize: 13,
-      textAlign: "center",
-      paddingVertical: 24,
-    },
-    submitBtn: {
-      marginTop: 12,
-      backgroundColor: colors.primary,
-      borderRadius: 12,
-      paddingVertical: 12,
-      alignItems: "center",
-    },
-    submitText: { color: "#fff", fontSize: 14, fontWeight: "700" },
-  });
+const useStyles = createThemedStyles((colors) => ({
+  content: { gap: 10 },
+  list: { maxHeight: 310 },
+  row: { flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 10, paddingVertical: 9, borderRadius: 11 },
+  rowSelected: { backgroundColor: colors.primarySurface },
+  avatar: { width: 36, height: 36, borderRadius: 18, alignItems: "center", justifyContent: "center" },
+  avatarText: { color: "#fff", fontSize: 12.5, fontWeight: "700" },
+  rowTitle: { color: colors.text, fontSize: 14, fontWeight: "600" },
+  rowSub: { color: colors.textMuted, fontSize: 11.5 },
+}));

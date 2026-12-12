@@ -9,5 +9,10 @@ tmp
 tmp-*
 .DS_Store
 *.log
+*.md
+scripts
+docs
+assets
 apps/desktop
 apps/mobile
+apps/mock-ai-agent

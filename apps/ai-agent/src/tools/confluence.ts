@@ -1,177 +1,46 @@
-import type { AiAgentRuntimeConfigDTO } from "@lsm/shared";
-import { escapeQueryString, fetchWithOptionalInsecureTls, sanitizeKey } from "./http.js";
+import type { AiAgentRuntimeConfigDTO } from "@lsm/shared/agent";
+import { atlassianFetch, escapeQueryString, sanitizeKey } from "../lib/http-client.js";
+import { stripHtmlTags } from "./web.js";
 
-async function confluenceFetch(
-  cfg: AiAgentRuntimeConfigDTO,
-  path: string,
-  init: RequestInit = {},
-): Promise<Response> {
+function confReq(cfg: AiAgentRuntimeConfigDTO, subPath: string, init?: RequestInit) {
   const base = cfg.confluenceBaseUrl.replace(/\/+$/, "");
-  const apiPrefix =
-    cfg.confluenceDeployment === "cloud" && !base.endsWith("/wiki") ? "/wiki/rest/api" : "/rest/api";
-
-  const headers: Record<string, string> = {
-    accept: "application/json",
-    ...(init.body ? { "content-type": "application/json" } : {}),
-    ...(init.headers as Record<string, string> | undefined),
-  };
-
-  if (cfg.confluenceAuthType === "pat" && cfg.confluenceToken) {
-    headers.authorization = `Bearer ${cfg.confluenceToken}`;
-  } else if (cfg.confluenceEmailOrUsername && cfg.confluenceToken) {
-    headers.authorization = `Basic ${Buffer.from(`${cfg.confluenceEmailOrUsername}:${cfg.confluenceToken}`).toString("base64")}`;
-  }
-
-  return fetchWithOptionalInsecureTls(
-    `${base}${apiPrefix}${path}`,
-    {
-      ...init,
-      headers,
-      signal: AbortSignal.timeout(15_000),
-    },
-    Boolean(cfg.confluenceAllowSelfSignedTls),
-  );
+  const prefix = cfg.confluenceDeployment === "cloud" && !base.endsWith("/wiki") ? "/wiki/rest/api" : "/rest/api";
+  return atlassianFetch({ baseUrl: base, apiPath: `${prefix}${subPath}`, authType: cfg.confluenceAuthType, token: cfg.confluenceToken, emailOrUsername: cfg.confluenceEmailOrUsername, allowSelfSignedTls: Boolean(cfg.confluenceAllowSelfSignedTls), init });
 }
 
-function stripHtml(html: string): string {
-  return html
-    .replace(/<[^>]+>/g, " ")
-    .replace(/&nbsp;/g, " ")
-    .replace(/&quot;/g, '"')
-    .replace(/&amp;/g, "&")
-    .replace(/\s+/g, " ")
-    .trim();
-}
+const confUrl = (cfg: AiAgentRuntimeConfigDTO, webui?: string) => {
+  const base = cfg.confluenceBaseUrl.replace(/\/+$/, "");
+  const prefix = cfg.confluenceDeployment === "cloud" && !base.endsWith("/wiki") ? "/wiki" : "";
+  return webui ? `${base}${prefix}${webui}` : base;
+};
 
-export async function confluenceSearch(
-  cfg: AiAgentRuntimeConfigDTO,
-  args: { query: string; spaceKey?: string; limit?: number },
-): Promise<{ ok: boolean; summary: string; url?: string; pages?: unknown[]; error?: string }> {
-  if (!cfg.confluenceEnabled || !cfg.confluenceBaseUrl) {
-    return {
-      ok: false,
-      summary: "Confluence не настроен в Админ-панели",
-      error: "Интеграция с Confluence отключена или не задан Confluence Base URL",
-    };
-  }
+const unconfigured = () => ({ ok: false, summary: "Confluence не настроен в Админ-панели", error: "Интеграция с Confluence отключена или не задан Confluence Base URL" });
 
-  const rawQ = (args.query || "").trim();
-  const q = escapeQueryString(rawQ);
-  const space = sanitizeKey(args.spaceKey || cfg.confluenceDefaultSpaceKey || "");
-  const clauses: string[] = ["type = page"];
-  if (space) clauses.push(`space = "${space}"`);
-  if (q) clauses.push(`text ~ "${q}"`);
-  const cql = clauses.join(" AND ");
+export async function confluenceSearch(cfg: AiAgentRuntimeConfigDTO, args: { query: string; spaceKey?: string; limit?: number }) {
+  if (!cfg.confluenceEnabled || !cfg.confluenceBaseUrl) return unconfigured();
+  const q = escapeQueryString((args.query || "").trim()), space = sanitizeKey(args.spaceKey || cfg.confluenceDefaultSpaceKey || "");
+  const cql = ["type = page", ...(space ? [`space = "${space}"`] : []), ...(q ? [`text ~ "${q}"`] : [])].join(" AND ");
   const limit = Math.min(8, Math.max(1, Number(args.limit ?? 4)));
+  const res = await confReq(cfg, `/content/search?cql=${encodeURIComponent(cql)}&limit=${limit}&expand=body.storage`);
+  if (!res.ok) return { ok: false, summary: `Ошибка поиска Confluence (HTTP ${res.status})`, error: (await res.text().catch(() => "")).slice(0, 200) };
 
-  const res = await confluenceFetch(
-    cfg,
-    `/content/search?cql=${encodeURIComponent(cql)}&limit=${limit}&expand=body.storage`,
-  );
-  if (!res.ok) {
-    const errText = await res.text().catch(() => "");
-    return {
-      ok: false,
-      summary: `Ошибка поиска Confluence (HTTP ${res.status})`,
-      error: errText.slice(0, 200),
-    };
-  }
-
-  const data = (await res.json()) as {
-    results?: Array<{
-      id: string;
-      title: string;
-      _links?: { webui?: string };
-      body?: { storage?: { value?: string } };
-    }>;
-  };
-
-  const base = cfg.confluenceBaseUrl.replace(/\/+$/, "");
-  const webPrefix = cfg.confluenceDeployment === "cloud" && !base.endsWith("/wiki") ? "/wiki" : "";
-
-  const pages = (data.results ?? []).map((p) => ({
-    id: p.id,
-    title: p.title,
-    url: p._links?.webui ? `${base}${webPrefix}${p._links.webui}` : base,
-    excerpt: stripHtml(p.body?.storage?.value ?? "").slice(0, 400),
-  }));
-
-  if (pages.length === 0) {
-    return {
-      ok: true,
-      summary: `В Confluence по запросу «${args.query}» страниц не найдено.`,
-      pages: [],
-    };
-  }
-
+  const data = (await res.json()) as { results?: Array<{ id: string; title: string; _links?: { webui?: string }; body?: { storage?: { value?: string } } }> };
+  const pages = (data.results ?? []).map((p) => ({ id: p.id, title: p.title, url: confUrl(cfg, p._links?.webui), excerpt: stripHtmlTags(p.body?.storage?.value ?? "").slice(0, 400) }));
+  if (!pages.length) return { ok: true, summary: `В Confluence по запросу «${args.query}» страниц не найдено.`, pages: [] };
   const first = pages[0]!;
-  return {
-    ok: true,
-    url: first.url,
-    pages,
-    summary: `Найдено в Confluence (${pages.length}): «${first.title}» — ${first.excerpt.slice(0, 180)}`,
-  };
+  return { ok: true, url: first.url, pages, summary: `Найдено в Confluence (${pages.length}): «${first.title}» — ${first.excerpt.slice(0, 180)}` };
 }
 
-export async function confluenceCreatePage(
-  cfg: AiAgentRuntimeConfigDTO,
-  args: { title: string; content: string; spaceKey?: string },
-): Promise<{ ok: boolean; summary: string; url?: string; error?: string }> {
-  if (!cfg.confluenceEnabled || !cfg.confluenceBaseUrl) {
-    return {
-      ok: false,
-      summary: "Confluence не настроен",
-      error: "Интеграция с Confluence отключена",
-    };
-  }
-
+export async function confluenceCreatePage(cfg: AiAgentRuntimeConfigDTO, args: { title: string; content: string; spaceKey?: string }) {
+  if (!cfg.confluenceEnabled || !cfg.confluenceBaseUrl) return unconfigured();
   const spaceKey = (args.spaceKey || cfg.confluenceDefaultSpaceKey || "").trim();
-  if (!spaceKey) {
-    return {
-      ok: false,
-      summary: "Не указан Space Key Confluence",
-      error: "Укажите spaceKey или настройте Confluence Default Space Key в Админ-панели",
-    };
-  }
-
-  const safeHtml = args.content
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/\n/g, "<br/>");
-
-  const res = await confluenceFetch(cfg, "/content", {
+  if (!spaceKey) return { ok: false, summary: "Не указан Space Key Confluence", error: "Укажите spaceKey или настройте Confluence Default Space Key в Админ-панели" };
+  const safeHtml = args.content.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\n/g, "<br/>");
+  const res = await confReq(cfg, "/content", {
     method: "POST",
-    body: JSON.stringify({
-      type: "page",
-      title: args.title.trim().slice(0, 200),
-      space: { key: spaceKey },
-      body: {
-        storage: {
-          value: `<p>${safeHtml}</p>`,
-          representation: "storage",
-        },
-      },
-    }),
+    body: JSON.stringify({ type: "page", title: args.title.trim().slice(0, 200), space: { key: spaceKey }, body: { storage: { value: `<p>${safeHtml}</p>`, representation: "storage" } } }),
   });
-
-  if (!res.ok) {
-    const errText = await res.text().catch(() => "");
-    return {
-      ok: false,
-      summary: `Не удалось создать страницу Confluence (HTTP ${res.status})`,
-      error: errText.slice(0, 220),
-    };
-  }
-
+  if (!res.ok) return { ok: false, summary: `Не удалось создать страницу Confluence (HTTP ${res.status})`, error: (await res.text().catch(() => "")).slice(0, 220) };
   const created = (await res.json()) as { id?: string; title?: string; _links?: { webui?: string } };
-  const base = cfg.confluenceBaseUrl.replace(/\/+$/, "");
-  const webPrefix = cfg.confluenceDeployment === "cloud" && !base.endsWith("/wiki") ? "/wiki" : "";
-  const url = created._links?.webui ? `${base}${webPrefix}${created._links.webui}` : base;
-
-  return {
-    ok: true,
-    url,
-    summary: `Создана страница Confluence «${created.title ?? args.title}»`,
-  };
+  return { ok: true, url: confUrl(cfg, created._links?.webui), summary: `Создана страница Confluence «${created.title ?? args.title}»` };
 }

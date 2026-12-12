@@ -62,6 +62,14 @@ export const DARK_COLORS = {
   cinemaBg: "#0e1015",
   cinemaSurface: "#12151c",
   cinemaBorder: "rgba(255, 255, 255, 0.08)",
+  inputBg: "#151921",
+  overlay: "rgba(0, 0, 0, 0.68)",
+  primaryText: "#93c5fd",
+  surfaceBorderStrong: "rgba(255, 255, 255, 0.16)",
+  surfaceHover: "#1e232e",
+  warn: "#f59e0b",
+  warnSurface: "rgba(245, 158, 11, 0.15)",
+  warnText: "#fcd34d",
 } as const;
 
 export type ThemePalette = {
@@ -116,6 +124,14 @@ export const LIGHT_COLORS: ThemePalette = {
   cinemaBg: "#0e1015",
   cinemaSurface: "#12151c",
   cinemaBorder: "rgba(255, 255, 255, 0.08)",
+  inputBg: "#f1f3f6",
+  overlay: "rgba(15, 23, 42, 0.42)",
+  primaryText: "#1d4ed8",
+  surfaceBorderStrong: "rgba(15, 23, 42, 0.18)",
+  surfaceHover: "#eaedf2",
+  warn: "#d97706",
+  warnSurface: "rgba(217, 119, 6, 0.1)",
+  warnText: "#b45309",
 };
 
 /** Backwards compatibility alias pointing to DARK_COLORS */

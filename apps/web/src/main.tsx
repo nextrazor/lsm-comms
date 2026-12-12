@@ -12,7 +12,7 @@ createRoot(document.getElementById("root")!).render(
     {isEgressRecorderRoute ? (
       <Suspense
         fallback={
-          <div className="flex h-screen w-screen items-center justify-center bg-[#111317] text-sm text-slate-400">
+          <div className="flex h-screen w-screen items-center justify-center bg-canvas text-sm text-slate-400">
             LSM.Comms Recorder…
           </div>
         }

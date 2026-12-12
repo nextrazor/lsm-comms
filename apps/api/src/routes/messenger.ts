@@ -1,3010 +1,664 @@
-import { randomBytes, randomUUID } from "node:crypto";
-import path from "node:path";
+import { randomBytes } from "node:crypto";
 import type { FastifyInstance } from "fastify";
-import type {} from "@fastify/multipart";
 import { and, asc, desc, eq, gt, inArray, isNull, ne, or, sql } from "drizzle-orm";
-import { z } from "zod";
 import {
-  acceptExternalInviteSchema,
-  addMembersSchema,
-  adminResetPasswordSchema,
-  conversationTypeSchema,
-  createChannelSchema,
-  createDmSchema,
-  createExternalInviteSchema,
-  createGroupSchema,
-  muteConversationMemberSchema,
-  pinConversationSchema,
-  reorderPinnedConversationsSchema,
-  updateConversationPreferencesSchema,
-  updateConversationSchema,
-  updateMemberRoleSchema,
-  updateUserTagsSchema,
-  type AuthProvider,
-  type ChatMessageDTO,
-  type ConversationMemberDTO,
-  type ConversationSummaryDTO,
-  type ConversationType,
-  type ExternalInviteDTO,
-  type MemberRole,
-  type PublicUser,
-  type UserRole,
+  acceptExternalInviteSchema, addMembersSchema, adminResetPasswordSchema, conversationTypeSchema,
+  createChannelSchema, createDmSchema, createExternalInviteSchema, createGroupSchema,
+  muteConversationMemberSchema, pinConversationSchema, reorderPinnedConversationsSchema,
+  updateConversationPreferencesSchema, updateConversationSchema, updateMemberRoleSchema, updateUserTagsSchema,
+  type ChatMessageDTO, type ConversationMemberDTO, type ConversationSummaryDTO,
+  type ConversationType, type ExternalInviteDTO, type MemberRole, type PublicUser,
 } from "@lsm/shared";
 import { db, pool } from "../db/index.js";
-import { sendNewMessagePush } from "../services/web-push.js";
 import {
-  callSessions,
-  conversationMembers,
-  conversationRestrictions,
-  conversations,
-  externalChatInvites,
-  meetingParticipants,
-  messages,
-  users,
+  callSessions, conversationMembers, conversationRestrictions, conversations,
+  externalChatInvites, meetingParticipants, messages, users,
 } from "../db/schema.js";
+import { assertUuid, HttpError, isValidUuid, parseBody, pgErrorCode, requireAdmin, requireEmployee, requireUser } from "../lib/http.js";
+import { toIso, toIsoOrNull } from "../lib/serializers.js";
 import { getSocketServer, getUsersPresenceList } from "../realtime/socket.js";
 import { recordAuditLog } from "../services/audit.js";
-import {
-  extractBearerToken,
-  hashPassword,
-  signUserToken,
-  verifyAuthToken,
-  type AnyAuthToken,
-} from "../services/auth.js";
-import { deleteObjectFromS3, streamS3ToFastifyReply, uploadObjectToS3 } from "../services/s3.js";
-import {
-  buildSignedAvatarUrl,
-  ensureSignedAvatarUrl,
-  inspectImageMagicBytes,
-  publicUserSelectColumns,
-  toPublicUser,
-  verifyAvatarSignature,
-} from "../services/user-profile.js";
-import { requireUser } from "./auth.js";
-import { dispatchMeetingCallInvites, isMeetingCurrentlyLive } from "./calls.js";
-import { createAndEmitUserNotification } from "./notifications.js";
+import { hashPassword, signUserToken, type AnyAuthToken } from "../services/auth.js";
+import { dispatchMeetingCallInvites, isMeetingCurrentlyLive } from "../services/meeting-ops.js";
+import { createAndEmitUserNotification } from "../services/system-message.js";
+import { ensureSignedAvatarUrl, publicUserSelectColumns, toPublicUser } from "../services/user-profile.js";
+import { sendNewMessagePush } from "../services/web-push.js";
+import { registerAvatarRoutes } from "./avatar-factory.js";
 
-const uuidSchema = z.string().uuid();
-const MAX_CONV_AVATAR_BYTES = 5 * 1024 * 1024;
-const ALLOWED_CONV_AVATAR_MIMES = new Map<string, string>([
-  ["image/jpeg", ".jpg"],
-  ["image/jpg", ".jpg"],
-  ["image/png", ".png"],
-  ["image/webp", ".webp"],
-  ["image/gif", ".gif"],
-]);
-
-function extractCookieToken(cookieHeader: string | undefined): string | null {
-  if (!cookieHeader) return null;
-  for (const part of cookieHeader.split(";")) {
-    const eqIdx = part.indexOf("=");
-    if (eqIdx <= 0) continue;
-    const name = part.slice(0, eqIdx).trim();
-    if (name === "lsm_comms_token" || name === "token" || name === "auth_token") {
-      try {
-        const val = decodeURIComponent(part.slice(eqIdx + 1).trim());
-        if (val) return val;
-      } catch {
-        // ignore malformed percent encoding
-      }
-    }
-  }
-  return null;
-}
-
-function isFileTooLargeError(err: unknown): boolean {
-  if (!err || typeof err !== "object") return false;
-  const code = (err as { code?: string }).code;
-  const statusCode = (err as { statusCode?: number }).statusCode;
-  return code === "FST_REQ_FILE_TOO_LARGE" || statusCode === 413;
-}
-
-async function syncConversationRestriction(params: {
-  conversationId: string;
-  userId: string;
-  restrictedRole: MemberRole | null;
-  chatMutedUntil: Date | null;
-  updatedById: string | null;
-}): Promise<void> {
-  const hasActiveMute = Boolean(
-    params.chatMutedUntil && params.chatMutedUntil.getTime() > Date.now(),
-  );
-  const normalizedRole: MemberRole =
-    params.restrictedRole === "readonly" ? "readonly" : "member";
-
-  if (!hasActiveMute && normalizedRole !== "readonly") {
-    await db
-      .delete(conversationRestrictions)
-      .where(
-        and(
-          eq(conversationRestrictions.conversationId, params.conversationId),
-          eq(conversationRestrictions.userId, params.userId),
-        ),
-      );
+async function syncRestriction(p: { conversationId: string; userId: string; restrictedRole: MemberRole | null; chatMutedUntil: Date | null; updatedById: string | null }): Promise<void> {
+  const hasMute = Boolean(p.chatMutedUntil && p.chatMutedUntil.getTime() > Date.now());
+  const role: MemberRole = p.restrictedRole === "readonly" ? "readonly" : "member";
+  if (!hasMute && role !== "readonly") {
+    await db.delete(conversationRestrictions).where(and(eq(conversationRestrictions.conversationId, p.conversationId), eq(conversationRestrictions.userId, p.userId)));
     return;
   }
-
-  const now = new Date();
-  await db
-    .insert(conversationRestrictions)
-    .values({
-      conversationId: params.conversationId,
-      userId: params.userId,
-      restrictedRole: normalizedRole,
-      chatMutedUntil: hasActiveMute ? params.chatMutedUntil : null,
-      updatedById: params.updatedById,
-      updatedAt: now,
-    })
-    .onConflictDoUpdate({
-      target: [conversationRestrictions.conversationId, conversationRestrictions.userId],
-      set: {
-        restrictedRole: normalizedRole,
-        chatMutedUntil: hasActiveMute ? params.chatMutedUntil : null,
-        updatedById: params.updatedById,
-        updatedAt: now,
-      },
-    });
+  const vals = { restrictedRole: role, chatMutedUntil: hasMute ? p.chatMutedUntil : null, updatedById: p.updatedById, updatedAt: new Date() };
+  await db.insert(conversationRestrictions).values({ conversationId: p.conversationId, userId: p.userId, ...vals })
+    .onConflictDoUpdate({ target: [conversationRestrictions.conversationId, conversationRestrictions.userId], set: vals });
 }
 
-function normalizeConversationTags(raw?: string[]): string[] {
+function normalizeTags(raw?: string[]): string[] {
   if (!Array.isArray(raw)) return [];
-  const seen = new Set<string>();
-  const out: string[] = [];
+  const seen = new Set<string>(), out: string[] = [];
   for (const item of raw) {
-    const clean = item.trim().replace(/^#+/, "").trim().slice(0, 32);
-    if (!clean) continue;
-    const key = clean.toLowerCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(clean);
+    const clean = item.trim().replace(/^#+/, "").trim().slice(0, 32).trim();
+    const k = clean.toLowerCase();
+    if (!clean || seen.has(k)) continue;
+    seen.add(k); out.push(clean);
     if (out.length >= 20) break;
   }
   return out;
 }
 
 export type ConversationAccessResult =
-  | {
-      ok: true;
-      conversation: typeof conversations.$inferSelect;
-      memberRole: MemberRole | null;
-    }
-  | {
-      ok: false;
-      status: 403 | 404;
-      error: string;
-    };
+  | { ok: true; conversation: typeof conversations.$inferSelect; memberRole: MemberRole | null }
+  | { ok: false; status: 403 | 404; error: string };
 
-/**
- * Formats an active chat mute expiration into a clear user-facing error message.
- */
-function formatChatMuteError(chatMutedUntil: Date): string {
-  if (chatMutedUntil.getUTCFullYear() >= 2090) {
-    return "Вам запрещено отправлять сообщения в этом чате бессрочно";
-  }
-  const formatted = chatMutedUntil.toLocaleString("ru-RU", {
-    day: "2-digit",
-    month: "2-digit",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-  return `Вам запрещено отправлять сообщения в этом чате до ${formatted}`;
-}
+const formatMuteErr = (d: Date) => d.getUTCFullYear() >= 2090
+  ? "Вам запрещено отправлять сообщения в этом чате бессрочно"
+  : `Вам запрещено отправлять сообщения в этом чате до ${d.toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" })}`;
+
+const defaultRoomTitle = (t: ConversationType) => t === "channel" ? "Канал" : t === "group" ? "Группа" : "Встреча";
 
 export async function assertConversationAccess(
-  auth: AnyAuthToken,
-  conversationId: string,
-  mode: "read" | "post" | "comment" | "react" | "moderate" | "manage",
+  auth: AnyAuthToken, conversationId: string, mode: "read" | "post" | "comment" | "react" | "moderate" | "manage",
 ): Promise<ConversationAccessResult> {
-  if (!uuidSchema.safeParse(conversationId).success) {
-    return { ok: false, status: 404, error: "Чат не найден" };
-  }
-
-  const [conv] = await db
-    .select()
-    .from(conversations)
-    .where(eq(conversations.id, conversationId))
-    .limit(1);
-
-  if (!conv) {
-    return { ok: false, status: 404, error: "Чат не найден" };
-  }
+  if (!isValidUuid(conversationId)) return { ok: false, status: 404, error: "Чат не найден" };
+  const [conv] = await db.select().from(conversations).where(eq(conversations.id, conversationId)).limit(1);
+  if (!conv) return { ok: false, status: 404, error: "Чат не найден" };
 
   if (auth.kind === "connector") {
-    if (conv.type !== "meeting" && conv.type !== "dm" && conv.type !== "group") {
-      return { ok: false, status: 403, error: "Нет доступа к этому чату" };
-    }
-    if (auth.conversationId !== conversationId) {
-      return { ok: false, status: 403, error: "Нет доступа к этому чату" };
-    }
-    if (mode === "react" || mode === "manage" || mode === "moderate" || mode === "comment") {
-      return { ok: false, status: 403, error: "Недостаточно прав для этого действия" };
-    }
-    if (mode === "read" && !auth.capabilities.includes("chat_read")) {
-      return { ok: false, status: 403, error: "У коннектора нет права chat_read" };
-    }
-    if (mode === "post" && !auth.capabilities.includes("chat_write")) {
-      return { ok: false, status: 403, error: "У коннектора нет права chat_write" };
-    }
+    if ((conv.type !== "meeting" && conv.type !== "dm" && conv.type !== "group") || auth.conversationId !== conversationId) return { ok: false, status: 403, error: "Нет доступа к этому чату" };
+    if (mode !== "read" && mode !== "post") return { ok: false, status: 403, error: "Недостаточно прав для этого действия" };
+    if (mode === "read" && !auth.capabilities.includes("chat_read")) return { ok: false, status: 403, error: "У коннектора нет права chat_read" };
+    if (mode === "post" && !auth.capabilities.includes("chat_write")) return { ok: false, status: 403, error: "У коннектора нет права chat_write" };
     return { ok: true, conversation: conv, memberRole: null };
   }
 
   if (conv.type === "meeting") {
     if (auth.kind === "guest") {
-      if (auth.conversationId !== conversationId) {
-        return { ok: false, status: 403, error: "Нет доступа к этому чату" };
-      }
-      if (mode === "react" || mode === "manage" || mode === "moderate" || mode === "comment") {
-        return { ok: false, status: 403, error: "Недостаточно прав для этого действия" };
-      }
+      if (auth.conversationId !== conversationId) return { ok: false, status: 403, error: "Нет доступа к этому чату" };
+      if (mode !== "read" && mode !== "post") return { ok: false, status: 403, error: "Недостаточно прав для этого действия" };
       return { ok: true, conversation: conv, memberRole: null };
     }
-
-    const [member] = await db
-      .select()
-      .from(conversationMembers)
-      .where(
-        and(
-          eq(conversationMembers.conversationId, conversationId),
-          eq(conversationMembers.userId, auth.sub),
-        ),
-      )
-      .limit(1);
-
-    const [meetingRow] = await db
-      .select({ id: callSessions.id, createdById: callSessions.createdById })
-      .from(callSessions)
-      .where(and(eq(callSessions.conversationId, conversationId), eq(callSessions.kind, "meeting")))
-      .limit(1);
-
-    const [participantRow] = meetingRow
-      ? await db
-          .select({ role: meetingParticipants.role })
-          .from(meetingParticipants)
-          .where(
-            and(
-              eq(meetingParticipants.callSessionId, meetingRow.id),
-              eq(meetingParticipants.userId, auth.sub),
-            ),
-          )
-          .limit(1)
-      : [undefined];
-
-    const isOrganizer =
-      auth.role === "admin" ||
-      meetingRow?.createdById === auth.sub ||
-      participantRow?.role === "organizer" ||
-      member?.role === "owner" ||
-      member?.role === "admin";
-
-    const isModerator =
-      !isOrganizer &&
-      (participantRow?.role === "moderator" || member?.role === "moderator");
-
-    const hasMeetingAccess = Boolean(member || participantRow || isOrganizer);
-
-    if (!hasMeetingAccess) {
-      return { ok: false, status: 403, error: "Нет доступа к чату этой встречи" };
+    const [[member], [mtg]] = await Promise.all([
+      db.select().from(conversationMembers).where(and(eq(conversationMembers.conversationId, conversationId), eq(conversationMembers.userId, auth.sub))).limit(1),
+      db.select({ id: callSessions.id, createdById: callSessions.createdById }).from(callSessions).where(and(eq(callSessions.conversationId, conversationId), eq(callSessions.kind, "meeting"))).limit(1),
+    ]);
+    const [p] = mtg ? await db.select({ role: meetingParticipants.role }).from(meetingParticipants).where(and(eq(meetingParticipants.callSessionId, mtg.id), eq(meetingParticipants.userId, auth.sub))).limit(1) : [undefined];
+    const isOrg = auth.role === "admin" || mtg?.createdById === auth.sub || p?.role === "organizer" || member?.role === "owner" || member?.role === "admin";
+    const isMod = !isOrg && (p?.role === "moderator" || member?.role === "moderator");
+    if (!member && !p && !isOrg) return { ok: false, status: 403, error: "Нет доступа к чату этой встречи" };
+    if (mode === "comment") return { ok: false, status: 403, error: "Обсуждения под постами в этом канале отключены" };
+    if ((mode === "post" || mode === "react") && !isOrg) {
+      if (member?.role === "readonly") return { ok: false, status: 403, error: "У вас режим только для чтения в этом чате" };
+      if (member?.chatMutedUntil && member.chatMutedUntil.getTime() > Date.now()) return { ok: false, status: 403, error: formatMuteErr(member.chatMutedUntil) };
     }
-    if (mode === "comment") {
-      return { ok: false, status: 403, error: "Обсуждения под постами в этом канале отключены" };
-    }
-    if (mode === "post" || mode === "react") {
-      if (member?.role === "readonly" && !isOrganizer) {
-        return { ok: false, status: 403, error: "У вас режим только для чтения в этом чате" };
-      }
-      if (
-        member?.chatMutedUntil &&
-        member.chatMutedUntil.getTime() > Date.now() &&
-        !isOrganizer
-      ) {
-        return { ok: false, status: 403, error: formatChatMuteError(member.chatMutedUntil) };
-      }
-    }
-    if (mode === "moderate" && !isOrganizer && !isModerator) {
-      return { ok: false, status: 403, error: "Недостаточно прав для модерации этого чата" };
-    }
-    if (mode === "manage" && !isOrganizer) {
-      return { ok: false, status: 403, error: "Недостаточно прав для управления этим чатом" };
-    }
+    if (mode === "moderate" && !isOrg && !isMod) return { ok: false, status: 403, error: "Недостаточно прав для модерации этого чата" };
+    if (mode === "manage" && !isOrg) return { ok: false, status: 403, error: "Недостаточно прав для управления этим чатом" };
     return { ok: true, conversation: conv, memberRole: member?.role ?? null };
   }
 
-  if (auth.kind !== "user") {
-    return { ok: false, status: 403, error: "Нет доступа к этому чату" };
-  }
-
-  const [member] = await db
-    .select()
-    .from(conversationMembers)
-    .where(
-      and(
-        eq(conversationMembers.conversationId, conversationId),
-        eq(conversationMembers.userId, auth.sub),
-      ),
-    )
-    .limit(1);
-
-  if (!member) {
-    return { ok: false, status: 403, error: "Нет доступа к этому чату" };
-  }
-
-  const activeMute =
-    member.chatMutedUntil && member.chatMutedUntil.getTime() > Date.now()
-      ? member.chatMutedUntil
-      : null;
-
-  if (mode === "post") {
-    if (member.role === "readonly") {
-      return { ok: false, status: 403, error: "У вас режим только для чтения в этом чате" };
-    }
-    if (activeMute) {
-      return { ok: false, status: 403, error: formatChatMuteError(activeMute) };
-    }
-    if (
-      conv.type === "channel" &&
-      conv.isBroadcast &&
-      member.role !== "owner" &&
-      member.role !== "admin" &&
-      auth.role !== "admin"
-    ) {
-      return {
-        ok: false,
-        status: 403,
-        error: "В этом канале публиковать сообщения могут только администраторы",
-      };
+  if (auth.kind !== "user") return { ok: false, status: 403, error: "Нет доступа к этому чату" };
+  const [member] = await db.select().from(conversationMembers).where(and(eq(conversationMembers.conversationId, conversationId), eq(conversationMembers.userId, auth.sub))).limit(1);
+  if (!member) return { ok: false, status: 403, error: "Нет доступа к этому чату" };
+  const mute = member.chatMutedUntil && member.chatMutedUntil.getTime() > Date.now() ? member.chatMutedUntil : null;
+  if (mode === "post" || mode === "react" || mode === "comment") {
+    if (mode === "comment" && (conv.type !== "channel" || !conv.commentsEnabled)) return { ok: false, status: 403, error: "Обсуждения под постами в этом канале отключены" };
+    if (member.role === "readonly") return { ok: false, status: 403, error: "У вас режим только для чтения в этом чате" };
+    if (mute) return { ok: false, status: 403, error: formatMuteErr(mute) };
+    if (mode === "post" && conv.type === "channel" && conv.isBroadcast && member.role !== "owner" && member.role !== "admin" && auth.role !== "admin") {
+      return { ok: false, status: 403, error: "В этом канале публиковать сообщения могут только администраторы" };
     }
   }
-
-  if (mode === "react") {
-    if (member.role === "readonly") {
-      return { ok: false, status: 403, error: "У вас режим только для чтения в этом чате" };
-    }
-    if (activeMute) {
-      return { ok: false, status: 403, error: formatChatMuteError(activeMute) };
-    }
-  }
-
-  if (mode === "comment") {
-    if (conv.type !== "channel" || !conv.commentsEnabled) {
-      return { ok: false, status: 403, error: "Обсуждения под постами в этом канале отключены" };
-    }
-    if (member.role === "readonly") {
-      return { ok: false, status: 403, error: "У вас режим только для чтения в этом чате" };
-    }
-    if (activeMute) {
-      return { ok: false, status: 403, error: formatChatMuteError(activeMute) };
-    }
-  }
-
-  if (mode === "moderate") {
-    if (
-      member.role !== "owner" &&
-      member.role !== "admin" &&
-      member.role !== "moderator" &&
-      auth.role !== "admin"
-    ) {
-      return { ok: false, status: 403, error: "Недостаточно прав для модерации этого чата" };
-    }
-  }
-
-  if (mode === "manage") {
-    if (member.role !== "owner" && member.role !== "admin" && auth.role !== "admin") {
-      return { ok: false, status: 403, error: "Недостаточно прав для управления этим чатом" };
-    }
-  }
-
+  if (mode === "moderate" && !["owner", "admin", "moderator"].includes(member.role) && auth.role !== "admin") return { ok: false, status: 403, error: "Недостаточно прав для модерации этого чата" };
+  if (mode === "manage" && member.role !== "owner" && member.role !== "admin" && auth.role !== "admin") return { ok: false, status: 403, error: "Недостаточно прав для управления этим чатом" };
   return { ok: true, conversation: conv, memberRole: member.role };
 }
 
-export async function buildConversationSummary(
-  conversationId: string,
-  currentUserId: string,
-): Promise<ConversationSummaryDTO | null> {
-  const [conv] = await db
-    .select()
-    .from(conversations)
-    .where(eq(conversations.id, conversationId))
-    .limit(1);
+export async function assertConversationAccessOrThrow(auth: AnyAuthToken, conversationId: string, mode: "read" | "post" | "comment" | "react" | "moderate" | "manage") {
+  const access = await assertConversationAccess(auth, conversationId, mode);
+  if (!access.ok) throw new HttpError(access.status, access.error);
+  return access;
+}
 
-  if (!conv) {
-    return null;
-  }
-
-  const [memberRows, latestMessages] = await Promise.all([
-    db
-      .select({
-        userId: conversationMembers.userId,
-        role: conversationMembers.role,
-        isPinned: conversationMembers.isPinned,
-        pinOrder: conversationMembers.pinOrder,
-        mutedUntil: conversationMembers.mutedUntil,
-        chatMutedUntil: conversationMembers.chatMutedUntil,
-        isArchived: conversationMembers.isArchived,
-        markedUnread: conversationMembers.markedUnread,
-        lastReadAt: conversationMembers.lastReadAt,
-        email: users.email,
-        displayName: users.displayName,
-        fullName: users.fullName,
-        avatarUrl: users.avatarUrl,
-        userRole: users.role,
-        authProvider: users.authProvider,
-        tags: users.tags,
-        jobTitle: users.jobTitle,
-        phone: users.phone,
-        address: users.address,
-        bio: users.bio,
-        statusText: users.statusText,
-        statusEmoji: users.statusEmoji,
-      })
-      .from(conversationMembers)
-      .innerJoin(users, eq(conversationMembers.userId, users.id))
-      .where(eq(conversationMembers.conversationId, conversationId))
-      .orderBy(asc(conversationMembers.joinedAt)),
-    db
-      .select({
-        id: messages.id,
-        senderName: messages.senderName,
-        content: messages.content,
-        type: messages.type,
-        createdAt: messages.createdAt,
-      })
-      .from(messages)
-      .where(
-        and(
-          eq(messages.conversationId, conversationId),
-          isNull(messages.deletedAt),
-          isNull(messages.threadRootId),
-        ),
-      )
-      .orderBy(desc(messages.createdAt), desc(messages.id))
-      .limit(1),
+export async function buildConversationSummariesBatch(conversationIds: string[], currentUserId: string): Promise<ConversationSummaryDTO[]> {
+  const orderedIds = Array.from(new Set(conversationIds));
+  if (orderedIds.length === 0) return [];
+  const [convRows, memberAggRows, myMemberRows, dmPeerRows, latestRes, unreadRes] = await Promise.all([
+    db.select().from(conversations).where(inArray(conversations.id, orderedIds)),
+    db.select({
+      conversationId: conversationMembers.conversationId, memberCount: sql<number>`count(*)::int`,
+      hasExternalMember: sql<boolean>`coalesce(bool_or(${users.role} = 'guest'), false)`,
+    }).from(conversationMembers).innerJoin(users, eq(conversationMembers.userId, users.id)).where(inArray(conversationMembers.conversationId, orderedIds)).groupBy(conversationMembers.conversationId),
+    db.select({
+      conversationId: conversationMembers.conversationId, role: conversationMembers.role, isPinned: conversationMembers.isPinned,
+      pinOrder: conversationMembers.pinOrder, mutedUntil: conversationMembers.mutedUntil, chatMutedUntil: conversationMembers.chatMutedUntil,
+      isArchived: conversationMembers.isArchived, markedUnread: conversationMembers.markedUnread,
+    }).from(conversationMembers).where(and(inArray(conversationMembers.conversationId, orderedIds), eq(conversationMembers.userId, currentUserId))),
+    db.select({ conversationId: conversationMembers.conversationId, userId: conversationMembers.userId, lastReadAt: conversationMembers.lastReadAt, ...publicUserSelectColumns, userRole: users.role })
+      .from(conversationMembers).innerJoin(conversations, eq(conversationMembers.conversationId, conversations.id)).innerJoin(users, eq(conversationMembers.userId, users.id))
+      .where(and(inArray(conversationMembers.conversationId, orderedIds), eq(conversations.type, "dm"), ne(conversationMembers.userId, currentUserId))).orderBy(asc(conversationMembers.joinedAt)),
+    pool.query<{ conversationId: string; id: string; senderName: string; content: string; type: ChatMessageDTO["type"]; createdAt: Date | string }>(
+      `SELECT DISTINCT ON (m.conversation_id) m.conversation_id AS "conversationId", m.id, m.sender_name AS "senderName", m.content, m.type, m.created_at AS "createdAt"
+       FROM messages m WHERE m.conversation_id = ANY($1::uuid[]) AND m.deleted_at IS NULL AND m.thread_root_id IS NULL ORDER BY m.conversation_id, m.created_at DESC, m.id DESC`,
+      [orderedIds],
+    ),
+    pool.query<{ conversationId: string; unreadCount: number }>(
+      `SELECT m.conversation_id AS "conversationId", COUNT(*)::int AS "unreadCount" FROM conversation_members cm INNER JOIN messages m ON m.conversation_id = cm.conversation_id
+        AND m.deleted_at IS NULL AND m.thread_root_id IS NULL AND m.created_at > cm.last_read_at AND (m.sender_id IS NULL OR m.sender_id <> $2::uuid)
+       WHERE cm.user_id = $2::uuid AND cm.conversation_id = ANY($1::uuid[]) GROUP BY m.conversation_id`,
+      [orderedIds, currentUserId],
+    ),
   ]);
 
-  const myMember = memberRows.find((m) => m.userId === currentUserId) ?? null;
-  const hasExternalMember = memberRows.some((m) => m.userRole === "guest");
-  const peerMember =
-    conv.type === "dm" ? (memberRows.find((m) => m.userId !== currentUserId) ?? null) : null;
-
-  const peerUser: PublicUser | null = peerMember
-    ? toPublicUser({
-        id: peerMember.userId,
-        email: peerMember.email,
-        displayName: peerMember.displayName,
-        fullName: peerMember.fullName,
-        avatarUrl: ensureSignedAvatarUrl("user", peerMember.userId, peerMember.avatarUrl),
-        role: peerMember.userRole,
-        authProvider: peerMember.authProvider,
-        tags: peerMember.tags,
-        jobTitle: peerMember.jobTitle,
-        phone: peerMember.phone,
-        address: peerMember.address,
-        bio: peerMember.bio,
-        statusText: peerMember.statusText,
-        statusEmoji: peerMember.statusEmoji,
-      })
-    : null;
-
-  const title =
-    conv.type === "dm"
-      ? peerUser?.displayName || conv.title || "Личный чат"
-      : conv.title || (conv.type === "channel" ? "Канал" : conv.type === "group" ? "Группа" : "Встреча");
-
-  const latest = latestMessages[0] ?? null;
-
-  let unreadCount = 0;
-  if (myMember) {
-    const [countRow] = await db
-      .select({ count: sql<number>`count(*)::int` })
-      .from(messages)
-      .where(
-        and(
-          eq(messages.conversationId, conversationId),
-          isNull(messages.deletedAt),
-          isNull(messages.threadRootId),
-          gt(messages.createdAt, myMember.lastReadAt),
-          or(isNull(messages.senderId), ne(messages.senderId, currentUserId)),
-        ),
-      );
-    unreadCount = Number(countRow?.count ?? 0);
+  const convById = new Map(convRows.map((c) => [c.id, c])), aggById = new Map(memberAggRows.map((a) => [a.conversationId, a]));
+  const myById = new Map(myMemberRows.map((m) => [m.conversationId, m]));
+  const peerById = new Map<string, PublicUser>(), peerReadById = new Map<string, string | null>();
+  for (const r of dmPeerRows) {
+    if (peerById.has(r.conversationId)) continue;
+    peerById.set(r.conversationId, toPublicUser({ ...r, id: r.userId, role: r.userRole, avatarUrl: ensureSignedAvatarUrl("user", r.userId, r.avatarUrl) }));
+    peerReadById.set(r.conversationId, toIsoOrNull(r.lastReadAt));
   }
-
+  const latestById = new Map(latestRes.rows.map((r) => [r.conversationId, r])), unreadById = new Map(unreadRes.rows.map((r) => [r.conversationId, Number(r.unreadCount ?? 0)]));
   const nowMs = Date.now();
-  return {
-    id: conv.id,
-    type: conv.type,
-    title,
-    description: conv.description,
-    avatarUrl: ensureSignedAvatarUrl("conversation", conv.id, conv.avatarUrl),
-    tags: Array.isArray(conv.tags) ? conv.tags : [],
-    isBroadcast: conv.isBroadcast,
-    isPublic: conv.isPublic,
-    commentsEnabled: conv.commentsEnabled,
-    isExternalAllowed: conv.isExternalAllowed,
-    hasExternalMember,
-    myRole: myMember?.role ?? null,
-    myChatMutedUntil:
-      myMember?.chatMutedUntil && myMember.chatMutedUntil.getTime() > nowMs
-        ? myMember.chatMutedUntil.toISOString()
-        : null,
-    memberCount: memberRows.length,
-    isPinned: Boolean(myMember?.isPinned),
-    pinOrder: myMember?.isPinned ? (myMember.pinOrder ?? 0) : null,
-    unreadCount,
-    mutedUntil: myMember?.mutedUntil?.toISOString() ?? null,
-    isArchived: Boolean(myMember?.isArchived),
-    markedUnread: Boolean(myMember?.markedUnread),
-    peerLastReadAt: conv.type === "dm" ? (peerMember?.lastReadAt?.toISOString() ?? null) : null,
-    peerUserId: conv.type === "dm" ? (peerUser?.id ?? null) : null,
-    peerUser,
-    lastMessage: latest
-      ? {
-          id: latest.id,
-          senderName: latest.senderName,
-          content: latest.content,
-          type: latest.type,
-          createdAt: latest.createdAt.toISOString(),
-        }
-      : null,
-    createdAt: conv.createdAt.toISOString(),
-  };
+
+  return orderedIds.flatMap((cid) => {
+    const c = convById.get(cid);
+    if (!c) return [];
+    const agg = aggById.get(cid), my = myById.get(cid) ?? null, peer = c.type === "dm" ? (peerById.get(cid) ?? null) : null, latest = latestById.get(cid) ?? null;
+    return [{
+      id: c.id, type: c.type, title: c.type === "dm" ? peer?.displayName || c.title || "Личный чат" : c.title || defaultRoomTitle(c.type),
+      description: c.description, avatarUrl: ensureSignedAvatarUrl("conversation", c.id, c.avatarUrl),
+      tags: Array.isArray(c.tags) ? c.tags : [], isBroadcast: c.isBroadcast, isPublic: c.isPublic, commentsEnabled: c.commentsEnabled,
+      isExternalAllowed: c.isExternalAllowed, hasExternalMember: Boolean(agg?.hasExternalMember), myRole: my?.role ?? null,
+      myChatMutedUntil: my?.chatMutedUntil && my.chatMutedUntil.getTime() > nowMs ? my.chatMutedUntil.toISOString() : null,
+      memberCount: Number(agg?.memberCount ?? 0), isPinned: Boolean(my?.isPinned), pinOrder: my?.isPinned ? (my.pinOrder ?? 0) : null,
+      unreadCount: my ? (unreadById.get(cid) ?? 0) : 0, mutedUntil: toIsoOrNull(my?.mutedUntil), isArchived: Boolean(my?.isArchived), markedUnread: Boolean(my?.markedUnread),
+      peerLastReadAt: c.type === "dm" ? (peerReadById.get(cid) ?? null) : null, peerUserId: c.type === "dm" ? (peer?.id ?? null) : null, peerUser: peer,
+      lastMessage: latest ? { id: latest.id, senderName: latest.senderName, content: latest.content, type: latest.type, createdAt: toIso(latest.createdAt) } : null,
+      createdAt: toIso(c.createdAt),
+    }];
+  });
 }
 
-export async function buildConversationSummariesBatch(
-  conversationIds: string[],
-  currentUserId: string,
-): Promise<ConversationSummaryDTO[]> {
-  const orderedIds = Array.from(new Set(conversationIds));
-  if (orderedIds.length === 0) {
-    return [];
-  }
+const getSummary = (cid: string, uid: string) => buildConversationSummariesBatch([cid], uid).then((r) => r[0]!);
 
-  const [convRows, memberAggRows, myMemberRows, dmPeerRows, latestRes, unreadRes] =
-    await Promise.all([
-      db.select().from(conversations).where(inArray(conversations.id, orderedIds)),
-      db
-        .select({
-          conversationId: conversationMembers.conversationId,
-          memberCount: sql<number>`count(*)::int`,
-          hasExternalMember: sql<boolean>`coalesce(bool_or(${users.role} = 'guest'), false)`,
-        })
-        .from(conversationMembers)
-        .innerJoin(users, eq(conversationMembers.userId, users.id))
-        .where(inArray(conversationMembers.conversationId, orderedIds))
-        .groupBy(conversationMembers.conversationId),
-      db
-        .select({
-          conversationId: conversationMembers.conversationId,
-          role: conversationMembers.role,
-          isPinned: conversationMembers.isPinned,
-          pinOrder: conversationMembers.pinOrder,
-          mutedUntil: conversationMembers.mutedUntil,
-          chatMutedUntil: conversationMembers.chatMutedUntil,
-          isArchived: conversationMembers.isArchived,
-          markedUnread: conversationMembers.markedUnread,
-        })
-        .from(conversationMembers)
-        .where(
-          and(
-            inArray(conversationMembers.conversationId, orderedIds),
-            eq(conversationMembers.userId, currentUserId),
-          ),
-        ),
-      db
-        .select({
-          conversationId: conversationMembers.conversationId,
-          userId: conversationMembers.userId,
-          lastReadAt: conversationMembers.lastReadAt,
-          email: users.email,
-          displayName: users.displayName,
-          fullName: users.fullName,
-          avatarUrl: users.avatarUrl,
-          userRole: users.role,
-          authProvider: users.authProvider,
-          tags: users.tags,
-          jobTitle: users.jobTitle,
-          phone: users.phone,
-          address: users.address,
-          bio: users.bio,
-          statusText: users.statusText,
-          statusEmoji: users.statusEmoji,
-        })
-        .from(conversationMembers)
-        .innerJoin(conversations, eq(conversationMembers.conversationId, conversations.id))
-        .innerJoin(users, eq(conversationMembers.userId, users.id))
-        .where(
-          and(
-            inArray(conversationMembers.conversationId, orderedIds),
-            eq(conversations.type, "dm"),
-            ne(conversationMembers.userId, currentUserId),
-          ),
-        )
-        .orderBy(asc(conversationMembers.joinedAt)),
-      pool.query<{
-        conversationId: string;
-        id: string;
-        senderName: string;
-        content: string;
-        type: ChatMessageDTO["type"];
-        createdAt: Date | string;
-      }>(
-        `SELECT DISTINCT ON (m.conversation_id)
-           m.conversation_id AS "conversationId",
-           m.id,
-           m.sender_name AS "senderName",
-           m.content,
-           m.type,
-           m.created_at AS "createdAt"
-         FROM messages m
-         WHERE m.conversation_id = ANY($1::uuid[])
-           AND m.deleted_at IS NULL
-           AND m.thread_root_id IS NULL
-         ORDER BY m.conversation_id, m.created_at DESC, m.id DESC`,
-        [orderedIds],
-      ),
-      pool.query<{
-        conversationId: string;
-        unreadCount: number;
-      }>(
-        `SELECT
-           m.conversation_id AS "conversationId",
-           COUNT(*)::int AS "unreadCount"
-         FROM conversation_members cm
-         INNER JOIN messages m
-           ON m.conversation_id = cm.conversation_id
-          AND m.deleted_at IS NULL
-          AND m.thread_root_id IS NULL
-          AND m.created_at > cm.last_read_at
-          AND (m.sender_id IS NULL OR m.sender_id <> $2::uuid)
-         WHERE cm.user_id = $2::uuid
-           AND cm.conversation_id = ANY($1::uuid[])
-         GROUP BY m.conversation_id`,
-        [orderedIds, currentUserId],
-      ),
-    ]);
-
-  const convById = new Map(convRows.map((c) => [c.id, c]));
-  const aggByConvId = new Map(memberAggRows.map((a) => [a.conversationId, a]));
-  const myMemberByConvId = new Map(myMemberRows.map((m) => [m.conversationId, m]));
-  const peerByConvId = new Map<string, PublicUser>();
-  const peerLastReadAtByConvId = new Map<string, string | null>();
-  for (const row of dmPeerRows) {
-    if (!peerByConvId.has(row.conversationId)) {
-      peerByConvId.set(
-        row.conversationId,
-        toPublicUser({
-          id: row.userId,
-          email: row.email,
-          displayName: row.displayName,
-          fullName: row.fullName,
-          avatarUrl: ensureSignedAvatarUrl("user", row.userId, row.avatarUrl),
-          role: row.userRole,
-          authProvider: row.authProvider,
-          tags: row.tags,
-          jobTitle: row.jobTitle,
-          phone: row.phone,
-          address: row.address,
-          bio: row.bio,
-          statusText: row.statusText,
-          statusEmoji: row.statusEmoji,
-        }),
-      );
-      peerLastReadAtByConvId.set(
-        row.conversationId,
-        row.lastReadAt ? row.lastReadAt.toISOString() : null,
-      );
-    }
-  }
-  const latestByConvId = new Map(latestRes.rows.map((r) => [r.conversationId, r]));
-  const unreadByConvId = new Map(unreadRes.rows.map((r) => [r.conversationId, Number(r.unreadCount ?? 0)]));
-
-  const nowMs = Date.now();
-  const result: ConversationSummaryDTO[] = [];
-  for (const convId of orderedIds) {
-    const conv = convById.get(convId);
-    if (!conv) continue;
-
-    const agg = aggByConvId.get(convId);
-    const myMember = myMemberByConvId.get(convId) ?? null;
-    const peerUser = conv.type === "dm" ? (peerByConvId.get(convId) ?? null) : null;
-    const latest = latestByConvId.get(convId) ?? null;
-
-    const title =
-      conv.type === "dm"
-        ? peerUser?.displayName || conv.title || "Личный чат"
-        : conv.title || (conv.type === "channel" ? "Канал" : conv.type === "group" ? "Группа" : "Встреча");
-
-    result.push({
-      id: conv.id,
-      type: conv.type,
-      title,
-      description: conv.description,
-      avatarUrl: ensureSignedAvatarUrl("conversation", conv.id, conv.avatarUrl),
-      tags: Array.isArray(conv.tags) ? conv.tags : [],
-      isBroadcast: conv.isBroadcast,
-      isPublic: conv.isPublic,
-      commentsEnabled: conv.commentsEnabled,
-      isExternalAllowed: conv.isExternalAllowed,
-      hasExternalMember: Boolean(agg?.hasExternalMember),
-      myRole: myMember?.role ?? null,
-      myChatMutedUntil:
-        myMember?.chatMutedUntil && myMember.chatMutedUntil.getTime() > nowMs
-          ? myMember.chatMutedUntil.toISOString()
-          : null,
-      memberCount: Number(agg?.memberCount ?? 0),
-      isPinned: Boolean(myMember?.isPinned),
-      pinOrder: myMember?.isPinned ? (myMember.pinOrder ?? 0) : null,
-      unreadCount: myMember ? (unreadByConvId.get(convId) ?? 0) : 0,
-      mutedUntil: myMember?.mutedUntil?.toISOString() ?? null,
-      isArchived: Boolean(myMember?.isArchived),
-      markedUnread: Boolean(myMember?.markedUnread),
-      peerLastReadAt: conv.type === "dm" ? (peerLastReadAtByConvId.get(convId) ?? null) : null,
-      peerUserId: conv.type === "dm" ? (peerUser?.id ?? null) : null,
-      peerUser,
-      lastMessage: latest
-        ? {
-            id: latest.id,
-            senderName: latest.senderName,
-            content: latest.content,
-            type: latest.type,
-            createdAt:
-              latest.createdAt instanceof Date
-                ? latest.createdAt.toISOString()
-                : new Date(latest.createdAt).toISOString(),
-          }
-        : null,
-      createdAt: conv.createdAt.toISOString(),
-    });
-  }
-
-  return result;
+function formatMsgPreview(msg: ChatMessageDTO): string {
+  if (msg.type === "sticker") return "Стикер";
+  if (msg.type === "gif") return "GIF";
+  if (msg.type === "voice") return "Голосовое сообщение";
+  if (msg.type === "poll") return (msg.poll?.question ? `Опрос: ${msg.poll.question}` : msg.content?.trim() ? `Опрос: ${msg.content.trim()}` : "Опрос").slice(0, 140);
+  if (msg.type === "media" || msg.type === "file") return msg.content?.trim() ? msg.content.slice(0, 120) : "Файл";
+  return (msg.content || "").slice(0, 140);
 }
 
-function formatMessageNotificationPreview(message: ChatMessageDTO): string {
-  switch (message.type) {
-    case "sticker":
-      return "Стикер";
-    case "gif":
-      return "GIF";
-    case "voice":
-      return "Голосовое сообщение";
-    case "poll":
-      return message.poll?.question
-        ? `Опрос: ${message.poll.question}`.slice(0, 140)
-        : message.content?.trim()
-          ? `Опрос: ${message.content.trim()}`.slice(0, 140)
-          : "Опрос";
-    case "media":
-    case "file":
-      return message.content?.trim() ? message.content.slice(0, 120) : "Файл";
-    default:
-      return (message.content || "").slice(0, 140);
-  }
-}
-
-type ConversationUpdatedHint = {
-  conversationId: string;
-  reason?: "message" | "read" | "pin" | "members" | "created" | "updated";
-  lastMessage?: ConversationSummaryDTO["lastMessage"];
-  senderId?: string | null;
-  unreadCount?: number;
-  isPinned?: boolean;
-  pinOrder?: number | null;
+type ConvUpdatedHint = {
+  conversationId: string; reason?: "message" | "read" | "pin" | "members" | "created" | "updated";
+  lastMessage?: ConversationSummaryDTO["lastMessage"]; senderId?: string | null; unreadCount?: number; isPinned?: boolean; pinOrder?: number | null;
 };
+const emitConvUpdated = (io: NonNullable<ReturnType<typeof getSocketServer>>, uid: string, p: ConvUpdatedHint) => io.to(`user:${uid}`).emit("conversation:updated", p);
+const emitMembersEvt = (io: NonNullable<ReturnType<typeof getSocketServer>>, room: string, p: { conversationId: string; action?: "added" | "removed" | "role_changed" | "joined" | "mute_changed"; userIds?: string[] }) =>
+  (io.to(room) as unknown as { emit: (e: string, d: typeof p) => void }).emit("conversation:members_updated", p);
 
-function emitConversationUpdated(
-  io: NonNullable<ReturnType<typeof getSocketServer>>,
-  userId: string,
-  payload: ConversationUpdatedHint,
-): void {
-  io.to(`user:${userId}`).emit("conversation:updated", payload);
-}
-
-function emitConversationMembersUpdated(
-  io: NonNullable<ReturnType<typeof getSocketServer>>,
-  room: string,
-  payload: {
-    conversationId: string;
-    action?: "added" | "removed" | "role_changed" | "joined" | "mute_changed";
-    userIds?: string[];
-  },
-): void {
-  const emitter = io.to(room) as unknown as {
-    emit: (event: string, data: typeof payload) => void;
-  };
-  emitter.emit("conversation:members_updated", payload);
-}
-
-export async function markSenderReadAndNotifyNewMessage(
-  conversationId: string,
-  message: ChatMessageDTO,
-): Promise<void> {
+export async function markSenderReadAndNotifyNewMessage(conversationId: string, message: ChatMessageDTO): Promise<void> {
   if (message.senderId) {
-    await db
-      .update(conversationMembers)
-      .set({ lastReadAt: new Date(message.createdAt), markedUnread: false })
-      .where(
-        and(
-          eq(conversationMembers.conversationId, conversationId),
-          eq(conversationMembers.userId, message.senderId),
-        ),
-      );
+    await db.update(conversationMembers).set({ lastReadAt: new Date(message.createdAt), markedUnread: false })
+      .where(and(eq(conversationMembers.conversationId, conversationId), eq(conversationMembers.userId, message.senderId)));
   }
-
   const io = getSocketServer();
-
-  const [conv] = await db
-    .select({ id: conversations.id, type: conversations.type, title: conversations.title })
-    .from(conversations)
-    .where(eq(conversations.id, conversationId))
-    .limit(1);
-
+  const [conv] = await db.select({ id: conversations.id, type: conversations.type, title: conversations.title }).from(conversations).where(eq(conversations.id, conversationId)).limit(1);
   if (!conv) return;
-
-  const memberRows = await db
-    .select({
-      userId: conversationMembers.userId,
-      mutedUntil: conversationMembers.mutedUntil,
-    })
-    .from(conversationMembers)
-    .where(eq(conversationMembers.conversationId, conversationId));
-
-  const preview = formatMessageNotificationPreview(message);
-  const conversationTitle =
-    conv.type === "dm"
-      ? message.senderName
-      : conv.title || (conv.type === "channel" ? "Канал" : conv.type === "group" ? "Группа" : "Встреча");
-  const lastMessageHint: ConversationSummaryDTO["lastMessage"] = {
-    id: message.id,
-    senderName: message.senderName,
-    content: message.content,
-    type: message.type,
-    createdAt: message.createdAt,
-  };
-
-  const nowMs = Date.now();
-  const pushRecipients: string[] = [];
+  const memberRows = await db.select({ userId: conversationMembers.userId, mutedUntil: conversationMembers.mutedUntil }).from(conversationMembers).where(eq(conversationMembers.conversationId, conversationId));
+  const preview = formatMsgPreview(message), conversationTitle = conv.type === "dm" ? message.senderName : conv.title || defaultRoomTitle(conv.type);
+  const lastMessage: ConversationSummaryDTO["lastMessage"] = { id: message.id, senderName: message.senderName, content: message.content, type: message.type, createdAt: message.createdAt };
+  const nowMs = Date.now(), pushRecipients: string[] = [];
   for (const row of memberRows) {
-    if (io) {
-      emitConversationUpdated(io, row.userId, {
-        conversationId,
-        reason: "message",
-        lastMessage: lastMessageHint,
-        senderId: message.senderId,
-      });
-    }
-    const isMuted = row.mutedUntil !== null && row.mutedUntil.getTime() > nowMs;
-    if (conv.type !== "meeting" && row.userId !== message.senderId && !isMuted) {
+    if (io) emitConvUpdated(io, row.userId, { conversationId, reason: "message", lastMessage, senderId: message.senderId });
+    if (conv.type !== "meeting" && row.userId !== message.senderId && !(row.mutedUntil && row.mutedUntil.getTime() > nowMs)) {
       pushRecipients.push(row.userId);
       io?.to(`user:${row.userId}`).emit("conversation:message_notify", {
-        conversationId,
-        conversationTitle,
-        conversationType: conv.type,
-        messageId: message.id,
-        senderId: message.senderId,
-        senderName: message.senderName,
-        preview,
-        createdAt: message.createdAt,
+        conversationId, conversationTitle, conversationType: conv.type, messageId: message.id,
+        senderId: message.senderId, senderName: message.senderName, preview, createdAt: message.createdAt,
       });
     }
   }
-
-  if (pushRecipients.length > 0) {
-    void sendNewMessagePush({
-      recipientUserIds: pushRecipients,
-      conversationId,
-      conversationTitle,
-      senderName: message.senderName,
-      messageType: message.type,
-      content: preview,
-    });
-  }
+  if (pushRecipients.length > 0) void sendNewMessagePush({ recipientUserIds: pushRecipients, conversationId, conversationTitle, senderName: message.senderName, messageType: message.type, content: preview });
 }
 
 export async function notifyConversationMembers(
-  conversationId: string,
-  options?: {
-    membersUpdated?: boolean;
-    action?: "added" | "removed" | "role_changed" | "joined" | "mute_changed";
-    userIds?: string[];
-    extraUserIds?: string[];
-  },
+  conversationId: string, options?: { membersUpdated?: boolean; action?: "added" | "removed" | "role_changed" | "joined" | "mute_changed"; userIds?: string[]; extraUserIds?: string[] },
 ): Promise<void> {
   const io = getSocketServer();
   if (!io) return;
-
-  const rows = await db
-    .select({ userId: conversationMembers.userId })
-    .from(conversationMembers)
-    .where(eq(conversationMembers.conversationId, conversationId));
-
-  const targetUserIds = new Set(rows.map((row) => row.userId));
-  if (options?.extraUserIds) {
-    for (const userId of options.extraUserIds) {
-      targetUserIds.add(userId);
-    }
-  }
-
-  const updatePayload: ConversationUpdatedHint = {
-    conversationId,
-    ...(options?.membersUpdated ? { reason: "members" } : {}),
-  };
-
-  const membersPayload = options?.membersUpdated
-    ? {
-        conversationId,
-        ...(options.action ? { action: options.action } : {}),
-        ...(options.userIds ? { userIds: options.userIds } : {}),
-      }
-    : null;
-
-  for (const userId of targetUserIds) {
-    emitConversationUpdated(io, userId, updatePayload);
-    if (membersPayload) {
-      emitConversationMembersUpdated(io, `user:${userId}`, membersPayload);
-    }
-  }
-
-  if (membersPayload) {
-    emitConversationMembersUpdated(io, `conversation:${conversationId}`, membersPayload);
-  }
+  const rows = await db.select({ userId: conversationMembers.userId }).from(conversationMembers).where(eq(conversationMembers.conversationId, conversationId));
+  const targets = new Set([...rows.map((r) => r.userId), ...(options?.extraUserIds ?? [])]);
+  const upd: ConvUpdatedHint = { conversationId, ...(options?.membersUpdated ? { reason: "members" } : {}) };
+  const mem = options?.membersUpdated ? { conversationId, ...(options.action ? { action: options.action } : {}), ...(options.userIds ? { userIds: options.userIds } : {}) } : null;
+  for (const uid of targets) { emitConvUpdated(io, uid, upd); if (mem) emitMembersEvt(io, `user:${uid}`, mem); }
+  if (mem) emitMembersEvt(io, `conversation:${conversationId}`, mem);
 }
 
-async function listConversationMembersDto(conversationId: string): Promise<ConversationMemberDTO[]> {
-  const rows = await db
-    .select({
-      userId: conversationMembers.userId,
-      role: conversationMembers.role,
-      chatMutedUntil: conversationMembers.chatMutedUntil,
-      joinedAt: conversationMembers.joinedAt,
-      displayName: users.displayName,
-      fullName: users.fullName,
-      email: users.email,
-      avatarUrl: users.avatarUrl,
-      jobTitle: users.jobTitle,
-      statusText: users.statusText,
-      statusEmoji: users.statusEmoji,
-      userRole: users.role,
-    })
-    .from(conversationMembers)
-    .innerJoin(users, eq(conversationMembers.userId, users.id))
-    .where(eq(conversationMembers.conversationId, conversationId))
-    .orderBy(asc(conversationMembers.joinedAt));
-
+async function listMembersDto(conversationId: string): Promise<ConversationMemberDTO[]> {
+  const rows = await db.select({
+    userId: conversationMembers.userId, role: conversationMembers.role, chatMutedUntil: conversationMembers.chatMutedUntil, joinedAt: conversationMembers.joinedAt,
+    displayName: users.displayName, fullName: users.fullName, email: users.email, avatarUrl: users.avatarUrl,
+    jobTitle: users.jobTitle, statusText: users.statusText, statusEmoji: users.statusEmoji, userRole: users.role,
+  }).from(conversationMembers).innerJoin(users, eq(conversationMembers.userId, users.id)).where(eq(conversationMembers.conversationId, conversationId)).orderBy(asc(conversationMembers.joinedAt));
   const nowMs = Date.now();
-  return rows.map((row) => ({
-    userId: row.userId,
-    displayName: row.displayName,
-    fullName: row.fullName ?? null,
-    email: row.email,
-    avatarUrl: ensureSignedAvatarUrl("user", row.userId, row.avatarUrl),
-    jobTitle: row.jobTitle ?? null,
-    statusText: row.statusText ?? null,
-    statusEmoji: row.statusEmoji ?? null,
-    role: row.role,
-    userRole: row.userRole,
-    isExternal: row.userRole === "guest",
-    chatMutedUntil:
-      row.chatMutedUntil && row.chatMutedUntil.getTime() > nowMs
-        ? row.chatMutedUntil.toISOString()
-        : null,
-    joinedAt: row.joinedAt.toISOString(),
+  return rows.map((r) => ({
+    userId: r.userId, displayName: r.displayName, fullName: r.fullName ?? null, email: r.email,
+    avatarUrl: ensureSignedAvatarUrl("user", r.userId, r.avatarUrl), jobTitle: r.jobTitle ?? null,
+    statusText: r.statusText ?? null, statusEmoji: r.statusEmoji ?? null, role: r.role, userRole: r.userRole,
+    isExternal: r.userRole === "guest", chatMutedUntil: r.chatMutedUntil && r.chatMutedUntil.getTime() > nowMs ? r.chatMutedUntil.toISOString() : null,
+    joinedAt: toIso(r.joinedAt),
   }));
 }
 
-async function batchUpdatePinOrders(
-  updates: Array<{ id: string; pinOrder: number }>,
-): Promise<void> {
-  if (updates.length === 0) return;
-  const ids = updates.map((u) => u.id);
-  const orders = updates.map((u) => u.pinOrder);
-  await pool.query(
-    `UPDATE conversation_members AS cm
-     SET pin_order = v.pin_order
-     FROM UNNEST($1::uuid[], $2::int[]) AS v(id, pin_order)
-     WHERE cm.id = v.id`,
-    [ids, orders],
-  );
+async function batchUpdatePinOrders(updates: Array<{ id: string; pinOrder: number }>): Promise<void> {
+  if (updates.length > 0) {
+    await pool.query(`UPDATE conversation_members AS cm SET pin_order = v.pin_order FROM UNNEST($1::uuid[], $2::int[]) AS v(id, pin_order) WHERE cm.id = v.id`, [updates.map((u) => u.id), updates.map((u) => u.pinOrder)]);
+  }
+}
+
+async function createRoomWithMembers(p: { ownerId: string; values: typeof conversations.$inferInsert; rawMemberIds: string[]; allowGuests: boolean }) {
+  const uniq = Array.from(new Set(p.rawMemberIds.filter((id) => id !== p.ownerId)));
+  const memberIds = uniq.length > 0 ? (await db.select({ id: users.id, role: users.role }).from(users).where(inArray(users.id, uniq))).filter((u) => p.allowGuests || u.role !== "guest").map((u) => u.id) : [];
+  return db.transaction(async (tx) => {
+    const [conv] = await tx.insert(conversations).values(p.values).returning();
+    await tx.insert(conversationMembers).values([{ conversationId: conv!.id, userId: p.ownerId, role: "owner" as const }, ...memberIds.map((userId) => ({ conversationId: conv!.id, userId, role: "member" as const }))]);
+    return conv!;
+  });
 }
 
 export async function registerMessengerRoutes(app: FastifyInstance): Promise<void> {
-  app.get<{ Querystring: { q?: string; tag?: string } }>("/api/v1/users", async (request, reply) => {
-    const auth = await requireUser(request, reply);
-    if (!auth) return;
-
-    if (auth.role === "guest") {
-      return reply
-        .code(403)
-        .send({ error: "Каталог сотрудников недоступен внешним пользователям" });
-    }
-
-    const tagFilter = request.query.tag?.trim().toLowerCase() || "";
-    const needle = request.query.q?.trim().toLowerCase() || "";
-
-    const conditions = [inArray(users.role, ["admin", "employee"])];
-    if (tagFilter) {
-      conditions.push(
-        sql`EXISTS (
-          SELECT 1
-          FROM jsonb_array_elements_text(
-            CASE WHEN jsonb_typeof(${users.tags}) = 'array' THEN ${users.tags} ELSE '[]'::jsonb END
-          ) AS t(tag)
-          WHERE lower(btrim(t.tag)) = ${tagFilter}
-        )`,
-      );
-    }
-    if (needle) {
-      conditions.push(
-        sql`(
-          strpos(lower(${users.displayName}), ${needle}) > 0
-          OR strpos(lower(coalesce(${users.fullName}, '')), ${needle}) > 0
-          OR strpos(lower(coalesce(${users.jobTitle}, '')), ${needle}) > 0
-          OR strpos(lower(coalesce(${users.phone}, '')), ${needle}) > 0
-          OR strpos(lower(coalesce(${users.email}, '')), ${needle}) > 0
-          OR EXISTS (
-            SELECT 1
-            FROM jsonb_array_elements_text(
-              CASE WHEN jsonb_typeof(${users.tags}) = 'array' THEN ${users.tags} ELSE '[]'::jsonb END
-            ) AS t(tag)
-            WHERE strpos(lower(t.tag), ${needle}) > 0
-          )
-        )`,
-      );
-    }
-
-    const userSelect = publicUserSelectColumns;
-
+  app.get<{ Querystring: { q?: string; tag?: string } }>("/api/v1/users", async (request) => {
+    await requireEmployee(request, "Каталог сотрудников недоступен внешним пользователям");
+    const tagFilter = request.query.tag?.trim().toLowerCase() || "", needle = request.query.q?.trim().toLowerCase() || "";
+    const conds = [inArray(users.role, ["admin", "employee"])];
+    if (tagFilter) conds.push(sql`EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(${users.tags}) = 'array' THEN ${users.tags} ELSE '[]'::jsonb END) AS t(tag) WHERE lower(btrim(t.tag)) = ${tagFilter})`);
+    if (needle) conds.push(sql`(strpos(lower(${users.displayName}), ${needle}) > 0 OR strpos(lower(coalesce(${users.fullName}, '')), ${needle}) > 0 OR strpos(lower(coalesce(${users.jobTitle}, '')), ${needle}) > 0 OR strpos(lower(coalesce(${users.phone}, '')), ${needle}) > 0 OR strpos(lower(coalesce(${users.email}, '')), ${needle}) > 0 OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(${users.tags}) = 'array' THEN ${users.tags} ELSE '[]'::jsonb END) AS t(tag) WHERE strpos(lower(t.tag), ${needle}) > 0))`);
     const [rows, tagRows] = await Promise.all([
-      db
-        .select(userSelect)
-        .from(users)
-        .where(and(...conditions))
-        .orderBy(asc(users.displayName)),
-      tagFilter || needle
-        ? pool.query<{ tag: string }>(
-            `SELECT DISTINCT btrim(t.tag) AS tag
-             FROM users u,
-             LATERAL jsonb_array_elements_text(
-               CASE WHEN jsonb_typeof(u.tags) = 'array' THEN u.tags ELSE '[]'::jsonb END
-             ) AS t(tag)
-             WHERE u.role IN ('admin', 'employee')
-               AND btrim(t.tag) <> ''`,
-          )
-        : Promise.resolve(null),
+      db.select(publicUserSelectColumns).from(users).where(and(...conds)).orderBy(asc(users.displayName)),
+      tagFilter || needle ? pool.query<{ tag: string }>(`SELECT DISTINCT btrim(t.tag) AS tag FROM users u, LATERAL jsonb_array_elements_text(CASE WHEN jsonb_typeof(u.tags) = 'array' THEN u.tags ELSE '[]'::jsonb END) AS t(tag) WHERE u.role IN ('admin', 'employee') AND btrim(t.tag) <> ''`) : Promise.resolve(null),
     ]);
-
     const tagMap = new Map<string, string>();
-    if (tagRows) {
-      for (const row of tagRows.rows) {
-        const clean = row.tag.trim();
-        if (!clean) continue;
-        const key = clean.toLowerCase();
-        if (!tagMap.has(key)) {
-          tagMap.set(key, clean);
-        }
-      }
-    } else {
-      for (const row of rows) {
-        if (!Array.isArray(row.tags)) continue;
-        for (const rawTag of row.tags) {
-          const clean = rawTag.trim();
-          if (!clean) continue;
-          const key = clean.toLowerCase();
-          if (!tagMap.has(key)) {
-            tagMap.set(key, clean);
-          }
-        }
-      }
-    }
-    const availableTags = Array.from(tagMap.values()).sort((a, b) => a.localeCompare(b, "ru"));
-
-    return reply.send({ users: rows.map(toPublicUser), availableTags });
+    const addTag = (raw: string) => { const c = raw.trim(); if (c && !tagMap.has(c.toLowerCase())) tagMap.set(c.toLowerCase(), c); };
+    if (tagRows) tagRows.rows.forEach((r) => addTag(r.tag));
+    else rows.forEach((r) => Array.isArray(r.tags) && r.tags.forEach(addTag));
+    return { users: rows.map(toPublicUser), availableTags: Array.from(tagMap.values()).sort((a, b) => a.localeCompare(b, "ru")) };
   });
 
-  app.get<{ Querystring: { userIds?: string } }>(
-    "/api/v1/users/presence",
-    async (request, reply) => {
-      const auth = await requireUser(request, reply);
-      if (!auth) return;
-
-      const requestedIds = request.query.userIds
-        ? Array.from(
-            new Set(
-              request.query.userIds
-                .split(",")
-                .map((id) => id.trim())
-                .filter((id) => uuidSchema.safeParse(id).success),
-            ),
-          ).slice(0, 500)
-        : null;
-
-      if (auth.role === "guest") {
-        // Guests may ONLY inspect presence of their DM / allowed-chat peers, never the employee roster
-        const myConvs = await db
-          .select({ conversationId: conversationMembers.conversationId })
-          .from(conversationMembers)
-          .where(eq(conversationMembers.userId, auth.sub));
-        const convIds = myConvs.map((c) => c.conversationId);
-        const allowedPeerIds = new Set<string>([auth.sub]);
-
-        if (convIds.length > 0) {
-          const peers = await db
-            .select({ userId: conversationMembers.userId })
-            .from(conversationMembers)
-            .innerJoin(conversations, eq(conversationMembers.conversationId, conversations.id))
-            .where(
-              and(
-                inArray(conversationMembers.conversationId, convIds),
-                or(eq(conversations.type, "dm"), eq(conversations.isExternalAllowed, true)),
-              ),
-            );
-          for (const p of peers) {
-            allowedPeerIds.add(p.userId);
-          }
-        }
-
-        const targetIds = requestedIds
-          ? requestedIds.filter((id) => allowedPeerIds.has(id))
-          : Array.from(allowedPeerIds);
-
-        return reply.send({ presences: getUsersPresenceList(targetIds) });
-      }
-
-      if (requestedIds) {
-        if (requestedIds.length === 0) {
-          return reply.send({ presences: [] });
-        }
-        const [employeeRows, myConvs] = await Promise.all([
-          db
-            .select({ id: users.id })
-            .from(users)
-            .where(
-              and(
-                inArray(users.id, requestedIds),
-                inArray(users.role, ["admin", "employee"]),
-                eq(users.isBlocked, false),
-              ),
-            ),
-          db
-            .select({ conversationId: conversationMembers.conversationId })
-            .from(conversationMembers)
-            .where(eq(conversationMembers.userId, auth.sub)),
-        ]);
-
-        const visibleSet = new Set(employeeRows.map((r) => r.id));
-        const convIds = myConvs.map((c) => c.conversationId);
-        if (convIds.length > 0) {
-          const sharedGuests = await db
-            .select({ id: users.id })
-            .from(conversationMembers)
-            .innerJoin(users, eq(conversationMembers.userId, users.id))
-            .where(
-              and(
-                inArray(conversationMembers.conversationId, convIds),
-                inArray(users.id, requestedIds),
-                eq(users.role, "guest"),
-                eq(users.isBlocked, false),
-              ),
-            );
-          for (const guestRow of sharedGuests) {
-            visibleSet.add(guestRow.id);
-          }
-        }
-        const targetIds = requestedIds.filter((id) => visibleSet.has(id));
-        return reply.send({ presences: getUsersPresenceList(targetIds) });
-      }
-
-      const [employeeRows, myConvs] = await Promise.all([
-        db
-          .select({ id: users.id })
-          .from(users)
-          .where(and(inArray(users.role, ["admin", "employee"]), eq(users.isBlocked, false))),
-        db
-          .select({ conversationId: conversationMembers.conversationId })
-          .from(conversationMembers)
-          .where(eq(conversationMembers.userId, auth.sub)),
-      ]);
-
-      const visibleIds = new Set(employeeRows.map((u) => u.id));
-      const convIds = myConvs.map((c) => c.conversationId);
-      if (convIds.length > 0) {
-        const sharedGuests = await db
-          .select({ id: users.id })
-          .from(conversationMembers)
-          .innerJoin(users, eq(conversationMembers.userId, users.id))
-          .where(
-            and(
-              inArray(conversationMembers.conversationId, convIds),
-              eq(users.role, "guest"),
-              eq(users.isBlocked, false),
-            ),
-          );
-        for (const guestRow of sharedGuests) {
-          visibleIds.add(guestRow.id);
-        }
-      }
-
-      return reply.send({
-        presences: getUsersPresenceList(Array.from(visibleIds)),
-      });
-    },
-  );
-
-  app.patch<{ Params: { id: string } }>("/api/v1/users/:id/tags", async (request, reply) => {
-    const auth = await requireUser(request, reply);
-    if (!auth) return;
-
-    const [actor] = await db
-      .select({ role: users.role })
-      .from(users)
-      .where(eq(users.id, auth.sub))
-      .limit(1);
-    if (!actor || actor.role !== "admin") {
-      return reply
-        .code(403)
-        .send({ error: "Редактировать теги контактов может только администратор" });
-    }
-
-    if (!uuidSchema.safeParse(request.params.id).success) {
-      return reply.code(404).send({ error: "Пользователь не найден" });
-    }
-
-    const parsed = updateUserTagsSchema.safeParse(request.body);
-    if (!parsed.success) {
-      return reply.code(400).send({ error: "Validation error", details: parsed.error.flatten() });
-    }
-
-    const seen = new Set<string>();
-    const normalized: string[] = [];
-    for (const raw of parsed.data.tags) {
-      const clean = raw.replace(/^#+/, "").trim().slice(0, 32).trim();
-      if (!clean) continue;
-      const key = clean.toLowerCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
-      normalized.push(clean);
-      if (normalized.length >= 20) break;
-    }
-
-    const [target] = await db
-      .select()
-      .from(users)
-      .where(eq(users.id, request.params.id))
-      .limit(1);
-
-    if (!target) {
-      return reply.code(404).send({ error: "Пользователь не найден" });
-    }
-    if (target.role === "ai_agent" || target.role === "guest") {
-      return reply.code(400).send({ error: "Теги доступны только для сотрудников компании" });
-    }
-
-    const [updated] = await db
-      .update(users)
-      .set({ tags: normalized })
-      .where(eq(users.id, target.id))
-      .returning();
-
-    return reply.code(200).send({ user: toPublicUser(updated!) });
-  });
-
-  app.post<{ Params: { id: string } }>("/api/v1/users/:id/reset-password", async (request, reply) => {
-    const auth = await requireUser(request, reply);
-    if (!auth) return;
-
-    const [actor] = await db
-      .select({ role: users.role })
-      .from(users)
-      .where(eq(users.id, auth.sub))
-      .limit(1);
-    if (!actor || actor.role !== "admin") {
-      return reply
-        .code(403)
-        .send({ error: "Сбрасывать пароли пользователей может только администратор" });
-    }
-
-    if (!uuidSchema.safeParse(request.params.id).success) {
-      return reply.code(404).send({ error: "Пользователь не найден" });
-    }
-
-    const parsed = adminResetPasswordSchema.safeParse(request.body);
-    if (!parsed.success) {
-      return reply.code(400).send({
-        error: "Пароль должен содержать от 8 до 128 символов",
-        details: parsed.error.flatten(),
-      });
-    }
-
-    const [target] = await db
-      .select()
-      .from(users)
-      .where(eq(users.id, request.params.id))
-      .limit(1);
-
-    if (!target) {
-      return reply.code(404).send({ error: "Пользователь не найден" });
-    }
-    if (target.role === "ai_agent") {
-      return reply.code(400).send({ error: "Для ИИ-агентов локальный пароль не используется" });
-    }
-    if (target.authProvider !== "local") {
-      return reply
-        .code(400)
-        .send({ error: "Сброс локального пароля недоступен для SSO/OIDC-учетных записей" });
-    }
-
-    const passwordHash = await hashPassword(parsed.data.newPassword);
-    const [updated] = await db
-      .update(users)
-      .set({ passwordHash })
-      .where(eq(users.id, target.id))
-      .returning();
-
-    void recordAuditLog({
-      actorId: auth.sub,
-      actorName: auth.displayName,
-      actorRole: auth.role,
-      action: "admin.user_password_reset",
-      targetType: "user",
-      targetId: target.id,
-      summary: `Сброшен локальный пароль пользователя ${target.displayName}`,
-      ipAddress: request.ip,
-    });
-
-    return reply.code(200).send({ ok: true, user: toPublicUser(updated!) });
-  });
-
-  app.get<{ Querystring: { type?: string } }>("/api/v1/conversations", async (request, reply) => {
-    const auth = await requireUser(request, reply);
-    if (!auth) return;
-
-    let allowedTypes: ConversationType[] = ["dm", "group", "channel"];
-    if (request.query.type) {
-      const parsedType = conversationTypeSchema.safeParse(request.query.type);
-      if (!parsedType.success) {
-        return reply.code(400).send({ error: "Некорректный тип чата" });
-      }
-      allowedTypes = [parsedType.data];
-    }
-
-    const memberConvs = await db
-      .select({ conversationId: conversations.id })
-      .from(conversationMembers)
-      .innerJoin(conversations, eq(conversationMembers.conversationId, conversations.id))
-      .where(
-        and(
-          eq(conversationMembers.userId, auth.sub),
-          inArray(conversations.type, allowedTypes),
-        ),
-      );
-
-    const summaries = await buildConversationSummariesBatch(
-      memberConvs.map((row) => row.conversationId),
-      auth.sub,
-    );
-
-    summaries.sort((a, b) => {
-      if (a.isPinned !== b.isPinned) {
-        return a.isPinned ? -1 : 1;
-      }
-      if (a.isPinned && b.isPinned) {
-        const orderA = a.pinOrder ?? Number.MAX_SAFE_INTEGER;
-        const orderB = b.pinOrder ?? Number.MAX_SAFE_INTEGER;
-        if (orderA !== orderB) {
-          return orderA - orderB;
-        }
-      }
-      const timeA = Date.parse(a.lastMessage?.createdAt ?? a.createdAt);
-      const timeB = Date.parse(b.lastMessage?.createdAt ?? b.createdAt);
-      return timeB - timeA;
-    });
-
-    return reply.send({ conversations: summaries });
-  });
-
-  app.get("/api/v1/conversations/discover", async (request, reply) => {
-    const auth = await requireUser(request, reply);
-    if (!auth) return;
-
+  app.get<{ Querystring: { userIds?: string } }>("/api/v1/users/presence", async (request) => {
+    const auth = await requireUser(request);
+    const reqIds = request.query.userIds ? Array.from(new Set(request.query.userIds.split(",").map((s) => s.trim()).filter(isValidUuid))).slice(0, 500) : null;
     if (auth.role === "guest") {
-      return reply.code(403).send({ error: "Каталог каналов недоступен внешним пользователям" });
+      const myConvs = await db.select({ conversationId: conversationMembers.conversationId }).from(conversationMembers).where(eq(conversationMembers.userId, auth.sub));
+      const allowed = new Set<string>([auth.sub]);
+      if (myConvs.length > 0) {
+        (await db.select({ userId: conversationMembers.userId }).from(conversationMembers).innerJoin(conversations, eq(conversationMembers.conversationId, conversations.id))
+          .where(and(inArray(conversationMembers.conversationId, myConvs.map((c) => c.conversationId)), or(eq(conversations.type, "dm"), eq(conversations.isExternalAllowed, true))))).forEach((p) => allowed.add(p.userId));
+      }
+      return { presences: getUsersPresenceList(reqIds ? reqIds.filter((id) => allowed.has(id)) : Array.from(allowed)) };
     }
+    if (reqIds && reqIds.length === 0) return { presences: [] };
+    const [empRows, myConvs] = await Promise.all([
+      db.select({ id: users.id }).from(users).where(and(...(reqIds ? [inArray(users.id, reqIds)] : []), inArray(users.role, ["admin", "employee"]), eq(users.isBlocked, false))),
+      db.select({ conversationId: conversationMembers.conversationId }).from(conversationMembers).where(eq(conversationMembers.userId, auth.sub)),
+    ]);
+    const visible = new Set(empRows.map((r) => r.id));
+    if (myConvs.length > 0) {
+      (await db.select({ id: users.id }).from(conversationMembers).innerJoin(users, eq(conversationMembers.userId, users.id))
+        .where(and(inArray(conversationMembers.conversationId, myConvs.map((c) => c.conversationId)), ...(reqIds ? [inArray(users.id, reqIds)] : []), eq(users.role, "guest"), eq(users.isBlocked, false)))).forEach((g) => visible.add(g.id));
+    }
+    return { presences: getUsersPresenceList(reqIds ? reqIds.filter((id) => visible.has(id)) : Array.from(visible)) };
+  });
 
-    const publicChannels = await db
-      .select({ id: conversations.id })
-      .from(conversations)
-      .where(and(eq(conversations.type, "channel"), eq(conversations.isPublic, true)))
-      .orderBy(desc(conversations.createdAt));
+  app.patch<{ Params: { id: string } }>("/api/v1/users/:id/tags", async (request) => {
+    await requireAdmin(request, "Редактировать теги контактов может только администратор");
+    const targetId = assertUuid(request.params.id, 404, "Пользователь не найден"), data = parseBody(updateUserTagsSchema, request.body);
+    const [target] = await db.select().from(users).where(eq(users.id, targetId)).limit(1);
+    if (!target) throw new HttpError(404, "Пользователь не найден");
+    if (target.role === "ai_agent" || target.role === "guest") throw new HttpError(400, "Теги доступны только для сотрудников компании");
+    const [updated] = await db.update(users).set({ tags: normalizeTags(data.tags) }).where(eq(users.id, target.id)).returning();
+    return { user: toPublicUser(updated!) };
+  });
 
-    const channels = await buildConversationSummariesBatch(
-      publicChannels.map((row) => row.id),
-      auth.sub,
-    );
+  app.post<{ Params: { id: string } }>("/api/v1/users/:id/reset-password", async (request) => {
+    const auth = await requireAdmin(request, "Сбрасывать пароли пользователей может только администратор");
+    const targetId = assertUuid(request.params.id, 404, "Пользователь не найден"), data = parseBody(adminResetPasswordSchema, request.body, "Пароль должен содержать от 8 до 128 символов");
+    const [target] = await db.select().from(users).where(eq(users.id, targetId)).limit(1);
+    if (!target) throw new HttpError(404, "Пользователь не найден");
+    if (target.role === "ai_agent") throw new HttpError(400, "Для ИИ-агентов локальный пароль не используется");
+    if (target.authProvider !== "local") throw new HttpError(400, "Сброс локального пароля недоступен для SSO/OIDC-учетных записей");
+    const [updated] = await db.update(users).set({ passwordHash: await hashPassword(data.newPassword) }).where(eq(users.id, target.id)).returning();
+    void recordAuditLog({ actorId: auth.sub, actorName: auth.displayName, actorRole: auth.role, action: "admin.user_password_reset", targetType: "user", targetId: target.id, summary: `Сброшен локальный пароль пользователя ${target.displayName}`, ipAddress: request.ip });
+    return { ok: true, user: toPublicUser(updated!) };
+  });
 
-    return reply.send({ channels });
+  app.get<{ Querystring: { type?: string } }>("/api/v1/conversations", async (request) => {
+    const auth = await requireUser(request);
+    const allowed: ConversationType[] = request.query.type ? [parseBody(conversationTypeSchema, request.query.type, "Некорректный тип чата")] : ["dm", "group", "channel"];
+    const memberConvs = await db.select({ conversationId: conversations.id }).from(conversationMembers).innerJoin(conversations, eq(conversationMembers.conversationId, conversations.id))
+      .where(and(eq(conversationMembers.userId, auth.sub), inArray(conversations.type, allowed)));
+    const summaries = await buildConversationSummariesBatch(memberConvs.map((r) => r.conversationId), auth.sub);
+    summaries.sort((a, b) => a.isPinned !== b.isPinned ? (a.isPinned ? -1 : 1) : (a.isPinned && b.isPinned && (a.pinOrder ?? Number.MAX_SAFE_INTEGER) !== (b.pinOrder ?? Number.MAX_SAFE_INTEGER)) ? ((a.pinOrder ?? Number.MAX_SAFE_INTEGER) - (b.pinOrder ?? Number.MAX_SAFE_INTEGER)) : Date.parse(b.lastMessage?.createdAt ?? b.createdAt) - Date.parse(a.lastMessage?.createdAt ?? a.createdAt));
+    return { conversations: summaries };
+  });
+
+  app.get("/api/v1/conversations/discover", async (request) => {
+    const auth = await requireEmployee(request, "Каталог каналов недоступен внешним пользователям");
+    const chans = await db.select({ id: conversations.id }).from(conversations).where(and(eq(conversations.type, "channel"), eq(conversations.isPublic, true))).orderBy(desc(conversations.createdAt));
+    return { channels: await buildConversationSummariesBatch(chans.map((r) => r.id), auth.sub) };
   });
 
   app.post("/api/v1/conversations/dm", async (request, reply) => {
-    const auth = await requireUser(request, reply);
-    if (!auth) return;
-
-    if (auth.role === "guest") {
-      return reply
-        .code(403)
-        .send({ error: "Внешние пользователи не могут создавать новые личные чаты" });
-    }
-
-    const parsed = createDmSchema.safeParse(request.body);
-    if (!parsed.success) {
-      return reply.code(400).send({ error: "Validation error", details: parsed.error.flatten() });
-    }
-
-    const { targetUserId } = parsed.data;
-    if (targetUserId === auth.sub) {
-      return reply.code(400).send({ error: "Нельзя создать личный чат с самим собой" });
-    }
-
-    const [targetUser] = await db
-      .select()
-      .from(users)
-      .where(eq(users.id, targetUserId))
-      .limit(1);
-
-    if (!targetUser) {
-      return reply.code(404).send({ error: "Пользователь не найден" });
-    }
-    if (targetUser.role === "guest") {
-      return reply
-        .code(400)
-        .send({ error: "Для общения с внешним пользователем используйте ссылку-приглашение" });
-    }
+    const auth = await requireEmployee(request, "Внешние пользователи не могут создавать новые личные чаты");
+    const { targetUserId } = parseBody(createDmSchema, request.body);
+    if (targetUserId === auth.sub) throw new HttpError(400, "Нельзя создать личный чат с самим собой");
+    const [targetUser] = await db.select().from(users).where(eq(users.id, targetUserId)).limit(1);
+    if (!targetUser) throw new HttpError(404, "Пользователь не найден");
+    if (targetUser.role === "guest") throw new HttpError(400, "Для общения с внешним пользователем используйте ссылку-приглашение");
 
     const dmKey = [auth.sub, targetUserId].sort().join(":");
+    const [byKey] = await db.select({ id: conversations.id }).from(conversations).where(and(eq(conversations.type, "dm"), eq(conversations.dmKey, dmKey))).limit(1);
+    if (byKey) return { conversation: await getSummary(byKey.id, auth.sub) };
 
-    const [existingByKey] = await db
-      .select({ id: conversations.id })
-      .from(conversations)
-      .where(and(eq(conversations.type, "dm"), eq(conversations.dmKey, dmKey)))
-      .limit(1);
-
-    if (existingByKey) {
-      const existingSummary = await buildConversationSummary(existingByKey.id, auth.sub);
-      return reply.code(200).send({ conversation: existingSummary });
+    const myDms = await db.select({ conversationId: conversations.id }).from(conversationMembers).innerJoin(conversations, eq(conversationMembers.conversationId, conversations.id)).where(and(eq(conversationMembers.userId, auth.sub), eq(conversations.type, "dm")));
+    if (myDms.length > 0) {
+      const [peer] = await db.select({ conversationId: conversationMembers.conversationId }).from(conversationMembers).where(and(inArray(conversationMembers.conversationId, myDms.map((r) => r.conversationId)), eq(conversationMembers.userId, targetUserId))).limit(1);
+      if (peer) { await db.update(conversations).set({ dmKey }).where(and(eq(conversations.id, peer.conversationId), isNull(conversations.dmKey))).catch(() => {}); return { conversation: await getSummary(peer.conversationId, auth.sub) }; }
     }
 
-    const myDmRows = await db
-      .select({ conversationId: conversations.id })
-      .from(conversationMembers)
-      .innerJoin(conversations, eq(conversationMembers.conversationId, conversations.id))
-      .where(and(eq(conversationMembers.userId, auth.sub), eq(conversations.type, "dm")));
-
-    const myDmIds = myDmRows.map((row) => row.conversationId);
-    if (myDmIds.length > 0) {
-      const [existingPeer] = await db
-        .select({ conversationId: conversationMembers.conversationId })
-        .from(conversationMembers)
-        .where(
-          and(
-            inArray(conversationMembers.conversationId, myDmIds),
-            eq(conversationMembers.userId, targetUserId),
-          ),
-        )
-        .limit(1);
-
-      if (existingPeer) {
-        try {
-          await db
-            .update(conversations)
-            .set({ dmKey })
-            .where(and(eq(conversations.id, existingPeer.conversationId), isNull(conversations.dmKey)));
-        } catch {
-          // Ignore concurrent dmKey backfill conflict
-        }
-        const existingSummary = await buildConversationSummary(
-          existingPeer.conversationId,
-          auth.sub,
-        );
-        return reply.code(200).send({ conversation: existingSummary });
-      }
-    }
-
-    const txResult = await db.transaction(async (tx) => {
-      const [created] = await tx
-        .insert(conversations)
-        .values({
-          type: "dm",
-          dmKey,
-          isExternalAllowed: false,
-          createdById: auth.sub,
-        })
-        .onConflictDoNothing({ target: conversations.dmKey })
-        .returning();
-
+    const txRes = await db.transaction(async (tx) => {
+      const [created] = await tx.insert(conversations).values({ type: "dm", dmKey, isExternalAllowed: false, createdById: auth.sub }).onConflictDoNothing({ target: conversations.dmKey }).returning();
       if (created) {
-        await tx.insert(conversationMembers).values([
-          { conversationId: created.id, userId: auth.sub, role: "member" },
-          { conversationId: created.id, userId: targetUserId, role: "member" },
-        ]);
+        await tx.insert(conversationMembers).values([{ conversationId: created.id, userId: auth.sub, role: "member" }, { conversationId: created.id, userId: targetUserId, role: "member" }]);
         return { created: true as const, conversationId: created.id };
       }
-
-      const [winner] = await tx
-        .select({ id: conversations.id })
-        .from(conversations)
-        .where(eq(conversations.dmKey, dmKey))
-        .limit(1);
-
+      const [winner] = await tx.select({ id: conversations.id }).from(conversations).where(eq(conversations.dmKey, dmKey)).limit(1);
       return { created: false as const, conversationId: winner!.id };
     });
-
-    if (txResult.created) {
-      await notifyConversationMembers(txResult.conversationId);
-    }
-
-    const summary = await buildConversationSummary(txResult.conversationId, auth.sub);
-    return reply.code(txResult.created ? 201 : 200).send({ conversation: summary });
+    if (txRes.created) await notifyConversationMembers(txRes.conversationId);
+    return reply.code(txRes.created ? 201 : 200).send({ conversation: await getSummary(txRes.conversationId, auth.sub) });
   });
 
   app.post("/api/v1/conversations/external-invites", async (request, reply) => {
-    const auth = await requireUser(request, reply);
-    if (!auth) return;
-
-    if (auth.role === "guest") {
-      return reply
-        .code(403)
-        .send({ error: "Внешние пользователи не могут создавать приглашения" });
-    }
-
-    const parsed = createExternalInviteSchema.safeParse(request.body ?? {});
-    if (!parsed.success) {
-      return reply.code(400).send({ error: "Validation error", details: parsed.error.flatten() });
-    }
-
-    const token = randomBytes(16).toString("hex");
-    const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
-
-    const [created] = await db
-      .insert(externalChatInvites)
-      .values({
-        token,
-        inviterId: auth.sub,
-        label: parsed.data.label || null,
-        expiresAt,
-      })
-      .returning();
-
-    const invite: ExternalInviteDTO = {
-      id: created!.id,
-      token: created!.token,
-      invitePath: `/chat-invite/${created!.token}`,
-      label: created!.label,
-      expiresAt: created!.expiresAt.toISOString(),
-      createdAt: created!.createdAt.toISOString(),
-    };
-
+    const auth = await requireEmployee(request, "Внешние пользователи не могут создавать приглашения");
+    const data = parseBody(createExternalInviteSchema, request.body ?? {});
+    const [c] = await db.insert(externalChatInvites).values({ token: randomBytes(16).toString("hex"), inviterId: auth.sub, label: data.label || null, expiresAt: new Date(Date.now() + 7 * 86_400_000) }).returning();
+    const invite: ExternalInviteDTO = { id: c!.id, token: c!.token, invitePath: `/chat-invite/${c!.token}`, label: c!.label, expiresAt: toIso(c!.expiresAt), createdAt: toIso(c!.createdAt) };
     return reply.code(201).send({ invite });
   });
 
-  app.get<{ Params: { token: string } }>(
-    "/api/v1/conversations/external-invites/:token",
-    async (request, reply) => {
-      const [row] = await db
-        .select({
-          id: externalChatInvites.id,
-          label: externalChatInvites.label,
-          usedAt: externalChatInvites.usedAt,
-          expiresAt: externalChatInvites.expiresAt,
-          inviterName: users.displayName,
-        })
-        .from(externalChatInvites)
-        .leftJoin(users, eq(externalChatInvites.inviterId, users.id))
-        .where(eq(externalChatInvites.token, request.params.token))
-        .limit(1);
+  app.get<{ Params: { token: string } }>("/api/v1/conversations/external-invites/:token", async (request) => {
+    const [row] = await db.select({ id: externalChatInvites.id, label: externalChatInvites.label, usedAt: externalChatInvites.usedAt, expiresAt: externalChatInvites.expiresAt, inviterName: users.displayName })
+      .from(externalChatInvites).leftJoin(users, eq(externalChatInvites.inviterId, users.id)).where(eq(externalChatInvites.token, request.params.token)).limit(1);
+    if (!row) return { valid: false, reason: "Приглашение не найдено", inviterName: null, label: null, expiresAt: null };
+    if (row.usedAt) return { valid: false, reason: "Приглашение уже использовано", inviterName: row.inviterName, label: row.label, expiresAt: toIso(row.expiresAt) };
+    if (row.expiresAt.getTime() < Date.now()) return { valid: false, reason: "Срок действия приглашения истёк", inviterName: row.inviterName, label: row.label, expiresAt: toIso(row.expiresAt) };
+    return { valid: true, inviterName: row.inviterName, label: row.label, expiresAt: toIso(row.expiresAt) };
+  });
 
-      if (!row) {
-        return reply.send({
-          valid: false,
-          reason: "Приглашение не найдено",
-          inviterName: null,
-          label: null,
-          expiresAt: null,
-        });
-      }
-
-      if (row.usedAt) {
-        return reply.send({
-          valid: false,
-          reason: "Приглашение уже использовано",
-          inviterName: row.inviterName,
-          label: row.label,
-          expiresAt: row.expiresAt.toISOString(),
-        });
-      }
-
-      if (row.expiresAt.getTime() < Date.now()) {
-        return reply.send({
-          valid: false,
-          reason: "Срок действия приглашения истёк",
-          inviterName: row.inviterName,
-          label: row.label,
-          expiresAt: row.expiresAt.toISOString(),
-        });
-      }
-
-      return reply.send({
-        valid: true,
-        inviterName: row.inviterName,
-        label: row.label,
-        expiresAt: row.expiresAt.toISOString(),
+  app.post<{ Params: { token: string } }>("/api/v1/conversations/external-invites/:token/accept", async (request, reply) => {
+    const data = parseBody(acceptExternalInviteSchema, request.body);
+    const [invite] = await db.select().from(externalChatInvites).where(eq(externalChatInvites.token, request.params.token)).limit(1);
+    if (!invite) throw new HttpError(404, "Приглашение не найдено");
+    if (invite.usedAt) throw new HttpError(409, "Приглашение уже использовано");
+    if (invite.expiresAt.getTime() < Date.now()) throw new HttpError(410, "Срок действия приглашения истёк");
+    const email = data.email.toLowerCase(), passwordHash = await hashPassword(data.password);
+    let txRes: { guest: typeof users.$inferSelect; conv: typeof conversations.$inferSelect };
+    try {
+      txRes = await db.transaction(async (tx) => {
+        const [claimed] = await tx.update(externalChatInvites).set({ usedAt: new Date() }).where(and(eq(externalChatInvites.id, invite.id), isNull(externalChatInvites.usedAt), gt(externalChatInvites.expiresAt, new Date()))).returning();
+        if (!claimed) throw new HttpError(409, "Приглашение уже использовано или истекло");
+        if ((await tx.select({ id: users.id }).from(users).where(eq(users.email, email)).limit(1))[0]) throw new HttpError(409, "Пользователь с таким email уже существует");
+        const [guest] = await tx.insert(users).values({ email, passwordHash, displayName: data.displayName, role: "guest", authProvider: "local" }).returning();
+        const [conv] = await tx.insert(conversations).values({ type: "dm", title: `${guest!.displayName} (Внешний)`, isExternalAllowed: true, createdById: invite.inviterId }).returning();
+        await tx.insert(conversationMembers).values([{ conversationId: conv!.id, userId: invite.inviterId, role: "owner" }, { conversationId: conv!.id, userId: guest!.id, role: "member" }]);
+        await tx.update(externalChatInvites).set({ conversationId: conv!.id, usedByUserId: guest!.id }).where(eq(externalChatInvites.id, invite.id));
+        await tx.insert(messages).values({ conversationId: conv!.id, senderId: null, senderName: "Система", senderRole: "admin", type: "system", content: `Внешний собеседник ${guest!.displayName} присоединился к чату 1-на-1.` });
+        return { guest: guest!, conv: conv! };
       });
-    },
-  );
-
-  app.post<{ Params: { token: string } }>(
-    "/api/v1/conversations/external-invites/:token/accept",
-    async (request, reply) => {
-      const parsed = acceptExternalInviteSchema.safeParse(request.body);
-      if (!parsed.success) {
-        return reply.code(400).send({ error: "Validation error", details: parsed.error.flatten() });
-      }
-
-      const [invite] = await db
-        .select()
-        .from(externalChatInvites)
-        .where(eq(externalChatInvites.token, request.params.token))
-        .limit(1);
-
-      if (!invite) {
-        return reply.code(404).send({ error: "Приглашение не найдено" });
-      }
-      if (invite.usedAt) {
-        return reply.code(409).send({ error: "Приглашение уже использовано" });
-      }
-      if (invite.expiresAt.getTime() < Date.now()) {
-        return reply.code(410).send({ error: "Срок действия приглашения истёк" });
-      }
-
-      const email = parsed.data.email.toLowerCase();
-      const passwordHash = await hashPassword(parsed.data.password);
-
-      let guest: typeof users.$inferSelect | undefined;
-      let conv: typeof conversations.$inferSelect | undefined;
-      try {
-        const txResult = await db.transaction(async (tx) => {
-          const [claimed] = await tx
-            .update(externalChatInvites)
-            .set({ usedAt: new Date() })
-            .where(
-              and(
-                eq(externalChatInvites.id, invite.id),
-                isNull(externalChatInvites.usedAt),
-                gt(externalChatInvites.expiresAt, new Date()),
-              ),
-            )
-            .returning();
-
-          if (!claimed) {
-            return { errorCode: 409 as const, error: "Приглашение уже использовано или истекло" };
-          }
-
-          const [existingUser] = await tx
-            .select({ id: users.id })
-            .from(users)
-            .where(eq(users.email, email))
-            .limit(1);
-
-          if (existingUser) {
-            throw Object.assign(new Error("EMAIL_EXISTS"), { code: "23505" });
-          }
-
-          const [createdGuest] = await tx
-            .insert(users)
-            .values({
-              email,
-              passwordHash,
-              displayName: parsed.data.displayName,
-              role: "guest",
-              authProvider: "local",
-            })
-            .returning();
-
-          const [createdConv] = await tx
-            .insert(conversations)
-            .values({
-              type: "dm",
-              title: `${createdGuest!.displayName} (Внешний)`,
-              isExternalAllowed: true,
-              createdById: invite.inviterId,
-            })
-            .returning();
-
-          await tx.insert(conversationMembers).values([
-            { conversationId: createdConv!.id, userId: invite.inviterId, role: "owner" },
-            { conversationId: createdConv!.id, userId: createdGuest!.id, role: "member" },
-          ]);
-
-          await tx
-            .update(externalChatInvites)
-            .set({
-              conversationId: createdConv!.id,
-              usedByUserId: createdGuest!.id,
-            })
-            .where(eq(externalChatInvites.id, invite.id));
-
-          await tx.insert(messages).values({
-            conversationId: createdConv!.id,
-            senderId: null,
-            senderName: "Система",
-            senderRole: "admin",
-            type: "system",
-            content: `Внешний собеседник ${createdGuest!.displayName} присоединился к чату 1-на-1.`,
-          });
-
-          return { guest: createdGuest!, conv: createdConv! };
-        });
-
-        if ("errorCode" in txResult && txResult.errorCode !== undefined) {
-          return reply.code(txResult.errorCode).send({ error: txResult.error });
-        }
-        guest = txResult.guest;
-        conv = txResult.conv;
-      } catch (err: unknown) {
-        const pgCode =
-          (err as { code?: string; cause?: { code?: string } })?.code ??
-          (err as { cause?: { code?: string } })?.cause?.code;
-        if (pgCode === "23505") {
-          return reply.code(409).send({ error: "Пользователь с таким email уже существует" });
-        }
-        throw err;
-      }
-
-      getSocketServer()
-        ?.to(`user:${invite.inviterId}`)
-        .emit("conversation:updated", { conversationId: conv!.id });
-
-      const jwtToken = await signUserToken({
-        id: guest!.id,
-        role: "guest",
-        displayName: guest!.displayName,
-      });
-
-      const summary = await buildConversationSummary(conv!.id, guest!.id);
-
-      return reply.code(201).send({
-        token: jwtToken,
-        user: toPublicUser(guest!),
-        conversation: summary,
-      });
-    },
-  );
+    } catch (err) { if (pgErrorCode(err) === "23505") throw new HttpError(409, "Пользователь с таким email уже существует"); throw err; }
+    getSocketServer()?.to(`user:${invite.inviterId}`).emit("conversation:updated", { conversationId: txRes.conv.id });
+    return reply.code(201).send({ token: await signUserToken({ id: txRes.guest.id, role: "guest", displayName: txRes.guest.displayName }), user: toPublicUser(txRes.guest), conversation: await getSummary(txRes.conv.id, txRes.guest.id) });
+  });
 
   app.post("/api/v1/conversations/groups", async (request, reply) => {
-    const auth = await requireUser(request, reply);
-    if (!auth) return;
-
-    if (auth.role === "guest") {
-      return reply.code(403).send({ error: "Внешние пользователи не могут создавать группы" });
-    }
-
-    const parsed = createGroupSchema.safeParse(request.body);
-    if (!parsed.success) {
-      return reply.code(400).send({ error: "Validation error", details: parsed.error.flatten() });
-    }
-
-    const [conv] = await db
-      .insert(conversations)
-      .values({
-        type: "group",
-        title: parsed.data.title,
-        description: parsed.data.description || null,
-        tags: normalizeConversationTags(parsed.data.tags),
-        isExternalAllowed: parsed.data.isExternalAllowed,
-        createdById: auth.sub,
-      })
-      .returning();
-
-    const uniqueMemberIds = Array.from(
-      new Set(parsed.data.memberIds.filter((id) => id !== auth.sub)),
-    );
-
-    let validMemberIds: string[] = [];
-    if (uniqueMemberIds.length > 0) {
-      const foundUsers = await db
-        .select({ id: users.id, role: users.role })
-        .from(users)
-        .where(inArray(users.id, uniqueMemberIds));
-
-      validMemberIds = foundUsers
-        .filter((u) => parsed.data.isExternalAllowed || u.role !== "guest")
-        .map((u) => u.id);
-    }
-
-    await db.insert(conversationMembers).values([
-      { conversationId: conv!.id, userId: auth.sub, role: "owner" },
-      ...validMemberIds.map((userId) => ({
-        conversationId: conv!.id,
-        userId,
-        role: "member" as const,
-      })),
-    ]);
-
-    await notifyConversationMembers(conv!.id);
-
-    const summary = await buildConversationSummary(conv!.id, auth.sub);
-    return reply.code(201).send({ conversation: summary });
+    const auth = await requireEmployee(request, "Внешние пользователи не могут создавать группы"), data = parseBody(createGroupSchema, request.body);
+    const conv = await createRoomWithMembers({ ownerId: auth.sub, rawMemberIds: data.memberIds, allowGuests: data.isExternalAllowed, values: { type: "group", title: data.title, description: data.description || null, tags: normalizeTags(data.tags), isExternalAllowed: data.isExternalAllowed, createdById: auth.sub } });
+    await notifyConversationMembers(conv.id);
+    return reply.code(201).send({ conversation: await getSummary(conv.id, auth.sub) });
   });
 
   app.post("/api/v1/conversations/channels", async (request, reply) => {
-    const auth = await requireUser(request, reply);
-    if (!auth) return;
-
-    if (auth.role === "guest") {
-      return reply.code(403).send({ error: "Внешние пользователи не могут создавать каналы" });
-    }
-
-    const parsed = createChannelSchema.safeParse(request.body);
-    if (!parsed.success) {
-      return reply.code(400).send({ error: "Validation error", details: parsed.error.flatten() });
-    }
-
-    const [conv] = await db
-      .insert(conversations)
-      .values({
-        type: "channel",
-        title: parsed.data.title,
-        description: parsed.data.description || null,
-        tags: normalizeConversationTags(parsed.data.tags),
-        isBroadcast: parsed.data.isBroadcast,
-        isPublic: parsed.data.isPublic,
-        commentsEnabled: parsed.data.commentsEnabled,
-        isExternalAllowed: false,
-        createdById: auth.sub,
-      })
-      .returning();
-
-    const uniqueMemberIds = Array.from(
-      new Set(parsed.data.memberIds.filter((id) => id !== auth.sub)),
-    );
-
-    let validMemberIds: string[] = [];
-    if (uniqueMemberIds.length > 0) {
-      const foundUsers = await db
-        .select({ id: users.id, role: users.role })
-        .from(users)
-        .where(inArray(users.id, uniqueMemberIds));
-
-      validMemberIds = foundUsers.filter((u) => u.role !== "guest").map((u) => u.id);
-    }
-
-    await db.insert(conversationMembers).values([
-      { conversationId: conv!.id, userId: auth.sub, role: "owner" },
-      ...validMemberIds.map((userId) => ({
-        conversationId: conv!.id,
-        userId,
-        role: "member" as const,
-      })),
-    ]);
-
-    await notifyConversationMembers(conv!.id);
-
-    const summary = await buildConversationSummary(conv!.id, auth.sub);
-    return reply.code(201).send({ conversation: summary });
+    const auth = await requireEmployee(request, "Внешние пользователи не могут создавать каналы"), data = parseBody(createChannelSchema, request.body);
+    const conv = await createRoomWithMembers({ ownerId: auth.sub, rawMemberIds: data.memberIds, allowGuests: false, values: { type: "channel", title: data.title, description: data.description || null, tags: normalizeTags(data.tags), isBroadcast: data.isBroadcast, isPublic: data.isPublic, commentsEnabled: data.commentsEnabled, isExternalAllowed: false, createdById: auth.sub } });
+    await notifyConversationMembers(conv.id);
+    return reply.code(201).send({ conversation: await getSummary(conv.id, auth.sub) });
   });
 
-  app.post<{ Params: { id: string } }>("/api/v1/conversations/:id/join", async (request, reply) => {
-    const auth = await requireUser(request, reply);
-    if (!auth) return;
+  app.post<{ Params: { id: string } }>("/api/v1/conversations/:id/join", async (request) => {
+    const auth = await requireEmployee(request, "Внешние пользователи не могут присоединяться к публичным каналам");
+    const convId = assertUuid(request.params.id, 404, "Канал не найден");
+    const [conv] = await db.select().from(conversations).where(eq(conversations.id, convId)).limit(1);
+    if (!conv) throw new HttpError(404, "Канал не найден");
+    if (conv.type !== "channel" || !conv.isPublic) throw new HttpError(403, "К этому чату нельзя присоединиться самостоятельно");
+    const [r] = await db.select().from(conversationRestrictions).where(and(eq(conversationRestrictions.conversationId, conv.id), eq(conversationRestrictions.userId, auth.sub))).limit(1);
+    const activeMute = r?.chatMutedUntil && r.chatMutedUntil.getTime() > Date.now() ? r.chatMutedUntil : null;
+    await db.insert(conversationMembers).values({ conversationId: conv.id, userId: auth.sub, role: r?.restrictedRole === "readonly" ? "readonly" : "member", chatMutedUntil: activeMute, chatMutedById: activeMute ? (r?.updatedById ?? null) : null }).onConflictDoNothing();
+    await notifyConversationMembers(conv.id, { membersUpdated: true, action: "joined", userIds: [auth.sub] });
+    return { conversation: await getSummary(conv.id, auth.sub) };
+  });
 
-    if (auth.role === "guest") {
-      return reply
-        .code(403)
-        .send({ error: "Внешние пользователи не могут присоединяться к публичным каналам" });
+  app.get<{ Params: { id: string } }>("/api/v1/conversations/:id/members", async (request) => {
+    const access = await assertConversationAccessOrThrow(await requireUser(request), request.params.id, "read");
+    return { members: await listMembersDto(access.conversation.id) };
+  });
+
+  app.post<{ Params: { id: string } }>("/api/v1/conversations/:id/members", async (request) => {
+    const auth = await requireUser(request), access = await assertConversationAccessOrThrow(auth, request.params.id, "manage");
+    if (access.conversation.type === "dm") throw new HttpError(400, "Нельзя добавлять участников в личный чат 1-на-1");
+    const data = parseBody(addMembersSchema, request.body);
+    const validUsers = (await db.select({ id: users.id, role: users.role, isBlocked: users.isBlocked }).from(users).where(inArray(users.id, Array.from(new Set(data.userIds))))).filter((u) => !u.isBlocked);
+    if (validUsers.length === 0) throw new HttpError(404, "Пользователи не найдены");
+    if (!access.conversation.isExternalAllowed && validUsers.some((u) => u.role === "guest")) throw new HttpError(403, "В этот чат нельзя добавлять внешних пользователей");
+    const validIds = validUsers.map((u) => u.id);
+    const restrByUid = new Map((await db.select().from(conversationRestrictions).where(and(eq(conversationRestrictions.conversationId, access.conversation.id), inArray(conversationRestrictions.userId, validIds)))).map((r) => [r.userId, r]));
+    const nowMs = Date.now();
+    const inserted = await db.insert(conversationMembers).values(validUsers.map((u) => {
+      const r = restrByUid.get(u.id), mute = r?.chatMutedUntil && r.chatMutedUntil.getTime() > nowMs ? r.chatMutedUntil : null;
+      return { conversationId: access.conversation.id, userId: u.id, role: (r?.restrictedRole === "readonly" ? "readonly" : "member") as MemberRole, chatMutedUntil: mute, chatMutedById: mute ? (r?.updatedById ?? null) : null };
+    })).onConflictDoNothing().returning({ userId: conversationMembers.userId });
+
+    const notifyIds = inserted.map((r) => r.userId).filter((u) => u !== auth.sub);
+    if (notifyIds.length > 0) {
+      const io = getSocketServer();
+      const [activeCall] = await db.select().from(callSessions).where(and(eq(callSessions.conversationId, access.conversation.id), inArray(callSessions.status, ["ringing", "active"]))).orderBy(desc(callSessions.createdAt)).limit(1);
+      if (activeCall && ((activeCall.status === "ringing" && Date.now() - activeCall.createdAt.getTime() < 90_000) || (await isMeetingCurrentlyLive(activeCall.id, activeCall.livekitRoomName)))) {
+        await dispatchMeetingCallInvites({ io, callSessionId: activeCall.id, inviterId: auth.sub, inviterName: auth.displayName, targetUserIds: notifyIds, addToMeeting: activeCall.kind === "meeting" });
+      }
+      for (const uid of notifyIds) await createAndEmitUserNotification(io, { userId: uid, type: "added_to_conversation", title: access.conversation.title?.trim() || "Новый чат", body: "Вас добавили в чат", payload: { conversationId: access.conversation.id, type: access.conversation.type } });
     }
+    await notifyConversationMembers(access.conversation.id, { membersUpdated: true, action: "added", userIds: validIds });
+    return { members: await listMembersDto(access.conversation.id) };
+  });
 
-    if (!uuidSchema.safeParse(request.params.id).success) {
-      return reply.code(404).send({ error: "Канал не найден" });
+  app.patch<{ Params: { id: string; userId: string } }>("/api/v1/conversations/:id/members/:userId", async (request) => {
+    const auth = await requireUser(request), access = await assertConversationAccessOrThrow(auth, request.params.id, "manage");
+    if (access.conversation.type === "dm") throw new HttpError(400, "Нельзя изменять роли участников в личном чате 1-на-1");
+    const targetUid = assertUuid(request.params.userId, 404, "Участник не найден"), data = parseBody(updateMemberRoleSchema, request.body);
+    const [target] = await db.select().from(conversationMembers).where(and(eq(conversationMembers.conversationId, access.conversation.id), eq(conversationMembers.userId, targetUid))).limit(1);
+    if (!target) throw new HttpError(404, "Участник не найден");
+    if ((target.role === "owner" || data.role === "owner") && auth.role !== "admin" && access.memberRole !== "owner") throw new HttpError(403, "Только владелец чата или администратор может назначать или изменять роль владельца");
+    if (target.role === "owner" && data.role !== "owner") {
+      if ((await db.select({ id: conversationMembers.id }).from(conversationMembers).where(and(eq(conversationMembers.conversationId, access.conversation.id), eq(conversationMembers.role, "owner")))).length <= 1) {
+        throw new HttpError(400, "Нельзя понизить последнего владельца чата");
+      }
     }
+    await db.update(conversationMembers).set({ role: data.role }).where(eq(conversationMembers.id, target.id));
+    await syncRestriction({ conversationId: access.conversation.id, userId: targetUid, restrictedRole: data.role === "readonly" ? "readonly" : null, chatMutedUntil: target.chatMutedUntil, updatedById: auth.sub });
+    await notifyConversationMembers(access.conversation.id, { membersUpdated: true, action: "role_changed", userIds: [targetUid] });
+    return { ok: true };
+  });
 
-    const [conv] = await db
-      .select()
-      .from(conversations)
-      .where(eq(conversations.id, request.params.id))
-      .limit(1);
-
-    if (!conv) {
-      return reply.code(404).send({ error: "Канал не найден" });
+  app.patch<{ Params: { id: string; userId: string } }>("/api/v1/conversations/:id/members/:userId/mute", async (request) => {
+    const auth = await requireUser(request), access = await assertConversationAccessOrThrow(auth, request.params.id, "moderate");
+    if (access.conversation.type === "dm" || access.conversation.type === "meeting") throw new HttpError(400, "Ограничение отправки сообщений в чате доступно только в группах и каналах");
+    const targetUid = assertUuid(request.params.userId, 404, "Участник не найден"), data = parseBody(muteConversationMemberSchema, request.body ?? {});
+    if (targetUid === auth.sub) throw new HttpError(403, "Нельзя ограничить отправку сообщений самому себе");
+    const [target] = await db.select({ memberId: conversationMembers.id, role: conversationMembers.role, userRole: users.role, displayName: users.displayName })
+      .from(conversationMembers).innerJoin(users, eq(conversationMembers.userId, users.id)).where(and(eq(conversationMembers.conversationId, access.conversation.id), eq(conversationMembers.userId, targetUid))).limit(1);
+    if (!target) throw new HttpError(404, "Участник не найден");
+    if (!data.unmute && (target.role === "owner" || target.userRole === "admin")) throw new HttpError(403, "Нельзя ограничить отправку сообщений владельцу чата или администратору");
+    if (auth.role !== "admin" && access.memberRole !== "owner" && access.memberRole !== "admin" && (target.role === "owner" || target.role === "admin" || target.role === "moderator" || target.userRole === "admin")) {
+      throw new HttpError(403, "Модератор не может ограничивать администраторов и других модераторов");
     }
-    if (conv.type !== "channel" || !conv.isPublic) {
-      return reply.code(403).send({ error: "К этому чату нельзя присоединиться самостоятельно" });
-    }
-
-    const [restriction] = await db
-      .select()
-      .from(conversationRestrictions)
-      .where(
-        and(
-          eq(conversationRestrictions.conversationId, conv.id),
-          eq(conversationRestrictions.userId, auth.sub),
-        ),
-      )
-      .limit(1);
-
-    const activeRestrictionMute =
-      restriction?.chatMutedUntil && restriction.chatMutedUntil.getTime() > Date.now()
-        ? restriction.chatMutedUntil
-        : null;
-    const joinRole: MemberRole =
-      restriction?.restrictedRole === "readonly" ? "readonly" : "member";
-
-    await db
-      .insert(conversationMembers)
-      .values({
-        conversationId: conv.id,
-        userId: auth.sub,
-        role: joinRole,
-        chatMutedUntil: activeRestrictionMute,
-        chatMutedById: activeRestrictionMute ? (restriction?.updatedById ?? null) : null,
-      })
-      .onConflictDoNothing();
-
-    await notifyConversationMembers(conv.id, {
-      membersUpdated: true,
-      action: "joined",
-      userIds: [auth.sub],
+    const nextMutedUntil = data.unmute ? null : data.forever ? new Date("2099-01-01T00:00:00.000Z") : typeof data.durationMinutes === "number" ? new Date(Date.now() + data.durationMinutes * 60_000) : null;
+    await db.update(conversationMembers).set({ chatMutedUntil: nextMutedUntil, chatMutedById: nextMutedUntil ? auth.sub : null }).where(eq(conversationMembers.id, target.memberId));
+    await syncRestriction({ conversationId: access.conversation.id, userId: targetUid, restrictedRole: target.role === "readonly" ? "readonly" : null, chatMutedUntil: nextMutedUntil, updatedById: auth.sub });
+    await notifyConversationMembers(access.conversation.id, { membersUpdated: true, action: "mute_changed", userIds: [targetUid] });
+    void recordAuditLog({
+      actorId: auth.sub, actorName: auth.displayName, actorRole: auth.role, action: nextMutedUntil ? "conversation.member_muted" : "conversation.member_unmuted",
+      targetType: "conversation", targetId: access.conversation.id,
+      summary: nextMutedUntil ? `Ограничена отправка сообщений пользователю ${target.displayName}` : `Снято ограничение отправки сообщений с пользователя ${target.displayName}`,
+      metadata: { targetUserId: targetUid, chatMutedUntil: toIsoOrNull(nextMutedUntil), forever: Boolean(data.forever), durationMinutes: data.durationMinutes ?? null }, ipAddress: request.ip,
     });
-
-    const summary = await buildConversationSummary(conv.id, auth.sub);
-    return reply.send({ conversation: summary });
+    return { ok: true, chatMutedUntil: toIsoOrNull(nextMutedUntil) };
   });
 
-  app.get<{ Params: { id: string } }>(
-    "/api/v1/conversations/:id/members",
-    async (request, reply) => {
-      const auth = await requireUser(request, reply);
-      if (!auth) return;
-
-      const access = await assertConversationAccess(auth, request.params.id, "read");
-      if (!access.ok) {
-        return reply.code(access.status).send({ error: access.error });
-      }
-
-      const members = await listConversationMembersDto(access.conversation.id);
-      return reply.send({ members });
-    },
-  );
-
-  app.post<{ Params: { id: string } }>(
-    "/api/v1/conversations/:id/members",
-    async (request, reply) => {
-      const auth = await requireUser(request, reply);
-      if (!auth) return;
-
-      const access = await assertConversationAccess(auth, request.params.id, "manage");
-      if (!access.ok) {
-        return reply.code(access.status).send({ error: access.error });
-      }
-      if (access.conversation.type === "dm") {
-        return reply.code(400).send({ error: "Нельзя добавлять участников в личный чат 1-на-1" });
-      }
-
-      const parsed = addMembersSchema.safeParse(request.body);
-      if (!parsed.success) {
-        return reply.code(400).send({ error: "Validation error", details: parsed.error.flatten() });
-      }
-
-      const uniqueIds = Array.from(new Set(parsed.data.userIds));
-      const targetUsers = await db
-        .select({ id: users.id, role: users.role, isBlocked: users.isBlocked })
-        .from(users)
-        .where(inArray(users.id, uniqueIds));
-
-      const validUsers = targetUsers.filter((user) => !user.isBlocked);
-      if (validUsers.length === 0) {
-        return reply.code(404).send({ error: "Пользователи не найдены" });
-      }
-
-      if (
-        !access.conversation.isExternalAllowed &&
-        validUsers.some((user) => user.role === "guest")
-      ) {
-        return reply
-          .code(403)
-          .send({ error: "В этот чат нельзя добавлять внешних пользователей" });
-      }
-
-      const validUserIds = validUsers.map((user) => user.id);
-      const restrictionRows = await db
-        .select()
-        .from(conversationRestrictions)
-        .where(
-          and(
-            eq(conversationRestrictions.conversationId, access.conversation.id),
-            inArray(conversationRestrictions.userId, validUserIds),
-          ),
-        );
-      const restrictionByUserId = new Map(restrictionRows.map((r) => [r.userId, r]));
-      const nowMs = Date.now();
-
-      const insertedRows = await db
-        .insert(conversationMembers)
-        .values(
-          validUsers.map((user) => {
-            const restriction = restrictionByUserId.get(user.id);
-            const activeMute =
-              restriction?.chatMutedUntil && restriction.chatMutedUntil.getTime() > nowMs
-                ? restriction.chatMutedUntil
-                : null;
-            const restoredRole: MemberRole =
-              restriction?.restrictedRole === "readonly" ? "readonly" : "member";
-            return {
-              conversationId: access.conversation.id,
-              userId: user.id,
-              role: restoredRole,
-              chatMutedUntil: activeMute,
-              chatMutedById: activeMute ? (restriction?.updatedById ?? null) : null,
-            };
-          }),
-        )
-        .onConflictDoNothing()
-        .returning({ userId: conversationMembers.userId });
-
-      const addedUserIds = insertedRows.map((row) => row.userId);
-      const notifyIds = addedUserIds.filter((uid) => uid !== auth.sub);
-
-      if (notifyIds.length > 0) {
-        const io = getSocketServer();
-        const [activeCall] = await db
-          .select()
-          .from(callSessions)
-          .where(
-            and(
-              eq(callSessions.conversationId, access.conversation.id),
-              inArray(callSessions.status, ["ringing", "active"]),
-            ),
-          )
-          .orderBy(desc(callSessions.createdAt))
-          .limit(1);
-
-        if (activeCall) {
-          const isFreshRinging =
-            activeCall.status === "ringing" &&
-            Date.now() - activeCall.createdAt.getTime() < 90_000;
-          const live =
-            isFreshRinging ||
-            (await isMeetingCurrentlyLive(activeCall.id, activeCall.livekitRoomName));
-          if (live) {
-            await dispatchMeetingCallInvites({
-              io,
-              callSessionId: activeCall.id,
-              inviterId: auth.sub,
-              inviterName: auth.displayName,
-              targetUserIds: notifyIds,
-              addToMeeting: activeCall.kind === "meeting",
-            });
-          }
-        }
-
-        for (const uid of notifyIds) {
-          await createAndEmitUserNotification(io, {
-            userId: uid,
-            type: "added_to_conversation",
-            title: access.conversation.title?.trim() || "Новый чат",
-            body: "Вас добавили в чат",
-            payload: {
-              conversationId: access.conversation.id,
-              type: access.conversation.type,
-            },
-          });
-        }
-      }
-
-      await notifyConversationMembers(access.conversation.id, {
-        membersUpdated: true,
-        action: "added",
-        userIds: validUsers.map((user) => user.id),
-      });
-
-      const members = await listConversationMembersDto(access.conversation.id);
-      return reply.send({ members });
-    },
-  );
-
-  app.patch<{ Params: { id: string; userId: string } }>(
-    "/api/v1/conversations/:id/members/:userId",
-    async (request, reply) => {
-      const auth = await requireUser(request, reply);
-      if (!auth) return;
-
-      const access = await assertConversationAccess(auth, request.params.id, "manage");
-      if (!access.ok) {
-        return reply.code(access.status).send({ error: access.error });
-      }
-      if (access.conversation.type === "dm") {
-        return reply.code(400).send({ error: "Нельзя изменять роли участников в личном чате 1-на-1" });
-      }
-
-      if (!uuidSchema.safeParse(request.params.userId).success) {
-        return reply.code(404).send({ error: "Участник не найден" });
-      }
-
-      const parsed = updateMemberRoleSchema.safeParse(request.body);
-      if (!parsed.success) {
-        return reply.code(400).send({ error: "Validation error", details: parsed.error.flatten() });
-      }
-
-      const [targetMember] = await db
-        .select()
-        .from(conversationMembers)
-        .where(
-          and(
-            eq(conversationMembers.conversationId, access.conversation.id),
-            eq(conversationMembers.userId, request.params.userId),
-          ),
-        )
-        .limit(1);
-
-      if (!targetMember) {
-        return reply.code(404).send({ error: "Участник не найден" });
-      }
-
-      const actorCanManageOwners = auth.role === "admin" || access.memberRole === "owner";
-      if ((targetMember.role === "owner" || parsed.data.role === "owner") && !actorCanManageOwners) {
-        return reply.code(403).send({
-          error: "Только владелец чата или администратор может назначать или изменять роль владельца",
-        });
-      }
-
-      if (targetMember.role === "owner" && parsed.data.role !== "owner") {
-        const owners = await db
-          .select({ id: conversationMembers.id })
-          .from(conversationMembers)
-          .where(
-            and(
-              eq(conversationMembers.conversationId, access.conversation.id),
-              eq(conversationMembers.role, "owner"),
-            ),
-          );
-
-        if (owners.length <= 1) {
-          return reply.code(400).send({ error: "Нельзя понизить последнего владельца чата" });
-        }
-      }
-
-      await db
-        .update(conversationMembers)
-        .set({ role: parsed.data.role })
-        .where(eq(conversationMembers.id, targetMember.id));
-
-      await syncConversationRestriction({
-        conversationId: access.conversation.id,
-        userId: request.params.userId,
-        restrictedRole: parsed.data.role === "readonly" ? "readonly" : null,
-        chatMutedUntil: targetMember.chatMutedUntil,
-        updatedById: auth.sub,
-      });
-
-      await notifyConversationMembers(access.conversation.id, {
-        membersUpdated: true,
-        action: "role_changed",
-        userIds: [request.params.userId],
-      });
-      return reply.send({ ok: true });
-    },
-  );
-
-  app.patch<{ Params: { id: string; userId: string } }>(
-    "/api/v1/conversations/:id/members/:userId/mute",
-    async (request, reply) => {
-      const auth = await requireUser(request, reply);
-      if (!auth) return;
-
-      const access = await assertConversationAccess(auth, request.params.id, "moderate");
-      if (!access.ok) {
-        return reply.code(access.status).send({ error: access.error });
-      }
-      if (access.conversation.type === "dm" || access.conversation.type === "meeting") {
-        return reply.code(400).send({
-          error: "Ограничение отправки сообщений в чате доступно только в группах и каналах",
-        });
-      }
-
-      if (!uuidSchema.safeParse(request.params.userId).success) {
-        return reply.code(404).send({ error: "Участник не найден" });
-      }
-
-      const parsed = muteConversationMemberSchema.safeParse(request.body ?? {});
-      if (!parsed.success) {
-        return reply.code(400).send({ error: "Validation error", details: parsed.error.flatten() });
-      }
-
-      if (request.params.userId === auth.sub) {
-        return reply.code(403).send({ error: "Нельзя ограничить отправку сообщений самому себе" });
-      }
-
-      const [targetRow] = await db
-        .select({
-          memberId: conversationMembers.id,
-          role: conversationMembers.role,
-          userRole: users.role,
-          displayName: users.displayName,
-        })
-        .from(conversationMembers)
-        .innerJoin(users, eq(conversationMembers.userId, users.id))
-        .where(
-          and(
-            eq(conversationMembers.conversationId, access.conversation.id),
-            eq(conversationMembers.userId, request.params.userId),
-          ),
-        )
-        .limit(1);
-
-      if (!targetRow) {
-        return reply.code(404).send({ error: "Участник не найден" });
-      }
-
-      if (!parsed.data.unmute && (targetRow.role === "owner" || targetRow.userRole === "admin")) {
-        return reply.code(403).send({
-          error: "Нельзя ограничить отправку сообщений владельцу чата или администратору",
-        });
-      }
-
-      const actorIsAdminOrOwner =
-        auth.role === "admin" || access.memberRole === "owner" || access.memberRole === "admin";
-      if (
-        !actorIsAdminOrOwner &&
-        (targetRow.role === "owner" ||
-          targetRow.role === "admin" ||
-          targetRow.role === "moderator" ||
-          targetRow.userRole === "admin")
-      ) {
-        return reply.code(403).send({
-          error: "Модератор не может ограничивать администраторов и других модераторов",
-        });
-      }
-
-      let nextMutedUntil: Date | null = null;
-      if (parsed.data.unmute) {
-        nextMutedUntil = null;
-      } else if (parsed.data.forever) {
-        nextMutedUntil = new Date("2099-01-01T00:00:00.000Z");
-      } else if (typeof parsed.data.durationMinutes === "number") {
-        nextMutedUntil = new Date(Date.now() + parsed.data.durationMinutes * 60_000);
-      }
-
-      await db
-        .update(conversationMembers)
-        .set({
-          chatMutedUntil: nextMutedUntil,
-          chatMutedById: nextMutedUntil ? auth.sub : null,
-        })
-        .where(eq(conversationMembers.id, targetRow.memberId));
-
-      await syncConversationRestriction({
-        conversationId: access.conversation.id,
-        userId: request.params.userId,
-        restrictedRole: targetRow.role === "readonly" ? "readonly" : null,
-        chatMutedUntil: nextMutedUntil,
-        updatedById: auth.sub,
-      });
-
-      await notifyConversationMembers(access.conversation.id, {
-        membersUpdated: true,
-        action: "mute_changed",
-        userIds: [request.params.userId],
-      });
-
-      void recordAuditLog({
-        actorId: auth.sub,
-        actorName: auth.displayName,
-        actorRole: auth.role,
-        action: nextMutedUntil ? "conversation.member_muted" : "conversation.member_unmuted",
-        targetType: "conversation",
-        targetId: access.conversation.id,
-        summary: nextMutedUntil
-          ? `Ограничена отправка сообщений пользователю ${targetRow.displayName}`
-          : `Снято ограничение отправки сообщений с пользователя ${targetRow.displayName}`,
-        metadata: {
-          targetUserId: request.params.userId,
-          chatMutedUntil: nextMutedUntil?.toISOString() ?? null,
-          forever: Boolean(parsed.data.forever),
-          durationMinutes: parsed.data.durationMinutes ?? null,
-        },
-        ipAddress: request.ip,
-      });
-
-      return reply.send({
-        ok: true,
-        chatMutedUntil: nextMutedUntil ? nextMutedUntil.toISOString() : null,
-      });
-    },
-  );
-
-  app.delete<{ Params: { id: string; userId: string } }>(
-    "/api/v1/conversations/:id/members/:userId",
-    async (request, reply) => {
-      const auth = await requireUser(request, reply);
-      if (!auth) return;
-
-      const isSelf = request.params.userId === auth.sub;
-      const access = await assertConversationAccess(
-        auth,
-        request.params.id,
-        isSelf ? "read" : "manage",
-      );
-      if (!access.ok) {
-        return reply.code(access.status).send({ error: access.error });
-      }
-      if (access.conversation.type === "dm") {
-        return reply.code(400).send({ error: "Нельзя удалять участников из личного чата 1-на-1" });
-      }
-
-      if (!uuidSchema.safeParse(request.params.userId).success) {
-        return reply.code(404).send({ error: "Участник не найден" });
-      }
-
-      const allMembers = await db
-        .select()
-        .from(conversationMembers)
-        .where(eq(conversationMembers.conversationId, access.conversation.id));
-
-      const targetMember = allMembers.find((m) => m.userId === request.params.userId);
-      if (!targetMember) {
-        return reply.code(404).send({ error: "Участник не найден" });
-      }
-
-      if (
-        !isSelf &&
-        targetMember.role === "owner" &&
-        auth.role !== "admin" &&
-        access.memberRole !== "owner"
-      ) {
-        return reply.code(403).send({ error: "Только владелец или администратор может удалить владельца" });
-      }
-
-      if (targetMember.role === "owner" && allMembers.length > 1) {
-        const ownerCount = allMembers.filter((m) => m.role === "owner").length;
-        if (ownerCount <= 1) {
-          return reply.code(400).send({
-            error: "Нельзя удалить последнего владельца, пока в чате есть другие участники",
-          });
-        }
-      }
-
-      const hasActiveMute = Boolean(
-        targetMember.chatMutedUntil && targetMember.chatMutedUntil.getTime() > Date.now(),
-      );
-      if (targetMember.role === "readonly" || hasActiveMute) {
-        await syncConversationRestriction({
-          conversationId: access.conversation.id,
-          userId: request.params.userId,
-          restrictedRole: targetMember.role === "readonly" ? "readonly" : null,
-          chatMutedUntil: targetMember.chatMutedUntil,
-          updatedById: targetMember.chatMutedById ?? auth.sub,
-        });
-      }
-
-      await db.delete(conversationMembers).where(eq(conversationMembers.id, targetMember.id));
-
-      const io = getSocketServer();
-      io?.in(`user:${request.params.userId}`).socketsLeave(`conversation:${access.conversation.id}`);
-      await notifyConversationMembers(access.conversation.id, {
-        membersUpdated: true,
-        action: "removed",
-        userIds: [request.params.userId],
-        extraUserIds: [request.params.userId],
-      });
-
-      return reply.send({ ok: true });
-    },
-  );
-
-  app.patch<{ Params: { id: string } }>("/api/v1/conversations/:id/pin", async (request, reply) => {
-    const auth = await requireUser(request, reply);
-    if (!auth) return;
-
-    const access = await assertConversationAccess(auth, request.params.id, "read");
-    if (!access.ok) {
-      return reply.code(access.status).send({ error: access.error });
+  app.delete<{ Params: { id: string; userId: string } }>("/api/v1/conversations/:id/members/:userId", async (request) => {
+    const auth = await requireUser(request), isSelf = request.params.userId === auth.sub;
+    const access = await assertConversationAccessOrThrow(auth, request.params.id, isSelf ? "read" : "manage");
+    if (access.conversation.type === "dm") throw new HttpError(400, "Нельзя удалять участников из личного чата 1-на-1");
+    const targetUid = assertUuid(request.params.userId, 404, "Участник не найден");
+    const allMembers = await db.select().from(conversationMembers).where(eq(conversationMembers.conversationId, access.conversation.id));
+    const target = allMembers.find((m) => m.userId === targetUid);
+    if (!target) throw new HttpError(404, "Участник не найден");
+    if (!isSelf && target.role === "owner" && auth.role !== "admin" && access.memberRole !== "owner") throw new HttpError(403, "Только владелец или администратор может удалить владельца");
+    if (target.role === "owner" && allMembers.length > 1 && allMembers.filter((m) => m.role === "owner").length <= 1) throw new HttpError(400, "Нельзя удалить последнего владельца, пока в чате есть другие участники");
+    if (target.role === "readonly" || (target.chatMutedUntil && target.chatMutedUntil.getTime() > Date.now())) {
+      await syncRestriction({ conversationId: access.conversation.id, userId: targetUid, restrictedRole: target.role === "readonly" ? "readonly" : null, chatMutedUntil: target.chatMutedUntil, updatedById: target.chatMutedById ?? auth.sub });
     }
-    if (access.conversation.type === "meeting") {
-      return reply.code(400).send({ error: "Чаты встреч нельзя закреплять в списке" });
-    }
+    await db.delete(conversationMembers).where(eq(conversationMembers.id, target.id));
+    getSocketServer()?.in(`user:${targetUid}`).socketsLeave(`conversation:${access.conversation.id}`);
+    await notifyConversationMembers(access.conversation.id, { membersUpdated: true, action: "removed", userIds: [targetUid], extraUserIds: [targetUid] });
+    return { ok: true };
+  });
 
-    const parsed = pinConversationSchema.safeParse(request.body);
-    if (!parsed.success) {
-      return reply.code(400).send({ error: "Ошибка валидации", details: parsed.error.flatten() });
-    }
-
-    const [membership] = await db
-      .select()
-      .from(conversationMembers)
-      .where(
-        and(
-          eq(conversationMembers.conversationId, access.conversation.id),
-          eq(conversationMembers.userId, auth.sub),
-        ),
-      )
-      .limit(1);
-
-    if (!membership) {
-      return reply.code(403).send({ error: "Нет доступа к этому чату" });
-    }
-
-    const pinnedRows = await db
-      .select({
-        id: conversationMembers.id,
-        conversationId: conversationMembers.conversationId,
-        pinOrder: conversationMembers.pinOrder,
-      })
-      .from(conversationMembers)
-      .where(and(eq(conversationMembers.userId, auth.sub), eq(conversationMembers.isPinned, true)))
-      .orderBy(asc(conversationMembers.pinOrder), asc(conversationMembers.joinedAt));
-
+  app.patch<{ Params: { id: string } }>("/api/v1/conversations/:id/pin", async (request) => {
+    const auth = await requireUser(request), access = await assertConversationAccessOrThrow(auth, request.params.id, "read");
+    if (access.conversation.type === "meeting") throw new HttpError(400, "Чаты встреч нельзя закреплять в списке");
+    const { pinned } = parseBody(pinConversationSchema, request.body, "Ошибка валидации");
+    const [membership] = await db.select().from(conversationMembers).where(and(eq(conversationMembers.conversationId, access.conversation.id), eq(conversationMembers.userId, auth.sub))).limit(1);
+    if (!membership) throw new HttpError(403, "Нет доступа к этому чату");
+    const pinnedRows = await db.select({ id: conversationMembers.id, pinOrder: conversationMembers.pinOrder }).from(conversationMembers)
+      .where(and(eq(conversationMembers.userId, auth.sub), eq(conversationMembers.isPinned, true))).orderBy(asc(conversationMembers.pinOrder), asc(conversationMembers.joinedAt));
     let nextPinOrder: number | null = null;
-    if (parsed.data.pinned) {
-      if (membership.isPinned) {
-        nextPinOrder = membership.pinOrder ?? 0;
-      } else {
-        const maxOrder = pinnedRows.reduce(
-          (max, row) => Math.max(max, row.pinOrder ?? -1),
-          -1,
-        );
-        nextPinOrder = maxOrder + 1;
-        await db
-          .update(conversationMembers)
-          .set({ isPinned: true, pinOrder: nextPinOrder })
-          .where(eq(conversationMembers.id, membership.id));
-      }
+    if (pinned) {
+      nextPinOrder = membership.isPinned ? (membership.pinOrder ?? 0) : (pinnedRows.reduce((m, r) => Math.max(m, r.pinOrder ?? -1), -1) + 1);
+      if (!membership.isPinned) await db.update(conversationMembers).set({ isPinned: true, pinOrder: nextPinOrder }).where(eq(conversationMembers.id, membership.id));
     } else {
-      await db
-        .update(conversationMembers)
-        .set({ isPinned: false, pinOrder: null })
-        .where(eq(conversationMembers.id, membership.id));
-
-      const remaining = pinnedRows.filter((row) => row.id !== membership.id);
-      const pinUpdates: Array<{ id: string; pinOrder: number }> = [];
-      for (let i = 0; i < remaining.length; i += 1) {
-        const row = remaining[i]!;
-        if (row.pinOrder !== i) {
-          pinUpdates.push({ id: row.id, pinOrder: i });
-        }
-      }
-      await batchUpdatePinOrders(pinUpdates);
+      await db.update(conversationMembers).set({ isPinned: false, pinOrder: null }).where(eq(conversationMembers.id, membership.id));
+      await batchUpdatePinOrders(pinnedRows.filter((r) => r.id !== membership.id).flatMap((r, i) => r.pinOrder !== i ? [{ id: r.id, pinOrder: i }] : []));
     }
-
     const io = getSocketServer();
-    if (io) {
-      emitConversationUpdated(io, auth.sub, {
-        conversationId: access.conversation.id,
-        reason: "pin",
-        isPinned: parsed.data.pinned,
-        pinOrder: nextPinOrder,
-      });
-    }
-
-    return reply.send({ ok: true, isPinned: parsed.data.pinned, pinOrder: nextPinOrder });
+    if (io) emitConvUpdated(io, auth.sub, { conversationId: access.conversation.id, reason: "pin", isPinned: pinned, pinOrder: nextPinOrder });
+    return { ok: true, isPinned: pinned, pinOrder: nextPinOrder };
   });
 
-  app.put("/api/v1/conversations/pinned-order", async (request, reply) => {
-    const auth = await requireUser(request, reply);
-    if (!auth) return;
-
-    const parsed = reorderPinnedConversationsSchema.safeParse(request.body);
-    if (!parsed.success) {
-      return reply.code(400).send({ error: "Ошибка валидации", details: parsed.error.flatten() });
-    }
-
-    const pinnedRows = await db
-      .select({
-        id: conversationMembers.id,
-        conversationId: conversationMembers.conversationId,
-        pinOrder: conversationMembers.pinOrder,
-      })
-      .from(conversationMembers)
-      .where(and(eq(conversationMembers.userId, auth.sub), eq(conversationMembers.isPinned, true)))
-      .orderBy(asc(conversationMembers.pinOrder), asc(conversationMembers.joinedAt));
-
-    const byConvId = new Map(pinnedRows.map((row) => [row.conversationId, row]));
-    const orderedIds: string[] = [];
-    const seen = new Set<string>();
-
-    for (const convId of parsed.data.conversationIds) {
-      if (byConvId.has(convId) && !seen.has(convId)) {
-        orderedIds.push(convId);
-        seen.add(convId);
-      }
-    }
-    for (const row of pinnedRows) {
-      if (!seen.has(row.conversationId)) {
-        orderedIds.push(row.conversationId);
-        seen.add(row.conversationId);
-      }
-    }
-
-    const pinUpdates: Array<{ id: string; pinOrder: number }> = [];
-    for (let i = 0; i < orderedIds.length; i += 1) {
-      const convId = orderedIds[i]!;
-      const row = byConvId.get(convId);
-      if (row && row.pinOrder !== i) {
-        pinUpdates.push({ id: row.id, pinOrder: i });
-      }
-    }
-    await batchUpdatePinOrders(pinUpdates);
-
+  app.put("/api/v1/conversations/pinned-order", async (request) => {
+    const auth = await requireUser(request), data = parseBody(reorderPinnedConversationsSchema, request.body, "Ошибка валидации");
+    const pinnedRows = await db.select({ id: conversationMembers.id, conversationId: conversationMembers.conversationId, pinOrder: conversationMembers.pinOrder })
+      .from(conversationMembers).where(and(eq(conversationMembers.userId, auth.sub), eq(conversationMembers.isPinned, true))).orderBy(asc(conversationMembers.pinOrder), asc(conversationMembers.joinedAt));
+    const byConvId = new Map(pinnedRows.map((r) => [r.conversationId, r]));
+    const orderedIds = Array.from(new Set([...data.conversationIds.filter((id) => byConvId.has(id)), ...pinnedRows.map((r) => r.conversationId)]));
+    await batchUpdatePinOrders(orderedIds.flatMap((cid, i) => { const r = byConvId.get(cid); return r && r.pinOrder !== i ? [{ id: r.id, pinOrder: i }] : []; }));
     const io = getSocketServer();
-    if (io) {
-      emitConversationUpdated(io, auth.sub, {
-        conversationId: orderedIds[0] ?? "",
-        reason: "pin",
-      });
-    }
-
-    return reply.send({ ok: true, orderedIds });
+    if (io) emitConvUpdated(io, auth.sub, { conversationId: orderedIds[0] ?? "", reason: "pin" });
+    return { ok: true, orderedIds };
   });
 
-  app.post<{ Params: { id: string } }>(
-    "/api/v1/conversations/:id/read",
-    async (request, reply) => {
-      const auth = await requireUser(request, reply);
-      if (!auth) return;
+  app.post<{ Params: { id: string } }>("/api/v1/conversations/:id/read", async (request) => {
+    const auth = await requireUser(request), access = await assertConversationAccessOrThrow(auth, request.params.id, "read");
+    const now = new Date(), lastReadAt = now.toISOString();
+    await db.update(conversationMembers).set({ lastReadAt: now, markedUnread: false }).where(and(eq(conversationMembers.conversationId, access.conversation.id), eq(conversationMembers.userId, auth.sub)));
+    const io = getSocketServer();
+    if (io) { emitConvUpdated(io, auth.sub, { conversationId: access.conversation.id, reason: "read", unreadCount: 0 }); io.to(`conversation:${access.conversation.id}`).emit("conversation:read", { conversationId: access.conversation.id, userId: auth.sub, lastReadAt }); }
+    return { ok: true, lastReadAt };
+  });
 
-      const access = await assertConversationAccess(auth, request.params.id, "read");
-      if (!access.ok) {
-        return reply.code(access.status).send({ error: access.error });
-      }
+  app.patch<{ Params: { id: string } }>("/api/v1/conversations/:id", async (request) => {
+    const auth = await requireUser(request), access = await assertConversationAccessOrThrow(auth, request.params.id, "manage");
+    if (access.conversation.type === "dm") throw new HttpError(400, "Нельзя изменять настройки личного чата");
+    if (access.conversation.type === "meeting") throw new HttpError(400, "Настройки встречи редактируются в разделе встреч");
+    const data = parseBody(updateConversationSchema, request.body ?? {});
+    const updates: Partial<typeof conversations.$inferInsert> = {
+      ...(data.title !== undefined ? { title: data.title } : {}),
+      ...(data.description !== undefined ? { description: data.description || null } : {}),
+      ...(data.tags !== undefined ? { tags: normalizeTags(data.tags) } : {}),
+      ...(access.conversation.type === "channel" ? {
+        ...(data.isBroadcast !== undefined ? { isBroadcast: data.isBroadcast } : {}),
+        ...(data.isPublic !== undefined ? { isPublic: data.isPublic } : {}),
+        ...(data.commentsEnabled !== undefined ? { commentsEnabled: data.commentsEnabled } : {}),
+      } : {}),
+    };
+    if (Object.keys(updates).length > 0) { await db.update(conversations).set(updates).where(eq(conversations.id, access.conversation.id)); await notifyConversationMembers(access.conversation.id); }
+    return { conversation: await getSummary(access.conversation.id, auth.sub) };
+  });
 
-      const now = new Date();
-      await db
-        .update(conversationMembers)
-        .set({ lastReadAt: now, markedUnread: false })
-        .where(
-          and(
-            eq(conversationMembers.conversationId, access.conversation.id),
-            eq(conversationMembers.userId, auth.sub),
-          ),
-        );
-
-      const io = getSocketServer();
-      const lastReadIso = now.toISOString();
-      if (io) {
-        emitConversationUpdated(io, auth.sub, {
-          conversationId: access.conversation.id,
-          reason: "read",
-          unreadCount: 0,
-        });
-        io.to(`conversation:${access.conversation.id}`).emit("conversation:read", {
-          conversationId: access.conversation.id,
-          userId: auth.sub,
-          lastReadAt: lastReadIso,
-        });
-      }
-
-      return reply.send({ ok: true, lastReadAt: lastReadIso });
-    },
-  );
-
-  app.patch<{ Params: { id: string } }>(
-    "/api/v1/conversations/:id",
-    async (request, reply) => {
-      const auth = await requireUser(request, reply);
-      if (!auth) return;
-
-      const access = await assertConversationAccess(auth, request.params.id, "manage");
-      if (!access.ok) {
-        return reply.code(access.status).send({ error: access.error });
-      }
-
-      if (access.conversation.type === "dm") {
-        return reply.code(400).send({ error: "Нельзя изменять настройки личного чата" });
-      }
-      if (access.conversation.type === "meeting") {
-        return reply.code(400).send({ error: "Настройки встречи редактируются в разделе встреч" });
-      }
-
-      const parsed = updateConversationSchema.safeParse(request.body ?? {});
-      if (!parsed.success) {
-        return reply.code(400).send({ error: "Validation error", details: parsed.error.flatten() });
-      }
-
-      const updates: Partial<typeof conversations.$inferInsert> = {};
-      if (parsed.data.title !== undefined) {
-        updates.title = parsed.data.title;
-      }
-      if (parsed.data.description !== undefined) {
-        updates.description = parsed.data.description || null;
-      }
-      if (parsed.data.tags !== undefined) {
-        updates.tags = normalizeConversationTags(parsed.data.tags);
-      }
-      if (access.conversation.type === "channel") {
-        if (parsed.data.isBroadcast !== undefined) {
-          updates.isBroadcast = parsed.data.isBroadcast;
-        }
-        if (parsed.data.isPublic !== undefined) {
-          updates.isPublic = parsed.data.isPublic;
-        }
-        if (parsed.data.commentsEnabled !== undefined) {
-          updates.commentsEnabled = parsed.data.commentsEnabled;
-        }
-      }
-
-      if (Object.keys(updates).length > 0) {
-        await db
-          .update(conversations)
-          .set(updates)
-          .where(eq(conversations.id, access.conversation.id));
-        await notifyConversationMembers(access.conversation.id);
-      }
-
-      const summary = await buildConversationSummary(access.conversation.id, auth.sub);
-      return reply.send({ conversation: summary });
-    },
-  );
-
-  // Upload group/channel avatar image
-  app.post<{ Params: { id: string } }>(
-    "/api/v1/conversations/:id/avatar",
-    async (request, reply) => {
-      const auth = await requireUser(request, reply);
-      if (!auth) return;
-
-      const access = await assertConversationAccess(auth, request.params.id, "manage");
-      if (!access.ok) {
-        return reply.code(access.status).send({ error: access.error });
-      }
+  const txConvAvatar = (clear: boolean) => (id: string, avatarUrl?: string, s3Key?: string, mimeType?: string) => db.transaction(async (tx) => {
+    const [prev] = await tx.select({ id: conversations.id, avatarS3Key: conversations.avatarS3Key }).from(conversations).where(eq(conversations.id, id)).for("update").limit(1);
+    if (!prev) return null;
+    await tx.update(conversations).set(clear ? { avatarUrl: null, avatarS3Key: null, avatarMimeType: null } : { avatarUrl, avatarS3Key: s3Key, avatarMimeType: mimeType }).where(eq(conversations.id, id));
+    return { prevS3Key: prev.avatarS3Key, payload: { targetId: id } };
+  });
+  registerAvatarRoutes<{ id: string }>(app, {
+    kind: "conversation", uploadPath: "/api/v1/conversations/:id/avatar", deletePath: "/api/v1/conversations/:id/avatar", streamPath: "/api/v1/conversations/:id/avatar",
+    s3Prefix: "conversation-avatars", notFoundMessage: "Чат не найден", downloadNamePrefix: "conversation-avatar",
+    async resolveTargetForManage(request, auth) {
+      const access = await assertConversationAccessOrThrow(auth, request.params.id, "manage");
       if (access.conversation.type !== "group" && access.conversation.type !== "channel") {
-        return reply.code(400).send({ error: "Аватар можно задать только для группы или канала" });
+        throw new HttpError(400, request.method === "DELETE" ? "Аватар можно удалить только у группы или канала" : "Аватар можно установить только для группы или канала");
       }
-
-      if (!request.isMultipart()) {
-        return reply.code(400).send({ error: "Ожидается multipart/form-data запрос" });
-      }
-
-      let file: Awaited<ReturnType<typeof request.file>>;
-      try {
-        file = await request.file({
-          limits: {
-            fileSize: MAX_CONV_AVATAR_BYTES,
-            files: 1,
-          },
-        });
-      } catch (err) {
-        if (isFileTooLargeError(err)) {
-          return reply.code(413).send({ error: "Максимальный размер аватара — 5 МБ" });
-        }
-        throw err;
-      }
-
-      if (!file) {
-        return reply.code(400).send({ error: "Файл изображения не передан" });
-      }
-
-      const rawMime = (file.mimetype || "").split(";")[0]!.trim().toLowerCase();
-      if (rawMime && rawMime !== "application/octet-stream" && !ALLOWED_CONV_AVATAR_MIMES.has(rawMime)) {
-        file.file.resume();
-        return reply
-          .code(400)
-          .send({ error: "Поддерживаются только изображения PNG, JPEG, WebP или GIF" });
-      }
-
-      const chunks: Buffer[] = [];
-      let totalBytes = 0;
-      try {
-        for await (const chunk of file.file) {
-          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-          totalBytes += buf.length;
-          if (totalBytes > MAX_CONV_AVATAR_BYTES) {
-            file.file.resume();
-            return reply.code(413).send({ error: "Максимальный размер аватара — 5 МБ" });
-          }
-          chunks.push(buf);
-        }
-      } catch (err) {
-        file.file.resume();
-        if (isFileTooLargeError(err)) {
-          return reply.code(413).send({ error: "Максимальный размер аватара — 5 МБ" });
-        }
-        throw err;
-      }
-
-      if (file.file.truncated) {
-        return reply.code(413).send({ error: "Максимальный размер аватара — 5 МБ" });
-      }
-      if (totalBytes === 0) {
-        return reply.code(400).send({ error: "Пустой файл изображения" });
-      }
-
-      const buffer = Buffer.concat(chunks);
-      const detected = inspectImageMagicBytes(buffer);
-      if (!detected) {
-        return reply
-          .code(400)
-          .send({ error: "Файл не является допустимым изображением (PNG, JPEG, WebP или GIF)" });
-      }
-
-      const convId = access.conversation.id;
-      const s3Key = `conversation-avatars/${convId}/${randomUUID()}${detected.ext}`;
-      const avatarUrl = buildSignedAvatarUrl("conversation", convId, String(Date.now()));
-
-      await uploadObjectToS3({
-        key: s3Key,
-        body: buffer,
-        contentType: detected.mimeType,
-      });
-
-      let prevS3Key: string | null = null;
-      let foundConv = false;
-      try {
-        const txResult = await db.transaction(async (tx) => {
-          const [prev] = await tx
-            .select({ id: conversations.id, avatarS3Key: conversations.avatarS3Key })
-            .from(conversations)
-            .where(eq(conversations.id, convId))
-            .for("update")
-            .limit(1);
-          if (!prev) {
-            return { found: false as const, prevKey: null };
-          }
-          await tx
-            .update(conversations)
-            .set({
-              avatarUrl,
-              avatarS3Key: s3Key,
-              avatarMimeType: detected.mimeType,
-            })
-            .where(eq(conversations.id, convId));
-          return { found: true as const, prevKey: prev.avatarS3Key };
-        });
-        foundConv = txResult.found;
-        prevS3Key = txResult.prevKey;
-      } catch (err) {
-        await deleteObjectFromS3(s3Key).catch(() => {});
-        throw err;
-      }
-
-      if (!foundConv) {
-        await deleteObjectFromS3(s3Key).catch(() => {});
-        return reply.code(404).send({ error: "Чат не найден" });
-      }
-
-      if (prevS3Key && prevS3Key !== s3Key) {
-        void deleteObjectFromS3(prevS3Key).catch(() => {});
-      }
-
-      await notifyConversationMembers(convId);
-      const summary = await buildConversationSummary(convId, auth.sub);
-      return reply.send({ conversation: summary });
+      return access.conversation.id;
     },
-  );
-
-  // Delete group/channel avatar image
-  app.delete<{ Params: { id: string } }>(
-    "/api/v1/conversations/:id/avatar",
-    async (request, reply) => {
-      const auth = await requireUser(request, reply);
-      if (!auth) return;
-
-      const access = await assertConversationAccess(auth, request.params.id, "manage");
-      if (!access.ok) {
-        return reply.code(access.status).send({ error: access.error });
-      }
-      if (access.conversation.type !== "group" && access.conversation.type !== "channel") {
-        return reply.code(400).send({ error: "Аватар можно удалить только у группы или канала" });
-      }
-
-      const convId = access.conversation.id;
-      const txResult = await db.transaction(async (tx) => {
-        const [prev] = await tx
-          .select({ id: conversations.id, avatarS3Key: conversations.avatarS3Key })
-          .from(conversations)
-          .where(eq(conversations.id, convId))
-          .for("update")
-          .limit(1);
-        if (!prev) {
-          return { found: false as const, prevKey: null };
-        }
-        await tx
-          .update(conversations)
-          .set({
-            avatarUrl: null,
-            avatarS3Key: null,
-            avatarMimeType: null,
-          })
-          .where(eq(conversations.id, convId));
-        return { found: true as const, prevKey: prev.avatarS3Key };
-      });
-
-      if (!txResult.found) {
-        return reply.code(404).send({ error: "Чат не найден" });
-      }
-
-      if (txResult.prevKey) {
-        void deleteObjectFromS3(txResult.prevKey).catch(() => {});
-      }
-
-      await notifyConversationMembers(convId);
-      const summary = await buildConversationSummary(convId, auth.sub);
-      return reply.send({ conversation: summary });
+    saveAvatar: ({ targetId, avatarUrl, s3Key, mimeType }) => txConvAvatar(false)(targetId, avatarUrl, s3Key, mimeType),
+    clearAvatar: (targetId) => txConvAvatar(true)(targetId),
+    onUploadComplete: async (targetId, _p, auth) => { await notifyConversationMembers(targetId); return { conversation: await getSummary(targetId, auth.sub) }; },
+    onDeleteComplete: async (targetId, _p, auth) => { await notifyConversationMembers(targetId); return { conversation: await getSummary(targetId, auth.sub) }; },
+    loadForStream: async (id) => {
+      const [r] = await db.select({ type: conversations.type, isPublic: conversations.isPublic, avatarS3Key: conversations.avatarS3Key, avatarMimeType: conversations.avatarMimeType }).from(conversations).where(eq(conversations.id, id)).limit(1);
+      return r ? { avatarS3Key: r.avatarS3Key, avatarMimeType: r.avatarMimeType, meta: { type: r.type, isPublic: r.isPublic } } : null;
     },
-  );
-
-  // Stream group/channel avatar image from S3 (requires signed ?v=&sig= or authorized member/public-channel session)
-  app.get<{
-    Params: { id: string };
-    Querystring: { v?: string; sig?: string; token?: string };
-  }>(
-    "/api/v1/conversations/:id/avatar",
-    async (request, reply) => {
-      const parsedId = uuidSchema.safeParse(request.params.id);
-      if (!parsedId.success) {
-        return reply.code(404).send({ error: "Аватар не найден" });
+    authorizeStream: async ({ auth, targetId, row }) => {
+      if (auth.kind === "user") {
+        const [u] = await db.select({ isBlocked: users.isBlocked }).from(users).where(eq(users.id, auth.sub)).limit(1);
+        if (!u || u.isBlocked) throw new HttpError(403, "Доступ запрещён");
       }
-
-      const v =
-        typeof request.query.v === "string" && request.query.v.length > 0
-          ? request.query.v
-          : undefined;
-      const sig =
-        typeof request.query.sig === "string" && request.query.sig.length > 0
-          ? request.query.sig
-          : undefined;
-      const hasValidSig = verifyAvatarSignature("conversation", parsedId.data, v, sig);
-
-      let auth: AnyAuthToken | null = null;
-      if (!hasValidSig) {
-        const queryToken =
-          typeof request.query.token === "string" && request.query.token.trim().length > 0
-            ? request.query.token.trim()
-            : null;
-        const token =
-          extractBearerToken(request.headers.authorization) ??
-          queryToken ??
-          extractCookieToken(request.headers.cookie);
-
-        if (!token) {
-          return reply
-            .code(sig !== undefined ? 403 : 401)
-            .send({ error: sig !== undefined ? "Недействительная подпись аватара" : "Unauthorized" });
-        }
-
-        auth = await verifyAuthToken(token);
-        if (!auth) {
-          return reply.code(401).send({ error: "Unauthorized" });
-        }
-
-        if (auth.kind === "user") {
-          const [viewerRow] = await db
-            .select({ isBlocked: users.isBlocked })
-            .from(users)
-            .where(eq(users.id, auth.sub))
-            .limit(1);
-          if (!viewerRow || viewerRow.isBlocked) {
-            return reply.code(403).send({ error: "Доступ запрещён" });
-          }
-        }
-      }
-
-      const [row] = await db
-        .select({
-          id: conversations.id,
-          type: conversations.type,
-          isPublic: conversations.isPublic,
-          avatarS3Key: conversations.avatarS3Key,
-          avatarMimeType: conversations.avatarMimeType,
-        })
-        .from(conversations)
-        .where(eq(conversations.id, parsedId.data))
-        .limit(1);
-
-      if (!hasValidSig && auth) {
-        const isPublicChannelViewer =
-          row?.type === "channel" &&
-          row.isPublic &&
-          auth.kind === "user" &&
-          auth.role !== "guest";
-        if (!isPublicChannelViewer) {
-          const access = await assertConversationAccess(auth, parsedId.data, "read");
-          if (!access.ok) {
-            return reply.code(access.status).send({ error: access.error });
-          }
-        }
-      }
-
-      if (!row || !row.avatarS3Key) {
-        return reply.code(404).send({ error: "Аватар не найден" });
-      }
-
-      const fileName = `conversation-avatar${path.extname(row.avatarS3Key) || ".png"}`;
-      const cacheControl =
-        hasValidSig && v ? "private, max-age=31536000, immutable" : "private, no-cache";
-      return streamS3ToFastifyReply({
-        key: row.avatarS3Key,
-        request,
-        reply,
-        fallbackContentType: row.avatarMimeType ?? "image/png",
-        fileName,
-        cacheControl,
-        etag: `"${row.avatarS3Key}"`,
-      });
+      const meta = row?.meta as { type?: string; isPublic?: boolean } | undefined;
+      if (!(meta?.type === "channel" && meta.isPublic && auth.kind === "user" && auth.role !== "guest")) await assertConversationAccessOrThrow(auth, targetId, "read");
     },
-  );
+  });
 
-  app.patch<{ Params: { id: string } }>(
-    "/api/v1/conversations/:id/preferences",
-    async (request, reply) => {
-      const auth = await requireUser(request, reply);
-      if (!auth) return;
-
-      const access = await assertConversationAccess(auth, request.params.id, "read");
-      if (!access.ok) {
-        return reply.code(access.status).send({ error: access.error });
-      }
-
-      const parsed = updateConversationPreferencesSchema.safeParse(request.body ?? {});
-      if (!parsed.success) {
-        return reply.code(400).send({ error: "Validation error", details: parsed.error.flatten() });
-      }
-
-      const [membership] = await db
-        .select({ id: conversationMembers.id })
-        .from(conversationMembers)
-        .where(
-          and(
-            eq(conversationMembers.conversationId, access.conversation.id),
-            eq(conversationMembers.userId, auth.sub),
-          ),
-        )
-        .limit(1);
-
-      if (!membership) {
-        return reply.code(403).send({ error: "Вы не являетесь участником этого чата" });
-      }
-
-      const updates: Partial<typeof conversationMembers.$inferInsert> = {};
-      if (parsed.data.mutedUntil !== undefined) {
-        if (parsed.data.mutedUntil === null) {
-          updates.mutedUntil = null;
-        } else {
-          const dt = new Date(parsed.data.mutedUntil);
-          if (Number.isNaN(dt.getTime())) {
-            return reply.code(400).send({ error: "Некорректная дата mutedUntil" });
-          }
-          updates.mutedUntil = dt;
-        }
-      }
-      if (parsed.data.isArchived !== undefined) {
-        updates.isArchived = parsed.data.isArchived;
-      }
-      if (parsed.data.markedUnread !== undefined) {
-        updates.markedUnread = parsed.data.markedUnread;
-      }
-
-      const [updated] = await db
-        .update(conversationMembers)
-        .set(updates)
-        .where(eq(conversationMembers.id, membership.id))
-        .returning({
-          mutedUntil: conversationMembers.mutedUntil,
-          isArchived: conversationMembers.isArchived,
-          markedUnread: conversationMembers.markedUnread,
-        });
-
-      const io = getSocketServer();
-      if (io) {
-        emitConversationUpdated(io, auth.sub, {
-          conversationId: access.conversation.id,
-          reason: "updated",
-        });
-      }
-
-      return reply.send({
-        ok: true,
-        preferences: {
-          mutedUntil: updated?.mutedUntil?.toISOString() ?? null,
-          isArchived: Boolean(updated?.isArchived),
-          markedUnread: Boolean(updated?.markedUnread),
-        },
-      });
-    },
-  );
+  app.patch<{ Params: { id: string } }>("/api/v1/conversations/:id/preferences", async (request) => {
+    const auth = await requireUser(request), access = await assertConversationAccessOrThrow(auth, request.params.id, "read");
+    const data = parseBody(updateConversationPreferencesSchema, request.body ?? {});
+    const [m] = await db.select({ id: conversationMembers.id }).from(conversationMembers).where(and(eq(conversationMembers.conversationId, access.conversation.id), eq(conversationMembers.userId, auth.sub))).limit(1);
+    if (!m) throw new HttpError(403, "Вы не являетесь участником этого чата");
+    let nextMuted: Date | null | undefined;
+    if (data.mutedUntil !== undefined) {
+      nextMuted = data.mutedUntil === null ? null : new Date(data.mutedUntil);
+      if (nextMuted && Number.isNaN(nextMuted.getTime())) throw new HttpError(400, "Некорректная дата mutedUntil");
+    }
+    const [upd] = await db.update(conversationMembers).set({
+      ...(nextMuted !== undefined ? { mutedUntil: nextMuted } : {}),
+      ...(data.isArchived !== undefined ? { isArchived: data.isArchived } : {}),
+      ...(data.markedUnread !== undefined ? { markedUnread: data.markedUnread } : {}),
+    }).where(eq(conversationMembers.id, m.id)).returning({ mutedUntil: conversationMembers.mutedUntil, isArchived: conversationMembers.isArchived, markedUnread: conversationMembers.markedUnread });
+    const io = getSocketServer();
+    if (io) emitConvUpdated(io, auth.sub, { conversationId: access.conversation.id, reason: "updated" });
+    return { ok: true, preferences: { mutedUntil: toIsoOrNull(upd?.mutedUntil), isArchived: Boolean(upd?.isArchived), markedUnread: Boolean(upd?.markedUnread) } };
+  });
 }

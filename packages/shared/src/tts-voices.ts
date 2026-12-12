@@ -1,55 +1,22 @@
 import type { TtsEngine } from "./types.js";
 
 export type LocalCatalogTtsEngine = "teratts_v2" | "silero_v5" | "piper" | "edge_neural";
-
 export interface TtsVoicePreset {
-  id: string;
-  engine: LocalCatalogTtsEngine;
-  label: string;
-  shortLabel: string;
-  gender: "male" | "female";
-  sampleRateHz: number;
-  licenseNote: string;
-  recommended?: boolean;
+  id: string; engine: LocalCatalogTtsEngine; label: string; shortLabel: string;
+  gender: "male" | "female"; sampleRateHz: number; licenseNote: string; recommended?: boolean;
 }
 
 export const TERATTS_V2_VOICES = ["ru_m5", "ru_m1", "ru_f1", "ru_f2"] as const;
 export const SILERO_V5_VOICES = ["eugene", "aidar", "xenia", "baya", "kseniya"] as const;
 
-const ENGINE_META: Record<
-  LocalCatalogTtsEngine,
-  { sampleRateHz: number; licenseNote: string; defaultVoice: string }
-> = {
-  teratts_v2: {
-    sampleRateHz: 44100,
-    licenseNote: "Open RAIL-M (коммерч. OK с атрибуцией)",
-    defaultVoice: "ru_m5",
-  },
-  silero_v5: {
-    sampleRateHz: 48000,
-    licenseNote: "CC-BY-NC (v5_ru, некоммерч.)",
-    defaultVoice: "eugene",
-  },
-  piper: {
-    sampleRateHz: 22050,
-    licenseNote: "MIT / открытые веса",
-    defaultVoice: "ru_RU-dmitri-medium",
-  },
-  edge_neural: {
-    sampleRateHz: 24000,
-    licenseNote: "Облачный сервис Microsoft",
-    defaultVoice: "ru-RU-DmitryNeural",
-  },
+const ENGINE_META: Record<LocalCatalogTtsEngine, { sampleRateHz: number; licenseNote: string; defaultVoice: string }> = {
+  teratts_v2: { sampleRateHz: 44100, licenseNote: "Open RAIL-M (коммерч. OK с атрибуцией)", defaultVoice: "ru_m5" },
+  silero_v5: { sampleRateHz: 48000, licenseNote: "CC-BY-NC (v5_ru, некоммерч.)", defaultVoice: "eugene" },
+  piper: { sampleRateHz: 22050, licenseNote: "MIT / открытые веса", defaultVoice: "ru_RU-dmitri-medium" },
+  edge_neural: { sampleRateHz: 24000, licenseNote: "Облачный сервис Microsoft", defaultVoice: "ru-RU-DmitryNeural" },
 };
 
-type VoiceSeed = readonly [
-  id: string,
-  engine: LocalCatalogTtsEngine,
-  label: string,
-  shortLabel: string,
-  gender: "male" | "female",
-  recommended?: true,
-];
+type VoiceSeed = readonly [id: string, engine: LocalCatalogTtsEngine, label: string, shortLabel: string, gender: "male" | "female", recommended?: true];
 
 const VOICE_SEEDS: readonly VoiceSeed[] = [
   ["ru_m5", "teratts_v2", "Мужской — выразительный (TeraTTSv2, ru_m5)", "TeraTTSv2 · Мужской (ru_m5)", "male", true],
@@ -68,23 +35,16 @@ const VOICE_SEEDS: readonly VoiceSeed[] = [
   ["ru-RU-SvetlanaNeural", "edge_neural", "Женский — Светлана (Edge Neural, облако)", "Edge · Светлана", "female"],
 ];
 
-export const TTS_VOICE_CATALOG: readonly TtsVoicePreset[] = VOICE_SEEDS.map(
-  ([id, engine, label, shortLabel, gender, recommended]) => ({
-    id,
-    engine,
-    label,
-    shortLabel,
-    gender,
-    sampleRateHz: ENGINE_META[engine].sampleRateHz,
-    licenseNote: ENGINE_META[engine].licenseNote,
-    ...(recommended ? { recommended: true } : {}),
-  }),
-);
+export const TTS_VOICE_CATALOG: readonly TtsVoicePreset[] = VOICE_SEEDS.map(([id, engine, label, shortLabel, gender, recommended]) => ({
+  id, engine, label, shortLabel, gender,
+  sampleRateHz: ENGINE_META[engine].sampleRateHz,
+  licenseNote: ENGINE_META[engine].licenseNote,
+  ...(recommended ? { recommended: true } : {}),
+}));
 
 export function findTtsVoicePreset(voice?: string | null): TtsVoicePreset | undefined {
-  const normalized = (voice || "").trim().toLowerCase();
-  if (!normalized) return undefined;
-  return TTS_VOICE_CATALOG.find((item) => item.id.toLowerCase() === normalized);
+  const norm = (voice || "").trim().toLowerCase();
+  return norm ? TTS_VOICE_CATALOG.find((item) => item.id.toLowerCase() === norm) : undefined;
 }
 
 export function inferTtsEngineFromVoice(voice?: string | null): LocalCatalogTtsEngine | null {
@@ -96,13 +56,11 @@ export function inferTtsEngineFromVoice(voice?: string | null): LocalCatalogTtsE
   if (/^ru_(m|f)\d+$/i.test(lower)) return "teratts_v2";
   if ((SILERO_V5_VOICES as readonly string[]).includes(lower)) return "silero_v5";
   if (lower.startsWith("ru_ru-") || lower.endsWith(".onnx")) return "piper";
-  if (/^[a-z]{2}-[a-z]{2}-.+neural$/i.test(raw)) return "edge_neural";
-  return null;
+  return /^[a-z]{2}-[a-z]{2}-.+neural$/i.test(raw) ? "edge_neural" : null;
 }
 
 export function getDefaultVoiceForEngine(engine: TtsEngine): string {
-  if (engine !== "auto" && Object.prototype.hasOwnProperty.call(ENGINE_META, engine)) {
-    return ENGINE_META[engine as LocalCatalogTtsEngine].defaultVoice;
-  }
-  return ENGINE_META.teratts_v2.defaultVoice;
+  return engine !== "auto" && Object.prototype.hasOwnProperty.call(ENGINE_META, engine)
+    ? ENGINE_META[engine as LocalCatalogTtsEngine].defaultVoice
+    : ENGINE_META.teratts_v2.defaultVoice;
 }

@@ -42,7 +42,7 @@ export function WebAutoUpdateBanner() {
       data-update-status={state.status}
       className="pointer-events-none fixed left-1/2 top-3 z-[120] w-[min(calc(100vw-1.5rem),28rem)] -translate-x-1/2"
     >
-      <div className="pointer-events-auto flex items-center gap-3 rounded-2xl border border-sky-500/40 bg-[#17212b]/95 px-4 py-2.5 text-slate-100 shadow-2xl backdrop-blur-md">
+      <div className="pointer-events-auto flex items-center gap-3 rounded-2xl border border-sky-500/40 bg-surface/95 px-4 py-2.5 text-slate-100 shadow-2xl backdrop-blur-md">
         <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-sky-500/15 text-sky-400">
           {state.status === "updating" ? (
             <Loader2 className="h-4 w-4 animate-spin" />

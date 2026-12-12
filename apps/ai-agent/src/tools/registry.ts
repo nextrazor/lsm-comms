@@ -1,31 +1,11 @@
-import type {
-  AgentToolProvider,
-  AiAgentRuntimeConfigDTO,
-  SpeakerPrivilegeTier,
-} from "@lsm/shared";
+import type { AgentToolProvider, AiAgentRuntimeConfigDTO, SpeakerPrivilegeTier } from "@lsm/shared/agent";
+import { connectorFetch } from "../lib/http-client.js";
 import type { LlmToolDefinition } from "../llm/router.js";
 import { calendarCheckAvailability, calendarListSchedule } from "./calendar.js";
-import {
-  commsCreateMeeting,
-  commsListMeetings,
-  commsListUsers,
-  commsReadChatHistory,
-  commsSendChatMessage,
-  meetingSearchTranscript,
-  type CommsSessionContext,
-} from "./comms.js";
+import { commsCreateMeeting, commsListMeetings, commsListUsers, commsReadChatHistory, commsSendChatMessage, meetingSearchTranscript, type CommsSessionContext } from "./comms.js";
 import { confluenceCreatePage, confluenceSearch } from "./confluence.js";
 import { jiraAddComment, jiraCreateIssue, jiraSearchIssues } from "./jira.js";
-import {
-  roomCreatePoll,
-  roomEndMeeting,
-  roomGetState,
-  roomInviteColleague,
-  roomLobbyAction,
-  roomModerate,
-  roomRecording,
-  roomUpdateSettings,
-} from "./room.js";
+import { roomCreatePoll, roomEndMeeting, roomGetState, roomInviteColleague, roomLobbyAction, roomModerate, roomRecording, roomUpdateSettings } from "./room.js";
 import { webFetch, webSearch, webWeather, wrapUntrustedWebContent } from "./web.js";
 
 export interface ToolFilterOptions {
@@ -36,826 +16,195 @@ export interface ToolFilterOptions {
   canSearchTranscript?: boolean;
 }
 
-export function getEnabledToolDefinitions(
-  cfg: AiAgentRuntimeConfigDTO,
-  options: ToolFilterOptions = {},
-): LlmToolDefinition[] {
-  const tier = options.speakerTier ?? "internal";
-  const isHeartbeat = Boolean(options.isHeartbeat);
-  const isChatMention = Boolean(options.isChatMention);
-  const hasMeetingSession = options.hasMeetingSession ?? !isChatMention;
-  const canSearchTranscript = options.canSearchTranscript ?? true;
+const str = (description: string, enumVals?: string[]) => ({ type: "string", description, ...(enumVals ? { enum: enumVals } : {}) });
+const num = (description: string) => ({ type: "number", description });
+const bool = (description: string) => ({ type: "boolean", description });
+const arr = (description: string) => ({ type: "array", items: { type: "string" }, description });
+const def = (name: string, description: string, properties: Record<string, unknown>, required?: string[]): LlmToolDefinition => ({
+  name, description, parameters: { type: "object", properties, ...(required ? { required } : {}) },
+});
 
-  const chatTool: LlmToolDefinition = {
-    name: "comms_send_chat_message",
-    description: "Отправить текстовое сообщение или ссылку в чат текущей встречи.",
-    parameters: {
-      type: "object",
-      properties: {
-        content: { type: "string", description: "Текст сообщения" },
-      },
-      required: ["content"],
-    },
-  };
+const optStr = (v: unknown) => (typeof v === "string" ? v : undefined);
+const optNum = (v: unknown) => (typeof v === "number" ? v : undefined);
+const optBool = (v: unknown) => (typeof v === "boolean" ? v : undefined);
+const optArr = (v: unknown) => (Array.isArray(v) ? v.map(String) : undefined);
 
-  // External guests only get basic conversational replies + sending a message to the current meeting chat.
-  if (tier === "external") {
-    return isChatMention ? [] : [chatTool];
-  }
+export function getEnabledToolDefinitions(cfg: AiAgentRuntimeConfigDTO, options: ToolFilterOptions = {}): LlmToolDefinition[] {
+  const tier = options.speakerTier ?? "internal", isHb = Boolean(options.isHeartbeat), isChat = Boolean(options.isChatMention);
+  const hasMeeting = options.hasMeetingSession ?? !isChat, canTranscript = options.canSearchTranscript ?? true;
+  const chatTool = def("comms_send_chat_message", "Отправить сообщение или ссылку в чат встречи.", { content: str("Текст сообщения") }, ["content"]);
+
+  if (tier === "external") return isChat ? [] : [chatTool];
 
   const tools: LlmToolDefinition[] = [
-    {
-      name: "comms_list_users",
-      description: "Найти сотрудников компании в LSM.Comms по имени, email или тегу.",
-      parameters: {
-        type: "object",
-        properties: {
-          query: { type: "string", description: "Имя, email или отдел для поиска" },
-        },
-      },
-    },
-    {
-      name: "comms_list_meetings",
-      description: "Получить список ближайших встреч в LSM.Comms.",
-      parameters: { type: "object", properties: {} },
-    },
-    {
-      name: "comms_create_meeting",
-      description: "Создать (запланировать) новую встречу в LSM.Comms и вернуть ссылку на неё.",
-      parameters: {
-        type: "object",
-        properties: {
-          title: { type: "string", description: "Название встречи" },
-          scheduledAt: {
-            type: "string",
-            description: "Дата и время начала в ISO-8601 (UTC)",
-          },
-          durationMinutes: {
-            type: "number",
-            description: "Длительность в минутах (по умолчанию 30)",
-          },
-          description: { type: "string", description: "Повестка или описание" },
-          participantIds: {
-            type: "array",
-            items: { type: "string" },
-            description:
-              "UUID участников (опционально — если пусто, добавятся участники текущей встречи)",
-          },
-        },
-        required: ["title"],
-      },
-    },
-    {
-      name: "comms_read_chat_history",
-      description:
-        "Прочитать последние сообщения из истории чата текущей беседы или встречи (опционально с фильтром по ключевому слову).",
-      parameters: {
-        type: "object",
-        properties: {
-          limit: { type: "number", description: "Сколько последних сообщений вернуть (1-50)" },
-          query: { type: "string", description: "Поиск по тексту или имени автора (опционально)" },
-        },
-      },
-    },
+    def("comms_list_users", "Найти сотрудников компании в LSM.Comms.", { query: str("Имя, email или отдел") }),
+    def("comms_list_meetings", "Список ближайших встреч в LSM.Comms.", {}),
+    def("comms_create_meeting", "Запланировать новую встречу в LSM.Comms и вернуть ссылку.", {
+      title: str("Название"), scheduledAt: str("Начало (ISO-8601 UTC)"), durationMinutes: num("Длительность в мин (30)"),
+      description: str("Повестка"), participantIds: arr("UUID участников"),
+    }, ["title"]),
+    def("comms_read_chat_history", "Прочитать последние сообщения из чата беседы/встречи.", { limit: num("Лимит (1-50)"), query: str("Фильтр по тексту или автору") }),
   ];
 
-  if (!isChatMention) {
-    tools.push(chatTool);
-  }
-
-  if (hasMeetingSession) {
-    if (canSearchTranscript) {
-      tools.push({
-        name: "meeting_search_transcript",
-        description:
-          "Поиск по всему транскрипту текущей встречи (не только последние реплики) по ключевому слову или имени спикера.",
-        parameters: {
-          type: "object",
-          properties: {
-            query: { type: "string", description: "Ключевое слово или фраза для поиска" },
-            speaker: { type: "string", description: "Имя участника (опционально)" },
-            limit: { type: "number", description: "Максимум реплик (1-30)" },
-          },
-        },
-      });
+  if (!isChat) tools.push(chatTool);
+  if (hasMeeting) {
+    if (canTranscript) {
+      tools.push(def("meeting_search_transcript", "Поиск по всему транскрипту текущей встречи.", {
+        query: str("Ключевое слово или фраза"), speaker: str("Имя спикера"), limit: num("Лимит (1-30)"),
+      }));
     }
     tools.push(
-      {
-        name: "calendar_check_availability",
-        description:
-          "Проверить занятость сотрудников в календаре (LSM.Comms + Exchange) и подобрать свободные слоты для встречи.",
-        parameters: {
-          type: "object",
-          properties: {
-            queries: {
-              type: "array",
-              items: { type: "string" },
-              description: "Имена или email коллег, чью занятость нужно проверить",
-            },
-            from: { type: "string", description: "Начало окна поиска в ISO-8601 (опционально)" },
-            to: { type: "string", description: "Конец окна поиска в ISO-8601 (опционально)" },
-            durationMinutes: { type: "number", description: "Длительность слота в минутах (30)" },
-            proposedStartAt: {
-              type: "string",
-              description: "Конкретное время для проверки конфликтов (ISO-8601)",
-            },
-            timezone: { type: "string", description: "Часовой пояс, например Europe/Moscow" },
-          },
-        },
-      },
-      {
-        name: "calendar_list_schedule",
-        description:
-          "Получить объединённое расписание инициатора (LSM.Comms + Exchange) за указанный период.",
-        parameters: {
-          type: "object",
-          properties: {
-            from: { type: "string", description: "Начало периода в ISO-8601 (опционально)" },
-            to: { type: "string", description: "Конец периода в ISO-8601 (опционально)" },
-            timezone: { type: "string", description: "Часовой пояс, например Europe/Moscow" },
-            includeCancelled: { type: "boolean", description: "Включать отменённые события" },
-          },
-        },
-      },
+      def("calendar_check_availability", "Проверить занятость в календаре (LSM.Comms + Exchange) и подобрать слоты.", {
+        queries: arr("Имена или email коллег"), from: str("Начало (ISO-8601)"), to: str("Конец (ISO-8601)"),
+        durationMinutes: num("Длительность слота, мин"), proposedStartAt: str("Проверяемое время (ISO-8601)"), timezone: str("Часовой пояс, напр. Europe/Moscow"),
+      }),
+      def("calendar_list_schedule", "Получить расписание инициатора (LSM.Comms + Exchange).", {
+        from: str("Начало (ISO-8601)"), to: str("Конец (ISO-8601)"), timezone: str("Часовой пояс"), includeCancelled: bool("Включить отменённые"),
+      }),
     );
   }
-
-  if (!isChatMention) {
-    tools.push({
-      name: "room_get_state",
-      description:
-        "Получить актуальное состояние текущей комнаты: список участников, статусы микрофонов/камер, идёт ли запись, очередь в комнате ожидания.",
-      parameters: { type: "object", properties: {} },
-    });
+  if (!isChat) tools.push(def("room_get_state", "Состояние комнаты: участники, микрофоны/камеры, запись, лобби.", {}));
+  if (!isHb && (!isChat || hasMeeting)) {
+    tools.push(def("room_create_poll", "Создать опрос в чате встречи или беседы.", {
+      question: str("Вопрос"), options: arr("Варианты ответа (мин. 2)"), allowMultiple: bool("Несколько вариантов"), isAnonymous: bool("Анонимный"),
+    }, ["question", "options"]));
   }
-
-  if (!isHeartbeat && (!isChatMention || hasMeetingSession)) {
-    tools.push({
-      name: "room_create_poll",
-      description: "Создать опрос / голосование в чате текущей встречи или беседы.",
-      parameters: {
-        type: "object",
-        properties: {
-          question: { type: "string", description: "Вопрос для голосования" },
-          options: {
-            type: "array",
-            items: { type: "string" },
-            description: "Варианты ответа (минимум 2)",
-          },
-          allowMultiple: { type: "boolean", description: "Разрешить несколько вариантов" },
-          isAnonymous: { type: "boolean", description: "Анонимное голосование" },
-        },
-        required: ["question", "options"],
-      },
-    });
-  }
-
-  if (!isHeartbeat && !isChatMention) {
+  if (!isHb && !isChat) {
     tools.push(
-      {
-        name: "room_recording",
-        description: "Запустить или остановить серверную запись текущей встречи.",
-        parameters: {
-          type: "object",
-          properties: {
-            action: { type: "string", enum: ["start", "stop"], description: "start или stop" },
-            mode: {
-              type: "string",
-              enum: ["audio_video", "audio_only"],
-              description: "Режим записи (опционально)",
-            },
-            layout: {
-              type: "string",
-              enum: ["smart", "speaker"],
-              description:
-                "Раскладка видеозаписи: smart (сетка + экран как в Zoom) или speaker (активный докладчик + экран)",
-            },
-            reason: { type: "string", description: "Контекстная причина действия" },
-          },
-          required: ["action"],
-        },
-      },
-      {
-        name: "room_mute_participant",
-        description: "Выключить микрофон или камеру/демонстрацию конкретного участника.",
-        parameters: {
-          type: "object",
-          properties: {
-            targetName: { type: "string", description: "Имя участника" },
-            targetIdentity: { type: "string", description: "LiveKit identity (если известен)" },
-            kind: {
-              type: "string",
-              enum: ["audio", "video"],
-              description: "Что выключить: audio (микрофон) или video (камера/экран)",
-            },
-            reason: { type: "string", description: "Контекстная причина" },
-          },
-          required: ["targetName"],
-        },
-      },
-      {
-        name: "room_mute_all",
-        description: "Выключить микрофоны всем остальным участникам в комнате.",
-        parameters: {
-          type: "object",
-          properties: {
-            reason: { type: "string", description: "Контекстная причина" },
-          },
-        },
-      },
-      {
-        name: "room_kick_participant",
-        description: "Удалить (кикнуть) указанного участника из текущей встречи.",
-        parameters: {
-          type: "object",
-          properties: {
-            targetName: { type: "string", description: "Имя участника" },
-            targetIdentity: { type: "string", description: "LiveKit identity (если известен)" },
-            reason: { type: "string", description: "Причина удаления из комнаты" },
-          },
-          required: ["targetName", "reason"],
-        },
-      },
-      {
-        name: "room_participant_permissions",
-        description: "Запретить или разрешить участнику публикацию микрофона и камеры в комнате.",
-        parameters: {
-          type: "object",
-          properties: {
-            targetName: { type: "string", description: "Имя участника" },
-            targetIdentity: { type: "string", description: "LiveKit identity (если известен)" },
-            canPublish: {
-              type: "boolean",
-              description: "true — разрешить слово/видео, false — запретить",
-            },
-            reason: { type: "string", description: "Контекстная причина" },
-          },
-          required: ["targetName", "canPublish"],
-        },
-      },
-      {
-        name: "room_lobby_action",
-        description:
-          "Управление комнатой ожидания (лобби): посмотреть очередь, впустить или отклонить гостя, впустить всех.",
-        parameters: {
-          type: "object",
-          properties: {
-            action: {
-              type: "string",
-              enum: ["list", "admit", "reject", "admit_all"],
-              description: "Действие в комнате ожидания",
-            },
-            guestName: { type: "string", description: "Имя гостя для admit/reject" },
-            requestId: { type: "string", description: "UUID запроса в лобби" },
-            reason: { type: "string", description: "Контекстная причина" },
-          },
-          required: ["action"],
-        },
-      },
-      {
-        name: "room_update_settings",
-        description:
-          "Изменить настройки текущей комнаты: переименовать встречу, включить/выключить комнату ожидания или допуск внешних гостей.",
-        parameters: {
-          type: "object",
-          properties: {
-            title: { type: "string", description: "Новое название встречи" },
-            lobbyEnabled: { type: "boolean", description: "Включить/выключить комнату ожидания" },
-            allowExternalGuests: { type: "boolean", description: "Разрешить/запретить гостей" },
-            reason: { type: "string", description: "Контекстная причина" },
-          },
-        },
-      },
-      {
-        name: "room_invite_colleague",
-        description: "Позвать коллегу на текущий созвон (отправить входящий звонок-вызов).",
-        parameters: {
-          type: "object",
-          properties: {
-            query: { type: "string", description: "Имя или email коллеги" },
-            userId: { type: "string", description: "UUID сотрудника (если известен)" },
-            withVideo: { type: "boolean", description: "С видео (по умолчанию true)" },
-            reason: { type: "string", description: "Контекстная причина" },
-          },
-        },
-      },
+      def("room_recording", "Запустить или остановить запись встречи.", {
+        action: str("start или stop", ["start", "stop"]), mode: str("Режим записи", ["audio_video", "audio_only"]),
+        layout: str("Раскладка: smart или speaker", ["smart", "speaker"]), reason: str("Причина"),
+      }, ["action"]),
+      def("room_mute_participant", "Выключить микрофон или камеру участника.", {
+        targetName: str("Имя участника"), targetIdentity: str("LiveKit identity"), kind: str("audio или video", ["audio", "video"]), reason: str("Причина"),
+      }, ["targetName"]),
+      def("room_mute_all", "Выключить микрофоны всем остальным участникам.", { reason: str("Причина") }),
+      def("room_kick_participant", "Удалить участника из текущей встречи.", {
+        targetName: str("Имя участника"), targetIdentity: str("LiveKit identity"), reason: str("Причина удаления"),
+      }, ["targetName", "reason"]),
+      def("room_participant_permissions", "Запретить или разрешить участнику публикацию аудио/видео.", {
+        targetName: str("Имя участника"), targetIdentity: str("LiveKit identity"), canPublish: bool("true — разрешить, false — запретить"), reason: str("Причина"),
+      }, ["targetName", "canPublish"]),
+      def("room_lobby_action", "Управление комнатой ожидания: очередь, допуск или отклонение.", {
+        action: str("Действие", ["list", "admit", "reject", "admit_all"]), guestName: str("Имя гостя"), requestId: str("UUID запроса"), reason: str("Причина"),
+      }, ["action"]),
+      def("room_update_settings", "Изменить настройки комнаты: название, лобби, допуск гостей.", {
+        title: str("Новое название"), lobbyEnabled: bool("Комната ожидания"), allowExternalGuests: bool("Допуск гостей"), reason: str("Причина"),
+      }),
+      def("room_invite_colleague", "Позвать коллегу на текущий созвон (входящий вызов).", {
+        query: str("Имя или email"), userId: str("UUID сотрудника"), withVideo: bool("С видео (по умолч. true)"), reason: str("Причина"),
+      }),
     );
-
-    if (tier === "organizer") {
-      tools.push({
-        name: "room_end_meeting",
-        description:
-          "Полностью завершить текущую встречу для всех участников (доступно только организатору).",
-        parameters: {
-          type: "object",
-          properties: {
-            reason: { type: "string", description: "Причина завершения встречи" },
-          },
-        },
-      });
-    }
+    if (tier === "organizer") tools.push(def("room_end_meeting", "Завершить встречу для всех (только организатор).", { reason: str("Причина") }));
   }
-
-  // Always expose Jira/Confluence tools when enabled (or let local heuristic report clearly if not configured)
   if (cfg.jiraEnabled || cfg.llmProvider === "local_heuristic") {
     tools.push(
-      {
-        name: "jira_search_issues",
-        description: "Поиск задач в Jira (по тексту или JQL).",
-        parameters: {
-          type: "object",
-          properties: {
-            query: { type: "string", description: "Поисковый запрос или JQL" },
-            maxResults: { type: "number", description: "Максимум задач (1-10)" },
-          },
-          required: ["query"],
-        },
-      },
-      {
-        name: "jira_create_issue",
-        description: "Создать новую задачу (тикет/баг) в Jira.",
-        parameters: {
-          type: "object",
-          properties: {
-            summary: { type: "string", description: "Заголовок задачи" },
-            description: { type: "string", description: "Подробное описание задачи" },
-            projectKey: { type: "string", description: "Ключ проекта (опционально, есть дефолт)" },
-            issueType: { type: "string", description: "Тип задачи: Task, Bug, Story" },
-          },
-          required: ["summary"],
-        },
-      },
-      {
-        name: "jira_add_comment",
-        description: "Добавить комментарий к существующей задаче Jira.",
-        parameters: {
-          type: "object",
-          properties: {
-            issueKey: { type: "string", description: "Ключ задачи, например DEV-123" },
-            comment: { type: "string", description: "Текст комментария" },
-          },
-          required: ["issueKey", "comment"],
-        },
-      },
+      def("jira_search_issues", "Поиск задач в Jira (текст или JQL).", { query: str("Запрос или JQL"), maxResults: num("Лимит (1-10)") }, ["query"]),
+      def("jira_create_issue", "Создать новую задачу в Jira.", { summary: str("Заголовок"), description: str("Описание"), projectKey: str("Ключ проекта"), issueType: str("Task, Bug, Story") }, ["summary"]),
+      def("jira_add_comment", "Добавить комментарий к задаче Jira.", { issueKey: str("Ключ задачи, напр. DEV-123"), comment: str("Текст") }, ["issueKey", "comment"]),
     );
   }
-
   if (cfg.confluenceEnabled || cfg.llmProvider === "local_heuristic") {
     tools.push(
-      {
-        name: "confluence_search",
-        description: "Поиск по корпоративной документации в Confluence.",
-        parameters: {
-          type: "object",
-          properties: {
-            query: { type: "string", description: "Ключевые слова для поиска по документации" },
-            spaceKey: { type: "string", description: "Ключ пространства (опционально)" },
-            limit: { type: "number", description: "Количество страниц (1-8)" },
-          },
-          required: ["query"],
-        },
-      },
-      {
-        name: "confluence_create_page",
-        description: "Создать страницу или заметку в Confluence.",
-        parameters: {
-          type: "object",
-          properties: {
-            title: { type: "string", description: "Заголовок страницы" },
-            content: { type: "string", description: "Содержимое страницы" },
-            spaceKey: { type: "string", description: "Ключ пространства (опционально)" },
-          },
-          required: ["title", "content"],
-        },
-      },
+      def("confluence_search", "Поиск по документации в Confluence.", { query: str("Ключевые слова"), spaceKey: str("Ключ пространства"), limit: num("Лимит (1-8)") }, ["query"]),
+      def("confluence_create_page", "Создать страницу в Confluence.", { title: str("Заголовок"), content: str("Содержимое"), spaceKey: str("Ключ пространства") }, ["title", "content"]),
     );
   }
-
   if (cfg.webSearchEnabled) {
     tools.push(
-      {
-        name: "web_search",
-        description:
-          "Поиск актуальной информации в интернете: новости, факты, документация, цены, курсы валют, свежие события и релизы.",
-        parameters: {
-          type: "object",
-          properties: {
-            query: {
-              type: "string",
-              description: "Конкретный поисковый запрос",
-            },
-            maxResults: {
-              type: "number",
-              description: "Сколько результатов вернуть (1-10, по умолчанию 5)",
-            },
-            timeRange: {
-              type: "string",
-              enum: ["day", "week", "month", "year"],
-              description: "Фильтр по свежести результатов (опционально)",
-            },
-            language: {
-              type: "string",
-              description: "Язык поиска, например ru-RU или en-US (опционально)",
-            },
-          },
-          required: ["query"],
-        },
-      },
-      {
-        name: "web_weather",
-        description:
-          "Получить актуальную погоду и точный прогноз (до 7 дней) для любого города через Open-Meteo.",
-        parameters: {
-          type: "object",
-          properties: {
-            location: {
-              type: "string",
-              description: "Название города или локации, например «Москва» или «Санкт-Петербург»",
-            },
-            days: {
-              type: "number",
-              description: "На сколько дней нужен прогноз (1-7, по умолчанию 3)",
-            },
-          },
-          required: ["location"],
-        },
-      },
+      def("web_search", "Поиск актуальной информации в интернете.", {
+        query: str("Поисковый запрос"), maxResults: num("Лимит (1-10, по умолч. 5)"), timeRange: str("Свежесть", ["day", "week", "month", "year"]), language: str("Язык, напр. ru-RU"),
+      }, ["query"]),
+      def("web_weather", "Актуальная погода и прогноз (до 7 дней) через Open-Meteo.", { location: str("Город или локация"), days: num("Дней (1-7, по умолч. 3)") }, ["location"]),
     );
   }
-
   if (cfg.webFetchEnabled) {
-    tools.push({
-      name: "web_fetch",
-      description:
-        "Открыть публичную веб-страницу по URL и извлечь её текстовое содержимое (для чтения статей, документации, результатов поиска или ссылок от пользователя).",
-      parameters: {
-        type: "object",
-        properties: {
-          url: {
-            type: "string",
-            description: "Полный HTTP/HTTPS URL публичной страницы",
-          },
-          maxChars: {
-            type: "number",
-            description: "Максимум символов текста (500-12000, по умолчанию 6000)",
-          },
-        },
-        required: ["url"],
-      },
-    });
+    tools.push(def("web_fetch", "Открыть публичную веб-страницу по URL и извлечь текст.", { url: str("HTTP/HTTPS URL"), maxChars: num("Макс. символов (500-12000)") }, ["url"]));
   }
-
   return tools;
 }
 
-function inferProvider(toolName: string): AgentToolProvider {
+export function inferToolProvider(toolName: string): AgentToolProvider {
   if (toolName.startsWith("jira_")) return "jira";
   if (toolName.startsWith("confluence_")) return "confluence";
   if (toolName.startsWith("room_")) return "room";
   if (toolName.startsWith("web_")) return "web";
+  // calendar_*, comms_*, meeting_* map to "comms" in AgentToolProvider schema
   return "comms";
 }
 
-async function reportToolLog(
-  ctx: CommsSessionContext,
-  payload: {
-    toolName: string;
-    provider: AgentToolProvider;
-    status: "ok" | "error";
-    summary: string;
-    url?: string;
-    input?: Record<string, unknown>;
-    output?: Record<string, unknown>;
-  },
-): Promise<void> {
-  try {
-    await fetch(`${ctx.apiBaseUrl}/sessions/${ctx.sessionId}/tool-log`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        authorization: `Bearer ${ctx.bearerToken}`,
-      },
-      body: JSON.stringify({
-        toolName: payload.toolName,
-        provider: payload.provider,
-        status: payload.status,
-        summary: payload.summary,
-        url: payload.url ?? null,
-        input: payload.input ?? {},
-        output: payload.output ?? {},
-      }),
-      signal: AbortSignal.timeout(8_000),
-    });
-  } catch {
-    // Non-fatal
-  }
-}
+type ToolResult = { ok: boolean; summary: string; url?: string; error?: string; [k: string]: unknown };
+type ToolHandler = (args: Record<string, unknown>, cfg: AiAgentRuntimeConfigDTO, ctx: CommsSessionContext) => Promise<ToolResult>;
 
-export async function executeAgentTool(
-  toolName: string,
-  args: Record<string, unknown>,
-  cfg: AiAgentRuntimeConfigDTO,
-  ctx: CommsSessionContext,
-): Promise<{ ok: boolean; summary: string; url?: string; error?: string; [k: string]: unknown }> {
-  let result: { ok: boolean; summary: string; url?: string; error?: string; [k: string]: unknown };
+const TOOL_HANDLERS: Record<string, ToolHandler> = {
+  jira_search_issues: (a, cfg) => jiraSearchIssues(cfg, { query: String(a.query ?? ""), maxResults: optNum(a.maxResults) }),
+  jira_create_issue: (a, cfg) => jiraCreateIssue(cfg, { summary: String(a.summary ?? "Задача со встречи"), description: optStr(a.description), projectKey: optStr(a.projectKey), issueType: optStr(a.issueType) }),
+  jira_add_comment: (a, cfg) => jiraAddComment(cfg, { issueKey: String(a.issueKey ?? ""), comment: String(a.comment ?? "") }),
+  confluence_search: (a, cfg) => confluenceSearch(cfg, { query: String(a.query ?? ""), spaceKey: optStr(a.spaceKey), limit: optNum(a.limit) }),
+  confluence_create_page: (a, cfg) => confluenceCreatePage(cfg, { title: String(a.title ?? "Заметка со встречи"), content: String(a.content ?? ""), spaceKey: optStr(a.spaceKey) }),
+  comms_list_users: (a, _c, ctx) => commsListUsers(ctx, { query: optStr(a.query) }),
+  comms_list_meetings: (_a, _c, ctx) => commsListMeetings(ctx),
+  comms_create_meeting: (a, _c, ctx) => commsCreateMeeting(ctx, { title: String(a.title ?? "Встреча"), scheduledAt: optStr(a.scheduledAt), durationMinutes: optNum(a.durationMinutes), description: optStr(a.description), participantIds: optArr(a.participantIds) }),
+  comms_send_chat_message: (a, _c, ctx) => commsSendChatMessage(ctx, { content: String(a.content ?? "") }),
+  comms_read_chat_history: (a, _c, ctx) => commsReadChatHistory(ctx, { limit: optNum(a.limit), query: optStr(a.query) }),
+  meeting_search_transcript: (a, _c, ctx) => meetingSearchTranscript(ctx, { query: optStr(a.query), speaker: optStr(a.speaker), limit: optNum(a.limit) }),
+  calendar_check_availability: (a, _c, ctx) => calendarCheckAvailability(ctx, {
+    from: optStr(a.from), to: optStr(a.to), queries: optArr(a.queries), userIds: optArr(a.userIds), emails: optArr(a.emails),
+    durationMinutes: optNum(a.durationMinutes), slotStepMinutes: optNum(a.slotStepMinutes), proposedStartAt: optStr(a.proposedStartAt), timezone: optStr(a.timezone), includeOrganizer: optBool(a.includeOrganizer),
+  }),
+  calendar_list_schedule: (a, _c, ctx) => calendarListSchedule(ctx, { from: optStr(a.from), to: optStr(a.to), timezone: optStr(a.timezone), includeCancelled: optBool(a.includeCancelled) }),
+  room_create_poll: (a, _c, ctx) => roomCreatePoll(ctx, { question: String(a.question ?? ""), options: optArr(a.options) ?? [], allowMultiple: optBool(a.allowMultiple), isAnonymous: optBool(a.isAnonymous) }),
+  room_get_state: (_a, _c, ctx) => roomGetState(ctx),
+  room_recording: (a, _c, ctx) => roomRecording(ctx, { action: a.action === "stop" ? "stop" : "start", mode: a.mode === "audio_only" || a.mode === "audio_video" ? a.mode : undefined, layout: a.layout === "smart" || a.layout === "speaker" ? a.layout : undefined, reason: optStr(a.reason) }),
+  room_mute_participant: (a, _c, ctx) => roomModerate(ctx, { action: a.kind === "video" ? "mute_video" : "mute_audio", targetIdentity: optStr(a.targetIdentity), targetName: optStr(a.targetName), reason: optStr(a.reason) }),
+  room_mute_all: (a, _c, ctx) => roomModerate(ctx, { action: "mute_all", reason: optStr(a.reason) }),
+  room_kick_participant: (a, _c, ctx) => roomModerate(ctx, { action: "kick", targetIdentity: optStr(a.targetIdentity), targetName: optStr(a.targetName), reason: optStr(a.reason) }),
+  room_participant_permissions: (a, _c, ctx) => roomModerate(ctx, { action: a.canPublish === false ? "restrict_publish" : "allow_publish", targetIdentity: optStr(a.targetIdentity), targetName: optStr(a.targetName), reason: optStr(a.reason) }),
+  room_lobby_action: (a, _c, ctx) => roomLobbyAction(ctx, { action: a.action === "admit" || a.action === "reject" || a.action === "admit_all" ? a.action : "list", requestId: optStr(a.requestId), guestName: optStr(a.guestName), reason: optStr(a.reason) }),
+  room_update_settings: (a, _c, ctx) => roomUpdateSettings(ctx, { title: optStr(a.title), lobbyEnabled: optBool(a.lobbyEnabled), allowExternalGuests: optBool(a.allowExternalGuests), reason: optStr(a.reason) }),
+  room_invite_colleague: (a, _c, ctx) => roomInviteColleague(ctx, { userId: optStr(a.userId), query: optStr(a.query), withVideo: optBool(a.withVideo), reason: optStr(a.reason) }),
+  room_end_meeting: (a, _c, ctx) => roomEndMeeting(ctx, { reason: optStr(a.reason) }),
+  web_search: (a, cfg) => webSearch(cfg, { query: String(a.query ?? ""), maxResults: optNum(a.maxResults), timeRange: optStr(a.timeRange), language: optStr(a.language) }),
+  web_weather: (a, cfg) => webWeather(cfg, { location: String(a.location ?? ""), days: optNum(a.days) }),
+  web_fetch: (a, cfg) => webFetch(cfg, { url: String(a.url ?? ""), maxChars: optNum(a.maxChars) }),
+};
 
+export async function executeAgentTool(toolName: string, args: Record<string, unknown>, cfg: AiAgentRuntimeConfigDTO, ctx: CommsSessionContext): Promise<ToolResult> {
+  let result: ToolResult;
   try {
-    // Defense-in-depth privilege check before executing any tool
     if (ctx.requesterTier === "external" && toolName !== "comms_send_chat_message") {
-      result = {
-        ok: false,
-        summary: "Внешним участникам доступны только базовые ответы и чат встречи",
-        error: "Forbidden for external guest",
-      };
+      result = { ok: false, summary: "Внешним участникам доступны только базовые ответы и чат встречи", error: "Forbidden for external guest" };
     } else if (ctx.requesterTier === "internal" && toolName === "room_end_meeting") {
-      result = {
-        ok: false,
-        summary: "Завершить встречу для всех может только организатор",
-        error: "Forbidden for internal employee",
-      };
+      result = { ok: false, summary: "Завершить встречу для всех может только организатор", error: "Forbidden for internal employee" };
     } else {
-      switch (toolName) {
-        case "jira_search_issues":
-          result = await jiraSearchIssues(cfg, {
-            query: String(args.query ?? ""),
-            maxResults: typeof args.maxResults === "number" ? args.maxResults : undefined,
-          });
-          break;
-        case "jira_create_issue":
-          result = await jiraCreateIssue(cfg, {
-            summary: String(args.summary ?? "Задача со встречи"),
-            description: typeof args.description === "string" ? args.description : undefined,
-            projectKey: typeof args.projectKey === "string" ? args.projectKey : undefined,
-            issueType: typeof args.issueType === "string" ? args.issueType : undefined,
-          });
-          break;
-        case "jira_add_comment":
-          result = await jiraAddComment(cfg, {
-            issueKey: String(args.issueKey ?? ""),
-            comment: String(args.comment ?? ""),
-          });
-          break;
-        case "confluence_search":
-          result = await confluenceSearch(cfg, {
-            query: String(args.query ?? ""),
-            spaceKey: typeof args.spaceKey === "string" ? args.spaceKey : undefined,
-            limit: typeof args.limit === "number" ? args.limit : undefined,
-          });
-          break;
-        case "confluence_create_page":
-          result = await confluenceCreatePage(cfg, {
-            title: String(args.title ?? "Заметка со встречи"),
-            content: String(args.content ?? ""),
-            spaceKey: typeof args.spaceKey === "string" ? args.spaceKey : undefined,
-          });
-          break;
-        case "comms_list_users":
-          result = await commsListUsers(ctx, {
-            query: typeof args.query === "string" ? args.query : undefined,
-          });
-          break;
-        case "comms_list_meetings":
-          result = await commsListMeetings(ctx);
-          break;
-        case "comms_create_meeting":
-          result = await commsCreateMeeting(ctx, {
-            title: String(args.title ?? "Встреча"),
-            scheduledAt: typeof args.scheduledAt === "string" ? args.scheduledAt : undefined,
-            durationMinutes:
-              typeof args.durationMinutes === "number" ? args.durationMinutes : undefined,
-            description: typeof args.description === "string" ? args.description : undefined,
-            participantIds: Array.isArray(args.participantIds)
-              ? args.participantIds.map(String)
-              : undefined,
-          });
-          break;
-        case "comms_send_chat_message":
-          result = await commsSendChatMessage(ctx, {
-            content: String(args.content ?? ""),
-          });
-          break;
-        case "comms_read_chat_history":
-          result = await commsReadChatHistory(ctx, {
-            limit: typeof args.limit === "number" ? args.limit : undefined,
-            query: typeof args.query === "string" ? args.query : undefined,
-          });
-          break;
-        case "meeting_search_transcript":
-          result = await meetingSearchTranscript(ctx, {
-            query: typeof args.query === "string" ? args.query : undefined,
-            speaker: typeof args.speaker === "string" ? args.speaker : undefined,
-            limit: typeof args.limit === "number" ? args.limit : undefined,
-          });
-          break;
-        case "calendar_check_availability":
-          result = await calendarCheckAvailability(ctx, {
-            from: typeof args.from === "string" ? args.from : undefined,
-            to: typeof args.to === "string" ? args.to : undefined,
-            queries: Array.isArray(args.queries) ? args.queries.map(String) : undefined,
-            userIds: Array.isArray(args.userIds) ? args.userIds.map(String) : undefined,
-            emails: Array.isArray(args.emails) ? args.emails.map(String) : undefined,
-            durationMinutes:
-              typeof args.durationMinutes === "number" ? args.durationMinutes : undefined,
-            slotStepMinutes:
-              typeof args.slotStepMinutes === "number" ? args.slotStepMinutes : undefined,
-            proposedStartAt:
-              typeof args.proposedStartAt === "string" ? args.proposedStartAt : undefined,
-            timezone: typeof args.timezone === "string" ? args.timezone : undefined,
-            includeOrganizer:
-              typeof args.includeOrganizer === "boolean" ? args.includeOrganizer : undefined,
-          });
-          break;
-        case "calendar_list_schedule":
-          result = await calendarListSchedule(ctx, {
-            from: typeof args.from === "string" ? args.from : undefined,
-            to: typeof args.to === "string" ? args.to : undefined,
-            timezone: typeof args.timezone === "string" ? args.timezone : undefined,
-            includeCancelled:
-              typeof args.includeCancelled === "boolean" ? args.includeCancelled : undefined,
-          });
-          break;
-        case "room_create_poll":
-          result = await roomCreatePoll(ctx, {
-            question: String(args.question ?? ""),
-            options: Array.isArray(args.options) ? args.options.map(String) : [],
-            allowMultiple:
-              typeof args.allowMultiple === "boolean" ? args.allowMultiple : undefined,
-            isAnonymous: typeof args.isAnonymous === "boolean" ? args.isAnonymous : undefined,
-          });
-          break;
-        case "room_get_state":
-          result = await roomGetState(ctx);
-          break;
-        case "room_recording":
-          result = await roomRecording(ctx, {
-            action: args.action === "stop" ? "stop" : "start",
-            mode:
-              args.mode === "audio_only" || args.mode === "audio_video" ? args.mode : undefined,
-            layout:
-              args.layout === "smart" || args.layout === "speaker" ? args.layout : undefined,
-            reason: typeof args.reason === "string" ? args.reason : undefined,
-          });
-          break;
-        case "room_mute_participant":
-          result = await roomModerate(ctx, {
-            action: args.kind === "video" ? "mute_video" : "mute_audio",
-            targetIdentity:
-              typeof args.targetIdentity === "string" ? args.targetIdentity : undefined,
-            targetName: typeof args.targetName === "string" ? args.targetName : undefined,
-            reason: typeof args.reason === "string" ? args.reason : undefined,
-          });
-          break;
-        case "room_mute_all":
-          result = await roomModerate(ctx, {
-            action: "mute_all",
-            reason: typeof args.reason === "string" ? args.reason : undefined,
-          });
-          break;
-        case "room_kick_participant":
-          result = await roomModerate(ctx, {
-            action: "kick",
-            targetIdentity:
-              typeof args.targetIdentity === "string" ? args.targetIdentity : undefined,
-            targetName: typeof args.targetName === "string" ? args.targetName : undefined,
-            reason: typeof args.reason === "string" ? args.reason : undefined,
-          });
-          break;
-        case "room_participant_permissions":
-          result = await roomModerate(ctx, {
-            action: args.canPublish === false ? "restrict_publish" : "allow_publish",
-            targetIdentity:
-              typeof args.targetIdentity === "string" ? args.targetIdentity : undefined,
-            targetName: typeof args.targetName === "string" ? args.targetName : undefined,
-            reason: typeof args.reason === "string" ? args.reason : undefined,
-          });
-          break;
-        case "room_lobby_action":
-          result = await roomLobbyAction(ctx, {
-            action:
-              args.action === "admit" ||
-              args.action === "reject" ||
-              args.action === "admit_all"
-                ? args.action
-                : "list",
-            requestId: typeof args.requestId === "string" ? args.requestId : undefined,
-            guestName: typeof args.guestName === "string" ? args.guestName : undefined,
-            reason: typeof args.reason === "string" ? args.reason : undefined,
-          });
-          break;
-        case "room_update_settings":
-          result = await roomUpdateSettings(ctx, {
-            title: typeof args.title === "string" ? args.title : undefined,
-            lobbyEnabled:
-              typeof args.lobbyEnabled === "boolean" ? args.lobbyEnabled : undefined,
-            allowExternalGuests:
-              typeof args.allowExternalGuests === "boolean"
-                ? args.allowExternalGuests
-                : undefined,
-            reason: typeof args.reason === "string" ? args.reason : undefined,
-          });
-          break;
-        case "room_invite_colleague":
-          result = await roomInviteColleague(ctx, {
-            userId: typeof args.userId === "string" ? args.userId : undefined,
-            query: typeof args.query === "string" ? args.query : undefined,
-            withVideo: typeof args.withVideo === "boolean" ? args.withVideo : undefined,
-            reason: typeof args.reason === "string" ? args.reason : undefined,
-          });
-          break;
-        case "room_end_meeting":
-          result = await roomEndMeeting(ctx, {
-            reason: typeof args.reason === "string" ? args.reason : undefined,
-          });
-          break;
-        case "web_search":
-          result = await webSearch(cfg, {
-            query: String(args.query ?? ""),
-            maxResults: typeof args.maxResults === "number" ? args.maxResults : undefined,
-            timeRange: typeof args.timeRange === "string" ? args.timeRange : undefined,
-            language: typeof args.language === "string" ? args.language : undefined,
-          });
-          break;
-        case "web_weather":
-          result = await webWeather(cfg, {
-            location: String(args.location ?? ""),
-            days: typeof args.days === "number" ? args.days : undefined,
-          });
-          break;
-        case "web_fetch":
-          result = await webFetch(cfg, {
-            url: String(args.url ?? ""),
-            maxChars: typeof args.maxChars === "number" ? args.maxChars : undefined,
-          });
-          break;
-        default:
-          result = {
-            ok: false,
-            summary: `Неизвестный инструмент: ${toolName}`,
-            error: "Unknown tool",
-          };
-      }
+      const handler = TOOL_HANDLERS[toolName];
+      result = handler ? await handler(args, cfg, ctx) : { ok: false, summary: `Неизвестный инструмент: ${toolName}`, error: "Unknown tool" };
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : "Tool execution failed";
     result = { ok: false, summary: `Ошибка инструмента ${toolName}: ${msg}`, error: msg };
   }
-
   if (ctx.sessionId && !ctx.sessionId.startsWith("chat-mention:")) {
-    await reportToolLog(ctx, {
-      toolName,
-      provider: inferProvider(toolName),
-      status: result.ok ? "ok" : "error",
-      summary: result.summary,
-      url: result.url,
-      input: args,
-      output: { ok: result.ok, url: result.url ?? null, error: result.error ?? null },
-    });
+    try {
+      await connectorFetch(`${ctx.apiBaseUrl}/sessions/${ctx.sessionId}/tool-log`, {
+        method: "POST", bearerToken: ctx.bearerToken, timeoutMs: 8_000,
+        body: { toolName, provider: inferToolProvider(toolName), status: result.ok ? "ok" : "error", summary: result.summary, url: result.url ?? null, input: args, output: { ok: result.ok, url: result.url ?? null, error: result.error ?? null } },
+      });
+    } catch {}
   }
-
   return sanitizeWebToolResultForLlm(toolName, result);
 }
 
-export function sanitizeWebToolResultForLlm(
-  toolName: string,
-  result: { ok: boolean; summary: string; url?: string; error?: string; [k: string]: unknown },
-): { ok: boolean; summary: string; url?: string; error?: string; [k: string]: unknown } {
+export function sanitizeWebToolResultForLlm(toolName: string, result: ToolResult): ToolResult {
   if (!result.ok) return result;
-
   if (toolName === "web_fetch") {
-    const rawContent = typeof result.content === "string" ? result.content : "";
-    const wrappedContent = rawContent.includes("[UNTRUSTED_WEB_CONTENT]")
-      ? rawContent
-      : wrapUntrustedWebContent(rawContent);
-    return {
-      ok: true,
-      url: result.url,
-      contentType: result.contentType,
-      truncated: result.truncated,
-      summary: result.summary,
-      content: wrappedContent,
-    };
+    const raw = typeof result.content === "string" ? result.content : "";
+    return { ok: true, url: result.url, contentType: result.contentType, truncated: result.truncated, summary: result.summary, content: raw.includes("[UNTRUSTED_WEB_CONTENT]") ? raw : wrapUntrustedWebContent(raw) };
   }
-
   if (toolName === "web_search") {
-    const rawContent =
-      typeof result.content === "string" && result.content.includes("[UNTRUSTED_WEB_CONTENT]")
-        ? result.content
-        : wrapUntrustedWebContent(
-            JSON.stringify({
-              answer: result.answer ?? undefined,
-              results: Array.isArray(result.results) ? result.results : [],
-            }),
-          );
-    return {
-      ok: true,
-      provider: result.provider,
-      query: result.query,
-      url: result.url,
-      resultsCount: Array.isArray(result.results) ? result.results.length : 0,
-      summary: result.summary,
-      content: rawContent,
-    };
+    const raw = typeof result.content === "string" && result.content.includes("[UNTRUSTED_WEB_CONTENT]")
+      ? result.content : wrapUntrustedWebContent(JSON.stringify({ answer: result.answer ?? undefined, results: Array.isArray(result.results) ? result.results : [] }));
+    return { ok: true, provider: result.provider, query: result.query, url: result.url, resultsCount: Array.isArray(result.results) ? result.results.length : 0, summary: result.summary, content: raw };
   }
-
   return result;
 }

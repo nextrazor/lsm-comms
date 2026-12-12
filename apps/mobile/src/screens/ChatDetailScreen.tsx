@@ -1,322 +1,86 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import Ionicons from "@expo/vector-icons/Ionicons";
 import {
-  ActivityIndicator,
-  Alert,
-  Animated,
-  AppState,
-  Clipboard,
-  FlatList,
-  Image,
-  KeyboardAvoidingView,
-  Linking,
-  Modal,
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
-import {
-  RecordingPresets,
-  requestRecordingPermissionsAsync,
-  setAudioModeAsync,
-  useAudioRecorder,
-  useAudioRecorderState,
-} from "expo-audio";
+  QUICK_CHAT_REACTIONS, applyDateFormat, applyLinkFormat, clearTextFormatting,
+  toggleBlockquoteFormat, toggleInlineFormat, transformTextCase,
+  type InlineFormatDelimiter, type TextFormatAction, type TextFormatResult,
+} from "@lsm/shared/client";
+import { RecordingPresets, requestRecordingPermissionsAsync, setAudioModeAsync, useAudioRecorder, useAudioRecorderState } from "expo-audio";
 import { File } from "expo-file-system";
 import * as ImagePicker from "expo-image-picker";
-import { Ionicons } from "@expo/vector-icons";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  ActivityIndicator, Alert, Clipboard, FlatList, Image, KeyboardAvoidingView,
+  Platform, Pressable, Text, TextInput, View, AppState,
+} from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { Socket } from "socket.io-client";
 import { buildAuthAssetUrl, mobileApi } from "../api";
-import {
-  FullEmojiPickerModal,
-  recordRecentMobileEmoji,
-} from "../components/FullEmojiPickerModal";
-import { QUICK_CHAT_REACTIONS } from "../emojiCatalog";
-import {
-  computeMobileJobProgress,
-  computeMobileQueueProgress,
-  mobileChatUploadQueue,
-} from "../chatUploadQueue";
-import {
-  downsampleWaveform,
-  flushChatDrafts,
-  formatDurationClock,
-  formatFileSize,
-  formatLastSeenLabel,
-  formatMobilePreview,
-  getChatDraft,
-  parseMediaContent,
-  setChatDraft,
-} from "../chatUtils";
+import { computeMobileJobProgress, mobileChatUploadQueue, type MobilePickedFileInput } from "../chatUploadQueue";
+import { downsampleWaveform, flushChatDrafts, formatFileSize, formatLastSeenLabel, formatMobilePreview, getChatDraft, setChatDraft } from "../chatUtils";
+import { ChatComposer } from "../components/ChatComposer";
+import { FullEmojiPickerModal } from "../components/FullEmojiPickerModal";
+import { MessageBubbleRow } from "../components/MessageBubbleRow";
 import { MobileChatInfoModal } from "../components/MobileChatInfoModal";
 import { MobileFormattingModal } from "../components/MobileFormattingModal";
 import { MobileForwardModal } from "../components/MobileForwardModal";
 import { MobileImageLightbox } from "../components/MobileImageLightbox";
-import { MobileLinkPreviews, MobileMarkdownText } from "../components/MobileMarkdownText";
-import { MobilePollCard } from "../components/MobilePollCard";
 import { MobilePollCreatorModal } from "../components/MobilePollCreatorModal";
 import { MobilePostDiscussionModal } from "../components/MobilePostDiscussionModal";
 import { MobileUserAvatar } from "../components/MobileUserAvatar";
-import {
-  MobileVoicePlayer,
-  pauseActiveMobileVoicePlayer,
-} from "../components/MobileVoicePlayer";
+import { pauseActiveMobileVoicePlayer } from "../components/MobileVoicePlayer";
 import { joinMobileConversationRoom } from "../socket";
-import {
-  applyDateFormat,
-  applyLinkFormat,
-  clearTextFormatting,
-  toggleBlockquoteFormat,
-  toggleInlineFormat,
-  transformTextCase,
-  type TextFormatAction,
-  type TextFormatResult,
-} from "../textFormatting";
-import {
-  formatShortDateTime,
-  formatShortTime,
-  getAvatarColor,
-  getInitials,
-  useAppTheme,
-  type ThemePalette,
-} from "../theme";
+import { formatShortTime, getAvatarColor, getInitials, useAppTheme } from "../theme";
 import type {
-  ChatMessageDTO,
-  ConversationReadEventDTO,
-  ConversationSummaryDTO,
-  ConversationTypingEventDTO,
-  PinScope,
-  PollDTO,
-  ThreadCommentAuthorDTO,
-  UserPresenceDTO,
-  UserRole,
+  ChatMessageDTO, ConversationReadEventDTO, ConversationSummaryDTO, ConversationTypingEventDTO,
+  PinScope, PollDTO, ThreadCommentAuthorDTO, UserPresenceDTO, UserRole,
 } from "../types";
+import {
+  ActionSheet, Btn, ErrorBanner, ModalSheet, SearchBar, createThemedStyles, formatChatMuteBanner,
+  formatCommentCountLabel, formatMessageDateLabel, getLocalDateKey, type ActionSheetItem,
+} from "../ui";
 
 interface ChatDetailScreenProps {
-  serverUrl: string;
-  token: string;
-  currentUserId: string;
-  currentUserRole?: UserRole;
-  conversation: ConversationSummaryDTO;
-  conversations?: ConversationSummaryDTO[];
-  presenceMap?: Record<string, UserPresenceDTO>;
-  socket: Socket | null;
-  threadRootPost?: ChatMessageDTO;
-  initialJumpMessageId?: string | null;
-  onJumpHandled?: () => void;
+  serverUrl: string; token: string; currentUserId: string; currentUserRole?: UserRole;
+  conversation: ConversationSummaryDTO; conversations?: ConversationSummaryDTO[];
+  presenceMap?: Record<string, UserPresenceDTO>; socket: Socket | null; threadRootPost?: ChatMessageDTO;
+  initialJumpMessageId?: string | null; onJumpHandled?: () => void;
   onConversationUpdated?: (conv: ConversationSummaryDTO) => void;
   onLeftConversation?: (conversationId: string) => void;
-  onBack: () => void;
-  onStartDirectCall?: (conversationId: string, withVideo: boolean) => void;
+  onBack: () => void; onStartDirectCall?: (conversationId: string, withVideo: boolean) => void;
 }
 
-const QUICK_REACTIONS = QUICK_CHAT_REACTIONS;
-
-const VOICE_RECORDING_OPTIONS = {
-  ...RecordingPresets.HIGH_QUALITY,
-  numberOfChannels: 1,
-  bitRate: 64000,
-  isMeteringEnabled: true,
-};
-
-const GROUP_WINDOW_MS = 2 * 60 * 1000;
-
-function formatCommentCountLabel(count: number): string {
-  if (count <= 0) return "Прокомментировать";
-  const mod100 = count % 100;
-  const mod10 = count % 10;
-  if (mod100 >= 11 && mod100 <= 14) return `${count} комментариев`;
-  if (mod10 === 1) return `${count} комментарий`;
-  if (mod10 >= 2 && mod10 <= 4) return `${count} комментария`;
-  return `${count} комментариев`;
-}
-
-function formatChatMuteBannerText(mutedUntil?: string | null): string | null {
-  if (!mutedUntil) return null;
-  const ts = Date.parse(mutedUntil);
-  if (!Number.isFinite(ts) || ts <= Date.now()) return null;
-  const dt = new Date(ts);
-  if (dt.getUTCFullYear() >= 2090 || ts - Date.now() > 10 * 365 * 24 * 60 * 60 * 1000) {
-    return "Вы не можете отправлять сообщения в этом чате (мут навсегда)";
-  }
-  return `Вы не можете отправлять сообщения до ${formatShortDateTime(mutedUntil)}`;
-}
-
-function getLocalDateKey(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
-  return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
-}
-
-function formatMessageDateLabel(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
-  const now = new Date();
-  const todayKey = `${now.getFullYear()}-${now.getMonth()}-${now.getDate()}`;
-  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
-  const yesterdayKey = `${yesterday.getFullYear()}-${yesterday.getMonth()}-${yesterday.getDate()}`;
-  const targetKey = `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
-  if (targetKey === todayKey) return "Сегодня";
-  if (targetKey === yesterdayKey) return "Вчера";
-  try {
-    if (d.getFullYear() === now.getFullYear()) {
-      return d.toLocaleDateString("ru-RU", { day: "numeric", month: "long" });
-    }
-    return d.toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric" });
-  } catch {
-    return targetKey;
-  }
-}
-
-const SKELETON_ROWS = [
-  { id: "s1", mine: false, widthPct: "68%" as const, lines: 2 },
-  { id: "s2", mine: false, widthPct: "52%" as const, lines: 1 },
-  { id: "s3", mine: true, widthPct: "62%" as const, lines: 2 },
-  { id: "s4", mine: false, widthPct: "74%" as const, lines: 3 },
-  { id: "s5", mine: true, widthPct: "46%" as const, lines: 1 },
-  { id: "s6", mine: true, widthPct: "70%" as const, lines: 2 },
-  { id: "s7", mine: false, widthPct: "58%" as const, lines: 1 },
-];
-
-function ChatSkeletonLoader({ colors }: { colors: ThemePalette }) {
-  const pulse = useRef(new Animated.Value(0.55)).current;
-
-  useEffect(() => {
-    const anim = Animated.loop(
-      Animated.sequence([
-        Animated.timing(pulse, {
-          toValue: 1,
-          duration: 750,
-          useNativeDriver: true,
-        }),
-        Animated.timing(pulse, {
-          toValue: 0.55,
-          duration: 750,
-          useNativeDriver: true,
-        }),
-      ]),
-    );
-    anim.start();
-    return () => anim.stop();
-  }, [pulse]);
-
-  return (
-    <View style={{ flex: 1, paddingHorizontal: 14, paddingVertical: 16, justifyContent: "flex-end", gap: 10 }}>
-      <Animated.View
-        style={{
-          alignSelf: "center",
-          width: 84,
-          height: 22,
-          borderRadius: 999,
-          backgroundColor: colors.skeleton,
-          opacity: pulse,
-          marginBottom: 6,
-        }}
-      />
-      {SKELETON_ROWS.map((row) => (
-        <Animated.View
-          key={row.id}
-          style={{
-            alignSelf: row.mine ? "flex-end" : "flex-start",
-            width: row.widthPct,
-            borderRadius: 14,
-            borderBottomRightRadius: row.mine ? 4 : 14,
-            borderBottomLeftRadius: row.mine ? 14 : 4,
-            paddingHorizontal: 12,
-            paddingVertical: 11,
-            gap: 7,
-            backgroundColor: row.mine ? colors.primarySurface : colors.surface,
-            borderWidth: 1,
-            borderColor: colors.surfaceBorder,
-            opacity: pulse,
-          }}
-        >
-          {!row.mine && (
-            <View
-              style={{
-                width: "42%",
-                height: 10,
-                borderRadius: 5,
-                backgroundColor: colors.skeletonHighlight,
-              }}
-            />
-          )}
-          {Array.from({ length: row.lines }).map((_, i) => (
-            <View
-              key={i}
-              style={{
-                width: i === row.lines - 1 && row.lines > 1 ? "72%" : "100%",
-                height: 12,
-                borderRadius: 6,
-                backgroundColor: colors.skeleton,
-              }}
-            />
-          ))}
-        </Animated.View>
-      ))}
-    </View>
-  );
-}
-
-function mergeFetchedMessages(
-  fetched: ChatMessageDTO[],
-  prev: ChatMessageDTO[],
-): ChatMessageDTO[] {
-  if (prev.length === 0) return fetched;
+const VOICE_OPTIONS = { ...RecordingPresets.HIGH_QUALITY, numberOfChannels: 1, bitRate: 64000, isMeteringEnabled: true };
+const GROUP_WINDOW_MS = 120_000;
+const mergeFetched = (fetched: ChatMessageDTO[], prev: ChatMessageDTO[]) => {
+  if (!prev.length) return fetched;
   const byId = new Map(prev.map((m) => [m.id, m]));
   for (const m of fetched) byId.set(m.id, m);
-  return Array.from(byId.values()).sort(
-    (a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt),
-  );
-}
-
-function normalizePollForUser(
-  incoming: PollDTO,
-  currentUserId: string,
-  previousPoll?: PollDTO | null,
-): PollDTO {
-  return {
-    ...incoming,
-    options: incoming.options.map((opt) => {
-      if (Array.isArray(opt.voterIds)) {
-        return { ...opt, votedByMe: opt.voterIds.includes(currentUserId) };
-      }
-      const prevOpt = previousPoll?.options.find((o) => o.id === opt.id);
-      return { ...opt, votedByMe: prevOpt?.votedByMe ?? opt.votedByMe };
-    }),
-  };
-}
+  return Array.from(byId.values()).sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+};
+const normPoll = (inc: PollDTO, uid: string, prev?: PollDTO | null): PollDTO => ({
+  ...inc,
+  options: inc.options.map((o) => ({
+    ...o,
+    votedByMe: Array.isArray(o.voterIds) ? o.voterIds.includes(uid) : (prev?.options.find((x) => x.id === o.id)?.votedByMe ?? o.votedByMe),
+  })),
+});
+const applyDeletedPatch = (m: ChatMessageDTO, deletedAt: string): ChatMessageDTO => ({
+  ...m, content: "", deletedAt, attachments: [], linkPreviews: [], poll: null, pinnedAt: null, personalPinnedAt: null,
+});
 
 export function ChatDetailScreen({
-  serverUrl,
-  token,
-  currentUserId,
-  currentUserRole,
-  conversation,
-  conversations = [],
-  presenceMap = {},
-  socket,
-  threadRootPost,
-  initialJumpMessageId = null,
-  onJumpHandled,
-  onConversationUpdated,
-  onLeftConversation,
-  onBack,
-  onStartDirectCall,
+  serverUrl, token, currentUserId, currentUserRole, conversation, conversations = [], presenceMap = {},
+  socket, threadRootPost, initialJumpMessageId = null, onJumpHandled, onConversationUpdated, onLeftConversation,
+  onBack, onStartDirectCall,
 }: ChatDetailScreenProps) {
   const insets = useSafeAreaInsets();
-  const { colors, isDark } = useAppTheme();
-  const styles = useMemo(() => createStyles(colors, isDark), [colors, isDark]);
-  const draftKey = threadRootPost
-    ? `${conversation.id}:thread:${threadRootPost.id}`
-    : conversation.id;
+  const { colors } = useAppTheme();
+  const s = useStyles();
+  const draftKey = threadRootPost ? `${conversation.id}:thread:${threadRootPost.id}` : conversation.id;
+
   const [messages, setMessages] = useState<ChatMessageDTO[]>([]);
   const [liveRootPost, setLiveRootPost] = useState<ChatMessageDTO | null>(threadRootPost ?? null);
-  const [serverPinnedMessages, setServerPinnedMessages] = useState<ChatMessageDTO[]>([]);
+  const [serverPinned, setServerPinned] = useState<ChatMessageDTO[]>([]);
   const [hasMoreOlder, setHasMoreOlder] = useState(false);
   const [olderCursor, setOlderCursor] = useState<string | null>(null);
   const [hasMoreNewer, setHasMoreNewer] = useState(false);
@@ -328,4378 +92,1016 @@ export function ChatDetailScreen({
 
   const [text, setText] = useState(() => getChatDraft(draftKey));
   const [hasTextSelection, setHasTextSelection] = useState(false);
-  const [forcedSelection, setForcedSelection] = useState<
-    { start: number; end: number } | undefined
-  >(undefined);
-  const [formattingModalOpen, setFormattingModalOpen] = useState(false);
+  const [forcedSelection, setForcedSelection] = useState<{ start: number; end: number } | undefined>(undefined);
+  const [formattingOpen, setFormattingOpen] = useState(false);
   const [formattingSubView, setFormattingSubView] = useState<"menu" | "link" | "date">("menu");
   const [replyTo, setReplyTo] = useState<ChatMessageDTO | null>(null);
   const [editingMessage, setEditingMessage] = useState<ChatMessageDTO | null>(null);
   const [menuMessage, setMenuMessage] = useState<ChatMessageDTO | null>(null);
-  const [emojiPickerMessage, setEmojiPickerMessage] = useState<ChatMessageDTO | null>(null);
-  const [pinnedModalOpen, setPinnedModalOpen] = useState(false);
-  const [forwardMessage, setForwardMessage] = useState<ChatMessageDTO | null>(null);
+  const [emojiPickerMsg, setEmojiPickerMsg] = useState<ChatMessageDTO | null>(null);
+  const [pinnedOpen, setPinnedOpen] = useState(false);
+  const [forwardMsg, setForwardMsg] = useState<ChatMessageDTO | null>(null);
   const [forwarding, setForwarding] = useState(false);
-  const [pollCreatorOpen, setPollCreatorOpen] = useState(false);
+  const [pollOpen, setPollOpen] = useState(false);
   const [creatingPoll, setCreatingPoll] = useState(false);
   const [votingPollId, setVotingPollId] = useState<string | null>(null);
-  const [attachMenuOpen, setAttachMenuOpen] = useState(false);
+  const [attachOpen, setAttachOpen] = useState(false);
   const [chatInfoOpen, setChatInfoOpen] = useState(false);
-  const [activeDiscussionPost, setActiveDiscussionPost] = useState<ChatMessageDTO | null>(null);
-  const [multiSelectMode, setMultiSelectMode] = useState(false);
-  const [selectedMessageIds, setSelectedMessageIds] = useState<string[]>([]);
-  const [cleanModalOpen, setCleanModalOpen] = useState(false);
+  const [discussionPost, setDiscussionPost] = useState<ChatMessageDTO | null>(null);
+  const [multiSelect, setMultiSelect] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [cleanOpen, setCleanOpen] = useState(false);
   const [cleaningBusy, setCleaningBusy] = useState(false);
-  const [cleanLastNInput, setCleanLastNInput] = useState("10");
-  const [cleanMembers, setCleanMembers] = useState<Array<{ userId: string; displayName: string }>>(
-    [],
-  );
-  const [lightboxState, setLightboxState] = useState<{ url: string; fileName: string } | null>(
-    null,
-  );
+  const [cleanLastN, setCleanLastN] = useState("10");
+  const [cleanMembers, setCleanMembers] = useState<Array<{ userId: string; displayName: string }>>([]);
+  const [lightbox, setLightbox] = useState<{ url: string; fileName: string } | null>(null);
 
-  // Search inside chat
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<ChatMessageDTO[]>([]);
   const [searching, setSearching] = useState(false);
-
-  // Realtime typing & read receipts
   const [typingUsers, setTypingUsers] = useState<Record<string, string>>({});
-  const [peerLastReadAt, setPeerLastReadAt] = useState<string | null>(
-    conversation.peerLastReadAt ?? null,
-  );
-  const [unreadBelowCount, setUnreadBelowCount] = useState(0);
+  const [peerLastReadAt, setPeerLastReadAt] = useState<string | null>(conversation.peerLastReadAt ?? null);
+  const [unreadBelow, setUnreadBelow] = useState(0);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const allUploadJobs = useSyncExternalStore(
-    mobileChatUploadQueue.subscribe,
-    mobileChatUploadQueue.getSnapshot,
-  );
-  const conversationUploadJobs = useMemo(
-    () =>
-      allUploadJobs.filter(
-        (job) =>
-          job.conversationId === conversation.id &&
-          (threadRootPost ? job.threadRootId === threadRootPost.id : !job.threadRootId),
-      ),
+  const allUploadJobs = useSyncExternalStore(mobileChatUploadQueue.subscribe, mobileChatUploadQueue.getSnapshot);
+  const convJobs = useMemo(
+    () => allUploadJobs.filter((j) => j.conversationId === conversation.id && (threadRootPost ? j.threadRootId === threadRootPost.id : !j.threadRootId)),
     [allUploadJobs, conversation.id, threadRootPost],
   );
 
-  // Voice recording state
   const [recordingVoice, setRecordingVoice] = useState(false);
-  const [recordingElapsedSec, setRecordingElapsedSec] = useState(0);
+  const [recElapsedSec, setRecElapsedSec] = useState(0);
   const [liveMeterBars, setLiveMeterBars] = useState<number[]>([]);
-  const recorder = useAudioRecorder(VOICE_RECORDING_OPTIONS);
+  const recorder = useAudioRecorder(VOICE_OPTIONS);
   const recorderState = useAudioRecorderState(recorder, 120);
 
   const inputRef = useRef<TextInput>(null);
-  const selectionRef = useRef<{ start: number; end: number }>({ start: 0, end: 0 });
-  const forcedSelectionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const selRef = useRef({ start: 0, end: 0 });
+  const forcedSelTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const listRef = useRef<FlatList<ChatMessageDTO>>(null);
-  const isNearBottomRef = useRef(true);
-  const initialScrollDoneRef = useRef(false);
+  const nearBottomRef = useRef(true);
+  const initScrollRef = useRef(false);
   const suppressAutoScrollRef = useRef(false);
-  const hasMoreNewerRef = useRef(false);
-  hasMoreNewerRef.current = hasMoreNewer;
-
-  const initialJumpRef = useRef(initialJumpMessageId);
-  initialJumpRef.current = initialJumpMessageId;
-  const convUnreadRef = useRef({
-    unreadCount: conversation.unreadCount,
-    markedUnread: Boolean(conversation.markedUnread),
-  });
-  convUnreadRef.current = {
-    unreadCount: conversation.unreadCount,
-    markedUnread: Boolean(conversation.markedUnread),
-  };
-
+  const hasNewerRef = useRef(false); hasNewerRef.current = hasMoreNewer;
+  const initJumpRef = useRef(initialJumpMessageId); initJumpRef.current = initialJumpMessageId;
+  const unreadRef = useRef({ unreadCount: conversation.unreadCount, markedUnread: Boolean(conversation.markedUnread) });
+  unreadRef.current = { unreadCount: conversation.unreadCount, markedUnread: Boolean(conversation.markedUnread) };
   const appStateRef = useRef(AppState.currentState);
-  const activeConvIdRef = useRef(conversation.id);
-  activeConvIdRef.current = conversation.id;
-  const activeThreadRootIdRef = useRef<string | undefined>(threadRootPost?.id);
-  activeThreadRootIdRef.current = threadRootPost?.id;
+  const activeConvRef = useRef(conversation.id); activeConvRef.current = conversation.id;
+  const activeThreadRef = useRef<string | undefined>(threadRootPost?.id); activeThreadRef.current = threadRootPost?.id;
   const loadSeqRef = useRef(0);
-  const activeAbortRef = useRef<AbortController | null>(null);
-  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const typingExpireTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const abortRef = useRef<AbortController | null>(null);
+  const hlTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const typingTimersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   const typingEmitLastRef = useRef(0);
   const typingStopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const voiceSamplesRef = useRef<number[]>([]);
   const voiceStartMsRef = useRef(0);
-  const voiceCancelOnUnmountRef = useRef(false);
+  const voiceUnmountRef = useRef(false);
 
-  const chatMuteBanner = useMemo(
-    () => formatChatMuteBannerText(conversation.myChatMutedUntil),
-    [conversation.myChatMutedUntil],
-  );
+  const chatMuteBanner = useMemo(() => formatChatMuteBanner(conversation.myChatMutedUntil), [conversation.myChatMutedUntil]);
   const isChatMuted = Boolean(chatMuteBanner);
-  const isChannelBroadcastBlocked =
-    !threadRootPost &&
-    conversation.type === "channel" &&
-    conversation.isBroadcast &&
-    conversation.myRole !== "owner" &&
-    conversation.myRole !== "admin" &&
-    currentUserRole !== "admin";
-  const isThreadCommentsBlocked =
-    Boolean(threadRootPost) &&
-    conversation.type === "channel" &&
-    !conversation.commentsEnabled;
-  const canPost =
-    !isChatMuted &&
-    conversation.myRole !== "readonly" &&
-    !isChannelBroadcastBlocked &&
-    !isThreadCommentsBlocked;
-  const canManageMessages =
-    conversation.myRole === "owner" ||
-    conversation.myRole === "admin" ||
-    conversation.myRole === "moderator" ||
-    currentUserRole === "admin";
-  const canDirectCall =
-    !threadRootPost &&
-    (conversation.type === "dm" || conversation.type === "group") &&
-    Boolean(onStartDirectCall);
-
-  const peerUserId = conversation.peerUserId ?? conversation.peerUser?.id ?? null;
-  const peerPresence = peerUserId ? presenceMap[peerUserId] : undefined;
+  const isBroadcastBlocked = !threadRootPost && conversation.type === "channel" && conversation.isBroadcast && conversation.myRole !== "owner" && conversation.myRole !== "admin" && currentUserRole !== "admin";
+  const isThreadBlocked = Boolean(threadRootPost) && conversation.type === "channel" && !conversation.commentsEnabled;
+  const canPost = !isChatMuted && conversation.myRole !== "readonly" && !isBroadcastBlocked && !isThreadBlocked;
+  const canManage = conversation.myRole === "owner" || conversation.myRole === "admin" || conversation.myRole === "moderator" || currentUserRole === "admin";
+  const canDirectCall = !threadRootPost && (conversation.type === "dm" || conversation.type === "group") && Boolean(onStartDirectCall);
+  const peerUid = conversation.peerUserId ?? conversation.peerUser?.id ?? null;
+  const peerPresence = peerUid ? presenceMap[peerUid] : undefined;
 
   useEffect(() => {
-    setPeerLastReadAt((prev) => {
-      const incoming = conversation.peerLastReadAt ?? null;
-      if (!incoming) return prev;
-      if (!prev || Date.parse(incoming) >= Date.parse(prev)) return incoming;
-      return prev;
+    setPeerLastReadAt((p) => {
+      const inc = conversation.peerLastReadAt ?? null;
+      return !inc ? p : !p || Date.parse(inc) >= Date.parse(p) ? inc : p;
     });
   }, [conversation.id, conversation.peerLastReadAt]);
 
   useEffect(() => {
-    const sub = AppState.addEventListener("change", (nextState) => {
-      appStateRef.current = nextState;
-      if (
-        nextState === "active" &&
-        isNearBottomRef.current &&
-        !hasMoreNewerRef.current &&
-        unreadBelowCount > 0
-      ) {
-        setUnreadBelowCount(0);
-        void mobileApi.markConversationRead(serverUrl, token, activeConvIdRef.current).catch(() => {});
+    const sub = AppState.addEventListener("change", (next) => {
+      appStateRef.current = next;
+      if (next === "active" && nearBottomRef.current && !hasNewerRef.current && unreadBelow > 0) {
+        setUnreadBelow(0);
+        void mobileApi.markConversationRead(serverUrl, token, activeConvRef.current).catch(() => {});
       }
     });
     return () => sub.remove();
-  }, [serverUrl, token, unreadBelowCount]);
+  }, [serverUrl, token, unreadBelow]);
 
-  // Cancel any in-flight recording cleanly if component unmounts or conversation changes
-  const cleanupActiveRecording = useCallback(async () => {
-    voiceCancelOnUnmountRef.current = false;
-    setRecordingVoice(false);
-    setRecordingElapsedSec(0);
-    setLiveMeterBars([]);
-    voiceSamplesRef.current = [];
-    try {
-      if (recorder.isRecording) {
-        await recorder.stop();
-      }
-      const uri = recorder.uri;
-      if (uri) {
-        const f = new File(uri);
-        if (f.exists) f.delete();
-      }
-    } catch {
-      // ignore
-    }
-    try {
-      await setAudioModeAsync({
-        allowsRecording: false,
-        playsInSilentMode: true,
-        shouldRouteThroughEarpiece: false,
-      });
-    } catch {
-      // ignore
-    }
+  const cleanupRecording = useCallback(async () => {
+    voiceUnmountRef.current = false; setRecordingVoice(false); setRecElapsedSec(0); setLiveMeterBars([]); voiceSamplesRef.current = [];
+    try { if (recorder.isRecording) await recorder.stop(); if (recorder.uri) { const f = new File(recorder.uri); if (f.exists) f.delete(); } } catch { /* ignore */ }
+    try { await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true, shouldRouteThroughEarpiece: false }); } catch { /* ignore */ }
   }, [recorder]);
 
-  // Reset per-conversation UI state and cancel in-flight async loads when conversation.id or thread changes
   useEffect(() => {
-    activeConvIdRef.current = conversation.id;
-    activeThreadRootIdRef.current = threadRootPost?.id;
-    loadSeqRef.current += 1;
-    activeAbortRef.current?.abort();
-    activeAbortRef.current = null;
-
-    for (const timer of typingExpireTimersRef.current.values()) {
-      clearTimeout(timer);
-    }
-    typingExpireTimersRef.current.clear();
-
-    if (typingStopTimerRef.current) {
-      clearTimeout(typingStopTimerRef.current);
-      typingStopTimerRef.current = null;
-    }
+    activeConvRef.current = conversation.id; activeThreadRef.current = threadRootPost?.id;
+    loadSeqRef.current += 1; abortRef.current?.abort(); abortRef.current = null;
+    typingTimersRef.current.forEach(clearTimeout); typingTimersRef.current.clear();
+    if (typingStopTimerRef.current) { clearTimeout(typingStopTimerRef.current); typingStopTimerRef.current = null; }
     typingEmitLastRef.current = 0;
+    if (hlTimerRef.current) { clearTimeout(hlTimerRef.current); hlTimerRef.current = null; }
+    if (forcedSelTimer.current) { clearTimeout(forcedSelTimer.current); forcedSelTimer.current = null; }
+    if (voiceUnmountRef.current) void cleanupRecording();
+    setMessages([]); setLiveRootPost(threadRootPost ?? null); setServerPinned([]); setHasMoreOlder(false); setOlderCursor(null);
+    setHasMoreNewer(false); setNewerCursor(null); setReplyTo(null); setEditingMessage(null); setMenuMessage(null);
+    setEmojiPickerMsg(null); setPinnedOpen(false); setForwardMsg(null); setPollOpen(false); setAttachOpen(false);
+    setChatInfoOpen(false); setDiscussionPost(null); setMultiSelect(false); setSelectedIds([]); setCleanOpen(false);
+    setFormattingOpen(false); setHasTextSelection(false); setForcedSelection(undefined); selRef.current = { start: 0, end: 0 };
+    setLightbox(null); setSearchOpen(false); setSearchQuery(""); setSearchResults([]); setTypingUsers({});
+    setPeerLastReadAt(conversation.peerLastReadAt ?? null); setUnreadBelow(0); setShowScrollBottom(false);
+    setHighlightedId(null); setError(null); setText(getChatDraft(draftKey));
+    initScrollRef.current = false; nearBottomRef.current = true; suppressAutoScrollRef.current = false;
+  }, [conversation.id, draftKey, threadRootPost, cleanupRecording]);
 
-    if (highlightTimerRef.current) {
-      clearTimeout(highlightTimerRef.current);
-      highlightTimerRef.current = null;
-    }
+  useEffect(() => () => {
+    abortRef.current?.abort();
+    if (hlTimerRef.current) clearTimeout(hlTimerRef.current);
+    if (typingStopTimerRef.current) clearTimeout(typingStopTimerRef.current);
+    if (forcedSelTimer.current) clearTimeout(forcedSelTimer.current);
+    typingTimersRef.current.forEach(clearTimeout); typingTimersRef.current.clear();
+    flushChatDrafts();
+    if (voiceUnmountRef.current) void cleanupRecording();
+  }, [cleanupRecording]);
 
-    if (forcedSelectionTimerRef.current) {
-      clearTimeout(forcedSelectionTimerRef.current);
-      forcedSelectionTimerRef.current = null;
-    }
-
-    if (voiceCancelOnUnmountRef.current) {
-      void cleanupActiveRecording();
-    }
-
-    setMessages([]);
-    setLiveRootPost(threadRootPost ?? null);
-    setServerPinnedMessages([]);
-    setHasMoreOlder(false);
-    setOlderCursor(null);
-    setHasMoreNewer(false);
-    setNewerCursor(null);
-    setReplyTo(null);
-    setEditingMessage(null);
-    setMenuMessage(null);
-    setEmojiPickerMessage(null);
-    setPinnedModalOpen(false);
-    setForwardMessage(null);
-    setPollCreatorOpen(false);
-    setAttachMenuOpen(false);
-    setChatInfoOpen(false);
-    setActiveDiscussionPost(null);
-    setMultiSelectMode(false);
-    setSelectedMessageIds([]);
-    setCleanModalOpen(false);
-    setFormattingModalOpen(false);
-    setHasTextSelection(false);
-    setForcedSelection(undefined);
-    selectionRef.current = { start: 0, end: 0 };
-    setLightboxState(null);
-    setSearchOpen(false);
-    setSearchQuery("");
-    setSearchResults([]);
-    setTypingUsers({});
-    setPeerLastReadAt(conversation.peerLastReadAt ?? null);
-    setUnreadBelowCount(0);
-    setShowScrollBottom(false);
-    setHighlightedId(null);
-    setError(null);
-    setText(getChatDraft(draftKey));
-
-    initialScrollDoneRef.current = false;
-    isNearBottomRef.current = true;
-    suppressAutoScrollRef.current = false;
-  }, [conversation.id, draftKey, threadRootPost, cleanupActiveRecording]);
-
-  useEffect(() => {
-    return () => {
-      activeAbortRef.current?.abort();
-      if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
-      if (typingStopTimerRef.current) clearTimeout(typingStopTimerRef.current);
-      if (forcedSelectionTimerRef.current) clearTimeout(forcedSelectionTimerRef.current);
-      for (const timer of typingExpireTimersRef.current.values()) clearTimeout(timer);
-      typingExpireTimersRef.current.clear();
-      flushChatDrafts();
-      if (voiceCancelOnUnmountRef.current) {
-        void cleanupActiveRecording();
-      }
-    };
-  }, [cleanupActiveRecording]);
-
-  // Persist draft unless editing an existing message
   const draftKeyRef = useRef(draftKey);
   useEffect(() => {
-    if (draftKeyRef.current !== draftKey) {
-      draftKeyRef.current = draftKey;
-      return;
-    }
-    if (!editingMessage) {
-      setChatDraft(draftKey, text);
-    }
+    if (draftKeyRef.current !== draftKey) { draftKeyRef.current = draftKey; return; }
+    if (!editingMessage) setChatDraft(draftKey, text);
   }, [draftKey, text, editingMessage]);
 
-  // Update voice recording timer & metering waveform
   useEffect(() => {
     if (!recordingVoice) return;
-    const elapsedMs = Math.max(recorderState.durationMillis || 0, Date.now() - voiceStartMsRef.current);
-    setRecordingElapsedSec(Math.floor(elapsedMs / 1000));
+    setRecElapsedSec(Math.floor(Math.max(recorderState.durationMillis || 0, Date.now() - voiceStartMsRef.current) / 1000));
     const db = typeof recorderState.metering === "number" ? recorderState.metering : -42;
     const norm = Math.max(10, Math.min(100, Math.round(((db + 55) / 55) * 100)));
     voiceSamplesRef.current.push(norm);
-    setLiveMeterBars((prev) => [...prev.slice(-21), norm]);
+    setLiveMeterBars((p) => [...p.slice(-21), norm]);
   }, [recordingVoice, recorderState.durationMillis, recorderState.metering]);
 
-  const triggerHighlight = useCallback((messageId: string) => {
-    setHighlightedId(messageId);
-    if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
-    highlightTimerRef.current = setTimeout(() => {
-      setHighlightedId((cur) => (cur === messageId ? null : cur));
-    }, 2200);
+  const triggerHighlight = useCallback((id: string) => {
+    setHighlightedId(id);
+    if (hlTimerRef.current) clearTimeout(hlTimerRef.current);
+    hlTimerRef.current = setTimeout(() => setHighlightedId((c) => (c === id ? null : c)), 2200);
   }, []);
 
-  const refreshPinnedFromServer = useCallback(
-    async (convId: string, signal?: AbortSignal) => {
-      if (activeThreadRootIdRef.current) return;
-      try {
-        const res = await mobileApi.listMessages(serverUrl, token, convId, {
-          pinnedOnly: true,
-          limit: 100,
-          signal,
-        });
-        if (signal?.aborted || activeConvIdRef.current !== convId) return;
-        setServerPinnedMessages(res.messages);
-      } catch {
-        // non-fatal
-      }
-    },
-    [serverUrl, token],
-  );
+  const refreshPinned = useCallback(async (convId: string, signal?: AbortSignal) => {
+    if (activeThreadRef.current) return;
+    try {
+      const res = await mobileApi.listMessages(serverUrl, token, convId, { pinnedOnly: true, limit: 100, signal });
+      if (!signal?.aborted && activeConvRef.current === convId) setServerPinned(res.messages);
+    } catch { /* non-fatal */ }
+  }, [serverUrl, token]);
 
   const loadMessages = useCallback(async () => {
-    const convId = conversation.id;
-    const threadId = threadRootPost?.id;
-    const seq = ++loadSeqRef.current;
-    activeAbortRef.current?.abort();
-    const controller = new AbortController();
-    activeAbortRef.current = controller;
-
-    setLoading(true);
-    setError(null);
+    const convId = conversation.id, threadId = threadRootPost?.id, seq = ++loadSeqRef.current;
+    abortRef.current?.abort(); const ctrl = new AbortController(); abortRef.current = ctrl;
+    setLoading(true); setError(null);
     try {
       const [res] = await Promise.all([
-        mobileApi.listMessages(serverUrl, token, convId, {
-          limit: 100,
-          threadRootId: threadId,
-          signal: controller.signal,
-        }),
-        threadId ? Promise.resolve() : refreshPinnedFromServer(convId, controller.signal),
+        mobileApi.listMessages(serverUrl, token, convId, { limit: 100, threadRootId: threadId, signal: ctrl.signal }),
+        threadId ? Promise.resolve() : refreshPinned(convId, ctrl.signal),
       ]);
-      if (
-        controller.signal.aborted ||
-        loadSeqRef.current !== seq ||
-        activeConvIdRef.current !== convId ||
-        activeThreadRootIdRef.current !== threadId
-      ) {
-        return;
-      }
+      if (ctrl.signal.aborted || loadSeqRef.current !== seq || activeConvRef.current !== convId || activeThreadRef.current !== threadId) return;
       setMessages(res.messages);
-      if (threadId && res.rootMessage) {
-        setLiveRootPost(res.rootMessage);
-      }
-      setHasMoreOlder(Boolean(res.hasMore));
-      setOlderCursor(res.nextCursor ?? null);
-      setHasMoreNewer(false);
-      setNewerCursor(null);
-      setUnreadBelowCount(0);
-
+      if (threadId && res.rootMessage) setLiveRootPost(res.rootMessage);
+      setHasMoreOlder(Boolean(res.hasMore)); setOlderCursor(res.nextCursor ?? null);
+      setHasMoreNewer(false); setNewerCursor(null); setUnreadBelow(0);
       const latest = res.messages[res.messages.length - 1];
-      const hasUnreadToAck =
-        convUnreadRef.current.unreadCount > 0 ||
-        convUnreadRef.current.markedUnread ||
-        Boolean(latest && latest.senderId !== currentUserId);
-      if (!threadId && !initialJumpRef.current && appStateRef.current === "active" && hasUnreadToAck) {
+      if (!threadId && !initJumpRef.current && appStateRef.current === "active" && (unreadRef.current.unreadCount > 0 || unreadRef.current.markedUnread || Boolean(latest && latest.senderId !== currentUserId))) {
         void mobileApi.markConversationRead(serverUrl, token, convId).catch(() => {});
       }
-    } catch (err) {
-      if (
-        controller.signal.aborted ||
-        loadSeqRef.current !== seq ||
-        activeConvIdRef.current !== convId
-      ) {
-        return;
+    } catch (e) {
+      if (!ctrl.signal.aborted && loadSeqRef.current === seq && activeConvRef.current === convId) {
+        setError(e instanceof Error ? e.message : "Не удалось загрузить сообщения");
       }
-      setError(err instanceof Error ? err.message : "Не удалось загрузить сообщения");
     } finally {
-      if (
-        !controller.signal.aborted &&
-        loadSeqRef.current === seq &&
-        activeConvIdRef.current === convId
-      ) {
-        setLoading(false);
-      }
+      if (!ctrl.signal.aborted && loadSeqRef.current === seq && activeConvRef.current === convId) setLoading(false);
     }
-  }, [serverUrl, token, conversation.id, threadRootPost?.id, currentUserId, refreshPinnedFromServer]);
+  }, [serverUrl, token, conversation.id, threadRootPost?.id, currentUserId, refreshPinned]);
 
-  useEffect(() => {
-    void loadMessages();
-  }, [loadMessages]);
+  useEffect(() => { void loadMessages(); }, [loadMessages]);
 
-  const scrollToMessageIndex = useCallback((index: number, listLength: number) => {
-    if (index < 0 || index >= listLength) return;
+  const scrollToIndex = useCallback((idx: number, len: number) => {
+    if (idx < 0 || idx >= len) return;
     suppressAutoScrollRef.current = true;
     setTimeout(() => {
-      try {
-        listRef.current?.scrollToIndex({
-          index,
-          animated: true,
-          viewPosition: 0.4,
-        });
-      } catch {
-        // handled by onScrollToIndexFailed
-      }
-      setTimeout(() => {
-        suppressAutoScrollRef.current = false;
-      }, 450);
+      try { listRef.current?.scrollToIndex({ index: idx, animated: true, viewPosition: 0.4 }); } catch { /* handled */ }
+      setTimeout(() => { suppressAutoScrollRef.current = false; }, 450);
     }, 80);
   }, []);
 
-  const jumpToMessage = useCallback(
-    async (targetMessageId: string) => {
-      const convId = conversation.id;
-      const existingIdx = messages.findIndex((m) => m.id === targetMessageId);
-      if (existingIdx !== -1) {
-        scrollToMessageIndex(existingIdx, messages.length);
-        triggerHighlight(targetMessageId);
-        return;
-      }
+  const jumpToMessage = useCallback(async (targetId: string) => {
+    const convId = conversation.id, idx = messages.findIndex((m) => m.id === targetId);
+    if (idx !== -1) { scrollToIndex(idx, messages.length); triggerHighlight(targetId); return; }
+    const seq = ++loadSeqRef.current; abortRef.current?.abort(); const ctrl = new AbortController(); abortRef.current = ctrl;
+    try {
+      const res = await mobileApi.listMessagesAround(serverUrl, token, convId, targetId, { signal: ctrl.signal });
+      if (ctrl.signal.aborted || loadSeqRef.current !== seq || activeConvRef.current !== convId) return;
+      suppressAutoScrollRef.current = true; initScrollRef.current = true; nearBottomRef.current = !res.hasMoreNewer;
+      setMessages(res.messages); setHasMoreOlder(res.hasMoreOlder); setOlderCursor(res.olderCursor);
+      setHasMoreNewer(res.hasMoreNewer); setNewerCursor(res.newerCursor);
+      const tIdx = res.messages.findIndex((m) => m.id === res.anchorMessageId);
+      if (tIdx !== -1) { scrollToIndex(tIdx, res.messages.length); triggerHighlight(res.anchorMessageId); }
+    } catch (e) {
+      if (!ctrl.signal.aborted && activeConvRef.current === convId) setError(e instanceof Error ? e.message : "Сообщение не найдено в истории");
+    }
+  }, [conversation.id, messages, scrollToIndex, serverUrl, token, triggerHighlight]);
 
-      const seq = ++loadSeqRef.current;
-      activeAbortRef.current?.abort();
-      const controller = new AbortController();
-      activeAbortRef.current = controller;
-
-      try {
-        const res = await mobileApi.listMessagesAround(
-          serverUrl,
-          token,
-          convId,
-          targetMessageId,
-          { signal: controller.signal },
-        );
-        if (
-          controller.signal.aborted ||
-          loadSeqRef.current !== seq ||
-          activeConvIdRef.current !== convId
-        ) {
-          return;
-        }
-        suppressAutoScrollRef.current = true;
-        initialScrollDoneRef.current = true;
-        isNearBottomRef.current = !res.hasMoreNewer;
-        setMessages(res.messages);
-        setHasMoreOlder(res.hasMoreOlder);
-        setOlderCursor(res.olderCursor);
-        setHasMoreNewer(res.hasMoreNewer);
-        setNewerCursor(res.newerCursor);
-
-        const targetIdx = res.messages.findIndex((m) => m.id === res.anchorMessageId);
-        if (targetIdx !== -1) {
-          scrollToMessageIndex(targetIdx, res.messages.length);
-          triggerHighlight(res.anchorMessageId);
-        }
-      } catch (err) {
-        if (!controller.signal.aborted && activeConvIdRef.current === convId) {
-          setError(err instanceof Error ? err.message : "Сообщение не найдено в истории");
-        }
-      }
-    },
-    [conversation.id, messages, scrollToMessageIndex, serverUrl, token, triggerHighlight],
-  );
-
-  // Handle jump-to-message from global search once initial messages finish loading
   useEffect(() => {
     if (!initialJumpMessageId || loading) return;
-    const targetId = initialJumpMessageId;
     onJumpHandled?.();
-    void jumpToMessage(targetId);
+    void jumpToMessage(initialJumpMessageId);
   }, [initialJumpMessageId, loading, jumpToMessage, onJumpHandled]);
 
-  const handleLoadOlder = useCallback(async () => {
-    const convId = conversation.id;
-    const threadId = threadRootPost?.id;
+  const loadOlder = useCallback(async () => {
+    const convId = conversation.id, threadId = threadRootPost?.id;
     if (!hasMoreOlder || !olderCursor || loadingOlder) return;
-    setLoadingOlder(true);
-    suppressAutoScrollRef.current = true;
+    setLoadingOlder(true); suppressAutoScrollRef.current = true;
     try {
-      const res = await mobileApi.listMessages(serverUrl, token, convId, {
-        before: olderCursor,
-        limit: 100,
-        threadRootId: threadId,
-      });
-      if (activeConvIdRef.current !== convId || activeThreadRootIdRef.current !== threadId) return;
-      setHasMoreOlder(Boolean(res.hasMore));
-      setOlderCursor(res.nextCursor ?? null);
-      if (res.messages.length > 0) {
-        setMessages((prev) => {
-          const existing = new Set(prev.map((m) => m.id));
-          const older = res.messages.filter((m) => !existing.has(m.id));
-          return [...older, ...prev];
-        });
-      }
-    } catch {
-      // non-fatal
-    } finally {
-      if (activeConvIdRef.current === convId) {
-        setLoadingOlder(false);
-        setTimeout(() => {
-          suppressAutoScrollRef.current = false;
-        }, 250);
-      }
+      const res = await mobileApi.listMessages(serverUrl, token, convId, { before: olderCursor, limit: 100, threadRootId: threadId });
+      if (activeConvRef.current !== convId || activeThreadRef.current !== threadId) return;
+      setHasMoreOlder(Boolean(res.hasMore)); setOlderCursor(res.nextCursor ?? null);
+      if (res.messages.length) setMessages((p) => { const ex = new Set(p.map((m) => m.id)); return [...res.messages.filter((m) => !ex.has(m.id)), ...p]; });
+    } catch { /* non-fatal */ } finally {
+      if (activeConvRef.current === convId) { setLoadingOlder(false); setTimeout(() => { suppressAutoScrollRef.current = false; }, 250); }
     }
   }, [conversation.id, threadRootPost?.id, hasMoreOlder, loadingOlder, olderCursor, serverUrl, token]);
 
-  const handleLoadNewer = useCallback(async () => {
-    const convId = conversation.id;
-    const threadId = threadRootPost?.id;
+  const loadNewer = useCallback(async () => {
+    const convId = conversation.id, threadId = threadRootPost?.id;
     if (!hasMoreNewer || !newerCursor || loadingNewer) return;
-    setLoadingNewer(true);
-    suppressAutoScrollRef.current = true;
+    setLoadingNewer(true); suppressAutoScrollRef.current = true;
     try {
-      const res = await mobileApi.listMessages(serverUrl, token, convId, {
-        after: newerCursor,
-        limit: 100,
-        threadRootId: threadId,
-      });
-      if (activeConvIdRef.current !== convId || activeThreadRootIdRef.current !== threadId) return;
-      setHasMoreNewer(Boolean(res.hasMore));
-      setNewerCursor(res.nextCursor ?? null);
-      if (res.messages.length > 0) {
-        setMessages((prev) => mergeFetchedMessages(res.messages, prev));
-      }
+      const res = await mobileApi.listMessages(serverUrl, token, convId, { after: newerCursor, limit: 100, threadRootId: threadId });
+      if (activeConvRef.current !== convId || activeThreadRef.current !== threadId) return;
+      setHasMoreNewer(Boolean(res.hasMore)); setNewerCursor(res.nextCursor ?? null);
+      if (res.messages.length) setMessages((p) => mergeFetched(res.messages, p));
       if (!threadId && !res.hasMore && appStateRef.current === "active") {
-        setUnreadBelowCount(0);
-        void mobileApi.markConversationRead(serverUrl, token, convId).catch(() => {});
+        setUnreadBelow(0); void mobileApi.markConversationRead(serverUrl, token, convId).catch(() => {});
       }
-    } catch {
-      // non-fatal
-    } finally {
-      if (activeConvIdRef.current === convId) {
-        setLoadingNewer(false);
-        setTimeout(() => {
-          suppressAutoScrollRef.current = false;
-        }, 250);
-      }
+    } catch { /* non-fatal */ } finally {
+      if (activeConvRef.current === convId) { setLoadingNewer(false); setTimeout(() => { suppressAutoScrollRef.current = false; }, 250); }
     }
   }, [conversation.id, threadRootPost?.id, hasMoreNewer, loadingNewer, newerCursor, serverUrl, token]);
 
-  const handleJumpToLatest = useCallback(async () => {
-    const convId = conversation.id;
-    const threadId = threadRootPost?.id;
-    setUnreadBelowCount(0);
-    setShowScrollBottom(false);
+  const jumpToLatest = useCallback(async () => {
+    const convId = conversation.id, threadId = threadRootPost?.id;
+    setUnreadBelow(0); setShowScrollBottom(false);
     if (!hasMoreNewer) {
-      isNearBottomRef.current = true;
-      listRef.current?.scrollToEnd({ animated: true });
-      if (!threadId && appStateRef.current === "active") {
-        void mobileApi.markConversationRead(serverUrl, token, convId).catch(() => {});
-      }
+      nearBottomRef.current = true; listRef.current?.scrollToEnd({ animated: true });
+      if (!threadId && appStateRef.current === "active") void mobileApi.markConversationRead(serverUrl, token, convId).catch(() => {});
       return;
     }
     try {
-      const res = await mobileApi.listMessages(serverUrl, token, convId, {
-        limit: 100,
-        threadRootId: threadId,
-      });
-      if (activeConvIdRef.current !== convId || activeThreadRootIdRef.current !== threadId) return;
-      setMessages(res.messages);
-      setHasMoreOlder(Boolean(res.hasMore));
-      setOlderCursor(res.nextCursor ?? null);
-      setHasMoreNewer(false);
-      setNewerCursor(null);
-      isNearBottomRef.current = true;
+      const res = await mobileApi.listMessages(serverUrl, token, convId, { limit: 100, threadRootId: threadId });
+      if (activeConvRef.current !== convId || activeThreadRef.current !== threadId) return;
+      setMessages(res.messages); setHasMoreOlder(Boolean(res.hasMore)); setOlderCursor(res.nextCursor ?? null);
+      setHasMoreNewer(false); setNewerCursor(null); nearBottomRef.current = true;
       setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 80);
-      if (!threadId && appStateRef.current === "active") {
-        void mobileApi.markConversationRead(serverUrl, token, convId).catch(() => {});
-      }
-    } catch {
-      // ignore
-    }
+      if (!threadId && appStateRef.current === "active") void mobileApi.markConversationRead(serverUrl, token, convId).catch(() => {});
+    } catch { /* ignore */ }
   }, [conversation.id, threadRootPost?.id, hasMoreNewer, serverUrl, token]);
 
-  // Socket subscriptions for current conversation
   useEffect(() => {
     if (!socket) return;
-    const convId = conversation.id;
-    const threadId = threadRootPost?.id;
+    const convId = conversation.id, threadId = threadRootPost?.id;
     const leaveRoom = joinMobileConversationRoom(socket, convId);
-
-    const onConnect = () => {
-      if (hasMoreNewerRef.current) return;
-      void mobileApi
-        .listMessages(serverUrl, token, convId, { limit: 100, threadRootId: threadId })
-        .then((res) => {
-          if (activeConvIdRef.current !== convId || activeThreadRootIdRef.current !== threadId) return;
-          setMessages((prev) => mergeFetchedMessages(res.messages, prev));
-        })
-        .catch(() => {});
+    const applyBulkDeleted = (ids: Set<string>, deletedAt: string) => {
+      if (threadId && ids.has(threadId)) setLiveRootPost((p) => (p ? applyDeletedPatch(p, deletedAt) : p));
+      setMessages((p) => p.map((m) => (ids.has(m.id) ? applyDeletedPatch(m, deletedAt) : m)));
+      setServerPinned((p) => p.filter((m) => !ids.has(m.id)));
+      setSelectedIds((p) => p.filter((id) => !ids.has(id)));
+      setReplyTo((p) => (p && ids.has(p.id) ? null : p));
+      setEditingMessage((p) => (p && ids.has(p.id) ? null : p));
     };
 
-    const onNew = (msg: ChatMessageDTO) => {
-      if (msg.conversationId !== convId) return;
-      if (threadId) {
-        if (msg.threadRootId !== threadId) return;
-      } else if (msg.threadRootId != null) {
-        return;
-      }
-
-      if (msg.senderId) {
-        const timer = typingExpireTimersRef.current.get(msg.senderId);
-        if (timer) {
-          clearTimeout(timer);
-          typingExpireTimersRef.current.delete(msg.senderId);
+    const handlers: Array<[string, (...args: any[]) => void]> = [
+      ["connect", () => {
+        if (hasNewerRef.current) return;
+        void mobileApi.listMessages(serverUrl, token, convId, { limit: 100, threadRootId: threadId }).then((res) => {
+          if (activeConvRef.current === convId && activeThreadRef.current === threadId) setMessages((p) => mergeFetched(res.messages, p));
+        }).catch(() => {});
+      }],
+      ["message:new", (msg: ChatMessageDTO) => {
+        if (msg.conversationId !== convId || (threadId ? msg.threadRootId !== threadId : msg.threadRootId != null)) return;
+        if (msg.senderId) {
+          const t = typingTimersRef.current.get(msg.senderId); if (t) { clearTimeout(t); typingTimersRef.current.delete(msg.senderId); }
+          setTypingUsers((p) => { if (!(msg.senderId! in p)) return p; const n = { ...p }; delete n[msg.senderId!]; return n; });
         }
-        setTypingUsers((prev) => {
-          if (!(msg.senderId! in prev)) return prev;
-          const next = { ...prev };
-          delete next[msg.senderId!];
-          return next;
-        });
-      }
-
-      if (hasMoreNewerRef.current) {
-        if (msg.senderId !== currentUserId) {
-          setUnreadBelowCount((c) => c + 1);
+        if (hasNewerRef.current) { if (msg.senderId !== currentUserId) setUnreadBelow((c) => c + 1); return; }
+        setMessages((p) => (p.some((m) => m.id === msg.id) ? p : [...p, msg]));
+        if (nearBottomRef.current) setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 60);
+        else if (msg.senderId !== currentUserId) setUnreadBelow((c) => c + 1);
+        if (!threadId && msg.senderId !== currentUserId && nearBottomRef.current && appStateRef.current === "active") {
+          void mobileApi.markConversationRead(serverUrl, token, convId).catch(() => {});
         }
-        return;
-      }
-
-      setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
-      if (isNearBottomRef.current) {
-        setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 60);
-      } else if (msg.senderId !== currentUserId) {
-        setUnreadBelowCount((c) => c + 1);
-      }
-
-      const isFromOther = msg.senderId !== currentUserId;
-      if (
-        !threadId &&
-        isFromOther &&
-        isNearBottomRef.current &&
-        !hasMoreNewerRef.current &&
-        appStateRef.current === "active"
-      ) {
-        void mobileApi.markConversationRead(serverUrl, token, convId).catch(() => {});
-      }
-    };
-
-    const onUpdated = (updatedMsg: ChatMessageDTO) => {
-      if (updatedMsg.conversationId !== convId) return;
-      if (threadId && updatedMsg.id === threadId) {
-        setLiveRootPost((prev) => (prev ? { ...prev, ...updatedMsg } : updatedMsg));
-      }
-      setMessages((prev) =>
-        prev.map((m) => {
-          if (m.id !== updatedMsg.id) return m;
-          const normalizedReactions = (updatedMsg.reactions ?? m.reactions ?? []).map((r) => ({
-            ...r,
-            reactedByMe: Array.isArray(r.userIds)
-              ? r.userIds.includes(currentUserId)
-              : r.reactedByMe,
-          }));
-          return {
-            ...updatedMsg,
-            personalPinnedAt: m.personalPinnedAt ?? updatedMsg.personalPinnedAt ?? null,
-            poll:
-              updatedMsg.poll && m.poll
-                ? normalizePollForUser(updatedMsg.poll, currentUserId, m.poll)
-                : updatedMsg.poll,
-            reactions: normalizedReactions,
-          };
-        }),
-      );
-      setServerPinnedMessages((prev) =>
-        prev.map((m) =>
-          m.id === updatedMsg.id
-            ? { ...m, ...updatedMsg, personalPinnedAt: m.personalPinnedAt }
-            : m,
-        ),
-      );
-    };
-
-    const onDeleted = (payload: {
-      conversationId: string;
-      messageId: string;
-      deletedAt: string;
-      threadRootId?: string | null;
-    }) => {
-      if (payload.conversationId !== convId) return;
-      if (threadId && payload.messageId === threadId) {
-        setLiveRootPost((prev) =>
-          prev
-            ? {
-                ...prev,
-                content: "",
-                deletedAt: payload.deletedAt,
-                attachments: [],
-                linkPreviews: [],
-                poll: null,
-                pinnedAt: null,
-                personalPinnedAt: null,
-              }
-            : prev,
-        );
-      }
-      setMessages((prev) =>
-        prev.map((m) =>
-          m.id === payload.messageId
-            ? {
-                ...m,
-                content: "",
-                deletedAt: payload.deletedAt,
-                attachments: [],
-                linkPreviews: [],
-                poll: null,
-                pinnedAt: null,
-                personalPinnedAt: null,
-              }
-            : m,
-        ),
-      );
-      setServerPinnedMessages((prev) => prev.filter((m) => m.id !== payload.messageId));
-      setSelectedMessageIds((prev) => prev.filter((id) => id !== payload.messageId));
-      setReplyTo((prev) => (prev?.id === payload.messageId ? null : prev));
-      setEditingMessage((prev) => (prev?.id === payload.messageId ? null : prev));
-    };
-
-    const onBulkDeleted = (payload: {
-      conversationId: string;
-      messageIds: string[];
-      deletedAt: string;
-      threadRootId?: string | null;
-    }) => {
-      if (payload.conversationId !== convId) return;
-      if (threadId && payload.threadRootId && payload.threadRootId !== threadId) return;
-      if (!threadId && payload.threadRootId) return;
-      const deletedSet = new Set(payload.messageIds);
-      if (threadId && deletedSet.has(threadId)) {
-        setLiveRootPost((prev) =>
-          prev
-            ? {
-                ...prev,
-                content: "",
-                deletedAt: payload.deletedAt,
-                attachments: [],
-                linkPreviews: [],
-                poll: null,
-                pinnedAt: null,
-                personalPinnedAt: null,
-              }
-            : prev,
-        );
-      }
-      setMessages((prev) =>
-        prev.map((m) =>
-          deletedSet.has(m.id)
-            ? {
-                ...m,
-                content: "",
-                deletedAt: payload.deletedAt,
-                attachments: [],
-                linkPreviews: [],
-                poll: null,
-                pinnedAt: null,
-                personalPinnedAt: null,
-              }
-            : m,
-        ),
-      );
-      setServerPinnedMessages((prev) => prev.filter((m) => !deletedSet.has(m.id)));
-      setSelectedMessageIds((prev) => prev.filter((id) => !deletedSet.has(id)));
-      setReplyTo((prev) => (prev && deletedSet.has(prev.id) ? null : prev));
-      setEditingMessage((prev) => (prev && deletedSet.has(prev.id) ? null : prev));
-    };
-
-    const onThreadUpdated = (payload: {
-      conversationId: string;
-      rootMessageId: string;
-      commentCount: number;
-      lastCommentAt: string | null;
-      recentCommentAuthors: ThreadCommentAuthorDTO[];
-    }) => {
-      if (payload.conversationId !== convId) return;
-      setMessages((prev) =>
-        prev.map((m) =>
-          m.id === payload.rootMessageId
-            ? {
-                ...m,
-                commentCount: payload.commentCount,
-                lastCommentAt: payload.lastCommentAt,
-                recentCommentAuthors: payload.recentCommentAuthors,
-              }
-            : m,
-        ),
-      );
-      setActiveDiscussionPost((prev) =>
-        prev && prev.id === payload.rootMessageId
-          ? {
-              ...prev,
-              commentCount: payload.commentCount,
-              lastCommentAt: payload.lastCommentAt,
-              recentCommentAuthors: payload.recentCommentAuthors,
-            }
-          : prev,
-      );
-      if (threadId && payload.rootMessageId === threadId) {
-        setLiveRootPost((prev) =>
-          prev
-            ? {
-                ...prev,
-                commentCount: payload.commentCount,
-                lastCommentAt: payload.lastCommentAt,
-                recentCommentAuthors: payload.recentCommentAuthors,
-              }
-            : prev,
-        );
-      }
-    };
-
-    const onReaction = (payload: {
-      conversationId: string;
-      messageId: string;
-      reactions: ChatMessageDTO["reactions"];
-    }) => {
-      if (payload.conversationId !== convId) return;
-      const normalized = (payload.reactions ?? []).map((r) => ({
-        ...r,
-        reactedByMe: Array.isArray(r.userIds)
-          ? r.userIds.includes(currentUserId)
-          : r.reactedByMe,
-      }));
-      setMessages((prev) =>
-        prev.map((m) =>
-          m.id === payload.messageId ? { ...m, reactions: normalized } : m,
-        ),
-      );
-    };
-
-    const onPinned = (payload: {
-      conversationId: string;
-      messageId: string;
-      pinnedAt: string | null;
-      scope?: PinScope;
-    }) => {
-      if (payload.conversationId !== convId) return;
-      const scope = payload.scope ?? "all";
-      setMessages((prev) =>
-        prev.map((m) => {
-          if (m.id !== payload.messageId) return m;
-          return scope === "self"
-            ? { ...m, personalPinnedAt: payload.pinnedAt }
-            : { ...m, pinnedAt: payload.pinnedAt };
-        }),
-      );
-      void refreshPinnedFromServer(convId);
-    };
-
-    const onPollUpdated = (payload: { conversationId: string; poll: PollDTO }) => {
-      if (payload.conversationId !== convId) return;
-      setMessages((prev) =>
-        prev.map((m) => {
-          if (!m.poll || m.poll.id !== payload.poll.id) return m;
-          return {
-            ...m,
-            poll: normalizePollForUser(payload.poll, currentUserId, m.poll),
-          };
-        }),
-      );
-    };
-
-    const onTyping = (payload: ConversationTypingEventDTO) => {
-      if (payload.conversationId !== convId || payload.userId === currentUserId) return;
-      const prevTimer = typingExpireTimersRef.current.get(payload.userId);
-      if (prevTimer) {
-        clearTimeout(prevTimer);
-        typingExpireTimersRef.current.delete(payload.userId);
-      }
-
-      if (!payload.isTyping) {
-        setTypingUsers((prev) => {
-          if (!(payload.userId in prev)) return prev;
-          const next = { ...prev };
-          delete next[payload.userId];
-          return next;
-        });
-        return;
-      }
-
-      setTypingUsers((prev) => ({
-        ...prev,
-        [payload.userId]: payload.displayName,
-      }));
-      const timer = setTimeout(() => {
-        typingExpireTimersRef.current.delete(payload.userId);
-        setTypingUsers((prev) => {
-          if (!(payload.userId in prev)) return prev;
-          const next = { ...prev };
-          delete next[payload.userId];
-          return next;
-        });
-      }, 5000);
-      typingExpireTimersRef.current.set(payload.userId, timer);
-    };
-
-    const onRead = (payload: ConversationReadEventDTO) => {
-      if (payload.conversationId !== convId || payload.userId === currentUserId) return;
-      setPeerLastReadAt((prev) => {
-        if (!prev || Date.parse(payload.lastReadAt) >= Date.parse(prev)) {
-          return payload.lastReadAt;
+      }],
+      ["message:updated", (u: ChatMessageDTO) => {
+        if (u.conversationId !== convId) return;
+        if (threadId && u.id === threadId) setLiveRootPost((p) => (p ? { ...p, ...u } : u));
+        setMessages((p) => p.map((m) => m.id !== u.id ? m : {
+          ...u, personalPinnedAt: m.personalPinnedAt ?? u.personalPinnedAt ?? null,
+          poll: u.poll && m.poll ? normPoll(u.poll, currentUserId, m.poll) : u.poll,
+          reactions: (u.reactions ?? m.reactions ?? []).map((r) => ({ ...r, reactedByMe: Array.isArray(r.userIds) ? r.userIds.includes(currentUserId) : r.reactedByMe })),
+        }));
+        setServerPinned((p) => p.map((m) => (m.id === u.id ? { ...m, ...u, personalPinnedAt: m.personalPinnedAt } : m)));
+      }],
+      ["message:deleted", (ev: { conversationId: string; messageId: string; deletedAt: string }) => {
+        if (ev.conversationId === convId) applyBulkDeleted(new Set([ev.messageId]), ev.deletedAt);
+      }],
+      ["message:bulk_deleted", (ev: { conversationId: string; messageIds: string[]; deletedAt: string; threadRootId?: string | null }) => {
+        if (ev.conversationId === convId && (threadId || !ev.threadRootId)) applyBulkDeleted(new Set(ev.messageIds), ev.deletedAt);
+      }],
+      ["thread:updated", (ev: { conversationId: string; rootMessageId: string; commentCount: number; lastCommentAt: string | null; recentCommentAuthors: ThreadCommentAuthorDTO[] }) => {
+        if (ev.conversationId !== convId) return;
+        const patch = { commentCount: ev.commentCount, lastCommentAt: ev.lastCommentAt, recentCommentAuthors: ev.recentCommentAuthors };
+        setMessages((p) => p.map((m) => (m.id === ev.rootMessageId ? { ...m, ...patch } : m)));
+        setDiscussionPost((p) => (p && p.id === ev.rootMessageId ? { ...p, ...patch } : p));
+        if (threadId && ev.rootMessageId === threadId) setLiveRootPost((p) => (p ? { ...p, ...patch } : p));
+      }],
+      ["message:reaction", (ev: { conversationId: string; messageId: string; reactions: ChatMessageDTO["reactions"] }) => {
+        if (ev.conversationId !== convId) return;
+        const norm = (ev.reactions ?? []).map((r) => ({ ...r, reactedByMe: Array.isArray(r.userIds) ? r.userIds.includes(currentUserId) : r.reactedByMe }));
+        setMessages((p) => p.map((m) => (m.id === ev.messageId ? { ...m, reactions: norm } : m)));
+      }],
+      ["message:pinned", (ev: { conversationId: string; messageId: string; pinnedAt: string | null; scope?: PinScope }) => {
+        if (ev.conversationId !== convId) return;
+        const scope = ev.scope ?? "all";
+        setMessages((p) => p.map((m) => (m.id !== ev.messageId ? m : scope === "self" ? { ...m, personalPinnedAt: ev.pinnedAt } : { ...m, pinnedAt: ev.pinnedAt })));
+        void refreshPinned(convId);
+      }],
+      ["poll:updated", (ev: { conversationId: string; poll: PollDTO }) => {
+        if (ev.conversationId !== convId) return;
+        setMessages((p) => p.map((m) => (!m.poll || m.poll.id !== ev.poll.id ? m : { ...m, poll: normPoll(ev.poll, currentUserId, m.poll) })));
+      }],
+      ["conversation:typing", (ev: ConversationTypingEventDTO) => {
+        if (ev.conversationId !== convId || ev.userId === currentUserId) return;
+        const prev = typingTimersRef.current.get(ev.userId);
+        if (prev) { clearTimeout(prev); typingTimersRef.current.delete(ev.userId); }
+        const clear = () => setTypingUsers((p) => { if (!(ev.userId in p)) return p; const n = { ...p }; delete n[ev.userId]; return n; });
+        if (!ev.isTyping) return clear();
+        setTypingUsers((p) => ({ ...p, [ev.userId]: ev.displayName }));
+        typingTimersRef.current.set(ev.userId, setTimeout(() => { typingTimersRef.current.delete(ev.userId); clear(); }, 5000));
+      }],
+      ["conversation:read", (ev: ConversationReadEventDTO) => {
+        if (ev.conversationId === convId && ev.userId !== currentUserId) {
+          setPeerLastReadAt((p) => (!p || Date.parse(ev.lastReadAt) >= Date.parse(p) ? ev.lastReadAt : p));
         }
-        return prev;
-      });
-    };
-
-    socket.on("connect", onConnect);
-    socket.on("message:new", onNew);
-    socket.on("message:updated", onUpdated);
-    socket.on("message:deleted", onDeleted);
-    socket.on("message:bulk_deleted", onBulkDeleted);
-    socket.on("thread:updated", onThreadUpdated);
-    socket.on("message:reaction", onReaction);
-    socket.on("message:pinned", onPinned);
-    socket.on("poll:updated", onPollUpdated);
-    socket.on("conversation:typing", onTyping);
-    socket.on("conversation:read", onRead);
-
+      }],
+    ];
+    handlers.forEach(([ev, fn]) => socket.on(ev, fn));
     return () => {
-      if (socket.connected) {
-        socket.emit("typing:stop", { conversationId: convId });
-      }
+      if (socket.connected) socket.emit("typing:stop", { conversationId: convId });
       leaveRoom();
-      socket.off("connect", onConnect);
-      socket.off("message:new", onNew);
-      socket.off("message:updated", onUpdated);
-      socket.off("message:deleted", onDeleted);
-      socket.off("message:bulk_deleted", onBulkDeleted);
-      socket.off("thread:updated", onThreadUpdated);
-      socket.off("message:reaction", onReaction);
-      socket.off("message:pinned", onPinned);
-      socket.off("poll:updated", onPollUpdated);
-      socket.off("conversation:typing", onTyping);
-      socket.off("conversation:read", onRead);
+      handlers.forEach(([ev, fn]) => socket.off(ev, fn));
     };
-  }, [
-    socket,
-    conversation.id,
-    threadRootPost?.id,
-    currentUserId,
-    serverUrl,
-    token,
-    refreshPinnedFromServer,
-  ]);
+  }, [socket, conversation.id, threadRootPost?.id, currentUserId, serverUrl, token, refreshPinned]);
 
-  // Merged pinned list (includes older pinned messages returned by server)
   const pinnedMessages = useMemo(() => {
     const byId = new Map<string, ChatMessageDTO>();
-    for (const m of serverPinnedMessages) {
-      if (!m.deletedAt && (m.pinnedAt || m.personalPinnedAt)) {
-        byId.set(m.id, m);
-      }
-    }
-    for (const m of messages) {
-      if (m.deletedAt) {
-        byId.delete(m.id);
-      } else if (m.pinnedAt || m.personalPinnedAt) {
-        byId.set(m.id, m);
-      } else {
-        byId.delete(m.id);
-      }
-    }
-    return Array.from(byId.values()).sort(
-      (a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt),
-    );
-  }, [messages, serverPinnedMessages]);
+    for (const m of serverPinned) if (!m.deletedAt && (m.pinnedAt || m.personalPinnedAt)) byId.set(m.id, m);
+    for (const m of messages) if (m.deletedAt) byId.delete(m.id); else if (m.pinnedAt || m.personalPinnedAt) byId.set(m.id, m); else byId.delete(m.id);
+    return Array.from(byId.values()).sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
+  }, [messages, serverPinned]);
 
-  // Debounced in-chat search
   useEffect(() => {
-    if (!searchOpen) {
-      setSearchResults([]);
-      setSearching(false);
-      return;
-    }
-    const q = searchQuery.trim();
-    if (!q) {
-      setSearchResults([]);
-      setSearching(false);
-      return;
-    }
-    const convId = conversation.id;
-    const threadId = threadRootPost?.id;
-    const controller = new AbortController();
+    if (!searchOpen || !searchQuery.trim()) { setSearchResults([]); setSearching(false); return; }
+    const convId = conversation.id, ctrl = new AbortController();
     setSearching(true);
-    const timer = setTimeout(() => {
-      void mobileApi
-        .listMessages(serverUrl, token, convId, {
-          q,
-          limit: 50,
-          threadRootId: threadId,
-          signal: controller.signal,
-        })
-        .then((res) => {
-          if (!controller.signal.aborted && activeConvIdRef.current === convId) {
-            setSearchResults(res.messages);
-          }
-        })
-        .catch(() => {})
-        .finally(() => {
-          if (!controller.signal.aborted && activeConvIdRef.current === convId) {
-            setSearching(false);
-          }
-        });
+    const t = setTimeout(() => {
+      void mobileApi.listMessages(serverUrl, token, convId, { q: searchQuery.trim(), limit: 50, threadRootId: threadRootPost?.id, signal: ctrl.signal })
+        .then((r) => { if (!ctrl.signal.aborted && activeConvRef.current === convId) setSearchResults(r.messages); })
+        .catch(() => {}).finally(() => { if (!ctrl.signal.aborted && activeConvRef.current === convId) setSearching(false); });
     }, 280);
-
-    return () => {
-      clearTimeout(timer);
-      controller.abort();
-    };
+    return () => { clearTimeout(t); ctrl.abort(); };
   }, [searchOpen, searchQuery, conversation.id, threadRootPost?.id, serverUrl, token]);
 
-  const emitTypingChange = useCallback(
-    (nextText: string) => {
-      if (!socket || !socket.connected || !canPost || editingMessage) return;
-      const convId = conversation.id;
-      if (!nextText.trim()) {
-        if (typingStopTimerRef.current) {
-          clearTimeout(typingStopTimerRef.current);
-          typingStopTimerRef.current = null;
-        }
-        typingEmitLastRef.current = 0;
-        socket.emit("typing:stop", { conversationId: convId });
-        return;
-      }
-
-      const now = Date.now();
-      if (now - typingEmitLastRef.current >= 1400) {
-        typingEmitLastRef.current = now;
-        socket.emit("typing:start", { conversationId: convId });
-      }
-      if (typingStopTimerRef.current) clearTimeout(typingStopTimerRef.current);
-      typingStopTimerRef.current = setTimeout(() => {
-        typingStopTimerRef.current = null;
-        typingEmitLastRef.current = 0;
-        if (socket.connected) {
-          socket.emit("typing:stop", { conversationId: convId });
-        }
-      }, 2500);
-    },
-    [socket, canPost, editingMessage, conversation.id],
-  );
-
-  const handleChangeComposerText = (next: string) => {
-    setText(next);
-    if (next.length === 0) {
-      selectionRef.current = { start: 0, end: 0 };
-      setHasTextSelection(false);
+  const emitTyping = useCallback((next: string) => {
+    if (!socket?.connected || !canPost || editingMessage) return;
+    const convId = conversation.id;
+    if (!next.trim()) {
+      if (typingStopTimerRef.current) { clearTimeout(typingStopTimerRef.current); typingStopTimerRef.current = null; }
+      typingEmitLastRef.current = 0; socket.emit("typing:stop", { conversationId: convId }); return;
     }
-    emitTypingChange(next);
-  };
+    if (Date.now() - typingEmitLastRef.current >= 1400) { typingEmitLastRef.current = Date.now(); socket.emit("typing:start", { conversationId: convId }); }
+    if (typingStopTimerRef.current) clearTimeout(typingStopTimerRef.current);
+    typingStopTimerRef.current = setTimeout(() => { typingStopTimerRef.current = null; typingEmitLastRef.current = 0; if (socket.connected) socket.emit("typing:stop", { conversationId: convId }); }, 2500);
+  }, [socket, canPost, editingMessage, conversation.id]);
 
-  const applyFormatResult = useCallback(
-    (res: TextFormatResult | null) => {
-      if (!res) return;
-      setText(res.text);
-      emitTypingChange(res.text);
-      const nextSel = { start: res.selectionStart, end: res.selectionEnd };
-      selectionRef.current = nextSel;
-      setHasTextSelection(nextSel.end > nextSel.start);
-      setForcedSelection(nextSel);
-      if (forcedSelectionTimerRef.current) {
-        clearTimeout(forcedSelectionTimerRef.current);
-      }
-      forcedSelectionTimerRef.current = setTimeout(() => {
-        forcedSelectionTimerRef.current = null;
-        setForcedSelection(undefined);
-      }, 60);
-    },
-    [emitTypingChange],
-  );
-
-  const handleApplyFormatAction = useCallback(
-    (action: Exclude<TextFormatAction, "link" | "date">) => {
-      const { start, end } = selectionRef.current;
-      switch (action) {
-        case "bold":
-          applyFormatResult(toggleInlineFormat(text, start, end, "**"));
-          break;
-        case "italic":
-          applyFormatResult(toggleInlineFormat(text, start, end, "*"));
-          break;
-        case "underline":
-          applyFormatResult(toggleInlineFormat(text, start, end, "__"));
-          break;
-        case "strikethrough":
-          applyFormatResult(toggleInlineFormat(text, start, end, "~~"));
-          break;
-        case "spoiler":
-          applyFormatResult(toggleInlineFormat(text, start, end, "||"));
-          break;
-        case "monospace":
-          applyFormatResult(toggleInlineFormat(text, start, end, "`"));
-          break;
-        case "quote":
-          applyFormatResult(toggleBlockquoteFormat(text, start, end));
-          break;
-        case "clear":
-          applyFormatResult(clearTextFormatting(text, start, end));
-          break;
-        case "uppercase":
-          applyFormatResult(transformTextCase(text, start, end, "upper"));
-          break;
-        case "lowercase":
-          applyFormatResult(transformTextCase(text, start, end, "lower"));
-          break;
-        case "capitalize":
-          applyFormatResult(transformTextCase(text, start, end, "capitalize"));
-          break;
-      }
-    },
-    [applyFormatResult, text],
-  );
-
-  const handleInsertLinkFormat = useCallback(
-    (url: string, label?: string) => {
-      const { start, end } = selectionRef.current;
-      applyFormatResult(applyLinkFormat(text, start, end, url, label));
-    },
-    [applyFormatResult, text],
-  );
-
-  const handleInsertDateFormat = useCallback(
-    (iso: string, label?: string) => {
-      const { start, end } = selectionRef.current;
-      applyFormatResult(applyDateFormat(text, start, end, iso, label));
-    },
-    [applyFormatResult, text],
-  );
-
-  const stopTypingImmediately = useCallback(() => {
-    if (typingStopTimerRef.current) {
-      clearTimeout(typingStopTimerRef.current);
-      typingStopTimerRef.current = null;
-    }
+  const stopTypingNow = useCallback(() => {
+    if (typingStopTimerRef.current) { clearTimeout(typingStopTimerRef.current); typingStopTimerRef.current = null; }
     typingEmitLastRef.current = 0;
-    if (socket?.connected) {
-      socket.emit("typing:stop", { conversationId: conversation.id });
-    }
+    if (socket?.connected) socket.emit("typing:stop", { conversationId: conversation.id });
   }, [socket, conversation.id]);
+
+  const applyFmt = useCallback((res: TextFormatResult | null) => {
+    if (!res) return;
+    setText(res.text); emitTyping(res.text);
+    const nextSel = { start: res.selectionStart, end: res.selectionEnd };
+    selRef.current = nextSel; setHasTextSelection(nextSel.end > nextSel.start); setForcedSelection(nextSel);
+    if (forcedSelTimer.current) clearTimeout(forcedSelTimer.current);
+    forcedSelTimer.current = setTimeout(() => { forcedSelTimer.current = null; setForcedSelection(undefined); }, 60);
+  }, [emitTyping]);
+
+  const handleFormatAction = useCallback((action: Exclude<TextFormatAction, "link" | "date">) => {
+    const { start, end } = selRef.current;
+    const inlineMap: Record<string, InlineFormatDelimiter> = { bold: "**", italic: "*", underline: "__", strikethrough: "~~", spoiler: "||", monospace: "`" };
+    if (inlineMap[action]) return applyFmt(toggleInlineFormat(text, start, end, inlineMap[action]!));
+    if (action === "quote") return applyFmt(toggleBlockquoteFormat(text, start, end));
+    if (action === "clear") return applyFmt(clearTextFormatting(text, start, end));
+    applyFmt(transformTextCase(text, start, end, action === "uppercase" ? "upper" : action === "lowercase" ? "lower" : "capitalize"));
+  }, [applyFmt, text]);
+
+  const resetComposerAfterSend = (clearReply = true) => {
+    setText(""); setChatDraft(draftKey, ""); selRef.current = { start: 0, end: 0 }; setHasTextSelection(false);
+    if (clearReply) setReplyTo(null);
+    flushChatDrafts();
+  };
 
   const handleSend = async () => {
     const content = text.trim();
     if (!content || sending || !canPost) return;
     const convId = conversation.id;
-    setSending(true);
-    setError(null);
-    stopTypingImmediately();
-
+    setSending(true); setError(null); stopTypingNow();
     try {
       if (editingMessage) {
-        const targetId = editingMessage.id;
-        const res = await mobileApi.editMessage(serverUrl, token, convId, targetId, content);
-        if (activeConvIdRef.current !== convId) return;
-        setMessages((prev) =>
-          prev.map((m) => (m.id === targetId ? { ...m, ...res.message } : m)),
-        );
-        setEditingMessage(null);
-        setText(getChatDraft(draftKey));
+        const res = await mobileApi.editMessage(serverUrl, token, convId, editingMessage.id, content);
+        if (activeConvRef.current !== convId) return;
+        setMessages((p) => p.map((m) => (m.id === editingMessage.id ? { ...m, ...res.message } : m)));
+        setEditingMessage(null); setText(getChatDraft(draftKey));
       } else {
-        const replyId = replyTo?.id;
-        const threadId = threadRootPost?.id;
         const res = await mobileApi.sendMessage(serverUrl, token, convId, {
-          content,
-          replyToId: replyId,
-          ...(threadId ? { threadRootId: threadId } : {}),
+          content, replyToId: replyTo?.id, ...(threadRootPost ? { threadRootId: threadRootPost.id } : {}),
         });
-        if (activeConvIdRef.current !== convId || activeThreadRootIdRef.current !== threadId) {
-          return;
-        }
-        if (hasMoreNewerRef.current) {
-          await handleJumpToLatest();
-        } else {
-          setMessages((prev) =>
-            prev.some((m) => m.id === res.message.id) ? prev : [...prev, res.message],
-          );
-          setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 80);
-        }
-        setText("");
-        setChatDraft(draftKey, "");
-        selectionRef.current = { start: 0, end: 0 };
-        setHasTextSelection(false);
-        setReplyTo(null);
-        flushChatDrafts();
+        if (activeConvRef.current !== convId || activeThreadRef.current !== threadRootPost?.id) return;
+        if (hasNewerRef.current) await jumpToLatest();
+        else { setMessages((p) => (p.some((m) => m.id === res.message.id) ? p : [...p, res.message])); setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 80); }
+        resetComposerAfterSend();
       }
-    } catch (err) {
-      if (activeConvIdRef.current === convId) {
-        setError(
-          err instanceof Error
-            ? err.message
-            : editingMessage
-              ? "Не удалось отредактировать сообщение"
-              : "Не удалось отправить сообщение",
-        );
-      }
-    } finally {
-      if (activeConvIdRef.current === convId) {
-        setSending(false);
-      }
-    }
+    } catch (e) {
+      if (activeConvRef.current === convId) setError(e instanceof Error ? e.message : editingMessage ? "Не удалось отредактировать сообщение" : "Не удалось отправить сообщение");
+    } finally { if (activeConvRef.current === convId) setSending(false); }
   };
 
-  const handleJumpToLatestRef = useRef(handleJumpToLatest);
-  handleJumpToLatestRef.current = handleJumpToLatest;
+  const jumpLatestRef = useRef(jumpToLatest); jumpLatestRef.current = jumpToLatest;
+  useEffect(() => mobileChatUploadQueue.subscribeCommitted((targetConvId, msg) => {
+    if (activeConvRef.current !== targetConvId || (activeThreadRef.current ? msg.threadRootId !== activeThreadRef.current : msg.threadRootId != null)) return;
+    if (hasNewerRef.current) return void jumpLatestRef.current();
+    setMessages((p) => (p.some((m) => m.id === msg.id) ? p : [...p, msg]));
+    setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 80);
+  }), []);
 
-  useEffect(() => {
-    return mobileChatUploadQueue.subscribeCommitted((targetConvId, msg) => {
-      if (activeConvIdRef.current !== targetConvId) return;
-      const curThreadId = activeThreadRootIdRef.current;
-      if (curThreadId) {
-        if (msg.threadRootId !== curThreadId) return;
-      } else if (msg.threadRootId != null) {
-        return;
-      }
-      if (hasMoreNewerRef.current) {
-        void handleJumpToLatestRef.current();
-        return;
-      }
-      setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
-      setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 80);
-    });
-  }, []);
+  const enqueuePickedFiles = (files: MobilePickedFileInput[]) => {
+    const replyPreview = replyTo ? { id: replyTo.id, senderName: replyTo.senderName, content: formatMobilePreview(replyTo.type, replyTo.content, replyTo.deletedAt), type: replyTo.type } : null;
+    const caption = text.trim() || undefined;
+    setError(null); stopTypingNow(); resetComposerAfterSend();
+    mobileChatUploadQueue.enqueue({ serverUrl, token, conversationId: conversation.id, threadRootId: threadRootPost?.id, files, caption, replyTo: replyPreview });
+    setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 80);
+  };
 
   const handlePickImage = async () => {
     if (!canPost || recordingVoice) return;
-    setAttachMenuOpen(false);
-    const convId = conversation.id;
+    setAttachOpen(false);
     try {
       const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
-      if (!perm.granted) {
-        setError("Нет доступа к галерее");
-        return;
-      }
-      const picked = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ["images", "videos"],
-        allowsMultipleSelection: true,
-        selectionLimit: 10,
-        quality: 0.85,
-      });
-      if (picked.canceled || !picked.assets || picked.assets.length === 0) return;
-      if (activeConvIdRef.current !== convId) return;
-
-      const replyPreview = replyTo
-        ? {
-            id: replyTo.id,
-            senderName: replyTo.senderName,
-            content: formatMobilePreview(replyTo.type, replyTo.content, replyTo.deletedAt),
-            type: replyTo.type,
-          }
-        : null;
-      const caption = text.trim() || undefined;
-      const files = picked.assets.map((asset, idx) => ({
-        uri: asset.uri,
-        name:
-          asset.fileName ||
-          `${asset.type === "video" ? "video" : "photo"}-${Date.now()}-${idx}.${asset.type === "video" ? "mp4" : "jpg"}`,
-        type: asset.mimeType || (asset.type === "video" ? "video/mp4" : "image/jpeg"),
-        sizeBytes: typeof asset.fileSize === "number" ? asset.fileSize : undefined,
-      }));
-
-      setError(null);
-      stopTypingImmediately();
-      setText("");
-      setChatDraft(draftKey, "");
-      selectionRef.current = { start: 0, end: 0 };
-      setHasTextSelection(false);
-      setReplyTo(null);
-      flushChatDrafts();
-
-      mobileChatUploadQueue.enqueue({
-        serverUrl,
-        token,
-        conversationId: convId,
-        threadRootId: threadRootPost?.id,
-        files,
-        caption,
-        replyTo: replyPreview,
-      });
-      setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 80);
-    } catch (err) {
-      if (activeConvIdRef.current === convId) {
-        setError(err instanceof Error ? err.message : "Не удалось загрузить вложение");
-      }
-    }
+      if (!perm.granted) return setError("Нет доступа к галерее");
+      const picked = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images", "videos"], allowsMultipleSelection: true, selectionLimit: 10, quality: 0.85 });
+      if (picked.canceled || !picked.assets?.length || activeConvRef.current !== conversation.id) return;
+      enqueuePickedFiles(picked.assets.map((a, idx) => ({
+        uri: a.uri, name: a.fileName || `${a.type === "video" ? "video" : "photo"}-${Date.now()}-${idx}.${a.type === "video" ? "mp4" : "jpg"}`,
+        mimeType: a.mimeType || (a.type === "video" ? "video/mp4" : "image/jpeg"), size: typeof a.fileSize === "number" ? a.fileSize : undefined,
+      })));
+    } catch (e) { setError(e instanceof Error ? e.message : "Не удалось загрузить вложение"); }
   };
 
   const handlePickFile = async () => {
     if (!canPost || recordingVoice) return;
-    setAttachMenuOpen(false);
-    const convId = conversation.id;
+    setAttachOpen(false);
     try {
       const picked = await File.pickFileAsync({ multipleFiles: true });
-      if (picked.canceled || !picked.result || picked.result.length === 0) return;
-      if (activeConvIdRef.current !== convId) return;
-
-      const replyPreview = replyTo
-        ? {
-            id: replyTo.id,
-            senderName: replyTo.senderName,
-            content: formatMobilePreview(replyTo.type, replyTo.content, replyTo.deletedAt),
-            type: replyTo.type,
-          }
-        : null;
-      const caption = text.trim() || undefined;
-      const files = picked.result.slice(0, 10).map((f) => ({
-        uri: f.uri,
-        name: f.name || `file-${Date.now()}`,
-        type: f.type || "application/octet-stream",
-        sizeBytes: typeof f.size === "number" ? f.size : undefined,
-      }));
-
-      setError(null);
-      stopTypingImmediately();
-      setText("");
-      setChatDraft(draftKey, "");
-      selectionRef.current = { start: 0, end: 0 };
-      setHasTextSelection(false);
-      setReplyTo(null);
-      flushChatDrafts();
-
-      mobileChatUploadQueue.enqueue({
-        serverUrl,
-        token,
-        conversationId: convId,
-        threadRootId: threadRootPost?.id,
-        files,
-        caption,
-        replyTo: replyPreview,
-      });
-      setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 80);
-    } catch (err) {
-      if (activeConvIdRef.current === convId) {
-        setError(err instanceof Error ? err.message : "Не удалось загрузить файл");
-      }
-    }
+      if (picked.canceled || !picked.result?.length || activeConvRef.current !== conversation.id) return;
+      enqueuePickedFiles(picked.result.slice(0, 10).map((f) => ({
+        uri: f.uri, name: f.name || `file-${Date.now()}`, mimeType: f.type || "application/octet-stream", size: typeof f.size === "number" ? f.size : undefined,
+      })));
+    } catch (e) { setError(e instanceof Error ? e.message : "Не удалось загрузить файл"); }
   };
 
-  const handleStartVoiceRecord = async () => {
+  const handleStartVoice = async () => {
     if (!canPost || sending || recordingVoice || editingMessage) return;
-    setError(null);
-    pauseActiveMobileVoicePlayer();
-    stopTypingImmediately();
-
+    setError(null); pauseActiveMobileVoicePlayer(); stopTypingNow();
     try {
-      const perm = await requestRecordingPermissionsAsync();
-      if (!perm.granted) {
-        setError("Нет доступа к микрофону для записи голосового сообщения");
-        return;
-      }
-
-      await setAudioModeAsync({
-        allowsRecording: true,
-        playsInSilentMode: true,
-        shouldRouteThroughEarpiece: false,
-      });
+      if (!(await requestRecordingPermissionsAsync()).granted) return setError("Нет доступа к микрофону для записи голосового сообщения");
+      await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true, shouldRouteThroughEarpiece: false });
       await recorder.prepareToRecordAsync();
-      voiceSamplesRef.current = [];
-      voiceStartMsRef.current = Date.now();
-      setLiveMeterBars([]);
-      setRecordingElapsedSec(0);
-      recorder.record();
-      voiceCancelOnUnmountRef.current = true;
-      setRecordingVoice(true);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Не удалось начать запись голоса");
-      await cleanupActiveRecording();
-    }
+      voiceSamplesRef.current = []; voiceStartMsRef.current = Date.now();
+      setLiveMeterBars([]); setRecElapsedSec(0); recorder.record(); voiceUnmountRef.current = true; setRecordingVoice(true);
+    } catch (e) { setError(e instanceof Error ? e.message : "Не удалось начать запись голоса"); await cleanupRecording(); }
   };
 
-  const handleCancelVoiceRecord = async () => {
-    await cleanupActiveRecording();
-  };
-
-  const handleSendVoiceRecord = async () => {
+  const handleSendVoice = async () => {
     if (!recordingVoice) return;
-    const convId = conversation.id;
-    const replyId = replyTo?.id;
-    const elapsedSec = Math.max(
-      1,
-      Math.round(
-        Math.max(recorderState.durationMillis || 0, Date.now() - voiceStartMsRef.current) / 1000,
-      ),
-    );
+    const convId = conversation.id, replyId = replyTo?.id;
+    const durationSec = Math.max(1, Math.round(Math.max(recorderState.durationMillis || 0, Date.now() - voiceStartMsRef.current) / 1000));
     const waveform = downsampleWaveform(voiceSamplesRef.current, 28);
-
-    voiceCancelOnUnmountRef.current = false;
-    setRecordingVoice(false);
-    setRecordingElapsedSec(0);
-    setLiveMeterBars([]);
-    voiceSamplesRef.current = [];
-
-    let recordedUri: string | null = null;
-    setSending(true);
-    setError(null);
+    voiceUnmountRef.current = false; setRecordingVoice(false); setRecElapsedSec(0); setLiveMeterBars([]); voiceSamplesRef.current = [];
+    let uri: string | null = null;
+    setSending(true); setError(null);
     try {
-      await recorder.stop();
-      recordedUri = recorder.uri ?? null;
-      await setAudioModeAsync({
-        allowsRecording: false,
-        playsInSilentMode: true,
-        shouldRouteThroughEarpiece: false,
-      }).catch(() => {});
-
-      if (!recordedUri) {
-        setError("Не удалось сохранить голосовую запись");
-        return;
-      }
-
-      const res = await mobileApi.uploadVoiceAttachment(
-        serverUrl,
-        token,
-        convId,
-        {
-          uri: recordedUri,
-          name: `voice-${Date.now()}.m4a`,
-          type: "audio/mp4",
-        },
-        {
-          durationSec: elapsedSec,
-          waveform,
-          replyToId: replyId,
-          threadRootId: threadRootPost?.id,
-        },
-      );
-
-      if (activeConvIdRef.current !== convId) return;
-      if (hasMoreNewerRef.current) {
-        await handleJumpToLatest();
-      } else {
-        setMessages((prev) =>
-          prev.some((m) => m.id === res.message.id) ? prev : [...prev, res.message],
-        );
-        setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 80);
-      }
+      await recorder.stop(); uri = recorder.uri ?? null;
+      await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true, shouldRouteThroughEarpiece: false }).catch(() => {});
+      if (!uri) return setError("Не удалось сохранить голосовую запись");
+      const res = await mobileApi.uploadVoiceAttachment(serverUrl, token, convId, { uri, name: `voice-${Date.now()}.m4a`, type: "audio/mp4" }, {
+        durationSec, waveform, replyToId: replyId, threadRootId: threadRootPost?.id,
+      });
+      if (activeConvRef.current !== convId) return;
+      if (hasNewerRef.current) await jumpToLatest();
+      else { setMessages((p) => (p.some((m) => m.id === res.message.id) ? p : [...p, res.message])); setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 80); }
       setReplyTo(null);
-    } catch (err) {
-      if (activeConvIdRef.current === convId) {
-        setError(err instanceof Error ? err.message : "Не удалось отправить голосовое сообщение");
-      }
-    } finally {
-      if (recordedUri) {
-        try {
-          const f = new File(recordedUri);
-          if (f.exists) f.delete();
-        } catch {
-          // ignore
-        }
-      }
-      if (activeConvIdRef.current === convId) {
-        setSending(false);
-      }
+    } catch (e) { if (activeConvRef.current === convId) setError(e instanceof Error ? e.message : "Не удалось отправить голосовое сообщение"); }
+    finally {
+      if (uri) try { const f = new File(uri); if (f.exists) f.delete(); } catch { /* ignore */ }
+      if (activeConvRef.current === convId) setSending(false);
     }
   };
 
   const handleReact = async (msg: ChatMessageDTO, emoji: string) => {
-    setMenuMessage(null);
-    setEmojiPickerMessage(null);
+    setMenuMessage(null); setEmojiPickerMsg(null);
     if (msg.deletedAt) return;
-    recordRecentMobileEmoji(emoji);
     try {
       const res = await mobileApi.toggleReaction(serverUrl, token, conversation.id, msg.id, emoji);
-      setMessages((prev) =>
-        prev.map((m) => (m.id === msg.id ? { ...m, reactions: res.reactions } : m)),
-      );
-    } catch {
-      // Ignore
-    }
+      const norm = res.reactions.map((r) => ({ ...r, reactedByMe: Array.isArray(r.userIds) ? r.userIds.includes(currentUserId) : r.reactedByMe }));
+      setMessages((p) => p.map((m) => (m.id === msg.id ? { ...m, reactions: norm } : m)));
+    } catch (e) { setError(e instanceof Error ? e.message : "Не удалось поставить реакцию"); }
   };
 
   const handleTogglePin = async (msg: ChatMessageDTO, scope: PinScope) => {
-    setMenuMessage(null);
-    setEmojiPickerMessage(null);
+    setMenuMessage(null); setEmojiPickerMsg(null);
     if (msg.deletedAt) return;
-    const currentlyPinned =
-      scope === "self" ? Boolean(msg.personalPinnedAt) : Boolean(msg.pinnedAt);
+    const pinned = scope === "self" ? Boolean(msg.personalPinnedAt) : Boolean(msg.pinnedAt);
     try {
-      const res = await mobileApi.togglePinMessage(
-        serverUrl,
-        token,
-        conversation.id,
-        msg.id,
-        !currentlyPinned,
-        scope,
-      );
-      setMessages((prev) =>
-        prev.map((m) =>
-          m.id === msg.id
-            ? {
-                ...m,
-                pinnedAt: res.pinnedAt,
-                personalPinnedAt: res.personalPinnedAt,
-              }
-            : m,
-        ),
-      );
-      void refreshPinnedFromServer(conversation.id);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Не удалось обновить закрепление");
-    }
+      const res = await mobileApi.togglePinMessage(serverUrl, token, conversation.id, msg.id, !pinned, scope);
+      setMessages((p) => p.map((m) => (m.id === msg.id ? { ...m, pinnedAt: res.pinnedAt, personalPinnedAt: res.personalPinnedAt } : m)));
+      void refreshPinned(conversation.id);
+    } catch (e) { setError(e instanceof Error ? e.message : "Не удалось обновить закрепление"); }
   };
 
-  const handleStartEdit = (msg: ChatMessageDTO) => {
-    setMenuMessage(null);
-    setEmojiPickerMessage(null);
-    setReplyTo(null);
-    setEditingMessage(msg);
-    setText(msg.content);
+  const executeClean = async (payload: { mode: "selected" | "by_user" | "last_n" | "all"; messageIds?: string[]; targetUserId?: string; count?: number }) => {
+    if (cleaningBusy) return;
+    setCleaningBusy(true); setError(null);
+    try {
+      const res = await mobileApi.cleanConversationMessages(serverUrl, token, conversation.id, { ...payload, ...(threadRootPost ? { threadRootId: threadRootPost.id } : {}) });
+      const del = new Set(res.messageIds);
+      setMessages((p) => p.map((m) => (del.has(m.id) ? applyDeletedPatch(m, res.deletedAt) : m)));
+      setServerPinned((p) => p.filter((m) => !del.has(m.id)));
+      setSelectedIds([]); setMultiSelect(false); setCleanOpen(false);
+    } catch (e) { setError(e instanceof Error ? e.message : "Не удалось очистить сообщения"); }
+    finally { setCleaningBusy(false); }
   };
 
-  const handleCancelEdit = () => {
-    setEditingMessage(null);
-    setText(getChatDraft(draftKey));
-  };
+  const confirmClean = (title: string, msg: string, payload: Parameters<typeof executeClean>[0]) =>
+    Alert.alert(title, msg, [{ text: "Отмена", style: "cancel" }, { text: "Удалить", style: "destructive", onPress: () => void executeClean(payload) }]);
 
-  const toggleSelectedMessage = useCallback((messageId: string) => {
-    setSelectedMessageIds((prev) =>
-      prev.includes(messageId) ? prev.filter((id) => id !== messageId) : [...prev, messageId],
-    );
-  }, []);
-
-  const openCleanModal = useCallback(() => {
-    setCleanModalOpen(true);
+  const openCleanModal = () => {
+    setCleanOpen(true);
     if (conversation.type === "group" || conversation.type === "channel") {
-      void mobileApi
-        .listConversationMembers(serverUrl, token, conversation.id)
-        .then((res) => {
-          setCleanMembers(
-            res.members.map((m) => ({ userId: m.userId, displayName: m.displayName })),
-          );
-        })
-        .catch(() => {});
+      void mobileApi.listConversationMembers(serverUrl, token, conversation.id).then((r) => setCleanMembers(r.members.map((m) => ({ userId: m.userId, displayName: m.displayName })))).catch(() => {});
     }
-  }, [conversation.id, conversation.type, serverUrl, token]);
+  };
 
-  const executeCleanMessages = useCallback(
-    async (payload: {
-      mode: "selected" | "by_user" | "last_n" | "all";
-      messageIds?: string[];
-      targetUserId?: string;
-      count?: number;
-    }) => {
-      if (cleaningBusy) return;
-      setCleaningBusy(true);
-      setError(null);
-      try {
-        const res = await mobileApi.cleanConversationMessages(
-          serverUrl,
-          token,
-          conversation.id,
-          {
-            ...payload,
-            ...(threadRootPost ? { threadRootId: threadRootPost.id } : {}),
-          },
-        );
-        const deletedSet = new Set(res.messageIds);
-        setMessages((prev) =>
-          prev.map((m) =>
-            deletedSet.has(m.id)
-              ? {
-                  ...m,
-                  content: "",
-                  deletedAt: res.deletedAt,
-                  attachments: [],
-                  linkPreviews: [],
-                  poll: null,
-                  pinnedAt: null,
-                  personalPinnedAt: null,
-                }
-              : m,
-          ),
-        );
-        setServerPinnedMessages((prev) => prev.filter((m) => !deletedSet.has(m.id)));
-        setSelectedMessageIds([]);
-        setMultiSelectMode(false);
-        setCleanModalOpen(false);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : "Не удалось очистить сообщения");
-      } finally {
-        setCleaningBusy(false);
-      }
+  const handleDeleteMsg = (msg: ChatMessageDTO) => Alert.alert("Удалить сообщение?", "Сообщение будет удалено без возможности восстановления.", [
+    { text: "Отмена", style: "cancel" },
+    {
+      text: "Удалить", style: "destructive", onPress: () => void mobileApi.deleteMessage(serverUrl, token, conversation.id, msg.id)
+        .then((res) => { setMessages((p) => p.map((m) => (m.id === msg.id ? applyDeletedPatch(m, res.deletedAt) : m))); setServerPinned((p) => p.filter((m) => m.id !== msg.id)); })
+        .catch((e) => setError(e instanceof Error ? e.message : "Не удалось удалить сообщение")),
     },
-    [cleaningBusy, conversation.id, serverUrl, threadRootPost, token],
-  );
-
-  const confirmCleanMessages = useCallback(
-    (
-      title: string,
-      message: string,
-      payload: {
-        mode: "selected" | "by_user" | "last_n" | "all";
-        messageIds?: string[];
-        targetUserId?: string;
-        count?: number;
-      },
-    ) => {
-      Alert.alert(title, message, [
-        { text: "Отмена", style: "cancel" },
-        {
-          text: "Удалить",
-          style: "destructive",
-          onPress: () => void executeCleanMessages(payload),
-        },
-      ]);
-    },
-    [executeCleanMessages],
-  );
-
-  const cleanAuthorCandidates = useMemo(() => {
-    const byId = new Map<string, string>();
-    for (const m of cleanMembers) {
-      byId.set(m.userId, m.displayName);
-    }
-    for (const msg of messages) {
-      if (msg.senderId && !msg.deletedAt && !byId.has(msg.senderId)) {
-        byId.set(msg.senderId, msg.senderName);
-      }
-    }
-    return Array.from(byId.entries()).map(([userId, displayName]) => ({
-      userId,
-      displayName,
-    }));
-  }, [cleanMembers, messages]);
-
-  const handleDeleteMessage = (msg: ChatMessageDTO) => {
-    setMenuMessage(null);
-    setEmojiPickerMessage(null);
-    Alert.alert("Удалить сообщение?", "Сообщение будет удалено без возможности восстановления.", [
-      { text: "Отмена", style: "cancel" },
-      {
-        text: "Удалить",
-        style: "destructive",
-        onPress: () => {
-          void (async () => {
-            try {
-              const res = await mobileApi.deleteMessage(
-                serverUrl,
-                token,
-                conversation.id,
-                msg.id,
-              );
-              setMessages((prev) =>
-                prev.map((m) =>
-                  m.id === msg.id
-                    ? {
-                        ...m,
-                        content: "",
-                        deletedAt: res.deletedAt,
-                        attachments: [],
-                        linkPreviews: [],
-                        poll: null,
-                        pinnedAt: null,
-                        personalPinnedAt: null,
-                      }
-                    : m,
-                ),
-              );
-              setServerPinnedMessages((prev) => prev.filter((m) => m.id !== msg.id));
-            } catch (err) {
-              setError(err instanceof Error ? err.message : "Не удалось удалить сообщение");
-            }
-          })();
-        },
-      },
-    ]);
-  };
-
-  const handleCreatePoll = async (payload: {
-    question: string;
-    options: string[];
-    allowMultiple: boolean;
-    isAnonymous: boolean;
-  }) => {
-    const convId = conversation.id;
-    setCreatingPoll(true);
-    try {
-      const res = await mobileApi.createPoll(serverUrl, token, convId, payload);
-      if (activeConvIdRef.current !== convId) return;
-      if (hasMoreNewerRef.current) {
-        await handleJumpToLatest();
-      } else {
-        setMessages((prev) =>
-          prev.some((m) => m.id === res.message.id) ? prev : [...prev, res.message],
-        );
-        setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 80);
-      }
-      setPollCreatorOpen(false);
-    } finally {
-      if (activeConvIdRef.current === convId) {
-        setCreatingPoll(false);
-      }
-    }
-  };
-
-  const handleVotePoll = async (
-    poll: PollDTO,
-    optionId: string,
-    currentlyVoted: boolean,
-  ) => {
-    if (votingPollId === poll.id || poll.closedAt) return;
-    setVotingPollId(poll.id);
-    try {
-      const optionIds = poll.allowMultiple
-        ? [optionId]
-        : currentlyVoted
-          ? []
-          : [optionId];
-      const res = await mobileApi.votePoll(serverUrl, token, poll.id, optionIds);
-      if (res.poll) {
-        setMessages((prev) =>
-          prev.map((m) => (m.poll?.id === poll.id ? { ...m, poll: res.poll } : m)),
-        );
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Не удалось проголосовать");
-    } finally {
-      setVotingPollId((cur) => (cur === poll.id ? null : cur));
-    }
-  };
-
-  const handleForwardSubmit = async (targetConversationIds: string[]) => {
-    if (!forwardMessage || forwarding) return;
-    setForwarding(true);
-    try {
-      await mobileApi.forwardMessages(serverUrl, token, conversation.id, {
-        messageIds: [forwardMessage.id],
-        targetConversationIds,
-      });
-      setForwardMessage(null);
-    } finally {
-      setForwarding(false);
-    }
-  };
-
-  const typingNames = Object.values(typingUsers);
-  const headerSubtitle = useMemo(() => {
-    if (typingNames.length === 1) {
-      return { text: `${typingNames[0]} печатает...`, accent: true };
-    }
-    if (typingNames.length > 1) {
-      return { text: `${typingNames.slice(0, 2).join(", ")} печатают...`, accent: true };
-    }
-    if (conversation.type === "dm") {
-      if (peerPresence?.status === "in_call") {
-        return { text: "в звонке", accent: true };
-      }
-      if (peerPresence?.status === "online") {
-        return { text: "в сети", accent: true };
-      }
-      const lastSeen = formatLastSeenLabel(peerPresence?.status, peerPresence?.lastSeenAt);
-      if (lastSeen) {
-        return { text: lastSeen, accent: false };
-      }
-      return {
-        text: (conversation.hasExternalMember ?? conversation.hasExternalParticipants)
-          ? "Внешний собеседник"
-          : "Личный чат",
-        accent: false,
-      };
-    }
-    return { text: `${conversation.memberCount} участн.`, accent: false };
-  }, [
-    typingNames,
-    conversation.type,
-    conversation.hasExternalMember,
-    conversation.hasExternalParticipants,
-    conversation.memberCount,
-    peerPresence?.status,
-    peerPresence?.lastSeenAt,
   ]);
 
-  const forwardCandidates = useMemo(() => {
-    if (conversations.some((c) => c.id === conversation.id)) return conversations;
-    return [conversation, ...conversations];
-  }, [conversations, conversation]);
+  const handleVotePoll = async (poll: PollDTO, optionId: string, currentlyVoted: boolean) => {
+    if (votingPollId || poll.closedAt) return;
+    setVotingPollId(poll.id);
+    try {
+      const nextIds = poll.allowMultiple
+        ? currentlyVoted ? poll.options.filter((o) => o.votedByMe && o.id !== optionId).map((o) => o.id) : [...poll.options.filter((o) => o.votedByMe).map((o) => o.id), optionId]
+        : currentlyVoted ? [] : [optionId];
+      const res = await mobileApi.votePoll(serverUrl, token, poll.id, nextIds, "replace");
+      if (res.poll) setMessages((p) => p.map((m) => (!m.poll || m.poll.id !== poll.id ? m : { ...m, poll: normPoll(res.poll!, currentUserId, m.poll) })));
+    } catch (e) { setError(e instanceof Error ? e.message : "Не удалось проголосовать"); }
+    finally { setVotingPollId(null); }
+  };
+
+  const typingNames = useMemo(() => Object.values(typingUsers), [typingUsers]);
+  const headerSub = useMemo(() => {
+    if (typingNames.length > 0) return { text: typingNames.length === 1 ? `${typingNames[0]} печатает...` : `${typingNames[0]} и ещё ${typingNames.length - 1} печатают...`, accent: true };
+    if (conversation.type === "dm") { const l = formatLastSeenLabel(peerPresence?.status, peerPresence?.lastSeenAt); return l ? { text: l, accent: peerPresence?.status === "online" || peerPresence?.status === "in_call" } : { text: "Личный чат", accent: false }; }
+    if (conversation.type === "meeting") return { text: "Чат встречи", accent: false };
+    if (conversation.type === "channel") return { text: `Канал · ${conversation.memberCount} участн.${conversation.hasExternalMember ? " · Внеш." : ""}`, accent: false };
+    return { text: `${conversation.memberCount} участн.`, accent: false };
+  }, [typingNames, conversation.type, conversation.memberCount, conversation.hasExternalMember, peerPresence?.status, peerPresence?.lastSeenAt]);
+
+  const cleanAuthors = useMemo(() => {
+    const map = new Map(cleanMembers.map((m) => [m.userId, m.displayName]));
+    for (const m of messages) if (m.senderId && !m.deletedAt && !map.has(m.senderId)) map.set(m.senderId, m.senderName);
+    return Array.from(map.entries()).map(([userId, displayName]) => ({ userId, displayName }));
+  }, [cleanMembers, messages]);
+
+  const attachItems: ActionSheetItem[] = [
+    { key: "media", label: "Фото или видео из галереи", icon: "images-outline", tone: "primary", onPress: () => void handlePickImage() },
+    { key: "file", label: "Файл / документ", icon: "document-attach-outline", tone: "primary", onPress: () => void handlePickFile() },
+    ...(currentUserRole !== "guest" && !threadRootPost ? [{ key: "poll", label: "Создать опрос", icon: "stats-chart-outline" as const, tone: "primary" as const, onPress: () => setPollOpen(true) }] : []),
+  ];
+
+  const menuItems = useMemo<ActionSheetItem[]>(() => {
+    if (!menuMessage) return [];
+    const m = menuMessage;
+    return [
+      ...(canPost ? [{ key: "reply", label: "Ответить", icon: "arrow-undo-outline" as const, onPress: () => { setEditingMessage(null); setReplyTo(m); } }] : []),
+      ...(m.content && m.type !== "sticker" && m.type !== "gif" ? [{ key: "copy", label: "Копировать текст", icon: "copy-outline" as const, onPress: () => { if (typeof Clipboard?.setString === "function") Clipboard.setString(m.content); } }] : []),
+      ...(canPost && m.senderId === currentUserId && m.type === "text" ? [{ key: "edit", label: "Редактировать", icon: "pencil-outline" as const, onPress: () => { setReplyTo(null); setEditingMessage(m); setText(m.content); } }] : []),
+      { key: "fwd", label: "Переслать", icon: "arrow-redo-outline", onPress: () => setForwardMsg(m) },
+      ...(canPost && !threadRootPost ? [{ key: "pinAll", label: m.pinnedAt ? "Открепить у всех" : "Закрепить для всех", icon: "pin-outline" as const, onPress: () => void handleTogglePin(m, "all") }] : []),
+      ...(!threadRootPost ? [{ key: "pinSelf", label: m.personalPinnedAt ? "Открепить у себя" : "Закрепить только для меня", icon: "bookmark-outline" as const, onPress: () => void handleTogglePin(m, "self") }] : []),
+      ...(canManage ? [{ key: "sel", label: "Выбрать сообщения", icon: "checkbox-outline" as const, onPress: () => { setMultiSelect(true); setSelectedIds((p) => (p.includes(m.id) ? p : [...p, m.id])); } }] : []),
+      ...(m.senderId === currentUserId || canManage ? [{ key: "del", label: "Удалить", icon: "trash-outline" as const, tone: "danger" as const, onPress: () => handleDeleteMsg(m) }] : []),
+    ];
+  }, [menuMessage, canPost, currentUserId, threadRootPost, canManage]);
+
+  const forwardCandidates = useMemo(() => (conversations.some((c) => c.id === conversation.id) ? conversations : [conversation, ...conversations]), [conversations, conversation]);
+  const asModalSheet = !threadRootPost;
 
   return (
-    <KeyboardAvoidingView
-      style={styles.container}
-      behavior={Platform.OS === "ios" ? "padding" : "height"}
-      keyboardVerticalOffset={Platform.OS === "ios" ? insets.top : 0}
-    >
-      {/* Шапка чата */}
-      <View style={styles.header}>
-        <Pressable
-          testID="chat-back-btn"
-          hitSlop={8}
-          style={({ pressed }) => [styles.backBtn, pressed && { opacity: 0.72 }]}
-          onPress={onBack}
-        >
+    <KeyboardAvoidingView style={s.container} behavior={Platform.OS === "ios" ? "padding" : "height"} keyboardVerticalOffset={Platform.OS === "ios" ? insets.top : 0}>
+      <View style={s.header}>
+        <Pressable testID="chat-back-btn" hitSlop={8} style={({ pressed }) => [s.iconBtn, pressed && { opacity: 0.72 }]} onPress={onBack}>
           <Ionicons name="arrow-back" size={22} color={colors.text} />
         </Pressable>
-
         {threadRootPost ? (
-          <View style={styles.headerProfileTouch}>
+          <View style={s.hdrProfile}>
             <View style={{ flex: 1, minWidth: 0 }}>
-              <Text style={styles.title} numberOfLines={1}>
-                Обсуждение
-              </Text>
-              <Text style={styles.subtitle} numberOfLines={1}>
-                {conversation.title} · {formatCommentCountLabel(messages.filter((m) => !m.deletedAt).length)}
-              </Text>
+              <Text style={s.title} numberOfLines={1}>Обсуждение</Text>
+              <Text style={s.sub} numberOfLines={1}>{conversation.title} · {formatCommentCountLabel(messages.filter((m) => !m.deletedAt).length)}</Text>
             </View>
           </View>
         ) : (
-          <Pressable
-            style={({ pressed }) => [styles.headerProfileTouch, pressed && { opacity: 0.72 }]}
-            onPress={() => setChatInfoOpen(true)}
-          >
-            <View style={styles.avatarWrap}>
+          <Pressable style={({ pressed }) => [s.hdrProfile, pressed && { opacity: 0.72 }]} onPress={() => setChatInfoOpen(true)}>
+            <View style={{ position: "relative" }}>
               {conversation.type === "dm" && conversation.peerUser ? (
-                <MobileUserAvatar
-                  serverUrl={serverUrl}
-                  displayName={conversation.peerUser.displayName || conversation.title}
-                  avatarUrl={conversation.peerUser.avatarUrl}
-                  size={38}
-                  fontSize={14}
-                />
+                <MobileUserAvatar serverUrl={serverUrl} displayName={conversation.peerUser.displayName || conversation.title} avatarUrl={conversation.peerUser.avatarUrl} size={38} fontSize={14} />
               ) : conversation.avatarUrl ? (
-                <MobileUserAvatar
-                  serverUrl={serverUrl}
-                  displayName={conversation.title}
-                  avatarUrl={conversation.avatarUrl}
-                  size={38}
-                  fontSize={14}
-                />
+                <MobileUserAvatar serverUrl={serverUrl} displayName={conversation.title} avatarUrl={conversation.avatarUrl} size={38} fontSize={14} />
               ) : (
-                <View style={[styles.avatar, { backgroundColor: getAvatarColor(conversation.title) }]}>
-                  <Text style={styles.avatarText}>{getInitials(conversation.title)}</Text>
-                </View>
+                <View style={[s.avatar, { backgroundColor: getAvatarColor(conversation.title) }]}><Text style={s.avatarText}>{getInitials(conversation.title)}</Text></View>
               )}
-              {conversation.type === "dm" &&
-                (peerPresence?.status === "online" || peerPresence?.status === "in_call") && (
-                  <View
-                    style={[
-                      styles.presenceDot,
-                      peerPresence.status === "in_call"
-                        ? styles.presenceDotInCall
-                        : styles.presenceDotOnline,
-                    ]}
-                  />
-                )}
+              {conversation.type === "dm" && (peerPresence?.status === "online" || peerPresence?.status === "in_call") ? (
+                <View style={[s.dot, { backgroundColor: peerPresence.status === "in_call" ? colors.primary : colors.success }]} />
+              ) : null}
             </View>
             <View style={{ flex: 1, minWidth: 0 }}>
-              <Text style={styles.title} numberOfLines={1}>
-                {conversation.title}
-                {conversation.type === "dm" && conversation.peerUser?.statusEmoji
-                  ? ` ${conversation.peerUser.statusEmoji}`
-                  : ""}
-              </Text>
-              <Text
-                style={[
-                  styles.subtitle,
-                  headerSubtitle.accent && {
-                    color:
-                      peerPresence?.status === "online" && typingNames.length === 0
-                        ? colors.success
-                        : colors.primary,
-                    fontWeight: "600",
-                  },
-                ]}
-                numberOfLines={1}
-              >
-                {headerSubtitle.text}
-              </Text>
+              <Text style={s.title} numberOfLines={1}>{conversation.title}{conversation.type === "dm" && conversation.peerUser?.statusEmoji ? ` ${conversation.peerUser.statusEmoji}` : ""}</Text>
+              <Text style={[s.sub, headerSub.accent && { color: peerPresence?.status === "online" && !typingNames.length ? colors.success : colors.primary, fontWeight: "600" }]} numberOfLines={1}>{headerSub.text}</Text>
             </View>
           </Pressable>
         )}
-
-        <View style={styles.headerActions}>
-          <Pressable
-            hitSlop={8}
-            style={({ pressed }) => [styles.headerIconBtn, pressed && { opacity: 0.72 }]}
-            onPress={() => setSearchOpen((prev) => !prev)}
-          >
-            <Ionicons
-              name={searchOpen ? "close" : "search"}
-              size={18}
-              color={searchOpen ? colors.primary : colors.textMuted}
-            />
-          </Pressable>
-          {canManageMessages && (
-            <Pressable
-              testID="chat-clean-btn"
-              hitSlop={8}
-              style={({ pressed }) => [styles.headerIconBtn, pressed && { opacity: 0.72 }]}
-              onPress={openCleanModal}
-            >
-              <Ionicons name="trash-outline" size={18} color={colors.textMuted} />
-            </Pressable>
-          )}
-          {canDirectCall && (
+        <View style={s.rowGap}>
+          <Pressable hitSlop={8} style={s.iconBtn} onPress={() => setSearchOpen((p) => !p)}><Ionicons name={searchOpen ? "close" : "search"} size={18} color={searchOpen ? colors.primary : colors.textMuted} /></Pressable>
+          {canManage ? <Pressable testID="chat-clean-btn" hitSlop={8} style={s.iconBtn} onPress={openCleanModal}><Ionicons name="trash-outline" size={18} color={colors.textMuted} /></Pressable> : null}
+          {canDirectCall ? (
             <>
-              <Pressable
-                testID="chat-audio-call-btn"
-                hitSlop={8}
-                style={({ pressed }) => [styles.callIconBtn, pressed && { opacity: 0.72 }]}
-                onPress={() => onStartDirectCall?.(conversation.id, false)}
-              >
-                <Ionicons name="call" size={18} color={colors.primary} />
-              </Pressable>
-              <Pressable
-                testID="chat-video-call-btn"
-                hitSlop={8}
-                style={({ pressed }) => [styles.callIconBtn, pressed && { opacity: 0.72 }]}
-                onPress={() => onStartDirectCall?.(conversation.id, true)}
-              >
-                <Ionicons name="videocam" size={18} color={colors.primary} />
-              </Pressable>
+              <Pressable testID="chat-audio-call-btn" hitSlop={8} style={s.callBtn} onPress={() => onStartDirectCall?.(conversation.id, false)}><Ionicons name="call" size={18} color={colors.primary} /></Pressable>
+              <Pressable testID="chat-video-call-btn" hitSlop={8} style={s.callBtn} onPress={() => onStartDirectCall?.(conversation.id, true)}><Ionicons name="videocam" size={18} color={colors.primary} /></Pressable>
             </>
-          )}
-          {!threadRootPost && (
-            <Pressable
-              hitSlop={8}
-              style={({ pressed }) => [styles.headerIconBtn, pressed && { opacity: 0.72 }]}
-              onPress={() => setChatInfoOpen(true)}
-            >
-              <Ionicons name="information-circle-outline" size={19} color={colors.textMuted} />
-            </Pressable>
-          )}
+          ) : null}
+          {!threadRootPost ? <Pressable hitSlop={8} style={s.iconBtn} onPress={() => setChatInfoOpen(true)}><Ionicons name="information-circle-outline" size={19} color={colors.textMuted} /></Pressable> : null}
         </View>
       </View>
 
-      {multiSelectMode && (
-        <View style={styles.multiSelectBar}>
-          <Pressable
-            hitSlop={8}
-            style={({ pressed }) => [pressed && { opacity: 0.72 }]}
-            onPress={() => {
-              setMultiSelectMode(false);
-              setSelectedMessageIds([]);
-            }}
-          >
-            <Ionicons name="close" size={20} color={colors.text} />
-          </Pressable>
-          <Text style={styles.multiSelectText}>Выбрано: {selectedMessageIds.length}</Text>
-          <Pressable
-            disabled={selectedMessageIds.length === 0 || cleaningBusy}
-            style={({ pressed }) => [
-              styles.multiSelectDeleteBtn,
-              selectedMessageIds.length === 0 && { opacity: 0.45 },
-              pressed && { opacity: 0.72 },
-            ]}
-            onPress={() =>
-              confirmCleanMessages(
-                "Удалить выбранные сообщения?",
-                `Будет удалено сообщений: ${selectedMessageIds.length}`,
-                { mode: "selected", messageIds: selectedMessageIds },
-              )
-            }
-          >
-            <Ionicons name="trash-outline" size={14} color="#fff" />
-            <Text style={styles.multiSelectDeleteText}>Удалить</Text>
-          </Pressable>
-          <Pressable
-            style={({ pressed }) => [styles.multiSelectCleanBtn, pressed && { opacity: 0.72 }]}
-            onPress={openCleanModal}
-          >
-            <Text style={styles.multiSelectCleanText}>Чистка</Text>
-          </Pressable>
+      {multiSelect ? (
+        <View style={s.multiBar}>
+          <Pressable hitSlop={8} onPress={() => { setMultiSelect(false); setSelectedIds([]); }}><Ionicons name="close" size={20} color={colors.text} /></Pressable>
+          <Text style={s.multiText}>Выбрано: {selectedIds.length}</Text>
+          <Btn label="Удалить" icon="trash-outline" variant="danger" size="sm" disabled={!selectedIds.length || cleaningBusy} onPress={() => confirmClean("Удалить выбранные сообщения?", `Будет удалено сообщений: ${selectedIds.length}`, { mode: "selected", messageIds: selectedIds })} />
+          <Btn label="Чистка" variant="secondary" size="sm" onPress={openCleanModal} />
         </View>
-      )}
+      ) : null}
 
-      {/* Поиск внутри чата */}
-      {searchOpen && (
-        <View style={styles.inChatSearchWrap}>
-          <View style={styles.inChatSearchRow}>
-            <Ionicons name="search" size={15} color={colors.textMuted} />
-            <TextInput
-              style={styles.inChatSearchInput}
-              placeholder="Поиск по сообщениям в этом чате..."
-              placeholderTextColor={colors.textDim}
-              value={searchQuery}
-              onChangeText={setSearchQuery}
-              autoFocus
-            />
-            {searchQuery.length > 0 && (
-              <Pressable
-                hitSlop={8}
-                style={({ pressed }) => [pressed && { opacity: 0.72 }]}
-                onPress={() => setSearchQuery("")}
-              >
-                <Ionicons name="close-circle" size={16} color={colors.textMuted} />
-              </Pressable>
-            )}
-          </View>
-          {searchQuery.trim().length > 0 && (
-            <View style={styles.searchResultsBox}>
-              {searching ? (
-                <ActivityIndicator size="small" color={colors.primary} style={{ padding: 10 }} />
-              ) : searchResults.length === 0 ? (
-                <Text style={styles.searchEmptyText}>Ничего не найдено</Text>
-              ) : (
-                <FlatList
-                  data={searchResults}
-                  keyExtractor={(m) => m.id}
-                  style={{ maxHeight: 180 }}
-                  keyboardShouldPersistTaps="handled"
-                  renderItem={({ item }) => (
-                    <Pressable
-                      style={({ pressed }) => [styles.searchResultRow, pressed && { opacity: 0.72 }]}
-                      onPress={() => {
-                        setSearchOpen(false);
-                        void jumpToMessage(item.id);
-                      }}
-                    >
-                      <View style={styles.searchResultTop}>
-                        <Text style={styles.searchResultSender} numberOfLines={1}>
-                          {item.senderName}
-                        </Text>
-                        <Text style={styles.searchResultTime}>
-                          {formatShortTime(item.createdAt)}
-                        </Text>
-                      </View>
-                      <Text style={styles.searchResultPreview} numberOfLines={1}>
-                        {formatMobilePreview(item.type, item.content, item.deletedAt)}
-                      </Text>
-                    </Pressable>
-                  )}
-                />
-              )}
+      {searchOpen ? (
+        <View style={s.searchPanel}>
+          <SearchBar value={searchQuery} onChangeText={setSearchQuery} placeholder="Поиск по сообщениям в этом чате..." autoFocus />
+          {searchQuery.trim() ? (
+            <View style={s.searchBox}>
+              {searching ? <ActivityIndicator size="small" color={colors.primary} style={{ padding: 10 }} />
+                : !searchResults.length ? <Text style={s.searchEmpty}>Ничего не найдено</Text>
+                : (
+                  <FlatList
+                    data={searchResults} keyExtractor={(m) => m.id} style={{ maxHeight: 180 }} keyboardShouldPersistTaps="handled"
+                    renderItem={({ item }) => (
+                      <Pressable style={s.searchRow} onPress={() => { setSearchOpen(false); void jumpToMessage(item.id); }}>
+                        <View style={s.rowBetween}><Text style={s.searchSender} numberOfLines={1}>{item.senderName}</Text><Text style={s.sub}>{formatShortTime(item.createdAt)}</Text></View>
+                        <Text style={s.sub} numberOfLines={1}>{formatMobilePreview(item.type, item.content, item.deletedAt)}</Text>
+                      </Pressable>
+                    )}
+                  />
+                )}
             </View>
-          )}
+          ) : null}
         </View>
-      )}
+      ) : null}
 
-      {/* Баннер закрепленных сообщений */}
-      {!threadRootPost && pinnedMessages.length > 0 && (
-        <Pressable
-          style={({ pressed }) => [styles.pinBanner, pressed && { opacity: 0.72 }]}
-          onPress={() => setPinnedModalOpen(true)}
-        >
+      {!threadRootPost && pinnedMessages.length > 0 ? (
+        <Pressable style={s.pinBanner} onPress={() => setPinnedOpen(true)}>
           <Ionicons name="pin" size={14} color={colors.primary} />
-          <Text style={styles.pinBannerText} numberOfLines={1}>
-            Закреплено ({pinnedMessages.length}):{" "}
-            {formatMobilePreview(
-              pinnedMessages[pinnedMessages.length - 1]!.type,
-              pinnedMessages[pinnedMessages.length - 1]!.content,
-              pinnedMessages[pinnedMessages.length - 1]!.deletedAt,
-            )}
+          <Text style={s.pinText} numberOfLines={1}>
+            Закреплено ({pinnedMessages.length}): {formatMobilePreview(pinnedMessages[pinnedMessages.length - 1]!.type, pinnedMessages[pinnedMessages.length - 1]!.content, pinnedMessages[pinnedMessages.length - 1]!.deletedAt)}
           </Text>
         </Pressable>
-      )}
+      ) : null}
 
-      {error && (
-        <Pressable
-          style={({ pressed }) => [styles.errorBanner, pressed && { opacity: 0.72 }]}
-          onPress={() => setError(null)}
-        >
-          <Text style={styles.errorText}>{error}</Text>
-        </Pressable>
-      )}
+      <ErrorBanner message={error} onDismiss={() => setError(null)} style={{ margin: 8 }} />
 
       {loading ? (
-        <ChatSkeletonLoader colors={colors} />
+        <View style={{ flex: 1, justifyContent: "center" }}><ActivityIndicator size="large" color={colors.primary} /></View>
       ) : (
         <View style={{ flex: 1 }}>
           <FlatList
-            ref={listRef}
-            data={messages}
-            keyExtractor={(m) => m.id}
-            contentContainerStyle={styles.listContent}
-            keyboardShouldPersistTaps="handled"
-            scrollEventThrottle={100}
-            onScrollToIndexFailed={(info) => {
-              setTimeout(() => {
-                if (messages.length === 0) return;
-                listRef.current?.scrollToIndex({
-                  index: Math.max(0, Math.min(info.index, messages.length - 1)),
-                  animated: true,
-                  viewPosition: 0.4,
-                });
-              }, 160);
-            }}
+            ref={listRef} data={messages} keyExtractor={(m) => m.id} contentContainerStyle={s.listContent}
+            keyboardShouldPersistTaps="handled" scrollEventThrottle={100}
+            onScrollToIndexFailed={(info) => setTimeout(() => {
+              if (messages.length) listRef.current?.scrollToIndex({ index: Math.max(0, Math.min(info.index, messages.length - 1)), animated: true, viewPosition: 0.4 });
+            }, 160)}
             onScroll={(e) => {
               const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
-              const distanceFromBottom =
-                contentSize.height - contentOffset.y - layoutMeasurement.height;
-              const nowNearBottom = distanceFromBottom <= 140;
-              const becameNearBottom = !isNearBottomRef.current && nowNearBottom;
-              if (isNearBottomRef.current !== nowNearBottom) {
-                isNearBottomRef.current = nowNearBottom;
-                setShowScrollBottom(!nowNearBottom);
-              }
-
-              if (
-                !threadRootPost &&
-                becameNearBottom &&
-                !hasMoreNewerRef.current &&
-                unreadBelowCount > 0 &&
-                appStateRef.current === "active"
-              ) {
-                setUnreadBelowCount(0);
-                void mobileApi
-                  .markConversationRead(serverUrl, token, conversation.id)
-                  .catch(() => {});
+              const nowNear = contentSize.height - contentOffset.y - layoutMeasurement.height <= 140;
+              const became = !nearBottomRef.current && nowNear;
+              if (nearBottomRef.current !== nowNear) { nearBottomRef.current = nowNear; setShowScrollBottom(!nowNear); }
+              if (!threadRootPost && became && !hasNewerRef.current && unreadBelow > 0 && appStateRef.current === "active") {
+                setUnreadBelow(0); void mobileApi.markConversationRead(serverUrl, token, conversation.id).catch(() => {});
               }
             }}
             onContentSizeChange={() => {
               if (suppressAutoScrollRef.current) return;
-              if (!initialScrollDoneRef.current && messages.length > 0) {
-                initialScrollDoneRef.current = true;
-                listRef.current?.scrollToEnd({ animated: false });
-              } else if (isNearBottomRef.current && !hasMoreNewerRef.current) {
-                listRef.current?.scrollToEnd({ animated: false });
+              if ((!initScrollRef.current && messages.length) || (nearBottomRef.current && !hasNewerRef.current)) {
+                initScrollRef.current = true; listRef.current?.scrollToEnd({ animated: false });
               }
             }}
             ListHeaderComponent={
               <View>
-                {liveRootPost && (
-                  <View style={styles.threadRootCard}>
-                    <View style={styles.threadRootHeader}>
-                      <MobileUserAvatar
-                        serverUrl={serverUrl}
-                        displayName={liveRootPost.senderName}
-                        avatarUrl={liveRootPost.senderAvatarUrl}
-                        size={26}
-                        fontSize={10}
-                      />
-                      <Text style={styles.threadRootAuthor} numberOfLines={1}>
-                        {liveRootPost.senderName}
-                      </Text>
-                      <Text style={styles.threadRootTime}>
-                        {formatShortDateTime(liveRootPost.createdAt)}
-                      </Text>
+                {liveRootPost ? (
+                  <View style={s.threadCard}>
+                    <View style={s.rowGap}>
+                      <MobileUserAvatar serverUrl={serverUrl} displayName={liveRootPost.senderName} avatarUrl={liveRootPost.senderAvatarUrl} size={26} fontSize={10} />
+                      <Text style={s.threadAuthor} numberOfLines={1}>{liveRootPost.senderName}</Text>
+                      <Text style={s.sub}>{formatShortTime(liveRootPost.createdAt)}</Text>
                     </View>
-                    {liveRootPost.deletedAt ? (
-                      <Text style={styles.deletedMsgText}>Пост удалён</Text>
-                    ) : (
-                      <MobileMarkdownText content={liveRootPost.content} isOutgoing={false} />
-                    )}
+                    <Text style={s.threadBody} numberOfLines={6}>{liveRootPost.deletedAt ? "Пост удалён" : formatMobilePreview(liveRootPost.type, liveRootPost.content)}</Text>
                   </View>
-                )}
+                ) : null}
                 {hasMoreOlder ? (
-                  <Pressable
-                    style={({ pressed }) => [styles.historyBtn, pressed && { opacity: 0.72 }]}
-                    disabled={loadingOlder}
-                    onPress={() => void handleLoadOlder()}
-                  >
-                    <Text style={styles.historyBtnText}>
-                      {loadingOlder ? "Загрузка..." : "Загрузить более ранние сообщения"}
-                    </Text>
+                  <Pressable onPress={() => void loadOlder()} disabled={loadingOlder} style={s.loadMoreBtn}>
+                    {loadingOlder ? <ActivityIndicator size="small" color={colors.primary} /> : <Text style={s.loadMoreText}>Загрузить более ранние сообщения</Text>}
                   </Pressable>
                 ) : null}
               </View>
             }
             ListFooterComponent={
               <View>
-                {conversationUploadJobs.map((job) => {
-                  const jobPct = computeMobileJobProgress(job);
-                  const isError = job.status === "error";
-                  const statusLabel = isError
-                    ? "Ошибка отправки"
-                    : job.status === "queued"
-                      ? "В очереди отправки"
-                      : job.status === "committing"
-                        ? "Завершение отправки..."
-                        : `Отправка · ${jobPct}%`;
+                {convJobs.map((job) => {
+                  const pct = computeMobileJobProgress(job), isErr = job.status === "error";
                   return (
-                    <View key={job.id} style={styles.uploadBubbleWrap}>
-                      <View
-                        style={[
-                          styles.uploadBubble,
-                          isError && styles.uploadBubbleError,
-                        ]}
-                      >
-                        <View style={styles.uploadBubbleHeader}>
-                          <View style={styles.uploadBubbleHeaderLeft}>
-                            {isError ? (
-                              <Ionicons name="alert-circle" size={14} color="#fca5a5" />
-                            ) : job.status === "queued" ? (
-                              <Ionicons name="time-outline" size={14} color="#bae6fd" />
-                            ) : (
-                              <ActivityIndicator size="small" color="#bae6fd" />
-                            )}
-                            <Text style={styles.uploadBubbleStatus} numberOfLines={1}>
-                              {statusLabel}
-                            </Text>
-                          </View>
-                          <View style={styles.uploadBubbleHeaderActions}>
-                            {isError && (
-                              <Pressable
-                                hitSlop={8}
-                                style={({ pressed }) => [
-                                  styles.uploadActionChip,
-                                  pressed && { opacity: 0.7 },
-                                ]}
-                                onPress={() => mobileChatUploadQueue.retryJob(job.id)}
-                              >
-                                <Ionicons name="refresh" size={13} color="#fff" />
-                                <Text style={styles.uploadActionChipText}>Повторить</Text>
-                              </Pressable>
-                            )}
-                            <Pressable
-                              hitSlop={8}
-                              style={({ pressed }) => [
-                                styles.uploadCancelMsgBtn,
-                                pressed && { opacity: 0.7 },
-                              ]}
-                              onPress={() => mobileChatUploadQueue.cancelJob(job.id)}
-                            >
-                              <Ionicons name="close" size={16} color="#e2e8f0" />
-                            </Pressable>
-                          </View>
+                    <View key={job.id} style={s.uploadJobCard}>
+                      <View style={s.rowBetween}>
+                        <Text style={s.uploadJobStatus}>{isErr ? job.error || "Ошибка загрузки" : job.status === "committing" ? "Публикация..." : job.status === "queued" ? "В очереди..." : `Загрузка ${pct}%`}</Text>
+                        <View style={s.rowGap}>
+                          {isErr ? <Pressable onPress={() => mobileChatUploadQueue.retryJob(job.id)}><Ionicons name="refresh" size={15} color="#fff" /></Pressable> : null}
+                          <Pressable onPress={() => mobileChatUploadQueue.cancelJob(job.id)}><Ionicons name="close" size={16} color="#e2e8f0" /></Pressable>
                         </View>
-
-                        {job.replyTo && (
-                          <View style={styles.uploadReplyPreview}>
-                            <Text style={styles.uploadReplyAuthor} numberOfLines={1}>
-                              {job.replyTo.senderName}
-                            </Text>
-                            <Text style={styles.uploadReplyText} numberOfLines={1}>
-                              {job.replyTo.content}
-                            </Text>
-                          </View>
-                        )}
-
-                        {job.files.map((file) => {
-                          const barWidth =
-                            file.status === "uploaded"
-                              ? 100
-                              : file.status === "uploading"
-                                ? Math.max(4, Math.min(100, file.progress))
-                                : 0;
-                          const fStatusText =
-                            file.status === "queued"
-                              ? "В очереди"
-                              : file.status === "uploading"
-                                ? `${file.progress}%`
-                                : file.status === "uploaded"
-                                  ? "Загружен"
-                                  : file.error || "Ошибка";
-                          return (
-                            <View key={file.id} style={styles.uploadFileRow}>
-                              {file.isImage ? (
-                                <Image source={{ uri: file.uri }} style={styles.uploadFileThumb} />
-                              ) : (
-                                <View style={styles.uploadFileIconBox}>
-                                  <Ionicons
-                                    name={file.isVideo ? "film-outline" : "document-outline"}
-                                    size={18}
-                                    color="#bae6fd"
-                                  />
-                                </View>
-                              )}
-                              <View style={{ flex: 1, minWidth: 0 }}>
-                                <View style={styles.uploadFileTopRow}>
-                                  <Text style={styles.uploadFileName} numberOfLines={1}>
-                                    {file.fileName}
-                                  </Text>
-                                  <Text
-                                    style={[
-                                      styles.uploadFilePct,
-                                      file.status === "error" && { color: "#fca5a5" },
-                                      file.status === "uploaded" && { color: "#86efac" },
-                                    ]}
-                                    numberOfLines={1}
-                                  >
-                                    {fStatusText}
-                                  </Text>
-                                </View>
-                                {file.sizeBytes > 0 && (
-                                  <Text style={styles.uploadFileMeta}>
-                                    {formatFileSize(file.sizeBytes)}
-                                  </Text>
-                                )}
-                                <View style={styles.uploadProgressTrack}>
-                                  <View
-                                    style={[
-                                      styles.uploadProgressFill,
-                                      { width: `${barWidth}%` },
-                                      file.status === "error" && { backgroundColor: "#f87171" },
-                                      file.status === "uploaded" && { backgroundColor: "#4ade80" },
-                                    ]}
-                                  />
-                                </View>
-                              </View>
-                              <Pressable
-                                hitSlop={8}
-                                style={({ pressed }) => [
-                                  styles.uploadFileCancelBtn,
-                                  pressed && { opacity: 0.7 },
-                                ]}
-                                onPress={() => mobileChatUploadQueue.cancelFile(job.id, file.id)}
-                              >
-                                <Ionicons name="close" size={14} color="#e2e8f0" />
-                              </Pressable>
-                            </View>
-                          );
-                        })}
-
-                        {Boolean(job.caption) && (
-                          <Text style={styles.uploadCaption}>{job.caption}</Text>
-                        )}
                       </View>
+                      {job.files.map((f) => (
+                        <View key={f.id} style={s.uploadFileRow}>
+                          {f.isImage ? <Image source={{ uri: f.previewUrl || f.file.uri }} style={s.uploadThumb} /> : <Ionicons name={f.isVideo ? "film-outline" : "document-outline"} size={18} color="#bae6fd" />}
+                          <View style={{ flex: 1, minWidth: 0 }}>
+                            <Text style={s.uploadFileName} numberOfLines={1}>{f.fileName}</Text>
+                            <Text style={s.uploadFilePct}>{f.status === "uploaded" ? "Загружен" : f.status === "uploading" ? `${f.progress}%` : f.status === "queued" ? "В очереди" : f.error || "Ошибка"}{f.sizeBytes > 0 ? ` · ${formatFileSize(f.sizeBytes)}` : ""}</Text>
+                          </View>
+                          <Pressable onPress={() => mobileChatUploadQueue.cancelFile(job.id, f.id)}><Ionicons name="close" size={14} color="#e2e8f0" /></Pressable>
+                        </View>
+                      ))}
+                      {job.caption ? <Text style={s.uploadCap}>{job.caption}</Text> : null}
                     </View>
                   );
                 })}
-
                 {hasMoreNewer ? (
-                  <Pressable
-                    style={({ pressed }) => [styles.historyBtn, pressed && { opacity: 0.72 }]}
-                    disabled={loadingNewer}
-                    onPress={() => void handleLoadNewer()}
-                  >
-                    <Text style={styles.historyBtnText}>
-                      {loadingNewer ? "Загрузка..." : "Загрузить более новые сообщения"}
-                    </Text>
+                  <Pressable onPress={() => void loadNewer()} disabled={loadingNewer} style={s.loadMoreBtn}>
+                    {loadingNewer ? <ActivityIndicator size="small" color={colors.primary} /> : <Text style={s.loadMoreText}>Загрузить более новые сообщения</Text>}
                   </Pressable>
                 ) : null}
               </View>
             }
             renderItem={({ item, index }) => {
-              const prev = index > 0 ? messages[index - 1] : null;
-              const curDateKey = getLocalDateKey(item.createdAt);
-              const prevDateKey = prev ? getLocalDateKey(prev.createdAt) : "";
-              const showDateSeparator = index === 0 || (curDateKey !== "" && curDateKey !== prevDateKey);
-              const dateLabel = showDateSeparator ? formatMessageDateLabel(item.createdAt) : "";
-
-              const isSystem = item.type === "system" || item.type === "call_log";
-              if (isSystem) {
-                return (
-                  <View>
-                    {showDateSeparator && Boolean(dateLabel) && (
-                      <View style={styles.dateSeparatorWrap}>
-                        <View style={styles.dateSeparatorPill}>
-                          <Text style={styles.dateSeparatorText}>{dateLabel}</Text>
-                        </View>
-                      </View>
-                    )}
-                    <View style={styles.systemMsg}>
-                      <Text style={styles.systemMsgText}>{item.content}</Text>
-                    </View>
-                  </View>
-                );
-              }
-
-              const prevIsNormal =
-                prev !== null && prev.type !== "system" && prev.type !== "call_log";
-              const sameSender =
-                prevIsNormal &&
-                (item.senderId && prev.senderId
-                  ? item.senderId === prev.senderId
-                  : !item.senderId && !prev.senderId && prev.senderName === item.senderName);
-              const diffMs = prev ? Date.parse(item.createdAt) - Date.parse(prev.createdAt) : -1;
-              const isGroupedWithPrev =
-                !showDateSeparator &&
-                sameSender &&
-                Number.isFinite(diffMs) &&
-                diffMs >= 0 &&
-                diffMs <= GROUP_WINDOW_MS;
-
-              const isMine = item.senderId === currentUserId;
-              const isDeleted = Boolean(item.deletedAt);
-              const isHighlighted = highlightedId === item.id;
-              const mediaItem =
-                !isDeleted && (item.type === "sticker" || item.type === "gif")
-                  ? parseMediaContent(item.content)
-                  : null;
-              const trimmedContent = item.content.trim();
-              const attCount = item.attachments?.length ?? 0;
-              const isRedundantAttText =
-                (item.type === "voice" && trimmedContent === "Голосовое сообщение") ||
-                (attCount > 0 &&
-                  (item.attachments!.some((a) => a.fileName === trimmedContent) ||
-                    (attCount > 1 && trimmedContent === `Файлы (${attCount})`)));
-              const isPollMessage = item.type === "poll" && Boolean(item.poll);
-              const isPinnedAny = Boolean(item.pinnedAt || item.personalPinnedAt);
-              const isReadByPeer = Boolean(
-                isMine &&
-                  !isDeleted &&
-                  peerLastReadAt &&
-                  Date.parse(item.createdAt) <= Date.parse(peerLastReadAt),
-              );
-
+              const prev = index > 0 ? messages[index - 1]! : null;
+              const curKey = getLocalDateKey(item.createdAt), prevKey = prev ? getLocalDateKey(prev.createdAt) : "";
+              const showDate = index === 0 || (curKey !== "" && curKey !== prevKey);
+              const prevNorm = prev !== null && prev.type !== "system" && prev.type !== "call_log";
+              const sameSender = prevNorm && (item.senderId && prev.senderId ? item.senderId === prev.senderId : !item.senderId && !prev.senderId && prev.senderName === item.senderName);
+              const diff = prev ? Date.parse(item.createdAt) - Date.parse(prev.createdAt) : -1;
               return (
-                <View>
-                  {showDateSeparator && Boolean(dateLabel) && (
-                    <View style={styles.dateSeparatorWrap}>
-                      <View style={styles.dateSeparatorPill}>
-                        <Text style={styles.dateSeparatorText}>{dateLabel}</Text>
-                      </View>
-                    </View>
-                  )}
-                  <Pressable
-                    onPress={() => {
-                      if (multiSelectMode && !isDeleted) {
-                        toggleSelectedMessage(item.id);
-                      }
-                    }}
-                    onLongPress={() => {
-                      if (!isDeleted) {
-                        if (multiSelectMode) {
-                          toggleSelectedMessage(item.id);
-                        } else {
-                          setMenuMessage(item);
-                        }
-                      }
-                    }}
-                    style={[
-                      styles.bubbleWrap,
-                      { marginTop: isGroupedWithPrev ? 2 : 8 },
-                      isMine ? styles.bubbleWrapMine : styles.bubbleWrapOther,
-                      multiSelectMode && styles.bubbleWrapSelect,
-                      isHighlighted && styles.highlightedRow,
-                    ]}
-                  >
-                    {multiSelectMode && !isDeleted && (
-                      <Ionicons
-                        name={selectedMessageIds.includes(item.id) ? "checkbox" : "square-outline"}
-                        size={20}
-                        color={
-                          selectedMessageIds.includes(item.id) ? colors.primary : colors.textDim
-                        }
-                        style={{ marginRight: 6 }}
-                      />
-                    )}
-                    <View
-                      style={[
-                        styles.bubble,
-                        isMine ? styles.bubbleMine : styles.bubbleOther,
-                        isHighlighted && styles.highlightedBubble,
-                      ]}
-                    >
-                      {!isMine && !isGroupedWithPrev && (
-                        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginBottom: 3 }}>
-                          {item.senderRole !== "ai_agent" && (
-                            <MobileUserAvatar
-                              serverUrl={serverUrl}
-                              displayName={item.senderName}
-                              avatarUrl={item.senderAvatarUrl}
-                              size={18}
-                              fontSize={8}
-                            />
-                          )}
-                          <Text style={[styles.senderName, { marginBottom: 0 }]}>
-                            {item.senderName}
-                            {item.senderStatusEmoji ? ` ${item.senderStatusEmoji}` : ""}
-                            {item.senderRole === "ai_agent" ? " · ИИ" : ""}
-                          </Text>
-                        </View>
-                      )}
-
-                      {!isDeleted && item.forwardedFrom && (
-                        <View style={styles.forwardedHeader}>
-                          <Ionicons
-                            name="arrow-redo-outline"
-                            size={12}
-                            color={isMine ? "#e0f2fe" : colors.infoText}
-                          />
-                          <Text
-                            style={[styles.forwardedText, isMine && styles.forwardedTextMine]}
-                            numberOfLines={1}
-                          >
-                            Переслано от {item.forwardedFrom.senderName}
-                            {item.forwardedFrom.chatTitle
-                              ? ` · ${item.forwardedFrom.chatTitle}`
-                              : ""}
-                          </Text>
-                        </View>
-                      )}
-
-                      {!isDeleted && item.replyTo && (
-                        <Pressable
-                          style={({ pressed }) => [
-                            styles.replyQuote,
-                            isMine && styles.replyQuoteMine,
-                            pressed && { opacity: 0.72 },
-                          ]}
-                          onPress={() => void jumpToMessage(item.replyTo!.id)}
-                        >
-                          <Text
-                            style={[styles.replyQuoteAuthor, isMine && styles.replyQuoteAuthorMine]}
-                            numberOfLines={1}
-                          >
-                            {item.replyTo.senderName}
-                          </Text>
-                          <Text
-                            style={[styles.replyQuoteText, isMine && styles.replyQuoteTextMine]}
-                            numberOfLines={1}
-                          >
-                            {formatMobilePreview(item.replyTo.type, item.replyTo.content)}
-                          </Text>
-                        </Pressable>
-                      )}
-
-                      {isDeleted ? (
-                        <Text style={[styles.deletedMsgText, isMine && styles.deletedMsgTextMine]}>
-                          Сообщение удалено
-                        </Text>
-                      ) : (
-                        <>
-                          {mediaItem && (
-                            <Image
-                              source={{ uri: buildAuthAssetUrl(serverUrl, mediaItem.url, token) }}
-                              style={styles.attImage}
-                              resizeMode="contain"
-                            />
-                          )}
-
-                          {item.attachments?.map((att) => {
-                            const attUrl = buildAuthAssetUrl(serverUrl, att.url, token);
-                            if (att.kind === "image") {
-                              return (
-                                <Pressable
-                                  key={att.id}
-                                  style={({ pressed }) => [pressed && { opacity: 0.85 }]}
-                                  onPress={() =>
-                                    setLightboxState({ url: attUrl, fileName: att.fileName })
-                                  }
-                                >
-                                  <Image
-                                    source={{ uri: attUrl }}
-                                    style={styles.attImage}
-                                    resizeMode="cover"
-                                  />
-                                </Pressable>
-                              );
-                            }
-                            if (att.kind === "audio") {
-                              return (
-                                <MobileVoicePlayer
-                                  key={att.id}
-                                  src={attUrl}
-                                  durationSec={att.durationSec}
-                                  waveform={att.waveform}
-                                  isOutgoing={isMine}
-                                />
-                              );
-                            }
-                            return (
-                              <Pressable
-                                key={att.id}
-                                style={({ pressed }) => [
-                                  styles.attFile,
-                                  isMine && styles.attFileMine,
-                                  pressed && { opacity: 0.72 },
-                                ]}
-                                onPress={() => {
-                                  void Linking.openURL(attUrl).catch(() => {});
-                                }}
-                              >
-                                <Ionicons
-                                  name={
-                                    att.kind === "video"
-                                      ? "videocam-outline"
-                                      : "document-attach-outline"
-                                  }
-                                  size={17}
-                                  color={isMine ? "#fff" : colors.primary}
-                                />
-                                <View style={{ flex: 1, minWidth: 0 }}>
-                                  <Text
-                                    style={[styles.attFileName, isMine && styles.attFileNameMine]}
-                                    numberOfLines={1}
-                                  >
-                                    {att.fileName}
-                                  </Text>
-                                  <Text
-                                    style={[styles.attFileSize, isMine && styles.attFileSizeMine]}
-                                  >
-                                    {formatFileSize(att.sizeBytes)}
-                                  </Text>
-                                </View>
-                                <Ionicons
-                                  name="download-outline"
-                                  size={16}
-                                  color={isMine ? colors.outgoingTextMuted : colors.textMuted}
-                                />
-                              </Pressable>
-                            );
-                          })}
-
-                          {isPollMessage && item.poll && (
-                            <MobilePollCard
-                              poll={item.poll}
-                              voting={votingPollId === item.poll.id}
-                              isOutgoing={isMine}
-                              onVote={(optId, currentlyVoted) =>
-                                void handleVotePoll(item.poll!, optId, currentlyVoted)
-                              }
-                            />
-                          )}
-
-                          {!mediaItem &&
-                            !isRedundantAttText &&
-                            !isPollMessage &&
-                            Boolean(item.content) && (
-                              <MobileMarkdownText content={item.content} isOutgoing={isMine} />
-                            )}
-
-                          <MobileLinkPreviews previews={item.linkPreviews} isOutgoing={isMine} />
-                        </>
-                      )}
-
-                      <View style={styles.msgMeta}>
-                        {!isDeleted && isPinnedAny && (
-                          <Ionicons
-                            name="pin"
-                            size={11}
-                            color={
-                              item.pinnedAt
-                                ? isMine
-                                  ? "#bae6fd"
-                                  : colors.primary
-                                : isMine
-                                  ? colors.outgoingTextMuted
-                                  : colors.textMuted
-                            }
-                            style={{ marginRight: 4 }}
-                          />
-                        )}
-                        {!isDeleted && Boolean(item.editedAt) && (
-                          <Text style={[styles.editedTag, isMine && styles.editedTagMine]}>
-                            изм.{" "}
-                          </Text>
-                        )}
-                        <Text style={[styles.msgTime, isMine && styles.msgTimeMine]}>
-                          {formatShortTime(item.createdAt)}
-                        </Text>
-                        {isMine && !isDeleted && (
-                          <Ionicons
-                            name={isReadByPeer ? "checkmark-done" : "checkmark"}
-                            size={13}
-                            color={isReadByPeer ? "#bae6fd" : colors.outgoingTextMuted}
-                            style={{ marginLeft: 4 }}
-                          />
-                        )}
-                      </View>
-
-                      {!isDeleted && item.reactions && item.reactions.length > 0 && (
-                        <View style={styles.reactionsRow}>
-                          {item.reactions.map((r) => (
-                            <Pressable
-                              key={r.emoji}
-                              hitSlop={4}
-                              style={({ pressed }) => [
-                                styles.reactionBadge,
-                                isMine && styles.reactionBadgeMine,
-                                r.reactedByMe &&
-                                  (isMine ? styles.reactionBadgeMineActive : styles.reactionBadgeActive),
-                                pressed && { opacity: 0.72 },
-                              ]}
-                              onPress={() => void handleReact(item, r.emoji)}
-                            >
-                              <Text style={[styles.reactionText, isMine && styles.reactionTextMine]}>
-                                {r.emoji} {r.count}
-                              </Text>
-                            </Pressable>
-                          ))}
-                        </View>
-                      )}
-
-                      {!threadRootPost &&
-                        conversation.type === "channel" &&
-                        !isDeleted &&
-                        (Boolean(conversation.commentsEnabled) || (item.commentCount ?? 0) > 0) && (
-                          <Pressable
-                            testID={`channel-post-comments-${item.id}`}
-                            style={({ pressed }) => [
-                              styles.commentsFooterBtn,
-                              isMine && styles.commentsFooterBtnMine,
-                              pressed && { opacity: 0.72 },
-                            ]}
-                            onPress={() => setActiveDiscussionPost(item)}
-                          >
-                            {item.recentCommentAuthors && item.recentCommentAuthors.length > 0 && (
-                              <View style={styles.commentsAuthorsStack}>
-                                {item.recentCommentAuthors.slice(0, 3).map((author, aIdx) => (
-                                  <View
-                                    key={`${author.senderId ?? author.senderName}-${aIdx}`}
-                                    style={[
-                                      styles.commentsAuthorDot,
-                                      aIdx > 0 && { marginLeft: -6 },
-                                    ]}
-                                  >
-                                    <MobileUserAvatar
-                                      serverUrl={serverUrl}
-                                      displayName={author.senderName}
-                                      avatarUrl={author.senderAvatarUrl}
-                                      size={18}
-                                      fontSize={8}
-                                    />
-                                  </View>
-                                ))}
-                              </View>
-                            )}
-                            <Ionicons
-                              name="chatbubble-outline"
-                              size={14}
-                              color={isMine ? "#bae6fd" : colors.primary}
-                            />
-                            <Text
-                              style={[
-                                styles.commentsFooterText,
-                                isMine && styles.commentsFooterTextMine,
-                              ]}
-                              numberOfLines={1}
-                            >
-                              {formatCommentCountLabel(item.commentCount ?? 0)}
-                            </Text>
-                            <Ionicons
-                              name="chevron-forward"
-                              size={14}
-                              color={isMine ? colors.outgoingTextMuted : colors.textMuted}
-                            />
-                          </Pressable>
-                        )}
-                    </View>
-                  </Pressable>
-                </View>
+                <MessageBubbleRow
+                  item={item} dateLabel={showDate ? formatMessageDateLabel(item.createdAt) : ""} showDateSeparator={showDate}
+                  isGroupedWithPrev={!showDate && sameSender && Number.isFinite(diff) && diff >= 0 && diff <= GROUP_WINDOW_MS}
+                  serverUrl={serverUrl} token={token} currentUserId={currentUserId}
+                  isChannelWithComments={!threadRootPost && conversation.type === "channel" && (Boolean(conversation.commentsEnabled) || (item.commentCount ?? 0) > 0)}
+                  multiSelectMode={multiSelect} selected={selectedIds.includes(item.id)} isHighlighted={highlightedId === item.id}
+                  peerLastReadAt={peerLastReadAt} votingPollId={votingPollId}
+                  onToggleSelect={(id) => setSelectedIds((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]))}
+                  onOpenMenu={setMenuMessage} onJumpToMessage={(id) => void jumpToMessage(id)}
+                  onOpenLightbox={(url, fileName) => setLightbox({ url, fileName })}
+                  onVotePoll={(poll, optId, v) => void handleVotePoll(poll, optId, v)}
+                  onReact={(m, em) => void handleReact(m, em)} onOpenDiscussion={setDiscussionPost}
+                />
               );
             }}
           />
-
-          {(showScrollBottom || hasMoreNewer || unreadBelowCount > 0) && (
-            <Pressable
-              testID="chat-scroll-bottom-btn"
-              hitSlop={8}
-              style={({ pressed }) => [styles.jumpBottomBtn, pressed && { opacity: 0.72 }]}
-              onPress={() => void handleJumpToLatest()}
-              accessibilityLabel="Прокрутить вниз"
-            >
+          {(showScrollBottom || hasMoreNewer || unreadBelow > 0) ? (
+            <Pressable testID="chat-scroll-bottom-btn" hitSlop={8} onPress={() => void jumpToLatest()} style={s.jumpBtn} accessibilityLabel="Прокрутить вниз">
               <Ionicons name="arrow-down" size={18} color={colors.text} />
-              {unreadBelowCount > 0 && (
-                <View style={styles.jumpBottomBadge}>
-                  <Text style={styles.jumpBottomBadgeText}>{unreadBelowCount}</Text>
-                </View>
-              )}
+              {unreadBelow > 0 ? <View style={s.jumpBadge}><Text style={s.jumpBadgeText}>{unreadBelow}</Text></View> : null}
             </Pressable>
-          )}
+          ) : null}
         </View>
       )}
 
-      {allUploadJobs.length > 0 && (
-        <View style={styles.uploadQueueBar}>
-          <View style={styles.uploadQueueBarTop}>
-            <View style={styles.uploadQueueBarLeft}>
-              <Ionicons name="cloud-upload-outline" size={16} color={colors.primary} />
-              <Text style={styles.uploadQueueBarTitle} numberOfLines={1}>
-                Очередь загрузки: {allUploadJobs.length} сообщ. ·{" "}
-                {allUploadJobs.reduce((acc, j) => acc + j.files.length, 0)} файл. ·{" "}
-                {computeMobileQueueProgress(allUploadJobs)}%
-              </Text>
-            </View>
-            <Pressable
-              hitSlop={8}
-              style={({ pressed }) => [
-                styles.uploadQueueCancelAllBtn,
-                pressed && { opacity: 0.75 },
-              ]}
-              onPress={() => mobileChatUploadQueue.cancelAll()}
-            >
-              <Ionicons name="close" size={13} color="#fecaca" />
-              <Text style={styles.uploadQueueCancelAllText}>Отменить всё</Text>
-            </Pressable>
-          </View>
-          <View style={styles.uploadQueueBarTrack}>
-            <View
-              style={[
-                styles.uploadQueueBarFill,
-                { width: `${Math.max(4, computeMobileQueueProgress(allUploadJobs))}%` },
-              ]}
-            />
-          </View>
-        </View>
-      )}
-
-      {canPost ? (
-        <View style={styles.composerWrap}>
-          {editingMessage && (
-            <View style={styles.replyBar}>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.replyBarTitle}>Редактирование сообщения</Text>
-                <Text style={styles.replyBarBody} numberOfLines={1}>
-                  {editingMessage.content}
-                </Text>
-              </View>
-              <Pressable
-                hitSlop={8}
-                style={({ pressed }) => [pressed && { opacity: 0.72 }]}
-                onPress={handleCancelEdit}
-              >
-                <Ionicons name="close" size={18} color={colors.textMuted} />
-              </Pressable>
-            </View>
-          )}
-
-          {!editingMessage && replyTo && (
-            <View style={styles.replyBar}>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.replyBarTitle}>Ответ для {replyTo.senderName}</Text>
-                <Text style={styles.replyBarBody} numberOfLines={1}>
-                  {formatMobilePreview(replyTo.type, replyTo.content, replyTo.deletedAt)}
-                </Text>
-              </View>
-              <Pressable
-                hitSlop={8}
-                style={({ pressed }) => [pressed && { opacity: 0.72 }]}
-                onPress={() => setReplyTo(null)}
-              >
-                <Ionicons name="close" size={18} color={colors.textMuted} />
-              </Pressable>
-            </View>
-          )}
-
-          {recordingVoice ? (
-            <View style={styles.recordingRow}>
-              <Pressable
-                hitSlop={8}
-                style={({ pressed }) => [styles.recordCancelBtn, pressed && { opacity: 0.72 }]}
-                onPress={() => void handleCancelVoiceRecord()}
-              >
-                <Ionicons name="trash-outline" size={20} color={colors.danger} />
-              </Pressable>
-
-              <View style={styles.recordIndicatorBox}>
-                <View style={styles.recordDot} />
-                <Text style={styles.recordTimer}>{formatDurationClock(recordingElapsedSec)}</Text>
-                <View style={styles.liveWaveRow}>
-                  {liveMeterBars.map((bar, idx) => (
-                    <View
-                      key={idx}
-                      style={[styles.liveWaveBar, { height: Math.max(4, (bar / 100) * 20) }]}
-                    />
-                  ))}
-                </View>
-              </View>
-
-              <Pressable
-                hitSlop={8}
-                style={({ pressed }) => [styles.sendBtn, pressed && { opacity: 0.72 }]}
-                disabled={sending}
-                onPress={() => void handleSendVoiceRecord()}
-              >
-                <Ionicons name="send" size={18} color="#fff" />
-              </Pressable>
-            </View>
-          ) : (
-            <>
-              {hasTextSelection && (
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator={false}
-                  style={styles.quickFormatBar}
-                  contentContainerStyle={styles.quickFormatBarContent}
-                  keyboardShouldPersistTaps="always"
-                >
-                  {(
-                    [
-                      { action: "bold", label: "B", bold: true },
-                      { action: "italic", label: "I", italic: true },
-                      { action: "underline", label: "U", underline: true },
-                      { action: "strikethrough", label: "S", strike: true },
-                      { action: "spoiler", label: "Спойлер" },
-                      { action: "monospace", label: "Код" },
-                      { action: "quote", label: "Цитата" },
-                    ] as const
-                  ).map((item) => (
-                    <Pressable
-                      key={item.action}
-                      style={({ pressed }) => [
-                        styles.quickFormatPill,
-                        pressed && { opacity: 0.72 },
-                      ]}
-                      onPress={() => handleApplyFormatAction(item.action)}
-                    >
-                      <Text
-                        style={[
-                          styles.quickFormatPillText,
-                          "bold" in item && item.bold && { fontWeight: "800" },
-                          "italic" in item && item.italic && { fontStyle: "italic" },
-                          "underline" in item && item.underline && { textDecorationLine: "underline" },
-                          "strike" in item && item.strike && { textDecorationLine: "line-through" },
-                        ]}
-                      >
-                        {item.label}
-                      </Text>
-                    </Pressable>
-                  ))}
-                  <Pressable
-                    style={({ pressed }) => [styles.quickFormatPill, pressed && { opacity: 0.72 }]}
-                    onPress={() => {
-                      setFormattingSubView("link");
-                      setFormattingModalOpen(true);
-                    }}
-                  >
-                    <Text style={styles.quickFormatPillText}>Ссылка</Text>
-                  </Pressable>
-                  <Pressable
-                    style={({ pressed }) => [styles.quickFormatPill, pressed && { opacity: 0.72 }]}
-                    onPress={() => {
-                      setFormattingSubView("date");
-                      setFormattingModalOpen(true);
-                    }}
-                  >
-                    <Text style={styles.quickFormatPillText}>Дата</Text>
-                  </Pressable>
-                  <Pressable
-                    style={({ pressed }) => [styles.quickFormatPill, pressed && { opacity: 0.72 }]}
-                    onPress={() => {
-                      setFormattingSubView("menu");
-                      setFormattingModalOpen(true);
-                    }}
-                  >
-                    <Text style={styles.quickFormatPillText}>Ещё…</Text>
-                  </Pressable>
-                </ScrollView>
-              )}
-
-              <View style={styles.composerRow}>
-                {!editingMessage && (
-                  <>
-                    <Pressable
-                      hitSlop={8}
-                      style={({ pressed }) => [styles.attachBtn, pressed && { opacity: 0.72 }]}
-                      disabled={sending}
-                      onPress={() => setAttachMenuOpen(true)}
-                    >
-                      <Ionicons name="add-circle-outline" size={23} color={colors.textMuted} />
-                    </Pressable>
-                    <Pressable
-                      hitSlop={8}
-                      style={({ pressed }) => [styles.attachBtn, pressed && { opacity: 0.72 }]}
-                      disabled={sending}
-                      onPress={() => void handlePickImage()}
-                    >
-                      <Ionicons name="image-outline" size={22} color={colors.textMuted} />
-                    </Pressable>
-                  </>
-                )}
-
-                <TextInput
-                  ref={inputRef}
-                  testID="chat-message-input"
-                  style={styles.input}
-                  placeholder={
-                    editingMessage
-                      ? "Изменить сообщение..."
-                      : threadRootPost
-                        ? "Написать комментарий..."
-                        : "Сообщение..."
-                  }
-                  placeholderTextColor={colors.textDim}
-                  value={text}
-                  selection={forcedSelection}
-                  onChangeText={(next) => {
-                    if (forcedSelection) setForcedSelection(undefined);
-                    handleChangeComposerText(next);
-                  }}
-                  onSelectionChange={(e) => {
-                    const sel = e.nativeEvent.selection;
-                    selectionRef.current = sel;
-                    setHasTextSelection(sel.end > sel.start);
-                  }}
-                  multiline
-                />
-
-                <Pressable
-                  testID="chat-format-btn"
-                  hitSlop={6}
-                  style={({ pressed }) => [
-                    styles.formatBtn,
-                    hasTextSelection && styles.formatBtnActive,
-                    pressed && { opacity: 0.72 },
-                  ]}
-                  disabled={sending}
-                  onPress={() => {
-                    setFormattingSubView("menu");
-                    setFormattingModalOpen(true);
-                  }}
-                >
-                  <Text
-                    style={[
-                      styles.formatBtnText,
-                      hasTextSelection && { color: colors.primary },
-                    ]}
-                  >
-                    Aa
-                  </Text>
-                </Pressable>
-
-                {text.trim().length > 0 || Boolean(editingMessage) ? (
-                  <Pressable
-                    testID="chat-send-btn"
-                    hitSlop={8}
-                    style={({ pressed }) => [
-                      styles.sendBtn,
-                      (!text.trim() || sending) && { opacity: 0.45 },
-                      pressed && { opacity: 0.72 },
-                    ]}
-                    disabled={!text.trim() || sending}
-                    onPress={() => void handleSend()}
-                  >
-                    {sending ? (
-                      <ActivityIndicator size="small" color="#fff" />
-                    ) : (
-                      <Ionicons name={editingMessage ? "checkmark" : "send"} size={18} color="#fff" />
-                    )}
-                  </Pressable>
-                ) : (
-                  <Pressable
-                    testID="chat-mic-btn"
-                    hitSlop={8}
-                    style={({ pressed }) => [
-                      styles.micBtn,
-                      sending && { opacity: 0.45 },
-                      pressed && { opacity: 0.72 },
-                    ]}
-                    disabled={sending}
-                    onPress={() => void handleStartVoiceRecord()}
-                    onLongPress={() => void handleStartVoiceRecord()}
-                  >
-                    {sending ? (
-                      <ActivityIndicator size="small" color="#fff" />
-                    ) : (
-                      <Ionicons name="mic" size={19} color="#fff" />
-                    )}
-                  </Pressable>
-                )}
-              </View>
-            </>
-          )}
-        </View>
-      ) : (
-        <View style={[styles.readOnlyBar, isChatMuted && styles.muteBannerBar]}>
-          {isChatMuted ? (
-            <View style={styles.muteBannerRow}>
-              <Ionicons name="volume-mute-outline" size={16} color={colors.dangerText} />
-              <Text style={styles.muteBannerText}>{chatMuteBanner}</Text>
-            </View>
-          ) : (
-            <Text style={styles.readOnlyText}>
-              {isThreadCommentsBlocked
-                ? "Комментарии под постами в этом канале отключены"
-                : conversation.myRole === "readonly"
-                  ? "Режим «Только чтение»"
-                  : "Канал только для чтения"}
-            </Text>
-          )}
-        </View>
-      )}
-
-      {/* Меню выбора вложения / опроса */}
-      <Modal
-        visible={attachMenuOpen}
-        transparent
-        statusBarTranslucent
-        animationType="fade"
-        onRequestClose={() => setAttachMenuOpen(false)}
-      >
-        <Pressable style={styles.menuBackdrop} onPress={() => setAttachMenuOpen(false)}>
-          <View style={styles.menuCard}>
-            <Text style={styles.sheetTitle}>Прикрепить</Text>
-            <Pressable
-              style={({ pressed }) => [styles.menuAction, pressed && { opacity: 0.72 }]}
-              onPress={() => void handlePickImage()}
-            >
-              <Ionicons name="images-outline" size={19} color={colors.primary} />
-              <Text style={styles.menuActionText}>Фото или видео из галереи</Text>
-            </Pressable>
-            <Pressable
-              style={({ pressed }) => [styles.menuAction, pressed && { opacity: 0.72 }]}
-              onPress={() => void handlePickFile()}
-            >
-              <Ionicons name="document-attach-outline" size={19} color={colors.primary} />
-              <Text style={styles.menuActionText}>Файл / документ</Text>
-            </Pressable>
-            {currentUserRole !== "guest" && !threadRootPost && (
-              <Pressable
-                style={({ pressed }) => [styles.menuAction, pressed && { opacity: 0.72 }]}
-                onPress={() => {
-                  setAttachMenuOpen(false);
-                  setPollCreatorOpen(true);
-                }}
-              >
-                <Ionicons name="stats-chart-outline" size={19} color={colors.primary} />
-                <Text style={styles.menuActionText}>Создать опрос</Text>
-              </Pressable>
-            )}
-          </View>
-        </Pressable>
-      </Modal>
-
-      {/* Контекстное меню сообщения */}
-      <Modal
-        visible={Boolean(menuMessage)}
-        transparent
-        statusBarTranslucent
-        animationType="fade"
-        onRequestClose={() => {
-          setMenuMessage(null);
-        }}
-      >
-        <Pressable
-          style={styles.menuBackdrop}
-          onPress={() => {
-            setMenuMessage(null);
-          }}
-        >
-          {menuMessage && (
-            <Pressable style={styles.menuCard} onPress={(e) => e.stopPropagation()}>
-              <View style={styles.quickReactions}>
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator={false}
-                  contentContainerStyle={styles.quickReactionsScroll}
-                >
-                  {QUICK_REACTIONS.map((emoji) => (
-                    <Pressable
-                      key={emoji}
-                      hitSlop={6}
-                      style={({ pressed }) => [styles.quickReactionBtn, pressed && { opacity: 0.72 }]}
-                      onPress={() => void handleReact(menuMessage, emoji)}
-                    >
-                      <Text style={{ fontSize: 22 }}>{emoji}</Text>
-                    </Pressable>
-                  ))}
-                </ScrollView>
-                <Pressable
-                  hitSlop={8}
-                  style={({ pressed }) => [styles.moreReactionsBtn, pressed && { opacity: 0.72 }]}
-                  onPress={() => {
-                    const target = menuMessage;
-                    setMenuMessage(null);
-                    setEmojiPickerMessage(target);
-                  }}
-                >
-                  <Ionicons name="add-circle-outline" size={24} color={colors.textMuted} />
-                </Pressable>
-              </View>
-
-              {canPost && (
-                <Pressable
-                  style={({ pressed }) => [styles.menuAction, pressed && { opacity: 0.72 }]}
-                  onPress={() => {
-                    setEditingMessage(null);
-                    setReplyTo(menuMessage);
-                    setMenuMessage(null);
-                  }}
-                >
-                  <Ionicons name="arrow-undo-outline" size={18} color={colors.text} />
-                  <Text style={styles.menuActionText}>Ответить</Text>
-                </Pressable>
-              )}
-
-              {Boolean(menuMessage.content) &&
-                menuMessage.type !== "sticker" &&
-                menuMessage.type !== "gif" && (
-                  <Pressable
-                    style={({ pressed }) => [styles.menuAction, pressed && { opacity: 0.72 }]}
-                    onPress={() => {
-                      if (typeof Clipboard?.setString === "function") {
-                        Clipboard.setString(menuMessage.content);
-                      }
-                      setMenuMessage(null);
-                    }}
-                  >
-                    <Ionicons name="copy-outline" size={18} color={colors.text} />
-                    <Text style={styles.menuActionText}>Копировать текст</Text>
-                  </Pressable>
-                )}
-
-              {canPost &&
-                menuMessage.senderId === currentUserId &&
-                menuMessage.type === "text" && (
-                  <Pressable
-                    style={({ pressed }) => [styles.menuAction, pressed && { opacity: 0.72 }]}
-                    onPress={() => handleStartEdit(menuMessage)}
-                  >
-                    <Ionicons name="pencil-outline" size={18} color={colors.text} />
-                    <Text style={styles.menuActionText}>Редактировать</Text>
-                  </Pressable>
-                )}
-
-              <Pressable
-                style={({ pressed }) => [styles.menuAction, pressed && { opacity: 0.72 }]}
-                onPress={() => {
-                  const target = menuMessage;
-                  setMenuMessage(null);
-                  setForwardMessage(target);
-                }}
-              >
-                <Ionicons name="arrow-redo-outline" size={18} color={colors.text} />
-                <Text style={styles.menuActionText}>Переслать</Text>
-              </Pressable>
-
-              {canPost && !threadRootPost && (
-                <Pressable
-                  style={({ pressed }) => [styles.menuAction, pressed && { opacity: 0.72 }]}
-                  onPress={() => void handleTogglePin(menuMessage, "all")}
-                >
-                  <Ionicons name="pin-outline" size={18} color={colors.text} />
-                  <Text style={styles.menuActionText}>
-                    {menuMessage.pinnedAt ? "Открепить у всех" : "Закрепить для всех"}
-                  </Text>
-                </Pressable>
-              )}
-
-              {!threadRootPost && (
-                <Pressable
-                  style={({ pressed }) => [styles.menuAction, pressed && { opacity: 0.72 }]}
-                  onPress={() => void handleTogglePin(menuMessage, "self")}
-                >
-                  <Ionicons name="bookmark-outline" size={18} color={colors.text} />
-                  <Text style={styles.menuActionText}>
-                    {menuMessage.personalPinnedAt ? "Открепить у себя" : "Закрепить только для меня"}
-                  </Text>
-                </Pressable>
-              )}
-
-              {canManageMessages && (
-                <Pressable
-                  style={({ pressed }) => [styles.menuAction, pressed && { opacity: 0.72 }]}
-                  onPress={() => {
-                    const id = menuMessage.id;
-                    setMenuMessage(null);
-                    setMultiSelectMode(true);
-                    setSelectedMessageIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
-                  }}
-                >
-                  <Ionicons name="checkbox-outline" size={18} color={colors.text} />
-                  <Text style={styles.menuActionText}>Выбрать сообщения</Text>
-                </Pressable>
-              )}
-
-              {(menuMessage.senderId === currentUserId || canManageMessages) && (
-                <Pressable
-                  style={({ pressed }) => [styles.menuAction, pressed && { opacity: 0.72 }]}
-                  onPress={() => handleDeleteMessage(menuMessage)}
-                >
-                  <Ionicons name="trash-outline" size={18} color={colors.danger} />
-                  <Text style={[styles.menuActionText, { color: colors.danger }]}>Удалить</Text>
-                </Pressable>
-              )}
-            </Pressable>
-          )}
-        </Pressable>
-      </Modal>
-
-      {/* Полный выбор эмодзи для реакции */}
-      <FullEmojiPickerModal
-        visible={Boolean(emojiPickerMessage)}
-        onSelect={(emoji) => {
-          if (emojiPickerMessage) {
-            void handleReact(emojiPickerMessage, emoji);
-          } else {
-            setEmojiPickerMessage(null);
-          }
-        }}
-        onClose={() => setEmojiPickerMessage(null)}
+      <ChatComposer
+        allUploadJobs={allUploadJobs} canPost={canPost} isChatMuted={isChatMuted} chatMuteBanner={chatMuteBanner}
+        isThreadCommentsBlocked={isThreadBlocked} myRole={conversation.myRole} editingMessage={editingMessage}
+        replyTo={replyTo} isThread={Boolean(threadRootPost)} recordingVoice={recordingVoice}
+        recordingElapsedSec={recElapsedSec} liveMeterBars={liveMeterBars} sending={sending}
+        text={text} hasTextSelection={hasTextSelection} forcedSelection={forcedSelection} inputRef={inputRef}
+        onCancelEdit={() => { setEditingMessage(null); setText(getChatDraft(draftKey)); }}
+        onClearReply={() => setReplyTo(null)} onCancelVoice={() => void cleanupRecording()}
+        onSendVoice={() => void handleSendVoice()} onApplyFormat={handleFormatAction}
+        onOpenFormatModal={(sv) => { setFormattingSubView(sv); setFormattingOpen(true); }}
+        onOpenAttach={() => setAttachOpen(true)} onPickImage={() => void handlePickImage()}
+        onChangeText={(n) => { setText(n); if (!n.length) { selRef.current = { start: 0, end: 0 }; setHasTextSelection(false); } emitTyping(n); }}
+        onSelectionChange={(sel) => { selRef.current = sel; setHasTextSelection(sel.end > sel.start); }}
+        onClearForcedSelection={() => setForcedSelection(undefined)}
+        onSend={() => void handleSend()} onStartVoice={() => void handleStartVoice()}
       />
 
-      {/* Список закрепленных сообщений */}
-      <Modal
-        visible={pinnedModalOpen}
-        transparent
-        statusBarTranslucent
-        animationType="slide"
-        onRequestClose={() => setPinnedModalOpen(false)}
-      >
-        <View style={styles.menuBackdrop}>
-          <View style={[styles.pinnedModal, { paddingBottom: Math.max(insets.bottom, 16) }]}>
-            <View style={styles.pinnedHeader}>
-              <Text style={styles.pinnedTitle}>Закреплённые сообщения</Text>
-              <Pressable
-                hitSlop={8}
-                style={({ pressed }) => [pressed && { opacity: 0.72 }]}
-                onPress={() => setPinnedModalOpen(false)}
-              >
-                <Ionicons name="close" size={22} color={colors.textMuted} />
-              </Pressable>
-            </View>
-            <FlatList
-              data={pinnedMessages}
-              keyExtractor={(m) => m.id}
-              renderItem={({ item }) => (
-                <Pressable
-                  style={({ pressed }) => [styles.pinnedItem, pressed && { opacity: 0.72 }]}
-                  onPress={() => {
-                    setPinnedModalOpen(false);
-                    void jumpToMessage(item.id);
-                  }}
-                >
-                  <View style={styles.pinnedItemTop}>
-                    <Text style={styles.pinnedAuthor}>{item.senderName}</Text>
-                    <View style={styles.pinnedBadgesRow}>
-                      {item.pinnedAt && (
-                        <View style={styles.pinScopeBadge}>
-                          <Text style={styles.pinScopeBadgeText}>Для всех</Text>
-                        </View>
-                      )}
-                      {item.personalPinnedAt && (
-                        <View style={[styles.pinScopeBadge, styles.pinScopeSelfBadge]}>
-                          <Text style={styles.pinScopeBadgeText}>Только мне</Text>
-                        </View>
-                      )}
-                    </View>
-                  </View>
-                  <Text style={styles.pinnedContent} numberOfLines={2}>
-                    {formatMobilePreview(item.type, item.content, item.deletedAt)}
-                  </Text>
-                </Pressable>
-              )}
-            />
+      <ActionSheet visible={attachOpen} asModal={asModalSheet} title="Прикрепить" items={attachItems} onClose={() => setAttachOpen(false)} />
+      <ActionSheet
+        visible={Boolean(menuMessage)} asModal={asModalSheet} onClose={() => setMenuMessage(null)} items={menuItems}
+        header={menuMessage ? (
+          <View style={s.quickReactRow}>
+            {QUICK_CHAT_REACTIONS.map((em) => (
+              <Pressable key={em} hitSlop={6} onPress={() => void handleReact(menuMessage, em)} style={s.quickReactBtn}><Text style={{ fontSize: 22 }}>{em}</Text></Pressable>
+            ))}
+            <Pressable hitSlop={8} onPress={() => { const t = menuMessage; setMenuMessage(null); setEmojiPickerMsg(t); }} style={s.quickReactBtn}>
+              <Ionicons name="add-circle-outline" size={24} color={colors.textMuted} />
+            </Pressable>
           </View>
-        </View>
-      </Modal>
+        ) : undefined}
+      />
 
-      {/* Создание опроса */}
+      <FullEmojiPickerModal visible={Boolean(emojiPickerMsg)} onSelect={(em) => emojiPickerMsg ? void handleReact(emojiPickerMsg, em) : setEmojiPickerMsg(null)} onClose={() => setEmojiPickerMsg(null)} />
+
+      <ModalSheet visible={pinnedOpen} onClose={() => setPinnedOpen(false)} title="Закреплённые сообщения" maxHeight="72%">
+        <FlatList
+          data={pinnedMessages} keyExtractor={(m) => m.id} style={{ maxHeight: 380 }}
+          renderItem={({ item }) => (
+            <Pressable style={s.pinnedItem} onPress={() => { setPinnedOpen(false); void jumpToMessage(item.id); }}>
+              <View style={s.rowBetween}>
+                <Text style={s.pinnedAuthor}>{item.senderName}</Text>
+                <View style={s.rowGap}>
+                  {item.pinnedAt ? <View style={s.pinScope}><Text style={s.pinScopeText}>Для всех</Text></View> : null}
+                  {item.personalPinnedAt ? <View style={[s.pinScope, { backgroundColor: colors.violetSurface }]}><Text style={s.pinScopeText}>Только мне</Text></View> : null}
+                </View>
+              </View>
+              <Text style={s.sub} numberOfLines={2}>{formatMobilePreview(item.type, item.content, item.deletedAt)}</Text>
+            </Pressable>
+          )}
+        />
+      </ModalSheet>
+
       <MobilePollCreatorModal
-        visible={pollCreatorOpen}
-        submitting={creatingPoll}
-        onClose={() => setPollCreatorOpen(false)}
-        onSubmit={handleCreatePoll}
+        visible={pollOpen} submitting={creatingPoll} onClose={() => setPollOpen(false)}
+        onSubmit={async (payload) => {
+          setCreatingPoll(true);
+          try {
+            const res = await mobileApi.createPoll(serverUrl, token, conversation.id, payload);
+            setMessages((p) => (p.some((m) => m.id === res.message.id) ? p : [...p, res.message]));
+            setPollOpen(false);
+          } finally { setCreatingPoll(false); }
+        }}
       />
 
-      {/* Пересылка сообщения */}
       <MobileForwardModal
-        visible={Boolean(forwardMessage)}
-        conversations={forwardCandidates}
-        currentUserRole={currentUserRole}
-        busy={forwarding}
-        onClose={() => setForwardMessage(null)}
-        onForward={handleForwardSubmit}
+        visible={Boolean(forwardMsg)} conversations={forwardCandidates} currentUserRole={currentUserRole} busy={forwarding} onClose={() => setForwardMsg(null)}
+        onForward={async (targetIds) => {
+          if (!forwardMsg) return;
+          setForwarding(true);
+          try { await mobileApi.forwardMessages(serverUrl, token, conversation.id, { messageIds: [forwardMsg.id], targetConversationIds: targetIds }); setForwardMsg(null); }
+          finally { setForwarding(false); }
+        }}
       />
 
-      {/* Лайтбокс изображения */}
-      <MobileImageLightbox
-        visible={Boolean(lightboxState)}
-        imageUrl={lightboxState?.url ?? null}
-        fileName={lightboxState?.fileName ?? null}
-        onClose={() => setLightboxState(null)}
-      />
+      <MobileImageLightbox visible={Boolean(lightbox)} imageUrl={lightbox?.url ?? null} fileName={lightbox?.fileName ?? null} onClose={() => setLightbox(null)} />
 
-      {/* Информация о чате, медиа/файлы/ссылки, mute/archive, выход */}
-      {!threadRootPost && (
+      {!threadRootPost ? (
         <MobileChatInfoModal
-          visible={chatInfoOpen}
-          serverUrl={serverUrl}
-          token={token}
-          currentUserId={currentUserId}
-          currentUserRole={currentUserRole}
-          conversation={conversation}
-          onClose={() => setChatInfoOpen(false)}
-          onConversationUpdated={onConversationUpdated}
-          onLeftConversation={onLeftConversation}
-          onOpenImageLightbox={(url, fileName) => setLightboxState({ url, fileName })}
-          onJumpToMessage={(messageId) => void jumpToMessage(messageId)}
+          visible={chatInfoOpen} serverUrl={serverUrl} token={token} currentUserId={currentUserId} currentUserRole={currentUserRole}
+          conversation={conversation} onClose={() => setChatInfoOpen(false)} onConversationUpdated={onConversationUpdated}
+          onLeftConversation={onLeftConversation} onOpenImageLightbox={(url, fileName) => setLightbox({ url, fileName })}
+          onJumpToMessage={(id) => void jumpToMessage(id)}
         />
-      )}
+      ) : null}
 
-      {/* Форматирование текста (Telegram 13 действий + ссылка/дата) */}
       <MobileFormattingModal
-        visible={formattingModalOpen}
-        initialSubView={formattingSubView}
-        selectedText={text.slice(selectionRef.current.start, selectionRef.current.end)}
-        onClose={() => setFormattingModalOpen(false)}
-        onApplyAction={handleApplyFormatAction}
-        onInsertLink={handleInsertLinkFormat}
-        onInsertDate={handleInsertDateFormat}
+        visible={formattingOpen} initialSubView={formattingSubView} selectedText={text.slice(selRef.current.start, selRef.current.end)}
+        onClose={() => setFormattingOpen(false)} onApplyAction={handleFormatAction}
+        onInsertLink={(url, lbl) => applyFmt(applyLinkFormat(text, selRef.current.start, selRef.current.end, url, lbl))}
+        onInsertDate={(iso, lbl) => applyFmt(applyDateFormat(text, selRef.current.start, selRef.current.end, iso, lbl))}
       />
 
-      {/* Чистка сообщений (модератор/админ/владелец) */}
-      <Modal
-        visible={cleanModalOpen}
-        transparent
-        statusBarTranslucent
-        animationType="slide"
-        onRequestClose={() => setCleanModalOpen(false)}
-      >
-        <View style={styles.cleanBackdrop}>
-          <View style={[styles.cleanCard, { paddingBottom: Math.max(insets.bottom, 16) + 4 }]}>
-            <View style={styles.pinnedHeader}>
-              <Text style={styles.pinnedTitle}>Чистка сообщений</Text>
-              <Pressable
-                hitSlop={8}
-                style={({ pressed }) => [pressed && { opacity: 0.72 }]}
-                onPress={() => setCleanModalOpen(false)}
-              >
-                <Ionicons name="close" size={22} color={colors.textMuted} />
-              </Pressable>
-            </View>
-
-            <ScrollView style={{ maxHeight: 420 }} showsVerticalScrollIndicator={false}>
-              {selectedMessageIds.length > 0 && (
-                <Pressable
-                  disabled={cleaningBusy}
-                  style={({ pressed }) => [styles.cleanOptionBtn, pressed && { opacity: 0.72 }]}
-                  onPress={() =>
-                    confirmCleanMessages(
-                      "Удалить выбранные сообщения?",
-                      `Будет удалено сообщений: ${selectedMessageIds.length}`,
-                      { mode: "selected", messageIds: selectedMessageIds },
-                    )
-                  }
-                >
-                  <Ionicons name="checkbox-outline" size={18} color={colors.danger} />
-                  <Text style={styles.cleanOptionText}>
-                    Удалить выбранные ({selectedMessageIds.length})
-                  </Text>
-                </Pressable>
-              )}
-
-              <Pressable
-                disabled={cleaningBusy}
-                style={({ pressed }) => [styles.cleanOptionBtn, pressed && { opacity: 0.72 }]}
-                onPress={() =>
-                  confirmCleanMessages(
-                    "Удалить последние 10 сообщений?",
-                    "Последние 10 сообщений будут удалены для всех.",
-                    { mode: "last_n", count: 10 },
-                  )
-                }
-              >
-                <Ionicons name="time-outline" size={18} color={colors.text} />
-                <Text style={styles.cleanOptionText}>Удалить последние 10</Text>
-              </Pressable>
-
-              <Pressable
-                disabled={cleaningBusy}
-                style={({ pressed }) => [styles.cleanOptionBtn, pressed && { opacity: 0.72 }]}
-                onPress={() =>
-                  confirmCleanMessages(
-                    "Удалить последние 25 сообщений?",
-                    "Последние 25 сообщений будут удалены для всех.",
-                    { mode: "last_n", count: 25 },
-                  )
-                }
-              >
-                <Ionicons name="time-outline" size={18} color={colors.text} />
-                <Text style={styles.cleanOptionText}>Удалить последние 25</Text>
-              </Pressable>
-
-              <View style={styles.cleanCustomRow}>
-                <TextInput
-                  style={styles.cleanCustomInput}
-                  value={cleanLastNInput}
-                  onChangeText={setCleanLastNInput}
-                  keyboardType="number-pad"
-                  placeholder="N"
-                  placeholderTextColor={colors.textDim}
-                />
-                <Pressable
-                  disabled={cleaningBusy}
-                  style={({ pressed }) => [styles.cleanCustomBtn, pressed && { opacity: 0.72 }]}
-                  onPress={() => {
-                    const count = Math.max(1, Math.min(200, Number(cleanLastNInput) || 0));
-                    if (!count) return;
-                    confirmCleanMessages(
-                      `Удалить последние ${count} сообщений?`,
-                      `Будет удалено последних сообщений: ${count}`,
-                      { mode: "last_n", count },
-                    );
-                  }}
-                >
-                  <Text style={styles.cleanCustomBtnText}>Удалить N последних</Text>
-                </Pressable>
-              </View>
-
-              {cleanAuthorCandidates.length > 0 && (
-                <View style={styles.cleanAuthorsSection}>
-                  <Text style={styles.cleanSectionLabel}>Удалить сообщения участника</Text>
-                  {cleanAuthorCandidates.map((author) => (
-                    <Pressable
-                      key={author.userId}
-                      disabled={cleaningBusy}
-                      style={({ pressed }) => [
-                        styles.cleanOptionBtn,
-                        pressed && { opacity: 0.72 },
-                      ]}
-                      onPress={() =>
-                        confirmCleanMessages(
-                          `Удалить сообщения ${author.displayName}?`,
-                          "Все сообщения этого участника в текущем чате будут удалены.",
-                          { mode: "by_user", targetUserId: author.userId },
-                        )
-                      }
-                    >
-                      <Ionicons name="person-remove-outline" size={18} color={colors.text} />
-                      <Text style={styles.cleanOptionText} numberOfLines={1}>
-                        {author.displayName}
-                      </Text>
-                    </Pressable>
-                  ))}
-                </View>
-              )}
-
-              <Pressable
-                disabled={cleaningBusy}
-                style={({ pressed }) => [
-                  styles.cleanOptionBtn,
-                  styles.cleanDangerBtn,
-                  pressed && { opacity: 0.72 },
-                ]}
-                onPress={() =>
-                  confirmCleanMessages(
-                    "Очистить все сообщения?",
-                    threadRootPost
-                      ? "Все комментарии под этим постом будут удалены без возможности восстановления."
-                      : "Вся переписка в этом чате будет удалена без возможности восстановления.",
-                    { mode: "all" },
-                  )
-                }
-              >
-                <Ionicons name="trash-outline" size={18} color={colors.danger} />
-                <Text style={[styles.cleanOptionText, { color: colors.danger, fontWeight: "700" }]}>
-                  {threadRootPost ? "Очистить все комментарии" : "Очистить все сообщения"}
-                </Text>
-              </Pressable>
-            </ScrollView>
-          </View>
+      <ModalSheet visible={cleanOpen} onClose={() => setCleanOpen(false)} title="Чистка сообщений" scrollable maxHeight="78%">
+        {selectedIds.length > 0 ? <Btn label={`Удалить выбранные (${selectedIds.length})`} icon="checkbox-outline" variant="danger" disabled={cleaningBusy} onPress={() => confirmClean("Удалить выбранные сообщения?", `Будет удалено сообщений: ${selectedIds.length}`, { mode: "selected", messageIds: selectedIds })} /> : null}
+        <Btn label="Удалить последние 10" icon="time-outline" variant="secondary" disabled={cleaningBusy} onPress={() => confirmClean("Удалить последние 10 сообщений?", "Последние 10 сообщений будут удалены для всех.", { mode: "last_n", count: 10 })} />
+        <Btn label="Удалить последние 25" icon="time-outline" variant="secondary" disabled={cleaningBusy} onPress={() => confirmClean("Удалить последние 25 сообщений?", "Последние 25 сообщений будут удалены для всех.", { mode: "last_n", count: 25 })} />
+        <View style={s.rowGap}>
+          <TextInput style={s.cleanNInput} value={cleanLastN} onChangeText={setCleanLastN} keyboardType="number-pad" placeholder="N" placeholderTextColor={colors.textDim} />
+          <Btn label="Удалить N последних" variant="secondary" disabled={cleaningBusy} style={{ flex: 1 }} onPress={() => { const c = Math.max(1, Math.min(200, Number(cleanLastN) || 0)); if (c) confirmClean(`Удалить последние ${c} сообщений?`, `Будет удалено последних сообщений: ${c}`, { mode: "last_n", count: c }); }} />
         </View>
-      </Modal>
-
-      {/* Обсуждение поста канала */}
-      {!threadRootPost && (
-        <MobilePostDiscussionModal
-          visible={Boolean(activeDiscussionPost)}
-          post={activeDiscussionPost}
-          serverUrl={serverUrl}
-          token={token}
-          currentUserId={currentUserId}
-          currentUserRole={currentUserRole}
-          conversation={conversation}
-          conversations={conversations}
-          presenceMap={presenceMap}
-          socket={socket}
-          onConversationUpdated={onConversationUpdated}
-          onLeftConversation={onLeftConversation}
-          onClose={() => setActiveDiscussionPost(null)}
+        {cleanAuthors.length > 0 ? (
+          <View style={{ gap: 6 }}>
+            <Text style={s.sub}>Удалить сообщения участника</Text>
+            {cleanAuthors.map((a) => (
+              <Btn key={a.userId} label={a.displayName} icon="person-remove-outline" variant="secondary" disabled={cleaningBusy} onPress={() => confirmClean(`Удалить сообщения ${a.displayName}?`, "Все сообщения этого участника в текущем чате будут удалены.", { mode: "by_user", targetUserId: a.userId })} />
+            ))}
+          </View>
+        ) : null}
+        <Btn
+          label={threadRootPost ? "Очистить все комментарии" : "Очистить все сообщения"} icon="trash-outline" variant="danger" disabled={cleaningBusy}
+          onPress={() => confirmClean("Очистить все сообщения?", threadRootPost ? "Все комментарии под этим постом будут удалены без возможности восстановления." : "Вся переписка в этом чате будет удалена без возможности восстановления.", { mode: "all" })}
         />
-      )}
+      </ModalSheet>
+
+      {!threadRootPost ? (
+        <MobilePostDiscussionModal
+          visible={Boolean(discussionPost)} post={discussionPost} serverUrl={serverUrl} token={token}
+          currentUserId={currentUserId} currentUserRole={currentUserRole} conversation={conversation}
+          conversations={conversations} presenceMap={presenceMap} socket={socket}
+          onConversationUpdated={onConversationUpdated} onLeftConversation={onLeftConversation} onClose={() => setDiscussionPost(null)}
+        />
+      ) : null}
     </KeyboardAvoidingView>
   );
 }
 
-const createStyles = (colors: ThemePalette, isDark: boolean) =>
-  StyleSheet.create({
-    container: { flex: 1, backgroundColor: colors.chatBg },
-    header: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 8,
-      paddingHorizontal: 8,
-      paddingVertical: 10,
-      backgroundColor: colors.surface,
-      borderBottomWidth: 1,
-      borderBottomColor: colors.surfaceBorder,
-    },
-    backBtn: { padding: 6 },
-    headerProfileTouch: {
-      flex: 1,
-      minWidth: 0,
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 10,
-    },
-    avatarWrap: { position: "relative" },
-    avatar: {
-      width: 38,
-      height: 38,
-      borderRadius: 19,
-      alignItems: "center",
-      justifyContent: "center",
-    },
-    avatarText: { color: "#fff", fontWeight: "700", fontSize: 13 },
-    presenceDot: {
-      position: "absolute",
-      right: -1,
-      bottom: -1,
-      width: 11,
-      height: 11,
-      borderRadius: 6,
-      borderWidth: 2,
-      borderColor: colors.surface,
-    },
-    presenceDotOnline: { backgroundColor: colors.success },
-    presenceDotInCall: { backgroundColor: colors.primary },
-    title: { color: colors.text, fontSize: 15, fontWeight: "700" },
-    subtitle: { color: colors.textMuted, fontSize: 11 },
-    headerActions: { flexDirection: "row", alignItems: "center", gap: 4 },
-    headerIconBtn: {
-      width: 34,
-      height: 34,
-      borderRadius: 17,
-      alignItems: "center",
-      justifyContent: "center",
-    },
-    callIconBtn: {
-      width: 34,
-      height: 34,
-      borderRadius: 17,
-      backgroundColor: colors.surfaceAlt,
-      alignItems: "center",
-      justifyContent: "center",
-    },
-    inChatSearchWrap: {
-      backgroundColor: colors.surface,
-      borderBottomWidth: 1,
-      borderBottomColor: colors.surfaceBorder,
-      paddingHorizontal: 12,
-      paddingVertical: 8,
-    },
-    inChatSearchRow: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 8,
-      backgroundColor: colors.surfaceAlt,
-      borderRadius: 12,
-      paddingHorizontal: 10,
-      height: 36,
-    },
-    inChatSearchInput: { flex: 1, color: colors.text, fontSize: 13 },
-    searchResultsBox: {
-      marginTop: 8,
-      backgroundColor: colors.bg,
-      borderRadius: 10,
-      borderWidth: 1,
-      borderColor: colors.surfaceBorder,
-    },
-    searchEmptyText: {
-      color: colors.textMuted,
-      fontSize: 12,
-      textAlign: "center",
-      paddingVertical: 12,
-    },
-    searchResultRow: {
-      paddingHorizontal: 10,
-      paddingVertical: 8,
-      borderBottomWidth: 1,
-      borderBottomColor: colors.surfaceBorder,
-    },
-    searchResultTop: {
-      flexDirection: "row",
-      justifyContent: "space-between",
-      gap: 8,
-    },
-    searchResultSender: { color: colors.primary, fontSize: 11.5, fontWeight: "600" },
-    searchResultTime: { color: colors.textDim, fontSize: 10.5 },
-    searchResultPreview: { color: colors.text, fontSize: 12.5, marginTop: 2 },
-    pinBanner: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 8,
-      paddingHorizontal: 14,
-      paddingVertical: 8,
-      backgroundColor: colors.surface,
-      borderBottomWidth: 1,
-      borderBottomColor: colors.surfaceBorder,
-    },
-    pinBannerText: { flex: 1, color: colors.text, fontSize: 12 },
-    errorBanner: { backgroundColor: colors.dangerSurface, padding: 8 },
-    errorText: { color: colors.dangerText, fontSize: 12, textAlign: "center" },
-    listContent: { padding: 12, paddingBottom: 18 },
-    historyBtn: {
-      alignSelf: "center",
-      paddingVertical: 8,
-      paddingHorizontal: 14,
-      marginVertical: 4,
-    },
-    historyBtnText: { color: colors.primary, fontSize: 12, fontWeight: "600" },
-    dateSeparatorWrap: {
-      alignItems: "center",
-      marginTop: 10,
-      marginBottom: 6,
-    },
-    dateSeparatorPill: {
-      backgroundColor: colors.systemPill,
-      borderRadius: 999,
-      paddingHorizontal: 12,
-      paddingVertical: 4,
-    },
-    dateSeparatorText: {
-      color: colors.textMuted,
-      fontSize: 11.5,
-      fontWeight: "600",
-    },
-    systemMsg: {
-      alignSelf: "center",
-      backgroundColor: colors.systemPill,
-      borderRadius: 999,
-      paddingHorizontal: 12,
-      paddingVertical: 4,
-      marginVertical: 4,
-    },
-    systemMsgText: { color: colors.textMuted, fontSize: 11, textAlign: "center" },
-    bubbleWrap: { flexDirection: "row", borderRadius: 12 },
-    bubbleWrapMine: { justifyContent: "flex-end" },
-    bubbleWrapOther: { justifyContent: "flex-start" },
-    highlightedRow: { backgroundColor: colors.primarySurface },
-    bubble: {
-      maxWidth: "84%",
-      borderRadius: 14,
-      paddingHorizontal: 12,
-      paddingVertical: 8,
-    },
-    bubbleMine: { backgroundColor: colors.outgoingBubble, borderBottomRightRadius: 4 },
-    bubbleOther: {
-      backgroundColor: colors.incomingBubble,
-      borderBottomLeftRadius: 4,
-      ...(isDark
-        ? {}
-        : {
-            borderWidth: 1,
-            borderColor: colors.surfaceBorder,
-          }),
-    },
-    highlightedBubble: {
-      borderWidth: 1.5,
-      borderColor: colors.primary,
-    },
-    senderName: { color: colors.primary, fontSize: 11, fontWeight: "600", marginBottom: 3 },
-    forwardedHeader: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 4,
-      marginBottom: 4,
-    },
-    forwardedText: { color: colors.infoText, fontSize: 11, fontStyle: "italic", flexShrink: 1 },
-    forwardedTextMine: { color: "#e0f2fe" },
-    replyQuote: {
-      borderLeftWidth: 2,
-      borderLeftColor: colors.primary,
-      paddingLeft: 8,
-      marginBottom: 5,
-    },
-    replyQuoteMine: {
-      borderLeftColor: "rgba(224, 242, 254, 0.85)",
-    },
-    replyQuoteAuthor: { color: colors.primary, fontSize: 11, fontWeight: "600" },
-    replyQuoteAuthorMine: { color: "#e0f2fe" },
-    replyQuoteText: { color: colors.textMuted, fontSize: 11 },
-    replyQuoteTextMine: { color: colors.outgoingTextMuted },
-    deletedMsgText: { color: colors.textMuted, fontSize: 13, fontStyle: "italic" },
-    deletedMsgTextMine: { color: colors.outgoingTextMuted },
-    attImage: { width: 220, height: 160, borderRadius: 10, marginBottom: 6 },
-    attFile: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 8,
-      backgroundColor: colors.chipBg,
-      borderRadius: 8,
-      padding: 8,
-      marginBottom: 6,
-    },
-    attFileMine: {
-      backgroundColor: "rgba(0,0,0,0.2)",
-    },
-    attFileName: { color: colors.text, fontSize: 12.5, fontWeight: "500" },
-    attFileNameMine: { color: colors.outgoingText },
-    attFileSize: { color: colors.textMuted, fontSize: 10.5 },
-    attFileSizeMine: { color: colors.outgoingTextMuted },
-    msgMeta: { flexDirection: "row", alignItems: "center", justifyContent: "flex-end", marginTop: 4 },
-    editedTag: { color: colors.textMuted, fontSize: 10, fontStyle: "italic" },
-    editedTagMine: { color: colors.outgoingTextMuted },
-    msgTime: { color: colors.textMuted, fontSize: 10 },
-    msgTimeMine: { color: colors.outgoingTextMuted },
-    reactionsRow: { flexDirection: "row", flexWrap: "wrap", gap: 4, marginTop: 6 },
-    reactionBadge: {
-      backgroundColor: colors.chipBg,
-      borderRadius: 999,
-      paddingHorizontal: 7,
-      paddingVertical: 2,
-    },
-    reactionBadgeMine: {
-      backgroundColor: "rgba(255,255,255,0.16)",
-    },
-    reactionBadgeActive: { backgroundColor: colors.primarySurface },
-    reactionBadgeMineActive: { backgroundColor: "rgba(255,255,255,0.32)" },
-    reactionText: { color: colors.text, fontSize: 12 },
-    reactionTextMine: { color: "#ffffff" },
-    jumpBottomBtn: {
-      position: "absolute",
-      right: 14,
-      bottom: 14,
-      width: 42,
-      height: 42,
-      borderRadius: 21,
-      backgroundColor: colors.surface,
-      borderWidth: 1,
-      borderColor: colors.surfaceBorder,
-      alignItems: "center",
-      justifyContent: "center",
-      shadowColor: "#000",
-      shadowOpacity: 0.28,
-      shadowRadius: 6,
-      shadowOffset: { width: 0, height: 2 },
-      elevation: 5,
-    },
-    jumpBottomBadge: {
-      position: "absolute",
-      top: -6,
-      right: -4,
-      backgroundColor: colors.primary,
-      borderRadius: 999,
-      paddingHorizontal: 5,
-      paddingVertical: 1,
-    },
-    jumpBottomBadgeText: { color: "#fff", fontSize: 10, fontWeight: "700" },
-    composerWrap: {
-      backgroundColor: colors.surface,
-      borderTopWidth: 1,
-      borderTopColor: colors.surfaceBorder,
-      paddingHorizontal: 8,
-      paddingVertical: 8,
-    },
-    replyBar: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 8,
-      borderLeftWidth: 3,
-      borderLeftColor: colors.primary,
-      paddingLeft: 8,
-      paddingBottom: 6,
-      marginBottom: 4,
-    },
-    replyBarTitle: { color: colors.primary, fontSize: 11, fontWeight: "600" },
-    replyBarBody: { color: colors.textMuted, fontSize: 12 },
-    composerRow: { flexDirection: "row", alignItems: "flex-end", gap: 6 },
-    attachBtn: { padding: 6 },
-    input: {
-      flex: 1,
-      maxHeight: 110,
-      backgroundColor: colors.surfaceAlt,
-      color: colors.text,
-      borderRadius: 20,
-      paddingHorizontal: 14,
-      paddingVertical: 9,
-      fontSize: 14,
-    },
-    sendBtn: {
-      width: 38,
-      height: 38,
-      borderRadius: 19,
-      backgroundColor: colors.primary,
-      alignItems: "center",
-      justifyContent: "center",
-    },
-    micBtn: {
-      width: 38,
-      height: 38,
-      borderRadius: 19,
-      backgroundColor: colors.primaryDark,
-      alignItems: "center",
-      justifyContent: "center",
-    },
-    recordingRow: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 10,
-      minHeight: 40,
-    },
-    recordCancelBtn: {
-      width: 38,
-      height: 38,
-      borderRadius: 19,
-      backgroundColor: colors.dangerSurface,
-      alignItems: "center",
-      justifyContent: "center",
-    },
-    recordIndicatorBox: {
-      flex: 1,
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 8,
-      backgroundColor: colors.surfaceAlt,
-      borderRadius: 20,
-      paddingHorizontal: 12,
-      height: 38,
-    },
-    recordDot: {
-      width: 8,
-      height: 8,
-      borderRadius: 4,
-      backgroundColor: colors.danger,
-    },
-    recordTimer: {
-      color: colors.text,
-      fontSize: 13,
-      fontWeight: "700",
-      minWidth: 36,
-    },
-    liveWaveRow: {
-      flex: 1,
-      flexDirection: "row",
-      alignItems: "center",
-      justifyContent: "flex-end",
-      gap: 2,
-      height: 22,
-    },
-    liveWaveBar: {
-      width: 3,
-      borderRadius: 2,
-      backgroundColor: colors.primary,
-    },
-    readOnlyBar: {
-      padding: 12,
-      backgroundColor: colors.surface,
-      borderTopWidth: 1,
-      borderTopColor: colors.surfaceBorder,
-      alignItems: "center",
-    },
-    readOnlyText: { color: colors.textMuted, fontSize: 12 },
-    menuBackdrop: {
-      flex: 1,
-      backgroundColor: colors.backdrop,
-      justifyContent: "center",
-      padding: 24,
-    },
-    menuCard: {
-      backgroundColor: colors.surface,
-      borderRadius: 16,
-      padding: 14,
-      borderWidth: 1,
-      borderColor: colors.surfaceBorder,
-    },
-    sheetTitle: { color: colors.text, fontSize: 15, fontWeight: "700", marginBottom: 8 },
-    quickReactions: {
-      flexDirection: "row",
-      alignItems: "center",
-      paddingBottom: 12,
-      borderBottomWidth: 1,
-      borderBottomColor: colors.surfaceBorder,
-      marginBottom: 8,
-      gap: 6,
-    },
-    quickReactionsScroll: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 4,
-      paddingRight: 4,
-    },
-    moreReactionsBtn: {
-      padding: 4,
-      borderLeftWidth: 1,
-      borderLeftColor: colors.surfaceBorder,
-      paddingLeft: 8,
-    },
-    quickReactionBtn: { padding: 4 },
-    menuAction: { flexDirection: "row", alignItems: "center", gap: 10, paddingVertical: 10 },
-    menuActionText: { color: colors.text, fontSize: 14 },
-    pinnedModal: {
-      backgroundColor: colors.surface,
-      borderRadius: 16,
-      padding: 16,
-      maxHeight: "74%",
-    },
-    pinnedHeader: {
-      flexDirection: "row",
-      justifyContent: "space-between",
-      alignItems: "center",
-      marginBottom: 10,
-    },
-    pinnedTitle: { color: colors.text, fontSize: 16, fontWeight: "700" },
-    pinnedItem: {
-      paddingVertical: 10,
-      borderBottomWidth: 1,
-      borderBottomColor: colors.surfaceBorder,
-    },
-    pinnedItemTop: {
-      flexDirection: "row",
-      alignItems: "center",
-      justifyContent: "space-between",
-      gap: 8,
-    },
-    pinnedAuthor: { color: colors.primary, fontSize: 12, fontWeight: "600" },
-    pinnedBadgesRow: { flexDirection: "row", gap: 4 },
-    pinScopeBadge: {
-      backgroundColor: colors.primarySurface,
-      borderRadius: 6,
-      paddingHorizontal: 6,
-      paddingVertical: 2,
-    },
-    pinScopeSelfBadge: {
-      backgroundColor: colors.violetSurface,
-    },
-    pinScopeBadgeText: { color: colors.text, fontSize: 10, fontWeight: "600" },
-    pinnedContent: { color: colors.text, fontSize: 13, marginTop: 3 },
-    uploadBubbleWrap: {
-      alignItems: "flex-end",
-      marginVertical: 4,
-      paddingHorizontal: 8,
-    },
-    uploadBubble: {
-      width: "88%",
-      maxWidth: 360,
-      backgroundColor: colors.outgoingBubble,
-      borderRadius: 16,
-      borderBottomRightRadius: 4,
-      borderWidth: 1,
-      borderColor: "rgba(125, 211, 252, 0.3)",
-      padding: 10,
-      gap: 6,
-    },
-    uploadBubbleError: {
-      backgroundColor: "rgba(127, 29, 29, 0.85)",
-      borderColor: "rgba(248, 113, 113, 0.45)",
-    },
-    uploadBubbleHeader: {
-      flexDirection: "row",
-      alignItems: "center",
-      justifyContent: "space-between",
-      gap: 8,
-    },
-    uploadBubbleHeaderLeft: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 6,
-      flex: 1,
-      minWidth: 0,
-    },
-    uploadBubbleStatus: {
-      color: "#e0f2fe",
-      fontSize: 11,
-      fontWeight: "600",
-      flex: 1,
-    },
-    uploadBubbleHeaderActions: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 6,
-    },
-    uploadActionChip: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 4,
-      backgroundColor: "rgba(255,255,255,0.14)",
-      borderRadius: 8,
-      paddingHorizontal: 8,
-      paddingVertical: 3,
-    },
-    uploadActionChipText: { color: "#fff", fontSize: 11, fontWeight: "600" },
-    uploadCancelMsgBtn: {
-      width: 24,
-      height: 24,
-      borderRadius: 12,
-      alignItems: "center",
-      justifyContent: "center",
-      backgroundColor: "rgba(255,255,255,0.1)",
-    },
-    uploadReplyPreview: {
-      borderLeftWidth: 2,
-      borderLeftColor: "#7dd3fc",
-      backgroundColor: "rgba(0,0,0,0.2)",
-      borderRadius: 6,
-      paddingHorizontal: 8,
-      paddingVertical: 4,
-    },
-    uploadReplyAuthor: { color: "#bae6fd", fontSize: 11, fontWeight: "600" },
-    uploadReplyText: { color: "#e2e8f0", fontSize: 11 },
-    uploadFileRow: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 8,
-      backgroundColor: "rgba(0,0,0,0.22)",
-      borderRadius: 10,
-      padding: 7,
-    },
-    uploadFileThumb: {
-      width: 36,
-      height: 36,
-      borderRadius: 7,
-      backgroundColor: "rgba(255,255,255,0.1)",
-    },
-    uploadFileIconBox: {
-      width: 36,
-      height: 36,
-      borderRadius: 7,
-      backgroundColor: "rgba(255,255,255,0.1)",
-      alignItems: "center",
-      justifyContent: "center",
-    },
-    uploadFileTopRow: {
-      flexDirection: "row",
-      alignItems: "center",
-      justifyContent: "space-between",
-      gap: 6,
-    },
-    uploadFileName: { color: "#fff", fontSize: 12, fontWeight: "600", flex: 1 },
-    uploadFilePct: { color: "#bae6fd", fontSize: 10, fontWeight: "700" },
-    uploadFileMeta: { color: "rgba(226,232,240,0.75)", fontSize: 10, marginTop: 1 },
-    uploadProgressTrack: {
-      height: 4,
-      borderRadius: 2,
-      backgroundColor: "rgba(255,255,255,0.16)",
-      overflow: "hidden",
-      marginTop: 5,
-    },
-    uploadProgressFill: {
-      height: "100%",
-      borderRadius: 2,
-      backgroundColor: "#7dd3fc",
-    },
-    uploadFileCancelBtn: {
-      width: 26,
-      height: 26,
-      borderRadius: 13,
-      backgroundColor: "rgba(255,255,255,0.12)",
-      alignItems: "center",
-      justifyContent: "center",
-    },
-    uploadCaption: { color: "#fff", fontSize: 13.5, lineHeight: 18, marginTop: 2 },
-    uploadQueueBar: {
-      backgroundColor: colors.surface,
-      borderTopWidth: 1,
-      borderTopColor: colors.surfaceBorder,
-      paddingHorizontal: 12,
-      paddingVertical: 8,
-      gap: 6,
-    },
-    uploadQueueBarTop: {
-      flexDirection: "row",
-      alignItems: "center",
-      justifyContent: "space-between",
-      gap: 8,
-    },
-    uploadQueueBarLeft: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 6,
-      flex: 1,
-      minWidth: 0,
-    },
-    uploadQueueBarTitle: {
-      color: colors.text,
-      fontSize: 12,
-      fontWeight: "600",
-      flex: 1,
-    },
-    uploadQueueCancelAllBtn: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 4,
-      backgroundColor: "rgba(239, 68, 68, 0.2)",
-      borderWidth: 1,
-      borderColor: "rgba(248, 113, 113, 0.35)",
-      borderRadius: 8,
-      paddingHorizontal: 8,
-      paddingVertical: 4,
-    },
-    uploadQueueCancelAllText: { color: "#fecaca", fontSize: 11, fontWeight: "700" },
-    uploadQueueBarTrack: {
-      height: 3,
-      borderRadius: 2,
-      backgroundColor: colors.surfaceBorder,
-      overflow: "hidden",
-    },
-    uploadQueueBarFill: {
-      height: "100%",
-      borderRadius: 2,
-      backgroundColor: colors.primary,
-    },
-    multiSelectBar: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 10,
-      paddingHorizontal: 12,
-      paddingVertical: 8,
-      backgroundColor: colors.surfaceElevated,
-      borderBottomWidth: 1,
-      borderBottomColor: colors.surfaceBorder,
-    },
-    multiSelectText: {
-      flex: 1,
-      color: colors.text,
-      fontSize: 13,
-      fontWeight: "600",
-    },
-    multiSelectDeleteBtn: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 4,
-      backgroundColor: colors.danger,
-      borderRadius: 8,
-      paddingHorizontal: 10,
-      paddingVertical: 5,
-    },
-    multiSelectDeleteText: { color: "#fff", fontSize: 12, fontWeight: "700" },
-    multiSelectCleanBtn: {
-      backgroundColor: colors.surfaceAlt,
-      borderRadius: 8,
-      paddingHorizontal: 10,
-      paddingVertical: 5,
-    },
-    multiSelectCleanText: { color: colors.text, fontSize: 12, fontWeight: "600" },
-    bubbleWrapSelect: {
-      flexDirection: "row",
-      alignItems: "center",
-    },
-    threadRootCard: {
-      backgroundColor: colors.surface,
-      borderRadius: 14,
-      padding: 12,
-      marginBottom: 12,
-      borderWidth: 1,
-      borderColor: colors.surfaceBorder,
-      gap: 8,
-    },
-    threadRootHeader: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 8,
-    },
-    threadRootAuthor: {
-      flex: 1,
-      color: colors.primary,
-      fontSize: 13,
-      fontWeight: "700",
-    },
-    threadRootTime: {
-      color: colors.textMuted,
-      fontSize: 11,
-    },
-    commentsFooterBtn: {
-      marginTop: 8,
-      paddingTop: 7,
-      borderTopWidth: 1,
-      borderTopColor: colors.surfaceBorder,
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 6,
-    },
-    commentsFooterBtnMine: {
-      borderTopColor: "rgba(255,255,255,0.16)",
-    },
-    commentsAuthorsStack: {
-      flexDirection: "row",
-      alignItems: "center",
-    },
-    commentsAuthorDot: {
-      borderRadius: 10,
-      borderWidth: 1.5,
-      borderColor: colors.surface,
-    },
-    commentsFooterText: {
-      flex: 1,
-      color: colors.primary,
-      fontSize: 12,
-      fontWeight: "600",
-    },
-    commentsFooterTextMine: {
-      color: "#bae6fd",
-    },
-    quickFormatBar: {
-      marginBottom: 6,
-      maxHeight: 32,
-    },
-    quickFormatBarContent: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 6,
-      paddingHorizontal: 2,
-    },
-    quickFormatPill: {
-      backgroundColor: colors.surfaceAlt,
-      borderRadius: 999,
-      paddingHorizontal: 10,
-      paddingVertical: 4,
-      borderWidth: 1,
-      borderColor: colors.surfaceBorder,
-    },
-    quickFormatPillText: {
-      color: colors.text,
-      fontSize: 12,
-      fontWeight: "600",
-    },
-    formatBtn: {
-      width: 34,
-      height: 34,
-      borderRadius: 17,
-      backgroundColor: colors.surfaceAlt,
-      alignItems: "center",
-      justifyContent: "center",
-      marginBottom: 2,
-    },
-    formatBtnActive: {
-      backgroundColor: colors.primarySurface,
-    },
-    formatBtnText: {
-      color: colors.textMuted,
-      fontSize: 13,
-      fontWeight: "700",
-    },
-    muteBannerBar: {
-      backgroundColor: colors.dangerSurface,
-    },
-    muteBannerRow: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 6,
-    },
-    muteBannerText: {
-      color: colors.dangerText,
-      fontSize: 12.5,
-      fontWeight: "600",
-    },
-    cleanBackdrop: {
-      flex: 1,
-      backgroundColor: colors.backdrop,
-      justifyContent: "flex-end",
-    },
-    cleanCard: {
-      backgroundColor: colors.surface,
-      borderTopLeftRadius: 20,
-      borderTopRightRadius: 20,
-      padding: 16,
-      maxHeight: "82%",
-    },
-    cleanOptionBtn: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 10,
-      paddingVertical: 11,
-      paddingHorizontal: 12,
-      borderRadius: 10,
-      backgroundColor: colors.surfaceAlt,
-      marginBottom: 8,
-    },
-    cleanOptionText: {
-      flex: 1,
-      color: colors.text,
-      fontSize: 14,
-      fontWeight: "500",
-    },
-    cleanDangerBtn: {
-      backgroundColor: colors.dangerSurface,
-      borderWidth: 1,
-      borderColor: colors.dangerBorder,
-      marginTop: 6,
-    },
-    cleanCustomRow: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 8,
-      marginBottom: 10,
-    },
-    cleanCustomInput: {
-      width: 68,
-      backgroundColor: colors.surfaceAlt,
-      color: colors.text,
-      borderRadius: 10,
-      paddingHorizontal: 12,
-      paddingVertical: 9,
-      fontSize: 14,
-      textAlign: "center",
-    },
-    cleanCustomBtn: {
-      flex: 1,
-      backgroundColor: colors.primarySurface,
-      borderRadius: 10,
-      paddingVertical: 10,
-      alignItems: "center",
-    },
-    cleanCustomBtnText: {
-      color: colors.primary,
-      fontSize: 13.5,
-      fontWeight: "700",
-    },
-    cleanAuthorsSection: {
-      marginTop: 4,
-      marginBottom: 4,
-    },
-    cleanSectionLabel: {
-      color: colors.textMuted,
-      fontSize: 11.5,
-      fontWeight: "600",
-      marginBottom: 6,
-    },
-  });
+const useStyles = createThemedStyles((colors) => ({
+  container: { flex: 1, backgroundColor: colors.bg },
+  header: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 10, paddingVertical: 8, backgroundColor: colors.surface, borderBottomWidth: 1, borderBottomColor: colors.surfaceBorder },
+  iconBtn: { width: 34, height: 34, borderRadius: 10, alignItems: "center", justifyContent: "center" },
+  callBtn: { width: 34, height: 34, borderRadius: 10, backgroundColor: colors.primarySurface, alignItems: "center", justifyContent: "center" },
+  hdrProfile: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 9 },
+  avatar: { width: 38, height: 38, borderRadius: 19, alignItems: "center", justifyContent: "center" },
+  avatarText: { color: "#fff", fontSize: 13.5, fontWeight: "700" },
+  dot: { position: "absolute", right: 0, bottom: 0, width: 10, height: 10, borderRadius: 5, borderWidth: 1.5, borderColor: colors.surface },
+  title: { color: colors.text, fontSize: 15, fontWeight: "700" },
+  sub: { color: colors.textMuted, fontSize: 12 },
+  rowGap: { flexDirection: "row", alignItems: "center", gap: 6 },
+  rowBetween: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
+  multiBar: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 12, paddingVertical: 8, backgroundColor: colors.surface, borderBottomWidth: 1, borderBottomColor: colors.surfaceBorder },
+  multiText: { flex: 1, color: colors.text, fontSize: 13.5, fontWeight: "700" },
+  searchPanel: { padding: 10, backgroundColor: colors.surface, borderBottomWidth: 1, borderBottomColor: colors.surfaceBorder, gap: 8 },
+  searchBox: { backgroundColor: colors.inputBg, borderRadius: 11, borderWidth: 1, borderColor: colors.surfaceBorder, overflow: "hidden" },
+  searchEmpty: { color: colors.textDim, fontSize: 12.5, padding: 12, textAlign: "center" },
+  searchRow: { padding: 10, borderBottomWidth: 0.5, borderBottomColor: colors.surfaceBorder, gap: 2 },
+  searchSender: { color: colors.text, fontSize: 13, fontWeight: "700", flex: 1 },
+  pinBanner: { flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 14, paddingVertical: 8, backgroundColor: colors.primarySurface, borderBottomWidth: 0.5, borderBottomColor: colors.surfaceBorder },
+  pinText: { flex: 1, color: colors.primaryText, fontSize: 12.5, fontWeight: "600" },
+  listContent: { paddingVertical: 10, paddingBottom: 18 },
+  threadCard: { margin: 10, padding: 12, borderRadius: 12, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.surfaceBorder, gap: 6 },
+  threadAuthor: { color: colors.text, fontSize: 13, fontWeight: "700", flex: 1 },
+  threadBody: { color: colors.text, fontSize: 13.5, lineHeight: 19 },
+  loadMoreBtn: { alignSelf: "center", marginVertical: 8, paddingHorizontal: 14, paddingVertical: 7, borderRadius: 999, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.surfaceBorder },
+  loadMoreText: { color: colors.primaryText, fontSize: 12, fontWeight: "600" },
+  uploadJobCard: { alignSelf: "flex-end", width: "80%", marginHorizontal: 10, marginVertical: 5, backgroundColor: colors.outgoingBubble, borderRadius: 14, padding: 10, gap: 7 },
+  uploadJobStatus: { color: "#e0f2fe", fontSize: 12, fontWeight: "700", flex: 1 },
+  uploadFileRow: { flexDirection: "row", alignItems: "center", gap: 8, backgroundColor: "rgba(0,0,0,0.2)", borderRadius: 9, padding: 6 },
+  uploadThumb: { width: 34, height: 34, borderRadius: 6 },
+  uploadFileName: { color: "#fff", fontSize: 12.5, fontWeight: "600" },
+  uploadFilePct: { color: "#bae6fd", fontSize: 11 },
+  uploadCap: { color: "#fff", fontSize: 13 },
+  jumpBtn: { position: "absolute", right: 14, bottom: 14, width: 42, height: 42, borderRadius: 21, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.surfaceBorderStrong, alignItems: "center", justifyContent: "center", elevation: 6 },
+  jumpBadge: { position: "absolute", top: -6, right: -4, minWidth: 18, height: 18, borderRadius: 9, backgroundColor: colors.primary, alignItems: "center", justifyContent: "center", paddingHorizontal: 4 },
+  jumpBadgeText: { color: "#fff", fontSize: 10, fontWeight: "700" },
+  quickReactRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-around", paddingHorizontal: 14, paddingVertical: 10, borderBottomWidth: 0.5, borderBottomColor: colors.surfaceBorder },
+  quickReactBtn: { padding: 4 },
+  pinnedItem: { paddingVertical: 10, borderBottomWidth: 0.5, borderBottomColor: colors.surfaceBorder, gap: 3 },
+  pinnedAuthor: { color: colors.text, fontSize: 13.5, fontWeight: "700" },
+  pinScope: { backgroundColor: colors.primarySurface, borderRadius: 6, paddingHorizontal: 6, paddingVertical: 2 },
+  pinScopeText: { color: colors.primaryText, fontSize: 10.5, fontWeight: "600" },
+  cleanNInput: { width: 70, backgroundColor: colors.inputBg, borderRadius: 10, borderWidth: 1, borderColor: colors.surfaceBorder, color: colors.text, paddingHorizontal: 10, paddingVertical: 9, fontSize: 14, textAlign: "center" },
+}));

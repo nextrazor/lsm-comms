@@ -4,663 +4,71 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Выбор экрана или окна</title>
-    <script>
-      (function () {
-        function applyTheme(t) {
-          var theme = t === "light" ? "light" : "dark";
-          document.documentElement.dataset.theme = theme;
-          document.documentElement.style.colorScheme = theme;
-        }
-        try {
-          applyTheme(new URLSearchParams(window.location.search).get("theme"));
-        } catch (_) {
-          applyTheme("dark");
-        }
-        window.__lsmApplyTheme = applyTheme;
-      })();
-    </script>
+    <link rel="stylesheet" href="./common.css" />
+    <script src="./common.js"></script>
     <style>
-      :root {
-        color-scheme: dark;
-        --lsm-bg: #0b0d11;
-        --lsm-surface: #11141a;
-        --lsm-surface-elevated: #171b23;
-        --lsm-surface-control: #1e232e;
-        --lsm-surface-hover: #252b38;
-        --lsm-thumb-bg: #090b0f;
-        --lsm-text: #f1f4f9;
-        --lsm-text-secondary: #c4ccd9;
-        --lsm-text-muted: #8a94a6;
-        --lsm-border: rgba(255, 255, 255, 0.08);
-        --lsm-border-strong: rgba(255, 255, 255, 0.14);
-        --lsm-accent: #3b82f6;
-        --lsm-accent-hover: #2563eb;
-        --lsm-accent-border: rgba(59, 130, 246, 0.55);
-        --lsm-focus-ring: rgba(59, 130, 246, 0.55);
-        --lsm-shadow-elevated: 0 10px 24px rgba(0, 0, 0, 0.38);
-        --lsm-shimmer-base: rgba(148, 163, 184, 0.1);
-        --lsm-shimmer-highlight: rgba(226, 232, 240, 0.18);
-        --lsm-scroll-thumb: rgba(148, 163, 184, 0.22);
-        --lsm-scroll-thumb-hover: rgba(148, 163, 184, 0.38);
-        --lsm-switch-track: #252b38;
-        --lsm-switch-thumb: #f8fafc;
-      }
-
-      html[data-theme="light"] {
-        color-scheme: light;
-        --lsm-bg: #f5f6f8;
-        --lsm-surface: #ffffff;
-        --lsm-surface-elevated: #ebf2fe;
-        --lsm-surface-control: #eaedf2;
-        --lsm-surface-hover: #dfe3ea;
-        --lsm-thumb-bg: #eef0f4;
-        --lsm-text: #0f172a;
-        --lsm-text-secondary: #334155;
-        --lsm-text-muted: #64748b;
-        --lsm-border: rgba(15, 23, 42, 0.09);
-        --lsm-border-strong: rgba(15, 23, 42, 0.15);
-        --lsm-accent: #2563eb;
-        --lsm-accent-hover: #1d4ed8;
-        --lsm-accent-border: rgba(37, 99, 235, 0.5);
-        --lsm-focus-ring: rgba(37, 99, 235, 0.45);
-        --lsm-shadow-elevated: 0 10px 24px rgba(15, 23, 42, 0.08);
-        --lsm-shimmer-base: rgba(15, 23, 42, 0.06);
-        --lsm-shimmer-highlight: rgba(15, 23, 42, 0.12);
-        --lsm-scroll-thumb: rgba(15, 23, 42, 0.18);
-        --lsm-scroll-thumb-hover: rgba(15, 23, 42, 0.32);
-        --lsm-switch-track: #cbd5e1;
-        --lsm-switch-thumb: #ffffff;
-      }
-
-      * {
-        box-sizing: border-box;
-      }
-
-      .lsm-scroll {
-        scrollbar-width: thin;
-        scrollbar-color: var(--lsm-scroll-thumb) transparent;
-      }
-      .lsm-scroll::-webkit-scrollbar {
-        width: 6px;
-        height: 6px;
-      }
-      .lsm-scroll::-webkit-scrollbar-track {
-        background: transparent;
-      }
-      .lsm-scroll::-webkit-scrollbar-thumb {
-        background-color: var(--lsm-scroll-thumb);
-        border-radius: 9999px;
-      }
-      .lsm-scroll::-webkit-scrollbar-thumb:hover {
-        background-color: var(--lsm-scroll-thumb-hover);
-      }
-
-      body {
-        margin: 0;
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-        background: var(--lsm-bg);
-        color: var(--lsm-text);
-        display: flex;
-        flex-direction: column;
-        height: 100vh;
-        transition: background-color 0.18s ease, color 0.18s ease;
-      }
-
-      header {
-        padding: 14px 20px;
-        border-bottom: 1px solid var(--lsm-border);
-        background: var(--lsm-surface);
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 12px;
-        flex-wrap: wrap;
-      }
-
-      .header-brand {
-        display: flex;
-        align-items: center;
-        gap: 12px;
-        min-width: 0;
-      }
-
-      .logo {
-        width: 38px;
-        height: 38px;
-        border-radius: 11px;
-        background: linear-gradient(135deg, #0ea5e9 0%, #2563eb 100%);
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        flex-shrink: 0;
-        box-shadow: 0 4px 12px rgba(37, 99, 235, 0.28);
-      }
-
-      h1 {
-        margin: 0;
-        font-size: 16px;
-        color: var(--lsm-text);
-      }
-
-      .sub {
-        font-size: 12px;
-        color: var(--lsm-text-muted);
-        margin-top: 2px;
-      }
-
-      .header-controls {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-      }
-
-      .tabs {
-        display: flex;
-        gap: 6px;
-      }
-
-      .tab {
-        border: 1px solid var(--lsm-border-strong);
-        background: var(--lsm-surface-control);
-        color: var(--lsm-text-secondary);
-        border-radius: 8px;
-        padding: 6px 12px;
-        font-size: 12px;
-        font-weight: 500;
-        cursor: pointer;
-        transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
-      }
-
-      .tab:hover:not(.active) {
-        background: var(--lsm-surface-hover);
-        color: var(--lsm-text);
-      }
-
-      .tab.active {
-        background: var(--lsm-accent);
-        border-color: var(--lsm-accent);
-        color: #fff;
-        font-weight: 600;
-      }
-
-      .refresh-btn {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        border: 1px solid var(--lsm-border-strong);
-        background: var(--lsm-surface-control);
-        color: var(--lsm-text-secondary);
-        border-radius: 8px;
-        padding: 6px 10px;
-        font-size: 12px;
-        font-weight: 500;
-        cursor: pointer;
-        transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease,
-          opacity 0.15s ease;
-      }
-
-      .refresh-btn:hover:not(:disabled) {
-        background: var(--lsm-surface-hover);
-        color: var(--lsm-text);
-      }
-
-      .refresh-btn:disabled {
-        opacity: 0.65;
-        cursor: wait;
-      }
-
-      .refresh-icon {
-        width: 14px;
-        height: 14px;
-        flex-shrink: 0;
-      }
-
-      .refresh-btn.loading .refresh-icon {
-        animation: lsm-spin 0.8s linear infinite;
-      }
-
-      @keyframes lsm-spin {
-        to {
-          transform: rotate(360deg);
-        }
-      }
-
-      main {
-        flex: 1;
-        overflow-y: auto;
-        padding: 16px 20px;
-      }
-
-      .grid {
-        display: grid;
-        grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-        gap: 12px;
-      }
-
-      .item {
-        position: relative;
-        border: 2px solid var(--lsm-border);
-        background: var(--lsm-surface);
-        border-radius: 12px;
-        padding: 8px;
-        cursor: pointer;
-        text-align: left;
-        color: var(--lsm-text);
-        transition: border-color 0.15s ease, background-color 0.15s ease, transform 0.15s ease,
-          box-shadow 0.15s ease;
-      }
-
-      .item:hover {
-        border-color: var(--lsm-accent-border);
-        transform: translateY(-2px);
-        box-shadow: var(--lsm-shadow-elevated);
-      }
-
-      .item:focus-visible {
-        outline: none;
-        border-color: var(--lsm-accent);
-        transform: translateY(-2px);
-        box-shadow: 0 0 0 3px var(--lsm-focus-ring), var(--lsm-shadow-elevated);
-      }
-
-      .item.selected {
-        border-color: var(--lsm-accent);
-        background: var(--lsm-surface-elevated);
-        box-shadow: 0 0 0 1px var(--lsm-accent), var(--lsm-shadow-elevated);
-      }
-
-      .thumb-wrap {
-        position: relative;
-        width: 100%;
-        aspect-ratio: 16 / 10;
-        border-radius: 8px;
-        overflow: hidden;
-        background: var(--lsm-thumb-bg);
-      }
-
-      .thumb {
-        width: 100%;
-        height: 100%;
-        display: block;
-        object-fit: cover;
-      }
-
-      .selected-badge {
-        position: absolute;
-        top: 6px;
-        right: 6px;
-        width: 22px;
-        height: 22px;
-        border-radius: 9999px;
-        background: var(--lsm-accent);
-        color: #ffffff;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
-        opacity: 0;
-        transform: scale(0.75);
-        transition: opacity 0.15s ease, transform 0.15s ease;
-        pointer-events: none;
-      }
-
-      .item.selected .selected-badge {
-        opacity: 1;
-        transform: scale(1);
-      }
-
-      .meta {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        margin-top: 8px;
-      }
-
-      .app-icon {
-        width: 16px;
-        height: 16px;
-        border-radius: 4px;
-        flex-shrink: 0;
-      }
-
-      .name {
-        font-size: 12px;
-        font-weight: 500;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-      }
-
-      /* Animated shimmer loading cards (never uses .item selector) */
-      .skeleton-card {
-        border: 2px solid var(--lsm-border);
-        background: var(--lsm-surface);
-        border-radius: 12px;
-        padding: 8px;
-        pointer-events: none;
-      }
-
-      .shimmer-block {
-        background-image: linear-gradient(
-          90deg,
-          var(--lsm-shimmer-base) 25%,
-          var(--lsm-shimmer-highlight) 50%,
-          var(--lsm-shimmer-base) 75%
-        );
-        background-size: 200% 100%;
-        animation: lsm-shimmer 1.5s ease-in-out infinite;
-      }
-
-      .skeleton-thumb {
-        width: 100%;
-        aspect-ratio: 16 / 10;
-        border-radius: 8px;
-      }
-
-      .skeleton-meta {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        margin-top: 8px;
-      }
-
-      .skeleton-icon {
-        width: 16px;
-        height: 16px;
-        border-radius: 4px;
-        flex-shrink: 0;
-      }
-
-      .skeleton-text {
-        height: 12px;
-        flex: 1;
-        border-radius: 6px;
-      }
-
-      @keyframes lsm-shimmer {
-        0% {
-          background-position: 200% 0;
-        }
-        100% {
-          background-position: -200% 0;
-        }
-      }
-
-      .empty-state {
-        grid-column: 1 / -1;
-        background: var(--lsm-surface);
-        border: 1px solid var(--lsm-border);
-        border-radius: 14px;
-        padding: 24px;
-        text-align: center;
-      }
-
-      .empty-title {
-        font-size: 15px;
-        font-weight: 600;
-        margin-bottom: 8px;
-        color: var(--lsm-text);
-      }
-
-      .empty-desc {
-        font-size: 12px;
-        color: var(--lsm-text-muted);
-        line-height: 1.5;
-        margin-bottom: 14px;
-      }
-
-      .preset-bar {
-        padding: 10px 20px;
-        border-top: 1px solid var(--lsm-border);
-        background: var(--lsm-surface);
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-      }
-
-      .preset-row {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-      }
-
-      .preset-label {
-        font-size: 11px;
-        font-weight: 600;
-        color: var(--lsm-text-muted);
-        text-transform: uppercase;
-        letter-spacing: 0.04em;
-      }
-
-      .preset-chips {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: 6px;
-      }
-
-      .preset-chip {
-        display: inline-flex;
-        align-items: center;
-        gap: 5px;
-        border: 1px solid var(--lsm-border-strong);
-        background: var(--lsm-surface-control);
-        color: var(--lsm-text-secondary);
-        border-radius: 8px;
-        padding: 5px 9px;
-        font-size: 11px;
-        font-weight: 500;
-        cursor: pointer;
-        transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
-      }
-
-      .preset-chip:hover:not(.active) {
-        background: var(--lsm-surface-hover);
-        color: var(--lsm-text);
-      }
-
-      .preset-chip.active {
-        background: var(--lsm-accent);
-        border-color: var(--lsm-accent);
-        color: #ffffff;
-        font-weight: 600;
-      }
-
-      .preset-chip .badge {
-        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-        font-size: 10px;
-        opacity: 0.85;
-      }
-
-      .preset-more-btn {
-        display: inline-flex;
-        align-items: center;
-        gap: 4px;
-        border: 1px solid var(--lsm-border-strong);
-        background: transparent;
-        color: var(--lsm-text-muted);
-        border-radius: 8px;
-        padding: 5px 9px;
-        font-size: 11px;
-        font-weight: 500;
-        cursor: pointer;
-        transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
-      }
-
-      .preset-more-btn:hover {
-        background: var(--lsm-surface-hover);
-        color: var(--lsm-text);
-      }
-
-      .preset-more-btn.has-extra {
-        border-color: var(--lsm-accent-border);
-        color: var(--lsm-accent);
-      }
-
-      .preset-extra-row {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        justify-content: flex-end;
-        gap: 6px;
-        padding-top: 6px;
-        border-top: 1px solid var(--lsm-border);
-      }
-
-      .preset-extra-row[hidden] {
-        display: none;
-      }
-
-      footer {
-        padding: 12px 20px;
-        border-top: 1px solid var(--lsm-border);
-        background: var(--lsm-surface);
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 12px;
-      }
-
-      /* Sleek custom toggle switch preserving #audioCheckbox */
-      .audio-toggle {
-        position: relative;
-        display: inline-flex;
-        align-items: center;
-        gap: 10px;
-        font-size: 12px;
-        font-weight: 500;
-        color: var(--lsm-text-secondary);
-        cursor: pointer;
-        user-select: none;
-      }
-
-      .switch-input {
-        position: absolute;
-        opacity: 0;
-        width: 1px;
-        height: 1px;
-        margin: 0;
-        pointer-events: none;
-      }
-
-      .switch-track {
-        position: relative;
-        width: 36px;
-        height: 20px;
-        border-radius: 9999px;
-        background: var(--lsm-switch-track);
-        border: 1px solid var(--lsm-border-strong);
-        transition: background-color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
-        flex-shrink: 0;
-      }
-
-      .switch-thumb {
-        position: absolute;
-        top: 2px;
-        left: 2px;
-        width: 14px;
-        height: 14px;
-        border-radius: 9999px;
-        background: var(--lsm-switch-thumb);
-        box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
-        transition: transform 0.16s ease;
-      }
-
-      .switch-input:checked + .switch-track {
-        background: var(--lsm-accent);
-        border-color: var(--lsm-accent);
-      }
-
-      .switch-input:checked + .switch-track .switch-thumb {
-        transform: translateX(16px);
-      }
-
-      .switch-input:focus-visible + .switch-track {
-        box-shadow: 0 0 0 3px var(--lsm-focus-ring);
-      }
-
-      .actions {
-        display: flex;
-        gap: 8px;
-      }
-
-      button.secondary {
-        background: var(--lsm-surface-control);
-        color: var(--lsm-text);
-        border: 1px solid var(--lsm-border-strong);
-        border-radius: 10px;
-        padding: 8px 14px;
-        font-size: 13px;
-        font-weight: 500;
-        cursor: pointer;
-        transition: background-color 0.15s ease;
-      }
-
-      button.secondary:hover:not(:disabled) {
-        background: var(--lsm-surface-hover);
-      }
-
-      button.primary {
-        background: var(--lsm-accent);
-        color: #fff;
-        border: none;
-        border-radius: 10px;
-        padding: 8px 16px;
-        font-size: 13px;
-        font-weight: 600;
-        cursor: pointer;
-        transition: background-color 0.15s ease, opacity 0.15s ease;
-      }
-
-      button.primary:hover:not(:disabled) {
-        background: var(--lsm-accent-hover);
-      }
-
-      button.primary:disabled {
-        opacity: 0.45;
-        cursor: not-allowed;
-      }
-
-      .tab:focus-visible,
-      .refresh-btn:focus-visible,
-      button.primary:focus-visible,
-      button.secondary:focus-visible {
-        outline: 2px solid var(--lsm-focus-ring);
-        outline-offset: 2px;
-      }
-
-      @media (prefers-reduced-motion: reduce) {
-        *,
-        *::before,
-        *::after {
-          animation-duration: 0.01ms !important;
-          animation-iteration-count: 1 !important;
-          transition-duration: 0.01ms !important;
-        }
-      }
+      body { display: flex; flex-direction: column; height: 100vh; }
+      header, .preset-bar, footer { border-color: var(--lsm-border); background: var(--lsm-surface); }
+      header { padding: 14px 20px; border-bottom: 1px solid var(--lsm-border); display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+      .header-brand, .header-controls, .tabs, .preset-chips, .actions { display: flex; align-items: center; gap: 8px; }
+      .header-brand { gap: 12px; min-width: 0; }
+      .logo { border-radius: 11px; }
+      h1 { font-size: 16px; }
+      .tabs, .preset-chips { gap: 6px; flex-wrap: wrap; }
+      .tab, .refresh-btn, .preset-chip, .preset-more-btn { border: 1px solid var(--lsm-border-strong); background: var(--lsm-surface-control); color: var(--lsm-text-secondary); border-radius: 8px; padding: 6px 12px; font-size: 12px; font-weight: 500; }
+      .refresh-btn { padding: 6px 10px; }
+      .preset-chip, .preset-more-btn { padding: 5px 9px; font-size: 11px; gap: 5px; }
+      .preset-more-btn { background: transparent; color: var(--lsm-text-muted); }
+      .tab:hover:not(.active), .refresh-btn:hover:not(:disabled), .preset-chip:hover:not(.active), .preset-more-btn:hover { background: var(--lsm-surface-hover); color: var(--lsm-text); }
+      .tab.active, .preset-chip.active { background: var(--lsm-accent); border-color: var(--lsm-accent); color: #fff; font-weight: 600; }
+      .preset-more-btn.has-extra { border-color: var(--lsm-accent-border); color: var(--lsm-accent); }
+      .refresh-btn:disabled { opacity: 0.65; cursor: wait; }
+      .refresh-icon { width: 14px; height: 14px; flex-shrink: 0; }
+      .refresh-btn.loading .refresh-icon { animation: lsm-spin 0.8s linear infinite; }
+      main { flex: 1; overflow-y: auto; padding: 16px 20px; }
+      .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; }
+      .item, .skeleton-card { position: relative; border: 2px solid var(--lsm-border); background: var(--lsm-surface); border-radius: 12px; padding: 8px; text-align: left; color: var(--lsm-text); display: block; width: 100%; }
+      .item { cursor: pointer; transition: border-color 0.15s ease, background-color 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease; }
+      .item:hover { border-color: var(--lsm-accent-border); transform: translateY(-2px); box-shadow: var(--lsm-shadow-elevated); }
+      .item:focus-visible { outline: none; border-color: var(--lsm-accent); transform: translateY(-2px); box-shadow: 0 0 0 3px var(--lsm-focus-ring), var(--lsm-shadow-elevated); }
+      .item.selected { border-color: var(--lsm-accent); background: var(--lsm-surface-elevated); box-shadow: 0 0 0 1px var(--lsm-accent), var(--lsm-shadow-elevated); }
+      .skeleton-card { pointer-events: none; }
+      .thumb-wrap, .skeleton-thumb { position: relative; width: 100%; aspect-ratio: 16 / 10; border-radius: 8px; overflow: hidden; background: var(--lsm-thumb-bg); }
+      .thumb { width: 100%; height: 100%; display: block; object-fit: cover; }
+      .selected-badge { position: absolute; top: 6px; right: 6px; width: 22px; height: 22px; border-radius: 9999px; background: var(--lsm-accent); color: #fff; display: flex; align-items: center; justify-content: center; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35); opacity: 0; transform: scale(0.75); transition: opacity 0.15s ease, transform 0.15s ease; pointer-events: none; }
+      .item.selected .selected-badge { opacity: 1; transform: scale(1); }
+      .meta, .skeleton-meta { display: flex; align-items: center; gap: 6px; margin-top: 8px; padding-top: 0; border-top: none; font-size: 12px; color: var(--lsm-text); justify-content: flex-start; }
+      .app-icon, .skeleton-icon { width: 16px; height: 16px; border-radius: 4px; flex-shrink: 0; }
+      .name { font-size: 12px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .shimmer-block { background: linear-gradient(90deg, var(--lsm-shimmer-base) 25%, var(--lsm-shimmer-highlight) 50%, var(--lsm-shimmer-base) 75%); background-size: 200% 100%; animation: lsm-shimmer 1.5s ease-in-out infinite; }
+      .skeleton-text { height: 12px; flex: 1; border-radius: 6px; }
+      @keyframes lsm-shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
+      .empty-state { grid-column: 1 / -1; background: var(--lsm-surface); border: 1px solid var(--lsm-border); border-radius: 14px; padding: 24px; text-align: center; }
+      .empty-title { font-size: 15px; font-weight: 600; margin-bottom: 8px; }
+      .empty-desc { font-size: 12px; color: var(--lsm-text-muted); line-height: 1.5; margin-bottom: 14px; }
+      .preset-bar { padding: 10px 20px; border-top: 1px solid var(--lsm-border); display: flex; flex-direction: column; gap: 8px; }
+      .preset-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+      .preset-label { font-size: 11px; font-weight: 600; color: var(--lsm-text-muted); text-transform: uppercase; letter-spacing: 0.04em; }
+      .preset-chip .badge { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 10px; opacity: 0.85; }
+      .preset-extra-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; padding-top: 6px; border-top: 1px solid var(--lsm-border); }
+      .preset-extra-row[hidden] { display: none; }
+      footer { padding: 12px 20px; border-top: 1px solid var(--lsm-border); display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+      .audio-toggle { position: relative; display: inline-flex; align-items: center; gap: 10px; font-size: 12px; font-weight: 500; color: var(--lsm-text-secondary); cursor: pointer; user-select: none; }
+      .switch-input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; pointer-events: none; }
+      .switch-track { position: relative; width: 36px; height: 20px; border-radius: 9999px; background: var(--lsm-switch-track); border: 1px solid var(--lsm-border-strong); transition: background-color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease; flex-shrink: 0; }
+      .switch-thumb { position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 9999px; background: var(--lsm-switch-thumb); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3); transition: transform 0.16s ease; }
+      .switch-input:checked + .switch-track { background: var(--lsm-accent); border-color: var(--lsm-accent); }
+      .switch-input:checked + .switch-track .switch-thumb { transform: translateX(16px); }
+      .switch-input:focus-visible + .switch-track { box-shadow: 0 0 0 3px var(--lsm-focus-ring); }
+      footer button { border-radius: 10px; padding: 8px 16px; }
+      footer button.primary:disabled { opacity: 0.45; }
     </style>
   </head>
   <body>
     <header>
       <div class="header-brand">
-        <div class="logo" aria-hidden="true">
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-            <path
-              d="M4.5 6.75C4.5 5.23122 5.73122 4 7.25 4H16.75C18.2688 4 19.5 5.23122 19.5 6.75V13.75C19.5 15.2688 18.2688 16.5 16.75 16.5H10.6L6.65 19.65C6.14 20.06 5.4 19.69 5.4 19.04V16.43C4.85 15.96 4.5 15.26 4.5 14.48V6.75Z"
-              fill="rgba(255,255,255,0.16)"
-              stroke="#ffffff"
-              stroke-width="1.75"
-              stroke-linejoin="round"
-            />
-            <path d="M10.25 8.15L14.75 10.75L10.25 13.35V8.15Z" fill="#ffffff" />
-          </svg>
-        </div>
-        <div>
-          <h1>Демонстрация экрана</h1>
-          <div class="sub">Выберите экран или окно для трансляции во встречу</div>
-        </div>
+        <div class="logo" data-logo="chat" aria-hidden="true"></div>
+        <div><h1>Демонстрация экрана</h1><div class="sub">Выберите экран или окно для трансляции во встречу</div></div>
       </div>
       <div class="header-controls">
         <div class="tabs">
@@ -668,129 +76,30 @@
           <button type="button" class="tab" data-kind="screen">Экраны</button>
           <button type="button" class="tab" data-kind="window">Окна</button>
         </div>
-        <button
-          type="button"
-          id="refreshBtn"
-          class="refresh-btn"
-          title="Обновить список экранов и окон"
-          aria-label="Обновить список экранов и окон"
-        >
-          <svg
-            class="refresh-icon"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            aria-hidden="true"
-          >
-            <path d="M21 12a9 9 0 1 1-2.64-6.36" />
-            <polyline points="21 3 21 9 15 9" />
-          </svg>
+        <button type="button" id="refreshBtn" class="refresh-btn" title="Обновить список экранов и окон" aria-label="Обновить список экранов и окон">
+          <svg class="refresh-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/></svg>
           <span>Обновить</span>
         </button>
       </div>
     </header>
-
-    <main class="lsm-scroll">
-      <div id="grid" class="grid"></div>
-    </main>
-
+    <main class="lsm-scroll"><div id="grid" class="grid"></div></main>
     <section class="preset-bar" aria-label="Пресет качества стриминга экрана">
       <div class="preset-row">
         <span class="preset-label">Качество стрима</span>
         <div class="preset-chips" id="presetChips">
-          <button
-            type="button"
-            class="preset-chip"
-            data-preset="active"
-            title="720p 60 fps, низкая компрессия (до 6 Мбит/с) — для видео и анимаций"
-          >
-            <span>Активный</span>
-            <span class="badge">720p·60</span>
-          </button>
-          <button
-            type="button"
-            class="preset-chip active"
-            data-preset="universal"
-            title="1080p 30 fps — универсальный баланс чёткости и плавности"
-          >
-            <span>Универсальный</span>
-            <span class="badge">1080p·30</span>
-          </button>
-          <button
-            type="button"
-            class="preset-chip"
-            data-preset="clean_text"
-            title="4K 12 fps (VP9, режим текста) — идеальная резкость кода и таблиц"
-          >
-            <span>Чистый текст</span>
-            <span class="badge">4K·12</span>
-          </button>
-          <button
-            type="button"
-            id="presetMoreBtn"
-            class="preset-more-btn"
-            aria-expanded="false"
-            aria-controls="presetExtraRow"
-            title="Раскрыть дополнительные профили качества"
-          >
-            <span id="presetMoreLabel">Настройки</span>
-            <span id="presetMoreArrow" aria-hidden="true">▾</span>
+          <button type="button" id="presetMoreBtn" class="preset-more-btn" aria-expanded="false" aria-controls="presetExtraRow" title="Раскрыть дополнительные профили качества">
+            <span id="presetMoreLabel">Настройки</span><span id="presetMoreArrow" aria-hidden="true">▾</span>
           </button>
         </div>
       </div>
-
-      <div id="presetExtraRow" class="preset-extra-row" hidden>
-        <button
-          type="button"
-          class="preset-chip"
-          data-preset="cinema_fhd"
-          title="1080p 60 fps с низкой компрессией"
-        >
-          <span>Плавный FHD</span>
-          <span class="badge">1080p·60</span>
-        </button>
-        <button
-          type="button"
-          class="preset-chip"
-          data-preset="retina_qhd"
-          title="1440p 2K 30 fps (VP9)"
-        >
-          <span>2K Retina</span>
-          <span class="badge">1440p·30</span>
-        </button>
-        <button
-          type="button"
-          class="preset-chip"
-          data-preset="slides_4k"
-          title="4K 5 fps для статичных слайдов"
-        >
-          <span>Слайды 4K</span>
-          <span class="badge">4K·5</span>
-        </button>
-        <button
-          type="button"
-          class="preset-chip"
-          data-preset="data_saver"
-          title="540p 15 fps для слабого интернета или VPN"
-        >
-          <span>Экономия</span>
-          <span class="badge">540p·15</span>
-        </button>
-      </div>
+      <div id="presetExtraRow" class="preset-extra-row" hidden></div>
     </section>
-
     <footer>
       <label class="audio-toggle" for="audioCheckbox">
         <input id="audioCheckbox" class="switch-input" type="checkbox" checked />
-        <span class="switch-track" aria-hidden="true">
-          <span class="switch-thumb"></span>
-        </span>
+        <span class="switch-track" aria-hidden="true"><span class="switch-thumb"></span></span>
         <span>Передавать системный звук</span>
       </label>
-
       <div class="actions">
         <button type="button" id="cancelBtn" class="secondary">Отмена</button>
         <button type="button" id="shareBtn" class="primary" disabled>Начать показ</button>
@@ -798,102 +107,63 @@
     </footer>
 
     <script>
-      let allSources = [];
-      let filterKind = "all";
-      let selectedId = null;
-      let selectedPreset = "universal";
-      let isLoading = true;
+      const PRESETS = [
+        { id: "active", label: "Активный", badge: "720p·60", tier: "primary", title: "720p 60 fps, низкая компрессия (до 6 Мбит/с) — для видео и анимаций" },
+        { id: "universal", label: "Универсальный", badge: "1080p·30", tier: "primary", title: "1080p 30 fps — универсальный баланс чёткости и плавности" },
+        { id: "clean_text", label: "Чистый текст", badge: "4K·12", tier: "primary", title: "4K 12 fps (VP9, режим текста) — идеальная резкость кода и таблиц" },
+        { id: "cinema_fhd", label: "Плавный FHD", short: "FHD 60fps", badge: "1080p·60", tier: "extra", title: "1080p 60 fps с низкой компрессией" },
+        { id: "retina_qhd", label: "2K Retina", short: "2K 30fps", badge: "1440p·30", tier: "extra", title: "1440p 2K 30 fps (VP9)" },
+        { id: "slides_4k", label: "Слайды 4K", short: "4K 5fps", badge: "4K·5", tier: "extra", title: "4K 5 fps для статичных слайдов" },
+        { id: "data_saver", label: "Экономия", short: "Экономия", badge: "540p·15", tier: "extra", title: "540p 15 fps для слабого интернета или VPN" },
+      ];
+      const PRIMARY = new Set(PRESETS.filter((p) => p.tier === "primary").map((p) => p.id));
+      const EXTRA_LABELS = Object.fromEntries(PRESETS.filter((p) => p.tier === "extra").map((p) => [p.id, p.short]));
+      const CHECK_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
 
-      const grid = document.getElementById("grid");
-      const shareBtn = document.getElementById("shareBtn");
-      const cancelBtn = document.getElementById("cancelBtn");
-      const refreshBtn = document.getElementById("refreshBtn");
-      const audioCheckbox = document.getElementById("audioCheckbox");
-      const presetMoreBtn = document.getElementById("presetMoreBtn");
-      const presetMoreLabel = document.getElementById("presetMoreLabel");
-      const presetMoreArrow = document.getElementById("presetMoreArrow");
-      const presetExtraRow = document.getElementById("presetExtraRow");
+      const grid = $id("grid"), shareBtn = $id("shareBtn"), refreshBtn = $id("refreshBtn"), audioCheckbox = $id("audioCheckbox");
+      const presetMoreBtn = $id("presetMoreBtn"), presetMoreLabel = $id("presetMoreLabel"), presetMoreArrow = $id("presetMoreArrow"), presetExtraRow = $id("presetExtraRow");
+      PRESETS.forEach((p) => {
+        const b = $el("button", "preset-chip" + (p.id === "universal" ? " active" : ""));
+        b.type = "button"; b.dataset.preset = p.id; b.title = p.title;
+        b.append($el("span", "", p.label), $el("span", "badge", p.badge));
+        p.tier === "primary" ? $id("presetChips").insertBefore(b, presetMoreBtn) : presetExtraRow.appendChild(b);
+      });
+
       const presetButtons = Array.from(document.querySelectorAll(".preset-chip"));
-      const PRIMARY_PRESETS = new Set(["active", "universal", "clean_text"]);
-      const EXTRA_LABELS = {
-        cinema_fhd: "FHD 60fps",
-        retina_qhd: "2K Retina",
-        slides_4k: "Слайды 4K",
-        data_saver: "Экономия",
-      };
-      let extraOpen = false;
+      let allSources = [], filterKind = "all", selectedId = null, selectedPreset = "universal", isLoading = true, extraOpen = false;
+      const submitPick = (id = selectedId) => id && window.lsmScreenPicker.selectSource(id, audioCheckbox.checked, selectedPreset);
 
       function setExtraExpanded(open) {
         extraOpen = Boolean(open);
-        if (presetExtraRow) {
-          presetExtraRow.hidden = !extraOpen;
-        }
-        if (presetMoreBtn) {
-          presetMoreBtn.setAttribute("aria-expanded", extraOpen ? "true" : "false");
-        }
-        if (presetMoreArrow) {
-          presetMoreArrow.textContent = extraOpen ? "▴" : "▾";
-        }
+        presetExtraRow.hidden = !extraOpen;
+        presetMoreBtn.setAttribute("aria-expanded", String(extraOpen));
+        presetMoreArrow.textContent = extraOpen ? "▴" : "▾";
       }
 
       function syncPresetUi(presetId) {
         selectedPreset = presetId || "universal";
-        for (const btn of presetButtons) {
-          const isMatch = btn.getAttribute("data-preset") === selectedPreset;
-          btn.classList.toggle("active", isMatch);
-          btn.setAttribute("aria-pressed", isMatch ? "true" : "false");
-        }
-        const isExtra = !PRIMARY_PRESETS.has(selectedPreset) && selectedPreset !== "custom";
-        if (presetMoreBtn) {
-          presetMoreBtn.classList.toggle("has-extra", isExtra);
-        }
-        if (presetMoreLabel) {
-          presetMoreLabel.textContent = isExtra
-            ? EXTRA_LABELS[selectedPreset] || "Настройки"
-            : "Настройки";
-        }
-        if (isExtra) {
-          setExtraExpanded(true);
-        }
+        presetButtons.forEach((b) => {
+          const m = b.dataset.preset === selectedPreset;
+          b.classList.toggle("active", m);
+          b.setAttribute("aria-pressed", String(m));
+        });
+        const isExtra = !PRIMARY.has(selectedPreset) && selectedPreset !== "custom";
+        presetMoreBtn.classList.toggle("has-extra", isExtra);
+        presetMoreLabel.textContent = isExtra ? EXTRA_LABELS[selectedPreset] || "Настройки" : "Настройки";
+        if (isExtra) setExtraExpanded(true);
       }
 
-      for (const btn of presetButtons) {
-        btn.addEventListener("click", () => {
-          const next = btn.getAttribute("data-preset") || "universal";
-          syncPresetUi(next);
-        });
-      }
-
-      if (presetMoreBtn) {
-        presetMoreBtn.addEventListener("click", () => {
-          setExtraExpanded(!extraOpen);
-        });
-      }
+      presetButtons.forEach((b) => b.addEventListener("click", () => syncPresetUi(b.dataset.preset || "universal")));
+      presetMoreBtn.addEventListener("click", () => setExtraExpanded(!extraOpen));
 
       function renderLoading() {
-        grid.innerHTML = "";
+        grid.replaceChildren();
         grid.setAttribute("aria-busy", "true");
         for (let i = 0; i < 6; i++) {
-          const card = document.createElement("div");
-          card.className = "skeleton-card";
+          const card = $el("div", "skeleton-card"), meta = $el("div", "skeleton-meta");
           card.setAttribute("aria-hidden", "true");
-
-          const thumb = document.createElement("div");
-          thumb.className = "shimmer-block skeleton-thumb";
-          card.appendChild(thumb);
-
-          const meta = document.createElement("div");
-          meta.className = "skeleton-meta";
-
-          const icon = document.createElement("div");
-          icon.className = "shimmer-block skeleton-icon";
-          meta.appendChild(icon);
-
-          const text = document.createElement("div");
-          text.className = "shimmer-block skeleton-text";
-          meta.appendChild(text);
-
-          card.appendChild(meta);
+          meta.append($el("div", "shimmer-block skeleton-icon"), $el("div", "shimmer-block skeleton-text"));
+          card.append($el("div", "shimmer-block skeleton-thumb"), meta);
           grid.appendChild(card);
         }
       }
@@ -902,110 +172,42 @@
         isLoading = loading;
         refreshBtn.disabled = loading;
         refreshBtn.classList.toggle("loading", loading);
-        refreshBtn.setAttribute("aria-busy", loading ? "true" : "false");
-        if (loading) {
-          shareBtn.disabled = true;
-          renderLoading();
-        } else {
-          grid.removeAttribute("aria-busy");
-        }
+        refreshBtn.setAttribute("aria-busy", String(loading));
+        if (loading) { shareBtn.disabled = true; renderLoading(); } else grid.removeAttribute("aria-busy");
       }
 
       function render() {
-        if (isLoading) {
-          renderLoading();
-          return;
-        }
-
-        const filtered =
-          filterKind === "all" ? allSources : allSources.filter((s) => s.kind === filterKind);
-
-        grid.innerHTML = "";
-        if (filtered.length === 0) {
-          const box = document.createElement("div");
-          box.className = "empty-state";
-
-          const title = document.createElement("div");
-          title.className = "empty-title";
-          title.textContent = "Нет доступных источников экрана";
-          box.appendChild(title);
-
-          const desc = document.createElement("div");
-          desc.className = "empty-desc";
-          const prefix = window.__pickerError
-            ? `Система ограничила захват экрана (${window.__pickerError}). `
-            : "";
-          desc.textContent =
-            prefix +
-            "Разрешите LSM.Comms доступ к записи экрана в Системных настройках и повторите попытку.";
-          box.appendChild(desc);
-
+        if (isLoading) return renderLoading();
+        const filtered = filterKind === "all" ? allSources : allSources.filter((s) => s.kind === filterKind);
+        grid.replaceChildren();
+        if (!filtered.length) {
+          const box = $el("div", "empty-state");
+          const prefix = window.__pickerError ? `Система ограничила захват экрана (${window.__pickerError}). ` : "";
+          box.append($el("div", "empty-title", "Нет доступных источников экрана"), $el("div", "empty-desc", prefix + "Разрешите LSM.Comms доступ к записи экрана в Системных настройках и повторите попытку."));
           if (window.__pickerPlatform === "darwin") {
-            const sysBtn = document.createElement("button");
-            sysBtn.type = "button";
-            sysBtn.id = "sysSettingsBtn";
-            sysBtn.className = "primary";
-            sysBtn.textContent = "Открыть настройки macOS";
+            const sysBtn = $el("button", "primary", "Открыть настройки macOS");
+            sysBtn.type = "button"; sysBtn.id = "sysSettingsBtn";
             sysBtn.onclick = () => window.lsmScreenPicker.openSystemSettings();
             box.appendChild(sysBtn);
           }
-          grid.appendChild(box);
-          return;
+          return grid.appendChild(box);
         }
-
         for (const src of filtered) {
-          const btn = document.createElement("button");
-          btn.type = "button";
-          btn.dataset.sourceId = src.id;
-          btn.className = "item" + (src.id === selectedId ? " selected" : "");
-          btn.setAttribute("aria-pressed", src.id === selectedId ? "true" : "false");
-          btn.onclick = () => {
-            selectedId = src.id;
-            shareBtn.disabled = false;
-            render();
-          };
-          btn.ondblclick = () => {
-            selectedId = src.id;
-            void window.lsmScreenPicker.selectSource(
-              selectedId,
-              audioCheckbox.checked,
-              selectedPreset,
-            );
-          };
+          const btn = $el("button", "item" + (src.id === selectedId ? " selected" : ""));
+          btn.type = "button"; btn.dataset.sourceId = src.id;
+          btn.setAttribute("aria-pressed", String(src.id === selectedId));
+          btn.onclick = () => { selectedId = src.id; shareBtn.disabled = false; render(); };
+          btn.ondblclick = () => { selectedId = src.id; void submitPick(src.id); };
 
-          const thumbWrap = document.createElement("div");
-          thumbWrap.className = "thumb-wrap";
+          const thumbWrap = $el("div", "thumb-wrap"), img = $el("img", "thumb"), badge = $el("span", "selected-badge");
+          img.src = src.thumbnailDataUrl; img.alt = "";
+          badge.setAttribute("aria-hidden", "true"); badge.innerHTML = CHECK_SVG;
+          thumbWrap.append(img, badge);
 
-          const img = document.createElement("img");
-          img.className = "thumb";
-          img.src = src.thumbnailDataUrl;
-          img.alt = "";
-          thumbWrap.appendChild(img);
-
-          const badge = document.createElement("span");
-          badge.className = "selected-badge";
-          badge.setAttribute("aria-hidden", "true");
-          badge.innerHTML =
-            '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
-          thumbWrap.appendChild(badge);
-
-          btn.appendChild(thumbWrap);
-
-          const meta = document.createElement("div");
-          meta.className = "meta";
-          if (src.appIconDataUrl) {
-            const icon = document.createElement("img");
-            icon.className = "app-icon";
-            icon.src = src.appIconDataUrl;
-            icon.alt = "";
-            meta.appendChild(icon);
-          }
-          const name = document.createElement("span");
-          name.className = "name";
-          name.textContent = src.name;
-          meta.appendChild(name);
-
-          btn.appendChild(meta);
+          const meta = $el("div", "meta");
+          if (src.appIconDataUrl) { const icon = $el("img", "app-icon"); icon.src = src.appIconDataUrl; icon.alt = ""; meta.appendChild(icon); }
+          meta.appendChild($el("span", "name", src.name));
+          btn.append(thumbWrap, meta);
           grid.appendChild(btn);
         }
       }
@@ -1014,97 +216,44 @@
         setLoadingState(true);
         try {
           const data = await window.lsmScreenPicker.getSources();
-          if (data && !Array.isArray(data) && data.theme && window.__lsmApplyTheme) {
-            window.__lsmApplyTheme(data.theme);
-          }
-          if (data && !Array.isArray(data) && typeof data.selectedPreset === "string") {
-            syncPresetUi(data.selectedPreset);
+          if (data && !Array.isArray(data)) {
+            if (data.theme) window.__lsmApplyTheme?.(data.theme);
+            if (typeof data.selectedPreset === "string") syncPresetUi(data.selectedPreset);
           }
           allSources = Array.isArray(data) ? data : data.sources || [];
           window.__pickerError = Array.isArray(data) ? null : data.permissionError || null;
           window.__pickerPlatform = Array.isArray(data) ? "" : data.platform || "";
-
-          const stillExists = selectedId && allSources.some((s) => s.id === selectedId);
-          if (!stillExists) {
-            selectedId = allSources.length > 0 ? allSources[0].id : null;
-          }
+          if (!selectedId || !allSources.some((s) => s.id === selectedId)) selectedId = allSources[0]?.id || null;
           shareBtn.disabled = !selectedId;
         } catch (err) {
-          allSources = [];
-          selectedId = null;
-          shareBtn.disabled = true;
+          allSources = []; selectedId = null; shareBtn.disabled = true;
           window.__pickerError = err instanceof Error ? err.message : "Ошибка получения экранов";
-        } finally {
-          setLoadingState(false);
-          render();
-        }
+        } finally { setLoadingState(false); render(); }
       }
 
-      document.querySelectorAll(".tab").forEach((tab) => {
-        tab.addEventListener("click", () => {
-          filterKind = tab.getAttribute("data-kind") || "all";
-          document.querySelectorAll(".tab").forEach((t) => t.classList.remove("active"));
-          tab.classList.add("active");
-          render();
-        });
-      });
-
-      refreshBtn.addEventListener("click", () => {
-        if (isLoading) return;
-        void loadSources();
-      });
-
-      shareBtn.addEventListener("click", () => {
-        if (isLoading || !selectedId) return;
-        void window.lsmScreenPicker.selectSource(
-          selectedId,
-          audioCheckbox.checked,
-          selectedPreset,
-        );
-      });
-
-      cancelBtn.addEventListener("click", () => {
-        void window.lsmScreenPicker.cancel();
-      });
-
-      document.addEventListener("keydown", (e) => {
-        if (e.key === "Escape") {
-          e.preventDefault();
-          void window.lsmScreenPicker.cancel();
-          return;
-        }
-
-        if (e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
-          const target = e.target;
-          if (target instanceof HTMLElement) {
-            if (target.classList.contains("item")) {
-              if (isLoading) return;
-              const focusedId = target.dataset.sourceId || selectedId;
-              if (!focusedId) return;
-              e.preventDefault();
-              selectedId = focusedId;
-              void window.lsmScreenPicker.selectSource(
-                selectedId,
-                audioCheckbox.checked,
-                selectedPreset,
-              );
-              return;
-            }
-            if (target.tagName === "BUTTON" || target.tagName === "A" || target.tagName === "SELECT") {
-              return;
-            }
+      document.querySelectorAll(".tab").forEach((tab) => tab.addEventListener("click", () => {
+        filterKind = tab.dataset.kind || "all";
+        document.querySelectorAll(".tab").forEach((t) => t.classList.remove("active"));
+        tab.classList.add("active");
+        render();
+      }));
+      refreshBtn.addEventListener("click", () => { if (!isLoading) void loadSources(); });
+      shareBtn.addEventListener("click", () => { if (!isLoading && selectedId) void submitPick(); });
+      $id("cancelBtn").addEventListener("click", () => void window.lsmScreenPicker.cancel());
+      window.__lsmBindKeys(
+        (e) => { e.preventDefault(); void window.lsmScreenPicker.cancel(); },
+        (e) => {
+          const t = e.target;
+          if (t instanceof HTMLElement && t.classList.contains("item")) {
+            if (isLoading) return;
+            const id = t.dataset.sourceId || selectedId;
+            if (!id) return;
+            e.preventDefault(); selectedId = id; return void submitPick(id);
           }
-          if (!isLoading && selectedId && !shareBtn.disabled) {
-            e.preventDefault();
-            void window.lsmScreenPicker.selectSource(
-              selectedId,
-              audioCheckbox.checked,
-              selectedPreset,
-            );
-          }
-        }
-      });
-
+          if (t instanceof HTMLElement && ["BUTTON", "A", "SELECT"].includes(t.tagName)) return;
+          if (!isLoading && selectedId && !shareBtn.disabled) { e.preventDefault(); void submitPick(); }
+        },
+      );
       void loadSources();
     </script>
   </body>

@@ -1,382 +1,109 @@
-import { useMemo } from "react";
-import { Linking, Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
-import { Ionicons } from "@expo/vector-icons";
-import { useAppTheme, type ThemePalette } from "../theme";
+import Ionicons from "@expo/vector-icons/Ionicons";
+import { Linking, Pressable, Text, View } from "react-native";
+import { useAppTheme } from "../theme";
 import type { PublicUser, UserPresenceDTO } from "../types";
+import { Btn, ModalSheet, createThemedStyles, type IoniconName } from "../ui";
 import { MobileUserAvatar } from "./MobileUserAvatar";
 
 const ROLE_LABELS: Record<PublicUser["role"], string> = {
-  admin: "Администратор",
-  employee: "Сотрудник",
-  guest: "Внешний пользователь",
-  ai_agent: "ИИ-агент",
+  admin: "Администратор", employee: "Сотрудник", guest: "Внешний пользователь", ai_agent: "ИИ-агент",
 };
 
 export interface MobileUserProfileModalProps {
-  visible: boolean;
-  serverUrl: string;
-  user: PublicUser | null;
-  currentUserId: string;
-  presence?: UserPresenceDTO | null;
-  onClose: () => void;
-  onStartDm?: (userId: string) => void;
-  onStartCall?: (userId: string) => void;
+  visible: boolean; serverUrl: string; user: PublicUser | null; currentUserId: string;
+  presence?: UserPresenceDTO | null; onClose: () => void;
+  onStartDm?: (userId: string) => void; onStartCall?: (userId: string) => void;
 }
 
-export function MobileUserProfileModal({
-  visible,
-  serverUrl,
-  user,
-  currentUserId,
-  presence,
-  onClose,
-  onStartDm,
-  onStartCall,
-}: MobileUserProfileModalProps) {
+export function MobileUserProfileModal({ visible, serverUrl, user, currentUserId, presence, onClose, onStartDm, onStartCall }: MobileUserProfileModalProps) {
   const { colors } = useAppTheme();
-  const styles = useMemo(() => createStyles(colors), [colors]);
-
+  const s = useStyles();
   if (!visible || !user) return null;
 
   const isSelf = user.id === currentUserId;
-  const presenceLabel =
-    presence?.status === "in_call"
-      ? "В звонке"
-      : presence?.status === "online"
-        ? "В сети"
-        : "Не в сети";
+  const presenceLabel = presence?.status === "in_call" ? "В звонке" : presence?.status === "online" ? "В сети" : "Не в сети";
+  const rows: { icon: IoniconName; label: string; value?: string | null; onPress?: () => void }[] = [
+    { icon: "person-outline", label: "ФИО", value: user.fullName },
+    { icon: "briefcase-outline", label: "Должность", value: user.jobTitle },
+    { icon: "call-outline", label: "Телефон", value: user.phone, onPress: user.phone ? () => void Linking.openURL(`tel:${user.phone}`) : undefined },
+    { icon: "mail-outline", label: "Email", value: user.email },
+    { icon: "location-outline", label: "Адрес", value: user.address },
+    { icon: "document-text-outline", label: "Описание", value: user.bio },
+  ];
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
-      <Pressable style={styles.backdrop} onPress={onClose}>
-        <Pressable style={styles.sheet} onPress={(e) => e.stopPropagation()}>
-          <View style={styles.header}>
-            <Text style={styles.headerTitle}>Профиль пользователя</Text>
-            <Pressable onPress={onClose} style={styles.closeBtn}>
-              <Ionicons name="close" size={20} color={colors.textMuted} />
-            </Pressable>
+    <ModalSheet
+      visible={visible} onClose={onClose} title="Профиль пользователя" scrollable maxHeight="86%"
+      footer={!isSelf && (onStartDm || onStartCall) ? (
+        <View style={s.actions}>
+          {onStartCall ? <Btn label="Позвонить" icon="call" variant="secondary" onPress={() => { onClose(); onStartCall(user.id); }} style={{ flex: 1 }} /> : null}
+          {onStartDm ? <Btn label="Написать" icon="chatbubble-ellipses" onPress={() => { onClose(); onStartDm(user.id); }} style={{ flex: 1 }} /> : null}
+        </View>
+      ) : undefined}
+    >
+      <View style={s.hero}>
+        <MobileUserAvatar serverUrl={serverUrl} displayName={user.displayName} avatarUrl={user.avatarUrl} size={76} fontSize={24} />
+        <View style={s.heroText}>
+          <View style={s.nameRow}>
+            <Text style={s.displayName} numberOfLines={2}>{user.displayName}</Text>
+            {user.statusEmoji ? <Text style={s.statusEmoji}>{user.statusEmoji}</Text> : null}
           </View>
+          {user.fullName && user.fullName !== user.displayName ? <Text style={s.fullName}>{user.fullName}</Text> : null}
+          <View style={s.badgeRow}>
+            <View style={s.rolePill}><Text style={s.rolePillText}>{ROLE_LABELS[user.role]}</Text></View>
+            <Text style={s.presence}>{presenceLabel}</Text>
+          </View>
+        </View>
+      </View>
 
-          <ScrollView contentContainerStyle={styles.body} showsVerticalScrollIndicator={false}>
-            <View style={styles.hero}>
-              <MobileUserAvatar
-                serverUrl={serverUrl}
-                displayName={user.displayName}
-                avatarUrl={user.avatarUrl}
-                size={76}
-                fontSize={24}
-              />
-              <View style={styles.heroText}>
-                <View style={styles.nameRow}>
-                  <Text style={styles.displayName} numberOfLines={2}>
-                    {user.displayName}
-                  </Text>
-                  {user.statusEmoji ? (
-                    <Text style={styles.statusEmoji}>{user.statusEmoji}</Text>
-                  ) : null}
-                </View>
-                {user.fullName && user.fullName !== user.displayName ? (
-                  <Text style={styles.fullName}>{user.fullName}</Text>
-                ) : null}
-                <View style={styles.badgeRow}>
-                  <View style={styles.rolePill}>
-                    <Text style={styles.rolePillText}>{ROLE_LABELS[user.role]}</Text>
-                  </View>
-                  <Text style={styles.presenceText}>{presenceLabel}</Text>
-                </View>
-              </View>
+      {(user.statusEmoji || user.statusText) ? (
+        <View style={s.statusBanner}>
+          {user.statusEmoji ? <Text style={s.statusEmoji}>{user.statusEmoji}</Text> : null}
+          <Text style={s.statusBannerText}>{user.statusText || "Статус установлен"}</Text>
+        </View>
+      ) : null}
+
+      {rows.filter((r) => Boolean(r.value)).map((r) => {
+        const inner = (
+          <View style={s.infoRow}>
+            <Ionicons name={r.icon} size={16} color={r.onPress ? colors.primary : colors.textMuted} />
+            <View style={{ flex: 1, gap: 2 }}>
+              <Text style={s.infoLabel}>{r.label}</Text>
+              <Text style={[s.infoVal, r.onPress && { color: colors.primary }]}>{r.value}</Text>
             </View>
+          </View>
+        );
+        return r.onPress ? <Pressable key={r.label} onPress={r.onPress}>{inner}</Pressable> : <View key={r.label}>{inner}</View>;
+      })}
 
-            {user.statusEmoji || user.statusText ? (
-              <View style={styles.statusBanner}>
-                {user.statusEmoji ? <Text style={styles.statusEmoji}>{user.statusEmoji}</Text> : null}
-                <Text style={styles.statusBannerText}>
-                  {user.statusText || "Статус установлен"}
-                </Text>
-              </View>
-            ) : null}
-
-            {user.fullName ? (
-              <View style={styles.infoRow}>
-                <Ionicons name="person-outline" size={16} color={colors.textMuted} />
-                <View style={styles.infoTextWrap}>
-                  <Text style={styles.infoLabel}>ФИО</Text>
-                  <Text style={styles.infoValue}>{user.fullName}</Text>
-                </View>
-              </View>
-            ) : null}
-
-            {user.jobTitle ? (
-              <View style={styles.infoRow}>
-                <Ionicons name="briefcase-outline" size={16} color={colors.textMuted} />
-                <View style={styles.infoTextWrap}>
-                  <Text style={styles.infoLabel}>Должность</Text>
-                  <Text style={styles.infoValue}>{user.jobTitle}</Text>
-                </View>
-              </View>
-            ) : null}
-
-            {user.phone ? (
-              <Pressable
-                style={styles.infoRow}
-                onPress={() => void Linking.openURL(`tel:${user.phone}`)}
-              >
-                <Ionicons name="call-outline" size={16} color={colors.primary} />
-                <View style={styles.infoTextWrap}>
-                  <Text style={styles.infoLabel}>Телефон</Text>
-                  <Text style={[styles.infoValue, { color: colors.primary }]}>{user.phone}</Text>
-                </View>
-              </Pressable>
-            ) : null}
-
-            {user.email ? (
-              <View style={styles.infoRow}>
-                <Ionicons name="mail-outline" size={16} color={colors.textMuted} />
-                <View style={styles.infoTextWrap}>
-                  <Text style={styles.infoLabel}>Email</Text>
-                  <Text style={styles.infoValue}>{user.email}</Text>
-                </View>
-              </View>
-            ) : null}
-
-            {user.address ? (
-              <View style={styles.infoRow}>
-                <Ionicons name="location-outline" size={16} color={colors.textMuted} />
-                <View style={styles.infoTextWrap}>
-                  <Text style={styles.infoLabel}>Адрес</Text>
-                  <Text style={styles.infoValue}>{user.address}</Text>
-                </View>
-              </View>
-            ) : null}
-
-            {user.bio ? (
-              <View style={styles.infoRow}>
-                <Ionicons name="document-text-outline" size={16} color={colors.textMuted} />
-                <View style={styles.infoTextWrap}>
-                  <Text style={styles.infoLabel}>Описание</Text>
-                  <Text style={styles.infoValue}>{user.bio}</Text>
-                </View>
-              </View>
-            ) : null}
-
-            {user.tags.length > 0 ? (
-              <View style={styles.tagsWrap}>
-                {user.tags.map((tag) => (
-                  <View key={tag} style={styles.tagPill}>
-                    <Text style={styles.tagText}>#{tag}</Text>
-                  </View>
-                ))}
-              </View>
-            ) : null}
-          </ScrollView>
-
-          {!isSelf && (onStartDm || onStartCall) ? (
-            <View style={styles.actions}>
-              {onStartCall ? (
-                <Pressable
-                  style={styles.secondaryBtn}
-                  onPress={() => {
-                    onClose();
-                    onStartCall(user.id);
-                  }}
-                >
-                  <Ionicons name="call" size={16} color={colors.text} />
-                  <Text style={styles.secondaryBtnText}>Позвонить</Text>
-                </Pressable>
-              ) : null}
-              {onStartDm ? (
-                <Pressable
-                  style={styles.primaryBtn}
-                  onPress={() => {
-                    onClose();
-                    onStartDm(user.id);
-                  }}
-                >
-                  <Ionicons name="chatbubble-ellipses" size={16} color="#ffffff" />
-                  <Text style={styles.primaryBtnText}>Написать</Text>
-                </Pressable>
-              ) : null}
-            </View>
-          ) : null}
-        </Pressable>
-      </Pressable>
-    </Modal>
+      {user.tags.length > 0 ? (
+        <View style={s.tagsWrap}>
+          {user.tags.map((t) => <View key={t} style={s.tagPill}><Text style={s.tagText}>#{t}</Text></View>)}
+        </View>
+      ) : null}
+    </ModalSheet>
   );
 }
 
-function createStyles(colors: ThemePalette) {
-  return StyleSheet.create({
-    backdrop: {
-      flex: 1,
-      backgroundColor: "rgba(0,0,0,0.65)",
-      justifyContent: "flex-end",
-    },
-    sheet: {
-      maxHeight: "88%",
-      backgroundColor: colors.surface,
-      borderTopLeftRadius: 22,
-      borderTopRightRadius: 22,
-      borderWidth: 1,
-      borderColor: colors.surfaceBorder,
-      overflow: "hidden",
-    },
-    header: {
-      flexDirection: "row",
-      alignItems: "center",
-      justifyContent: "space-between",
-      paddingHorizontal: 18,
-      paddingVertical: 14,
-      borderBottomWidth: 1,
-      borderBottomColor: colors.surfaceBorder,
-    },
-    headerTitle: {
-      fontSize: 16,
-      fontWeight: "700",
-      color: colors.text,
-    },
-    closeBtn: {
-      padding: 6,
-      borderRadius: 10,
-    },
-    body: {
-      padding: 18,
-      gap: 14,
-    },
-    hero: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 14,
-    },
-    heroText: {
-      flex: 1,
-      gap: 4,
-    },
-    nameRow: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 6,
-    },
-    displayName: {
-      fontSize: 18,
-      fontWeight: "700",
-      color: colors.text,
-      flexShrink: 1,
-    },
-    statusEmoji: {
-      fontSize: 18,
-    },
-    fullName: {
-      fontSize: 13,
-      color: colors.textMuted,
-    },
-    badgeRow: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 8,
-      marginTop: 2,
-    },
-    rolePill: {
-      backgroundColor: colors.surfaceAlt,
-      paddingHorizontal: 8,
-      paddingVertical: 3,
-      borderRadius: 8,
-    },
-    rolePillText: {
-      fontSize: 11,
-      fontWeight: "600",
-      color: colors.text,
-    },
-    presenceText: {
-      fontSize: 12,
-      color: colors.textMuted,
-    },
-    statusBanner: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 8,
-      backgroundColor: colors.surfaceAlt,
-      paddingHorizontal: 12,
-      paddingVertical: 10,
-      borderRadius: 12,
-      borderWidth: 1,
-      borderColor: colors.surfaceBorder,
-    },
-    statusBannerText: {
-      flex: 1,
-      fontSize: 13,
-      color: colors.text,
-    },
-    infoRow: {
-      flexDirection: "row",
-      alignItems: "flex-start",
-      gap: 10,
-    },
-    infoTextWrap: {
-      flex: 1,
-    },
-    infoLabel: {
-      fontSize: 11,
-      color: colors.textMuted,
-    },
-    infoValue: {
-      fontSize: 14,
-      color: colors.text,
-      marginTop: 2,
-    },
-    tagsWrap: {
-      flexDirection: "row",
-      flexWrap: "wrap",
-      gap: 6,
-      marginTop: 4,
-    },
-    tagPill: {
-      backgroundColor: colors.surfaceAlt,
-      paddingHorizontal: 8,
-      paddingVertical: 4,
-      borderRadius: 8,
-    },
-    tagText: {
-      fontSize: 11,
-      color: colors.textMuted,
-    },
-    actions: {
-      flexDirection: "row",
-      gap: 10,
-      padding: 16,
-      borderTopWidth: 1,
-      borderTopColor: colors.surfaceBorder,
-    },
-    secondaryBtn: {
-      flex: 1,
-      flexDirection: "row",
-      alignItems: "center",
-      justifyContent: "center",
-      gap: 6,
-      paddingVertical: 12,
-      borderRadius: 12,
-      borderWidth: 1,
-      borderColor: colors.surfaceBorder,
-      backgroundColor: colors.surfaceAlt,
-    },
-    secondaryBtnText: {
-      fontSize: 14,
-      fontWeight: "600",
-      color: colors.text,
-    },
-    primaryBtn: {
-      flex: 1,
-      flexDirection: "row",
-      alignItems: "center",
-      justifyContent: "center",
-      gap: 6,
-      paddingVertical: 12,
-      borderRadius: 12,
-      backgroundColor: colors.primary,
-    },
-    primaryBtnText: {
-      fontSize: 14,
-      fontWeight: "600",
-      color: "#ffffff",
-    },
-  });
-}
+const useStyles = createThemedStyles((colors) => ({
+  hero: { flexDirection: "row", alignItems: "center", gap: 14, paddingBottom: 4 },
+  heroText: { flex: 1, minWidth: 0, gap: 4 },
+  nameRow: { flexDirection: "row", alignItems: "center", gap: 6 },
+  displayName: { color: colors.text, fontSize: 18, fontWeight: "700", flexShrink: 1 },
+  statusEmoji: { fontSize: 18 },
+  fullName: { color: colors.textMuted, fontSize: 13 },
+  badgeRow: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 2 },
+  rolePill: { backgroundColor: colors.primarySurface, borderRadius: 8, paddingHorizontal: 8, paddingVertical: 2 },
+  rolePillText: { color: colors.primaryText, fontSize: 11.5, fontWeight: "600" },
+  presence: { color: colors.textMuted, fontSize: 12 },
+  statusBanner: { flexDirection: "row", alignItems: "center", gap: 8, backgroundColor: colors.inputBg, borderRadius: 12, borderWidth: 1, borderColor: colors.surfaceBorder, paddingHorizontal: 12, paddingVertical: 10 },
+  statusBannerText: { color: colors.text, fontSize: 13.5, flex: 1 },
+  infoRow: { flexDirection: "row", alignItems: "flex-start", gap: 10, paddingVertical: 8, borderBottomWidth: StyleSheet_hairline(), borderBottomColor: colors.surfaceBorder },
+  infoLabel: { color: colors.textMuted, fontSize: 11.5 },
+  infoVal: { color: colors.text, fontSize: 14, lineHeight: 19 },
+  tagsWrap: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 4 },
+  tagPill: { backgroundColor: colors.inputBg, borderRadius: 8, borderWidth: 1, borderColor: colors.surfaceBorder, paddingHorizontal: 8, paddingVertical: 4 },
+  tagText: { color: colors.textMuted, fontSize: 12 },
+  actions: { flexDirection: "row", gap: 10 },
+}));
+function StyleSheet_hairline() { return 0.5; }

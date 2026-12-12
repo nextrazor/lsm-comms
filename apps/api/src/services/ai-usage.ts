@@ -1,4 +1,4 @@
-import { desc, eq, gte, inArray, sql } from "drizzle-orm";
+import { desc, gte, inArray, sql } from "drizzle-orm";
 import {
   microUsdToUsd,
   type AiAgentUsageByDayDTO,
@@ -15,39 +15,24 @@ import {
 } from "@lsm/shared";
 import { db } from "../db/index.js";
 import { aiAgentUsageLogs, callSessions } from "../db/schema.js";
+import { pgErrorCode } from "../lib/http.js";
+import { toIso } from "../lib/serializers.js";
 
-function resolveRangeStart(range: AiUsageRange): Date | null {
-  const now = Date.now();
-  if (range === "24h") return new Date(now - 24 * 60 * 60 * 1000);
-  if (range === "7d") return new Date(now - 7 * 24 * 60 * 60 * 1000);
-  if (range === "30d") return new Date(now - 30 * 24 * 60 * 60 * 1000);
-  return null;
-}
+const RANGE_HOURS: Record<Exclude<AiUsageRange, "all">, number> = { "24h": 24, "7d": 7 * 24, "30d": 30 * 24 };
+const resolveRangeStart = (range: AiUsageRange) =>
+  range === "all" ? null : new Date(Date.now() - RANGE_HOURS[range] * 3_600_000);
+const sumZero = (expr: unknown) => sql<number>`coalesce(sum(${expr}), 0)::double precision`;
+const sumInt = (cond: unknown) => sql<number>`coalesce(sum(case when ${cond} then 1 else 0 end), 0)::int`;
 
-export async function recordAiUsage(
-  input: ConnectorReportAiUsageInput & { agentId?: string | null },
-): Promise<string> {
+export async function recordAiUsage(input: ConnectorReportAiUsageInput & { agentId?: string | null }): Promise<string> {
   const inputTokens = Math.max(0, Math.round(input.inputTokens ?? 0));
   const outputTokens = Math.max(0, Math.round(input.outputTokens ?? 0));
-  const cachedTokens = Math.max(0, Math.round(input.cachedTokens ?? 0));
-  const totalTokens = Math.max(
-    inputTokens + outputTokens,
-    Math.round(input.totalTokens ?? 0),
-  );
-
   const baseValues = {
-    agentId: input.agentId ?? null,
-    callSessionId: input.callSessionId ?? null,
-    conversationId: input.conversationId ?? null,
-    serviceType: input.serviceType,
-    operation: input.operation ?? "other",
-    provider: input.provider,
-    model: input.model ?? "",
-    status: input.status ?? "ok",
-    inputTokens,
-    outputTokens,
-    cachedTokens,
-    totalTokens,
+    agentId: input.agentId ?? null, callSessionId: input.callSessionId ?? null, conversationId: input.conversationId ?? null,
+    serviceType: input.serviceType, operation: input.operation ?? "other", provider: input.provider,
+    model: input.model ?? "", status: input.status ?? "ok", inputTokens, outputTokens,
+    cachedTokens: Math.max(0, Math.round(input.cachedTokens ?? 0)),
+    totalTokens: Math.max(inputTokens + outputTokens, Math.round(input.totalTokens ?? 0)),
     audioDurationMs: Math.max(0, Math.round(input.audioDurationMs ?? 0)),
     charactersCount: Math.max(0, Math.round(input.charactersCount ?? 0)),
     latencyMs: Math.max(0, Math.round(input.latencyMs ?? 0)),
@@ -55,26 +40,13 @@ export async function recordAiUsage(
     costSource: input.costSource ?? "estimated",
     errorMessage: input.errorMessage ? input.errorMessage.slice(0, 400) : null,
   };
-
   try {
-    const [inserted] = await db
-      .insert(aiAgentUsageLogs)
-      .values(baseValues)
-      .returning({ id: aiAgentUsageLogs.id });
+    const [inserted] = await db.insert(aiAgentUsageLogs).values(baseValues).returning({ id: aiAgentUsageLogs.id });
     return inserted!.id;
   } catch (err) {
-    // Retry without foreign-key references if callSession/conversation was deleted concurrently
-    const pgCode = (err as { code?: string; cause?: { code?: string } })?.code ??
-      (err as { cause?: { code?: string } })?.cause?.code;
-    if (pgCode === "23503" && (baseValues.callSessionId || baseValues.conversationId)) {
-      const [inserted] = await db
-        .insert(aiAgentUsageLogs)
-        .values({
-          ...baseValues,
-          callSessionId: null,
-          conversationId: null,
-        })
-        .returning({ id: aiAgentUsageLogs.id });
+    if (pgErrorCode(err) === "23503" && (baseValues.callSessionId || baseValues.conversationId)) {
+      const [inserted] = await db.insert(aiAgentUsageLogs)
+        .values({ ...baseValues, callSessionId: null, conversationId: null }).returning({ id: aiAgentUsageLogs.id });
       return inserted!.id;
     }
     throw err;
@@ -82,249 +54,112 @@ export async function recordAiUsage(
 }
 
 export async function clearAiUsageStats(): Promise<number> {
-  const deleted = await db
-    .delete(aiAgentUsageLogs)
-    .returning({ id: aiAgentUsageLogs.id });
-  return deleted.length;
+  return (await db.delete(aiAgentUsageLogs).returning({ id: aiAgentUsageLogs.id })).length;
 }
 
 export async function getAiUsageStats(range: AiUsageRange = "7d"): Promise<AiAgentUsageStatsDTO> {
   const now = new Date();
   const fromDate = resolveRangeStart(range);
   const whereClause = fromDate ? gte(aiAgentUsageLogs.createdAt, fromDate) : undefined;
+  const u = aiAgentUsageLogs;
 
-  const [totalsRows, byDayRows, byModelRows, byOpRows, topMeetingRows, recentRows] =
-    await Promise.all([
-      db
-        .select({
-          totalCostMicro: sql<number>`coalesce(sum(${aiAgentUsageLogs.costMicroUsd}), 0)::double precision`,
-          llmCostMicro: sql<number>`coalesce(sum(case when ${aiAgentUsageLogs.serviceType} = 'llm' then ${aiAgentUsageLogs.costMicroUsd} else 0 end), 0)::double precision`,
-          sttCostMicro: sql<number>`coalesce(sum(case when ${aiAgentUsageLogs.serviceType} = 'stt' then ${aiAgentUsageLogs.costMicroUsd} else 0 end), 0)::double precision`,
-          ttsCostMicro: sql<number>`coalesce(sum(case when ${aiAgentUsageLogs.serviceType} = 'tts' then ${aiAgentUsageLogs.costMicroUsd} else 0 end), 0)::double precision`,
-          totalRequests: sql<number>`count(*)::int`,
-          errorRequests: sql<number>`coalesce(sum(case when ${aiAgentUsageLogs.status} = 'error' then 1 else 0 end), 0)::int`,
-          freeRequests: sql<number>`coalesce(sum(case when ${aiAgentUsageLogs.costSource} = 'free' then 1 else 0 end), 0)::int`,
-          paidRequests: sql<number>`coalesce(sum(case when ${aiAgentUsageLogs.costSource} <> 'free' then 1 else 0 end), 0)::int`,
-          totalTokens: sql<number>`coalesce(sum(${aiAgentUsageLogs.totalTokens}), 0)::double precision`,
-          inputTokens: sql<number>`coalesce(sum(${aiAgentUsageLogs.inputTokens}), 0)::double precision`,
-          outputTokens: sql<number>`coalesce(sum(${aiAgentUsageLogs.outputTokens}), 0)::double precision`,
-          cachedTokens: sql<number>`coalesce(sum(${aiAgentUsageLogs.cachedTokens}), 0)::double precision`,
-          totalAudioMs: sql<number>`coalesce(sum(${aiAgentUsageLogs.audioDurationMs}), 0)::double precision`,
-          totalTtsChars: sql<number>`coalesce(sum(${aiAgentUsageLogs.charactersCount}), 0)::double precision`,
-          avgLatencyMs: sql<number>`coalesce(avg(${aiAgentUsageLogs.latencyMs}), 0)::double precision`,
-        })
-        .from(aiAgentUsageLogs)
-        .where(whereClause),
+  const [totalsRows, byDayRows, byModelRows, byOpRows, topMeetingRows, recentRows] = await Promise.all([
+    db.select({
+      totalCostMicro: sumZero(u.costMicroUsd),
+      llmCostMicro: sql<number>`coalesce(sum(case when ${u.serviceType} = 'llm' then ${u.costMicroUsd} else 0 end), 0)::double precision`,
+      sttCostMicro: sql<number>`coalesce(sum(case when ${u.serviceType} = 'stt' then ${u.costMicroUsd} else 0 end), 0)::double precision`,
+      ttsCostMicro: sql<number>`coalesce(sum(case when ${u.serviceType} = 'tts' then ${u.costMicroUsd} else 0 end), 0)::double precision`,
+      totalRequests: sql<number>`count(*)::int`,
+      errorRequests: sumInt(sql`${u.status} = 'error'`),
+      freeRequests: sumInt(sql`${u.costSource} = 'free'`),
+      paidRequests: sumInt(sql`${u.costSource} <> 'free'`),
+      totalTokens: sumZero(u.totalTokens), inputTokens: sumZero(u.inputTokens),
+      outputTokens: sumZero(u.outputTokens), cachedTokens: sumZero(u.cachedTokens),
+      totalAudioMs: sumZero(u.audioDurationMs), totalTtsChars: sumZero(u.charactersCount),
+      avgLatencyMs: sql<number>`coalesce(avg(${u.latencyMs}), 0)::double precision`,
+    }).from(u).where(whereClause),
 
-      db
-        .select({
-          bucket:
-            range === "24h"
-              ? sql<string>`to_char(date_trunc('hour', ${aiAgentUsageLogs.createdAt} AT TIME ZONE 'UTC'), 'YYYY-MM-DD"T"HH24:00:00"Z"')`
-              : sql<string>`to_char(date_trunc('day', ${aiAgentUsageLogs.createdAt} AT TIME ZONE 'UTC'), 'YYYY-MM-DD')`,
-          costMicro: sql<number>`coalesce(sum(${aiAgentUsageLogs.costMicroUsd}), 0)::double precision`,
-          requests: sql<number>`count(*)::int`,
-          totalTokens: sql<number>`coalesce(sum(${aiAgentUsageLogs.totalTokens}), 0)::double precision`,
-        })
-        .from(aiAgentUsageLogs)
-        .where(whereClause)
-        .groupBy(sql`1`)
-        .orderBy(sql`1 asc`),
+    db.select({
+      bucket: range === "24h"
+        ? sql<string>`to_char(date_trunc('hour', ${u.createdAt} AT TIME ZONE 'UTC'), 'YYYY-MM-DD"T"HH24:00:00"Z"')`
+        : sql<string>`to_char(date_trunc('day', ${u.createdAt} AT TIME ZONE 'UTC'), 'YYYY-MM-DD')`,
+      costMicro: sumZero(u.costMicroUsd), requests: sql<number>`count(*)::int`, totalTokens: sumZero(u.totalTokens),
+    }).from(u).where(whereClause).groupBy(sql`1`).orderBy(sql`1 asc`),
 
-      db
-        .select({
-          serviceType: aiAgentUsageLogs.serviceType,
-          provider: aiAgentUsageLogs.provider,
-          model: aiAgentUsageLogs.model,
-          requests: sql<number>`count(*)::int`,
-          errorRequests: sql<number>`coalesce(sum(case when ${aiAgentUsageLogs.status} = 'error' then 1 else 0 end), 0)::int`,
-          inputTokens: sql<number>`coalesce(sum(${aiAgentUsageLogs.inputTokens}), 0)::double precision`,
-          outputTokens: sql<number>`coalesce(sum(${aiAgentUsageLogs.outputTokens}), 0)::double precision`,
-          cachedTokens: sql<number>`coalesce(sum(${aiAgentUsageLogs.cachedTokens}), 0)::double precision`,
-          totalTokens: sql<number>`coalesce(sum(${aiAgentUsageLogs.totalTokens}), 0)::double precision`,
-          audioMs: sql<number>`coalesce(sum(${aiAgentUsageLogs.audioDurationMs}), 0)::double precision`,
-          ttsChars: sql<number>`coalesce(sum(${aiAgentUsageLogs.charactersCount}), 0)::double precision`,
-          costMicro: sql<number>`coalesce(sum(${aiAgentUsageLogs.costMicroUsd}), 0)::double precision`,
-          avgLatencyMs: sql<number>`coalesce(avg(${aiAgentUsageLogs.latencyMs}), 0)::double precision`,
-          providerCostHits: sql<number>`coalesce(sum(case when ${aiAgentUsageLogs.costSource} = 'provider' then 1 else 0 end), 0)::int`,
-          freeHits: sql<number>`coalesce(sum(case when ${aiAgentUsageLogs.costSource} = 'free' then 1 else 0 end), 0)::int`,
-        })
-        .from(aiAgentUsageLogs)
-        .where(whereClause)
-        .groupBy(
-          aiAgentUsageLogs.serviceType,
-          aiAgentUsageLogs.provider,
-          aiAgentUsageLogs.model,
-        )
-        .orderBy(
-          desc(sql`coalesce(sum(${aiAgentUsageLogs.costMicroUsd}), 0)`),
-          desc(sql`count(*)`),
-        )
-        .limit(40),
+    db.select({
+      serviceType: u.serviceType, provider: u.provider, model: u.model,
+      requests: sql<number>`count(*)::int`, errorRequests: sumInt(sql`${u.status} = 'error'`),
+      inputTokens: sumZero(u.inputTokens), outputTokens: sumZero(u.outputTokens), cachedTokens: sumZero(u.cachedTokens),
+      totalTokens: sumZero(u.totalTokens), audioMs: sumZero(u.audioDurationMs), ttsChars: sumZero(u.charactersCount),
+      costMicro: sumZero(u.costMicroUsd), avgLatencyMs: sql<number>`coalesce(avg(${u.latencyMs}), 0)::double precision`,
+      providerCostHits: sumInt(sql`${u.costSource} = 'provider'`), freeHits: sumInt(sql`${u.costSource} = 'free'`),
+    }).from(u).where(whereClause).groupBy(u.serviceType, u.provider, u.model)
+      .orderBy(desc(sql`coalesce(sum(${u.costMicroUsd}), 0)`), desc(sql`count(*)`)).limit(40),
 
-      db
-        .select({
-          operation: aiAgentUsageLogs.operation,
-          requests: sql<number>`count(*)::int`,
-          totalTokens: sql<number>`coalesce(sum(${aiAgentUsageLogs.totalTokens}), 0)::double precision`,
-          costMicro: sql<number>`coalesce(sum(${aiAgentUsageLogs.costMicroUsd}), 0)::double precision`,
-        })
-        .from(aiAgentUsageLogs)
-        .where(whereClause)
-        .groupBy(aiAgentUsageLogs.operation)
-        .orderBy(
-          desc(sql`coalesce(sum(${aiAgentUsageLogs.costMicroUsd}), 0)`),
-          desc(sql`count(*)`),
-        ),
+    db.select({
+      operation: u.operation, requests: sql<number>`count(*)::int`,
+      totalTokens: sumZero(u.totalTokens), costMicro: sumZero(u.costMicroUsd),
+    }).from(u).where(whereClause).groupBy(u.operation)
+      .orderBy(desc(sql`coalesce(sum(${u.costMicroUsd}), 0)`), desc(sql`count(*)`)),
 
-      db
-        .select({
-          callSessionId: aiAgentUsageLogs.callSessionId,
-          requests: sql<number>`count(*)::int`,
-          totalTokens: sql<number>`coalesce(sum(${aiAgentUsageLogs.totalTokens}), 0)::double precision`,
-          costMicro: sql<number>`coalesce(sum(${aiAgentUsageLogs.costMicroUsd}), 0)::double precision`,
-          lastAt: sql<string>`max(${aiAgentUsageLogs.createdAt})::text`,
-        })
-        .from(aiAgentUsageLogs)
-        .where(
-          whereClause
-            ? sql`${whereClause} AND ${aiAgentUsageLogs.callSessionId} IS NOT NULL`
-            : sql`${aiAgentUsageLogs.callSessionId} IS NOT NULL`,
-        )
-        .groupBy(aiAgentUsageLogs.callSessionId)
-        .orderBy(
-          desc(sql`coalesce(sum(${aiAgentUsageLogs.costMicroUsd}), 0)`),
-          desc(sql`count(*)`),
-        )
-        .limit(10),
+    db.select({
+      callSessionId: u.callSessionId, requests: sql<number>`count(*)::int`,
+      totalTokens: sumZero(u.totalTokens), costMicro: sumZero(u.costMicroUsd),
+      lastAt: sql<string>`max(${u.createdAt})::text`,
+    }).from(u).where(whereClause ? sql`${whereClause} AND ${u.callSessionId} IS NOT NULL` : sql`${u.callSessionId} IS NOT NULL`)
+      .groupBy(u.callSessionId).orderBy(desc(sql`coalesce(sum(${u.costMicroUsd}), 0)`), desc(sql`count(*)`)).limit(10),
 
-      db
-        .select()
-        .from(aiAgentUsageLogs)
-        .where(whereClause)
-        .orderBy(desc(aiAgentUsageLogs.createdAt))
-        .limit(25),
-    ]);
+    db.select().from(u).where(whereClause).orderBy(desc(u.createdAt)).limit(25),
+  ]);
 
-  const meetingIds = Array.from(
-    new Set(
-      [
-        ...topMeetingRows.map((r) => r.callSessionId),
-        ...recentRows.map((r) => r.callSessionId),
-      ].filter((id): id is string => Boolean(id)),
-    ),
+  const meetingIds = Array.from(new Set([...topMeetingRows, ...recentRows].map((r) => r.callSessionId).filter((id): id is string => Boolean(id))));
+  const meetingTitleMap = new Map(
+    (meetingIds.length > 0 ? await db.select({ id: callSessions.id, title: callSessions.title }).from(callSessions).where(inArray(callSessions.id, meetingIds)) : [])
+      .map((m) => [m.id, m.title]),
   );
 
-  const meetingTitleMap = new Map<string, string>();
-  if (meetingIds.length > 0) {
-    const meetingRows = await db
-      .select({ id: callSessions.id, title: callSessions.title })
-      .from(callSessions)
-      .where(inArray(callSessions.id, meetingIds));
-    for (const m of meetingRows) {
-      meetingTitleMap.set(m.id, m.title);
-    }
-  }
-
   const t = totalsRows[0];
-  const totals = {
-    totalCostUsd: microUsdToUsd(Number(t?.totalCostMicro ?? 0)),
-    llmCostUsd: microUsdToUsd(Number(t?.llmCostMicro ?? 0)),
-    sttCostUsd: microUsdToUsd(Number(t?.sttCostMicro ?? 0)),
-    ttsCostUsd: microUsdToUsd(Number(t?.ttsCostMicro ?? 0)),
-    totalRequests: Number(t?.totalRequests ?? 0),
-    errorRequests: Number(t?.errorRequests ?? 0),
-    freeRequests: Number(t?.freeRequests ?? 0),
-    paidRequests: Number(t?.paidRequests ?? 0),
-    totalTokens: Math.round(Number(t?.totalTokens ?? 0)),
-    inputTokens: Math.round(Number(t?.inputTokens ?? 0)),
-    outputTokens: Math.round(Number(t?.outputTokens ?? 0)),
-    cachedTokens: Math.round(Number(t?.cachedTokens ?? 0)),
-    totalAudioSec: Math.round(Number(t?.totalAudioMs ?? 0) / 1000),
-    totalTtsChars: Math.round(Number(t?.totalTtsChars ?? 0)),
-    avgLatencyMs: Math.round(Number(t?.avgLatencyMs ?? 0)),
-  };
-
-  const byDay: AiAgentUsageByDayDTO[] = byDayRows.map((r) => ({
-    date: r.bucket,
-    costUsd: microUsdToUsd(Number(r.costMicro ?? 0)),
-    requests: Number(r.requests ?? 0),
-    totalTokens: Math.round(Number(r.totalTokens ?? 0)),
-  }));
-
-  const byModel: AiAgentUsageByModelDTO[] = byModelRows.map((r) => {
-    const reqs = Number(r.requests ?? 0);
-    let costSource: AiUsageCostSource = "estimated";
-    if (reqs > 0 && Number(r.freeHits ?? 0) === reqs) {
-      costSource = "free";
-    } else if (Number(r.providerCostHits ?? 0) > 0) {
-      costSource = "provider";
-    }
-    return {
-      serviceType: r.serviceType as AiUsageServiceType,
-      provider: r.provider,
-      model: r.model || "(default)",
-      requests: reqs,
-      errorRequests: Number(r.errorRequests ?? 0),
-      inputTokens: Math.round(Number(r.inputTokens ?? 0)),
-      outputTokens: Math.round(Number(r.outputTokens ?? 0)),
-      cachedTokens: Math.round(Number(r.cachedTokens ?? 0)),
-      totalTokens: Math.round(Number(r.totalTokens ?? 0)),
-      audioSec: Math.round(Number(r.audioMs ?? 0) / 1000),
-      ttsChars: Math.round(Number(r.ttsChars ?? 0)),
-      costUsd: microUsdToUsd(Number(r.costMicro ?? 0)),
-      avgLatencyMs: Math.round(Number(r.avgLatencyMs ?? 0)),
-      costSource,
-    };
-  });
-
-  const byOperation: AiAgentUsageByOperationDTO[] = byOpRows.map((r) => ({
-    operation: r.operation as AiUsageOperation,
-    requests: Number(r.requests ?? 0),
-    totalTokens: Math.round(Number(r.totalTokens ?? 0)),
-    costUsd: microUsdToUsd(Number(r.costMicro ?? 0)),
-  }));
-
-  const topMeetings: AiAgentUsageByMeetingDTO[] = topMeetingRows
-    .filter((r): r is typeof r & { callSessionId: string } => Boolean(r.callSessionId))
-    .map((r) => ({
-      callSessionId: r.callSessionId,
-      title: meetingTitleMap.get(r.callSessionId) || "Встреча",
-      requests: Number(r.requests ?? 0),
-      totalTokens: Math.round(Number(r.totalTokens ?? 0)),
-      costUsd: microUsdToUsd(Number(r.costMicro ?? 0)),
-      lastAt: r.lastAt ? new Date(r.lastAt).toISOString() : now.toISOString(),
-    }));
-
-  const recent: AiAgentUsageRecentItemDTO[] = recentRows.map((r) => ({
-    id: r.id,
-    serviceType: r.serviceType as AiUsageServiceType,
-    operation: r.operation as AiUsageOperation,
-    provider: r.provider,
-    model: r.model || "(default)",
-    status: r.status as "ok" | "error",
-    callSessionId: r.callSessionId,
-    meetingTitle: r.callSessionId ? (meetingTitleMap.get(r.callSessionId) ?? null) : null,
-    inputTokens: r.inputTokens,
-    outputTokens: r.outputTokens,
-    totalTokens: r.totalTokens,
-    audioDurationMs: r.audioDurationMs,
-    charactersCount: r.charactersCount,
-    latencyMs: r.latencyMs,
-    costUsd: microUsdToUsd(r.costMicroUsd),
-    costSource: r.costSource as AiUsageCostSource,
-    createdAt: r.createdAt.toISOString(),
-  }));
+  const n = (v: unknown) => Number(v ?? 0);
+  const r = (v: unknown) => Math.round(n(v));
 
   return {
-    range,
-    from: fromDate ? fromDate.toISOString() : null,
-    to: now.toISOString(),
-    totals,
-    byDay,
-    byModel,
-    byOperation,
-    topMeetings,
-    recent,
+    range, from: fromDate ? fromDate.toISOString() : null, to: now.toISOString(),
+    totals: {
+      totalCostUsd: microUsdToUsd(n(t?.totalCostMicro)), llmCostUsd: microUsdToUsd(n(t?.llmCostMicro)),
+      sttCostUsd: microUsdToUsd(n(t?.sttCostMicro)), ttsCostUsd: microUsdToUsd(n(t?.ttsCostMicro)),
+      totalRequests: n(t?.totalRequests), errorRequests: n(t?.errorRequests), freeRequests: n(t?.freeRequests), paidRequests: n(t?.paidRequests),
+      totalTokens: r(t?.totalTokens), inputTokens: r(t?.inputTokens), outputTokens: r(t?.outputTokens), cachedTokens: r(t?.cachedTokens),
+      totalAudioSec: Math.round(n(t?.totalAudioMs) / 1000), totalTtsChars: r(t?.totalTtsChars), avgLatencyMs: r(t?.avgLatencyMs),
+    },
+    byDay: byDayRows.map((d): AiAgentUsageByDayDTO => ({
+      date: d.bucket, costUsd: microUsdToUsd(n(d.costMicro)), requests: n(d.requests), totalTokens: r(d.totalTokens),
+    })),
+    byModel: byModelRows.map((m): AiAgentUsageByModelDTO => {
+      const reqs = n(m.requests);
+      const costSource: AiUsageCostSource = reqs > 0 && n(m.freeHits) === reqs ? "free" : n(m.providerCostHits) > 0 ? "provider" : "estimated";
+      return {
+        serviceType: m.serviceType as AiUsageServiceType, provider: m.provider, model: m.model || "(default)",
+        requests: reqs, errorRequests: n(m.errorRequests), inputTokens: r(m.inputTokens), outputTokens: r(m.outputTokens),
+        cachedTokens: r(m.cachedTokens), totalTokens: r(m.totalTokens), audioSec: Math.round(n(m.audioMs) / 1000),
+        ttsChars: r(m.ttsChars), costUsd: microUsdToUsd(n(m.costMicro)), avgLatencyMs: r(m.avgLatencyMs), costSource,
+      };
+    }),
+    byOperation: byOpRows.map((o): AiAgentUsageByOperationDTO => ({
+      operation: o.operation as AiUsageOperation, requests: n(o.requests), totalTokens: r(o.totalTokens), costUsd: microUsdToUsd(n(o.costMicro)),
+    })),
+    topMeetings: topMeetingRows.filter((m): m is typeof m & { callSessionId: string } => Boolean(m.callSessionId))
+      .map((m): AiAgentUsageByMeetingDTO => ({
+        callSessionId: m.callSessionId, title: meetingTitleMap.get(m.callSessionId) || "Встреча",
+        requests: n(m.requests), totalTokens: r(m.totalTokens), costUsd: microUsdToUsd(n(m.costMicro)),
+        lastAt: m.lastAt ? toIso(m.lastAt) : now.toISOString(),
+      })),
+    recent: recentRows.map((row): AiAgentUsageRecentItemDTO => ({
+      id: row.id, serviceType: row.serviceType as AiUsageServiceType, operation: row.operation as AiUsageOperation,
+      provider: row.provider, model: row.model || "(default)", status: row.status as "ok" | "error",
+      callSessionId: row.callSessionId, meetingTitle: row.callSessionId ? (meetingTitleMap.get(row.callSessionId) ?? null) : null,
+      inputTokens: row.inputTokens, outputTokens: row.outputTokens, totalTokens: row.totalTokens,
+      audioDurationMs: row.audioDurationMs, charactersCount: row.charactersCount, latencyMs: row.latencyMs,
+      costUsd: microUsdToUsd(row.costMicroUsd), costSource: row.costSource as AiUsageCostSource, createdAt: toIso(row.createdAt),
+    })),
   };
 }

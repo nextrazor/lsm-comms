@@ -14,19 +14,10 @@ import {
   updateBreakoutOptionsSchema,
 } from "@lsm/shared";
 import { db } from "../db/index.js";
-import {
-  callInvites,
-  callSessions,
-  conversationMembers,
-  meetingParticipants,
-} from "../db/schema.js";
+import { callInvites, callSessions, conversationMembers, meetingParticipants } from "../db/schema.js";
+import { HttpError, isValidUuid, parseBody, requireAnyAuth } from "../lib/http.js";
 import { recordAuditLog } from "../services/audit.js";
-import {
-  extractBearerToken,
-  verifyAuthToken,
-  type GuestTokenPayload,
-  type UserTokenPayload,
-} from "../services/auth.js";
+import type { GuestTokenPayload, UserTokenPayload } from "../services/auth.js";
 import {
   addBreakoutRoom,
   assignBreakoutParticipants,
@@ -48,566 +39,120 @@ import {
 } from "../services/breakout-rooms.js";
 import { getCallModerationRights } from "../services/meeting-security.js";
 
-const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const toggleBreakoutsEnabledSchema = z.object({ enabled: z.boolean() });
+type Access = { auth: UserTokenPayload | GuestTokenPayload; callSession: CallSessionRow };
 
-const toggleBreakoutsEnabledSchema = z.object({
-  enabled: z.boolean(),
-});
-
-interface ResolvedCallAccess {
-  auth: UserTokenPayload | GuestTokenPayload;
-  callSession: CallSessionRow;
-}
-
-async function resolveCallSessionAccess(
-  request: FastifyRequest,
-  reply: FastifyReply,
-  meetingId: string,
-  options?: { requireManager?: boolean },
-): Promise<ResolvedCallAccess | null> {
-  if (!UUID_REGEX.test(meetingId)) {
-    await reply.code(404).send({ error: "Встреча не найдена" });
-    return null;
-  }
-
-  const token = extractBearerToken(request.headers.authorization);
-  if (!token) {
-    await reply.code(401).send({ error: "Unauthorized" });
-    return null;
-  }
-
-  const auth = await verifyAuthToken(token);
-  if (!auth) {
-    await reply.code(401).send({ error: "Invalid token" });
-    return null;
-  }
-
-  if (auth.kind === "connector") {
-    await reply.code(403).send({ error: "Connector token is not allowed for breakout endpoints" });
-    return null;
-  }
-
-  const [callSession] = await db
-    .select()
-    .from(callSessions)
-    .where(eq(callSessions.id, meetingId))
-    .limit(1);
-
-  if (!callSession) {
-    await reply.code(404).send({ error: "Встреча не найдена" });
-    return null;
-  }
+async function resolveCallSessionAccess(request: FastifyRequest, meetingId: string, requireManager = false): Promise<Access> {
+  if (!isValidUuid(meetingId)) throw new HttpError(404, "Встреча не найдена");
+  const auth = await requireAnyAuth(request);
+  if (auth.kind === "connector") throw new HttpError(403, "Connector token is not allowed for breakout endpoints");
+  const [callSession] = await db.select().from(callSessions).where(eq(callSessions.id, meetingId)).limit(1);
+  if (!callSession) throw new HttpError(404, "Встреча не найдена");
 
   if (auth.kind === "guest") {
-    if (auth.meetingId !== callSession.id) {
-      await reply.code(403).send({ error: "Нет доступа к этой встрече" });
-      return null;
-    }
-    if (options?.requireManager) {
-      await reply.code(403).send({
-        error: "Управление сессионными залами доступно только организатору или модератору",
-      });
-      return null;
-    }
+    if (auth.meetingId !== callSession.id) throw new HttpError(403, "Нет доступа к этой встрече");
+    if (requireManager) throw new HttpError(403, "Управление сессионными залами доступно только организатору или модератору");
     return { auth, callSession };
   }
 
-  let hasAccess =
-    auth.role === "admin" ||
-    (Boolean(callSession.createdById) && callSession.createdById === auth.sub);
-
+  let hasAccess = auth.role === "admin" || (Boolean(callSession.createdById) && callSession.createdById === auth.sub);
   if (!hasAccess) {
-    const [memberRow, participantRow, inviteRow] = await Promise.all([
-      db
-        .select({ id: conversationMembers.id })
-        .from(conversationMembers)
-        .where(
-          and(
-            eq(conversationMembers.conversationId, callSession.conversationId),
-            eq(conversationMembers.userId, auth.sub),
-          ),
-        )
-        .limit(1)
-        .then((rows) => rows[0]),
-      db
-        .select({ id: meetingParticipants.id })
-        .from(meetingParticipants)
-        .where(
-          and(
-            eq(meetingParticipants.callSessionId, callSession.id),
-            eq(meetingParticipants.userId, auth.sub),
-          ),
-        )
-        .limit(1)
-        .then((rows) => rows[0]),
-      db
-        .select({ id: callInvites.id })
-        .from(callInvites)
-        .where(
-          and(
-            eq(callInvites.callSessionId, callSession.id),
-            eq(callInvites.inviteeId, auth.sub),
-          ),
-        )
-        .limit(1)
-        .then((rows) => rows[0]),
+    const [m, p, i] = await Promise.all([
+      db.select({ id: conversationMembers.id }).from(conversationMembers).where(and(eq(conversationMembers.conversationId, callSession.conversationId), eq(conversationMembers.userId, auth.sub))).limit(1),
+      db.select({ id: meetingParticipants.id }).from(meetingParticipants).where(and(eq(meetingParticipants.callSessionId, callSession.id), eq(meetingParticipants.userId, auth.sub))).limit(1),
+      db.select({ id: callInvites.id }).from(callInvites).where(and(eq(callInvites.callSessionId, callSession.id), eq(callInvites.inviteeId, auth.sub))).limit(1),
     ]);
-
-    hasAccess = Boolean(memberRow || participantRow || inviteRow);
+    hasAccess = Boolean(m[0] || p[0] || i[0]);
   }
-
-  if (!hasAccess) {
-    await reply.code(403).send({ error: "Нет доступа к этой встрече" });
-    return null;
+  if (!hasAccess) throw new HttpError(403, "Нет доступа к этой встрече");
+  if (requireManager && !(await getCallModerationRights(auth, callSession)).canModerate) {
+    throw new HttpError(403, "Управление сессионными залами доступно только организатору или модератору");
   }
-
-  if (options?.requireManager) {
-    const rights = await getCallModerationRights(auth, callSession);
-    if (!rights.canModerate) {
-      await reply.code(403).send({
-        error: "Управление сессионными залами доступно только организатору или модератору",
-      });
-      return null;
-    }
-  }
-
   return { auth, callSession };
 }
 
-function handleBreakoutError(reply: FastifyReply, err: unknown): FastifyReply {
-  if (err instanceof BreakoutServiceError) {
-    return reply.code(err.statusCode).send({ error: err.message });
-  }
-  throw err;
+function auditBreakout(auth: UserTokenPayload | GuestTokenPayload, callSession: CallSessionRow, action: string, summary: string, metadata: Record<string, unknown>, ip: string) {
+  if (auth.kind !== "user") return;
+  void recordAuditLog({
+    actorId: auth.sub, actorName: auth.displayName, actorRole: auth.role, action,
+    targetType: callSession.kind === "meeting" ? "meeting" : "call", targetId: callSession.id, summary, metadata, ipAddress: ip,
+  });
 }
 
 export async function registerBreakoutRoutes(app: FastifyInstance): Promise<void> {
-  // Текущее состояние сессионных залов встречи/звонка
-  app.get<{ Params: { id: string } }>(
-    "/api/v1/meetings/:id/breakouts",
-    async (request, reply) => {
-      const access = await resolveCallSessionAccess(request, reply, request.params.id);
-      if (!access) return;
-
-      try {
-        const state = await getBreakoutSessionState(access.callSession, access.auth);
-        return reply.send(state);
-      } catch (err) {
-        return handleBreakoutError(reply, err);
-      }
-    },
-  );
-
-  // Включение/выключение возможности сессионных залов во время встречи
-  app.patch<{ Params: { id: string } }>(
-    "/api/v1/meetings/:id/breakouts/enabled",
-    async (request, reply) => {
-      const access = await resolveCallSessionAccess(request, reply, request.params.id, {
-        requireManager: true,
-      });
-      if (!access) return;
-
-      const parsed = toggleBreakoutsEnabledSchema.safeParse(request.body);
-      if (!parsed.success) {
-        return reply.code(400).send({ error: "Validation error", details: parsed.error.flatten() });
-      }
-
-      try {
-        const result = await setBreakoutRoomsEnabled(
-          access.callSession,
-          access.auth,
-          parsed.data.enabled,
-        );
-        return reply.send(result);
-      } catch (err) {
-        return handleBreakoutError(reply, err);
-      }
-    },
-  );
-
-  // Создание новой сессии залов (черновик или немедленный запуск)
-  app.post<{ Params: { id: string } }>(
-    "/api/v1/meetings/:id/breakouts",
-    async (request, reply) => {
-      const access = await resolveCallSessionAccess(request, reply, request.params.id, {
-        requireManager: true,
-      });
-      if (!access) return;
-
-      const parsed = createBreakoutSessionSchema.safeParse(request.body ?? {});
-      if (!parsed.success) {
-        return reply.code(400).send({ error: "Validation error", details: parsed.error.flatten() });
-      }
-
-      try {
-        const state = await createBreakoutSession(access.callSession, access.auth, parsed.data);
-
-        if (parsed.data.openImmediately && access.auth.kind === "user") {
-          void recordAuditLog({
-            actorId: access.auth.sub,
-            actorName: access.auth.displayName,
-            actorRole: access.auth.role,
-            action: "breakouts.opened",
-            targetType: access.callSession.kind === "meeting" ? "meeting" : "call",
-            targetId: access.callSession.id,
-            summary: `Открыты сессионные залы (${state.session?.rooms.length ?? 0}) в «${access.callSession.title}»`,
-            metadata: {
-              breakoutSessionId: state.session?.id ?? null,
-              roomCount: state.session?.rooms.length ?? 0,
-              assignmentMode: state.session?.assignmentMode ?? null,
-              durationMinutes: state.session?.durationMinutes ?? null,
-            },
-            ipAddress: request.ip,
-          });
+  function breakoutRoute<TParams extends { id: string } = { id: string }>(
+    method: "get" | "post" | "patch" | "delete",
+    path: string,
+    opts: { manager?: boolean; status?: number },
+    handler: (ctx: Access & { request: FastifyRequest<{ Params: TParams }>; reply: FastifyReply }) => Promise<unknown>,
+  ) {
+    app.route<{ Params: TParams }>({
+      method,
+      url: path,
+      handler: async (request, reply) => {
+        const req = request as unknown as FastifyRequest<{ Params: TParams }>;
+        const access = await resolveCallSessionAccess(req, (req.params as TParams).id, opts.manager);
+        try {
+          const result = await handler({ ...access, request: req, reply });
+          return opts.status ? reply.code(opts.status).send(result) : result;
+        } catch (err) {
+          if (err instanceof BreakoutServiceError) throw new HttpError(err.statusCode, err.message);
+          throw err;
         }
+      },
+    });
+  }
 
-        return reply.code(201).send(state);
-      } catch (err) {
-        return handleBreakoutError(reply, err);
-      }
-    },
-  );
-
-  // Обновление параметров текущей сессии залов
-  app.patch<{ Params: { id: string } }>(
-    "/api/v1/meetings/:id/breakouts/options",
-    async (request, reply) => {
-      const access = await resolveCallSessionAccess(request, reply, request.params.id, {
-        requireManager: true,
-      });
-      if (!access) return;
-
-      const parsed = updateBreakoutOptionsSchema.safeParse(request.body);
-      if (!parsed.success) {
-        return reply.code(400).send({ error: "Validation error", details: parsed.error.flatten() });
-      }
-
-      try {
-        const state = await updateBreakoutOptions(access.callSession, access.auth, parsed.data);
-        return reply.send(state);
-      } catch (err) {
-        return handleBreakoutError(reply, err);
-      }
-    },
-  );
-
-  // Добавление нового сессионного зала
-  app.post<{ Params: { id: string } }>(
-    "/api/v1/meetings/:id/breakouts/rooms",
-    async (request, reply) => {
-      const access = await resolveCallSessionAccess(request, reply, request.params.id, {
-        requireManager: true,
-      });
-      if (!access) return;
-
-      const parsed = addBreakoutRoomSchema.safeParse(request.body ?? {});
-      if (!parsed.success) {
-        return reply.code(400).send({ error: "Validation error", details: parsed.error.flatten() });
-      }
-
-      try {
-        const state = await addBreakoutRoom(access.callSession, access.auth, parsed.data);
-        return reply.code(201).send(state);
-      } catch (err) {
-        return handleBreakoutError(reply, err);
-      }
-    },
-  );
-
-  // Переименование сессионного зала
-  app.patch<{ Params: { id: string; roomId: string } }>(
-    "/api/v1/meetings/:id/breakouts/rooms/:roomId",
-    async (request, reply) => {
-      const access = await resolveCallSessionAccess(request, reply, request.params.id, {
-        requireManager: true,
-      });
-      if (!access) return;
-
-      const parsed = renameBreakoutRoomSchema.safeParse(request.body);
-      if (!parsed.success) {
-        return reply.code(400).send({ error: "Validation error", details: parsed.error.flatten() });
-      }
-
-      try {
-        const state = await renameBreakoutRoom(
-          access.callSession,
-          access.auth,
-          request.params.roomId,
-          parsed.data.name,
-        );
-        return reply.send(state);
-      } catch (err) {
-        return handleBreakoutError(reply, err);
-      }
-    },
-  );
-
-  // Удаление сессионного зала
-  app.delete<{ Params: { id: string; roomId: string } }>(
-    "/api/v1/meetings/:id/breakouts/rooms/:roomId",
-    async (request, reply) => {
-      const access = await resolveCallSessionAccess(request, reply, request.params.id, {
-        requireManager: true,
-      });
-      if (!access) return;
-
-      try {
-        const state = await deleteBreakoutRoom(
-          access.callSession,
-          access.auth,
-          request.params.roomId,
-        );
-        return reply.send(state);
-      } catch (err) {
-        return handleBreakoutError(reply, err);
-      }
-    },
-  );
-
-  // Ручное назначение или перемещение участников по залам
-  app.post<{ Params: { id: string } }>(
-    "/api/v1/meetings/:id/breakouts/assign",
-    async (request, reply) => {
-      const access = await resolveCallSessionAccess(request, reply, request.params.id, {
-        requireManager: true,
-      });
-      if (!access) return;
-
-      const parsed = assignBreakoutParticipantsSchema.safeParse(request.body);
-      if (!parsed.success) {
-        return reply.code(400).send({ error: "Validation error", details: parsed.error.flatten() });
-      }
-
-      try {
-        const state = await assignBreakoutParticipants(
-          access.callSession,
-          access.auth,
-          parsed.data,
-        );
-        return reply.send(state);
-      } catch (err) {
-        return handleBreakoutError(reply, err);
-      }
-    },
-  );
-
-  // Автоматическое распределение участников по залам
-  app.post<{ Params: { id: string } }>(
-    "/api/v1/meetings/:id/breakouts/auto-assign",
-    async (request, reply) => {
-      const access = await resolveCallSessionAccess(request, reply, request.params.id, {
-        requireManager: true,
-      });
-      if (!access) return;
-
-      const parsed = autoAssignBreakoutSchema.safeParse(request.body ?? {});
-      if (!parsed.success) {
-        return reply.code(400).send({ error: "Validation error", details: parsed.error.flatten() });
-      }
-
-      try {
-        const state = await autoAssignBreakoutParticipants(
-          access.callSession,
-          access.auth,
-          parsed.data,
-        );
-        return reply.send(state);
-      } catch (err) {
-        return handleBreakoutError(reply, err);
-      }
-    },
-  );
-
-  // Открытие черновика сессионных залов
-  app.post<{ Params: { id: string } }>(
-    "/api/v1/meetings/:id/breakouts/open",
-    async (request, reply) => {
-      const access = await resolveCallSessionAccess(request, reply, request.params.id, {
-        requireManager: true,
-      });
-      if (!access) return;
-
-      try {
-        const state = await openBreakoutSession(access.callSession, access.auth);
-        if (access.auth.kind === "user") {
-          void recordAuditLog({
-            actorId: access.auth.sub,
-            actorName: access.auth.displayName,
-            actorRole: access.auth.role,
-            action: "breakouts.opened",
-            targetType: access.callSession.kind === "meeting" ? "meeting" : "call",
-            targetId: access.callSession.id,
-            summary: `Открыты сессионные залы (${state.session?.rooms.length ?? 0}) в «${access.callSession.title}»`,
-            metadata: {
-              breakoutSessionId: state.session?.id ?? null,
-              roomCount: state.session?.rooms.length ?? 0,
-              assignmentMode: state.session?.assignmentMode ?? null,
-              durationMinutes: state.session?.durationMinutes ?? null,
-            },
-            ipAddress: request.ip,
-          });
-        }
-        return reply.send(state);
-      } catch (err) {
-        return handleBreakoutError(reply, err);
-      }
-    },
-  );
-
-  // Закрытие сессионных залов (с обратным отсчётом или немедленно)
-  app.post<{ Params: { id: string } }>(
-    "/api/v1/meetings/:id/breakouts/close",
-    async (request, reply) => {
-      const access = await resolveCallSessionAccess(request, reply, request.params.id, {
-        requireManager: true,
-      });
-      if (!access) return;
-
-      const parsed = closeBreakoutSessionSchema.safeParse(request.body ?? {});
-      if (!parsed.success) {
-        return reply.code(400).send({ error: "Validation error", details: parsed.error.flatten() });
-      }
-
-      try {
-        const state = await closeBreakoutSession(access.callSession, access.auth, parsed.data);
-        if (access.auth.kind === "user") {
-          void recordAuditLog({
-            actorId: access.auth.sub,
-            actorName: access.auth.displayName,
-            actorRole: access.auth.role,
-            action: "breakouts.closed",
-            targetType: access.callSession.kind === "meeting" ? "meeting" : "call",
-            targetId: access.callSession.id,
-            summary:
-              state.session?.status === "closing"
-                ? `Запущено закрытие сессионных залов (${state.session.countdownSeconds} сек) в «${access.callSession.title}»`
-                : `Закрыты сессионные залы в «${access.callSession.title}»`,
-            metadata: {
-              immediate: parsed.data.immediate,
-              resultingStatus: state.session?.status ?? "closed",
-            },
-            ipAddress: request.ip,
-          });
-        }
-        return reply.send(state);
-      } catch (err) {
-        return handleBreakoutError(reply, err);
-      }
-    },
-  );
-
-  // Получение LiveKit-токена для перехода в сессионный зал или возврата в общий зал
-  app.post<{ Params: { id: string } }>(
-    "/api/v1/meetings/:id/breakouts/join",
-    async (request, reply) => {
-      const access = await resolveCallSessionAccess(request, reply, request.params.id);
-      if (!access) return;
-
-      const parsed = joinBreakoutRoomSchema.safeParse(request.body);
-      if (!parsed.success) {
-        return reply.code(400).send({ error: "Validation error", details: parsed.error.flatten() });
-      }
-
-      try {
-        const joinResponse = await joinBreakoutRoom(
-          access.callSession,
-          access.auth,
-          parsed.data.roomId,
-        );
-        return reply.send(joinResponse);
-      } catch (err) {
-        return handleBreakoutError(reply, err);
-      }
-    },
-  );
-
-  // Широковещательное объявление во все сессионные залы
-  app.post<{ Params: { id: string } }>(
-    "/api/v1/meetings/:id/breakouts/broadcast",
-    async (request, reply) => {
-      const access = await resolveCallSessionAccess(request, reply, request.params.id, {
-        requireManager: true,
-      });
-      if (!access) return;
-
-      const parsed = broadcastBreakoutSchema.safeParse(request.body);
-      if (!parsed.success) {
-        return reply.code(400).send({ error: "Validation error", details: parsed.error.flatten() });
-      }
-
-      try {
-        const result = await broadcastToBreakoutRooms(
-          access.callSession,
-          access.auth,
-          parsed.data.message,
-        );
-        if (access.auth.kind === "user") {
-          void recordAuditLog({
-            actorId: access.auth.sub,
-            actorName: access.auth.displayName,
-            actorRole: access.auth.role,
-            action: "breakouts.broadcast",
-            targetType: access.callSession.kind === "meeting" ? "meeting" : "call",
-            targetId: access.callSession.id,
-            summary: `Объявление в сессионные залы «${access.callSession.title}»: ${result.broadcast.message.slice(0, 80)}`,
-            metadata: {
-              broadcastId: result.broadcast.id,
-              messageLength: result.broadcast.message.length,
-            },
-            ipAddress: request.ip,
-          });
-        }
-        return reply.send(result);
-      } catch (err) {
-        return handleBreakoutError(reply, err);
-      }
-    },
-  );
-
-  // Запрос помощи организатора из сессионного зала
-  app.post<{ Params: { id: string } }>(
-    "/api/v1/meetings/:id/breakouts/help",
-    async (request, reply) => {
-      const access = await resolveCallSessionAccess(request, reply, request.params.id);
-      if (!access) return;
-
-      const parsed = requestBreakoutHelpSchema.safeParse(request.body ?? {});
-      if (!parsed.success) {
-        return reply.code(400).send({ error: "Validation error", details: parsed.error.flatten() });
-      }
-
-      try {
-        const helpRequest = await requestBreakoutHelp(
-          access.callSession,
-          access.auth,
-          parsed.data.roomId,
-        );
-        return reply.send({ request: helpRequest });
-      } catch (err) {
-        return handleBreakoutError(reply, err);
-      }
-    },
-  );
-
-  // Отметка запроса о помощи как решённого
-  app.post<{ Params: { id: string; requestId: string } }>(
-    "/api/v1/meetings/:id/breakouts/help/:requestId/resolve",
-    async (request, reply) => {
-      const access = await resolveCallSessionAccess(request, reply, request.params.id, {
-        requireManager: true,
-      });
-      if (!access) return;
-
-      try {
-        const result = await resolveBreakoutHelp(
-          access.callSession,
-          access.auth,
-          request.params.requestId,
-        );
-        return reply.send(result);
-      } catch (err) {
-        return handleBreakoutError(reply, err);
-      }
-    },
-  );
+  breakoutRoute("get", "/api/v1/meetings/:id/breakouts", {}, ({ callSession, auth }) => getBreakoutSessionState(callSession, auth));
+  breakoutRoute("patch", "/api/v1/meetings/:id/breakouts/enabled", { manager: true }, ({ callSession, auth, request }) =>
+    setBreakoutRoomsEnabled(callSession, auth, parseBody(toggleBreakoutsEnabledSchema, request.body).enabled));
+  breakoutRoute("post", "/api/v1/meetings/:id/breakouts", { manager: true, status: 201 }, async ({ callSession, auth, request }) => {
+    const data = parseBody(createBreakoutSessionSchema, request.body ?? {});
+    const state = await createBreakoutSession(callSession, auth, data);
+    if (data.openImmediately) auditBreakout(auth, callSession, "breakouts.opened", `Открыты сессионные залы (${state.session?.rooms.length ?? 0}) в «${callSession.title}»`, {
+      breakoutSessionId: state.session?.id ?? null, roomCount: state.session?.rooms.length ?? 0, assignmentMode: state.session?.assignmentMode ?? null, durationMinutes: state.session?.durationMinutes ?? null,
+    }, request.ip);
+    return state;
+  });
+  breakoutRoute("patch", "/api/v1/meetings/:id/breakouts/options", { manager: true }, ({ callSession, auth, request }) =>
+    updateBreakoutOptions(callSession, auth, parseBody(updateBreakoutOptionsSchema, request.body)));
+  breakoutRoute("post", "/api/v1/meetings/:id/breakouts/rooms", { manager: true, status: 201 }, ({ callSession, auth, request }) =>
+    addBreakoutRoom(callSession, auth, parseBody(addBreakoutRoomSchema, request.body ?? {})));
+  breakoutRoute<{ id: string; roomId: string }>("patch", "/api/v1/meetings/:id/breakouts/rooms/:roomId", { manager: true }, ({ callSession, auth, request }) =>
+    renameBreakoutRoom(callSession, auth, request.params.roomId, parseBody(renameBreakoutRoomSchema, request.body).name));
+  breakoutRoute<{ id: string; roomId: string }>("delete", "/api/v1/meetings/:id/breakouts/rooms/:roomId", { manager: true }, ({ callSession, auth, request }) =>
+    deleteBreakoutRoom(callSession, auth, request.params.roomId));
+  breakoutRoute("post", "/api/v1/meetings/:id/breakouts/assign", { manager: true }, ({ callSession, auth, request }) =>
+    assignBreakoutParticipants(callSession, auth, parseBody(assignBreakoutParticipantsSchema, request.body)));
+  breakoutRoute("post", "/api/v1/meetings/:id/breakouts/auto-assign", { manager: true }, ({ callSession, auth, request }) =>
+    autoAssignBreakoutParticipants(callSession, auth, parseBody(autoAssignBreakoutSchema, request.body ?? {})));
+  breakoutRoute("post", "/api/v1/meetings/:id/breakouts/open", { manager: true }, async ({ callSession, auth, request }) => {
+    const state = await openBreakoutSession(callSession, auth);
+    auditBreakout(auth, callSession, "breakouts.opened", `Открыты сессионные залы (${state.session?.rooms.length ?? 0}) в «${callSession.title}»`, {
+      breakoutSessionId: state.session?.id ?? null, roomCount: state.session?.rooms.length ?? 0, assignmentMode: state.session?.assignmentMode ?? null, durationMinutes: state.session?.durationMinutes ?? null,
+    }, request.ip);
+    return state;
+  });
+  breakoutRoute("post", "/api/v1/meetings/:id/breakouts/close", { manager: true }, async ({ callSession, auth, request }) => {
+    const data = parseBody(closeBreakoutSessionSchema, request.body ?? {});
+    const state = await closeBreakoutSession(callSession, auth, data);
+    auditBreakout(auth, callSession, "breakouts.closed", state.session?.status === "closing"
+      ? `Запущено закрытие сессионных залов (${state.session.countdownSeconds} сек) в «${callSession.title}»`
+      : `Закрыты сессионные залы в «${callSession.title}»`, { immediate: data.immediate, resultingStatus: state.session?.status ?? "closed" }, request.ip);
+    return state;
+  });
+  breakoutRoute("post", "/api/v1/meetings/:id/breakouts/join", {}, ({ callSession, auth, request }) =>
+    joinBreakoutRoom(callSession, auth, parseBody(joinBreakoutRoomSchema, request.body).roomId));
+  breakoutRoute("post", "/api/v1/meetings/:id/breakouts/broadcast", { manager: true }, async ({ callSession, auth, request }) => {
+    const result = await broadcastToBreakoutRooms(callSession, auth, parseBody(broadcastBreakoutSchema, request.body).message);
+    auditBreakout(auth, callSession, "breakouts.broadcast", `Объявление в сессионные залы «${callSession.title}»: ${result.broadcast.message.slice(0, 80)}`, {
+      broadcastId: result.broadcast.id, messageLength: result.broadcast.message.length,
+    }, request.ip);
+    return result;
+  });
+  breakoutRoute("post", "/api/v1/meetings/:id/breakouts/help", {}, async ({ callSession, auth, request }) => ({
+    request: await requestBreakoutHelp(callSession, auth, parseBody(requestBreakoutHelpSchema, request.body ?? {}).roomId),
+  }));
+  breakoutRoute<{ id: string; requestId: string }>("post", "/api/v1/meetings/:id/breakouts/help/:requestId/resolve", { manager: true }, ({ callSession, auth, request }) =>
+    resolveBreakoutHelp(callSession, auth, request.params.requestId));
 }

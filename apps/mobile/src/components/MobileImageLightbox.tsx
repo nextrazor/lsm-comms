@@ -1,21 +1,8 @@
-import { useEffect, useRef, useState } from "react";
-import {
-  ActivityIndicator,
-  Dimensions,
-  Image,
-  Linking,
-  Modal,
-  Platform,
-  Pressable,
-  ScrollView,
-  Share,
-  StyleSheet,
-  Text,
-  View,
-} from "react-native";
-import { useSafeAreaInsets } from "react-native-safe-area-context";
+import Ionicons from "@expo/vector-icons/Ionicons";
 import { File, Paths } from "expo-file-system";
-import { Ionicons } from "@expo/vector-icons";
+import { useEffect, useRef, useState } from "react";
+import { ActivityIndicator, Dimensions, Image, Linking, Modal, Platform, Pressable, ScrollView, Share, StyleSheet, Text, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 interface MobileImageLightboxProps {
   visible: boolean;
@@ -24,134 +11,74 @@ interface MobileImageLightboxProps {
   onClose: () => void;
 }
 
-export function MobileImageLightbox({
-  visible,
-  imageUrl,
-  fileName,
-  onClose,
-}: MobileImageLightboxProps) {
+export function MobileImageLightbox({ visible, imageUrl, fileName, onClose }: MobileImageLightboxProps) {
   const insets = useSafeAreaInsets();
   const [zoomed, setZoomed] = useState(false);
   const [sharing, setSharing] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const lastTapRef = useRef(0);
+  const { width, height } = Dimensions.get("window");
 
   useEffect(() => {
-    if (!visible) {
-      setZoomed(false);
-      setStatusMsg(null);
-      setSharing(false);
-    }
+    if (!visible) { setZoomed(false); setStatusMsg(null); setSharing(false); }
   }, [visible, imageUrl]);
-
-  const { width, height } = Dimensions.get("window");
 
   const handleImagePress = () => {
     const now = Date.now();
-    if (now - lastTapRef.current < 280) {
-      setZoomed((prev) => !prev);
-      lastTapRef.current = 0;
-    } else {
-      lastTapRef.current = now;
-    }
+    if (now - lastTapRef.current < 280) { setZoomed((p) => !p); lastTapRef.current = 0; }
+    else lastTapRef.current = now;
   };
 
   const handleShareOrSave = async () => {
     if (!imageUrl || sharing) return;
-    setSharing(true);
-    setStatusMsg(null);
+    setSharing(true); setStatusMsg(null);
     try {
       const cleanName = (fileName || "image.jpg").replace(/[^a-zA-Z0-9._-]+/g, "_");
-      const targetFile = new File(Paths.cache, `share-${Date.now()}-${cleanName}`);
-      const downloaded = await File.downloadFileAsync(imageUrl, targetFile, { idempotent: true });
+      const target = new File(Paths.cache, `share-${Date.now()}-${cleanName}`);
+      const downloaded = await File.downloadFileAsync(imageUrl, target, { idempotent: true });
       await Share.share(
         Platform.OS === "ios"
           ? { url: downloaded.uri, message: fileName || undefined }
           : { message: fileName ? `${fileName}: ${imageUrl}` : imageUrl, url: downloaded.uri },
       );
     } catch {
-      try {
-        await Linking.openURL(imageUrl);
-      } catch {
-        setStatusMsg("Не удалось сохранить или поделиться изображением");
-      }
-    } finally {
-      setSharing(false);
-    }
+      try { await Linking.openURL(imageUrl); } catch { setStatusMsg("Не удалось сохранить или поделиться изображением"); }
+    } finally { setSharing(false); }
   };
 
   return (
-    <Modal
-      visible={visible}
-      transparent
-      statusBarTranslucent
-      animationType="fade"
-      onRequestClose={onClose}
-    >
+    <Modal visible={visible} transparent statusBarTranslucent animationType="fade" onRequestClose={onClose}>
       <View style={[styles.container, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
         <View style={styles.topBar}>
-          <Pressable
-            hitSlop={8}
-            style={({ pressed }) => [styles.iconBtn, pressed && { opacity: 0.72 }]}
-            onPress={onClose}
-          >
+          <Pressable onPress={onClose} style={({ pressed }) => [styles.iconBtn, pressed && { opacity: 0.72 }]} hitSlop={8}>
             <Ionicons name="close" size={24} color="#fff" />
           </Pressable>
-          <Text style={styles.fileName} numberOfLines={1}>
-            {fileName || "Изображение"}
-          </Text>
-          <Pressable
-            hitSlop={8}
-            style={({ pressed }) => [styles.iconBtn, pressed && { opacity: 0.72 }]}
-            disabled={sharing || !imageUrl}
-            onPress={() => void handleShareOrSave()}
-          >
-            {sharing ? (
-              <ActivityIndicator size="small" color="#fff" />
-            ) : (
-              <Ionicons name="share-outline" size={22} color="#fff" />
-            )}
+          <Text style={styles.fileName} numberOfLines={1}>{fileName || "Изображение"}</Text>
+          <Pressable onPress={() => void handleShareOrSave()} style={({ pressed }) => [styles.iconBtn, pressed && { opacity: 0.72 }]} hitSlop={8}>
+            {sharing ? <ActivityIndicator size="small" color="#fff" /> : <Ionicons name="share-outline" size={22} color="#fff" />}
           </Pressable>
         </View>
-
-        {statusMsg && (
-          <View style={styles.statusBanner}>
-            <Text style={styles.statusText}>{statusMsg}</Text>
-          </View>
-        )}
-
-        {imageUrl && (
+        {statusMsg ? <View style={styles.statusBanner}><Text style={styles.statusText}>{statusMsg}</Text></View> : null}
+        {imageUrl ? (
           <ScrollView
             style={{ flex: 1 }}
-            contentContainerStyle={styles.scrollContent}
-            maximumZoomScale={4}
-            minimumZoomScale={1}
-            centerContent
-            showsHorizontalScrollIndicator={false}
-            showsVerticalScrollIndicator={false}
+            contentContainerStyle={zoomed ? undefined : styles.centerContent}
+            maximumZoomScale={3.5} minimumZoomScale={1} horizontal={zoomed}
+            showsVerticalScrollIndicator={false} showsHorizontalScrollIndicator={false}
           >
             <Pressable onPress={handleImagePress}>
               <Image
                 source={{ uri: imageUrl }}
-                style={{
-                  width: zoomed ? width * 1.65 : width,
-                  height: zoomed ? height * 0.85 : height * 0.72,
-                }}
+                style={{ width: zoomed ? width * 1.85 : width, height: zoomed ? height * 1.45 : height * 0.76 }}
                 resizeMode="contain"
               />
             </Pressable>
           </ScrollView>
-        )}
-
+        ) : null}
         <View style={styles.bottomHint}>
-          <Pressable
-            style={({ pressed }) => [styles.zoomToggleBtn, pressed && { opacity: 0.72 }]}
-            onPress={() => setZoomed((z) => !z)}
-          >
-            <Ionicons name={zoomed ? "contract-outline" : "expand-outline"} size={16} color="#fff" />
-            <Text style={styles.zoomToggleText}>
-              {zoomed ? "Сбросить масштаб" : "Увеличить"}
-            </Text>
+          <Pressable onPress={() => setZoomed((p) => !p)} style={({ pressed }) => [styles.zoomToggleBtn, pressed && { opacity: 0.72 }]}>
+            <Ionicons name={zoomed ? "contract-outline" : "expand-outline"} size={15} color="#e2e8f0" />
+            <Text style={styles.zoomToggleText}>{zoomed ? "Обычный размер" : "Увеличить (двойной тап)"}</Text>
           </Pressable>
         </View>
       </View>
@@ -160,54 +87,14 @@ export function MobileImageLightbox({
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: "rgba(5, 8, 13, 0.96)",
-  },
-  topBar: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-  },
-  iconBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    backgroundColor: "rgba(255,255,255,0.12)",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  fileName: {
-    flex: 1,
-    color: "#f1f5f9",
-    fontSize: 14,
-    fontWeight: "600",
-  },
-  statusBanner: {
-    backgroundColor: "rgba(244,63,94,0.25)",
-    paddingHorizontal: 14,
-    paddingVertical: 6,
-  },
-  statusText: { color: "#fecdd3", fontSize: 12, textAlign: "center" },
-  scrollContent: {
-    flexGrow: 1,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  bottomHint: {
-    alignItems: "center",
-    paddingVertical: 12,
-  },
-  zoomToggleBtn: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-    backgroundColor: "rgba(255,255,255,0.14)",
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: 999,
-  },
-  zoomToggleText: { color: "#fff", fontSize: 12, fontWeight: "600" },
+  container: { flex: 1, backgroundColor: "rgba(2, 6, 23, 0.97)" },
+  topBar: { flexDirection: "row", alignItems: "center", paddingHorizontal: 14, paddingVertical: 10, gap: 10 },
+  iconBtn: { width: 38, height: 38, borderRadius: 19, backgroundColor: "rgba(30, 41, 59, 0.85)", alignItems: "center", justifyContent: "center" },
+  fileName: { flex: 1, color: "#f8fafc", fontSize: 14, fontWeight: "600", textAlign: "center" },
+  statusBanner: { marginHorizontal: 16, marginBottom: 8, backgroundColor: "rgba(239, 68, 68, 0.18)", borderRadius: 10, paddingHorizontal: 12, paddingVertical: 8 },
+  statusText: { color: "#fecaca", fontSize: 12.5, textAlign: "center" },
+  centerContent: { flexGrow: 1, alignItems: "center", justifyContent: "center" },
+  bottomHint: { alignItems: "center", paddingVertical: 10 },
+  zoomToggleBtn: { flexDirection: "row", alignItems: "center", gap: 6, backgroundColor: "rgba(30, 41, 59, 0.85)", paddingHorizontal: 14, paddingVertical: 8, borderRadius: 16 },
+  zoomToggleText: { color: "#e2e8f0", fontSize: 12.5, fontWeight: "600" },
 });

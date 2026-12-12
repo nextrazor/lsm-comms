@@ -1,0 +1,192 @@
+import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import type { PublicUser } from "@lsm/shared/client";
+import { api, isLobbyWaitingResponse } from "../api";
+import type { IncomingCallPayload } from "../components/IncomingCallModal";
+import { attachSocketLifecycleRecovery, clearActiveCallRecovery, createResilientSocket, loadActiveCallRecovery, saveActiveCallRecovery } from "../lib/callResilience";
+import { getDesktopBridge } from "../lib/desktopBridge";
+import { loadSavedMediaConfig, saveMediaConfig, type PreJoinMediaConfig } from "../lib/mediaStudio";
+import { setWebAutoUpdaterBusy } from "../lib/webAutoUpdater";
+import type { ActiveCallState } from "./useMeetingsDomain";
+
+export interface LobbyWaitingState {
+  requestId: string;
+  waitingToken: string;
+  meeting: { id: string; title: string; inviteSlug: string };
+  mediaConfig: PreJoinMediaConfig;
+}
+
+export function useDirectCalls(opts: {
+  token: string | null;
+  user: PublicUser | null;
+  guestSlug: string | null;
+  activeCall: ActiveCallState | null;
+  setActiveCall: Dispatch<SetStateAction<ActiveCallState | null>>;
+  isCallMinimized: boolean;
+  setIsCallMinimized: Dispatch<SetStateAction<boolean>>;
+  setActiveBreakoutRoomName: Dispatch<SetStateAction<string | null>>;
+  setPreJoinMeeting: (v: null) => void;
+  setGuestError: Dispatch<SetStateAction<string | null>>;
+  setWorkspaceError: Dispatch<SetStateAction<string | null>>;
+}) {
+  const { token, user, guestSlug, activeCall, setActiveCall, isCallMinimized, setIsCallMinimized, setActiveBreakoutRoomName, setPreJoinMeeting, setGuestError, setWorkspaceError } = opts;
+
+  const [incomingCall, setIncomingCall] = useState<IncomingCallPayload | null>(null);
+  const [callBusy, setCallBusy] = useState(false);
+  const [startingCall, setStartingCall] = useState(false);
+  const [joiningGuest, setJoiningGuest] = useState(false);
+  const [lobbyWaiting, setLobbyWaiting] = useState<LobbyWaitingState | null>(null);
+  const [lobbyRejectedReason, setLobbyRejectedReason] = useState<string | null>(null);
+
+  const activeCallRef = useRef(activeCall);
+  const incomingCallRef = useRef(incomingCall);
+  incomingCallRef.current = incomingCall;
+  const isCallMinimizedRef = useRef(isCallMinimized);
+  useEffect(() => { isCallMinimizedRef.current = isCallMinimized; }, [isCallMinimized]);
+
+  useEffect(() => {
+    activeCallRef.current = activeCall;
+    if (!activeCall) { setIsCallMinimized(false); return; }
+    if (activeCall.directCallId) saveActiveCallRecovery({ kind: "direct_call", callId: activeCall.directCallId, meetingId: activeCall.session.meeting.id, mediaConfig: activeCall.mediaConfig });
+    else if (activeCall.session.participant.isExternal) saveActiveCallRecovery({ kind: "guest_meeting", meetingId: activeCall.session.meeting.id, guestChatToken: activeCall.session.chatToken, mediaConfig: activeCall.mediaConfig });
+    else saveActiveCallRecovery({ kind: "meeting", meetingId: activeCall.session.meeting.id, mediaConfig: activeCall.mediaConfig });
+  }, [activeCall, setIsCallMinimized]);
+
+  const callRecoveryAttemptedRef = useRef(false);
+  useEffect(() => {
+    if (callRecoveryAttemptedRef.current || activeCallRef.current) return;
+    const saved = loadActiveCallRecovery();
+    if (!saved) { callRecoveryAttemptedRef.current = true; return; }
+    if (saved.kind === "guest_meeting") {
+      if (!saved.guestChatToken) { clearActiveCallRecovery(); callRecoveryAttemptedRef.current = true; return; }
+      callRecoveryAttemptedRef.current = true;
+      void api.rejoinMeetingAsGuest(saved.guestChatToken, saved.meetingId, { timeoutMs: 10_000 })
+        .then((session) => { if (!activeCallRef.current) setActiveCall({ session, mediaConfig: saved.mediaConfig }); })
+        .catch(() => clearActiveCallRecovery());
+      return;
+    }
+    if (!token || !user) return;
+    callRecoveryAttemptedRef.current = true;
+    if (saved.kind === "direct_call" && saved.callId) {
+      const callId = saved.callId;
+      void api.rejoinDirectCall(token, callId, { timeoutMs: 10_000 })
+        .then((res) => { if (!activeCallRef.current) setActiveCall({ session: res.session, mediaConfig: saved.mediaConfig, directCallId: callId, directCallRinging: res.status === "ringing" }); })
+        .catch(() => clearActiveCallRecovery());
+    } else if (saved.kind === "meeting") {
+      void api.joinMeeting(token, saved.meetingId, { timeoutMs: 10_000 })
+        .then((session) => { if (!activeCallRef.current) setActiveCall({ session, mediaConfig: saved.mediaConfig }); })
+        .catch(() => clearActiveCallRecovery());
+    }
+  }, [token, user, setActiveCall]);
+
+  const isInCall = Boolean(activeCall);
+  useEffect(() => {
+    if (!isInCall) setActiveBreakoutRoomName(null);
+    setWebAutoUpdaterBusy(isInCall);
+    getDesktopBridge()?.setCallActive?.(isInCall);
+    return () => { if (isInCall) { setWebAutoUpdaterBusy(false); getDesktopBridge()?.setCallActive?.(false); } };
+  }, [isInCall, setActiveBreakoutRoomName]);
+
+  const hadIncomingCallRef = useRef(false);
+  useEffect(() => {
+    const hasIncoming = Boolean(incomingCall);
+    if (hadIncomingCallRef.current && !hasIncoming) getDesktopBridge()?.dismissIncomingCall?.();
+    hadIncomingCallRef.current = hasIncoming;
+  }, [incomingCall]);
+
+  useEffect(() => {
+    if (!lobbyWaiting) return;
+    let active = true, resolved = false;
+    const socket = createResilientSocket({ lobbyRequestId: lobbyWaiting.requestId, waitingToken: lobbyWaiting.waitingToken });
+    socket.on("lobby:admitted", (session) => { if (active && !resolved) { resolved = true; setActiveCall({ session, mediaConfig: lobbyWaiting.mediaConfig }); setLobbyWaiting(null); setLobbyRejectedReason(null); } });
+    socket.on("lobby:rejected", (p) => { if (active && !resolved) { resolved = true; setLobbyRejectedReason(p.reason || "Организатор отклонил ваш запрос на вход."); setLobbyWaiting(null); } });
+    const pollStatus = async () => {
+      if (resolved) return;
+      try {
+        const res = await api.getLobbyStatus(lobbyWaiting.meeting.inviteSlug, lobbyWaiting.requestId, lobbyWaiting.waitingToken);
+        if (!active || resolved) return;
+        if (res.status === "admitted") { resolved = true; setActiveCall({ session: res.session, mediaConfig: lobbyWaiting.mediaConfig }); setLobbyWaiting(null); setLobbyRejectedReason(null); }
+        else if (res.status === "rejected") { resolved = true; setLobbyRejectedReason(res.reason || "Организатор отклонил ваш запрос на вход."); setLobbyWaiting(null); }
+      } catch { /* ignore */ }
+    };
+    socket.on("connect", () => void pollStatus());
+    const intervalId = window.setInterval(() => { if (!socket.connected) void pollStatus(); }, 2500);
+    const detachLifecycle = attachSocketLifecycleRecovery(socket, () => void pollStatus());
+    return () => { active = false; detachLifecycle(); window.clearInterval(intervalId); socket.disconnect(); };
+  }, [lobbyWaiting, setActiveCall]);
+
+  const handleGuestPreJoinJoin = useCallback(async (mediaConfig: PreJoinMediaConfig, guestDisplayName?: string) => {
+    const trimmed = guestDisplayName?.trim() ?? "";
+    if (!guestSlug || !trimmed) return;
+    setJoiningGuest(true); setGuestError(null); setLobbyRejectedReason(null);
+    try {
+      saveMediaConfig(mediaConfig);
+      const res = await api.joinMeetingAsGuest(guestSlug, trimmed);
+      if (isLobbyWaitingResponse(res)) setLobbyWaiting({ requestId: res.requestId, waitingToken: res.waitingToken, meeting: res.meeting, mediaConfig });
+      else setActiveCall({ session: res, mediaConfig });
+    } catch (err) {
+      setGuestError(err instanceof Error ? err.message : "Не удалось войти во встречу");
+      throw err;
+    } finally { setJoiningGuest(false); }
+  }, [guestSlug, setActiveCall, setGuestError]);
+
+  const handleStartDirectCall = useCallback(async (conversationId: string) => {
+    if (!token || startingCall) return;
+    if (activeCall) { setWorkspaceError("Сначала завершите текущий созвон, чтобы начать новый звонок."); return; }
+    setStartingCall(true); setWorkspaceError(null);
+    try {
+      const res = await api.startDirectCall(token, conversationId, true);
+      setActiveCall({ session: res.session, mediaConfig: loadSavedMediaConfig(), directCallId: res.call.callId, directCallRinging: true });
+    } catch (err) { setWorkspaceError(err instanceof Error ? err.message : "Не удалось начать звонок"); }
+    finally { setStartingCall(false); }
+  }, [token, startingCall, activeCall, setActiveCall, setWorkspaceError]);
+
+  const handleLeaveActiveCallForSwitch = useCallback(async () => {
+    const prev = activeCallRef.current;
+    if (!prev) return;
+    clearActiveCallRecovery();
+    setIsCallMinimized(false);
+    setActiveBreakoutRoomName(null);
+    setActiveCall(null);
+    activeCallRef.current = null;
+    if (prev.directCallId && token) await api.endCall(token, prev.directCallId).catch(() => {});
+    await new Promise((resolve) => window.setTimeout(resolve, 60));
+  }, [token, setIsCallMinimized, setActiveBreakoutRoomName, setActiveCall]);
+
+  const handleAcceptIncomingCall = useCallback(async () => {
+    if (!token || !incomingCall || callBusy) return;
+    setCallBusy(true); setWorkspaceError(null);
+    const targetCall = incomingCall;
+    try {
+      if (activeCallRef.current && activeCallRef.current.session.meeting.id !== targetCall.callId && activeCallRef.current.directCallId !== targetCall.callId) {
+        await handleLeaveActiveCallForSwitch();
+      }
+      const res = await api.acceptCall(token, targetCall.callId);
+      const mediaConfig = { ...loadSavedMediaConfig(), videoEnabled: targetCall.withVideo };
+      const isDirectCall = res.callKind !== "meeting" && targetCall.callKind !== "meeting";
+      setPreJoinMeeting(null); setIncomingCall(null);
+      setActiveCall({ session: res.session, mediaConfig, directCallId: isDirectCall ? targetCall.callId : undefined, directCallRinging: false });
+    } catch (err) {
+      setWorkspaceError(err instanceof Error ? err.message : "Не удалось принять звонок");
+      setIncomingCall(null);
+    } finally { setCallBusy(false); }
+  }, [token, incomingCall, callBusy, handleLeaveActiveCallForSwitch, setPreJoinMeeting, setActiveCall, setWorkspaceError]);
+
+  const handleDeclineIncomingCall = useCallback(async () => {
+    if (!token || !incomingCall || callBusy) return;
+    setCallBusy(true);
+    try { await api.declineCall(token, incomingCall.callId).catch(() => {}); setIncomingCall(null); }
+    finally { setCallBusy(false); }
+  }, [token, incomingCall, callBusy]);
+
+  const resetDirectCallsState = useCallback(() => {
+    clearActiveCallRecovery();
+    setActiveCall(null);
+    setIncomingCall(null);
+  }, [setActiveCall]);
+
+  return {
+    incomingCall, setIncomingCall, incomingCallRef, callBusy, startingCall, joiningGuest,
+    lobbyWaiting, setLobbyWaiting, lobbyRejectedReason, activeCallRef, isCallMinimizedRef,
+    handleGuestPreJoinJoin, handleStartDirectCall, handleAcceptIncomingCall, handleDeclineIncomingCall, resetDirectCallsState,
+  };
+}

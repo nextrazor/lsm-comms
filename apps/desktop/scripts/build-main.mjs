@@ -10,49 +10,22 @@ const outDir = path.join(ROOT, "dist-electron");
 fs.rmSync(outDir, { recursive: true, force: true });
 fs.mkdirSync(path.join(outDir, "ui"), { recursive: true });
 
-const common = {
+await build({
+  entryPoints: ["main.ts", "preload.ts", "dialog-preload.ts"].map((f) => path.join(ROOT, "src", f)),
+  outdir: outDir,
+  outExtension: { ".js": ".cjs" },
   bundle: true,
   platform: "node",
   format: "cjs",
   target: "node20",
   external: ["electron"],
   sourcemap: false,
-  minify: false,
-  define: {
-    __APP_VERSION__: JSON.stringify(appVersion),
-  },
-};
+  minify: true,
+  define: { __APP_VERSION__: JSON.stringify(appVersion) },
+});
 
-await Promise.all([
-  build({
-    ...common,
-    entryPoints: [path.join(ROOT, "src/main.ts")],
-    outfile: path.join(outDir, "main.cjs"),
-  }),
-  build({
-    ...common,
-    entryPoints: [path.join(ROOT, "src/preload.ts")],
-    outfile: path.join(outDir, "preload.cjs"),
-  }),
-  build({
-    ...common,
-    entryPoints: [path.join(ROOT, "src/picker-preload.ts")],
-    outfile: path.join(outDir, "picker-preload.cjs"),
-  }),
-  build({
-    ...common,
-    entryPoints: [path.join(ROOT, "src/connect-preload.ts")],
-    outfile: path.join(outDir, "connect-preload.cjs"),
-  }),
-  build({
-    ...common,
-    entryPoints: [path.join(ROOT, "src/updater-preload.ts")],
-    outfile: path.join(outDir, "updater-preload.cjs"),
-  }),
-]);
-
-for (const htmlFile of ["connect.html", "screen-picker.html", "updater.html"]) {
-  fs.copyFileSync(path.join(ROOT, "src/ui", htmlFile), path.join(outDir, "ui", htmlFile));
+for (const file of ["common.css", "common.js", "connect.html", "screen-picker.html", "updater.html"]) {
+  fs.copyFileSync(path.join(ROOT, "src/ui", file), path.join(outDir, "ui", file));
 }
 
 console.log(`Built desktop main/preload bundles (v${appVersion}) -> ${outDir}`);

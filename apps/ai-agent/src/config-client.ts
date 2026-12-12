@@ -1,226 +1,70 @@
-import { createHash } from "node:crypto";
-import {
-  DEFAULT_WAKE_WORDS,
-  type AiAgentRuntimeConfigDTO,
-  type GlossaryEntryDTO,
-} from "@lsm/shared";
+import { buildDefaultAiRuntimeConfig, type AiAgentRuntimeConfigDTO, type GlossaryEntryDTO } from "@lsm/shared/agent";
+import { connectorFetch, getAgentSecret, getApiBaseUrl } from "./lib/http-client.js";
+
+export { getAgentSecret, getApiBaseUrl };
 
 export function formatGlossaryForPrompt(glossary?: GlossaryEntryDTO[]): string {
-  if (!glossary || glossary.length === 0) return "";
-  const lines = glossary
-    .slice(0, 80)
-    .map((g) => {
-      const aliases = g.aliases?.length ? ` (синонимы: ${g.aliases.join(", ")})` : "";
-      const desc = g.description?.trim() ? ` — ${g.description.trim()}` : "";
-      return `- ${g.term}${aliases}${desc}`;
-    });
-  return `Корпоративный глоссарий и термины компании:\n${lines.join("\n")}`;
+  if (!glossary?.length) return "";
+  return "Корпоративный глоссарий и термины компании:\n" + glossary.slice(0, 80).map((g) => {
+    const aliases = g.aliases?.length ? ` (синонимы: ${g.aliases.join(", ")})` : "";
+    const desc = g.description?.trim() ? ` — ${g.description.trim()}` : "";
+    return `- ${g.term}${aliases}${desc}`;
+  }).join("\n");
 }
 
-const CACHE_TTL_MS = 10_000;
-
-let cachedConfig: AiAgentRuntimeConfigDTO | null = null;
-let cacheExpiresAt = 0;
-
-export function invalidatePlushkinConfigCache(): void {
-  cachedConfig = null;
-  cacheExpiresAt = 0;
-}
-
-export function getAgentSecret(): string {
-  if (process.env.PLUSHKIN_WEBHOOK_SECRET && process.env.PLUSHKIN_WEBHOOK_SECRET.length >= 16) {
-    return process.env.PLUSHKIN_WEBHOOK_SECRET;
-  }
-  if (process.env.NODE_ENV === "production" && process.env.JWT_SECRET) {
-    return createHash("sha256")
-      .update(`lsm-plushkin-secret:${process.env.JWT_SECRET}`, "utf8")
-      .digest("hex");
-  }
-  return "dev_plushkin_webhook_secret_change_me";
-}
-
-export function getApiBaseUrl(): string {
-  return (process.env.API_PUBLIC_URL ?? "http://localhost:4000").replace(/\/+$/, "");
-}
+let cachedConfig: AiAgentRuntimeConfigDTO | null = null, cacheExpiresAt = 0, inFlightConfigFetch: Promise<AiAgentRuntimeConfigDTO> | null = null;
+export function invalidatePlushkinConfigCache(): void { cachedConfig = null; cacheExpiresAt = 0; }
 
 function buildFallbackConfig(): AiAgentRuntimeConfigDTO {
-  return {
-    agentName: process.env.PLUSHKIN_NAME || "Плюшкин",
-    wakeWords: [...DEFAULT_WAKE_WORDS],
-    heartbeatIntervalSec: Number(process.env.PLUSHKIN_HEARTBEAT_SEC || 25),
-    proactiveConfidenceThreshold: Number(process.env.PLUSHKIN_PROACTIVE_THRESHOLD || 0.78),
-    silenceWaitMs: Number(process.env.PLUSHKIN_SILENCE_WAIT_MS || 1400),
-    maxSilenceWaitMs: Number(process.env.PLUSHKIN_MAX_SILENCE_WAIT_MS || 9000),
-    postProcessOnlyIfRecorded: process.env.PLUSHKIN_POSTPROCESS_ONLY_IF_RECORDED !== "false",
-    systemPromptExtra: "",
-    glossary: [],
-
-    llmProvider:
-      (process.env.PLUSHKIN_LLM_PROVIDER as AiAgentRuntimeConfigDTO["llmProvider"]) ||
-      "local_heuristic",
-    llmBaseUrl: process.env.PLUSHKIN_LLM_BASE_URL || "http://localhost:11434/v1",
-    llmModel: process.env.PLUSHKIN_LLM_MODEL || "qwen2.5:7b",
-    llmFastModel: process.env.PLUSHKIN_LLM_FAST_MODEL || "",
-    llmFallbackModels: [],
-    hasLlmApiKey: Boolean(process.env.PLUSHKIN_LLM_API_KEY),
-    llmApiKey: process.env.PLUSHKIN_LLM_API_KEY || null,
-    llmTemperature: 0.3,
-    llmCustomHeaders: {},
-
-    openRouterSiteUrl: process.env.WEB_URL || "http://localhost:5173",
-    openRouterAppName: "LSM.Comms Плюшкин",
-
-    modelProxyUrl: process.env.PLUSHKIN_MODELPROXY_URL || "https://api.modelproxy.org/v1",
-    modelProxyProfile: "",
-    modelProxyProviderHeader: "",
-    hasModelProxyApiKey: Boolean(process.env.PLUSHKIN_MODELPROXY_API_KEY),
-    modelProxyApiKey: process.env.PLUSHKIN_MODELPROXY_API_KEY || null,
-
-    oauthPreset: "custom",
-    oauthApiProtocol: "openai",
-    oauthAuthorizeUrl: "",
-    oauthTokenUrl: "",
-    oauthApiBaseUrl: "",
-    oauthClientId: "",
-    hasOauthClientSecret: false,
-    oauthClientSecret: null,
-    oauthScopes: "",
-    oauthAccountLabel: "",
-    oauthConnected: false,
-    oauthExpiresAt: null,
-    oauthAccessToken: null,
-    oauthRefreshToken: null,
-
-    clientSttDefault: "auto",
-    clientWhisperModel: "onnx-community/whisper-tiny",
-    serverSttEngine:
-      (process.env.PLUSHKIN_SERVER_STT_ENGINE as AiAgentRuntimeConfigDTO["serverSttEngine"]) ||
-      "auto",
-    serverSttUrl: process.env.PLUSHKIN_SERVER_STT_URL || "",
-    hasServerSttApiKey: Boolean(process.env.PLUSHKIN_SERVER_STT_API_KEY),
-    serverSttApiKey: process.env.PLUSHKIN_SERVER_STT_API_KEY || null,
-    serverSttModel: process.env.PLUSHKIN_SERVER_STT_MODEL || "gigaam-v3-e2e-ctc",
-    whisperCppBinPath: process.env.PLUSHKIN_WHISPER_CPP_BIN || "whisper-cli",
-    whisperCppModelPath: process.env.PLUSHKIN_WHISPER_CPP_MODEL || "",
-
-    ttsEngine: (process.env.PLUSHKIN_TTS_ENGINE as AiAgentRuntimeConfigDTO["ttsEngine"]) || "auto",
-    piperBinPath: process.env.PLUSHKIN_PIPER_BIN || "piper",
-    piperModelPath: process.env.PLUSHKIN_PIPER_MODEL || "",
-    ttsApiUrl: process.env.PLUSHKIN_TTS_API_URL || "",
-    hasTtsApiKey: Boolean(process.env.PLUSHKIN_TTS_API_KEY),
-    ttsApiKey: process.env.PLUSHKIN_TTS_API_KEY || null,
-    ttsModel: process.env.PLUSHKIN_TTS_MODEL || "gpt-4o-mini-tts",
-    ttsVoice: process.env.PLUSHKIN_TTS_VOICE || "ru_m5",
-    ttsSpeed: 1.0,
-
-    jiraEnabled: Boolean(process.env.PLUSHKIN_JIRA_URL),
-    jiraDeployment: "server_dc",
-    jiraBaseUrl: process.env.PLUSHKIN_JIRA_URL || "",
-    jiraAuthType: "pat",
-    jiraEmailOrUsername: process.env.PLUSHKIN_JIRA_USER || "",
-    hasJiraToken: Boolean(process.env.PLUSHKIN_JIRA_TOKEN),
-    jiraToken: process.env.PLUSHKIN_JIRA_TOKEN || null,
-    jiraDefaultProjectKey: process.env.PLUSHKIN_JIRA_PROJECT || "",
-    jiraDefaultIssueType: process.env.PLUSHKIN_JIRA_ISSUE_TYPE || "Task",
-    jiraAllowSelfSignedTls: process.env.PLUSHKIN_JIRA_SELF_SIGNED === "true",
-
-    confluenceEnabled: Boolean(process.env.PLUSHKIN_CONFLUENCE_URL),
-    confluenceDeployment: "server_dc",
-    confluenceBaseUrl: process.env.PLUSHKIN_CONFLUENCE_URL || "",
-    confluenceAuthType: "pat",
-    confluenceEmailOrUsername: process.env.PLUSHKIN_CONFLUENCE_USER || "",
-    hasConfluenceToken: Boolean(process.env.PLUSHKIN_CONFLUENCE_TOKEN),
-    confluenceToken: process.env.PLUSHKIN_CONFLUENCE_TOKEN || null,
-    confluenceDefaultSpaceKey: process.env.PLUSHKIN_CONFLUENCE_SPACE || "",
-    confluenceAllowSelfSignedTls: process.env.PLUSHKIN_CONFLUENCE_SELF_SIGNED === "true",
-
-    webSearchEnabled: process.env.PLUSHKIN_WEB_SEARCH_ENABLED !== "false",
-    webFetchEnabled: process.env.PLUSHKIN_WEB_FETCH_ENABLED !== "false",
-    webSearchProvider:
-      (process.env.PLUSHKIN_WEB_SEARCH_PROVIDER as AiAgentRuntimeConfigDTO["webSearchProvider"]) ||
-      "auto",
-    webSearchBaseUrl: process.env.PLUSHKIN_WEB_SEARCH_URL || "",
-    hasWebSearchApiKey: Boolean(process.env.PLUSHKIN_WEB_SEARCH_API_KEY),
-    webSearchApiKey: process.env.PLUSHKIN_WEB_SEARCH_API_KEY || null,
-    webSearchMaxResults: Number(process.env.PLUSHKIN_WEB_SEARCH_MAX_RESULTS || 5),
-
-    poolMode: (process.env.PLUSHKIN_POOL_MODE as "auto" | "manual") || "auto",
-    poolMinWorkers: Number(process.env.PLUSHKIN_MIN_WORKERS || 1),
-    poolMaxWorkers: Number(process.env.PLUSHKIN_MAX_WORKERS || 6),
-    poolDesiredWorkers: Number(process.env.PLUSHKIN_DESIRED_WORKERS || 1),
-    poolMaxSessionsPerWorker: Number(process.env.PLUSHKIN_MAX_SESSIONS_PER_WORKER || 3),
-    poolScaleUpUtilizationPct: Number(process.env.PLUSHKIN_SCALE_UP_PCT || 70),
-    poolScaleDownIdleSec: Number(process.env.PLUSHKIN_SCALE_DOWN_IDLE_SEC || 120),
-    poolMaxConcurrentPostProcess: Number(process.env.PLUSHKIN_MAX_POSTPROCESS || 2),
-
-    updatedAt: new Date().toISOString(),
-  };
+  const e = process.env, num = (k: string, d: number) => Number(e[k] || d), str = (k: string, d = "") => e[k] || d;
+  return buildDefaultAiRuntimeConfig({
+    agentName: str("PLUSHKIN_NAME", "Плюшкин"), heartbeatIntervalSec: num("PLUSHKIN_HEARTBEAT_SEC", 25),
+    proactiveConfidenceThreshold: num("PLUSHKIN_PROACTIVE_THRESHOLD", 0.78), silenceWaitMs: num("PLUSHKIN_SILENCE_WAIT_MS", 1400),
+    maxSilenceWaitMs: num("PLUSHKIN_MAX_SILENCE_WAIT_MS", 9000), postProcessOnlyIfRecorded: e.PLUSHKIN_POSTPROCESS_ONLY_IF_RECORDED !== "false",
+    llmProvider: str("PLUSHKIN_LLM_PROVIDER", "local_heuristic") as AiAgentRuntimeConfigDTO["llmProvider"],
+    llmBaseUrl: str("PLUSHKIN_LLM_BASE_URL", "http://localhost:11434/v1"), llmModel: str("PLUSHKIN_LLM_MODEL", "qwen2.5:7b"),
+    llmFastModel: str("PLUSHKIN_LLM_FAST_MODEL"), llmApiKey: e.PLUSHKIN_LLM_API_KEY || null,
+    openRouterSiteUrl: str("WEB_URL", "http://localhost:5173"), modelProxyUrl: str("PLUSHKIN_MODELPROXY_URL", "https://api.modelproxy.org/v1"),
+    modelProxyApiKey: e.PLUSHKIN_MODELPROXY_API_KEY || null,
+    serverSttEngine: str("PLUSHKIN_SERVER_STT_ENGINE", "auto") as AiAgentRuntimeConfigDTO["serverSttEngine"],
+    serverSttUrl: str("PLUSHKIN_SERVER_STT_URL"), serverSttApiKey: e.PLUSHKIN_SERVER_STT_API_KEY || null,
+    serverSttModel: str("PLUSHKIN_SERVER_STT_MODEL", "gigaam-v3-e2e-ctc"), whisperCppBinPath: str("PLUSHKIN_WHISPER_CPP_BIN", "whisper-cli"),
+    whisperCppModelPath: str("PLUSHKIN_WHISPER_CPP_MODEL"), ttsEngine: str("PLUSHKIN_TTS_ENGINE", "auto") as AiAgentRuntimeConfigDTO["ttsEngine"],
+    piperBinPath: str("PLUSHKIN_PIPER_BIN", "piper"), piperModelPath: str("PLUSHKIN_PIPER_MODEL"),
+    ttsApiUrl: str("PLUSHKIN_TTS_API_URL"), ttsApiKey: e.PLUSHKIN_TTS_API_KEY || null, ttsModel: str("PLUSHKIN_TTS_MODEL", "gpt-4o-mini-tts"),
+    ttsVoice: str("PLUSHKIN_TTS_VOICE", "ru_m5"), jiraEnabled: Boolean(e.PLUSHKIN_JIRA_URL), jiraBaseUrl: str("PLUSHKIN_JIRA_URL"),
+    jiraEmailOrUsername: str("PLUSHKIN_JIRA_USER"), jiraToken: e.PLUSHKIN_JIRA_TOKEN || null, jiraDefaultProjectKey: str("PLUSHKIN_JIRA_PROJECT"),
+    jiraDefaultIssueType: str("PLUSHKIN_JIRA_ISSUE_TYPE", "Task"), jiraAllowSelfSignedTls: e.PLUSHKIN_JIRA_SELF_SIGNED === "true",
+    confluenceEnabled: Boolean(e.PLUSHKIN_CONFLUENCE_URL), confluenceBaseUrl: str("PLUSHKIN_CONFLUENCE_URL"),
+    confluenceEmailOrUsername: str("PLUSHKIN_CONFLUENCE_USER"), confluenceToken: e.PLUSHKIN_CONFLUENCE_TOKEN || null,
+    confluenceDefaultSpaceKey: str("PLUSHKIN_CONFLUENCE_SPACE"), confluenceAllowSelfSignedTls: e.PLUSHKIN_CONFLUENCE_SELF_SIGNED === "true",
+    webSearchEnabled: e.PLUSHKIN_WEB_SEARCH_ENABLED !== "false", webFetchEnabled: e.PLUSHKIN_WEB_FETCH_ENABLED !== "false",
+    webSearchProvider: str("PLUSHKIN_WEB_SEARCH_PROVIDER", "auto") as AiAgentRuntimeConfigDTO["webSearchProvider"],
+    webSearchBaseUrl: str("PLUSHKIN_WEB_SEARCH_URL"), webSearchApiKey: e.PLUSHKIN_WEB_SEARCH_API_KEY || null,
+    webSearchMaxResults: num("PLUSHKIN_WEB_SEARCH_MAX_RESULTS", 5), poolMode: str("PLUSHKIN_POOL_MODE", "auto") as "auto" | "manual",
+    poolMinWorkers: num("PLUSHKIN_MIN_WORKERS", 1), poolMaxWorkers: num("PLUSHKIN_MAX_WORKERS", 6),
+    poolDesiredWorkers: num("PLUSHKIN_DESIRED_WORKERS", 1), poolMaxSessionsPerWorker: num("PLUSHKIN_MAX_SESSIONS_PER_WORKER", 3),
+    poolScaleUpUtilizationPct: num("PLUSHKIN_SCALE_UP_PCT", 70), poolScaleDownIdleSec: num("PLUSHKIN_SCALE_DOWN_IDLE_SEC", 120),
+    poolMaxConcurrentPostProcess: num("PLUSHKIN_MAX_POSTPROCESS", 2),
+  });
 }
-
-let inFlightConfigFetch: Promise<AiAgentRuntimeConfigDTO> | null = null;
-const NEGATIVE_CACHE_TTL_MS = 5_000;
 
 export async function getPlushkinConfig(forceRefresh = false): Promise<AiAgentRuntimeConfigDTO> {
-  const now = Date.now();
-  if (!forceRefresh && cachedConfig && now < cacheExpiresAt) {
-    return cachedConfig;
-  }
-
-  if (!forceRefresh && inFlightConfigFetch) {
-    return inFlightConfigFetch;
-  }
-
-  const promise = (async (): Promise<AiAgentRuntimeConfigDTO> => {
+  if (!forceRefresh && cachedConfig && Date.now() < cacheExpiresAt) return cachedConfig;
+  if (!forceRefresh && inFlightConfigFetch) return inFlightConfigFetch;
+  const promise = (async () => {
     try {
-      const res = await fetch(`${getApiBaseUrl()}/api/v1/connector/config`, {
-        headers: {
-          "x-lsm-agent-secret": getAgentSecret(),
-        },
-        signal: AbortSignal.timeout(5_000),
-      });
-      if (res.ok) {
-        const data = (await res.json()) as { config: AiAgentRuntimeConfigDTO };
-        cachedConfig = data.config;
-        cacheExpiresAt = Date.now() + CACHE_TTL_MS;
-        return cachedConfig;
-      }
-    } catch {
-      // Fallback to cached or env defaults
-    }
-
-    const fallback = cachedConfig ?? buildFallbackConfig();
-    cachedConfig = fallback;
-    cacheExpiresAt = Date.now() + NEGATIVE_CACHE_TTL_MS;
-    return fallback;
+      const res = await connectorFetch("/config", { timeoutMs: 5_000 });
+      if (res.ok) { cachedConfig = ((await res.json()) as { config: AiAgentRuntimeConfigDTO }).config; cacheExpiresAt = Date.now() + 10_000; return cachedConfig; }
+    } catch {}
+    cachedConfig = cachedConfig ?? buildFallbackConfig();
+    cacheExpiresAt = Date.now() + 5_000;
+    return cachedConfig;
   })();
-
   inFlightConfigFetch = promise;
-  try {
-    return await promise;
-  } finally {
-    if (inFlightConfigFetch === promise) {
-      inFlightConfigFetch = null;
-    }
-  }
+  try { return await promise; } finally { if (inFlightConfigFetch === promise) inFlightConfigFetch = null; }
 }
 
-export async function persistRefreshedOAuthTokens(input: {
-  accessToken: string;
-  refreshToken?: string | null;
-  expiresAt?: string | null;
-}): Promise<void> {
-  try {
-    await fetch(`${getApiBaseUrl()}/api/v1/connector/oauth/tokens`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "x-lsm-agent-secret": getAgentSecret(),
-      },
-      body: JSON.stringify(input),
-      signal: AbortSignal.timeout(5_000),
-    });
-    cachedConfig = null;
-  } catch {
-    // Ignore transient persistence errors
-  }
+export async function persistRefreshedOAuthTokens(input: { accessToken: string; refreshToken?: string | null; expiresAt?: string | null }): Promise<void> {
+  try { await connectorFetch("/oauth/tokens", { method: "POST", body: input, timeoutMs: 5_000 }); cachedConfig = null; } catch {}
 }

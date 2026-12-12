@@ -1,2063 +1,383 @@
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type DragEvent,
-  type ReactNode,
-} from "react";
-import {
-  ArrowLeft,
-  CalendarClock,
-  ChevronDown,
-  Clock,
-  Download,
-  Eraser,
-  Hash,
-  List,
-  Loader2,
-  Megaphone,
-  MessageCircle,
-  PanelRight,
-  Pin,
-  PinOff,
-  Search,
-  Send,
-  Trash2,
-  User,
-  Users,
-  X,
-} from "lucide-react";
-import type {
-  AttachmentDTO,
-  ChatMessageDTO,
-  CleanMessagesInput,
-  ConversationMemberDTO,
-  ConversationSummaryDTO,
-  MediaLibraryItemDTO,
-  PinScope,
-  PollDTO,
-  PublicUser,
-  ReplyPreviewDTO,
-  ScheduledMessageDTO,
-  ServerToClientEvents,
-  UserPresenceDTO,
-} from "@lsm/shared";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
+import { ArrowLeft, CalendarClock, ChevronDown, Clock, Download, Eraser, Hash, List, Loader2, Megaphone, MessageCircle, PanelRight, Pin, PinOff, Search, Send, Trash2, User, Users, X } from "lucide-react";
+import type { AttachmentDTO, ChatMessageDTO, CleanMessagesInput, ConversationMemberDTO, ConversationSummaryDTO, MediaLibraryItemDTO, PinScope, PublicUser, ReplyPreviewDTO, ScheduledMessageDTO, ServerToClientEvents, UserPresenceDTO } from "@lsm/shared/client";
 import { api } from "../api";
 import { loadChatDraft } from "../lib/chatDrafts";
 import { chatUploadQueue } from "../lib/chatUploadQueue";
 import { type PhotoUploadQuality } from "../lib/imageUpload";
-import { acquireSharedSocket, retainSharedRoom } from "../lib/sharedSocket";
-import {
-  getAvatarGradient,
-  getInitials,
-  isSameCalendarDay,
-} from "../lib/uiHelpers";
-import { getOpenModalCount, useModalA11y } from "../lib/useModalA11y";
+import { getAvatarGradient, getInitials } from "../lib/uiHelpers";
+import { useConversationMessages, toTombstoneMessage } from "../lib/useConversationMessages";
+import { getOpenModalCount } from "../lib/useModalA11y";
 import { AttachmentComposerModal } from "./AttachmentComposerModal";
 import { EmptyState } from "./EmptyState";
 import { ScheduleMessageModal } from "./ScheduleMessageModal";
 import { ChatMessagesSkeleton } from "./Skeletons";
 import { StatusEmojiBadge, UserAvatar } from "./UserAvatar";
+import { Button, Modal } from "./ui/Primitives";
 import { CreatePollModal } from "./chat/CreatePollModal";
 import { ForwardModal } from "./chat/ForwardModal";
-import {
-  MessageComposer,
-  type MessageComposerHandle,
-} from "./chat/MessageComposer";
-import { MessageRow } from "./chat/MessageRow";
+import { MessageComposer, type MessageComposerHandle } from "./chat/MessageComposer";
+import { MessageFeedList } from "./chat/MessageFeedList";
 import { PostDiscussionDrawer } from "./chat/PostDiscussionDrawer";
 import { SharedMediaDrawer } from "./chat/SharedMediaDrawer";
-import { UploadingMessageRow, UploadQueueBar } from "./chat/UploadingMessageRow";
-import {
-  formatMessagePreview,
-  formatScheduledDateTime,
-  formatTimeHHMM,
-  isSameMessageGroup,
-  mergeMessagesChronological,
-  withAuthToken,
-} from "./chat/chatUtils";
+import { UploadQueueBar } from "./chat/UploadingMessageRow";
+import { formatMessagePreview, formatScheduledDateTime, formatTimeHHMM, mergeMessagesChronological, withAuthToken } from "./chat/chatUtils";
 
 interface ChatPanelProps {
-  conversationId: string;
-  token: string;
-  title?: string;
-  subtitle?: string;
-  conversationType?: "dm" | "group" | "channel" | "meeting";
-  isBroadcast?: boolean;
-  commentsEnabled?: boolean;
-  hideHeader?: boolean;
-  isEmployee?: boolean;
-  currentUserId?: string;
-  currentUserName?: string;
-  currentUserRole?: string;
-  canPost?: boolean;
-  canComment?: boolean;
-  canModerate?: boolean;
-  readOnlyReason?: string;
-  commentReadOnlyReason?: string;
-  members?: ConversationMemberDTO[];
-  conversations?: ConversationSummaryDTO[];
-  peerPresence?: UserPresenceDTO | null;
-  peerLastReadAt?: string | null;
-  peerUser?: PublicUser | null;
-  usersById?: Record<string, PublicUser>;
-  onOpenUserProfile?: (userId: string) => void;
-  conversationAvatarUrl?: string | null;
-  onOpenConversationInfo?: () => void;
-  initialJumpMessageId?: string | null;
-  onJumpHandled?: () => void;
-  headerActions?: ReactNode;
-  onMobileBack?: () => void;
-  onRecordingEvent?: (payload: {
-    meetingId: string;
-    recordingId: string | null;
-    mode?: "audio_video" | "audio_only" | null;
-    layout?: "smart" | "speaker" | null;
-    status: string;
-  }) => void;
-  onAgentStatusEvent?: (payload: {
-    meetingId: string;
-    sessionId: string;
-    agentId: string;
-    displayName: string;
-    mode: "passive_notetaker" | "active_voice";
-    status: string;
-    detail?: string | null;
-  }) => void;
+  conversationId: string; token: string; title?: string; subtitle?: string; conversationType?: "dm" | "group" | "channel" | "meeting";
+  isBroadcast?: boolean; commentsEnabled?: boolean; hideHeader?: boolean; isEmployee?: boolean; currentUserId?: string; currentUserName?: string; currentUserRole?: string;
+  canPost?: boolean; canComment?: boolean; canModerate?: boolean; readOnlyReason?: string; commentReadOnlyReason?: string;
+  members?: ConversationMemberDTO[]; conversations?: ConversationSummaryDTO[]; peerPresence?: UserPresenceDTO | null; peerLastReadAt?: string | null;
+  peerUser?: PublicUser | null; usersById?: Record<string, PublicUser>; onOpenUserProfile?: (userId: string) => void;
+  conversationAvatarUrl?: string | null; onOpenConversationInfo?: () => void; initialJumpMessageId?: string | null; onJumpHandled?: () => void;
+  headerActions?: ReactNode; onMobileBack?: () => void;
+  onRecordingEvent?: (payload: { meetingId: string; recordingId: string | null; mode?: "audio_video" | "audio_only" | null; layout?: "smart" | "speaker" | null; status: string }) => void;
+  onAgentStatusEvent?: (payload: { meetingId: string; sessionId: string; agentId: string; displayName: string; mode: "passive_notetaker" | "active_voice"; status: string; detail?: string | null }) => void;
 }
 
-type PendingScrollAdjustment =
-  | { type: "prepend"; prevScrollHeight: number; prevScrollTop: number }
-  | null;
-
-interface TypingUserEntry {
-  displayName: string;
-  expiresAt: number;
-}
-
-function formatTypingLabel(entries: TypingUserEntry[]): string | null {
-  if (entries.length === 0) return null;
-  if (entries.length === 1) return `${entries[0]!.displayName} печатает...`;
-  if (entries.length === 2) {
-    return `${entries[0]!.displayName}, ${entries[1]!.displayName} печатают...`;
-  }
-  return `${entries[0]!.displayName} и ещё ${entries.length - 1} печатают...`;
-}
-
-function formatPresenceSubtitle(
-  presence: UserPresenceDTO | null | undefined,
-  fallback?: string,
-): string {
-  if (!presence) return fallback ?? "";
-  if (presence.status === "in_call") return "В звонке";
-  if (presence.status === "online") return "В сети";
-  if (presence.lastSeenAt) {
-    const dt = new Date(presence.lastSeenAt);
-    if (!Number.isNaN(dt.getTime())) {
-      return `Был(а) в ${dt.toLocaleTimeString("ru-RU", {
-        hour: "2-digit",
-        minute: "2-digit",
-      })}`;
-    }
-  }
+const sortPinned = (list: ChatMessageDTO[]) =>
+  [...list].sort((a, b) => Math.max(b.pinnedAt ? Date.parse(b.pinnedAt) : 0, b.personalPinnedAt ? Date.parse(b.personalPinnedAt) : 0) - Math.max(a.pinnedAt ? Date.parse(a.pinnedAt) : 0, a.personalPinnedAt ? Date.parse(a.personalPinnedAt) : 0));
+const formatTyping = (names: string[]) => (names.length === 0 ? null : names.length === 1 ? `${names[0]} печатает...` : names.length === 2 ? `${names[0]}, ${names[1]} печатают...` : `${names[0]} и ещё ${names.length - 1} печатают...`);
+function formatPresenceSubtitle(p: UserPresenceDTO | null | undefined, fallback?: string): string {
+  if (!p) return fallback ?? "";
+  if (p.status === "in_call") return "В звонке";
+  if (p.status === "online") return "В сети";
+  if (p.lastSeenAt) { const dt = new Date(p.lastSeenAt); if (!Number.isNaN(dt.getTime())) return `Был(а) в ${dt.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })}`; }
   return fallback ?? "Не в сети";
 }
 
-function mergePollUpdate(
-  existingPoll: PollDTO | null | undefined,
-  incomingPoll: PollDTO,
-  myId?: string,
-): PollDTO {
-  if (!incomingPoll.isAnonymous) {
-    return {
-      ...incomingPoll,
-      options: incomingPoll.options.map((opt) => ({
-        ...opt,
-        votedByMe: myId ? Boolean(opt.voterIds?.includes(myId)) : opt.votedByMe,
-      })),
-    };
-  }
-  const prevVotedMap = new Map(
-    (existingPoll?.options ?? []).map((o) => [o.id, o.votedByMe]),
-  );
-  return {
-    ...incomingPoll,
-    options: incomingPoll.options.map((opt) => ({
-      ...opt,
-      votedByMe: prevVotedMap.get(opt.id) ?? opt.votedByMe,
-    })),
-  };
-}
-
-function sortPinnedMessages(list: ChatMessageDTO[]): ChatMessageDTO[] {
-  return [...list].sort((a, b) => {
-    const timeA = Math.max(
-      a.pinnedAt ? new Date(a.pinnedAt).getTime() : 0,
-      a.personalPinnedAt ? new Date(a.personalPinnedAt).getTime() : 0,
-    );
-    const timeB = Math.max(
-      b.pinnedAt ? new Date(b.pinnedAt).getTime() : 0,
-      b.personalPinnedAt ? new Date(b.personalPinnedAt).getTime() : 0,
-    );
-    return timeB - timeA;
-  });
-}
-
 export function ChatPanel({
-  conversationId,
-  token,
-  title = "Чат встречи",
-  subtitle = "История сохраняется после завершения звонка",
-  conversationType,
-  isBroadcast = false,
-  commentsEnabled = false,
-  hideHeader = false,
-  isEmployee = true,
-  currentUserId,
-  currentUserName,
-  currentUserRole,
-  canPost = true,
-  canComment: canCommentProp,
-  canModerate: canModerateProp,
-  readOnlyReason,
-  commentReadOnlyReason,
-  members,
-  conversations,
-  peerPresence,
-  peerLastReadAt: propPeerLastReadAt,
-  peerUser,
-  usersById,
-  onOpenUserProfile,
-  conversationAvatarUrl,
-  onOpenConversationInfo,
-  initialJumpMessageId,
-  onJumpHandled,
-  headerActions,
-  onMobileBack,
-  onRecordingEvent,
-  onAgentStatusEvent,
+  conversationId, token, title = "Чат встречи", subtitle = "История сохраняется после завершения звонка",
+  conversationType, isBroadcast = false, commentsEnabled = false, hideHeader = false, isEmployee = true,
+  currentUserId, currentUserName, currentUserRole, canPost = true, canComment: canCommentProp, canModerate: canModerateProp,
+  readOnlyReason, commentReadOnlyReason, members, conversations, peerPresence, peerLastReadAt: propPeerLastReadAt,
+  peerUser, usersById, onOpenUserProfile, conversationAvatarUrl, onOpenConversationInfo, initialJumpMessageId, onJumpHandled,
+  headerActions, onMobileBack, onRecordingEvent, onAgentStatusEvent,
 }: ChatPanelProps) {
-  const [messages, setMessages] = useState<ChatMessageDTO[]>([]);
-  const [pinnedMessagesState, setPinnedMessagesState] = useState<ChatMessageDTO[]>([]);
-  const [hasMoreOlder, setHasMoreOlder] = useState(false);
-  const [olderCursor, setOlderCursor] = useState<string | null>(null);
-  const [loadingOlder, setLoadingOlder] = useState(false);
-  const [hasMoreNewer, setHasMoreNewer] = useState(false);
-  const [newerCursor, setNewerCursor] = useState<string | null>(null);
-  const [loadingNewer, setLoadingNewer] = useState(false);
-  const [unreadBelowCount, setUnreadBelowCount] = useState(0);
-  const [loadedConversationId, setLoadedConversationId] = useState<string | null>(null);
+  const [pinnedState, setPinnedState] = useState<ChatMessageDTO[]>([]);
+  const [hasMoreNewer, setHasMoreNewer] = useState(false), [newerCursor, setNewerCursor] = useState<string | null>(null);
+  const [loadingNewer, setLoadingNewer] = useState(false), [unreadBelow, setUnreadBelow] = useState(0);
+  const [sending, setSending] = useState(false), [uploading, setUploading] = useState(false), [uploadProgress, setUploadProgress] = useState(0), [isDragging, setIsDragging] = useState(false);
+  const [replyTo, setReplyTo] = useState<ReplyPreviewDTO | null>(null), [editingMsg, setEditingMsg] = useState<ChatMessageDTO | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<ChatMessageDTO | null>(null), [deleting, setDeleting] = useState(false);
+  const [forwardTargets, setForwardTargets] = useState<ChatMessageDTO[]>([]), [openPickerId, setOpenPickerId] = useState<string | null>(null);
+  const [highlightedId, setHighlightedId] = useState<string | null>(null), [lightboxAtt, setLightboxAtt] = useState<AttachmentDTO | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false), [searchQuery, setSearchQuery] = useState(""), [searching, setSearching] = useState(false);
+  const [pendingFiles, setPendingFiles] = useState<File[]>([]), [captionSeed, setCaptionSeed] = useState("");
+  const [pinDialogMsg, setPinDialogMsg] = useState<ChatMessageDTO | null>(null), [pinnedListOpen, setPinnedListOpen] = useState(false);
+  const [pinnedFilter, setPinnedFilter] = useState<"all" | "global" | "self">("all"), [activePinnedIdx, setActivePinnedIdx] = useState(0), [showScrollDown, setShowScrollDown] = useState(false);
+  const [scheduledMsgs, setScheduledMsgs] = useState<ScheduledMessageDTO[]>([]), [schedulePreview, setSchedulePreview] = useState<string | null>(null);
+  const [scheduling, setScheduling] = useState(false), [scheduledOpen, setScheduledOpen] = useState(false), [pollOpen, setPollOpen] = useState(false);
+  const [mediaDrawerOpen, setMediaDrawerOpen] = useState(false), [discussionPost, setDiscussionPost] = useState<ChatMessageDTO | null>(null);
+  const [cleanOpen, setCleanOpen] = useState(false), [cleanCountInput, setCleanCountInput] = useState("25"), [cleanUserId, setCleanUserId] = useState("");
+  const [cleanAllConfirm, setCleanAllConfirm] = useState(false), [cleaning, setCleaning] = useState(false);
+  const [selectionMode, setSelectionMode] = useState(false), [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [typingUsers, setTypingUsers] = useState<Record<string, { displayName: string; expiresAt: number }>>({});
+  const [livePeerReadAt, setLivePeerReadAt] = useState<string | null>(propPeerLastReadAt ?? null);
 
-  const [sending, setSending] = useState(false);
-  const [uploading, setUploading] = useState(false);
-  const [uploadProgress, setUploadProgress] = useState(0);
-  const [error, setError] = useState<string | null>(null);
-  const [isDragging, setIsDragging] = useState(false);
+  const listRef = useRef<HTMLDivElement>(null), composerRef = useRef<MessageComposerHandle>(null), searchInputRef = useRef<HTMLInputElement>(null);
+  const animatedIdsRef = useRef<Set<string>>(new Set()), dragDepthRef = useRef(0), highlightTimerRef = useRef<number | null>(null);
+  const lastFetchedQueryRef = useRef(""), activeQueryRef = useRef(""), initialScrollDoneRef = useRef(false), isNearBottomRef = useRef(true);
+  const pendingScrollRef = useRef<{ type: "prepend"; prevScrollHeight: number; prevScrollTop: number } | null>(null), pendingJumpIdRef = useRef<string | null>(null);
+  const hasMoreNewerRef = useRef(hasMoreNewer); hasMoreNewerRef.current = hasMoreNewer;
+  const loadingNewerRef = useRef(loadingNewer); loadingNewerRef.current = loadingNewer;
+  const newerCursorRef = useRef(newerCursor); newerCursorRef.current = newerCursor;
+  const replyToRef = useRef(replyTo); replyToRef.current = replyTo;
+  const isEmployeeRef = useRef(isEmployee); isEmployeeRef.current = isEmployee;
+  const myIdRef = useRef(currentUserId); myIdRef.current = currentUserId;
+  const recEventRef = useRef(onRecordingEvent); recEventRef.current = onRecordingEvent;
+  const agentEventRef = useRef(onAgentStatusEvent); agentEventRef.current = onAgentStatusEvent;
 
-  const allUploadJobs = useSyncExternalStore(
-    chatUploadQueue.subscribe,
-    chatUploadQueue.getSnapshot,
-  );
-  const conversationUploadJobs = useMemo(
-    () => allUploadJobs.filter((job) => job.conversationId === conversationId && !job.threadRootId),
-    [allUploadJobs, conversationId],
-  );
-
-  const conversationIdRef = useRef(conversationId);
-  conversationIdRef.current = conversationId;
-  const [replyToState, setReplyToState] = useState<{
-    conversationId: string;
-    item: ReplyPreviewDTO | null;
-  }>(() => ({
-    conversationId,
-    item: loadChatDraft(conversationId).replyTo,
-  }));
-  const replyTo =
-    replyToState.conversationId === conversationId
-      ? replyToState.item
-      : loadChatDraft(conversationId).replyTo;
-  const setReplyTo = useCallback((next: ReplyPreviewDTO | null) => {
-    setReplyToState({ conversationId: conversationIdRef.current, item: next });
-  }, []);
-  const [editingMessage, setEditingMessage] = useState<ChatMessageDTO | null>(null);
-  const activeEditingMessage =
-    editingMessage?.conversationId === conversationId ? editingMessage : null;
-  const [deleteConfirmMessage, setDeleteConfirmMessage] = useState<ChatMessageDTO | null>(null);
-  const [deletingMessage, setDeletingMessage] = useState(false);
-  const [forwardMessagesTarget, setForwardMessagesTarget] = useState<ChatMessageDTO[]>([]);
-
-  const [openPickerMessageId, setOpenPickerMessageId] = useState<string | null>(null);
-  const [highlightedId, setHighlightedId] = useState<string | null>(null);
-  const [lightboxAtt, setLightboxAtt] = useState<AttachmentDTO | null>(null);
-
-  const [searchOpen, setSearchOpen] = useState(false);
-  const [searchQuery, setSearchQuery] = useState("");
-  const [searching, setSearching] = useState(false);
-
-  const [pendingFiles, setPendingFiles] = useState<File[]>([]);
-  const [attachmentCaptionSeed, setAttachmentCaptionSeed] = useState("");
-
-  const [pinDialogMessage, setPinDialogMessage] = useState<ChatMessageDTO | null>(null);
-  const [pinnedListOpen, setPinnedListOpen] = useState(false);
-  const [pinnedFilter, setPinnedFilter] = useState<"all" | "global" | "self">("all");
-  const [activePinnedIndex, setActivePinnedIndex] = useState(0);
-
-  const [showScrollDownBtn, setShowScrollDownBtn] = useState(false);
-
-  const [scheduledMessages, setScheduledMessages] = useState<ScheduledMessageDTO[]>([]);
-  const [scheduleModalPreview, setScheduleModalPreview] = useState<string | null>(null);
-  const [scheduling, setScheduling] = useState(false);
-  const [scheduledDrawerOpen, setScheduledDrawerOpen] = useState(false);
-
-  const [pollModalOpen, setPollModalOpen] = useState(false);
-  const [sharedMediaOpen, setSharedMediaOpen] = useState(false);
-  const [activeDiscussionPost, setActiveDiscussionPost] = useState<ChatMessageDTO | null>(null);
-  const [cleanModalOpen, setCleanModalOpen] = useState(false);
-  const [cleanLastCountInput, setCleanLastCountInput] = useState("25");
-  const [cleanTargetUserId, setCleanTargetUserId] = useState("");
-  const [cleanAllConfirm, setCleanAllConfirm] = useState(false);
-  const [cleaningMessages, setCleaningMessages] = useState(false);
-  const [selectionMode, setSelectionMode] = useState(false);
-  const [selectedMessageIds, setSelectedMessageIds] = useState<string[]>([]);
-
-  const [typingUsers, setTypingUsers] = useState<Record<string, TypingUserEntry>>({});
-  const [livePeerLastReadAt, setLivePeerLastReadAt] = useState<string | null>(
-    propPeerLastReadAt ?? null,
-  );
-
-  const listRef = useRef<HTMLDivElement>(null);
-  const endRef = useRef<HTMLDivElement>(null);
-  const composerRef = useRef<MessageComposerHandle>(null);
-  const searchInputRef = useRef<HTMLInputElement>(null);
-  const deleteDialogRef = useRef<HTMLDivElement>(null);
-  const cleanModalRef = useRef<HTMLDivElement>(null);
-  const pinDialogRef = useRef<HTMLDivElement>(null);
-  const pinnedDrawerRef = useRef<HTMLDivElement>(null);
-  const scheduledDrawerRef = useRef<HTMLDivElement>(null);
-  const lightboxRef = useRef<HTMLDivElement>(null);
-  const animatedMessageIdsRef = useRef<Set<string>>(new Set());
-  const dragDepthRef = useRef(0);
-  const highlightTimerRef = useRef<number | null>(null);
-
-  const messagesRef = useRef(messages);
-  messagesRef.current = messages;
-  const currentUserNameRef = useRef(currentUserName);
-  currentUserNameRef.current = currentUserName;
-  const currentUserIdRef = useRef(currentUserId);
-  currentUserIdRef.current = currentUserId;
-  const isEmployeeRef = useRef(isEmployee);
-  isEmployeeRef.current = isEmployee;
-  const replyToRef = useRef(replyTo);
-  replyToRef.current = replyTo;
-
-  const lastFetchedQueryRef = useRef("");
-  const activeSearchQueryRef = useRef("");
-  const initialScrollDoneRef = useRef(false);
-  const isNearBottomRef = useRef(true);
-  const pendingScrollAdjustRef = useRef<PendingScrollAdjustment>(null);
-  const pendingJumpMessageIdRef = useRef<string | null>(null);
-
-  const hasMoreOlderRef = useRef(hasMoreOlder);
-  hasMoreOlderRef.current = hasMoreOlder;
-  const olderCursorRef = useRef(olderCursor);
-  olderCursorRef.current = olderCursor;
-  const loadingOlderRef = useRef(loadingOlder);
-  loadingOlderRef.current = loadingOlder;
-
-  const hasMoreNewerRef = useRef(hasMoreNewer);
-  hasMoreNewerRef.current = hasMoreNewer;
-  const newerCursorRef = useRef(newerCursor);
-  newerCursorRef.current = newerCursor;
-  const loadingNewerRef = useRef(loadingNewer);
-  loadingNewerRef.current = loadingNewer;
-
-  const onRecordingEventRef = useRef(onRecordingEvent);
-  onRecordingEventRef.current = onRecordingEvent;
-  const onAgentStatusEventRef = useRef(onAgentStatusEvent);
-  onAgentStatusEventRef.current = onAgentStatusEvent;
-
-  const myMember = useMemo(
-    () =>
-      currentUserId && members
-        ? members.find((m) => m.userId === currentUserId)
-        : undefined,
-    [currentUserId, members],
-  );
-  const currentSummary = useMemo(
-    () => conversations?.find((c) => c.id === conversationId),
-    [conversationId, conversations],
-  );
-  const myMemberRole = myMember?.role ?? currentSummary?.myRole ?? null;
-  const myMutedUntilRaw = myMember?.chatMutedUntil ?? currentSummary?.myChatMutedUntil ?? null;
-  const isChatMuted = Boolean(
-    myMutedUntilRaw &&
-      Number.isFinite(Date.parse(myMutedUntilRaw)) &&
-      Date.parse(myMutedUntilRaw) > Date.now(),
-  );
-  const isReadonlyOrMuted = isChatMuted || myMemberRole === "readonly";
-
-  const resolvedCanComment = useMemo(() => {
-    if (canCommentProp !== undefined) return Boolean(canCommentProp);
-    if (isReadonlyOrMuted) return false;
-    if (conversationType === "channel") {
-      if (!commentsEnabled) return false;
-      if (canPost) return true;
-      return Boolean(isBroadcast && isEmployee && myMemberRole !== null);
-    }
-    return canPost;
-  }, [
-    canCommentProp,
-    canPost,
-    commentsEnabled,
-    conversationType,
-    isBroadcast,
-    isEmployee,
-    isReadonlyOrMuted,
-    myMemberRole,
-  ]);
-
-  const canModerate = useMemo(() => {
-    if (canModerateProp) return true;
-    if (!currentUserId || !members) return false;
-    return members.some(
-      (m) =>
-        m.userId === currentUserId &&
-        (m.role === "owner" || m.role === "admin" || m.role === "moderator"),
-    );
-  }, [canModerateProp, currentUserId, members]);
-
-  const applyBulkDeletedLocally = useCallback((messageIds: string[], deletedAt: string) => {
-    if (messageIds.length === 0) return;
-    const idSet = new Set(messageIds);
-    setMessages((prev) =>
-      prev.map((m) =>
-        idSet.has(m.id)
-          ? {
-              ...m,
-              content: "",
-              deletedAt,
-              attachments: [],
-              linkPreviews: [],
-              poll: null,
-              forwardedFrom: null,
-              pinnedAt: null,
-              personalPinnedAt: null,
-            }
-          : m,
-      ),
-    );
-    setPinnedMessagesState((prev) => prev.filter((m) => !idSet.has(m.id)));
-    setEditingMessage((prev) => (prev && idSet.has(prev.id) ? null : prev));
-    setSelectedMessageIds((prev) => prev.filter((id) => !idSet.has(id)));
+  const loadPinned = useCallback(() => { api.listMessages(token, conversationId, { pinnedOnly: true, limit: 200 }).then((res) => setPinnedState(sortPinned(res.messages))).catch(() => {}); }, [token, conversationId]);
+  const loadScheduled = useCallback(() => { if (isEmployeeRef.current) api.listScheduledMessages(token, conversationId).then((res) => setScheduledMsgs(res.scheduledMessages)).catch(() => {}); }, [token, conversationId]);
+  const applyDeletedLocally = useCallback((ids: string[], _deletedAt: string) => {
+    if (!ids.length) return;
+    const set = new Set(ids);
+    setPinnedState((p) => p.filter((m) => !set.has(m.id))); setEditingMsg((p) => (p && set.has(p.id) ? null : p)); setSelectedIds((p) => p.filter((id) => !set.has(id)));
   }, []);
 
-  useEffect(() => {
-    if (!propPeerLastReadAt) return;
-    setLivePeerLastReadAt((prev) => {
-      if (!prev) return propPeerLastReadAt;
-      return Date.parse(propPeerLastReadAt) > Date.parse(prev) ? propPeerLastReadAt : prev;
-    });
-  }, [propPeerLastReadAt]);
-
-  const effectivePeerLastReadAt = useMemo(() => {
-    if (!propPeerLastReadAt) return livePeerLastReadAt;
-    if (!livePeerLastReadAt) return propPeerLastReadAt;
-    return Date.parse(propPeerLastReadAt) >= Date.parse(livePeerLastReadAt)
-      ? propPeerLastReadAt
-      : livePeerLastReadAt;
-  }, [propPeerLastReadAt, livePeerLastReadAt]);
-
-  const triggerHighlight = useCallback((messageId: string) => {
-    setHighlightedId(messageId);
-    if (highlightTimerRef.current !== null) {
-      window.clearTimeout(highlightTimerRef.current);
-    }
-    highlightTimerRef.current = window.setTimeout(() => {
-      setHighlightedId((prev) => (prev === messageId ? null : prev));
-      highlightTimerRef.current = null;
-    }, 2000);
-  }, []);
-
-  const scrollToBottom = useCallback((behavior: ScrollBehavior = "auto") => {
-    const el = listRef.current;
-    if (!el) return;
-    if (behavior === "smooth") {
-      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-    } else {
-      el.scrollTop = el.scrollHeight;
-    }
-    isNearBottomRef.current = true;
-    setShowScrollDownBtn(false);
-  }, []);
-
-  const handleLoadOlderMessages = useCallback(async () => {
-    if (
-      !hasMoreOlderRef.current ||
-      !olderCursorRef.current ||
-      loadingOlderRef.current ||
-      activeSearchQueryRef.current
-    ) {
-      return;
-    }
-    loadingOlderRef.current = true;
-    setLoadingOlder(true);
-    try {
-      const res = await api.listMessages(token, conversationId, {
-        before: olderCursorRef.current,
-        limit: 100,
-      });
-      setHasMoreOlder(Boolean(res.hasMore));
-      setOlderCursor(res.nextCursor ?? null);
-      if (res.messages.length > 0) {
-        const el = listRef.current;
-        if (el) {
-          pendingScrollAdjustRef.current = {
-            type: "prepend",
-            prevScrollHeight: el.scrollHeight,
-            prevScrollTop: el.scrollTop,
-          };
-        }
-        setMessages((prev) => mergeMessagesChronological(prev, res.messages));
-      }
-    } catch {
-      // non-fatal
-    } finally {
-      loadingOlderRef.current = false;
-      setLoadingOlder(false);
-    }
-  }, [conversationId, token]);
-
-  const handleLoadNewerMessages = useCallback(async () => {
-    if (
-      !hasMoreNewerRef.current ||
-      !newerCursorRef.current ||
-      loadingNewerRef.current ||
-      activeSearchQueryRef.current
-    ) {
-      return;
-    }
-    loadingNewerRef.current = true;
-    setLoadingNewer(true);
-    try {
-      const res = await api.listMessages(token, conversationId, {
-        after: newerCursorRef.current,
-        limit: 100,
-      });
-      const stillHasNewer = Boolean(res.hasMore);
-      setHasMoreNewer(stillHasNewer);
-      setNewerCursor(res.nextCursor ?? null);
-      if (!stillHasNewer) {
-        setShowScrollDownBtn(false);
-      }
-      if (res.messages.length > 0) {
-        setMessages((prev) => mergeMessagesChronological(prev, res.messages));
-      }
-    } catch {
-      // non-fatal
-    } finally {
-      loadingNewerRef.current = false;
-      setLoadingNewer(false);
-    }
-  }, [conversationId, token]);
-
-  const reloadLatestMessages = useCallback(async () => {
-    try {
-      const res = await api.listMessages(token, conversationId, { limit: 100 });
-      setMessages(res.messages);
-      setHasMoreOlder(Boolean(res.hasMore));
-      setOlderCursor(res.nextCursor ?? null);
-      setHasMoreNewer(false);
-      setNewerCursor(null);
-      setUnreadBelowCount(0);
-      initialScrollDoneRef.current = false;
-    } catch {
-      // non-fatal
-    }
-  }, [conversationId, token]);
-
-  const handleListScroll = useCallback(() => {
-    const el = listRef.current;
-    if (!el) return;
-    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    const nearBottom = distanceFromBottom <= 140 && !hasMoreNewerRef.current;
-    isNearBottomRef.current = nearBottom;
-    setShowScrollDownBtn(distanceFromBottom > 240 || hasMoreNewerRef.current);
-    if (nearBottom) {
-      setUnreadBelowCount(0);
-    }
-
-    if (
-      el.scrollTop < 120 &&
-      hasMoreOlderRef.current &&
-      !loadingOlderRef.current &&
-      !activeSearchQueryRef.current
-    ) {
-      void handleLoadOlderMessages();
-    }
-
-    if (
-      distanceFromBottom < 120 &&
-      hasMoreNewerRef.current &&
-      !loadingNewerRef.current &&
-      !activeSearchQueryRef.current
-    ) {
-      void handleLoadNewerMessages();
-    }
-  }, [handleLoadOlderMessages, handleLoadNewerMessages]);
-
-  const handleMediaLoadScroll = useCallback(() => {
-    if (activeSearchQueryRef.current || hasMoreNewerRef.current) return;
-    if (isNearBottomRef.current) {
-      scrollToBottom("auto");
-    }
-  }, [scrollToBottom]);
-
-  useEffect(() => {
-    activeSearchQueryRef.current = searchQuery.trim();
-  }, [searchQuery]);
-
-  useEffect(() => {
-    if (!canPost) {
-      setIsDragging(false);
-      setPendingFiles([]);
-      setEditingMessage(null);
-      dragDepthRef.current = 0;
-    }
-  }, [canPost]);
-
-  // Typing expiry cleanup
-  useEffect(() => {
-    const hasTypers = Object.keys(typingUsers).length > 0;
-    if (!hasTypers) return;
-    const timer = window.setInterval(() => {
-      const now = Date.now();
-      setTypingUsers((prev) => {
-        let changed = false;
-        const next: Record<string, TypingUserEntry> = {};
-        for (const [uid, entry] of Object.entries(prev)) {
-          if (entry.expiresAt > now) {
-            next[uid] = entry;
-          } else {
-            changed = true;
-          }
-        }
-        return changed ? next : prev;
-      });
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [typingUsers]);
-
-  // Initial load & Socket.IO room subscriptions
-  useEffect(() => {
-    let active = true;
-    const initialDraft = loadChatDraft(conversationId);
-
-    setMessages([]);
-    setPinnedMessagesState([]);
-    setHasMoreOlder(false);
-    setOlderCursor(null);
-    setLoadingOlder(false);
-    setHasMoreNewer(false);
-    setNewerCursor(null);
-    setLoadingNewer(false);
-    setUnreadBelowCount(0);
-    setLoadedConversationId(null);
-    animatedMessageIdsRef.current.clear();
-    initialScrollDoneRef.current = false;
-    isNearBottomRef.current = true;
-    pendingScrollAdjustRef.current = null;
-    pendingJumpMessageIdRef.current = null;
-    setShowScrollDownBtn(false);
-    setError(null);
-    setLightboxAtt(null);
-    setReplyTo(initialDraft.replyTo);
-    setEditingMessage(null);
-    setDeleteConfirmMessage(null);
-    setForwardMessagesTarget([]);
-    setOpenPickerMessageId(null);
-    setPendingFiles([]);
-    setPinDialogMessage(null);
-    setPinnedListOpen(false);
-    setPinnedFilter("all");
-    setActivePinnedIndex(0);
-    setScheduledMessages([]);
-    setScheduleModalPreview(null);
-    setScheduledDrawerOpen(false);
-    setPollModalOpen(false);
-    setActiveDiscussionPost(null);
-    setCleanModalOpen(false);
-    setCleanAllConfirm(false);
-    setSelectionMode(false);
-    setSelectedMessageIds([]);
-    setSearchOpen(false);
-    setSearchQuery("");
-    setSearching(false);
-    setTypingUsers({});
-    setLivePeerLastReadAt(propPeerLastReadAt ?? null);
-    lastFetchedQueryRef.current = "";
-    activeSearchQueryRef.current = "";
-
-    const loadScheduled = () => {
-      if (!isEmployeeRef.current) return;
-      api
-        .listScheduledMessages(token, conversationId)
-        .then((res) => {
-          if (active) setScheduledMessages(res.scheduledMessages);
-        })
-        .catch(() => {});
-    };
-
-    const loadAllPinned = () => {
-      api
-        .listMessages(token, conversationId, { pinnedOnly: true, limit: 200 })
-        .then((res) => {
-          if (active) {
-            setPinnedMessagesState(sortPinnedMessages(res.messages));
-          }
-        })
-        .catch(() => {});
-    };
-
-    api
-      .listMessages(token, conversationId, { limit: 100 })
-      .then((res) => {
-        if (!active) return;
-        setMessages((prev) => mergeMessagesChronological(prev, res.messages));
-        setHasMoreOlder(Boolean(res.hasMore));
-        setOlderCursor(res.nextCursor ?? null);
-        setHasMoreNewer(false);
-        setNewerCursor(null);
-        setLoadedConversationId(conversationId);
-      })
-      .catch((err) => {
-        if (active) setError(err instanceof Error ? err.message : "Ошибка загрузки чата");
-      });
-
-    loadAllPinned();
-    loadScheduled();
-
-    const { socket, release } = acquireSharedSocket(token);
-    const releaseRoom = retainSharedRoom(
-      socket,
-      "conversation:join",
-      "conversation:leave",
-      conversationId,
-    );
-
-    let lastRefreshAt = 0;
-    const refreshLatestOnResume = () => {
-      if (!active || activeSearchQueryRef.current) return;
-      const now = Date.now();
-      if (now - lastRefreshAt < 1500) return;
-      lastRefreshAt = now;
-
-      loadAllPinned();
-      if (hasMoreNewerRef.current) return;
-
-      api
-        .listMessages(token, conversationId, { limit: 50 })
-        .then((res) => {
-          if (active && !hasMoreNewerRef.current) {
-            setMessages((prev) => mergeMessagesChronological(prev, res.messages));
-          }
-        })
-        .catch(() => {});
-    };
-
-    let hasConnectedOnce = socket.connected;
-    const onConnect = () => {
-      if (hasConnectedOnce) {
-        refreshLatestOnResume();
-      }
-      hasConnectedOnce = true;
-    };
-
-    const onVisibilityChange = () => {
-      if (!document.hidden) {
-        refreshLatestOnResume();
-      }
-    };
-
-    const onMessageNew: ServerToClientEvents["message:new"] = (msg) => {
-      if (msg.conversationId !== conversationId) return;
-      if (msg.threadRootId) return;
-      if (activeSearchQueryRef.current) return;
-
-      const alreadyLoaded = messagesRef.current.some((m) => m.id === msg.id);
-      if (alreadyLoaded) return;
-
-      if (hasMoreNewerRef.current) {
-        if (msg.senderId !== currentUserIdRef.current) {
-          setUnreadBelowCount((c) => c + 1);
-        }
-        return;
-      }
-
-      if (!isNearBottomRef.current && msg.senderId !== currentUserIdRef.current) {
-        setUnreadBelowCount((c) => c + 1);
-      }
-      animatedMessageIdsRef.current.add(msg.id);
-      setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
-    };
-
-    const onMessageUpdated: ServerToClientEvents["message:updated"] = (updated) => {
-      if (updated.conversationId !== conversationId) return;
-      const myId = currentUserIdRef.current;
-      const myName = currentUserNameRef.current;
-      const normalized: ChatMessageDTO = {
-        ...updated,
-        reactions: (updated.reactions ?? []).map((r) => ({
-          ...r,
-          reactedByMe:
-            myId && Array.isArray(r.userIds)
-              ? r.userIds.includes(myId)
-              : myName
-                ? r.users.includes(myName)
-                : r.reactedByMe,
-        })),
-      };
-
-      setMessages((prev) =>
-        prev.map((m) => {
-          if (m.id !== normalized.id) return m;
-          return {
-            ...normalized,
-            personalPinnedAt: m.personalPinnedAt ?? normalized.personalPinnedAt,
-            poll:
-              normalized.poll && m.poll
-                ? mergePollUpdate(m.poll, normalized.poll, myId)
-                : normalized.poll,
-          };
-        }),
-      );
-      setPinnedMessagesState((prev) =>
-        prev.map((m) =>
-          m.id === normalized.id
-            ? {
-                ...normalized,
-                personalPinnedAt: m.personalPinnedAt ?? normalized.personalPinnedAt,
-                poll:
-                  normalized.poll && m.poll
-                    ? mergePollUpdate(m.poll, normalized.poll, myId)
-                    : normalized.poll,
-              }
-            : m,
-        ),
-      );
-    };
-
-    const onMessageDeleted: ServerToClientEvents["message:deleted"] = (payload) => {
-      if (payload.conversationId !== conversationId) return;
-      if (payload.threadRootId) return;
-      applyBulkDeletedLocally([payload.messageId], payload.deletedAt);
-    };
-
-    const onMessageBulkDeleted: ServerToClientEvents["message:bulk_deleted"] = (payload) => {
-      if (payload.conversationId !== conversationId) return;
-      if (payload.threadRootId) return;
-      applyBulkDeletedLocally(payload.messageIds, payload.deletedAt);
-    };
-
-    const onThreadUpdated: ServerToClientEvents["thread:updated"] = (payload) => {
-      if (payload.conversationId !== conversationId) return;
-      const patchThread = (m: ChatMessageDTO): ChatMessageDTO =>
-        m.id === payload.rootMessageId
-          ? {
-              ...m,
-              commentCount: payload.commentCount,
-              lastCommentAt: payload.lastCommentAt,
-              recentCommentAuthors: payload.recentCommentAuthors,
-            }
-          : m;
-      setMessages((prev) => prev.map(patchThread));
-      setPinnedMessagesState((prev) => prev.map(patchThread));
-      setActiveDiscussionPost((prev) => (prev ? patchThread(prev) : prev));
-    };
-
-    const onMessageReaction: ServerToClientEvents["message:reaction"] = (payload) => {
-      if (payload.conversationId !== conversationId) return;
-      const myId = currentUserIdRef.current;
-      const myName = currentUserNameRef.current;
-      const normalized = payload.reactions.map((r) => ({
-        ...r,
-        reactedByMe:
-          myId && Array.isArray(r.userIds)
-            ? r.userIds.includes(myId)
-            : myName
-              ? r.users.includes(myName)
-              : r.reactedByMe,
-      }));
-      setMessages((prev) =>
-        prev.map((m) => (m.id === payload.messageId ? { ...m, reactions: normalized } : m)),
-      );
-      setPinnedMessagesState((prev) =>
-        prev.map((m) => (m.id === payload.messageId ? { ...m, reactions: normalized } : m)),
-      );
-    };
-
-    const onMessagePinned: ServerToClientEvents["message:pinned"] = (payload) => {
-      if (payload.conversationId !== conversationId) return;
-      const scope = payload.scope ?? "all";
-
-      setMessages((prev) =>
-        prev.map((m) => {
-          if (m.id !== payload.messageId) return m;
-          return scope === "self"
-            ? { ...m, personalPinnedAt: payload.pinnedAt }
-            : { ...m, pinnedAt: payload.pinnedAt };
-        }),
-      );
-
-      let needsPinnedRefetch = false;
-      setPinnedMessagesState((prev) => {
-        const existingIdx = prev.findIndex((m) => m.id === payload.messageId);
-        if (existingIdx !== -1) {
-          const updated = prev.map((m) => {
-            if (m.id !== payload.messageId) return m;
-            return scope === "self"
-              ? { ...m, personalPinnedAt: payload.pinnedAt }
-              : { ...m, pinnedAt: payload.pinnedAt };
-          });
-          return sortPinnedMessages(
-            updated.filter((m) => Boolean(m.pinnedAt || m.personalPinnedAt)),
-          );
-        }
-        if (payload.pinnedAt !== null) {
-          const fromFeed = messagesRef.current.find((m) => m.id === payload.messageId);
-          if (fromFeed) {
-            const patched: ChatMessageDTO =
-              scope === "self"
-                ? { ...fromFeed, personalPinnedAt: payload.pinnedAt }
-                : { ...fromFeed, pinnedAt: payload.pinnedAt };
-            return sortPinnedMessages([...prev, patched]);
-          }
-          needsPinnedRefetch = true;
+  const feed = useConversationMessages({
+    conversationId, token, currentUserId, currentUserName, hasMoreNewerRef, isSearchActive: () => Boolean(activeQueryRef.current),
+    onNewMessage: (msg) => {
+      if ((hasMoreNewerRef.current || !isNearBottomRef.current) && msg.senderId !== myIdRef.current) setUnreadBelow((c) => c + 1);
+      if (!hasMoreNewerRef.current) animatedIdsRef.current.add(msg.id);
+    },
+    onUpdatedMessage: (norm) => setPinnedState((p) => p.map((m) => (m.id === norm.id ? { ...norm, personalPinnedAt: m.personalPinnedAt ?? norm.personalPinnedAt } : m))),
+    onDeletedIds: applyDeletedLocally,
+    onReactionUpdated: (id, reactions) => setPinnedState((p) => p.map((m) => (m.id === id ? { ...m, reactions } : m))),
+    onPollUpdated: (poll) => setPinnedState((p) => p.map((m) => (m.poll?.id === poll.id ? { ...m, poll } : m))),
+    onThreadUpdated: (p) => {
+      const patch = (m: ChatMessageDTO): ChatMessageDTO => (m.id === p.rootMessageId ? { ...m, commentCount: p.commentCount, lastCommentAt: p.lastCommentAt, recentCommentAuthors: p.recentCommentAuthors } : m);
+      setMessages((prev) => prev.map(patch)); setPinnedState((prev) => prev.map(patch)); setDiscussionPost((prev) => (prev ? patch(prev) : prev));
+    },
+    onMessagePinned: (p) => {
+      const patchPin = (m: ChatMessageDTO) => ((p.scope ?? "all") === "self" ? { ...m, personalPinnedAt: p.pinnedAt } : { ...m, pinnedAt: p.pinnedAt });
+      setMessages((prev) => prev.map((m) => (m.id === p.messageId ? patchPin(m) : m)));
+      let refetch = false;
+      setPinnedState((prev) => {
+        if (prev.some((m) => m.id === p.messageId)) return sortPinned(prev.map((m) => (m.id === p.messageId ? patchPin(m) : m)).filter((m) => Boolean(m.pinnedAt || m.personalPinnedAt)));
+        if (p.pinnedAt !== null) {
+          const hit = messagesRef.current.find((m) => m.id === p.messageId);
+          if (hit) return sortPinned([...prev, patchPin(hit)]);
+          refetch = true;
         }
         return prev;
       });
-      if (needsPinnedRefetch) {
-        loadAllPinned();
-      }
-    };
+      if (refetch) loadPinned();
+    },
+    onExtraSocketSetup: (socket, _refresh) => {
+      const onTyping: ServerToClientEvents["conversation:typing"] = (p) => {
+        if (p.conversationId !== conversationId || p.userId === myIdRef.current) return;
+        setTypingUsers((prev) => {
+          if (!p.isTyping) { if (!(p.userId in prev)) return prev; const n = { ...prev }; delete n[p.userId]; return n; }
+          return { ...prev, [p.userId]: { displayName: p.displayName, expiresAt: Date.now() + 4500 } };
+        });
+      };
+      const onRead: ServerToClientEvents["conversation:read"] = (p) => {
+        if (p.conversationId !== conversationId || p.userId === myIdRef.current) return;
+        setLivePeerReadAt((prev) => (!prev || Date.parse(p.lastReadAt) > Date.parse(prev) ? p.lastReadAt : prev));
+      };
+      const onSched: ServerToClientEvents["scheduled:updated"] = (p) => { if (p.conversationId === conversationId) loadScheduled(); };
+      const onRec: ServerToClientEvents["meeting:recording"] = (p) => recEventRef.current?.(p);
+      const onAgent: ServerToClientEvents["meeting:agent_status"] = (p) => agentEventRef.current?.(p);
+      const onVis = () => { if (!document.hidden) loadPinned(); };
+      const bindings = [["conversation:typing", onTyping], ["conversation:read", onRead], ["scheduled:updated", onSched], ["meeting:recording", onRec], ["meeting:agent_status", onAgent]] as const;
+      for (const [ev, fn] of bindings) socket.on(ev, fn as () => void);
+      document.addEventListener("visibilitychange", onVis);
+      return () => { for (const [ev, fn] of bindings) socket.off(ev, fn as () => void); document.removeEventListener("visibilitychange", onVis); };
+    },
+  });
 
-    const onPollUpdated: ServerToClientEvents["poll:updated"] = (payload) => {
-      if (payload.conversationId !== conversationId) return;
-      const myId = currentUserIdRef.current;
-      setMessages((prev) =>
-        prev.map((m) => {
-          if (!m.poll || m.poll.id !== payload.poll.id) return m;
-          return {
-            ...m,
-            poll: mergePollUpdate(m.poll, payload.poll, myId),
-          };
-        }),
-      );
-      setPinnedMessagesState((prev) =>
-        prev.map((m) => {
-          if (!m.poll || m.poll.id !== payload.poll.id) return m;
-          return {
-            ...m,
-            poll: mergePollUpdate(m.poll, payload.poll, myId),
-          };
-        }),
-      );
-    };
+  const { messages, setMessages, loadedKey, setLoadedKey, loadingOlder, hasMoreOlder, setHasMoreOlder, setOlderCursor, error, setError, uploadJobs: conversationUploadJobs, loadOlder, sendMedia, enqueueFiles, toggleReaction } = feed;
+  const messagesRef = useRef(messages); messagesRef.current = messages;
+  const scopeKey = `${conversationId}:`, isLoaded = loadedKey === scopeKey;
+  const patchAllLists = useCallback((fn: (m: ChatMessageDTO) => ChatMessageDTO) => { setMessages((p) => p.map(fn)); setPinnedState((p) => p.map(fn)); }, [setMessages]);
 
-    const onConversationTyping: ServerToClientEvents["conversation:typing"] = (payload) => {
-      if (payload.conversationId !== conversationId) return;
-      if (payload.userId === currentUserIdRef.current) return;
-      setTypingUsers((prev) => {
-        if (!payload.isTyping) {
-          if (!(payload.userId in prev)) return prev;
-          const next = { ...prev };
-          delete next[payload.userId];
-          return next;
-        }
-        return {
-          ...prev,
-          [payload.userId]: {
-            displayName: payload.displayName,
-            expiresAt: Date.now() + 4500,
-          },
-        };
-      });
-    };
-
-    const onConversationRead: ServerToClientEvents["conversation:read"] = (payload) => {
-      if (payload.conversationId !== conversationId) return;
-      if (payload.userId === currentUserIdRef.current) return;
-      setLivePeerLastReadAt((prev) => {
-        if (!prev) return payload.lastReadAt;
-        return Date.parse(payload.lastReadAt) > Date.parse(prev)
-          ? payload.lastReadAt
-          : prev;
-      });
-    };
-
-    const onScheduledUpdated: ServerToClientEvents["scheduled:updated"] = (payload) => {
-      if (payload.conversationId !== conversationId) return;
-      loadScheduled();
-    };
-
-    const onMeetingRecording: ServerToClientEvents["meeting:recording"] = (payload) => {
-      onRecordingEventRef.current?.(payload);
-    };
-
-    const onMeetingAgentStatus: ServerToClientEvents["meeting:agent_status"] = (payload) => {
-      onAgentStatusEventRef.current?.(payload);
-    };
-
-    socket.on("connect", onConnect);
-    socket.on("message:new", onMessageNew);
-    socket.on("message:updated", onMessageUpdated);
-    socket.on("message:deleted", onMessageDeleted);
-    socket.on("message:bulk_deleted", onMessageBulkDeleted);
-    socket.on("thread:updated", onThreadUpdated);
-    socket.on("message:reaction", onMessageReaction);
-    socket.on("message:pinned", onMessagePinned);
-    socket.on("poll:updated", onPollUpdated);
-    socket.on("conversation:typing", onConversationTyping);
-    socket.on("conversation:read", onConversationRead);
-    socket.on("scheduled:updated", onScheduledUpdated);
-    socket.on("meeting:recording", onMeetingRecording);
-    socket.on("meeting:agent_status", onMeetingAgentStatus);
-    document.addEventListener("visibilitychange", onVisibilityChange);
-
-    return () => {
-      active = false;
-      socket.off("connect", onConnect);
-      socket.off("message:new", onMessageNew);
-      socket.off("message:updated", onMessageUpdated);
-      socket.off("message:deleted", onMessageDeleted);
-      socket.off("message:bulk_deleted", onMessageBulkDeleted);
-      socket.off("thread:updated", onThreadUpdated);
-      socket.off("message:reaction", onMessageReaction);
-      socket.off("message:pinned", onMessagePinned);
-      socket.off("poll:updated", onPollUpdated);
-      socket.off("conversation:typing", onConversationTyping);
-      socket.off("conversation:read", onConversationRead);
-      socket.off("scheduled:updated", onScheduledUpdated);
-      socket.off("meeting:recording", onMeetingRecording);
-      socket.off("meeting:agent_status", onMeetingAgentStatus);
-      document.removeEventListener("visibilitychange", onVisibilityChange);
-      releaseRoom();
-      release();
-    };
-  }, [conversationId, token, applyBulkDeletedLocally]);
-
-  // In-chat search
   useEffect(() => {
-    const trimmed = searchQuery.trim();
-    if (trimmed === lastFetchedQueryRef.current) {
-      setSearching(false);
-      return;
-    }
+    setPinnedState([]); setHasMoreNewer(false); setNewerCursor(null); setLoadingNewer(false); setUnreadBelow(0);
+    animatedIdsRef.current.clear(); initialScrollDoneRef.current = false; isNearBottomRef.current = true;
+    pendingScrollRef.current = null; pendingJumpIdRef.current = null; setShowScrollDown(false);
+    setLightboxAtt(null); setReplyTo(loadChatDraft(conversationId).replyTo); setEditingMsg(null);
+    setDeleteTarget(null); setForwardTargets([]); setOpenPickerId(null); setPendingFiles([]);
+    setPinDialogMsg(null); setPinnedListOpen(false); setPinnedFilter("all"); setActivePinnedIdx(0);
+    setScheduledMsgs([]); setSchedulePreview(null); setScheduledOpen(false); setPollOpen(false);
+    setDiscussionPost(null); setCleanOpen(false); setCleanAllConfirm(false); setSelectionMode(false);
+    setSelectedIds([]); setSearchOpen(false); setSearchQuery(""); setSearching(false); setTypingUsers({});
+    setLivePeerReadAt(propPeerLastReadAt ?? null); lastFetchedQueryRef.current = ""; activeQueryRef.current = "";
+    loadPinned(); loadScheduled();
+  }, [conversationId, propPeerLastReadAt, loadPinned, loadScheduled]);
 
+  useEffect(() => { if (!canPost) { setIsDragging(false); setPendingFiles([]); setEditingMsg(null); dragDepthRef.current = 0; } }, [canPost]);
+
+  useEffect(() => {
+    if (!Object.keys(typingUsers).length) return;
+    const t = window.setInterval(() => {
+      const now = Date.now();
+      setTypingUsers((prev) => {
+        const next: typeof prev = {}; let changed = false;
+        for (const [id, v] of Object.entries(prev)) { if (v.expiresAt > now) next[id] = v; else changed = true; }
+        return changed ? next : prev;
+      });
+    }, 1000);
+    return () => window.clearInterval(t);
+  }, [typingUsers]);
+
+  useEffect(() => {
+    const trimmed = searchQuery.trim(); activeQueryRef.current = trimmed;
+    if (trimmed === lastFetchedQueryRef.current) { setSearching(false); return; }
     let active = true;
     const timer = window.setTimeout(() => {
       setSearching(true);
-      api
-        .listMessages(token, conversationId, trimmed ? { q: trimmed } : { limit: 100 })
-        .then((res) => {
-          if (!active) return;
-          lastFetchedQueryRef.current = trimmed;
-          if (!trimmed) {
-            initialScrollDoneRef.current = false;
-            setHasMoreOlder(Boolean(res.hasMore));
-            setOlderCursor(res.nextCursor ?? null);
-            setHasMoreNewer(false);
-            setNewerCursor(null);
-          } else {
-            setHasMoreOlder(false);
-            setOlderCursor(null);
-            setHasMoreNewer(false);
-            setNewerCursor(null);
-          }
-          setMessages(res.messages);
-        })
-        .catch((err) => {
-          if (active) setError(err instanceof Error ? err.message : "Ошибка поиска сообщений");
-        })
-        .finally(() => {
-          if (active) setSearching(false);
-        });
+      api.listMessages(token, conversationId, trimmed ? { q: trimmed } : { limit: 100 }).then((res) => {
+        if (!active) return; lastFetchedQueryRef.current = trimmed;
+        if (!trimmed) { initialScrollDoneRef.current = false; setHasMoreOlder(Boolean(res.hasMore)); setOlderCursor(res.nextCursor ?? null); }
+        else { setHasMoreOlder(false); setOlderCursor(null); }
+        setHasMoreNewer(false); setNewerCursor(null); setMessages(res.messages);
+      }).catch((err) => { if (active) setError(err instanceof Error ? err.message : "Ошибка поиска сообщений"); }).finally(() => { if (active) setSearching(false); });
     }, 250);
+    return () => { active = false; window.clearTimeout(timer); setSearching(false); };
+  }, [searchQuery, conversationId, token, setHasMoreOlder, setOlderCursor, setMessages, setError]);
 
-    return () => {
-      active = false;
-      window.clearTimeout(timer);
-      setSearching(false);
-    };
-  }, [searchQuery, conversationId, token]);
-
+  useEffect(() => { if (searchOpen) searchInputRef.current?.focus(); }, [searchOpen]);
   useEffect(() => {
-    if (searchOpen) {
-      searchInputRef.current?.focus();
-    }
-  }, [searchOpen]);
+    const onFocus = () => { setSearchOpen(true); window.setTimeout(() => { searchInputRef.current?.focus(); searchInputRef.current?.select(); }, 0); };
+    window.addEventListener("lsm:focus-chat-search", onFocus); return () => window.removeEventListener("lsm:focus-chat-search", onFocus);
+  }, []);
+  useEffect(() => {
+    if (!openPickerId) return;
+    const onDown = (e: MouseEvent) => { const t = e.target as HTMLElement | null; if (t && !t.closest('[data-testid="reaction-picker-popover"]') && !t.closest('[data-testid="react-picker-btn"]')) setOpenPickerId(null); };
+    document.addEventListener("mousedown", onDown); return () => document.removeEventListener("mousedown", onDown);
+  }, [openPickerId]);
+  useEffect(() => {
+    if (!openPickerId && !mediaDrawerOpen && !searchOpen && !editingMsg && !replyTo) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented || getOpenModalCount() > 0) return;
+      if (openPickerId) setOpenPickerId(null); else if (mediaDrawerOpen) setMediaDrawerOpen(false);
+      else if (searchOpen) { setSearchOpen(false); setSearchQuery(""); } else if (editingMsg) setEditingMsg(null); else if (replyTo) setReplyTo(null);
+    };
+    window.addEventListener("keydown", onKey); return () => window.removeEventListener("keydown", onKey);
+  }, [openPickerId, mediaDrawerOpen, searchOpen, editingMsg, replyTo]);
 
-  // Scroll management: prepend preservation, jump-to-context, initial scroll, smooth tail follow
+  const triggerHighlight = useCallback((id: string) => {
+    setHighlightedId(id); if (highlightTimerRef.current !== null) window.clearTimeout(highlightTimerRef.current);
+    highlightTimerRef.current = window.setTimeout(() => { setHighlightedId((p) => (p === id ? null : p)); highlightTimerRef.current = null; }, 2000);
+  }, []);
+  const scrollToBottom = useCallback((behavior: ScrollBehavior = "auto") => {
+    const el = listRef.current; if (!el) return;
+    if (behavior === "smooth") el.scrollTo({ top: el.scrollHeight, behavior: "smooth" }); else el.scrollTop = el.scrollHeight;
+    isNearBottomRef.current = true; setShowScrollDown(false);
+  }, []);
+  const handleLoadOlder = useCallback(async () => {
+    if (activeQueryRef.current) return;
+    const el = listRef.current; if (el) pendingScrollRef.current = { type: "prepend", prevScrollHeight: el.scrollHeight, prevScrollTop: el.scrollTop };
+    const res = await loadOlder(); if (!res?.messages.length) pendingScrollRef.current = null;
+  }, [loadOlder]);
+  const handleLoadNewer = useCallback(async () => {
+    if (!hasMoreNewerRef.current || !newerCursorRef.current || loadingNewerRef.current || activeQueryRef.current) return;
+    loadingNewerRef.current = true; setLoadingNewer(true);
+    try {
+      const res = await api.listMessages(token, conversationId, { after: newerCursorRef.current, limit: 100 });
+      const still = Boolean(res.hasMore); setHasMoreNewer(still); setNewerCursor(res.nextCursor ?? null);
+      if (!still) setShowScrollDown(false);
+      if (res.messages.length) setMessages((p) => mergeMessagesChronological(p, res.messages));
+    } catch { /* ignore */ } finally { loadingNewerRef.current = false; setLoadingNewer(false); }
+  }, [token, conversationId, setMessages]);
+  const reloadLatest = useCallback(async () => {
+    try {
+      const res = await api.listMessages(token, conversationId, { limit: 100 });
+      setMessages(res.messages); setHasMoreOlder(Boolean(res.hasMore)); setOlderCursor(res.nextCursor ?? null);
+      setHasMoreNewer(false); setNewerCursor(null); setUnreadBelow(0); initialScrollDoneRef.current = false;
+    } catch { /* ignore */ }
+  }, [token, conversationId, setMessages, setHasMoreOlder, setOlderCursor]);
+
   useLayoutEffect(() => {
     const el = listRef.current;
-
-    if (pendingScrollAdjustRef.current && el) {
-      const adj = pendingScrollAdjustRef.current;
-      pendingScrollAdjustRef.current = null;
-      if (adj.type === "prepend") {
-        const diff = el.scrollHeight - adj.prevScrollHeight;
-        el.scrollTop = adj.prevScrollTop + diff;
-      }
-      return;
+    if (pendingScrollRef.current && el) { const adj = pendingScrollRef.current; pendingScrollRef.current = null; el.scrollTop = adj.prevScrollTop + (el.scrollHeight - adj.prevScrollHeight); return; }
+    if (pendingJumpIdRef.current && el) {
+      const target = el.querySelector<HTMLElement>(`[data-message-id="${pendingJumpIdRef.current}"]`);
+      if (target) { const id = pendingJumpIdRef.current; pendingJumpIdRef.current = null; initialScrollDoneRef.current = true; isNearBottomRef.current = false; target.scrollIntoView({ behavior: "smooth", block: "center" }); triggerHighlight(id); return; }
     }
-
-    if (pendingJumpMessageIdRef.current && el) {
-      const targetId = pendingJumpMessageIdRef.current;
-      const targetEl = el.querySelector<HTMLElement>(`[data-message-id="${targetId}"]`);
-      if (targetEl) {
-        pendingJumpMessageIdRef.current = null;
-        initialScrollDoneRef.current = true;
-        isNearBottomRef.current = false;
-        targetEl.scrollIntoView({ behavior: "smooth", block: "center" });
-        triggerHighlight(targetId);
-        return;
-      }
-    }
-
-    if (searchQuery.trim()) return;
-    if (loadedConversationId !== conversationId) return;
-
+    if (searchQuery.trim() || !isLoaded) return;
     if (!initialScrollDoneRef.current) {
-      initialScrollDoneRef.current = true;
-      scrollToBottom("auto");
-      const raf1 = requestAnimationFrame(() => scrollToBottom("auto"));
-      const timer = window.setTimeout(() => {
-        if (isNearBottomRef.current && !pendingJumpMessageIdRef.current) {
-          scrollToBottom("auto");
-        }
-      }, 150);
-      return () => {
-        cancelAnimationFrame(raf1);
-        window.clearTimeout(timer);
-      };
+      initialScrollDoneRef.current = true; scrollToBottom("auto");
+      const raf = requestAnimationFrame(() => scrollToBottom("auto")), t = window.setTimeout(() => { if (isNearBottomRef.current && !pendingJumpIdRef.current) scrollToBottom("auto"); }, 150);
+      return () => { cancelAnimationFrame(raf); window.clearTimeout(t); };
     }
+    if (!hasMoreNewerRef.current && isNearBottomRef.current) scrollToBottom("smooth");
+  }, [messages, isLoaded, searchQuery, scrollToBottom, triggerHighlight]);
 
-    if (!hasMoreNewerRef.current && isNearBottomRef.current) {
-      scrollToBottom("smooth");
-    }
-  }, [
-    messages,
-    loadedConversationId,
-    conversationId,
-    searchQuery,
-    scrollToBottom,
-    triggerHighlight,
-  ]);
-
-  useEffect(() => {
-    return () => {
-      if (highlightTimerRef.current !== null) {
-        window.clearTimeout(highlightTimerRef.current);
-      }
-    };
-  }, []);
-
-  // Outside click close for reaction popover
-  useEffect(() => {
-    if (!openPickerMessageId) return;
-    const onMouseDown = (e: MouseEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        !target.closest('[data-testid="reaction-picker-popover"]') &&
-        !target.closest('[data-testid="react-picker-btn"]')
-      ) {
-        setOpenPickerMessageId(null);
-      }
-    };
-    document.addEventListener("mousedown", onMouseDown);
-    return () => document.removeEventListener("mousedown", onMouseDown);
-  }, [openPickerMessageId]);
-
-  useModalA11y({
-    open: Boolean(deleteConfirmMessage),
-    onClose: () => {
-      if (!deletingMessage) setDeleteConfirmMessage(null);
-    },
-    containerRef: deleteDialogRef,
-  });
-  useModalA11y({
-    open: cleanModalOpen,
-    onClose: () => {
-      if (!cleaningMessages) {
-        setCleanModalOpen(false);
-        setCleanAllConfirm(false);
-      }
-    },
-    containerRef: cleanModalRef,
-  });
-  useModalA11y({
-    open: Boolean(pinDialogMessage),
-    onClose: () => setPinDialogMessage(null),
-    containerRef: pinDialogRef,
-  });
-  useModalA11y({
-    open: pinnedListOpen,
-    onClose: () => setPinnedListOpen(false),
-    containerRef: pinnedDrawerRef,
-  });
-  useModalA11y({
-    open: scheduledDrawerOpen,
-    onClose: () => setScheduledDrawerOpen(false),
-    containerRef: scheduledDrawerRef,
-  });
-  useModalA11y({
-    open: Boolean(lightboxAtt),
-    onClose: () => setLightboxAtt(null),
-    containerRef: lightboxRef,
-  });
-
-  useEffect(() => {
-    const onFocusSearch = () => {
-      setSearchOpen(true);
-      window.setTimeout(() => {
-        searchInputRef.current?.focus();
-        searchInputRef.current?.select();
-      }, 0);
-    };
-    window.addEventListener("lsm:focus-chat-search", onFocusSearch);
-    return () => window.removeEventListener("lsm:focus-chat-search", onFocusSearch);
-  }, []);
-
-  useEffect(() => {
-    if (
-      !openPickerMessageId &&
-      !sharedMediaOpen &&
-      !searchOpen &&
-      !activeEditingMessage &&
-      !replyTo
-    ) {
-      return;
-    }
-    function onKeyDown(e: KeyboardEvent) {
-      if (e.key !== "Escape" || e.defaultPrevented || getOpenModalCount() > 0) return;
-      if (openPickerMessageId) {
-        setOpenPickerMessageId(null);
-      } else if (sharedMediaOpen) {
-        setSharedMediaOpen(false);
-      } else if (searchOpen) {
-        setSearchOpen(false);
-        setSearchQuery("");
-      } else if (activeEditingMessage) {
-        setEditingMessage(null);
-      } else if (replyTo) {
-        setReplyTo(null);
-      }
-    }
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [
-    openPickerMessageId,
-    sharedMediaOpen,
-    searchOpen,
-    activeEditingMessage,
-    replyTo,
-    setReplyTo,
-  ]);
-
-  const jumpToMessage = useCallback(
-    async (messageId: string) => {
-      if (!messageId) return;
-      const canUseDomDirectly = !activeSearchQueryRef.current;
-      if (canUseDomDirectly) {
-        const el = listRef.current?.querySelector<HTMLElement>(
-          `[data-message-id="${messageId}"]`,
-        );
-        if (el) {
-          el.scrollIntoView({ behavior: "smooth", block: "center" });
-          triggerHighlight(messageId);
-          return;
-        }
-      }
-
-      // Load context window via /messages/around/:messageId
-      try {
-        lastFetchedQueryRef.current = "";
-        activeSearchQueryRef.current = "";
-        setSearchOpen(false);
-        setSearchQuery("");
-        pendingJumpMessageIdRef.current = messageId;
-
-        const res = await api.listMessagesAround(token, conversationId, messageId);
-        initialScrollDoneRef.current = true;
-        isNearBottomRef.current = !res.hasMoreNewer;
-        setMessages(res.messages);
-        setHasMoreOlder(res.hasMoreOlder);
-        setOlderCursor(res.olderCursor);
-        setHasMoreNewer(res.hasMoreNewer);
-        setNewerCursor(res.newerCursor);
-        setShowScrollDownBtn(res.hasMoreNewer);
-        setLoadedConversationId(conversationId);
-      } catch (err) {
-        pendingJumpMessageIdRef.current = null;
-        setError(err instanceof Error ? err.message : "Сообщение не найдено");
-      }
-    },
-    [conversationId, token, triggerHighlight],
-  );
-
-  // Handle jump from GlobalSearchModal
-  useEffect(() => {
-    if (!initialJumpMessageId || loadedConversationId !== conversationId) return;
-    const targetId = initialJumpMessageId;
-    onJumpHandled?.();
-    void jumpToMessage(targetId);
-  }, [initialJumpMessageId, loadedConversationId, conversationId, jumpToMessage, onJumpHandled]);
-
-  // Pins derived list & index clamp
-  const pinnedMessages = useMemo(
-    () => sortPinnedMessages(pinnedMessagesState),
-    [pinnedMessagesState],
-  );
-
-  useEffect(() => {
-    if (pinnedMessages.length === 0) {
-      setActivePinnedIndex(0);
-    } else if (activePinnedIndex >= pinnedMessages.length) {
-      setActivePinnedIndex(0);
-    }
-  }, [pinnedMessages.length, activePinnedIndex]);
-
-  const activePinned =
-    pinnedMessages.length > 0 ? pinnedMessages[activePinnedIndex % pinnedMessages.length]! : null;
-
-  const filteredPinnedMessages = useMemo(() => {
-    if (pinnedFilter === "global") return pinnedMessages.filter((m) => Boolean(m.pinnedAt));
-    if (pinnedFilter === "self") return pinnedMessages.filter((m) => Boolean(m.personalPinnedAt));
-    return pinnedMessages;
-  }, [pinnedMessages, pinnedFilter]);
-
-  const loadMediaLibrary = useCallback(() => api.listMediaLibrary(token), [token]);
-
-  const handleUploadMediaLibraryItem = useCallback(
-    async (kind: "sticker" | "gif", mediaTitle: string, file: File) => {
-      const res = await api.uploadMediaLibraryItem(token, kind, mediaTitle, file);
-      return res.item;
-    },
-    [token],
-  );
-
-  const handleSendMessage = useCallback(
-    async (trimmedText: string): Promise<boolean> => {
-      if (!canPost || sending || uploading) return false;
-      setSending(true);
-      setError(null);
-      try {
-        const res = await api.sendMessage(token, conversationId, trimmedText, {
-          replyToId: replyToRef.current?.id,
-        });
-        if (hasMoreNewerRef.current) {
-          await reloadLatestMessages();
-        } else {
-          isNearBottomRef.current = true;
-          animatedMessageIdsRef.current.add(res.message.id);
-          setMessages((prev) =>
-            prev.some((m) => m.id === res.message.id) ? prev : [...prev, res.message],
-          );
-        }
-        setReplyTo(null);
-        return true;
-      } catch (err) {
-        setError(err instanceof Error ? err.message : "Не удалось отправить сообщение");
-        return false;
-      } finally {
-        setSending(false);
-      }
-    },
-    [canPost, conversationId, reloadLatestMessages, sending, token, uploading],
-  );
-
-  const handleSaveEdit = useCallback(
-    async (messageId: string, trimmedText: string): Promise<boolean> => {
-      if (!canPost || sending || uploading) return false;
-      setSending(true);
-      setError(null);
-      try {
-        const res = await api.editMessage(token, conversationId, messageId, trimmedText);
-        setMessages((prev) =>
-          prev.map((m) => (m.id === res.message.id ? res.message : m)),
-        );
-        setPinnedMessagesState((prev) =>
-          prev.map((m) => (m.id === res.message.id ? res.message : m)),
-        );
-        setEditingMessage(null);
-        return true;
-      } catch (err) {
-        setError(err instanceof Error ? err.message : "Не удалось сохранить изменения");
-        return false;
-      } finally {
-        setSending(false);
-      }
-    },
-    [canPost, conversationId, sending, token, uploading],
-  );
-
-  const handleSelectMediaItem = useCallback(
-    async (kind: "sticker" | "gif", item: MediaLibraryItemDTO): Promise<boolean> => {
-      if (!canPost || sending || uploading) return false;
-      setSending(true);
-      setError(null);
-      try {
-        const res = await api.sendMessage(
-          token,
-          conversationId,
-          JSON.stringify({ url: item.url, title: item.title }),
-          {
-            type: kind,
-            replyToId: replyToRef.current?.id,
-          },
-        );
-        if (hasMoreNewerRef.current) {
-          await reloadLatestMessages();
-        } else {
-          isNearBottomRef.current = true;
-          animatedMessageIdsRef.current.add(res.message.id);
-          setMessages((prev) =>
-            prev.some((m) => m.id === res.message.id) ? prev : [...prev, res.message],
-          );
-        }
-        setReplyTo(null);
-        return true;
-      } catch (err) {
-        setError(
-          err instanceof Error
-            ? err.message
-            : kind === "sticker"
-              ? "Не удалось отправить стикер"
-              : "Не удалось отправить GIF",
-        );
-        return false;
-      } finally {
-        setSending(false);
-      }
-    },
-    [canPost, conversationId, reloadLatestMessages, sending, token, uploading],
-  );
-
-  const handleSendVoice = useCallback(
-    async (voiceFile: File, durationSec: number, waveform: number[]) => {
-      setUploading(true);
-      setUploadProgress(0);
-      setError(null);
-      try {
-        const res = await api.uploadMessageAttachments(token, conversationId, voiceFile, {
-          isVoice: true,
-          durationSec,
-          waveform,
-          replyToId: replyToRef.current?.id,
-          onProgress: (pct) => setUploadProgress(pct),
-        });
-        if (hasMoreNewerRef.current) {
-          await reloadLatestMessages();
-        } else {
-          isNearBottomRef.current = true;
-          animatedMessageIdsRef.current.add(res.message.id);
-          setMessages((prev) =>
-            prev.some((m) => m.id === res.message.id) ? prev : [...prev, res.message],
-          );
-        }
-        setReplyTo(null);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : "Не удалось отправить голосовое");
-      } finally {
-        setUploading(false);
-        setUploadProgress(0);
-      }
-    },
-    [conversationId, reloadLatestMessages, token],
-  );
-
-  const handleQueueFiles = useCallback(
-    (files: File[], currentText: string) => {
-      if (!canPost || files.length === 0) return;
-      setAttachmentCaptionSeed(currentText);
-      setPendingFiles((prev) => [...prev, ...files].slice(0, 10));
-    },
-    [canPost],
-  );
-
-  useEffect(() => {
-    return chatUploadQueue.subscribeCommitted((targetConversationId, message) => {
-      if (targetConversationId !== conversationIdRef.current) return;
-      if (message.threadRootId) return;
-      if (hasMoreNewerRef.current) {
-        void reloadLatestMessages();
-        return;
-      }
-      isNearBottomRef.current = true;
-      animatedMessageIdsRef.current.add(message.id);
-      setMessages((prev) => (prev.some((m) => m.id === message.id) ? prev : [...prev, message]));
-    });
-  }, [reloadLatestMessages]);
-
-  function handleSendPendingAttachments(options: {
-    caption: string;
-    photoQuality: PhotoUploadQuality;
-  }) {
-    if (!canPost || pendingFiles.length === 0) return;
-    setError(null);
-    const captionText = options.caption.trim() || undefined;
-    const filesToSend = pendingFiles;
-    const replyPreview = replyTo
-      ? {
-          id: replyTo.id,
-          senderName: replyTo.senderName,
-          content: replyTo.content,
-          type: replyTo.type,
-        }
-      : null;
-
-    // Close modal & clear composer immediately so UI is never blocked
-    setPendingFiles([]);
-    setReplyTo(null);
-    composerRef.current?.clearAfterSend();
-
-    chatUploadQueue.enqueue({
-      token,
-      conversationId,
-      files: filesToSend,
-      caption: captionText,
-      replyTo: replyPreview,
-      photoQuality: options.photoQuality,
-    });
-
-    isNearBottomRef.current = true;
-    requestAnimationFrame(() => scrollToBottom("smooth"));
-  }
-
-  function handleDragEnter(e: DragEvent<HTMLDivElement>) {
-    if (!canPost) return;
-    e.preventDefault();
-    e.stopPropagation();
-    dragDepthRef.current += 1;
-    if (e.dataTransfer.types.includes("Files")) {
-      setIsDragging(true);
-    }
-  }
-
-  function handleDragOver(e: DragEvent<HTMLDivElement>) {
-    if (!canPost) return;
-    e.preventDefault();
-    e.stopPropagation();
-  }
-
-  function handleDragLeave(e: DragEvent<HTMLDivElement>) {
-    if (!canPost) return;
-    e.preventDefault();
-    e.stopPropagation();
-    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
-    if (dragDepthRef.current === 0) {
-      setIsDragging(false);
-    }
-  }
-
-  function handleDrop(e: DragEvent<HTMLDivElement>) {
-    if (!canPost) return;
-    e.preventDefault();
-    e.stopPropagation();
-    dragDepthRef.current = 0;
-    setIsDragging(false);
-    const dropped = e.dataTransfer.files ? Array.from(e.dataTransfer.files) : [];
-    if (dropped.length > 0) {
-      handleQueueFiles(dropped, composerRef.current?.getText() ?? "");
-    }
-  }
-
-  const handleToggleReactionPicker = useCallback((messageId: string) => {
-    setOpenPickerMessageId((prev) => (prev === messageId ? null : messageId));
-  }, []);
-
-  const handleToggleReaction = useCallback(
-    async (messageId: string, emoji: string) => {
-      if (!isEmployee) return;
-      setOpenPickerMessageId(null);
-      setError(null);
-      try {
-        const res = await api.toggleReaction(token, conversationId, messageId, emoji);
-        setMessages((prev) =>
-          prev.map((m) => (m.id === res.messageId ? { ...m, reactions: res.reactions } : m)),
-        );
-        setPinnedMessagesState((prev) =>
-          prev.map((m) => (m.id === res.messageId ? { ...m, reactions: res.reactions } : m)),
-        );
-      } catch (err) {
-        setError(err instanceof Error ? err.message : "Не удалось обновить реакцию");
-      }
-    },
-    [conversationId, isEmployee, token],
-  );
-
-  async function handlePinWithScope(msg: ChatMessageDTO, scope: PinScope, pinned: boolean) {
-    if (!isEmployee) return;
-    if (scope === "all" && !canPost) return;
-    setError(null);
-    setPinDialogMessage(null);
+  const jumpToMessage = useCallback(async (id: string) => {
+    if (!id) return;
+    if (!activeQueryRef.current) { const el = listRef.current?.querySelector<HTMLElement>(`[data-message-id="${id}"]`); if (el) { el.scrollIntoView({ behavior: "smooth", block: "center" }); triggerHighlight(id); return; } }
     try {
-      const res = await api.pinMessage(token, conversationId, msg.id, pinned, scope);
-      setMessages((prev) =>
-        prev.map((m) =>
-          m.id === res.messageId
-            ? { ...m, pinnedAt: res.pinnedAt, personalPinnedAt: res.personalPinnedAt }
-            : m,
-        ),
-      );
-      setPinnedMessagesState((prev) => {
-        const updatedMsg: ChatMessageDTO = {
-          ...msg,
-          pinnedAt: res.pinnedAt,
-          personalPinnedAt: res.personalPinnedAt,
-        };
-        const exists = prev.some((m) => m.id === res.messageId);
-        const nextList = exists
-          ? prev.map((m) => (m.id === res.messageId ? updatedMsg : m))
-          : [...prev, updatedMsg];
-        return sortPinnedMessages(
-          nextList.filter((m) => Boolean(m.pinnedAt || m.personalPinnedAt)),
-        );
-      });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Не удалось изменить закрепление");
-    }
-  }
+      lastFetchedQueryRef.current = ""; activeQueryRef.current = ""; setSearchOpen(false); setSearchQuery(""); pendingJumpIdRef.current = id;
+      const res = await api.listMessagesAround(token, conversationId, id);
+      initialScrollDoneRef.current = true; isNearBottomRef.current = !res.hasMoreNewer;
+      setMessages(res.messages); setHasMoreOlder(res.hasMoreOlder); setOlderCursor(res.olderCursor); setHasMoreNewer(res.hasMoreNewer); setNewerCursor(res.newerCursor);
+      setShowScrollDown(res.hasMoreNewer); setLoadedKey(scopeKey);
+    } catch (err) { pendingJumpIdRef.current = null; setError(err instanceof Error ? err.message : "Сообщение не найдено"); }
+  }, [token, conversationId, scopeKey, setMessages, setHasMoreOlder, setOlderCursor, setLoadedKey, setError, triggerHighlight]);
 
-  function handlePinnedBarClick() {
-    if (!activePinned) return;
-    void jumpToMessage(activePinned.id);
-    if (pinnedMessages.length > 1) {
-      setActivePinnedIndex((prev) => (prev + 1) % pinnedMessages.length);
-    }
-  }
+  useEffect(() => { if (initialJumpMessageId && isLoaded) { onJumpHandled?.(); void jumpToMessage(initialJumpMessageId); } }, [initialJumpMessageId, isLoaded, jumpToMessage, onJumpHandled]);
 
-  const handleStartReply = useCallback(
-    (msg: ChatMessageDTO) => {
-      if (!canPost) return;
-      setEditingMessage(null);
-      setReplyTo({
-        id: msg.id,
-        senderName: msg.senderName,
-        content: msg.content,
-        type: msg.type,
-      });
-      composerRef.current?.focus();
-    },
-    [canPost],
-  );
-
-  const handleStartEdit = useCallback(
-    (msg: ChatMessageDTO) => {
-      if (!canPost || msg.type !== "text" || msg.deletedAt) return;
-      setReplyTo(null);
-      setEditingMessage(msg);
-      composerRef.current?.focus();
-    },
-    [canPost],
-  );
-
-  const handleRequestEditLastOwn = useCallback(() => {
-    if (!canPost || !currentUserId) return;
-    const list = messagesRef.current;
-    for (let i = list.length - 1; i >= 0; i -= 1) {
-      const m = list[i]!;
-      if (!m.deletedAt && m.type === "text" && m.senderId === currentUserId) {
-        setReplyTo(null);
-        setEditingMessage(m);
-        return;
-      }
-    }
-  }, [canPost, currentUserId]);
-
-  const handleRequestDelete = useCallback((msg: ChatMessageDTO) => {
-    setDeleteConfirmMessage(msg);
-  }, []);
-
-  async function handleConfirmDelete() {
-    if (!deleteConfirmMessage || deletingMessage) return;
-    const targetId = deleteConfirmMessage.id;
-    setDeletingMessage(true);
-    setError(null);
-    try {
-      const res = await api.deleteMessage(token, conversationId, targetId);
-      setMessages((prev) =>
-        prev.map((m) =>
-          m.id === targetId
-            ? {
-                ...m,
-                content: "",
-                deletedAt: res.deletedAt,
-                attachments: [],
-                linkPreviews: [],
-                poll: null,
-                forwardedFrom: null,
-                pinnedAt: null,
-                personalPinnedAt: null,
-              }
-            : m,
-        ),
-      );
-      setPinnedMessagesState((prev) => prev.filter((m) => m.id !== targetId));
-      setEditingMessage((prev) => (prev?.id === targetId ? null : prev));
-      setDeleteConfirmMessage(null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Не удалось удалить сообщение");
-    } finally {
-      setDeletingMessage(false);
-    }
-  }
-
-  const handleStartForward = useCallback((msg: ChatMessageDTO) => {
-    setForwardMessagesTarget([msg]);
-  }, []);
-
-  const handleToggleSelectMessage = useCallback((messageId: string) => {
-    setSelectedMessageIds((prev) =>
-      prev.includes(messageId) ? prev.filter((id) => id !== messageId) : [...prev, messageId],
-    );
-  }, []);
-
-  const selectedMessageSet = useMemo(() => new Set(selectedMessageIds), [selectedMessageIds]);
+  const myMember = useMemo(() => (currentUserId && members ? members.find((m) => m.userId === currentUserId) : undefined), [currentUserId, members]);
+  const summary = useMemo(() => conversations?.find((c) => c.id === conversationId), [conversations, conversationId]);
+  const myRole = myMember?.role ?? summary?.myRole ?? null, mutedUntil = myMember?.chatMutedUntil ?? summary?.myChatMutedUntil ?? null;
+  const isMutedOrReadonly = Boolean(mutedUntil && Number.isFinite(Date.parse(mutedUntil)) && Date.parse(mutedUntil) > Date.now()) || myRole === "readonly";
+  const resolvedCanComment = canCommentProp !== undefined ? Boolean(canCommentProp) : isMutedOrReadonly ? false : conversationType === "channel" ? Boolean(commentsEnabled && (canPost || (isBroadcast && isEmployee && myRole !== null))) : canPost;
+  const canModerate = Boolean(canModerateProp || (currentUserId && members?.some((m) => m.userId === currentUserId && (m.role === "owner" || m.role === "admin" || m.role === "moderator"))));
+  const activeEditingMsg = editingMsg?.conversationId === conversationId ? editingMsg : null;
+  const pinnedMessages = useMemo(() => sortPinned(pinnedState), [pinnedState]);
+  useEffect(() => { if (activePinnedIdx >= pinnedMessages.length) setActivePinnedIdx(0); }, [pinnedMessages.length, activePinnedIdx]);
+  const activePinned = pinnedMessages.length > 0 ? pinnedMessages[activePinnedIdx % pinnedMessages.length]! : null;
+  const filteredPinned = useMemo(() => (pinnedFilter === "global" ? pinnedMessages.filter((m) => Boolean(m.pinnedAt)) : pinnedFilter === "self" ? pinnedMessages.filter((m) => Boolean(m.personalPinnedAt)) : pinnedMessages), [pinnedMessages, pinnedFilter]);
 
   const cleanableAuthors = useMemo(() => {
     const map = new Map<string, { userId: string; displayName: string }>();
-    for (const m of members ?? []) {
-      map.set(m.userId, { userId: m.userId, displayName: m.displayName });
-    }
-    for (const msg of messages) {
-      if (msg.senderId && !msg.deletedAt && !map.has(msg.senderId)) {
-        map.set(msg.senderId, { userId: msg.senderId, displayName: msg.senderName });
-      }
-    }
+    for (const m of members ?? []) map.set(m.userId, { userId: m.userId, displayName: m.displayName });
+    for (const m of messages) if (m.senderId && !m.deletedAt && !map.has(m.senderId)) map.set(m.senderId, { userId: m.senderId, displayName: m.senderName });
     return Array.from(map.values());
   }, [members, messages]);
+  useEffect(() => { if (cleanOpen && !cleanUserId && cleanableAuthors.length) setCleanUserId(cleanableAuthors[0]!.userId); }, [cleanOpen, cleanUserId, cleanableAuthors]);
 
-  useEffect(() => {
-    if (!cleanModalOpen) return;
-    if (!cleanTargetUserId && cleanableAuthors.length > 0) {
-      setCleanTargetUserId(cleanableAuthors[0]!.userId);
-    }
-  }, [cleanModalOpen, cleanTargetUserId, cleanableAuthors]);
+  const appendOwnMessage = useCallback(async (msg: ChatMessageDTO) => {
+    if (hasMoreNewerRef.current) await reloadLatest();
+    else { isNearBottomRef.current = true; animatedIdsRef.current.add(msg.id); setMessages((p) => (p.some((m) => m.id === msg.id) ? p : [...p, msg])); }
+  }, [reloadLatest, setMessages]);
+  const runSendAction = useCallback(async (fn: () => Promise<void>, fallbackErr: string): Promise<boolean> => {
+    if (!canPost || sending || uploading) return false;
+    setSending(true); setError(null);
+    try { await fn(); return true; } catch (err) { setError(err instanceof Error ? err.message : fallbackErr); return false; } finally { setSending(false); }
+  }, [canPost, sending, uploading, setError]);
 
-  const handleCleanMessages = useCallback(
-    async (payload: CleanMessagesInput) => {
-      if (!canModerate || cleaningMessages) return;
-      setCleaningMessages(true);
-      setError(null);
-      try {
-        const res = await api.cleanConversationMessages(token, conversationId, payload);
-        if (res.messageIds?.length) {
-          applyBulkDeletedLocally(res.messageIds, res.deletedAt);
-        }
-        setCleanModalOpen(false);
-        setCleanAllConfirm(false);
-        setSelectionMode(false);
-        setSelectedMessageIds([]);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : "Не удалось выполнить чистку сообщений");
-      } finally {
-        setCleaningMessages(false);
-      }
-    },
-    [applyBulkDeletedLocally, canModerate, cleaningMessages, conversationId, token],
-  );
+  const handleSendMessage = useCallback((text: string) => runSendAction(async () => { await appendOwnMessage((await api.sendMessage(token, conversationId, text, { replyToId: replyToRef.current?.id })).message); setReplyTo(null); }, "Не удалось отправить сообщение"), [runSendAction, token, conversationId, appendOwnMessage]);
+  const handleSaveEdit = useCallback((id: string, text: string) => runSendAction(async () => { const res = await api.editMessage(token, conversationId, id, text); patchAllLists((m) => (m.id === res.message.id ? res.message : m)); setEditingMsg(null); }, "Не удалось сохранить изменения"), [runSendAction, token, conversationId, patchAllLists]);
+  const handleSelectMedia = useCallback((kind: "sticker" | "gif", item: MediaLibraryItemDTO) => runSendAction(async () => { await appendOwnMessage((await sendMedia(kind, item, replyToRef.current)).message); setReplyTo(null); }, kind === "sticker" ? "Не удалось отправить стикер" : "Не удалось отправить GIF"), [runSendAction, sendMedia, appendOwnMessage]);
+  const handleSendVoice = useCallback(async (file: File, durationSec: number, waveform: number[]) => {
+    setUploading(true); setUploadProgress(0); setError(null);
+    try { await appendOwnMessage((await api.uploadMessageAttachments(token, conversationId, file, { isVoice: true, durationSec, waveform, replyToId: replyToRef.current?.id, onProgress: setUploadProgress })).message); setReplyTo(null); }
+    catch (err) { setError(err instanceof Error ? err.message : "Не удалось отправить голосовое"); } finally { setUploading(false); setUploadProgress(0); }
+  }, [token, conversationId, appendOwnMessage, setError]);
 
-  const handleVotePoll = useCallback(
-    async (pollId: string, optionIds: string[], mode?: "toggle" | "replace") => {
-      if (!isEmployee) return;
-      setError(null);
-      try {
-        const res = await api.votePoll(token, pollId, { optionIds, mode });
-        if (res.poll) {
-          const freshPoll = res.poll;
-          setMessages((prev) =>
-            prev.map((m) => (m.poll?.id === pollId ? { ...m, poll: freshPoll } : m)),
-          );
-          setPinnedMessagesState((prev) =>
-            prev.map((m) => (m.poll?.id === pollId ? { ...m, poll: freshPoll } : m)),
-          );
-        }
-      } catch (err) {
-        setError(err instanceof Error ? err.message : "Не удалось проголосовать");
-      }
-    },
-    [isEmployee, token],
-  );
-
-  async function handleCreatePoll(body: {
-    question: string;
-    options: string[];
-    allowMultiple: boolean;
-    isAnonymous: boolean;
-  }) {
-    setError(null);
-    const res = await api.createPoll(token, conversationId, body);
-    if (hasMoreNewerRef.current) {
-      await reloadLatestMessages();
-    } else {
-      isNearBottomRef.current = true;
-      animatedMessageIdsRef.current.add(res.message.id);
-      setMessages((prev) =>
-        prev.some((m) => m.id === res.message.id) ? prev : [...prev, res.message],
-      );
-    }
-  }
-
-  async function handleConfirmSchedule(scheduledForIso: string) {
-    const trimmed = scheduleModalPreview?.trim();
-    if (!trimmed || !canPost || !isEmployee || scheduling) return;
-    setScheduling(true);
-    setError(null);
+  const handleCleanMessages = useCallback(async (payload: CleanMessagesInput) => {
+    if (!canModerate || cleaning) return;
+    setCleaning(true); setError(null);
     try {
-      const res = await api.createScheduledMessage(token, conversationId, {
-        content: trimmed,
-        scheduledFor: scheduledForIso,
-        replyToId: replyTo?.id,
-      });
-      setScheduledMessages((prev) =>
-        [...prev, res.scheduledMessage].sort(
-          (a, b) => new Date(a.scheduledFor).getTime() - new Date(b.scheduledFor).getTime(),
-        ),
-      );
-      setScheduleModalPreview(null);
-      setReplyTo(null);
-      composerRef.current?.clearAfterSend();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Не удалось отложить сообщение");
-    } finally {
-      setScheduling(false);
-    }
-  }
+      const res = await api.cleanConversationMessages(token, conversationId, payload);
+      if (res.messageIds?.length) { const set = new Set(res.messageIds); setMessages((p) => p.map((m) => (set.has(m.id) ? toTombstoneMessage(m, res.deletedAt) : m))); applyDeletedLocally(res.messageIds, res.deletedAt); }
+      setCleanOpen(false); setCleanAllConfirm(false); setSelectionMode(false); setSelectedIds([]);
+    } catch (err) { setError(err instanceof Error ? err.message : "Не удалось выполнить чистку сообщений"); } finally { setCleaning(false); }
+  }, [canModerate, cleaning, token, conversationId, setMessages, applyDeletedLocally, setError]);
 
-  async function handleSendScheduledNow(scheduledId: string) {
-    setError(null);
+  const handleTogglePin = useCallback(async (msg: ChatMessageDTO, nextPinned: boolean, scope: PinScope) => {
+    setPinDialogMsg(null); setError(null);
     try {
-      const res = await api.sendScheduledMessageNow(token, conversationId, scheduledId);
-      setScheduledMessages((prev) => prev.filter((item) => item.id !== scheduledId));
-      if (hasMoreNewerRef.current) {
-        await reloadLatestMessages();
-      } else {
-        isNearBottomRef.current = true;
-        setMessages((prev) =>
-          prev.some((m) => m.id === res.message.id) ? prev : [...prev, res.message],
-        );
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Не удалось отправить отложенное сообщение");
-    }
-  }
+      const res = await api.pinMessage(token, conversationId, msg.id, nextPinned, scope);
+      const patched = { ...msg, pinnedAt: res.pinnedAt, personalPinnedAt: res.personalPinnedAt };
+      setMessages((p) => p.map((m) => (m.id === res.messageId ? { ...m, pinnedAt: res.pinnedAt, personalPinnedAt: res.personalPinnedAt } : m)));
+      setPinnedState((p) => sortPinned((p.some((m) => m.id === res.messageId) ? p.map((m) => (m.id === res.messageId ? patched : m)) : [...p, patched]).filter((m) => Boolean(m.pinnedAt || m.personalPinnedAt))));
+    } catch (err) { setError(err instanceof Error ? err.message : "Не удалось изменить закрепление"); }
+  }, [token, conversationId, setMessages, setError]);
 
-  async function handleDeleteScheduled(scheduledId: string) {
-    setError(null);
-    try {
-      await api.deleteScheduledMessage(token, conversationId, scheduledId);
-      setScheduledMessages((prev) => prev.filter((item) => item.id !== scheduledId));
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Не удалось удалить отложенное сообщение");
-    }
-  }
-
-  function handleToggleSearch() {
-    setSearchOpen((prev) => {
-      if (prev) setSearchQuery("");
-      return !prev;
-    });
-  }
-
-  function handleClearOrCloseSearch() {
-    if (searchQuery) {
-      setSearchQuery("");
-      searchInputRef.current?.focus();
-    } else {
-      setSearchOpen(false);
-    }
-  }
-
-  const typingText = useMemo(
-    () => formatTypingLabel(Object.values(typingUsers)),
-    [typingUsers],
-  );
-
-  const headerSubtitleText = typingText
-    ? typingText
-    : peerPresence
-      ? formatPresenceSubtitle(peerPresence, subtitle)
-      : subtitle;
-
-  const peerReadMs = effectivePeerLastReadAt ? Date.parse(effectivePeerLastReadAt) : NaN;
+  const effectivePeerReadAt = useMemo(() => (!propPeerLastReadAt ? livePeerReadAt : !livePeerReadAt ? propPeerLastReadAt : Date.parse(propPeerLastReadAt) >= Date.parse(livePeerReadAt) ? propPeerLastReadAt : livePeerReadAt), [propPeerLastReadAt, livePeerReadAt]);
+  const typingText = useMemo(() => formatTyping(Object.values(typingUsers).map((u) => u.displayName)), [typingUsers]);
+  const headerSubtitleText = typingText || (peerPresence ? formatPresenceSubtitle(peerPresence, subtitle) : subtitle);
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]), allUploads = chatUploadQueue.getSnapshot();
+  const loadMediaLibrary = useCallback(() => api.listMediaLibrary(token), [token]);
+  const uploadMediaItem = useCallback(async (kind: "sticker" | "gif", t: string, f: File) => (await api.uploadMediaLibraryItem(token, kind, t, f)).item, [token]);
 
   return (
-    <div
-      className={`relative flex h-full flex-col border-l border-white/[0.06] bg-[#0e1621] transition-colors ${
-        canPost && isDragging ? "ring-2 ring-inset ring-sky-500/80" : ""
-      }`}
-      onDragEnter={handleDragEnter}
-      onDragOver={handleDragOver}
-      onDragLeave={handleDragLeave}
-      onDrop={handleDrop}
-    >
-      {canPost && isDragging && (
-        <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-[#0e1621]/80 backdrop-blur-xs">
-          <div className="rounded-2xl border border-dashed border-sky-400/70 bg-[#17212b]/95 px-6 py-4 text-sm font-medium text-sky-200 shadow-2xl">
-            Отпустите файл для отправки в чат
-          </div>
-        </div>
-      )}
+    <div className={`relative flex h-full flex-col border-l border-line bg-canvas transition-colors ${canPost && isDragging ? "ring-2 ring-inset ring-sky-500/80" : ""}`}
+      onDragEnter={(e: DragEvent<HTMLDivElement>) => { if (!canPost) return; e.preventDefault(); e.stopPropagation(); dragDepthRef.current++; if (e.dataTransfer.types.includes("Files")) setIsDragging(true); }}
+      onDragOver={(e: DragEvent<HTMLDivElement>) => { if (canPost) { e.preventDefault(); e.stopPropagation(); } }}
+      onDragLeave={(e: DragEvent<HTMLDivElement>) => { if (!canPost) return; e.preventDefault(); e.stopPropagation(); dragDepthRef.current = Math.max(0, dragDepthRef.current - 1); if (dragDepthRef.current === 0) setIsDragging(false); }}
+      onDrop={(e: DragEvent<HTMLDivElement>) => { if (!canPost) return; e.preventDefault(); e.stopPropagation(); dragDepthRef.current = 0; setIsDragging(false); const f = e.dataTransfer.files ? Array.from(e.dataTransfer.files) : []; if (f.length) { setCaptionSeed(composerRef.current?.getText() ?? ""); setPendingFiles((p) => [...p, ...f].slice(0, 10)); } }}>
+      {canPost && isDragging && <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-canvas/80 backdrop-blur-xs"><div className="rounded-2xl border border-dashed border-sky-400/70 bg-surface/95 px-6 py-4 text-sm font-medium text-sky-200 shadow-2xl">Отпустите файл для отправки в чат</div></div>}
 
-      {/* Clean single-row Chat Header */}
-      {!hideHeader && (
-        <div className="flex h-[54px] shrink-0 items-center justify-between gap-2 border-b border-white/[0.07] bg-[var(--lsm-surface)] px-2.5 sm:px-4">
+      {!hideHeader ? (
+        <div className="flex h-[54px] shrink-0 items-center justify-between gap-2 border-b border-line bg-surface px-2.5 sm:px-4">
           <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-2.5">
-            {onMobileBack && (
-              <button
-                type="button"
-                data-testid="mobile-chat-back-btn"
-                onClick={onMobileBack}
-                aria-label="Назад к списку чатов"
-                className="md:hidden inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-300 hover:bg-white/[0.06] hover:text-white transition"
-              >
-                <ArrowLeft className="h-4.5 w-4.5" />
-              </button>
-            )}
+            {onMobileBack && <button type="button" data-testid="mobile-chat-back-btn" onClick={onMobileBack} aria-label="Назад к списку чатов" className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-fg-secondary hover:bg-tint-strong hover:text-fg transition md:hidden"><ArrowLeft className="h-4.5 w-4.5" /></button>}
             {conversationType === "group" || conversationType === "channel" ? (
-              <button
-                type="button"
-                data-testid="chat-header-info-btn"
-                onClick={() => onOpenConversationInfo?.()}
-                title={
-                  conversationType === "channel"
-                    ? "Информация и настройки канала"
-                    : "Информация и настройки группы"
-                }
-                className="flex min-w-0 flex-1 items-center gap-2 sm:gap-2.5 rounded-lg px-1 py-0.5 -mx-1 text-left hover:bg-white/[0.04] transition"
-              >
+              <button type="button" data-testid="chat-header-info-btn" onClick={() => onOpenConversationInfo?.()} title={conversationType === "channel" ? "Информация и настройки канала" : "Информация и настройки группы"} className="-mx-1 flex min-w-0 flex-1 items-center gap-2 rounded-lg px-1 py-0.5 text-left hover:bg-tint transition sm:gap-2.5">
                 <div className="relative shrink-0">
-                  {conversationAvatarUrl ? (
-                    <img
-                      src={conversationAvatarUrl}
-                      alt={title}
-                      data-testid="chat-header-conv-avatar"
-                      className="h-8 w-8 rounded-full object-cover ring-1 ring-white/10"
-                    />
-                  ) : (
-                    <div
-                      className={`flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br text-[11px] font-semibold text-white ${getAvatarGradient(title)}`}
-                    >
-                      {conversationType === "channel" ? (
-                        isBroadcast ? (
-                          <Megaphone className="h-4 w-4" />
-                        ) : (
-                          <Hash className="h-4 w-4" />
-                        )
-                      ) : (
-                        <Users className="h-4 w-4" />
-                      )}
-                    </div>
-                  )}
+                  {conversationAvatarUrl ? <img src={conversationAvatarUrl} alt={title} data-testid="chat-header-conv-avatar" className="h-8 w-8 rounded-full object-cover ring-1 ring-line-strong" /> : <div className={`flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br text-[11px] font-semibold text-white ${getAvatarGradient(title)}`}>{conversationType === "channel" ? (isBroadcast ? <Megaphone className="h-4 w-4" /> : <Hash className="h-4 w-4" />) : <Users className="h-4 w-4" />}</div>}
                 </div>
-                <div className="min-w-0 flex-1">
-                  <h3 className="truncate text-sm font-semibold leading-tight text-slate-100">
-                    {title}
-                  </h3>
-                  <p
-                    data-testid="chat-header-subtitle"
-                    className={`mt-0.5 truncate text-[11px] leading-tight ${
-                      typingText ? "font-medium text-[var(--lsm-accent)]" : "text-slate-400"
-                    }`}
-                  >
-                    {headerSubtitleText}
-                  </p>
-                </div>
+                <div className="min-w-0 flex-1"><h3 className="truncate text-sm font-semibold leading-tight text-fg">{title}</h3><p data-testid="chat-header-subtitle" className={`mt-0.5 truncate text-[11px] leading-tight ${typingText ? "font-medium text-accent" : "text-fg-muted"}`}>{headerSubtitleText}</p></div>
               </button>
             ) : (
               <>
                 <div className="relative shrink-0">
-                  {conversationType === "dm" && peerUser ? (
-                    <button
-                      type="button"
-                      data-testid="chat-header-peer-avatar-btn"
-                      onClick={() => onOpenUserProfile?.(peerUser.id)}
-                      title={`Открыть профиль: ${peerUser.displayName}`}
-                      className="rounded-full focus:outline-none focus:ring-2 focus:ring-sky-400/60"
-                    >
-                      <UserAvatar
-                        displayName={peerUser.displayName}
-                        avatarUrl={peerUser.avatarUrl}
-                        size="md"
-                        testId="chat-header-peer-avatar"
-                      />
-                    </button>
-                  ) : (
-                    <div
-                      className={`flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br text-[11px] font-semibold text-white ${getAvatarGradient(title)}`}
-                    >
-                      {getInitials(title)}
-                    </div>
-                  )}
-                  {peerPresence && peerPresence.status !== "offline" && (
-                    <span
-                      data-testid="chat-header-presence-dot"
-                      title={peerPresence.status === "in_call" ? "В звонке" : "В сети"}
-                      className={`absolute -right-0.5 -bottom-0.5 h-2.5 w-2.5 rounded-full border-2 border-[var(--lsm-surface)] ${
-                        peerPresence.status === "in_call"
-                          ? "bg-[var(--lsm-accent)]"
-                          : "bg-emerald-500"
-                      }`}
-                    />
-                  )}
+                  {conversationType === "dm" && peerUser ? <button type="button" data-testid="chat-header-peer-avatar-btn" onClick={() => onOpenUserProfile?.(peerUser.id)} title={`Открыть профиль: ${peerUser.displayName}`} className="rounded-full focus:outline-none focus:ring-2 focus:ring-sky-400/60"><UserAvatar displayName={peerUser.displayName} avatarUrl={peerUser.avatarUrl} size="md" testId="chat-header-peer-avatar" /></button> : <div className={`flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br text-[11px] font-semibold text-white ${getAvatarGradient(title)}`}>{getInitials(title)}</div>}
+                  {peerPresence && peerPresence.status !== "offline" && <span data-testid="chat-header-presence-dot" title={peerPresence.status === "in_call" ? "В звонке" : "В сети"} className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-surface ${peerPresence.status === "in_call" ? "bg-accent" : "bg-emerald-500"}`} />}
                 </div>
                 <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    {conversationType === "dm" && peerUser && onOpenUserProfile ? (
-                      <button
-                        type="button"
-                        data-testid="chat-header-peer-name-btn"
-                        onClick={() => onOpenUserProfile(peerUser.id)}
-                        className="truncate text-sm font-semibold leading-tight text-slate-100 hover:underline text-left"
-                      >
-                        {title}
-                      </button>
-                    ) : (
-                      <h3 className="truncate text-sm font-semibold leading-tight text-slate-100">
-                        {title}
-                      </h3>
-                    )}
-                    {conversationType === "dm" && peerUser?.statusEmoji && (
-                      <StatusEmojiBadge
-                        emoji={peerUser.statusEmoji}
-                        statusText={peerUser.statusText}
-                        className="text-sm"
-                        testId="chat-header-status-emoji"
-                      />
-                    )}
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    {conversationType === "dm" && peerUser && onOpenUserProfile ? <button type="button" data-testid="chat-header-peer-name-btn" onClick={() => onOpenUserProfile(peerUser.id)} className="truncate text-left text-sm font-semibold leading-tight text-fg hover:underline">{title}</button> : <h3 className="truncate text-sm font-semibold leading-tight text-fg">{title}</h3>}
+                    {conversationType === "dm" && peerUser?.statusEmoji && <StatusEmojiBadge emoji={peerUser.statusEmoji} statusText={peerUser.statusText} className="text-sm" testId="chat-header-status-emoji" />}
                   </div>
-                  <p
-                    data-testid="chat-header-subtitle"
-                    className={`mt-0.5 truncate text-[11px] leading-tight ${
-                      typingText
-                        ? "font-medium text-[var(--lsm-accent)]"
-                        : peerPresence?.status === "in_call"
-                          ? "text-[var(--lsm-accent)]"
-                          : peerPresence?.status === "online"
-                            ? "text-emerald-400"
-                            : "text-slate-400"
-                    }`}
-                  >
-                    {typingText
-                      ? typingText
-                      : conversationType === "dm" && peerUser?.statusText
-                        ? `${headerSubtitleText} · ${peerUser.statusText}`
-                        : headerSubtitleText}
+                  <p data-testid="chat-header-subtitle" className={`mt-0.5 truncate text-[11px] leading-tight ${typingText || peerPresence?.status === "in_call" ? "font-medium text-accent" : peerPresence?.status === "online" ? "text-emerald-400" : "text-fg-muted"}`}>
+                    {typingText ? typingText : conversationType === "dm" && peerUser?.statusText ? `${headerSubtitleText} · ${peerUser.statusText}` : headerSubtitleText}
                   </p>
                 </div>
               </>
@@ -2065,1173 +385,279 @@ export function ChatPanel({
           </div>
           <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
             {headerActions}
-            {canModerate && (
-              <button
-                type="button"
-                data-testid="clean-messages-btn"
-                onClick={() => {
-                  setCleanAllConfirm(false);
-                  setCleanModalOpen(true);
-                }}
-                title="Чистка сообщений"
-                aria-label="Чистка сообщений"
-                className={`inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs font-medium transition-colors ${
-                  selectionMode || cleanModalOpen
-                    ? "bg-[var(--lsm-accent-soft)] text-[var(--lsm-accent)]"
-                    : "text-slate-400 hover:bg-white/[0.06] hover:text-slate-100"
-                }`}
-              >
-                <Eraser className="h-4 w-4" />
-                <span className="hidden lg:inline">Чистка</span>
-              </button>
-            )}
-            <button
-              type="button"
-              data-testid="chat-shared-media-btn"
-              onClick={() => setSharedMediaOpen((v) => !v)}
-              title="Медиа, файлы и ссылки"
-              aria-label="Медиа, файлы и ссылки"
-              className={`hidden sm:inline-flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
-                sharedMediaOpen
-                  ? "bg-[var(--lsm-accent-soft)] text-[var(--lsm-accent)]"
-                  : "text-slate-400 hover:bg-white/[0.06] hover:text-slate-100"
-              }`}
-            >
-              <PanelRight className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              data-testid="chat-search-toggle"
-              onClick={handleToggleSearch}
-              title={searchOpen ? "Скрыть поиск" : "Поиск по сообщениям"}
-              className={`inline-flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
-                searchOpen
-                  ? "bg-[var(--lsm-accent-soft)] text-[var(--lsm-accent)]"
-                  : "text-slate-400 hover:bg-white/[0.06] hover:text-slate-100"
-              }`}
-            >
-              <Search className="h-4 w-4" />
-            </button>
+            {canModerate && <button type="button" data-testid="clean-messages-btn" onClick={() => { setCleanAllConfirm(false); setCleanOpen(true); }} title="Чистка сообщений" aria-label="Чистка сообщений" className={`inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs font-medium transition-colors ${selectionMode || cleanOpen ? "bg-accent-soft text-accent" : "text-fg-muted hover:bg-tint-strong hover:text-fg"}`}><Eraser className="h-4 w-4" /><span className="hidden lg:inline">Чистка</span></button>}
+            <button type="button" data-testid="chat-shared-media-btn" onClick={() => setMediaDrawerOpen((v) => !v)} title="Медиа, файлы и ссылки" aria-label="Медиа, файлы и ссылки" className={`hidden h-8 w-8 items-center justify-center rounded-lg transition-colors sm:inline-flex ${mediaDrawerOpen ? "bg-accent-soft text-accent" : "text-fg-muted hover:bg-tint-strong hover:text-fg"}`}><PanelRight className="h-4 w-4" /></button>
+            <button type="button" data-testid="chat-search-toggle" onClick={() => setSearchOpen((p) => { if (p) setSearchQuery(""); return !p; })} title={searchOpen ? "Скрыть поиск" : "Поиск по сообщениям"} className={`inline-flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${searchOpen ? "bg-accent-soft text-accent" : "text-fg-muted hover:bg-tint-strong hover:text-fg"}`}><Search className="h-4 w-4" /></button>
           </div>
         </div>
-      )}
-
-      {hideHeader && canModerate && (
-        <div className="flex shrink-0 items-center justify-end gap-1.5 border-b border-white/[0.06] bg-[var(--lsm-surface)] px-3 py-1.5">
-          <button
-            type="button"
-            data-testid="clean-messages-btn"
-            onClick={() => {
-              setCleanAllConfirm(false);
-              setCleanModalOpen(true);
-            }}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 py-1 text-[11px] font-medium text-slate-300 transition hover:bg-white/[0.08] hover:text-white"
-          >
-            <Eraser className="h-3.5 w-3.5 text-sky-400" />
-            <span>Чистка сообщений</span>
-          </button>
+      ) : canModerate && (
+        <div className="flex shrink-0 items-center justify-end gap-1.5 border-b border-line bg-surface px-3 py-1.5">
+          <button type="button" data-testid="clean-messages-btn" onClick={() => { setCleanAllConfirm(false); setCleanOpen(true); }} className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-tint px-2.5 py-1 text-[11px] font-medium text-fg-secondary transition hover:bg-tint-strong hover:text-fg"><Eraser className="h-3.5 w-3.5 text-sky-400" /><span>Чистка сообщений</span></button>
         </div>
       )}
 
-      {/* Collapsible Search Bar */}
       {searchOpen && (
-        <div className="flex items-center gap-2 border-b border-white/[0.06] bg-[#17212b] px-4 py-2">
+        <div className="flex items-center gap-2 border-b border-line bg-surface px-4 py-2">
           <div className="relative flex-1">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-            <input
-              ref={searchInputRef}
-              type="text"
-              data-testid="chat-search-input"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Поиск по сообщениям..."
-              className="w-full rounded-full border border-white/[0.06] bg-[#242f3d] py-1.5 pl-8.5 pr-8 text-xs text-slate-100 placeholder-slate-400 focus:border-sky-500/60 focus:outline-none"
-            />
-            {searching && (
-              <Loader2 className="absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 animate-spin text-sky-400" />
-            )}
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-fg-muted" />
+            <input ref={searchInputRef} type="text" data-testid="chat-search-input" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} placeholder="Поиск по сообщениям..." className="w-full rounded-full border border-line bg-surface-elevated py-1.5 pl-8.5 pr-8 text-xs text-fg placeholder:text-fg-muted focus:border-accent focus:outline-none" />
+            {searching && <Loader2 className="absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 animate-spin text-sky-400" />}
           </div>
-          <button
-            type="button"
-            onClick={handleClearOrCloseSearch}
-            title={searchQuery ? "Очистить поиск" : "Закрыть поиск"}
-            className="inline-flex items-center justify-center rounded-full p-1.5 text-slate-400 transition-colors hover:bg-white/[0.06] hover:text-slate-100"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <button type="button" onClick={() => { if (searchQuery) { setSearchQuery(""); searchInputRef.current?.focus(); } else setSearchOpen(false); }} title={searchQuery ? "Очистить поиск" : "Закрыть поиск"} className="inline-flex items-center justify-center rounded-full p-1.5 text-fg-muted hover:bg-tint-strong hover:text-fg"><X className="h-4 w-4" /></button>
         </div>
       )}
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        {/* Main chat column */}
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-          {/* Telegram Pinned Bar */}
           {activePinned && (
-            <div
-              data-testid="pinned-bar"
-              className="sticky top-0 z-10 flex w-full items-center gap-2 border-b border-white/[0.06] bg-[#17212b]/95 px-3 py-2 backdrop-blur-xs"
-            >
-              <button
-                type="button"
-                data-testid="pinned-bar-jump"
-                onClick={handlePinnedBarClick}
-                className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-1 py-0.5 text-left transition-colors hover:bg-white/[0.04]"
-              >
+            <div data-testid="pinned-bar" className="sticky top-0 z-10 flex w-full items-center gap-2 border-b border-line bg-surface/95 px-3 py-2 backdrop-blur-xs">
+              <button type="button" data-testid="pinned-bar-jump" onClick={() => { void jumpToMessage(activePinned.id); if (pinnedMessages.length > 1) setActivePinnedIdx((p) => (p + 1) % pinnedMessages.length); }} className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-1 py-0.5 text-left hover:bg-tint transition">
                 <div className="flex h-7 w-1 shrink-0 flex-col gap-0.5">
                   {Array.from({ length: Math.min(pinnedMessages.length, 6) }).map((_, segIdx) => {
-                    const normalizedActive =
-                      pinnedMessages.length <= 6
-                        ? activePinnedIndex % pinnedMessages.length
-                        : Math.floor(
-                            ((activePinnedIndex % pinnedMessages.length) /
-                              pinnedMessages.length) *
-                              6,
-                          );
-                    const isActiveSeg = segIdx === normalizedActive;
-                    const isPersonalOnly =
-                      Boolean(activePinned.personalPinnedAt) && !activePinned.pinnedAt;
-                    return (
-                      <span
-                        key={segIdx}
-                        className={`w-full flex-1 rounded-full transition-colors ${
-                          isActiveSeg
-                            ? isPersonalOnly
-                              ? "bg-amber-400"
-                              : "bg-sky-400"
-                            : "bg-white/20"
-                        }`}
-                      />
-                    );
+                    const normIdx = pinnedMessages.length <= 6 ? activePinnedIdx % pinnedMessages.length : Math.floor(((activePinnedIdx % pinnedMessages.length) / pinnedMessages.length) * 6);
+                    return <span key={segIdx} className={`w-full flex-1 rounded-full ${segIdx === normIdx ? (Boolean(activePinned.personalPinnedAt) && !activePinned.pinnedAt ? "bg-amber-400" : "bg-sky-400") : "bg-tint-strong"}`} />;
                   })}
                 </div>
-
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5 text-[11px] font-medium leading-tight text-sky-400">
-                    <span>
-                      Закреплённое сообщение
-                      {pinnedMessages.length > 1
-                        ? ` #${(activePinnedIndex % pinnedMessages.length) + 1} из ${pinnedMessages.length}`
-                        : ""}
-                    </span>
-                    {activePinned.pinnedAt && activePinned.personalPinnedAt ? (
-                      <span className="rounded-full bg-sky-500/20 px-1.5 py-0.25 text-[10px] font-medium text-sky-300">
-                        Для всех · Для меня
-                      </span>
-                    ) : activePinned.pinnedAt ? (
-                      <span className="rounded-full bg-sky-500/20 px-1.5 py-0.25 text-[10px] font-medium text-sky-300">
-                        Для всех
-                      </span>
-                    ) : (
-                      <span className="rounded-full bg-amber-500/20 px-1.5 py-0.25 text-[10px] font-medium text-amber-300">
-                        Для меня
-                      </span>
-                    )}
+                    <span>Закреплённое сообщение{pinnedMessages.length > 1 ? ` #${(activePinnedIdx % pinnedMessages.length) + 1} из ${pinnedMessages.length}` : ""}</span>
+                    <span className={`rounded-full px-1.5 py-0.25 text-[10px] font-medium ${activePinned.pinnedAt ? "bg-sky-500/20 text-sky-300" : "bg-amber-500/20 text-amber-300"}`}>{activePinned.pinnedAt && activePinned.personalPinnedAt ? "Для всех · Для меня" : activePinned.pinnedAt ? "Для всех" : "Для меня"}</span>
                   </div>
-                  <div className="mt-0.5 truncate text-xs text-slate-300">
-                    <span className="font-medium text-slate-200">{activePinned.senderName}: </span>
-                    <span>{formatMessagePreview(activePinned.type, activePinned.content)}</span>
-                  </div>
+                  <div className="mt-0.5 truncate text-xs text-fg-secondary"><span className="font-medium text-fg">{activePinned.senderName}: </span><span>{formatMessagePreview(activePinned.type, activePinned.content)}</span></div>
                 </div>
               </button>
-
-              <button
-                type="button"
-                data-testid="pinned-list-btn"
-                onClick={() => setPinnedListOpen(true)}
-                title="Все закреплённые сообщения"
-                className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-white/10 bg-white/[0.04] px-2 py-1 text-[11px] font-medium text-slate-300 transition-colors hover:bg-white/[0.1] hover:text-white"
-              >
-                <List className="h-3.5 w-3.5 text-sky-400" />
-                <span>{pinnedMessages.length}</span>
-              </button>
+              <button type="button" data-testid="pinned-list-btn" onClick={() => setPinnedListOpen(true)} title="Все закреплённые сообщения" className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-line bg-tint px-2 py-1 text-[11px] font-medium text-fg-secondary hover:bg-tint-strong hover:text-fg"><List className="h-3.5 w-3.5 text-sky-400" /><span>{pinnedMessages.length}</span></button>
             </div>
           )}
 
-          {/* Message Feed Canvas */}
           <div className="relative flex min-h-0 flex-1 flex-col">
-            <div
-              ref={listRef}
-              data-testid="chat-message-list"
-              onScroll={handleListScroll}
-              className="tg-chat-bg lsm-scroll flex-1 overflow-y-auto px-3 py-4 sm:px-6"
-            >
-              {hasMoreOlder && !searchQuery.trim() && (
-                <div className="mb-3 flex justify-center">
-                  <button
-                    type="button"
-                    data-testid="load-older-messages-btn"
-                    disabled={loadingOlder}
-                    onClick={() => void handleLoadOlderMessages()}
-                    className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-[#17212b]/90 px-3.5 py-1 text-xs font-medium text-sky-300 shadow-sm transition-colors hover:bg-[#1e2d3b] disabled:opacity-50"
-                  >
-                    {loadingOlder ? (
-                      <>
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        <span>Загрузка...</span>
-                      </>
-                    ) : (
-                      <span>Загрузить более ранние сообщения</span>
-                    )}
-                  </button>
-                </div>
-              )}
-
-              {error && (
-                <div className="mb-3 flex items-center justify-between gap-2 rounded-xl border border-red-500/30 bg-red-950/75 px-3 py-2 text-xs text-red-200 shadow-sm">
-                  <span>{error}</span>
-                  <button
-                    type="button"
-                    onClick={() => setError(null)}
-                    className="shrink-0 text-red-300 hover:text-red-100"
-                    aria-label="Скрыть ошибку"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              )}
-
-              {loadedConversationId !== conversationId && !error ? (
-                <ChatMessagesSkeleton />
-              ) : messages.length === 0 && conversationUploadJobs.length === 0 && !error ? (
-                <div className="flex h-full items-center justify-center py-10">
-                  <EmptyState
-                    compact
-                    tone={searchQuery.trim() ? "slate" : "sky"}
-                    icon={
-                      searchQuery.trim() ? (
-                        <Search className="h-5 w-5" />
-                      ) : (
-                        <MessageCircle className="h-5 w-5" />
-                      )
-                    }
-                    title={
-                      searchQuery.trim()
-                        ? "Совпадений не найдено"
-                        : "Сообщений пока нет"
-                    }
-                    description={
-                      searchQuery.trim()
-                        ? "Попробуйте изменить или сбросить поисковый запрос."
-                        : canPost
-                          ? "Напишите первое сообщение в этом чате."
-                          : "История сообщений пока пуста."
-                    }
-                    primaryAction={
-                      searchQuery.trim()
-                        ? {
-                            label: "Сбросить поиск",
-                            onClick: () => setSearchQuery(""),
-                          }
-                        : undefined
-                    }
-                  />
-                </div>
-              ) : null}
-
-              {messages.map((msg, index) => {
-                const prevMsg = index > 0 ? messages[index - 1] : undefined;
-                const nextMsg = index < messages.length - 1 ? messages[index + 1] : undefined;
-                const showDateSeparator =
-                  !prevMsg || !isSameCalendarDay(prevMsg.createdAt, msg.createdAt);
-                const isSamePrev = isSameMessageGroup(prevMsg, msg);
-                const isSameNext = isSameMessageGroup(msg, nextMsg);
-                const isReadByPeer =
-                  Number.isFinite(peerReadMs) && Date.parse(msg.createdAt) <= peerReadMs;
-
-                const liveSender = msg.senderId ? usersById?.[msg.senderId] : undefined;
-
-                return (
-                  <MessageRow
-                    key={msg.id}
-                    msg={msg}
-                    token={token}
-                    currentUserId={currentUserId}
-                    currentUserName={currentUserName}
-                    senderAvatarUrl={liveSender ? liveSender.avatarUrl : msg.senderAvatarUrl}
-                    senderStatusEmoji={liveSender ? liveSender.statusEmoji : msg.senderStatusEmoji}
-                    senderStatusText={liveSender ? liveSender.statusText : msg.senderStatusText}
-                    isEmployee={isEmployee}
-                    canPost={canPost}
-                    canModerate={canModerate}
-                    conversationType={conversationType}
-                    commentsEnabled={commentsEnabled}
-                    selectionMode={selectionMode}
-                    isSelected={selectedMessageSet.has(msg.id)}
-                    onToggleSelect={handleToggleSelectMessage}
-                    onOpenDiscussion={(targetPost) => {
-                      setSharedMediaOpen(false);
-                      setActiveDiscussionPost(targetPost);
-                    }}
-                    isSamePrev={isSamePrev}
-                    isSameNext={isSameNext}
-                    showDateSeparator={showDateSeparator}
-                    isHighlighted={highlightedId === msg.id}
-                    isReactionPickerOpen={openPickerMessageId === msg.id}
-                    isReadByPeer={isReadByPeer}
-                    animateEntrance={animatedMessageIdsRef.current.has(msg.id)}
-                    onReply={handleStartReply}
-                    onToggleReactionPicker={handleToggleReactionPicker}
-                    onToggleReaction={(id, emoji) => void handleToggleReaction(id, emoji)}
-                    onOpenPinDialog={setPinDialogMessage}
-                    onEdit={handleStartEdit}
-                    onDelete={handleRequestDelete}
-                    onForward={handleStartForward}
-                    onJumpToMessage={(id) => void jumpToMessage(id)}
-                    onOpenLightbox={setLightboxAtt}
-                    onVotePoll={handleVotePoll}
-                    onMediaLoad={handleMediaLoadScroll}
-                    onOpenUserProfile={onOpenUserProfile}
-                  />
-                );
-              })}
-
-              {!searchQuery.trim() &&
-                conversationUploadJobs.map((job) => (
-                  <UploadingMessageRow
-                    key={job.id}
-                    job={job}
-                    onCancelFile={(jobId, fileId) => chatUploadQueue.cancelFile(jobId, fileId)}
-                    onCancelJob={(jobId) => chatUploadQueue.cancelJob(jobId)}
-                    onRetryJob={(jobId) => chatUploadQueue.retryJob(jobId)}
-                  />
-                ))}
-
+            <div ref={listRef} data-testid="chat-message-list" onScroll={() => {
+              const el = listRef.current; if (!el) return;
+              const distBottom = el.scrollHeight - el.scrollTop - el.clientHeight, nearBottom = distBottom <= 140 && !hasMoreNewerRef.current;
+              isNearBottomRef.current = nearBottom; setShowScrollDown(distBottom > 240 || hasMoreNewerRef.current);
+              if (nearBottom) setUnreadBelow(0);
+              if (el.scrollTop < 120) void handleLoadOlder();
+              if (distBottom < 120) void handleLoadNewer();
+            }} className="tg-chat-bg lsm-scroll flex-1 overflow-y-auto px-3 py-4 sm:px-6">
+              <MessageFeedList
+                messages={messages} uploadJobs={searchQuery.trim() ? [] : conversationUploadJobs} token={token}
+                currentUserId={currentUserId} currentUserName={currentUserName} usersById={usersById}
+                isEmployee={isEmployee} canPost={canPost} canModerate={canModerate} conversationType={conversationType} commentsEnabled={commentsEnabled}
+                selectionMode={selectionMode} selectedMessageSet={selectedSet}
+                onToggleSelect={(id) => setSelectedIds((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]))}
+                onOpenDiscussion={(post) => { setMediaDrawerOpen(false); setDiscussionPost(post); }}
+                highlightedId={highlightedId} openPickerMessageId={openPickerId} peerReadMs={effectivePeerReadAt ? Date.parse(effectivePeerReadAt) : Number.NaN}
+                animatedIds={animatedIdsRef.current} hasMoreOlder={hasMoreOlder && !searchQuery.trim()} loadingOlder={loadingOlder}
+                loadOlderLabel="Загрузить более ранние сообщения" loadOlderTestId="load-older-messages-btn" onLoadOlder={() => void handleLoadOlder()}
+                error={error} onClearError={() => setError(null)}
+                onReply={(m) => { if (canPost) { setEditingMsg(null); setReplyTo({ id: m.id, senderName: m.senderName, content: m.content, type: m.type }); composerRef.current?.focus(); } }}
+                onToggleReactionPicker={(id) => setOpenPickerId((p) => (p === id ? null : id))}
+                onToggleReaction={async (id, emoji) => {
+                  if (!isEmployee) return; setOpenPickerId(null); setError(null);
+                  try { const res = await toggleReaction({ id } as ChatMessageDTO, emoji); patchAllLists((m) => (m.id === res.messageId ? { ...m, reactions: res.reactions } : m)); }
+                  catch (err) { setError(err instanceof Error ? err.message : "Не удалось обновить реакцию"); }
+                }}
+                onOpenPinDialog={setPinDialogMsg}
+                onEdit={(m) => { if (canPost && m.type === "text" && !m.deletedAt) { setReplyTo(null); setEditingMsg(m); composerRef.current?.focus(); } }}
+                onDelete={setDeleteTarget} onForward={(m) => setForwardTargets([m])} onJumpToMessage={(id) => void jumpToMessage(id)} onOpenLightbox={setLightboxAtt}
+                onVotePoll={async (pollId, optionIds, mode) => {
+                  if (!isEmployee) return;
+                  try { const res = await api.votePoll(token, pollId, { optionIds, mode }); if (res.poll) patchAllLists((m) => (m.poll?.id === pollId ? { ...m, poll: res.poll! } : m)); }
+                  catch (err) { setError(err instanceof Error ? err.message : "Не удалось проголосовать"); }
+                }}
+                onMediaLoad={() => { if (!activeQueryRef.current && !hasMoreNewerRef.current && isNearBottomRef.current) scrollToBottom("auto"); }}
+                onOpenUserProfile={onOpenUserProfile}
+                emptyOrLoading={!isLoaded && !error ? <ChatMessagesSkeleton /> : messages.length === 0 && conversationUploadJobs.length === 0 && !error ? (
+                  <div className="flex h-full items-center justify-center py-10">
+                    <EmptyState compact tone={searchQuery.trim() ? "slate" : "sky"} icon={searchQuery.trim() ? <Search className="h-5 w-5" /> : <MessageCircle className="h-5 w-5" />}
+                      title={searchQuery.trim() ? "Совпадений не найдено" : "Сообщений пока нет"}
+                      description={searchQuery.trim() ? "Попробуйте изменить или сбросить поисковый запрос." : canPost ? "Напишите первое сообщение в этом чате." : "История сообщений пока пуста."}
+                      primaryAction={searchQuery.trim() ? { label: "Сбросить поиск", onClick: () => setSearchQuery("") } : undefined} />
+                  </div>
+                ) : null}
+              />
               {hasMoreNewer && !searchQuery.trim() && (
                 <div className="mt-3 flex justify-center">
-                  <button
-                    type="button"
-                    disabled={loadingNewer}
-                    onClick={() => void handleLoadNewerMessages()}
-                    className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-[#17212b]/90 px-3.5 py-1 text-xs font-medium text-sky-300 shadow-sm transition-colors hover:bg-[#1e2d3b] disabled:opacity-50"
-                  >
-                    {loadingNewer ? (
-                      <>
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        <span>Загрузка...</span>
-                      </>
-                    ) : (
-                      <span>Загрузить более новые сообщения</span>
-                    )}
+                  <button type="button" disabled={loadingNewer} onClick={() => void handleLoadNewer()} className="inline-flex items-center gap-1.5 rounded-full border border-line bg-surface/90 px-3.5 py-1 text-xs font-medium text-sky-300 shadow-sm hover:bg-surface-elevated disabled:opacity-50">
+                    {loadingNewer ? <><Loader2 className="h-3.5 w-3.5 animate-spin" /><span>Загрузка...</span></> : <span>Загрузить более новые сообщения</span>}
                   </button>
                 </div>
               )}
-
-              <div ref={endRef} />
             </div>
-
-            {showScrollDownBtn && (
-              <button
-                type="button"
-                data-testid="chat-scroll-to-bottom-btn"
-                onClick={() => {
-                  setUnreadBelowCount(0);
-                  if (hasMoreNewerRef.current) {
-                    void reloadLatestMessages();
-                  } else {
-                    scrollToBottom("smooth");
-                  }
-                }}
-                title="Прокрутить вниз"
-                aria-label="Прокрутить вниз"
-                className="absolute bottom-4 right-4 z-10 inline-flex h-10 w-10 items-center justify-center rounded-full border border-white/10 bg-[#17212b]/95 text-slate-200 shadow-lg backdrop-blur-sm transition-all hover:bg-[#223243] hover:text-white"
-              >
-                {unreadBelowCount > 0 && (
-                  <span className="absolute -top-2 -right-1 inline-flex min-w-[20px] items-center justify-center rounded-full bg-[#3390ec] px-1.5 py-0.5 text-[10px] font-bold leading-none text-white shadow">
-                    {unreadBelowCount > 99 ? "99+" : unreadBelowCount}
-                  </span>
-                )}
+            {showScrollDown && (
+              <button type="button" data-testid="chat-scroll-to-bottom-btn" onClick={() => { setUnreadBelow(0); if (hasMoreNewerRef.current) void reloadLatest(); else scrollToBottom("smooth"); }} title="Прокрутить вниз" aria-label="Прокрутить вниз" className="absolute bottom-4 right-4 z-10 inline-flex h-10 w-10 items-center justify-center rounded-full border border-line bg-surface/95 text-fg shadow-lg backdrop-blur-sm hover:bg-surface-elevated transition-all">
+                {unreadBelow > 0 && <span className="absolute -right-1 -top-2 inline-flex min-w-[20px] items-center justify-center rounded-full bg-accent px-1.5 py-0.5 text-[10px] font-bold leading-none text-white shadow">{unreadBelow > 99 ? "99+" : unreadBelow}</span>}
                 <ChevronDown className="h-5 w-5" />
               </button>
             )}
           </div>
 
-          <UploadQueueBar
-            allJobs={allUploadJobs}
-            currentConversationId={conversationId}
-            onCancelAll={() => chatUploadQueue.cancelAll()}
-          />
-
+          <UploadQueueBar allJobs={allUploads} currentConversationId={conversationId} onCancelAll={() => chatUploadQueue.cancelAll()} />
           {selectionMode && canModerate && (
-            <div
-              data-testid="selection-clean-bar"
-              className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.08] bg-[var(--lsm-surface-elevated)] px-4 py-2.5 text-xs"
-            >
-              <span className="font-medium text-slate-200">
-                Выбрано сообщений: <strong className="text-[var(--lsm-accent)]">{selectedMessageIds.length}</strong>
-              </span>
+            <div data-testid="selection-clean-bar" className="flex flex-wrap items-center justify-between gap-2 border-t border-line bg-surface-elevated px-4 py-2.5 text-xs">
+              <span className="font-medium text-fg">Выбрано сообщений: <strong className="text-accent">{selectedIds.length}</strong></span>
               <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  data-testid="clean-selected-cancel-btn"
-                  disabled={cleaningMessages}
-                  onClick={() => {
-                    setSelectionMode(false);
-                    setSelectedMessageIds([]);
-                  }}
-                  className="rounded-lg border border-white/10 px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-white/[0.06] disabled:opacity-50"
-                >
-                  Отмена
-                </button>
-                <button
-                  type="button"
-                  data-testid="clean-selected-submit-btn"
-                  disabled={cleaningMessages || selectedMessageIds.length === 0}
-                  onClick={() =>
-                    void handleCleanMessages({
-                      mode: "selected",
-                      messageIds: selectedMessageIds,
-                    })
-                  }
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-red-500 disabled:opacity-40"
-                >
-                  {cleaningMessages && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                  Удалить выбранные ({selectedMessageIds.length})
-                </button>
+                <Button variant="secondary" size="sm" data-testid="clean-selected-cancel-btn" disabled={cleaning} onClick={() => { setSelectionMode(false); setSelectedIds([]); }}>Отмена</Button>
+                <Button variant="danger" size="sm" data-testid="clean-selected-submit-btn" loading={cleaning} disabled={selectedIds.length === 0} onClick={() => void handleCleanMessages({ mode: "selected", messageIds: selectedIds })}>Удалить выбранные ({selectedIds.length})</Button>
               </div>
             </div>
           )}
 
           <MessageComposer
-            ref={composerRef}
-            conversationId={conversationId}
-            token={token}
-            isEmployee={isEmployee}
-            canPost={canPost}
-            readOnlyReason={readOnlyReason}
-            members={members}
-            replyTo={replyTo}
-            editingMessage={activeEditingMessage}
-            sending={sending}
-            uploading={uploading}
-            uploadProgress={uploadProgress}
-            scheduling={scheduling}
-            scheduledCount={scheduledMessages.length}
-            onCancelReply={() => setReplyTo(null)}
-            onCancelEdit={() => setEditingMessage(null)}
-            onSendMessage={handleSendMessage}
-            onSaveEdit={handleSaveEdit}
-            onSelectMediaItem={handleSelectMediaItem}
-            onSendVoice={handleSendVoice}
-            onQueueFiles={handleQueueFiles}
-            onOpenScheduleModal={(currentText) => setScheduleModalPreview(currentText)}
-            onOpenScheduledDrawer={() => setScheduledDrawerOpen(true)}
-            onOpenPollModal={() => setPollModalOpen(true)}
-            onRequestEditLastOwn={handleRequestEditLastOwn}
-            onComposerError={setError}
-            loadMediaLibrary={loadMediaLibrary}
-            onUploadMediaLibraryItem={isEmployee ? handleUploadMediaLibraryItem : undefined}
+            ref={composerRef} conversationId={conversationId} token={token} isEmployee={isEmployee} canPost={canPost} readOnlyReason={readOnlyReason} members={members}
+            replyTo={replyTo} editingMessage={activeEditingMsg} sending={sending} uploading={uploading} uploadProgress={uploadProgress} scheduling={scheduling}
+            scheduledCount={scheduledMsgs.length} onCancelReply={() => setReplyTo(null)} onCancelEdit={() => setEditingMsg(null)}
+            onSendMessage={handleSendMessage} onSaveEdit={handleSaveEdit} onSelectMediaItem={handleSelectMedia} onSendVoice={handleSendVoice}
+            onQueueFiles={(f, txt) => { if (canPost && f.length) { setCaptionSeed(txt); setPendingFiles((p) => [...p, ...f].slice(0, 10)); } }}
+            onOpenScheduleModal={(txt) => setSchedulePreview(txt)} onOpenScheduledDrawer={() => setScheduledOpen(true)} onOpenPollModal={() => setPollOpen(true)}
+            onRequestEditLastOwn={() => {
+              if (!canPost || !currentUserId) return;
+              for (let i = messagesRef.current.length - 1; i >= 0; i--) { const m = messagesRef.current[i]!; if (!m.deletedAt && m.type === "text" && m.senderId === currentUserId) { setReplyTo(null); setEditingMsg(m); return; } }
+            }}
+            onComposerError={setError} loadMediaLibrary={loadMediaLibrary} onUploadMediaLibraryItem={isEmployee ? uploadMediaItem : undefined}
           />
         </div>
 
-        {/* Shared Media / Files / Links Drawer */}
-        <SharedMediaDrawer
-          open={sharedMediaOpen}
-          onClose={() => setSharedMediaOpen(false)}
-          conversationId={conversationId}
-          token={token}
-          onOpenLightbox={setLightboxAtt}
-          onJumpToMessage={(id) => void jumpToMessage(id)}
-        />
-
-        {/* Channel Post Discussion Drawer */}
-        <PostDiscussionDrawer
-          open={Boolean(activeDiscussionPost)}
-          post={activeDiscussionPost}
-          conversationId={conversationId}
-          token={token}
-          commentsEnabled={commentsEnabled}
-          isEmployee={isEmployee}
-          canComment={resolvedCanComment}
-          commentReadOnlyReason={commentReadOnlyReason ?? readOnlyReason}
-          canModerate={canModerate}
-          currentUserId={currentUserId}
-          currentUserName={currentUserName}
-          members={members}
-          usersById={usersById}
-          onClose={() => setActiveDiscussionPost(null)}
-          onOpenUserProfile={onOpenUserProfile}
-          onOpenLightbox={setLightboxAtt}
-          onForwardMessage={handleStartForward}
-        />
+        <SharedMediaDrawer open={mediaDrawerOpen} onClose={() => setMediaDrawerOpen(false)} conversationId={conversationId} token={token} onOpenLightbox={setLightboxAtt} onJumpToMessage={(id) => void jumpToMessage(id)} />
+        <PostDiscussionDrawer open={Boolean(discussionPost)} post={discussionPost} conversationId={conversationId} token={token} commentsEnabled={commentsEnabled}
+          isEmployee={isEmployee} canComment={resolvedCanComment} commentReadOnlyReason={commentReadOnlyReason ?? readOnlyReason} canModerate={canModerate}
+          currentUserId={currentUserId} currentUserName={currentUserName} members={members} usersById={usersById}
+          onClose={() => setDiscussionPost(null)} onOpenUserProfile={onOpenUserProfile} onOpenLightbox={setLightboxAtt} onForwardMessage={(m) => setForwardTargets([m])} />
       </div>
 
-      {/* Clean Messages Modal */}
-      {cleanModalOpen && canModerate && (
-        <div
-          data-testid="clean-messages-modal"
-          onClick={() => {
-            if (!cleaningMessages) {
-              setCleanModalOpen(false);
-              setCleanAllConfirm(false);
-            }
-          }}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
-        >
-          <div
-            ref={cleanModalRef}
-            role="dialog"
-            aria-modal="true"
-            aria-label="Чистка сообщений"
-            onClick={(e) => e.stopPropagation()}
-            className="animate-lsm-pop w-full max-w-md overflow-hidden rounded-2xl border border-white/10 bg-[#17212b] text-slate-100 shadow-2xl"
-          >
-            <div className="flex items-center justify-between border-b border-white/[0.07] px-4 py-3">
-              <div className="flex items-center gap-2 text-sm font-semibold">
-                <Eraser className="h-4 w-4 text-sky-400" />
-                <span>Чистка сообщений</span>
-              </div>
-              <button
-                type="button"
-                disabled={cleaningMessages}
-                onClick={() => {
-                  setCleanModalOpen(false);
-                  setCleanAllConfirm(false);
-                }}
-                aria-label="Закрыть"
-                className="rounded-full p-1 text-slate-400 transition-colors hover:bg-white/[0.06] hover:text-white disabled:opacity-40"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="space-y-4 p-4 text-xs">
-              {/* 1. Manual selection */}
-              <div className="rounded-xl border border-white/[0.07] bg-[#0e1621]/80 p-3">
-                <div className="font-semibold text-slate-100">Выбрать сообщения вручную</div>
-                <p className="mt-0.5 text-[11px] text-slate-400">
-                  Включает чекбоксы в ленте сообщений для точечного удаления.
-                </p>
-                <button
-                  type="button"
-                  data-testid="clean-mode-select-btn"
-                  disabled={cleaningMessages}
-                  onClick={() => {
-                    setCleanModalOpen(false);
-                    setSelectionMode(true);
-                  }}
-                  className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-sky-500/35 bg-sky-500/15 px-3 py-1.5 font-medium text-sky-200 transition hover:bg-sky-500/25 disabled:opacity-50"
-                >
-                  Выбрать в чате
-                </button>
-              </div>
-
-              {/* 2. Last N messages */}
-              <div className="rounded-xl border border-white/[0.07] bg-[#0e1621]/80 p-3 space-y-2">
-                <div className="font-semibold text-slate-100">Удалить последние N сообщений</div>
-                <div className="flex flex-wrap gap-1.5">
-                  {[10, 25, 50].map((preset) => (
-                    <button
-                      key={preset}
-                      type="button"
-                      data-testid={`clean-last-${preset}-btn`}
-                      disabled={cleaningMessages}
-                      onClick={() => setCleanLastCountInput(String(preset))}
-                      className={`rounded-lg border px-2.5 py-1 font-medium transition ${
-                        cleanLastCountInput === String(preset)
-                          ? "border-sky-400/60 bg-sky-500/20 text-sky-200"
-                          : "border-white/10 bg-white/[0.04] text-slate-300 hover:bg-white/[0.08]"
-                      }`}
-                    >
-                      {preset}
-                    </button>
-                  ))}
-                </div>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="number"
-                    min={1}
-                    max={200}
-                    data-testid="clean-last-custom-input"
-                    value={cleanLastCountInput}
-                    onChange={(e) => setCleanLastCountInput(e.target.value)}
-                    className="w-24 rounded-lg border border-white/10 bg-[#17212b] px-2.5 py-1.5 text-xs text-slate-100 focus:border-sky-500/60 focus:outline-none"
-                  />
-                  <button
-                    type="button"
-                    data-testid="clean-last-n-submit-btn"
-                    disabled={
-                      cleaningMessages ||
-                      !Number.isFinite(Number(cleanLastCountInput)) ||
-                      Number(cleanLastCountInput) < 1 ||
-                      Number(cleanLastCountInput) > 200
-                    }
-                    onClick={() =>
-                      void handleCleanMessages({
-                        mode: "last_n",
-                        count: Math.max(1, Math.min(200, Math.round(Number(cleanLastCountInput)))),
-                      })
-                    }
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 font-semibold text-white transition hover:bg-amber-500 disabled:opacity-40"
-                  >
-                    {cleaningMessages && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                    Удалить последние
-                  </button>
-                </div>
-              </div>
-
-              {/* 3. By member */}
-              {cleanableAuthors.length > 0 && (
-                <div className="rounded-xl border border-white/[0.07] bg-[#0e1621]/80 p-3 space-y-2">
-                  <div className="font-semibold text-slate-100">Все сообщения участника</div>
-                  <div className="flex items-center gap-2">
-                    <select
-                      data-testid="clean-by-user-select"
-                      value={cleanTargetUserId}
-                      onChange={(e) => setCleanTargetUserId(e.target.value)}
-                      className="min-w-0 flex-1 rounded-lg border border-white/10 bg-[#17212b] px-2.5 py-1.5 text-xs text-slate-100 focus:border-sky-500/60 focus:outline-none"
-                    >
-                      {cleanableAuthors.map((a) => (
-                        <option key={a.userId} value={a.userId}>
-                          {a.displayName}
-                        </option>
-                      ))}
-                    </select>
-                    <button
-                      type="button"
-                      data-testid="clean-by-user-submit-btn"
-                      disabled={cleaningMessages || !cleanTargetUserId}
-                      onClick={() =>
-                        void handleCleanMessages({
-                          mode: "by_user",
-                          targetUserId: cleanTargetUserId,
-                        })
-                      }
-                      className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 font-semibold text-white transition hover:bg-amber-500 disabled:opacity-40"
-                    >
-                      Удалить
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {/* 4. Clear entire chat */}
-              <div className="rounded-xl border border-red-500/25 bg-red-950/20 p-3">
-                <div className="font-semibold text-red-200">Очистить весь чат</div>
-                <p className="mt-0.5 text-[11px] text-slate-400">
-                  Удалит всю историю переписки для всех участников этого чата.
-                </p>
-                {cleanAllConfirm ? (
-                  <div className="mt-2 flex items-center gap-2">
-                    <button
-                      type="button"
-                      data-testid="clean-all-confirm-btn"
-                      disabled={cleaningMessages}
-                      onClick={() => void handleCleanMessages({ mode: "all" })}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3 py-1.5 font-semibold text-white transition hover:bg-red-500 disabled:opacity-50"
-                    >
-                      {cleaningMessages && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                      Подтвердить полную очистку
-                    </button>
-                    <button
-                      type="button"
-                      disabled={cleaningMessages}
-                      onClick={() => setCleanAllConfirm(false)}
-                      className="rounded-lg px-2.5 py-1.5 text-slate-300 hover:bg-white/[0.06]"
-                    >
-                      Отмена
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    data-testid="clean-all-start-btn"
-                    disabled={cleaningMessages}
-                    onClick={() => setCleanAllConfirm(true)}
-                    className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-red-500/35 bg-red-500/15 px-3 py-1.5 font-semibold text-red-200 transition hover:bg-red-500/25 disabled:opacity-50"
-                  >
-                    Очистить весь чат
-                  </button>
-                )}
-              </div>
-            </div>
+      <Modal open={cleanOpen && canModerate} onClose={() => { if (!cleaning) { setCleanOpen(false); setCleanAllConfirm(false); } }} disabled={cleaning} title="Чистка сообщений" icon={<Eraser className="h-4 w-4" />} testId="clean-messages-modal" bodyClassName="space-y-4 p-4 text-xs overflow-y-auto lsm-scroll">
+        <div className="rounded-xl border border-line bg-canvas/80 p-3">
+          <div className="font-semibold text-fg">Выбрать сообщения вручную</div>
+          <p className="mt-0.5 text-[11px] text-fg-muted">Включает чекбоксы в ленте сообщений для точечного удаления.</p>
+          <button type="button" data-testid="clean-mode-select-btn" disabled={cleaning} onClick={() => { setCleanOpen(false); setSelectionMode(true); }} className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-sky-500/35 bg-sky-500/15 px-3 py-1.5 font-medium text-sky-200 hover:bg-sky-500/25 disabled:opacity-50">Выбрать в чате</button>
+        </div>
+        <div className="space-y-2 rounded-xl border border-line bg-canvas/80 p-3">
+          <div className="font-semibold text-fg">Удалить последние N сообщений</div>
+          <div className="flex flex-wrap gap-1.5">{[10, 25, 50].map((n) => <button key={n} type="button" data-testid={`clean-last-${n}-btn`} disabled={cleaning} onClick={() => setCleanCountInput(String(n))} className={`rounded-lg border px-2.5 py-1 font-medium ${cleanCountInput === String(n) ? "border-sky-400/60 bg-sky-500/20 text-sky-200" : "border-line bg-tint text-fg-secondary hover:bg-tint-strong"}`}>{n}</button>)}</div>
+          <div className="flex items-center gap-2">
+            <input type="number" min={1} max={200} data-testid="clean-last-custom-input" value={cleanCountInput} onChange={(e) => setCleanCountInput(e.target.value)} className="w-24 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs text-fg focus:border-accent focus:outline-none" />
+            <Button variant="primary" size="xs" data-testid="clean-last-n-submit-btn" loading={cleaning} disabled={!Number.isFinite(Number(cleanCountInput)) || Number(cleanCountInput) < 1 || Number(cleanCountInput) > 200} onClick={() => void handleCleanMessages({ mode: "last_n", count: Math.max(1, Math.min(200, Math.round(Number(cleanCountInput)))) })} className="bg-amber-600 hover:bg-amber-500">Удалить последние</Button>
           </div>
         </div>
-      )}
+        {cleanableAuthors.length > 0 && (
+          <div className="space-y-2 rounded-xl border border-line bg-canvas/80 p-3">
+            <div className="font-semibold text-fg">Все сообщения участника</div>
+            <div className="flex items-center gap-2">
+              <select data-testid="clean-by-user-select" value={cleanUserId} onChange={(e) => setCleanUserId(e.target.value)} className="min-w-0 flex-1 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs text-fg">{cleanableAuthors.map((a) => <option key={a.userId} value={a.userId}>{a.displayName}</option>)}</select>
+              <Button variant="primary" size="xs" data-testid="clean-by-user-submit-btn" disabled={cleaning || !cleanUserId} onClick={() => void handleCleanMessages({ mode: "by_user", targetUserId: cleanUserId })} className="bg-amber-600 hover:bg-amber-500 shrink-0">Удалить</Button>
+            </div>
+          </div>
+        )}
+        <div className="rounded-xl border border-red-500/25 bg-red-950/20 p-3">
+          <div className="font-semibold text-red-200">Очистить весь чат</div>
+          <p className="mt-0.5 text-[11px] text-fg-muted">Удалит всю историю переписки для всех участников этого чата.</p>
+          {cleanAllConfirm ? (
+            <div className="mt-2 flex items-center gap-2"><Button variant="danger" size="xs" data-testid="clean-all-confirm-btn" loading={cleaning} onClick={() => void handleCleanMessages({ mode: "all" })}>Подтвердить полную очистку</Button><Button variant="ghost" size="xs" disabled={cleaning} onClick={() => setCleanAllConfirm(false)}>Отмена</Button></div>
+          ) : <button type="button" data-testid="clean-all-start-btn" disabled={cleaning} onClick={() => setCleanAllConfirm(true)} className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-red-500/35 bg-red-500/15 px-3 py-1.5 font-semibold text-red-200 hover:bg-red-500/25 disabled:opacity-50">Очистить весь чат</button>}
+        </div>
+      </Modal>
 
-      {/* Telegram Attachment Composer Modal */}
       {pendingFiles.length > 0 && (
-        <AttachmentComposerModal
-          files={pendingFiles}
-          initialCaption={attachmentCaptionSeed}
-          submitting={false}
-          onAddFiles={(extra) => setPendingFiles((prev) => [...prev, ...extra].slice(0, 10))}
-          onRemoveFile={(idx) =>
-            setPendingFiles((prev) => prev.filter((_, fileIdx) => fileIdx !== idx))
-          }
-          onClose={() => setPendingFiles([])}
-          onSend={(opts) => handleSendPendingAttachments(opts)}
-        />
+        <AttachmentComposerModal files={pendingFiles} initialCaption={captionSeed} submitting={false}
+          onAddFiles={(extra) => setPendingFiles((p) => [...p, ...extra].slice(0, 10))} onRemoveFile={(idx) => setPendingFiles((p) => p.filter((_, i) => i !== idx))} onClose={() => setPendingFiles([])}
+          onSend={({ caption, photoQuality }: { caption: string; photoQuality: PhotoUploadQuality }) => {
+            if (!canPost || !pendingFiles.length) return;
+            const rp = replyTo ? { id: replyTo.id, senderName: replyTo.senderName, content: replyTo.content, type: replyTo.type } : null, filesToSend = pendingFiles;
+            setPendingFiles([]); setReplyTo(null); composerRef.current?.clearAfterSend();
+            enqueueFiles(filesToSend, photoQuality, caption.trim() || undefined, rp);
+            isNearBottomRef.current = true; requestAnimationFrame(() => scrollToBottom("smooth"));
+          }} />
       )}
+      <CreatePollModal open={pollOpen} onClose={() => setPollOpen(false)} onCreatePoll={async (body) => { setError(null); await appendOwnMessage((await api.createPoll(token, conversationId, body)).message); }} />
+      <ForwardModal open={forwardTargets.length > 0} onClose={() => setForwardTargets([])} token={token} sourceConversationId={conversationId} messagesToForward={forwardTargets} conversations={conversations} currentUserRole={currentUserRole} />
 
-      {/* Create Poll Modal */}
-      <CreatePollModal
-        open={pollModalOpen}
-        onClose={() => setPollModalOpen(false)}
-        onCreatePoll={handleCreatePoll}
-      />
-
-      {/* Forward Message Modal */}
-      <ForwardModal
-        open={forwardMessagesTarget.length > 0}
-        onClose={() => setForwardMessagesTarget([])}
-        token={token}
-        sourceConversationId={conversationId}
-        messagesToForward={forwardMessagesTarget}
-        conversations={conversations}
-        currentUserRole={currentUserRole}
-      />
-
-      {/* Delete Message Confirmation Dialog */}
-      {deleteConfirmMessage && (
-        <div
-          data-testid="delete-confirm-dialog"
-          onClick={() => {
-            if (!deletingMessage) setDeleteConfirmMessage(null);
-          }}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
-        >
-          <div
-            ref={deleteDialogRef}
-            role="dialog"
-            aria-modal="true"
-            aria-label="Удалить сообщение?"
-            onClick={(e) => e.stopPropagation()}
-            className="animate-lsm-pop w-full max-w-sm overflow-hidden rounded-2xl border border-white/10 bg-[#17212b] text-slate-100 shadow-2xl"
-          >
-            <div className="flex items-center justify-between border-b border-white/[0.07] px-4 py-3">
-              <div className="flex items-center gap-2 text-sm font-semibold text-red-300">
-                <Trash2 className="h-4 w-4" />
-                <span>Удалить сообщение?</span>
-              </div>
-              <button
-                type="button"
-                disabled={deletingMessage}
-                onClick={() => setDeleteConfirmMessage(null)}
-                aria-label="Закрыть"
-                className="rounded-full p-1 text-slate-400 transition-colors hover:bg-white/[0.06] hover:text-white disabled:opacity-40"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <div className="space-y-4 p-4">
-              <p className="text-xs text-slate-300">
-                Сообщение будет удалено для всех участников этого чата.
-              </p>
-              <div className="flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  disabled={deletingMessage}
-                  onClick={() => setDeleteConfirmMessage(null)}
-                  className="rounded-xl border border-white/10 px-3.5 py-1.5 text-xs font-medium text-slate-300 hover:bg-white/[0.06] disabled:opacity-40"
-                >
-                  Отмена
-                </button>
-                <button
-                  type="button"
-                  data-testid="confirm-delete-message-btn"
-                  disabled={deletingMessage}
-                  onClick={() => void handleConfirmDelete()}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-red-600 px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-red-500 disabled:opacity-40"
-                >
-                  {deletingMessage && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                  Удалить
-                </button>
-              </div>
-            </div>
-          </div>
+      <Modal open={Boolean(deleteTarget)} onClose={() => { if (!deleting) setDeleteTarget(null); }} disabled={deleting} size="sm" testId="delete-confirm-dialog" title={<span className="text-red-300">Удалить сообщение?</span>} icon={<Trash2 className="h-4 w-4 text-red-400" />} bodyClassName="space-y-4 p-4">
+        <p className="text-xs text-fg-secondary">Сообщение будет удалено для всех участников этого чата.</p>
+        <div className="flex justify-end gap-2">
+          <Button variant="secondary" size="sm" disabled={deleting} onClick={() => setDeleteTarget(null)}>Отмена</Button>
+          <Button variant="danger" size="sm" data-testid="confirm-delete-message-btn" loading={deleting} onClick={async () => {
+            if (!deleteTarget || deleting) return; setDeleting(true); setError(null);
+            try { const res = await api.deleteMessage(token, conversationId, deleteTarget.id); setMessages((p) => p.map((m) => (m.id === deleteTarget.id ? toTombstoneMessage(m, res.deletedAt) : m))); applyDeletedLocally([deleteTarget.id], res.deletedAt); setDeleteTarget(null); }
+            catch (err) { setError(err instanceof Error ? err.message : "Не удалось удалить сообщение"); } finally { setDeleting(false); }
+          }}>Удалить</Button>
         </div>
-      )}
+      </Modal>
 
-      {/* Pin Scope Dialog (For Everyone vs For Myself) */}
-      {pinDialogMessage && (
-        <div
-          data-testid="pin-scope-dialog"
-          onClick={() => setPinDialogMessage(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
-        >
-          <div
-            ref={pinDialogRef}
-            role="dialog"
-            aria-modal="true"
-            aria-label="Закрепление сообщения"
-            onClick={(e) => e.stopPropagation()}
-            className="animate-lsm-pop w-full max-w-sm overflow-hidden rounded-2xl border border-white/10 bg-[#17212b] text-slate-100 shadow-2xl"
-          >
-            <div className="flex items-center justify-between border-b border-white/[0.07] px-4 py-3">
-              <div className="flex items-center gap-2 text-sm font-semibold">
-                <Pin className="h-4 w-4 text-sky-400" />
-                <span>Закрепление сообщения</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setPinDialogMessage(null)}
-                aria-label="Закрыть"
-                className="rounded-full p-1 text-slate-400 transition-colors hover:bg-white/[0.06] hover:text-white"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
+      <Modal open={Boolean(pinDialogMsg)} onClose={() => setPinDialogMsg(null)} size="sm" testId="pin-scope-dialog" title="Закрепление сообщения" icon={<Pin className="h-4 w-4" />} bodyClassName="space-y-3 p-4">
+        {pinDialogMsg && (
+          <>
+            <div className="rounded-xl border border-line bg-canvas px-3 py-2 text-xs"><div className="font-medium text-sky-300">{pinDialogMsg.senderName}</div><div className="mt-0.5 line-clamp-2 text-fg-secondary">{formatMessagePreview(pinDialogMsg.type, pinDialogMsg.content)}</div></div>
+            {(["all", "self"] as PinScope[]).filter((s) => s === "self" || canPost).map((scope) => {
+              const isPinned = scope === "all" ? Boolean(pinDialogMsg.pinnedAt) : Boolean(pinDialogMsg.personalPinnedAt), Icon = isPinned ? PinOff : scope === "all" ? Users : User;
+              return (
+                <button key={scope} type="button" data-testid={scope === "all" ? (isPinned ? "unpin-for-all-btn" : "pin-for-all-btn") : (isPinned ? "unpin-for-self-btn" : "pin-for-self-btn")}
+                  onClick={() => void handleTogglePin(pinDialogMsg, !isPinned, scope)}
+                  className={`flex w-full items-center gap-3 rounded-xl border px-3.5 py-2.5 text-left transition-colors ${isPinned ? (scope === "all" ? "border-red-500/30 bg-red-500/10 text-red-200 hover:bg-red-500/20" : "border-amber-500/35 bg-amber-500/10 text-amber-100 hover:bg-amber-500/20") : scope === "all" ? "border-sky-500/30 bg-sky-500/10 text-sky-100 hover:bg-sky-500/20" : "border-line bg-tint text-fg hover:bg-tint-strong"}`}>
+                  <Icon className="h-4 w-4 shrink-0" />
+                  <div className="min-w-0 flex-1"><div className="text-xs font-semibold">{scope === "all" ? (isPinned ? "Открепить для всех" : "Закрепить для всех") : (isPinned ? "Открепить только у себя" : "Закрепить только для себя")}</div><div className="text-[11px] text-fg-muted">{scope === "all" ? (isPinned ? "Уберёт закрепление у всех участников чата" : "Будет видно всем участникам этого чата") : (isPinned ? "Уберёт сообщение из ваших личных закреплений" : "Личная закладка — видна только вам")}</div></div>
+                </button>
+              );
+            })}
+          </>
+        )}
+      </Modal>
 
-            <div className="space-y-3 p-4">
-              <div className="rounded-xl border border-white/[0.06] bg-[#0e1621] px-3 py-2 text-xs">
-                <div className="font-medium text-sky-300">{pinDialogMessage.senderName}</div>
-                <div className="mt-0.5 line-clamp-2 text-slate-300">
-                  {formatMessagePreview(pinDialogMessage.type, pinDialogMessage.content)}
-                </div>
-              </div>
-
-              <div className="space-y-2">
-                {canPost && (
-                  <button
-                    type="button"
-                    data-testid={pinDialogMessage.pinnedAt ? "unpin-for-all-btn" : "pin-for-all-btn"}
-                    onClick={() =>
-                      void handlePinWithScope(
-                        pinDialogMessage,
-                        "all",
-                        !pinDialogMessage.pinnedAt,
-                      )
-                    }
-                    className={`flex w-full items-center gap-3 rounded-xl border px-3.5 py-2.5 text-left transition-colors ${
-                      pinDialogMessage.pinnedAt
-                        ? "border-red-500/30 bg-red-500/10 text-red-200 hover:bg-red-500/20"
-                        : "border-sky-500/30 bg-sky-500/10 text-sky-100 hover:bg-sky-500/20"
-                    }`}
-                  >
-                    {pinDialogMessage.pinnedAt ? (
-                      <PinOff className="h-4 w-4 shrink-0 text-red-300" />
-                    ) : (
-                      <Users className="h-4 w-4 shrink-0 text-sky-400" />
-                    )}
-                    <div className="min-w-0 flex-1">
-                      <div className="text-xs font-semibold">
-                        {pinDialogMessage.pinnedAt ? "Открепить для всех" : "Закрепить для всех"}
-                      </div>
-                      <div className="text-[11px] text-slate-400">
-                        {pinDialogMessage.pinnedAt
-                          ? "Уберёт закрепление у всех участников чата"
-                          : "Будет видно всем участникам этого чата"}
-                      </div>
-                    </div>
-                  </button>
+      <Modal open={pinnedListOpen} onClose={() => setPinnedListOpen(false)} testId="pinned-messages-drawer" title={`Закреплённые сообщения (${pinnedMessages.length})`} icon={<Pin className="h-4 w-4" />} bodyClassName="flex flex-col min-h-0 overflow-hidden">
+        <div className="flex items-center gap-1.5 border-b border-line px-4 py-2 shrink-0">
+          {([
+            { id: "all", label: `Все (${pinnedMessages.length})` },
+            { id: "global", label: `Для всех (${pinnedMessages.filter((m) => Boolean(m.pinnedAt)).length})` },
+            { id: "self", label: `Для меня (${pinnedMessages.filter((m) => Boolean(m.personalPinnedAt)).length})` },
+          ] as const).map((tab) => <button key={tab.id} type="button" data-testid={`pinned-filter-${tab.id}`} onClick={() => setPinnedFilter(tab.id)} className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition ${pinnedFilter === tab.id ? "bg-sky-500/20 text-sky-300" : "bg-tint text-fg-muted hover:bg-tint-strong hover:text-fg"}`}>{tab.label}</button>)}
+        </div>
+        <div className="lsm-scroll flex-1 space-y-2 overflow-y-auto p-3">
+          {filteredPinned.length === 0 ? <div className="py-8 text-center text-xs text-fg-muted">В этой категории нет закреплённых сообщений.</div> : filteredPinned.map((pm) => (
+            <div key={pm.id} data-testid="pinned-drawer-item" className="rounded-xl border border-line bg-canvas p-3 hover:border-line-strong">
+              <div className="flex items-start justify-between gap-2">
+                <button type="button" onClick={() => { setPinnedListOpen(false); void jumpToMessage(pm.id); }} className="min-w-0 flex-1 text-left">
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs"><span className="font-semibold text-sky-300">{pm.senderName}</span><span className="text-[10px] text-fg-dim">{formatTimeHHMM(pm.createdAt)}</span>{pm.pinnedAt && <span className="rounded-full bg-sky-500/20 px-1.5 py-0.25 text-[10px] font-medium text-sky-300">Для всех</span>}{pm.personalPinnedAt && <span className="rounded-full bg-amber-500/20 px-1.5 py-0.25 text-[10px] font-medium text-amber-300">Для меня</span>}</div>
+                  <div className="mt-1 line-clamp-3 whitespace-pre-wrap break-words text-xs text-fg-secondary">{formatMessagePreview(pm.type, pm.content)}</div>
+                </button>
+                {isEmployee && (
+                  <div className="flex shrink-0 flex-col gap-1">
+                    {pm.pinnedAt && canPost && <button type="button" onClick={() => void handleTogglePin(pm, false, "all")} title="Открепить для всех" className="inline-flex items-center gap-1 rounded-lg border border-line bg-tint px-2 py-1 text-[10px] text-fg-secondary hover:bg-red-500/20 hover:text-red-200"><PinOff className="h-3 w-3" />Все</button>}
+                    {pm.personalPinnedAt && <button type="button" onClick={() => void handleTogglePin(pm, false, "self")} title="Открепить у себя" className="inline-flex items-center gap-1 rounded-lg border border-amber-500/25 bg-amber-500/10 px-2 py-1 text-[10px] text-amber-200 hover:bg-amber-500/20"><PinOff className="h-3 w-3" />Себя</button>}
+                  </div>
                 )}
-
-                <button
-                  type="button"
-                  data-testid={
-                    pinDialogMessage.personalPinnedAt ? "unpin-for-self-btn" : "pin-for-self-btn"
-                  }
-                  onClick={() =>
-                    void handlePinWithScope(
-                      pinDialogMessage,
-                      "self",
-                      !pinDialogMessage.personalPinnedAt,
-                    )
-                  }
-                  className={`flex w-full items-center gap-3 rounded-xl border px-3.5 py-2.5 text-left transition-colors ${
-                    pinDialogMessage.personalPinnedAt
-                      ? "border-amber-500/35 bg-amber-500/10 text-amber-100 hover:bg-amber-500/20"
-                      : "border-white/10 bg-white/[0.04] text-slate-100 hover:bg-white/[0.08]"
-                  }`}
-                >
-                  {pinDialogMessage.personalPinnedAt ? (
-                    <PinOff className="h-4 w-4 shrink-0 text-amber-300" />
-                  ) : (
-                    <User className="h-4 w-4 shrink-0 text-amber-400" />
-                  )}
-                  <div className="min-w-0 flex-1">
-                    <div className="text-xs font-semibold">
-                      {pinDialogMessage.personalPinnedAt
-                        ? "Открепить только у себя"
-                        : "Закрепить только для себя"}
-                    </div>
-                    <div className="text-[11px] text-slate-400">
-                      {pinDialogMessage.personalPinnedAt
-                        ? "Уберёт сообщение из ваших личных закреплений"
-                        : "Личная закладка — видна только вам"}
-                    </div>
-                  </div>
-                </button>
               </div>
             </div>
-          </div>
+          ))}
         </div>
+      </Modal>
+
+      {schedulePreview?.trim() && (
+        <ScheduleMessageModal messagePreview={schedulePreview.trim()} submitting={scheduling} onClose={() => { if (!scheduling) setSchedulePreview(null); }}
+          onConfirm={async (iso) => {
+            const trimmed = schedulePreview?.trim(); if (!trimmed || !canPost || !isEmployee || scheduling) return;
+            setScheduling(true); setError(null);
+            try { const res = await api.createScheduledMessage(token, conversationId, { content: trimmed, scheduledFor: iso, replyToId: replyTo?.id }); setScheduledMsgs((p) => [...p, res.scheduledMessage].sort((a, b) => Date.parse(a.scheduledFor) - Date.parse(b.scheduledFor))); setSchedulePreview(null); setReplyTo(null); composerRef.current?.clearAfterSend(); }
+            catch (err) { setError(err instanceof Error ? err.message : "Не удалось отложить сообщение"); } finally { setScheduling(false); }
+          }} />
       )}
 
-      {/* Pinned Messages List Modal */}
-      {pinnedListOpen && (
-        <div
-          data-testid="pinned-messages-drawer"
-          onClick={() => setPinnedListOpen(false)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
-        >
-          <div
-            ref={pinnedDrawerRef}
-            role="dialog"
-            aria-modal="true"
-            aria-label="Закреплённые сообщения"
-            onClick={(e) => e.stopPropagation()}
-            className="animate-lsm-pop flex max-h-[82vh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#17212b] text-slate-100 shadow-2xl"
-          >
-            <div className="flex items-center justify-between border-b border-white/[0.07] px-4 py-3">
-              <div className="flex items-center gap-2 text-sm font-semibold">
-                <Pin className="h-4 w-4 text-sky-400" />
-                <span>Закреплённые сообщения ({pinnedMessages.length})</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setPinnedListOpen(false)}
-                aria-label="Закрыть"
-                className="rounded-full p-1 text-slate-400 transition-colors hover:bg-white/[0.06] hover:text-white"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="flex items-center gap-1.5 border-b border-white/[0.06] px-4 py-2">
-              {(
-                [
-                  { id: "all", label: `Все (${pinnedMessages.length})` },
-                  {
-                    id: "global",
-                    label: `Для всех (${pinnedMessages.filter((m) => Boolean(m.pinnedAt)).length})`,
-                  },
-                  {
-                    id: "self",
-                    label: `Для меня (${pinnedMessages.filter((m) => Boolean(m.personalPinnedAt)).length})`,
-                  },
-                ] as const
-              ).map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  data-testid={`pinned-filter-${tab.id}`}
-                  onClick={() => setPinnedFilter(tab.id)}
-                  className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${
-                    pinnedFilter === tab.id
-                      ? "bg-sky-500/20 text-sky-300"
-                      : "bg-white/[0.04] text-slate-400 hover:bg-white/[0.08] hover:text-slate-200"
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
-
-            <div className="lsm-scroll flex-1 space-y-2 overflow-y-auto p-3">
-              {filteredPinnedMessages.length === 0 ? (
-                <div className="py-8 text-center text-xs text-slate-400">
-                  В этой категории нет закреплённых сообщений.
-                </div>
-              ) : (
-                filteredPinnedMessages.map((pm) => (
-                  <div
-                    key={pm.id}
-                    data-testid="pinned-drawer-item"
-                    className="rounded-xl border border-white/[0.07] bg-[#0e1621] p-3 transition-colors hover:border-white/15"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPinnedListOpen(false);
-                          void jumpToMessage(pm.id);
-                        }}
-                        className="min-w-0 flex-1 text-left"
-                      >
-                        <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                          <span className="font-semibold text-sky-300">{pm.senderName}</span>
-                          <span className="text-[10px] text-slate-500">
-                            {formatTimeHHMM(pm.createdAt)}
-                          </span>
-                          {pm.pinnedAt && (
-                            <span className="rounded-full bg-sky-500/20 px-1.5 py-0.25 text-[10px] font-medium text-sky-300">
-                              Для всех
-                            </span>
-                          )}
-                          {pm.personalPinnedAt && (
-                            <span className="rounded-full bg-amber-500/20 px-1.5 py-0.25 text-[10px] font-medium text-amber-300">
-                              Для меня
-                            </span>
-                          )}
-                        </div>
-                        <div className="mt-1 line-clamp-3 whitespace-pre-wrap break-words text-xs text-slate-200">
-                          {formatMessagePreview(pm.type, pm.content)}
-                        </div>
-                      </button>
-
-                      {isEmployee && (
-                        <div className="flex shrink-0 flex-col gap-1">
-                          {pm.pinnedAt && canPost && (
-                            <button
-                              type="button"
-                              onClick={() => void handlePinWithScope(pm, "all", false)}
-                              title="Открепить для всех"
-                              className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-white/[0.04] px-2 py-1 text-[10px] text-slate-300 transition-colors hover:bg-red-500/20 hover:text-red-200"
-                            >
-                              <PinOff className="h-3 w-3" />
-                              Все
-                            </button>
-                          )}
-                          {pm.personalPinnedAt && (
-                            <button
-                              type="button"
-                              onClick={() => void handlePinWithScope(pm, "self", false)}
-                              title="Открепить у себя"
-                              className="inline-flex items-center gap-1 rounded-lg border border-amber-500/25 bg-amber-500/10 px-2 py-1 text-[10px] text-amber-200 transition-colors hover:bg-amber-500/20"
-                            >
-                              <PinOff className="h-3 w-3" />
-                              Себя
-                            </button>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Schedule Message Modal */}
-      {scheduleModalPreview && scheduleModalPreview.trim().length > 0 && (
-        <ScheduleMessageModal
-          messagePreview={scheduleModalPreview.trim()}
-          submitting={scheduling}
-          onClose={() => {
-            if (!scheduling) setScheduleModalPreview(null);
-          }}
-          onConfirm={(iso) => void handleConfirmSchedule(iso)}
-        />
-      )}
-
-      {/* Scheduled Messages Drawer */}
-      {scheduledDrawerOpen && (
-        <div
-          data-testid="scheduled-messages-drawer"
-          onClick={() => setScheduledDrawerOpen(false)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
-        >
-          <div
-            ref={scheduledDrawerRef}
-            role="dialog"
-            aria-modal="true"
-            aria-label="Отложенные сообщения"
-            onClick={(e) => e.stopPropagation()}
-            className="animate-lsm-pop flex max-h-[82vh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-white/10 bg-[#17212b] text-slate-100 shadow-2xl"
-          >
-            <div className="flex items-center justify-between border-b border-white/[0.07] px-4 py-3">
-              <div className="flex items-center gap-2 text-sm font-semibold">
-                <CalendarClock className="h-4 w-4 text-sky-400" />
-                <span>Отложенные сообщения ({scheduledMessages.length})</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setScheduledDrawerOpen(false)}
-                aria-label="Закрыть"
-                className="rounded-full p-1 text-slate-400 transition-colors hover:bg-white/[0.06] hover:text-white"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="lsm-scroll flex-1 space-y-2 overflow-y-auto p-3">
-              {scheduledMessages.length === 0 ? (
-                <div className="py-8 text-center text-xs text-slate-400">
-                  Нет запланированных сообщений в этом чате.
-                </div>
-              ) : (
-                scheduledMessages.map((sm) => (
-                  <div
-                    key={sm.id}
-                    data-testid="scheduled-drawer-item"
-                    className="rounded-xl border border-white/[0.07] bg-[#0e1621] p-3"
-                  >
-                    <div className="flex items-center justify-between gap-2 text-[11px]">
-                      <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/15 px-2 py-0.5 font-medium text-sky-300">
-                        <Clock className="h-3 w-3" />
-                        {formatScheduledDateTime(sm.scheduledFor)}
-                      </span>
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          data-testid="scheduled-send-now-btn"
-                          onClick={() => void handleSendScheduledNow(sm.id)}
-                          title="Отправить прямо сейчас"
-                          className="inline-flex items-center gap-1 rounded-lg bg-[#3390ec]/20 px-2 py-1 text-[10px] font-medium text-sky-200 transition-colors hover:bg-[#3390ec]/35"
-                        >
-                          <Send className="h-3 w-3" />
-                          Сейчас
-                        </button>
-                        <button
-                          type="button"
-                          data-testid="scheduled-delete-btn"
-                          onClick={() => void handleDeleteScheduled(sm.id)}
-                          title="Удалить отложенное сообщение"
-                          className="inline-flex items-center justify-center rounded-lg border border-white/10 bg-white/[0.04] p-1 text-slate-400 transition-colors hover:bg-red-500/20 hover:text-red-300"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                    <div className="mt-2 whitespace-pre-wrap break-words text-xs text-slate-200">
-                      {sm.content}
-                    </div>
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Lightbox */}
-      {lightboxAtt && (
-        <div
-          data-testid="chat-lightbox"
-          onClick={() => setLightboxAtt(null)}
-          className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-black/85 p-4 backdrop-blur-xs"
-        >
-          <div
-            ref={lightboxRef}
-            role="dialog"
-            aria-modal="true"
-            aria-label={lightboxAtt.fileName}
-            onClick={(e) => e.stopPropagation()}
-            className="animate-lsm-pop flex max-h-full max-w-5xl flex-col items-center gap-3"
-          >
-            <div className="flex w-full items-center justify-between gap-4 text-sm text-slate-200">
-              <span className="truncate font-medium">{lightboxAtt.fileName}</span>
-              <div className="flex items-center gap-2">
-                <a
-                  href={withAuthToken(lightboxAtt.url, token, true)}
-                  download={lightboxAtt.fileName}
-                  className="inline-flex items-center gap-1.5 rounded-full bg-[#3390ec] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#2b7fd4]"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  Скачать
-                </a>
-                <button
-                  type="button"
-                  onClick={() => setLightboxAtt(null)}
-                  className="inline-flex items-center justify-center rounded-full border border-white/10 bg-[#17212b] p-1.5 text-slate-300 hover:bg-[#242f3d] hover:text-white"
-                  aria-label="Закрыть"
-                >
-                  <X className="h-4 w-4" />
-                </button>
+      <Modal open={scheduledOpen} onClose={() => setScheduledOpen(false)} testId="scheduled-messages-drawer" title={`Отложенные сообщения (${scheduledMsgs.length})`} icon={<CalendarClock className="h-4 w-4" />} bodyClassName="lsm-scroll flex-1 space-y-2 overflow-y-auto p-3">
+        {scheduledMsgs.length === 0 ? <div className="py-8 text-center text-xs text-fg-muted">Нет запланированных сообщений в этом чате.</div> : scheduledMsgs.map((sm) => (
+          <div key={sm.id} data-testid="scheduled-drawer-item" className="rounded-xl border border-line bg-canvas p-3">
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/15 px-2 py-0.5 font-medium text-sky-300"><Clock className="h-3 w-3" />{formatScheduledDateTime(sm.scheduledFor)}</span>
+              <div className="flex items-center gap-1">
+                <button type="button" data-testid="scheduled-send-now-btn" onClick={async () => { try { const res = await api.sendScheduledMessageNow(token, conversationId, sm.id); setScheduledMsgs((p) => p.filter((i) => i.id !== sm.id)); await appendOwnMessage(res.message); } catch (err) { setError(err instanceof Error ? err.message : "Не удалось отправить отложенное сообщение"); } }} title="Отправить прямо сейчас" className="inline-flex items-center gap-1 rounded-lg bg-accent/20 px-2 py-1 text-[10px] font-medium text-sky-200 hover:bg-accent/35"><Send className="h-3 w-3" />Сейчас</button>
+                <button type="button" data-testid="scheduled-delete-btn" onClick={async () => { try { await api.deleteScheduledMessage(token, conversationId, sm.id); setScheduledMsgs((p) => p.filter((i) => i.id !== sm.id)); } catch (err) { setError(err instanceof Error ? err.message : "Не удалось удалить отложенное сообщение"); } }} title="Удалить отложенное сообщение" className="inline-flex items-center justify-center rounded-lg border border-line bg-tint p-1 text-fg-muted hover:bg-red-500/20 hover:text-red-300"><Trash2 className="h-3.5 w-3.5" /></button>
               </div>
             </div>
-
-            <img
-              src={withAuthToken(lightboxAtt.url, token)}
-              alt={lightboxAtt.fileName}
-              className="max-h-[82vh] max-w-full rounded-xl border border-white/10 object-contain shadow-2xl"
-            />
+            <div className="mt-2 whitespace-pre-wrap break-words text-xs text-fg-secondary">{sm.content}</div>
           </div>
-        </div>
-      )}
+        ))}
+      </Modal>
+
+      <Modal open={Boolean(lightboxAtt)} onClose={() => setLightboxAtt(null)} size="3xl" testId="chat-lightbox" title={lightboxAtt?.fileName} headerExtra={lightboxAtt && <a href={withAuthToken(lightboxAtt.url, token, true)} download={lightboxAtt.fileName} className="inline-flex items-center gap-1.5 rounded-full bg-accent px-3.5 py-1.5 text-xs font-medium text-white hover:bg-accent-hover"><Download className="h-3.5 w-3.5" />Скачать</a>} bodyClassName="flex items-center justify-center p-4 bg-canvas/80">
+        {lightboxAtt && <img src={withAuthToken(lightboxAtt.url, token)} alt={lightboxAtt.fileName} className="max-h-[78vh] max-w-full rounded-xl border border-line object-contain shadow-2xl" />}
+      </Modal>
     </div>
   );
 }

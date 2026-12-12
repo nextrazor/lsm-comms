@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 /**
- * Runs all TypeScript unit test suites via `tsx --test` and Python unit tests via `unittest`.
+ * Runs TypeScript unit tests via `tsx --test` and Python worker tests via `unittest`.
+ * Optional CLI filter argument matches substrings of discovered test paths.
  */
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
 const repoRoot = path.resolve(import.meta.dirname, "..");
+const filter = (process.argv.slice(2).find((a) => !a.startsWith("-")) || "").trim().toLowerCase();
 
 function discoverTsTestFiles() {
   const found = [];
@@ -27,13 +29,32 @@ function discoverTsTestFiles() {
   return found.sort();
 }
 
+function discoverPyTestFiles() {
+  const scriptsDir = path.join(repoRoot, "apps/ai-agent/scripts");
+  if (!fs.existsSync(scriptsDir)) return [];
+  return fs
+    .readdirSync(scriptsDir, { withFileTypes: true })
+    .filter((f) => f.isFile() && /^test_.*_worker\.py$/.test(f.name))
+    .map((f) => path.join("apps/ai-agent/scripts", f.name))
+    .sort();
+}
+
+function resolveTsxCommand() {
+  const binName = process.platform === "win32" ? "tsx.cmd" : "tsx";
+  for (const rel of [
+    path.join("node_modules/.bin", binName),
+    path.join("apps/api/node_modules/.bin", binName),
+    path.join("apps/web/node_modules/.bin", binName),
+  ]) {
+    const abs = path.join(repoRoot, rel);
+    if (fs.existsSync(abs)) return { cmd: abs, prefixArgs: [] };
+  }
+  return { cmd: "pnpm", prefixArgs: ["exec", "tsx"] };
+}
+
 function runStep(label, command, args) {
   console.log(`\n==> ${label}`);
-  const res = spawnSync(command, args, {
-    cwd: repoRoot,
-    stdio: "inherit",
-    env: process.env,
-  });
+  const res = spawnSync(command, args, { cwd: repoRoot, stdio: "inherit", env: process.env });
   if (res.error) {
     console.error(`[unit-tests] Failed to run ${command}: ${res.error.message}`);
     process.exit(1);
@@ -44,35 +65,31 @@ function runStep(label, command, args) {
   }
 }
 
-const tsxBin = path.join(
-  repoRoot,
-  "apps/api/node_modules/.bin",
-  process.platform === "win32" ? "tsx.cmd" : "tsx",
-);
-if (!fs.existsSync(tsxBin)) {
-  console.error(`[unit-tests] tsx binary not found at ${tsxBin}`);
+const matchesFilter = (file) => !filter || file.toLowerCase().includes(filter);
+const tsTestFiles = discoverTsTestFiles().filter(matchesFilter);
+const pyTestFiles = discoverPyTestFiles().filter(matchesFilter);
+
+if (tsTestFiles.length === 0 && pyTestFiles.length === 0) {
+  console.error(
+    filter
+      ? `[unit-tests] No unit test files matched filter "${filter}"`
+      : "[unit-tests] No TypeScript or Python unit test files discovered",
+  );
   process.exit(1);
 }
 
-const tsTestFiles = discoverTsTestFiles();
-if (tsTestFiles.length === 0) {
-  console.error("[unit-tests] No TypeScript *.test.ts files discovered under packages/*/tests or apps/*/tests");
-  process.exit(1);
+if (tsTestFiles.length > 0) {
+  console.log(`[unit-tests] Discovered ${tsTestFiles.length} TypeScript test files:`);
+  for (const file of tsTestFiles) console.log(`  - ${file}`);
+  const { cmd, prefixArgs } = resolveTsxCommand();
+  runStep("TypeScript Unit Tests (tsx --test)", cmd, [...prefixArgs, "--test", ...tsTestFiles]);
 }
 
-console.log(`[unit-tests] Discovered ${tsTestFiles.length} TypeScript test files:`);
-for (const file of tsTestFiles) {
-  console.log(`  - ${file}`);
+if (pyTestFiles.length > 0) {
+  console.log(`\n[unit-tests] Discovered ${pyTestFiles.length} Python worker test files:`);
+  for (const file of pyTestFiles) console.log(`  - ${file}`);
+  const pythonBin = process.env.PYTHON_BIN || "python3";
+  runStep("Python AI Worker Unit Tests (unittest)", pythonBin, ["-m", "unittest", "-v", ...pyTestFiles]);
 }
-
-runStep("TypeScript Unit Tests (tsx --test)", tsxBin, ["--test", ...tsTestFiles]);
-
-const pythonBin = process.env.PYTHON_BIN || "python3";
-runStep("Python STT Worker Unit Tests (unittest)", pythonBin, [
-  "-m",
-  "unittest",
-  "-v",
-  "apps/ai-agent/scripts/test_stt_worker.py",
-]);
 
 console.log("\n[unit-tests] All unit test suites passed.");

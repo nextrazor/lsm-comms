@@ -1,253 +1,111 @@
 import { randomUUID } from "node:crypto";
-import path from "node:path";
 import type { FastifyInstance } from "fastify";
 import type {} from "@fastify/multipart";
 import { desc, eq } from "drizzle-orm";
-import { z } from "zod";
 import { mediaLibraryKindSchema, type MediaLibraryItemDTO } from "@lsm/shared";
 import { db } from "../db/index.js";
 import { mediaLibraryItems } from "../db/schema.js";
+import { assertUuid, HttpError, isFileTooLargeError, requireAnyAuth, requireEmployee, sanitizeS3FileName } from "../lib/http.js";
 import { extractBearerToken, verifyAuthToken } from "../services/auth.js";
 import { streamS3ToFastifyReply, uploadObjectToS3 } from "../services/s3.js";
-import { requireUser } from "./auth.js";
+import { inspectImageMagicBytes } from "../services/user-profile.js";
 
-const MAX_MEDIA_LIBRARY_BYTES = 10 * 1024 * 1024; // 10 MiB
+const MAX_MEDIA_LIBRARY_BYTES = 10 * 1024 * 1024;
 const ALLOWED_MIME_TYPES = new Set(["image/png", "image/webp", "image/gif", "image/jpeg"]);
-const uuidSchema = z.string().uuid();
 
 const BUILT_IN_STICKERS: MediaLibraryItemDTO[] = [
-  { slug: "ok", title: "Ок!" },
-  { slug: "on-call", title: "На созвоне" },
-  { slug: "deploy", title: "В прод!" },
-  { slug: "lgtm", title: "LGTM" },
-  { slug: "coffee", title: "Кофе-брейк" },
-  { slug: "fire", title: "Срочно!" },
-  { slug: "thanks", title: "Спасибо!" },
-  { slug: "thinking", title: "Думаю..." },
-].map(({ slug, title }) => ({
-  id: `builtin-sticker-${slug}`,
-  kind: "sticker",
-  packName: "Корпоративный",
-  title,
-  url: `/stickers/${slug}.png`,
-  mimeType: "image/png",
-  isBuiltIn: true,
+  ["ok", "Ок!"], ["on-call", "На созвоне"], ["deploy", "В прод!"], ["lgtm", "LGTM"],
+  ["coffee", "Кофе-брейк"], ["fire", "Срочно!"], ["thanks", "Спасибо!"], ["thinking", "Думаю..."],
+].map(([slug, title]) => ({
+  id: `builtin-sticker-${slug}`, kind: "sticker", packName: "Корпоративный",
+  title: title!, url: `/stickers/${slug}.png`, mimeType: "image/png", isBuiltIn: true,
 }));
 
 const BUILT_IN_GIFS: MediaLibraryItemDTO[] = [
-  { slug: "thumbs-up", title: "Класс!" },
-  { slug: "party", title: "Праздник" },
-  { slug: "rocket", title: "Поехали!" },
-  { slug: "fire", title: "Огонь!" },
-  { slug: "clap", title: "Аплодисменты" },
-  { slug: "check", title: "Готово" },
-].map(({ slug, title }) => ({
-  id: `builtin-gif-${slug}`,
-  kind: "gif",
-  packName: "Анимации",
-  title,
-  url: `/gifs/${slug}.gif`,
-  mimeType: "image/gif",
-  isBuiltIn: true,
+  ["thumbs-up", "Класс!"], ["party", "Праздник"], ["rocket", "Поехали!"],
+  ["fire", "Огонь!"], ["clap", "Аплодисменты"], ["check", "Готово"],
+].map(([slug, title]) => ({
+  id: `builtin-gif-${slug}`, kind: "gif", packName: "Анимации",
+  title: title!, url: `/gifs/${slug}.gif`, mimeType: "image/gif", isBuiltIn: true,
 }));
 
-function sanitizeS3FileName(rawFilename: string): string {
-  const base = path.basename(rawFilename || "media").replace(/[\x00-\x1F\x7F]/g, "").trim();
-  const ext = path.extname(base);
-  const stem = base.slice(0, base.length - ext.length);
-  const cleanStem = stem
-    .replace(/[^a-zA-Z0-9._-]+/g, "_")
-    .replace(/^_+|_+$/g, "")
-    .slice(0, 80);
-  const cleanExt = ext.replace(/[^a-zA-Z0-9.]+/g, "").slice(0, 16);
-  return `${cleanStem || "media"}${cleanExt}`;
-}
-
-function isFileTooLargeError(err: unknown): boolean {
-  if (!err || typeof err !== "object") return false;
-  const code = (err as { code?: string }).code;
-  const statusCode = (err as { statusCode?: number }).statusCode;
-  return code === "FST_REQ_FILE_TOO_LARGE" || statusCode === 413;
-}
-
-function toMediaLibraryDTO(row: typeof mediaLibraryItems.$inferSelect): MediaLibraryItemDTO {
-  return {
-    id: row.id,
-    kind: row.kind,
-    packName: row.packName,
-    title: row.title,
-    url: `/api/v1/media-library/${row.id}`,
-    mimeType: row.mimeType,
-    isBuiltIn: false,
-  };
-}
+const toMediaLibraryDTO = (r: typeof mediaLibraryItems.$inferSelect): MediaLibraryItemDTO => ({
+  id: r.id, kind: r.kind, packName: r.packName, title: r.title,
+  url: `/api/v1/media-library/${r.id}`, mimeType: r.mimeType, isBuiltIn: false,
+});
 
 export async function registerMediaLibraryRoutes(app: FastifyInstance): Promise<void> {
-  app.get("/api/v1/media-library", async (request, reply) => {
-    const token = extractBearerToken(request.headers.authorization);
-    const auth = token ? await verifyAuthToken(token) : null;
-    if (!auth) {
-      return reply.code(401).send({ error: "Unauthorized" });
-    }
-
-    const rows = await db
-      .select()
-      .from(mediaLibraryItems)
-      .orderBy(desc(mediaLibraryItems.createdAt));
-
-    const customItems = rows.map(toMediaLibraryDTO);
-    const customStickers = customItems.filter((item) => item.kind === "sticker");
-    const customGifs = customItems.filter((item) => item.kind === "gif");
-
-    return reply.send({
-      stickers: [...customStickers, ...BUILT_IN_STICKERS],
-      gifs: [...customGifs, ...BUILT_IN_GIFS],
-    });
+  app.get("/api/v1/media-library", async (request) => {
+    await requireAnyAuth(request);
+    const items = (await db.select().from(mediaLibraryItems).orderBy(desc(mediaLibraryItems.createdAt))).map(toMediaLibraryDTO);
+    return {
+      stickers: [...items.filter((i) => i.kind === "sticker"), ...BUILT_IN_STICKERS],
+      gifs: [...items.filter((i) => i.kind === "gif"), ...BUILT_IN_GIFS],
+    };
   });
 
   app.post("/api/v1/media-library", async (request, reply) => {
-    const auth = await requireUser(request, reply);
-    if (!auth) return;
+    const auth = await requireEmployee(request, "Загрузка стикеров и GIF доступна только сотрудникам");
+    if (!request.isMultipart()) throw new HttpError(400, "Ожидается multipart/form-data запрос");
 
-    if (auth.role === "guest") {
-      return reply
-        .code(403)
-        .send({ error: "Загрузка стикеров и GIF доступна только сотрудникам" });
-    }
-
-    if (!request.isMultipart()) {
-      return reply.code(400).send({ error: "Ожидается multipart/form-data запрос" });
-    }
-
-    let kindRaw: string | undefined;
-    let titleRaw: string | undefined;
-    let packNameRaw: string | undefined;
-    let uploadedFile: { buffer: Buffer; filename: string; mimetype: string } | null = null;
-
+    let kindRaw: string | undefined, titleRaw: string | undefined, packNameRaw: string | undefined;
+    let uploaded: { buffer: Buffer; filename: string; mimetype: string } | null = null;
     try {
-      for await (const part of request.parts()) {
+      for await (const part of request.parts({ limits: { fileSize: MAX_MEDIA_LIBRARY_BYTES, files: 1, fields: 10 } })) {
         if (part.type === "field") {
-          const value = typeof part.value === "string" ? part.value : String(part.value ?? "");
-          if (part.fieldname === "kind") {
-            kindRaw = value;
-          } else if (part.fieldname === "title") {
-            titleRaw = value;
-          } else if (part.fieldname === "packName") {
-            packNameRaw = value;
-          }
+          const v = typeof part.value === "string" ? part.value : String(part.value ?? "");
+          if (part.fieldname === "kind") kindRaw = v;
+          else if (part.fieldname === "title") titleRaw = v;
+          else if (part.fieldname === "packName") packNameRaw = v;
         } else if (part.type === "file") {
-          if (!uploadedFile) {
+          if (!uploaded) {
             const buffer = await part.toBuffer();
-            uploadedFile = {
-              buffer,
-              filename: part.filename || "media",
-              mimetype: part.mimetype || "application/octet-stream",
-            };
-          } else {
-            part.file.resume();
-          }
+            if (part.file.truncated || buffer.length > MAX_MEDIA_LIBRARY_BYTES) {
+              throw new HttpError(413, "Размер файла превышает допустимый лимит (10 МБ)");
+            }
+            uploaded = { buffer, filename: part.filename || "media", mimetype: part.mimetype || "application/octet-stream" };
+          } else part.file.resume();
         }
       }
     } catch (err) {
-      if (isFileTooLargeError(err)) {
-        return reply
-          .code(413)
-          .send({ error: "Размер файла превышает допустимый лимит (10 МБ)" });
-      }
+      if (isFileTooLargeError(err)) throw new HttpError(413, "Размер файла превышает допустимый лимит (10 МБ)");
       throw err;
     }
 
     const parsedKind = mediaLibraryKindSchema.safeParse(kindRaw?.trim());
-    if (!parsedKind.success) {
-      return reply.code(400).send({ error: "Некорректный тип медиа (ожидается sticker или gif)" });
-    }
-
+    if (!parsedKind.success) throw new HttpError(400, "Некорректный тип медиа (ожидается sticker или gif)");
     const title = titleRaw?.trim() ?? "";
-    if (title.length < 1 || title.length > 80) {
-      return reply.code(400).send({ error: "Укажите название от 1 до 80 символов" });
-    }
+    if (title.length < 1 || title.length > 80) throw new HttpError(400, "Укажите название от 1 до 80 символов");
+    if (!uploaded) throw new HttpError(400, "Файл не передан");
 
-    if (!uploadedFile) {
-      return reply.code(400).send({ error: "Файл не передан" });
-    }
-
-    if (uploadedFile.buffer.length > MAX_MEDIA_LIBRARY_BYTES) {
-      return reply
-        .code(413)
-        .send({ error: "Размер файла превышает допустимый лимит (10 МБ)" });
-    }
-
-    const mimeType = uploadedFile.mimetype.toLowerCase();
-    if (!ALLOWED_MIME_TYPES.has(mimeType)) {
-      return reply.code(400).send({
-        error: "Неподдерживаемый формат файла. Допустимы: PNG, WebP, GIF, JPEG",
-      });
+    const mimeType = uploaded.mimetype.toLowerCase();
+    const detected = inspectImageMagicBytes(uploaded.buffer);
+    if (!ALLOWED_MIME_TYPES.has(mimeType) || !detected) {
+      throw new HttpError(400, "Неподдерживаемый формат файла. Допустимы: PNG, WebP, GIF, JPEG");
     }
 
     const kind = parsedKind.data;
-    const packName =
-      packNameRaw?.trim().slice(0, 60) || (kind === "gif" ? "Анимации" : "Корпоративный");
-    const safeName = sanitizeS3FileName(uploadedFile.filename);
-    const s3Key = `media-library/${kind}/${randomUUID()}-${safeName}`;
-
-    await uploadObjectToS3({
-      key: s3Key,
-      body: uploadedFile.buffer,
-      contentType: mimeType,
-    });
-
-    const [inserted] = await db
-      .insert(mediaLibraryItems)
-      .values({
-        kind,
-        packName,
-        title,
-        s3Key,
-        mimeType,
-        createdById: auth.sub,
-      })
-      .returning();
-
+    const packName = packNameRaw?.trim().slice(0, 60) || (kind === "gif" ? "Анимации" : "Корпоративный");
+    const s3Key = `media-library/${kind}/${randomUUID()}-${sanitizeS3FileName(uploaded.filename)}`;
+    await uploadObjectToS3({ key: s3Key, body: uploaded.buffer, contentType: detected.mimeType });
+    const [inserted] = await db.insert(mediaLibraryItems).values({
+      kind, packName, title, s3Key, mimeType: detected.mimeType, createdById: auth.sub,
+    }).returning();
     return reply.code(201).send({ item: toMediaLibraryDTO(inserted!) });
   });
 
-  app.get<{ Params: { id: string }; Querystring: { token?: string } }>(
-    "/api/v1/media-library/:id",
-    async (request, reply) => {
-      const queryToken =
-        typeof request.query.token === "string" && request.query.token.trim().length > 0
-          ? request.query.token.trim()
-          : null;
-      const token = extractBearerToken(request.headers.authorization) ?? queryToken;
-      const auth = token ? await verifyAuthToken(token) : null;
-      if (!auth) {
-        return reply.code(401).send({ error: "Unauthorized" });
-      }
+  app.get<{ Params: { id: string }; Querystring: { token?: string } }>("/api/v1/media-library/:id", async (request, reply) => {
+    const qToken = typeof request.query.token === "string" ? request.query.token.trim() || null : null;
+    const token = extractBearerToken(request.headers.authorization) ?? qToken;
+    if (!token || !(await verifyAuthToken(token))) throw new HttpError(401, "Unauthorized");
 
-      const parsedId = uuidSchema.safeParse(request.params.id);
-      if (!parsedId.success) {
-        return reply.code(404).send({ error: "Элемент медиабиблиотеки не найден" });
-      }
+    const id = assertUuid(request.params.id, 404, "Элемент медиабиблиотеки не найден");
+    const [row] = await db.select().from(mediaLibraryItems).where(eq(mediaLibraryItems.id, id)).limit(1);
+    if (!row) throw new HttpError(404, "Элемент медиабиблиотеки не найден");
 
-      const [row] = await db
-        .select()
-        .from(mediaLibraryItems)
-        .where(eq(mediaLibraryItems.id, parsedId.data))
-        .limit(1);
-
-      if (!row) {
-        return reply.code(404).send({ error: "Элемент медиабиблиотеки не найден" });
-      }
-
-      return streamS3ToFastifyReply({
-        key: row.s3Key,
-        request,
-        reply,
-        fallbackContentType: row.mimeType,
-        fileName: row.title,
-        cacheControl: "private, max-age=31536000, immutable",
-        etag: `"${row.id}"`,
-      });
-    },
-  );
+    return streamS3ToFastifyReply({
+      key: row.s3Key, request, reply, fallbackContentType: row.mimeType,
+      fileName: row.title, cacheControl: "private, max-age=31536000, immutable", etag: `"${row.id}"`,
+    });
+  });
 }

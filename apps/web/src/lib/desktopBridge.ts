@@ -1,4 +1,4 @@
-import type { TextFormatAction } from "@lsm/shared";
+import type { TextFormatAction } from "@lsm/shared/client";
 
 export interface LsmDesktopInfo {
   version: string;

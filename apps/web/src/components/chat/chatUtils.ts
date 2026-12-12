@@ -1,4 +1,4 @@
-import { stripMarkdownForPreview, type ChatMessageDTO, type MessageType } from "@lsm/shared";
+import { stripMarkdownForPreview, type ChatMessageDTO, type MessageType } from "@lsm/shared/client";
 import { isSameCalendarDay } from "../../lib/uiHelpers";
 
 export function withAuthToken(url: string, token: string, download = false): string {

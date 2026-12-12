@@ -1,140 +1,41 @@
 import { contextBridge, ipcRenderer } from "electron";
+import { onChannel } from "./dialog-preload";
 
 declare const __APP_VERSION__: string;
 
-export interface LsmDesktopInfo {
-  version: string;
-  platform: string;
-  serverUrl: string;
-}
+export interface LsmDesktopInfo { version: string; platform: string; serverUrl: string; }
+
+const isNonEmptyStr = (v: unknown): v is string => typeof v === "string" && v.length > 0;
 
 contextBridge.exposeInMainWorld("lsmDesktop", {
   isDesktop: true as const,
   platform: process.platform,
   version: typeof __APP_VERSION__ === "string" ? __APP_VERSION__ : "0.1.0",
-
   getInfo: (): Promise<LsmDesktopInfo> => ipcRenderer.invoke("desktop:get-info"),
-
-  setUnreadCount: (count: number): void => {
-    const safeCount = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
-    ipcRenderer.send("desktop:set-unread-count", safeCount);
-  },
-
-  notifyIncomingCall: (payload: {
-    callId: string;
-    callerName: string;
-    withVideo: boolean;
-    callKind?: "direct_call" | "meeting";
-    conversationTitle?: string;
-  }): void => {
-    ipcRenderer.send("desktop:notify-incoming-call", payload);
-  },
-
-  notifyMessage: (payload: {
-    title: string;
-    body: string;
-    conversationId: string;
-  }): void => {
-    ipcRenderer.send("desktop:notify-message", payload);
-  },
-
-  notifyBreakoutAlert: (payload: {
-    title: string;
-    body: string;
-    urgent?: boolean;
-  }): Promise<boolean> => ipcRenderer.invoke("desktop:notify-breakout-alert", payload),
-
-  notifyAlert: (payload: {
-    title: string;
-    body: string;
-    urgency?: "low" | "normal" | "critical";
-    force?: boolean;
-  }): Promise<boolean> => ipcRenderer.invoke("desktop:notify-alert", payload),
-
-  openServerSettings: (): void => {
-    ipcRenderer.send("desktop:open-server-settings");
-  },
-
+  setUnreadCount: (count: number) =>
+    ipcRenderer.send("desktop:set-unread-count", Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0),
+  notifyIncomingCall: (p: { callId: string; callerName: string; withVideo: boolean; callKind?: "direct_call" | "meeting"; conversationTitle?: string }) =>
+    ipcRenderer.send("desktop:notify-incoming-call", p),
+  notifyMessage: (p: { title: string; body: string; conversationId: string }) =>
+    ipcRenderer.send("desktop:notify-message", p),
+  notifyBreakoutAlert: (p: { title: string; body: string; urgent?: boolean }): Promise<boolean> =>
+    !p || typeof p.body !== "string"
+      ? Promise.resolve(false)
+      : ipcRenderer.invoke("desktop:notify-alert", { title: p.title, body: p.body, urgency: p.urgent === true ? "critical" : "normal" }),
+  notifyAlert: (p: { title: string; body: string; urgency?: "low" | "normal" | "critical"; force?: boolean }): Promise<boolean> =>
+    ipcRenderer.invoke("desktop:notify-alert", p),
+  openServerSettings: () => ipcRenderer.send("desktop:open-server-settings"),
   checkForUpdates: (): Promise<unknown> => ipcRenderer.invoke("desktop:check-updates"),
-
-  openUpdater: (): void => {
-    ipcRenderer.send("desktop:open-updater");
+  clearCacheAndReload: (): Promise<unknown> => ipcRenderer.invoke("desktop:clear-cache-and-reload"),
+  setCallActive: (active: boolean) => ipcRenderer.send("desktop:set-call-active", Boolean(active)),
+  setTheme: (theme: "dark" | "light") => ipcRenderer.send("desktop:set-theme", theme === "light" ? "light" : "dark"),
+  setScreenSharePreset: (id: string) => {
+    if (isNonEmptyStr(id) && id.length <= 32) ipcRenderer.send("desktop:set-screen-share-preset", id);
   },
-
-  clearCacheAndReload: (): Promise<unknown> =>
-    ipcRenderer.invoke("desktop:clear-cache-and-reload"),
-
-  setCallActive: (active: boolean): void => {
-    ipcRenderer.send("desktop:set-call-active", Boolean(active));
-  },
-
-  setTheme: (theme: "dark" | "light"): void => {
-    const safeTheme = theme === "light" ? "light" : "dark";
-    ipcRenderer.send("desktop:set-theme", safeTheme);
-  },
-
-  setScreenSharePreset: (presetId: string): void => {
-    if (typeof presetId === "string" && presetId.length > 0 && presetId.length <= 32) {
-      ipcRenderer.send("desktop:set-screen-share-preset", presetId);
-    }
-  },
-
-  dismissIncomingCall: (): void => {
-    ipcRenderer.send("desktop:dismiss-incoming-call");
-  },
-
-  onOpenConversation: (callback: (conversationId: string) => void): (() => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, conversationId: string) => {
-      if (typeof conversationId === "string" && conversationId.length > 0) {
-        callback(conversationId);
-      }
-    };
-    ipcRenderer.on("desktop:open-conversation", listener);
-    return () => {
-      ipcRenderer.removeListener("desktop:open-conversation", listener);
-    };
-  },
-
-  onSystemResumed: (callback: () => void): (() => void) => {
-    if (typeof callback !== "function") {
-      return () => {};
-    }
-    const listener = () => {
-      callback();
-    };
-    ipcRenderer.on("desktop:system-resumed", listener);
-    return () => {
-      ipcRenderer.removeListener("desktop:system-resumed", listener);
-    };
-  },
-
-  onScreenSharePresetSelected: (callback: (presetId: string) => void): (() => void) => {
-    if (typeof callback !== "function") {
-      return () => {};
-    }
-    const listener = (_event: Electron.IpcRendererEvent, presetId: string) => {
-      if (typeof presetId === "string" && presetId.length > 0) {
-        callback(presetId);
-      }
-    };
-    ipcRenderer.on("desktop:screen-share-preset-selected", listener);
-    return () => {
-      ipcRenderer.removeListener("desktop:screen-share-preset-selected", listener);
-    };
-  },
-
-  onFormatAction: (callback: (action: string) => void): (() => void) => {
-    if (typeof callback !== "function") {
-      return () => {};
-    }
-    const listener = (_event: Electron.IpcRendererEvent, action: string) => {
-      if (typeof action === "string" && action.length > 0) {
-        callback(action);
-      }
-    };
-    ipcRenderer.on("desktop:format-action", listener);
-    return () => {
-      ipcRenderer.removeListener("desktop:format-action", listener);
-    };
-  },
+  dismissIncomingCall: () => ipcRenderer.send("desktop:dismiss-incoming-call"),
+  onOpenConversation: (cb: (id: string) => void) => onChannel("desktop:open-conversation", cb, isNonEmptyStr),
+  onSystemResumed: (cb: () => void) => onChannel("desktop:system-resumed", cb as () => void),
+  onScreenSharePresetSelected: (cb: (id: string) => void) =>
+    onChannel("desktop:screen-share-preset-selected", cb, isNonEmptyStr),
+  onFormatAction: (cb: (action: string) => void) => onChannel("desktop:format-action", cb, isNonEmptyStr),
 });

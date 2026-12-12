@@ -42,9 +42,7 @@ docker-compose.override.yml
 .deployed-revision
 
 # Native desktop & mobile build outputs
-apps/desktop/release/
 apps/desktop/dist-electron/
-apps/mobile/.expo/
 apps/mobile/android/app/build/
 apps/mobile/android/.gradle/
 apps/mobile/ios/build/
