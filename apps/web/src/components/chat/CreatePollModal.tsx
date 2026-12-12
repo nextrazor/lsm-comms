@@ -3,23 +3,15 @@ import { BarChart2, Plus, Trash2 } from "lucide-react";
 import { Button, Field, Input, Modal } from "../ui/Primitives";
 
 export interface CreatePollModalProps {
-  open: boolean;
-  onClose: () => void;
-  onCreatePoll: (body: { question: string; options: string[]; allowMultiple: boolean; isAnonymous: boolean }) => Promise<void>;
+  open: boolean; onClose: () => void; onCreatePoll: (body: { question: string; options: string[]; allowMultiple: boolean; isAnonymous: boolean }) => Promise<void>;
 }
 
 export function CreatePollModal({ open, onClose, onCreatePoll }: CreatePollModalProps) {
-  const [question, setQuestion] = useState("");
-  const [options, setOptions] = useState<string[]>(["", ""]);
-  const [allowMultiple, setAllowMultiple] = useState(false);
-  const [isAnonymous, setIsAnonymous] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [question, setQuestion] = useState(""), [options, setOptions] = useState<string[]>(["", ""]);
+  const [allowMultiple, setAllowMultiple] = useState(false), [isAnonymous, setIsAnonymous] = useState(false);
+  const [submitting, setSubmitting] = useState(false), [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (!open) { setQuestion(""); setOptions(["", ""]); setAllowMultiple(false); setIsAnonymous(false); setSubmitting(false); setError(null); }
-  }, [open]);
-
+  useEffect(() => { if (!open) { setQuestion(""); setOptions(["", ""]); setAllowMultiple(false); setIsAnonymous(false); setSubmitting(false); setError(null); } }, [open]);
   if (!open) return null;
   const cleanedOptions = options.map((o) => o.trim()).filter(Boolean);
   const canSubmit = question.trim().length > 0 && cleanedOptions.length >= 2 && !submitting;
@@ -36,32 +28,19 @@ export function CreatePollModal({ open, onClose, onCreatePoll }: CreatePollModal
   return (
     <Modal open={open} onClose={onClose} disabled={submitting} size="md" testId="create-poll-modal" ariaLabel="Создать опрос" title="Новый опрос" icon={<BarChart2 className="h-4 w-4 text-accent" />} bodyClassName="lsm-scroll flex-1 min-h-0 overflow-y-auto p-4">
       <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
-        <Field label="Вопрос">
-          <Input required maxLength={300} autoFocus data-testid="poll-question-input" value={question} onChange={(e) => setQuestion(e.target.value)} placeholder="Например: Когда проводим ретро?" />
-        </Field>
+        <Field label="Вопрос"><Input required maxLength={300} autoFocus data-testid="poll-question-input" value={question} onChange={(e) => setQuestion(e.target.value)} placeholder="Например: Когда проводим ретро?" /></Field>
         <div className="space-y-2">
           <label className="block text-xs font-medium text-fg-secondary">Варианты ответа ({options.length}/10)</label>
           {options.map((opt, idx) => (
             <div key={idx} className="flex items-center gap-2">
               <Input maxLength={140} data-testid={`poll-option-input-${idx}`} value={opt} onChange={(e) => setOptions((p) => p.map((o, i) => (i === idx ? e.target.value : o)))} placeholder={`Вариант ${idx + 1}`} className="flex-1 text-xs" />
-              {options.length > 2 && (
-                <button type="button" onClick={() => setOptions((p) => p.filter((_, i) => i !== idx))} title="Удалить вариант" className="rounded-lg p-1.5 text-fg-muted transition hover:bg-red-500/20 hover:text-red-300">
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              )}
+              {options.length > 2 && <button type="button" onClick={() => setOptions((p) => p.filter((_, i) => i !== idx))} title="Удалить вариант" className="rounded-lg p-1.5 text-fg-muted transition hover:bg-red-500/20 hover:text-red-300"><Trash2 className="h-3.5 w-3.5" /></button>}
             </div>
           ))}
-          {options.length < 10 && (
-            <button type="button" data-testid="poll-add-option-btn" onClick={() => setOptions((p) => (p.length >= 10 ? p : [...p, ""]))} className="inline-flex items-center gap-1.5 rounded-xl border border-dashed border-line-strong px-3 py-1.5 text-xs font-medium text-accent transition hover:border-accent/50 hover:bg-accent-soft">
-              <Plus className="h-3.5 w-3.5" />Добавить вариант
-            </button>
-          )}
+          {options.length < 10 && <button type="button" data-testid="poll-add-option-btn" onClick={() => setOptions((p) => (p.length >= 10 ? p : [...p, ""]))} className="inline-flex items-center gap-1.5 rounded-xl border border-dashed border-line-strong px-3 py-1.5 text-xs font-medium text-accent transition hover:border-accent/50 hover:bg-accent-soft"><Plus className="h-3.5 w-3.5" />Добавить вариант</button>}
         </div>
         <div className="space-y-2 rounded-xl border border-line bg-canvas/70 p-3">
-          {[
-            { testId: "poll-allow-multiple-checkbox", checked: allowMultiple, onChange: setAllowMultiple, label: "Выбор нескольких вариантов" },
-            { testId: "poll-anonymous-checkbox", checked: isAnonymous, onChange: setIsAnonymous, label: "Анонимное голосование" },
-          ].map((c) => (
+          {[{ testId: "poll-allow-multiple-checkbox", checked: allowMultiple, onChange: setAllowMultiple, label: "Выбор нескольких вариантов" }, { testId: "poll-anonymous-checkbox", checked: isAnonymous, onChange: setIsAnonymous, label: "Анонимное голосование" }].map((c) => (
             <label key={c.testId} className="flex cursor-pointer items-center gap-2.5 text-xs text-fg-secondary">
               <input type="checkbox" data-testid={c.testId} checked={c.checked} onChange={(e) => c.onChange(e.target.checked)} className="rounded border-line-strong bg-surface text-accent focus:ring-accent" />
               <span>{c.label}</span>

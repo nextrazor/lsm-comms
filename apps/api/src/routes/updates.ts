@@ -20,7 +20,7 @@ import {
 } from "@lsm/shared";
 import { db } from "../db/index.js";
 import { clientReleases, users } from "../db/schema.js";
-import { assertUuid, HttpError, isFileTooLargeError, parseBody, requireAdmin } from "../lib/http.js";
+import { assertUuid, HttpError, isFileTooLargeError, parseBody, requireAdmin, sendJsonWithEtag } from "../lib/http.js";
 import { toIso } from "../lib/serializers.js";
 import { recordAuditLog } from "../services/audit.js";
 import { extractBearerToken, verifyAuthToken } from "../services/auth.js";
@@ -119,8 +119,7 @@ export async function registerUpdateRoutes(app: FastifyInstance): Promise<void> 
       const dto = toClientReleaseDto(r.release, r.publishedByName ?? null);
       (byPlatform.get(dto.platform) ?? byPlatform.set(dto.platform, []).get(dto.platform)!).push(dto);
     }
-    reply.header("Cache-Control", "no-store");
-    return { channel, releases: Array.from(byPlatform.values()).map((l) => sortReleasesDesc(l)[0]!).filter(Boolean) };
+    return sendJsonWithEtag(request, reply, { channel, releases: Array.from(byPlatform.values()).map((l) => sortReleasesDesc(l)[0]!).filter(Boolean) }, "public, no-cache");
   });
 
   const handleDownloadById = async (idParam: string, request: FastifyRequest, reply: FastifyReply) => {

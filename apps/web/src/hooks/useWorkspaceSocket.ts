@@ -2,19 +2,20 @@ import { useEffect, useRef, type Dispatch, type MutableRefObject, type SetStateA
 import type { Socket } from "socket.io-client";
 import type {
   CalendarEventDTO, ConversationMemberDTO, ConversationSummaryDTO, ExchangeMailFolder,
-  MeetingSummary, PublicUser, ServerToClientEvents, UserNotificationItem, UserPresenceDTO,
+  MeetingSummary, PublicUser, ServerToClientEvents, UserNotificationItem,
 } from "@lsm/shared/client";
 import { api } from "../api";
-import type { CalendarScope } from "../components/CalendarPanel";
 import type { IncomingCallPayload } from "../components/IncomingCallModal";
 import type { WorkspaceToastItem } from "../components/WorkspaceToastStack";
-import { attachSocketLifecycleRecovery, clearActiveCallRecovery } from "../lib/callResilience";
-import type { CalendarViewMode } from "../lib/calendarViewMode";
+import type { CalendarScope, CalendarViewMode } from "../lib/calendarViewMode";
 import { getDesktopBridge } from "../lib/desktopBridge";
-import { loadSavedMediaConfig } from "../lib/mediaStudio";
+import { clearActiveCallRecovery, loadSavedMediaConfig } from "../lib/mediaPrefs";
 import { syncExistingPushSubscription } from "../lib/pushClient";
 import { acquireSharedSocket } from "../lib/sharedSocket";
+import { attachSocketLifecycleRecovery } from "../lib/socketResilience";
 import { playToneProfile } from "../lib/soundEffects";
+import { addBoundedSetEntry } from "../lib/uiHelpers";
+import { removeConversationTypingUser, upsertConversationTyping, upsertPresence } from "../lib/workspaceLiveStore";
 import type { ActiveCallState } from "./useMeetingsDomain";
 import { isConversationMuted, type MessageNotificationToast } from "./useMessengerDomain";
 
@@ -80,8 +81,6 @@ export function useWorkspaceSocket(opts: {
   setSocketConnected: Dispatch<SetStateAction<boolean>>; setUser: Dispatch<SetStateAction<PublicUser | null>>;
   setDirectoryUsers: Dispatch<SetStateAction<PublicUser[]>>; setConversations: Dispatch<SetStateAction<ConversationSummaryDTO[]>>;
   setSelectedMembers: Dispatch<SetStateAction<ConversationMemberDTO[]>>; setViewingProfileUser: Dispatch<SetStateAction<PublicUser | null>>;
-  setUserPresences: Dispatch<SetStateAction<Record<string, UserPresenceDTO>>>;
-  setTypingByConv: Dispatch<SetStateAction<Record<string, Array<{ userId: string; displayName: string; expiresAt: number }>>>>;
   setIncomingCall: Dispatch<SetStateAction<IncomingCallPayload | null>>; setActiveCall: Dispatch<SetStateAction<ActiveCallState | null>>;
   setSelectedCalendarEvent: Dispatch<SetStateAction<CalendarEventDTO | null>>; setNotifications: Dispatch<SetStateAction<UserNotificationItem[]>>;
   setUnreadNotificationsCount: Dispatch<SetStateAction<number>>; setUnreadInboxCount: Dispatch<SetStateAction<number>>;
@@ -158,7 +157,7 @@ export function useWorkspaceSocket(opts: {
       if (!active) return; scheduleConv();
       if (p?.conversationId && p.conversationId === c().selectedConversationIdRef.current) void refreshMembers(token, p.conversationId);
     };
-    const onPresenceUpdate: ServerToClientEvents["presence:update"] = (p) => { if (active && p?.userId) c().setUserPresences((prev) => ({ ...prev, [p.userId]: p })); };
+    const onPresenceUpdate: ServerToClientEvents["presence:update"] = (p) => { if (active && p?.userId) upsertPresence(p); };
     const onProfileUpdated: ServerToClientEvents["user:profile_updated"] = (u) => {
       if (!active || !u?.id) return;
       c().setUser((prev) => (prev && prev.id === u.id ? u : prev));
@@ -169,15 +168,7 @@ export function useWorkspaceSocket(opts: {
     };
     const onTyping: ServerToClientEvents["conversation:typing"] = (p) => {
       if (!active || !p?.conversationId || p.userId === userId) return;
-      c().setTypingByConv((prev) => {
-        const cur = prev[p.conversationId] ?? [], rest = cur.filter((e) => e.userId !== p.userId);
-        if (!p.isTyping) {
-          if (rest.length === cur.length) return prev;
-          if (!rest.length) { const n = { ...prev }; delete n[p.conversationId]; return n; }
-          return { ...prev, [p.conversationId]: rest };
-        }
-        return { ...prev, [p.conversationId]: [...rest, { userId: p.userId, displayName: p.displayName, expiresAt: Date.now() + 6500 }] };
-      });
+      upsertConversationTyping(p.conversationId, p.userId, p.displayName, p.isTyping, 6500);
     };
     const onRead: ServerToClientEvents["conversation:read"] = (p) => {
       if (!active || !p?.conversationId || p.userId === userId) return;
@@ -211,8 +202,7 @@ export function useWorkspaceSocket(opts: {
         }
         return null;
       });
-      if (!endedDirect && p.reason === "missed" && endedIncoming && !c().shownMissedCallToastIdsRef.current.has(p.callId)) {
-        c().shownMissedCallToastIdsRef.current.add(p.callId);
+      if (!endedDirect && p.reason === "missed" && endedIncoming && addBoundedSetEntry(c().shownMissedCallToastIdsRef.current, p.callId, 500)) {
         if (c().soundEnabledRef.current) playToneProfile("missed");
         const convId = endedIncoming.conversationId;
         pushToast({ id: `missed-callee-${p.callId}`, tone: "warning", title: "Пропущенный звонок", message: `${endedIncoming.callerName} — ${endedIncoming.conversationTitle}`, durationMs: 9000, action: convId ? { label: "Перезвонить", onClick: () => void c().onStartDirectCall(convId) } : undefined });
@@ -222,15 +212,7 @@ export function useWorkspaceSocket(opts: {
     const onFoldersUpdated: ServerToClientEvents["folders:updated"] = () => { if (active) void refreshChatFolders(token); };
     const onMessageNotify: ServerToClientEvents["conversation:message_notify"] = (p) => {
       if (!active) return;
-      if (p.senderId) {
-        c().setTypingByConv((prev) => {
-          const list = prev[p.conversationId]; if (!list?.length) return prev;
-          const rest = list.filter((e) => e.userId !== p.senderId);
-          if (rest.length === list.length) return prev;
-          if (!rest.length) { const n = { ...prev }; delete n[p.conversationId]; return n; }
-          return { ...prev, [p.conversationId]: rest };
-        });
-      }
+      if (p.senderId) removeConversationTypingUser(p.conversationId, p.senderId);
       if (p.senderId === userId) return;
       const isMobile = typeof window !== "undefined" && window.matchMedia("(max-width: 767px)").matches;
       const viewing = c().effectiveNavRef.current === "chats" && c().selectedConversationIdRef.current === p.conversationId && !document.hidden && (!c().activeCallRef.current || c().isCallMinimizedRef.current) && (!isMobile || c().mobileDetailOpenRef.current);
@@ -267,8 +249,7 @@ export function useWorkspaceSocket(opts: {
       const title = c().meetingsRef.current.find((m) => m.id === p.meetingId)?.title;
       c().setSelectedCalendarEvent((prev) => (prev?.meetingId === p.meetingId ? null : prev));
       scheduleMeetCal();
-      if (!c().deletedMeetingToastIdsRef.current.has(p.meetingId)) {
-        c().deletedMeetingToastIdsRef.current.add(p.meetingId);
+      if (addBoundedSetEntry(c().deletedMeetingToastIdsRef.current, p.meetingId, 500)) {
         if (c().soundEnabledRef.current) playToneProfile("alert");
         pushToast({ id: `meeting-deleted-${p.meetingId}`, tone: "warning", title: "Встреча отменена", message: title ? `«${title}» удалена организатором` : "Встреча отменена", durationMs: 7500 });
       }
@@ -293,8 +274,8 @@ export function useWorkspaceSocket(opts: {
       const meetingId = typeof item.payload?.meetingId === "string" ? item.payload.meetingId : undefined;
       const convId = typeof item.payload?.conversationId === "string" ? item.payload.conversationId : undefined;
       const callerId = typeof item.payload?.callerId === "string" ? item.payload.callerId : undefined;
-      if (item.type === "missed_call" && callId) { if (c().shownMissedCallToastIdsRef.current.has(callId)) return; c().shownMissedCallToastIdsRef.current.add(callId); }
-      if (item.type === "meeting_deleted" && meetingId) { if (c().deletedMeetingToastIdsRef.current.has(meetingId)) return; c().deletedMeetingToastIdsRef.current.add(meetingId); }
+      if (item.type === "missed_call" && callId && !addBoundedSetEntry(c().shownMissedCallToastIdsRef.current, callId, 500)) return;
+      if (item.type === "meeting_deleted" && meetingId && !addBoundedSetEntry(c().deletedMeetingToastIdsRef.current, meetingId, 500)) return;
       if (c().soundEnabledRef.current) playToneProfile(item.type === "meeting_invited" ? "invite" : item.type === "missed_call" ? "missed" : "alert");
       const tone = item.type === "missed_call" || item.type === "meeting_deleted" || item.type === "lobby_request" ? "warning" : "info";
       pushToast({

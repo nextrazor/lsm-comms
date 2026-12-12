@@ -9,7 +9,7 @@ import {
 import { db } from "../db/index.js";
 import { aiAgents, aiAgentToolLogs } from "../db/schema.js";
 import { env } from "../env.js";
-import { HttpError, parseBody, requireAdmin } from "../lib/http.js";
+import { HttpError, parseBody, requireAdmin, sendJsonWithEtag } from "../lib/http.js";
 import { toToolLogDto } from "../lib/serializers.js";
 import {
   OAUTH_PROVIDER_PRESETS, clearOAuthTokens, consumeOAuthPkceSession, createOAuthPkceStart,
@@ -106,7 +106,7 @@ export async function resolvePlushkinControl(): Promise<{ baseUrl: string; secre
   return env.PLUSHKIN_WEBHOOK_URL && env.PLUSHKIN_WEBHOOK_SECRET ? { baseUrl: strip(env.PLUSHKIN_WEBHOOK_URL), secret: env.PLUSHKIN_WEBHOOK_SECRET } : null;
 }
 
-async function callPlushkinControl<T = Record<string, unknown>>(
+export async function callPlushkinControl<T = Record<string, unknown>>(
   path: string, opts: { method?: "GET" | "POST"; body?: unknown; timeoutMs?: number; missingMsg?: string; missingStatus?: number },
 ): Promise<{ status: number; ok: boolean; data: T }> {
   const ctrl = await resolvePlushkinControl();
@@ -121,20 +121,20 @@ async function callPlushkinControl<T = Record<string, unknown>>(
 }
 
 export async function registerAiConfigRoutes(app: FastifyInstance): Promise<void> {
-  app.get("/api/v1/ai/client-settings", async () => {
+  app.get("/api/v1/ai/client-settings", async (request, reply) => {
     const cfg = await getPublicAiConfig();
-    return {
+    return sendJsonWithEtag(request, reply, {
       agentName: cfg.agentName, wakeWords: cfg.wakeWords,
       clientSttDefault: cfg.clientSttDefault === "whisper_local" ? "server_vad" : cfg.clientSttDefault,
       clientWhisperModel: cfg.clientWhisperModel, serverSttEngine: cfg.serverSttEngine,
       serverSttAvailable: cfg.serverSttEngine !== "none", heartbeatIntervalSec: cfg.heartbeatIntervalSec,
       silenceWaitMs: cfg.silenceWaitMs, ttsEngine: cfg.ttsEngine, ttsVoice: cfg.ttsVoice,
-    };
+    }, "public, no-cache");
   });
 
-  app.get("/api/v1/admin/ai-config", async (request) => {
+  app.get("/api/v1/admin/ai-config", async (request, reply) => {
     await requireAiAdmin(request);
-    return { config: await getPublicAiConfig(), oauthPresets: OAUTH_PROVIDER_PRESETS };
+    return sendJsonWithEtag(request, reply, { config: await getPublicAiConfig(), oauthPresets: OAUTH_PROVIDER_PRESETS });
   });
 
   app.put("/api/v1/admin/ai-config", async (request) => {

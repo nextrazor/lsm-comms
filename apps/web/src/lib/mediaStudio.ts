@@ -3,113 +3,28 @@ import type { LocalVideoTrack } from "livekit-client";
 import type { BackgroundProcessorWrapper, SwitchBackgroundProcessorOptions } from "@livekit/track-processors";
 import {
   AUDIO_VOLUME_DEFAULT_PERCENT, AUDIO_VOLUME_MAX_PERCENT, AUDIO_VOLUME_MIN_PERCENT, VIRTUAL_BACKGROUNDS,
-  VIRTUAL_BACKGROUND_PACK_META, clampAudioVolumePercent, findVirtualBackgroundPreset, getVirtualBackgroundsByPack,
-  getVirtualBackgroundsForAudience, isMemeVirtualBackground, type VirtualBackgroundAudience, type VirtualBackgroundPack,
-  type VirtualBackgroundPackMeta, type VirtualBackgroundPreset,
-} from "@lsm/shared/client";
-import { DEFAULT_NOISE_SUPPRESSION, sanitizeNoiseSuppressionConfig, type NoiseSuppressionConfig, type NoiseSuppressionMode } from "./noiseSuppression";
+  VIRTUAL_BACKGROUND_PACK_META, clampAudioVolumePercent, DEFAULT_BACKGROUND_EFFECT, DEFAULT_CAMERA_STREAM_CONFIG,
+  DEFAULT_MEDIA_CONFIG, DEFAULT_NOISE_SUPPRESSION, DEFAULT_SCREEN_STREAM_CONFIG, findVirtualBackgroundPreset,
+  flushMediaConfig, getVirtualBackgroundsByPack, getVirtualBackgroundsForAudience, isMemeVirtualBackground,
+  loadSavedMediaConfig, sanitizeBackgroundEffectForAudience, sanitizeNoiseSuppressionConfig, sanitizeVideoStreamConfig,
+  saveMediaConfig, type BackgroundEffectConfig, type BackgroundEffectMode, type NoiseSuppressionConfig,
+  type NoiseSuppressionMode, type PreJoinMediaConfig, type VideoStreamConfig, type VirtualBackgroundAudience,
+  type VirtualBackgroundPack, type VirtualBackgroundPackMeta, type VirtualBackgroundPreset,
+} from "./mediaPrefs";
 import { encodePcm16WavBlob, getAudioContextCtor } from "./soundEffects";
-import { DEFAULT_CAMERA_STREAM_CONFIG, DEFAULT_SCREEN_STREAM_CONFIG, sanitizeVideoStreamConfig, type VideoStreamConfig } from "./videoStreaming";
 
 export {
   AUDIO_VOLUME_DEFAULT_PERCENT, AUDIO_VOLUME_MAX_PERCENT, AUDIO_VOLUME_MIN_PERCENT, clampAudioVolumePercent,
-  DEFAULT_CAMERA_STREAM_CONFIG, DEFAULT_NOISE_SUPPRESSION, DEFAULT_SCREEN_STREAM_CONFIG, findVirtualBackgroundPreset,
-  getVirtualBackgroundsByPack, getVirtualBackgroundsForAudience, isMemeVirtualBackground, sanitizeNoiseSuppressionConfig,
-  sanitizeVideoStreamConfig, VIRTUAL_BACKGROUND_PACK_META, VIRTUAL_BACKGROUNDS,
-  type NoiseSuppressionConfig, type NoiseSuppressionMode, type VideoStreamConfig, type VirtualBackgroundAudience,
+  DEFAULT_BACKGROUND_EFFECT, DEFAULT_CAMERA_STREAM_CONFIG, DEFAULT_MEDIA_CONFIG, DEFAULT_NOISE_SUPPRESSION,
+  DEFAULT_SCREEN_STREAM_CONFIG, findVirtualBackgroundPreset, flushMediaConfig, getVirtualBackgroundsByPack,
+  getVirtualBackgroundsForAudience, isMemeVirtualBackground, loadSavedMediaConfig, sanitizeBackgroundEffectForAudience,
+  sanitizeNoiseSuppressionConfig, sanitizeVideoStreamConfig, saveMediaConfig, VIRTUAL_BACKGROUND_PACK_META,
+  VIRTUAL_BACKGROUNDS, type BackgroundEffectConfig, type BackgroundEffectMode, type NoiseSuppressionConfig,
+  type NoiseSuppressionMode, type PreJoinMediaConfig, type VideoStreamConfig, type VirtualBackgroundAudience,
   type VirtualBackgroundPack, type VirtualBackgroundPackMeta, type VirtualBackgroundPreset,
 };
 
-export type BackgroundEffectMode = "none" | "blur" | "image";
-export interface BackgroundEffectConfig { mode: BackgroundEffectMode; blurRadius: number; imageUrl: string | null; presetId: string | null; }
-export interface PreJoinMediaConfig {
-  audioEnabled: boolean; videoEnabled: boolean; audioInputDeviceId: string; videoInputDeviceId: string; audioOutputDeviceId: string;
-  backgroundEffect: BackgroundEffectConfig; noiseSuppression: NoiseSuppressionConfig;
-  micVolumePercent?: number; screenShareAudioVolumePercent?: number; cameraStream?: VideoStreamConfig; screenShareStream?: VideoStreamConfig;
-}
-
-const LEGACY_PRESET_MIGRATION: Record<string, string> = {
-  "studio-indigo": "serious-branded-studio", "/backgrounds/studio-indigo.png": "serious-branded-studio",
-  "office-soft": "serious-modern-office", "/backgrounds/office-soft.png": "serious-modern-office",
-  "warm-minimal": "serious-architectural-minimal", "/backgrounds/warm-minimal.png": "serious-architectural-minimal",
-  "dark-boardroom": "serious-executive-boardroom", "/backgrounds/dark-boardroom.png": "serious-executive-boardroom",
-};
-
-export function sanitizeBackgroundEffectForAudience(effect: BackgroundEffectConfig, allowMemePack: boolean): BackgroundEffectConfig {
-  if (allowMemePack || effect.mode !== "image") return effect;
-  if (isMemeVirtualBackground(effect.presetId) || isMemeVirtualBackground(effect.imageUrl)) {
-    return { mode: "none", blurRadius: effect.blurRadius, imageUrl: null, presetId: null };
-  }
-  return effect;
-}
-
-export const DEFAULT_BACKGROUND_EFFECT: BackgroundEffectConfig = { mode: "none", blurRadius: 10, imageUrl: null, presetId: null };
-export const DEFAULT_MEDIA_CONFIG: PreJoinMediaConfig = {
-  audioEnabled: true, videoEnabled: true, audioInputDeviceId: "", videoInputDeviceId: "", audioOutputDeviceId: "",
-  backgroundEffect: { ...DEFAULT_BACKGROUND_EFFECT }, noiseSuppression: { ...DEFAULT_NOISE_SUPPRESSION },
-  micVolumePercent: AUDIO_VOLUME_DEFAULT_PERCENT, screenShareAudioVolumePercent: 100,
-  cameraStream: { ...DEFAULT_CAMERA_STREAM_CONFIG }, screenShareStream: { ...DEFAULT_SCREEN_STREAM_CONFIG },
-};
-
-const STORAGE_KEY = "lsm_comms_media_prefs";
-const MAX_PERSISTED_DATA_URL_LENGTH = 256 * 1024;
 const MEDIAPIPE_ASSET_PATHS = { tasksVisionFileSet: "/mediapipe/wasm", modelAssetPath: "/mediapipe/selfie_segmenter.tflite" } as const;
-
-function sanitizeBackgroundEffect(raw: Partial<BackgroundEffectConfig> | null | undefined, forPersistence: boolean): BackgroundEffectConfig {
-  const mode: BackgroundEffectMode = raw?.mode === "blur" || raw?.mode === "image" || raw?.mode === "none" ? raw.mode : "none";
-  const blurRadius = typeof raw?.blurRadius === "number" && Number.isFinite(raw.blurRadius) && raw.blurRadius > 0 ? Math.min(40, Math.max(2, Math.round(raw.blurRadius))) : 10;
-  const imageUrl = typeof raw?.imageUrl === "string" && raw.imageUrl.trim() ? raw.imageUrl : null;
-  const presetId = typeof raw?.presetId === "string" && raw.presetId.trim() ? raw.presetId : null;
-  if (mode === "image") {
-    if (!imageUrl) return { mode: "none", blurRadius, imageUrl: null, presetId: null };
-    const migratedId = (presetId && LEGACY_PRESET_MIGRATION[presetId]) || LEGACY_PRESET_MIGRATION[imageUrl] || null;
-    const preset = findVirtualBackgroundPreset(migratedId ?? presetId ?? imageUrl) ?? findVirtualBackgroundPreset(imageUrl);
-    if (preset) return { mode: "image", blurRadius, imageUrl: preset.url, presetId: preset.id };
-    if (imageUrl.startsWith("blob:") || (forPersistence && imageUrl.startsWith("data:") && imageUrl.length > MAX_PERSISTED_DATA_URL_LENGTH)) {
-      return { mode: "none", blurRadius, imageUrl: null, presetId: null };
-    }
-    return { mode: "image", blurRadius, imageUrl, presetId };
-  }
-  return { mode: mode === "blur" ? "blur" : "none", blurRadius, imageUrl: null, presetId: null };
-}
-
-function defaultMediaSnapshot(): PreJoinMediaConfig {
-  return {
-    ...DEFAULT_MEDIA_CONFIG, backgroundEffect: { ...DEFAULT_BACKGROUND_EFFECT }, noiseSuppression: { ...DEFAULT_NOISE_SUPPRESSION },
-    cameraStream: { ...DEFAULT_CAMERA_STREAM_CONFIG }, screenShareStream: { ...DEFAULT_SCREEN_STREAM_CONFIG },
-  };
-}
-
-function normalizeMediaConfig(raw: Partial<PreJoinMediaConfig>): PreJoinMediaConfig {
-  return {
-    audioEnabled: typeof raw.audioEnabled === "boolean" ? raw.audioEnabled : DEFAULT_MEDIA_CONFIG.audioEnabled,
-    videoEnabled: typeof raw.videoEnabled === "boolean" ? raw.videoEnabled : DEFAULT_MEDIA_CONFIG.videoEnabled,
-    audioInputDeviceId: typeof raw.audioInputDeviceId === "string" ? raw.audioInputDeviceId : "",
-    videoInputDeviceId: typeof raw.videoInputDeviceId === "string" ? raw.videoInputDeviceId : "",
-    audioOutputDeviceId: typeof raw.audioOutputDeviceId === "string" ? raw.audioOutputDeviceId : "",
-    backgroundEffect: sanitizeBackgroundEffect(raw.backgroundEffect, true),
-    noiseSuppression: sanitizeNoiseSuppressionConfig(raw.noiseSuppression),
-    micVolumePercent: clampAudioVolumePercent(raw.micVolumePercent, AUDIO_VOLUME_DEFAULT_PERCENT),
-    screenShareAudioVolumePercent: typeof raw.screenShareAudioVolumePercent === "number" && Number.isFinite(raw.screenShareAudioVolumePercent) ? Math.min(150, Math.max(0, Math.round(raw.screenShareAudioVolumePercent))) : 100,
-    cameraStream: sanitizeVideoStreamConfig(raw.cameraStream, DEFAULT_CAMERA_STREAM_CONFIG),
-    screenShareStream: sanitizeVideoStreamConfig(raw.screenShareStream, DEFAULT_SCREEN_STREAM_CONFIG),
-  };
-}
-
-export function loadSavedMediaConfig(): PreJoinMediaConfig {
-  if (typeof window === "undefined") return defaultMediaSnapshot();
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    return raw ? normalizeMediaConfig(JSON.parse(raw) as Partial<PreJoinMediaConfig>) : defaultMediaSnapshot();
-  } catch {
-    return defaultMediaSnapshot();
-  }
-}
-
-export function saveMediaConfig(cfg: PreJoinMediaConfig): void {
-  if (typeof window === "undefined") return;
-  try { window.localStorage.setItem(STORAGE_KEY, JSON.stringify(normalizeMediaConfig(cfg))); } catch { /* ignore */ }
-}
 
 export interface MediaDevicesState {
   audioInputs: MediaDeviceInfo[]; videoInputs: MediaDeviceInfo[]; audioOutputs: MediaDeviceInfo[];

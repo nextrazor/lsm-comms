@@ -499,16 +499,19 @@ export async function generateAiMeetingDraft(auth: UserTokenPayload, input: AiMe
     includeOrganizer: true, durationMinutes: core.durationMinutes, slotStepMinutes: 30, timezone: tz, proposedStartAt, forceRefresh: false,
   });
 
+  const scanSlots = (a: CalendarAvailabilityResponseDTO["attendees"], fromMs: number, toMs: number, maxSlots: number, maxPerDay: number, usePref = true) => scanCandidateSlotsInAvailability({
+    attendees: a, fromMs, toMs, durationMinutes: core.durationMinutes, timezone: tz, nowMs: safeNow.getTime(), excludeStartMs, maxSlots, maxPerDay,
+    ...(usePref ? { preferredTimeFromMinutes: core.preferredTimeFromMinutes, preferredTimeToMinutes: core.preferredTimeToMinutes } : {}),
+  });
+
   try {
     if (core.searchRange) {
       const rw = multiDayWin(core.searchRange.fromDateStr, core.searchRange.toDateStr, tz);
       if (rw) {
         searchedDateRange = { fromDateStr: core.searchRange.fromDateStr, toDateStr: rw.effectiveToDateStr };
-        const ra = await queryAvail(rw.from, rw.to, null);
-        candidateSlots = scanCandidateSlotsInAvailability({ attendees: ra.attendees, fromMs: rw.from.getTime(), toMs: rw.to.getTime(), durationMinutes: core.durationMinutes, timezone: tz, nowMs: safeNow.getTime(), preferredTimeFromMinutes: core.preferredTimeFromMinutes, preferredTimeToMinutes: core.preferredTimeToMinutes, excludeStartMs, maxSlots: 9, maxPerDay: 3 });
-        if (candidateSlots.length === 0 && (core.preferredTimeFromMinutes !== null || core.preferredTimeToMinutes !== null)) {
-          candidateSlots = scanCandidateSlotsInAvailability({ attendees: ra.attendees, fromMs: rw.from.getTime(), toMs: rw.to.getTime(), durationMinutes: core.durationMinutes, timezone: tz, nowMs: safeNow.getTime(), excludeStartMs, maxSlots: 9, maxPerDay: 3 });
-        }
+        const ra = await queryAvail(rw.from, rw.to, null), fMs = rw.from.getTime(), tMs = rw.to.getTime();
+        candidateSlots = scanSlots(ra.attendees, fMs, tMs, 9, 3);
+        if (candidateSlots.length === 0 && (core.preferredTimeFromMinutes !== null || core.preferredTimeToMinutes !== null)) candidateSlots = scanSlots(ra.attendees, fMs, tMs, 9, 3, false);
         const best = candidateSlots[0] ?? null;
         if (best) {
           const sd = new Date(best.startAt); chosenDateStr = fmtZDate(sd, tz); chosenTimeStr = fmtZTime(sd, tz); proposedStart = sd;
@@ -524,7 +527,7 @@ export async function generateAiMeetingDraft(auth: UserTokenPayload, input: AiMe
       if (dw) {
         const da = await queryAvail(dw.from, dw.to, proposedStart.toISOString());
         availability = da;
-        const dayCands = scanCandidateSlotsInAvailability({ attendees: da.attendees, fromMs: dw.from.getTime(), toMs: dw.to.getTime(), durationMinutes: core.durationMinutes, timezone: tz, nowMs: safeNow.getTime(), preferredTimeFromMinutes: core.preferredTimeFromMinutes, preferredTimeToMinutes: core.preferredTimeToMinutes, excludeStartMs, maxSlots: 8, maxPerDay: 8 });
+        const dayCands = scanSlots(da.attendees, dw.from.getTime(), dw.to.getTime(), 8, 8);
         candidateSlots = dayCands.length > 0 ? dayCands : da.suggestedSlots.slice(0, 8);
         const sum = da.proposedSummary, hasConflict = Boolean(sum && (sum.conflictCount > 0 || sum.tentativeCount > 0));
         const bestFree = dayCands.find((s) => s.allFree && s.withinWorkingHours) ?? dayCands.find((s) => s.allFree)
@@ -541,8 +544,7 @@ export async function generateAiMeetingDraft(auth: UserTokenPayload, input: AiMe
         } else if (autoPick && !bestFree && core.wantsFreeSlotSearch) {
           const nextD = shiftDateStr(chosenDateStr, 1), fbWin = multiDayWin(nextD, shiftDateStr(nextD, 5), tz);
           if (fbWin) {
-            const fbA = await queryAvail(fbWin.from, fbWin.to, null);
-            const fbSlots = scanCandidateSlotsInAvailability({ attendees: fbA.attendees, fromMs: fbWin.from.getTime(), toMs: fbWin.to.getTime(), durationMinutes: core.durationMinutes, timezone: tz, nowMs: safeNow.getTime(), preferredTimeFromMinutes: core.preferredTimeFromMinutes, preferredTimeToMinutes: core.preferredTimeToMinutes, excludeStartMs, maxSlots: 8, maxPerDay: 3 });
+            const fbA = await queryAvail(fbWin.from, fbWin.to, null), fbSlots = scanSlots(fbA.attendees, fbWin.from.getTime(), fbWin.to.getTime(), 8, 3);
             const fbBest = fbSlots.find((s) => s.allFree) ?? null;
             if (fbBest) {
               const prevH = fmtHumanRu(chosenDateStr), sd = new Date(fbBest.startAt);

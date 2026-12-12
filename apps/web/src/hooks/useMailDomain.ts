@@ -71,14 +71,15 @@ export function useMailDomain(opts: {
     finally { setMailLoading(false); }
   }, []);
 
+  const exchangeStatus = exchangeAccount?.status;
   useEffect(() => {
     if (!token || !user || isExternalUser || effectiveNav !== "mail") return;
     if (directoryUsers.length === 0) void loadDirectoryUsers(token);
-    if (!exchangeAccount || exchangeAccount.status === "disconnected") return;
+    if (!exchangeStatus || exchangeStatus === "disconnected") return;
     const trimmed = mailSearch.trim();
     const timer = window.setTimeout(() => { void refreshMail(token, mailFolder, trimmed || undefined); }, trimmed ? 200 : 0);
     return () => window.clearTimeout(timer);
-  }, [token, user, isExternalUser, effectiveNav, exchangeAccount, mailFolder, mailSearch, refreshMail, directoryUsers.length, loadDirectoryUsers]);
+  }, [token, user, isExternalUser, effectiveNav, exchangeStatus, mailFolder, mailSearch, refreshMail, directoryUsers.length, loadDirectoryUsers]);
 
   const handleSyncExchangeCalendarNow = useCallback(async () => {
     if (!token || exchangeSyncing) return;

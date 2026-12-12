@@ -1,6 +1,6 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { formatDateEntityDisplay, parseMessageMarkdown, type MarkdownBlockNode, type MarkdownInlineNode } from "@lsm/shared/client";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Alert, Clipboard, Image, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useAppTheme, type ThemePalette } from "../theme";
 import type { LinkPreviewDTO } from "../types";
@@ -116,18 +116,32 @@ function renderBlocks(blocks: MarkdownBlockNode[], isOutgoing: boolean, keyPrefi
   });
 }
 
-export function MobileMarkdownText({ content, isOutgoing = false }: { content: string; isOutgoing?: boolean }) {
-  const { colors, isDark } = useAppTheme();
-  const styles = useMemo(() => createStyles(colors, isOutgoing, isDark), [colors, isOutgoing, isDark]);
-  const blocks = parseMessageMarkdown(content);
-  if (blocks.length === 0) return <Text selectable style={styles.paragraph}>{content}</Text>;
-  return <View style={styles.blocksWrap}>{renderBlocks(blocks, isOutgoing, "md", styles, colors)}</View>;
+const MD_CACHE_MAX = 200;
+const mdCache = new Map<string, MarkdownBlockNode[]>();
+function parseMarkdownCached(content: string): MarkdownBlockNode[] {
+  const hit = mdCache.get(content);
+  if (hit !== undefined) { mdCache.delete(content); mdCache.set(content, hit); return hit; }
+  const parsed = parseMessageMarkdown(content);
+  if (mdCache.size >= MD_CACHE_MAX) {
+    const oldest = mdCache.keys().next().value;
+    if (oldest !== undefined) mdCache.delete(oldest);
+  }
+  mdCache.set(content, parsed);
+  return parsed;
 }
 
-export function MobileLinkPreviews({ previews, isOutgoing = false }: { previews?: LinkPreviewDTO[]; isOutgoing?: boolean }) {
+export const MobileMarkdownText = memo(function MobileMarkdownText({ content, isOutgoing = false }: { content: string; isOutgoing?: boolean }) {
   const { colors, isDark } = useAppTheme();
   const styles = useMemo(() => createStyles(colors, isOutgoing, isDark), [colors, isOutgoing, isDark]);
-  const safe = (previews ?? []).filter((p) => /^https?:\/\//i.test(p.url)).slice(0, 3);
+  const blocks = useMemo(() => parseMarkdownCached(content), [content]);
+  if (blocks.length === 0) return <Text selectable style={styles.paragraph}>{content}</Text>;
+  return <View style={styles.blocksWrap}>{renderBlocks(blocks, isOutgoing, "md", styles, colors)}</View>;
+});
+
+export const MobileLinkPreviews = memo(function MobileLinkPreviews({ previews, isOutgoing = false }: { previews?: LinkPreviewDTO[]; isOutgoing?: boolean }) {
+  const { colors, isDark } = useAppTheme();
+  const styles = useMemo(() => createStyles(colors, isOutgoing, isDark), [colors, isOutgoing, isDark]);
+  const safe = useMemo(() => (previews ?? []).filter((p) => /^https?:\/\//i.test(p.url)).slice(0, 3), [previews]);
   if (safe.length === 0) return null;
   return (
     <View style={styles.previewsWrap}>
@@ -138,12 +152,12 @@ export function MobileLinkPreviews({ previews, isOutgoing = false }: { previews?
             <Text style={styles.previewTitle} numberOfLines={2}>{p.title || p.url}</Text>
             {p.description ? <Text style={styles.previewDesc} numberOfLines={2}>{p.description}</Text> : null}
           </View>
-          {p.imageUrl && /^https?:\/\//i.test(p.imageUrl) ? <Image source={{ uri: p.imageUrl }} style={styles.previewThumb} resizeMode="cover" /> : null}
+          {p.imageUrl && /^https?:\/\//i.test(p.imageUrl) ? <Image source={{ uri: p.imageUrl }} style={styles.previewThumb} resizeMode="cover" resizeMethod="resize" /> : null}
         </Pressable>
       ))}
     </View>
   );
-}
+});
 
 const createStyles = (colors: ThemePalette, out: boolean, isDark: boolean) => {
   const mask = isDark ? (out ? "#334866" : "#333c4d") : out ? "#bfd4f8" : "#cbd5e1";

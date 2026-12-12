@@ -225,12 +225,12 @@ export function collectRtpStats(page) {
 
 export async function waitForParticipantCount(page, expected, timeoutMs = 20_000) {
   const ok = await waitFor(async () => {
-    const raw = await page.locator('[data-testid="participant-count"]').textContent().catch(() => "");
+    const raw = await page.locator('[data-testid="participant-count"]').textContent({ timeout: 500 }).catch(() => "");
     const m = raw?.match(/(\d+)/);
     return m && Number(m[1]) === expected;
   }, timeoutMs, 250);
   if (!ok) {
-    const actual = await page.locator('[data-testid="participant-count"]').textContent().catch(() => "<missing>");
+    const actual = await page.locator('[data-testid="participant-count"]').textContent({ timeout: 500 }).catch(() => "<missing>");
     throw new Error(`Expected participant count ${expected}, got "${actual}"`);
   }
 }

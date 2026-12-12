@@ -1,10 +1,10 @@
-import { timingSafeEqual } from "node:crypto";
-import type { FastifyRequest } from "fastify";
+import { createHash, timingSafeEqual } from "node:crypto";
+import type { FastifyReply, FastifyRequest } from "fastify";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import type { AgentCapability } from "@lsm/shared";
 import { db } from "../db/index.js";
-import { aiAgents, aiAgentSessions, users } from "../db/schema.js";
+import { aiAgents, aiAgentSessions } from "../db/schema.js";
 import {
   extractBearerToken,
   verifyAuthToken,
@@ -142,15 +142,10 @@ export async function requireAdmin(
   forbiddenMessage = "Доступ только для администраторов",
 ): Promise<UserTokenPayload> {
   const auth = await requireUser(request);
-  const [row] = await db
-    .select({ role: users.role, isBlocked: users.isBlocked })
-    .from(users)
-    .where(eq(users.id, auth.sub))
-    .limit(1);
-  if (!row || row.isBlocked || row.role !== "admin") {
+  if (auth.role !== "admin") {
     throw new HttpError(403, forbiddenMessage);
   }
-  return { ...auth, role: "admin" };
+  return auth;
 }
 
 export async function resolveAgentSecretAuth(
@@ -247,4 +242,32 @@ export async function requireConnectorSession(
   }
 
   return { auth, agent, session };
+}
+
+export const normalizeEtag = (raw: string): string => {
+  const t = raw.trim();
+  return t.startsWith('"') || t.startsWith('W/"') ? t : `"${t.replace(/"/g, "")}"`;
+};
+
+export function matchesIfNoneMatch(hdr: string | string[] | undefined, etag: string): boolean {
+  if (!hdr) return false;
+  const target = etag.replace(/^W\//, "");
+  return (Array.isArray(hdr) ? hdr.join(",") : hdr)
+    .split(",")
+    .map((s) => s.trim())
+    .some((c) => c === "*" || c.replace(/^W\//, "") === target);
+}
+
+export function sendJsonWithEtag<T>(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  payload: T,
+  cacheControl = "private, no-cache",
+): T | FastifyReply {
+  const etag = `W/"${createHash("sha256").update(JSON.stringify(payload)).digest("base64url").slice(0, 22)}"`;
+  reply.header("ETag", etag).header("Cache-Control", cacheControl);
+  if (matchesIfNoneMatch(request.headers["if-none-match"], etag)) {
+    return reply.code(304).send();
+  }
+  return payload;
 }

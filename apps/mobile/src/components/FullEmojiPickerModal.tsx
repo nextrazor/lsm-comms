@@ -1,10 +1,10 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import * as SecureStore from "expo-secure-store";
 import React, { useEffect, useMemo, useState } from "react";
-import { FlatList, Pressable, Text, View } from "react-native";
+import { FlatList, Pressable, Text, View, useWindowDimensions } from "react-native";
 import { FULL_EMOJI_CATEGORIES, searchFullEmojiCatalog, type EmojiCategoryId, type EmojiTuple } from "@lsm/shared/emoji-catalog";
 import { useAppTheme } from "../theme";
-import { EmptyState, ModalSheet, SearchBar, createThemedStyles } from "../ui";
+import { EmptyState, ModalSheet, PERF_FLATLIST_PROPS, SearchBar, createThemedStyles } from "../ui";
 
 const RECENT_KEY = "lsm_recent_emojis_v1";
 const MAX_RECENT = 24;
@@ -34,6 +34,8 @@ type ActiveTab = "recent" | EmojiCategoryId;
 export function FullEmojiPickerModal({ visible, onSelect, onClose }: FullEmojiPickerModalProps) {
   const { colors } = useAppTheme();
   const s = useStyles();
+  const { width: winW } = useWindowDimensions();
+  const cellH = Math.max(36, Math.floor((winW - 32) / 7));
   const [recent, setRecent] = useState<string[]>(recentCache);
   const [activeTab, setActiveTab] = useState<ActiveTab>(recentCache.length > 0 ? "recent" : FULL_EMOJI_CATEGORIES[0].id);
   const [search, setSearch] = useState("");
@@ -81,7 +83,9 @@ export function FullEmojiPickerModal({ visible, onSelect, onClose }: FullEmojiPi
       ) : null}
       <Text style={s.secLabel}>{activeCategoryLabel}</Text>
       <FlatList
+        {...PERF_FLATLIST_PROPS}
         data={items as EmojiTuple[]} keyExtractor={(it, idx) => `${it[0]}-${idx}`} numColumns={7} keyboardShouldPersistTaps="handled"
+        getItemLayout={(_d, index) => ({ length: cellH, offset: cellH * index, index })}
         style={s.grid} contentContainerStyle={s.gridContent}
         ListEmptyComponent={<EmptyState icon="happy-outline" title="Эмодзи не найдены" />}
         renderItem={({ item }) => (

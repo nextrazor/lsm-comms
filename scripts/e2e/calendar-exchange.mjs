@@ -37,9 +37,9 @@ async function runCalendar() {
     await orgPage.getByTestId("nav-tab-calendar").click();
     await orgPage.getByTestId("calendar-create-meeting-btn").click();
     await orgPage.getByTestId("meeting-modal-title").fill("Еженедельный План E2E");
-    await orgPage.getByTestId("meeting-modal-duration").selectOption("45");
-    await orgPage.getByTestId("meeting-modal-participants-search").fill("Иван Участник");
-    await orgPage.locator('[data-testid="meeting-modal"] label', { hasText: "Иван Участник" }).locator('input[type="checkbox"]').check();
+    await orgPage.getByTestId("meeting-modal-duration").fill("45");
+    await orgPage.getByTestId("meeting-modal-participants-search").fill(inv.user.email);
+    await orgPage.getByTestId(`meeting-modal-participant-${inv.user.id}`).click();
     await orgPage.getByTestId("meeting-modal-advanced-toggle").click();
     await orgPage.getByTestId("meeting-modal-section-recurrence-toggle").click();
     await orgPage.getByTestId("meeting-modal-recurrence-freq").selectOption("weekly");
@@ -83,7 +83,7 @@ async function runCalendar() {
     await anonPage.getByTestId("guest-external-disabled-screen").waitFor({ timeout: 10000 });
     await report.screenshot(anonPage, "05-guest-external-blocked.png");
 
-    psql(`INSERT INTO recordings (id, call_session_id, room_name, kind, status, object_key, created_at) VALUES (gen_random_uuid(), '${meeting.id}', '${meeting.livekitRoomName}', 'ai_summary', 'ready', 'e2e/dummy.txt', now())`);
+    psql(`INSERT INTO messages (conversation_id, sender_name, sender_role, type, content) VALUES ('${meeting.conversationId}', 'ИИ-Секретарь', 'ai_agent', 'ai_summary', 'Секретная расшифровка: бюджет Q1 утвержден.');`);
     assert((await apiRaw(`/api/v1/meetings/${meeting.id}/recordings`, { token: org.token })).status === 200, "Org recording expected 200");
     assert((await apiRaw(`/api/v1/meetings/${meeting.id}/recordings`, { token: sergey.token })).status === 403 && (await apiRaw(`/api/v1/meetings/${meeting.id}/transcripts`, { token: sergey.token })).status === 403, "Sergey recording/transcript expected 403");
     assert((await apiRaw(`/api/v1/conversations/${meeting.conversationId}/messages`, { token: sergey.token })).status === 403, "Sergey chat expected 403");
@@ -144,6 +144,8 @@ async function runExchange(shared) {
       await page.getByText("Календарь Exchange").waitFor({ timeout: 10000 });
       await report.screenshot(page, "02-exchange-connect-modal.png");
       await page.getByTestId("exchange-save-btn").click();
+      await page.getByText("Exchange подключён и синхронизирован").waitFor({ timeout: 10000 });
+      await page.keyboard.press("Escape");
       await page.getByTestId("exchange-settings-modal").waitFor({ state: "detached", timeout: 10000 });
 
       assert(!(await apiRaw("/api/v1/exchange/account", { token: user.token })).text.includes("ExchangePass123!"), "Password leaked");
@@ -183,16 +185,17 @@ async function runExchange(shared) {
       assert(ews.state.ops.some((o) => o.op === "DeleteCalendarItem"), "Expected DeleteCalendarItem");
 
       await page.getByTestId("nav-tab-mail").click();
-      await page.getByText("Согласование Q4").first().click();
+      await page.getByText("Обсуждение бюджета 2027").first().click();
       await page.getByTestId("mail-reader").waitFor({ timeout: 10000 });
       await report.screenshot(page, "04-mail-inbox-reader.png");
       assert(ews.state.ops.some((o) => o.op === "MarkMailRead"), "Expected MarkMailRead");
       await page.getByTestId("mail-schedule-meeting-btn").click();
-      assert((await page.getByTestId("meeting-modal-title").inputValue()).includes("Согласование Q4"), "Meeting title should prefill");
+      assert((await page.getByTestId("meeting-modal-title").inputValue()).includes("Обсуждение бюджета 2027"), "Meeting title should prefill");
       await page.keyboard.press("Escape");
 
       await page.getByTestId("mail-compose-btn").click();
       await page.locator('[data-testid="mail-compose-form"] input').first().fill("director@company.local");
+      await page.locator('[data-testid="mail-compose-form"] input').first().press("Enter");
       await page.getByTestId("mail-compose-subject").fill("Итоги Q4 E2E");
       await page.getByTestId("mail-compose-body").fill("Тестовое письмо из E2E.");
       await page.getByTestId("mail-compose-send-btn").click();

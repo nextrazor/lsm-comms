@@ -1,8 +1,10 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
+import { memo } from "react";
 import { Pressable, Text, View } from "react-native";
 import { formatMobilePreview, isConversationMuted } from "../chatUtils";
+import { usePresence, useTypingUsers } from "../realtimeStores";
 import { formatShortTime, useAppTheme } from "../theme";
-import type { ConversationSummaryDTO, UserPresenceDTO } from "../types";
+import type { ConversationSummaryDTO } from "../types";
 import { createThemedStyles } from "../ui";
 import { MobileUserAvatar } from "./MobileUserAvatar";
 
@@ -10,25 +12,22 @@ export interface ConversationRowProps {
   item: ConversationSummaryDTO;
   serverUrl: string;
   currentUserId: string;
-  presenceMap: Record<string, UserPresenceDTO>;
-  typingByConvId: Record<string, Record<string, string>>;
   draft?: string;
   onPress: (conv: ConversationSummaryDTO) => void;
   onLongPress: (conv: ConversationSummaryDTO) => void;
 }
 
-export function ConversationRow({
-  item, serverUrl, currentUserId, presenceMap, typingByConvId, draft, onPress, onLongPress,
+export const ConversationRow = memo(function ConversationRow({
+  item, serverUrl, currentUserId, draft, onPress, onLongPress,
 }: ConversationRowProps) {
   const { colors } = useAppTheme();
   const s = useStyles();
   const peerUid = item.type === "dm" ? (item.peerUserId ?? item.peerUser?.id ?? null) : null;
-  const peerPresence = peerUid ? presenceMap[peerUid] : undefined;
+  const peerPresence = usePresence(peerUid);
+  const typingMap = useTypingUsers(item.id);
   const muted = isConversationMuted(item);
   const draftText = (draft ?? "").replace(/\s+/g, " ").trim();
-  const typingNames = typingByConvId[item.id]
-    ? Object.entries(typingByConvId[item.id]!).filter(([uid]) => uid !== currentUserId).map(([, name]) => name)
-    : [];
+  const typingNames = Object.entries(typingMap).filter(([uid]) => uid !== currentUserId).map(([, name]) => name);
   const hasUnread = item.unreadCount > 0 || Boolean(item.markedUnread);
 
   return (
@@ -91,7 +90,7 @@ export function ConversationRow({
       </View>
     </Pressable>
   );
-}
+});
 
 const useStyles = createThemedStyles((colors) => ({
   row: { flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 14, paddingVertical: 11, borderBottomWidth: 0.5, borderBottomColor: colors.surfaceBorder },

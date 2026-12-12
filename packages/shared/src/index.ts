@@ -8,7 +8,7 @@ export * from "./tts-voices.js";
 export * from "./ai-pricing.js";
 export * from "./barge-in.js";
 export * from "./video-presets.js";
-export * from "./emoji-catalog.js";
+export * from "./quick-reactions.js";
 export * from "./virtual-backgrounds.js";
 export * from "./api-client.js";
 export * from "./upload-queue.js";

@@ -1,5 +1,6 @@
 import type { AiAgentRuntimeConfigDTO, SpeakerPrivilegeTier } from "@lsm/shared/agent";
 import { persistRefreshedOAuthTokens } from "../config-client.js";
+import { stripJsonFence } from "../lib/http-client.js";
 import { reportLlmUsage, type AiUsageContext } from "../usage-tracker.js";
 
 export interface LlmToolDefinition { name: string; description: string; parameters: Record<string, unknown> }
@@ -10,15 +11,17 @@ export interface LlmCompletionResult { content: string; toolCalls: LlmToolCall[]
 
 const DEFAULT_TIMEOUT_MS = 16_000;
 const RETRYABLE_RE = /HTTP (429|500|502|503|504)\b|fetch failed|ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket hang up/i;
-
-const estMsgTokens = (msgs: LlmMessage[]) =>
-  Math.max(1, Math.ceil(msgs.reduce((n, m) => n + (m.content?.length ?? 0) + 12 + (m.toolCalls?.length ? JSON.stringify(m.toolCalls).length : 0), 0) / 4));
-const estOutTokens = (content: string, calls: LlmToolCall[]) =>
-  Math.max(1, Math.ceil((content.length + (calls.length ? JSON.stringify(calls).length : 0)) / 4));
-
+const estMsgTokens = (msgs: LlmMessage[]) => Math.max(1, Math.ceil(msgs.reduce((n, m) => n + (m.content?.length ?? 0) + 12 + (m.toolCalls?.length ? JSON.stringify(m.toolCalls).length : 0), 0) / 4));
+const estOutTokens = (content: string, calls: LlmToolCall[]) => Math.max(1, Math.ceil((content.length + (calls.length ? JSON.stringify(calls).length : 0)) / 4));
 const makeAbortErr = () => Object.assign(new Error("LLM request aborted"), { name: "AbortError" });
 const buildSignal = (timeoutMs: number, external?: AbortSignal) =>
   external ? (typeof AbortSignal.any === "function" ? AbortSignal.any([AbortSignal.timeout(timeoutMs), external]) : external) : AbortSignal.timeout(timeoutMs);
+
+function buildUsageMeta(inp: ProviderCallInput, content: string, toolCalls: LlmToolCall[], raw?: { inTok?: number; outTok?: number; cached?: number; total?: number; cost?: number | null }): LlmUsageMeta {
+  const inputTokens = typeof raw?.inTok === "number" ? raw.inTok : estMsgTokens(inp.messages);
+  const outputTokens = typeof raw?.outTok === "number" ? raw.outTok : estOutTokens(content, toolCalls);
+  return { inputTokens, outputTokens, cachedTokens: raw?.cached ?? 0, totalTokens: raw?.total ?? inputTokens + outputTokens, ...(raw?.cost !== undefined ? { providerCostUsd: raw.cost } : {}) };
+}
 
 async function ensureFreshOAuthToken(cfg: AiAgentRuntimeConfigDTO): Promise<string | null> {
   const exp = cfg.oauthExpiresAt ? Date.parse(cfg.oauthExpiresAt) : null;
@@ -28,16 +31,10 @@ async function ensureFreshOAuthToken(cfg: AiAgentRuntimeConfigDTO): Promise<stri
     const body = new URLSearchParams({ grant_type: "refresh_token", refresh_token: cfg.oauthRefreshToken });
     if (cfg.oauthClientId) body.set("client_id", cfg.oauthClientId);
     if (cfg.oauthClientSecret) body.set("client_secret", cfg.oauthClientSecret);
-    const res = await fetch(cfg.oauthTokenUrl, {
-      method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
-      body: body.toString(), signal: AbortSignal.timeout(15_000),
-    });
+    const res = await fetch(cfg.oauthTokenUrl, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, body: body.toString(), signal: AbortSignal.timeout(15_000) });
     const d = (await res.json().catch(() => ({}))) as { access_token?: string; refresh_token?: string; expires_in?: number };
     if (!res.ok || !d.access_token) return cfg.oauthAccessToken;
-    await persistRefreshedOAuthTokens({
-      accessToken: d.access_token, refreshToken: d.refresh_token ?? cfg.oauthRefreshToken,
-      expiresAt: typeof d.expires_in === "number" ? new Date(Date.now() + d.expires_in * 1000).toISOString() : null,
-    });
+    await persistRefreshedOAuthTokens({ accessToken: d.access_token, refreshToken: d.refresh_token ?? cfg.oauthRefreshToken, expiresAt: typeof d.expires_in === "number" ? new Date(Date.now() + d.expires_in * 1000).toISOString() : null });
     return d.access_token;
   } catch { return cfg.oauthAccessToken; }
 }
@@ -46,46 +43,106 @@ interface ProviderCallInput {
   baseUrl: string; model: string; token: string | null; isOAuthBearer: boolean;
   headers: Record<string, string>; providerLabel: string; messages: LlmMessage[];
   tools?: LlmToolDefinition[]; temperature: number; jsonMode?: boolean; maxTokens?: number;
-  timeoutMs?: number; abortSignal?: AbortSignal;
+  timeoutMs?: number; abortSignal?: AbortSignal; onSentenceDelta?: (sentence: string) => void; onToolCallsDetected?: () => void;
+}
+
+export function splitSpeechSentences(text: string): string[] {
+  const s = text.trim();
+  if (!s) return [];
+  const out: string[] = [], re = /[.!?…]+\s+/g;
+  let start = 0, m: RegExpExecArray | null;
+  while ((m = re.exec(s)) !== null) {
+    const end = m.index + m[0].length;
+    if (s.slice(start, end).trim().length >= 25) { out.push(s.slice(start, end).trim()); start = end; }
+  }
+  const rest = s.slice(start).trim();
+  if (rest) out.push(rest);
+  return out;
+}
+
+type RawToolAcc = { id?: string; function?: { name?: string; arguments?: string } };
+type UsageShape = { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number; prompt_tokens_details?: { cached_tokens?: number }; cost?: number; total_cost?: number };
+
+async function readOpenAiSse(res: Response, onSentenceDelta: (s: string) => void, onToolCallsDetected?: () => void): Promise<{ content: string; rawTools: RawToolAcc[]; usage?: UsageShape }> {
+  const reader = res.body!.getReader(), decoder = new TextDecoder("utf-8", { fatal: false });
+  let sseBuf = "", fullContent = "", sentenceBuf = "", emittedAny = false, hasToolCalls = false, usage: UsageShape | undefined;
+  const tcMap = new Map<number, { id: string; name: string; args: string }>();
+  const flush = (final: boolean) => {
+    if (hasToolCalls) return;
+    const parts = splitSpeechSentences(sentenceBuf);
+    if (!parts.length) return;
+    const emitList = final || /[.!?…]\s+$/.test(sentenceBuf) ? parts : parts.slice(0, -1);
+    for (const p of emitList) { onSentenceDelta(p); emittedAny = true; }
+    sentenceBuf = emitList.length === parts.length ? "" : sentenceBuf.slice(emitList.reduce((a, p) => sentenceBuf.indexOf(p, a) + p.length, 0)).replace(/^\s+/, "");
+  };
+  try {
+    for (let doneStream = false; !doneStream; ) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      sseBuf += decoder.decode(value, { stream: true });
+      for (let nl: number; (nl = sseBuf.indexOf("\n")) !== -1; ) {
+        const line = sseBuf.slice(0, nl).replace(/\r$/, "").trim(); sseBuf = sseBuf.slice(nl + 1);
+        if (!line.startsWith("data:")) continue;
+        const dataStr = line.slice(5).trim();
+        if (!dataStr) continue;
+        if (dataStr === "[DONE]") { doneStream = true; await reader.cancel().catch(() => {}); break; }
+        let chunk: { choices?: Array<{ delta?: { content?: string | null; tool_calls?: Array<{ index?: number; id?: string; function?: { name?: string; arguments?: string } }> } }>; usage?: UsageShape };
+        try { chunk = JSON.parse(dataStr) as typeof chunk; } catch { continue; }
+        if (chunk.usage) usage = chunk.usage;
+        const delta = chunk.choices?.[0]?.delta;
+        if (delta?.tool_calls?.length) {
+          if (!hasToolCalls) { hasToolCalls = true; if (emittedAny) onToolCallsDetected?.(); }
+          for (const tc of delta.tool_calls) {
+            const idx = tc.index ?? 0, cur = tcMap.get(idx) ?? { id: tc.id || `call_${idx}`, name: "", args: "" };
+            if (tc.id) cur.id = tc.id;
+            if (tc.function?.name) cur.name += tc.function.name;
+            if (tc.function?.arguments) cur.args += tc.function.arguments;
+            tcMap.set(idx, cur);
+          }
+        }
+        if (typeof delta?.content === "string" && delta.content) { fullContent += delta.content; if (!hasToolCalls) { sentenceBuf += delta.content; flush(false); } }
+      }
+    }
+    sseBuf += decoder.decode();
+    if (!hasToolCalls) flush(true);
+  } catch (err) {
+    if (emittedAny) onToolCallsDetected?.();
+    await reader.cancel().catch(() => {});
+    throw err;
+  } finally { reader.releaseLock(); }
+  return { content: fullContent.trim(), rawTools: Array.from(tcMap.entries()).sort((a, b) => a[0] - b[0]).map(([, t]) => ({ id: t.id, function: { name: t.name, arguments: t.args } })), usage };
 }
 
 async function callOpenAiStyle(inp: ProviderCallInput): Promise<LlmCompletionResult> {
-  const messages = inp.messages.map((m) =>
-    m.role === "tool" ? { role: "tool", tool_call_id: m.toolCallId || "call_0", content: m.content }
-      : m.role === "assistant" && m.toolCalls?.length
-        ? { role: "assistant", content: m.content || null, tool_calls: m.toolCalls.map((tc) => ({ id: tc.id, type: "function", function: { name: tc.name, arguments: JSON.stringify(tc.arguments) } })) }
-        : { role: m.role, content: m.content },
-  );
+  const messages = inp.messages.map((m) => m.role === "tool" ? { role: "tool", tool_call_id: m.toolCallId || "call_0", content: m.content }
+    : m.role === "assistant" && m.toolCalls?.length ? { role: "assistant", content: m.content || null, tool_calls: m.toolCalls.map((tc) => ({ id: tc.id, type: "function", function: { name: tc.name, arguments: JSON.stringify(tc.arguments) } })) }
+    : { role: m.role, content: m.content });
+  const wantStream = Boolean(inp.onSentenceDelta && !inp.jsonMode);
   const payload: Record<string, unknown> = {
     model: inp.model, messages, temperature: inp.temperature,
     ...(inp.maxTokens && inp.maxTokens > 0 ? { max_tokens: inp.maxTokens } : {}),
     ...(inp.tools?.length ? { tools: inp.tools.map((t) => ({ type: "function", function: t })), tool_choice: "auto" } : {}),
     ...(inp.jsonMode && !inp.tools?.length ? { response_format: { type: "json_object" } } : {}),
+    ...(wantStream ? { stream: true } : {}),
   };
   const headers: Record<string, string> = { "content-type": "application/json", ...inp.headers, ...(inp.token ? { authorization: `Bearer ${inp.token}` } : {}) };
-  const res = await fetch(`${inp.baseUrl.replace(/\/+$/, "")}/chat/completions`, {
-    method: "POST", headers, body: JSON.stringify(payload), signal: buildSignal(inp.timeoutMs ?? DEFAULT_TIMEOUT_MS, inp.abortSignal),
-  });
+  const res = await fetch(`${inp.baseUrl.replace(/\/+$/, "")}/chat/completions`, { method: "POST", headers, body: JSON.stringify(payload), signal: buildSignal(inp.timeoutMs ?? DEFAULT_TIMEOUT_MS, inp.abortSignal) });
   if (!res.ok) throw new Error(`${inp.providerLabel} HTTP ${res.status}: ${(await res.text().catch(() => "")).slice(0, 260)}`);
 
-  const data = (await res.json()) as {
-    choices?: Array<{ message?: { content?: string | null; tool_calls?: Array<{ id?: string; function?: { name?: string; arguments?: string } }> } }>;
-    usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number; prompt_tokens_details?: { cached_tokens?: number }; cost?: number; total_cost?: number };
-  };
-  const msg = data.choices?.[0]?.message;
-  const toolCalls: LlmToolCall[] = (msg?.tool_calls ?? []).filter((tc) => tc.function?.name).map((tc, i) => {
+  const isSse = wantStream && (res.headers.get("content-type") || "").toLowerCase().includes("text/event-stream") && Boolean(res.body);
+  let content = "", rawTools: RawToolAcc[] = [], usage: UsageShape | undefined;
+  if (isSse) ({ content, rawTools, usage } = await readOpenAiSse(res, inp.onSentenceDelta!, inp.onToolCallsDetected));
+  else {
+    const data = (await res.json()) as { choices?: Array<{ message?: { content?: string | null; tool_calls?: RawToolAcc[] } }>; usage?: UsageShape };
+    content = data.choices?.[0]?.message?.content?.trim() ?? ""; rawTools = data.choices?.[0]?.message?.tool_calls ?? []; usage = data.usage;
+  }
+  const toolCalls: LlmToolCall[] = rawTools.filter((tc) => tc.function?.name).map((tc, i) => {
     let args: Record<string, unknown> = {};
     try { args = tc.function?.arguments ? (JSON.parse(tc.function.arguments) as Record<string, unknown>) : {}; } catch {}
     return { id: tc.id || `call_${i}`, name: tc.function!.name!, arguments: args };
   });
-  const content = msg?.content?.trim() ?? "";
-  const inputTokens = typeof data.usage?.prompt_tokens === "number" ? data.usage.prompt_tokens : estMsgTokens(inp.messages);
-  const outputTokens = typeof data.usage?.completion_tokens === "number" ? data.usage.completion_tokens : estOutTokens(content, toolCalls);
-  const providerCostUsd = typeof data.usage?.cost === "number" ? data.usage.cost : typeof data.usage?.total_cost === "number" ? data.usage.total_cost : null;
-  return {
-    content, toolCalls, providerUsed: inp.providerLabel, modelUsed: inp.model,
-    usage: { inputTokens, outputTokens, cachedTokens: data.usage?.prompt_tokens_details?.cached_tokens ?? 0, totalTokens: data.usage?.total_tokens ?? inputTokens + outputTokens, providerCostUsd },
-  };
+  const cost = typeof usage?.cost === "number" ? usage.cost : typeof usage?.total_cost === "number" ? usage.total_cost : null;
+  return { content, toolCalls, providerUsed: inp.providerLabel, modelUsed: inp.model, usage: buildUsageMeta(inp, content, toolCalls, { inTok: usage?.prompt_tokens, outTok: usage?.completion_tokens, cached: usage?.prompt_tokens_details?.cached_tokens, total: usage?.total_tokens, cost }) };
 }
 
 async function callAnthropicStyle(inp: ProviderCallInput): Promise<LlmCompletionResult> {
@@ -94,47 +151,27 @@ async function callAnthropicStyle(inp: ProviderCallInput): Promise<LlmCompletion
   for (const m of inp.messages) {
     if (m.role === "system") continue;
     if (m.role === "tool") {
-      const blk = { type: "tool_result", tool_use_id: m.toolCallId || "tool_0", content: m.content };
-      const prev = nonSys[nonSys.length - 1];
-      if (prev?.role === "user" && Array.isArray(prev.content)) prev.content.push(blk);
-      else nonSys.push({ role: "user", content: [blk] });
+      const blk = { type: "tool_result", tool_use_id: m.toolCallId || "tool_0", content: m.content }, prev = nonSys[nonSys.length - 1];
+      if (prev?.role === "user" && Array.isArray(prev.content)) prev.content.push(blk); else nonSys.push({ role: "user", content: [blk] });
     } else if (m.role === "assistant" && m.toolCalls?.length) {
       nonSys.push({ role: "assistant", content: [...(m.content ? [{ type: "text", text: m.content }] : []), ...m.toolCalls.map((tc) => ({ type: "tool_use", id: tc.id, name: tc.name, input: tc.arguments }))] });
-    } else {
-      nonSys.push({ role: m.role === "assistant" ? "assistant" : "user", content: m.content });
-    }
+    } else nonSys.push({ role: m.role === "assistant" ? "assistant" : "user", content: m.content });
   }
   const wantJson = Boolean(inp.jsonMode && !inp.tools?.length);
   const system = wantJson ? [sys, "STRICT OUTPUT FORMAT: Respond ONLY with a single valid raw JSON object. Never include markdown code fences (```) or explanatory text."].filter(Boolean).join("\n\n") : sys;
   const canPrefill = wantJson && nonSys[nonSys.length - 1]?.role === "user";
-  const headers: Record<string, string> = {
-    "content-type": "application/json", "anthropic-version": "2023-06-01", ...inp.headers,
-    ...(inp.isOAuthBearer ? { authorization: `Bearer ${inp.token}` } : { "x-api-key": inp.token || "" }),
-  };
+  const headers: Record<string, string> = { "content-type": "application/json", "anthropic-version": "2023-06-01", ...inp.headers, ...(inp.isOAuthBearer ? { authorization: `Bearer ${inp.token}` } : { "x-api-key": inp.token || "" }) };
 
   const send = async (usePrefill: boolean) => {
     const payload: Record<string, unknown> = {
       model: inp.model, max_tokens: inp.maxTokens ?? 1024, temperature: inp.temperature,
       messages: usePrefill ? [...nonSys, { role: "assistant" as const, content: "{" }] : nonSys,
-      ...(system ? { system } : {}),
-      ...(inp.tools?.length ? { tools: inp.tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters })) } : {}),
+      ...(system ? { system } : {}), ...(inp.tools?.length ? { tools: inp.tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters })) } : {}),
     };
-    const res = await fetch(`${inp.baseUrl.replace(/\/+$/, "")}/messages`, {
-      method: "POST", headers, body: JSON.stringify(payload), signal: buildSignal(inp.timeoutMs ?? DEFAULT_TIMEOUT_MS, inp.abortSignal),
-    });
-    if (!res.ok) {
-      if (usePrefill && res.status === 400) return null;
-      throw new Error(`Anthropic HTTP ${res.status}: ${(await res.text().catch(() => "")).slice(0, 260)}`);
-    }
-    return {
-      data: (await res.json()) as {
-        content?: Array<{ type: "text"; text?: string } | { type: "tool_use"; id?: string; name?: string; input?: Record<string, unknown> }>;
-        usage?: { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number };
-      },
-      usedPrefill: usePrefill,
-    };
+    const res = await fetch(`${inp.baseUrl.replace(/\/+$/, "")}/messages`, { method: "POST", headers, body: JSON.stringify(payload), signal: buildSignal(inp.timeoutMs ?? DEFAULT_TIMEOUT_MS, inp.abortSignal) });
+    if (!res.ok) { if (usePrefill && res.status === 400) return null; throw new Error(`Anthropic HTTP ${res.status}: ${(await res.text().catch(() => "")).slice(0, 260)}`); }
+    return { data: (await res.json()) as { content?: Array<{ type: "text"; text?: string } | { type: "tool_use"; id?: string; name?: string; input?: Record<string, unknown> }>; usage?: { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number } }, usedPrefill: usePrefill };
   };
-
   const resp = (await send(canPrefill)) ?? (canPrefill ? await send(false) : null);
   if (!resp) throw new Error("Anthropic HTTP 400: request rejected");
   const texts: string[] = [], toolCalls: LlmToolCall[] = [];
@@ -144,51 +181,35 @@ async function callAnthropicStyle(inp: ProviderCallInput): Promise<LlmCompletion
   }
   let content = texts.join("\n").trim();
   if (resp.usedPrefill && content && !content.startsWith("{")) content = `{${content}`;
-  if (wantJson) content = content.replace(/^```json\s*|\s*```$/gi, "").trim();
-  const inputTokens = resp.data.usage?.input_tokens ?? estMsgTokens(inp.messages);
-  const outputTokens = resp.data.usage?.output_tokens ?? estOutTokens(content, toolCalls);
-  return {
-    content, toolCalls, providerUsed: inp.providerLabel, modelUsed: inp.model,
-    usage: { inputTokens, outputTokens, cachedTokens: resp.data.usage?.cache_read_input_tokens ?? 0, totalTokens: inputTokens + outputTokens },
-  };
+  if (wantJson) content = stripJsonFence(content);
+  return { content, toolCalls, providerUsed: inp.providerLabel, modelUsed: inp.model, usage: buildUsageMeta(inp, content, toolCalls, { inTok: resp.data.usage?.input_tokens, outTok: resp.data.usage?.output_tokens, cached: resp.data.usage?.cache_read_input_tokens }) };
 }
 
 async function callGeminiStyle(inp: ProviderCallInput): Promise<LlmCompletionResult> {
   const sysText = inp.messages.filter((m) => m.role === "system").map((m) => m.content).join("\n\n");
-  const contents: Array<{ role: "user" | "model"; parts: unknown[] }> = [];
-  const toolNames = new Map<string, string>();
+  const contents: Array<{ role: "user" | "model"; parts: unknown[] }> = [], toolNames = new Map<string, string>();
   for (const m of inp.messages) {
     if (m.role === "system") continue;
     if (m.role === "tool") {
       let parsed: unknown = { result: m.content };
       try { const o = JSON.parse(m.content); if (o && typeof o === "object" && !Array.isArray(o)) parsed = o; } catch {}
-      const part = { functionResponse: { name: (m.toolCallId ? toolNames.get(m.toolCallId) : undefined) || "tool", response: parsed } };
-      const prev = contents[contents.length - 1];
-      if (prev?.role === "user") prev.parts.push(part);
-      else contents.push({ role: "user", parts: [part] });
+      const part = { functionResponse: { name: (m.toolCallId ? toolNames.get(m.toolCallId) : undefined) || "tool", response: parsed } }, prev = contents[contents.length - 1];
+      if (prev?.role === "user") prev.parts.push(part); else contents.push({ role: "user", parts: [part] });
     } else if (m.role === "assistant" && m.toolCalls?.length) {
       const parts: unknown[] = [...(m.content ? [{ text: m.content }] : [])];
       for (const tc of m.toolCalls) { toolNames.set(tc.id, tc.name); parts.push({ functionCall: { name: tc.name, args: tc.arguments } }); }
       contents.push({ role: "model", parts });
-    } else {
-      contents.push({ role: m.role === "assistant" ? "model" : "user", parts: [{ text: m.content }] });
-    }
+    } else contents.push({ role: m.role === "assistant" ? "model" : "user", parts: [{ text: m.content }] });
   }
-  const genCfg: Record<string, unknown> = {
-    temperature: inp.temperature,
-    ...(inp.maxTokens && inp.maxTokens > 0 ? { maxOutputTokens: inp.maxTokens } : {}),
-    ...(inp.jsonMode && !inp.tools?.length ? { responseMimeType: "application/json" } : {}),
-  };
   const payload: Record<string, unknown> = {
-    contents, generationConfig: genCfg,
+    contents,
+    generationConfig: { temperature: inp.temperature, ...(inp.maxTokens && inp.maxTokens > 0 ? { maxOutputTokens: inp.maxTokens } : {}), ...(inp.jsonMode && !inp.tools?.length ? { responseMimeType: "application/json" } : {}) },
     ...(sysText ? { systemInstruction: { parts: [{ text: sysText }] } } : {}),
     ...(inp.tools?.length ? { tools: [{ functionDeclarations: inp.tools }] } : {}),
   };
   const headers: Record<string, string> = { "content-type": "application/json", ...inp.headers, ...(inp.isOAuthBearer ? { authorization: `Bearer ${inp.token}` } : {}) };
   const baseUrl = `${inp.baseUrl.replace(/\/+$/, "")}/models/${encodeURIComponent(inp.model)}:generateContent`;
-  const res = await fetch(inp.isOAuthBearer ? baseUrl : `${baseUrl}?key=${encodeURIComponent(inp.token || "")}`, {
-    method: "POST", headers, body: JSON.stringify(payload), signal: buildSignal(inp.timeoutMs ?? DEFAULT_TIMEOUT_MS, inp.abortSignal),
-  });
+  const res = await fetch(inp.isOAuthBearer ? baseUrl : `${baseUrl}?key=${encodeURIComponent(inp.token || "")}`, { method: "POST", headers, body: JSON.stringify(payload), signal: buildSignal(inp.timeoutMs ?? DEFAULT_TIMEOUT_MS, inp.abortSignal) });
   if (!res.ok) throw new Error(`Gemini HTTP ${res.status}: ${(await res.text().catch(() => "")).slice(0, 260)}`);
 
   const data = (await res.json()) as {
@@ -201,56 +222,41 @@ async function callGeminiStyle(inp: ProviderCallInput): Promise<LlmCompletionRes
     if (p.functionCall?.name) toolCalls.push({ id: `gem_${toolCalls.length}`, name: p.functionCall.name, arguments: p.functionCall.args ?? {} });
   }
   const content = texts.join("\n").trim();
-  const inputTokens = data.usageMetadata?.promptTokenCount ?? estMsgTokens(inp.messages);
-  const outputTokens = data.usageMetadata?.candidatesTokenCount ?? estOutTokens(content, toolCalls);
-  return {
-    content, toolCalls, providerUsed: inp.providerLabel, modelUsed: inp.model,
-    usage: { inputTokens, outputTokens, cachedTokens: data.usageMetadata?.cachedContentTokenCount ?? 0, totalTokens: data.usageMetadata?.totalTokenCount ?? inputTokens + outputTokens },
-  };
+  return { content, toolCalls, providerUsed: inp.providerLabel, modelUsed: inp.model, usage: buildUsageMeta(inp, content, toolCalls, { inTok: data.usageMetadata?.promptTokenCount, outTok: data.usageMetadata?.candidatesTokenCount, cached: data.usageMetadata?.cachedContentTokenCount, total: data.usageMetadata?.totalTokenCount }) };
 }
 
 async function resolveProviderTarget(cfg: AiAgentRuntimeConfigDTO) {
-  if (cfg.llmProvider === "anthropic") {
-    if (!cfg.llmApiKey) throw new Error("Anthropic API key is missing");
-    return { kind: "anthropic" as const, baseUrl: cfg.llmBaseUrl || "https://api.anthropic.com/v1", token: cfg.llmApiKey, isOAuthBearer: false, headers: cfg.llmCustomHeaders, providerLabel: "anthropic" };
-  }
-  if (cfg.llmProvider === "gemini") {
-    if (!cfg.llmApiKey) throw new Error("Gemini API key is missing");
-    return { kind: "gemini" as const, baseUrl: cfg.llmBaseUrl || "https://generativelanguage.googleapis.com/v1beta", token: cfg.llmApiKey, isOAuthBearer: false, headers: cfg.llmCustomHeaders, providerLabel: "gemini" };
-  }
+  const mk = (kind: "openai" | "anthropic" | "gemini", baseUrl: string, token: string | null, providerLabel: string, isOAuthBearer = false, headers = cfg.llmCustomHeaders) =>
+    ({ kind, baseUrl, token, isOAuthBearer, headers, providerLabel });
+  if (cfg.llmProvider === "anthropic") { if (!cfg.llmApiKey) throw new Error("Anthropic API key is missing"); return mk("anthropic", cfg.llmBaseUrl || "https://api.anthropic.com/v1", cfg.llmApiKey, "anthropic"); }
+  if (cfg.llmProvider === "gemini") { if (!cfg.llmApiKey) throw new Error("Gemini API key is missing"); return mk("gemini", cfg.llmBaseUrl || "https://generativelanguage.googleapis.com/v1beta", cfg.llmApiKey, "gemini"); }
   if (cfg.llmProvider === "oauth_subscription") {
     const token = await ensureFreshOAuthToken(cfg);
     if (!token) throw new Error("OAuth subscription token is missing");
-    if (cfg.oauthApiProtocol === "anthropic") return { kind: "anthropic" as const, baseUrl: cfg.oauthApiBaseUrl || "https://api.anthropic.com/v1", token, isOAuthBearer: true, headers: cfg.llmCustomHeaders, providerLabel: "oauth_anthropic" };
-    if (cfg.oauthApiProtocol === "gemini") return { kind: "gemini" as const, baseUrl: cfg.oauthApiBaseUrl || "https://generativelanguage.googleapis.com/v1beta", token, isOAuthBearer: true, headers: cfg.llmCustomHeaders, providerLabel: "oauth_gemini" };
-    return { kind: "openai" as const, baseUrl: cfg.oauthApiBaseUrl || cfg.llmBaseUrl || "https://api.openai.com/v1", token, isOAuthBearer: true, headers: cfg.llmCustomHeaders, providerLabel: "oauth_openai" };
+    if (cfg.oauthApiProtocol === "anthropic") return mk("anthropic", cfg.oauthApiBaseUrl || "https://api.anthropic.com/v1", token, "oauth_anthropic", true);
+    if (cfg.oauthApiProtocol === "gemini") return mk("gemini", cfg.oauthApiBaseUrl || "https://generativelanguage.googleapis.com/v1beta", token, "oauth_gemini", true);
+    return mk("openai", cfg.oauthApiBaseUrl || cfg.llmBaseUrl || "https://api.openai.com/v1", token, "oauth_openai", true);
   }
   if (cfg.llmProvider === "openrouter") {
-    return {
-      kind: "openai" as const, baseUrl: cfg.llmBaseUrl || "https://openrouter.ai/api/v1", token: cfg.llmApiKey, isOAuthBearer: false, providerLabel: "openrouter",
-      headers: { ...cfg.llmCustomHeaders, ...(cfg.openRouterSiteUrl ? { "HTTP-Referer": cfg.openRouterSiteUrl } : {}), ...(cfg.openRouterAppName ? { "X-Title": cfg.openRouterAppName } : {}) },
-    };
+    return mk("openai", cfg.llmBaseUrl || "https://openrouter.ai/api/v1", cfg.llmApiKey, "openrouter", false, { ...cfg.llmCustomHeaders, ...(cfg.openRouterSiteUrl ? { "HTTP-Referer": cfg.openRouterSiteUrl } : {}), ...(cfg.openRouterAppName ? { "X-Title": cfg.openRouterAppName } : {}) });
   }
   if (cfg.llmProvider === "modelproxy") {
     const raw = (cfg.modelProxyUrl || "").trim();
-    return { kind: "openai" as const, baseUrl: !raw || raw === "http://localhost:8090/v1" ? "https://api.modelproxy.org/v1" : raw, token: cfg.modelProxyApiKey || cfg.llmApiKey, isOAuthBearer: false, headers: cfg.llmCustomHeaders, providerLabel: "modelproxy" };
+    return mk("openai", !raw || raw === "http://localhost:8090/v1" ? "https://api.modelproxy.org/v1" : raw, cfg.modelProxyApiKey || cfg.llmApiKey, "modelproxy");
   }
-  return { kind: "openai" as const, baseUrl: cfg.llmBaseUrl || "http://localhost:11434/v1", token: cfg.llmApiKey, isOAuthBearer: false, headers: cfg.llmCustomHeaders, providerLabel: "openai_compatible" };
+  return mk("openai", cfg.llmBaseUrl || "http://localhost:11434/v1", cfg.llmApiKey, "openai_compatible");
 }
 
 function extractTargetName(cmd: string, re: RegExp): string {
-  return cmd.replace(re, "").trim()
-    .replace(/^(участника|пользователя|человека|гостя|коллегу|для|у|по|пожалуйста)\s+/i, "")
-    .replace(/\s+(из комнаты|со встречи|из созвона|пожалуйста|микрофон|камеру|звук).*$/i, "")
-    .replace(/[.!?,;:]+$/g, "").trim().slice(0, 80);
+  return cmd.replace(re, "").trim().replace(/^(участника|пользователя|человека|гостя|коллегу|для|у|по|пожалуйста)\s+/i, "")
+    .replace(/\s+(из комнаты|со встречи|из созвона|пожалуйста|микрофон|камеру|звук).*$/i, "").replace(/[.!?,;:]+$/g, "").trim().slice(0, 80);
 }
 
 function extractHeuristicInsights(rawLines: string[]) {
   const lines = rawLines.map((l) => l.trim()).filter((l) => l.length > 3 && !l.startsWith("===") && !l.startsWith("###"));
   const decisions: string[] = [], actionItems: Array<{ text: string; assigneeName: string | null; dueDate: string | null }> = [], openQuestions: string[] = [];
   for (const line of lines) {
-    const m = line.match(/^(?:\[[^\]]+\]\s*)?([^:]{1,60}):\s*(.+)$/);
-    const speaker = m?.[1]?.trim() || null, body = (m?.[2] ?? line).trim();
+    const m = line.match(/^(?:\[[^\]]+\]\s*)?([^:]{1,60}):\s*(.+)$/), speaker = m?.[1]?.trim() || null, body = (m?.[2] ?? line).trim();
     if (body.length < 4) continue;
     if (decisions.length < 10 && /(решили|договорились|согласовали|утвердили|приняли решение|будем использовать|остановились на)/i.test(body)) decisions.push(body.slice(0, 260));
     if (actionItems.length < 15 && /(нужно|надо|задача|экшен|action|сдела[тьй]|подготов[иь]|провер[иь]|завед[иь]|отправ[иь]|напиш[иь]|назнач[иь]|постав[иь]|обнов[иь])/i.test(body)) {
@@ -265,12 +271,7 @@ function extractHeuristicInsights(rawLines: string[]) {
 const heurRes = (content: string, toolCalls: LlmToolCall[] = []): LlmCompletionResult => ({ content, toolCalls, providerUsed: "local_heuristic", modelUsed: "builtin-ru-v2" });
 const heurCall = (id: string, name: string, args: Record<string, unknown>): LlmCompletionResult => heurRes("", [{ id, name, arguments: args }]);
 
-interface HeuristicRule {
-  tool?: string;
-  re: RegExp;
-  run: (cmd: string, lower: string, avail: Set<string>) => LlmCompletionResult | null;
-}
-
+interface HeuristicRule { tool?: string; re: RegExp; run: (cmd: string, lower: string, avail: Set<string>) => LlmCompletionResult | null }
 const HEURISTIC_RULES: HeuristicRule[] = [
   { tool: "room_recording", re: /(включи|запусти|поставь|начни|стартуй).*запис/i, run: (c) => heurCall("heur_rec_start", "room_recording", { action: "start", reason: `Запрос участника: ${c}` }) },
   { tool: "room_recording", re: /(останови|выключи|прекрати|стоп).*запис/i, run: (c) => heurCall("heur_rec_stop", "room_recording", { action: "stop", reason: `Запрос участника: ${c}` }) },
@@ -299,55 +300,40 @@ function runLocalHeuristic(input: { messages: LlmMessage[]; tools?: LlmToolDefin
   const lastUser = [...input.messages].reverse().find((m) => m.role === "user")?.content ?? "";
   const lastTool = [...input.messages].reverse().find((m) => m.role === "tool");
   const lower = lastUser.toLowerCase();
-
   if (lastTool) {
     try {
       const p = JSON.parse(lastTool.content) as { ok?: boolean; summary?: string; url?: string; error?: string };
-      if (p.ok === false || p.error) return heurRes(p.summary || `Не получилось выполнить запрос: ${p.error}.`);
-      return heurRes(p.url ? `${p.summary ?? "Готово."} Ссылку отправил в чат.` : `${p.summary ?? "Готово."}`);
+      return p.ok === false || p.error ? heurRes(p.summary || `Не получилось выполнить запрос: ${p.error}.`) : heurRes(p.url ? `${p.summary ?? "Готово."} Ссылку отправил в чат.` : `${p.summary ?? "Готово."}`);
     } catch { return heurRes("Готово, выполнил."); }
   }
-
   if (input.jsonMode) {
     const raw = lastUser.split("\n").map((l) => l.trim()), spk = raw.filter((l) => l.startsWith("[") || l.includes(":"));
     const ex = extractHeuristicInsights(spk.length ? spk : raw);
-    if (lower.includes("catch-up") || lower.includes("что я пропустил")) {
-      return heurRes(JSON.stringify({ summary: ex.summary, keyPoints: spk.slice(-5).map((l) => l.slice(0, 180)), decisions: ex.decisions, actionItems: ex.actionItems }));
-    }
-    if (lower.includes("итоговое саммари") || lower.includes("структурированное саммари")) {
-      return heurRes(JSON.stringify(ex));
-    }
+    if (lower.includes("catch-up") || lower.includes("что я пропустил")) return heurRes(JSON.stringify({ summary: ex.summary, keyPoints: spk.slice(-5).map((l) => l.slice(0, 180)), decisions: ex.decisions, actionItems: ex.actionItems }));
+    if (lower.includes("итоговое саммари") || lower.includes("структурированное саммари")) return heurRes(JSON.stringify(ex));
     const canAct = input.speakerTier !== "external";
     const wJira = canAct && /(заведи|завести|завед[ёе]м|создай|создать|создадим|поставь|поставить|поставим)\s+(задач|тикет|баг).*(jira|джир)/i.test(lastUser);
     const wConf = canAct && /(найди|найти|посмотри|посмотреть|проверь|проверить).*(confluence|конфлю|документац|регламент)/i.test(lastUser);
     const wMeet = canAct && /(назначь|назначить|назначим|запланируй|запланировать|запланируем|поставь|поставить)\s+встреч/i.test(lastUser);
     if (wJira || wConf || wMeet) {
       return heurRes(JSON.stringify({
-        updatedSummary: ex.summary, decisions: ex.decisions, actionItems: ex.actionItems, openQuestions: ex.openQuestions,
-        decision: "speak_and_act", confidence: 0.86,
+        ...ex, decision: "speak_and_act", confidence: 0.86,
         reason: wJira ? "Участники договорились создать задачу в Jira" : wConf ? "В обсуждении возник вопрос по документации Confluence" : "Участники договорились назначить следующую встречу",
         replyText: wJira ? "Коллеги, я зафиксировал задачу и завёл её в Джира." : wConf ? "Коллеги, сейчас проверю документацию в Конфлюенс и пришлю ссылку в чат." : "Коллеги, запланирую следующую встречу и отправлю ссылку в чат.",
         suggestedAction: wJira ? "jira_create" : wConf ? "confluence_search" : "comms_meeting", actionQuery: spk[spk.length - 1] ?? "",
       }));
     }
-    return heurRes(JSON.stringify({ updatedSummary: ex.summary, decisions: ex.decisions, actionItems: ex.actionItems, openQuestions: ex.openQuestions, decision: "silent", confidence: 0.35, reason: "Идёт рабочее обсуждение, вмешательство не требуется.", replyText: "" }));
+    return heurRes(JSON.stringify({ ...ex, decision: "silent", confidence: 0.35, reason: "Идёт рабочее обсуждение, вмешательство не требуется.", replyText: "" }));
   }
 
   const cmdFocus = (lastUser.match(/К тебе напрямую обратился(?:\(ась\))?[^:]*:\s*"([^"]+)"/i)?.[1] ?? lastUser).trim();
-  const cmdLower = cmdFocus.toLowerCase();
-  const avail = new Set((input.tools ?? []).map((t) => t.name));
-
+  const cmdLower = cmdFocus.toLowerCase(), avail = new Set((input.tools ?? []).map((t) => t.name));
   if (input.speakerTier === "external" && /(запис|замьют|заглуш|микрофон|кик|удали|выгони|впусти|лобби|заверши\s+встреч|jira|джир|confluence|конфлю|позови|сотрудник|назначь\s+встреч|календар|занятост|расписан|опрос|истори[юя]\s+чат|транскрипт)/i.test(cmdLower)) {
     return heurRes("Извините, внешним гостям управление комнатой и корпоративными сервисами недоступно.");
   }
-
   for (const rule of HEURISTIC_RULES) {
-    if ((!rule.tool || avail.has(rule.tool)) && rule.re.test(cmdLower)) {
-      const hit = rule.run(cmdFocus, cmdLower, avail);
-      if (hit) return hit;
-    }
+    if ((!rule.tool || avail.has(rule.tool)) && rule.re.test(cmdLower)) { const hit = rule.run(cmdFocus, cmdLower, avail); if (hit) return hit; }
   }
-
   if (lower.includes("итоговое саммари встречи") || lower.includes("сформируй саммари")) {
     const bullets = lastUser.split("\n").map((l) => l.trim()).filter((l) => l.length > 8 && !l.startsWith("###") && !l.startsWith("Сформируй")).slice(0, 12).map((l) => `- ${l.slice(0, 180)}`).join("\n");
     return heurRes(["### Итоги встречи (Плюшкин)", "", "**Ключевые тезисы обсуждения:**", bullets || "- Зафиксирован транскрипт встречи."].join("\n"));
@@ -372,33 +358,25 @@ export async function runLlmCompletion(input: {
   config: AiAgentRuntimeConfigDTO; messages: LlmMessage[]; tools?: LlmToolDefinition[];
   jsonMode?: boolean; maxTokens?: number; timeoutMs?: number; abortSignal?: AbortSignal;
   preferFastModel?: boolean; speakerTier?: SpeakerPrivilegeTier; usageContext?: AiUsageContext;
+  onSentenceDelta?: (sentence: string) => void; onToolCallsDetected?: () => void;
 }): Promise<LlmCompletionResult> {
   const { config: cfg, messages, tools, jsonMode } = input;
   if (input.abortSignal?.aborted) throw makeAbortErr();
-
   if (cfg.llmProvider === "local_heuristic") {
     const t0 = Date.now(), res = runLocalHeuristic({ messages, tools, jsonMode, speakerTier: input.speakerTier });
     reportLlmUsage({ provider: res.providerUsed, model: res.modelUsed, status: "ok", inputTokens: 0, outputTokens: 0, latencyMs: Date.now() - t0, context: input.usageContext });
     return res;
   }
-
-  const rawModels = [
-    ...(input.preferFastModel && cfg.llmFastModel?.trim() ? [cfg.llmFastModel.trim()] : []),
-    cfg.llmModel || "gpt-4o-mini",
-    ...(cfg.llmFallbackModels ?? []).map((m) => m.trim()).filter(Boolean),
-  ];
-  if (cfg.llmProvider === "modelproxy" && !(cfg.llmFallbackModels ?? []).length) {
-    rawModels.push(cfg.llmModel === "gpt-5.6-luna" ? "claude-haiku-4-5" : "gpt-5.6-luna");
-  }
+  const rawModels = [...(input.preferFastModel && cfg.llmFastModel?.trim() ? [cfg.llmFastModel.trim()] : []), cfg.llmModel || "gpt-4o-mini", ...(cfg.llmFallbackModels ?? []).map((m) => m.trim()).filter(Boolean)];
+  if (cfg.llmProvider === "modelproxy" && !(cfg.llmFallbackModels ?? []).length) rawModels.push(cfg.llmModel === "gpt-5.6-luna" ? "claude-haiku-4-5" : "gpt-5.6-luna");
   const models = Array.from(new Set(rawModels.filter(Boolean)));
-  const effBaseUrl = cfg.llmProvider === "modelproxy" ? (cfg.modelProxyUrl || "https://api.modelproxy.org/v1")
-    : cfg.llmProvider === "oauth_subscription" ? (cfg.oauthApiBaseUrl || cfg.llmBaseUrl || null) : (cfg.llmBaseUrl || null);
+  const effBaseUrl = cfg.llmProvider === "modelproxy" ? (cfg.modelProxyUrl || "https://api.modelproxy.org/v1") : cfg.llmProvider === "oauth_subscription" ? (cfg.oauthApiBaseUrl || cfg.llmBaseUrl || null) : (cfg.llmBaseUrl || null);
 
   const tryCall = async (model: string): Promise<{ ok: true; res: LlmCompletionResult } | { ok: false; err: Error; ms: number }> => {
     const t0 = Date.now();
     try {
       const tgt = await resolveProviderTarget(cfg);
-      const callInp: ProviderCallInput = { ...tgt, model, messages, tools, temperature: cfg.llmTemperature, jsonMode, maxTokens: input.maxTokens, timeoutMs: input.timeoutMs, abortSignal: input.abortSignal };
+      const callInp: ProviderCallInput = { ...tgt, model, messages, tools, temperature: cfg.llmTemperature, jsonMode, maxTokens: input.maxTokens, timeoutMs: input.timeoutMs, abortSignal: input.abortSignal, onSentenceDelta: input.onSentenceDelta, onToolCallsDetected: input.onToolCallsDetected };
       const res = tgt.kind === "anthropic" ? await callAnthropicStyle(callInp) : tgt.kind === "gemini" ? await callGeminiStyle(callInp) : await callOpenAiStyle(callInp);
       reportLlmUsage({ provider: res.providerUsed, model: res.modelUsed, baseUrl: effBaseUrl, status: "ok", inputTokens: res.usage?.inputTokens ?? 0, outputTokens: res.usage?.outputTokens ?? 0, cachedTokens: res.usage?.cachedTokens ?? 0, totalTokens: res.usage?.totalTokens ?? 0, providerCostUsd: res.usage?.providerCostUsd ?? null, latencyMs: Date.now() - t0, context: input.usageContext });
       return { ok: true, res };
@@ -412,8 +390,7 @@ export async function runLlmCompletion(input: {
 
   let lastErr: Error | null = null;
   for (let i = 0; i < models.length; i++) {
-    const model = models[i]!;
-    const first = await tryCall(model);
+    const model = models[i]!, first = await tryCall(model);
     if (first.ok) return first.res;
     lastErr = first.err;
     const retryable = first.err.name === "TimeoutError" || first.err.name === "AbortError" || RETRYABLE_RE.test(first.err.message);

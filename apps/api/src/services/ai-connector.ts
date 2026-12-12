@@ -1,10 +1,11 @@
-import { and, asc, count, eq, inArray, lte } from "drizzle-orm";
+import { and, asc, count, eq, inArray, lte, sql } from "drizzle-orm";
 import type { AgentWebhookPayload, RecordingMode } from "@lsm/shared";
 import { LSM_SIGNATURE_HEADER, signWebhookPayload } from "@lsm/shared/crypto";
 import { db } from "../db/index.js";
 import { aiAgents, aiAgentSessions, callSessions, recordings, webhookDeliveries } from "../db/schema.js";
 import { env } from "../env.js";
 import { signRecordingDownloadToken } from "./auth.js";
+import { invalidateGlobalStorageUsageCache } from "./quotas.js";
 import { headObjectSizeFromS3 } from "./s3.js";
 import { validateOutboundUrl } from "./url-guard.js";
 
@@ -61,11 +62,13 @@ export async function attemptWebhookDelivery(deliveryId: string): Promise<{ ok: 
   }
 
   const exhausted = nextAttempts >= delivery.maxAttempts;
+  const nextRetryAt = exhausted ? null : computeNextRetryAt(nextAttempts);
   await db.update(webhookDeliveries).set({
     status: exhausted ? "failed" : "pending", attempts: nextAttempts, lastStatusCode: result.status || null,
     lastError: (result.error ?? `HTTP ${result.status}`).slice(0, 1000),
-    nextRetryAt: exhausted ? null : computeNextRetryAt(nextAttempts), updatedAt: now,
+    nextRetryAt, updatedAt: now,
   }).where(eq(webhookDeliveries.id, delivery.id));
+  if (nextRetryAt) nudgeWebhookRetry(nextRetryAt);
   return result;
 }
 
@@ -111,8 +114,8 @@ export async function dispatchCallEndedWebhooks(
     getMeetingAgents(meeting.id),
     db.select({ total: count() }).from(recordings).where(eq(recordings.callSessionId, meeting.id)),
   ]);
-  for (const agent of agents) {
-    await enqueueAndDispatchAgentWebhook({
+  await Promise.allSettled(agents.map((agent) =>
+    enqueueAndDispatchAgentWebhook({
       agentId: agent.id, callSessionId: meeting.id, pathSuffix: "/events",
       dedupeKey: `call.ended:${meeting.id}:${agent.id}`,
       payload: {
@@ -122,8 +125,8 @@ export async function dispatchCallEndedWebhooks(
         durationSec: Math.max(0, Math.round((endedAt.getTime() - startedAt.getTime()) / 1000)),
         recordingCount: Number(recCountRow[0]?.total ?? 0),
       },
-    });
-  }
+    }),
+  ));
   return agents.length;
 }
 
@@ -134,10 +137,13 @@ export async function dispatchRecordingReadyWebhooks(
   let sizeBytes = rec.sizeBytes ?? null;
   if (sizeBytes === null) {
     sizeBytes = await headObjectSizeFromS3(rec.s3Key);
-    if (sizeBytes !== null) await db.update(recordings).set({ sizeBytes }).where(eq(recordings.id, rec.id));
+    if (sizeBytes !== null) {
+      await db.update(recordings).set({ sizeBytes }).where(eq(recordings.id, rec.id));
+      invalidateGlobalStorageUsageCache();
+    }
   }
   const agents = (await getMeetingAgents(meeting.id)).filter((a) => a.capabilities.includes("recording_read"));
-  for (const agent of agents) {
+  await Promise.allSettled(agents.map(async (agent) => {
     const { token, expiresAt } = await signRecordingDownloadToken({ recordingId: rec.id, agentId: agent.id });
     const downloadUrl = `${env.API_PUBLIC_URL.replace(/\/+$/, "")}/api/v1/connector/recordings/${rec.id}/download?token=${encodeURIComponent(token)}`;
     await enqueueAndDispatchAgentWebhook({
@@ -149,15 +155,50 @@ export async function dispatchRecordingReadyWebhooks(
         s3Key: rec.s3Key, sizeBytes, durationSec: rec.durationSec, downloadUrl, expiresAt,
       },
     });
-  }
+  }));
   return agents.length;
 }
 
-let webhookRetryTimer: ReturnType<typeof setInterval> | null = null;
+let webhookRetryTimer: ReturnType<typeof setTimeout> | null = null;
+let webhookScheduledDueMs: number | null = null;
 let isPollingWebhooks = false;
+let webhookRetryStopped = false;
+
+function armWebhookRetryAt(dueMs: number): void {
+  if (webhookRetryStopped) return;
+  if (webhookRetryTimer && webhookScheduledDueMs !== null && webhookScheduledDueMs <= dueMs) return;
+  if (webhookRetryTimer) { clearTimeout(webhookRetryTimer); webhookRetryTimer = null; }
+  webhookScheduledDueMs = dueMs;
+  const delayMs = Math.max(0, Math.min(dueMs - Date.now() + 25, 2_147_483_647));
+  webhookRetryTimer = setTimeout(() => {
+    webhookRetryTimer = null;
+    webhookScheduledDueMs = null;
+    void pollDueWebhookRetries();
+  }, delayMs);
+  webhookRetryTimer.unref?.();
+}
+
+export function nudgeWebhookRetry(dueAt?: Date | null): void {
+  if (webhookRetryStopped) return;
+  if (dueAt) armWebhookRetryAt(dueAt.getTime());
+  else void scheduleNextWebhookRetry();
+}
+
+async function scheduleNextWebhookRetry(): Promise<void> {
+  if (webhookRetryStopped) return;
+  try {
+    const [row] = await db
+      .select({ nextDue: sql<Date | string | null>`min(${webhookDeliveries.nextRetryAt})` })
+      .from(webhookDeliveries)
+      .where(eq(webhookDeliveries.status, "pending"));
+    if (!row?.nextDue) return;
+    const dueMs = new Date(row.nextDue).getTime();
+    if (Number.isFinite(dueMs)) armWebhookRetryAt(dueMs);
+  } catch { /* ignore transient scheduling errors */ }
+}
 
 async function pollDueWebhookRetries(): Promise<void> {
-  if (isPollingWebhooks) return;
+  if (isPollingWebhooks || webhookRetryStopped) return;
   isPollingWebhooks = true;
   try {
     const due = await db
@@ -173,17 +214,19 @@ async function pollDueWebhookRetries(): Promise<void> {
     // Ignore transient startup errors
   } finally {
     isPollingWebhooks = false;
+    await scheduleNextWebhookRetry();
   }
 }
 
-export function startWebhookRetryDispatcher(intervalMs = 2500): void {
-  if (webhookRetryTimer) return;
-  webhookRetryTimer = setInterval(() => void pollDueWebhookRetries(), intervalMs);
-  webhookRetryTimer.unref?.();
+export function startWebhookRetryDispatcher(): void {
+  webhookRetryStopped = false;
+  void scheduleNextWebhookRetry();
 }
 
 export function stopWebhookRetryDispatcher(): void {
+  webhookRetryStopped = true;
   if (!webhookRetryTimer) return;
-  clearInterval(webhookRetryTimer);
+  clearTimeout(webhookRetryTimer);
   webhookRetryTimer = null;
+  webhookScheduledDueMs = null;
 }

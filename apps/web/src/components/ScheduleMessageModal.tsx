@@ -36,28 +36,16 @@ export function ScheduleMessageModal({ messagePreview, submitting, onClose, onCo
           <div className="line-clamp-3 whitespace-pre-wrap break-words">{messagePreview}</div>
         </div>
         <div className="grid grid-cols-2 gap-1.5">
-          {([
-            [5, "Через 5 минут"], [30, "Через 30 минут"], [60, "Через 1 час"], ["tomorrow_9am", "Завтра в 09:00"],
-          ] as const).map(([val, label]) => (
-            <button key={String(val)} type="button" onClick={() => applyPreset(val)} className="rounded-xl border border-line bg-tint px-2.5 py-1.5 text-xs text-fg-secondary transition-colors hover:bg-surface-hover">
-              {label}
-            </button>
+          {([[5, "Через 5 минут"], [30, "Через 30 минут"], [60, "Через 1 час"], ["tomorrow_9am", "Завтра в 09:00"]] as const).map(([val, label]) => (
+            <button key={String(val)} type="button" onClick={() => applyPreset(val)} className="rounded-xl border border-line bg-tint px-2.5 py-1.5 text-xs text-fg-secondary transition-colors hover:bg-surface-hover">{label}</button>
           ))}
         </div>
         <Field label="Дата и время отправки" error={localError}>
-          <Input
-            type="datetime-local"
-            data-testid="schedule-datetime-input"
-            min={toDatetimeLocalValue(new Date())}
-            value={dateTimeValue}
-            onChange={(e) => { setDateTimeValue(e.target.value); setLocalError(null); }}
-          />
+          <Input type="datetime-local" data-testid="schedule-datetime-input" min={toDatetimeLocalValue(new Date())} value={dateTimeValue} onChange={(e) => { setDateTimeValue(e.target.value); setLocalError(null); }} />
         </Field>
         <div className="flex items-center justify-end gap-2 pt-1">
           <Button variant="secondary" disabled={submitting} onClick={onClose}>Отмена</Button>
-          <Button type="submit" variant="primary" loading={submitting} data-testid="schedule-confirm-btn" icon={!submitting ? <Clock className="h-3.5 w-3.5" /> : undefined}>
-            {submitting ? "Сохранение..." : "Запланировать"}
-          </Button>
+          <Button type="submit" variant="primary" loading={submitting} data-testid="schedule-confirm-btn" icon={!submitting ? <Clock className="h-3.5 w-3.5" /> : undefined}>{submitting ? "Сохранение..." : "Запланировать"}</Button>
         </div>
       </form>
     </Modal>

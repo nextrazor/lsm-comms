@@ -73,7 +73,7 @@ function Field({ label, badge, action, className = "", children }: { label: stri
 }
 function SwitchToggle({ testId, checked, onChange }: { testId: string; checked: boolean; onChange: (v: boolean) => void }) {
   return (
-    <label className="inline-flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer select-none">
+    <label className="relative inline-flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer select-none">
       <input type="checkbox" data-testid={testId} checked={checked} onChange={(e) => onChange(e.target.checked)} className="sr-only peer" />
       <span className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition ${checked ? "border-emerald-400/50 bg-emerald-500/30" : "border-white/15 bg-slate-800"}`}>
         <span className={`inline-block h-3.5 w-3.5 rounded-full transition-transform ${checked ? "translate-x-4 bg-emerald-300" : "translate-x-1 bg-slate-400"}`} />
@@ -138,7 +138,23 @@ export function AdminAiConfigTab({ token, onNotice, onError }: AdminAiConfigTabP
   }, [token, onError, applyConfigState]);
 
   useEffect(() => { void loadAll(); }, [loadAll]);
-  useEffect(() => { const id = window.setInterval(() => void refreshPool(), 5_000); return () => window.clearInterval(id); }, [refreshPool]);
+  useEffect(() => {
+    let id: number | null = null;
+    const syncTimer = () => {
+      if (document.hidden) {
+        if (id !== null) { window.clearInterval(id); id = null; }
+      } else {
+        void refreshPool();
+        if (id === null) id = window.setInterval(() => void refreshPool(), 5_000);
+      }
+    };
+    syncTimer();
+    document.addEventListener("visibilitychange", syncTimer);
+    return () => {
+      document.removeEventListener("visibilitychange", syncTimer);
+      if (id !== null) window.clearInterval(id);
+    };
+  }, [refreshPool]);
   useEffect(() => { getDesktopBridge()?.getInfo().then((info: LsmDesktopInfo) => { desktopServerOriginRef.current = tryOrigin(info?.serverUrl); }).catch(() => {}); }, []);
   useEffect(() => {
     const onMessage = (ev: MessageEvent) => {

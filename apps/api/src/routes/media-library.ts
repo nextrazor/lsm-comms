@@ -5,7 +5,7 @@ import { desc, eq } from "drizzle-orm";
 import { mediaLibraryKindSchema, type MediaLibraryItemDTO } from "@lsm/shared";
 import { db } from "../db/index.js";
 import { mediaLibraryItems } from "../db/schema.js";
-import { assertUuid, HttpError, isFileTooLargeError, requireAnyAuth, requireEmployee, sanitizeS3FileName } from "../lib/http.js";
+import { assertUuid, HttpError, isFileTooLargeError, requireAnyAuth, requireEmployee, sanitizeS3FileName, sendJsonWithEtag } from "../lib/http.js";
 import { extractBearerToken, verifyAuthToken } from "../services/auth.js";
 import { streamS3ToFastifyReply, uploadObjectToS3 } from "../services/s3.js";
 import { inspectImageMagicBytes } from "../services/user-profile.js";
@@ -35,13 +35,13 @@ const toMediaLibraryDTO = (r: typeof mediaLibraryItems.$inferSelect): MediaLibra
 });
 
 export async function registerMediaLibraryRoutes(app: FastifyInstance): Promise<void> {
-  app.get("/api/v1/media-library", async (request) => {
+  app.get("/api/v1/media-library", async (request, reply) => {
     await requireAnyAuth(request);
     const items = (await db.select().from(mediaLibraryItems).orderBy(desc(mediaLibraryItems.createdAt))).map(toMediaLibraryDTO);
-    return {
+    return sendJsonWithEtag(request, reply, {
       stickers: [...items.filter((i) => i.kind === "sticker"), ...BUILT_IN_STICKERS],
       gifs: [...items.filter((i) => i.kind === "gif"), ...BUILT_IN_GIFS],
-    };
+    });
   });
 
   app.post("/api/v1/media-library", async (request, reply) => {

@@ -1,8 +1,14 @@
-import { config } from "dotenv";
+import { existsSync } from "node:fs";
 import path from "node:path";
+import { config } from "dotenv";
 import { z } from "zod";
 
-config({ path: path.resolve(import.meta.dirname, "../../../.env") });
+const envPath = [
+  path.resolve(import.meta.dirname, "../../../.env"),
+  path.resolve(import.meta.dirname, "../../.env"),
+  path.resolve(process.cwd(), ".env"),
+].find((p) => existsSync(p));
+if (envPath) config({ path: envPath });
 
 const DEV_DEFAULTS = {
   JWT_SECRET: "dev-only-change-me-jwt-secret-min-32-chars",

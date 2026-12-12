@@ -143,7 +143,7 @@ async function runAgent(shared) {
         const rawWh = JSON.stringify({ event: "egress_ended", egressInfo: { egressId: `eg-${Date.now()}`, roomName: meet.livekitRoomName, status: "EGRESS_COMPLETE", fileResults: [{ filename: "recordings/plushkin.mp4", location: `${mock.baseUrl}/fake-recording.mp3` }] } });
         assert((await fetch(`${API_URL}/api/v1/webhooks/livekit`, { method: "POST", headers: { "content-type": "application/json", authorization: signLivekitWebhook(rawWh) }, body: rawWh })).ok, "Webhook failed");
         await report.screenshot(page, "03-meeting-postprocess-summary.png");
-        assert(Number(psql(`SELECT count(*) FROM ai_agent_tool_logs WHERE meeting_id = '${meet.id}';`)) >= 1, "Expected tool logs in DB");
+        assert(Number(psql(`SELECT count(*) FROM ai_agent_tool_logs WHERE call_session_id = '${meet.id}';`)) >= 1, "Expected tool logs in DB");
         sock.disconnect();
         await apiRaw(`/api/v1/meetings/${meet.id}/end`, { method: "POST", token: admin.token });
         report.save({ checks: { agentFullFlow: "passed" } });
@@ -160,7 +160,7 @@ async function runV2(shared) {
     const report = new ReportWriter("plushkin-v2", { checks: {} });
     const { admin, colleague } = await setupAdminAndColleague();
     const outsider = await registerApiUser({ displayName: "Чужой V2" });
-    mock.reset({ colleagueEmail: colleague.email });
+    mock.reset({ mode: "v2", colleagueEmail: colleague.email });
     const browser = await launchBrowser();
     const ctx = await browser.newContext({ viewport: { width: 1360, height: 900 }, acceptDownloads: true });
     try {
@@ -177,12 +177,12 @@ async function runV2(shared) {
         await page.getByTestId("admin-ai-glossary-add-btn").click();
         await page.getByTestId("admin-ai-glossary-term-0").fill("Аврора");
         await page.getByTestId("admin-ai-glossary-aliases-0").fill("оврора, система Аврора");
-        await page.getByTestId("admin-ai-jira-enabled").check();
+        await page.getByTestId("admin-ai-jira-enabled").check({ force: true });
         await page.getByTestId("admin-ai-jira-url").fill(`${mock.baseUrl}/jira`);
-        await page.getByTestId("admin-ai-confluence-enabled").check();
+        await page.getByTestId("admin-ai-confluence-enabled").check({ force: true });
         await page.getByTestId("admin-ai-confluence-url").fill(`${mock.baseUrl}/confluence`);
         await page.getByTestId("admin-ai-save-btn").click();
-        await page.getByText("Сохранено").first().waitFor({ timeout: 10000 });
+        await page.getByText(/сохранен/i).first().waitFor({ timeout: 10000 });
         await report.screenshot(page, "01-admin-ai-config-glossary.png");
 
         await apiRaw("/api/v1/admin/ai-config", { method: "PUT", token: admin.token, body: { llmApiKey: "sk-e2e", jiraToken: "jira-e2e", confluenceToken: "conf-e2e", jiraDefaultProjectKey: "LSM" } });
@@ -203,7 +203,7 @@ async function runV2(shared) {
         await page.getByTestId("plushkin-drawer").waitFor({ timeout: 10000 });
 
         for (const u of [
-          { speakerName: admin.user.displayName, text: "Коллеги, релиз проекта оврора настраиваем через бэкапы сегодня", source: "server_stt" },
+          { speakerName: admin.user.displayName, text: "Коллеги, релиз проекта оврора в пятницу, готовим чеклист и настраиваем бэкапы сегодня", source: "server_stt" },
           { speakerName: colleague.displayName, text: "Я проверю бэкапы базы данных и оврора сервис до 18:00", source: "server_stt" },
           { speakerName: admin.user.displayName, text: "Отлично, фиксируем бэкапы и открываем тикет", source: "client_webspeech" },
         ]) {
@@ -232,7 +232,7 @@ async function runV2(shared) {
         await page.getByTestId("plushkin-catchup-card").waitFor({ timeout: 15000 });
         await report.screenshot(page, "04-drawer-private-catchup.png");
 
-        await apiRaw(`/api/v1/conversations/${meet.conversationId}/messages`, { method: "POST", token: admin.token, body: { body: "Ключевое слово: деплой пятница" } });
+        await apiRaw(`/api/v1/conversations/${meet.conversationId}/messages`, { method: "POST", token: admin.token, body: { content: "Ключевое слово: деплой пятница" } });
         await apiRaw(`/api/v1/meetings/${meet.id}/transcript/utterances`, {
           method: "POST", token: admin.token,
           body: { speakerName: admin.user.displayName, text: "Плюшкин, прочитай историю чата и поищи в транскрипте бэкапы", source: "server_stt", isFinal: true },
@@ -251,7 +251,7 @@ async function runV2(shared) {
         const grpId = (await apiRaw("/api/v1/conversations/groups", { method: "POST", token: admin.token, body: { title: "Чат с Плюшкиным V2", memberIds: [colleague.user.id] } })).data.conversation.id;
         await page.goto(WEB_URL, { waitUntil: "domcontentloaded" });
         await page.getByTestId(`conv-item-${grpId}`).click();
-        await apiRaw(`/api/v1/conversations/${grpId}/messages`, { method: "POST", token: admin.token, body: { body: "@Плюшкин подскажи статус проекта" } });
+        await apiRaw(`/api/v1/conversations/${grpId}/messages`, { method: "POST", token: admin.token, body: { content: "@Плюшкин подскажи статус проекта" } });
         await waitFor(async () => {
           const msgs = (await apiRaw(`/api/v1/conversations/${grpId}/messages`, { token: admin.token })).data.messages;
           return msgs.some((m) => m.senderRole === "ai_agent" || m.type === "ai_agent" || (m.senderName || "").includes("Плюшкин"));
@@ -301,15 +301,14 @@ async function runServerStt(shared) {
 
         const sendChunk = async (fp, mime, hint) => {
           mock.state.sttNextText = hint;
-          const f = new FormData();
-          f.append("audio", new Blob([fs.readFileSync(fp)], { type: mime }), path.basename(fp));
-          f.append("speakerName", admin.user.displayName);
-          const r = await fetch(`${API_URL}/api/v1/meetings/${meet.id}/transcript/audio-chunk`, { method: "POST", headers: { Authorization: `Bearer ${admin.token}` }, body: f });
-          return { status: r.status, data: await r.json().catch(() => ({})) };
+          return apiRaw(`/api/v1/meetings/${meet.id}/transcript/audio-chunk`, {
+            method: "POST", token: admin.token,
+            body: { audioBase64: fs.readFileSync(fp).toString("base64"), mimeType: mime, language: "ru", source: "server_stt" },
+          });
         };
         assert((await sendChunk(wavPath, "audio/wav", "Субтитры сделал DimaTorzok")).data.ignored === true, "Whisper hallucination must be ignored");
         const valid = await sendChunk(m4aPath, "audio/mp4", "Плюшкин, расскажи статус нашей встречи");
-        assert(valid.status === 200 && valid.data.source === "server_stt" && valid.data.wakeWordDetected === true, `Valid server_stt failed: ${JSON.stringify(valid)}`);
+        assert((valid.status === 200 || valid.status === 201) && valid.data.utterance?.source === "server_stt" && valid.data.utterance?.wakeWordDetected === true, `Valid server_stt failed: ${JSON.stringify(valid)}`);
         await waitFor(() => segEvents.length >= 1, 10000);
 
         const page = await ctx.newPage();

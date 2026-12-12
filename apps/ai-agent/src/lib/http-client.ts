@@ -37,9 +37,30 @@ export function connectorFetch(
   });
 }
 
+export function postConnectorQuiet(
+  urlOrPath: string,
+  opts: { method?: string; body?: unknown; bearerToken?: string | null; headers?: Record<string, string>; timeoutMs?: number },
+  tag: string,
+): Promise<void> {
+  return connectorFetch(urlOrPath, opts)
+    .then((r) => { if (!r.ok && process.env.NODE_ENV !== "test") console.warn(`[${tag}] HTTP ${r.status}`); })
+    .catch((err) => { if (process.env.NODE_ENV !== "test") console.warn(`[${tag}] error:`, err instanceof Error ? err.message : String(err)); });
+}
+
+export const stripJsonFence = (s: string) => s.replace(/^```json\s*|\s*```$/gi, "").trim();
+
+export function supervisorFetch(subPath: string, init: { method?: string; headers?: Record<string, string>; body?: string | Uint8Array; timeoutMs?: number } = {}): Promise<Response> {
+  return fetch(`http://127.0.0.1:${Number(process.env.PLUSHKIN_PORT ?? 4150)}${subPath}`, {
+    method: init.method ?? "POST",
+    headers: { "x-lsm-agent-secret": getAgentSecret(), ...init.headers },
+    body: init.body as RequestInit["body"],
+    signal: AbortSignal.timeout(init.timeoutMs ?? 15_000),
+  });
+}
+
 export async function callSupervisorLocal<T>(subPath: string, body: Record<string, unknown>, timeoutMs: number): Promise<{ ok: boolean; status: number; data: T | null; error?: string }> {
   try {
-    const res = await connectorFetch(`http://127.0.0.1:${Number(process.env.PLUSHKIN_PORT ?? 4150)}${subPath}`, { method: "POST", body, timeoutMs });
+    const res = await supervisorFetch(subPath, { headers: { "content-type": "application/json" }, body: JSON.stringify(body), timeoutMs });
     return { ok: res.ok, status: res.status, data: (await res.json().catch(() => null)) as T | null, error: res.ok ? undefined : `Supervisor HTTP ${res.status}` };
   } catch (err) {
     return { ok: false, status: 0, data: null, error: err instanceof Error ? err.message : "Supervisor proxy failed" };

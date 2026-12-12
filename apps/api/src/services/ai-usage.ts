@@ -54,7 +54,8 @@ export async function recordAiUsage(input: ConnectorReportAiUsageInput & { agent
 }
 
 export async function clearAiUsageStats(): Promise<number> {
-  return (await db.delete(aiAgentUsageLogs).returning({ id: aiAgentUsageLogs.id })).length;
+  const res = await db.delete(aiAgentUsageLogs);
+  return res.rowCount ?? 0;
 }
 
 export async function getAiUsageStats(range: AiUsageRange = "7d"): Promise<AiAgentUsageStatsDTO> {

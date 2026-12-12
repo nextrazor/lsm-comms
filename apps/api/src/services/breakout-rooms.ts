@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { and, asc, desc, eq, inArray, isNotNull, lte, ne } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, lte, ne, sql } from "drizzle-orm";
 import type {
   AddBreakoutRoomInput, AssignBreakoutParticipantsInput, AutoAssignBreakoutInput, BreakoutBroadcastDTO,
   BreakoutHelpRequestDTO, BreakoutJoinTokenResponse, BreakoutParticipantDTO, BreakoutSessionPublicDTO,
@@ -17,7 +17,7 @@ import { createLivekitParticipantToken, deleteLivekitRoom, listLivekitParticipan
 import { emitToRooms } from "./meeting-ops.js";
 import { extractUserIdFromIdentity, getCallModerationRights } from "./meeting-security.js";
 
-const MAX_BREAKOUT_ROOMS = 20, REAPER_INTERVAL_MS = 5_000, WEBHOOK_DEBOUNCE_MS = 350, ROOM_TRANSITION_GRACE_MS = 5_000, MAX_TIMEOUT_MS = 2_147_483_647;
+const MAX_BREAKOUT_ROOMS = 20, WEBHOOK_DEBOUNCE_MS = 350, ROOM_TRANSITION_GRACE_MS = 5_000, MAX_TIMEOUT_MS = 2_147_483_647;
 export type CallSessionRow = typeof callSessions.$inferSelect;
 type BreakoutSessionRow = typeof breakoutSessions.$inferSelect;
 type BreakoutRoomRow = typeof breakoutRooms.$inferSelect;
@@ -29,7 +29,7 @@ export class BreakoutServiceError extends Error {
 }
 
 const autoCloseTimers = new Map<string, NodeJS.Timeout>(), closingFinalizeTimers = new Map<string, NodeJS.Timeout>(), webhookRefreshTimers = new Map<string, NodeJS.Timeout>();
-let reaperTimer: NodeJS.Timeout | null = null, reaperRunning = false;
+let reaperTimer: NodeJS.Timeout | null = null, reaperScheduledDueMs: number | null = null, reaperRunning = false, reaperStopped = false;
 
 function clearMapTimer(map: Map<string, NodeJS.Timeout>, key: string): void {
   const t = map.get(key);
@@ -52,8 +52,11 @@ const getActorIdentity = (auth: UserTokenPayload | GuestTokenPayload) => auth.ki
 const isNonAgent = (p: LivekitRoomParticipantDTO) => !p.identity.startsWith("agent:") && !p.isAiAgent;
 const genLkRoomName = (callId: string) => `lsm-bo-${callId.slice(0, 8)}-${randomBytes(4).toString("hex")}`;
 
-async function requireModeratorRights(callSession: CallSessionRow, auth: UserTokenPayload | GuestTokenPayload): Promise<UserTokenPayload> {
-  if (auth.kind !== "user" || !(await getCallModerationRights(auth, callSession)).canModerate) {
+async function requireModeratorRights(callSession: CallSessionRow, auth: UserTokenPayload | GuestTokenPayload, verifiedModerator = false): Promise<UserTokenPayload> {
+  if (auth.kind !== "user") {
+    throw new BreakoutServiceError(403, "Управление сессионными залами доступно только организатору или модератору");
+  }
+  if (!verifiedModerator && !(await getCallModerationRights(auth, callSession)).canModerate) {
     throw new BreakoutServiceError(403, "Управление сессионными залами доступно только организатору или модератору");
   }
   return auth;
@@ -115,14 +118,25 @@ async function pollLiveMainAndRooms(callSession: CallSessionRow, session: Breako
   return { mainLiveSet, roomLiveLists, liveByIdentity };
 }
 
-async function buildBreakoutSessionPublicDTO(callSession: CallSessionRow, sessionRow: BreakoutSessionRow | null): Promise<BreakoutSessionPublicDTO | null> {
+const loadRoomsAndAssignments = (sessionId: string) => Promise.all([
+  db.select().from(breakoutRooms).where(eq(breakoutRooms.breakoutSessionId, sessionId)).orderBy(asc(breakoutRooms.sortOrder), asc(breakoutRooms.createdAt)),
+  db.select().from(breakoutAssignments).where(eq(breakoutAssignments.breakoutSessionId, sessionId)),
+]);
+const clearSessionAssignmentsAndHelp = (sessionIds: string[], now: Date) => [
+  db.update(breakoutAssignments).set({ currentRoomId: null, updatedAt: now }).where(inArray(breakoutAssignments.breakoutSessionId, sessionIds)),
+  db.update(breakoutHelpRequests).set({ status: "resolved", resolvedAt: now }).where(and(inArray(breakoutHelpRequests.breakoutSessionId, sessionIds), eq(breakoutHelpRequests.status, "open"))),
+];
+
+type PreloadedBreakoutState = { rooms?: BreakoutRoomRow[]; assignments?: BreakoutAssignmentRow[]; live?: { mainLiveSet: Set<string>; roomLiveLists: LivekitRoomParticipantDTO[][]; liveByIdentity: Map<string, LivekitRoomParticipantDTO> } };
+
+async function buildBreakoutSessionPublicDTO(callSession: CallSessionRow, sessionRow: BreakoutSessionRow | null, preloaded?: PreloadedBreakoutState): Promise<BreakoutSessionPublicDTO | null> {
   if (!sessionRow) return null;
   const [rooms, assignments, helpRows] = await Promise.all([
-    db.select().from(breakoutRooms).where(eq(breakoutRooms.breakoutSessionId, sessionRow.id)).orderBy(asc(breakoutRooms.sortOrder), asc(breakoutRooms.createdAt)),
-    db.select().from(breakoutAssignments).where(eq(breakoutAssignments.breakoutSessionId, sessionRow.id)),
+    preloaded?.rooms ? Promise.resolve(preloaded.rooms) : db.select().from(breakoutRooms).where(eq(breakoutRooms.breakoutSessionId, sessionRow.id)).orderBy(asc(breakoutRooms.sortOrder), asc(breakoutRooms.createdAt)),
+    preloaded?.assignments ? Promise.resolve(preloaded.assignments) : db.select().from(breakoutAssignments).where(eq(breakoutAssignments.breakoutSessionId, sessionRow.id)),
     db.select().from(breakoutHelpRequests).where(and(eq(breakoutHelpRequests.breakoutSessionId, sessionRow.id), eq(breakoutHelpRequests.status, "open"))).orderBy(desc(breakoutHelpRequests.createdAt)),
   ]);
-  const { mainLiveSet, roomLiveLists, liveByIdentity } = await pollLiveMainAndRooms(callSession, sessionRow, rooms);
+  const { mainLiveSet, roomLiveLists, liveByIdentity } = preloaded?.live ?? (await pollLiveMainAndRooms(callSession, sessionRow, rooms));
   const roomIdsSet = new Set(rooms.map((r) => r.id)), roomNameById = new Map(rooms.map((r) => [r.id, r.name])), asgnById = new Map(assignments.map((a) => [a.participantIdentity, a]));
   const liveRoomsById = new Map<string, string[]>(), connectedByRoom = new Map<string, string[]>();
   rooms.forEach((room, i) => {
@@ -175,8 +189,8 @@ function buildStateDto(callSession: CallSessionRow, auth: UserTokenPayload | Gue
   return { meetingId: callSession.id, breakoutRoomsEnabled: callSession.breakoutRoomsEnabled, canManage, myIdentity, myAssignedRoomId: me?.assignedRoomId ?? null, myCurrentRoomId: me?.currentRoomId ?? null, session };
 }
 
-async function emitBreakoutState(callSession: CallSessionRow, sessionRow?: BreakoutSessionRow | null): Promise<BreakoutSessionPublicDTO | null> {
-  const publicSession = await buildBreakoutSessionPublicDTO(callSession, sessionRow !== undefined ? sessionRow : await findActiveBreakoutSession(callSession.id));
+async function emitBreakoutState(callSession: CallSessionRow, sessionRow?: BreakoutSessionRow | null, preloaded?: PreloadedBreakoutState): Promise<BreakoutSessionPublicDTO | null> {
+  const publicSession = await buildBreakoutSessionPublicDTO(callSession, sessionRow !== undefined ? sessionRow : await findActiveBreakoutSession(callSession.id), preloaded);
   emitToRooms([`conversation:${callSession.conversationId}`, `meeting:${callSession.id}`, `meeting-host:${callSession.id}`], "meeting:breakout_state", {
     meetingId: callSession.id, breakoutRoomsEnabled: callSession.breakoutRoomsEnabled, session: publicSession,
   });
@@ -186,6 +200,7 @@ async function emitBreakoutState(callSession: CallSessionRow, sessionRow?: Break
 function scheduleAutoCloseTimer(session: BreakoutSessionRow, callSession: CallSessionRow): void {
   clearSessionTimers(session.id);
   if (session.status !== "open" || !session.autoCloseAt) return;
+  nudgeBreakoutReaper(session.autoCloseAt);
   const t = setTimeout(() => {
     autoCloseTimers.delete(session.id);
     void (async () => {
@@ -198,6 +213,7 @@ function scheduleAutoCloseTimer(session: BreakoutSessionRow, callSession: CallSe
 
 function scheduleClosingFinalizeTimer(sessionId: string, closingEndsAt: Date): void {
   clearMapTimer(closingFinalizeTimers, sessionId);
+  nudgeBreakoutReaper(closingEndsAt);
   const t = setTimeout(() => {
     closingFinalizeTimers.delete(sessionId);
     void finalizeBreakoutSessionClose(sessionId).catch((err) => console.error("[breakouts] Closing finalize timer failed:", sessionId, err));
@@ -230,10 +246,7 @@ async function finalizeBreakoutSessionClose(sessionId: string): Promise<Breakout
   const liveLists = await Promise.all(rooms.map((r) => listLiveNonAgentParticipants(r.livekitRoomName)));
   const moveIds = new Set<string>(assignments.filter((a) => a.currentRoomId !== null).map((a) => a.participantIdentity));
   for (const l of liveLists) for (const p of l) if (isNonAgent(p)) moveIds.add(p.identity);
-  await Promise.all([
-    db.update(breakoutAssignments).set({ currentRoomId: null, updatedAt: now }).where(eq(breakoutAssignments.breakoutSessionId, sessionId)),
-    db.update(breakoutHelpRequests).set({ status: "resolved", resolvedAt: now }).where(and(eq(breakoutHelpRequests.breakoutSessionId, sessionId), eq(breakoutHelpRequests.status, "open"))),
-  ]);
+  await Promise.all(clearSessionAssignmentsAndHelp([sessionId], now));
   if (callSession) { emitNullState(callSession); emitMoves(callSession, Array.from(moveIds).map((id) => ({ targetIdentity: id, targetRoomId: null, targetRoomName: "Общий зал" })), true, "closed"); }
   await cleanupBreakoutLivekitRooms(rooms.map((r) => r.livekitRoomName));
   return closed;
@@ -277,11 +290,7 @@ export async function cleanupBreakoutsForEndedMeeting(callSessionId: string): Pr
   const now = new Date(), sIds = active.map((s) => s.id);
   sIds.forEach(clearSessionTimers);
   const [rooms, [callSession]] = await Promise.all([db.select().from(breakoutRooms).where(inArray(breakoutRooms.breakoutSessionId, sIds)), db.select().from(callSessions).where(eq(callSessions.id, callSessionId)).limit(1)]);
-  await Promise.all([
-    db.update(breakoutSessions).set({ status: "closed", closedAt: now, updatedAt: now }).where(inArray(breakoutSessions.id, sIds)),
-    db.update(breakoutAssignments).set({ currentRoomId: null, updatedAt: now }).where(inArray(breakoutAssignments.breakoutSessionId, sIds)),
-    db.update(breakoutHelpRequests).set({ status: "resolved", resolvedAt: now }).where(and(inArray(breakoutHelpRequests.breakoutSessionId, sIds), eq(breakoutHelpRequests.status, "open"))),
-  ]);
+  await Promise.all([db.update(breakoutSessions).set({ status: "closed", closedAt: now, updatedAt: now }).where(inArray(breakoutSessions.id, sIds)), ...clearSessionAssignmentsAndHelp(sIds, now)]);
   if (callSession) emitNullState(callSession);
   await cleanupBreakoutLivekitRooms(rooms.map((r) => r.livekitRoomName));
 }
@@ -328,8 +337,39 @@ export async function handleBreakoutLivekitParticipantWebhook(livekitRoomName: s
   t.unref?.(); webhookRefreshTimers.set(callId, t);
 }
 
+function armBreakoutReaperAt(dueMs: number): void {
+  if (reaperStopped) return;
+  if (reaperTimer && reaperScheduledDueMs !== null && reaperScheduledDueMs <= dueMs) return;
+  if (reaperTimer) { clearTimeout(reaperTimer); reaperTimer = null; }
+  reaperScheduledDueMs = dueMs;
+  const delayMs = Math.max(0, Math.min(dueMs - Date.now() + 25, MAX_TIMEOUT_MS));
+  reaperTimer = setTimeout(() => {
+    reaperTimer = null;
+    reaperScheduledDueMs = null;
+    void runReaperTick();
+  }, delayMs);
+  reaperTimer.unref?.();
+}
+
+export function nudgeBreakoutReaper(dueAt?: Date | null): void {
+  if (reaperStopped) return;
+  if (dueAt) armBreakoutReaperAt(dueAt.getTime());
+  else void scheduleNextBreakoutReaper();
+}
+
+async function scheduleNextBreakoutReaper(): Promise<void> {
+  if (reaperStopped) return;
+  try {
+    const res = await db.execute(sql`SELECT (SELECT min(auto_close_at) FROM breakout_sessions WHERE status = 'open' AND auto_close_at IS NOT NULL) AS next_auto, (SELECT min(closing_ends_at) FROM breakout_sessions WHERE status = 'closing' AND closing_ends_at IS NOT NULL) AS next_close`);
+    const row = (res.rows[0] ?? {}) as { next_auto?: unknown; next_close?: unknown };
+    const times = [row.next_auto, row.next_close].map((v) => v ? new Date(String(v)).getTime() : NaN).filter((ms) => Number.isFinite(ms));
+    if (times.length === 0) return;
+    armBreakoutReaperAt(Math.min(...times));
+  } catch { /* ignore transient scheduling errors */ }
+}
+
 async function runReaperTick(): Promise<void> {
-  if (reaperRunning) return;
+  if (reaperRunning || reaperStopped) return;
   reaperRunning = true;
   try {
     const now = new Date();
@@ -339,14 +379,19 @@ async function runReaperTick(): Promise<void> {
     for (const row of await db.select({ id: breakoutSessions.id }).from(breakoutSessions).where(and(eq(breakoutSessions.status, "closing"), isNotNull(breakoutSessions.closingEndsAt), lte(breakoutSessions.closingEndsAt, now)))) {
       await finalizeBreakoutSessionClose(row.id).catch((err) => console.error("[breakouts] Reaper finalize-close error:", row.id, err));
     }
-  } catch { /* ignore transient errors */ } finally { reaperRunning = false; }
+  } catch { /* ignore transient errors */ } finally {
+    reaperRunning = false;
+    await scheduleNextBreakoutReaper();
+  }
 }
 
 export function startBreakoutTimerReaper(): void {
-  if (!reaperTimer) { reaperTimer = setInterval(() => void runReaperTick(), REAPER_INTERVAL_MS); reaperTimer.unref?.(); }
+  reaperStopped = false;
+  void scheduleNextBreakoutReaper();
 }
 export function stopBreakoutTimerReaper(): void {
-  if (reaperTimer) { clearInterval(reaperTimer); reaperTimer = null; }
+  reaperStopped = true;
+  if (reaperTimer) { clearTimeout(reaperTimer); reaperTimer = null; reaperScheduledDueMs = null; }
   for (const map of [autoCloseTimers, closingFinalizeTimers, webhookRefreshTimers]) { for (const t of map.values()) clearTimeout(t); map.clear(); }
 }
 
@@ -355,8 +400,8 @@ export async function getBreakoutSessionState(callSession: CallSessionRow, auth:
   return buildStateDto(callSession, auth, canManage, await buildBreakoutSessionPublicDTO(callSession, active));
 }
 
-export async function setBreakoutRoomsEnabled(callSession: CallSessionRow, auth: UserTokenPayload | GuestTokenPayload, enabled: boolean) {
-  const userAuth = await requireModeratorRights(callSession, auth);
+export async function setBreakoutRoomsEnabled(callSession: CallSessionRow, auth: UserTokenPayload | GuestTokenPayload, enabled: boolean, opts?: { verifiedModerator?: boolean }) {
+  const userAuth = await requireModeratorRights(callSession, auth, opts?.verifiedModerator);
   if (callSession.status === "ended") throw new BreakoutServiceError(409, "Встреча уже завершена");
   if (!enabled) { const running = await findActiveBreakoutSession(callSession.id, ["open", "closing"]); if (running) await finalizeBreakoutSessionClose(running.id); }
   const effectiveCall = (await db.update(callSessions).set({ breakoutRoomsEnabled: enabled }).where(eq(callSessions.id, callSession.id)).returning())[0] ?? { ...callSession, breakoutRoomsEnabled: enabled };
@@ -364,17 +409,17 @@ export async function setBreakoutRoomsEnabled(callSession: CallSessionRow, auth:
   return { breakoutRoomsEnabled: effectiveCall.breakoutRoomsEnabled, state: buildStateDto(effectiveCall, userAuth, true, await emitBreakoutState(effectiveCall, await findActiveBreakoutSession(effectiveCall.id))) };
 }
 
-export async function createBreakoutSession(callSession: CallSessionRow, auth: UserTokenPayload | GuestTokenPayload, input: CreateBreakoutSessionInput): Promise<BreakoutSessionStateDTO> {
-  const userAuth = await requireModeratorRights(callSession, auth);
+export async function createBreakoutSession(callSession: CallSessionRow, auth: UserTokenPayload | GuestTokenPayload, input: CreateBreakoutSessionInput, opts?: { verifiedModerator?: boolean }): Promise<BreakoutSessionStateDTO> {
+  const userAuth = await requireModeratorRights(callSession, auth, opts?.verifiedModerator);
   if (callSession.status === "ended") throw new BreakoutServiceError(409, "Встреча уже завершена");
-  let preAuto: { eligible: string[]; metaById: Map<string, ParticipantMetadata> } | null = null;
+  let preAuto: { eligible: string[]; metaById: Map<string, ParticipantMetadata>; liveMain: LivekitRoomParticipantDTO[] } | null = null;
   if (input.assignmentMode === "automatic") {
     const liveMain = await listLiveNonAgentParticipants(callSession.livekitRoomName);
     const metaById = await resolveParticipantsMetadata(callSession, liveMain.map((p) => p.identity), new Map(liveMain.map((p) => [p.identity, p])), new Map());
-    preAuto = { eligible: liveMain.map((p) => p.identity).filter((id) => input.includeManagersInAutoAssign || !metaById.get(id)?.isManager), metaById };
+    preAuto = { eligible: liveMain.map((p) => p.identity).filter((id) => input.includeManagersInAutoAssign || !metaById.get(id)?.isManager), metaById, liveMain };
   }
   const allowSelfSelect = input.allowSelfSelect ?? input.assignmentMode === "self_select";
-  let txRes: { effectiveCall: CallSessionRow; createdSession: BreakoutSessionRow; createdRooms: BreakoutRoomRow[]; inserted: Array<{ participantIdentity: string; breakoutRoomId: string | null }>; toggledEnabled: boolean };
+  let txRes: { effectiveCall: CallSessionRow; createdSession: BreakoutSessionRow; createdRooms: BreakoutRoomRow[]; inserted: Array<{ participantIdentity: string; breakoutRoomId: string | null }>; insertedRows: BreakoutAssignmentRow[]; toggledEnabled: boolean };
   try {
     txRes = await db.transaction(async (tx) => {
       const [freshCall] = await tx.select().from(callSessions).where(eq(callSessions.id, callSession.id)).limit(1).for("update");
@@ -399,24 +444,39 @@ export async function createBreakoutSession(callSession: CallSessionRow, auth: U
         breakoutSessionId: createdSession!.id, callSessionId: effectiveCall.id, name: input.roomNames?.[idx]?.trim() || `Зал ${idx + 1}`, sortOrder: idx, livekitRoomName: genLkRoomName(effectiveCall.id),
       }))).returning();
       const inserted: Array<{ participantIdentity: string; breakoutRoomId: string | null }> = [];
+      let insertedRows: BreakoutAssignmentRow[] = [];
       if (preAuto && preAuto.eligible.length > 0) {
         const rows = computeAutoDistribution(preAuto.eligible, createdRooms.map((r) => r.id)).map(({ identity, roomId }) => {
           const m = preAuto!.metaById.get(identity);
           return { breakoutSessionId: createdSession!.id, breakoutRoomId: roomId, participantIdentity: identity, userId: m?.userId ?? null, displayName: m?.displayName ?? identity, isExternal: m?.isExternal ?? identity.startsWith("guest:"), currentRoomId: null };
         });
-        if (rows.length > 0) { await tx.insert(breakoutAssignments).values(rows); rows.forEach((r) => inserted.push({ participantIdentity: r.participantIdentity, breakoutRoomId: r.breakoutRoomId })); }
+        if (rows.length > 0) {
+          insertedRows = await tx.insert(breakoutAssignments).values(rows).returning();
+          rows.forEach((r) => inserted.push({ participantIdentity: r.participantIdentity, breakoutRoomId: r.breakoutRoomId }));
+        }
       }
-      return { effectiveCall, createdSession: createdSession!, createdRooms, inserted, toggledEnabled };
+      return { effectiveCall, createdSession: createdSession!, createdRooms, inserted, insertedRows, toggledEnabled };
     });
   } catch (err) {
     if (err instanceof BreakoutServiceError) throw err;
     if (pgErrorCode(err) === "23505") throw new BreakoutServiceError(409, "Сессия сессионных залов уже существует");
     throw err;
   }
-  const { effectiveCall, createdSession, createdRooms, inserted, toggledEnabled } = txRes;
+  const { effectiveCall, createdSession, createdRooms, inserted, insertedRows, toggledEnabled } = txRes;
   if (toggledEnabled) emitRoomUpdated(effectiveCall, true);
   if (input.openImmediately) scheduleAutoCloseTimer(createdSession, effectiveCall);
-  const publicSession = await emitBreakoutState(effectiveCall, createdSession);
+  const preloaded: PreloadedBreakoutState = {
+    rooms: createdRooms,
+    assignments: insertedRows,
+    ...(preAuto ? {
+      live: {
+        mainLiveSet: new Set(preAuto.liveMain.map((p) => p.identity)),
+        roomLiveLists: createdRooms.map(() => [] as LivekitRoomParticipantDTO[]),
+        liveByIdentity: new Map(preAuto.liveMain.map((p) => [p.identity, p])),
+      },
+    } : {}),
+  };
+  const publicSession = await emitBreakoutState(effectiveCall, createdSession, preloaded);
   if (input.openImmediately) {
     const roomNameById = new Map(createdRooms.map((r) => [r.id, r.name]));
     emitMoves(effectiveCall, inserted.filter((a) => a.breakoutRoomId && roomNameById.has(a.breakoutRoomId)).map((a) => ({ targetIdentity: a.participantIdentity, targetRoomId: a.breakoutRoomId, targetRoomName: roomNameById.get(a.breakoutRoomId!)! })), createdSession.autoMoveParticipants, "opened");
@@ -424,8 +484,8 @@ export async function createBreakoutSession(callSession: CallSessionRow, auth: U
   return buildStateDto(effectiveCall, userAuth, true, publicSession);
 }
 
-export async function updateBreakoutOptions(callSession: CallSessionRow, auth: UserTokenPayload | GuestTokenPayload, input: UpdateBreakoutOptionsInput): Promise<BreakoutSessionStateDTO> {
-  const userAuth = await requireModeratorRights(callSession, auth), session = await requireActiveSession(callSession.id), now = new Date();
+export async function updateBreakoutOptions(callSession: CallSessionRow, auth: UserTokenPayload | GuestTokenPayload, input: UpdateBreakoutOptionsInput, opts?: { verifiedModerator?: boolean }): Promise<BreakoutSessionStateDTO> {
+  const userAuth = await requireModeratorRights(callSession, auth, opts?.verifiedModerator), session = await requireActiveSession(callSession.id), now = new Date();
   const updates: Partial<typeof breakoutSessions.$inferInsert> = {
     updatedAt: now,
     ...(input.assignmentMode !== undefined ? { assignmentMode: input.assignmentMode, ...(input.allowSelfSelect === undefined && input.assignmentMode === "self_select" ? { allowSelfSelect: true } : {}) } : {}),
@@ -440,27 +500,27 @@ export async function updateBreakoutOptions(callSession: CallSessionRow, auth: U
   return buildStateDto(callSession, userAuth, true, await emitBreakoutState(callSession, next));
 }
 
-export async function addBreakoutRoom(callSession: CallSessionRow, auth: UserTokenPayload | GuestTokenPayload, input: AddBreakoutRoomInput): Promise<BreakoutSessionStateDTO> {
-  const userAuth = await requireModeratorRights(callSession, auth), session = await requireActiveSession(callSession.id);
+export async function addBreakoutRoom(callSession: CallSessionRow, auth: UserTokenPayload | GuestTokenPayload, input: AddBreakoutRoomInput, opts?: { verifiedModerator?: boolean }): Promise<BreakoutSessionStateDTO> {
+  const userAuth = await requireModeratorRights(callSession, auth, opts?.verifiedModerator), session = await requireActiveSession(callSession.id);
   const rooms = await db.select().from(breakoutRooms).where(eq(breakoutRooms.breakoutSessionId, session.id)).orderBy(asc(breakoutRooms.sortOrder), asc(breakoutRooms.createdAt));
   if (rooms.length >= MAX_BREAKOUT_ROOMS) throw new BreakoutServiceError(400, `Максимум ${MAX_BREAKOUT_ROOMS} сессионных залов`);
   const existing = new Set(rooms.map((r) => r.name.trim().toLowerCase()));
   let roomName = input.name?.trim();
   if (!roomName) { let n = rooms.length + 1; while (existing.has(`зал ${n}`)) n += 1; roomName = `Зал ${n}`; }
-  await db.insert(breakoutRooms).values({ breakoutSessionId: session.id, callSessionId: callSession.id, name: roomName, sortOrder: rooms.reduce((m, r) => Math.max(m, r.sortOrder), -1) + 1, livekitRoomName: genLkRoomName(callSession.id) });
-  return buildStateDto(callSession, userAuth, true, await emitBreakoutState(callSession, session));
+  const [insertedRoom] = await db.insert(breakoutRooms).values({ breakoutSessionId: session.id, callSessionId: callSession.id, name: roomName, sortOrder: rooms.reduce((m, r) => Math.max(m, r.sortOrder), -1) + 1, livekitRoomName: genLkRoomName(callSession.id) }).returning();
+  return buildStateDto(callSession, userAuth, true, await emitBreakoutState(callSession, session, insertedRoom ? { rooms: [...rooms, insertedRoom] } : undefined));
 }
 
-export async function renameBreakoutRoom(callSession: CallSessionRow, auth: UserTokenPayload | GuestTokenPayload, roomId: string, name: string): Promise<BreakoutSessionStateDTO> {
-  const userAuth = await requireModeratorRights(callSession, auth);
+export async function renameBreakoutRoom(callSession: CallSessionRow, auth: UserTokenPayload | GuestTokenPayload, roomId: string, name: string, opts?: { verifiedModerator?: boolean }): Promise<BreakoutSessionStateDTO> {
+  const userAuth = await requireModeratorRights(callSession, auth, opts?.verifiedModerator);
   if (!isValidUuid(roomId)) throw new BreakoutServiceError(404, "Сессионный зал не найден");
   const session = await requireActiveSession(callSession.id);
   if (!(await db.update(breakoutRooms).set({ name: name.trim() }).where(and(eq(breakoutRooms.id, roomId), eq(breakoutRooms.breakoutSessionId, session.id))).returning())[0]) throw new BreakoutServiceError(404, "Сессионный зал не найден");
   return buildStateDto(callSession, userAuth, true, await emitBreakoutState(callSession, session));
 }
 
-export async function deleteBreakoutRoom(callSession: CallSessionRow, auth: UserTokenPayload | GuestTokenPayload, roomId: string): Promise<BreakoutSessionStateDTO> {
-  const userAuth = await requireModeratorRights(callSession, auth);
+export async function deleteBreakoutRoom(callSession: CallSessionRow, auth: UserTokenPayload | GuestTokenPayload, roomId: string, opts?: { verifiedModerator?: boolean }): Promise<BreakoutSessionStateDTO> {
+  const userAuth = await requireModeratorRights(callSession, auth, opts?.verifiedModerator);
   if (!isValidUuid(roomId)) throw new BreakoutServiceError(404, "Сессионный зал не найден");
   const txRes = await db.transaction(async (tx) => {
     const [locked] = await tx.select().from(breakoutSessions).where(and(eq(breakoutSessions.callSessionId, callSession.id), inArray(breakoutSessions.status, ["draft", "open", "closing"]))).orderBy(desc(breakoutSessions.createdAt)).limit(1).for("update");
@@ -488,73 +548,75 @@ export async function deleteBreakoutRoom(callSession: CallSessionRow, auth: User
 
 async function upsertAssignmentsBatchTx(sessionId: string, items: Array<{ identity: string; roomId: string | null }>, existingById: Map<string, BreakoutAssignmentRow>, metaById: Map<string, ParticipantMetadata>, now: Date): Promise<void> {
   if (items.length === 0) return;
-  await db.transaction(async (tx) => {
-    for (const { identity, roomId } of items) {
-      const ex = existingById.get(identity), m = metaById.get(identity);
-      await tx.insert(breakoutAssignments).values({
-        breakoutSessionId: sessionId, breakoutRoomId: roomId, participantIdentity: identity,
-        userId: m?.userId ?? null, displayName: m?.displayName ?? identity, isExternal: m?.isExternal ?? identity.startsWith("guest:"), currentRoomId: null, updatedAt: now,
-      }).onConflictDoUpdate({
-        target: [breakoutAssignments.breakoutSessionId, breakoutAssignments.participantIdentity],
-        set: { breakoutRoomId: roomId, userId: m?.userId ?? ex?.userId ?? null, displayName: m?.displayName ?? ex?.displayName ?? identity, isExternal: m?.isExternal ?? ex?.isExternal ?? identity.startsWith("guest:"), updatedAt: now },
-      });
-    }
+  await db.insert(breakoutAssignments).values(items.map(({ identity, roomId }) => {
+    const ex = existingById.get(identity), m = metaById.get(identity);
+    return {
+      breakoutSessionId: sessionId, breakoutRoomId: roomId, participantIdentity: identity,
+      userId: m?.userId ?? ex?.userId ?? null, displayName: m?.displayName ?? ex?.displayName ?? identity,
+      isExternal: m?.isExternal ?? ex?.isExternal ?? identity.startsWith("guest:"), currentRoomId: null, updatedAt: now,
+    };
+  })).onConflictDoUpdate({
+    target: [breakoutAssignments.breakoutSessionId, breakoutAssignments.participantIdentity],
+    set: {
+      breakoutRoomId: sql`excluded.breakout_room_id`, userId: sql`excluded.user_id`,
+      displayName: sql`excluded.display_name`, isExternal: sql`excluded.is_external`, updatedAt: now,
+    },
   });
 }
 
-export async function assignBreakoutParticipants(callSession: CallSessionRow, auth: UserTokenPayload | GuestTokenPayload, input: AssignBreakoutParticipantsInput): Promise<BreakoutSessionStateDTO> {
-  const userAuth = await requireModeratorRights(callSession, auth), session = await requireActiveSession(callSession.id);
-  const [rooms, existing] = await Promise.all([db.select().from(breakoutRooms).where(eq(breakoutRooms.breakoutSessionId, session.id)), db.select().from(breakoutAssignments).where(eq(breakoutAssignments.breakoutSessionId, session.id))]);
+export async function assignBreakoutParticipants(callSession: CallSessionRow, auth: UserTokenPayload | GuestTokenPayload, input: AssignBreakoutParticipantsInput, opts?: { verifiedModerator?: boolean }): Promise<BreakoutSessionStateDTO> {
+  const userAuth = await requireModeratorRights(callSession, auth, opts?.verifiedModerator), session = await requireActiveSession(callSession.id);
+  const [rooms, existing] = await loadRoomsAndAssignments(session.id);
   const roomById = new Map(rooms.map((r) => [r.id, r])), deduped = new Map<string, string | null>();
   for (const item of input.assignments) { if (item.roomId !== null && !roomById.has(item.roomId)) throw new BreakoutServiceError(400, "Указан несуществующий сессионный зал"); deduped.set(item.identity, item.roomId); }
-  const existingById = new Map(existing.map((a) => [a.participantIdentity, a])), { liveByIdentity } = await pollLiveMainAndRooms(callSession, session, rooms);
+  const existingById = new Map(existing.map((a) => [a.participantIdentity, a])), livePoll = await pollLiveMainAndRooms(callSession, session, rooms);
   const items = Array.from(deduped.entries()).map(([identity, roomId]) => ({ identity, roomId }));
-  await upsertAssignmentsBatchTx(session.id, items, existingById, await resolveParticipantsMetadata(callSession, items.map((i) => i.identity), liveByIdentity, existingById), new Date());
+  await upsertAssignmentsBatchTx(session.id, items, existingById, await resolveParticipantsMetadata(callSession, items.map((i) => i.identity), livePoll.liveByIdentity, existingById), new Date());
   const retMoves: MoveItem[] = [], roomMoves: MoveItem[] = [];
   for (const { identity, roomId } of items) {
     if (session.status === "open" && roomId !== (existingById.get(identity)?.currentRoomId ?? null)) {
       (roomId === null ? retMoves : roomMoves).push({ targetIdentity: identity, targetRoomId: roomId, targetRoomName: roomId === null ? "Общий зал" : (roomById.get(roomId)?.name ?? "Зал") });
     }
   }
-  const publicSession = await emitBreakoutState(callSession, session);
+  const publicSession = await emitBreakoutState(callSession, session, { rooms, live: livePoll });
   if (retMoves.length && roomMoves.length && session.autoMoveParticipants) emitMoves(callSession, [...retMoves, ...roomMoves], true, "reassigned");
   else { emitMoves(callSession, retMoves, true, "reassigned"); emitMoves(callSession, roomMoves, session.autoMoveParticipants, "reassigned"); }
   return buildStateDto(callSession, userAuth, true, publicSession);
 }
 
-export async function autoAssignBreakoutParticipants(callSession: CallSessionRow, auth: UserTokenPayload | GuestTokenPayload, input: AutoAssignBreakoutInput): Promise<BreakoutSessionStateDTO> {
-  const userAuth = await requireModeratorRights(callSession, auth), session = await requireActiveSession(callSession.id);
-  const [rooms, existing] = await Promise.all([db.select().from(breakoutRooms).where(eq(breakoutRooms.breakoutSessionId, session.id)).orderBy(asc(breakoutRooms.sortOrder), asc(breakoutRooms.createdAt)), db.select().from(breakoutAssignments).where(eq(breakoutAssignments.breakoutSessionId, session.id))]);
+export async function autoAssignBreakoutParticipants(callSession: CallSessionRow, auth: UserTokenPayload | GuestTokenPayload, input: AutoAssignBreakoutInput, opts?: { verifiedModerator?: boolean }): Promise<BreakoutSessionStateDTO> {
+  const userAuth = await requireModeratorRights(callSession, auth, opts?.verifiedModerator), session = await requireActiveSession(callSession.id);
+  const [rooms, existing] = await loadRoomsAndAssignments(session.id);
   if (rooms.length === 0) throw new BreakoutServiceError(400, "В сессии нет ни одного зала");
   const roomById = new Map(rooms.map((r) => [r.id, r])), existingById = new Map(existing.map((a) => [a.participantIdentity, a]));
-  const { liveByIdentity } = await pollLiveMainAndRooms(callSession, session, rooms), liveIds = Array.from(liveByIdentity.keys());
-  const metaById = await resolveParticipantsMetadata(callSession, liveIds, liveByIdentity, existingById);
+  const livePoll = await pollLiveMainAndRooms(callSession, session, rooms), liveIds = Array.from(livePoll.liveByIdentity.keys());
+  const metaById = await resolveParticipantsMetadata(callSession, liveIds, livePoll.liveByIdentity, existingById);
   const candidates = liveIds.filter((id) => (input.includeManagers || !metaById.get(id)?.isManager) && (!input.onlyUnassigned || !(existingById.get(id)?.breakoutRoomId && roomById.has(existingById.get(id)!.breakoutRoomId!))));
   const candSet = new Set(candidates), counts = new Map<string, number>(rooms.map((r) => [r.id, 0]));
   for (const a of existing) if (a.breakoutRoomId && roomById.has(a.breakoutRoomId) && !candSet.has(a.participantIdentity)) counts.set(a.breakoutRoomId, (counts.get(a.breakoutRoomId) ?? 0) + 1);
   const distributed = computeAutoDistribution(candidates, rooms.map((r) => r.id), counts);
   await upsertAssignmentsBatchTx(session.id, distributed, existingById, metaById, new Date());
-  const publicSession = await emitBreakoutState(callSession, session);
+  const publicSession = await emitBreakoutState(callSession, session, { rooms, live: livePoll });
   emitMoves(callSession, distributed.filter(({ identity, roomId }) => session.status === "open" && roomId !== (existingById.get(identity)?.currentRoomId ?? null)).map(({ identity, roomId }) => ({ targetIdentity: identity, targetRoomId: roomId, targetRoomName: roomById.get(roomId)?.name ?? "Зал" })), session.autoMoveParticipants, "reassigned");
   return buildStateDto(callSession, userAuth, true, publicSession);
 }
 
-export async function openBreakoutSession(callSession: CallSessionRow, auth: UserTokenPayload | GuestTokenPayload): Promise<BreakoutSessionStateDTO> {
-  const userAuth = await requireModeratorRights(callSession, auth), session = await requireActiveSession(callSession.id, undefined, 404, "Черновик сессионных залов не найден");
+export async function openBreakoutSession(callSession: CallSessionRow, auth: UserTokenPayload | GuestTokenPayload, opts?: { verifiedModerator?: boolean }): Promise<BreakoutSessionStateDTO> {
+  const userAuth = await requireModeratorRights(callSession, auth, opts?.verifiedModerator), session = await requireActiveSession(callSession.id, undefined, 404, "Черновик сессионных залов не найден");
   if (session.status === "open" || session.status === "closing") throw new BreakoutServiceError(409, "Сессионные залы уже открыты");
   const now = new Date(), autoCloseAt = session.durationMinutes ? new Date(now.getTime() + session.durationMinutes * 60_000) : null;
   const [opened] = await db.update(breakoutSessions).set({ status: "open", openedAt: now, autoCloseAt, updatedAt: now }).where(and(eq(breakoutSessions.id, session.id), eq(breakoutSessions.status, "draft"))).returning();
   if (!opened) throw new BreakoutServiceError(409, "Сессионные залы уже открыты или закрыты");
   scheduleAutoCloseTimer(opened, callSession);
-  const [rooms, assignments] = await Promise.all([db.select().from(breakoutRooms).where(eq(breakoutRooms.breakoutSessionId, opened.id)).orderBy(asc(breakoutRooms.sortOrder), asc(breakoutRooms.createdAt)), db.select().from(breakoutAssignments).where(eq(breakoutAssignments.breakoutSessionId, opened.id))]);
+  const [rooms, assignments] = await loadRoomsAndAssignments(opened.id);
   const nameById = new Map(rooms.map((r) => [r.id, r.name]));
-  const publicSession = await emitBreakoutState(callSession, opened);
+  const publicSession = await emitBreakoutState(callSession, opened, { rooms, assignments });
   emitMoves(callSession, assignments.filter((a) => a.breakoutRoomId && a.currentRoomId !== a.breakoutRoomId && nameById.has(a.breakoutRoomId)).map((a) => ({ targetIdentity: a.participantIdentity, targetRoomId: a.breakoutRoomId, targetRoomName: nameById.get(a.breakoutRoomId!)! })), opened.autoMoveParticipants, "opened");
   return buildStateDto(callSession, userAuth, true, publicSession);
 }
 
-export async function closeBreakoutSession(callSession: CallSessionRow, auth: UserTokenPayload | GuestTokenPayload, input: CloseBreakoutSessionInput): Promise<BreakoutSessionStateDTO> {
-  const userAuth = await requireModeratorRights(callSession, auth), session = await requireActiveSession(callSession.id);
+export async function closeBreakoutSession(callSession: CallSessionRow, auth: UserTokenPayload | GuestTokenPayload, input: CloseBreakoutSessionInput, opts?: { verifiedModerator?: boolean }): Promise<BreakoutSessionStateDTO> {
+  const userAuth = await requireModeratorRights(callSession, auth, opts?.verifiedModerator), session = await requireActiveSession(callSession.id);
   if (session.status === "draft") throw new BreakoutServiceError(409, "Сессионные залы ещё не открыты");
   return buildStateDto(callSession, userAuth, true, await closeBreakoutSessionInternal(session, callSession, { immediate: input.immediate, actorName: userAuth.displayName, actorId: userAuth.sub, actorRole: userAuth.role }));
 }
@@ -600,8 +662,8 @@ export async function joinBreakoutRoom(callSession: CallSessionRow, auth: UserTo
   return { meetingId: callSession.id, roomId, roomName, isMainRoom, livekit: { url: env.LIVEKIT_PUBLIC_URL, roomName: targetLkRoom, token }, participant: { identity, displayName, isExternal } };
 }
 
-export async function broadcastToBreakoutRooms(callSession: CallSessionRow, auth: UserTokenPayload | GuestTokenPayload, message: string): Promise<{ broadcast: BreakoutBroadcastDTO; state: BreakoutSessionStateDTO }> {
-  const userAuth = await requireModeratorRights(callSession, auth), session = await requireActiveSession(callSession.id, ["open", "closing"], 409, "Нет открытых сессионных залов"), now = new Date();
+export async function broadcastToBreakoutRooms(callSession: CallSessionRow, auth: UserTokenPayload | GuestTokenPayload, message: string, opts?: { verifiedModerator?: boolean }): Promise<{ broadcast: BreakoutBroadcastDTO; state: BreakoutSessionStateDTO }> {
+  const userAuth = await requireModeratorRights(callSession, auth, opts?.verifiedModerator), session = await requireActiveSession(callSession.id, ["open", "closing"], 409, "Нет открытых сессионных залов"), now = new Date();
   const broadcast: BreakoutBroadcastDTO = { id: randomUUID(), message: message.trim(), senderName: userAuth.displayName, senderIdentity: getActorIdentity(userAuth), sentAt: now.toISOString() };
   const [updated] = await db.update(breakoutSessions).set({ lastBroadcast: broadcast, updatedAt: now }).where(eq(breakoutSessions.id, session.id)).returning();
   emitToRooms([`conversation:${callSession.conversationId}`, `meeting:${callSession.id}`], "meeting:breakout_broadcast", { meetingId: callSession.id, broadcast });
@@ -635,8 +697,8 @@ export async function requestBreakoutHelp(callSession: CallSessionRow, auth: Use
   return dto;
 }
 
-export async function resolveBreakoutHelp(callSession: CallSessionRow, auth: UserTokenPayload | GuestTokenPayload, requestId: string): Promise<{ ok: true; requestId: string; roomId: string }> {
-  const userAuth = await requireModeratorRights(callSession, auth);
+export async function resolveBreakoutHelp(callSession: CallSessionRow, auth: UserTokenPayload | GuestTokenPayload, requestId: string, opts?: { verifiedModerator?: boolean }): Promise<{ ok: true; requestId: string; roomId: string }> {
+  const userAuth = await requireModeratorRights(callSession, auth, opts?.verifiedModerator);
   if (!isValidUuid(requestId)) throw new BreakoutServiceError(404, "Запрос о помощи не найден");
   const [match] = await db.select({ help: breakoutHelpRequests }).from(breakoutHelpRequests).innerJoin(breakoutSessions, eq(breakoutHelpRequests.breakoutSessionId, breakoutSessions.id))
     .where(and(eq(breakoutHelpRequests.id, requestId), eq(breakoutSessions.callSessionId, callSession.id))).limit(1);

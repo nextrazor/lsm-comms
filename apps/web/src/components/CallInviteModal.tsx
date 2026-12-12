@@ -6,16 +6,9 @@ import { getAvatarGradient, getInitials } from "../lib/uiHelpers";
 import { Input, Modal } from "./ui/Primitives";
 
 export interface CallInviteModalProps {
-  open: boolean;
-  onClose: () => void;
-  userToken: string;
-  callSessionId: string;
-  callTitle: string;
-  currentUserId: string | null;
-  activeParticipantIdentities: Set<string>;
-  invites: CallInviteDTO[];
-  onInviteCreated: (invites: CallInviteDTO[]) => void;
-  onCancelInvite: (inviteId: string) => Promise<void>;
+  open: boolean; onClose: () => void; userToken: string; callSessionId: string; callTitle: string;
+  currentUserId: string | null; activeParticipantIdentities: Set<string>; invites: CallInviteDTO[];
+  onInviteCreated: (invites: CallInviteDTO[]) => void; onCancelInvite: (inviteId: string) => Promise<void>;
 }
 
 export function CallInviteModal({
@@ -72,18 +65,9 @@ export function CallInviteModal({
   };
 
   return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      title="Позвонить коллеге в созвон"
-      subtitle={`${callTitle} • придёт дозвон в приложении и push-уведомление`}
-      icon={<UserPlus className="h-4 w-4" />}
-      testId="call-invite-modal"
-      closeTestId="close-call-invite-modal"
-      ariaLabel="Позвонить и добавить участника"
-      initialFocusRef={searchInputRef}
-      bodyClassName="flex flex-col min-h-0 overflow-hidden"
-    >
+    <Modal open={open} onClose={onClose} title="Позвонить коллеге в созвон" subtitle={`${callTitle} • придёт дозвон в приложении и push-уведомление`}
+      icon={<UserPlus className="h-4 w-4" />} testId="call-invite-modal" closeTestId="close-call-invite-modal"
+      ariaLabel="Позвонить и добавить участника" initialFocusRef={searchInputRef} bodyClassName="flex flex-col min-h-0 overflow-hidden">
       <div className="space-y-2.5 border-b border-line px-5 py-3">
         <div className="relative">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-fg-muted" />
@@ -92,14 +76,9 @@ export function CallInviteModal({
         <div className="flex items-center justify-between gap-2 text-xs">
           <span className="text-fg-muted">Тип входящего вызова:</span>
           <div className="inline-flex rounded-lg border border-line bg-canvas p-0.5">
-            {([
-              { val: true, id: "video", label: "Видео", Icon: Video },
-              { val: false, id: "audio", label: "Аудио", Icon: Phone },
-            ] as const).map(({ val, id, label, Icon }) => (
-              <button
-                key={id} type="button" data-testid={`call-invite-mode-${id}`} onClick={() => setWithVideo(val)}
-                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition ${withVideo === val ? "bg-accent/25 text-sky-300" : "text-fg-muted hover:text-fg"}`}
-              >
+            {([{ val: true, id: "video", label: "Видео", Icon: Video }, { val: false, id: "audio", label: "Аудио", Icon: Phone }] as const).map(({ val, id, label, Icon }) => (
+              <button key={id} type="button" data-testid={`call-invite-mode-${id}`} onClick={() => setWithVideo(val)}
+                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition ${withVideo === val ? "bg-accent/25 text-sky-300" : "text-fg-muted hover:text-fg"}`}>
                 <Icon className="h-3.5 w-3.5" />{label}
               </button>
             ))}

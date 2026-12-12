@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import type { ChatMessageDTO, JoinMeetingResponse, MeetingSummary, RecordingDTO } from "@lsm/shared/client";
 import { api } from "../api";
-import { saveMediaConfig, type PreJoinMediaConfig } from "../lib/mediaStudio";
+import { saveMediaConfig, type PreJoinMediaConfig } from "../lib/mediaPrefs";
 import type { WorkspaceToastItem } from "../components/WorkspaceToastStack";
 
 export interface ActiveCallState {

@@ -14,13 +14,17 @@ COPY packages/shared ./packages/shared
 COPY apps/api ./apps/api
 RUN pnpm --filter @lsm/shared build && pnpm --filter @lsm/api build
 
+FROM build AS runtime-prep
+RUN rm -rf /app/apps/api/tests /app/packages/shared/tests
+
 FROM base AS runner
 ENV NODE_ENV=production
+ENV NODE_OPTIONS="--max-old-space-size=512"
 WORKDIR /app
-COPY --from=build /app/package.json /app/pnpm-lock.yaml /app/pnpm-workspace.yaml /app/tsconfig.base.json ./
-COPY --from=build /app/node_modules ./node_modules
-COPY --from=build /app/packages/shared ./packages/shared
-COPY --from=build /app/apps/api ./apps/api
+COPY --from=runtime-prep /app/package.json /app/pnpm-lock.yaml /app/pnpm-workspace.yaml /app/tsconfig.base.json ./
+COPY --from=runtime-prep /app/node_modules ./node_modules
+COPY --from=runtime-prep /app/packages/shared ./packages/shared
+COPY --from=runtime-prep /app/apps/api ./apps/api
 
 EXPOSE 4000
 CMD ["node", "apps/api/dist/index.js"]

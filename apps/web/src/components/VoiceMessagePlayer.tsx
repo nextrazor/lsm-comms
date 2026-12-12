@@ -66,53 +66,27 @@ export function VoiceMessagePlayer({ src, durationSec, waveform, isOutgoing = fa
 
   return (
     <div data-testid="voice-message-player" className="flex min-w-[190px] w-full max-w-[300px] items-center gap-2.5 py-0.5">
-      <audio
-        ref={audioRef}
-        src={src}
-        preload="metadata"
-        onPlay={() => setPlaying(true)}
-        onPause={() => setPlaying(false)}
+      <audio ref={audioRef} src={src} preload="metadata" onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)}
         onEnded={() => { setPlaying(false); setCurrentTime(0); }}
         onLoadedMetadata={(e) => { const d = e.currentTarget.duration; if (Number.isFinite(d) && d > 0 && d < 86400) setTotalDuration(d); }}
-        onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
-      />
-      <button
-        type="button"
-        data-testid="voice-play-btn"
-        onClick={handleTogglePlay}
-        aria-label={playing ? "Пауза" : "Воспроизвести голосовое"}
-        className={`inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full shadow-sm transition-transform active:scale-95 ${
-          isOutgoing ? "bg-white text-accent hover:bg-sky-50" : "bg-accent text-white hover:bg-accent-hover"
-        }`}
-      >
+        onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)} />
+      <button type="button" data-testid="voice-play-btn" onClick={handleTogglePlay} aria-label={playing ? "Пауза" : "Воспроизвести голосовое"}
+        className={`inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full shadow-sm transition-transform active:scale-95 ${isOutgoing ? "bg-white text-accent hover:bg-sky-50" : "bg-accent text-white hover:bg-accent-hover"}`}>
         {playing ? <Pause className="h-4 w-4 fill-current" /> : <Play className="ml-0.5 h-4 w-4 fill-current" />}
       </button>
 
       <div className="flex min-w-0 flex-1 flex-col gap-1">
-        <div
-          className="flex h-7 items-end gap-[2px] focus:outline-none focus-visible:ring-1 focus-visible:ring-sky-400 rounded"
-          role="slider"
-          tabIndex={0}
-          aria-label="Позиция воспроизведения"
-          aria-valuemin={0}
-          aria-valuemax={Math.round(effectiveDuration)}
-          aria-valuenow={Math.round(currentTime)}
+        <div className="flex h-7 items-end gap-[2px] focus:outline-none focus-visible:ring-1 focus-visible:ring-sky-400 rounded" role="slider" tabIndex={0}
+          aria-label="Позиция воспроизведения" aria-valuemin={0} aria-valuemax={Math.round(effectiveDuration)} aria-valuenow={Math.round(currentTime)}
           onKeyDown={(e) => {
             const audio = audioRef.current;
-            if (!audio || effectiveDuration <= 0) return;
-            if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
-              e.preventDefault();
-              audio.currentTime = Math.max(0, Math.min(effectiveDuration, audio.currentTime + (e.key === "ArrowRight" ? 5 : -5)));
-              setCurrentTime(audio.currentTime);
-            }
-          }}
-        >
+            if (!audio || effectiveDuration <= 0 || (e.key !== "ArrowRight" && e.key !== "ArrowLeft")) return;
+            e.preventDefault();
+            audio.currentTime = Math.max(0, Math.min(effectiveDuration, audio.currentTime + (e.key === "ArrowRight" ? 5 : -5)));
+            setCurrentTime(audio.currentTime);
+          }}>
           {bars.map((amp, idx) => (
-            <button
-              key={idx}
-              type="button"
-              tabIndex={-1}
-              className="flex h-full flex-1 items-end focus:outline-none"
+            <button key={idx} type="button" tabIndex={-1} className="flex h-full flex-1 items-end focus:outline-none"
               onClick={() => {
                 const audio = audioRef.current;
                 if (!audio) return;
@@ -120,16 +94,9 @@ export function VoiceMessagePlayer({ src, durationSec, waveform, isOutgoing = fa
                 if (dur <= 0) return;
                 audio.currentTime = (idx / bars.length) * dur;
                 setCurrentTime(audio.currentTime);
-              }}
-            >
-              <span
-                style={{ height: `${Math.max(16, Math.min(100, amp))}%` }}
-                className={`block w-full rounded-full transition-colors ${
-                  idx < activeBars
-                    ? isOutgoing ? "bg-white" : "bg-sky-400"
-                    : isOutgoing ? "bg-white/35 hover:bg-white/55" : "bg-slate-500/60 hover:bg-slate-400/80"
-                }`}
-              />
+              }}>
+              <span style={{ height: `${Math.max(16, Math.min(100, amp))}%` }}
+                className={`block w-full rounded-full transition-colors ${idx < activeBars ? (isOutgoing ? "bg-white" : "bg-sky-400") : (isOutgoing ? "bg-white/35 hover:bg-white/55" : "bg-slate-500/60 hover:bg-slate-400/80")}`} />
             </button>
           ))}
         </div>
@@ -137,13 +104,8 @@ export function VoiceMessagePlayer({ src, durationSec, waveform, isOutgoing = fa
           <span className={isOutgoing ? "text-sky-100/85" : "text-slate-400"}>
             {playing || currentTime > 0 ? `${formatDuration(currentTime)} / ${formatDuration(effectiveDuration)}` : formatDuration(effectiveDuration)}
           </span>
-          <button
-            type="button"
-            data-testid="voice-speed-btn"
-            onClick={handleCycleSpeed}
-            title="Скорость воспроизведения"
-            className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold transition-colors ${isOutgoing ? "bg-white/15 text-white hover:bg-white/25" : "bg-white/10 text-slate-200 hover:bg-white/15"}`}
-          >
+          <button type="button" data-testid="voice-speed-btn" onClick={handleCycleSpeed} title="Скорость воспроизведения"
+            className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold transition-colors ${isOutgoing ? "bg-white/15 text-white hover:bg-white/25" : "bg-white/10 text-slate-200 hover:bg-white/15"}`}>
             {playbackRate}x
           </button>
         </div>

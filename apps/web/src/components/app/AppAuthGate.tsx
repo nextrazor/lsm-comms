@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState, type FormEven
 import { Link2, Loader2, Lock, Shield, Video, X } from "lucide-react";
 import type { PublicUser } from "@lsm/shared/client";
 import type { api } from "../../api";
-import type { PreJoinMediaConfig } from "../../lib/mediaStudio";
+import type { PreJoinMediaConfig } from "../../lib/mediaPrefs";
 
 export type ExternalInviteInfo = Awaited<ReturnType<typeof api.getExternalInvite>>;
 export type PublicMeetingInfo = Awaited<ReturnType<typeof api.getPublicMeeting>>["meeting"];
@@ -71,7 +71,7 @@ export function MessageNotificationToastCard({ toast, onOpen, onDismiss }: {
   );
 }
 
-const LoadingScreen = ({ text }: { text: string }) => (
+export const LoadingScreen = ({ text }: { text: string }) => (
   <div className="flex min-h-screen items-center justify-center bg-canvas p-4 text-slate-300">
     <div className="inline-flex items-center gap-2.5 rounded-xl border border-white/[0.08] bg-surface px-5 py-4 text-sm">
       <Loader2 className="h-4 w-4 animate-spin text-sky-400" />{text}
@@ -176,11 +176,9 @@ export function ExternalInviteScreen(props: {
   onAcceptInvite: (payload: { displayName: string; email: string; password: string; confirm: string }) => Promise<void>;
 }) {
   const { inviteLoading, inviteInfo, inviteError, acceptingInvite, onClearInvite, onAcceptInvite } = props;
-  const [name, setName] = useState("");
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [confirm, setConfirm] = useState("");
+  const [name, setName] = useState(""), [email, setEmail] = useState(""), [password, setPassword] = useState(""), [confirm, setConfirm] = useState("");
   const submit = (e: FormEvent) => { e.preventDefault(); void onAcceptInvite({ displayName: name, email, password, confirm }); };
+  const inp = "w-full rounded-lg border border-white/10 bg-canvas px-3 py-2 text-sm text-slate-100 placeholder-slate-400 focus:border-sky-500 focus:outline-none";
 
   return (
     <div data-testid="external-invite-accept-screen" className="flex min-h-screen items-center justify-center bg-canvas p-4 text-slate-100">
@@ -189,36 +187,35 @@ export function ExternalInviteScreen(props: {
           <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-accent text-white shadow-sm shadow-[#3390ec]/25"><Link2 className="h-5 w-5" /></div>
           <div><h1 className="text-lg font-bold text-white">LSM.Comms</h1><p className="text-xs text-slate-400">Приглашение в личный чат 1-на-1</p></div>
         </div>
-        {inviteLoading ? (
-          <div className="flex items-center justify-center gap-2 py-8 text-sm text-slate-400"><Loader2 className="h-4 w-4 animate-spin text-sky-400" />Проверка приглашения...</div>
-        ) : !inviteInfo?.valid ? (
-          <div className="space-y-4">
-            <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 p-4 text-sm text-rose-200">{inviteError || inviteInfo?.reason || "Ссылка-приглашение недействительна или срок её действия истёк."}</div>
-            <button type="button" onClick={onClearInvite} className="w-full rounded-xl border border-white/10 bg-surface-elevated px-4 py-2.5 text-sm font-medium text-slate-200 hover:bg-surface-elevated transition">Перейти ко входу</button>
-          </div>
-        ) : (
-          <form onSubmit={submit} className="space-y-4">
-            <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3.5 space-y-1">
-              <div className="text-xs font-medium text-amber-300">Вас пригласил(а): <span className="font-semibold text-white">{inviteInfo.inviterName || "Сотрудник компании"}</span></div>
-              {inviteInfo.label && <div className="text-xs text-slate-200">Тема: {inviteInfo.label}</div>}
-              <p className="text-[11px] text-slate-400 pt-0.5">Создайте гостевой аккаунт, чтобы начать переписку и звонки 1-на-1.</p>
+        {inviteLoading ? <div className="flex items-center justify-center gap-2 py-8 text-sm text-slate-400"><Loader2 className="h-4 w-4 animate-spin text-sky-400" />Проверка приглашения...</div>
+          : !inviteInfo?.valid ? (
+            <div className="space-y-4">
+              <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 p-4 text-sm text-rose-200">{inviteError || inviteInfo?.reason || "Ссылка-приглашение недействительна или срок её действия истёк."}</div>
+              <button type="button" onClick={onClearInvite} className="w-full rounded-xl border border-white/10 bg-surface-elevated px-4 py-2.5 text-sm font-medium text-slate-200 hover:bg-surface-elevated transition">Перейти ко входу</button>
             </div>
-            {inviteError && <div className="rounded-lg border border-rose-500/35 bg-rose-500/10 p-3 text-xs text-rose-200">{inviteError}</div>}
-            <div className="space-y-3">
-              <input type="text" required minLength={2} data-testid="invite-display-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Имя и фамилия" className="w-full rounded-lg border border-white/10 bg-canvas px-3 py-2 text-sm text-slate-100 placeholder-slate-400 focus:border-sky-500 focus:outline-none" />
-              <input type="email" required data-testid="invite-email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Email" className="w-full rounded-lg border border-white/10 bg-canvas px-3 py-2 text-sm text-slate-100 placeholder-slate-400 focus:border-sky-500 focus:outline-none" />
-              <input type="password" required minLength={8} data-testid="invite-password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Пароль (минимум 8 символов)" className="w-full rounded-lg border border-white/10 bg-canvas px-3 py-2 text-sm text-slate-100 placeholder-slate-400 focus:border-sky-500 focus:outline-none" />
-              <div>
-                <input type="password" required minLength={8} data-testid="invite-confirm-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} placeholder="Повторите пароль"
-                  className={`w-full rounded-lg border bg-canvas px-3 py-2 text-sm text-slate-100 placeholder-slate-400 focus:outline-none ${confirm && password !== confirm ? "border-rose-500/70 focus:border-rose-500" : "border-white/10 focus:border-sky-500"}`} />
-                {confirm && password !== confirm && <p className="mt-1 text-xs text-rose-400">Пароли не совпадают</p>}
+          ) : (
+            <form onSubmit={submit} className="space-y-4">
+              <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3.5 space-y-1">
+                <div className="text-xs font-medium text-amber-300">Вас пригласил(а): <span className="font-semibold text-white">{inviteInfo.inviterName || "Сотрудник компании"}</span></div>
+                {inviteInfo.label && <div className="text-xs text-slate-200">Тема: {inviteInfo.label}</div>}
+                <p className="text-[11px] text-slate-400 pt-0.5">Создайте гостевой аккаунт, чтобы начать переписку и звонки 1-на-1.</p>
               </div>
-            </div>
-            <button type="submit" data-testid="invite-accept-submit" disabled={acceptingInvite} className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-accent px-4 py-2.5 text-sm font-medium text-white hover:bg-accent-hover disabled:opacity-50 transition">
-              {acceptingInvite && <Loader2 className="h-4 w-4 animate-spin" />}Присоединиться к чату
-            </button>
-          </form>
-        )}
+              {inviteError && <div className="rounded-lg border border-rose-500/35 bg-rose-500/10 p-3 text-xs text-rose-200">{inviteError}</div>}
+              <div className="space-y-3">
+                <input type="text" required minLength={2} data-testid="invite-display-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Имя и фамилия" className={inp} />
+                <input type="email" required data-testid="invite-email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Email" className={inp} />
+                <input type="password" required minLength={8} data-testid="invite-password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Пароль (минимум 8 символов)" className={inp} />
+                <div>
+                  <input type="password" required minLength={8} data-testid="invite-confirm-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} placeholder="Повторите пароль"
+                    className={`w-full rounded-lg border bg-canvas px-3 py-2 text-sm text-slate-100 placeholder-slate-400 focus:outline-none ${confirm && password !== confirm ? "border-rose-500/70 focus:border-rose-500" : "border-white/10 focus:border-sky-500"}`} />
+                  {confirm && password !== confirm && <p className="mt-1 text-xs text-rose-400">Пароли не совпадают</p>}
+                </div>
+              </div>
+              <button type="submit" data-testid="invite-accept-submit" disabled={acceptingInvite} className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-accent px-4 py-2.5 text-sm font-medium text-white hover:bg-accent-hover disabled:opacity-50 transition">
+                {acceptingInvite && <Loader2 className="h-4 w-4 animate-spin" />}Присоединиться к чату
+              </button>
+            </form>
+          )}
       </div>
     </div>
   );
@@ -229,11 +226,8 @@ export function EmployeeAuthScreen(props: {
   onSubmit: (payload: { mode: "login" | "register"; email: string; password: string; confirmPassword: string; displayName: string }) => Promise<void>;
 }) {
   const { oidcEnabled, authError, onClearError, onSubmit } = props;
-  const [mode, setMode] = useState<"login" | "register">("login");
-  const [displayName, setDisplayName] = useState("");
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [confirm, setConfirm] = useState("");
+  const [mode, setMode] = useState<"login" | "register">("login"), [displayName, setDisplayName] = useState("");
+  const [email, setEmail] = useState(""), [password, setPassword] = useState(""), [confirm, setConfirm] = useState("");
   const inpCls = "h-10 w-full rounded-lg border border-white/[0.12] bg-[var(--lsm-bg)] px-3 text-sm text-slate-100 placeholder-slate-400 focus:border-[var(--lsm-accent)] focus:outline-none transition";
 
   return (
@@ -266,9 +260,7 @@ export function EmployeeAuthScreen(props: {
         </form>
         {oidcEnabled && (
           <div className="mt-5 border-t border-white/[0.08] pt-4">
-            <button type="button" onClick={() => { window.location.href = "/api/v1/auth/oidc/login"; }} className="flex h-9 w-full items-center justify-center gap-2 rounded-lg border border-white/[0.1] bg-transparent px-4 text-xs font-medium text-slate-200 hover:bg-white/[0.05] transition">
-              <Shield className="h-3.5 w-3.5 text-slate-400" />Войти через корпоративный SSO
-            </button>
+            <button type="button" onClick={() => { window.location.href = "/api/v1/auth/oidc/login"; }} className="flex h-9 w-full items-center justify-center gap-2 rounded-lg border border-white/[0.1] bg-transparent px-4 text-xs font-medium text-slate-200 hover:bg-white/[0.05] transition"><Shield className="h-3.5 w-3.5 text-slate-400" />Войти через корпоративный SSO</button>
           </div>
         )}
       </div>

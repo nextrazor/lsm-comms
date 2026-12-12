@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Persistent JSONL TTS worker: teratts_v2, silero_v5, piper, edge_neural."""
-import asyncio, base64, gc, inspect, io, json, os, re, shutil, subprocess, sys, time, urllib.request, wave
+import asyncio, base64, ctypes, gc, inspect, io, json, os, re, shutil, subprocess, sys, time, urllib.request, wave
 from pathlib import Path
 
 os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
@@ -9,18 +9,23 @@ TTS_MODELS_DIR = Path(os.environ.get("PLUSHKIN_TTS_MODELS_DIR", "/opt/tts-models
 TERATTS_DIR_ENV = os.environ.get("PLUSHKIN_TERATTS_DIR", "").strip()
 TERATTS_RUACCENT_MODE = os.environ.get("PLUSHKIN_TERATTS_RUACCENT_MODE", "dictionary").strip() or "dictionary"
 SILERO_MODEL_ENV = os.environ.get("PLUSHKIN_SILERO_MODEL", "").strip()
-IDLE_UNLOAD_SEC = max(60, int(os.environ.get("PLUSHKIN_TTS_IDLE_UNLOAD_SEC", "900")))
+IDLE_UNLOAD_SEC = max(1, int(os.environ.get("PLUSHKIN_TTS_IDLE_UNLOAD_SEC", "300")))
 TERATTS_VOICES, SILERO_VOICES = ("ru_m5", "ru_m1", "ru_f1", "ru_f2"), ("eugene", "aidar", "xenia", "baya", "kseniya")
 SILERO_V5_URL = "https://models.silero.ai/models/tts/ru/v5_ru.pt"
 
 _PIPER_VOICES, _TERATTS_MODULE, _TERATTS_LOADED, _SILERO_MODEL = {}, None, None, None
-_LAST_HEAVY_USED_AT: float = 0.0
+_LAST_USED_AT: float = 0.0
 _SYNTH_LOCK: asyncio.Lock | None = None
 
 def _get_lock() -> asyncio.Lock:
     global _SYNTH_LOCK
     if _SYNTH_LOCK is None: _SYNTH_LOCK = asyncio.Lock()
     return _SYNTH_LOCK
+
+def _trim_heap() -> None:
+    gc.collect()
+    try: ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except Exception: pass
 
 def _write_response(payload: dict) -> None:
     sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
@@ -30,17 +35,19 @@ def _clamp_speed(speed) -> float:
     try: return max(0.5, min(2.0, float(speed)))
     except (TypeError, ValueError): return 1.0
 
-def _unload_heavy(target: str = "both") -> None:
+def _unload_heavy(target: str = "all") -> None:
     global _SILERO_MODEL, _TERATTS_LOADED
     changed = False
-    if target in ("silero", "both") and _SILERO_MODEL is not None: _SILERO_MODEL = None; changed = True
-    if target in ("teratts", "both") and _TERATTS_LOADED is not None:
+    if target in ("silero", "both", "all") and _SILERO_MODEL is not None: _SILERO_MODEL = None; changed = True
+    if target in ("teratts", "both", "all") and _TERATTS_LOADED is not None:
         _TERATTS_LOADED = None
         if _TERATTS_MODULE is not None and hasattr(_TERATTS_MODULE, "clear_session_cache"):
             try: _TERATTS_MODULE.clear_session_cache()
             except Exception: pass
         changed = True
-    if changed: gc.collect()
+    if target in ("piper", "both", "all") and _PIPER_VOICES:
+        _PIPER_VOICES.clear(); changed = True
+    if changed: _trim_heap()
 
 def _is_writable_dir(path: Path) -> bool:
     try:
@@ -88,8 +95,8 @@ def _prepare_teratts_text(text: str) -> str:
     return f"<ru>{body or 'Готово.'}</ru>"
 
 def _synth_teratts(text: str, voice: str | None, speed: float, preferred_format: str = "mp3") -> tuple[str, str, str]:
-    global _TERATTS_MODULE, _TERATTS_LOADED, _LAST_HEAVY_USED_AT
-    _unload_heavy("silero")
+    global _TERATTS_MODULE, _TERATTS_LOADED, _LAST_USED_AT
+    _unload_heavy("silero"); _unload_heavy("piper")
     if _TERATTS_LOADED is None:
         release = _resolve_teratts_release()
         if str(release) not in sys.path: sys.path.insert(0, str(release))
@@ -103,7 +110,7 @@ def _synth_teratts(text: str, voice: str | None, speed: float, preferred_format:
         _TERATTS_LOADED = _TERATTS_MODULE.load_model(release, **kw)
     used_voice, dur_scale = _normalize_teratts_voice(voice), round(max(0.55, min(1.8, 1.0 / _clamp_speed(speed))), 3)
     wf = _TERATTS_MODULE.generate_speech(_TERATTS_LOADED, _prepare_teratts_text(text), voice=used_voice, duration_scale=dur_scale)
-    _LAST_HEAVY_USED_AT = time.monotonic()
+    _LAST_USED_AT = time.monotonic()
     return (*_pcm_float_to_audio_bytes(wf, 44100, preferred_format=preferred_format), used_voice)
 
 def _resolve_silero_model_path() -> Path:
@@ -118,8 +125,8 @@ def _resolve_silero_model_path() -> Path:
     return target
 
 def _synth_silero(text: str, voice: str | None, speed: float, preferred_format: str = "mp3") -> tuple[str, str, str]:
-    global _SILERO_MODEL, _LAST_HEAVY_USED_AT
-    _unload_heavy("teratts")
+    global _SILERO_MODEL, _LAST_USED_AT
+    _unload_heavy("teratts"); _unload_heavy("piper")
     import torch
     if _SILERO_MODEL is None:
         torch.set_num_threads(max(1, TTS_THREADS))
@@ -130,7 +137,7 @@ def _synth_silero(text: str, voice: str | None, speed: float, preferred_format: 
     except (ValueError, TypeError):
         fb = re.sub(r"[^0-9A-Za-zА-Яа-яЁё\s.,!?;:\-]+", " ", safe).strip() or "Готово."
         audio = _SILERO_MODEL.apply_tts(text=fb, speaker=used_voice, sample_rate=48000, put_accent=True, put_yo=True)
-    _LAST_HEAVY_USED_AT = time.monotonic()
+    _LAST_USED_AT = time.monotonic()
     return (*_pcm_float_to_audio_bytes(audio.cpu().numpy(), 48000, speed=_clamp_speed(speed), apply_atempo=True, preferred_format=preferred_format), used_voice)
 
 def _format_edge_rate(speed: float) -> str:
@@ -153,12 +160,14 @@ async def _synth_edge_neural(text: str, voice: str, speed: float, timeout_sec: f
 
 def _load_piper_voice(model_path: str):
     if model_path in _PIPER_VOICES: return _PIPER_VOICES[model_path]
+    if _PIPER_VOICES: _PIPER_VOICES.clear(); _trim_heap()
     try: from piper_tts import PiperVoice
     except ImportError: from piper import PiperVoice
     _PIPER_VOICES[model_path] = PiperVoice.load(model_path)
     return _PIPER_VOICES[model_path]
 
 def _synth_piper(text: str, model_path: str, speed: float) -> tuple[str, str]:
+    _unload_heavy("teratts"); _unload_heavy("silero")
     if not model_path or not os.path.exists(model_path): raise FileNotFoundError(f"Piper model not found: {model_path}")
     voice, length_scale, wav_io = _load_piper_voice(model_path), round(1.0 / _clamp_speed(speed), 3), io.BytesIO()
     with wave.open(wav_io, "wb") as wf:
@@ -178,17 +187,21 @@ def _synth_piper(text: str, model_path: str, speed: float) -> tuple[str, str]:
     if len(raw) < 100: raise RuntimeError("piper returned empty WAV")
     return base64.b64encode(raw).decode("ascii"), "audio/wav"
 
-async def _idle_unload_loop() -> None:
-    while True:
-        await asyncio.sleep(30.0)
-        if (_TERATTS_LOADED is not None or _SILERO_MODEL is not None) and _LAST_HEAVY_USED_AT > 0 and time.monotonic() - _LAST_HEAVY_USED_AT >= IDLE_UNLOAD_SEC:
+async def _idle_unload_loop(idle_stop: asyncio.Event) -> None:
+    interval = min(30.0, max(0.2, IDLE_UNLOAD_SEC / 2.0))
+    while not idle_stop.is_set():
+        await asyncio.sleep(interval)
+        if _LAST_USED_AT > 0 and time.monotonic() - _LAST_USED_AT >= IDLE_UNLOAD_SEC:
             if not (lock := _get_lock()).locked():
                 async with lock:
-                    if _LAST_HEAVY_USED_AT > 0 and time.monotonic() - _LAST_HEAVY_USED_AT >= IDLE_UNLOAD_SEC: _unload_heavy("both")
+                    if _LAST_USED_AT > 0 and time.monotonic() - _LAST_USED_AT >= IDLE_UNLOAD_SEC:
+                        _unload_heavy("all"); idle_stop.set(); return
 
 async def _handle_request(req: dict) -> dict:
+    global _LAST_USED_AT
     req_id, engine, text, speed = req.get("id", ""), req.get("engine", ""), (req.get("text") or "").strip(), req.get("speed", 1.0)
     fmt = "wav" if req.get("preferredFormat") == "wav" else "mp3"
+    _LAST_USED_AT = time.monotonic()
     if not text: return {"id": req_id, "ok": False, "error": "empty text"}
     try:
         if engine in ("teratts_v2", "silero_v5"):
@@ -202,24 +215,34 @@ async def _handle_request(req: dict) -> dict:
             async with _get_lock(): audio_b64, mime = await asyncio.to_thread(_synth_piper, text, mp, speed)
         else:
             return {"id": req_id, "ok": False, "error": f"unsupported engine: {engine}"}
+        _LAST_USED_AT = time.monotonic()
         return {"id": req_id, "ok": True, "engine": engine, "voice": used_voice, "audioBase64": audio_b64, "audioMimeType": mime}
     except Exception as exc:
         return {"id": req_id, "ok": False, "error": (str(exc).strip() or exc.__class__.__name__)[:400]}
 
 async def main() -> None:
-    loop, reader = asyncio.get_running_loop(), asyncio.StreamReader()
+    global _LAST_USED_AT
+    _LAST_USED_AT = time.monotonic()
+    loop, reader, idle_stop = asyncio.get_running_loop(), asyncio.StreamReader(), asyncio.Event()
     await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin)
-    idle_task = asyncio.create_task(_idle_unload_loop())
-    default_piper = os.environ.get("PLUSHKIN_PIPER_MODEL", "").strip()
-    if default_piper and os.path.exists(default_piper):
-        try: await asyncio.to_thread(_load_piper_voice, default_piper)
-        except Exception: pass
+    idle_task = asyncio.create_task(_idle_unload_loop(idle_stop))
+    stop_task = asyncio.create_task(idle_stop.wait())
+    read_task = asyncio.create_task(reader.readline())
     try:
-        while line := await reader.readline():
-            if not (raw := line.decode("utf-8", errors="replace").strip()): continue
-            try: _write_response(await _handle_request(json.loads(raw)))
-            except json.JSONDecodeError: continue
-    finally: idle_task.cancel()
+        while True:
+            done, _ = await asyncio.wait({read_task, stop_task}, return_when=asyncio.FIRST_COMPLETED)
+            if read_task in done:
+                line = read_task.result()
+                if not line: break
+                if raw := line.decode("utf-8", errors="replace").strip():
+                    try: _write_response(await _handle_request(json.loads(raw)))
+                    except json.JSONDecodeError: pass
+                if idle_stop.is_set(): break
+                read_task = asyncio.create_task(reader.readline())
+            else: break
+    finally:
+        for t in (idle_task, stop_task, read_task):
+            if not t.done(): t.cancel()
 
 if __name__ == "__main__":
     asyncio.run(main())

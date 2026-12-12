@@ -1,93 +1,126 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
-import { setAudioModeAsync, useAudioPlayer, useAudioPlayerStatus } from "expo-audio";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { createAudioPlayer, setAudioModeAsync, type AudioPlayer, type AudioStatus } from "expo-audio";
+import { memo, useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import { formatDurationClock } from "../chatUtils";
 import { useAppTheme } from "../theme";
 import { createThemedStyles } from "../ui";
 
 const DEFAULT_WAVEFORM = [24, 42, 68, 52, 34, 78, 92, 60, 44, 30, 56, 84, 72, 48, 36, 66, 88, 54, 40, 28, 62, 76, 50, 38, 64, 46, 32, 22];
-let activePauseFn: (() => void) | null = null;
+
+interface VoiceSnap { active: boolean; playing: boolean; buffering: boolean; currentTime: number; duration: number; error: string | null }
+const IDLE_SNAP: VoiceSnap = { active: false, playing: false, buffering: false, currentTime: 0, duration: 0, error: null };
+
+let singletonPlayer: AudioPlayer | null = null;
+let activeSrc: string | null = null;
+let snap: VoiceSnap = IDLE_SNAP;
+let pendingSeekSec: number | null = null;
+const srcListeners = new Map<string, Set<() => void>>();
+
+const emitSrc = (src: string | null) => { if (src) srcListeners.get(src)?.forEach((fn) => fn()); };
+const setSnap = (next: VoiceSnap) => {
+  if (snap.active === next.active && snap.playing === next.playing && snap.buffering === next.buffering
+    && snap.currentTime === next.currentTime && snap.duration === next.duration && snap.error === next.error) return;
+  snap = next;
+  emitSrc(activeSrc);
+};
+
+function ensurePlayer(): AudioPlayer {
+  if (singletonPlayer) return singletonPlayer;
+  const player = createAudioPlayer(null, { updateInterval: 150, keepAudioSessionActive: false });
+  player.addListener("playbackStatusUpdate", (st: AudioStatus) => {
+    if (!activeSrc) return;
+    if (st.didJustFinish) {
+      try { player.pause(); void player.seekTo(0).catch(() => {}); } catch { /* ignore */ }
+      setSnap({ active: true, playing: false, buffering: false, currentTime: 0, duration: st.duration > 0 ? st.duration : snap.duration, error: null });
+      return;
+    }
+    if (st.isLoaded && pendingSeekSec !== null) {
+      const target = pendingSeekSec;
+      pendingSeekSec = null;
+      void player.seekTo(target).catch(() => {});
+    }
+    const playing = Boolean(st.playing);
+    setSnap({
+      active: true, playing, buffering: Boolean(st.isBuffering) && !playing,
+      currentTime: Math.max(0, st.currentTime || 0),
+      duration: st.duration > 0 ? st.duration : snap.duration,
+      error: st.error ? "Не удалось воспроизвести" : playing ? null : snap.error,
+    });
+  });
+  singletonPlayer = player;
+  return player;
+}
 
 export function pauseActiveMobileVoicePlayer(): void {
-  try { activePauseFn?.(); } catch { /* ignore */ }
-  activePauseFn = null;
+  try { singletonPlayer?.pause(); } catch { /* ignore */ }
+  if (activeSrc && snap.playing) setSnap({ ...snap, playing: false, buffering: false });
+}
+
+async function startOrToggleVoice(src: string, rate: 1 | 1.5 | 2, seekSec?: number): Promise<void> {
+  if (activeSrc === src && seekSec === undefined && snap.playing) {
+    try { singletonPlayer?.pause(); } catch { /* ignore */ }
+    setSnap({ ...snap, playing: false, buffering: false });
+    return;
+  }
+  const sameSrc = activeSrc === src;
+  if (!sameSrc) {
+    const prev = activeSrc;
+    activeSrc = src;
+    pendingSeekSec = seekSec ?? null;
+    snap = { active: true, playing: false, buffering: true, currentTime: seekSec ?? 0, duration: 0, error: null };
+    emitSrc(prev);
+    emitSrc(src);
+  }
+  try { await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true, shouldRouteThroughEarpiece: false }); } catch { /* non-fatal */ }
+  if (activeSrc !== src) return;
+  try {
+    const p = ensurePlayer();
+    if (!sameSrc) p.replace(src);
+    else if (seekSec !== undefined) await p.seekTo(seekSec).catch(() => {});
+    else if (snap.duration > 0 && snap.currentTime >= snap.duration - 0.15) await p.seekTo(0).catch(() => {});
+    p.shouldCorrectPitch = true;
+    p.setPlaybackRate(rate);
+    p.play();
+  } catch (err) {
+    if (activeSrc === src) setSnap({ ...snap, playing: false, buffering: false, error: err instanceof Error ? err.message : "Ошибка аудио" });
+  }
 }
 
 interface MobileVoicePlayerProps { src: string; durationSec?: number | null; waveform?: number[] | null; isOutgoing?: boolean }
 
-export function MobileVoicePlayer({ src, durationSec, waveform, isOutgoing = false }: MobileVoicePlayerProps) {
+export const MobileVoicePlayer = memo(function MobileVoicePlayer({ src, durationSec, waveform, isOutgoing = false }: MobileVoicePlayerProps) {
   const { colors, isDark } = useAppTheme();
   const s = useStyles();
-  const [activated, setActivated] = useState(false);
   const [playbackRate, setPlaybackRate] = useState<1 | 1.5 | 2>(1);
-  const [playbackError, setPlaybackError] = useState<string | null>(null);
-  const pendingPlayRef = useRef(false);
-  const pendingSeekSecRef = useRef<number | null>(null);
 
-  const player = useAudioPlayer(activated ? src : null, { updateInterval: 150, keepAudioSessionActive: false });
-  const status = useAudioPlayerStatus(player);
+  const subscribe = useCallback((cb: () => void) => {
+    let set = srcListeners.get(src);
+    if (!set) { set = new Set(); srcListeners.set(src, set); }
+    set.add(cb);
+    return () => { set!.delete(cb); if (set!.size === 0) srcListeners.delete(src); };
+  }, [src]);
+  const status = useSyncExternalStore(subscribe, () => (activeSrc === src ? snap : IDLE_SNAP));
+
   const bars = useMemo(() => (waveform && waveform.length >= 6 ? waveform.slice(0, 28) : DEFAULT_WAVEFORM), [waveform]);
   const effectiveDuration = status.duration > 0 ? status.duration : durationSec && durationSec > 0 ? durationSec : 0;
-  const currentTime = Math.max(0, status.currentTime || 0);
-  const playing = Boolean(status.playing);
-  const buffering = activated && Boolean(status.isBuffering) && !playing;
-
-  const pauseThis = () => { try { player.pause(); } catch { /* ignore */ } };
-
-  useEffect(() => {
-    if (!activated) return;
-    if (pendingPlayRef.current) {
-      pendingPlayRef.current = false;
-      if (activePauseFn && activePauseFn !== pauseThis) activePauseFn();
-      activePauseFn = pauseThis;
-      try { player.shouldCorrectPitch = true; player.setPlaybackRate(playbackRate); player.play(); }
-      catch (err) { setPlaybackError(err instanceof Error ? err.message : "Ошибка воспроизведения"); }
-    }
-    return () => { if (activePauseFn === pauseThis) activePauseFn = null; };
-  }, [activated, player, playbackRate]);
-
-  useEffect(() => {
-    if (!activated || !status.isLoaded || pendingSeekSecRef.current === null) return;
-    const t = pendingSeekSecRef.current;
-    pendingSeekSecRef.current = null;
-    void player.seekTo(t).catch(() => {});
-  }, [activated, status.isLoaded, player]);
-
-  useEffect(() => {
-    if (!activated || !status.didJustFinish) return;
-    try { player.pause(); void player.seekTo(0).catch(() => {}); } catch { /* ignore */ }
-  }, [activated, status.didJustFinish, player]);
-
-  useEffect(() => {
-    if (status.error) setPlaybackError("Не удалось воспроизвести");
-    else if (status.playing) setPlaybackError(null);
-  }, [status.error, status.playing]);
-
-  const handleTogglePlay = async () => {
-    setPlaybackError(null);
-    if (playing) return pauseThis();
-    try { await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true, shouldRouteThroughEarpiece: false }); } catch { /* non-fatal */ }
-    if (!activated) { pendingPlayRef.current = true; setActivated(true); return; }
-    if (activePauseFn && activePauseFn !== pauseThis) activePauseFn();
-    activePauseFn = pauseThis;
-    try {
-      if (effectiveDuration > 0 && currentTime >= effectiveDuration - 0.15) await player.seekTo(0).catch(() => {});
-      player.shouldCorrectPitch = true; player.setPlaybackRate(playbackRate); player.play();
-    } catch (err) { setPlaybackError(err instanceof Error ? err.message : "Ошибка аудио"); }
-  };
+  const currentTime = status.currentTime;
+  const playing = status.playing;
+  const buffering = status.buffering;
 
   const handleCycleSpeed = () => {
     const next: 1 | 1.5 | 2 = playbackRate === 1 ? 1.5 : playbackRate === 1.5 ? 2 : 1;
     setPlaybackRate(next);
-    if (activated) try { player.shouldCorrectPitch = true; player.setPlaybackRate(next); } catch { /* ignore */ }
+    if (status.active && singletonPlayer) {
+      try { singletonPlayer.shouldCorrectPitch = true; singletonPlayer.setPlaybackRate(next); } catch { /* ignore */ }
+    }
   };
 
   const handleSeekByBar = (barIndex: number) => {
     if (effectiveDuration <= 0) return;
     const targetSec = Math.max(0, Math.min(effectiveDuration, (barIndex / bars.length) * effectiveDuration));
-    if (!activated) { pendingSeekSecRef.current = targetSec; pendingPlayRef.current = true; setActivated(true); return; }
-    void player.seekTo(targetSec).catch(() => {});
+    if (status.active && singletonPlayer) void singletonPlayer.seekTo(targetSec).catch(() => {});
+    else void startOrToggleVoice(src, playbackRate, targetSec);
   };
 
   const activeBars = Math.round((effectiveDuration > 0 ? Math.min(1, currentTime / effectiveDuration) : 0) * bars.length);
@@ -95,7 +128,7 @@ export function MobileVoicePlayer({ src, durationSec, waveform, isOutgoing = fal
 
   return (
     <View style={s.container}>
-      <Pressable hitSlop={8} onPress={() => void handleTogglePlay()} style={({ pressed }) => [s.playBtn, { backgroundColor: isOutgoing ? "#fff" : colors.primary }, pressed && { opacity: 0.72 }]}>
+      <Pressable hitSlop={8} onPress={() => void startOrToggleVoice(src, playbackRate)} style={({ pressed }) => [s.playBtn, { backgroundColor: isOutgoing ? "#fff" : colors.primary }, pressed && { opacity: 0.72 }]}>
         {buffering ? <ActivityIndicator size="small" color={isOutgoing ? colors.outgoingBubble : "#fff"} /> : (
           <Ionicons name={playing ? "pause" : "play"} size={18} color={isOutgoing ? colors.outgoingBubble : "#fff"} style={!playing ? { marginLeft: 2 } : undefined} />
         )}
@@ -110,7 +143,7 @@ export function MobileVoicePlayer({ src, durationSec, waveform, isOutgoing = fal
         </View>
         <View style={s.footerRow}>
           <Text style={[s.dur, isOutgoing && { color: colors.outgoingTextMuted }]}>
-            {playbackError || (playing || currentTime > 0 ? `${formatDurationClock(currentTime)} / ${formatDurationClock(effectiveDuration)}` : formatDurationClock(effectiveDuration))}
+            {status.error || (playing || currentTime > 0 ? `${formatDurationClock(currentTime)} / ${formatDurationClock(effectiveDuration)}` : formatDurationClock(effectiveDuration))}
           </Text>
           <Pressable hitSlop={8} onPress={handleCycleSpeed} style={({ pressed }) => [s.speedBtn, isOutgoing && { backgroundColor: "rgba(255,255,255,0.18)" }, pressed && { opacity: 0.72 }]}>
             <Text style={[s.speedText, isOutgoing && { color: "#fff" }]}>{playbackRate}x</Text>
@@ -119,7 +152,7 @@ export function MobileVoicePlayer({ src, durationSec, waveform, isOutgoing = fal
       </View>
     </View>
   );
-}
+});
 
 const useStyles = createThemedStyles((colors) => ({
   container: { flexDirection: "row", alignItems: "center", gap: 10, minWidth: 210, maxWidth: 280, paddingVertical: 2, marginBottom: 4 },

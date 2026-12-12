@@ -8,25 +8,14 @@ import { getInitials } from "../lib/uiHelpers";
 
 export type { IncomingCallPayload };
 
-export interface IncomingCallModalProps {
-  call: IncomingCallPayload | null;
-  isCallWaiting?: boolean;
-  busy?: boolean;
-  onAccept: () => void;
-  onDecline: () => void;
-}
+export interface IncomingCallModalProps { call: IncomingCallPayload | null; isCallWaiting?: boolean; busy?: boolean; onAccept: () => void; onDecline: () => void; }
 
-const createRingtoneWavBlob = () =>
-  encodePcm16WavBlob(22050, 2.4, (t) => {
-    const first = t >= 0 && t < 0.38;
-    const second = t >= 0.52 && t < 0.9;
-    if (!first && !second) return 0;
-    const localT = first ? t : t - 0.52;
-    const env = Math.min(1, localT / 0.025) * Math.min(1, (0.38 - localT) / 0.06);
-    const f1 = first ? 523.25 : 659.25;
-    const f2 = first ? 659.25 : 783.99;
-    return (Math.sin(2 * Math.PI * f1 * t) * 0.55 + Math.sin(2 * Math.PI * f2 * t) * 0.45) * env * 0.28;
-  });
+const createRingtoneWavBlob = () => encodePcm16WavBlob(22050, 2.4, (t) => {
+  const first = t >= 0 && t < 0.38, second = t >= 0.52 && t < 0.9;
+  if (!first && !second) return 0;
+  const localT = first ? t : t - 0.52, env = Math.min(1, localT / 0.025) * Math.min(1, (0.38 - localT) / 0.06);
+  return (Math.sin(2 * Math.PI * (first ? 523.25 : 659.25) * t) * 0.55 + Math.sin(2 * Math.PI * (first ? 659.25 : 783.99) * t) * 0.45) * env * 0.28;
+});
 
 function CallerAvatar({ call, compact = false }: { call: IncomingCallPayload; compact?: boolean }) {
   const avatarCls = compact ? "relative h-12 w-12 rounded-full border border-sky-400/50 shadow" : "relative h-20 w-20 rounded-full border-2 border-sky-400/60 shadow-lg";
@@ -34,16 +23,9 @@ function CallerAvatar({ call, compact = false }: { call: IncomingCallPayload; co
   const Icon = call.withVideo ? Video : Phone;
   return (
     <div className="relative shrink-0">
-      {call.callerAvatarUrl ? (
-        <img src={call.callerAvatarUrl} alt={call.callerName} className={`${avatarCls} object-cover`} />
-      ) : (
-        <div className={`${avatarCls} flex items-center justify-center bg-gradient-to-br from-accent to-accent-hover font-bold text-white ${compact ? "text-sm" : "text-2xl"}`}>
-          {getInitials(call.callerName)}
-        </div>
-      )}
-      <div className={badgeCls}>
-        <Icon className={compact ? "h-2.5 w-2.5" : "h-4 w-4"} />
-      </div>
+      {call.callerAvatarUrl ? <img src={call.callerAvatarUrl} alt={call.callerName} className={`${avatarCls} object-cover`} />
+        : <div className={`${avatarCls} flex items-center justify-center bg-gradient-to-br from-accent to-accent-hover font-bold text-white ${compact ? "text-sm" : "text-2xl"}`}>{getInitials(call.callerName)}</div>}
+      <div className={badgeCls}><Icon className={compact ? "h-2.5 w-2.5" : "h-4 w-4"} /></div>
     </div>
   );
 }
@@ -69,13 +51,9 @@ function CallActionButtons({ call, callWaiting, busy, acceptBtnRef, onAccept, on
 }
 
 export function IncomingCallModal({ call, isCallWaiting, busy = false, onAccept, onDecline }: IncomingCallModalProps) {
-  const audioRef = useRef<HTMLAudioElement | null>(null);
-  const dialogRef = useRef<HTMLDivElement>(null);
-  const acceptBtnRef = useRef<HTMLButtonElement>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null), dialogRef = useRef<HTMLDivElement>(null), acceptBtnRef = useRef<HTMLButtonElement>(null);
   const [audioBlocked, setAudioBlocked] = useState(false);
-
-  const callWaiting = Boolean(isCallWaiting);
-  const callWaitingRef = useRef(callWaiting);
+  const callWaiting = Boolean(isCallWaiting), callWaitingRef = useRef(callWaiting);
   callWaitingRef.current = callWaiting;
 
   useScreenWakeLock(Boolean(call));
@@ -84,24 +62,18 @@ export function IncomingCallModal({ call, isCallWaiting, busy = false, onAccept,
   useEffect(() => {
     setAudioBlocked(false);
     if (!call) return;
-    let cancelled = false;
-    let blobUrl: string | null = null;
+    let cancelled = false, blobUrl: string | null = null, notification: Notification | null = null;
     const audioEl = audioRef.current;
     try {
       blobUrl = URL.createObjectURL(createRingtoneWavBlob());
       if (audioEl) {
-        audioEl.src = blobUrl;
-        audioEl.loop = true;
-        audioEl.volume = callWaitingRef.current ? 0.18 : 0.7;
+        audioEl.src = blobUrl; audioEl.loop = true; audioEl.volume = callWaitingRef.current ? 0.18 : 0.7;
         void audioEl.play().then(() => { if (!cancelled) setAudioBlocked(false); }).catch(() => { if (!cancelled) setAudioBlocked(true); });
       }
     } catch { /* ignore */ }
-
-    let notification: Notification | null = null;
     if (typeof Notification !== "undefined" && typeof document !== "undefined" && document.hidden && Notification.permission === "granted") {
       try {
-        const title = call.callKind === "meeting" ? "Приглашение в созвон" : call.withVideo ? "Входящий видеозвонок" : "Входящий аудиозвонок";
-        notification = new Notification(title, { body: `${call.callerName} — ${call.conversationTitle}`, tag: `call-${call.callId}` });
+        notification = new Notification(call.callKind === "meeting" ? "Приглашение в созвон" : call.withVideo ? "Входящий видеозвонок" : "Входящий аудиозвонок", { body: `${call.callerName} — ${call.conversationTitle}`, tag: `call-${call.callId}` });
         notification.onclick = () => { window.focus(); notification?.close(); };
       } catch { /* ignore */ }
     }
@@ -113,23 +85,17 @@ export function IncomingCallModal({ call, isCallWaiting, busy = false, onAccept,
     };
   }, [call]);
 
-  useEffect(() => {
-    if (audioRef.current) audioRef.current.volume = callWaiting ? 0.18 : 0.7;
-  }, [callWaiting]);
-
+  useEffect(() => { if (audioRef.current) audioRef.current.volume = callWaiting ? 0.18 : 0.7; }, [callWaiting]);
   if (!call) return null;
 
   const callLabel = call.callKind === "meeting" ? "Приглашение в созвон" : call.withVideo ? "Входящий видеозвонок" : "Входящий аудиозвонок";
   const unmuteBtn = audioBlocked && (
-    <button
-      type="button" data-testid="incoming-call-unmute-btn"
+    <button type="button" data-testid="incoming-call-unmute-btn"
       onClick={() => {
         const el = audioRef.current;
-        if (el) { el.volume = callWaiting ? 0.22 : 0.75; void el.play().catch(() => {}).finally(() => setAudioBlocked(false)); }
-        else setAudioBlocked(false);
+        if (el) { el.volume = callWaiting ? 0.22 : 0.75; void el.play().catch(() => {}).finally(() => setAudioBlocked(false)); } else setAudioBlocked(false);
       }}
-      className={`mt-3 inline-flex items-center justify-center gap-1.5 border border-sky-500/40 bg-sky-500/15 px-3 text-xs font-medium text-sky-200 hover:bg-sky-500/25 transition ${callWaiting ? "w-full rounded-xl py-1.5" : "rounded-full py-1"}`}
-    >
+      className={`mt-3 inline-flex items-center justify-center gap-1.5 border border-sky-500/40 bg-sky-500/15 px-3 text-xs font-medium text-sky-200 hover:bg-sky-500/25 transition ${callWaiting ? "w-full rounded-xl py-1.5" : "rounded-full py-1"}`}>
       <Volume2 className="h-3.5 w-3.5 text-sky-400" />Включить звук звонка
     </button>
   );

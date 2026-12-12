@@ -1,15 +1,17 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Eraser, Loader2, MessageSquare, Paperclip, X } from "lucide-react";
 import type { AttachmentDTO, ChatMessageDTO, ConversationMemberDTO, MediaLibraryItemDTO, PublicUser, ReplyPreviewDTO } from "@lsm/shared/client";
 import { api } from "../../api";
 import type { PhotoUploadQuality } from "../../lib/imageUpload";
 import { useConversationMessages, toTombstoneMessage } from "../../lib/useConversationMessages";
 import { getOpenModalCount } from "../../lib/useModalA11y";
-import { AttachmentComposerModal } from "../AttachmentComposerModal";
 import { MarkdownMessage } from "./MarkdownMessage";
 import { MessageComposer, type MessageComposerHandle } from "./MessageComposer";
 import { MessageFeedList } from "./MessageFeedList";
+import { useHasConversationUploads } from "./UploadingMessageRow";
 import { formatTimeHHMM } from "./chatUtils";
+
+const AttachmentComposerModal = lazy(() => import("../AttachmentComposerModal").then((m) => ({ default: m.AttachmentComposerModal })));
 
 export interface PostDiscussionDrawerProps {
   open: boolean; post: ChatMessageDTO | null; conversationId: string; token: string; commentsEnabled: boolean;
@@ -53,11 +55,12 @@ export function PostDiscussionDrawer({
     else el.scrollTop = el.scrollHeight;
   }, []);
 
-  const { messages: comments, setMessages: setComments, rootMessage: rootPost, setRootMessage: setRootPost, loading, loadingOlder, hasMoreOlder, error, setError, uploadJobs: threadUploadJobs, loadOlder, sendMedia, enqueueFiles, toggleReaction } = useConversationMessages({
+  const { messages: comments, setMessages: setComments, rootMessage: rootPost, setRootMessage: setRootPost, loading, loadingOlder, hasMoreOlder, error, setError, loadOlder, sendMedia, enqueueFiles, toggleReaction } = useConversationMessages({
     conversationId, token, threadRootId: post?.id, enabled: open && Boolean(post?.id), currentUserId, currentUserName,
     onNewMessage: () => requestAnimationFrame(() => scrollToBottom("smooth")),
     onDeletedIds: (ids) => { const set = new Set(ids); setEditingMessage((p) => (p && set.has(p.id) ? null : p)); },
   });
+  const hasThreadUploads = useHasConversationUploads(conversationId, post?.id);
   const commentsRef = useRef(comments); commentsRef.current = comments;
 
   useEffect(() => { setRootPost(post); setReplyTo(null); setEditingMessage(null); setOpenPickerId(null); setConfirmClean(false); setPendingFiles([]); }, [post, setRootPost]);
@@ -76,11 +79,11 @@ export function PostDiscussionDrawer({
     return () => window.removeEventListener("keydown", onKey);
   }, [open, openPickerId, editingMessage, replyTo, onClose]);
 
-  const handleLoadOlder = async () => {
+  const handleLoadOlder = useCallback(async () => {
     const el = listRef.current, prevH = el?.scrollHeight ?? 0, prevT = el?.scrollTop ?? 0;
     const res = await loadOlder();
     if (res?.messages.length && el) requestAnimationFrame(() => { el.scrollTop = prevT + (el.scrollHeight - prevH); });
-  };
+  }, [loadOlder]);
 
   const effectiveCanPost = Boolean(open && post && !rootPost?.deletedAt && commentsEnabled && canComment);
   const readOnlyMsg = !commentsEnabled ? "Комментарии к постам отключены администратором канала" : rootPost?.deletedAt ? "Исходный пост удалён" : commentReadOnlyReason || "Отправка комментариев недоступна";
@@ -131,6 +134,39 @@ export function PostDiscussionDrawer({
 
   const activeCommentsCount = useMemo(() => comments.filter((c) => !c.deletedAt).length, [comments]);
   const loadMediaLibrary = useCallback(() => api.listMediaLibrary(token), [token]);
+  const noop = useCallback(() => {}, []);
+  const handleClearError = useCallback(() => setError(null), [setError]);
+  const handleLoadOlderClick = useCallback(() => { void handleLoadOlder(); }, [handleLoadOlder]);
+  const handleReplyComment = useCallback((t: ChatMessageDTO) => {
+    if (!effectiveCanPost) return;
+    setEditingMessage(null);
+    setReplyTo({ id: t.id, senderName: t.senderName, content: t.content, type: t.type });
+    composerRef.current?.focus();
+  }, [effectiveCanPost]);
+  const handleTogglePicker = useCallback((id: string) => setOpenPickerId((p) => (p === id ? null : id)), []);
+  const handleToggleReaction = useCallback(async (id: string, emoji: string) => {
+    if (!isEmployee) return;
+    setOpenPickerId(null);
+    try { const res = await toggleReaction({ id } as ChatMessageDTO, emoji); setComments((p) => p.map((m) => (m.id === res.messageId ? { ...m, reactions: res.reactions } : m))); }
+    catch (err) { setError(err instanceof Error ? err.message : "Не удалось обновить реакцию"); }
+  }, [isEmployee, toggleReaction, setComments, setError]);
+  const handleEditComment = useCallback((t: ChatMessageDTO) => {
+    if (!effectiveCanPost || t.type !== "text" || t.deletedAt) return;
+    setReplyTo(null);
+    setEditingMessage(t);
+    composerRef.current?.focus();
+  }, [effectiveCanPost]);
+  const handleDeleteComment = useCallback(async (t: ChatMessageDTO) => {
+    try { const res = await api.deleteMessage(token, conversationId, t.id); setComments((p) => p.map((m) => (m.id === t.id ? toTombstoneMessage(m, res.deletedAt) : m))); }
+    catch (err) { setError(err instanceof Error ? err.message : "Не удалось удалить комментарий"); }
+  }, [token, conversationId, setComments, setError]);
+  const handleForwardComment = useCallback((t: ChatMessageDTO) => onForwardMessage?.(t), [onForwardMessage]);
+  const handleJumpComment = useCallback((id: string) => {
+    const el = listRef.current?.querySelector<HTMLElement>(`[data-message-id="${id}"]`);
+    if (!el) return;
+    el.scrollIntoView({ behavior: "smooth", block: "center" }); setHighlightedId(id);
+    window.setTimeout(() => setHighlightedId((p) => (p === id ? null : p)), 2000);
+  }, []);
 
   if (!open || !post) return null;
   const displayPost = rootPost ?? post;
@@ -183,34 +219,21 @@ export function PostDiscussionDrawer({
       </div>
 
       <div ref={listRef} className="tg-chat-bg lsm-scroll flex-1 overflow-y-auto px-3 py-3">
-        <MessageFeedList messages={comments} uploadJobs={threadUploadJobs} token={token} currentUserId={currentUserId} currentUserName={currentUserName} usersById={usersById}
+        <MessageFeedList messages={comments} conversationId={conversationId} threadRootId={post.id} scrollContainerRef={listRef} token={token} currentUserId={currentUserId} currentUserName={currentUserName} usersById={usersById}
           isEmployee={isEmployee} canPost={effectiveCanPost} canModerate={canModerate} highlightedId={highlightedId} openPickerMessageId={openPickerId}
-          hasMoreOlder={hasMoreOlder} loadingOlder={loadingOlder} loadOlderLabel="Загрузить ранние комментарии" onLoadOlder={() => void handleLoadOlder()}
-          error={error} onClearError={() => setError(null)}
-          onReply={(t) => { if (!effectiveCanPost) return; setEditingMessage(null); setReplyTo({ id: t.id, senderName: t.senderName, content: t.content, type: t.type }); composerRef.current?.focus(); }}
-          onToggleReactionPicker={(id) => setOpenPickerId((p) => (p === id ? null : id))}
-          onToggleReaction={async (id, emoji) => {
-            if (!isEmployee) return;
-            setOpenPickerId(null);
-            try { const res = await toggleReaction({ id } as ChatMessageDTO, emoji); setComments((p) => p.map((m) => (m.id === res.messageId ? { ...m, reactions: res.reactions } : m))); }
-            catch (err) { setError(err instanceof Error ? err.message : "Не удалось обновить реакцию"); }
-          }}
-          onOpenPinDialog={() => {}}
-          onEdit={(t) => { if (!effectiveCanPost || t.type !== "text" || t.deletedAt) return; setReplyTo(null); setEditingMessage(t); composerRef.current?.focus(); }}
-          onDelete={async (t) => {
-            try { const res = await api.deleteMessage(token, conversationId, t.id); setComments((p) => p.map((m) => (m.id === t.id ? toTombstoneMessage(m, res.deletedAt) : m))); }
-            catch (err) { setError(err instanceof Error ? err.message : "Не удалось удалить комментарий"); }
-          }}
-          onForward={(t) => onForwardMessage?.(t)}
-          onJumpToMessage={(id) => {
-            const el = listRef.current?.querySelector<HTMLElement>(`[data-message-id="${id}"]`);
-            if (!el) return;
-            el.scrollIntoView({ behavior: "smooth", block: "center" }); setHighlightedId(id);
-            window.setTimeout(() => setHighlightedId((p) => (p === id ? null : p)), 2000);
-          }}
-          onOpenLightbox={onOpenLightbox} onVotePoll={() => {}} onMediaLoad={() => {}} onOpenUserProfile={onOpenUserProfile}
+          hasMoreOlder={hasMoreOlder} loadingOlder={loadingOlder} loadOlderLabel="Загрузить ранние комментарии" onLoadOlder={handleLoadOlderClick}
+          error={error} onClearError={handleClearError}
+          onReply={handleReplyComment}
+          onToggleReactionPicker={handleTogglePicker}
+          onToggleReaction={handleToggleReaction}
+          onOpenPinDialog={noop}
+          onEdit={handleEditComment}
+          onDelete={handleDeleteComment}
+          onForward={handleForwardComment}
+          onJumpToMessage={handleJumpComment}
+          onOpenLightbox={onOpenLightbox} onVotePoll={noop} onMediaLoad={noop} onOpenUserProfile={onOpenUserProfile}
           emptyOrLoading={loading ? <div className="flex items-center justify-center py-10 text-xs text-fg-muted"><Loader2 className="mr-2 h-4 w-4 animate-spin text-sky-400" />Загрузка комментариев...</div>
-            : comments.length === 0 && threadUploadJobs.length === 0 ? (
+            : comments.length === 0 && !hasThreadUploads ? (
               <div className="flex flex-col items-center justify-center py-12 text-center text-xs text-fg-muted">
                 <MessageSquare className="mb-2 h-6 w-6 text-fg-dim" /><div>Комментариев пока нет</div>
                 {effectiveCanPost && <div className="mt-1 text-[11px] text-fg-dim">Напишите первый комментарий к этому посту</div>}
@@ -235,17 +258,19 @@ export function PostDiscussionDrawer({
         onComposerError={setError} loadMediaLibrary={loadMediaLibrary} />
 
       {pendingFiles.length > 0 && (
-        <AttachmentComposerModal files={pendingFiles} initialCaption={captionSeed} submitting={false}
-          onAddFiles={(extra) => setPendingFiles((p) => [...p, ...extra].slice(0, 10))} onRemoveFile={(idx) => setPendingFiles((p) => p.filter((_, i) => i !== idx))}
-          onClose={() => setPendingFiles([])}
-          onSend={({ caption, photoQuality }: { caption: string; photoQuality: PhotoUploadQuality }) => {
-            if (!post?.id || !effectiveCanPost || !pendingFiles.length) return;
-            const rp = replyTo ? { id: replyTo.id, senderName: replyTo.senderName, content: replyTo.content, type: replyTo.type } : null;
-            const filesToSend = pendingFiles;
-            setPendingFiles([]); setReplyTo(null); composerRef.current?.clearAfterSend();
-            enqueueFiles(filesToSend, photoQuality, caption.trim() || undefined, rp);
-            requestAnimationFrame(() => scrollToBottom("smooth"));
-          }} />
+        <Suspense fallback={null}>
+          <AttachmentComposerModal files={pendingFiles} initialCaption={captionSeed} submitting={false}
+            onAddFiles={(extra) => setPendingFiles((p) => [...p, ...extra].slice(0, 10))} onRemoveFile={(idx) => setPendingFiles((p) => p.filter((_, i) => i !== idx))}
+            onClose={() => setPendingFiles([])}
+            onSend={({ caption, photoQuality }: { caption: string; photoQuality: PhotoUploadQuality }) => {
+              if (!post?.id || !effectiveCanPost || !pendingFiles.length) return;
+              const rp = replyTo ? { id: replyTo.id, senderName: replyTo.senderName, content: replyTo.content, type: replyTo.type } : null;
+              const filesToSend = pendingFiles;
+              setPendingFiles([]); setReplyTo(null); composerRef.current?.clearAfterSend();
+              enqueueFiles(filesToSend, photoQuality, caption.trim() || undefined, rp);
+              requestAnimationFrame(() => scrollToBottom("smooth"));
+            }} />
+        </Suspense>
       )}
     </aside>
   );

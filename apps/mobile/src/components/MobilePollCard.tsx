@@ -1,4 +1,5 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
+import { memo } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import { useAppTheme } from "../theme";
 import type { PollDTO } from "../types";
@@ -11,7 +12,7 @@ interface MobilePollCardProps {
   onVote: (optionId: string, currentlyVoted: boolean) => void;
 }
 
-export function MobilePollCard({ poll, voting = false, isOutgoing = false, onVote }: MobilePollCardProps) {
+export const MobilePollCard = memo(function MobilePollCard({ poll, voting = false, isOutgoing = false, onVote }: MobilePollCardProps) {
   const { colors } = useAppTheme();
   const s = useStyles();
   const isClosed = Boolean(poll.closedAt);
@@ -73,7 +74,7 @@ export function MobilePollCard({ poll, voting = false, isOutgoing = false, onVot
       </View>
     </View>
   );
-}
+});
 
 const useStyles = createThemedStyles(() => ({
   card: { marginTop: 6, gap: 7, minWidth: 210 },

@@ -1,27 +1,28 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { ArrowLeft, CalendarClock, ChevronDown, Clock, Download, Eraser, Hash, List, Loader2, Megaphone, MessageCircle, PanelRight, Pin, PinOff, Search, Send, Trash2, User, Users, X } from "lucide-react";
 import type { AttachmentDTO, ChatMessageDTO, CleanMessagesInput, ConversationMemberDTO, ConversationSummaryDTO, MediaLibraryItemDTO, PinScope, PublicUser, ReplyPreviewDTO, ScheduledMessageDTO, ServerToClientEvents, UserPresenceDTO } from "@lsm/shared/client";
 import { api } from "../api";
 import { loadChatDraft } from "../lib/chatDrafts";
-import { chatUploadQueue } from "../lib/chatUploadQueue";
 import { type PhotoUploadQuality } from "../lib/imageUpload";
-import { getAvatarGradient, getInitials } from "../lib/uiHelpers";
+import { addBoundedSetEntry, getAvatarGradient, getInitials } from "../lib/uiHelpers";
 import { useConversationMessages, toTombstoneMessage } from "../lib/useConversationMessages";
 import { getOpenModalCount } from "../lib/useModalA11y";
-import { AttachmentComposerModal } from "./AttachmentComposerModal";
+import { useUserPresence } from "../lib/workspaceLiveStore";
 import { EmptyState } from "./EmptyState";
-import { ScheduleMessageModal } from "./ScheduleMessageModal";
 import { ChatMessagesSkeleton } from "./Skeletons";
 import { StatusEmojiBadge, UserAvatar } from "./UserAvatar";
 import { Button, Modal } from "./ui/Primitives";
-import { CreatePollModal } from "./chat/CreatePollModal";
-import { ForwardModal } from "./chat/ForwardModal";
 import { MessageComposer, type MessageComposerHandle } from "./chat/MessageComposer";
 import { MessageFeedList } from "./chat/MessageFeedList";
-import { PostDiscussionDrawer } from "./chat/PostDiscussionDrawer";
-import { SharedMediaDrawer } from "./chat/SharedMediaDrawer";
-import { UploadQueueBar } from "./chat/UploadingMessageRow";
+import { ConversationUploadQueueBar, useHasConversationUploads } from "./chat/UploadingMessageRow";
 import { formatMessagePreview, formatScheduledDateTime, formatTimeHHMM, mergeMessagesChronological, withAuthToken } from "./chat/chatUtils";
+
+const AttachmentComposerModal = lazy(() => import("./AttachmentComposerModal").then((m) => ({ default: m.AttachmentComposerModal })));
+const ScheduleMessageModal = lazy(() => import("./ScheduleMessageModal").then((m) => ({ default: m.ScheduleMessageModal })));
+const CreatePollModal = lazy(() => import("./chat/CreatePollModal").then((m) => ({ default: m.CreatePollModal })));
+const ForwardModal = lazy(() => import("./chat/ForwardModal").then((m) => ({ default: m.ForwardModal })));
+const PostDiscussionDrawer = lazy(() => import("./chat/PostDiscussionDrawer").then((m) => ({ default: m.PostDiscussionDrawer })));
+const SharedMediaDrawer = lazy(() => import("./chat/SharedMediaDrawer").then((m) => ({ default: m.SharedMediaDrawer })));
 
 interface ChatPanelProps {
   conversationId: string; token: string; title?: string; subtitle?: string; conversationType?: "dm" | "group" | "channel" | "meeting";
@@ -74,9 +75,14 @@ export function ChatPanel({
   const [selectionMode, setSelectionMode] = useState(false), [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [typingUsers, setTypingUsers] = useState<Record<string, { displayName: string; expiresAt: number }>>({});
   const [livePeerReadAt, setLivePeerReadAt] = useState<string | null>(propPeerLastReadAt ?? null);
+  const hasConversationUploads = useHasConversationUploads(conversationId);
+  const livePeerPresence = useUserPresence(peerUser?.id);
+  const effectivePeerPresence = livePeerPresence ?? peerPresence;
 
   const listRef = useRef<HTMLDivElement>(null), composerRef = useRef<MessageComposerHandle>(null), searchInputRef = useRef<HTMLInputElement>(null);
   const animatedIdsRef = useRef<Set<string>>(new Set()), dragDepthRef = useRef(0), highlightTimerRef = useRef<number | null>(null);
+  const scrollRafRef = useRef<number | null>(null), unreadBelowRef = useRef(unreadBelow);
+  unreadBelowRef.current = unreadBelow;
   const lastFetchedQueryRef = useRef(""), activeQueryRef = useRef(""), initialScrollDoneRef = useRef(false), isNearBottomRef = useRef(true);
   const pendingScrollRef = useRef<{ type: "prepend"; prevScrollHeight: number; prevScrollTop: number } | null>(null), pendingJumpIdRef = useRef<string | null>(null);
   const hasMoreNewerRef = useRef(hasMoreNewer); hasMoreNewerRef.current = hasMoreNewer;
@@ -100,7 +106,7 @@ export function ChatPanel({
     conversationId, token, currentUserId, currentUserName, hasMoreNewerRef, isSearchActive: () => Boolean(activeQueryRef.current),
     onNewMessage: (msg) => {
       if ((hasMoreNewerRef.current || !isNearBottomRef.current) && msg.senderId !== myIdRef.current) setUnreadBelow((c) => c + 1);
-      if (!hasMoreNewerRef.current) animatedIdsRef.current.add(msg.id);
+      if (!hasMoreNewerRef.current) addBoundedSetEntry(animatedIdsRef.current, msg.id, 500);
     },
     onUpdatedMessage: (norm) => setPinnedState((p) => p.map((m) => (m.id === norm.id ? { ...norm, personalPinnedAt: m.personalPinnedAt ?? norm.personalPinnedAt } : m))),
     onDeletedIds: applyDeletedLocally,
@@ -148,7 +154,7 @@ export function ChatPanel({
     },
   });
 
-  const { messages, setMessages, loadedKey, setLoadedKey, loadingOlder, hasMoreOlder, setHasMoreOlder, setOlderCursor, error, setError, uploadJobs: conversationUploadJobs, loadOlder, sendMedia, enqueueFiles, toggleReaction } = feed;
+  const { messages, setMessages, loadedKey, setLoadedKey, loadingOlder, hasMoreOlder, setHasMoreOlder, setOlderCursor, error, setError, loadOlder, sendMedia, enqueueFiles, toggleReaction } = feed;
   const messagesRef = useRef(messages); messagesRef.current = messages;
   const scopeKey = `${conversationId}:`, isLoaded = loadedKey === scopeKey;
   const patchAllLists = useCallback((fn: (m: ChatMessageDTO) => ChatMessageDTO) => { setMessages((p) => p.map(fn)); setPinnedState((p) => p.map(fn)); }, [setMessages]);
@@ -163,14 +169,17 @@ export function ChatPanel({
     setScheduledMsgs([]); setSchedulePreview(null); setScheduledOpen(false); setPollOpen(false);
     setDiscussionPost(null); setCleanOpen(false); setCleanAllConfirm(false); setSelectionMode(false);
     setSelectedIds([]); setSearchOpen(false); setSearchQuery(""); setSearching(false); setTypingUsers({});
-    setLivePeerReadAt(propPeerLastReadAt ?? null); lastFetchedQueryRef.current = ""; activeQueryRef.current = "";
+    lastFetchedQueryRef.current = ""; activeQueryRef.current = "";
     loadPinned(); loadScheduled();
-  }, [conversationId, propPeerLastReadAt, loadPinned, loadScheduled]);
+  }, [conversationId, loadPinned, loadScheduled]);
+
+  useEffect(() => { setLivePeerReadAt(propPeerLastReadAt ?? null); }, [conversationId, propPeerLastReadAt]);
 
   useEffect(() => { if (!canPost) { setIsDragging(false); setPendingFiles([]); setEditingMsg(null); dragDepthRef.current = 0; } }, [canPost]);
 
+  const hasTypers = Object.keys(typingUsers).length > 0;
   useEffect(() => {
-    if (!Object.keys(typingUsers).length) return;
+    if (!hasTypers) return;
     const t = window.setInterval(() => {
       const now = Date.now();
       setTypingUsers((prev) => {
@@ -180,7 +189,9 @@ export function ChatPanel({
       });
     }, 1000);
     return () => window.clearInterval(t);
-  }, [typingUsers]);
+  }, [hasTypers]);
+
+  useEffect(() => () => { if (scrollRafRef.current !== null) cancelAnimationFrame(scrollRafRef.current); }, []);
 
   useEffect(() => {
     const trimmed = searchQuery.trim(); activeQueryRef.current = trimmed;
@@ -302,7 +313,7 @@ export function ChatPanel({
 
   const appendOwnMessage = useCallback(async (msg: ChatMessageDTO) => {
     if (hasMoreNewerRef.current) await reloadLatest();
-    else { isNearBottomRef.current = true; animatedIdsRef.current.add(msg.id); setMessages((p) => (p.some((m) => m.id === msg.id) ? p : [...p, msg])); }
+    else { isNearBottomRef.current = true; addBoundedSetEntry(animatedIdsRef.current, msg.id, 500); setMessages((p) => (p.some((m) => m.id === msg.id) ? p : [...p, msg])); }
   }, [reloadLatest, setMessages]);
   const runSendAction = useCallback(async (fn: () => Promise<void>, fallbackErr: string): Promise<boolean> => {
     if (!canPost || sending || uploading) return false;
@@ -341,10 +352,69 @@ export function ChatPanel({
 
   const effectivePeerReadAt = useMemo(() => (!propPeerLastReadAt ? livePeerReadAt : !livePeerReadAt ? propPeerLastReadAt : Date.parse(propPeerLastReadAt) >= Date.parse(livePeerReadAt) ? propPeerLastReadAt : livePeerReadAt), [propPeerLastReadAt, livePeerReadAt]);
   const typingText = useMemo(() => formatTyping(Object.values(typingUsers).map((u) => u.displayName)), [typingUsers]);
-  const headerSubtitleText = typingText || (peerPresence ? formatPresenceSubtitle(peerPresence, subtitle) : subtitle);
-  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]), allUploads = chatUploadQueue.getSnapshot();
+  const headerSubtitleText = typingText || (effectivePeerPresence ? formatPresenceSubtitle(effectivePeerPresence, subtitle) : subtitle);
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const loadMediaLibrary = useCallback(() => api.listMediaLibrary(token), [token]);
   const uploadMediaItem = useCallback(async (kind: "sticker" | "gif", t: string, f: File) => (await api.uploadMediaLibraryItem(token, kind, t, f)).item, [token]);
+
+  const handleClearError = useCallback(() => setError(null), [setError]);
+  const handleToggleSelect = useCallback((id: string) => setSelectedIds((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id])), []);
+  const handleOpenDiscussion = useCallback((post: ChatMessageDTO) => { setMediaDrawerOpen(false); setDiscussionPost(post); }, []);
+  const handleLoadOlderClick = useCallback(() => { void handleLoadOlder(); }, [handleLoadOlder]);
+  const handleReplyMsg = useCallback((m: ChatMessageDTO) => {
+    if (!canPost) return;
+    setEditingMsg(null);
+    setReplyTo({ id: m.id, senderName: m.senderName, content: m.content, type: m.type });
+    composerRef.current?.focus();
+  }, [canPost]);
+  const handleToggleReactionPicker = useCallback((id: string) => setOpenPickerId((p) => (p === id ? null : id)), []);
+  const handleToggleReaction = useCallback(async (id: string, emoji: string) => {
+    if (!isEmployee) return;
+    setOpenPickerId(null);
+    setError(null);
+    try {
+      const res = await toggleReaction({ id } as ChatMessageDTO, emoji);
+      patchAllLists((m) => (m.id === res.messageId ? { ...m, reactions: res.reactions } : m));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Не удалось обновить реакцию");
+    }
+  }, [isEmployee, setError, toggleReaction, patchAllLists]);
+  const handleEditMsg = useCallback((m: ChatMessageDTO) => {
+    if (!canPost || m.type !== "text" || m.deletedAt) return;
+    setReplyTo(null);
+    setEditingMsg(m);
+    composerRef.current?.focus();
+  }, [canPost]);
+  const handleForwardMsg = useCallback((m: ChatMessageDTO) => setForwardTargets([m]), []);
+  const handleJumpMsg = useCallback((id: string) => { void jumpToMessage(id); }, [jumpToMessage]);
+  const handleVotePoll = useCallback(async (pollId: string, optionIds: string[], mode?: "toggle" | "replace") => {
+    if (!isEmployee) return;
+    try {
+      const res = await api.votePoll(token, pollId, { optionIds, mode });
+      if (res.poll) patchAllLists((m) => (m.poll?.id === pollId ? { ...m, poll: res.poll! } : m));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Не удалось проголосовать");
+    }
+  }, [isEmployee, token, patchAllLists, setError]);
+  const handleMediaLoad = useCallback(() => {
+    if (!activeQueryRef.current && !hasMoreNewerRef.current && isNearBottomRef.current) scrollToBottom("auto");
+  }, [scrollToBottom]);
+  const handleScrollList = useCallback(() => {
+    if (scrollRafRef.current !== null) return;
+    scrollRafRef.current = requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      const el = listRef.current;
+      if (!el) return;
+      const distBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+      const nearBottom = distBottom <= 140 && !hasMoreNewerRef.current;
+      isNearBottomRef.current = nearBottom;
+      const shouldShow = distBottom > 240 || hasMoreNewerRef.current;
+      setShowScrollDown((prev) => (prev === shouldShow ? prev : shouldShow));
+      if (nearBottom && unreadBelowRef.current > 0) setUnreadBelow(0);
+      if (el.scrollTop < 120) void handleLoadOlder();
+      if (distBottom < 120) void handleLoadNewer();
+    });
+  }, [handleLoadOlder, handleLoadNewer]);
 
   return (
     <div className={`relative flex h-full flex-col border-l border-line bg-canvas transition-colors ${canPost && isDragging ? "ring-2 ring-inset ring-sky-500/80" : ""}`}
@@ -361,7 +431,7 @@ export function ChatPanel({
             {conversationType === "group" || conversationType === "channel" ? (
               <button type="button" data-testid="chat-header-info-btn" onClick={() => onOpenConversationInfo?.()} title={conversationType === "channel" ? "Информация и настройки канала" : "Информация и настройки группы"} className="-mx-1 flex min-w-0 flex-1 items-center gap-2 rounded-lg px-1 py-0.5 text-left hover:bg-tint transition sm:gap-2.5">
                 <div className="relative shrink-0">
-                  {conversationAvatarUrl ? <img src={conversationAvatarUrl} alt={title} data-testid="chat-header-conv-avatar" className="h-8 w-8 rounded-full object-cover ring-1 ring-line-strong" /> : <div className={`flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br text-[11px] font-semibold text-white ${getAvatarGradient(title)}`}>{conversationType === "channel" ? (isBroadcast ? <Megaphone className="h-4 w-4" /> : <Hash className="h-4 w-4" />) : <Users className="h-4 w-4" />}</div>}
+                  {conversationAvatarUrl ? <img src={conversationAvatarUrl} alt={title} loading="lazy" decoding="async" data-testid="chat-header-conv-avatar" className="h-8 w-8 rounded-full object-cover ring-1 ring-line-strong" /> : <div className={`flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br text-[11px] font-semibold text-white ${getAvatarGradient(title)}`}>{conversationType === "channel" ? (isBroadcast ? <Megaphone className="h-4 w-4" /> : <Hash className="h-4 w-4" />) : <Users className="h-4 w-4" />}</div>}
                 </div>
                 <div className="min-w-0 flex-1"><h3 className="truncate text-sm font-semibold leading-tight text-fg">{title}</h3><p data-testid="chat-header-subtitle" className={`mt-0.5 truncate text-[11px] leading-tight ${typingText ? "font-medium text-accent" : "text-fg-muted"}`}>{headerSubtitleText}</p></div>
               </button>
@@ -369,14 +439,14 @@ export function ChatPanel({
               <>
                 <div className="relative shrink-0">
                   {conversationType === "dm" && peerUser ? <button type="button" data-testid="chat-header-peer-avatar-btn" onClick={() => onOpenUserProfile?.(peerUser.id)} title={`Открыть профиль: ${peerUser.displayName}`} className="rounded-full focus:outline-none focus:ring-2 focus:ring-sky-400/60"><UserAvatar displayName={peerUser.displayName} avatarUrl={peerUser.avatarUrl} size="md" testId="chat-header-peer-avatar" /></button> : <div className={`flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br text-[11px] font-semibold text-white ${getAvatarGradient(title)}`}>{getInitials(title)}</div>}
-                  {peerPresence && peerPresence.status !== "offline" && <span data-testid="chat-header-presence-dot" title={peerPresence.status === "in_call" ? "В звонке" : "В сети"} className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-surface ${peerPresence.status === "in_call" ? "bg-accent" : "bg-emerald-500"}`} />}
+                  {effectivePeerPresence && effectivePeerPresence.status !== "offline" && <span data-testid="chat-header-presence-dot" title={effectivePeerPresence.status === "in_call" ? "В звонке" : "В сети"} className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-surface ${effectivePeerPresence.status === "in_call" ? "bg-accent" : "bg-emerald-500"}`} />}
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="flex min-w-0 items-center gap-1.5">
                     {conversationType === "dm" && peerUser && onOpenUserProfile ? <button type="button" data-testid="chat-header-peer-name-btn" onClick={() => onOpenUserProfile(peerUser.id)} className="truncate text-left text-sm font-semibold leading-tight text-fg hover:underline">{title}</button> : <h3 className="truncate text-sm font-semibold leading-tight text-fg">{title}</h3>}
                     {conversationType === "dm" && peerUser?.statusEmoji && <StatusEmojiBadge emoji={peerUser.statusEmoji} statusText={peerUser.statusText} className="text-sm" testId="chat-header-status-emoji" />}
                   </div>
-                  <p data-testid="chat-header-subtitle" className={`mt-0.5 truncate text-[11px] leading-tight ${typingText || peerPresence?.status === "in_call" ? "font-medium text-accent" : peerPresence?.status === "online" ? "text-emerald-400" : "text-fg-muted"}`}>
+                  <p data-testid="chat-header-subtitle" className={`mt-0.5 truncate text-[11px] leading-tight ${typingText || effectivePeerPresence?.status === "in_call" ? "font-medium text-accent" : effectivePeerPresence?.status === "online" ? "text-emerald-400" : "text-fg-muted"}`}>
                     {typingText ? typingText : conversationType === "dm" && peerUser?.statusText ? `${headerSubtitleText} · ${peerUser.statusText}` : headerSubtitleText}
                   </p>
                 </div>
@@ -431,43 +501,28 @@ export function ChatPanel({
           )}
 
           <div className="relative flex min-h-0 flex-1 flex-col">
-            <div ref={listRef} data-testid="chat-message-list" onScroll={() => {
-              const el = listRef.current; if (!el) return;
-              const distBottom = el.scrollHeight - el.scrollTop - el.clientHeight, nearBottom = distBottom <= 140 && !hasMoreNewerRef.current;
-              isNearBottomRef.current = nearBottom; setShowScrollDown(distBottom > 240 || hasMoreNewerRef.current);
-              if (nearBottom) setUnreadBelow(0);
-              if (el.scrollTop < 120) void handleLoadOlder();
-              if (distBottom < 120) void handleLoadNewer();
-            }} className="tg-chat-bg lsm-scroll flex-1 overflow-y-auto px-3 py-4 sm:px-6">
+            <div ref={listRef} data-testid="chat-message-list" onScroll={handleScrollList} className="tg-chat-bg lsm-scroll flex-1 overflow-y-auto px-3 py-4 sm:px-6">
               <MessageFeedList
-                messages={messages} uploadJobs={searchQuery.trim() ? [] : conversationUploadJobs} token={token}
+                messages={messages} conversationId={conversationId} uploadHidden={Boolean(searchQuery.trim())} scrollContainerRef={listRef} token={token}
                 currentUserId={currentUserId} currentUserName={currentUserName} usersById={usersById}
                 isEmployee={isEmployee} canPost={canPost} canModerate={canModerate} conversationType={conversationType} commentsEnabled={commentsEnabled}
                 selectionMode={selectionMode} selectedMessageSet={selectedSet}
-                onToggleSelect={(id) => setSelectedIds((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]))}
-                onOpenDiscussion={(post) => { setMediaDrawerOpen(false); setDiscussionPost(post); }}
+                onToggleSelect={handleToggleSelect}
+                onOpenDiscussion={handleOpenDiscussion}
                 highlightedId={highlightedId} openPickerMessageId={openPickerId} peerReadMs={effectivePeerReadAt ? Date.parse(effectivePeerReadAt) : Number.NaN}
                 animatedIds={animatedIdsRef.current} hasMoreOlder={hasMoreOlder && !searchQuery.trim()} loadingOlder={loadingOlder}
-                loadOlderLabel="Загрузить более ранние сообщения" loadOlderTestId="load-older-messages-btn" onLoadOlder={() => void handleLoadOlder()}
-                error={error} onClearError={() => setError(null)}
-                onReply={(m) => { if (canPost) { setEditingMsg(null); setReplyTo({ id: m.id, senderName: m.senderName, content: m.content, type: m.type }); composerRef.current?.focus(); } }}
-                onToggleReactionPicker={(id) => setOpenPickerId((p) => (p === id ? null : id))}
-                onToggleReaction={async (id, emoji) => {
-                  if (!isEmployee) return; setOpenPickerId(null); setError(null);
-                  try { const res = await toggleReaction({ id } as ChatMessageDTO, emoji); patchAllLists((m) => (m.id === res.messageId ? { ...m, reactions: res.reactions } : m)); }
-                  catch (err) { setError(err instanceof Error ? err.message : "Не удалось обновить реакцию"); }
-                }}
+                loadOlderLabel="Загрузить более ранние сообщения" loadOlderTestId="load-older-messages-btn" onLoadOlder={handleLoadOlderClick}
+                error={error} onClearError={handleClearError}
+                onReply={handleReplyMsg}
+                onToggleReactionPicker={handleToggleReactionPicker}
+                onToggleReaction={handleToggleReaction}
                 onOpenPinDialog={setPinDialogMsg}
-                onEdit={(m) => { if (canPost && m.type === "text" && !m.deletedAt) { setReplyTo(null); setEditingMsg(m); composerRef.current?.focus(); } }}
-                onDelete={setDeleteTarget} onForward={(m) => setForwardTargets([m])} onJumpToMessage={(id) => void jumpToMessage(id)} onOpenLightbox={setLightboxAtt}
-                onVotePoll={async (pollId, optionIds, mode) => {
-                  if (!isEmployee) return;
-                  try { const res = await api.votePoll(token, pollId, { optionIds, mode }); if (res.poll) patchAllLists((m) => (m.poll?.id === pollId ? { ...m, poll: res.poll! } : m)); }
-                  catch (err) { setError(err instanceof Error ? err.message : "Не удалось проголосовать"); }
-                }}
-                onMediaLoad={() => { if (!activeQueryRef.current && !hasMoreNewerRef.current && isNearBottomRef.current) scrollToBottom("auto"); }}
+                onEdit={handleEditMsg}
+                onDelete={setDeleteTarget} onForward={handleForwardMsg} onJumpToMessage={handleJumpMsg} onOpenLightbox={setLightboxAtt}
+                onVotePoll={handleVotePoll}
+                onMediaLoad={handleMediaLoad}
                 onOpenUserProfile={onOpenUserProfile}
-                emptyOrLoading={!isLoaded && !error ? <ChatMessagesSkeleton /> : messages.length === 0 && conversationUploadJobs.length === 0 && !error ? (
+                emptyOrLoading={!isLoaded && !error ? <ChatMessagesSkeleton /> : messages.length === 0 && !hasConversationUploads && !error ? (
                   <div className="flex h-full items-center justify-center py-10">
                     <EmptyState compact tone={searchQuery.trim() ? "slate" : "sky"} icon={searchQuery.trim() ? <Search className="h-5 w-5" /> : <MessageCircle className="h-5 w-5" />}
                       title={searchQuery.trim() ? "Совпадений не найдено" : "Сообщений пока нет"}
@@ -492,7 +547,7 @@ export function ChatPanel({
             )}
           </div>
 
-          <UploadQueueBar allJobs={allUploads} currentConversationId={conversationId} onCancelAll={() => chatUploadQueue.cancelAll()} />
+          <ConversationUploadQueueBar currentConversationId={conversationId} />
           {selectionMode && canModerate && (
             <div data-testid="selection-clean-bar" className="flex flex-wrap items-center justify-between gap-2 border-t border-line bg-surface-elevated px-4 py-2.5 text-xs">
               <span className="font-medium text-fg">Выбрано сообщений: <strong className="text-accent">{selectedIds.length}</strong></span>
@@ -518,11 +573,19 @@ export function ChatPanel({
           />
         </div>
 
-        <SharedMediaDrawer open={mediaDrawerOpen} onClose={() => setMediaDrawerOpen(false)} conversationId={conversationId} token={token} onOpenLightbox={setLightboxAtt} onJumpToMessage={(id) => void jumpToMessage(id)} />
-        <PostDiscussionDrawer open={Boolean(discussionPost)} post={discussionPost} conversationId={conversationId} token={token} commentsEnabled={commentsEnabled}
-          isEmployee={isEmployee} canComment={resolvedCanComment} commentReadOnlyReason={commentReadOnlyReason ?? readOnlyReason} canModerate={canModerate}
-          currentUserId={currentUserId} currentUserName={currentUserName} members={members} usersById={usersById}
-          onClose={() => setDiscussionPost(null)} onOpenUserProfile={onOpenUserProfile} onOpenLightbox={setLightboxAtt} onForwardMessage={(m) => setForwardTargets([m])} />
+        {mediaDrawerOpen && (
+          <Suspense fallback={null}>
+            <SharedMediaDrawer open onClose={() => setMediaDrawerOpen(false)} conversationId={conversationId} token={token} onOpenLightbox={setLightboxAtt} onJumpToMessage={handleJumpMsg} />
+          </Suspense>
+        )}
+        {discussionPost && (
+          <Suspense fallback={null}>
+            <PostDiscussionDrawer open post={discussionPost} conversationId={conversationId} token={token} commentsEnabled={commentsEnabled}
+              isEmployee={isEmployee} canComment={resolvedCanComment} commentReadOnlyReason={commentReadOnlyReason ?? readOnlyReason} canModerate={canModerate}
+              currentUserId={currentUserId} currentUserName={currentUserName} members={members} usersById={usersById}
+              onClose={() => setDiscussionPost(null)} onOpenUserProfile={onOpenUserProfile} onOpenLightbox={setLightboxAtt} onForwardMessage={handleForwardMsg} />
+          </Suspense>
+        )}
       </div>
 
       <Modal open={cleanOpen && canModerate} onClose={() => { if (!cleaning) { setCleanOpen(false); setCleanAllConfirm(false); } }} disabled={cleaning} title="Чистка сообщений" icon={<Eraser className="h-4 w-4" />} testId="clean-messages-modal" bodyClassName="space-y-4 p-4 text-xs overflow-y-auto lsm-scroll">
@@ -558,18 +621,28 @@ export function ChatPanel({
       </Modal>
 
       {pendingFiles.length > 0 && (
-        <AttachmentComposerModal files={pendingFiles} initialCaption={captionSeed} submitting={false}
-          onAddFiles={(extra) => setPendingFiles((p) => [...p, ...extra].slice(0, 10))} onRemoveFile={(idx) => setPendingFiles((p) => p.filter((_, i) => i !== idx))} onClose={() => setPendingFiles([])}
-          onSend={({ caption, photoQuality }: { caption: string; photoQuality: PhotoUploadQuality }) => {
-            if (!canPost || !pendingFiles.length) return;
-            const rp = replyTo ? { id: replyTo.id, senderName: replyTo.senderName, content: replyTo.content, type: replyTo.type } : null, filesToSend = pendingFiles;
-            setPendingFiles([]); setReplyTo(null); composerRef.current?.clearAfterSend();
-            enqueueFiles(filesToSend, photoQuality, caption.trim() || undefined, rp);
-            isNearBottomRef.current = true; requestAnimationFrame(() => scrollToBottom("smooth"));
-          }} />
+        <Suspense fallback={null}>
+          <AttachmentComposerModal files={pendingFiles} initialCaption={captionSeed} submitting={false}
+            onAddFiles={(extra) => setPendingFiles((p) => [...p, ...extra].slice(0, 10))} onRemoveFile={(idx) => setPendingFiles((p) => p.filter((_, i) => i !== idx))} onClose={() => setPendingFiles([])}
+            onSend={({ caption, photoQuality }: { caption: string; photoQuality: PhotoUploadQuality }) => {
+              if (!canPost || !pendingFiles.length) return;
+              const rp = replyTo ? { id: replyTo.id, senderName: replyTo.senderName, content: replyTo.content, type: replyTo.type } : null, filesToSend = pendingFiles;
+              setPendingFiles([]); setReplyTo(null); composerRef.current?.clearAfterSend();
+              enqueueFiles(filesToSend, photoQuality, caption.trim() || undefined, rp);
+              isNearBottomRef.current = true; requestAnimationFrame(() => scrollToBottom("smooth"));
+            }} />
+        </Suspense>
       )}
-      <CreatePollModal open={pollOpen} onClose={() => setPollOpen(false)} onCreatePoll={async (body) => { setError(null); await appendOwnMessage((await api.createPoll(token, conversationId, body)).message); }} />
-      <ForwardModal open={forwardTargets.length > 0} onClose={() => setForwardTargets([])} token={token} sourceConversationId={conversationId} messagesToForward={forwardTargets} conversations={conversations} currentUserRole={currentUserRole} />
+      {pollOpen && (
+        <Suspense fallback={null}>
+          <CreatePollModal open onClose={() => setPollOpen(false)} onCreatePoll={async (body) => { setError(null); await appendOwnMessage((await api.createPoll(token, conversationId, body)).message); }} />
+        </Suspense>
+      )}
+      {forwardTargets.length > 0 && (
+        <Suspense fallback={null}>
+          <ForwardModal open onClose={() => setForwardTargets([])} token={token} sourceConversationId={conversationId} messagesToForward={forwardTargets} conversations={conversations} currentUserRole={currentUserRole} />
+        </Suspense>
+      )}
 
       <Modal open={Boolean(deleteTarget)} onClose={() => { if (!deleting) setDeleteTarget(null); }} disabled={deleting} size="sm" testId="delete-confirm-dialog" title={<span className="text-red-300">Удалить сообщение?</span>} icon={<Trash2 className="h-4 w-4 text-red-400" />} bodyClassName="space-y-4 p-4">
         <p className="text-xs text-fg-secondary">Сообщение будет удалено для всех участников этого чата.</p>
@@ -631,13 +704,15 @@ export function ChatPanel({
       </Modal>
 
       {schedulePreview?.trim() && (
-        <ScheduleMessageModal messagePreview={schedulePreview.trim()} submitting={scheduling} onClose={() => { if (!scheduling) setSchedulePreview(null); }}
-          onConfirm={async (iso) => {
-            const trimmed = schedulePreview?.trim(); if (!trimmed || !canPost || !isEmployee || scheduling) return;
-            setScheduling(true); setError(null);
-            try { const res = await api.createScheduledMessage(token, conversationId, { content: trimmed, scheduledFor: iso, replyToId: replyTo?.id }); setScheduledMsgs((p) => [...p, res.scheduledMessage].sort((a, b) => Date.parse(a.scheduledFor) - Date.parse(b.scheduledFor))); setSchedulePreview(null); setReplyTo(null); composerRef.current?.clearAfterSend(); }
-            catch (err) { setError(err instanceof Error ? err.message : "Не удалось отложить сообщение"); } finally { setScheduling(false); }
-          }} />
+        <Suspense fallback={null}>
+          <ScheduleMessageModal messagePreview={schedulePreview.trim()} submitting={scheduling} onClose={() => { if (!scheduling) setSchedulePreview(null); }}
+            onConfirm={async (iso) => {
+              const trimmed = schedulePreview?.trim(); if (!trimmed || !canPost || !isEmployee || scheduling) return;
+              setScheduling(true); setError(null);
+              try { const res = await api.createScheduledMessage(token, conversationId, { content: trimmed, scheduledFor: iso, replyToId: replyTo?.id }); setScheduledMsgs((p) => [...p, res.scheduledMessage].sort((a, b) => Date.parse(a.scheduledFor) - Date.parse(b.scheduledFor))); setSchedulePreview(null); setReplyTo(null); composerRef.current?.clearAfterSend(); }
+              catch (err) { setError(err instanceof Error ? err.message : "Не удалось отложить сообщение"); } finally { setScheduling(false); }
+            }} />
+        </Suspense>
       )}
 
       <Modal open={scheduledOpen} onClose={() => setScheduledOpen(false)} testId="scheduled-messages-drawer" title={`Отложенные сообщения (${scheduledMsgs.length})`} icon={<CalendarClock className="h-4 w-4" />} bodyClassName="lsm-scroll flex-1 space-y-2 overflow-y-auto p-3">

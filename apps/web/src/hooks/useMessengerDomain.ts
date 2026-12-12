@@ -2,13 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type 
 import {
   stripMarkdownForPreview, type ChatFolderConversationType, type ChatFolderDTO, type ChatFolderIcon,
   type ConversationMemberDTO, type ConversationSummaryDTO, type MemberRole, type MuteConversationMemberInput,
-  type PublicUser, type UserNotificationItem, type UserPresenceDTO,
+  type PublicUser, type UserNotificationItem,
 } from "@lsm/shared/client";
 import { api } from "../api";
-import { doesConversationMatchFolder } from "../components/ChatFoldersModal";
 import type { WorkspaceToastItem } from "../components/WorkspaceToastStack";
-import { CHAT_DRAFT_CHANGED_EVENT, loadAllChatDraftSummaries } from "../lib/chatDrafts";
 import { acquireSharedSocket, retainSharedRoom } from "../lib/sharedSocket";
+import { doesConversationMatchFolder } from "../lib/uiHelpers";
+import { clearWorkspaceLiveStore, setAllPresences } from "../lib/workspaceLiveStore";
 
 export interface MessageNotificationToast {
   id: string; conversationId: string; conversationTitle: string; senderName: string; preview: string; createdAt: string;
@@ -94,9 +94,6 @@ export function useMessengerDomain(opts: {
   const [pendingJumpTarget, setPendingJumpTarget] = useState<{ conversationId: string; messageId: string } | null>(null);
   const [modalBusy, setModalBusy] = useState(false);
   const [joiningChannelId, setJoiningChannelId] = useState<string | null>(null);
-  const [userPresences, setUserPresences] = useState<Record<string, UserPresenceDTO>>({});
-  const [typingByConv, setTypingByConv] = useState<Record<string, Array<{ userId: string; displayName: string; expiresAt: number }>>>({});
-  const [draftSnippets, setDraftSnippets] = useState<Record<string, string>>({});
   const [archiveExpanded, setArchiveExpanded] = useState(false);
   const [prefBusyId, setPrefBusyId] = useState<string | null>(null);
 
@@ -160,9 +157,8 @@ export function useMessengerDomain(opts: {
 
   const refreshPresences = useCallback(async (authToken: string) => {
     try {
-      const res = await api.getUsersPresence(authToken), next: Record<string, UserPresenceDTO> = {};
-      for (const p of res.presences) next[p.userId] = p;
-      setUserPresences((prev) => ({ ...prev, ...next }));
+      const res = await api.getUsersPresence(authToken);
+      setAllPresences(res.presences);
     } catch { /* ignore */ }
   }, []);
 
@@ -190,40 +186,6 @@ export function useMessengerDomain(opts: {
   }, [setWorkspaceError]);
 
   useEffect(() => {
-    if (!user) { setDraftSnippets({}); return; }
-    setDraftSnippets(loadAllChatDraftSummaries());
-    const onDraftChanged = (event: Event) => {
-      const detail = (event as CustomEvent<{ conversationId?: string; text?: string }>).detail;
-      if (!detail?.conversationId) return;
-      const trimmed = (detail.text ?? "").trim();
-      setDraftSnippets((prev) => {
-        if (!trimmed) { if (!(detail.conversationId! in prev)) return prev; const n = { ...prev }; delete n[detail.conversationId!]; return n; }
-        return prev[detail.conversationId!] === trimmed ? prev : { ...prev, [detail.conversationId!]: trimmed };
-      });
-    };
-    window.addEventListener(CHAT_DRAFT_CHANGED_EVENT, onDraftChanged);
-    return () => window.removeEventListener(CHAT_DRAFT_CHANGED_EVENT, onDraftChanged);
-  }, [user]);
-
-  const hasAnyTyping = Object.keys(typingByConv).length > 0;
-  useEffect(() => {
-    if (!hasAnyTyping) return;
-    const timer = window.setInterval(() => {
-      const now = Date.now();
-      setTypingByConv((prev) => {
-        let changed = false; const next: typeof prev = {};
-        for (const [id, list] of Object.entries(prev)) {
-          const valid = list.filter((e) => e.expiresAt > now);
-          if (valid.length !== list.length) changed = true;
-          if (valid.length > 0) next[id] = valid;
-        }
-        return changed ? next : prev;
-      });
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [hasAnyTyping]);
-
-  useEffect(() => {
     if (!token || !user || isExternalUser || effectiveNav !== "contacts") return;
     const trimmed = contactsSearch.trim();
     const timer = window.setTimeout(() => void loadDirectoryUsers(token, { q: trimmed || undefined, tag: contactsTagFilter ?? undefined }), trimmed ? 200 : 0);
@@ -241,18 +203,45 @@ export function useMessengerDomain(opts: {
     if (skipAutoReadConvIdRef.current && skipAutoReadConvIdRef.current !== selectedConversationId) skipAutoReadConvIdRef.current = null;
   }, [selectedConversationId]);
 
-  const retainedRoomKey = useMemo(() => {
-    const ids = messengerConversations.slice(0, 50).map((c) => c.id);
-    if (selectedConversationId && !ids.includes(selectedConversationId)) ids.push(selectedConversationId);
-    return ids.sort().join(",");
-  }, [messengerConversations, selectedConversationId]);
+  const retainedConvRoomsRef = useRef<Map<string, () => void>>(new Map());
+  const convRoomsSocketRef = useRef<{ socket: ReturnType<typeof acquireSharedSocket>["socket"]; release: () => void } | null>(null);
 
   useEffect(() => {
-    if (!token || !user || !retainedRoomKey) return;
-    const { socket, release } = acquireSharedSocket(token);
-    const releases = retainedRoomKey.split(",").filter(Boolean).map((id) => retainSharedRoom(socket, "conversation:join", "conversation:leave", id));
-    return () => { releases.forEach((r) => r()); release(); };
-  }, [token, user, retainedRoomKey]);
+    if (!token || !user) {
+      for (const rel of retainedConvRoomsRef.current.values()) rel();
+      retainedConvRoomsRef.current.clear();
+      convRoomsSocketRef.current?.release();
+      convRoomsSocketRef.current = null;
+      return;
+    }
+    const handle = acquireSharedSocket(token);
+    convRoomsSocketRef.current = handle;
+    return () => {
+      for (const rel of retainedConvRoomsRef.current.values()) rel();
+      retainedConvRoomsRef.current.clear();
+      handle.release();
+      if (convRoomsSocketRef.current === handle) convRoomsSocketRef.current = null;
+    };
+  }, [token, user]);
+
+  useEffect(() => {
+    const handle = convRoomsSocketRef.current;
+    if (!token || !user || !handle) return;
+    const targetIds = new Set(messengerConversations.slice(0, 50).map((c) => c.id));
+    if (selectedConversationId) targetIds.add(selectedConversationId);
+    const activeMap = retainedConvRoomsRef.current;
+    for (const [id, rel] of activeMap) {
+      if (!targetIds.has(id)) {
+        rel();
+        activeMap.delete(id);
+      }
+    }
+    for (const id of targetIds) {
+      if (!activeMap.has(id)) {
+        activeMap.set(id, retainSharedRoom(handle.socket, "conversation:join", "conversation:leave", id));
+      }
+    }
+  }, [token, user, messengerConversations, selectedConversationId]);
 
   useEffect(() => {
     if (!token || !user || !selectedConversationId) { setSelectedMembers([]); return; }
@@ -569,8 +558,8 @@ export function useMessengerDomain(opts: {
     setContactsSearch(""); setContactsTagFilter(null); setContactsLoading(false); setContactBusyUserId(null);
     setFolderModalOpen(false); setEditingFolder(null); setAssignFoldersConv(null);
     setNewDmOpen(false); setExternalInviteOpen(false); setNewGroupOrChannelMode(null); setDiscoverOpen(false);
-    setMembersModalOpen(false); setPendingJumpTarget(null); setUserPresences({}); setTypingByConv({});
-    setDraftSnippets({}); setArchiveExpanded(false); notificationsRef.current = []; setNotifications([]);
+    setMembersModalOpen(false); setPendingJumpTarget(null); clearWorkspaceLiveStore();
+    setArchiveExpanded(false); notificationsRef.current = []; setNotifications([]);
     setUnreadNotificationsCount(0); setNotificationsLoading(false);
     countedNotifyMsgIdsRef.current.clear(); pendingNotifyByConvRef.current.clear(); skipAutoReadConvIdRef.current = null;
   }, []);
@@ -587,7 +576,7 @@ export function useMessengerDomain(opts: {
     messageToasts, setMessageToasts, newDmOpen, setNewDmOpen, externalInviteOpen, setExternalInviteOpen,
     newGroupOrChannelMode, setNewGroupOrChannelMode, discoverOpen, setDiscoverOpen, membersModalOpen, setMembersModalOpen,
     conversationInfoOpen, setConversationInfoOpen, pendingJumpTarget, setPendingJumpTarget, modalBusy, joiningChannelId,
-    userPresences, setUserPresences, typingByConv, setTypingByConv, draftSnippets, archiveExpanded, setArchiveExpanded,
+    archiveExpanded, setArchiveExpanded,
     prefBusyId, countedNotifyMsgIdsRef, pendingNotifyByConvRef,
     messengerConversations, activeFolder, folderCounts, folderUnreadCounts, totalUnreadMessages,
     filteredMessengerConversations, activeInView, archivedInView, pinnedInView, unpinnedInView,

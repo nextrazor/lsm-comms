@@ -1,7 +1,8 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { Linking, Pressable, Text, View } from "react-native";
+import { usePresence } from "../realtimeStores";
 import { useAppTheme } from "../theme";
-import type { PublicUser, UserPresenceDTO } from "../types";
+import type { PublicUser } from "../types";
 import { Btn, ModalSheet, createThemedStyles, type IoniconName } from "../ui";
 import { MobileUserAvatar } from "./MobileUserAvatar";
 
@@ -11,13 +12,13 @@ const ROLE_LABELS: Record<PublicUser["role"], string> = {
 
 export interface MobileUserProfileModalProps {
   visible: boolean; serverUrl: string; user: PublicUser | null; currentUserId: string;
-  presence?: UserPresenceDTO | null; onClose: () => void;
-  onStartDm?: (userId: string) => void; onStartCall?: (userId: string) => void;
+  onClose: () => void; onStartDm?: (userId: string) => void; onStartCall?: (userId: string) => void;
 }
 
-export function MobileUserProfileModal({ visible, serverUrl, user, currentUserId, presence, onClose, onStartDm, onStartCall }: MobileUserProfileModalProps) {
+export function MobileUserProfileModal({ visible, serverUrl, user, currentUserId, onClose, onStartDm, onStartCall }: MobileUserProfileModalProps) {
   const { colors } = useAppTheme();
   const s = useStyles();
+  const presence = usePresence(visible && user ? user.id : null);
   if (!visible || !user) return null;
 
   const isSelf = user.id === currentUserId;

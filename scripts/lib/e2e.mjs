@@ -181,7 +181,12 @@ export async function createUserSession(browser, opts = {}) {
   };
 }
 
-export async function registerApiUser({ displayName, email, password = "Password123!" }) {
+function defaultE2eEmail(displayName) {
+  const slug = String(displayName || "user").toLowerCase().replace(/[^a-z0-9]+/g, "").slice(0, 12) || "user";
+  return `e2e-${slug}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}@lsm.local`;
+}
+
+export async function registerApiUser({ displayName, email = defaultE2eEmail(displayName), password = "Password123!" }) {
   const res = await apiJson("/api/v1/auth/register", {
     method: "POST",
     body: { displayName, email, password },
@@ -190,7 +195,7 @@ export async function registerApiUser({ displayName, email, password = "Password
   return { token: res.data.token, user: res.data.user, email, password };
 }
 
-export async function registerUserViaUi(page, { displayName, email, password = "Password123!", waitSelector = '[data-testid="nav-tab-chats"]' }) {
+export async function registerUserViaUi(page, { displayName, email = defaultE2eEmail(displayName), password = "Password123!", waitSelector = '[data-testid="nav-tab-chats"]' }) {
   await page.goto(WEB_URL, { waitUntil: "networkidle" });
   await page.getByRole("button", { name: "Регистрация" }).click();
   await page.getByPlaceholder("Иван Петров").fill(displayName);

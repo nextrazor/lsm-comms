@@ -29,9 +29,23 @@ function formatDuration(totalSec: number): string {
 function CompactDuration({ startedAt }: { startedAt: number }) {
   const [elapsed, setElapsed] = useState(() => Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
   useEffect(() => {
-    setElapsed(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
-    const id = window.setInterval(() => setElapsed(Math.max(0, Math.floor((Date.now() - startedAt) / 1000))), 1000);
-    return () => window.clearInterval(id);
+    const sync = () => setElapsed(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
+    sync();
+    let id: number | null = null;
+    const syncTimer = () => {
+      if (document.hidden) {
+        if (id !== null) { window.clearInterval(id); id = null; }
+      } else {
+        sync();
+        if (id === null) id = window.setInterval(sync, 1000);
+      }
+    };
+    syncTimer();
+    document.addEventListener("visibilitychange", syncTimer);
+    return () => {
+      document.removeEventListener("visibilitychange", syncTimer);
+      if (id !== null) window.clearInterval(id);
+    };
   }, [startedAt]);
   return <span className="tabular-nums">{formatDuration(elapsed)}</span>;
 }

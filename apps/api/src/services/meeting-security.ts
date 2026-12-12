@@ -1,5 +1,5 @@
 import { and, eq, inArray } from "drizzle-orm";
-import type { SpeakerPrivilegeTier } from "@lsm/shared";
+import type { SpeakerPrivilegeTier, UserRole } from "@lsm/shared";
 import { db } from "../db/index.js";
 import { conversationMembers, meetingParticipants, users } from "../db/schema.js";
 import { isValidUuid } from "../lib/http.js";
@@ -43,7 +43,7 @@ export async function resolveSpeakerTierForMeeting(
 }
 
 export interface VerifiedMeetingActor {
-  tier: SpeakerPrivilegeTier; userId: string | null; identity: string | null; displayName: string;
+  tier: SpeakerPrivilegeTier; userId: string | null; identity: string | null; displayName: string; userRole?: UserRole | null;
 }
 
 /** Verifies the requester's privilege tier directly against PostgreSQL; fails closed to "external". */
@@ -53,24 +53,24 @@ export async function verifyRequesterTierFromDb(
 ): Promise<VerifiedMeetingActor> {
   const fallbackName = input.requesterName?.trim() || "Участник";
   if (input.requesterIdentity?.startsWith("guest:")) {
-    return { tier: "external", userId: null, identity: input.requesterIdentity, displayName: fallbackName };
+    return { tier: "external", userId: null, identity: input.requesterIdentity, displayName: fallbackName, userRole: null };
   }
   const candidateUserId = (input.requesterUserId && isValidUuid(input.requesterUserId) ? input.requesterUserId : null) ?? extractUserIdFromIdentity(input.requesterIdentity);
-  if (!candidateUserId) return { tier: "external", userId: null, identity: input.requesterIdentity ?? null, displayName: fallbackName };
+  if (!candidateUserId) return { tier: "external", userId: null, identity: input.requesterIdentity ?? null, displayName: fallbackName, userRole: null };
 
   const [userRow] = await db.select({ id: users.id, role: users.role, displayName: users.displayName, isBlocked: users.isBlocked })
     .from(users).where(eq(users.id, candidateUserId)).limit(1);
   if (!userRow || userRow.isBlocked || userRow.role === "guest") {
-    return { tier: "external", userId: null, identity: input.requesterIdentity ?? null, displayName: userRow?.displayName ?? fallbackName };
+    return { tier: "external", userId: null, identity: input.requesterIdentity ?? null, displayName: userRow?.displayName ?? fallbackName, userRole: userRow?.role ?? null };
   }
 
   const identity = input.requesterIdentity || `user:${userRow.id}`;
   const displayName = userRow.displayName || fallbackName;
-  if (userRow.role === "admin" || meeting.createdById === userRow.id) return { tier: "organizer", userId: userRow.id, identity, displayName };
-  if (!meeting.id || !isValidUuid(meeting.id)) return { tier: "internal", userId: userRow.id, identity, displayName };
+  if (userRow.role === "admin" || meeting.createdById === userRow.id) return { tier: "organizer", userId: userRow.id, identity, displayName, userRole: userRow.role };
+  if (!meeting.id || !isValidUuid(meeting.id)) return { tier: "internal", userId: userRow.id, identity, displayName, userRole: userRow.role };
 
   const { partRole } = await fetchParticipantAndMemberRoles(meeting.id, userRow.id);
-  return { tier: partRole === "organizer" ? "organizer" : "internal", userId: userRow.id, identity, displayName };
+  return { tier: partRole === "organizer" ? "organizer" : "internal", userId: userRow.id, identity, displayName, userRole: userRow.role };
 }
 
 export interface CallModerationRights {
@@ -132,14 +132,18 @@ export async function getOrganizerIdentitiesForMeeting(
   meeting: { id: string; createdById: string | null; conversationId?: string; kind?: "meeting" | "direct_call" },
   participantIdentities: string[],
 ): Promise<string[]> {
+  const candidateUserIds = Array.from(
+    new Set(participantIdentities.map(extractUserIdFromIdentity).filter((id): id is string => Boolean(id))),
+  );
+  if (candidateUserIds.length === 0) return [];
   const protectedIds = new Set<string>(meeting.createdById ? [`user:${meeting.createdById}`] : []);
   const [orgRows, adminRows, convOrgRows] = await Promise.all([
     db.select({ userId: meetingParticipants.userId }).from(meetingParticipants)
-      .where(and(eq(meetingParticipants.callSessionId, meeting.id), eq(meetingParticipants.role, "organizer"))),
-    db.select({ id: users.id }).from(users).where(eq(users.role, "admin")),
+      .where(and(eq(meetingParticipants.callSessionId, meeting.id), eq(meetingParticipants.role, "organizer"), inArray(meetingParticipants.userId, candidateUserIds))),
+    db.select({ id: users.id }).from(users).where(and(eq(users.role, "admin"), inArray(users.id, candidateUserIds))),
     meeting.kind === "direct_call" && meeting.conversationId
       ? db.select({ userId: conversationMembers.userId }).from(conversationMembers)
-          .where(and(eq(conversationMembers.conversationId, meeting.conversationId), inArray(conversationMembers.role, ["owner", "admin"])))
+          .where(and(eq(conversationMembers.conversationId, meeting.conversationId), inArray(conversationMembers.role, ["owner", "admin"]), inArray(conversationMembers.userId, candidateUserIds)))
       : Promise.resolve([]),
   ]);
   for (const r of orgRows) protectedIds.add(`user:${r.userId}`);

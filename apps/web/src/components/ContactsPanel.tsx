@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import type { PublicUser, UserPresenceDTO } from "@lsm/shared/client";
 import { Check, Copy, Eye, EyeOff, KeyRound, Mail, MessageSquare, Phone, Plus, RefreshCw, Search, ShieldCheck, Tag, Users, X } from "lucide-react";
 import { getAvatarGradient, getInitials, getTagBadgeClass } from "../lib/uiHelpers";
+import { useAllPresences } from "../lib/workspaceLiveStore";
 import { EmptyState } from "./EmptyState";
 import { ContactsListSkeleton } from "./Skeletons";
 import { StatusEmojiBadge, UserAvatar } from "./UserAvatar";
@@ -33,9 +34,11 @@ function CardActionBtn({ testId, disabled, onClick, title, ariaLabel, hoverTone 
 }
 
 export function ContactsPanel({
-  users, currentUser, presences, searchQuery, onSearchChange, selectedTag, onSelectTag, loading = false, busyUserId = null,
+  users, currentUser, presences: presencesProp, searchQuery, onSearchChange, selectedTag, onSelectTag, loading = false, busyUserId = null,
   onStartDm, onStartCall, onSendEmail, onOpenUserProfile, onEditOwnProfile, onUpdateUserTags, onResetUserPassword,
 }: ContactsPanelProps) {
+  const livePresences = useAllPresences();
+  const presences = presencesProp ?? livePresences;
   const [editingUser, setEditingUser] = useState<PublicUser | null>(null), [draftTags, setDraftTags] = useState<string[]>([]), [tagInput, setTagInput] = useState(""), [savingTags, setSavingTags] = useState(false), [saveError, setSaveError] = useState<string | null>(null);
   const [resetTargetUser, setResetTargetUser] = useState<PublicUser | null>(null), [newPassword, setNewPassword] = useState(""), [confirmNewPassword, setConfirmNewPassword] = useState(""), [showResetPassword, setShowResetPassword] = useState(false);
   const [resettingPassword, setResettingPassword] = useState(false), [resetError, setResetError] = useState<string | null>(null), [resetSuccessPassword, setResetSuccessPassword] = useState<string | null>(null), [copiedResetPassword, setCopiedResetPassword] = useState(false);

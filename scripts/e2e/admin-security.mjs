@@ -1,14 +1,28 @@
-import { createRequire } from "node:module";
+import { createHash, createHmac } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
-  AGENT_URL, API_URL, ROOT, ReportWriter, WEB_URL, apiRaw, assert, launchBrowser,
+  AGENT_URL, API_URL, ReportWriter, WEB_URL, apiRaw, assert, launchBrowser,
   loginWithToken, makeTestPng, promoteAdmin, psql, readDotEnv, registerApiUser,
   signLivekitWebhook, waitFor,
 } from "../lib/e2e.mjs";
 
-const requireFromApi = createRequire(path.join(ROOT, "apps/api/package.json"));
+async function s3PutObject({ endpoint, region = "us-east-1", bucket, key, accessKey, secretKey, body, contentType }) {
+  const base = new URL(endpoint), url = new URL(`${base.pathname.replace(/\/+$/, "")}/${bucket}/${key}`, base.origin);
+  const amzDate = new Date().toISOString().replace(/[:-]|\.\d{3}/g, ""), date = amzDate.slice(0, 8);
+  const sha = (d) => createHash("sha256").update(d).digest("hex"), hmac = (k, d) => createHmac("sha256", k).update(d, "utf8").digest();
+  const payloadHash = sha(body), scope = `${date}/${region}/s3/aws4_request`;
+  const canonical = `PUT\n${url.pathname}\n\ncontent-type:${contentType}\nhost:${url.host}\nx-amz-content-sha256:${payloadHash}\nx-amz-date:${amzDate}\n\ncontent-type;host;x-amz-content-sha256;x-amz-date\n${payloadHash}`;
+  const kSig = hmac(hmac(hmac(hmac(`AWS4${secretKey}`, date), region), "s3"), "aws4_request");
+  const sig = createHmac("sha256", kSig).update(`AWS4-HMAC-SHA256\n${amzDate}\n${scope}\n${sha(canonical)}`, "utf8").digest("hex");
+  const res = await fetch(url, {
+    method: "PUT",
+    headers: { "content-type": contentType, "x-amz-content-sha256": payloadHash, "x-amz-date": amzDate, authorization: `AWS4-HMAC-SHA256 Credential=${accessKey}/${scope}, SignedHeaders=content-type;host;x-amz-content-sha256;x-amz-date, Signature=${sig}` },
+    body,
+  });
+  assert(res.ok, `S3 PUT failed: ${res.status}`);
+}
 
 async function runApiAudit() {
   const report = new ReportWriter("api-security-audit", { passed: [], failed: [] });
@@ -30,7 +44,7 @@ async function runApiAudit() {
 
     await check("guest_cross_meeting_isolation", async () => {
       assert((await apiRaw(`/api/v1/conversations/${meetB.conversationId}/messages`, { token: guestAToken })).status === 403, "Guest read B expected 403");
-      assert((await apiRaw(`/api/v1/conversations/${meetB.conversationId}/messages`, { method: "POST", token: guestAToken, body: { body: "hack" } })).status === 403, "Guest post B expected 403");
+      assert((await apiRaw(`/api/v1/conversations/${meetB.conversationId}/messages`, { method: "POST", token: guestAToken, body: { content: "hack" } })).status === 403, "Guest post B expected 403");
       assert((await apiRaw(`/api/v1/attachments/${attBId}`, { token: guestAToken })).status === 403, "Guest att B expected 403");
     });
 
@@ -51,7 +65,7 @@ async function runApiAudit() {
     });
 
     await check("guest_reaction_blocked_and_host_mute_all", async () => {
-      const hm = (await apiRaw(`/api/v1/conversations/${meetA.conversationId}/messages`, { method: "POST", token: host.token, body: { body: "Host msg" } })).data.message;
+      const hm = (await apiRaw(`/api/v1/conversations/${meetA.conversationId}/messages`, { method: "POST", token: host.token, body: { content: "Host msg" } })).data.message;
       assert((await apiRaw(`/api/v1/conversations/${meetA.conversationId}/messages/${hm.id}/reactions`, { method: "POST", token: guestAToken, body: { emoji: "👍" } })).status === 403, "Guest react expected 403");
       assert((await apiRaw(`/api/v1/meetings/${meetA.id}/moderate`, { method: "POST", token: host.token, body: { action: "mute_all" } })).status === 200, "Host mute_all failed");
     });
@@ -106,7 +120,7 @@ async function runAdminWebhooks() {
   assert((await apiRaw("/api/v1/admin/overview", { token: empAdminTok })).status === 200, "Promoted overview expected 200");
   await apiRaw(`/api/v1/admin/users/${emp.user.id}`, { method: "PATCH", token: adminToken, body: { role: "employee" } });
 
-  await apiRaw(`/api/v1/admin/users/${emp.user.id}`, { method: "PATCH", token: adminToken, body: { isBlocked: true, blockReason: "Нарушение E2E" } });
+  await apiRaw(`/api/v1/admin/users/${emp.user.id}`, { method: "PATCH", token: adminToken, body: { isBlocked: true, blockedReason: "Нарушение E2E" } });
   assert((await apiRaw("/api/v1/auth/me", { token: emp.token })).status === 401, "Blocked JWT expected 401");
   const blkLogin = await apiRaw("/api/v1/auth/login", { method: "POST", body: { email: emp.email, password: emp.password } });
   assert(blkLogin.status === 403 && blkLogin.text.includes("Нарушение E2E"), "Blocked login expected 403 + reason");
@@ -122,25 +136,24 @@ async function runAdminWebhooks() {
     assert((await fetch(`${API_URL}/api/v1/conversations/${meet.conversationId}/attachments`, { method: "POST", headers: { Authorization: `Bearer ${adminToken}` }, body: bigForm })).status === 413, "Quota >1MB expected 413");
     assert((await apiRaw(`/api/v1/meetings/${meet.id}/recording/start`, { method: "POST", token: adminToken, body: { mode: "audio_video" } })).status === 403, "Disabled recording expected 403");
 
+    const agentsRes = await apiRaw("/api/v1/agents", { token: adminToken });
+    const mockAgent = agentsRes.data?.agents?.find((a) => a.slug === "mock-assistant") || agentsRes.data?.agents?.[0];
+    assert(mockAgent?.id, "Mock AI agent not registered");
+    assert((await apiRaw(`/api/v1/meetings/${meet.id}/agents/${mockAgent.id}/invite`, { method: "POST", token: adminToken, body: { mode: "passive_notetaker" } })).ok, "Invite mock-assistant failed");
     await fetch(`${AGENT_URL}/debug/fail-next`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ count: 1, status: 503 }) });
-    const dmId = (await apiRaw("/api/v1/conversations/dm", { method: "POST", token: adminToken, body: { targetUserId: emp.user.id } })).data.conversation.id;
-    const callRes = await apiRaw(`/api/v1/conversations/${dmId}/call`, { method: "POST", token: adminToken, body: { withVideo: false } });
-    await apiRaw(`/api/v1/calls/${callRes.data.call.callId}/end`, { method: "POST", token: adminToken });
-    await waitFor(async () => (await (await fetch(`${AGENT_URL}/debug/events`)).json()).events.some((e) => (e.event || e.type) === "call.ended"), 15000);
+    await apiRaw(`/api/v1/meetings/${meet.id}/end`, { method: "POST", token: adminToken });
+    await waitFor(async () => (await (await fetch(`${AGENT_URL}/debug/events`)).json()).events.some((e) => (e.event || e.type) === "call.ended" && e.payload?.meetingId === meet.id), 15000);
 
-    const { S3Client, PutObjectCommand } = requireFromApi("@aws-sdk/client-s3");
-    const s3 = new S3Client({ endpoint: s3Endpoint, region: "us-east-1", forcePathStyle: true, credentials: { accessKeyId: s3AccessKey, secretAccessKey: s3SecretKey } });
     const recBytes = Buffer.from("LSM-E2E-RECORDING-PAYLOAD"), objKey = `recordings/${meet.id}/e2e-${Date.now()}.mp4`, egId = `eg-admin-${Date.now()}`;
-    await s3.send(new PutObjectCommand({ Bucket: s3Bucket, Key: objKey, Body: recBytes, ContentType: "video/mp4" }));
-    const recId = psql(`INSERT INTO recordings (id, call_session_id, room_name, egress_id, kind, status, object_key, created_at) VALUES (gen_random_uuid(), '${meet.id}', '${meet.livekitRoomName}', '${egId}', 'av_recording', 'recording', '${objKey}', now()) RETURNING id;`);
+    await s3PutObject({ endpoint: s3Endpoint, bucket: s3Bucket, key: objKey, accessKey: s3AccessKey, secretKey: s3SecretKey, body: recBytes, contentType: "video/mp4" });
+    const recId = psql(`INSERT INTO recordings (call_session_id, egress_id, mode, status, s3_key, started_by_id) VALUES ('${meet.id}', '${egId}', 'audio_only', 'active', '${objKey}', '${aReg.user.id}') RETURNING id;`);
 
-    const whBody = JSON.stringify({ event: "egress_ended", egressInfo: { egressId: egId, roomName: meet.livekitRoomName, status: "EGRESS_COMPLETE", fileResults: [{ filename: objKey, location: `${s3Endpoint}/${s3Bucket}/${objKey}` }] } });
-    assert((await fetch(`${API_URL}/api/v1/webhooks/livekit`, { method: "POST", headers: { "content-type": "application/json", authorization: signLivekitWebhook(whBody) }, body: whBody })).ok, "egress_ended webhook failed");
-    await waitFor(async () => (await (await fetch(`${AGENT_URL}/debug/events`)).json()).events.some((e) => (e.event || e.type) === "recording.ready"), 10000);
-
-    const recItem = (await apiRaw(`/api/v1/meetings/${meet.id}/recordings`, { token: adminToken })).data.recordings.find((r) => r.id === recId || r.streamUrl);
-    assert(recItem?.streamUrl && Buffer.from(await (await fetch(`${API_URL}${recItem.streamUrl}`)).arrayBuffer()).equals(recBytes), "Signed recording bytes mismatch");
-    assert((await fetch(`${API_URL}${recItem.streamUrl.replace(/sig=[^&]+/, "sig=tampered000")}`)).status === 401, "Tampered URL expected 401");
+    const whBody = JSON.stringify({ event: "egress_ended", egressInfo: { egressId: egId, status: 3 } });
+    assert((await fetch(`${API_URL}/api/v1/webhooks/livekit`, { method: "POST", headers: { "content-type": "application/webhook+json", authorization: signLivekitWebhook(whBody) }, body: whBody })).ok, "egress_ended webhook failed");
+    const recReadyEv = await waitFor(async () => (await (await fetch(`${AGENT_URL}/debug/events`)).json()).events.find((e) => (e.event || e.type) === "recording.ready" && e.payload?.recordingId === recId), 10000);
+    assert(recReadyEv?.payload?.downloadUrl, "recording.ready event/downloadUrl missing");
+    assert(Buffer.from(await (await fetch(recReadyEv.payload.downloadUrl)).arrayBuffer()).equals(recBytes), "Signed recording bytes mismatch");
+    assert((await fetch(`${API_URL}/api/v1/connector/recordings/${recId}/download?token=invalid.jwt.token`)).status === 401, "Tampered URL expected 401");
 
     const browser = await launchBrowser(), [adminCtx, empCtx] = await Promise.all([1, 2].map(() => browser.newContext({ viewport: { width: 1280, height: 860 } })));
     try {

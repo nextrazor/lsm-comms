@@ -74,6 +74,7 @@ export function connectMobileSocket(
   socket.on("connect_error", (err) => {
     if (isSocketAuthError(err)) {
       socket.io.opts.reconnection = false;
+      socket.removeAllListeners();
       socket.disconnect();
       if (!authErrorNotified) {
         authErrorNotified = true;

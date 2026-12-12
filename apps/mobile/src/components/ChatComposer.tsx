@@ -1,6 +1,7 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import type { TextFormatAction } from "@lsm/shared/client";
-import type { RefObject } from "react";
+import { useAudioRecorderState, type AudioRecorder } from "expo-audio";
+import { memo, useEffect, useState, type RefObject } from "react";
 import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { computeMobileQueueProgress, mobileChatUploadQueue, type MobileQueuedUploadMessage } from "../chatUploadQueue";
 import { formatDurationClock, formatMobilePreview } from "../chatUtils";
@@ -29,8 +30,9 @@ export interface ChatComposerProps {
   replyTo: ChatMessageDTO | null;
   isThread: boolean;
   recordingVoice: boolean;
-  recordingElapsedSec: number;
-  liveMeterBars: number[];
+  recorder: AudioRecorder;
+  voiceStartMsRef: { current: number };
+  voiceSamplesRef: { current: number[] };
   sending: boolean;
   text: string;
   hasTextSelection: boolean;
@@ -51,7 +53,42 @@ export interface ChatComposerProps {
   onStartVoice: () => void;
 }
 
-export function ChatComposer(p: ChatComposerProps) {
+function VoiceRecordingBar({
+  recorder, voiceStartMsRef, voiceSamplesRef, sending, onCancelVoice, onSendVoice,
+}: {
+  recorder: AudioRecorder; voiceStartMsRef: { current: number }; voiceSamplesRef: { current: number[] };
+  sending: boolean; onCancelVoice: () => void; onSendVoice: () => void;
+}) {
+  const { colors } = useAppTheme();
+  const s = useStyles();
+  const recorderState = useAudioRecorderState(recorder, 120);
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const [meterBars, setMeterBars] = useState<number[]>([]);
+
+  useEffect(() => {
+    setElapsedSec(Math.floor(Math.max(recorderState.durationMillis || 0, Date.now() - voiceStartMsRef.current) / 1000));
+    const db = typeof recorderState.metering === "number" ? recorderState.metering : -42;
+    const norm = Math.max(10, Math.min(100, Math.round(((db + 55) / 55) * 100)));
+    voiceSamplesRef.current.push(norm);
+    setMeterBars((p) => [...p.slice(-21), norm]);
+  }, [recorderState.durationMillis, recorderState.metering, voiceStartMsRef, voiceSamplesRef]);
+
+  return (
+    <View style={s.recRow}>
+      <Pressable hitSlop={8} onPress={onCancelVoice} style={s.recCancel}><Ionicons name="trash-outline" size={20} color={colors.danger} /></Pressable>
+      <View style={s.recBox}>
+        <View style={s.recDot} />
+        <Text style={s.recTimer}>{formatDurationClock(elapsedSec)}</Text>
+        <View style={s.waveRow}>
+          {meterBars.map((bar, i) => <View key={i} style={[s.waveBar, { height: Math.max(4, (bar / 100) * 20) }]} />)}
+        </View>
+      </View>
+      <Pressable hitSlop={8} disabled={sending} onPress={onSendVoice} style={s.sendBtn}><Ionicons name="send" size={18} color="#fff" /></Pressable>
+    </View>
+  );
+}
+
+export const ChatComposer = memo(function ChatComposer(p: ChatComposerProps) {
   const { colors } = useAppTheme();
   const s = useStyles();
   const qPct = computeMobileQueueProgress(p.allUploadJobs);
@@ -97,17 +134,10 @@ export function ChatComposer(p: ChatComposerProps) {
           ) : null}
 
           {p.recordingVoice ? (
-            <View style={s.recRow}>
-              <Pressable hitSlop={8} onPress={p.onCancelVoice} style={s.recCancel}><Ionicons name="trash-outline" size={20} color={colors.danger} /></Pressable>
-              <View style={s.recBox}>
-                <View style={s.recDot} />
-                <Text style={s.recTimer}>{formatDurationClock(p.recordingElapsedSec)}</Text>
-                <View style={s.waveRow}>
-                  {p.liveMeterBars.map((bar, i) => <View key={i} style={[s.waveBar, { height: Math.max(4, (bar / 100) * 20) }]} />)}
-                </View>
-              </View>
-              <Pressable hitSlop={8} disabled={p.sending} onPress={p.onSendVoice} style={s.sendBtn}><Ionicons name="send" size={18} color="#fff" /></Pressable>
-            </View>
+            <VoiceRecordingBar
+              recorder={p.recorder} voiceStartMsRef={p.voiceStartMsRef} voiceSamplesRef={p.voiceSamplesRef}
+              sending={p.sending} onCancelVoice={p.onCancelVoice} onSendVoice={p.onSendVoice}
+            />
           ) : (
             <>
               {p.hasTextSelection ? (
@@ -169,7 +199,7 @@ export function ChatComposer(p: ChatComposerProps) {
       )}
     </>
   );
-}
+});
 
 const useStyles = createThemedStyles((colors) => ({
   uploadBar: { paddingHorizontal: 12, paddingVertical: 8, backgroundColor: colors.surface, borderTopWidth: 1, borderTopColor: colors.surfaceBorder, gap: 6 },

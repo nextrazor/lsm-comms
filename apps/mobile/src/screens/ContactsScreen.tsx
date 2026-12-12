@@ -1,28 +1,70 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
-import { useMemo, useState } from "react";
+import { memo, useCallback, useMemo, useState } from "react";
 import { FlatList, Pressable, Text, View } from "react-native";
 import { formatLastSeenLabel } from "../chatUtils";
 import { MobileUserAvatar } from "../components/MobileUserAvatar";
 import { MobileUserProfileModal } from "../components/MobileUserProfileModal";
+import { usePresence } from "../realtimeStores";
 import { useAppTheme } from "../theme";
-import type { PublicUser, UserPresenceDTO } from "../types";
-import { ChipGroup, EmptyState, SearchBar, createThemedStyles } from "../ui";
+import type { PublicUser } from "../types";
+import { ChipGroup, EmptyState, PERF_FLATLIST_PROPS, SearchBar, createThemedStyles } from "../ui";
 
 interface ContactsScreenProps {
   serverUrl: string;
   users: PublicUser[];
   currentUserId: string;
-  presenceMap?: Record<string, UserPresenceDTO>;
   refreshing: boolean;
   onRefresh: () => void;
   onStartDm: (userId: string) => void;
   onStartCall: (userId: string, withVideo: boolean) => void;
 }
 
-export function ContactsScreen({
-  serverUrl, users, currentUserId, presenceMap = {}, refreshing, onRefresh, onStartDm, onStartCall,
-}: ContactsScreenProps) {
+const CONTACT_ROW_HEIGHT = 82;
+
+const ContactRow = memo(function ContactRow({
+  item, serverUrl, onProfile, onStartDm, onStartCall,
+}: { item: PublicUser; serverUrl: string; onProfile: (u: PublicUser) => void; onStartDm: (uid: string) => void; onStartCall: (uid: string, v: boolean) => void }) {
   const { colors } = useAppTheme();
+  const s = useStyles();
+  const pr = usePresence(item.id);
+  const isOnline = pr?.status === "online";
+  const isInCall = pr?.status === "in_call";
+  const presenceText = formatLastSeenLabel(pr?.status, pr?.lastSeenAt);
+  return (
+    <Pressable style={s.row} onPress={() => onProfile(item)}>
+      <View style={s.avatarWrap}>
+        <MobileUserAvatar serverUrl={serverUrl} displayName={item.displayName} avatarUrl={item.avatarUrl} size={44} fontSize={15} />
+        {(isOnline || isInCall) ? <View style={[s.presenceDot, isInCall ? s.dotCall : s.dotOnline]} /> : null}
+      </View>
+      <View style={{ flex: 1, minWidth: 0 }}>
+        <Text style={s.name} numberOfLines={1}>{item.displayName}{item.statusEmoji ? ` ${item.statusEmoji}` : ""}</Text>
+        {(item.jobTitle || item.statusText) ? (
+          <Text style={[s.sub, { color: colors.text }]} numberOfLines={1}>{[item.jobTitle, item.statusText].filter(Boolean).join(" · ")}</Text>
+        ) : null}
+        <Text style={[s.sub, isOnline && { color: colors.success }, isInCall && { color: colors.primary }]} numberOfLines={1}>
+          {presenceText ? `${presenceText}${item.email ? ` · ${item.email}` : ""}` : item.email || "Сотрудник"}
+        </Text>
+        {item.tags.length > 0 ? (
+          <View style={s.userTags}>
+            {item.tags.map((t) => <View key={t} style={s.badge}><Text style={s.badgeText}>{t}</Text></View>)}
+          </View>
+        ) : null}
+      </View>
+      <View style={s.actions}>
+        <Pressable hitSlop={8} style={({ pressed }) => [s.iconBtn, pressed && { opacity: 0.72 }]} onPress={() => onStartDm(item.id)}>
+          <Ionicons name="chatbubble-outline" size={18} color={colors.text} />
+        </Pressable>
+        <Pressable hitSlop={8} style={({ pressed }) => [s.iconBtn, pressed && { opacity: 0.72 }]} onPress={() => onStartCall(item.id, true)}>
+          <Ionicons name="videocam-outline" size={18} color={colors.primary} />
+        </Pressable>
+      </View>
+    </Pressable>
+  );
+});
+
+export function ContactsScreen({
+  serverUrl, users, currentUserId, refreshing, onRefresh, onStartDm, onStartCall,
+}: ContactsScreenProps) {
   const s = useStyles();
   const [search, setSearch] = useState("");
   const [selectedTag, setSelectedTag] = useState<string>("__all__");
@@ -48,6 +90,18 @@ export function ContactsScreen({
     () => [{ id: "__all__", label: "Все" }, ...allTags.map((t) => ({ id: t, label: t }))],
     [allTags],
   );
+  const listEmpty = useMemo(() => (
+    <View style={s.emptyOuter}>
+      <EmptyState
+        icon="people-outline" title={hasFilter ? "Ничего не найдено" : "Нет других сотрудников"}
+        actionLabel={hasFilter ? "Сбросить поиск" : undefined}
+        onAction={hasFilter ? () => { setSearch(""); setSelectedTag("__all__"); } : undefined}
+      />
+    </View>
+  ), [hasFilter, s.emptyOuter]);
+  const renderContact = useCallback(({ item }: { item: PublicUser }) => (
+    <ContactRow item={item} serverUrl={serverUrl} onProfile={setProfileUser} onStartDm={onStartDm} onStartCall={onStartCall} />
+  ), [serverUrl, onStartDm, onStartCall]);
 
   return (
     <View style={s.container}>
@@ -62,60 +116,20 @@ export function ContactsScreen({
       </View>
 
       <FlatList
+        {...PERF_FLATLIST_PROPS}
         data={filtered} keyExtractor={(u) => u.id} refreshing={refreshing} onRefresh={onRefresh}
+        getItemLayout={(_d, index) => ({ length: CONTACT_ROW_HEIGHT, offset: CONTACT_ROW_HEIGHT * index, index })}
         contentContainerStyle={filtered.length === 0 ? { flexGrow: 1 } : s.listContent}
-        ListEmptyComponent={
-          <View style={s.emptyOuter}>
-            <EmptyState
-              icon="people-outline" title={hasFilter ? "Ничего не найдено" : "Нет других сотрудников"}
-              actionLabel={hasFilter ? "Сбросить поиск" : undefined}
-              onAction={hasFilter ? () => { setSearch(""); setSelectedTag("__all__"); } : undefined}
-            />
-          </View>
-        }
-        renderItem={({ item }) => {
-          const pr = presenceMap[item.id];
-          const isOnline = pr?.status === "online";
-          const isInCall = pr?.status === "in_call";
-          const presenceText = formatLastSeenLabel(pr?.status, pr?.lastSeenAt);
-          return (
-            <Pressable style={s.row} onPress={() => setProfileUser(item)}>
-              <View style={s.avatarWrap}>
-                <MobileUserAvatar serverUrl={serverUrl} displayName={item.displayName} avatarUrl={item.avatarUrl} size={44} fontSize={15} />
-                {(isOnline || isInCall) ? <View style={[s.presenceDot, isInCall ? s.dotCall : s.dotOnline]} /> : null}
-              </View>
-              <View style={{ flex: 1, minWidth: 0 }}>
-                <Text style={s.name} numberOfLines={1}>{item.displayName}{item.statusEmoji ? ` ${item.statusEmoji}` : ""}</Text>
-                {(item.jobTitle || item.statusText) ? (
-                  <Text style={[s.sub, { color: colors.text }]} numberOfLines={1}>{[item.jobTitle, item.statusText].filter(Boolean).join(" · ")}</Text>
-                ) : null}
-                <Text style={[s.sub, isOnline && { color: colors.success }, isInCall && { color: colors.primary }]} numberOfLines={1}>
-                  {presenceText ? `${presenceText}${item.email ? ` · ${item.email}` : ""}` : item.email || "Сотрудник"}
-                </Text>
-                {item.tags.length > 0 ? (
-                  <View style={s.userTags}>
-                    {item.tags.map((t) => <View key={t} style={s.badge}><Text style={s.badgeText}>{t}</Text></View>)}
-                  </View>
-                ) : null}
-              </View>
-              <View style={s.actions}>
-                <Pressable hitSlop={8} style={({ pressed }) => [s.iconBtn, pressed && { opacity: 0.72 }]} onPress={() => onStartDm(item.id)}>
-                  <Ionicons name="chatbubble-outline" size={18} color={colors.text} />
-                </Pressable>
-                <Pressable hitSlop={8} style={({ pressed }) => [s.iconBtn, pressed && { opacity: 0.72 }]} onPress={() => onStartCall(item.id, true)}>
-                  <Ionicons name="videocam-outline" size={18} color={colors.primary} />
-                </Pressable>
-              </View>
-            </Pressable>
-          );
-        }}
+        ListEmptyComponent={listEmpty}
+        renderItem={renderContact}
       />
 
-      <MobileUserProfileModal
-        visible={Boolean(profileUser)} serverUrl={serverUrl} user={profileUser} currentUserId={currentUserId}
-        presence={profileUser ? presenceMap[profileUser.id] : null} onClose={() => setProfileUser(null)}
-        onStartDm={onStartDm} onStartCall={(uid) => onStartCall(uid, true)}
-      />
+      {Boolean(profileUser) && (
+        <MobileUserProfileModal
+          visible serverUrl={serverUrl} user={profileUser} currentUserId={currentUserId}
+          onClose={() => setProfileUser(null)} onStartDm={onStartDm} onStartCall={(uid) => onStartCall(uid, true)}
+        />
+      )}
     </View>
   );
 }

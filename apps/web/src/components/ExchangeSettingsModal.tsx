@@ -39,6 +39,10 @@ export function ExchangeSettingsModal({ open, onClose, token, userEmail, account
     setTab(initialTab); setStatusMessage(null); setErrorMessage(null); setPassword("");
     setFeedLoading(true);
     api.getCalendarFeedToken(token).then((r) => setFeed(r.feed)).catch(() => {}).finally(() => setFeedLoading(false));
+  }, [open, initialTab, token]);
+
+  useEffect(() => {
+    if (!open) return;
     if (account) {
       setEwsUrl(account.ewsUrl); setEmail(account.email); setUsername(account.username); setUsernameTouched(true);
       setAuthType(account.authType); setAllowSelfSignedTls(account.allowSelfSignedTls); setPushMeetingsEnabled(account.pushMeetingsEnabled);
@@ -47,7 +51,7 @@ export function ExchangeSettingsModal({ open, onClose, token, userEmail, account
       setEwsUrl(""); setEmail(userEmail ?? ""); setUsername(userEmail ?? ""); setUsernameTouched(false);
       setAuthType("auto"); setAllowSelfSignedTls(true); setPushMeetingsEnabled(true); setSyncCalendarEnabled(true); setSyncMailEnabled(true);
     }
-  }, [open, initialTab, token, account, userEmail]);
+  }, [open, account, userEmail]);
 
   const resolvedEwsPreview = (() => { try { return ewsUrl.trim() ? normalizeExchangeServerUrl(ewsUrl) : ""; } catch { return ""; } })();
   const buildPayload = (): ConnectExchangeInput => ({

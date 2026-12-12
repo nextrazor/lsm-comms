@@ -11,6 +11,14 @@ interface MobileImageLightboxProps {
   onClose: () => void;
 }
 
+function cleanupShareCacheFiles(): void {
+  try {
+    for (const entry of Paths.cache.list()) {
+      if (entry instanceof File && entry.name.startsWith("share-") && entry.exists) entry.delete();
+    }
+  } catch { /* ignore */ }
+}
+
 export function MobileImageLightbox({ visible, imageUrl, fileName, onClose }: MobileImageLightboxProps) {
   const insets = useSafeAreaInsets();
   const [zoomed, setZoomed] = useState(false);
@@ -20,8 +28,9 @@ export function MobileImageLightbox({ visible, imageUrl, fileName, onClose }: Mo
   const { width, height } = Dimensions.get("window");
 
   useEffect(() => {
-    if (!visible) { setZoomed(false); setStatusMsg(null); setSharing(false); }
+    if (!visible) { setZoomed(false); setStatusMsg(null); setSharing(false); cleanupShareCacheFiles(); }
   }, [visible, imageUrl]);
+  useEffect(() => () => cleanupShareCacheFiles(), []);
 
   const handleImagePress = () => {
     const now = Date.now();

@@ -1,5 +1,5 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { ActivityIndicator, Alert, FlatList, Pressable, Share, Text, View } from "react-native";
 import { mobileApi } from "../api";
 import { MobileUserAvatar } from "../components/MobileUserAvatar";
@@ -11,7 +11,7 @@ import type {
   MeetingAccessPolicy, MeetingSummary, PublicUser,
 } from "../types";
 import {
-  Btn, ChipGroup, EmptyState, ErrorBanner, FormField, ModalSheet, SearchBar,
+  Btn, ChipGroup, EmptyState, ErrorBanner, FormField, ModalSheet, PERF_FLATLIST_PROPS, SearchBar,
   SegmentedTabs, SwitchRow, createThemedStyles, formatDateInput, formatTimeInput,
 } from "../ui";
 import { DEFAULT_MOBILE_VIDEO_STREAM_CONFIG, resolveMobileVideoProfile, type MobileVideoStreamConfig } from "../videoPresets";
@@ -276,8 +276,60 @@ export function MeetingsScreen({
     </View>
   );
 
-  const upcomingEvents = calendarEvents.slice(0, 5);
+  const upcomingEvents = useMemo(() => calendarEvents.slice(0, 5), [calendarEvents]);
   const aiSlots = aiResult ? (aiResult.candidateSlots?.length ? aiResult.candidateSlots : (aiResult.availability?.suggestedSlots ?? [])) : [];
+
+  const listHeader = useMemo(() => upcomingEvents.length > 0 ? (
+    <View style={s.calSection}>
+      <Text style={s.secTitle}>Ближайшие события календаря</Text>
+      {upcomingEvents.map((ev, idx) => {
+        const status: string = ev.meeting?.status ?? ev.status ?? "active";
+        const meetingId = ev.meetingId ?? ev.meeting?.id ?? null;
+        const statusLabel = status === "ended" ? " · Завершена" : status === "cancelled" ? " · Отменена" : "";
+        return (
+          <View key={ev.occurrenceId || ev.eventId || `${meetingId ?? "cal"}-${idx}`} style={s.calRow}>
+            <Ionicons name="calendar-outline" size={16} color={colors.primary} />
+            <View style={{ flex: 1 }}>
+              <Text style={s.calTitle} numberOfLines={1}>{ev.effectiveTitle || ev.title || ev.meeting?.title || "Встреча"}</Text>
+              <Text style={s.calTime}>{formatShortDateTime(ev.startAt)} · {calDuration(ev)} мин{statusLabel}</Text>
+            </View>
+            {meetingId && status !== "ended" && status !== "cancelled" ? (
+              <Btn label="Войти" size="sm" onPress={() => void handleJoin(meetingId)} />
+            ) : null}
+          </View>
+        );
+      })}
+    </View>
+  ) : null, [upcomingEvents, s, colors.primary]);
+
+  const listEmpty = useMemo(() => (
+    <EmptyState icon="videocam-outline" title="Встреч пока нет" subtitle="Нажмите «Встреча сейчас» выше, чтобы создать видеокомнату и поделиться ссылкой." />
+  ), []);
+
+  const renderMeeting = useCallback(({ item }: { item: MeetingSummary }) => {
+    const isEnded = item.status === "ended";
+    const busy = busyId === item.id;
+    return (
+      <View style={s.card}>
+        <View style={s.cardTop}>
+          <View style={{ flex: 1 }}>
+            <Text style={s.cardTitle} numberOfLines={1}>{item.title}</Text>
+            <Text style={s.cardSub}>Код: {item.inviteSlug}{item.scheduledAt ? ` · ${formatShortDateTime(item.scheduledAt)}` : ""}</Text>
+          </View>
+          <View style={[s.statusPill, isEnded && s.statusEnded]}>
+            <Text style={[s.statusText, isEnded && s.statusTextEnded]}>{isEnded ? "Завершена" : "Активна"}</Text>
+          </View>
+        </View>
+        <View style={s.cardActions}>
+          {!isEnded ? (
+            <Btn testID={`meeting-join-${item.id}`} label={busy ? "Вход..." : "Войти"} icon="videocam" size="sm" loading={busy} onPress={() => void handleJoin(item.id)} style={{ flex: 1 }} />
+          ) : null}
+          <Btn label="Чат" icon="chatbubble-outline" variant="secondary" size="sm" onPress={() => onOpenMeetingChat(item)} />
+          <Btn label="Ссылка" icon="share-outline" variant="secondary" size="sm" onPress={() => void handleShare(item)} />
+        </View>
+      </View>
+    );
+  }, [busyId, s, onOpenMeetingChat]);
 
   return (
     <View style={s.container}>
@@ -315,63 +367,23 @@ export function MeetingsScreen({
         ) : null}
       </View>
 
-      <ModalSheet visible={videoQualityOpen} onClose={() => setVideoQualityOpen(false)} title="Качество стриминга перед входом" scrollable maxHeight="82%">
-        <MobileVideoStreamPicker config={videoStreamCfg} onChange={(next) => { setVideoStreamCfg(next); void saveVideoStreamConfig(next); }} testIDPrefix="prejoin-mobile-video" />
-      </ModalSheet>
+      {videoQualityOpen && (
+        <ModalSheet visible onClose={() => setVideoQualityOpen(false)} title="Качество стриминга перед входом" scrollable maxHeight="82%">
+          <MobileVideoStreamPicker config={videoStreamCfg} onChange={(next) => { setVideoStreamCfg(next); void saveVideoStreamConfig(next); }} testIDPrefix="prejoin-mobile-video" />
+        </ModalSheet>
+      )}
 
       <FlatList
+        {...PERF_FLATLIST_PROPS}
         data={meetings} keyExtractor={(m) => m.id} refreshing={refreshing} onRefresh={onRefresh} contentContainerStyle={s.listContent}
-        ListHeaderComponent={upcomingEvents.length > 0 ? (
-          <View style={s.calSection}>
-            <Text style={s.secTitle}>Ближайшие события календаря</Text>
-            {upcomingEvents.map((ev, idx) => {
-              const status: string = ev.meeting?.status ?? ev.status ?? "active";
-              const meetingId = ev.meetingId ?? ev.meeting?.id ?? null;
-              const statusLabel = status === "ended" ? " · Завершена" : status === "cancelled" ? " · Отменена" : "";
-              return (
-                <View key={ev.occurrenceId || ev.eventId || `${meetingId ?? "cal"}-${idx}`} style={s.calRow}>
-                  <Ionicons name="calendar-outline" size={16} color={colors.primary} />
-                  <View style={{ flex: 1 }}>
-                    <Text style={s.calTitle} numberOfLines={1}>{ev.effectiveTitle || ev.title || ev.meeting?.title || "Встреча"}</Text>
-                    <Text style={s.calTime}>{formatShortDateTime(ev.startAt)} · {calDuration(ev)} мин{statusLabel}</Text>
-                  </View>
-                  {meetingId && status !== "ended" && status !== "cancelled" ? (
-                    <Btn label="Войти" size="sm" onPress={() => void handleJoin(meetingId)} />
-                  ) : null}
-                </View>
-              );
-            })}
-          </View>
-        ) : null}
-        ListEmptyComponent={<EmptyState icon="videocam-outline" title="Встреч пока нет" subtitle="Нажмите «Встреча сейчас» выше, чтобы создать видеокомнату и поделиться ссылкой." />}
-        renderItem={({ item }) => {
-          const isEnded = item.status === "ended";
-          const busy = busyId === item.id;
-          return (
-            <View style={s.card}>
-              <View style={s.cardTop}>
-                <View style={{ flex: 1 }}>
-                  <Text style={s.cardTitle} numberOfLines={1}>{item.title}</Text>
-                  <Text style={s.cardSub}>Код: {item.inviteSlug}{item.scheduledAt ? ` · ${formatShortDateTime(item.scheduledAt)}` : ""}</Text>
-                </View>
-                <View style={[s.statusPill, isEnded && s.statusEnded]}>
-                  <Text style={[s.statusText, isEnded && s.statusTextEnded]}>{isEnded ? "Завершена" : "Активна"}</Text>
-                </View>
-              </View>
-              <View style={s.cardActions}>
-                {!isEnded ? (
-                  <Btn testID={`meeting-join-${item.id}`} label={busy ? "Вход..." : "Войти"} icon="videocam" size="sm" loading={busy} onPress={() => void handleJoin(item.id)} style={{ flex: 1 }} />
-                ) : null}
-                <Btn label="Чат" icon="chatbubble-outline" variant="secondary" size="sm" onPress={() => onOpenMeetingChat(item)} />
-                <Btn label="Ссылка" icon="share-outline" variant="secondary" size="sm" onPress={() => void handleShare(item)} />
-              </View>
-            </View>
-          );
-        }}
+        ListHeaderComponent={listHeader}
+        ListEmptyComponent={listEmpty}
+        renderItem={renderMeeting}
       />
 
-      <ModalSheet
-        visible={schedOpen} onClose={() => { if (!creatingSched) setSchedOpen(false); }}
+      {schedOpen && (
+        <ModalSheet
+          visible onClose={() => { if (!creatingSched) setSchedOpen(false); }}
         title={createMode === "now" ? "Новая встреча с участниками" : "Запланировать встречу"} scrollable maxHeight="92%"
         footer={
           <View style={{ gap: 8 }}>
@@ -486,9 +498,11 @@ export function MeetingsScreen({
           </View>
         ) : null}
       </ModalSheet>
+      )}
 
+      {aiModalOpen && (
       <ModalSheet
-        visible={aiModalOpen} onClose={() => { if (!creatingDraft) setAiModalOpen(false); }}
+        visible onClose={() => { if (!creatingDraft) setAiModalOpen(false); }}
         title="ИИ-планировщик встреч" scrollable maxHeight="90%"
         headerRight={aiResult ? (
           <Btn label="Заново" size="sm" variant="secondary" disabled={aiGenerating || creatingDraft} onPress={resetAiDraft} />
@@ -559,6 +573,7 @@ export function MeetingsScreen({
           </View>
         ) : null}
       </ModalSheet>
+      )}
     </View>
   );
 }

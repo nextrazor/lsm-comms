@@ -2,116 +2,51 @@ import { stripMarkdownForPreview, type ChatMessageDTO, type MessageType } from "
 import { isSameCalendarDay } from "../../lib/uiHelpers";
 
 export function withAuthToken(url: string, token: string, download = false): string {
-  return `${url}${url.includes("?") ? "&" : "?"}token=${encodeURIComponent(token)}${
-    download ? "&download=1" : ""
-  }`;
+  return `${url}${url.includes("?") ? "&" : "?"}token=${encodeURIComponent(token)}${download ? "&download=1" : ""}`;
 }
-
-export function resolveMediaSrc(url: string, token: string): string {
-  return url.startsWith("/api/") ? withAuthToken(url, token) : url;
-}
+export const resolveMediaSrc = (url: string, token: string): string => (url.startsWith("/api/") ? withAuthToken(url, token) : url);
 
 export function formatFileSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return bytes < 1048576 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1048576).toFixed(1)} MB`;
 }
 
 export function parseMediaContent(content: string): { url: string; title?: string } {
   try {
-    const parsed: unknown = JSON.parse(content);
-    if (
-      parsed &&
-      typeof parsed === "object" &&
-      "url" in parsed &&
-      typeof (parsed as { url?: unknown }).url === "string"
-    ) {
-      const obj = parsed as { url: string; title?: unknown };
-      return {
-        url: obj.url,
-        title: typeof obj.title === "string" ? obj.title : undefined,
-      };
+    const p: unknown = JSON.parse(content);
+    if (p && typeof p === "object" && "url" in p && typeof (p as { url?: unknown }).url === "string") {
+      const obj = p as { url: string; title?: unknown };
+      return { url: obj.url, title: typeof obj.title === "string" ? obj.title : undefined };
     }
-  } catch {
-    // Fallback to plain URL string
-  }
+  } catch { /* fallback to plain URL */ }
   return { url: content.trim() };
 }
 
 export function formatMessagePreview(type: MessageType, content: string): string {
-  if (type === "voice") {
-    return "🎤 Голосовое сообщение";
-  }
-  if (type === "sticker") {
-    const { title } = parseMediaContent(content);
-    return title ? `Стикер: ${title}` : "Стикер";
-  }
-  if (type === "gif") {
-    const { title } = parseMediaContent(content);
-    return title ? `GIF: ${title}` : "GIF";
-  }
-  if (type === "poll") {
-    const clean = stripMarkdownForPreview(content);
-    return clean ? `📊 ${clean}` : "📊 Опрос";
-  }
+  if (type === "voice") return "🎤 Голосовое сообщение";
+  if (type === "sticker") { const { title } = parseMediaContent(content); return title ? `Стикер: ${title}` : "Стикер"; }
+  if (type === "gif") { const { title } = parseMediaContent(content); return title ? `GIF: ${title}` : "GIF"; }
+  if (type === "poll") { const clean = stripMarkdownForPreview(content); return clean ? `📊 ${clean}` : "📊 Опрос"; }
   return stripMarkdownForPreview(content);
 }
 
-export function formatTimeHHMM(iso: string): string {
-  return new Date(iso).toLocaleTimeString([], {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
+export const formatTimeHHMM = (iso: string): string => new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+export const formatScheduledDateTime = (iso: string): string =>
+  new Date(iso).toLocaleString("ru-RU", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
 
-export function formatScheduledDateTime(iso: string): string {
-  return new Date(iso).toLocaleString("ru-RU", {
-    day: "2-digit",
-    month: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
-
-export function isSameMessageGroup(
-  a: ChatMessageDTO | undefined,
-  b: ChatMessageDTO | undefined,
-): boolean {
-  if (!a || !b) return false;
-  if (a.type === "system" || a.type === "call_log") return false;
-  if (b.type === "system" || b.type === "call_log") return false;
-
-  const aIsAi = a.senderRole === "ai_agent" || a.type === "ai_summary";
-  const bIsAi = b.senderRole === "ai_agent" || b.type === "ai_summary";
+export function isSameMessageGroup(a: ChatMessageDTO | undefined, b: ChatMessageDTO | undefined): boolean {
+  if (!a || !b || a.type === "system" || a.type === "call_log" || b.type === "system" || b.type === "call_log") return false;
+  const aIsAi = a.senderRole === "ai_agent" || a.type === "ai_summary", bIsAi = b.senderRole === "ai_agent" || b.type === "ai_summary";
   if (aIsAi !== bIsAi) return false;
-
-  const sameSender =
-    a.senderId && b.senderId ? a.senderId === b.senderId : a.senderName === b.senderName;
-  if (!sameSender) return false;
-  if (!isSameCalendarDay(a.createdAt, b.createdAt)) return false;
-
-  const diffMs = Math.abs(new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-  return diffMs <= 180_000;
+  if (!(a.senderId && b.senderId ? a.senderId === b.senderId : a.senderName === b.senderName)) return false;
+  return isSameCalendarDay(a.createdAt, b.createdAt) && Math.abs(new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()) <= 180_000;
 }
 
-export function mergeMessagesChronological(
-  existing: ChatMessageDTO[],
-  incoming: ChatMessageDTO[],
-): ChatMessageDTO[] {
+export function mergeMessagesChronological(existing: ChatMessageDTO[], incoming: ChatMessageDTO[]): ChatMessageDTO[] {
   if (existing.length === 0) return incoming;
   if (incoming.length === 0) return existing;
-
   const byId = new Map<string, ChatMessageDTO>();
-  for (const msg of existing) {
-    byId.set(msg.id, msg);
-  }
-  for (const msg of incoming) {
-    byId.set(msg.id, msg);
-  }
-
-  return Array.from(byId.values()).sort((a, b) => {
-    const diff = Date.parse(a.createdAt) - Date.parse(b.createdAt);
-    if (diff !== 0) return diff;
-    return a.id.localeCompare(b.id);
-  });
+  for (const m of existing) byId.set(m.id, m);
+  for (const m of incoming) byId.set(m.id, m);
+  return Array.from(byId.values()).sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.id.localeCompare(b.id));
 }

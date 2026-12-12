@@ -38,7 +38,7 @@ async function runUxPerf() {
   const etag = attGet.headers.get("etag") || "";
   assert((attGet.headers.get("cache-control") || "").includes("immutable") && etag, "Missing immutable/ETag");
   assert((await fetch(`${API_URL}/api/v1/attachments/${attId}`, { headers: { Authorization: `Bearer ${alice.token}`, "If-None-Match": etag } })).status === 304, "Expected 304 on ETag");
-  for (let i = 0; i < 8; i++) await apiRaw(`/api/v1/conversations/${grpId}/messages`, { method: "POST", token: alice.token, body: { body: `Gzip msg #${i} `.repeat(4) } });
+  for (let i = 0; i < 8; i++) await apiRaw(`/api/v1/conversations/${grpId}/messages`, { method: "POST", token: alice.token, body: { content: `Gzip msg #${i} `.repeat(4) } });
   assert((await fetch(`${API_URL}/api/v1/conversations/${grpId}/messages?limit=50`, { headers: { Authorization: `Bearer ${alice.token}`, "Accept-Encoding": "gzip" } })).ok, "Gzip fetch failed");
 
   const meet = (await apiRaw("/api/v1/meetings", { method: "POST", token: alice.token, body: { title: "UX Встреча" } })).data.meeting;
@@ -70,20 +70,21 @@ async function runUxPerf() {
     await page.locator('[data-testid="toggle-theme-btn"]:visible').click();
     await page.reload({ waitUntil: "domcontentloaded" });
     await page.getByTestId(`conv-item-${dmId}`).waitFor({ timeout: 10000 });
-    assert(await page.evaluate(() => document.documentElement.classList.contains("light")), "Expected persistent light theme");
+    assert(await page.evaluate(() => document.documentElement.dataset.theme === "light"), "Expected persistent light theme");
     await report.screenshot(page, "desktop-light-chat.png");
 
     const mobPage = await mobCtx.newPage();
     await loginWithToken(mobPage, alice.token);
     await checkOverflow(mobPage, "mobile-chat", report.data.overflows);
     await report.screenshot(mobPage, "mobile-light-chat.png");
+    await mobPage.getByTestId("mobile-profile-btn").click();
     await mobPage.locator('[data-testid="toggle-theme-btn"]:visible').click();
     await report.screenshot(mobPage, "mobile-dark-chat.png");
 
     await page.goto(`${WEB_URL}/m/${meet.inviteSlug}`, { waitUntil: "domcontentloaded" });
     await joinViaPreJoin(page, { waitConnected: true });
     const beforeMic = await page.getByTestId("toggle-mic").getAttribute("data-active");
-    await page.mouse.click(20, 20);
+    await page.mouse.click(400, 300);
     await page.keyboard.press("m");
     await waitFor(async () => (await page.getByTestId("toggle-mic").getAttribute("data-active")) !== beforeMic, 5000);
     const toggledMic = await page.getByTestId("toggle-mic").getAttribute("data-active");
@@ -176,6 +177,7 @@ async function runUserProfile() {
     await Promise.all([attachWebRtcProbes(alicePage), attachWebRtcProbes(bobPage)]);
     await Promise.all([loginWithToken(alicePage, alice.token), loginWithToken(bobPage, bob.token)]);
 
+    await alicePage.getByTestId("rail-profile-btn").click();
     await alicePage.locator('[data-testid="open-profile-settings-btn"]:visible').click();
     await alicePage.getByTestId("profile-display-name-input").fill("Алиса Инженер");
     await alicePage.getByTestId("profile-full-name-input").fill("Алиса Сергеевна Петрова");
@@ -193,10 +195,10 @@ async function runUserProfile() {
     await alicePage.keyboard.press("Escape");
 
     const meProf = await apiRaw("/api/v1/users/me/profile", { token: alice.token });
-    assert(meProf.ok && meProf.data.profile?.avatarUrl && meProf.data.profile?.statusEmoji === "🚀", "Profile save mismatch");
-    assert((await fetch(`${API_URL}${meProf.data.profile.avatarUrl}`)).status === 200 && (await apiRaw(`/api/v1/users/${alice.user.id}/avatar`)).status === 401, "Signed/unsigned avatar check failed");
+    assert(meProf.ok && meProf.data.user?.avatarUrl && meProf.data.user?.statusEmoji === "🚀", "Profile save mismatch");
+    assert((await fetch(`${API_URL}${meProf.data.user.avatarUrl}`)).status === 200 && (await apiRaw(`/api/v1/users/${alice.user.id}/avatar`)).status === 401, "Signed/unsigned avatar check failed");
 
-    await apiRaw(`/api/v1/conversations/${dmId}/messages`, { method: "POST", token: alice.token, body: { body: "Проверка профиля!" } });
+    await apiRaw(`/api/v1/conversations/${dmId}/messages`, { method: "POST", token: alice.token, body: { content: "Проверка профиля!" } });
     await bobPage.getByTestId(`conv-item-${dmId}`).click();
     await bobPage.getByTestId(`conv-status-emoji-${dmId}`).waitFor({ timeout: 10000 });
     await report.screenshot(bobPage, "02-corporate-chat-avatar-and-emoji.png");
@@ -216,7 +218,7 @@ async function runUserProfile() {
     await apiRaw(`/api/v1/meetings/${meet.id}/end`, { method: "POST", token: alice.token });
 
     await apiRaw("/api/v1/users/me/avatar", { method: "DELETE", token: alice.token });
-    assert((await fetch(`${API_URL}${meProf.data.profile.avatarUrl}`)).status === 404, "Deleted avatar must return 404");
+    assert((await fetch(`${API_URL}${meProf.data.user.avatarUrl}`)).status === 404, "Deleted avatar must return 404");
 
     await alicePage.goto(WEB_URL, { waitUntil: "domcontentloaded" });
     await alicePage.getByTestId(`conv-item-${grpId}`).click();

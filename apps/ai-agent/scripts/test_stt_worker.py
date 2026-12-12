@@ -31,6 +31,7 @@ class ndarray:
     def __getitem__(self, item): return ndarray(self._data[item], self.dtype) if isinstance(item, slice) else self._data[item]
     def astype(self, dtype): return ndarray([float(x) for x in self._data] if dtype == float32 else self._data, dtype)
     def __truediv__(self, other): return ndarray([x / other for x in self._data], float32)
+    def __imul__(self, other): self._data = [x * other for x in self._data]; return self
     def __iter__(self): return iter(self._data)
 zeros = lambda n, dtype=float32: ndarray([0.0 if dtype == float32 else 0] * int(n), dtype)
 def frombuffer(buf, dtype=int16):
@@ -165,6 +166,32 @@ class TestSttWorker(unittest.TestCase):
                 if proc.poll() is None:
                     proc.kill(); proc.wait(timeout=2.0)
                 proc.stdout.close(); proc.stderr.close()
+
+    def test_streaming_transcribe_file_windows_and_idle_exit(self):
+        with tempfile.TemporaryDirectory(prefix="lsm-stt-stream-") as d:
+            wav_path = os.path.join(d, "long.wav")
+            with open(wav_path, "wb") as f:
+                f.write(build_wav(16000, 26.0, 5000))
+            seen_sizes = []
+            class WindowModel:
+                def recognize(self, pcm, sample_rate=16000):
+                    seen_sizes.append(pcm.size)
+                    return f"win-{len(seen_sizes)}"
+            text = self.worker._transcribe_file_streaming(WindowModel(), wav_path)
+            self.assertEqual(text, "win-1 win-2")
+            self.assertEqual(seen_sizes, [24 * 16000, 3 * 16000])
+
+            for fname, code in [("onnx_asr.py", FAKE_ONNX_ASR_CODE), ("onnxruntime.py", FAKE_ORT_CODE), *([] if HAS_REAL_NUMPY else [("numpy.py", FAKE_NUMPY_CODE)])]:
+                with open(os.path.join(d, fname), "w", encoding="utf-8") as f:
+                    f.write(code)
+            env = {**os.environ, "PYTHONUNBUFFERED": "1", "PLUSHKIN_STT_IDLE_UNLOAD_SEC": "1", "PYTHONPATH": f"{d}{os.pathsep}{os.environ.get('PYTHONPATH', '')}".strip(os.pathsep)}
+            proc = subprocess.Popen([sys.executable, "-u", WORKER_PATH], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+            try:
+                self.assertEqual(proc.wait(timeout=3.5), 0)
+            finally:
+                if proc.poll() is None:
+                    proc.kill(); proc.wait(timeout=2.0)
+                proc.stdin.close(); proc.stdout.close(); proc.stderr.close()
 
 
 if __name__ == "__main__":

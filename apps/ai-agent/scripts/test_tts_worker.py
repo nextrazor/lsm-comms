@@ -86,6 +86,24 @@ class TestTtsWorker(unittest.TestCase):
             if proc.poll() is None:
                 proc.kill(); proc.wait(timeout=2.0)
 
+    def test_lazy_piper_clear_and_idle_exit(self):
+        self.w._PIPER_VOICES["dummy.onnx"] = object()
+        self.w._unload_heavy("all")
+        self.assertEqual(len(self.w._PIPER_VOICES), 0)
+        self.assertEqual(self.w.IDLE_UNLOAD_SEC, 300)
+
+        proc = subprocess.Popen(
+            [sys.executable, "-u", WORKER_PATH],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            env={**os.environ, "PYTHONUNBUFFERED": "1", "PLUSHKIN_TTS_IDLE_UNLOAD_SEC": "1", "PLUSHKIN_PIPER_MODEL": "/tmp/missing-lazy-piper.onnx"},
+        )
+        try:
+            self.assertEqual(proc.wait(timeout=3.5), 0)
+        finally:
+            if proc.poll() is None:
+                proc.kill(); proc.wait(timeout=2.0)
+            proc.stdin.close(); proc.stdout.close(); proc.stderr.close()
+
 
 if __name__ == "__main__":
     unittest.main()

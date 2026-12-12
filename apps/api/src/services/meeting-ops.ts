@@ -3,7 +3,7 @@ import type {
   CallInviteDTO, ExchangeNotifyMode, JoinMeetingResponse, MeetingAccessPolicy, MeetingAccessUserDTO,
   MeetingParticipantDTO, MeetingParticipantRole, MeetingSummary, ServerToClientEvents, TranscriptUtteranceDTO,
 } from "@lsm/shared";
-import { and, asc, desc, eq, inArray, ne } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, lt, ne, sql } from "drizzle-orm";
 import { db } from "../db/index.js";
 import {
   aiAgents, aiAgentSessions, attachments, breakoutRooms, breakoutSessions, callInvites, callSessions,
@@ -18,17 +18,28 @@ import { signGuestToken, type UserTokenPayload } from "./auth.js";
 import { cleanupBreakoutsForEndedMeeting } from "./breakout-rooms.js";
 import { deleteMeetingFromExchangeForAllLinks } from "./exchange-sync.js";
 import { createLivekitParticipantToken, deleteLivekitRoom, listLivekitParticipants, removeLivekitParticipant, stopMeetingRecording } from "./livekit.js";
-import { getCallModerationRights } from "./meeting-security.js";
+import { invalidateGlobalStorageUsageCache } from "./quotas.js";
 import { stopAndFinalizeRecording } from "./recording-control.js";
 import { deleteObjectFromS3 } from "./s3.js";
-import { createAndEmitUserNotification, postSystemMessage } from "./system-message.js";
+import { createAndEmitUserNotification, createAndEmitUserNotificationsBatch, postSystemMessage } from "./system-message.js";
 import { ensureSignedAvatarUrl } from "./user-profile.js";
 import { sendCallEndedPush, sendCallMissedPush, startIncomingCallPushPulse } from "./web-push.js";
 
 export const MISSED_CALL_TIMEOUT_MS = 40_000;
 export const missedTimers = new Map<string, NodeJS.Timeout>();
 export const inviteMissedTimers = new Map<string, NodeJS.Timeout>();
+const CALL_WITH_VIDEO_MAX = 2_000;
 export const callWithVideoMap = new Map<string, boolean>();
+
+export function setCallWithVideo(callId: string, withVideo: boolean): void {
+  callWithVideoMap.delete(callId);
+  callWithVideoMap.set(callId, withVideo);
+  while (callWithVideoMap.size > CALL_WITH_VIDEO_MAX) {
+    const oldest = callWithVideoMap.keys().next().value;
+    if (!oldest) break;
+    callWithVideoMap.delete(oldest);
+  }
+}
 
 const clearTimerEntry = (map: Map<string, NodeJS.Timeout>, id: string) => {
   const t = map.get(id);
@@ -118,6 +129,10 @@ export function enqueueNormalUtteranceForBatch(params: {
 }): void {
   let batch = pendingNormalBatches.get(params.sessionId);
   if (!batch) {
+    if (pendingNormalBatches.size >= 500) {
+      const oldest = pendingNormalBatches.keys().next().value;
+      if (oldest) flushPendingNormalBatch(oldest);
+    }
     batch = { webhookUrl: params.webhookUrl, webhookSecret: params.webhookSecret, sessionId: params.sessionId, meetingId: params.meetingId, conversationId: params.conversationId, utterances: [], timer: null };
     pendingNormalBatches.set(params.sessionId, batch);
   }
@@ -129,7 +144,65 @@ export function enqueueNormalUtteranceForBatch(params: {
   }
 }
 
+let staleCallReaperTimer: NodeJS.Timeout | null = null;
+let staleCallScheduledReapAtMs: number | null = null;
+let staleCallReaperStopped = false;
+
+function armStaleCallReaperAt(reapAtMs: number): void {
+  if (staleCallReaperStopped) return;
+  if (staleCallReaperTimer && staleCallScheduledReapAtMs !== null && staleCallScheduledReapAtMs <= reapAtMs) return;
+  if (staleCallReaperTimer) { clearTimeout(staleCallReaperTimer); staleCallReaperTimer = null; }
+  staleCallScheduledReapAtMs = reapAtMs;
+  const delayMs = Math.max(0, Math.min(reapAtMs - Date.now() + 50, 2_147_483_647));
+  staleCallReaperTimer = setTimeout(() => {
+    staleCallReaperTimer = null;
+    staleCallScheduledReapAtMs = null;
+    void reapStaleRingingCalls();
+  }, delayMs);
+  staleCallReaperTimer.unref?.();
+}
+
+export function nudgeStaleCallReaper(createdAt?: Date | null): void {
+  if (staleCallReaperStopped) return;
+  const timeoutMs = MISSED_CALL_TIMEOUT_MS + 10_000;
+  if (createdAt) armStaleCallReaperAt(createdAt.getTime() + timeoutMs);
+  else void scheduleNextStaleCallReap();
+}
+
+async function scheduleNextStaleCallReap(): Promise<void> {
+  if (staleCallReaperStopped) return;
+  try {
+    const res = await db.execute(sql`SELECT (SELECT min(created_at) FROM call_sessions WHERE kind = 'direct_call' AND status = 'ringing') AS next_call, (SELECT min(created_at) FROM call_invites WHERE status = 'ringing') AS next_invite`);
+    const row = (res.rows[0] ?? {}) as { next_call?: unknown; next_invite?: unknown };
+    const times = [row.next_call, row.next_invite].map((v) => v ? new Date(String(v)).getTime() : NaN).filter((ms) => Number.isFinite(ms));
+    if (times.length === 0) return;
+    armStaleCallReaperAt(Math.min(...times) + MISSED_CALL_TIMEOUT_MS + 10_000);
+  } catch { /* ignore startup/transient error */ }
+}
+
+async function reapStaleRingingCalls(): Promise<void> {
+  if (staleCallReaperStopped) return;
+  const cutoff = new Date(Date.now() - MISSED_CALL_TIMEOUT_MS - 10_000), now = new Date();
+  try {
+    const [expiredCalls, expiredInvites] = await Promise.all([
+      db.update(callSessions).set({ status: "ended", endedAt: now }).where(and(eq(callSessions.kind, "direct_call"), eq(callSessions.status, "ringing"), lt(callSessions.createdAt, cutoff))).returning({ id: callSessions.id }),
+      db.update(callInvites).set({ status: "missed", respondedAt: now }).where(and(eq(callInvites.status, "ringing"), lt(callInvites.createdAt, cutoff))).returning({ id: callInvites.id }),
+    ]);
+    for (const r of expiredCalls) { clearMissedTimer(r.id); callWithVideoMap.delete(r.id); }
+    for (const inv of expiredInvites) clearInviteMissedTimer(inv.id);
+  } catch { /* ignore startup/transient error */ } finally {
+    await scheduleNextStaleCallReap();
+  }
+}
+
+export function startStaleCallReaper(): void {
+  staleCallReaperStopped = false;
+  void scheduleNextStaleCallReap();
+}
+
 export function stopMeetingOpsTimers(): void {
+  staleCallReaperStopped = true;
+  if (staleCallReaperTimer) { clearTimeout(staleCallReaperTimer); staleCallReaperTimer = null; staleCallScheduledReapAtMs = null; }
   for (const t of missedTimers.values()) clearTimeout(t);
   missedTimers.clear();
   for (const t of inviteMissedTimers.values()) clearTimeout(t);
@@ -156,7 +229,7 @@ export async function canManageCallAgent(
 }
 
 export function evaluateArtifactAccess(params: {
-  viewer: UserTokenPayload | null | undefined; meeting: typeof callSessions.$inferSelect;
+  viewer: UserTokenPayload | null | undefined; meeting: Pick<typeof callSessions.$inferSelect, "createdById">;
   policy: MeetingAccessPolicy; selectedUserIds: string[]; participantUserIds: Set<string>; conversationMemberIds: Set<string>;
 }): boolean {
   const { viewer, meeting, policy, selectedUserIds, participantUserIds, conversationMemberIds } = params;
@@ -262,10 +335,18 @@ export async function buildCallSummariesBatch(
       ids.map((uid) => userById.get(uid)).filter((u): u is { id: string; displayName: string; email: string | null } => Boolean(u)).map((u) => ({ userId: u.id, displayName: u.displayName, email: u.email }));
     const myParticipantRow = viewer ? participants.find((p) => p.userId === viewer.sub) : undefined;
     let isOrganizer = false, isModerator = false, canModerate = false;
-    if (row.kind === "direct_call" && viewer) ({ isOrganizer, isModerator, canModerate } = await getCallModerationRights(viewer, row));
-    else if (viewer) {
-      isOrganizer = viewer.role === "admin" || (Boolean(row.createdById) && row.createdById === viewer.sub) || myParticipantRow?.role === "organizer";
-      isModerator = !isOrganizer && myParticipantRow?.role === "moderator";
+    if (viewer && viewer.role !== "guest" && viewer.role !== "ai_agent") {
+      if (viewer.role === "admin" || (Boolean(row.createdById) && row.createdById === viewer.sub)) {
+        isOrganizer = true;
+      } else {
+        const myMember = row.kind === "direct_call"
+          ? (memberDetailsByConv.get(row.conversationId) ?? []).find((m) => m.userId === viewer.sub)
+          : undefined;
+        const memberRole = myMember && "role" in myMember ? myMember.role : undefined;
+        const partRole = myParticipantRow?.role;
+        isOrganizer = partRole === "organizer" || (row.kind === "direct_call" && (memberRole === "owner" || memberRole === "admin"));
+        isModerator = !isOrganizer && (partRole === "moderator" || (row.kind === "direct_call" && memberRole === "moderator"));
+      }
       canModerate = isOrganizer || isModerator;
     }
 
@@ -378,6 +459,7 @@ export async function dispatchMeetingCallInvites(input: DispatchMeetingCallInvit
   let insertedRows: (typeof callInvites.$inferSelect)[] = [];
   if (newTargetIds.length > 0) {
     insertedRows = await db.insert(callInvites).values(newTargetIds.map((inviteeId) => ({ callSessionId: call.id, inviterId: input.inviterId, inviteeId, withVideo, status: "ringing" as const }))).returning();
+    nudgeStaleCallReaper(insertedRows[0]?.createdAt);
     if ((input.addToMeeting ?? call.kind === "meeting") && call.kind === "meeting") {
       await Promise.all([
         db.insert(meetingParticipants).values(newTargetIds.map((userId) => ({ callSessionId: call.id, userId, role: "participant" as const, rsvpStatus: "pending" as const }))).onConflictDoNothing(),
@@ -431,6 +513,7 @@ export async function endMeetingLifecycle(params: EndMeetingLifecycleParams): Pr
   const { session, reason, mode = "end" } = params, endedAt = new Date(), isDelete = mode === "delete";
   clearMissedTimer(session.id);
   callWithVideoMap.delete(session.id);
+  directFollowUpUntilByMeeting.delete(session.id);
   clearCallPresence(session.id);
 
   let updatedSession = session, alreadyEnded = session.status === "ended";
@@ -473,6 +556,7 @@ export async function endMeetingLifecycle(params: EndMeetingLifecycleParams): Pr
     }
     await deleteMeetingFromExchangeForAllLinks(session.id, params.notifyMode ?? "none");
     await db.delete(conversations).where(eq(conversations.id, session.conversationId));
+    invalidateGlobalStorageUsageCache();
 
     const uniqueAttKeys = Array.from(new Set(convAtts.map((a) => a.s3Key)));
     const remaining = uniqueAttKeys.length > 0 ? await db.select({ s3Key: attachments.s3Key }).from(attachments).where(inArray(attachments.s3Key, uniqueAttKeys)) : [];
@@ -481,9 +565,11 @@ export async function endMeetingLifecycle(params: EndMeetingLifecycleParams): Pr
     if (keysToDelete.length > 0) await Promise.allSettled(keysToDelete.map((k) => deleteObjectFromS3(k)));
 
     const notifySet = new Set<string>(params.deleteNotifyUserIds ?? []), io = getSocketServer();
-    for (const uid of notifySet) {
-      if (params.actor?.id && uid === params.actor.id) continue;
-      await createAndEmitUserNotification(io, { userId: uid, type: "meeting_deleted", title: "Встреча отменена", body: session.title, payload: { meetingId: session.id } });
+    const notifyTargets = Array.from(notifySet).filter((uid) => !params.actor?.id || uid !== params.actor.id);
+    if (notifyTargets.length > 0) {
+      await createAndEmitUserNotificationsBatch(io, notifyTargets.map((userId) => ({
+        userId, type: "meeting_deleted", title: "Встреча отменена", body: session.title, payload: { meetingId: session.id },
+      })));
     }
     emitMeetingEventToUsers(notifySet, "meeting:deleted", session.id);
     if (params.auditAction) {

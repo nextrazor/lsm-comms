@@ -1,4 +1,4 @@
-export { createThemedStyles, type IoniconName } from "./styles";
+export { PERF_FLATLIST_PROPS, createThemedStyles, type IoniconName } from "./styles";
 export { ModalSheet } from "./ModalSheet";
 export { DialogModal } from "./DialogModal";
 export { ActionSheet, type ActionSheetItem } from "./ActionSheet";

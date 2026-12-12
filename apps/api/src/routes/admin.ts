@@ -10,24 +10,41 @@ import {
   type AdminOverviewDTO,
   type AdminUserDTO,
   type AuditLogDTO,
+  type UserRole,
   type WebhookDeliveryDTO,
 } from "@lsm/shared";
 import { db } from "../db/index.js";
 import { aiAgents, auditLogs, callSessions, recordings, users, webhookDeliveries } from "../db/schema.js";
-import { assertUuid, escapeLikePattern, HttpError, parseBody, requireAdmin } from "../lib/http.js";
+import { assertUuid, escapeLikePattern, HttpError, parseBody, requireAdmin, sendJsonWithEtag } from "../lib/http.js";
 import { toIso, toIsoOrNull } from "../lib/serializers.js";
 import { getSocketServer } from "../realtime/socket.js";
 import { retryWebhookDeliveryById } from "../services/ai-connector.js";
 import { recordAuditLog } from "../services/audit.js";
-import { invalidateUserAuthCache } from "../services/auth.js";
+import { invalidateEmployeeDirectoryCache, invalidateUserAuthCache } from "../services/auth.js";
 import { getAllUsersStorageUsage, getGlobalStorageUsage, getSystemSettings, getUserStorageUsage, updateSystemSettings } from "../services/quotas.js";
 import { validateOutboundUrl } from "../services/url-guard.js";
 
 const GB = 1024 * 1024 * 1024;
 const webhookStatusQuerySchema = z.enum(["all", ...WEBHOOK_DELIVERY_STATUSES]);
 
+type AdminUserRowProjection = Pick<
+  typeof users.$inferSelect,
+  | "id" | "email" | "displayName" | "fullName" | "avatarUrl" | "role" | "authProvider" | "tags"
+  | "jobTitle" | "phone" | "address" | "bio" | "statusText" | "statusEmoji"
+  | "isBlocked" | "blockedAt" | "blockedReason" | "storageQuotaMb" | "createdAt"
+>;
+
+const adminUserSelectColumns = {
+  id: users.id, email: users.email, displayName: users.displayName, fullName: users.fullName,
+  avatarUrl: users.avatarUrl, role: users.role, authProvider: users.authProvider, tags: users.tags,
+  jobTitle: users.jobTitle, phone: users.phone, address: users.address, bio: users.bio,
+  statusText: users.statusText, statusEmoji: users.statusEmoji, isBlocked: users.isBlocked,
+  blockedAt: users.blockedAt, blockedReason: users.blockedReason, storageQuotaMb: users.storageQuotaMb,
+  createdAt: users.createdAt,
+};
+
 const toAdminUserDto = (
-  u: typeof users.$inferSelect,
+  u: AdminUserRowProjection,
   usage: { attachmentsBytes: number; recordingsBytes: number; totalBytes: number },
   defaultQuotaMb: number,
 ): AdminUserDTO => ({
@@ -75,18 +92,35 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
     return { overview };
   });
 
-  app.get<{ Querystring: { q?: string; role?: string; blocked?: string } }>("/api/v1/admin/users", async (request) => {
+  app.get<{ Querystring: { q?: string; role?: string; blocked?: string; limit?: string; offset?: string } }>("/api/v1/admin/users", async (request) => {
     await requireAdmin(request);
-    const [allUsers, usageMap, settings] = await Promise.all([db.select().from(users).orderBy(desc(users.createdAt)), getAllUsersStorageUsage(), getSystemSettings()]);
-    const q = request.query.q?.trim().toLowerCase() ?? "", role = request.query.role?.trim() ?? "", blocked = request.query.blocked?.trim() ?? "";
+    const q = request.query.q?.trim() ?? "", role = request.query.role?.trim() ?? "", blocked = request.query.blocked?.trim() ?? "";
+    const limit = Math.max(1, Math.min(500, Number(request.query.limit ?? 200) || 200));
+    const offset = Math.max(0, Number(request.query.offset ?? 0) || 0);
+    const conds = [];
+    if (role && role !== "all") {
+      if (!["admin", "employee", "guest", "ai_agent"].includes(role)) return { users: [] };
+      conds.push(eq(users.role, role as UserRole));
+    }
+    if (blocked === "true") conds.push(eq(users.isBlocked, true));
+    else if (blocked === "false") conds.push(eq(users.isBlocked, false));
+    if (q) {
+      const pattern = `%${escapeLikePattern(q)}%`;
+      conds.push(or(
+        ilike(users.displayName, pattern),
+        ilike(users.email, pattern),
+        sql`exists (select 1 from jsonb_array_elements_text(${users.tags}) t where t ilike ${pattern} escape '\\')`,
+      )!);
+    }
+    const baseQuery = db.select(adminUserSelectColumns).from(users);
+    const [pageUsers, settings] = await Promise.all([
+      (conds.length > 0 ? baseQuery.where(and(...conds)) : baseQuery).orderBy(desc(users.createdAt)).limit(limit).offset(offset),
+      getSystemSettings(),
+    ]);
+    const usageMap = pageUsers.length > 0 ? await getAllUsersStorageUsage(pageUsers.map((u) => u.id)) : new Map();
     const zero = { attachmentsBytes: 0, recordingsBytes: 0, totalBytes: 0 };
     return {
-      users: allUsers.filter((u) => {
-        if (role && role !== "all" && u.role !== role) return false;
-        if (blocked === "true" && !u.isBlocked) return false;
-        if (blocked === "false" && u.isBlocked) return false;
-        return !q || `${u.displayName} ${u.email ?? ""} ${(u.tags ?? []).join(" ")}`.toLowerCase().includes(q);
-      }).map((u) => toAdminUserDto(u, usageMap.get(u.id) ?? zero, settings.defaultUserStorageQuotaMb)),
+      users: pageUsers.map((u) => toAdminUserDto(u, usageMap.get(u.id) ?? zero, settings.defaultUserStorageQuotaMb)),
     };
   });
 
@@ -123,6 +157,7 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
 
     const updated = (Object.keys(updates).length > 0 ? (await db.update(users).set(updates).where(eq(users.id, target.id)).returning())[0] : target) ?? target;
     invalidateUserAuthCache(target.id);
+    invalidateEmployeeDirectoryCache();
     if (data.isBlocked === true) getSocketServer()?.in(`user:${target.id}`).disconnectSockets(true);
 
     if (changes.length > 0) {
@@ -138,9 +173,9 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
     return { user: toAdminUserDto(updated, usage, settings.defaultUserStorageQuotaMb) };
   });
 
-  app.get("/api/v1/admin/settings", async (request) => {
+  app.get("/api/v1/admin/settings", async (request, reply) => {
     await requireAdmin(request);
-    return { settings: await getSystemSettings(true) };
+    return sendJsonWithEtag(request, reply, { settings: await getSystemSettings(true) });
   });
 
   app.patch("/api/v1/admin/settings", async (request) => {

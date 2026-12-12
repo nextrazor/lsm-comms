@@ -3,7 +3,7 @@ import { FlatList, Pressable, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { formatShortDateTime, useAppTheme } from "../theme";
 import type { UserNotificationItem, UserNotificationType } from "../types";
-import { EmptyState, ModalSheet, createThemedStyles, type IoniconName } from "../ui";
+import { EmptyState, ModalSheet, PERF_FLATLIST_PROPS, createThemedStyles, type IoniconName } from "../ui";
 
 const NOTIF_ICON: Record<UserNotificationType | string, IoniconName> = {
   missed_call: "call-outline",
@@ -70,6 +70,7 @@ export function NotificationsModal({
       }
     >
       <FlatList
+        {...PERF_FLATLIST_PROPS}
         data={notifications}
         keyExtractor={(item) => item.id}
         style={{ maxHeight: 480 }}

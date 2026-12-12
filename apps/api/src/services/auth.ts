@@ -2,7 +2,7 @@ import { randomBytes, scrypt as scryptCb, timingSafeEqual } from "node:crypto";
 import { promisify } from "node:util";
 import { eq } from "drizzle-orm";
 import { SignJWT, jwtVerify } from "jose";
-import type { AgentCapability, UserRole } from "@lsm/shared";
+import type { AgentCapability, PublicUser, UserRole } from "@lsm/shared";
 import { db } from "../db/index.js";
 import { users } from "../db/schema.js";
 import { env } from "../env.js";
@@ -11,43 +11,71 @@ const scrypt = promisify(scryptCb);
 const jwtKey = new TextEncoder().encode(env.JWT_SECRET);
 
 interface CachedUserAuthState { role: UserRole; displayName: string; isBlocked: boolean; expiresAt: number; }
-const USER_AUTH_CACHE_TTL_MS = 5_000;
-const USER_AUTH_CACHE_MAX_SIZE = 2_000;
+interface CachedVerifiedJwt { payload: AnyAuthToken; expMs: number; }
+interface CachedPublicUser { user: PublicUser; expMs: number; }
+const USER_AUTH_CACHE_TTL_MS = 5_000, USER_AUTH_CACHE_MAX_SIZE = 2_000;
+const JWT_CACHE_TTL_MS = 3_000, JWT_CACHE_MAX_SIZE = 1_000;
 const userAuthStateCache = new Map<string, CachedUserAuthState>();
+const verifiedJwtCache = new Map<string, CachedVerifiedJwt>();
+const publicUserCache = new Map<string, CachedPublicUser>();
 
-function pruneUserAuthStateCache(now = Date.now()): void {
-  for (const [k, e] of userAuthStateCache) if (e.expiresAt <= now) userAuthStateCache.delete(k);
-  while (userAuthStateCache.size > USER_AUTH_CACHE_MAX_SIZE) {
-    const oldest = userAuthStateCache.keys().next().value;
-    if (!oldest) break;
-    userAuthStateCache.delete(oldest);
+function pruneMap<V>(map: Map<string, V>, maxSize: number, now: number, getExp: (v: V) => number): void {
+  for (const [k, e] of map) if (getExp(e) <= now) map.delete(k);
+  while (map.size > maxSize) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
   }
 }
 
-const authCacheCleanupTimer = setInterval(() => pruneUserAuthStateCache(), 30_000);
-authCacheCleanupTimer.unref?.();
-
-export function stopAuthCacheCleanup(): void {
-  clearInterval(authCacheCleanupTimer);
+function pruneAllAuthCaches(now = Date.now()): void {
+  pruneMap(userAuthStateCache, USER_AUTH_CACHE_MAX_SIZE, now, (v) => v.expiresAt);
+  pruneMap(verifiedJwtCache, JWT_CACHE_MAX_SIZE, now, (v) => v.expMs);
+  pruneMap(publicUserCache, USER_AUTH_CACHE_MAX_SIZE, now, (v) => v.expMs);
 }
 
+const authCacheCleanupTimer = setInterval(() => pruneAllAuthCaches(), 30_000);
+authCacheCleanupTimer.unref?.();
+
+export function stopAuthCacheCleanup(): void { clearInterval(authCacheCleanupTimer); }
+
+const dirInvalidators = new Set<() => void>();
+export const onEmployeeDirectoryInvalidate = (fn: () => void): void => { dirInvalidators.add(fn); };
+export const invalidateEmployeeDirectoryCache = (): void => { for (const fn of dirInvalidators) fn(); };
+
 export function invalidateUserAuthCache(userId?: string): void {
-  if (userId) userAuthStateCache.delete(userId);
-  else userAuthStateCache.clear();
+  if (!userId) { userAuthStateCache.clear(); verifiedJwtCache.clear(); publicUserCache.clear(); return; }
+  userAuthStateCache.delete(userId);
+  publicUserCache.delete(userId);
+  for (const [tok, entry] of verifiedJwtCache) {
+    if (entry.payload.kind === "user" && entry.payload.sub === userId) verifiedJwtCache.delete(tok);
+  }
+}
+
+export function getCachedPublicUser(userId: string): PublicUser | null {
+  const now = Date.now(), cached = publicUserCache.get(userId);
+  if (!cached) return null;
+  if (cached.expMs > now) return cached.user;
+  publicUserCache.delete(userId);
+  return null;
+}
+
+export function setCachedPublicUser(userId: string, user: PublicUser): void {
+  const now = Date.now();
+  publicUserCache.delete(userId);
+  publicUserCache.set(userId, { user, expMs: now + JWT_CACHE_TTL_MS });
+  if (publicUserCache.size > USER_AUTH_CACHE_MAX_SIZE) pruneMap(publicUserCache, USER_AUTH_CACHE_MAX_SIZE, now, (v) => v.expMs);
 }
 
 async function resolveUserAuthState(userId: string): Promise<CachedUserAuthState | null> {
   const now = Date.now(), cached = userAuthStateCache.get(userId);
-  if (cached) {
-    if (cached.expiresAt > now) return cached;
-    userAuthStateCache.delete(userId);
-  }
+  if (cached) { if (cached.expiresAt > now) return cached; userAuthStateCache.delete(userId); }
   const [row] = await db.select({ role: users.role, displayName: users.displayName, isBlocked: users.isBlocked }).from(users).where(eq(users.id, userId)).limit(1);
   if (!row) { userAuthStateCache.delete(userId); return null; }
   const state: CachedUserAuthState = { role: row.role, displayName: row.displayName, isBlocked: row.isBlocked, expiresAt: now + USER_AUTH_CACHE_TTL_MS };
   userAuthStateCache.delete(userId);
   userAuthStateCache.set(userId, state);
-  if (userAuthStateCache.size > USER_AUTH_CACHE_MAX_SIZE) pruneUserAuthStateCache(now);
+  if (userAuthStateCache.size > USER_AUTH_CACHE_MAX_SIZE) pruneMap(userAuthStateCache, USER_AUTH_CACHE_MAX_SIZE, now, (v) => v.expiresAt);
   return state;
 }
 
@@ -101,24 +129,34 @@ export async function verifyRecordingDownloadToken(token: string): Promise<Recor
 }
 
 export async function verifyAuthToken(token: string): Promise<AnyAuthToken | null> {
+  const now = Date.now(), cached = verifiedJwtCache.get(token);
+  if (cached) { if (cached.expMs > now) return cached.payload; verifiedJwtCache.delete(token); }
   try {
     const { payload } = await jwtVerify(token, jwtKey);
     if (!payload.sub || typeof payload.kind !== "string") return null;
+    let authToken: AnyAuthToken | null = null;
     if (payload.kind === "user") {
       const live = await resolveUserAuthState(payload.sub);
-      return !live || live.isBlocked ? null : { kind: "user", sub: payload.sub, role: live.role, displayName: live.displayName };
-    }
-    if (payload.kind === "guest") {
-      return { kind: "guest", sub: payload.sub, displayName: String(payload.displayName ?? "Guest"), meetingId: String(payload.meetingId ?? ""), conversationId: String(payload.conversationId ?? "") };
-    }
-    if (payload.kind === "connector") {
-      return {
+      if (!live || live.isBlocked) return null;
+      authToken = { kind: "user", sub: payload.sub, role: live.role, displayName: live.displayName };
+    } else if (payload.kind === "guest") {
+      authToken = { kind: "guest", sub: payload.sub, displayName: String(payload.displayName ?? "Guest"), meetingId: String(payload.meetingId ?? ""), conversationId: String(payload.conversationId ?? "") };
+    } else if (payload.kind === "connector") {
+      authToken = {
         kind: "connector", sub: payload.sub, sessionId: String(payload.sessionId ?? ""), agentId: String(payload.agentId ?? ""),
         agentName: String(payload.agentName ?? "AI Agent"), conversationId: String(payload.conversationId ?? ""),
         capabilities: (payload.capabilities as AgentCapability[]) ?? [], scope: payload.scope === "chat_mention" ? "chat_mention" : "meeting",
       };
     }
-    return null;
+    if (!authToken) return null;
+    const jwtExpMs = typeof payload.exp === "number" ? payload.exp * 1000 : Infinity;
+    const expMs = Math.min(now + JWT_CACHE_TTL_MS, jwtExpMs);
+    if (expMs > now) {
+      verifiedJwtCache.delete(token);
+      verifiedJwtCache.set(token, { payload: authToken, expMs });
+      if (verifiedJwtCache.size > JWT_CACHE_MAX_SIZE) pruneMap(verifiedJwtCache, JWT_CACHE_MAX_SIZE, now, (v) => v.expMs);
+    }
+    return authToken;
   } catch { return null; }
 }
 

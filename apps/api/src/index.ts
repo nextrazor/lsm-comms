@@ -74,7 +74,9 @@ async function seedDefaultAgents(): Promise<void> {
 
 async function main(): Promise<void> {
   const app = Fastify({
+    disableRequestLogging: true,
     logger: {
+      level: process.env.LOG_LEVEL ?? "warn",
       serializers: {
         req(request) {
           return {

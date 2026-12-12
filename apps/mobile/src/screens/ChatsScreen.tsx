@@ -1,21 +1,21 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { ActivityIndicator, Alert, FlatList, Pressable, Text, View } from "react-native";
 import { mobileApi } from "../api";
 import { formatMobilePreview, getChatDraftsSnapshot, isConversationMuted, subscribeChatDrafts } from "../chatUtils";
 import { ConversationRow } from "../components/ConversationRow";
 import { MobileUserAvatar } from "../components/MobileUserAvatar";
+import { usePresence } from "../realtimeStores";
 import { formatShortDateTime, getAvatarColor, useAppTheme } from "../theme";
-import type { ChatFolderDTO, ConversationSummaryDTO, GlobalSearchMessageDTO, PublicUser, UserPresenceDTO, UserRole } from "../types";
+import type { ChatFolderDTO, ConversationSummaryDTO, GlobalSearchMessageDTO, PublicUser, UserRole } from "../types";
 import {
   ActionSheet, Btn, ChipGroup, EmptyState, ErrorBanner, FormField, ModalSheet,
-  SearchBar, SegmentedTabs, SwitchRow, createThemedStyles, type ActionSheetItem,
+  PERF_FLATLIST_PROPS, SearchBar, SegmentedTabs, SwitchRow, createThemedStyles, type ActionSheetItem,
 } from "../ui";
 
 interface ChatsScreenProps {
   serverUrl: string; token: string; conversations: ConversationSummaryDTO[]; folders: ChatFolderDTO[];
   users: PublicUser[]; currentUserId: string; currentUserRole?: UserRole;
-  presenceMap?: Record<string, UserPresenceDTO>; typingByConvId?: Record<string, Record<string, string>>;
   refreshing: boolean; onRefresh: () => void;
   onSelectConversation: (conv: ConversationSummaryDTO, targetMessageId?: string) => void;
   onCreateDm: (targetUserId: string) => Promise<void>;
@@ -27,6 +27,29 @@ interface ChatsScreenProps {
   onLeaveConversation?: (conversationId: string) => Promise<void>;
 }
 
+const CHAT_ROW_HEIGHT = 71;
+
+const UserPickRow = memo(function UserPickRow({
+  item, serverUrl, picked, isGroup, creating, onPress,
+}: { item: PublicUser; serverUrl: string; picked: boolean; isGroup: boolean; creating: boolean; onPress: () => void }) {
+  const { colors } = useAppTheme();
+  const s = useStyles();
+  const p = usePresence(item.id);
+  return (
+    <Pressable style={({ pressed }) => [s.pickRow, pressed && { opacity: 0.72 }]} disabled={creating} onPress={onPress}>
+      <View style={{ position: "relative" }}>
+        <MobileUserAvatar serverUrl={serverUrl} displayName={item.displayName} avatarUrl={item.avatarUrl} size={38} fontSize={13} />
+        {(p?.status === "online" || p?.status === "in_call") ? <View style={[s.smDot, { backgroundColor: p.status === "in_call" ? colors.primary : colors.success }]} /> : null}
+      </View>
+      <View style={{ flex: 1 }}>
+        <Text style={s.pickTitle}>{item.displayName}</Text>
+        <Text style={s.pickSub}>{item.email || "Сотрудник"}</Text>
+      </View>
+      {isGroup ? <Ionicons name={picked ? "checkbox" : "square-outline"} size={20} color={picked ? colors.primary : colors.textDim} /> : null}
+    </Pressable>
+  );
+});
+
 const sortConvs = (list: ConversationSummaryDTO[]) => [...list].sort((a, b) => {
   if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
   if (a.isPinned && b.isPinned && (a.pinOrder ?? Infinity) !== (b.pinOrder ?? Infinity)) return (a.pinOrder ?? Infinity) - (b.pinOrder ?? Infinity);
@@ -35,7 +58,7 @@ const sortConvs = (list: ConversationSummaryDTO[]) => [...list].sort((a, b) => {
 
 export function ChatsScreen({
   serverUrl, token, conversations, folders, users, currentUserId, currentUserRole,
-  presenceMap = {}, typingByConvId = {}, refreshing, onRefresh, onSelectConversation,
+  refreshing, onRefresh, onSelectConversation,
   onCreateDm, onCreateGroup, onChannelJoinedOrCreated, onTogglePinConversation,
   onUpdatePreferences, onMarkConversationRead, onLeaveConversation,
 }: ChatsScreenProps) {
@@ -182,9 +205,33 @@ export function ChatsScreen({
   ], [folders, messengerConvs]);
 
   const hasFilter = search.trim().length > 0 || activeFolderId !== "all";
-  const renderRow = (c: ConversationSummaryDTO) => (
-    <ConversationRow key={c.id} item={c} serverUrl={serverUrl} currentUserId={currentUserId} presenceMap={presenceMap} typingByConvId={typingByConvId} draft={drafts[c.id]} onPress={onSelectConversation} onLongPress={setActionConv} />
-  );
+  const renderRow = useCallback((c: ConversationSummaryDTO) => (
+    <ConversationRow key={c.id} item={c} serverUrl={serverUrl} currentUserId={currentUserId} draft={drafts[c.id]} onPress={onSelectConversation} onLongPress={setActionConv} />
+  ), [serverUrl, currentUserId, drafts, onSelectConversation]);
+  const renderFlatItem = useCallback(({ item }: { item: ConversationSummaryDTO }) => renderRow(item), [renderRow]);
+  const listHeader = useMemo(() => archivedList.length > 0 ? (
+    <View style={s.archiveBox}>
+      <Pressable style={({ pressed }) => [s.archiveHeader, pressed && { opacity: 0.72 }]} onPress={() => setArchiveExpanded((p) => !p)}>
+        <View style={s.archiveIcon}><Ionicons name="archive-outline" size={18} color={colors.textMuted} /></View>
+        <View style={{ flex: 1 }}>
+          <Text style={s.archiveTitle}>Архив ({archivedList.length})</Text>
+          <Text style={s.archiveSub} numberOfLines={1}>{archivedList.map((a) => a.title).slice(0, 3).join(", ")}</Text>
+        </View>
+        {archivedUnread > 0 ? <View style={s.unreadMuted}><Text style={s.unreadText}>{archivedUnread}</Text></View> : null}
+        <Ionicons name={archiveExpanded ? "chevron-up" : "chevron-down"} size={18} color={colors.textMuted} />
+      </Pressable>
+      {archiveExpanded ? <View>{archivedList.map(renderRow)}</View> : null}
+    </View>
+  ) : null, [archivedList, archivedUnread, archiveExpanded, renderRow, s, colors.textMuted]);
+  const listEmpty = useMemo(() => (archivedList.length === 0 || hasFilter ? (
+    <EmptyState
+      icon={hasFilter ? "search-outline" : "chatbubbles-outline"}
+      title={hasFilter ? "Чаты не найдены" : "Чатов пока нет"}
+      subtitle={hasFilter ? "Попробуйте изменить запрос или сбросить фильтр по папке." : "Начните личный диалог с коллегой, создайте рабочую группу или подключитесь к каналу."}
+      actionLabel={hasFilter ? "Сбросить фильтры" : "Начать чат"}
+      onAction={() => { if (hasFilter) { setSearch(""); setActiveFolderId("all"); } else { setModalError(null); setNewChatOpen(true); } }}
+    />
+  ) : null), [archivedList.length, hasFilter]);
 
   return (
     <View style={s.container}>
@@ -212,153 +259,128 @@ export function ChatsScreen({
       ) : null}
 
       <FlatList
+        {...PERF_FLATLIST_PROPS}
         data={activeList} keyExtractor={(c) => c.id} refreshing={refreshing} onRefresh={onRefresh}
-        ListHeaderComponent={archivedList.length > 0 ? (
-          <View style={s.archiveBox}>
-            <Pressable style={({ pressed }) => [s.archiveHeader, pressed && { opacity: 0.72 }]} onPress={() => setArchiveExpanded((p) => !p)}>
-              <View style={s.archiveIcon}><Ionicons name="archive-outline" size={18} color={colors.textMuted} /></View>
-              <View style={{ flex: 1 }}>
-                <Text style={s.archiveTitle}>Архив ({archivedList.length})</Text>
-                <Text style={s.archiveSub} numberOfLines={1}>{archivedList.map((a) => a.title).slice(0, 3).join(", ")}</Text>
-              </View>
-              {archivedUnread > 0 ? <View style={s.unreadMuted}><Text style={s.unreadText}>{archivedUnread}</Text></View> : null}
-              <Ionicons name={archiveExpanded ? "chevron-up" : "chevron-down"} size={18} color={colors.textMuted} />
-            </Pressable>
-            {archiveExpanded ? <View>{archivedList.map(renderRow)}</View> : null}
-          </View>
-        ) : null}
-        ListEmptyComponent={archivedList.length === 0 || hasFilter ? (
-          <EmptyState
-            icon={hasFilter ? "search-outline" : "chatbubbles-outline"}
-            title={hasFilter ? "Чаты не найдены" : "Чатов пока нет"}
-            subtitle={hasFilter ? "Попробуйте изменить запрос или сбросить фильтр по папке." : "Начните личный диалог с коллегой, создайте рабочую группу или подключитесь к каналу."}
-            actionLabel={hasFilter ? "Сбросить фильтры" : "Начать чат"}
-            onAction={() => { if (hasFilter) { setSearch(""); setActiveFolderId("all"); } else { setModalError(null); setNewChatOpen(true); } }}
-          />
-        ) : null}
-        renderItem={({ item }) => renderRow(item)}
+        getItemLayout={(_d, index) => ({ length: CHAT_ROW_HEIGHT, offset: CHAT_ROW_HEIGHT * index, index })}
+        ListHeaderComponent={listHeader}
+        ListEmptyComponent={listEmpty}
+        renderItem={renderFlatItem}
       />
 
-      <ModalSheet visible={newChatOpen} onClose={resetNewModal} title="Новый чат" maxHeight="88%" contentStyle={{ gap: 10, paddingBottom: 18 }}>
-        <ErrorBanner message={modalError} onDismiss={() => setModalError(null)} />
-        <SegmentedTabs
-          value={newMode} onChange={(m) => { setModalError(null); setNewMode(m); }}
-          options={[
-            { id: "dm", label: "Личный" },
-            { id: "group", label: "Группа" },
-            ...(currentUserRole !== "guest" ? [{ id: "channels" as const, label: "Каналы" }] : []),
-          ]}
-        />
-        {newMode === "channels" ? (
-          <View style={{ gap: 10 }}>
-            <Btn label={createChannelOpen ? "Скрыть форму создания" : "Создать новый канал"} icon={createChannelOpen ? "chevron-up" : "add-circle-outline"} variant="secondary" onPress={() => setCreateChannelOpen((p) => !p)} />
-            {createChannelOpen ? (
-              <View style={{ gap: 8 }}>
-                <FormField placeholder="Название канала" value={channelTitle} onChangeText={setChannelTitle} />
-                <FormField placeholder="Описание (необязательно)" value={channelDesc} onChangeText={setChannelDesc} />
-                <SwitchRow label="Публичный канал (в каталоге)" value={channelPublic} onValueChange={setChannelPublic} />
-                <SwitchRow label="Только авторы публикуют посты" value={channelBroadcast} onValueChange={setChannelBroadcast} />
-                <SwitchRow label="Обсуждения под постами" value={channelComments} onValueChange={setChannelComments} />
-                <Btn
-                  label={creating ? "Создание..." : "Создать канал"} loading={creating} disabled={!channelTitle.trim()}
-                  onPress={() => void withCreating(async () => {
-                    const res = await mobileApi.createChannel(serverUrl, token, { title: channelTitle.trim(), description: channelDesc.trim() || undefined, isPublic: channelPublic, isBroadcast: channelBroadcast, commentsEnabled: channelComments });
-                    onChannelJoinedOrCreated?.(res.conversation, true);
-                  }, "Не удалось создать канал")}
-                />
-              </View>
-            ) : loadingChannels ? <ActivityIndicator color={colors.primary} style={{ paddingVertical: 28 }} /> : (
-              <FlatList
-                data={discoverChannels} keyExtractor={(c) => c.id} style={{ maxHeight: 300 }}
-                ListEmptyComponent={<EmptyState icon="megaphone-outline" title="Публичных каналов пока нет" />}
-                renderItem={({ item }) => {
-                  const joined = item.myRole !== null;
-                  return (
-                    <View style={s.pickRow}>
-                      <View style={[s.smAvatar, { backgroundColor: getAvatarColor(item.title) }]}><Ionicons name="megaphone-outline" size={16} color="#fff" /></View>
-                      <View style={{ flex: 1, minWidth: 0 }}>
-                        <Text style={s.pickTitle} numberOfLines={1}>{item.title}</Text>
-                        <Text style={s.pickSub} numberOfLines={1}>{item.memberCount} участн.{item.description ? ` · ${item.description}` : ""}</Text>
+      {newChatOpen && (
+        <ModalSheet visible onClose={resetNewModal} title="Новый чат" maxHeight="88%" contentStyle={{ gap: 10, paddingBottom: 18 }}>
+          <ErrorBanner message={modalError} onDismiss={() => setModalError(null)} />
+          <SegmentedTabs
+            value={newMode} onChange={(m) => { setModalError(null); setNewMode(m); }}
+            options={[
+              { id: "dm", label: "Личный" },
+              { id: "group", label: "Группа" },
+              ...(currentUserRole !== "guest" ? [{ id: "channels" as const, label: "Каналы" }] : []),
+            ]}
+          />
+          {newMode === "channels" ? (
+            <View style={{ gap: 10 }}>
+              <Btn label={createChannelOpen ? "Скрыть форму создания" : "Создать новый канал"} icon={createChannelOpen ? "chevron-up" : "add-circle-outline"} variant="secondary" onPress={() => setCreateChannelOpen((p) => !p)} />
+              {createChannelOpen ? (
+                <View style={{ gap: 8 }}>
+                  <FormField placeholder="Название канала" value={channelTitle} onChangeText={setChannelTitle} />
+                  <FormField placeholder="Описание (необязательно)" value={channelDesc} onChangeText={setChannelDesc} />
+                  <SwitchRow label="Публичный канал (в каталоге)" value={channelPublic} onValueChange={setChannelPublic} />
+                  <SwitchRow label="Только авторы публикуют посты" value={channelBroadcast} onValueChange={setChannelBroadcast} />
+                  <SwitchRow label="Обсуждения под постами" value={channelComments} onValueChange={setChannelComments} />
+                  <Btn
+                    label={creating ? "Создание..." : "Создать канал"} loading={creating} disabled={!channelTitle.trim()}
+                    onPress={() => void withCreating(async () => {
+                      const res = await mobileApi.createChannel(serverUrl, token, { title: channelTitle.trim(), description: channelDesc.trim() || undefined, isPublic: channelPublic, isBroadcast: channelBroadcast, commentsEnabled: channelComments });
+                      onChannelJoinedOrCreated?.(res.conversation, true);
+                    }, "Не удалось создать канал")}
+                  />
+                </View>
+              ) : loadingChannels ? <ActivityIndicator color={colors.primary} style={{ paddingVertical: 28 }} /> : (
+                <FlatList
+                  {...PERF_FLATLIST_PROPS}
+                  data={discoverChannels} keyExtractor={(c) => c.id} style={{ maxHeight: 300 }}
+                  ListEmptyComponent={<EmptyState icon="megaphone-outline" title="Публичных каналов пока нет" />}
+                  renderItem={({ item }) => {
+                    const joined = item.myRole !== null;
+                    return (
+                      <View style={s.pickRow}>
+                        <View style={[s.smAvatar, { backgroundColor: getAvatarColor(item.title) }]}><Ionicons name="megaphone-outline" size={16} color="#fff" /></View>
+                        <View style={{ flex: 1, minWidth: 0 }}>
+                          <Text style={s.pickTitle} numberOfLines={1}>{item.title}</Text>
+                          <Text style={s.pickSub} numberOfLines={1}>{item.memberCount} участн.{item.description ? ` · ${item.description}` : ""}</Text>
+                        </View>
+                        <Btn label={joiningChannelId === item.id ? "..." : joined ? "Открыть" : "Вступить"} size="sm" variant={joined ? "secondary" : "primary"} disabled={joiningChannelId === item.id} onPress={() => void handleJoinChannel(item)} />
                       </View>
-                      <Btn label={joiningChannelId === item.id ? "..." : joined ? "Открыть" : "Вступить"} size="sm" variant={joined ? "secondary" : "primary"} disabled={joiningChannelId === item.id} onPress={() => void handleJoinChannel(item)} />
-                    </View>
-                  );
-                }}
-              />
-            )}
-          </View>
-        ) : (
-          <>
-            {newMode === "group" ? <FormField placeholder="Название группы" value={groupTitle} onChangeText={setGroupTitle} /> : null}
-            <FlatList
-              data={otherUsers} keyExtractor={(u) => u.id} style={{ maxHeight: 280 }}
-              renderItem={({ item }) => {
-                const picked = selectedMemberIds.includes(item.id);
-                const p = presenceMap[item.id];
-                return (
-                  <Pressable
-                    style={({ pressed }) => [s.pickRow, pressed && { opacity: 0.72 }]} disabled={creating}
+                    );
+                  }}
+                />
+              )}
+            </View>
+          ) : (
+            <>
+              {newMode === "group" ? <FormField placeholder="Название группы" value={groupTitle} onChangeText={setGroupTitle} /> : null}
+              <FlatList
+                {...PERF_FLATLIST_PROPS}
+                data={otherUsers} keyExtractor={(u) => u.id} style={{ maxHeight: 280 }}
+                renderItem={({ item }) => (
+                  <UserPickRow
+                    item={item} serverUrl={serverUrl} picked={selectedMemberIds.includes(item.id)}
+                    isGroup={newMode === "group"} creating={creating}
                     onPress={() => newMode === "dm"
                       ? void withCreating(() => onCreateDm(item.id), "Не удалось открыть личный чат", true)
                       : setSelectedMemberIds((prev) => prev.includes(item.id) ? prev.filter((x) => x !== item.id) : [...prev, item.id])}
-                  >
-                    <View style={{ position: "relative" }}>
-                      <MobileUserAvatar serverUrl={serverUrl} displayName={item.displayName} avatarUrl={item.avatarUrl} size={38} fontSize={13} />
-                      {(p?.status === "online" || p?.status === "in_call") ? <View style={[s.smDot, { backgroundColor: p.status === "in_call" ? colors.primary : colors.success }]} /> : null}
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <Text style={s.pickTitle}>{item.displayName}</Text>
-                      <Text style={s.pickSub}>{item.email || "Сотрудник"}</Text>
-                    </View>
-                    {newMode === "group" ? <Ionicons name={picked ? "checkbox" : "square-outline"} size={20} color={picked ? colors.primary : colors.textDim} /> : null}
-                  </Pressable>
-                );
-              }}
+                  />
+                )}
+              />
+              {newMode === "group" ? (
+                <Btn label={creating ? "Создание..." : "Создать группу"} loading={creating} disabled={!groupTitle.trim()} onPress={() => void withCreating(() => onCreateGroup(groupTitle.trim(), selectedMemberIds), "Не удалось создать группу", true)} />
+              ) : null}
+            </>
+          )}
+        </ModalSheet>
+      )}
+
+      {Boolean(actionConv) && <ActionSheet visible asModal title={actionConv?.title} items={actionItems} onClose={() => setActionConv(null)} />}
+
+      {globalSearchOpen && (
+        <ModalSheet visible onClose={() => setGlobalSearchOpen(false)} title="Поиск по всем сообщениям" maxHeight="88%" contentStyle={{ gap: 8, paddingBottom: 18 }}>
+          <SearchBar value={globalQuery} onChangeText={setGlobalQuery} placeholder="Текст сообщения или имя файла..." autoFocus />
+          <View style={{ flexDirection: "row" }}>
+            <Pressable onPress={() => setGlobalHasAttachment((p) => !p)} style={[s.filterChip, globalHasAttachment && s.filterChipActive]}>
+              <Text style={[s.filterChipText, globalHasAttachment && { color: "#fff" }]}>Только с вложениями</Text>
+            </Pressable>
+          </View>
+          <ErrorBanner message={globalError} onDismiss={() => setGlobalError(null)} />
+          {globalSearching ? <ActivityIndicator color={colors.primary} style={{ paddingVertical: 32 }} /> : (
+            <FlatList
+              {...PERF_FLATLIST_PROPS}
+              data={globalResults} keyExtractor={(m) => m.id} style={{ maxHeight: 380 }} keyboardShouldPersistTaps="handled"
+              ListEmptyComponent={<EmptyState icon="search-outline" title={globalQuery.trim() || globalHasAttachment ? "Совпадений не найдено" : "Введите запрос для поиска по перепискам"} />}
+              renderItem={({ item }) => (
+                <Pressable
+                  style={({ pressed }) => [s.globalRow, pressed && { opacity: 0.72 }]}
+                  onPress={() => {
+                    const conv = conversations.find((c) => c.id === item.conversationId);
+                    setGlobalSearchOpen(false);
+                    onSelectConversation(conv ?? {
+                      id: item.conversationId, type: item.conversationType, title: item.conversationTitle, description: null, avatarUrl: null, tags: [],
+                      isBroadcast: false, isPublic: false, isExternalAllowed: false, hasExternalParticipants: false, hasExternalMember: false, myRole: "member", memberCount: 2,
+                      unreadCount: 0, isPinned: false, pinOrder: null, peerUser: null, lastMessage: null, createdAt: item.createdAt,
+                    }, item.id);
+                  }}
+                >
+                  <View style={s.globalHeader}>
+                    <Text style={s.globalChat} numberOfLines={1}>{item.conversationTitle}</Text>
+                    <Text style={s.globalTime}>{formatShortDateTime(item.createdAt)}</Text>
+                  </View>
+                  <Text style={s.pickSub} numberOfLines={1}>{item.senderName}: {formatMobilePreview(item.type, item.content, item.deletedAt)}</Text>
+                </Pressable>
+              )}
             />
-            {newMode === "group" ? (
-              <Btn label={creating ? "Создание..." : "Создать группу"} loading={creating} disabled={!groupTitle.trim()} onPress={() => void withCreating(() => onCreateGroup(groupTitle.trim(), selectedMemberIds), "Не удалось создать группу", true)} />
-            ) : null}
-          </>
-        )}
-      </ModalSheet>
-
-      <ActionSheet visible={Boolean(actionConv)} asModal title={actionConv?.title} items={actionItems} onClose={() => setActionConv(null)} />
-
-      <ModalSheet visible={globalSearchOpen} onClose={() => setGlobalSearchOpen(false)} title="Поиск по всем сообщениям" maxHeight="88%" contentStyle={{ gap: 8, paddingBottom: 18 }}>
-        <SearchBar value={globalQuery} onChangeText={setGlobalQuery} placeholder="Текст сообщения или имя файла..." autoFocus />
-        <View style={{ flexDirection: "row" }}>
-          <Pressable onPress={() => setGlobalHasAttachment((p) => !p)} style={[s.filterChip, globalHasAttachment && s.filterChipActive]}>
-            <Text style={[s.filterChipText, globalHasAttachment && { color: "#fff" }]}>Только с вложениями</Text>
-          </Pressable>
-        </View>
-        <ErrorBanner message={globalError} onDismiss={() => setGlobalError(null)} />
-        {globalSearching ? <ActivityIndicator color={colors.primary} style={{ paddingVertical: 32 }} /> : (
-          <FlatList
-            data={globalResults} keyExtractor={(m) => m.id} style={{ maxHeight: 380 }} keyboardShouldPersistTaps="handled"
-            ListEmptyComponent={<EmptyState icon="search-outline" title={globalQuery.trim() || globalHasAttachment ? "Совпадений не найдено" : "Введите запрос для поиска по перепискам"} />}
-            renderItem={({ item }) => (
-              <Pressable
-                style={({ pressed }) => [s.globalRow, pressed && { opacity: 0.72 }]}
-                onPress={() => {
-                  const conv = conversations.find((c) => c.id === item.conversationId);
-                  setGlobalSearchOpen(false);
-                  onSelectConversation(conv ?? {
-                    id: item.conversationId, type: item.conversationType, title: item.conversationTitle, description: null, avatarUrl: null, tags: [],
-                    isBroadcast: false, isPublic: false, isExternalAllowed: false, hasExternalParticipants: false, hasExternalMember: false, myRole: "member", memberCount: 2,
-                    unreadCount: 0, isPinned: false, pinOrder: null, peerUser: null, lastMessage: null, createdAt: item.createdAt,
-                  }, item.id);
-                }}
-              >
-                <View style={s.globalHeader}>
-                  <Text style={s.globalChat} numberOfLines={1}>{item.conversationTitle}</Text>
-                  <Text style={s.globalTime}>{formatShortDateTime(item.createdAt)}</Text>
-                </View>
-                <Text style={s.pickSub} numberOfLines={1}>{item.senderName}: {formatMobilePreview(item.type, item.content, item.deletedAt)}</Text>
-              </Pressable>
-            )}
-          />
-        )}
-      </ModalSheet>
+          )}
+        </ModalSheet>
+      )}
     </View>
   );
 }

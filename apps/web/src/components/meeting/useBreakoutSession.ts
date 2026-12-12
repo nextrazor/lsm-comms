@@ -7,7 +7,7 @@ import type {
 import { api } from "../../api";
 import { AgentAudioPlayer } from "../../lib/agentAudioPlayer";
 import { getBreakoutDisplayTitle, resolveBreakoutMoveAction } from "../../lib/breakoutRooms";
-import { MOBILE_CONNECT_OPTIONS, withTimeout } from "../../lib/callResilience";
+import { MOBILE_CONNECT_OPTIONS, withTimeout } from "../../lib/livekitResilience";
 import { getDesktopBridge } from "../../lib/desktopBridge";
 import type { PushToastFn, ReconnectPhase } from "./meetingTypes";
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle, Archive, Bold, CalendarPlus, Check, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown,
   FileEdit, Folder, FolderInput, FolderPlus, Forward, Inbox, Italic, Layers, List, Loader2, Mail, MailOpen,
@@ -15,9 +15,10 @@ import { getOpenModalCount } from "../lib/useModalA11y";
 import { EmptyState } from "./EmptyState";
 import { MailListSkeleton } from "./Skeletons";
 import { EmailHtmlRenderer, sanitizeEmailHtml } from "./mail/EmailHtmlRenderer";
-import { MailSettingsModal } from "./mail/MailSettingsModal";
 import { ContactPickerModal, RecipientPickerInput } from "./mail/RecipientPickerInput";
 import { RecipientsViewer } from "./mail/RecipientsViewer";
+
+const MailSettingsModal = lazy(() => import("./mail/MailSettingsModal").then((m) => ({ default: m.MailSettingsModal })));
 
 export interface MailComposeInitial {
   mode?: "new" | "reply" | "reply_all" | "forward"; to?: string[]; cc?: string[]; bcc?: string[];
@@ -200,11 +201,8 @@ export function MailPanel({
 
   useEffect(() => {
     if (!displayedMessages.length) { setExpandedIds(new Set()); return; }
-    const next = new Set<string>(), latest = displayedMessages[displayedMessages.length - 1];
-    if (latest) next.add(latest.id);
-    if (selectedMessage) next.add(selectedMessage.id);
-    for (const m of displayedMessages) if (!m.isRead) next.add(m.id);
-    setExpandedIds(next);
+    const latest = displayedMessages[displayedMessages.length - 1];
+    setExpandedIds(new Set(latest ? [latest.id] : []));
   }, [selectedMessage?.id, displayedMessages.length]);
 
   const initSig = useMemo(() => (!composeOpen ? "" : JSON.stringify({ mode: composeInitial?.mode ?? "new", to: composeInitial?.to ?? [], cc: composeInitial?.cc ?? [], bcc: composeInitial?.bcc ?? [], subject: composeInitial?.subject ?? "", replyToMessageId: composeInitial?.replyToMessageId ?? "", body: composeInitial?.body ?? "" })), [composeOpen, composeInitial]);
@@ -410,7 +408,11 @@ export function MailPanel({
           const merge = (prev: string[]) => [...prev, ...picked.filter((e) => !prev.some((x) => x.toLowerCase() === e.toLowerCase()))];
           if (target === "to") setToList(merge); if (target === "cc") { setShowCc(true); setCcList(merge); } if (target === "bcc") { setShowBcc(true); setBccList(merge); }
         }} />
-      <MailSettingsModal open={mailSettingsOpen} settings={mailSettings} saving={mailSettingsSaving} onClose={onCloseMailSettings} onSave={onSaveMailSettings} />
+      {mailSettingsOpen && (
+        <Suspense fallback={null}>
+          <MailSettingsModal open settings={mailSettings} saving={mailSettingsSaving} onClose={onCloseMailSettings} onSave={onSaveMailSettings} />
+        </Suspense>
+      )}
     </div>
   );
 }

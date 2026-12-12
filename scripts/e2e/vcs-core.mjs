@@ -128,28 +128,29 @@ async function runVerify() {
     await pageGuest.waitForSelector('[data-testid="screen-share-stage"]', { timeout: 15_000 });
     await sleep(2500);
 
+    const hostAside = pageHost.locator('[data-lk-theme="default"] aside');
     await pageHost.getByTestId("toggle-chat-btn").click();
     await pageGuest.getByTestId("toggle-chat-btn").click();
-    await pageHost.getByPlaceholder("Написать в чат...").fill("Проверка чата от хоста");
-    await pageHost.getByPlaceholder("Написать в чат...").press("Enter");
+    await hostAside.getByPlaceholder("Написать в чат...").fill("Проверка чата от хоста");
+    await hostAside.getByPlaceholder("Написать в чат...").press("Enter");
     await pageGuest.waitForSelector("text=Проверка чата от хоста", { timeout: 8_000 });
     await pageGuest.getByPlaceholder("Написать в чат...").fill("Вижу экран и слышу отлично!");
     await pageGuest.getByPlaceholder("Написать в чат...").press("Enter");
-    await pageHost.waitForSelector("text=Вижу экран и слышу отлично!", { timeout: 8_000 });
+    await hostAside.locator("text=Вижу экран и слышу отлично!").waitFor({ timeout: 8_000 });
     report.data.checks.realtimeChat = { pass: true };
 
-    const gCard = pageHost.locator("[data-message-id]", { hasText: "Вижу экран и слышу отлично!" }).first();
+    const gCard = hostAside.locator("[data-message-id]", { hasText: "Вижу экран и слышу отлично!" }).first();
     await gCard.getByTestId("reply-message-btn").click();
-    await pageHost.getByPlaceholder("Написать в чат...").fill("Отлично, тестируем ответы и вложения!");
-    await pageHost.getByPlaceholder("Написать в чат...").press("Enter");
+    await hostAside.getByPlaceholder("Написать в чат...").fill("Отлично, тестируем ответы и вложения!");
+    await hostAside.getByPlaceholder("Написать в чат...").press("Enter");
     await pageGuest.waitForSelector('[data-testid="reply-quote"]:has-text("Вижу экран и слышу отлично!")', { timeout: 8_000 });
     report.data.checks.chatReplies = { pass: true };
 
-    await pageHost.getByTestId("chat-file-input").setInputFiles(testPng);
+    await hostAside.getByTestId("chat-file-input").setInputFiles(testPng);
     await pageHost.waitForSelector('[data-testid="attachment-composer-modal"]', { timeout: 5_000 });
     await pageHost.getByTestId("attachment-send-btn").click();
     for (const p of [pageHost, pageGuest]) {
-      await p.waitForFunction(() => { const img = document.querySelector('[data-testid="chat-image-thumb"]'); return Boolean(img && img.complete && img.naturalWidth > 0); }, { timeout: 12_000 });
+      await p.waitForFunction(() => [...document.querySelectorAll('[data-testid="chat-image-thumb"]')].some((img) => img.complete && img.naturalWidth > 0), { timeout: 12_000 });
     }
     await pageGuest.getByTestId("chat-image-thumb").first().click();
     await pageGuest.waitForSelector('[data-testid="chat-lightbox"]', { timeout: 5_000 });
@@ -165,7 +166,10 @@ async function runVerify() {
     await gCard.getByTestId("pin-message-btn").click();
     await pageHost.waitForSelector('[data-testid="pin-scope-dialog"]', { timeout: 5_000 });
     await pageHost.getByTestId("pin-for-all-btn").click();
-    await Promise.all([pageHost, pageGuest].map((p) => p.waitForSelector('[data-testid="pinned-bar"]:has-text("Вижу экран и слышу отлично!")', { timeout: 8_000 })));
+    await Promise.all([
+      pageHost.waitForSelector('[data-lk-theme="default"] [data-testid="pinned-bar"]:has-text("Вижу экран и слышу отлично!")', { timeout: 8_000 }),
+      pageGuest.waitForSelector('[data-testid="pinned-bar"]:has-text("Вижу экран и слышу отлично!")', { timeout: 8_000 }),
+    ]);
     report.data.checks.chatPinnedMessages = { pass: true };
 
     await pageHost.getByTestId("toggle-plushkin-btn").click();

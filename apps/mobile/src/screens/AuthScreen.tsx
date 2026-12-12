@@ -1,5 +1,5 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { mobileApi } from "../api";
@@ -18,6 +18,8 @@ export function AuthScreen({ initialServerUrl, onAuthenticated }: AuthScreenProp
   const { colors } = useAppTheme();
   const s = useStyles();
   const scrollRef = useRef<ScrollView>(null);
+  const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current); }, []);
 
   const [mode, setMode] = useState<"login" | "register">("login");
   const [serverUrl, setServerUrl] = useState(initialServerUrl || DEFAULT_SERVER_URL);
@@ -30,7 +32,10 @@ export function AuthScreen({ initialServerUrl, onAuthenticated }: AuthScreenProp
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const scrollToServerBox = () => setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 140);
+  const scrollToServerBox = () => {
+    if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
+    scrollTimerRef.current = setTimeout(() => { scrollTimerRef.current = null; scrollRef.current?.scrollToEnd({ animated: true }); }, 140);
+  };
 
   const handleProbeServer = async () => {
     setError(null); setServerStatus("Проверка сервера...");

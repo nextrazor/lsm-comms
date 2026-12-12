@@ -1,4 +1,5 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
+import { memo } from "react";
 import { Linking, Image, Pressable, Text, View } from "react-native";
 import { buildAuthAssetUrl } from "../api";
 import { formatFileSize, formatMobilePreview, parseMediaContent } from "../chatUtils";
@@ -33,7 +34,7 @@ export interface MessageBubbleRowProps {
   onOpenDiscussion: (msg: ChatMessageDTO) => void;
 }
 
-export function MessageBubbleRow({
+export const MessageBubbleRow = memo(function MessageBubbleRow({
   item, dateLabel, showDateSeparator, isGroupedWithPrev, serverUrl, token, currentUserId,
   isChannelWithComments, multiSelectMode, selected, isHighlighted, peerLastReadAt, votingPollId,
   onToggleSelect, onOpenMenu, onJumpToMessage, onOpenLightbox, onVotePoll, onReact, onOpenDiscussion,
@@ -108,13 +109,13 @@ export function MessageBubbleRow({
             <Text style={[s.deletedText, isMine && { color: colors.outgoingTextMuted }]}>Сообщение удалено</Text>
           ) : (
             <>
-              {mediaItem ? <Image source={{ uri: buildAuthAssetUrl(serverUrl, mediaItem.url, token) }} style={s.attImg} resizeMode="contain" /> : null}
+              {mediaItem ? <Image source={{ uri: buildAuthAssetUrl(serverUrl, mediaItem.url, token) }} style={s.attImg} resizeMode="contain" resizeMethod="resize" /> : null}
               {item.attachments?.map((att) => {
                 const url = buildAuthAssetUrl(serverUrl, att.url, token);
                 if (att.kind === "image") {
                   return (
                     <Pressable key={att.id} style={({ pressed }) => [pressed && { opacity: 0.85 }]} onPress={() => onOpenLightbox(url, att.fileName)}>
-                      <Image source={{ uri: url }} style={s.attImg} resizeMode="cover" />
+                      <Image source={{ uri: url }} style={s.attImg} resizeMode="cover" resizeMethod="resize" />
                     </Pressable>
                   );
                 }
@@ -179,7 +180,7 @@ export function MessageBubbleRow({
       </Pressable>
     </View>
   );
-}
+});
 
 const useStyles = createThemedStyles((colors) => ({
   dateWrap: { alignItems: "center", marginVertical: 10 },

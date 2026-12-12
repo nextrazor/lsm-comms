@@ -17,7 +17,7 @@ import type {
   BreakoutRoomChatMessage, CallInviteDTO, ConversationSummaryDTO,
   MeetingParticipantDTO, PublicUser, UserRole,
 } from "../types";
-import { ErrorBanner, ModalSheet, SearchBar, SegmentedTabs, createThemedStyles, type IoniconName } from "../ui";
+import { ErrorBanner, ModalSheet, PERF_FLATLIST_PROPS, SearchBar, SegmentedTabs, createThemedStyles, type IoniconName } from "../ui";
 import { extractUserIdFromIdentity } from "../hooks/useMeetingSession";
 import { MobileUserAvatar } from "./MobileUserAvatar";
 import { MobileVideoStreamPicker } from "./MobileVideoStreamPicker";
@@ -61,7 +61,9 @@ export function CallDurationText({ startedAt, style }: { startedAt: number; styl
   return <Text style={style}>{h > 0 ? `${h}:${p(m)}:${p(s)}` : `${p(m)}:${p(s)}`}</Text>;
 }
 
-export function BreakoutCountdownText({ targetIso, prefix = "", style }: { targetIso?: string | null; prefix?: string; style?: object }) {
+export function BreakoutCountdownText({ targetIso, prefix = "", fallback = "", allowHours = false, style }: {
+  targetIso?: string | null; prefix?: string; fallback?: string; allowHours?: boolean; style?: object;
+}) {
   const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
     if (!targetIso) return;
@@ -69,8 +71,9 @@ export function BreakoutCountdownText({ targetIso, prefix = "", style }: { targe
     const id = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(id);
   }, [targetIso]);
-  const formatted = formatBreakoutCountdown(targetIso, nowMs);
-  return formatted ? <Text style={style}>{prefix}{formatted}</Text> : null;
+  const formatted = formatBreakoutCountdown(targetIso, nowMs, allowHours ? { allowHours: true } : undefined);
+  if (!formatted) return fallback ? <Text style={style}>{fallback}</Text> : null;
+  return <Text style={style}>{prefix}{formatted}</Text>;
 }
 
 export interface ParticipantTrackBundle { camPub?: TrackReference; micPub?: TrackReference; screenPub?: TrackReference }
@@ -398,6 +401,7 @@ export function InviteModal(p: {
           <View style={s.center}><ActivityIndicator color={colors.primary} /></View>
         ) : (
           <FlatList
+            {...PERF_FLATLIST_PROPS}
             data={p.users} keyExtractor={(u) => u.id}
             contentContainerStyle={{ padding: 14, paddingBottom: Math.max(insets.bottom, 14) + 12, gap: 8 }}
             renderItem={({ item }) => {
@@ -499,6 +503,7 @@ export function MeetingChatModal(p: {
               <Text style={[s.modalTitle, { flex: 1 }]} numberOfLines={1}>{p.activeBreakoutRoomName || "Сессионный зал"}</Text>
             </View>
             <FlatList
+              {...PERF_FLATLIST_PROPS}
               data={p.breakoutRoomChatMessages} keyExtractor={(i) => i.id}
               contentContainerStyle={{ padding: 14, gap: 8, flexGrow: 1 }}
               ListEmptyComponent={<View style={s.center}><Text style={s.subTxt}>Чат зала виден только участникам этого зала и очищается при выходе.</Text></View>}

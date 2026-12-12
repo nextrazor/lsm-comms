@@ -15,9 +15,13 @@ COPY apps/ai-agent ./apps/ai-agent
 
 RUN pnpm --filter @lsm/shared build && pnpm --filter @lsm/ai-agent build
 
+FROM builder AS runtime-prep
+RUN rm -rf /app/apps/ai-agent/tests /app/packages/shared/tests /app/apps/ai-agent/scripts/test_*.py /app/apps/ai-agent/scripts/__pycache__
+
 FROM node:22-bookworm-slim AS runner
 WORKDIR /app
 ENV NODE_ENV=production
+ENV NODE_OPTIONS="--max-old-space-size=512" MALLOC_ARENA_MAX=2
 
 # ffmpeg для аудио-конвертации + Python TTS (TeraTTSv2 ONNX, Silero v5, edge-tts, Piper ONNX) + Python Server STT (GigaAM v3/v2 ONNX int8 via onnx-asr)
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -29,6 +33,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     wget \
   && rm -rf /var/lib/apt/lists/*
 
+ARG ENABLE_SILERO_TORCH=true
+
 RUN python3 -m venv /opt/tts-venv \
   && (/opt/tts-venv/bin/pip install --no-cache-dir --timeout 30 --retries 2 \
         edge-tts piper-tts "onnx-asr[cpu,hub]" numpy scipy omegaconf num2words transformers huggingface-hub \
@@ -39,18 +45,20 @@ RUN python3 -m venv /opt/tts-venv \
       || /opt/tts-venv/bin/pip install --no-cache-dir --timeout 30 -i https://mirrors.aliyun.com/pypi/simple/ \
         edge-tts piper-tts "onnx-asr[cpu,hub]" numpy scipy omegaconf num2words transformers huggingface-hub \
         typing-extensions sympy networkx jinja2 fsspec filelock setuptools) \
-  && /opt/tts-venv/bin/pip install --no-cache-dir --timeout 90 --retries 2 \
-      --index-url https://download.pytorch.org/whl/cpu torch
+  && if [ "$ENABLE_SILERO_TORCH" = "true" ]; then \
+       /opt/tts-venv/bin/pip install --no-cache-dir --timeout 90 --retries 2 \
+         --index-url https://download.pytorch.org/whl/cpu torch; \
+     fi
 
 ARG PRELOAD_TTS_MODELS=true
 ARG PRELOAD_STT_MODELS=true
 
 RUN mkdir -p /opt/piper-models /opt/stt-models /opt/tts-models/silero /opt/tts-models/teratts-v2 \
-  && cd /opt/piper-models \
-  && (/opt/tts-venv/bin/python -m piper_tts.download_voices ru_RU-dmitri-medium ru_RU-irina-medium ru_RU-ruslan-medium \
-      || /opt/tts-venv/bin/python -m piper.download_voices ru_RU-dmitri-medium ru_RU-irina-medium ru_RU-ruslan-medium) \
   && if [ "$PRELOAD_TTS_MODELS" = "true" ]; then \
-       wget -qO /opt/tts-models/silero/v5_ru.pt https://models.silero.ai/models/tts/ru/v5_ru.pt \
+       (cd /opt/piper-models \
+         && (/opt/tts-venv/bin/python -m piper_tts.download_voices ru_RU-dmitri-medium ru_RU-irina-medium ru_RU-ruslan-medium \
+             || /opt/tts-venv/bin/python -m piper.download_voices ru_RU-dmitri-medium ru_RU-irina-medium ru_RU-ruslan-medium)) \
+       && wget -qO /opt/tts-models/silero/v5_ru.pt https://models.silero.ai/models/tts/ru/v5_ru.pt \
        && HF_HUB_DISABLE_XET=1 /opt/tts-venv/bin/python -c 'from huggingface_hub import snapshot_download; snapshot_download("TeraSpace/TeraTTSv2", local_dir="/opt/tts-models/teratts-v2", ignore_patterns=["models/sampler_teacher*", "examples/*", "*.mp3", "*.wav"])'; \
      fi \
   && if [ "$PRELOAD_STT_MODELS" = "true" ]; then \
@@ -72,10 +80,10 @@ ENV PLUSHKIN_PIPER_BIN=/opt/tts-venv/bin/piper
 ENV PLUSHKIN_PIPER_MODELS_DIR=/opt/piper-models
 ENV PLUSHKIN_PIPER_MODEL=/opt/piper-models/ru_RU-dmitri-medium.onnx
 
-COPY --from=builder /app/package.json /app/pnpm-lock.yaml /app/pnpm-workspace.yaml ./
-COPY --from=builder /app/node_modules ./node_modules
-COPY --from=builder /app/packages/shared ./packages/shared
-COPY --from=builder /app/apps/ai-agent ./apps/ai-agent
+COPY --from=runtime-prep /app/package.json /app/pnpm-lock.yaml /app/pnpm-workspace.yaml ./
+COPY --from=runtime-prep /app/node_modules ./node_modules
+COPY --from=runtime-prep /app/packages/shared ./packages/shared
+COPY --from=runtime-prep /app/apps/ai-agent ./apps/ai-agent
 
 EXPOSE 4150
 CMD ["node", "apps/ai-agent/dist/index.js"]

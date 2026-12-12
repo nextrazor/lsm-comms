@@ -1,5 +1,5 @@
 import type { AgentToolProvider, AiAgentRuntimeConfigDTO, SpeakerPrivilegeTier } from "@lsm/shared/agent";
-import { connectorFetch } from "../lib/http-client.js";
+import { postConnectorQuiet } from "../lib/http-client.js";
 import type { LlmToolDefinition } from "../llm/router.js";
 import { calendarCheckAvailability, calendarListSchedule } from "./calendar.js";
 import { commsCreateMeeting, commsListMeetings, commsListUsers, commsReadChatHistory, commsSendChatMessage, meetingSearchTranscript, type CommsSessionContext } from "./comms.js";
@@ -32,94 +32,94 @@ const optArr = (v: unknown) => (Array.isArray(v) ? v.map(String) : undefined);
 export function getEnabledToolDefinitions(cfg: AiAgentRuntimeConfigDTO, options: ToolFilterOptions = {}): LlmToolDefinition[] {
   const tier = options.speakerTier ?? "internal", isHb = Boolean(options.isHeartbeat), isChat = Boolean(options.isChatMention);
   const hasMeeting = options.hasMeetingSession ?? !isChat, canTranscript = options.canSearchTranscript ?? true;
-  const chatTool = def("comms_send_chat_message", "Отправить сообщение или ссылку в чат встречи.", { content: str("Текст сообщения") }, ["content"]);
+  const chatTool = def("comms_send_chat_message", "Отправить текст/ссылку в чат.", { content: str("Текст") }, ["content"]);
 
   if (tier === "external") return isChat ? [] : [chatTool];
 
   const tools: LlmToolDefinition[] = [
-    def("comms_list_users", "Найти сотрудников компании в LSM.Comms.", { query: str("Имя, email или отдел") }),
-    def("comms_list_meetings", "Список ближайших встреч в LSM.Comms.", {}),
-    def("comms_create_meeting", "Запланировать новую встречу в LSM.Comms и вернуть ссылку.", {
-      title: str("Название"), scheduledAt: str("Начало (ISO-8601 UTC)"), durationMinutes: num("Длительность в мин (30)"),
+    def("comms_list_users", "Поиск сотрудников LSM.Comms.", { query: str("Имя, email, отдел") }),
+    def("comms_list_meetings", "Список встреч LSM.Comms.", {}),
+    def("comms_create_meeting", "Создать встречу и вернуть ссылку.", {
+      title: str("Название"), scheduledAt: str("Начало (ISO-8601 UTC)"), durationMinutes: num("Мин (30)"),
       description: str("Повестка"), participantIds: arr("UUID участников"),
     }, ["title"]),
-    def("comms_read_chat_history", "Прочитать последние сообщения из чата беседы/встречи.", { limit: num("Лимит (1-50)"), query: str("Фильтр по тексту или автору") }),
+    def("comms_read_chat_history", "Последние сообщения чата.", { limit: num("Лимит (1-50)"), query: str("Фильтр текста/автора") }),
   ];
 
   if (!isChat) tools.push(chatTool);
   if (hasMeeting) {
     if (canTranscript) {
-      tools.push(def("meeting_search_transcript", "Поиск по всему транскрипту текущей встречи.", {
-        query: str("Ключевое слово или фраза"), speaker: str("Имя спикера"), limit: num("Лимит (1-30)"),
+      tools.push(def("meeting_search_transcript", "Поиск по транскрипту встречи.", {
+        query: str("Слово/фраза"), speaker: str("Спикер"), limit: num("Лимит (1-30)"),
       }));
     }
     tools.push(
-      def("calendar_check_availability", "Проверить занятость в календаре (LSM.Comms + Exchange) и подобрать слоты.", {
-        queries: arr("Имена или email коллег"), from: str("Начало (ISO-8601)"), to: str("Конец (ISO-8601)"),
-        durationMinutes: num("Длительность слота, мин"), proposedStartAt: str("Проверяемое время (ISO-8601)"), timezone: str("Часовой пояс, напр. Europe/Moscow"),
+      def("calendar_check_availability", "Занятость и слоты (LSM.Comms + Exchange).", {
+        queries: arr("Имена/email коллег"), from: str("Начало (ISO-8601)"), to: str("Конец (ISO-8601)"),
+        durationMinutes: num("Слот, мин"), proposedStartAt: str("Время (ISO-8601)"), timezone: str("TZ, напр. Europe/Moscow"),
       }),
-      def("calendar_list_schedule", "Получить расписание инициатора (LSM.Comms + Exchange).", {
-        from: str("Начало (ISO-8601)"), to: str("Конец (ISO-8601)"), timezone: str("Часовой пояс"), includeCancelled: bool("Включить отменённые"),
+      def("calendar_list_schedule", "Расписание (LSM.Comms + Exchange).", {
+        from: str("Начало (ISO-8601)"), to: str("Конец (ISO-8601)"), timezone: str("TZ"), includeCancelled: bool("С отменёнными"),
       }),
     );
   }
-  if (!isChat) tools.push(def("room_get_state", "Состояние комнаты: участники, микрофоны/камеры, запись, лобби.", {}));
+  if (!isChat) tools.push(def("room_get_state", "Состояние комнаты, участников, записи, лобби.", {}));
   if (!isHb && (!isChat || hasMeeting)) {
-    tools.push(def("room_create_poll", "Создать опрос в чате встречи или беседы.", {
-      question: str("Вопрос"), options: arr("Варианты ответа (мин. 2)"), allowMultiple: bool("Несколько вариантов"), isAnonymous: bool("Анонимный"),
+    tools.push(def("room_create_poll", "Создать опрос в чате.", {
+      question: str("Вопрос"), options: arr("Варианты (мин. 2)"), allowMultiple: bool("Мультивыбор"), isAnonymous: bool("Анонимный"),
     }, ["question", "options"]));
   }
   if (!isHb && !isChat) {
     tools.push(
-      def("room_recording", "Запустить или остановить запись встречи.", {
-        action: str("start или stop", ["start", "stop"]), mode: str("Режим записи", ["audio_video", "audio_only"]),
-        layout: str("Раскладка: smart или speaker", ["smart", "speaker"]), reason: str("Причина"),
+      def("room_recording", "Старт/стоп записи.", {
+        action: str("start | stop", ["start", "stop"]), mode: str("Режим", ["audio_video", "audio_only"]),
+        layout: str("Раскладка", ["smart", "speaker"]), reason: str("Причина"),
       }, ["action"]),
-      def("room_mute_participant", "Выключить микрофон или камеру участника.", {
-        targetName: str("Имя участника"), targetIdentity: str("LiveKit identity"), kind: str("audio или video", ["audio", "video"]), reason: str("Причина"),
+      def("room_mute_participant", "Выключить микрофон/камеру участника.", {
+        targetName: str("Имя"), targetIdentity: str("LiveKit identity"), kind: str("audio | video", ["audio", "video"]), reason: str("Причина"),
       }, ["targetName"]),
-      def("room_mute_all", "Выключить микрофоны всем остальным участникам.", { reason: str("Причина") }),
-      def("room_kick_participant", "Удалить участника из текущей встречи.", {
-        targetName: str("Имя участника"), targetIdentity: str("LiveKit identity"), reason: str("Причина удаления"),
+      def("room_mute_all", "Выключить микрофоны остальным.", { reason: str("Причина") }),
+      def("room_kick_participant", "Удалить участника со встречи.", {
+        targetName: str("Имя"), targetIdentity: str("LiveKit identity"), reason: str("Причина"),
       }, ["targetName", "reason"]),
-      def("room_participant_permissions", "Запретить или разрешить участнику публикацию аудио/видео.", {
-        targetName: str("Имя участника"), targetIdentity: str("LiveKit identity"), canPublish: bool("true — разрешить, false — запретить"), reason: str("Причина"),
+      def("room_participant_permissions", "Права участника на аудио/видео.", {
+        targetName: str("Имя"), targetIdentity: str("LiveKit identity"), canPublish: bool("true=разрешить, false=запретить"), reason: str("Причина"),
       }, ["targetName", "canPublish"]),
-      def("room_lobby_action", "Управление комнатой ожидания: очередь, допуск или отклонение.", {
-        action: str("Действие", ["list", "admit", "reject", "admit_all"]), guestName: str("Имя гостя"), requestId: str("UUID запроса"), reason: str("Причина"),
+      def("room_lobby_action", "Лобби: очередь, допуск, отказ.", {
+        action: str("Действие", ["list", "admit", "reject", "admit_all"]), guestName: str("Имя гостя"), requestId: str("UUID"), reason: str("Причина"),
       }, ["action"]),
-      def("room_update_settings", "Изменить настройки комнаты: название, лобби, допуск гостей.", {
-        title: str("Новое название"), lobbyEnabled: bool("Комната ожидания"), allowExternalGuests: bool("Допуск гостей"), reason: str("Причина"),
+      def("room_update_settings", "Настройки комнаты: имя, лобби, гости.", {
+        title: str("Название"), lobbyEnabled: bool("Лобби"), allowExternalGuests: bool("Гости"), reason: str("Причина"),
       }),
-      def("room_invite_colleague", "Позвать коллегу на текущий созвон (входящий вызов).", {
-        query: str("Имя или email"), userId: str("UUID сотрудника"), withVideo: bool("С видео (по умолч. true)"), reason: str("Причина"),
+      def("room_invite_colleague", "Позвать коллегу на созвон.", {
+        query: str("Имя/email"), userId: str("UUID"), withVideo: bool("С видео (true)"), reason: str("Причина"),
       }),
     );
-    if (tier === "organizer") tools.push(def("room_end_meeting", "Завершить встречу для всех (только организатор).", { reason: str("Причина") }));
+    if (tier === "organizer") tools.push(def("room_end_meeting", "Завершить встречу (организатор).", { reason: str("Причина") }));
   }
   if (cfg.jiraEnabled || cfg.llmProvider === "local_heuristic") {
     tools.push(
-      def("jira_search_issues", "Поиск задач в Jira (текст или JQL).", { query: str("Запрос или JQL"), maxResults: num("Лимит (1-10)") }, ["query"]),
-      def("jira_create_issue", "Создать новую задачу в Jira.", { summary: str("Заголовок"), description: str("Описание"), projectKey: str("Ключ проекта"), issueType: str("Task, Bug, Story") }, ["summary"]),
-      def("jira_add_comment", "Добавить комментарий к задаче Jira.", { issueKey: str("Ключ задачи, напр. DEV-123"), comment: str("Текст") }, ["issueKey", "comment"]),
+      def("jira_search_issues", "Поиск задач Jira (текст/JQL).", { query: str("Запрос/JQL"), maxResults: num("Лимит (1-10)") }, ["query"]),
+      def("jira_create_issue", "Создать задачу Jira.", { summary: str("Заголовок"), description: str("Описание"), projectKey: str("Проект"), issueType: str("Task/Bug/Story") }, ["summary"]),
+      def("jira_add_comment", "Комментарий к задаче Jira.", { issueKey: str("Ключ (DEV-123)"), comment: str("Текст") }, ["issueKey", "comment"]),
     );
   }
   if (cfg.confluenceEnabled || cfg.llmProvider === "local_heuristic") {
     tools.push(
-      def("confluence_search", "Поиск по документации в Confluence.", { query: str("Ключевые слова"), spaceKey: str("Ключ пространства"), limit: num("Лимит (1-8)") }, ["query"]),
-      def("confluence_create_page", "Создать страницу в Confluence.", { title: str("Заголовок"), content: str("Содержимое"), spaceKey: str("Ключ пространства") }, ["title", "content"]),
+      def("confluence_search", "Поиск в Confluence.", { query: str("Запрос"), spaceKey: str("Пространство"), limit: num("Лимит (1-8)") }, ["query"]),
+      def("confluence_create_page", "Создать страницу Confluence.", { title: str("Заголовок"), content: str("Текст"), spaceKey: str("Пространство") }, ["title", "content"]),
     );
   }
   if (cfg.webSearchEnabled) {
     tools.push(
-      def("web_search", "Поиск актуальной информации в интернете.", {
-        query: str("Поисковый запрос"), maxResults: num("Лимит (1-10, по умолч. 5)"), timeRange: str("Свежесть", ["day", "week", "month", "year"]), language: str("Язык, напр. ru-RU"),
+      def("web_search", "Поиск в интернете.", {
+        query: str("Запрос"), maxResults: num("Лимит (1-10)"), timeRange: str("Период", ["day", "week", "month", "year"]), language: str("Язык (ru-RU)"),
       }, ["query"]),
-      def("web_weather", "Актуальная погода и прогноз (до 7 дней) через Open-Meteo.", { location: str("Город или локация"), days: num("Дней (1-7, по умолч. 3)") }, ["location"]),
+      def("web_weather", "Погода и прогноз (Open-Meteo, 1-7 дн.).", { location: str("Город"), days: num("Дней (1-7)") }, ["location"]),
     );
   }
   if (cfg.webFetchEnabled) {
-    tools.push(def("web_fetch", "Открыть публичную веб-страницу по URL и извлечь текст.", { url: str("HTTP/HTTPS URL"), maxChars: num("Макс. символов (500-12000)") }, ["url"]));
+    tools.push(def("web_fetch", "Извлечь текст страницы по URL.", { url: str("HTTP/HTTPS URL"), maxChars: num("Макс. символов (500-12000)") }, ["url"]));
   }
   return tools;
 }
@@ -185,12 +185,10 @@ export async function executeAgentTool(toolName: string, args: Record<string, un
     result = { ok: false, summary: `Ошибка инструмента ${toolName}: ${msg}`, error: msg };
   }
   if (ctx.sessionId && !ctx.sessionId.startsWith("chat-mention:")) {
-    try {
-      await connectorFetch(`${ctx.apiBaseUrl}/sessions/${ctx.sessionId}/tool-log`, {
-        method: "POST", bearerToken: ctx.bearerToken, timeoutMs: 8_000,
-        body: { toolName, provider: inferToolProvider(toolName), status: result.ok ? "ok" : "error", summary: result.summary, url: result.url ?? null, input: args, output: { ok: result.ok, url: result.url ?? null, error: result.error ?? null } },
-      });
-    } catch {}
+    void postConnectorQuiet(`${ctx.apiBaseUrl}/sessions/${ctx.sessionId}/tool-log`, {
+      method: "POST", bearerToken: ctx.bearerToken, timeoutMs: 8_000,
+      body: { toolName, provider: inferToolProvider(toolName), status: result.ok ? "ok" : "error", summary: result.summary, url: result.url ?? null, input: args, output: { ok: result.ok, url: result.url ?? null, error: result.error ?? null } },
+    }, `plushkin:tool-log:${toolName}`);
   }
   return sanitizeWebToolResultForLlm(toolName, result);
 }

@@ -108,13 +108,13 @@ async function runChatV2() {
     await report.screenshot(alicePage, "05-forwarded-in-group.png");
 
     for (let i = 1; i <= 105; i++) {
-      await apiRaw(`/api/v1/conversations/${dmId}/messages`, { method: "POST", token: bob.token, body: { body: `Филлер сообщение #${i}` } });
+      await apiRaw(`/api/v1/conversations/${dmId}/messages`, { method: "POST", token: bob.token, body: { content: `Филлер сообщение #${i}` } });
     }
     await alicePage.locator('[data-testid="global-search-btn"]:visible').click();
     await alicePage.getByTestId("global-search-input").fill(anchorText);
     await waitFor(async () => (await alicePage.locator('[data-testid^="global-search-result-"]').count()) >= 2, 10000);
     await report.screenshot(alicePage, "06-global-search.png");
-    await alicePage.locator('[data-testid^="global-search-result-"]').first().click();
+    await alicePage.locator('[data-testid^="global-search-result-"]', { hasText: "Боб V2" }).first().click();
     await Promise.all([alicePage.getByTestId("chat-scroll-to-bottom-btn").waitFor(), alicePage.locator(".ring-2.ring-sky-400").first().waitFor()]);
     await report.screenshot(alicePage, "07-jump-around-highlight.png");
 
@@ -183,8 +183,8 @@ async function runModerationFormatting() {
       method: "POST", token: owner.token,
       body: { title: "Канал с комментариями", isPublic: true, isBroadcast: true, commentsEnabled: true, memberIds: [member.user.id] },
     })).data.conversation.id;
-    assert((await apiRaw(`/api/v1/conversations/${chanId}/messages`, { method: "POST", token: member.token, body: { body: "Blocked" } })).status === 403, "Subscriber root expected 403");
-    await apiRaw(`/api/v1/conversations/${chanId}/messages`, { method: "POST", token: owner.token, body: { body: `Пост ${Date.now()}` } });
+    assert((await apiRaw(`/api/v1/conversations/${chanId}/messages`, { method: "POST", token: member.token, body: { content: "Blocked" } })).status === 403, "Subscriber root expected 403");
+    await apiRaw(`/api/v1/conversations/${chanId}/messages`, { method: "POST", token: owner.token, body: { content: `Пост ${Date.now()}` } });
     await Promise.all([memberPage.getByTestId(`conv-item-${chanId}`).click(), ownerPage.getByTestId(`conv-item-${chanId}`).click()]);
     await memberPage.getByTestId("post-discussion-btn").first().click();
     const dIn = memberPage.locator('[data-testid="post-discussion-drawer"] textarea');
@@ -194,10 +194,13 @@ async function runModerationFormatting() {
     await report.screenshot(memberPage, "01-channel-post-discussion.png");
     await memberPage.getByTestId("post-discussion-close-btn").click();
     await ownerPage.getByTestId("chat-header-info-btn").click();
+    await ownerPage.getByTestId("conv-info-edit-btn").click();
     await ownerPage.getByTestId("edit-channel-comments-checkbox").uncheck();
+    await ownerPage.getByTestId("conv-info-save-btn").click();
+    await ownerPage.getByTestId("conv-info-saved-notice").waitFor({ timeout: 5000 });
     await ownerPage.keyboard.press("Escape");
     const rootMsgId = (await apiRaw(`/api/v1/conversations/${chanId}/messages`, { token: owner.token })).data.messages[0].id;
-    assert((await apiRaw(`/api/v1/conversations/${chanId}/messages`, { method: "POST", token: member.token, body: { body: "After off", threadRootId: rootMsgId } })).status === 403, "Closed comment expected 403");
+    assert((await apiRaw(`/api/v1/conversations/${chanId}/messages`, { method: "POST", token: member.token, body: { content: "After off", threadRootId: rootMsgId } })).status === 403, "Closed comment expected 403");
 
     // 2. Group moderation + bulk clean
     const grpId = (await apiRaw("/api/v1/conversations/groups", { method: "POST", token: owner.token, body: { title: "Группа Модерация", memberIds: [mod.user.id, member.user.id] } })).data.conversation.id;
@@ -207,20 +210,20 @@ async function runModerationFormatting() {
     await ownerPage.getByTestId("member-role-badge-moderator").waitFor({ timeout: 10000 });
     await ownerPage.keyboard.press("Escape");
 
-    for (const s of ["Спам 1", "Спам 2", "Спам 3"]) await apiRaw(`/api/v1/conversations/${grpId}/messages`, { method: "POST", token: member.token, body: { body: s } });
+    for (const s of ["Спам 1", "Спам 2", "Спам 3"]) await apiRaw(`/api/v1/conversations/${grpId}/messages`, { method: "POST", token: member.token, body: { content: s } });
     assert((await apiRaw(`/api/v1/conversations/${grpId}`, { method: "PATCH", token: mod.token, body: { title: "Hack" } })).status === 403, "Mod PATCH settings expected 403");
-    assert((await apiRaw(`/api/v1/conversations/${grpId}/members/${owner.user.id}/mute`, { method: "POST", token: mod.token, body: { durationMinutes: 15 } })).status === 403, "Mod mute owner expected 403");
+    assert((await apiRaw(`/api/v1/conversations/${grpId}/members/${owner.user.id}/mute`, { method: "PATCH", token: mod.token, body: { durationMinutes: 15 } })).status === 403, "Mod mute owner expected 403");
 
     await modPage.getByTestId("open-members-btn").click();
     await modPage.getByTestId("member-mute-btn").first().click();
     await modPage.getByTestId("mute-option-15m").click();
     await modPage.getByTestId("member-muted-badge").waitFor({ timeout: 5000 });
     await report.screenshot(modPage, "02-group-moderation-members.png");
-    assert((await apiRaw(`/api/v1/conversations/${grpId}/messages`, { method: "POST", token: member.token, body: { body: "Muted" } })).status === 403, "Muted post expected 403");
+    assert((await apiRaw(`/api/v1/conversations/${grpId}/messages`, { method: "POST", token: member.token, body: { content: "Muted" } })).status === 403, "Muted post expected 403");
     await modPage.getByTestId("member-mute-btn").first().click();
     await modPage.getByTestId("mute-option-unmute").click();
     await modPage.keyboard.press("Escape");
-    await apiRaw(`/api/v1/conversations/${grpId}/messages`, { method: "POST", token: member.token, body: { body: "Спам 4" } });
+    await apiRaw(`/api/v1/conversations/${grpId}/messages`, { method: "POST", token: member.token, body: { content: "Спам 4" } });
 
     await modPage.locator('[data-testid="clean-messages-btn"]:visible').click();
     await modPage.getByTestId("clean-by-user-select").selectOption(member.user.id);
@@ -262,6 +265,7 @@ async function runModerationFormatting() {
     await composer.fill("Встреча ");
     await composer.click({ button: "right" });
     await ownerPage.getByTestId("format-action-date").click();
+    await ownerPage.getByTestId("format-date-submit-btn").click();
     await composer.fill(`${await composer.inputValue()} и ||секретный спойлер||`);
     await composer.press("Enter");
     const spoiler = ownerPage.getByTestId("markdown-spoiler").last();
@@ -281,11 +285,12 @@ async function runModerationFormatting() {
       await joinViaPreJoin(p, { waitConnected: true });
     }
     await Promise.all([waitForParticipantCount(ownerPage, 3), waitForParticipantCount(modPage, 3)]);
-    await ownerPage.getByTestId("moderate-toggle-role-btn").first().click();
+    await Promise.all([ownerPage.getByTestId("participant-count").click(), modPage.getByTestId("participant-count").click()]);
+    await ownerPage.getByTestId(`meeting-participant-row-user:${mod.user.id}`).getByTestId("moderate-toggle-role-btn").click();
     await modPage.getByTestId("moderate-mute-all-btn").waitFor({ timeout: 10000 });
     await report.screenshot(modPage, "03-meeting-moderator-panel.png");
-    assert((await apiRaw(`/api/v1/meetings/${meet.id}/moderate`, { method: "POST", token: mod.token, body: { action: "kick", targetUserId: owner.user.id } })).status === 403, "Mod kick owner expected 403");
-    await modPage.getByTestId("moderate-kick-btn").last().click();
+    assert((await apiRaw(`/api/v1/meetings/${meet.id}/moderate`, { method: "POST", token: mod.token, body: { action: "kick_participant", identity: `user:${owner.user.id}` } })).status === 403, "Mod kick owner expected 403");
+    await modPage.getByTestId(`meeting-participant-row-user:${member.user.id}`).getByTestId("moderate-kick-btn").click();
     await memberPage.getByTestId("leave-meeting").waitFor({ state: "detached", timeout: 15000 });
     await apiRaw(`/api/v1/meetings/${meet.id}/end`, { method: "POST", token: owner.token });
     assert(xss.length === 0, `XSS dialogs triggered: ${xss.length}`);
@@ -306,17 +311,17 @@ async function runSecurityRegressions() {
     method: "POST", token: alice.token,
     body: { title: "Публичный Канал Регресс", isPublic: true, isBroadcast: false, commentsEnabled: true, memberIds: [bob.user.id, charlie.user.id] },
   })).data.conversation.id;
-  const rootMsgId = (await apiRaw(`/api/v1/conversations/${chId}/messages`, { method: "POST", token: alice.token, body: { body: "Корневое сообщение" } })).data.message.id;
+  const rootMsgId = (await apiRaw(`/api/v1/conversations/${chId}/messages`, { method: "POST", token: alice.token, body: { content: "Корневое сообщение" } })).data.message.id;
   const poll = (await apiRaw(`/api/v1/conversations/${chId}/polls`, { method: "POST", token: alice.token, body: { question: "Тест?", options: ["Да", "Нет"], allowMultiple: false, isAnonymous: false } })).data.message.poll;
 
   await apiRaw(`/api/v1/conversations/${chId}/members/${bob.user.id}`, { method: "PATCH", token: alice.token, body: { role: "moderator" } });
-  await apiRaw(`/api/v1/conversations/${chId}/members/${charlie.user.id}/mute`, { method: "POST", token: alice.token, body: { durationMinutes: 60 } });
+  await apiRaw(`/api/v1/conversations/${chId}/members/${charlie.user.id}/mute`, { method: "PATCH", token: alice.token, body: { durationMinutes: 60 } });
   assert((await apiRaw(`/api/v1/conversations/${chId}/messages/${rootMsgId}/reactions`, { method: "POST", token: charlie.token, body: { emoji: "🔥" } })).status === 403, "Muted react expected 403");
   assert((await apiRaw(`/api/v1/polls/${poll.id}/vote`, { method: "POST", token: charlie.token, body: { optionIds: [poll.options[0].id] } })).status === 403, "Muted vote expected 403");
 
   await apiRaw(`/api/v1/conversations/${chId}/members/${charlie.user.id}`, { method: "DELETE", token: charlie.token });
   await apiRaw(`/api/v1/conversations/${chId}/join`, { method: "POST", token: charlie.token });
-  assert((await apiRaw(`/api/v1/conversations/${chId}/messages`, { method: "POST", token: charlie.token, body: { body: "Bypass" } })).status === 403, "Muted rejoin must stay muted");
+  assert((await apiRaw(`/api/v1/conversations/${chId}/messages`, { method: "POST", token: charlie.token, body: { content: "Bypass" } })).status === 403, "Muted rejoin must stay muted");
   assert((await apiRaw(`/api/v1/conversations/${chId}/messages/${rootMsgId}`, { method: "DELETE", token: bob.token })).status === 403, "Mod delete owner expected 403");
   assert((await apiRaw(`/api/v1/conversations/${chId}/messages/clean`, { method: "POST", token: bob.token, body: { mode: "all" } })).status === 403, "Mod clean all expected 403");
 

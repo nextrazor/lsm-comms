@@ -54,8 +54,8 @@ export function BackgroundEffectPicker({ effect, onChange, allowMemeBackgrounds 
     <button key={id} type="button" data-testid={`${testIdPrefix}-mode-${id}`} onClick={() => { setUploadError(null); onChange(next); }}
       className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition ${active ? "border-accent bg-accent text-white" : "border-line bg-surface-elevated text-fg-secondary hover:bg-surface-hover"}`}>{label}</button>
   );
-
   const activePack = allowMemeBackgrounds ? bgPack : "serious", warning = uploadError || effectWarning;
+  const setBlur = (blurRadius: number) => ({ mode: "blur" as const, blurRadius, imageUrl: null, presetId: null });
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between gap-2">
@@ -64,13 +64,11 @@ export function BackgroundEffectPicker({ effect, onChange, allowMemeBackgrounds 
       </div>
       <div className="flex flex-wrap items-center gap-1.5">
         {modeBtn("none", "Без эффекта", effect.mode === "none", { mode: "none", blurRadius: effect.blurRadius, imageUrl: null, presetId: null })}
-        {modeBtn("blur", "Размытие", effect.mode === "blur" && effect.blurRadius <= 14, { mode: "blur", blurRadius: 10, imageUrl: null, presetId: null })}
-        {modeBtn("blur-strong", "Сильное", effect.mode === "blur" && effect.blurRadius > 14, { mode: "blur", blurRadius: 20, imageUrl: null, presetId: null })}
+        {modeBtn("blur", "Размытие", effect.mode === "blur" && effect.blurRadius <= 14, setBlur(10))}
+        {modeBtn("blur-strong", "Сильное", effect.mode === "blur" && effect.blurRadius > 14, setBlur(20))}
         {showPresets && (
           <>
-            <button type="button" onClick={() => fileRef.current?.click()} className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${effect.mode === "image" && effect.presetId === "custom" ? "border-accent bg-accent text-white" : "border-line bg-surface-elevated text-fg-secondary hover:bg-surface-hover"}`}>
-              <Upload className="h-3.5 w-3.5" />Своё фото
-            </button>
+            <button type="button" onClick={() => fileRef.current?.click()} className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${effect.mode === "image" && effect.presetId === "custom" ? "border-accent bg-accent text-white" : "border-line bg-surface-elevated text-fg-secondary hover:bg-surface-hover"}`}><Upload className="h-3.5 w-3.5" />Своё фото</button>
             <input ref={fileRef} type="file" accept="image/*" data-testid={`${testIdPrefix}-upload-input`} onChange={handleUpload} className="hidden" />
           </>
         )}
@@ -83,12 +81,7 @@ export function BackgroundEffectPicker({ effect, onChange, allowMemeBackgrounds 
               <div role="tablist" aria-label="Пак виртуальных фонов" className="inline-flex rounded-lg border border-line bg-canvas/80 p-0.5">
                 {(["serious", "meme"] as const).map((packId) => {
                   const active = bgPack === packId;
-                  return (
-                    <button key={packId} type="button" role="tab" aria-selected={active} data-testid={`${testIdPrefix}-pack-${packId}`} onClick={() => setBgPack(packId)}
-                      className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition ${active ? "bg-accent text-white shadow-sm" : "text-fg-secondary hover:text-fg"}`}>
-                      {VIRTUAL_BACKGROUND_PACK_META[packId].label} ({getVirtualBackgroundsByPack(packId).length})
-                    </button>
-                  );
+                  return <button key={packId} type="button" role="tab" aria-selected={active} data-testid={`${testIdPrefix}-pack-${packId}`} onClick={() => setBgPack(packId)} className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition ${active ? "bg-accent text-white shadow-sm" : "text-fg-secondary hover:text-fg"}`}>{VIRTUAL_BACKGROUND_PACK_META[packId].label} ({getVirtualBackgroundsByPack(packId).length})</button>;
                 })}
               </div>
             ) : <span data-testid={`${testIdPrefix}-pack-external-only`} className="text-[11px] font-medium text-fg-muted">{VIRTUAL_BACKGROUND_PACK_META.serious.label} ({getVirtualBackgroundsByPack("serious").length})</span>}
@@ -102,9 +95,7 @@ export function BackgroundEffectPicker({ effect, onChange, allowMemeBackgrounds 
                 <button key={bg.id} type="button" data-testid={`${testIdPrefix}-preset-${bg.id}`} onClick={() => { setUploadError(null); onChange({ mode: "image", blurRadius: effect.blurRadius, imageUrl: bg.url, presetId: bg.id }); }}
                   className={`group relative overflow-hidden rounded-lg border text-left transition ${selected ? "border-accent ring-2 ring-sky-500/40" : "border-line hover:border-line-strong"}`}>
                   <img src={bg.thumbUrl} alt={bg.label} loading="lazy" decoding="async" className="aspect-video w-full object-cover" />
-                  <div className="lsm-cinema-dark absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/75 to-transparent px-2 pb-1.5 pt-6">
-                    <span className="block truncate text-[11px] font-medium text-white [text-shadow:0_1px_2px_rgba(0,0,0,0.85)]">{bg.label}</span>
-                  </div>
+                  <div className="lsm-cinema-dark absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/75 to-transparent px-2 pb-1.5 pt-6"><span className="block truncate text-[11px] font-medium text-white [text-shadow:0_1px_2px_rgba(0,0,0,0.85)]">{bg.label}</span></div>
                   {selected && <span className="absolute right-1.5 top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-accent text-white shadow"><Check className="h-3 w-3" /></span>}
                 </button>
               );
@@ -140,10 +131,7 @@ export function NoiseSuppressionControl({ value, onChange, busy = false, warning
         {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-400" /> : <span className="text-[11px] text-fg-muted">{active.mode === "off" ? "Выкл" : active.mode === "standard" ? "Стандарт" : `RNNoise (${active.strength}%)`}</span>}
       </div>
       <div className="grid grid-cols-3 gap-1.5">
-        {NS_MODES.map((m) => (
-          <button key={m.id} type="button" data-testid={`${testIdPrefix}-${m.id}`} onClick={() => onChange({ ...active, mode: m.id })}
-            className={`rounded-lg border px-2 py-1.5 text-xs font-medium transition ${active.mode === m.id ? "border-line-strong bg-tint-strong text-fg" : "border-line bg-surface-elevated text-fg-secondary hover:bg-surface-hover"}`}>{m.label}</button>
-        ))}
+        {NS_MODES.map((m) => <button key={m.id} type="button" data-testid={`${testIdPrefix}-${m.id}`} onClick={() => onChange({ ...active, mode: m.id })} className={`rounded-lg border px-2 py-1.5 text-xs font-medium transition ${active.mode === m.id ? "border-line-strong bg-tint-strong text-fg" : "border-line bg-surface-elevated text-fg-secondary hover:bg-surface-hover"}`}>{m.label}</button>)}
       </div>
       {active.mode === "enhanced" && (
         <div className="space-y-1 pt-0.5">
@@ -161,16 +149,8 @@ export function SpeakerOutputControl({ audioOutputDeviceId, audioOutputs, suppor
   onChangeDevice: (deviceId: string) => void; onRefreshDevices?: () => Promise<void> | void; selectId?: string; selectTestId?: string; testButtonTestId?: string;
 }) {
   const [testing, setTesting] = useState(false), [error, setError] = useState<string | null>(null), [customLabel, setCustomLabel] = useState<string | null>(null);
-  const handleTest = async () => {
-    if (testing) return;
-    setTesting(true); setError(null);
-    try { await playSpeakerTestTone(audioOutputDeviceId || undefined); } catch { setError("Не удалось воспроизвести тестовый звук."); } finally { setTesting(false); }
-  };
-  const handlePick = async () => {
-    const picked = await pickBrowserAudioOutput();
-    if (!picked) return;
-    setCustomLabel(picked.label); onChangeDevice(picked.deviceId); await onRefreshDevices?.();
-  };
+  const handleTest = async () => { if (testing) return; setTesting(true); setError(null); try { await playSpeakerTestTone(audioOutputDeviceId || undefined); } catch { setError("Не удалось воспроизвести тестовый звук."); } finally { setTesting(false); } };
+  const handlePick = async () => { const picked = await pickBrowserAudioOutput(); if (!picked) return; setCustomLabel(picked.label); onChangeDevice(picked.deviceId); await onRefreshDevices?.(); };
   return (
     <div className="space-y-1.5">
       <label htmlFor={selectId} className="flex items-center gap-1.5 text-xs font-medium text-fg-muted"><Volume2 className="h-3.5 w-3.5" />Динамики</label>
@@ -180,14 +160,8 @@ export function SpeakerOutputControl({ audioOutputDeviceId, audioOutputs, suppor
           {audioOutputs.map((dev, i) => <option key={dev.deviceId || `spk-${i}`} value={dev.deviceId}>{dev.label || `Динамики ${i + 1}`}</option>)}
         </Select>
       ) : !supportsSelectAudioOutput ? <p className="rounded-lg border border-line bg-surface/80 px-3 py-2 text-xs text-fg-muted">Динамики: системный выход по умолчанию</p> : null}
-      {supportsSelectAudioOutput && (
-        <button type="button" onClick={() => void handlePick()} className="w-full rounded-lg border border-line bg-surface-elevated px-3 py-2 text-left text-xs text-fg-secondary hover:bg-surface-hover transition">
-          {customLabel ? `Выход (браузер): ${customLabel}` : "Выбрать устройство вывода..."}
-        </button>
-      )}
-      <button type="button" data-testid={testButtonTestId} onClick={() => void handleTest()} disabled={testing} className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface-elevated px-3 py-1.5 text-xs font-medium text-fg-secondary hover:bg-surface-hover disabled:opacity-60 transition">
-        <Volume2 className="h-3.5 w-3.5 text-fg-muted" />{testing ? "Воспроизведение..." : "Проверить звук"}
-      </button>
+      {supportsSelectAudioOutput && <button type="button" onClick={() => void handlePick()} className="w-full rounded-lg border border-line bg-surface-elevated px-3 py-2 text-left text-xs text-fg-secondary hover:bg-surface-hover transition">{customLabel ? `Выход (браузер): ${customLabel}` : "Выбрать устройство вывода..."}</button>}
+      <button type="button" data-testid={testButtonTestId} onClick={() => void handleTest()} disabled={testing} className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface-elevated px-3 py-1.5 text-xs font-medium text-fg-secondary hover:bg-surface-hover disabled:opacity-60 transition"><Volume2 className="h-3.5 w-3.5 text-fg-muted" />{testing ? "Воспроизведение..." : "Проверить звук"}</button>
       {error && <p className="text-[11px] text-amber-300">{error}</p>}
     </div>
   );

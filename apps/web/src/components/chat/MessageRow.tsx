@@ -46,7 +46,7 @@ export const MessageRow = memo(function MessageRow({
 
   const dateLabel = showDateSeparator ? formatDateSeparator(msg.createdAt) : "";
   const datePill = showDateSeparator && dateLabel ? (
-    <div className="my-2 flex justify-center"><span className="rounded-full bg-surface/85 px-3 py-0.5 text-[11px] font-medium text-slate-300 shadow-sm backdrop-blur-xs">{dateLabel}</span></div>
+    <div className="pointer-events-none my-2 flex justify-center"><span className="rounded-full bg-surface/85 px-3 py-0.5 text-[11px] font-medium text-slate-300 shadow-sm backdrop-blur-xs">{dateLabel}</span></div>
   ) : null;
   const enterCls = animateEntrance ? "animate-lsm-msg-in" : "";
 
@@ -54,7 +54,7 @@ export const MessageRow = memo(function MessageRow({
     return (
       <Fragment>
         {datePill}
-        <div data-message-id={msg.id} className={`my-2 flex justify-center ${enterCls}`}>
+        <div data-message-id={msg.id} className={`lsm-message-row my-2 flex justify-center ${enterCls}`}>
           {msg.type === "system" ? (
             <div className="rounded-full bg-surface/80 px-3.5 py-1 text-center text-xs text-slate-300 shadow-xs backdrop-blur-xs">{msg.content}</div>
           ) : (
@@ -157,7 +157,7 @@ export const MessageRow = memo(function MessageRow({
           <span className="flex -space-x-1.5 overflow-hidden">
             {recentAuthors.slice(0, 3).map((author, idx) => (
               <span key={`${author.senderId ?? author.senderName}-${idx}`} title={author.senderName} className={`inline-flex h-5 w-5 items-center justify-center rounded-full border border-line bg-gradient-to-br text-[9px] font-semibold text-white ${getAvatarGradient(author.senderName)}`}>
-                {author.senderAvatarUrl ? <img src={resolveMediaSrc(author.senderAvatarUrl, token)} alt={author.senderName} className="h-full w-full rounded-full object-cover" /> : getInitials(author.senderName)}
+                {author.senderAvatarUrl ? <img src={resolveMediaSrc(author.senderAvatarUrl, token)} alt={author.senderName} loading="lazy" decoding="async" className="h-full w-full rounded-full object-cover" /> : getInitials(author.senderName)}
               </span>
             ))}
           </span>
@@ -216,7 +216,7 @@ export const MessageRow = memo(function MessageRow({
       <div className={`relative flex flex-col ${isOutgoing ? "items-end" : "items-start"} ${isHighlighted ? "rounded-2xl ring-2 ring-sky-400/80 p-1" : ""}`}>
         {quickActionsPill}{senderHeader}{forwardedHeader}{replyQuote}
         <div className="relative inline-flex flex-col items-end">
-          <img src={resolveMediaSrc(mediaPayload.url, token)} alt={mediaPayload.title || "Стикер"} onLoad={onMediaLoad} className="h-36 w-36 object-contain drop-shadow-md" data-testid="chat-sticker-img" />
+          <img src={resolveMediaSrc(mediaPayload.url, token)} alt={mediaPayload.title || "Стикер"} loading="lazy" decoding="async" onLoad={onMediaLoad} className="h-36 w-36 object-contain drop-shadow-md" data-testid="chat-sticker-img" />
           <div className="mt-1 inline-flex items-center gap-1 rounded-full bg-black/45 px-2 py-0.5 text-[10px] text-slate-200 backdrop-blur-xs">{pinBadges}<span>{timeLabel}</span>{readTick}</div>
         </div>
         {reactionPills}{discussionFooter}
@@ -231,7 +231,7 @@ export const MessageRow = memo(function MessageRow({
         {isGif && mediaPayload && (
           <div className="mt-0.5">
             <div className="relative inline-block overflow-hidden rounded-xl">
-              <img src={resolveMediaSrc(mediaPayload.url, token)} alt={mediaPayload.title || "GIF"} onLoad={onMediaLoad} className="max-h-52 rounded-xl object-cover" data-testid="chat-gif-img" />
+              <img src={resolveMediaSrc(mediaPayload.url, token)} alt={mediaPayload.title || "GIF"} loading="lazy" decoding="async" onLoad={onMediaLoad} className="max-h-52 rounded-xl object-cover" data-testid="chat-gif-img" />
               <span className="absolute left-2 top-2 rounded-md bg-black/60 px-1.5 py-0.5 text-[10px] font-bold text-slate-100 backdrop-blur-xs">GIF</span>
             </div>
           </div>
@@ -242,7 +242,7 @@ export const MessageRow = memo(function MessageRow({
               <div className={imageAtts.length > 1 ? "grid grid-cols-2 gap-1.5" : "space-y-1.5"}>
                 {imageAtts.map((att) => (
                   <div key={att.id} className="overflow-hidden rounded-xl">
-                    <img src={withAuthToken(att.url, token)} alt={att.fileName} data-testid="chat-image-thumb" onLoad={onMediaLoad} onClick={() => onOpenLightbox(att)}
+                    <img src={withAuthToken(att.url, token)} alt={att.fileName} loading="lazy" decoding="async" data-testid="chat-image-thumb" onLoad={onMediaLoad} onClick={() => onOpenLightbox(att)}
                       className={`cursor-pointer rounded-xl border border-white/10 object-cover transition-opacity hover:opacity-90 ${imageAtts.length > 1 ? "h-40 w-full" : "max-h-72 w-full"}`} />
                   </div>
                 ))}
@@ -292,7 +292,7 @@ export const MessageRow = memo(function MessageRow({
     </button>
   ) : null;
 
-  const rowClass = `group relative flex items-start ${isOutgoing ? "justify-end" : "justify-start"} ${spacingClass} ${selectionMode && !isDeleted ? "cursor-pointer rounded-xl px-1 py-0.5 hover:bg-white/[0.03]" : ""} ${isSelected ? "bg-accent-soft" : ""} ${enterCls}`;
+  const rowClass = `lsm-message-row group relative flex items-start ${isOutgoing ? "justify-end" : "justify-start"} ${spacingClass} ${selectionMode && !isDeleted ? "cursor-pointer rounded-xl px-1 py-0.5 hover:bg-white/[0.03]" : ""} ${isSelected ? "bg-accent-soft" : ""} ${isReactionPickerOpen ? "z-30 [content-visibility:visible]" : ""} ${enterCls}`;
 
   return (
     <Fragment>

@@ -10,14 +10,19 @@ import {
   type MeetingRecurrenceRule, type MeetingRsvpStatus, type MeetingSummary, type PublicUser, type SuggestedTimeSlotDTO, type UpdateMeetingOccurrenceInput,
 } from "@lsm/shared/client";
 import { api } from "../api";
-import type { CalendarViewMode } from "../lib/calendarViewMode";
-import { formatDurationRu, formatTimeHM, formatZonedDateStr, formatZonedTimeStr, getBrowserTimezone, getDayWindowInTimezone, parseDateInTimezone, toLocalDateKey } from "../lib/dateTime";
+import {
+  getCalendarQueryRange,
+  startOfIsoWeek,
+  toDateKey,
+  type CalendarScope,
+  type CalendarViewMode,
+} from "../lib/calendarViewMode";
+import { formatDurationRu, formatTimeHM, formatZonedDateStr, formatZonedTimeStr, getBrowserTimezone, getDayWindowInTimezone, parseDateInTimezone } from "../lib/dateTime";
 import { getAvatarGradient, getInitials } from "../lib/uiHelpers";
 import { useModalA11y } from "../lib/useModalA11y";
 import { AvailabilityStatusStrip, SchedulingAssistant } from "./SchedulingAssistant";
 
-export type { CalendarViewMode };
-export type CalendarScope = "mine" | "organized";
+export { getCalendarQueryRange, startOfIsoWeek, toDateKey, type CalendarScope, type CalendarViewMode };
 
 const WEEKDAY_HEADERS = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
 const MONTH_NAMES = ["Январь", "Февраль", "Март", "Апрель", "Май", "Июнь", "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"];
@@ -28,21 +33,6 @@ const RSVP_META: Record<MeetingRsvpStatus, { label: string; badgeClass: string; 
   pending: { label: "Нет ответа", badgeClass: "border-white/10 bg-white/[0.05] text-slate-400", dotClass: "bg-slate-500" },
 };
 
-export const toDateKey = toLocalDateKey;
-export function startOfIsoWeek(date: Date): Date {
-  const d = new Date(date.getFullYear(), date.getMonth(), date.getDate());
-  d.setDate(d.getDate() - ((d.getDay() === 0 ? 7 : d.getDay()) - 1));
-  return d;
-}
-export function getCalendarQueryRange(anchorDate: Date, viewMode: CalendarViewMode): { from: Date; to: Date } {
-  if (viewMode === "week") {
-    const s = startOfIsoWeek(anchorDate);
-    return { from: new Date(s.getFullYear(), s.getMonth(), s.getDate() - 1, 0, 0, 0), to: new Date(s.getFullYear(), s.getMonth(), s.getDate() + 8, 23, 59, 59) };
-  }
-  if (viewMode === "agenda") return { from: new Date(anchorDate.getFullYear(), anchorDate.getMonth(), anchorDate.getDate() - 3, 0, 0, 0), to: new Date(anchorDate.getFullYear(), anchorDate.getMonth(), anchorDate.getDate() + 45, 23, 59, 59) };
-  const gs = startOfIsoWeek(new Date(anchorDate.getFullYear(), anchorDate.getMonth(), 1));
-  return { from: new Date(gs.getFullYear(), gs.getMonth(), gs.getDate() - 1, 0, 0, 0), to: new Date(gs.getFullYear(), gs.getMonth(), gs.getDate() + 43, 23, 59, 59) };
-}
 const buildMonthGrid = (anchorDate: Date): Date[] => {
   const s = startOfIsoWeek(new Date(anchorDate.getFullYear(), anchorDate.getMonth(), 1));
   return Array.from({ length: 42 }, (_, i) => new Date(s.getFullYear(), s.getMonth(), s.getDate() + i));

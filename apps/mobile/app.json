@@ -56,7 +56,9 @@
             "usesCleartextTraffic": true,
             "compileSdkVersion": 36,
             "targetSdkVersion": 35,
-            "minSdkVersion": 24
+            "minSdkVersion": 24,
+            "enableMinifyInReleaseBuilds": true,
+            "enableShrinkResourcesInReleaseBuilds": true
           }
         }
       ]

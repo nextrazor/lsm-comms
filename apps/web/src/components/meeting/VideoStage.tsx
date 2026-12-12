@@ -22,9 +22,9 @@ const CallParticipantTile = memo(function CallParticipantTile({
 }: {
   trackRef: TrackReferenceOrPlaceholder; isHandRaised: boolean; recentReaction?: string; isClownTarget: boolean;
   compact?: boolean; fit?: "cover" | "contain"; style?: CSSProperties; className?: string;
-  localVolumePercent?: number; onChangeLocalVolume?: (v: number) => void; hasScreenShareAudio?: boolean;
-  localScreenShareVolumePercent?: number; onChangeLocalScreenShareVolume?: (v: number) => void;
-  canModerateMicVolume?: boolean; remoteMicVolumePercent?: number; onChangeRemoteMicVolume?: (v: number, immediate?: boolean) => void;
+  localVolumePercent?: number; onChangeLocalVolume?: (identity: string, v: number) => void; hasScreenShareAudio?: boolean;
+  localScreenShareVolumePercent?: number; onChangeLocalScreenShareVolume?: (identity: string, v: number) => void;
+  canModerateMicVolume?: boolean; remoteMicVolumePercent?: number; onChangeRemoteMicVolume?: (identity: string, v: number, immediate?: boolean) => void;
 }) {
   const tileRef = useRef<HTMLDivElement>(null);
   const volumePopoverRef = useRef<HTMLDivElement>(null);
@@ -33,6 +33,9 @@ const CallParticipantTile = memo(function CallParticipantTile({
 
   const part = trackRef.participant;
   const { isSpeaking, isLocal, isMicrophoneEnabled } = part;
+  const handleLocalVolume = useCallback((v: number) => onChangeLocalVolume?.(part.identity, v), [onChangeLocalVolume, part.identity]);
+  const handleScreenVolume = useCallback((v: number) => onChangeLocalScreenShareVolume?.(part.identity, v), [onChangeLocalScreenShareVolume, part.identity]);
+  const handleRemoteMicVolume = useCallback((v: number, imm?: boolean) => onChangeRemoteMicVolume?.(part.identity, v, imm), [onChangeRemoteMicVolume, part.identity]);
   const name = part.name || part.identity;
   const { avatarUrl, isAiAgent } = parseParticipantMeta(part.identity, part.metadata);
   const showVol = !isLocal && !compact && Boolean(onChangeLocalVolume);
@@ -55,15 +58,15 @@ const CallParticipantTile = memo(function CallParticipantTile({
           </button>
           {volumeMenuOpen && (
             <div data-testid={`tile-volume-popover-${part.identity}`} className="animate-lsm-popover absolute right-0 top-full mt-1.5 w-64 max-w-[calc(100vw-2rem)] rounded-xl border border-white/15 bg-surface/96 p-3 text-zinc-100 shadow-2xl shadow-black/80 backdrop-blur-md space-y-3">
-              <MeetingVolumeRow icon={null} label="Микрофон (для меня)" labelClassName="text-zinc-200 text-[11px]" valueTestId={`tile-local-volume-value-${part.identity}`} sliderTestId={`tile-local-volume-slider-${part.identity}`} ariaLabel={`Локальная громкость ${name}`} value={safeLocal} min={AUDIO_VOLUME_MIN_PERCENT} max={AUDIO_VOLUME_MAX_PERCENT} defaultValue={AUDIO_VOLUME_DEFAULT_PERCENT} onChange={(v) => onChangeLocalVolume?.(v)} footer={<div className="flex justify-between text-[10px] text-zinc-500"><span>10%</span><span>Слышите только вы</span><span>150%</span></div>} />
+              <MeetingVolumeRow icon={null} label="Микрофон (для меня)" labelClassName="text-zinc-200 text-[11px]" valueTestId={`tile-local-volume-value-${part.identity}`} sliderTestId={`tile-local-volume-slider-${part.identity}`} ariaLabel={`Локальная громкость ${name}`} value={safeLocal} min={AUDIO_VOLUME_MIN_PERCENT} max={AUDIO_VOLUME_MAX_PERCENT} defaultValue={AUDIO_VOLUME_DEFAULT_PERCENT} onChange={handleLocalVolume} footer={<div className="flex justify-between text-[10px] text-zinc-500"><span>10%</span><span>Слышите только вы</span><span>150%</span></div>} />
               {hasScreenShareAudio && onChangeLocalScreenShareVolume && (
                 <div className="border-t border-white/10 pt-2.5">
-                  <MeetingVolumeRow icon={<Monitor className="h-3 w-3 text-sky-400" />} label="Звук стрима (для меня)" labelClassName="text-sky-200 text-[11px]" valueTestId={`tile-screen-volume-value-${part.identity}`} sliderTestId={`tile-screen-volume-slider-${part.identity}`} ariaLabel={`Громкость звука стрима ${name}`} value={safeScreen} min={SCREEN_AUDIO_VOLUME_MIN_PERCENT} max={SCREEN_AUDIO_VOLUME_MAX_PERCENT} defaultValue={SCREEN_AUDIO_VOLUME_DEFAULT_PERCENT} zeroDanger onChange={onChangeLocalScreenShareVolume} footer={<div className="flex justify-between text-[10px] text-zinc-500"><span>0%</span><span>Отдельно от микрофона</span><span>150%</span></div>} />
+                  <MeetingVolumeRow icon={<Monitor className="h-3 w-3 text-sky-400" />} label="Звук стрима (для меня)" labelClassName="text-sky-200 text-[11px]" valueTestId={`tile-screen-volume-value-${part.identity}`} sliderTestId={`tile-screen-volume-slider-${part.identity}`} ariaLabel={`Громкость звука стрима ${name}`} value={safeScreen} min={SCREEN_AUDIO_VOLUME_MIN_PERCENT} max={SCREEN_AUDIO_VOLUME_MAX_PERCENT} defaultValue={SCREEN_AUDIO_VOLUME_DEFAULT_PERCENT} zeroDanger onChange={handleScreenVolume} footer={<div className="flex justify-between text-[10px] text-zinc-500"><span>0%</span><span>Отдельно от микрофона</span><span>150%</span></div>} />
                 </div>
               )}
               {canModerateMicVolume && onChangeRemoteMicVolume && (
                 <div className="border-t border-white/10 pt-2.5">
-                  <MeetingVolumeRow icon={<Shield className="h-3 w-3 text-amber-400" />} label="Микрофон для всех" labelClassName="text-amber-200 text-[11px]" valueTestId={`tile-admin-mic-volume-value-${part.identity}`} sliderTestId={`tile-admin-mic-volume-slider-${part.identity}`} ariaLabel={`Громкость микрофона ${name} для всех`} value={safeRemoteMic} min={AUDIO_VOLUME_MIN_PERCENT} max={AUDIO_VOLUME_MAX_PERCENT} defaultValue={AUDIO_VOLUME_DEFAULT_PERCENT} accentClass="accent-amber-400" badgeClassName="bg-amber-500/20 text-amber-200 hover:bg-amber-500/30" onChange={(v) => onChangeRemoteMicVolume(v, false)} onPointerUp={(v) => onChangeRemoteMicVolume(v, true)} footer={<div className="flex justify-between text-[10px] text-zinc-500"><span>10%</span><span>Меняет настройку участника</span><span>150%</span></div>} />
+                  <MeetingVolumeRow icon={<Shield className="h-3 w-3 text-amber-400" />} label="Микрофон для всех" labelClassName="text-amber-200 text-[11px]" valueTestId={`tile-admin-mic-volume-value-${part.identity}`} sliderTestId={`tile-admin-mic-volume-slider-${part.identity}`} ariaLabel={`Громкость микрофона ${name} для всех`} value={safeRemoteMic} min={AUDIO_VOLUME_MIN_PERCENT} max={AUDIO_VOLUME_MAX_PERCENT} defaultValue={AUDIO_VOLUME_DEFAULT_PERCENT} accentClass="accent-amber-400" badgeClassName="bg-amber-500/20 text-amber-200 hover:bg-amber-500/30" onChange={(v) => handleRemoteMicVolume(v, false)} onPointerUp={(v) => handleRemoteMicVolume(v, true)} footer={<div className="flex justify-between text-[10px] text-zinc-500"><span>10%</span><span>Меняет настройку участника</span><span>150%</span></div>} />
                 </div>
               )}
             </div>
@@ -75,7 +78,7 @@ const CallParticipantTile = memo(function CallParticipantTile({
         <TrackRefContext.Provider value={trackRef}><VideoTrack trackRef={trackRef} className={`h-full w-full ${useContain ? "lsm-video-contain object-contain" : "object-cover object-center"} ${isLocal && trackRef.source === Track.Source.Camera ? "-scale-x-100" : ""}`} /></TrackRefContext.Provider>
       ) : (
         <div className="flex h-full w-full items-center justify-center bg-surface-elevated">
-          {avatarUrl ? <img src={avatarUrl} alt={name} className={`rounded-full object-cover shadow-xl ring-1 ring-white/10 ${compact ? "h-12 w-12" : "h-24 w-24 sm:h-32 sm:w-32"}`} />
+          {avatarUrl ? <img src={avatarUrl} alt={name} loading="lazy" decoding="async" className={`rounded-full object-cover shadow-xl ring-1 ring-white/10 ${compact ? "h-12 w-12" : "h-24 w-24 sm:h-32 sm:w-32"}`} />
             : <div className={`flex items-center justify-center rounded-full bg-gradient-to-br font-semibold text-white shadow-xl ring-1 ring-white/10 select-none ${getAvatarGradient(part.identity || name)} ${compact ? "h-12 w-12 text-base" : "h-24 w-24 text-3xl sm:h-32 sm:w-32 sm:text-4xl"}`}>{getInitials(name)}</div>}
         </div>
       )}
@@ -146,13 +149,13 @@ export function VideoStage() {
     trackRef: tr, isHandRaised: c.raisedHands.has(tr.participant.identity), recentReaction: c.recentReactions[tr.participant.identity], isClownTarget: c.clownTarget?.identity === tr.participant.identity, ...extra,
     ...(extra?.compact ? {} : {
       localVolumePercent: c.localParticipantVolumes[tr.participant.identity] ?? AUDIO_VOLUME_DEFAULT_PERCENT,
-      onChangeLocalVolume: (v: number) => c.onChangeLocalParticipantVolume(tr.participant.identity, v),
+      onChangeLocalVolume: c.onChangeLocalParticipantVolume,
       hasScreenShareAudio: c.participantHasScreenAudio(tr.participant),
       localScreenShareVolumePercent: c.localScreenShareVolumes[tr.participant.identity] ?? SCREEN_AUDIO_VOLUME_DEFAULT_PERCENT,
-      onChangeLocalScreenShareVolume: (v: number) => c.onChangeLocalScreenShareVolume(tr.participant.identity, v),
+      onChangeLocalScreenShareVolume: c.onChangeLocalScreenShareVolume,
       canModerateMicVolume: c.canModerateVolumeForParticipant(tr.participant),
       remoteMicVolumePercent: c.remoteMicVolumes[tr.participant.identity]?.volumePercent ?? AUDIO_VOLUME_DEFAULT_PERCENT,
-      onChangeRemoteMicVolume: (v: number, imm?: boolean) => c.handleModerateParticipantMicVolume(tr.participant.identity, v, imm),
+      onChangeRemoteMicVolume: c.handleModerateParticipantMicVolume,
     }),
   });
 

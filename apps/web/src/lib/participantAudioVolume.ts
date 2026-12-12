@@ -6,6 +6,26 @@ import { getAudioContextCtor } from "./soundEffects";
 const PARTICIPANT_VOLUMES_KEY = "lsm_comms_participant_volumes_v1";
 const SCREEN_SHARE_VOLUMES_KEY = "lsm_comms_screen_share_volumes_v1";
 const MAX_STORED = 200;
+const VOLUME_SAVE_DEBOUNCE_MS = 250;
+
+interface PendingVolumeWrite {
+  payload: string;
+  timer: ReturnType<typeof setTimeout>;
+}
+const pendingVolumeWrites = new Map<string, PendingVolumeWrite>();
+let volumeFlushAttached = false;
+
+function flushVolumeWrites(): void {
+  if (typeof window === "undefined") {
+    pendingVolumeWrites.clear();
+    return;
+  }
+  for (const [key, entry] of Array.from(pendingVolumeWrites.entries())) {
+    clearTimeout(entry.timer);
+    pendingVolumeWrites.delete(key);
+    try { window.localStorage.setItem(key, entry.payload); } catch { /* ignore */ }
+  }
+}
 
 export const SCREEN_AUDIO_VOLUME_MIN_PERCENT = 0;
 export const SCREEN_AUDIO_VOLUME_MAX_PERCENT = 150;
@@ -22,7 +42,8 @@ export interface RemoteMicVolumeInfo { volumePercent: number; appliedLocally: bo
 function loadVolumeMap(key: string, clamp: (v: unknown, fb: number) => number, def: number): Record<string, number> {
   if (typeof window === "undefined") return {};
   try {
-    const parsed = JSON.parse(window.localStorage.getItem(key) || "null") as Record<string, unknown> | null;
+    const raw = pendingVolumeWrites.get(key)?.payload ?? window.localStorage.getItem(key);
+    const parsed = JSON.parse(raw || "null") as Record<string, unknown> | null;
     if (!parsed || typeof parsed !== "object") return {};
     const out: Record<string, number> = {};
     for (const [id, val] of Object.entries(parsed)) {
@@ -37,10 +58,25 @@ function loadVolumeMap(key: string, clamp: (v: unknown, fb: number) => number, d
 
 function saveVolumeMap(key: string, map: Record<string, number>, clamp: (v: unknown, fb: number) => number, def: number): void {
   if (typeof window === "undefined") return;
+  if (!volumeFlushAttached && typeof window.addEventListener === "function") {
+    volumeFlushAttached = true;
+    window.addEventListener("pagehide", flushVolumeWrites);
+    window.addEventListener("beforeunload", flushVolumeWrites);
+  }
   try {
     const cleaned: Record<string, number> = {};
     for (const [id, val] of Object.entries(map).slice(-MAX_STORED)) { if (!id) continue; const c = clamp(val, def); if (c !== def) cleaned[id] = c; }
-    window.localStorage.setItem(key, JSON.stringify(cleaned));
+    const payload = JSON.stringify(cleaned);
+    const prev = pendingVolumeWrites.get(key);
+    if (prev) clearTimeout(prev.timer);
+    const timer = setTimeout(() => {
+      const current = pendingVolumeWrites.get(key);
+      if (!current) return;
+      pendingVolumeWrites.delete(key);
+      try { window.localStorage.setItem(key, current.payload); } catch { /* ignore */ }
+    }, VOLUME_SAVE_DEBOUNCE_MS);
+    (timer as unknown as { unref?: () => void }).unref?.();
+    pendingVolumeWrites.set(key, { payload, timer });
   } catch { /* ignore */ }
 }
 

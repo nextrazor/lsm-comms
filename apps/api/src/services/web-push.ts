@@ -50,6 +50,35 @@ function applyPrivacyMask(payload: PushNotificationPayloadDTO, hideContent: bool
   return { ...payload, title: "LSM.Comms", body: "Новое сообщение" };
 }
 
+const PUSH_HOST_CACHE_TTL_MS = 5 * 60_000, PUSH_HOST_CACHE_MAX = 500;
+const validatedPushHosts = new Map<string, number>();
+
+async function isValidatedPushEndpoint(endpoint: string): Promise<boolean> {
+  try {
+    const parsed = new URL(endpoint);
+    if (parsed.protocol === "https:" && !parsed.username && !parsed.password) {
+      const host = parsed.hostname.toLowerCase();
+      const now = Date.now(), exp = validatedPushHosts.get(host);
+      if (exp && exp > now) {
+        validatedPushHosts.delete(host);
+        validatedPushHosts.set(host, exp);
+        return true;
+      }
+      const check = await validateOutboundUrl(endpoint, { requireHttps: true, allowPrivateNetwork: false });
+      if (!check.ok) return false;
+      validatedPushHosts.delete(host);
+      validatedPushHosts.set(host, now + PUSH_HOST_CACHE_TTL_MS);
+      while (validatedPushHosts.size > PUSH_HOST_CACHE_MAX) {
+        const oldest = validatedPushHosts.keys().next().value;
+        if (!oldest) break;
+        validatedPushHosts.delete(oldest);
+      }
+      return true;
+    }
+  } catch { /* fall through to validateOutboundUrl */ }
+  return (await validateOutboundUrl(endpoint, { requireHttps: true, allowPrivateNetwork: false })).ok;
+}
+
 export async function sendPushToUsers(
   userIds: string[],
   payload: PushNotificationPayloadDTO,
@@ -63,9 +92,9 @@ export async function sendPushToUsers(
   if (eligible.length === 0) return { attempted: 0, delivered: 0, failed: 0, removed: 0 };
 
   let delivered = 0, failed = 0, removed = 0;
+  const succeededIds: string[] = [], removedIds: string[] = [], failedIds: string[] = [];
   await Promise.all(eligible.map(async (sub) => {
-    const check = await validateOutboundUrl(sub.endpoint, { requireHttps: true, allowPrivateNetwork: false });
-    if (!check.ok) { failed += 1; return; }
+    if (!(await isValidatedPushEndpoint(sub.endpoint))) { failed += 1; return; }
     try {
       await webpush.sendNotification(
         { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } },
@@ -73,13 +102,18 @@ export async function sendPushToUsers(
         { TTL: options.ttl ?? (options.category === "calls" ? 45 : 3600), urgency: options.urgency ?? (options.category === "calls" ? "high" : "normal") },
       );
       delivered += 1;
-      await db.update(pushSubscriptions).set({ lastSuccessAt: new Date(), updatedAt: new Date() }).where(eq(pushSubscriptions.id, sub.id));
+      succeededIds.push(sub.id);
     } catch (err) {
       const code = typeof err === "object" && err !== null && "statusCode" in err ? Number((err as { statusCode?: unknown }).statusCode) : 0;
-      if (code === 404 || code === 410) { removed += 1; await db.delete(pushSubscriptions).where(eq(pushSubscriptions.id, sub.id)); }
-      else { failed += 1; await db.update(pushSubscriptions).set({ lastErrorAt: new Date(), updatedAt: new Date() }).where(eq(pushSubscriptions.id, sub.id)); }
+      if (code === 404 || code === 410) { removed += 1; removedIds.push(sub.id); }
+      else { failed += 1; failedIds.push(sub.id); }
     }
   }));
+  const now = new Date(), writes: Promise<unknown>[] = [];
+  if (succeededIds.length > 0) writes.push(db.update(pushSubscriptions).set({ lastSuccessAt: now, updatedAt: now }).where(inArray(pushSubscriptions.id, succeededIds)));
+  if (removedIds.length > 0) writes.push(db.delete(pushSubscriptions).where(inArray(pushSubscriptions.id, removedIds)));
+  if (failedIds.length > 0) writes.push(db.update(pushSubscriptions).set({ lastErrorAt: now, updatedAt: now }).where(inArray(pushSubscriptions.id, failedIds)));
+  if (writes.length > 0) await Promise.allSettled(writes);
   return { attempted: eligible.length, delivered, failed, removed };
 }
 

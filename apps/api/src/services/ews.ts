@@ -15,45 +15,26 @@ import type {
 } from "@lsm/shared";
 import { validateOutboundUrl } from "./url-guard.js";
 
-export interface EwsConnectionConfig {
-  ewsUrl: string; username: string; password: string; authType: ExchangeAuthType; allowSelfSignedTls: boolean;
-}
-export interface EwsCalendarItemInput {
-  subject: string; bodyHtml: string; startIso: string; endIso: string;
-  location: string; attendeeEmails: string[]; recurrence: MeetingRecurrenceRule | null;
-}
+export interface EwsConnectionConfig { ewsUrl: string; username: string; password: string; authType: ExchangeAuthType; allowSelfSignedTls: boolean; }
+export interface EwsCalendarItemInput { subject: string; bodyHtml: string; startIso: string; endIso: string; location: string; attendeeEmails: string[]; recurrence: MeetingRecurrenceRule | null; }
 export interface EwsCalendarEventItem {
-  ewsItemId: string; ewsChangeKey: string | null; subject: string; bodyPreview: string | null;
-  location: string | null; organizerName: string | null; organizerEmail: string | null;
-  startAt: string; endAt: string; isAllDay: boolean; isRecurring: boolean; isCancelled: boolean;
-  myResponseType: string | null; attendees: ExchangeCalendarAttendeeDTO[];
+  ewsItemId: string; ewsChangeKey: string | null; subject: string; bodyPreview: string | null; location: string | null;
+  organizerName: string | null; organizerEmail: string | null; startAt: string; endAt: string; isAllDay: boolean;
+  isRecurring: boolean; isCancelled: boolean; myResponseType: string | null; attendees: ExchangeCalendarAttendeeDTO[];
 }
 export interface EwsMailItem {
-  ewsItemId: string; ewsChangeKey: string | null; conversationId: string | null;
-  internetMessageId: string | null; inReplyTo: string | null; folder: ExchangeMailFolder;
-  subject: string; fromName: string | null; fromEmail: string | null;
+  ewsItemId: string; ewsChangeKey: string | null; conversationId: string | null; internetMessageId: string | null;
+  inReplyTo: string | null; folder: ExchangeMailFolder; subject: string; fromName: string | null; fromEmail: string | null;
   toRecipients: ExchangeEmailAddressDTO[]; ccRecipients: ExchangeEmailAddressDTO[]; bccRecipients: ExchangeEmailAddressDTO[];
-  bodyPreview: string | null; bodyText: string | null; bodyHtml: string | null;
-  importance: ExchangeMailImportance; isRead: boolean; hasAttachments: boolean;
-  attachments: ExchangeMailAttachmentDTO[]; receivedAt: string;
+  bodyPreview: string | null; bodyText: string | null; bodyHtml: string | null; importance: ExchangeMailImportance;
+  isRead: boolean; hasAttachments: boolean; attachments: ExchangeMailAttachmentDTO[]; receivedAt: string;
 }
-export interface EwsMailFolderItem {
-  ewsFolderId: string; ewsChangeKey: string | null; displayName: string; totalCount: number; unreadCount: number;
-}
-export interface EwsSendMailInput {
-  to: string[]; cc: string[]; bcc?: string[]; subject: string; body: string;
-  isHtml: boolean; importance?: ExchangeMailImportance; inReplyTo?: string | null; saveAsDraft?: boolean;
-}
+export interface EwsMailFolderItem { ewsFolderId: string; ewsChangeKey: string | null; displayName: string; totalCount: number; unreadCount: number; }
+export interface EwsSendMailInput { to: string[]; cc: string[]; bcc?: string[]; subject: string; body: string; isHtml: boolean; importance?: ExchangeMailImportance; inReplyTo?: string | null; saveAsDraft?: boolean; }
 export type EwsUpdateSendMode = "SendToNone" | "SendToChangedAndSaveCopy" | "SendToAllAndSaveCopy";
 export type EwsDeleteSendMode = "SendToNone" | "SendToAllAndSaveCopy";
-export interface EwsAvailabilityEvent {
-  startAt: string; endAt: string; busyType: AvailabilityBusyType;
-  subject: string | null; location: string | null; isPrivate: boolean;
-}
-export interface EwsMailboxAvailability {
-  email: string; ok: boolean; error: string | null; viewType: string | null;
-  events: EwsAvailabilityEvent[]; workingHours: WorkingHoursDTO | null;
-}
+export interface EwsAvailabilityEvent { startAt: string; endAt: string; busyType: AvailabilityBusyType; subject: string | null; location: string | null; isPrivate: boolean; }
+export interface EwsMailboxAvailability { email: string; ok: boolean; error: string | null; viewType: string | null; events: EwsAvailabilityEvent[]; workingHours: WorkingHoursDTO | null; }
 
 const EWS_NS = "http://schemas.microsoft.com/exchange/services/2006/messages/";
 const DISTINGUISHED_MAIL_FOLDERS = new Set(["inbox", "sentitems", "drafts", "deleteditems", "junkemail", "archive"]);
@@ -192,6 +173,53 @@ async function performNtlmSoap(urlObj: URL, agent: http.Agent | https.Agent, con
   return { res, advertisedAuth: adv };
 }
 
+const EWS_AGENT_POOL_MAX = 50;
+const ewsAgentPool = new Map<string, Array<http.Agent | https.Agent>>();
+let ewsIdleAgentCount = 0;
+
+function makeEwsAgent(urlObj: URL, allowSelfSignedTls?: boolean): http.Agent | https.Agent {
+  return urlObj.protocol === "https:"
+    ? new https.Agent({ keepAlive: true, keepAliveMsecs: 30_000, maxSockets: 1, rejectUnauthorized: !allowSelfSignedTls })
+    : new http.Agent({ keepAlive: true, keepAliveMsecs: 30_000, maxSockets: 1 });
+}
+
+function checkoutEwsAgent(key: string, urlObj: URL, allowSelfSignedTls?: boolean): http.Agent | https.Agent {
+  const bucket = ewsAgentPool.get(key);
+  if (bucket && bucket.length > 0) {
+    const agent = bucket.pop()!;
+    ewsIdleAgentCount--;
+    if (bucket.length === 0) ewsAgentPool.delete(key);
+    else { ewsAgentPool.delete(key); ewsAgentPool.set(key, bucket); }
+    return agent;
+  }
+  return makeEwsAgent(urlObj, allowSelfSignedTls);
+}
+
+function releaseEwsAgent(key: string, agent: http.Agent | https.Agent): void {
+  if (ewsIdleAgentCount >= EWS_AGENT_POOL_MAX) {
+    const oldestKey = ewsAgentPool.keys().next().value;
+    const oldestBucket = oldestKey !== undefined ? ewsAgentPool.get(oldestKey) : undefined;
+    if (oldestBucket && oldestBucket.length > 0) {
+      oldestBucket.shift()?.destroy();
+      ewsIdleAgentCount--;
+      if (oldestBucket.length === 0) ewsAgentPool.delete(oldestKey!);
+    }
+  }
+  const bucket = ewsAgentPool.get(key) ?? [];
+  ewsAgentPool.delete(key);
+  bucket.push(agent);
+  ewsAgentPool.set(key, bucket);
+  ewsIdleAgentCount++;
+}
+
+export function stopEwsAgents(): void {
+  for (const bucket of ewsAgentPool.values()) {
+    for (const agent of bucket) agent.destroy();
+  }
+  ewsAgentPool.clear();
+  ewsIdleAgentCount = 0;
+}
+
 async function callEwsSoap(
   config: EwsConnectionConfig,
   actionName: string,
@@ -201,12 +229,11 @@ async function callEwsSoap(
   const urlCheck = await validateOutboundUrl(config.ewsUrl, { requireHttps: false, allowPrivateNetwork: true });
   if (!urlCheck.ok) throw new Error(`Недопустимый EWS URL: ${urlCheck.error}`);
   const urlObj = urlCheck.url, soapAction = `${EWS_NS}${actionName}`;
-  const makeAgent = () => urlObj.protocol === "https:"
-    ? new https.Agent({ keepAlive: true, maxSockets: 1, rejectUnauthorized: !config.allowSelfSignedTls })
-    : new http.Agent({ keepAlive: true, maxSockets: 1 });
+  const agentKey = `${urlObj.origin}|${urlObj.protocol === "https:" ? Number(!config.allowSelfSignedTls) : "http"}|${config.authType}|${config.username}`;
   const envelope = `<?xml version="1.0" encoding="utf-8"?><soap:Envelope xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:m="${EWS_NS}" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types" xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/"><soap:Header><t:RequestServerVersion Version="Exchange2013_SP1" />${options?.extraHeaderXml ?? ""}</soap:Header><soap:Body>${bodyXml}</soap:Body></soap:Envelope>`;
   const basicAuth = () => `Basic ${Buffer.from(`${config.username}:${config.password}`, "utf8").toString("base64")}`;
-  let agent = makeAgent();
+  let agent = checkoutEwsAgent(agentKey, urlObj, config.allowSelfSignedTls);
+  let canReuseAgent = false;
   try {
     let res: RawHttpResponse, adv = "";
     if (config.authType === "basic") {
@@ -216,14 +243,16 @@ async function callEwsSoap(
       const ntlm = await performNtlmSoap(urlObj, agent, config, soapAction, envelope);
       res = ntlm.res; adv = ntlm.advertisedAuth || getWwwAuthHeader(res.headers);
       if (config.authType === "ntlm" && ntlm.noNtlmChallenge && res.statusCode === 401) {
+        canReuseAgent = true;
         throw new Error(`Exchange сервер не вернул NTLM challenge${adv ? ` (сервер предлагает: ${adv})` : ""}. Попробуйте режим «Авто» или «Basic Auth».`);
       }
       if (config.authType === "auto" && res.statusCode === 401 && (ntlm.noNtlmChallenge || /\bbasic\b/i.test(adv))) {
-        agent.destroy(); agent = makeAgent();
+        agent.destroy(); agent = makeEwsAgent(urlObj, config.allowSelfSignedTls);
         res = await sendHttpRequest(urlObj, agent, { Authorization: basicAuth(), SOAPAction: `"${soapAction}"` }, envelope);
         adv = getWwwAuthHeader(res.headers) || adv;
       }
     }
+    canReuseAgent = true;
     if (res.statusCode >= 300 && res.statusCode < 400) {
       const loc = res.headers.location || "";
       throw new Error(`Exchange вернул редирект (HTTP ${res.statusCode}${loc ? ` → ${loc}` : ""}). Возможно, внешний доступ к EWS закрыт веб-формой входа или SSO.`);
@@ -239,7 +268,10 @@ async function callEwsSoap(
       throw new Error(msg ? `Exchange EWS (${code || "Error"}): ${msg}` : "Ошибка Exchange EWS");
     }
     return res.body;
-  } catch (err) { throw formatTransportError(err, urlObj.hostname); } finally { agent.destroy(); }
+  } catch (err) { throw formatTransportError(err, urlObj.hostname); } finally {
+    if (canReuseAgent) releaseEwsAgent(agentKey, agent);
+    else agent.destroy();
+  }
 }
 
 // Minimal XML Helpers
@@ -393,14 +425,22 @@ export async function ewsFindCalendarEvents(config: EwsConnectionConfig, startIs
   return events;
 }
 
-export async function ewsFindMailMessages(config: EwsConnectionConfig, folder: ExchangeMailFolder, limit = 40, ewsFolderId?: string | null): Promise<EwsMailItem[]> {
+export async function ewsFindMailMessages(
+  config: EwsConnectionConfig,
+  folder: ExchangeMailFolder,
+  limit = 40,
+  ewsFolderId?: string | null,
+  options?: { skipHydrateIds?: Set<string> },
+): Promise<EwsMailItem[]> {
   const xml = await callEwsSoap(config, "FindItem", `<m:FindItem Traversal="Shallow"><m:ItemShape><t:BaseShape>Default</t:BaseShape></m:ItemShape><m:IndexedPageItemView MaxEntriesReturned="${Math.min(100, Math.max(1, limit))}" Offset="0" BasePoint="Beginning" /><m:SortOrder><t:FieldOrder Order="Descending"><t:FieldURI FieldURI="item:DateTimeReceived" /></t:FieldOrder></m:SortOrder><m:ParentFolderIds>${buildFolderIdXml(folder, ewsFolderId)}</m:ParentFolderIds></m:FindItem>`);
   const summaryItems = parseMailMessageBlocks(xml, folder);
   if (summaryItems.length === 0) return [];
+  const skipIds = options?.skipHydrateIds;
+  const toHydrate = summaryItems.filter((s) => !skipIds?.has(s.ewsItemId) && !s.bodyText && !s.bodyHtml);
   const hydratedById = new Map<string, EwsMailItem>();
-  for (let i = 0; i < summaryItems.length; i += 25) {
+  for (let i = 0; i < toHydrate.length; i += 25) {
     try {
-      for (const full of await ewsGetMailMessagesBatch(config, summaryItems.slice(i, i + 25).map((m) => m.ewsItemId), folder)) {
+      for (const full of await ewsGetMailMessagesBatch(config, toHydrate.slice(i, i + 25).map((m) => m.ewsItemId), folder)) {
         hydratedById.set(full.ewsItemId, full);
       }
     } catch { /* fallback to FindItem summary */ }

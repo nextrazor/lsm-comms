@@ -13,6 +13,7 @@ import {
 } from "@lsm/shared/client";
 import { api, type RegisteredAgentDTO } from "../api";
 import { isSafeHttpUrl } from "../lib/uiHelpers";
+import { usePlushkinLiveState, PlushkinLiveStore } from "./meeting/usePlushkinSession";
 
 type PlushkinDrawerTab = "overview" | "insights" | "transcript";
 
@@ -26,10 +27,11 @@ export interface PlushkinDrawerProps {
   onSwitchMode: (mode: AgentMode) => void; onDisconnectAgent: () => void; onStopSpeech: () => void;
   agentVoiceMuted: boolean; onToggleAgentVoiceMuted: () => void; isAgentPlayingAudio: boolean;
   sttMode: ClientSttMode; onChangeSttMode: (mode: ClientSttMode) => void;
-  sttStatus: { state: "idle" | "loading_model" | "listening" | "error"; engine: "server_vad" | "web_speech" | "off"; detail?: string; progress?: number; };
-  interimCaption: string; interimWakeDetected: boolean;
-  segments: TranscriptUtteranceDTO[]; latestHeartbeat: AgentHeartbeatEventDTO | null;
-  toolLogs: AgentToolExecutionDTO[]; toolProgress?: AgentToolProgressEventDTO | null;
+  liveStore?: PlushkinLiveStore;
+  sttStatus?: { state: "idle" | "loading_model" | "listening" | "error"; engine: "server_vad" | "web_speech" | "off"; detail?: string; progress?: number; };
+  interimCaption?: string; interimWakeDetected?: boolean;
+  segments?: TranscriptUtteranceDTO[]; latestHeartbeat?: AgentHeartbeatEventDTO | null;
+  toolLogs?: AgentToolExecutionDTO[]; toolProgress?: AgentToolProgressEventDTO | null;
   insights?: MeetingAiInsightsDTO | null; talkTime?: SpeakerTalkTimeDTO[];
   onInsightsChange?: (next: MeetingAiInsightsDTO | null) => void;
   onRefreshInsights?: () => Promise<void> | void;
@@ -131,15 +133,30 @@ function DrawerErrorBanner({ message, onDismiss, testId, ariaLabel, icon }: { me
   );
 }
 
+const EMPTY_LIVE_STORE = new PlushkinLiveStore();
+
 export function PlushkinDrawer(props: PlushkinDrawerProps) {
   const {
     open, onClose, meetingId, meetingTitle, authToken, mutationToken, canManageInsights = false, isHost, canManageAgent,
     agents, agentsLoaded = true, activeAgent, agentBusy, agentError = null, onClearAgentError, onInviteAgent,
     onSwitchMode, onDisconnectAgent, onStopSpeech, agentVoiceMuted, onToggleAgentVoiceMuted, isAgentPlayingAudio,
-    sttMode, onChangeSttMode, sttStatus, interimCaption, interimWakeDetected, segments, latestHeartbeat,
-    toolLogs, toolProgress = null, insights = null, talkTime = [], onInsightsChange, onRefreshInsights,
+    sttMode, onChangeSttMode, liveStore, onInsightsChange, onRefreshInsights,
     onSendManualUtterance, ttsVoice, canChangeVoice = false, voiceChanging = false, onChangeVoice,
   } = props;
+  const subscribed = usePlushkinLiveState(liveStore ?? EMPTY_LIVE_STORE);
+  const sttStatus = liveStore ? subscribed.sttStatus : (props.sttStatus ?? { state: "idle", engine: "off" });
+  const interimCaption = liveStore ? subscribed.interimCaption : (props.interimCaption ?? "");
+  const interimWakeDetected = liveStore ? subscribed.interimWakeDetected : (props.interimWakeDetected ?? false);
+  const segments = liveStore ? subscribed.transcriptSegments : (props.segments ?? []);
+  const latestHeartbeat = liveStore ? subscribed.latestHeartbeat : (props.latestHeartbeat ?? null);
+  const toolLogs = liveStore ? subscribed.toolLogs : (props.toolLogs ?? []);
+  const toolProgress = liveStore ? subscribed.toolProgress : (props.toolProgress ?? null);
+  const insights = liveStore ? subscribed.meetingInsights : (props.insights ?? null);
+  const talkTime = liveStore ? subscribed.speakerTalkTime : (props.talkTime ?? []);
+
+  useEffect(() => {
+    if (open) void onRefreshInsights?.();
+  }, [open, onRefreshInsights]);
   const [activeTab, setActiveTab] = useState<PlushkinDrawerTab>("overview");
   const [selectedAgentId, setSelectedAgentId] = useState("");
   const [commandInput, setCommandInput] = useState("");

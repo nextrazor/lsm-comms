@@ -15,7 +15,7 @@ const APP_VERSION = typeof __APP_VERSION__ === "string" ? __APP_VERSION__ : "0.1
 const TEST_USER_DATA_DIR = process.env.LSM_TEST_USER_DATA_DIR;
 
 if (TEST_USER_DATA_DIR) app.setPath("userData", TEST_USER_DATA_DIR);
-app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
+for (const [sw, val] of [["autoplay-policy", "no-user-gesture-required"], ["js-flags", "--max-old-space-size=384"], ["disk-cache-size", "52428800"], ["media-cache-size", "33554432"], ["renderer-process-limit", "2"]] as const) app.commandLine.appendSwitch(sw, val);
 app.setName("LSM.Comms");
 if (process.platform === "win32") app.setAppUserModelId("dev.countryclub.lsmcomms.desktop");
 if (!TEST_USER_DATA_DIR) app.setAsDefaultProtocolClient("lsmcomms");
@@ -33,8 +33,9 @@ let tray: Tray | null = null, updater: ReturnType<typeof createDesktopUpdater> |
 let isQuitting = false, isCallActive = false, currentUnreadCount = 0, incomingCallNotifiedAt = 0;
 let lastLoadError: string | null = null, pendingDeepLinkUrl: string | null = null;
 let currentScreenSharePreset = "universal", activeIncomingCallTooltip: string | null = null;
-let activeCallPowerSaveId: number | null = null, boundsPersistTimer: ReturnType<typeof setTimeout> | null = null;
-let pendingWindowBounds: WindowBounds | null = null;
+let activeCallPowerSaveId: number | null = null, boundsPersistTimer: ReturnType<typeof setTimeout> | null = null, idleCacheClearTimer: ReturnType<typeof setTimeout> | null = null;
+let startupUpdateTimer: ReturnType<typeof setTimeout> | null = null, periodicUpdateTimer: ReturnType<typeof setInterval> | null = null, pendingWindowBounds: WindowBounds | null = null;
+const clearIdleCacheTimer = () => { if (idleCacheClearTimer) { clearTimeout(idleCacheClearTimer); idleCacheClearTimer = null; } };
 const activeNotifications = new Set<Notification>(), incomingCallNotifications = new Set<Notification>();
 
 interface ScreenSourcesFetchResult { sources: DesktopCapturerSource[]; permissionError: string | null; }
@@ -160,6 +161,7 @@ function dismissIncomingCallIndicators(): void {
 function setCallActiveState(active: boolean): void {
   isCallActive = active;
   if (active) {
+    clearIdleCacheTimer();
     if (activeCallPowerSaveId === null || !powerSaveBlocker.isStarted(activeCallPowerSaveId)) {
       activeCallPowerSaveId = powerSaveBlocker.start("prevent-display-sleep");
     }
@@ -234,20 +236,20 @@ function notifyUpdateAvailable(release: UpdaterReleaseInfo, mandatory: boolean):
 
 function resolvePendingPick(result: { video?: DesktopCapturerSource; audio?: "loopback" }): void {
   if (!pendingScreenPick) return;
-  const { resolve } = pendingScreenPick;
-  pendingScreenPick = null;
-  resolve(result);
+  const pick = pendingScreenPick;
+  pendingScreenPick = null; pick.sources = []; pick.initialFetchPromise = null; pick.resolve(result);
 }
 
 async function fetchScreenSources(): Promise<ScreenSourcesFetchResult> {
+  const thumbnailSize = { width: 256, height: 144 };
   try {
     return {
-      sources: await desktopCapturer.getSources({ types: ["screen", "window"], thumbnailSize: { width: 360, height: 210 }, fetchWindowIcons: true }),
+      sources: await desktopCapturer.getSources({ types: ["screen", "window"], thumbnailSize, fetchWindowIcons: true }),
       permissionError: null,
     };
   } catch (err) {
     try {
-      return { sources: await desktopCapturer.getSources({ types: ["screen"], thumbnailSize: { width: 360, height: 210 } }), permissionError: null };
+      return { sources: await desktopCapturer.getSources({ types: ["screen"], thumbnailSize }), permissionError: null };
     } catch (screenErr) {
       const e = screenErr instanceof Error ? screenErr : err instanceof Error ? err : null;
       return { sources: [], permissionError: e ? e.message : "Не удалось получить список экранов" };
@@ -415,12 +417,16 @@ function createMainWindow(): void {
       activeIncomingCallTooltip = null; incomingCallNotifiedAt = 0; refreshTrayTooltip();
     }
   });
-  mainWindow.on("close", (e) => {
-    flushPersistBounds();
-    if (!isQuitting && config?.minimizeToTray && !TEST_USER_DATA_DIR) { e.preventDefault(); mainWindow?.hide(); }
+  mainWindow.on("hide", () => {
+    if (isCallActive) return;
+    alive(mainWindow)?.webContents.setBackgroundThrottling(true);
+    clearIdleCacheTimer();
+    idleCacheClearTimer = setTimeout(() => { idleCacheClearTimer = null; if (!isCallActive && !alive(mainWindow)?.isVisible()) void session.defaultSession.clearCache().catch(() => {}); }, 15 * 60_000);
   });
+  mainWindow.on("show", clearIdleCacheTimer);
+  mainWindow.on("close", (e) => { flushPersistBounds(); if (!isQuitting && config?.minimizeToTray && !TEST_USER_DATA_DIR) { e.preventDefault(); mainWindow?.hide(); } });
   mainWindow.on("closed", () => {
-    if (boundsPersistTimer) { clearTimeout(boundsPersistTimer); boundsPersistTimer = null; }
+    clearIdleCacheTimer(); if (boundsPersistTimer) { clearTimeout(boundsPersistTimer); boundsPersistTimer = null; }
     pendingWindowBounds = null; setCallActiveState(false); mainWindow = null;
   });
 
@@ -521,11 +527,13 @@ function registerIpcHandlers(): void {
       if (!pick) return { sources: [], permissionError: null, platform: process.platform, theme: getActiveTheme() };
       const pendingFetch = pick.initialFetchPromise; pick.initialFetchPromise = null;
       const result = pendingFetch ? await pendingFetch : await fetchScreenSources();
-      if (pendingScreenPick === pick) { pick.sources = result.sources; pick.permissionError = result.permissionError; }
+      if (pendingScreenPick !== pick || !alive(pickerWindow)) { result.sources = []; return { sources: [], permissionError: null, platform: process.platform, theme: getActiveTheme() }; }
+      pick.sources = result.sources; pick.permissionError = result.permissionError;
       return {
         sources: result.sources.map((s) => ({
           id: s.id, name: s.name, kind: s.id.startsWith("screen:") ? ("screen" as const) : ("window" as const),
-          thumbnailDataUrl: s.thumbnail.toDataURL(), appIconDataUrl: s.appIcon && !s.appIcon.isEmpty() ? s.appIcon.toDataURL() : null,
+          thumbnailDataUrl: `data:image/jpeg;base64,${s.thumbnail.toJPEG(70).toString("base64")}`,
+          appIconDataUrl: s.appIcon && !s.appIcon.isEmpty() ? s.appIcon.toDataURL() : null,
         })),
         permissionError: result.permissionError, platform: process.platform, theme: getActiveTheme(), selectedPreset: currentScreenSharePreset,
       };
@@ -560,7 +568,11 @@ if (!(TEST_USER_DATA_DIR ? true : app.requestSingleInstanceLock())) {
   app.on("second-instance", (_e, argv) => handleDeepLink(argv.find((a) => a.startsWith("lsmcomms://"))));
   app.on("open-url", (e, url) => { e.preventDefault(); handleDeepLink(url); });
   app.on("before-quit", () => {
-    isQuitting = true; flushPersistBounds(); setCallActiveState(false);
+    isQuitting = true; clearIdleCacheTimer();
+    if (startupUpdateTimer) clearTimeout(startupUpdateTimer);
+    if (periodicUpdateTimer) clearInterval(periodicUpdateTimer);
+    startupUpdateTimer = periodicUpdateTimer = null;
+    flushPersistBounds(); setCallActiveState(false);
     dismissIncomingCallIndicators(); activeNotifications.clear(); updater?.abortDownload();
   });
   app.on("activate", focusMainWindow);
@@ -581,8 +593,8 @@ if (!(TEST_USER_DATA_DIR ? true : app.requestSingleInstanceLock())) {
     if (!TEST_USER_DATA_DIR) setupTray();
     createMainWindow();
     if (process.env.LSM_DISABLE_AUTO_UPDATE_CHECK !== "1") {
-      setTimeout(() => void updater?.checkForUpdates({ silent: true }), 8000);
-      setInterval(() => void updater?.checkForUpdates({ silent: true }), 4 * 60 * 60 * 1000).unref();
+      startupUpdateTimer = setTimeout(() => { startupUpdateTimer = null; void updater?.checkForUpdates({ silent: true }); }, 8000);
+      periodicUpdateTimer = setInterval(() => void updater?.checkForUpdates({ silent: true }), 4 * 60 * 60 * 1000); periodicUpdateTimer.unref();
     }
   });
 }

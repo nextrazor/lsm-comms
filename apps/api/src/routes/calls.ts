@@ -13,15 +13,14 @@ import { createLivekitParticipantToken } from "../services/livekit.js";
 import {
   buildMeetingSummary, callWithVideoMap, cancelAllRingingInvitesForCall, clearInviteMissedTimer, clearMissedTimer,
   dispatchMeetingCallInvites, emitCallInviteUpdated, emitToRooms, endMeetingLifecycle, hydrateCallInvites,
-  invitePulseKey, MISSED_CALL_TIMEOUT_MS, missedTimers, stopMeetingOpsTimers,
+  invitePulseKey, MISSED_CALL_TIMEOUT_MS, missedTimers, nudgeStaleCallReaper, setCallWithVideo, startStaleCallReaper,
+  stopMeetingOpsTimers,
 } from "../services/meeting-ops.js";
-import { createAndEmitUserNotification, postSystemMessage } from "../services/system-message.js";
+import { createAndEmitUserNotificationsBatch, postSystemMessage } from "../services/system-message.js";
 import { ensureSignedAvatarUrl } from "../services/user-profile.js";
 import { sendCallEndedPush, sendCallMissedPush, startIncomingCallPushPulse } from "../services/web-push.js";
 
-let staleCallReaperTimer: NodeJS.Timeout | null = null;
 export function stopCallTimers(): void {
-  if (staleCallReaperTimer) { clearInterval(staleCallReaperTimer); staleCallReaperTimer = null; }
   stopMeetingOpsTimers();
 }
 
@@ -78,34 +77,18 @@ async function handleMissedCallTimeout(callId: string, conversationId: string, c
     emitToRooms([...memberIds.map((u) => `user:${u}`), `conversation:${conversationId}`], "call:ended", { callId, reason: "missed" });
     const missedRecipients = memberIds.filter((u) => u !== updated.createdById);
     const io = getSocketServer();
-    for (const userId of missedRecipients) {
-      await createAndEmitUserNotification(io, {
+    if (missedRecipients.length > 0) {
+      await createAndEmitUserNotificationsBatch(io, missedRecipients.map((userId) => ({
         userId, type: "missed_call", title: "Пропущенный звонок", body: `Пропущенный звонок от ${callerName}`,
         payload: { callId, callerId: updated.createdById, callerName, conversationId },
-      });
+      })));
     }
     void sendCallMissedPush({ recipientUserIds: missedRecipients, callId, conversationId, callerName });
   } catch { /* ignore background timeout error */ }
 }
 
-async function reapStaleRingingCalls(): Promise<void> {
-  const cutoff = new Date(Date.now() - MISSED_CALL_TIMEOUT_MS - 10_000), now = new Date();
-  try {
-    const [expiredCalls, expiredInvites] = await Promise.all([
-      db.update(callSessions).set({ status: "ended", endedAt: now }).where(and(eq(callSessions.kind, "direct_call"), eq(callSessions.status, "ringing"), lt(callSessions.createdAt, cutoff))).returning({ id: callSessions.id }),
-      db.update(callInvites).set({ status: "missed", respondedAt: now }).where(and(eq(callInvites.status, "ringing"), lt(callInvites.createdAt, cutoff))).returning({ id: callInvites.id }),
-    ]);
-    for (const r of expiredCalls) { clearMissedTimer(r.id); callWithVideoMap.delete(r.id); }
-    for (const inv of expiredInvites) clearInviteMissedTimer(inv.id);
-  } catch { /* ignore startup/transient error */ }
-}
-
 export async function registerCallRoutes(app: FastifyInstance): Promise<void> {
-  void reapStaleRingingCalls();
-  if (!staleCallReaperTimer) {
-    staleCallReaperTimer = setInterval(() => void reapStaleRingingCalls(), 30_000);
-    staleCallReaperTimer.unref();
-  }
+  startStaleCallReaper();
 
   app.post<{ Params: { id: string } }>("/api/v1/conversations/:id/call", async (request, reply) => {
     const auth = await requireUser(request);
@@ -147,7 +130,8 @@ export async function registerCallRoutes(app: FastifyInstance): Promise<void> {
       return row!;
     });
 
-    callWithVideoMap.set(created.id, withVideo);
+    setCallWithVideo(created.id, withVideo);
+    nudgeStaleCallReaper(created.createdAt);
     const [session, memberIds, [callerAvatarRow]] = await Promise.all([
       buildParticipantJoinResponse(created, auth, chatToken),
       getMemberUserIds(conv.id),

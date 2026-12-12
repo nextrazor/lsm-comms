@@ -6,7 +6,7 @@ import { conversationMembers, meetingParticipants, users } from "../db/schema.js
 import { assertUuid, HttpError, parseBody, requireUser } from "../lib/http.js";
 import { emitUserProfileUpdated } from "../realtime/socket.js";
 import { recordAuditLog } from "../services/audit.js";
-import { invalidateUserAuthCache } from "../services/auth.js";
+import { invalidateEmployeeDirectoryCache, invalidateUserAuthCache, setCachedPublicUser } from "../services/auth.js";
 import { toPublicUser } from "../services/user-profile.js";
 import { getPublicUserOrThrow } from "./auth.js";
 import { registerAvatarRoutes } from "./avatar-factory.js";
@@ -34,8 +34,12 @@ export async function registerProfileRoutes(app: FastifyInstance): Promise<void>
       ? (await db.update(users).set(updates).where(eq(users.id, auth.sub)).returning())[0] ?? existing
       : existing;
 
-    if (updates.displayName !== undefined) invalidateUserAuthCache(updated.id);
+    if (Object.keys(updates).length > 0) {
+      invalidateUserAuthCache(updated.id);
+      invalidateEmployeeDirectoryCache();
+    }
     const publicUser = toPublicUser(updated);
+    setCachedPublicUser(updated.id, publicUser);
     void emitUserProfileUpdated(publicUser);
     void recordAuditLog({
       actorId: updated.id, actorName: updated.displayName, actorRole: updated.role, action: "profile.updated",
@@ -47,6 +51,8 @@ export async function registerProfileRoutes(app: FastifyInstance): Promise<void>
 
   const emitAndAuditAvatar = (action: "profile.avatar_updated" | "profile.avatar_deleted", targetId: string, payload: unknown, auth: { sub: string; displayName: string; role: string }, ip: string) => {
     const p = payload as { user: PublicUser };
+    invalidateUserAuthCache(targetId);
+    setCachedPublicUser(targetId, p.user);
     void emitUserProfileUpdated(p.user);
     void recordAuditLog({
       actorId: auth.sub, actorName: auth.displayName, actorRole: auth.role, action,

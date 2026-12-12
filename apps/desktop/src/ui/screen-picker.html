@@ -130,8 +130,19 @@
       });
 
       const presetButtons = Array.from(document.querySelectorAll(".preset-chip"));
+      const cardById = new Map();
       let allSources = [], filterKind = "all", selectedId = null, selectedPreset = "universal", isLoading = true, extraOpen = false;
       const submitPick = (id = selectedId) => id && window.lsmScreenPicker.selectSource(id, audioCheckbox.checked, selectedPreset);
+      function selectSourceCard(nextId) {
+        if (selectedId !== nextId) {
+          for (const [id, on] of [[selectedId, false], [nextId, true]]) {
+            const el = id ? cardById.get(id) : null;
+            if (el) { el.classList.toggle("selected", on); el.setAttribute("aria-pressed", String(on)); }
+          }
+          selectedId = nextId;
+        }
+        shareBtn.disabled = !selectedId;
+      }
 
       function setExtraExpanded(open) {
         extraOpen = Boolean(open);
@@ -157,6 +168,7 @@
       presetMoreBtn.addEventListener("click", () => setExtraExpanded(!extraOpen));
 
       function renderLoading() {
+        cardById.clear();
         grid.replaceChildren();
         grid.setAttribute("aria-busy", "true");
         for (let i = 0; i < 6; i++) {
@@ -179,6 +191,7 @@
       function render() {
         if (isLoading) return renderLoading();
         const filtered = filterKind === "all" ? allSources : allSources.filter((s) => s.kind === filterKind);
+        cardById.clear();
         grid.replaceChildren();
         if (!filtered.length) {
           const box = $el("div", "empty-state");
@@ -196,8 +209,9 @@
           const btn = $el("button", "item" + (src.id === selectedId ? " selected" : ""));
           btn.type = "button"; btn.dataset.sourceId = src.id;
           btn.setAttribute("aria-pressed", String(src.id === selectedId));
-          btn.onclick = () => { selectedId = src.id; shareBtn.disabled = false; render(); };
+          btn.onclick = () => selectSourceCard(src.id);
           btn.ondblclick = () => { selectedId = src.id; void submitPick(src.id); };
+          cardById.set(src.id, btn);
 
           const thumbWrap = $el("div", "thumb-wrap"), img = $el("img", "thumb"), badge = $el("span", "selected-badge");
           img.src = src.thumbnailDataUrl; img.alt = "";

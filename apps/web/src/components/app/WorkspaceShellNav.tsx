@@ -1,8 +1,9 @@
 import {
-  Bell, BellOff, BookUser, Calendar, Compass, Hash, LogOut, Mail, MessagesSquare, Moon,
-  PanelLeftClose, PanelLeftOpen, Pencil, Plus, ShieldCheck, SquarePen, Sun, UserPlus, Users, Video,
+  Bell, BellOff, Bookmark, BookUser, Briefcase, Calendar, Code2, Compass, Flame, Folder, Hash, LogOut, Mail,
+  Megaphone, MessagesSquare, Moon, PanelLeftClose, PanelLeftOpen, Pencil, Plus, ShieldCheck, SquarePen, Star, Sun,
+  UserPlus, Users, Video,
 } from "lucide-react";
-import type { PublicUser, UserNotificationItem } from "@lsm/shared/client";
+import type { ChatFolderIcon, PublicUser, UserNotificationItem } from "@lsm/shared/client";
 import { getDesktopBridge } from "../../lib/desktopBridge";
 import { LsmLogoMark } from "../LsmLogoMark";
 import { NotificationCenterPopover } from "../NotificationCenterPopover";
@@ -240,4 +241,12 @@ export function MobileBottomNav({ effectiveNav, isExternalUser, totalUnreadMessa
       })}
     </nav>
   );
+}
+
+const FOLDER_ICON_COMPONENTS: Record<ChatFolderIcon, typeof Folder> = {
+  folder: Folder, briefcase: Briefcase, megaphone: Megaphone, users: Users, star: Star, bookmark: Bookmark, code: Code2, flame: Flame,
+};
+export function FolderIconGlyph({ icon, className = "h-3.5 w-3.5" }: { icon: ChatFolderIcon; className?: string }) {
+  const Icon = FOLDER_ICON_COMPONENTS[icon] ?? Folder;
+  return <Icon className={className} />;
 }

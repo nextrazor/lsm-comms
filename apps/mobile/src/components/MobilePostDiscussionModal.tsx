@@ -3,7 +3,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { Socket } from "socket.io-client";
 import { ChatDetailScreen } from "../screens/ChatDetailScreen";
 import { useAppTheme } from "../theme";
-import type { ChatMessageDTO, ConversationSummaryDTO, UserPresenceDTO, UserRole } from "../types";
+import type { ChatMessageDTO, ConversationSummaryDTO, UserRole } from "../types";
 
 export interface MobilePostDiscussionModalProps {
   visible: boolean;
@@ -14,7 +14,6 @@ export interface MobilePostDiscussionModalProps {
   currentUserRole?: UserRole;
   conversation: ConversationSummaryDTO;
   conversations?: ConversationSummaryDTO[];
-  presenceMap?: Record<string, UserPresenceDTO>;
   socket: Socket | null;
   onConversationUpdated?: (conv: ConversationSummaryDTO) => void;
   onLeftConversation?: (conversationId: string) => void;

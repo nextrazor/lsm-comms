@@ -1,9 +1,17 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import type { ComponentProps } from "react";
-import { StyleSheet } from "react-native";
+import { Platform, StyleSheet } from "react-native";
 import { useAppTheme, type ThemePalette } from "../theme";
 
 export type IoniconName = ComponentProps<typeof Ionicons>["name"];
+
+export const PERF_FLATLIST_PROPS = {
+  windowSize: 7,
+  maxToRenderPerBatch: 10,
+  initialNumToRender: 15,
+  updateCellsBatchingPeriod: 50,
+  removeClippedSubviews: Platform.OS === "android",
+} as const;
 
 export function createThemedStyles<T extends StyleSheet.NamedStyles<T> | StyleSheet.NamedStyles<any>>(
   factory: (colors: ThemePalette) => T,

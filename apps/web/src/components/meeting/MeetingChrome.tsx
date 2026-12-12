@@ -1,4 +1,5 @@
-import { memo, useEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, memo, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
+import { useIsSpeaking, useLocalParticipant } from "@livekit/components-react";
 import { ConnectionState } from "livekit-client";
 import {
   AlertTriangle, Bot, Check, ChevronUp, Circle, CircleDot, Hand, Layers, LayoutGrid, Link2,
@@ -7,39 +8,50 @@ import {
   Volume2, VolumeX, WifiOff, X,
 } from "lucide-react";
 import { formatCallDuration } from "../../lib/dateTime";
+import { recordRecentEmoji } from "../../lib/emojiStorage";
 import { useAudioLevel } from "../../lib/mediaStudio";
 import { getVideoResolutionSpec } from "../../lib/videoStreaming";
 import { BreakoutLeavePopover } from "../BreakoutOverlays";
 import { CALL_REACTION_EMOJIS } from "../CallReactionsLayer";
-import { DeviceSettingsPopover, type DeviceSettingsPopoverProps } from "../DeviceSettingsPopover";
-import { FullEmojiPicker, recordRecentEmoji } from "../FullEmojiPicker";
+import type { DeviceSettingsPopoverProps } from "../DeviceSettingsPopover";
 import { useDismissible } from "../ui/Primitives";
 import { useMeetingCtx } from "./MeetingContext";
 import { IDLE_AUDIO_LEVEL, MINI_METER_INDICES, type OpenPopover } from "./meetingTypes";
 
+const DeviceSettingsPopover = lazy(() => import("../DeviceSettingsPopover").then((m) => ({ default: m.DeviceSettingsPopover })));
+const FullEmojiPicker = lazy(() => import("../FullEmojiPicker").then((m) => ({ default: m.FullEmojiPicker })));
+
 const CallDurationBadge = memo(function CallDurationBadge({ startedAt }: { startedAt: number }) {
   const [elapsedSec, setElapsedSec] = useState(() => Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
   useEffect(() => {
-    setElapsedSec(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
-    const id = window.setInterval(() => setElapsedSec(Math.max(0, Math.floor((Date.now() - startedAt) / 1000))), 1000);
-    return () => window.clearInterval(id);
+    const sync = () => setElapsedSec(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
+    let id: number | null = null;
+    const syncTimer = () => {
+      if (document.hidden) { if (id !== null) { window.clearInterval(id); id = null; } }
+      else { sync(); if (id === null) id = window.setInterval(sync, 1000); }
+    };
+    syncTimer();
+    document.addEventListener("visibilitychange", syncTimer);
+    return () => { document.removeEventListener("visibilitychange", syncTimer); if (id !== null) window.clearInterval(id); };
   }, [startedAt]);
   return <div className="hidden sm:inline-flex items-center gap-1.5 px-1.5 sm:px-2 text-[13px] font-medium tabular-nums text-zinc-200" title="Длительность звонка"><span>{formatCallDuration(elapsedSec)}</span><Timer className="h-4 w-4 text-zinc-400" /></div>;
 });
 
-const MicLevelMeter = memo(function MicLevelMeter({ track, enabled }: { track: MediaStreamTrack | null; enabled: boolean }) {
-  const micLevel = useAudioLevel(track, enabled);
+const MicLevelMeter = memo(function MicLevelMeter({ enabled }: { track?: MediaStreamTrack | null; enabled: boolean }) {
+  const { localParticipant } = useLocalParticipant();
+  const isSpeaking = useIsSpeaking(localParticipant);
+  const val = enabled && isSpeaking ? 65 : 0;
   return (
     <>
-      {enabled && micLevel.level > 0.08 && <span aria-hidden="true" className="pointer-events-none absolute inset-0 rounded-full ring-1 ring-emerald-400/70" />}
-      <span data-testid="in-call-mic-level" aria-hidden="true" className="sr-only">{MINI_METER_INDICES.map((i) => <span key={i}>{Math.round((micLevel.bars[i] ?? 0) * 100)}</span>)}</span>
+      {enabled && isSpeaking && <span aria-hidden="true" className="pointer-events-none absolute inset-0 rounded-full ring-1 ring-emerald-400/70" />}
+      <span data-testid="in-call-mic-level" aria-hidden="true" className="sr-only">{MINI_METER_INDICES.map((i) => <span key={i}>{val}</span>)}</span>
     </>
   );
 });
 
 const MicSettingsPopover = memo(function MicSettingsPopover({ micStreamTrack, open, ...props }: Omit<DeviceSettingsPopoverProps, "kind" | "micLevel"> & { micStreamTrack: MediaStreamTrack | null }) {
   const micLevel = useAudioLevel(open ? micStreamTrack : null, open && props.micEnabled);
-  return open ? <DeviceSettingsPopover kind="mic" open={open} micLevel={micLevel} {...props} /> : null;
+  return open ? <Suspense fallback={null}><DeviceSettingsPopover kind="mic" open={open} micLevel={micLevel} {...props} /></Suspense> : null;
 });
 
 function ToolbarSplitBtn(p: {
@@ -225,7 +237,11 @@ export function MeetingToolbar() {
         <div className="relative flex flex-col items-center gap-1">
           {c.openPopover === "reactions" && (
             <div data-testid="call-reactions-tray" className="animate-lsm-popover absolute bottom-full left-0 z-50 mb-3 flex flex-col items-start gap-2">
-              {c.showFullCallEmojiPicker && <FullEmojiPicker compact onSelect={(emoji) => { c.sendReaction(emoji); c.setShowFullCallEmojiPicker(false); c.setOpenPopover(null); }} onClose={() => c.setShowFullCallEmojiPicker(false)} />}
+              {c.showFullCallEmojiPicker && (
+                <Suspense fallback={null}>
+                  <FullEmojiPicker compact onSelect={(emoji) => { c.sendReaction(emoji); c.setShowFullCallEmojiPicker(false); c.setOpenPopover(null); }} onClose={() => c.setShowFullCallEmojiPicker(false)} />
+                </Suspense>
+              )}
               <div className="flex items-center gap-1 rounded-xl border border-white/12 bg-surface px-2 py-1.5 shadow-2xl shadow-black/80">
                 {CALL_REACTION_EMOJIS.map((emoji) => <button key={emoji} type="button" data-testid={`call-react-${emoji}`} onClick={() => { recordRecentEmoji(emoji); c.sendReaction(emoji); c.setOpenPopover(null); }} title={`Реакция ${emoji}`} aria-label={`Реакция ${emoji}`} className="flex h-9 w-9 items-center justify-center rounded-lg text-xl transition-transform duration-150 hover:scale-120 hover:bg-white/10 active:scale-95 cursor-pointer">{emoji}</button>)}
                 <button type="button" data-testid="call-react-more-btn" title="Все эмодзи" aria-label="Выбрать любую реакцию из полного набора эмодзи" aria-expanded={c.showFullCallEmojiPicker} onClick={() => c.setShowFullCallEmojiPicker((x) => !x)} className={`ml-0.5 flex h-9 w-9 items-center justify-center rounded-lg border transition-colors cursor-pointer ${c.showFullCallEmojiPicker ? "border-sky-400/50 bg-sky-500/20 text-sky-200" : "border-white/10 bg-white/5 text-zinc-300 hover:bg-white/15 hover:text-white"}`}><Plus className="h-4 w-4" /></button>
@@ -252,7 +268,7 @@ export function MeetingToolbar() {
           title={c.isCameraEnabled ? "Выключить камеру (V)" : "Включить камеру (V)"} chevronLabel="Настройки камеры и выбор источника" chevronTitle="Настройки камеры и выбор источника"
           popoverOpen={c.openPopover === "camera"} activeBg="bg-surface-elevated text-zinc-100" activeHoverBg="hover:bg-surface-elevated" inactiveBg="bg-rose-600/90" inactiveHoverBg="hover:bg-rose-500"
           label="Камера" onToggle={c.toggleCamera} onTogglePopover={() => togglePopover("camera")}
-          popover={<DeviceSettingsPopover kind="camera" open={c.openPopover === "camera"} onClose={() => c.setOpenPopover(null)} config={c.mediaConfig} onChangeConfig={c.onModalConfigChange} micEnabled={c.isMicrophoneEnabled} micLevel={IDLE_AUDIO_LEVEL} cameraEnabled={c.isCameraEnabled} cameraVideoTrack={c.localCamVideoTrack ?? null} effectBusy={c.effectBusy} streamBusy={c.camStreamBusy} streamWarning={c.streamWarning} onOpenFullSettings={() => c.setMediaModalOpen(true)} />}>
+          popover={c.openPopover === "camera" ? <Suspense fallback={null}><DeviceSettingsPopover kind="camera" open onClose={() => c.setOpenPopover(null)} config={c.mediaConfig} onChangeConfig={c.onModalConfigChange} micEnabled={c.isMicrophoneEnabled} micLevel={IDLE_AUDIO_LEVEL} cameraEnabled={c.isCameraEnabled} cameraVideoTrack={c.localCamVideoTrack ?? null} effectBusy={c.effectBusy} streamBusy={c.camStreamBusy} streamWarning={c.streamWarning} onOpenFullSettings={() => c.setMediaModalOpen(true)} /></Suspense> : null}>
           {c.isCameraEnabled ? <Video className="h-[18px] w-[18px]" /> : <VideoOff className="h-[18px] w-[18px]" />}
           <span className="sr-only">{c.isCameraEnabled ? "Камера вкл" : "Включить камеру"}</span>
         </ToolbarSplitBtn>
@@ -262,7 +278,7 @@ export function MeetingToolbar() {
           chevronLabel="Настройки качества демонстрации экрана" chevronTitle="Настройки разрешения, частоты кадров и пресета показа экрана"
           popoverOpen={c.openPopover === "screen"} activeBg="bg-blue-600 text-white" activeHoverBg="hover:bg-blue-500"
           label="Экран" onToggle={c.toggleScreenShare} onTogglePopover={() => togglePopover("screen")}
-          popover={<DeviceSettingsPopover kind="screen" open={c.openPopover === "screen"} onClose={() => c.setOpenPopover(null)} config={c.mediaConfig} onChangeConfig={c.onModalConfigChange} micEnabled={c.isMicrophoneEnabled} micLevel={IDLE_AUDIO_LEVEL} screenShareEnabled={c.isScreenShareEnabled} screenVideoTrack={c.localScreenVideoTrack ?? null} streamBusy={c.screenStreamBusy} streamWarning={c.streamWarning} onStartScreenShare={c.toggleScreenShare} onOpenFullSettings={() => c.setMediaModalOpen(true)} />}>
+          popover={c.openPopover === "screen" ? <Suspense fallback={null}><DeviceSettingsPopover kind="screen" open onClose={() => c.setOpenPopover(null)} config={c.mediaConfig} onChangeConfig={c.onModalConfigChange} micEnabled={c.isMicrophoneEnabled} micLevel={IDLE_AUDIO_LEVEL} screenShareEnabled={c.isScreenShareEnabled} screenVideoTrack={c.localScreenVideoTrack ?? null} streamBusy={c.screenStreamBusy} streamWarning={c.streamWarning} onStartScreenShare={c.toggleScreenShare} onOpenFullSettings={() => c.setMediaModalOpen(true)} /></Suspense> : null}>
           {c.isScreenShareEnabled ? <MonitorOff className="h-[18px] w-[18px]" /> : <MonitorUp className="h-[18px] w-[18px]" />}
           {c.isScreenShareEnabled && <span data-testid="screen-active-profile-pill" className="rounded bg-black/25 px-1.5 py-0.5 font-mono text-[10px] font-medium leading-none text-white/95">{getVideoResolutionSpec(c.resolvedScreenProfile.resolutionId).shortLabel}·{c.resolvedScreenProfile.frameRate}</span>}
           <span className="sr-only">Демонстрация</span>

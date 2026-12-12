@@ -15,14 +15,8 @@ const SIZE_CLASSES: Record<UserAvatarSize, { box: string; text: string; dot: str
 };
 
 export interface UserAvatarProps {
-  displayName: string;
-  avatarUrl?: string | null;
-  size?: UserAvatarSize;
-  isAi?: boolean;
-  presenceStatus?: PresenceStatus | null;
-  ringClassName?: string;
-  className?: string;
-  testId?: string;
+  displayName: string; avatarUrl?: string | null; size?: UserAvatarSize; isAi?: boolean;
+  presenceStatus?: PresenceStatus | null; ringClassName?: string; className?: string; testId?: string;
 }
 
 export function UserAvatar({ displayName, avatarUrl, size = "md", isAi = false, presenceStatus = null, ringClassName = "ring-surface", className = "", testId }: UserAvatarProps) {
@@ -32,13 +26,9 @@ export function UserAvatar({ displayName, avatarUrl, size = "md", isAi = false, 
 
   return (
     <span data-testid={testId} className={`relative inline-flex shrink-0 items-center justify-center rounded-full ${dims.box} ${className}`}>
-      {avatarUrl && !imgFailed && !isAi ? (
-        <img src={avatarUrl} alt={displayName} onError={() => setImgFailed(true)} className="h-full w-full rounded-full object-cover ring-1 ring-white/10" />
-      ) : (
-        <span className={`flex h-full w-full items-center justify-center rounded-full bg-gradient-to-br font-semibold text-white select-none ${dims.text} ${isAi ? "from-[#334155] to-[#1e293b]" : getAvatarGradient(displayName)}`}>
-          {isAi ? <Bot className={dims.icon} /> : getInitials(displayName)}
-        </span>
-      )}
+      {avatarUrl && !imgFailed && !isAi
+        ? <img src={avatarUrl} alt={displayName} loading="lazy" decoding="async" onError={() => setImgFailed(true)} className="h-full w-full rounded-full object-cover ring-1 ring-white/10" />
+        : <span className={`flex h-full w-full items-center justify-center rounded-full bg-gradient-to-br font-semibold text-white select-none ${dims.text} ${isAi ? "from-[#334155] to-[#1e293b]" : getAvatarGradient(displayName)}`}>{isAi ? <Bot className={dims.icon} /> : getInitials(displayName)}</span>}
       {presenceStatus && presenceStatus !== "offline" && (
         <span title={presenceStatus === "in_call" ? "В звонке" : "В сети"} className={`absolute -bottom-0.5 -right-0.5 rounded-full ring-2 ${dims.dot} ${ringClassName} ${presenceStatus === "in_call" ? "bg-amber-400" : "bg-emerald-500"}`} />
       )}
@@ -46,13 +36,6 @@ export function UserAvatar({ displayName, avatarUrl, size = "md", isAi = false, 
   );
 }
 
-export function StatusEmojiBadge({ emoji, statusText, className = "", testId = "user-status-emoji" }: {
-  emoji?: string | null; statusText?: string | null; className?: string; testId?: string;
-}) {
-  if (!emoji) return null;
-  return (
-    <span data-testid={testId} title={statusText ? `${emoji} ${statusText}` : emoji} className={`inline-flex shrink-0 items-center leading-none select-none ${className}`}>
-      {emoji}
-    </span>
-  );
+export function StatusEmojiBadge({ emoji, statusText, className = "", testId = "user-status-emoji" }: { emoji?: string | null; statusText?: string | null; className?: string; testId?: string }) {
+  return emoji ? <span data-testid={testId} title={statusText ? `${emoji} ${statusText}` : emoji} className={`inline-flex shrink-0 items-center leading-none select-none ${className}`}>{emoji}</span> : null;
 }

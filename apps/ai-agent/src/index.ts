@@ -1,21 +1,18 @@
 import { timingSafeEqual } from "node:crypto";
-import { config } from "dotenv";
-import path from "node:path";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import {
   scaleAgentPoolSchema, serverSttEngineSchema, ttsEngineSchema, webSearchProviderSchema,
   type AgentSessionRequestedWebhook, type AgentWebhookPayload,
 } from "@lsm/shared/agent";
 import { LSM_SIGNATURE_HEADER, verifyWebhookSignature } from "@lsm/shared/crypto";
-import { getAgentSecret, getPlushkinConfig, invalidatePlushkinConfigCache } from "./config-client.js";
+import { getAgentSecret, getPlushkinConfig, invalidatePlushkinConfigCache, loadAiAgentEnv } from "./config-client.js";
 import { PlushkinPoolSupervisor } from "./pool-supervisor.js";
 import { testServerStt, transcribeAudioChunk, transcribePreparedFileWithGigaAm, warmupServerStt, type ServerSttResult } from "./stt/transcriber.js";
 import { jiraCreateIssue } from "./tools/jira.js";
 import { webSearch } from "./tools/web.js";
 import { synthesizeLocalSpeech, warmupLocalTts } from "./tts/synthesizer.js";
 
-config({ path: path.resolve(import.meta.dirname, "../../../.env") });
-
+loadAiAgentEnv(import.meta.dirname);
 const PORT = Number(process.env.PLUSHKIN_PORT ?? 4150);
 
 function parseJsonBody<T extends Record<string, unknown>>(req: FastifyRequest, reply: FastifyReply, okFlag = false): T | null {
@@ -36,15 +33,17 @@ function parseSignedWebhook<T>(req: FastifyRequest, reply: FastifyReply): T | nu
   try { return JSON.parse(raw) as T; } catch { void reply.code(400).send({ error: "Invalid JSON body" }); return null; }
 }
 
-const sendSttReply = (reply: FastifyReply, r: ServerSttResult) =>
-  r.error
-    ? reply.code(502).send({ ok: false, text: null, engine: r.engineUsed, model: r.modelUsed, latencyMs: r.latencyMs, error: r.error })
-    : reply.send({ ok: true, text: r.text, engine: r.engineUsed, model: r.modelUsed, latencyMs: r.latencyMs, confidence: r.confidence });
+const sendSttReply = (reply: FastifyReply, r: ServerSttResult) => r.error
+  ? reply.code(502).send({ ok: false, text: null, engine: r.engineUsed, model: r.modelUsed, latencyMs: r.latencyMs, error: r.error })
+  : reply.send({ ok: true, text: r.text, engine: r.engineUsed, model: r.modelUsed, latencyMs: r.latencyMs, confidence: r.confidence });
+
+const optStr = (v: unknown) => (typeof v === "string" && v ? v : undefined);
 
 async function main() {
   const app = Fastify({ logger: true, bodyLimit: 4 * 1024 * 1024 });
   const supervisor = new PlushkinPoolSupervisor();
   app.addContentTypeParser("application/json", { parseAs: "string" }, (_req, body, done) => done(null, body));
+  app.addContentTypeParser(["application/octet-stream", "audio/wav", "audio/mpeg", "audio/ogg", "audio/webm", "audio/mp4"], { parseAs: "buffer" }, (_req, body, done) => done(null, body));
 
   app.get("/health", async () => {
     const s = supervisor.getStatus();
@@ -73,30 +72,56 @@ async function main() {
       return { ok: true, pool: supervisor.getStatus() };
     });
 
-    admin.post("/tts/preview", async (req, reply) => {
-      const body = parseJsonBody(req, reply, true);
-      if (!body) return;
-      const cfg = mergeDefined(await getPlushkinConfig(!body.internalProxy), body, ["ttsApiUrl", "ttsApiKey", "piperModelPath"], ["ttsVoice", "ttsModel"]);
+    const runTtsReq = async (body: Record<string, unknown>, forceRefresh: boolean, fallbackText: string) => {
+      const cfg = mergeDefined(await getPlushkinConfig(forceRefresh), body, ["ttsApiUrl", "ttsApiKey", "piperModelPath"], ["ttsVoice", "ttsModel"]);
       const pe = typeof body.ttsEngine === "string" ? ttsEngineSchema.safeParse(body.ttsEngine) : null;
       if (pe?.success) cfg.ttsEngine = pe.data;
       if (typeof body.ttsSpeed === "number") cfg.ttsSpeed = body.ttsSpeed;
-      const text = (typeof body.text === "string" && body.text.trim()) || "Привет! Я Плюшкин. Голос настроен, задержки снижены, готов помочь на встрече.";
+      const text = (typeof body.text === "string" && body.text.trim()) || fallbackText;
       const synth = await synthesizeLocalSpeech(cfg, text, { preferredFormat: body.preferredFormat === "wav" ? "wav" : "mp3", skipUsageTracking: true });
-      const voiceUsed = synth.voiceUsed ?? cfg.ttsVoice;
-      return { ok: true, ttsEngine: synth.ttsEngine, voice: voiceUsed, voiceUsed, latencyMs: synth.latencyMs, text: synth.spokenText, spokenText: synth.spokenText, audioBase64: synth.audioBase64, audioMimeType: synth.audioMimeType };
+      const voiceUsed = synth.voiceUsed ?? cfg.ttsVoice, buf = synth.audioBuffer ?? (synth.audioBase64 ? Buffer.from(synth.audioBase64, "base64") : null);
+      const json = { ok: true, ttsEngine: synth.ttsEngine, voice: voiceUsed, voiceUsed, latencyMs: synth.latencyMs, text: synth.spokenText, spokenText: synth.spokenText, audioBase64: synth.audioBase64 ?? buf?.toString("base64") ?? null, audioMimeType: synth.audioMimeType };
+      return { synth, voiceUsed, buf, json };
+    };
+
+    admin.post("/tts/preview", async (req, reply) => {
+      const body = parseJsonBody(req, reply, true);
+      return body ? (await runTtsReq(body, !body.internalProxy, "Привет! Я Плюшкин. Голос настроен, задержки снижены, готов помочь на встрече.")).json : undefined;
     });
 
-    admin.post("/stt/transcribe", async (req, reply) => {
+    admin.post("/internal/tts", async (req, reply) => {
       const body = parseJsonBody(req, reply, true);
       if (!body) return;
-      const cfg = { ...(await getPlushkinConfig()), ...(body.internalProxy && body.engine === "gigaam_onnx" ? { serverSttEngine: "gigaam_onnx" as const } : {}), ...(typeof body.model === "string" && body.model.trim() ? { serverSttModel: body.model.trim() } : {}) };
-      if (typeof body.filePath === "string" && body.filePath) return sendSttReply(reply, await transcribePreparedFileWithGigaAm(cfg, body.filePath));
-      if (typeof body.audioBase64 !== "string" || !body.audioBase64) return reply.code(400).send({ ok: false, error: "Missing audioBase64" });
-      return sendSttReply(reply, await transcribeAudioChunk(cfg, {
-        audioBase64: body.audioBase64, mimeType: typeof body.mimeType === "string" && body.mimeType ? body.mimeType : "audio/wav",
-        language: typeof body.language === "string" && body.language ? body.language : "ru", skipUsageTracking: Boolean(body.internalProxy),
-      }));
+      const { synth, voiceUsed, buf, json } = await runTtsReq(body, false, "");
+      if (buf && String(req.headers.accept || "").includes("application/octet-stream")) {
+        return reply.header("content-type", synth.audioMimeType || "application/octet-stream").header("x-tts-engine", synth.ttsEngine)
+          .header("x-tts-voice", encodeURIComponent(voiceUsed || "")).header("x-tts-spoken-text", encodeURIComponent(synth.spokenText))
+          .header("x-tts-latency-ms", String(synth.latencyMs)).send(buf);
+      }
+      return json;
     });
+
+    const sttCfg = async (eng?: string, model?: string) => ({ ...(await getPlushkinConfig()), ...(eng === "gigaam_onnx" ? { serverSttEngine: "gigaam_onnx" as const } : {}), ...(model?.trim() ? { serverSttModel: model.trim() } : {}) });
+    const handleSttJson = async (req: FastifyRequest, reply: FastifyReply, isInternal: boolean) => {
+      const body = parseJsonBody(req, reply, true);
+      if (!body) return;
+      const cfg = await sttCfg(isInternal || body.internalProxy ? optStr(body.engine) : undefined, optStr(body.model));
+      const fp = optStr(body.filePath);
+      if (fp) return sendSttReply(reply, await transcribePreparedFileWithGigaAm(cfg, fp));
+      const audioBase64 = optStr(body.audioBase64);
+      if (!audioBase64) return reply.code(400).send({ ok: false, error: isInternal ? "Missing audio payload" : "Missing audioBase64" });
+      return sendSttReply(reply, await transcribeAudioChunk(cfg, { audioBase64, mimeType: optStr(body.mimeType) || "audio/wav", language: optStr(body.language) || "ru", skipUsageTracking: isInternal || Boolean(body.internalProxy) }));
+    };
+
+    admin.post("/internal/stt", async (req, reply) => {
+      const hdr = (k: string) => { const v = req.headers[k]; return (Array.isArray(v) ? v[0] : v) || ""; };
+      if (Buffer.isBuffer(req.body)) {
+        return sendSttReply(reply, await transcribeAudioChunk(await sttCfg(hdr("x-stt-engine"), hdr("x-stt-model")), { audioBuf: req.body, mimeType: hdr("x-stt-mime") || "audio/wav", language: hdr("x-stt-language") || "ru", skipUsageTracking: true }));
+      }
+      return handleSttJson(req, reply, true);
+    });
+
+    admin.post("/stt/transcribe", (req, reply) => handleSttJson(req, reply, false));
 
     admin.post("/stt/test", async (req, reply) => {
       const body = parseJsonBody(req, reply, true);
@@ -128,8 +153,7 @@ async function main() {
       const body = parseJsonBody(req, reply);
       if (!body) return;
       const cu = await supervisor.requestCatchUp(req.params.sessionId, {
-        meetingId: typeof body.meetingId === "string" ? body.meetingId : undefined,
-        requesterName: typeof body.requesterName === "string" ? body.requesterName : undefined,
+        meetingId: optStr(body.meetingId), requesterName: optStr(body.requesterName),
         sinceMinutes: typeof body.sinceMinutes === "number" && Number.isFinite(body.sinceMinutes) ? body.sinceMinutes : undefined,
       });
       return cu ?? reply.code(404).send({ error: "Active session not found" });
@@ -140,10 +164,7 @@ async function main() {
       if (!body) return;
       const summary = typeof body.summary === "string" ? body.summary.trim() : "";
       if (!summary) return reply.code(400).send({ ok: false, error: "Missing summary" });
-      const res = await jiraCreateIssue(await getPlushkinConfig(true), {
-        summary, description: typeof body.description === "string" ? body.description : undefined,
-        projectKey: typeof body.projectKey === "string" ? body.projectKey : undefined, issueType: typeof body.issueType === "string" ? body.issueType : undefined,
-      });
+      const res = await jiraCreateIssue(await getPlushkinConfig(true), { summary, description: optStr(body.description), projectKey: optStr(body.projectKey), issueType: optStr(body.issueType) });
       return res.ok ? { ok: true, key: res.key, jiraKey: res.key, url: res.url, jiraUrl: res.url, summary: res.summary } : reply.code(502).send(res);
     });
   });

@@ -4,6 +4,7 @@ import { callSessions, recordings } from "../db/schema.js";
 import { getSocketServer } from "../realtime/socket.js";
 import { dispatchRecordingReadyWebhooks } from "./ai-connector.js";
 import { stopMeetingRecording } from "./livekit.js";
+import { invalidateGlobalStorageUsageCache } from "./quotas.js";
 import { headObjectSizeFromS3 } from "./s3.js";
 import { postSystemMessage } from "./system-message.js";
 
@@ -50,6 +51,7 @@ function scheduleRecordingCompletionFallback(meetingId: string, recordingId: str
         const [updatedRec] = await db.update(recordings).set({ status: "completed", completedAt, durationSec, sizeBytes })
           .where(and(eq(recordings.id, rec.id), ne(recordings.status, "completed"), ne(recordings.status, "failed"))).returning();
         if (!updatedRec) return;
+        invalidateGlobalStorageUsageCache();
         const [meeting] = await db.select().from(callSessions).where(eq(callSessions.id, meetingId)).limit(1);
         if (!meeting) return;
         emitRecordingStatus(meeting.id, meeting.conversationId, "completed");
@@ -91,6 +93,7 @@ export async function stopAndFinalizeRecording(input: {
   const [updatedRec] = await db.update(recordings)
     .set({ status: "completed", completedAt: stoppedAt, durationSec, ...(sizeBytes !== null ? { sizeBytes } : {}) })
     .where(eq(recordings.id, recording.id)).returning();
+  if (sizeBytes !== null) invalidateGlobalStorageUsageCache();
   emitRecordingStatus(meeting.id, meeting.conversationId, "completed");
   if (input.immediateSystemMessage) await postSystemMessage(meeting.conversationId, input.immediateSystemMessage);
   if (updatedRec) void dispatchRecordingReadyWebhooks(meeting, updatedRec).catch(() => {});

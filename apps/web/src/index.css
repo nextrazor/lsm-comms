@@ -245,6 +245,9 @@ html[data-theme="light"] .lsm-nonworking-hatch { background-image: repeating-lin
 html:not([data-theme="light"]) input[type="date"], html:not([data-theme="light"]) input[type="time"] { color-scheme: dark; }
 html[data-theme="light"] input[type="date"], html[data-theme="light"] input[type="time"] { color-scheme: light; }
 
+.lsm-message-row { content-visibility: auto; contain-intrinsic-size: 0 72px; }
+.lsm-message-row:hover, .lsm-message-row:focus-within, .lsm-message-row:has([data-testid="reaction-picker-popover"]) { content-visibility: visible; position: relative; z-index: 30; }
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
 }

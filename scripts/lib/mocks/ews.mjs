@@ -92,8 +92,9 @@ export function createRichMailFixture(userEmail) {
 }
 
 export async function startMockEwsServer(initialConfig = {}) {
+  const initCalls = [];
   const state = {
-    ntlmHandshakesCompleted: 0, calls: [], availabilityRequests: [], resolveNamesQueries: [],
+    ntlmHandshakesCompleted: 0, calls: initCalls, ops: initCalls, availabilityRequests: [], resolveNamesQueries: [],
     createdCalendarInvites: [], sentPayloads: [], createdFolders: [], movedItems: [],
     customFolders: [], calendarItems: [], mailItems: [], nextId: 100,
     requireAuth: true, availability: null,
@@ -105,8 +106,9 @@ export async function startMockEwsServer(initialConfig = {}) {
     const t12 = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12, 0, 0);
     const tm15 = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 15, 0, 0);
     const tm16 = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 16, 0, 0);
+    const freshCalls = [];
     Object.assign(state, {
-      ntlmHandshakesCompleted: 0, calls: [], availabilityRequests: [], resolveNamesQueries: [],
+      ntlmHandshakesCompleted: 0, calls: freshCalls, ops: freshCalls, availabilityRequests: [], resolveNamesQueries: [],
       createdCalendarInvites: [], sentPayloads: [], createdFolders: [], movedItems: [], nextId: 100,
       requireAuth: cfg.requireAuth ?? true,
       availability: cfg.availability || null,
@@ -254,7 +256,7 @@ export async function startMockEwsServer(initialConfig = {}) {
       const hasRecurrence = raw.includes("<t:Recurrence>");
       const sendMode = attr(raw, "CreateItem", "SendMeetingInvitations");
       const attendeeEmails = blocks(raw, "Attendee").map((b) => (tag(b, "EmailAddress") || "").toLowerCase()).filter(Boolean);
-      state.calls.push({ op: "CreateCalendarItem", id, subject, location, hasRecurrence, sendMode });
+      state.calls.push({ op: "CreateCalendarItem", id, subject, location, hasRecurrence, sendMode, body: raw });
       state.createdCalendarInvites.push({ id, subject, sendMode, attendeeEmails });
       state.calendarItems.push({ id, changeKey: `ck-${state.nextId}`, subject, body: tag(raw, "Body") || "", location, organizerName: "Алексей", organizerEmail: "alexey@company.local", start: tag(raw, "Start") || new Date().toISOString(), end: tag(raw, "End") || new Date().toISOString(), isRecurring: hasRecurrence });
       return sendSoap(`<m:CreateItemResponse><m:ResponseMessages><m:CreateItemResponseMessage ResponseClass="Success"><m:Items><t:CalendarItem><t:ItemId Id="${id}" ChangeKey="ck-${state.nextId}" /></t:CalendarItem></m:Items></m:CreateItemResponseMessage></m:ResponseMessages></m:CreateItemResponse>`);
@@ -265,7 +267,7 @@ export async function startMockEwsServer(initialConfig = {}) {
       const subject = tag(raw, "Subject") || "";
       const bodyText = tag(raw, "Body") || "";
       const toEmail = tag(raw, "EmailAddress") || "";
-      state.calls.push({ op: "SendMail", id, subject, toEmail });
+      state.calls.push({ op: "SendMail", id, subject, toEmail, body: raw });
       state.sentPayloads.push({ id, subject, body: bodyText, rawXml: raw });
       state.mailItems.push({ id, changeKey: `mck-${state.nextId}`, folder: "sentitems", subject, fromName: "Алексей (Exchange)", fromEmail: "alexey@company.local", to: [{ name: toEmail, email: toEmail }], cc: [], body: bodyText, isRead: true, receivedAt: new Date().toISOString(), attachments: [] });
       return sendSoap(`<m:CreateItemResponse><m:ResponseMessages><m:CreateItemResponseMessage ResponseClass="Success"><m:Items><t:Message><t:ItemId Id="${id}" ChangeKey="mck-${state.nextId}" /></t:Message></m:Items></m:CreateItemResponseMessage></m:ResponseMessages></m:CreateItemResponse>`);
@@ -275,7 +277,7 @@ export async function startMockEwsServer(initialConfig = {}) {
       const id = attr(raw, "ItemId", "Id");
       const isReadVal = tag(raw, "IsRead");
       if (isReadVal !== null) {
-        state.calls.push({ op: "MarkMailRead", id, isRead: isReadVal === "true" });
+        state.calls.push({ op: "MarkMailRead", id, isRead: isReadVal === "true", body: raw });
         const mail = state.mailItems.find((x) => x.id === id);
         if (mail) mail.isRead = isReadVal === "true";
         return sendSoap(`<m:UpdateItemResponse><m:ResponseMessages><m:UpdateItemResponseMessage ResponseClass="Success"><m:Items><t:Message><t:ItemId Id="${esc(id || "")}" ChangeKey="ck-upd-${++state.nextId}" /></t:Message></m:Items></m:UpdateItemResponseMessage></m:ResponseMessages></m:UpdateItemResponse>`);
@@ -285,7 +287,7 @@ export async function startMockEwsServer(initialConfig = {}) {
       const instanceIndex = attr(raw, "OccurrenceItemId", "InstanceIndex");
       const subject = tag(raw, "Subject") || "";
       const sendMode = attr(raw, "UpdateItem", "SendMeetingInvitationsOrCancellations");
-      state.calls.push({ op: isOcc ? "UpdateCalendarOccurrence" : "UpdateCalendarItem", sendMode, itemId: isOcc ? `${recurringMasterId}#${instanceIndex}` : id, recurringMasterId, instanceIndex, subject });
+      state.calls.push({ op: isOcc ? "UpdateCalendarOccurrence" : "UpdateCalendarItem", sendMode, itemId: isOcc ? `${recurringMasterId}#${instanceIndex}` : id, recurringMasterId, instanceIndex, subject, body: raw });
       const cal = state.calendarItems.find((x) => x.id === id);
       if (cal && subject) cal.subject = subject;
       return sendSoap(`<m:UpdateItemResponse><m:ResponseMessages><m:UpdateItemResponseMessage ResponseClass="Success"><m:Items><t:CalendarItem><t:ItemId Id="${esc(id || recurringMasterId || "")}" ChangeKey="ck-upd-${++state.nextId}" /></t:CalendarItem></m:Items></m:UpdateItemResponseMessage></m:ResponseMessages></m:UpdateItemResponse>`);
@@ -306,7 +308,7 @@ export async function startMockEwsServer(initialConfig = {}) {
       const recurringMasterId = attr(raw, "OccurrenceItemId", "RecurringMasterId");
       const instanceIndex = attr(raw, "OccurrenceItemId", "InstanceIndex");
       const sendMode = attr(raw, "DeleteItem", "SendMeetingCancellations");
-      state.calls.push({ op: isOcc ? "DeleteCalendarOccurrence" : "DeleteCalendarItem", sendMode, itemId: id, recurringMasterId, instanceIndex });
+      state.calls.push({ op: isOcc ? "DeleteCalendarOccurrence" : "DeleteCalendarItem", sendMode, itemId: id, recurringMasterId, instanceIndex, body: raw });
       if (!isOcc && id) state.calendarItems = state.calendarItems.filter((x) => x.id !== id);
       return sendSoap(`<m:DeleteItemResponse><m:ResponseMessages><m:DeleteItemResponseMessage ResponseClass="Success" /></m:ResponseMessages></m:DeleteItemResponse>`);
     }

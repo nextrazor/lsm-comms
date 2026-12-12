@@ -10,7 +10,7 @@ import type {
   ConversationSummaryDTO, MemberRole, UserRole,
 } from "../types";
 import {
-  ActionSheet, Btn, EmptyState, ErrorBanner, FormField, ModalSheet, SegmentedTabs,
+  ActionSheet, Btn, EmptyState, ErrorBanner, FormField, ModalSheet, PERF_FLATLIST_PROPS, SegmentedTabs,
   SwitchRow, createThemedStyles, formatChatMuteShort, isMuteActive, type ActionSheetItem,
 } from "../ui";
 import { MobileUserAvatar } from "./MobileUserAvatar";
@@ -335,6 +335,7 @@ export function MobileChatInfoModal({
         <View style={s.center}><ActivityIndicator size="large" color={colors.primary} /></View>
       ) : tab === "members" ? (
         <FlatList
+          {...PERF_FLATLIST_PROPS}
           data={members} keyExtractor={(i) => i.userId} style={s.tabList}
           ListEmptyComponent={<EmptyState icon="people-outline" title="Участников не найдено" />}
           renderItem={({ item }) => {
@@ -368,19 +369,21 @@ export function MobileChatInfoModal({
         />
       ) : tab === "media" ? (
         <FlatList
+          {...PERF_FLATLIST_PROPS}
           data={mediaItems} keyExtractor={(i) => i.id} numColumns={3} style={s.tabList}
           ListEmptyComponent={<EmptyState icon="images-outline" title="Медиафайлов пока нет" />}
           renderItem={({ item }) => {
             const url = buildAuthAssetUrl(serverUrl, item.url, token);
             return (
               <Pressable style={({ pressed }) => [s.mediaTile, pressed && { opacity: 0.72 }]} onPress={() => item.kind === "image" ? onOpenImageLightbox(url, item.fileName) : void Linking.openURL(url).catch(() => {})}>
-                {item.kind === "image" ? <Image source={{ uri: url }} style={s.mediaImg} resizeMode="cover" /> : <View style={s.videoTile}><Ionicons name="videocam" size={24} color={colors.text} /></View>}
+                {item.kind === "image" ? <Image source={{ uri: url }} style={s.mediaImg} resizeMode="cover" resizeMethod="resize" /> : <View style={s.videoTile}><Ionicons name="videocam" size={24} color={colors.text} /></View>}
               </Pressable>
             );
           }}
         />
       ) : tab === "files" ? (
         <FlatList
+          {...PERF_FLATLIST_PROPS}
           data={fileItems} keyExtractor={(i) => i.id} style={s.tabList}
           ListEmptyComponent={<EmptyState icon="document-outline" title="Файлов пока нет" />}
           renderItem={({ item }) => (
@@ -398,6 +401,7 @@ export function MobileChatInfoModal({
         />
       ) : (
         <FlatList
+          {...PERF_FLATLIST_PROPS}
           data={linkItems} keyExtractor={(i) => i.id} style={s.tabList}
           ListEmptyComponent={<EmptyState icon="link-outline" title="Ссылок пока нет" />}
           renderItem={({ item }) => {

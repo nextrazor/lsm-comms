@@ -62,7 +62,11 @@ export const users = pgTable("users", {
   oidcSubject: text("oidc_subject"), tags: jsonb("tags").$type<string[]>().notNull().default([]),
   isBlocked: bool("is_blocked", false), blockedAt: ts("blocked_at"), blockedReason: text("blocked_reason"),
   storageQuotaMb: integer("storage_quota_mb"), createdAt: tsNow("created_at"),
-}, (t) => [uniqueIndex("users_email_unique").on(t.email), uniqueIndex("users_oidc_subject_unique").on(t.oidcSubject)]);
+}, (t) => [
+  uniqueIndex("users_email_unique").on(t.email),
+  uniqueIndex("users_oidc_subject_unique").on(t.oidcSubject),
+  index("users_role_blocked_idx").on(t.role, t.isBlocked),
+]);
 
 export const conversations = pgTable("conversations", {
   id: pk(), type: conversationTypeEnum("type").notNull(), dmKey: text("dm_key"), title: text("title"),
@@ -71,7 +75,10 @@ export const conversations = pgTable("conversations", {
   isBroadcast: bool("is_broadcast", false), isPublic: bool("is_public", false),
   commentsEnabled: bool("comments_enabled", false), isExternalAllowed: bool("is_external_allowed", false),
   createdById: uRef("created_by_id", "set null"), createdAt: tsNow("created_at"),
-}, (t) => [uniqueIndex("conversations_dm_key_unique").on(t.dmKey)]);
+}, (t) => [
+  uniqueIndex("conversations_dm_key_unique").on(t.dmKey),
+  index("conversations_type_public_idx").on(t.type, t.isPublic).where(sql`${t.isPublic} = true`),
+]);
 
 export const conversationMembers = pgTable("conversation_members", {
   id: pk(), conversationId: convReq(), userId: uReq("user_id"),
@@ -113,6 +120,7 @@ export const messages = pgTable("messages", {
   index("messages_conv_type_idx").on(t.conversationId, t.type),
   index("messages_conv_pinned_idx").on(t.conversationId, t.pinnedAt),
   index("messages_poll_idx").on(t.pollId),
+  index("messages_content_trgm_idx").using("gin", t.content.op("gin_trgm_ops")),
 ]);
 
 export const polls = pgTable("polls", {
@@ -165,6 +173,7 @@ export const callSessions = pgTable("call_sessions", {
   index("call_sessions_conv_idx").on(t.conversationId),
   index("call_sessions_creator_idx").on(t.createdById),
   index("call_sessions_kind_status_created_idx").on(t.kind, t.status, t.createdAt),
+  index("call_sessions_kind_scheduled_idx").on(t.kind, t.scheduledAt).where(sql`${t.scheduledAt} IS NOT NULL`),
 ]);
 
 export const meetingParticipants = pgTable("meeting_participants", {
@@ -177,7 +186,11 @@ export const callInvites = pgTable("call_invites", {
   id: pk(), callSessionId: callReq(), inviterId: uReq("inviter_id"), inviteeId: uReq("invitee_id"),
   withVideo: bool("with_video", true), status: callInviteStatusEnum("status").notNull().default("ringing"),
   createdAt: tsNow("created_at"), respondedAt: ts("responded_at"),
-}, (t) => [index("call_invites_session_idx").on(t.callSessionId), index("call_invites_invitee_status_idx").on(t.inviteeId, t.status)]);
+}, (t) => [
+  index("call_invites_session_idx").on(t.callSessionId),
+  index("call_invites_invitee_status_idx").on(t.inviteeId, t.status),
+  index("call_invites_ringing_created_idx").on(t.createdAt).where(sql`${t.status} = 'ringing'`),
+]);
 
 export const meetingOccurrenceOverrides = pgTable("meeting_occurrence_overrides", {
   id: pk(), callSessionId: callReq(), originalStartAt: ts("original_start_at").notNull(),
@@ -193,7 +206,11 @@ export const recordings = pgTable("recordings", {
   status: recordingStatusEnum("status").notNull().default("starting"), s3Key: txtReq("s3_key"),
   sizeBytes: b64("size_bytes"), durationSec: integer("duration_sec"),
   startedById: uRef("started_by_id", "set null"), createdAt: tsNow("created_at"), completedAt: ts("completed_at"),
-}, (t) => [index("recordings_session_status_idx").on(t.callSessionId, t.status, t.createdAt), index("recordings_started_by_idx").on(t.startedById)]);
+}, (t) => [
+  index("recordings_session_status_idx").on(t.callSessionId, t.status, t.createdAt),
+  index("recordings_started_by_idx").on(t.startedById),
+  index("recordings_egress_id_idx").on(t.egressId).where(sql`${t.egressId} IS NOT NULL`),
+]);
 
 export const aiAgents = pgTable("ai_agents", {
   id: pk(), slug: txtReq("slug"), displayName: txtReq("display_name"), avatarUrl: text("avatar_url"),
@@ -208,14 +225,23 @@ export const aiAgentSessions = pgTable("ai_agent_sessions", {
   callSessionId: callReq(), mode: text("mode").$type<AgentMode>().notNull().default("passive_notetaker"),
   status: text("status").$type<AgentSessionStatus>().notNull().default("requested"),
   livekitIdentity: txtReq("livekit_identity"), createdAt: tsNow("created_at"), endedAt: ts("ended_at"),
-}, (t) => [index("ai_agent_sessions_call_status_idx").on(t.callSessionId, t.status, t.createdAt)]);
+}, (t) => [
+  index("ai_agent_sessions_call_status_idx").on(t.callSessionId, t.status, t.createdAt),
+  index("ai_agent_sessions_agent_idx").on(t.agentId),
+]);
 
 export const attachments = pgTable("attachments", {
   id: pk(), messageId: uuid("message_id").notNull().references(() => messages.id, { onDelete: "cascade" }),
   conversationId: convReq(), s3Key: txtReq("s3_key"), fileName: txtReq("file_name"), mimeType: txtReq("mime_type"),
   sizeBytes: integer("size_bytes").notNull(), kind: attachmentKindEnum("kind").notNull(),
   durationSec: integer("duration_sec"), waveform: jsonb("waveform").$type<number[] | null>(), createdAt: tsNow("created_at"),
-}, (t) => [index("attachments_message_idx").on(t.messageId), index("attachments_conv_idx").on(t.conversationId)]);
+}, (t) => [
+  index("attachments_message_idx").on(t.messageId),
+  index("attachments_conv_idx").on(t.conversationId),
+  index("attachments_s3_key_idx").on(t.s3Key),
+  index("attachments_conv_kind_idx").on(t.conversationId, t.kind),
+  index("attachments_file_name_trgm_idx").using("gin", t.fileName.op("gin_trgm_ops")),
+]);
 
 export const scheduledMessages = pgTable("scheduled_messages", {
   id: pk(), conversationId: convReq(), senderId: uReq("sender_id"), senderName: txtReq("sender_name"),
@@ -243,7 +269,7 @@ export const mediaLibraryItems = pgTable("media_library_items", {
   id: pk(), kind: mediaLibraryKindEnum("kind").notNull(), packName: txtReq("pack_name").default("Корпоративный"),
   title: txtReq("title"), s3Key: txtReq("s3_key"), mimeType: txtReq("mime_type"),
   createdById: uRef("created_by_id", "set null"), createdAt: tsNow("created_at"),
-});
+}, (t) => [index("media_library_items_created_idx").on(t.createdAt)]);
 
 export const calendarFeedTokens = pgTable("calendar_feed_tokens", {
   id: pk(), userId: uReq("user_id"), token: txtReq("token"), createdAt: tsNow("created_at"), rotatedAt: tsNow("rotated_at"),
@@ -306,6 +332,7 @@ export const exchangeMailMessages = pgTable("exchange_mail_messages", {
   index("exchange_mail_user_folder_recv_idx").on(t.userId, t.folder, t.receivedAt),
   index("exchange_mail_user_folder_read_idx").on(t.userId, t.folder, t.isRead),
   index("exchange_mail_user_thread_idx").on(t.userId, t.threadKey),
+  index("exchange_mail_user_conv_idx").on(t.userId, t.conversationId),
 ]);
 
 export const pushVapidKeys = pgTable("push_vapid_keys", {
@@ -430,13 +457,19 @@ export const breakoutSessions = pgTable("breakout_sessions", {
 }, (t) => [
   index("breakout_sessions_call_status_idx").on(t.callSessionId, t.status),
   uniqueIndex("breakout_sessions_one_active_per_call_idx").on(t.callSessionId).where(sql`${t.status} IN ('draft', 'open', 'closing')`),
+  index("breakout_sessions_auto_close_idx").on(t.autoCloseAt).where(sql`${t.status} = 'open' AND ${t.autoCloseAt} IS NOT NULL`),
+  index("breakout_sessions_closing_ends_idx").on(t.closingEndsAt).where(sql`${t.status} = 'closing'`),
 ]);
 
 export const breakoutRooms = pgTable("breakout_rooms", {
   id: pk(), breakoutSessionId: uuid("breakout_session_id").notNull().references(() => breakoutSessions.id, { onDelete: "cascade" }),
   callSessionId: callReq(), name: txtReq("name"), sortOrder: intD("sort_order", 0),
   livekitRoomName: txtReq("livekit_room_name"), createdAt: tsNow("created_at"),
-}, (t) => [uniqueIndex("breakout_rooms_lk_unique").on(t.livekitRoomName), index("breakout_rooms_session_order_idx").on(t.breakoutSessionId, t.sortOrder)]);
+}, (t) => [
+  uniqueIndex("breakout_rooms_lk_unique").on(t.livekitRoomName),
+  index("breakout_rooms_session_order_idx").on(t.breakoutSessionId, t.sortOrder),
+  index("breakout_rooms_call_idx").on(t.callSessionId),
+]);
 
 export const breakoutAssignments = pgTable("breakout_assignments", {
   id: pk(), breakoutSessionId: uuid("breakout_session_id").notNull().references(() => breakoutSessions.id, { onDelete: "cascade" }),
@@ -447,6 +480,7 @@ export const breakoutAssignments = pgTable("breakout_assignments", {
 }, (t) => [
   uniqueIndex("breakout_assignments_session_identity_unique").on(t.breakoutSessionId, t.participantIdentity),
   index("breakout_assignments_room_idx").on(t.breakoutRoomId),
+  index("breakout_assignments_current_room_idx").on(t.currentRoomId),
 ]);
 
 export const breakoutHelpRequests = pgTable("breakout_help_requests", {
@@ -466,4 +500,7 @@ export const userNotifications = pgTable("user_notifications", {
   id: pk(), userId: uReq("user_id"), type: txtReq("type"), title: txtReq("title"),
   body: txtReq("body").default(""), payload: jsonb("payload").$type<Record<string, unknown>>().notNull().default({}),
   readAt: ts("read_at"), createdAt: tsNow("created_at"),
-}, (t) => [index("user_notifications_user_created_idx").on(t.userId, t.createdAt)]);
+}, (t) => [
+  index("user_notifications_user_created_idx").on(t.userId, t.createdAt),
+  index("user_notifications_unread_idx").on(t.userId).where(sql`${t.readAt} IS NULL`),
+]);

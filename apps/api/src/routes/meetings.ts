@@ -3,25 +3,21 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import { and, asc, desc, eq, inArray, ne, or } from "drizzle-orm";
 import { z } from "zod";
 import {
-  aiMeetingDraftRequestSchema, applyGlossaryToTranscript, calendarAvailabilityQuerySchema,
-  cancelMeetingOccurrenceSchema, createJiraFromActionItemSchema, createMeetingSchema, detectWakeWord,
-  exchangeNotifyModeSchema, formatRecurrenceSummary, inviteAgentSchema, joinGuestSchema,
-  moderateMeetingSchema, normalizeTimezone, roomFloorUpdateSchema, startRecordingSchema,
-  submitTranscriptAudioChunkSchema, submitTranscriptUtteranceSchema, switchAgentModeSchema,
-  transcriptExportFormatSchema, updateMeetingActionItemSchema, updateMeetingOccurrenceSchema,
-  updateMeetingParticipantRoleSchema, updateMeetingRsvpSchema, updateMeetingSchema,
-  updateRecordingLayoutSchema,
-  type ExchangeNotifyMode, type JoinMeetingResponse, type LobbyRequestDTO, type LobbyWaitingResponse,
-  type MeetingActionItemDTO, type MeetingCatchUpResponseDTO, type MeetingRecurrenceRule,
-  type MeetingSummary, type RecordingLayout, type RecordingMode, type ServerToClientEvents,
-  type SpeakerTalkTimeDTO, type TranscriptSource, type TranscriptUtteranceDTO,
+  aiMeetingDraftRequestSchema, applyGlossaryToTranscript, calendarAvailabilityQuerySchema, cancelMeetingOccurrenceSchema,
+  createJiraFromActionItemSchema, createMeetingSchema, detectWakeWord, exchangeNotifyModeSchema, formatRecurrenceSummary,
+  inviteAgentSchema, joinGuestSchema, moderateMeetingSchema, normalizeTimezone, roomFloorUpdateSchema, startRecordingSchema,
+  submitTranscriptAudioChunkSchema, submitTranscriptUtteranceSchema, switchAgentModeSchema, transcriptExportFormatSchema,
+  updateMeetingActionItemSchema, updateMeetingOccurrenceSchema, updateMeetingParticipantRoleSchema, updateMeetingRsvpSchema,
+  updateMeetingSchema, updateRecordingLayoutSchema, type ExchangeNotifyMode, type JoinMeetingResponse, type LobbyRequestDTO,
+  type LobbyWaitingResponse, type MeetingActionItemDTO, type MeetingCatchUpResponseDTO, type MeetingRecurrenceRule,
+  type MeetingSummary, type RecordingLayout, type RecordingMode, type ServerToClientEvents, type SpeakerTalkTimeDTO,
+  type TranscriptSource, type TranscriptUtteranceDTO,
 } from "@lsm/shared";
-import { db } from "../db/index.js";
+import { db, pool } from "../db/index.js";
 import {
-  aiAgents, aiAgentSessions, aiAgentToolLogs, breakoutRooms, breakoutSessions, callSessions,
-  conversationMembers, conversations, exchangeAccounts, exchangeMeetingLinks, lobbyRequests,
-  meetingAiInsights, meetingOccurrenceOverrides, meetingParticipants, meetingTranscriptSegments,
-  messages, recordings, users,
+  aiAgents, aiAgentSessions, aiAgentToolLogs, breakoutRooms, breakoutSessions, callSessions, conversationMembers,
+  conversations, exchangeAccounts, exchangeMeetingLinks, lobbyRequests, meetingAiInsights, meetingOccurrenceOverrides,
+  meetingParticipants, meetingTranscriptSegments, messages, recordings, users,
 } from "../db/schema.js";
 import { env } from "../env.js";
 import { assertUuid, HttpError, parseBody, requireAnyAuth, requireEmployee } from "../lib/http.js";
@@ -36,28 +32,22 @@ import { getCalendarAvailability } from "../services/availability.js";
 import { clampCalendarRange, expandMeetingsToCalendarEvents, fetchUserExternalEvents } from "../services/calendar-expansion.js";
 import { pushMeetingToExchangeForUser, pushOccurrenceCancelToExchange, pushOccurrenceUpdateToExchange, resolveAntiSpamUpdateMode } from "../services/exchange-sync.js";
 import {
-  createLivekitParticipantToken, listLivekitParticipants, muteAllLivekitAudio,
-  muteLivekitParticipantAudio, muteLivekitParticipantVideo, removeLivekitParticipant,
-  startMeetingRecording, updateMeetingRecordingLayout,
+  createLivekitParticipantToken, listLivekitParticipants, muteAllLivekitAudio, muteLivekitParticipantAudio,
+  muteLivekitParticipantVideo, removeLivekitParticipant, startMeetingRecording, updateMeetingRecordingLayout,
 } from "../services/livekit.js";
 import {
-  buildCallSummariesBatch as buildMeetingSummariesBatch, buildMeetingSummary, canManageCallAgent,
-  dispatchMeetingCallInvites, drainPendingNormalBatch, emitMeetingEventToUsers, endMeetingLifecycle,
-  enqueueNormalUtteranceForBatch, evaluateArtifactAccess, flushPendingNormalBatch,
-  isMeetingCurrentlyLive, isMeetingHostOrAdmin, isMeetingInDirectFollowUpWindow,
-  isSessionPastBargeInGraceWindow, issueGuestJoinSession, listMeetingParticipantsDto,
-  markMeetingDirectFollowUpWindow,
+  buildCallSummariesBatch as buildMeetingSummariesBatch, buildMeetingSummary, canManageCallAgent, dispatchMeetingCallInvites,
+  drainPendingNormalBatch, emitMeetingEventToUsers, endMeetingLifecycle, enqueueNormalUtteranceForBatch, evaluateArtifactAccess,
+  flushPendingNormalBatch, isMeetingCurrentlyLive, isMeetingHostOrAdmin, isMeetingInDirectFollowUpWindow,
+  isSessionPastBargeInGraceWindow, issueGuestJoinSession, listMeetingParticipantsDto, markMeetingDirectFollowUpWindow,
 } from "../services/meeting-ops.js";
-import {
-  extractUserIdFromIdentity, getCallModerationRights, getOrganizerIdentitiesForMeeting,
-  isModeratorTarget, isProtectedMeetingTarget, resolveSpeakerTierForMeeting,
-} from "../services/meeting-security.js";
+import { extractUserIdFromIdentity, getCallModerationRights, getOrganizerIdentitiesForMeeting, isModeratorTarget, isProtectedMeetingTarget, resolveSpeakerTierForMeeting } from "../services/meeting-security.js";
 import { checkRecordingQuota } from "../services/quotas.js";
 import { stopAndFinalizeRecording } from "../services/recording-control.js";
 import { streamS3ToFastifyReply } from "../services/s3.js";
-import { createAndEmitUserNotification, postSystemMessage } from "../services/system-message.js";
+import { createAndEmitUserNotificationsBatch, postSystemMessage } from "../services/system-message.js";
 import { ensureSignedAvatarUrl } from "../services/user-profile.js";
-import { resolvePlushkinControl } from "./ai-config.js";
+import { callPlushkinControl } from "./ai-config.js";
 
 export { canManageCallAgent };
 
@@ -67,15 +57,14 @@ const verifyWaitingTokenHash = (raw: string, expected: string) => {
   const a = Buffer.from(hashWaitingToken(raw), "utf8"), b = Buffer.from(expected, "utf8");
   return a.length === b.length && timingSafeEqual(a, b);
 };
+const fmtRuDateTime = (d: Date, timeZone: string) => d.toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", timeZone });
 
 function sanitizeRecurrence(rule: MeetingRecurrenceRule | null | undefined): MeetingRecurrenceRule | null {
   if (!rule || rule.frequency === "none") return null;
-  const byWeekday = rule.frequency === "weekly" && rule.byWeekday?.length
-    ? Array.from(new Set(rule.byWeekday.filter((d) => d >= 1 && d <= 7))).sort((a, b) => a - b) : undefined;
+  const byWeekday = rule.frequency === "weekly" && rule.byWeekday?.length ? Array.from(new Set(rule.byWeekday.filter((d) => d >= 1 && d <= 7))).sort((a, b) => a - b) : undefined;
   return {
-    frequency: rule.frequency, interval: Math.max(1, Math.min(52, rule.interval || 1)),
-    ...(byWeekday ? { byWeekday } : {}), endType: rule.endType ?? "never",
-    until: rule.endType === "until" ? (rule.until ?? null) : null, count: rule.endType === "count" ? (rule.count ?? null) : null,
+    frequency: rule.frequency, interval: Math.max(1, Math.min(52, rule.interval || 1)), ...(byWeekday ? { byWeekday } : {}),
+    endType: rule.endType ?? "never", until: rule.endType === "until" ? (rule.until ?? null) : null, count: rule.endType === "count" ? (rule.count ?? null) : null,
   };
 }
 
@@ -102,7 +91,13 @@ async function splitExternalAttendeeEmails(rawEmails: string[] | undefined, orga
   return { matchedUserIds: matchedIds.size > 0 ? await resolveValidEmployeeIds(Array.from(matchedIds)) : [], externalEmails: normalized.filter((e) => !matchedEmails.has(e)) };
 }
 
-export async function canUserAccessMeetingArtifact(viewer: UserTokenPayload, meeting: typeof callSessions.$inferSelect, kind: "recording" | "transcript"): Promise<boolean> {
+type ArtifactAccessMeeting = Pick<typeof callSessions.$inferSelect, "id" | "conversationId" | "createdById" | "recordingAccess" | "recordingAccessUserIds" | "transcriptAccess" | "transcriptAccessUserIds">;
+const loadMeetingMembership = (meeting: { id: string; conversationId: string }, userId: string) => Promise.all([
+  db.select({ userId: meetingParticipants.userId }).from(meetingParticipants).where(and(eq(meetingParticipants.callSessionId, meeting.id), eq(meetingParticipants.userId, userId))).limit(1),
+  db.select({ userId: conversationMembers.userId }).from(conversationMembers).where(and(eq(conversationMembers.conversationId, meeting.conversationId), eq(conversationMembers.userId, userId))).limit(1),
+]);
+
+export async function canUserAccessMeetingArtifact(viewer: UserTokenPayload, meeting: ArtifactAccessMeeting, kind: "recording" | "transcript"): Promise<boolean> {
   if (viewer.role === "guest") return false;
   if (viewer.role === "admin" || (meeting.createdById && meeting.createdById === viewer.sub)) return true;
   const policy = kind === "recording" ? meeting.recordingAccess : meeting.transcriptAccess;
@@ -111,17 +106,18 @@ export async function canUserAccessMeetingArtifact(viewer: UserTokenPayload, mee
   if (policy === "organizer_only") return false;
   if (policy === "all_employees") return true;
   if (policy === "selected_users") return selectedUserIds.includes(viewer.sub);
-  const [parts, mems] = await Promise.all([
-    db.select({ userId: meetingParticipants.userId }).from(meetingParticipants).where(eq(meetingParticipants.callSessionId, meeting.id)),
-    db.select({ userId: conversationMembers.userId }).from(conversationMembers).where(eq(conversationMembers.conversationId, meeting.conversationId)),
-  ]);
-  return evaluateArtifactAccess({ viewer, meeting, policy, selectedUserIds, participantUserIds: new Set(parts.map((r) => r.userId)), conversationMemberIds: new Set(mems.map((r) => r.userId)) });
+  const [[part], [mem]] = await loadMeetingMembership(meeting, viewer.sub);
+  return evaluateArtifactAccess({ viewer, meeting, policy, selectedUserIds, participantUserIds: new Set(part ? [part.userId] : []), conversationMemberIds: new Set(mem ? [mem.userId] : []) });
 }
 
 export async function canAuthAccessMeetingTranscriptByConversation(auth: AnyAuthToken, conversationId: string): Promise<boolean> {
   if (auth.kind === "connector") return true;
   if (auth.kind === "guest" || auth.role === "guest") return false;
-  const [meeting] = await db.select().from(callSessions).where(and(eq(callSessions.conversationId, conversationId), eq(callSessions.kind, "meeting"))).limit(1);
+  const [meeting] = await db.select({
+    id: callSessions.id, conversationId: callSessions.conversationId, createdById: callSessions.createdById,
+    recordingAccess: callSessions.recordingAccess, recordingAccessUserIds: callSessions.recordingAccessUserIds,
+    transcriptAccess: callSessions.transcriptAccess, transcriptAccessUserIds: callSessions.transcriptAccessUserIds,
+  }).from(callSessions).where(and(eq(callSessions.conversationId, conversationId), eq(callSessions.kind, "meeting"))).limit(1);
   return meeting ? canUserAccessMeetingArtifact(auth, meeting, "transcript") : true;
 }
 
@@ -139,10 +135,7 @@ export async function listVisibleMeetingsForUser(userId: string, limit = 200): P
 export async function canUserViewMeeting(viewer: UserTokenPayload, meeting: { id: string; conversationId: string; createdById: string | null }, opts?: { allowAdminOverride?: boolean }): Promise<boolean> {
   if (viewer.role === "guest") return false;
   if ((opts?.allowAdminOverride && viewer.role === "admin") || (meeting.createdById && meeting.createdById === viewer.sub)) return true;
-  const [[p], [m]] = await Promise.all([
-    db.select({ id: meetingParticipants.id }).from(meetingParticipants).where(and(eq(meetingParticipants.callSessionId, meeting.id), eq(meetingParticipants.userId, viewer.sub))).limit(1),
-    db.select({ id: conversationMembers.id }).from(conversationMembers).where(and(eq(conversationMembers.conversationId, meeting.conversationId), eq(conversationMembers.userId, viewer.sub))).limit(1),
-  ]);
+  const [[p], [m]] = await loadMeetingMembership(meeting, viewer.sub);
   return Boolean(p || m);
 }
 
@@ -153,11 +146,11 @@ export async function emitToEligibleMeetingTranscriptUsers<E extends keyof Serve
 ): Promise<void> {
   const io = getSocketServer();
   if (!io) return;
+  if (meeting.transcriptAccess === "all_employees") { io.to("employees").emit(event, ...args); return; }
   const allowed = new Set<string>();
   if (meeting.createdById) allowed.add(meeting.createdById);
   (await db.select({ id: users.id }).from(users).where(eq(users.role, "admin"))).forEach((a) => allowed.add(a.id));
-  if (meeting.transcriptAccess === "all_employees") (await db.select({ id: users.id }).from(users).where(ne(users.role, "guest"))).forEach((e) => allowed.add(e.id));
-  else if (meeting.transcriptAccess === "participants") {
+  if (meeting.transcriptAccess === "participants") {
     const [parts, mems] = await Promise.all([
       db.select({ userId: meetingParticipants.userId }).from(meetingParticipants).where(eq(meetingParticipants.callSessionId, meeting.id)),
       db.select({ userId: conversationMembers.userId }).from(conversationMembers).where(eq(conversationMembers.conversationId, meeting.conversationId)),
@@ -184,6 +177,11 @@ const getActiveRecordingOrThrow = async (meetingId: string) => {
   if (!rec) throw new HttpError(404, "Активная запись не найдена");
   return rec;
 };
+
+async function loadMeetingNotifySet(meeting: { id: string; createdById: string | null }, extraUserId?: string): Promise<Set<string>> {
+  const partRows = await db.select({ userId: meetingParticipants.userId }).from(meetingParticipants).where(eq(meetingParticipants.callSessionId, meeting.id));
+  return new Set<string>([...partRows.map((p) => p.userId), ...(extraUserId ? [extraUserId] : []), ...(meeting.createdById ? [meeting.createdById] : [])]);
+}
 
 async function authorizeTranscript(request: FastifyRequest, meetingId: string, enforcePolicy = false) {
   const auth = await requireAnyAuth(request);
@@ -212,51 +210,57 @@ async function requireParticipantOrGuest(request: FastifyRequest, meetingId: str
 }
 
 async function authorizeInsightsMutation(request: FastifyRequest, meetingId: string) {
-  const auth = await requireEmployee(request, "Внешним участникам недоступно управление задачами встречи");
-  const meeting = await findMeetingOrThrow(meetingId, false);
+  const auth = await requireEmployee(request, "Внешним участникам недоступно управление задачами встречи"), meeting = await findMeetingOrThrow(meetingId, false);
   if (!(await canUserAccessMeetingArtifact(auth, meeting, "transcript"))) throw new HttpError(403, "Нет прав доступа к итогам встречи");
   const tier = await resolveSpeakerTierForMeeting(auth, meeting);
   if (tier !== "internal" && tier !== "organizer") throw new HttpError(403, "Внешним участникам недоступно управление задачами встречи");
   return { auth, meeting };
 }
 
-const audioChunkRateMap = new Map<string, number[]>();
+const AUDIO_RATE_WINDOW_MS = 60_000, AUDIO_RATE_MAX = 45, AUDIO_RATE_CAP = 5_000;
+const audioChunkRateMap = new Map<string, { count: number; windowStart: number }>();
 function checkAudioRate(key: string): { allowed: boolean; retryAfterSec: number } {
-  const now = Date.now(), cutoff = now - 60_000, recent = (audioChunkRateMap.get(key) ?? []).filter((ts) => ts > cutoff);
-  if (recent.length >= 45) { audioChunkRateMap.set(key, recent); return { allowed: false, retryAfterSec: Math.max(1, Math.ceil(((recent[0] ?? now) + 60_000 - now) / 1000)) }; }
-  recent.push(now); audioChunkRateMap.delete(key); audioChunkRateMap.set(key, recent);
-  if (audioChunkRateMap.size > 5_000) for (const [k, ts] of audioChunkRateMap) { if (ts.every((t) => t <= cutoff)) audioChunkRateMap.delete(k); if (audioChunkRateMap.size <= 5_000) break; }
+  const now = Date.now(), rec = audioChunkRateMap.get(key);
+  if (!rec || now - rec.windowStart >= AUDIO_RATE_WINDOW_MS) {
+    audioChunkRateMap.delete(key);
+    audioChunkRateMap.set(key, { count: 1, windowStart: now });
+    if (audioChunkRateMap.size > AUDIO_RATE_CAP) {
+      for (const [k, v] of audioChunkRateMap) if (now - v.windowStart >= AUDIO_RATE_WINDOW_MS || audioChunkRateMap.size > AUDIO_RATE_CAP) audioChunkRateMap.delete(k);
+    }
+    return { allowed: true, retryAfterSec: 0 };
+  }
+  if (rec.count >= AUDIO_RATE_MAX) return { allowed: false, retryAfterSec: Math.max(1, Math.ceil((rec.windowStart + AUDIO_RATE_WINDOW_MS - now) / 1000)) };
+  rec.count++;
   return { allowed: true, retryAfterSec: 0 };
 }
 
-const estimateSegSec = (s: typeof meetingTranscriptSegments.$inferSelect) => {
+const estimateSegSec = (s: { startedAt: Date; endedAt: Date; text: string }) => {
   const raw = Math.max(0, (s.endedAt.getTime() - s.startedAt.getTime()) / 1000);
   return raw >= 0.8 && raw <= 180 ? raw : Math.max(1, s.text.trim().split(/\s+/).filter(Boolean).length * 0.45);
 };
 
-async function computeSpeakerTalkTime(meeting: typeof callSessions.$inferSelect, segments: Array<typeof meetingTranscriptSegments.$inferSelect>): Promise<SpeakerTalkTimeDTO[]> {
-  const eligible = segments.filter((s) => s.isFinal && s.speakerIdentity !== "server:whisper");
-  if (eligible.length === 0) return [];
-  const uids = Array.from(new Set(eligible.map((s) => s.speakerUserId).filter((id): id is string => Boolean(id))));
-  const [uRows, pRows] = uids.length > 0 ? await Promise.all([
-    db.select({ id: users.id, role: users.role }).from(users).where(inArray(users.id, uids)),
-    db.select({ userId: meetingParticipants.userId, role: meetingParticipants.role }).from(meetingParticipants).where(and(eq(meetingParticipants.callSessionId, meeting.id), inArray(meetingParticipants.userId, uids))),
-  ]) : [[], []];
-  const uRoles = new Map(uRows.map((u) => [u.id, u.role])), pRoles = new Map(pRows.map((p) => [p.userId, p.role]));
-  const tierOf = (s: typeof meetingTranscriptSegments.$inferSelect) => {
-    if (s.speakerIdentity.startsWith("guest:") || !s.speakerUserId) return "external";
-    const ur = uRoles.get(s.speakerUserId);
-    return ur === "guest" ? "external" : ur === "admin" || meeting.createdById === s.speakerUserId || pRoles.get(s.speakerUserId) === "organizer" ? "organizer" : "internal";
-  };
-  const agg = new Map<string, { speakerIdentity: string; speakerName: string; speakerTier: string; utteranceCount: number; rawSeconds: number }>();
-  for (const s of eligible) {
-    const est = estimateSegSec(s), ex = agg.get(s.speakerIdentity);
-    if (ex) { ex.utteranceCount++; ex.rawSeconds += est; if (s.speakerName && ex.speakerName === "Участник") ex.speakerName = s.speakerName; }
-    else agg.set(s.speakerIdentity, { speakerIdentity: s.speakerIdentity, speakerName: s.speakerName, speakerTier: tierOf(s), utteranceCount: 1, rawSeconds: est });
-  }
-  const list = Array.from(agg.values()).map((i) => ({ ...i, estimatedSeconds: Math.max(1, Math.round(i.rawSeconds)) }));
+async function computeSpeakerTalkTime(meetingId: string, createdById: string | null): Promise<SpeakerTalkTimeDTO[]> {
+  const { rows } = await pool.query<{ speakerIdentity: string; speakerName: string; speakerUserId: string | null; utteranceCount: number; rawSeconds: number; userRole: string | null; partRole: string | null }>(
+    `WITH seg_agg AS (
+      SELECT s.speaker_identity AS "speakerIdentity", COALESCE(NULLIF(MAX(NULLIF(s.speaker_name, 'Участник')), ''), MAX(s.speaker_name), 'Участник') AS "speakerName",
+        MAX(s.speaker_user_id::text)::uuid AS "speakerUserId", COUNT(*)::int AS "utteranceCount",
+        SUM(CASE WHEN GREATEST(0, EXTRACT(EPOCH FROM (s.ended_at - s.started_at))) BETWEEN 0.8 AND 180 THEN GREATEST(0, EXTRACT(EPOCH FROM (s.ended_at - s.started_at)))
+          ELSE GREATEST(1.0, COALESCE(cardinality(regexp_split_to_array(NULLIF(btrim(s.text), ''), '\\s+')), 0) * 0.45) END)::double precision AS "rawSeconds"
+      FROM meeting_transcript_segments s WHERE s.call_session_id = $1 AND s.is_final = true AND s.speaker_identity <> 'server:whisper' GROUP BY s.speaker_identity
+    )
+    SELECT a."speakerIdentity", a."speakerName", a."speakerUserId", a."utteranceCount", a."rawSeconds", u.role AS "userRole", mp.role AS "partRole"
+    FROM seg_agg a LEFT JOIN users u ON u.id = a."speakerUserId" LEFT JOIN meeting_participants mp ON mp.call_session_id = $1 AND mp.user_id = a."speakerUserId"`,
+    [meetingId],
+  );
+  if (rows.length === 0) return [];
+  const list = rows.map((r) => ({
+    speakerIdentity: r.speakerIdentity, speakerName: r.speakerName,
+    speakerTier: (r.speakerIdentity.startsWith("guest:") || !r.speakerUserId || r.userRole === "guest") ? "external"
+      : (r.userRole === "admin" || createdById === r.speakerUserId || r.partRole === "organizer") ? "organizer" : "internal",
+    utteranceCount: Number(r.utteranceCount), estimatedSeconds: Math.max(1, Math.round(Number(r.rawSeconds ?? 0))),
+  }));
   const total = list.reduce((sum, i) => sum + i.estimatedSeconds, 0);
-  return list.map(({ rawSeconds: _, ...i }) => ({ ...i, sharePct: total > 0 ? Math.round((i.estimatedSeconds / total) * 1000) / 10 : 0 })).sort((a, b) => b.estimatedSeconds - a.estimatedSeconds || b.utteranceCount - a.utteranceCount);
+  return list.map((i) => ({ ...i, sharePct: total > 0 ? Math.round((i.estimatedSeconds / total) * 1000) / 10 : 0 })).sort((a, b) => b.estimatedSeconds - a.estimatedSeconds || b.utteranceCount - a.utteranceCount);
 }
 
 const fmtSrtTs = (msInput: number) => {
@@ -264,7 +268,8 @@ const fmtSrtTs = (msInput: number) => {
   return `${String(Math.floor(s / 3_600_000)).padStart(2, "0")}:${String(Math.floor((s % 3_600_000) / 60_000)).padStart(2, "0")}:${String(Math.floor((s % 60_000) / 1000)).padStart(2, "0")},${String(s % 1000).padStart(3, "0")}`;
 };
 
-function formatTranscriptExport(p: { meeting: typeof callSessions.$inferSelect; segments: Array<typeof meetingTranscriptSegments.$inferSelect>; insights: typeof meetingAiInsights.$inferSelect | null; format: "md" | "txt" | "srt"; query: string }): string {
+type TranscriptExportSeg = Pick<typeof meetingTranscriptSegments.$inferSelect, "startedAt" | "endedAt" | "speakerName" | "text">;
+function formatTranscriptExport(p: { meeting: typeof callSessions.$inferSelect; segments: TranscriptExportSeg[]; insights: typeof meetingAiInsights.$inferSelect | null; format: "md" | "txt" | "srt"; query: string }): string {
   const { meeting, segments, insights, format, query } = p;
   if (format === "srt") {
     if (segments.length === 0) return "";
@@ -302,9 +307,9 @@ async function notifyInvitedMeetingUsers(meeting: typeof callSessions.$inferSele
   const io = getSocketServer();
   if (ring && meeting.status !== "ended") return dispatchMeetingCallInvites({ io, call: meeting, inviterId: auth.sub, inviterName: auth.displayName, targetUserIds: userIds, addToMeeting: false });
   const scheduledAt = toIsoOrNull(meeting.scheduledAt);
-  for (const userId of userIds) {
-    await createAndEmitUserNotification(io, { userId, type: "meeting_invited", title: "Вас пригласили на встречу", body: meeting.title, payload: { meetingId: meeting.id, slug: meeting.inviteSlug, scheduledAt } });
-  }
+  await createAndEmitUserNotificationsBatch(io, userIds.map((userId) => ({
+    userId, type: "meeting_invited", title: "Вас пригласили на встречу", body: meeting.title, payload: { meetingId: meeting.id, slug: meeting.inviteSlug, scheduledAt },
+  })));
 }
 
 export async function registerMeetingRoutes(app: FastifyInstance): Promise<void> {
@@ -372,7 +377,7 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
       ]).onConflictDoNothing();
       return { conv: c!, meeting: m! };
     });
-    const scheduleNote = scheduledAt ? ` Запланирована на ${scheduledAt.toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", timeZone: timezone })} (${data.durationMinutes} мин${recurrence ? `, ${formatRecurrenceSummary(recurrence, scheduledAt.toISOString())}` : ""}).` : "";
+    const scheduleNote = scheduledAt ? ` Запланирована на ${fmtRuDateTime(scheduledAt, timezone)} (${data.durationMinutes} мин${recurrence ? `, ${formatRecurrenceSummary(recurrence, scheduledAt.toISOString())}` : ""}).` : "";
     await postSystemMessage(conv.id, `Встреча «${data.title}» создана пользователем ${auth.displayName}.${scheduleNote} Чат сохраняется после завершения звонка.`);
     emitMeetingEventToUsers([auth.sub, ...invitedIds], "meeting:updated", meeting.id);
     await notifyInvitedMeetingUsers(meeting, auth, invitedIds, data.ringParticipants === true);
@@ -413,7 +418,6 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
       externalEmailsChanged = JSON.stringify([...(meeting.externalAttendeeEmails ?? [])].map((e) => e.toLowerCase()).sort()) !== JSON.stringify([...splitExt.externalEmails].sort());
       updates.externalAttendeeEmails = splitExt.externalEmails;
     }
-
     const needPartSync = data.participantIds !== undefined || extraMatchedIds.length > 0 || data.moderatorUserIds !== undefined;
     const validModIds = data.moderatorUserIds !== undefined ? await resolveValidEmployeeIds(data.moderatorUserIds) : null;
     const validBaseIds = data.participantIds !== undefined ? await resolveValidEmployeeIds(data.participantIds) : null;
@@ -425,7 +429,6 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
       const affectedUserIds = new Set<string>([...existingParts.map((p) => p.userId), auth.sub, ...(meeting.createdById ? [meeting.createdById] : [])]);
       const finalParticipantIds = new Set<string>(existingParts.map((p) => p.userId));
       let participantsChanged = externalEmailsChanged, removedUserIds: string[] = [], newlyAddedUserIds: string[] = [];
-
       if (needPartSync) {
         const desiredMods = new Set((validModIds ?? existingParts.filter((p) => p.role === "moderator").map((p) => p.userId)).filter((u) => u !== meeting.createdById));
         const baseIds = validBaseIds ?? existingParts.filter((p) => p.role !== "organizer").map((p) => p.userId);
@@ -446,11 +449,14 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
           newlyAddedUserIds.forEach((u) => { affectedUserIds.add(u); finalParticipantIds.add(u); });
         }
         if (data.moderatorUserIds !== undefined) {
+          const toModeratorIds: string[] = [], toParticipantIds: string[] = [];
           for (const ex of existingParts) {
             if (ex.role === "organizer" || !desiredNonOrg.has(ex.userId)) continue;
-            const nextRole = desiredMods.has(ex.userId) ? ("moderator" as const) : ("participant" as const);
-            if (ex.role !== nextRole) { await tx.update(meetingParticipants).set({ role: nextRole }).where(eq(meetingParticipants.id, ex.id)); participantsChanged = true; affectedUserIds.add(ex.userId); }
+            const nextRole = desiredMods.has(ex.userId) ? "moderator" : "participant";
+            if (ex.role !== nextRole) { (nextRole === "moderator" ? toModeratorIds : toParticipantIds).push(ex.id); participantsChanged = true; affectedUserIds.add(ex.userId); }
           }
+          if (toModeratorIds.length > 0) await tx.update(meetingParticipants).set({ role: "moderator" }).where(inArray(meetingParticipants.id, toModeratorIds));
+          if (toParticipantIds.length > 0) await tx.update(meetingParticipants).set({ role: "participant" }).where(inArray(meetingParticipants.id, toParticipantIds));
         }
       }
       const oldMs = meeting.scheduledAt?.getTime() ?? null, newMs = updatedMeeting.scheduledAt?.getTime() ?? null;
@@ -468,7 +474,7 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
     removedUserIds.forEach((u) => io?.in(`user:${u}`).socketsLeave(`conversation:${meeting.conversationId}`));
     if (scheduleChanged) {
       const tz = normalizeTimezone(updatedMeeting.timezone);
-      const when = updatedMeeting.scheduledAt ? `${updatedMeeting.scheduledAt.toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", timeZone: tz })} (${updatedMeeting.durationMinutes} мин${updatedMeeting.recurrence ? `, ${formatRecurrenceSummary(updatedMeeting.recurrence, updatedMeeting.scheduledAt.toISOString())}` : ""})` : "без привязки к дате";
+      const when = updatedMeeting.scheduledAt ? `${fmtRuDateTime(updatedMeeting.scheduledAt, tz)} (${updatedMeeting.durationMinutes} мин${updatedMeeting.recurrence ? `, ${formatRecurrenceSummary(updatedMeeting.recurrence, updatedMeeting.scheduledAt.toISOString())}` : ""})` : "без привязки к дате";
       await postSystemMessage(meeting.conversationId, `Расписание встречи изменено пользователем ${auth.displayName}: ${when}.`);
     }
     emitMeetingEventToUsers(affectedUserIds, "meeting:updated", meeting.id);
@@ -500,12 +506,11 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
     const effTitle = data.title !== undefined ? data.title : (ex?.overrideTitle ?? null), effDesc = data.description !== undefined ? (data.description?.trim() || null) : (ex?.overrideDescription ?? null);
     const vals = { callSessionId: meeting.id, originalStartAt: origDate, occurrenceIndex: data.occurrenceIndex, isCancelled: false, overrideStartAt: effStart, overrideDurationMinutes: effDur, overrideTitle: effTitle, overrideDescription: effDesc, updatedAt: new Date() };
     const [saved] = ex ? await db.update(meetingOccurrenceOverrides).set(vals).where(eq(meetingOccurrenceOverrides.id, ex.id)).returning() : await db.insert(meetingOccurrenceOverrides).values(vals).returning();
-    const tz = normalizeTimezone(meeting.timezone), fmt = (d: Date) => d.toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", timeZone: tz });
+    const tz = normalizeTimezone(meeting.timezone);
     if (effStart.getTime() !== origDate.getTime() || effDur !== meeting.durationMinutes) {
-      await postSystemMessage(meeting.conversationId, `Одна встреча серии от ${fmt(origDate)} перенесена на ${fmt(effStart)} (${effDur} мин) пользователем ${auth.displayName}.`);
+      await postSystemMessage(meeting.conversationId, `Одна встреча серии от ${fmtRuDateTime(origDate, tz)} перенесена на ${fmtRuDateTime(effStart, tz)} (${effDur} мин) пользователем ${auth.displayName}.`);
     }
-    const partRows = await db.select({ userId: meetingParticipants.userId }).from(meetingParticipants).where(eq(meetingParticipants.callSessionId, meeting.id));
-    const affectedIds = new Set<string>([...partRows.map((p) => p.userId), auth.sub, ...(meeting.createdById ? [meeting.createdById] : [])]), syncUid = meeting.createdById ?? auth.sub;
+    const affectedIds = await loadMeetingNotifySet(meeting, auth.sub), syncUid = meeting.createdById ?? auth.sub;
     const notifyMode: ExchangeNotifyMode = Array.from(affectedIds).some((u) => u !== syncUid) ? data.notifyAttendees : "none";
     const exchangeSync = await pushOccurrenceUpdateToExchange(syncUid, meeting, data.occurrenceIndex, {
       startIso: effStart.toISOString(), endIso: new Date(effStart.getTime() + Math.max(5, effDur) * 60_000).toISOString(),
@@ -530,9 +535,8 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
     const [ex] = await db.select().from(meetingOccurrenceOverrides).where(and(eq(meetingOccurrenceOverrides.callSessionId, meeting.id), eq(meetingOccurrenceOverrides.originalStartAt, origDate))).limit(1);
     if (ex) await db.update(meetingOccurrenceOverrides).set({ occurrenceIndex: data.occurrenceIndex, isCancelled: true, updatedAt: new Date() }).where(eq(meetingOccurrenceOverrides.id, ex.id));
     else await db.insert(meetingOccurrenceOverrides).values({ callSessionId: meeting.id, originalStartAt: origDate, occurrenceIndex: data.occurrenceIndex, isCancelled: true });
-    await postSystemMessage(meeting.conversationId, `Встреча серии от ${origDate.toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", timeZone: normalizeTimezone(meeting.timezone) })} отменена пользователем ${auth.displayName}.`);
-    const partRows = await db.select({ userId: meetingParticipants.userId }).from(meetingParticipants).where(eq(meetingParticipants.callSessionId, meeting.id));
-    const notifyIds = new Set<string>([...partRows.map((p) => p.userId), auth.sub, ...(meeting.createdById ? [meeting.createdById] : [])]), syncUid = meeting.createdById ?? auth.sub;
+    await postSystemMessage(meeting.conversationId, `Встреча серии от ${fmtRuDateTime(origDate, normalizeTimezone(meeting.timezone))} отменена пользователем ${auth.displayName}.`);
+    const notifyIds = await loadMeetingNotifySet(meeting, auth.sub), syncUid = meeting.createdById ?? auth.sub;
     const exchangeSync = await pushOccurrenceCancelToExchange(syncUid, meeting.id, data.occurrenceIndex, Array.from(notifyIds).some((u) => u !== syncUid) ? data.notifyAttendees : "none")
       .catch((e) => ({ synced: false, error: e instanceof Error ? e.message : String(e) }));
     emitMeetingEventToUsers(notifyIds, "meeting:updated", meeting.id);
@@ -542,9 +546,7 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
   app.delete<{ Params: { id: string }; Querystring: { notify?: string } }>("/api/v1/meetings/:id", async (request) => {
     const auth = await requireEmployee(request), meeting = await findMeetingOrThrow(request.params.id);
     if (!isMeetingHostOrAdmin(auth, meeting)) throw new HttpError(403, "Удалить встречу может только организатор или администратор");
-    const partRows = await db.select({ userId: meetingParticipants.userId }).from(meetingParticipants).where(eq(meetingParticipants.callSessionId, meeting.id));
-    const notifyIds = new Set<string>([...partRows.map((p) => p.userId), auth.sub, ...(meeting.createdById ? [meeting.createdById] : [])]);
-    const parsedNotify = exchangeNotifyModeSchema.safeParse(request.query.notify);
+    const notifyIds = await loadMeetingNotifySet(meeting, auth.sub), parsedNotify = exchangeNotifyModeSchema.safeParse(request.query.notify);
     const notifyMode: ExchangeNotifyMode = Array.from(notifyIds).some((u) => u !== auth.sub) ? (parsedNotify.success ? parsedNotify.data : "auto") : "none";
     await endMeetingLifecycle({ session: meeting, reason: "host_ended", mode: "delete", actor: { id: auth.sub, name: auth.displayName, role: auth.role, ipAddress: request.ip }, notifyMode, deleteNotifyUserIds: notifyIds, auditAction: "meeting.deleted", auditSummary: `Удалена встреча «${meeting.title}»` });
     return { ok: true, id: meeting.id };
@@ -560,15 +562,18 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
         db.insert(conversationMembers).values({ conversationId: meeting.conversationId, userId: auth.sub, role: "member" }).onConflictDoNothing(),
       ]);
     } else throw new HttpError(403, "Вы не приглашены на эту встречу");
-    const allParts = await db.select({ userId: meetingParticipants.userId }).from(meetingParticipants).where(eq(meetingParticipants.callSessionId, meeting.id));
-    emitMeetingEventToUsers([...allParts.map((p) => p.userId), ...(meeting.createdById ? [meeting.createdById] : [])], "meeting:updated", meeting.id);
+    emitMeetingEventToUsers(await loadMeetingNotifySet(meeting), "meeting:updated", meeting.id);
     return { meeting: await buildMeetingSummary(meeting, auth) };
   });
 
   app.get<{ Params: { slug: string } }>("/api/v1/meetings/slug/:slug", async (request) => {
-    const [m] = await db.select().from(callSessions).where(and(eq(callSessions.inviteSlug, request.params.slug), eq(callSessions.kind, "meeting"))).limit(1);
+    const [m] = await db.select({
+      id: callSessions.id, title: callSessions.title, description: callSessions.description, inviteSlug: callSessions.inviteSlug,
+      allowExternalGuests: callSessions.allowExternalGuests, lobbyEnabled: callSessions.lobbyEnabled, status: callSessions.status,
+      scheduledAt: callSessions.scheduledAt, durationMinutes: callSessions.durationMinutes, timezone: callSessions.timezone,
+    }).from(callSessions).where(and(eq(callSessions.inviteSlug, request.params.slug), eq(callSessions.kind, "meeting"))).limit(1);
     if (!m) throw new HttpError(404, "Встреча не найдена");
-    return { meeting: { id: m.id, title: m.title, description: m.description ?? null, inviteSlug: m.inviteSlug, allowExternalGuests: m.allowExternalGuests, lobbyEnabled: m.lobbyEnabled, status: m.status, scheduledAt: toIsoOrNull(m.scheduledAt), durationMinutes: m.durationMinutes, timezone: m.timezone } };
+    return { meeting: { ...m, description: m.description ?? null, scheduledAt: toIsoOrNull(m.scheduledAt) } };
   });
 
   app.post<{ Params: { id: string } }>("/api/v1/meetings/:id/join", async (request) => {
@@ -616,7 +621,8 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
   app.get<{ Params: { id: string } }>("/api/v1/meetings/:id/lobby", async (request) => {
     const auth = await requireEmployee(request), meeting = await findMeetingOrThrow(request.params.id);
     if (!isMeetingHostOrAdmin(auth, meeting)) throw new HttpError(403, "Управление комнатой ожидания доступно только организатору");
-    const rows = await db.select().from(lobbyRequests).where(and(eq(lobbyRequests.callSessionId, meeting.id), eq(lobbyRequests.status, "waiting"))).orderBy(asc(lobbyRequests.createdAt));
+    const rows = await db.select({ id: lobbyRequests.id, displayName: lobbyRequests.displayName, status: lobbyRequests.status, createdAt: lobbyRequests.createdAt })
+      .from(lobbyRequests).where(and(eq(lobbyRequests.callSessionId, meeting.id), eq(lobbyRequests.status, "waiting"))).orderBy(asc(lobbyRequests.createdAt));
     return { requests: rows.map((r): LobbyRequestDTO => ({ id: r.id, meetingId: meeting.id, displayName: r.displayName, status: r.status, createdAt: toIso(r.createdAt) })) };
   });
 
@@ -644,7 +650,10 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
     if (!wt || !z.string().uuid().safeParse(request.params.requestId).success) throw new HttpError(401, "Неверный токен ожидания");
     const [meeting] = await db.select().from(callSessions).where(and(eq(callSessions.inviteSlug, request.params.slug), eq(callSessions.kind, "meeting"))).limit(1);
     if (!meeting) throw new HttpError(401, "Неверный токен ожидания");
-    const [row] = await db.select().from(lobbyRequests).where(and(eq(lobbyRequests.id, request.params.requestId), eq(lobbyRequests.callSessionId, meeting.id))).limit(1);
+    const [row] = await db.select({
+      id: lobbyRequests.id, displayName: lobbyRequests.displayName, status: lobbyRequests.status,
+      waitingTokenHash: lobbyRequests.waitingTokenHash, guestIdentity: lobbyRequests.guestIdentity, resolvedAt: lobbyRequests.resolvedAt,
+    }).from(lobbyRequests).where(and(eq(lobbyRequests.id, request.params.requestId), eq(lobbyRequests.callSessionId, meeting.id))).limit(1);
     if (!row || !verifyWaitingTokenHash(wt, row.waitingTokenHash)) throw new HttpError(401, "Неверный токен ожидания");
     if (row.status === "waiting") return (!meeting.allowExternalGuests || meeting.status === "ended") ? { status: "rejected", reason: "Вход внешних гостей в эту встречу закрыт" } : { status: "waiting" };
     if (row.status === "rejected" || !meeting.allowExternalGuests || meeting.status === "ended") return { status: "rejected", reason: "Организатор отклонил запрос или вход во встречу закрыт" };
@@ -670,7 +679,8 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
     const auth = await verifyAuthToken(rawToken);
     if (!auth) throw new HttpError(401, "Invalid token");
     if (auth.kind !== "user" || auth.role === "guest") throw new HttpError(403, "Доступ к записям разрешен только сотрудникам");
-    const [rec] = await db.select().from(recordings).where(eq(recordings.id, assertUuid(request.params.id, 404, "Запись не найдена"))).limit(1);
+    const [rec] = await db.select({ id: recordings.id, callSessionId: recordings.callSessionId, s3Key: recordings.s3Key, mode: recordings.mode })
+      .from(recordings).where(eq(recordings.id, assertUuid(request.params.id, 404, "Запись не найдена"))).limit(1);
     if (!rec) throw new HttpError(404, "Запись не найдена");
     const meeting = await findMeetingOrThrow(rec.callSessionId, false, "Запись не найдена");
     if (!(await canUserAccessMeetingArtifact(auth, meeting, "recording"))) throw new HttpError(403, "Доступ к записям этой встречи ограничен настройками организатора");
@@ -702,8 +712,7 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
     const auth = await requireEmployee(request), data = parseBody(moderateMeetingSchema, request.body), session = await findMeetingOrThrow(request.params.id, false, "Встреча или звонок не найдены");
     const rights = await getCallModerationRights(auth, session);
     if (!rights.canModerate) throw new HttpError(403, "Модерация доступна только организатору или модератору");
-    const activeBo = await db.select({ livekitRoomName: breakoutRooms.livekitRoomName }).from(breakoutRooms).innerJoin(breakoutSessions, eq(breakoutRooms.breakoutSessionId, breakoutSessions.id))
-      .where(and(eq(breakoutSessions.callSessionId, session.id), inArray(breakoutSessions.status, ["open", "closing"])));
+    const activeBo = await db.select({ livekitRoomName: breakoutRooms.livekitRoomName }).from(breakoutRooms).innerJoin(breakoutSessions, eq(breakoutRooms.breakoutSessionId, breakoutSessions.id)).where(and(eq(breakoutSessions.callSessionId, session.id), inArray(breakoutSessions.status, ["open", "closing"])));
     const roomNames = [session.livekitRoomName, ...activeBo.map((r) => r.livekitRoomName)];
     const emitMod = (p: Parameters<ServerToClientEvents["meeting:moderated"]>[0]) => getSocketServer()?.to(`meeting:${session.id}`).to(`conversation:${session.conversationId}`).emit("meeting:moderated", p);
     const auditMod = (action: string, summary: string, meta: Record<string, unknown>) => void recordAuditLog({ actorId: auth.sub, actorName: auth.displayName, actorRole: auth.role, action: `meeting.moderate.${action}`, targetType: session.kind === "meeting" ? "meeting" : "call", targetId: session.id, summary, metadata: { ...meta, kind: session.kind }, ipAddress: request.ip });
@@ -722,7 +731,6 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
       auditMod("set_all_mic_volume", `Установлена громкость микрофона всем участникам (${data.volumePercent}%) в «${session.title}»`, { volumePercent: data.volumePercent });
       return { ok: true, volumePercent: data.volumePercent };
     }
-
     const targetIdentity = data.identity?.trim();
     if (!targetIdentity) throw new HttpError(400, "Не указан identity участника");
     if (data.action === "set_participant_mic_volume") {
@@ -738,7 +746,7 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
       if (!rights.isOrganizer && (await isProtectedMeetingTarget(session, targetIdentity)).isProtected) throw new HttpError(403, isAudio ? "Нельзя отключить микрофон организатору, администратору или ИИ-агенту" : "Нельзя отключить видео организатору, администратору или ИИ-агенту");
       await Promise.all(roomNames.map((rn) => isAudio ? muteLivekitParticipantAudio(rn, targetIdentity) : muteLivekitParticipantVideo(rn, targetIdentity)));
     } else if (data.action === "kick_participant") {
-      if ((await isProtectedMeetingTarget(session, targetIdentity)).isProtected) throw new HttpError(403, "Нельзя удалить из комнаты организатора, администратора или ИИ-агента");
+      if ((await isProtectedMeetingTarget(session, targetIdentity)).isProtected) throw new HttpError(403, "Нельзя удалить из комнаты организатора, администратора или ИИ-агенту");
       if (!rights.isOrganizer && (await isModeratorTarget(session.id, targetIdentity, { conversationId: session.conversationId, kind: session.kind }))) throw new HttpError(403, "Модератор не может удалить другого модератора");
       await Promise.all(roomNames.map((rn) => removeLivekitParticipant(rn, targetIdentity)));
     }
@@ -751,9 +759,7 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
     const auth = await requireEmployee(request), meeting = await findMeetingOrThrow(request.params.id, false);
     if (!(await canManageCallAgent(auth, meeting))) throw new HttpError(403, "Запуск записи доступен только участникам созвона или организатору");
     if (meeting.status === "ended") throw new HttpError(409, "Встреча или звонок уже завершены");
-    if ((await db.select({ id: recordings.id }).from(recordings).where(and(eq(recordings.callSessionId, meeting.id), inArray(recordings.status, ["starting", "active"]))).limit(1))[0]) {
-      throw new HttpError(409, "Запись этой встречи уже идёт");
-    }
+    if ((await db.select({ id: recordings.id }).from(recordings).where(and(eq(recordings.callSessionId, meeting.id), inArray(recordings.status, ["starting", "active"]))).limit(1))[0]) throw new HttpError(409, "Запись этой встречи уже идёт");
     const data = parseBody(startRecordingSchema, request.body ?? {}, "Некорректный режим записи");
     const mode: RecordingMode = data.mode ?? meeting.recordingMode ?? "audio_video", layout: RecordingLayout = data.layout ?? (meeting.recordingLayout === "speaker" ? "speaker" : "smart");
     const quota = await checkRecordingQuota({ userId: auth.sub, mode });
@@ -810,13 +816,12 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
     if (!dispatch.ok) { await db.update(aiAgentSessions).set({ status: "error", endedAt: new Date() }).where(eq(aiAgentSessions.id, session!.id)); throw new HttpError(502, `Внешний сервис ИИ-агента недоступен (${dispatch.error ?? dispatch.status})`); }
     getSocketServer()?.to(`conversation:${meeting.conversationId}`).emit("meeting:agent_status", { meetingId: meeting.id, sessionId: session!.id, agentId: agent.id, displayName: agent.displayName, mode, status: "requested" });
     await postSystemMessage(meeting.conversationId, `${auth.displayName} подключил(а) ИИ-агента «${agent.displayName}» (режим: ${mode}).`);
-    void recordAuditLog({ actorId: auth.sub, actorName: auth.displayName, actorRole: auth.role, action: "meeting.agent_invited", targetType: "meeting", targetId: meeting.id, summary: `Подключен ИИ-агент «${agent.displayName}» к встрече «${meeting.title}»`, metadata: { agentId: agent.id, sessionId: session!.id, mode }, ipAddress: request.ip });
+    void recordAuditLog({ actorId: auth.sub, actorName: auth.displayName, actorRole: auth.role, action: "meeting.agent_invited", targetType: "meeting", targetId: meeting.id, summary: `Подключен ИИ-агента «${agent.displayName}» к встрече «${meeting.title}»`, metadata: { agentId: agent.id, sessionId: session!.id, mode }, ipAddress: request.ip });
     return reply.code(201).send({ session });
   });
 
   app.delete<{ Params: { id: string; sessionId: string } }>("/api/v1/meetings/:id/agents/:sessionId", async (request) => {
-    const auth = await requireEmployee(request), meeting = await findMeetingOrThrow(assertUuid(request.params.id, 404, "Сессия ИИ-агента не найдена"), false);
-    const sessionId = assertUuid(request.params.sessionId, 404, "Сессия ИИ-агента не найдена");
+    const auth = await requireEmployee(request), meeting = await findMeetingOrThrow(assertUuid(request.params.id, 404, "Сессия ИИ-агента не найдена"), false), sessionId = assertUuid(request.params.sessionId, 404, "Сессия ИИ-агента не найдена");
     if (!(await canManageCallAgent(auth, meeting))) throw new HttpError(403, "Отключение ИИ-агента доступно только участникам созвона или организатору");
     const [row] = await db.select({ session: aiAgentSessions, agent: aiAgents }).from(aiAgentSessions).innerJoin(aiAgents, eq(aiAgentSessions.agentId, aiAgents.id)).where(and(eq(aiAgentSessions.id, sessionId), eq(aiAgentSessions.callSessionId, meeting.id))).limit(1);
     if (!row) throw new HttpError(404, "Сессия ИИ-агента не найдена");
@@ -868,14 +873,15 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
     const data = parseBody(submitTranscriptAudioChunkSchema, request.body ?? {}), { auth, meeting } = await requireParticipantOrGuest(request, request.params.id);
     const rate = checkAudioRate(auth.kind === "user" ? `user:${auth.sub}` : `guest:${auth.sub}`);
     if (!rate.allowed) return reply.header("Retry-After", String(rate.retryAfterSec)).code(429).send({ error: "Слишком много аудиофрагментов. Повторите через несколько секунд.", retryAfterSec: rate.retryAfterSec });
-    const ctrl = await resolvePlushkinControl();
-    if (!ctrl) throw new HttpError(502, "Сервис серверного STT («Плюшкин») не зарегистрирован");
     let sttRes: { ok?: boolean; text?: string | null; engine?: string; model?: string; latencyMs?: number; confidence?: number | null; error?: string };
     try {
-      const resp = await fetch(`${ctrl.baseUrl}/stt/transcribe`, { method: "POST", headers: { "content-type": "application/json", "x-lsm-agent-secret": ctrl.secret }, body: JSON.stringify({ audioBase64: data.audioBase64, mimeType: data.mimeType, language: data.language }), signal: AbortSignal.timeout(65_000) });
-      sttRes = (await resp.json().catch(() => ({}))) as typeof sttRes;
-      if (!resp.ok || sttRes.ok === false) return reply.code(502).send({ error: sttRes.error || `Серверный STT вернул HTTP ${resp.status}`, engine: sttRes.engine ?? "unknown", latencyMs: sttRes.latencyMs ?? 0 });
-    } catch (err) { throw new HttpError(502, err instanceof Error ? err.message : "Не удалось связаться с серверным обработчиком STT"); }
+      const res = await callPlushkinControl<typeof sttRes>("/stt/transcribe", { timeoutMs: 65_000, missingMsg: "Сервис серверного STT («Плюшкин») не зарегистрирован", body: { audioBase64: data.audioBase64, mimeType: data.mimeType, language: data.language } });
+      sttRes = res.data;
+      if (!res.ok || sttRes.ok === false) return reply.code(502).send({ error: sttRes.error || `Серверный STT вернул HTTP ${res.status}`, engine: sttRes.engine ?? "unknown", latencyMs: sttRes.latencyMs ?? 0 });
+    } catch (err) {
+      if (err instanceof HttpError) throw err;
+      throw new HttpError(502, err instanceof Error ? err.message : "Не удалось связаться с серверным обработчиком STT");
+    }
     const text = (sttRes.text ?? "").trim();
     if (text.length < 2) return { utterance: null, ignored: true, engine: sttRes.engine ?? "server_stt", model: sttRes.model ?? "", latencyMs: sttRes.latencyMs ?? 0 };
     const utterance = await persistAndDispatchUtterance({ auth, meeting, text, source: data.source, language: data.language, isFinal: true, confidence: sttRes.confidence ?? 0.94, startedAt: data.startedAt ? new Date(data.startedAt) : new Date(), endedAt: data.endedAt ? new Date(data.endedAt) : new Date(), forceDirect: data.forceDirect });
@@ -895,7 +901,8 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
     const { meeting } = await authorizeTranscript(request, request.params.id, true);
     const format = parseBody(transcriptExportFormatSchema, request.query.format ?? "md", "Поддерживаются форматы: md, txt, srt"), q = (request.query.q ?? "").trim(), qLower = q.toLowerCase();
     const [segRows, [insightsRow]] = await Promise.all([
-      db.select().from(meetingTranscriptSegments).where(eq(meetingTranscriptSegments.callSessionId, meeting.id)).orderBy(asc(meetingTranscriptSegments.startedAt), asc(meetingTranscriptSegments.createdAt)).limit(5000),
+      db.select({ startedAt: meetingTranscriptSegments.startedAt, endedAt: meetingTranscriptSegments.endedAt, speakerName: meetingTranscriptSegments.speakerName, text: meetingTranscriptSegments.text })
+        .from(meetingTranscriptSegments).where(eq(meetingTranscriptSegments.callSessionId, meeting.id)).orderBy(asc(meetingTranscriptSegments.startedAt), asc(meetingTranscriptSegments.createdAt)).limit(5000),
       db.select().from(meetingAiInsights).where(eq(meetingAiInsights.callSessionId, meeting.id)).limit(1),
     ]);
     const filtered = qLower ? segRows.filter((s) => s.text.toLowerCase().includes(qLower) || s.speakerName.toLowerCase().includes(qLower)) : segRows;
@@ -908,11 +915,8 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
 
   app.get<{ Params: { id: string } }>("/api/v1/meetings/:id/insights", async (request) => {
     const { meeting } = await authorizeTranscript(request, request.params.id, true);
-    const [[insightsRow], segRows] = await Promise.all([
-      db.select().from(meetingAiInsights).where(eq(meetingAiInsights.callSessionId, meeting.id)).limit(1),
-      db.select().from(meetingTranscriptSegments).where(eq(meetingTranscriptSegments.callSessionId, meeting.id)).orderBy(asc(meetingTranscriptSegments.createdAt)).limit(5000),
-    ]);
-    return { insights: insightsRow ? toInsightsDto(insightsRow) : null, talkTime: await computeSpeakerTalkTime(meeting, segRows) };
+    const [[insightsRow], talkTime] = await Promise.all([db.select().from(meetingAiInsights).where(eq(meetingAiInsights.callSessionId, meeting.id)).limit(1), computeSpeakerTalkTime(meeting.id, meeting.createdById)]);
+    return { insights: insightsRow ? toInsightsDto(insightsRow) : null, talkTime };
   });
 
   app.patch<{ Params: { id: string; itemId: string } }>("/api/v1/meetings/:id/insights/action-items/:itemId", async (request) => {
@@ -936,20 +940,19 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
     const items = Array.isArray(existing.actionItems) ? [...existing.actionItems] : [], targetItem = items.find((i) => i.id === request.params.itemId);
     if (!targetItem) throw new HttpError(404, "Пункт действий не найден");
     if (targetItem.jiraKey) return { ok: true, alreadyCreated: true, jiraKey: targetItem.jiraKey, jiraUrl: targetItem.jiraUrl ?? null, actionItem: targetItem, insights: toInsightsDto(existing) };
-    const ctrl = await resolvePlushkinControl();
-    if (!ctrl) throw new HttpError(502, "Сервис агента «Плюшкин» недоступен");
     const description = data.description?.trim() || [`Задача из итогов встречи «${meeting.title}» (LSM.Comms).`, targetItem.assigneeName ? `Ответственный: ${targetItem.assigneeName}` : null, targetItem.dueDate ? `Срок: ${targetItem.dueDate}` : null, `Инициатор: ${auth.displayName}`].filter(Boolean).join("\n");
     let jiraRes: { ok?: boolean; key?: string; jiraKey?: string; url?: string; jiraUrl?: string; summary?: string; error?: string };
     try {
-      const resp = await fetch(`${ctrl.baseUrl}/tools/create-jira`, {
-        method: "POST", headers: { "content-type": "application/json", "x-lsm-agent-secret": ctrl.secret },
-        body: JSON.stringify({ meetingId: meeting.id, actionItemId: targetItem.id, summary: data.summary?.trim() || targetItem.text.slice(0, 200), description, ...(data.projectKey?.trim() ? { projectKey: data.projectKey.trim() } : {}), ...(data.issueType?.trim() ? { issueType: data.issueType.trim() } : {}) }),
-        signal: AbortSignal.timeout(20_000),
+      const res = await callPlushkinControl<typeof jiraRes>("/tools/create-jira", {
+        timeoutMs: 20_000, missingMsg: "Сервис агента «Плюшкин» недоступен",
+        body: { meetingId: meeting.id, actionItemId: targetItem.id, summary: data.summary?.trim() || targetItem.text.slice(0, 200), description, ...(data.projectKey?.trim() ? { projectKey: data.projectKey.trim() } : {}), ...(data.issueType?.trim() ? { issueType: data.issueType.trim() } : {}) },
       });
-      jiraRes = (await resp.json().catch(() => ({}))) as typeof jiraRes;
-      if (!resp.ok || jiraRes.ok === false) return reply.code(502).send({ ok: false, error: jiraRes.error || jiraRes.summary || `Jira tool HTTP ${resp.status}` });
-    } catch (err) { return reply.code(502).send({ ok: false, error: err instanceof Error ? err.message : "Ошибка соединения с сервисом Плюшкина" }); }
-
+      jiraRes = res.data;
+      if (!res.ok || jiraRes.ok === false) return reply.code(502).send({ ok: false, error: jiraRes.error || jiraRes.summary || `Jira tool HTTP ${res.status}` });
+    } catch (err) {
+      if (err instanceof HttpError) throw err;
+      return reply.code(502).send({ ok: false, error: err instanceof Error ? err.message : "Ошибка соединения с сервисом Плюшкина" });
+    }
     const jiraKey = (jiraRes.jiraKey ?? jiraRes.key ?? "").trim() || null, jiraUrl = (jiraRes.jiraUrl ?? jiraRes.url ?? "").trim() || null;
     const [latest] = await db.select().from(meetingAiInsights).where(eq(meetingAiInsights.callSessionId, meeting.id)).limit(1);
     const latestItems = Array.isArray(latest?.actionItems) ? [...latest.actionItems] : [...items], latestIdx = latestItems.findIndex((i) => i.id === targetItem.id);
@@ -966,22 +969,21 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
     const { auth, meeting } = await authorizeTranscript(request, request.params.id, true);
     const parsedBody = z.object({ sinceMinutes: z.number().int().min(1).max(480).optional() }).safeParse(request.body ?? {});
     const sinceMinutes = parsedBody.success ? parsedBody.data.sinceMinutes : undefined;
-    const [[activeSession], ctrl] = await Promise.all([getActiveAgentSessions(meeting.id).orderBy(desc(aiAgentSessions.createdAt)).limit(1), resolvePlushkinControl()]);
-    if (activeSession && ctrl) {
+    const [activeSession] = await getActiveAgentSessions(meeting.id).orderBy(desc(aiAgentSessions.createdAt)).limit(1);
+    if (activeSession) {
       try {
-        const resp = await fetch(`${ctrl.baseUrl}/sessions/${encodeURIComponent(activeSession.session.id)}/catch-up`, {
-          method: "POST", headers: { "content-type": "application/json", "x-lsm-agent-secret": ctrl.secret },
-          body: JSON.stringify({ meetingId: meeting.id, requesterName: auth.displayName, ...(sinceMinutes ? { sinceMinutes } : {}) }), signal: AbortSignal.timeout(20_000),
+        const res = await callPlushkinControl<Partial<MeetingCatchUpResponseDTO>>(`/sessions/${encodeURIComponent(activeSession.session.id)}/catch-up`, {
+          timeoutMs: 20_000, body: { meetingId: meeting.id, requesterName: auth.displayName, ...(sinceMinutes ? { sinceMinutes } : {}) },
         });
-        if (resp.ok) {
-          const data = (await resp.json().catch(() => null)) as Partial<MeetingCatchUpResponseDTO> | null;
-          if (data && typeof data.summary === "string") return { summary: data.summary, keyPoints: Array.isArray(data.keyPoints) ? data.keyPoints : [], decisions: Array.isArray(data.decisions) ? data.decisions : [], actionItems: Array.isArray(data.actionItems) ? data.actionItems : [], generatedAt: data.generatedAt || new Date().toISOString() } satisfies MeetingCatchUpResponseDTO;
+        if (res.ok && typeof res.data.summary === "string") {
+          return { summary: res.data.summary, keyPoints: Array.isArray(res.data.keyPoints) ? res.data.keyPoints : [], decisions: Array.isArray(res.data.decisions) ? res.data.decisions : [], actionItems: Array.isArray(res.data.actionItems) ? res.data.actionItems : [], generatedAt: res.data.generatedAt || new Date().toISOString() } satisfies MeetingCatchUpResponseDTO;
         }
       } catch { /* fallback below */ }
     }
     const [[insightsRow], recentDesc] = await Promise.all([
       db.select().from(meetingAiInsights).where(eq(meetingAiInsights.callSessionId, meeting.id)).limit(1),
-      db.select().from(meetingTranscriptSegments).where(eq(meetingTranscriptSegments.callSessionId, meeting.id)).orderBy(desc(meetingTranscriptSegments.createdAt)).limit(40),
+      db.select({ createdAt: meetingTranscriptSegments.createdAt, speakerName: meetingTranscriptSegments.speakerName, text: meetingTranscriptSegments.text })
+        .from(meetingTranscriptSegments).where(eq(meetingTranscriptSegments.callSessionId, meeting.id)).orderBy(desc(meetingTranscriptSegments.createdAt)).limit(40),
     ]);
     const recent = recentDesc.reverse(), filtered = sinceMinutes ? recent.filter((s) => s.createdAt.getTime() >= Date.now() - sinceMinutes * 60_000) : recent, src = filtered.length > 0 ? filtered : recent;
     return {
@@ -991,23 +993,25 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
     } satisfies MeetingCatchUpResponseDTO;
   });
 
+  const sendFloorUpdate = (sessions: Awaited<ReturnType<typeof getActiveAgentSessions>>, meeting: typeof callSessions.$inferSelect, speakingIdentities: string[], bargeIn: boolean, bargeInBy: string | null, force: boolean) => {
+    for (const row of sessions) {
+      void sendAgentWebhook({ webhookUrl: row.agent.webhookUrl, webhookSecret: row.agent.webhookSecret, pathSuffix: "/events", payload: { event: "room.floor_updated", timestamp: new Date().toISOString(), sessionId: row.session.id, meetingId: meeting.id, conversationId: meeting.conversationId, speakingIdentities, bargeIn, bargeInBy, force } }).catch(() => {});
+    }
+  };
+
   app.post<{ Params: { id: string } }>("/api/v1/meetings/:id/agent/floor", async (request) => {
     const { auth, meeting } = await requireParticipantOrGuest(request, request.params.id), data = parseBody(roomFloorUpdateSchema, request.body ?? {});
     const activeSessions = await getActiveAgentSessions(meeting.id), nowMs = Date.now();
     const effectiveBargeIn = data.bargeIn && activeSessions.some((r) => r.session.status === "speaking" && isSessionPastBargeInGraceWindow(r.session.id, nowMs));
     if (effectiveBargeIn && activeSessions.length > 0) getSocketServer()?.to(`conversation:${meeting.conversationId}`).emit("meeting:agent_speech_cancel", { meetingId: meeting.id, sessionId: activeSessions[0]!.session.id, reason: "barge_in", interruptedBy: auth.displayName });
-    for (const row of activeSessions) {
-      void sendAgentWebhook({ webhookUrl: row.agent.webhookUrl, webhookSecret: row.agent.webhookSecret, pathSuffix: "/events", payload: { event: "room.floor_updated", timestamp: new Date().toISOString(), sessionId: row.session.id, meetingId: meeting.id, conversationId: meeting.conversationId, speakingIdentities: data.speakingIdentities, bargeIn: effectiveBargeIn, bargeInBy: effectiveBargeIn ? auth.displayName : null, force: false } }).catch(() => {});
-    }
+    sendFloorUpdate(activeSessions, meeting, data.speakingIdentities, effectiveBargeIn, effectiveBargeIn ? auth.displayName : null, false);
     return { ok: true };
   });
 
   app.post<{ Params: { id: string } }>("/api/v1/meetings/:id/agent/stop-speech", async (request) => {
     const { auth, meeting } = await requireParticipantOrGuest(request, request.params.id), activeSessions = await getActiveAgentSessions(meeting.id);
-    for (const row of activeSessions) {
-      getSocketServer()?.to(`conversation:${meeting.conversationId}`).emit("meeting:agent_speech_cancel", { meetingId: meeting.id, sessionId: row.session.id, reason: "host_stopped", interruptedBy: auth.displayName });
-      void sendAgentWebhook({ webhookUrl: row.agent.webhookUrl, webhookSecret: row.agent.webhookSecret, pathSuffix: "/events", payload: { event: "room.floor_updated", timestamp: new Date().toISOString(), sessionId: row.session.id, meetingId: meeting.id, conversationId: meeting.conversationId, speakingIdentities: [], bargeIn: true, bargeInBy: auth.displayName, force: true } }).catch(() => {});
-    }
+    for (const row of activeSessions) getSocketServer()?.to(`conversation:${meeting.conversationId}`).emit("meeting:agent_speech_cancel", { meetingId: meeting.id, sessionId: row.session.id, reason: "host_stopped", interruptedBy: auth.displayName });
+    sendFloorUpdate(activeSessions, meeting, [], true, auth.displayName, true);
     return { ok: true };
   });
 

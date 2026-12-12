@@ -1,15 +1,24 @@
-import type { ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { AttachmentDTO, ChatMessageDTO, ConversationType, PublicUser } from "@lsm/shared/client";
 import { Loader2, X } from "lucide-react";
-import { chatUploadQueue, type QueuedUploadMessage } from "../../lib/chatUploadQueue";
 import { isSameCalendarDay } from "../../lib/uiHelpers";
 import { MessageRow } from "./MessageRow";
-import { UploadingMessageRow } from "./UploadingMessageRow";
+import { ConversationUploadRows } from "./UploadingMessageRow";
 import { isSameMessageGroup } from "./chatUtils";
+
+const WINDOW_THRESHOLD = 120;
+const WINDOW_INITIAL = 120;
+const WINDOW_STEP = 40;
+const WINDOW_MAX = 160;
+const ESTIMATED_ROW_HEIGHT = 72;
 
 export interface MessageFeedListProps {
   messages: ChatMessageDTO[];
-  uploadJobs: QueuedUploadMessage[];
+  conversationId: string;
+  threadRootId?: string;
+  uploadHidden?: boolean;
+  onUploadCountChange?: (count: number) => void;
+  scrollContainerRef?: RefObject<HTMLDivElement | null>;
   token: string;
   currentUserId?: string;
   currentUserName?: string;
@@ -51,7 +60,11 @@ export interface MessageFeedListProps {
 
 export function MessageFeedList({
   messages,
-  uploadJobs,
+  conversationId,
+  threadRootId,
+  uploadHidden = false,
+  onUploadCountChange,
+  scrollContainerRef,
   token,
   currentUserId,
   currentUserName,
@@ -90,6 +103,123 @@ export function MessageFeedList({
   onOpenUserProfile,
   emptyOrLoading,
 }: MessageFeedListProps) {
+  const scopeKey = `${conversationId}:${threadRootId ?? ""}`;
+  const [windowState, setWindowState] = useState<{ scopeKey: string; start: number; end: number }>(() => ({
+    scopeKey,
+    start: Math.max(0, messages.length - WINDOW_INITIAL),
+    end: messages.length,
+  }));
+
+  const prevMetaRef = useRef<{ scopeKey: string; len: number; firstId: string | null }>({
+    scopeKey,
+    len: messages.length,
+    firstId: messages[0]?.id ?? null,
+  });
+  const topSentinelRef = useRef<HTMLDivElement>(null);
+  const bottomSentinelRef = useRef<HTMLDivElement>(null);
+  const scrollAnchorRef = useRef<{ prevScrollHeight: number; prevScrollTop: number } | null>(null);
+
+  const isWindowed = messages.length > WINDOW_THRESHOLD;
+  const { effStart, effEnd } = useMemo(() => {
+    if (!isWindowed) return { effStart: 0, effEnd: messages.length };
+    let start = windowState.scopeKey === scopeKey ? windowState.start : Math.max(0, messages.length - WINDOW_INITIAL);
+    let end = windowState.scopeKey === scopeKey ? windowState.end : messages.length;
+    end = Math.min(messages.length, Math.max(end, Math.min(messages.length, start + WINDOW_INITIAL)));
+    start = Math.max(0, Math.min(start, end - Math.min(messages.length, WINDOW_INITIAL)));
+
+    if (highlightedId) {
+      const idx = messages.findIndex((m) => m.id === highlightedId);
+      if (idx !== -1 && (idx < start || idx >= end)) {
+        start = Math.max(0, idx - 60);
+        end = Math.min(messages.length, Math.max(idx + 60, start + WINDOW_INITIAL));
+      }
+    }
+    return { effStart: start, effEnd: end };
+  }, [isWindowed, windowState, scopeKey, messages, highlightedId]);
+
+  useEffect(() => {
+    const prev = prevMetaRef.current;
+    const firstId = messages[0]?.id ?? null;
+    if (prev.scopeKey !== scopeKey) {
+      prevMetaRef.current = { scopeKey, len: messages.length, firstId };
+      setWindowState({ scopeKey, start: Math.max(0, messages.length - WINDOW_INITIAL), end: messages.length });
+      return;
+    }
+    const delta = messages.length - prev.len;
+    const prepended = delta > 0 && prev.firstId !== null && firstId !== prev.firstId;
+    prevMetaRef.current = { scopeKey, len: messages.length, firstId };
+
+    if (messages.length <= WINDOW_THRESHOLD) {
+      setWindowState((cur) => (cur.scopeKey === scopeKey && cur.start === 0 && cur.end === messages.length ? cur : { scopeKey, start: 0, end: messages.length }));
+      return;
+    }
+
+    setWindowState((cur) => {
+      if (cur.scopeKey !== scopeKey) return { scopeKey, start: Math.max(0, messages.length - WINDOW_INITIAL), end: messages.length };
+      if (prepended) {
+        if (cur.start === 0) return { scopeKey, start: 0, end: Math.min(messages.length, WINDOW_MAX) };
+        const shiftedStart = Math.min(messages.length, cur.start + delta);
+        const shiftedEnd = Math.min(messages.length, cur.end + delta);
+        return { scopeKey, start: shiftedStart, end: shiftedEnd };
+      }
+      if (delta > 0 && cur.end >= prev.len) {
+        return { scopeKey, start: Math.max(0, messages.length - WINDOW_MAX), end: messages.length };
+      }
+      if (delta < 0) {
+        const clampedEnd = Math.min(messages.length, cur.end);
+        const clampedStart = Math.max(0, Math.min(cur.start, clampedEnd - WINDOW_INITIAL));
+        return { scopeKey, start: clampedStart, end: clampedEnd };
+      }
+      return cur;
+    });
+  }, [messages, scopeKey]);
+
+  useLayoutEffect(() => {
+    const anchor = scrollAnchorRef.current;
+    const container = scrollContainerRef?.current;
+    if (!anchor || !container) return;
+    scrollAnchorRef.current = null;
+    container.scrollTop = anchor.prevScrollTop + (container.scrollHeight - anchor.prevScrollHeight);
+  }, [effStart, effEnd, scrollContainerRef]);
+
+  useEffect(() => {
+    const root = scrollContainerRef?.current;
+    if (!isWindowed || !root || typeof IntersectionObserver === "undefined") return;
+    const topEl = topSentinelRef.current;
+    const bottomEl = bottomSentinelRef.current;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          if (entry.target === topEl && effStart > 0) {
+            scrollAnchorRef.current = { prevScrollHeight: root.scrollHeight, prevScrollTop: root.scrollTop };
+            setWindowState((cur) => {
+              const nextStart = Math.max(0, effStart - WINDOW_STEP);
+              const nextEnd = Math.min(messages.length, nextStart + WINDOW_MAX);
+              return cur.start === nextStart && cur.end === nextEnd ? cur : { scopeKey, start: nextStart, end: nextEnd };
+            });
+          } else if (entry.target === bottomEl && effEnd < messages.length) {
+            scrollAnchorRef.current = { prevScrollHeight: root.scrollHeight, prevScrollTop: root.scrollTop };
+            setWindowState((cur) => {
+              const nextEnd = Math.min(messages.length, effEnd + WINDOW_STEP);
+              const nextStart = Math.max(0, nextEnd - WINDOW_MAX);
+              return cur.start === nextStart && cur.end === nextEnd ? cur : { scopeKey, start: nextStart, end: nextEnd };
+            });
+          }
+        }
+      },
+      { root, rootMargin: "500px 0px" },
+    );
+    if (topEl) observer.observe(topEl);
+    if (bottomEl) observer.observe(bottomEl);
+    return () => observer.disconnect();
+  }, [isWindowed, scrollContainerRef, effStart, effEnd, messages.length, scopeKey]);
+
+  const visibleMessages = useMemo(
+    () => (effStart === 0 && effEnd === messages.length ? messages : messages.slice(effStart, effEnd)),
+    [messages, effStart, effEnd],
+  );
+
   return (
     <>
       {hasMoreOlder && (
@@ -117,7 +247,12 @@ export function MessageFeedList({
 
       {emptyOrLoading}
 
-      {messages.map((msg, i) => {
+      {isWindowed && effStart > 0 && (
+        <div ref={topSentinelRef} aria-hidden="true" style={{ height: effStart * ESTIMATED_ROW_HEIGHT }} />
+      )}
+
+      {visibleMessages.map((msg, localIdx) => {
+        const i = effStart + localIdx;
         const prev = i > 0 ? messages[i - 1] : undefined;
         const next = i < messages.length - 1 ? messages[i + 1] : undefined;
         const live = msg.senderId ? usersById?.[msg.senderId] : undefined;
@@ -163,15 +298,18 @@ export function MessageFeedList({
         );
       })}
 
-      {uploadJobs.map((job) => (
-        <UploadingMessageRow
-          key={job.id}
-          job={job}
-          onCancelFile={(jobId, fileId) => chatUploadQueue.cancelFile(jobId, fileId)}
-          onCancelJob={(jobId) => chatUploadQueue.cancelJob(jobId)}
-          onRetryJob={(jobId) => chatUploadQueue.retryJob(jobId)}
+      {isWindowed && effEnd < messages.length && (
+        <div ref={bottomSentinelRef} aria-hidden="true" style={{ height: (messages.length - effEnd) * ESTIMATED_ROW_HEIGHT }} />
+      )}
+
+      {effEnd >= messages.length && (
+        <ConversationUploadRows
+          conversationId={conversationId}
+          threadRootId={threadRootId}
+          hidden={uploadHidden}
+          onCountChange={onUploadCountChange}
         />
-      ))}
+      )}
     </>
   );
 }

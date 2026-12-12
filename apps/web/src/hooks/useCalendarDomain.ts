@@ -4,9 +4,8 @@ import type {
   MeetingRecurrenceRule, MeetingRsvpStatus, MeetingSummary, UpdateMeetingOccurrenceInput,
 } from "@lsm/shared/client";
 import { api } from "../api";
-import { getCalendarQueryRange, type CalendarScope } from "../components/CalendarPanel";
 import type { MeetingModalSubmitPayload } from "../components/MeetingModal";
-import { loadSavedCalendarViewMode, saveCalendarViewMode, type CalendarViewMode } from "../lib/calendarViewMode";
+import { getCalendarQueryRange, loadSavedCalendarViewMode, saveCalendarViewMode, type CalendarScope, type CalendarViewMode } from "../lib/calendarViewMode";
 
 export interface MeetingModalDraft {
   title?: string;
@@ -89,8 +88,8 @@ export function useCalendarDomain(opts: {
   }, [token, userLoaded, isExternalUser, effectiveNav, calendarAnchorDate, calendarViewMode, calendarScope, calendarIncludeInstant, refreshCalendar]);
 
   const ensureDirectoryLoaded = useCallback(() => {
-    if (token && !isExternalUser && directoryUsersCount === 0) void loadDirectoryUsers(token);
-  }, [token, isExternalUser, directoryUsersCount, loadDirectoryUsers]);
+    if (token && !isExternalUser) void loadDirectoryUsers(token);
+  }, [token, isExternalUser, loadDirectoryUsers]);
 
   const handleOpenCreateMeetingModal = useCallback((initialDate?: Date) => {
     ensureDirectoryLoaded();

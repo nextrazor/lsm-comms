@@ -174,7 +174,11 @@ export function PlushkinModal({
   }, [onSendAudioChunk, recorder, recordingVoice, serverSttAvailable, stopAndTranscribe, transcribingVoice]);
 
   useEffect(() => { if (!visible && recordingVoice) void stopAndTranscribe(); }, [recordingVoice, stopAndTranscribe, visible]);
-  useEffect(() => () => { if (autoStopRef.current) clearTimeout(autoStopRef.current); if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current); }, []);
+  useEffect(() => () => {
+    if (autoStopRef.current) clearTimeout(autoStopRef.current);
+    if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+    try { if (recorder.isRecording) void recorder.stop(); } catch { /* ignore */ }
+  }, [recorder]);
 
   const handleSend = async () => {
     const t = inputText.trim();

@@ -43,7 +43,7 @@ async function runMessenger() {
       await alicePage.locator(`[data-testid^="${tab.includes("sticker") ? "sticker" : "gif"}-item-"]`).first().click();
     }
     await bobPage.locator('[data-testid^="conv-item-"]').first().click();
-    await Promise.all([bobPage.getByText(marker).waitFor(), bobPage.getByTestId("chat-sticker-img").waitFor(), bobPage.getByTestId("chat-gif-img").waitFor()]);
+    await Promise.all([bobPage.getByTestId("chat-message-list").getByText(marker).waitFor(), bobPage.getByTestId("chat-sticker-img").waitFor(), bobPage.getByTestId("chat-gif-img").waitFor()]);
     await report.screenshot(bobPage, "e2e-messenger-chat.png");
     await bobPage.getByTestId("chat-search-toggle").click();
     await bobPage.getByTestId("chat-search-input").fill("Алисы");
@@ -68,13 +68,13 @@ async function runMessenger() {
     const elenaToken = await elenaPage.evaluate(() => localStorage.getItem("lsm_comms_token"));
     assert((await apiRaw("/api/v1/users", { token: elenaToken })).status === 403, "External /api/v1/users expected 403");
     await sendText(elenaPage, "Привет от внешнего гостя Елены!");
-    await alicePage.getByText("Привет от внешнего гостя Елены!").waitFor({ timeout: 10000 });
+    await alicePage.getByText("Привет от внешнего гостя Елены!").first().waitFor({ timeout: 10000 });
 
     // 3. Group @mention + Broadcast channel + Direct call
     await alicePage.locator('[data-testid="open-compose-menu-btn"]:visible').click();
     await alicePage.locator('[data-testid="open-new-group-btn"]:visible').click();
     await alicePage.getByTestId("conv-title-input").fill("Команда E2E");
-    await alicePage.locator("label", { hasText: "Борис Чат" }).locator('input[type="checkbox"]').check();
+    await alicePage.locator("label", { hasText: bob.user.email }).locator('input[type="checkbox"]').check();
     await alicePage.getByTestId("conv-create-submit").click();
     await alicePage.getByTestId("open-members-btn").waitFor({ timeout: 10000 });
     await alicePage.locator(CHAT_INPUT).fill("@");
@@ -92,11 +92,12 @@ async function runMessenger() {
 
     await bobPage.locator('[data-testid="open-compose-menu-btn"]:visible').click();
     await bobPage.locator('[data-testid="open-discover-channels-btn"]:visible').click();
+    await bobPage.getByPlaceholder("Поиск каналов...").fill(chanTitle);
     await bobPage.getByTestId("join-channel-btn").first().click();
     await bobPage.getByTestId("chat-readonly-notice").waitFor({ timeout: 10000 });
     const bobConvs = (await apiRaw("/api/v1/conversations", { token: bob.token })).data.conversations;
     const joinedChan = bobConvs.find((c) => c.title === chanTitle);
-    assert((await apiRaw(`/api/v1/conversations/${joinedChan.id}/messages`, { method: "POST", token: bob.token, body: { body: "Blocked" } })).status === 403, "Broadcast post expected 403");
+    assert((await apiRaw(`/api/v1/conversations/${joinedChan.id}/messages`, { method: "POST", token: bob.token, body: { content: "Blocked" } })).status === 403, "Broadcast post expected 403");
 
     await bobPage.getByTestId("chat-message-list").locator("div", { hasText: chanPost }).first().hover();
     await bobPage.getByTestId("react-picker-btn").first().click();
@@ -131,13 +132,13 @@ async function runPinsAttachments() {
     const [alice, bob] = await Promise.all([registerApiUser({ displayName: "Алиса Пинс" }), registerApiUser({ displayName: "Боб Пинс" })]);
     const dmId = (await apiRaw("/api/v1/conversations/dm", { method: "POST", token: alice.token, body: { targetUserId: bob.user.id } })).data.conversation.id;
     for (let i = 1; i <= 25; i++) {
-      await apiRaw(`/api/v1/conversations/${dmId}/messages`, { method: "POST", token: alice.token, body: { body: `Сидированное сообщение #${String(i).padStart(2, "0")} для скролла и закрепов` } });
+      await apiRaw(`/api/v1/conversations/${dmId}/messages`, { method: "POST", token: alice.token, body: { content: `Сидированное сообщение #${String(i).padStart(2, "0")} для скролла и закрепов` } });
     }
     const [alicePage, bobPage] = await Promise.all([aliceCtx.newPage(), bobCtx.newPage()]);
     await Promise.all([loginWithToken(alicePage, alice.token), loginWithToken(bobPage, bob.token)]);
 
     await bobPage.getByTestId(`conv-item-${dmId}`).click();
-    await bobPage.getByText("#25 для скролла").waitFor({ timeout: 10000 });
+    await bobPage.getByTestId("chat-message-list").getByText("#25 для скролла").waitFor({ timeout: 10000 });
     await sleep(300);
     const si = await bobPage.getByTestId("chat-message-list").evaluate((el) => ({ sh: el.scrollHeight, ch: el.clientHeight, dist: el.scrollHeight - el.scrollTop - el.clientHeight }));
     assert(si.sh > si.ch + 200 && si.dist <= 16, `Auto-scroll mismatch: ${JSON.stringify(si)}`);
@@ -176,6 +177,7 @@ async function runPinsAttachments() {
     await report.screenshot(alicePage, "chat-ux-attachment-composer.png");
     await alicePage.getByTestId("attachment-send-btn").click();
     await alicePage.getByTestId("chat-image-thumb").first().waitFor({ timeout: 15000 });
+    await waitFor(() => alicePage.getByTestId("chat-image-thumb").last().evaluate((i) => i.complete && i.naturalWidth > 0), 10000);
     const fastW = await alicePage.getByTestId("chat-image-thumb").last().evaluate((i) => i.naturalWidth);
     assert(fastW > 0 && fastW <= 1600, `Fast mode width expected <=1600, got ${fastW}`);
 
@@ -184,6 +186,7 @@ async function runPinsAttachments() {
     await alicePage.getByTestId("attachment-caption-input").fill("Полный оригинал 2400px");
     await alicePage.getByTestId("attachment-send-btn").click();
     await waitFor(async () => (await alicePage.getByTestId("chat-image-thumb").count()) >= 2, 15000);
+    await waitFor(() => alicePage.getByTestId("chat-image-thumb").last().evaluate((i) => i.complete && i.naturalWidth > 0), 10000);
     assert((await alicePage.getByTestId("chat-image-thumb").last().evaluate((i) => i.naturalWidth)) === 2400, "Full mode expected 2400px");
 
     await alicePage.getByTestId("chat-file-input").setInputFiles([bigPng, noteTxt]);
@@ -241,6 +244,7 @@ async function runFolders() {
 
     await alicePage.getByTestId("folder-tab-all").click();
     await alicePage.getByTestId(`conv-item-${dmId}`).click();
+    await alicePage.getByTestId("conv-header-more-btn").click();
     await alicePage.getByTestId("conv-header-folders-btn").click();
     await alicePage.getByTestId(`assign-folder-item-${projFolder.id}`).click();
     await alicePage.getByTestId("save-assign-folders-btn").click();
@@ -264,6 +268,7 @@ async function runFolders() {
 
     for (const cid of [grpId, ch1Id, dmId]) {
       await alicePage.getByTestId(`conv-item-${cid}`).click();
+      await alicePage.getByTestId("conv-header-more-btn").click();
       await alicePage.getByTestId("conv-header-pin-btn").click();
       await sleep(120);
     }
@@ -273,7 +278,7 @@ async function runFolders() {
     await alicePage.getByTestId("toggle-pin-reorder-btn").click();
 
     for (const body of ["Непрочитанное #1", "Непрочитанное #2"]) {
-      await apiRaw(`/api/v1/conversations/${grpId}/messages`, { method: "POST", token: bob.token, body: { body } });
+      await apiRaw(`/api/v1/conversations/${grpId}/messages`, { method: "POST", token: bob.token, body: { content: body } });
     }
     await alicePage.getByTestId(`conv-unread-badge-${grpId}`).waitFor({ timeout: 10000 });
     assert(Number(await alicePage.getByTestId(`conv-unread-badge-${grpId}`).textContent()) >= 2, "Expected >=2 group unread");
@@ -329,13 +334,13 @@ async function runVoiceScheduled() {
     await alicePage.getByTestId("scheduled-messages-drawer").waitFor({ timeout: 5000 });
     await report.screenshot(alicePage, "scheduled-drawer.png");
     await alicePage.locator('[data-testid="scheduled-drawer-item"]', { hasText: "Отложенное #2" }).getByTestId("scheduled-send-now-btn").click();
-    await bobPage.getByText("Отложенное #2").waitFor({ timeout: 10000 });
+    await bobPage.getByTestId("chat-message-list").getByText("Отложенное #2").waitFor({ timeout: 10000 });
     await alicePage.locator('[data-testid="scheduled-drawer-item"]', { hasText: "Отложенное #1" }).getByTestId("scheduled-delete-btn").click();
     await alicePage.keyboard.press("Escape");
 
-    const autoRes = await apiRaw(`/api/v1/conversations/${dmId}/scheduled-messages`, { method: "POST", token: alice.token, body: { body: "Автодоставка E2E", scheduledAt: new Date(Date.now() + 3500).toISOString() } });
+    const autoRes = await apiRaw(`/api/v1/conversations/${dmId}/scheduled-messages`, { method: "POST", token: alice.token, body: { content: "Автодоставка E2E", scheduledAt: new Date(Date.now() + 3500).toISOString() } });
     assert(autoRes.status === 201, `Schedule API failed: ${autoRes.text}`);
-    await bobPage.getByText("Автодоставка E2E").waitFor({ timeout: 15000 });
+    await bobPage.getByTestId("chat-message-list").getByText("Автодоставка E2E").waitFor({ timeout: 15000 });
     await alicePage.getByTestId("scheduled-messages-btn").waitFor({ state: "detached", timeout: 10000 });
     await report.screenshot(bobPage, "voice-and-scheduled-feed.png");
     report.save({ checks: { voiceScheduled: "passed" } });
@@ -372,7 +377,7 @@ async function runAsyncUploads() {
     await page.getByTestId("upload-queue-bar").waitFor({ timeout: 5000 });
 
     await sendText(page, "Неблокирующее сообщение во время загрузки");
-    await page.getByText("Неблокирующее сообщение во время загрузки").waitFor({ timeout: 5000 });
+    await page.getByTestId("chat-message-list").getByText("Неблокирующее сообщение во время загрузки").waitFor({ timeout: 5000 });
     await report.screenshot(page, "01-async-upload-in-progress.png");
 
     await page.locator('[data-testid="upload-file-row"]', { hasText: "cancel-me.txt" }).getByTestId("upload-file-cancel-btn").click();

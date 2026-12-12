@@ -293,6 +293,7 @@ export const MarkdownMessage = memo(function MarkdownMessage({
                       src={safeImage}
                       alt={preview.title || "Предпросмотр"}
                       loading="lazy"
+                      decoding="async"
                       referrerPolicy="no-referrer"
                       className="h-14 w-14 shrink-0 rounded-lg border border-white/10 object-cover bg-black/30"
                     />

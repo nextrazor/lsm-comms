@@ -8,6 +8,11 @@ rtc:
 redis:
   address: redis:6379
 
+# Автоматическая очистка неактивных комнат
+room:
+  empty_timeout: 300
+  departure_timeout: 20
+
 # Замените на сгенерированные ключи перед запуском (совпадают с LIVEKIT_API_KEY / LIVEKIT_API_SECRET в .env)
 keys:
   REPLACE_WITH_LIVEKIT_API_KEY: REPLACE_WITH_LIVEKIT_API_SECRET_32CHARS

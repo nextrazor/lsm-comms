@@ -2,26 +2,10 @@ import type { ReactNode } from "react";
 import { Button } from "./ui/Primitives";
 
 export type EmptyStateTone = "sky" | "emerald" | "violet" | "amber" | "slate";
-
-export interface EmptyStateAction {
-  label: string;
-  onClick: () => void;
-  icon?: ReactNode;
-  disabled?: boolean;
-  testId?: string;
-}
-
+export interface EmptyStateAction { label: string; onClick: () => void; icon?: ReactNode; disabled?: boolean; testId?: string; }
 export interface EmptyStateProps {
-  icon?: ReactNode;
-  title: string;
-  description?: string;
-  primaryAction?: EmptyStateAction;
-  secondaryAction?: EmptyStateAction;
-  children?: ReactNode;
-  tone?: EmptyStateTone;
-  compact?: boolean;
-  className?: string;
-  testId?: string;
+  icon?: ReactNode; title: string; description?: string; primaryAction?: EmptyStateAction; secondaryAction?: EmptyStateAction;
+  children?: ReactNode; tone?: EmptyStateTone; compact?: boolean; className?: string; testId?: string;
 }
 
 const TONE_STYLES: Record<EmptyStateTone, { halo: string; ring: string; iconText: string }> = {

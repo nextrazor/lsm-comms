@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import { FlatList, Pressable, Text, View } from "react-native";
 import { getAvatarColor, getInitials, useAppTheme } from "../theme";
 import type { ConversationSummaryDTO, UserRole } from "../types";
-import { Btn, EmptyState, ErrorBanner, ModalSheet, SearchBar, createThemedStyles } from "../ui";
+import { Btn, EmptyState, ErrorBanner, ModalSheet, PERF_FLATLIST_PROPS, SearchBar, createThemedStyles } from "../ui";
 
 interface MobileForwardModalProps {
   visible: boolean;
@@ -62,7 +62,9 @@ export function MobileForwardModal({ visible, conversations, currentUserRole, bu
         <ErrorBanner message={localError} onDismiss={() => setLocalError(null)} />
         <SearchBar value={query} onChangeText={setQuery} placeholder="Поиск чата..." />
         <FlatList
+          {...PERF_FLATLIST_PROPS}
           data={candidates} keyExtractor={(c) => c.id} style={s.list} keyboardShouldPersistTaps="handled"
+          getItemLayout={(_d, index) => ({ length: 54, offset: 54 * index, index })}
           ListEmptyComponent={<EmptyState icon="chatbubbles-outline" title="Нет доступных чатов для пересылки" />}
           renderItem={({ item }) => {
             const selected = selectedIds.includes(item.id);

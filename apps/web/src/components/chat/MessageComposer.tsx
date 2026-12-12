@@ -4,7 +4,7 @@ import {
 } from "react";
 import { BarChart2, Bot, CalendarClock, Check, Clock, Loader2, Lock, Mic, Paperclip, Pencil, Send, Sticker, Trash2, Type, X } from "lucide-react";
 import type { ChatMessageDTO, ConversationMemberDTO, MediaLibraryItemDTO, ReplyPreviewDTO } from "@lsm/shared/client";
-import { loadChatDraft, saveChatDraft } from "../../lib/chatDrafts";
+import { flushChatDraft, loadChatDraft, saveChatDraft } from "../../lib/chatDrafts";
 import { acquireSharedSocket } from "../../lib/sharedSocket";
 import { getAudioContextCtor } from "../../lib/soundEffects";
 import { SelectionFormatBar, useRichTextareaFormatting } from "./TextFormattingMenu";
@@ -82,6 +82,7 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
   const isTypingActiveRef = useRef(false);
   const prevDraftKeyRef = useRef(effectiveDraftKey);
   const prevEditingIdRef = useRef<string | null>(null);
+  const wasMultilineRef = useRef(false);
   const textRef = useRef(text); textRef.current = text;
 
   const emitTypingStop = useCallback(() => {
@@ -108,7 +109,13 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
 
   useImperativeHandle(ref, () => ({
     focus: () => textInputRef.current?.focus(),
-    clearAfterSend: () => { setText(""); setCursorPos(0); saveChatDraft(effectiveDraftKeyRef.current, { text: "", replyTo: null }); emitTypingStop(); },
+    clearAfterSend: () => {
+      const k = effectiveDraftKeyRef.current;
+      setText(""); setCursorPos(0);
+      saveChatDraft(k, { text: "", replyTo: null });
+      flushChatDraft(k);
+      emitTypingStop();
+    },
     getText: () => textRef.current,
   }), [emitTypingStop, setText]);
 
@@ -138,9 +145,24 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
     if (!editingMessage) saveChatDraft(effectiveDraftKey, { text: draftState.text, replyTo });
     const ta = textInputRef.current;
     if (!ta) return;
-    if (!draftState.text) ta.style.height = "";
-    else { ta.style.height = "auto"; if (ta.scrollHeight > 0) ta.style.height = `${Math.max(36, Math.min(ta.scrollHeight, 128))}px`; }
+    if (!draftState.text) {
+      if (ta.style.height) ta.style.height = "";
+      wasMultilineRef.current = false;
+      return;
+    }
+    if (!wasMultilineRef.current && !draftState.text.includes("\n") && draftState.text.length <= 28) {
+      if (ta.style.height) ta.style.height = "";
+      return;
+    }
+    ta.style.height = "auto";
+    if (ta.scrollHeight > 0) {
+      const nextH = Math.max(36, Math.min(ta.scrollHeight, 128));
+      wasMultilineRef.current = nextH > 44;
+      ta.style.height = `${nextH}px`;
+    }
   }, [effectiveDraftKey, draftState, replyTo, editingMessage]);
+
+  useEffect(() => () => flushChatDraft(effectiveDraftKey), [effectiveDraftKey]);
 
   useEffect(() => { if (!canPost) setMediaPickerOpen(false); }, [canPost]);
 
@@ -429,7 +451,7 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
               className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors disabled:opacity-40 ${formatMenuOpen ? "bg-accent-soft text-accent" : "text-slate-400 hover:bg-white/[0.06] hover:text-slate-100"}`}>
               <Type className="h-4 w-4" />
             </button>
-            <textarea ref={textInputRef} rows={1} value={text} onChange={handleTextChange} onClick={(e) => updateCursorFromTarget(e.currentTarget)} onKeyUp={(e) => updateCursorFromTarget(e.currentTarget)}
+            <textarea ref={textInputRef} rows={1} value={text} onChange={handleTextChange} onBlur={() => flushChatDraft(effectiveDraftKey)} onClick={(e) => updateCursorFromTarget(e.currentTarget)} onKeyUp={(e) => updateCursorFromTarget(e.currentTarget)}
               onSelect={(e) => updateCursorFromTarget(e.currentTarget)} onContextMenu={handleTextareaContextMenu} onKeyDown={handleTextareaKeyDown} onPaste={handleComposerPaste}
               placeholder="Написать в чат..." className="min-h-[36px] max-h-32 w-full min-w-0 flex-1 resize-none bg-transparent px-1.5 py-2 text-sm leading-5 text-slate-100 placeholder-slate-400 focus:outline-none" />
             {allowSchedule && isEmployee && !editingMessage && scheduledCount > 0 && (

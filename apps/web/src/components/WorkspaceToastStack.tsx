@@ -4,23 +4,12 @@ import { AlertCircle, AlertTriangle, CheckCircle2, Info, X } from "lucide-react"
 export type WorkspaceToastTone = "info" | "success" | "warning" | "error";
 export interface WorkspaceToastAction { label: string; onClick: () => void; }
 export interface WorkspaceToastItem {
-  id: string;
-  title?: string;
-  message: string;
-  tone?: WorkspaceToastTone;
-  durationMs?: number;
-  action?: WorkspaceToastAction;
-  onClick?: () => void;
-  avatarText?: string;
-  createdAt?: string;
+  id: string; title?: string; message: string; tone?: WorkspaceToastTone; durationMs?: number;
+  action?: WorkspaceToastAction; onClick?: () => void; avatarText?: string; createdAt?: string;
 }
 export interface WorkspaceToastStackProps {
-  toasts: WorkspaceToastItem[];
-  onDismiss: (id: string) => void;
-  position?: "bottom-right" | "top-right" | "bottom-left";
-  maxVisible?: number;
-  embedded?: boolean;
-  className?: string;
+  toasts: WorkspaceToastItem[]; onDismiss: (id: string) => void; position?: "bottom-right" | "top-right" | "bottom-left";
+  maxVisible?: number; embedded?: boolean; className?: string;
 }
 
 const DEFAULT_DURATION_MS = 7500;
@@ -31,28 +20,17 @@ const TONE_META: Record<WorkspaceToastTone, { accentBar: string; border: string;
   error: { accentBar: "bg-rose-500", border: "border-rose-500/50", iconBg: "bg-rose-500/15 text-rose-400", actionClass: "border-rose-400/40 bg-rose-500/15 text-rose-300 hover:bg-rose-500/25 hover:text-rose-200", icon: <AlertCircle className="h-4 w-4 shrink-0" /> },
 };
 const POSITION_CLASSES: Record<NonNullable<WorkspaceToastStackProps["position"]>, string> = {
-  "bottom-right": "bottom-[5.25rem] right-4",
-  "top-right": "top-4 right-4",
-  "bottom-left": "bottom-4 left-4",
+  "bottom-right": "bottom-[5.25rem] right-4", "top-right": "top-4 right-4", "bottom-left": "bottom-4 left-4",
 };
 
 function WorkspaceToastCard({ toast, onDismiss }: { toast: WorkspaceToastItem; onDismiss: (id: string) => void }) {
-  const tone: WorkspaceToastTone = toast.tone ?? "info";
-  const meta = TONE_META[tone];
-  const duration = toast.durationMs ?? DEFAULT_DURATION_MS;
+  const tone: WorkspaceToastTone = toast.tone ?? "info", meta = TONE_META[tone], duration = toast.durationMs ?? DEFAULT_DURATION_MS;
   const hasAutoDismiss = Number.isFinite(duration) && duration > 0;
-  const onDismissRef = useRef(onDismiss);
-  onDismissRef.current = onDismiss;
-  const remainingRef = useRef(duration);
-  const startedAtRef = useRef(0);
-  const pausedRef = useRef(false);
-  const timerRef = useRef<number | null>(null);
+  const onDismissRef = useRef(onDismiss); onDismissRef.current = onDismiss;
+  const remainingRef = useRef(duration), startedAtRef = useRef(0), pausedRef = useRef(false), timerRef = useRef<number | null>(null);
   const [hovered, setHovered] = useState(false);
 
-  const clearTimer = useCallback(() => {
-    if (timerRef.current !== null && typeof window !== "undefined") { window.clearTimeout(timerRef.current); timerRef.current = null; }
-  }, []);
-
+  const clearTimer = useCallback(() => { if (timerRef.current !== null && typeof window !== "undefined") { window.clearTimeout(timerRef.current); timerRef.current = null; } }, []);
   const scheduleTimer = useCallback(() => {
     clearTimer();
     if (!hasAutoDismiss || pausedRef.current || typeof window === "undefined") return;
@@ -61,7 +39,6 @@ function WorkspaceToastCard({ toast, onDismiss }: { toast: WorkspaceToastItem; o
   }, [clearTimer, hasAutoDismiss, toast.id]);
 
   useEffect(() => { remainingRef.current = duration; scheduleTimer(); return clearTimer; }, [clearTimer, duration, scheduleTimer, toast.message, toast.title, toast.createdAt]);
-
   const pauseTimer = useCallback(() => {
     setHovered(true);
     if (!hasAutoDismiss || pausedRef.current) return;
@@ -69,33 +46,18 @@ function WorkspaceToastCard({ toast, onDismiss }: { toast: WorkspaceToastItem; o
     if (startedAtRef.current > 0) remainingRef.current = Math.max(500, remainingRef.current - (Date.now() - startedAtRef.current));
     clearTimer();
   }, [clearTimer, hasAutoDismiss]);
-
-  const resumeTimer = useCallback(() => {
-    setHovered(false);
-    if (!hasAutoDismiss || !pausedRef.current) return;
-    pausedRef.current = false;
-    scheduleTimer();
-  }, [hasAutoDismiss, scheduleTimer]);
+  const resumeTimer = useCallback(() => { setHovered(false); if (!hasAutoDismiss || !pausedRef.current) return; pausedRef.current = false; scheduleTimer(); }, [hasAutoDismiss, scheduleTimer]);
 
   return (
-    <div
-      data-testid="workspace-toast"
-      data-tone={tone}
-      data-paused={hovered ? "true" : "false"}
-      role={tone === "error" ? "alert" : "status"}
-      onMouseEnter={pauseTimer}
-      onMouseLeave={resumeTimer}
-      onFocusCapture={pauseTimer}
+    <div data-testid="workspace-toast" data-tone={tone} data-paused={hovered ? "true" : "false"} role={tone === "error" ? "alert" : "status"}
+      onMouseEnter={pauseTimer} onMouseLeave={resumeTimer} onFocusCapture={pauseTimer}
       onBlurCapture={(e: FocusEvent<HTMLDivElement>) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) resumeTimer(); }}
       onClick={toast.onClick ? () => { toast.onClick!(); onDismiss(toast.id); } : undefined}
-      className={`animate-lsm-toast-in pointer-events-auto relative overflow-hidden flex items-start gap-3 rounded-2xl border bg-surface/98 p-3.5 pl-4 text-fg shadow-2xl backdrop-blur-md transition ${meta.border} ${toast.onClick ? "cursor-pointer hover:border-sky-400/60" : ""}`}
-    >
+      className={`animate-lsm-toast-in pointer-events-auto relative overflow-hidden flex items-start gap-3 rounded-2xl border bg-surface/98 p-3.5 pl-4 text-fg shadow-2xl backdrop-blur-md transition ${meta.border} ${toast.onClick ? "cursor-pointer hover:border-sky-400/60" : ""}`}>
       <span aria-hidden="true" className={`absolute inset-y-0 left-0 w-1 ${meta.accentBar}`} />
-      {toast.avatarText ? (
-        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-sky-500 to-blue-600 text-xs font-semibold text-white">{toast.avatarText}</div>
-      ) : (
-        <div className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-xl ${meta.iconBg}`}>{meta.icon}</div>
-      )}
+      {toast.avatarText
+        ? <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-sky-500 to-blue-600 text-xs font-semibold text-white">{toast.avatarText}</div>
+        : <div className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-xl ${meta.iconBg}`}>{meta.icon}</div>}
       <div className="min-w-0 flex-1">
         {toast.title && <div className="truncate text-sm font-semibold leading-snug text-fg">{toast.title}</div>}
         <div className={`text-xs leading-snug break-words ${toast.title ? "mt-0.5 text-fg-secondary" : "font-medium text-fg"}`}>{toast.message}</div>
@@ -117,13 +79,8 @@ function WorkspaceToastCard({ toast, onDismiss }: { toast: WorkspaceToastItem; o
 export function WorkspaceToastStack({ toasts, onDismiss, position = "top-right", maxVisible = 4, embedded = false, className = "" }: WorkspaceToastStackProps) {
   if (toasts.length === 0) return null;
   return (
-    <div
-      data-testid="workspace-toast-stack"
-      role="region"
-      aria-live="polite"
-      aria-label="Уведомления рабочего пространства"
-      className={embedded ? `pointer-events-none flex w-full flex-col gap-2.5 ${className}` : `pointer-events-none fixed z-[110] flex w-[22rem] max-w-[calc(100vw-2rem)] flex-col gap-2.5 ${POSITION_CLASSES[position]} ${className}`}
-    >
+    <div data-testid="workspace-toast-stack" role="region" aria-live="polite" aria-label="Уведомления рабочего пространства"
+      className={embedded ? `pointer-events-none flex w-full flex-col gap-2.5 ${className}` : `pointer-events-none fixed z-[110] flex w-[22rem] max-w-[calc(100vw-2rem)] flex-col gap-2.5 ${POSITION_CLASSES[position]} ${className}`}>
       {toasts.slice(-Math.max(1, maxVisible)).map((toast) => <WorkspaceToastCard key={toast.id} toast={toast} onDismiss={onDismiss} />)}
     </div>
   );

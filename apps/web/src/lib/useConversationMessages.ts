@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { ChatMessageDTO, MediaLibraryItemDTO, PollDTO, ReactionSummaryDTO, ReplyPreviewDTO, ServerToClientEvents } from "@lsm/shared/client";
 import { api } from "../api";
 import { mergeMessagesChronological } from "../components/chat/chatUtils";
 import { chatUploadQueue } from "./chatUploadQueue";
 import type { PhotoUploadQuality } from "./imageUpload";
 import { acquireSharedSocket, retainSharedRoom } from "./sharedSocket";
+import { bindEventMany } from "./socketResilience";
 
 export function normalizeReactions(reactions: ReactionSummaryDTO[] | undefined, myId?: string, myName?: string): ReactionSummaryDTO[] {
   return (reactions ?? []).map((r) => ({
@@ -52,12 +53,6 @@ export function useConversationMessages({
   const myNameRef = useRef(currentUserName); myNameRef.current = currentUserName;
   const cbRef = useRef({ isSearchActive, onNewMessage, onUpdatedMessage, onDeletedIds, onReactionUpdated, onPollUpdated, onThreadUpdated, onMessagePinned, onExtraSocketSetup });
   cbRef.current = { isSearchActive, onNewMessage, onUpdatedMessage, onDeletedIds, onReactionUpdated, onPollUpdated, onThreadUpdated, onMessagePinned, onExtraSocketSetup };
-
-  const allUploads = useSyncExternalStore(chatUploadQueue.subscribe, chatUploadQueue.getSnapshot);
-  const uploadJobs = useMemo(
-    () => allUploads.filter((j) => j.conversationId === conversationId && (threadRootId ? j.threadRootId === threadRootId : !j.threadRootId)),
-    [allUploads, conversationId, threadRootId],
-  );
 
   const loadOlder = useCallback(async () => {
     if (!hasMoreOlder || !olderCursor || loadingOlder) return null;
@@ -137,17 +132,16 @@ export function useConversationMessages({
     const onConnect = () => { if (connectedOnce) refreshLatest(); connectedOnce = true; };
     const onVis = () => { if (!document.hidden) refreshLatest(); };
 
-    socket.on("message:new", onMsgNew); socket.on("message:updated", onMsgUpdated); socket.on("message:deleted", onMsgDeleted);
-    socket.on("message:bulk_deleted", onMsgBulkDeleted); socket.on("message:reaction", onReaction); socket.on("poll:updated", onPoll);
-    socket.on("thread:updated", onThread); socket.on("message:pinned", onPinned); socket.on("connect", onConnect);
+    const unbindSocket = bindEventMany<ServerToClientEvents & { connect: () => void }>(socket, {
+      "message:new": onMsgNew, "message:updated": onMsgUpdated, "message:deleted": onMsgDeleted,
+      "message:bulk_deleted": onMsgBulkDeleted, "message:reaction": onReaction, "poll:updated": onPoll,
+      "thread:updated": onThread, "message:pinned": onPinned, connect: onConnect,
+    });
     document.addEventListener("visibilitychange", onVis);
     const extraCleanup = cbRef.current.onExtraSocketSetup?.(socket, refreshLatest);
 
     return () => {
-      active = false; extraCleanup?.();
-      socket.off("message:new", onMsgNew); socket.off("message:updated", onMsgUpdated); socket.off("message:deleted", onMsgDeleted);
-      socket.off("message:bulk_deleted", onMsgBulkDeleted); socket.off("message:reaction", onReaction); socket.off("poll:updated", onPoll);
-      socket.off("thread:updated", onThread); socket.off("message:pinned", onPinned); socket.off("connect", onConnect);
+      active = false; extraCleanup?.(); unbindSocket();
       document.removeEventListener("visibilitychange", onVis); releaseRoom(); release();
     };
   }, [enabled, conversationId, threadRootId, token, hasMoreNewerRef]);
@@ -175,6 +169,6 @@ export function useConversationMessages({
   return {
     messages, setMessages, rootMessage, setRootMessage, loading, loadedKey, setLoadedKey,
     loadingOlder, hasMoreOlder, setHasMoreOlder, olderCursor, setOlderCursor, error, setError,
-    uploadJobs, loadOlder, sendMedia, enqueueFiles, toggleReaction,
+    loadOlder, sendMedia, enqueueFiles, toggleReaction,
   };
 }

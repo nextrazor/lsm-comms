@@ -71,6 +71,42 @@ export function toUserNotificationItem(
 }
 
 /**
+ * Persists user notifications in PostgreSQL in a single batch and emits `user:notification` per recipient.
+ */
+export async function createAndEmitUserNotificationsBatch(
+  io: AppSocketServer | null | undefined,
+  inputs: Array<{
+    userId: string;
+    type: UserNotificationType;
+    title: string;
+    body: string;
+    payload?: Record<string, unknown>;
+  }>,
+): Promise<UserNotificationItem[]> {
+  const clean = inputs.filter((i) => Boolean(i.userId));
+  if (clean.length === 0) return [];
+  try {
+    const rows = await db
+      .insert(userNotifications)
+      .values(clean.map((input) => ({
+        userId: input.userId,
+        type: input.type,
+        title: input.title.trim().slice(0, 200) || "Уведомление",
+        body: input.body.trim().slice(0, 1000),
+        payload: input.payload ?? {},
+      })))
+      .returning();
+    return rows.map((row) => {
+      const item = toUserNotificationItem(row);
+      io?.to(`user:${item.userId}`).emit("user:notification", item);
+      return item;
+    });
+  } catch {
+    return [];
+  }
+}
+
+/**
  * Persists a user notification in PostgreSQL and emits `user:notification` to the recipient's room.
  * Best-effort: returns null on transient storage errors so primary flows are not interrupted.
  */
@@ -84,24 +120,6 @@ export async function createAndEmitUserNotification(
     payload?: Record<string, unknown>;
   },
 ): Promise<UserNotificationItem | null> {
-  if (!input.userId) return null;
-
-  try {
-    const title = input.title.trim().slice(0, 200) || "Уведомление";
-    const body = input.body.trim().slice(0, 1000);
-    const payload = input.payload ?? {};
-
-    const [row] = await db
-      .insert(userNotifications)
-      .values({ userId: input.userId, type: input.type, title, body, payload })
-      .returning();
-
-    if (!row) return null;
-
-    const item = toUserNotificationItem(row);
-    io?.to(`user:${input.userId}`).emit("user:notification", item);
-    return item;
-  } catch {
-    return null;
-  }
+  const [item] = await createAndEmitUserNotificationsBatch(io, [input]);
+  return item ?? null;
 }

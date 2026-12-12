@@ -79,7 +79,7 @@ export function MobileVirtualBackgroundPicker({
               onPress={() => onChange({ mode: "image", presetId: item.id })}
               style={({ pressed }) => [s.thumbCard, selected && { borderColor: colors.primary }, pressed && { opacity: 0.8 }]}
             >
-              <Image source={{ uri: resolveMobileVirtualBackgroundUrl(serverUrl, item.thumbUrl) }} style={s.thumbImg} resizeMode="cover" />
+              <Image source={{ uri: resolveMobileVirtualBackgroundUrl(serverUrl, item.thumbUrl) }} style={s.thumbImg} resizeMode="cover" resizeMethod="resize" />
               <View style={s.thumbOverlay}><Text style={s.thumbLabel} numberOfLines={1}>{item.label}</Text></View>
               {selected ? <View style={s.checkBadge}><Ionicons name="checkmark" size={12} color="#fff" /></View> : null}
             </Pressable>

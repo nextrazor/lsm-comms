@@ -9,9 +9,9 @@ import {
   type SpeakerPrivilegeTier, type TranscriptUtteranceDTO,
 } from "@lsm/shared/agent";
 import { formatGlossaryForPrompt, getApiBaseUrl, getPlushkinConfig } from "./config-client.js";
-import { connectorFetch, setBoundedMapEntry } from "./lib/http-client.js";
+import { connectorFetch, postConnectorQuiet, setBoundedMapEntry, stripJsonFence } from "./lib/http-client.js";
 import { decodeAudioToPcm48k, LivekitVoicePublisher, resolveLivekitWsUrls } from "./livekit-publisher.js";
-import { runLlmCompletion, type LlmMessage } from "./llm/router.js";
+import { runLlmCompletion, splitSpeechSentences, type LlmMessage } from "./llm/router.js";
 import { normalizeInsights, processCallEndedSummaryIfApplicable, pushInsightsBySessionId } from "./stt/postprocess.js";
 import type { CommsSessionContext } from "./tools/comms.js";
 import { executeAgentTool, getEnabledToolDefinitions, inferToolProvider } from "./tools/registry.js";
@@ -40,7 +40,7 @@ export interface PlushkinSession {
   isProcessingDirect: boolean; directQueue: Array<{ utterance: TranscriptUtteranceDTO; commandText: string }>;
   isProcessingHeartbeat: boolean; heartbeatAbortController: AbortController | null;
   speechTail: Promise<void>; activeSpeechPriority: "direct" | "heartbeat" | null; heartbeatSpeechGen: number; directTurnGen: number;
-  followUpSpeakers: Map<string, number>;
+  followUpSpeakers: Map<string, number>; floorWaiters: Set<() => void>;
   pendingBareWake: Map<string, { utterance: TranscriptUtteranceDTO; timer: ReturnType<typeof setTimeout> }>;
   heartbeatTimer?: ReturnType<typeof setInterval>; speakingDoneTimer?: ReturnType<typeof setTimeout>;
 }
@@ -55,6 +55,37 @@ const speakerKeyOf = (u: Pick<TranscriptUtteranceDTO, "speakerIdentity" | "speak
 const normStr = (s: string) => s.trim().toLowerCase().replace(/ё/g, "е").replace(/\s+/g, " ");
 const isActiveVoice = (s: PlushkinSession) => process.env.PLUSHKIN_LIVEKIT_AUDIO_ENABLED !== "false" && sessions.has(s.sessionId) && s.mode === "active_voice";
 const emptyInsights = (): SessionInsightsState => ({ summary: "", decisions: [], actionItems: [], openQuestions: [], updatedAt: new Date().toISOString() });
+const timeLabel = (iso: string) => (iso.length >= 19 ? iso.slice(11, 19) : "");
+
+function takeWithinBudget(lines: string[], maxItems: number, maxChars: number): string {
+  const out: string[] = [];
+  let rem = maxChars;
+  for (const line of lines.slice(-maxItems).reverse()) {
+    if (out.length && line.length + 1 > rem) break;
+    out.unshift(line); rem -= line.length + 1;
+  }
+  return out.join("\n");
+}
+
+function notifyFloorWaiters(s: PlushkinSession): void {
+  if (!s.floorWaiters.size) return;
+  const cbs = Array.from(s.floorWaiters); s.floorWaiters.clear();
+  for (const cb of cbs) cb();
+}
+
+function waitForFloorEvent(s: PlushkinSession, timeoutMs: number): Promise<void> {
+  if (timeoutMs <= 0) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    let settled = false;
+    const done = () => { if (!settled) { settled = true; clearTimeout(timer); s.floorWaiters.delete(done); resolve(); } };
+    const timer = setTimeout(done, timeoutMs); timer.unref?.(); s.floorWaiters.add(done);
+  });
+}
+
+function pruneFollowUpSpeakers(s: PlushkinSession, now = Date.now()): void {
+  for (const [k, exp] of s.followUpSpeakers) if (exp <= now) s.followUpSpeakers.delete(k);
+  while (s.followUpSpeakers.size > 50) { const k = s.followUpSpeakers.keys().next().value; if (k === undefined) break; s.followUpSpeakers.delete(k); }
+}
 
 function resolveSpeakerTier(u: TranscriptUtteranceDTO, webhookTier?: SpeakerPrivilegeTier): SpeakerPrivilegeTier {
   if (webhookTier) return webhookTier;
@@ -80,7 +111,7 @@ function createPlushkinSession(p: {
     activeSpeakers: new Set(), lastSpeakerSilenceAt: Date.now() - 2_000, lastFloorUpdateAt: Date.now(), speechStartedAt: 0,
     bargeInCounter: 0, forceStopCounter: 0, lastBargeInBy: null, isProcessingDirect: false, directQueue: [],
     isProcessingHeartbeat: false, heartbeatAbortController: null, speechTail: Promise.resolve(), activeSpeechPriority: null,
-    heartbeatSpeechGen: 0, directTurnGen: 0, followUpSpeakers: new Map(), pendingBareWake: new Map(),
+    heartbeatSpeechGen: 0, directTurnGen: 0, followUpSpeakers: new Map(), floorWaiters: new Set(), pendingBareWake: new Map(),
   };
 }
 
@@ -151,16 +182,9 @@ export function compactUtterancesForPrompt(utterances: readonly TranscriptUttera
       if (pn === nn || pn.endsWith(nn)) continue;
       if (prev.text.length + clean.length + 1 <= 360) { prev.text = `${prev.text} ${clean}`; prev.tsMs = tsMs; continue; }
     }
-    merged.push({ speakerKey, speakerName: u.speakerName || "Участник", text: clean.slice(0, 400), tsMs, tl: tsIso.length >= 19 ? tsIso.slice(11, 19) : "" });
+    merged.push({ speakerKey, speakerName: u.speakerName || "Участник", text: clean.slice(0, 400), tsMs, tl: timeLabel(tsIso) });
   }
-  const out: string[] = [];
-  let budget = opts.maxChars;
-  for (const item of merged.slice(-opts.maxItems).reverse()) {
-    const line = `${opts.includeTimestamp && item.tl ? `[${item.tl}] ` : ""}${item.speakerName}: ${item.text}`;
-    if (out.length && line.length + 1 > budget) break;
-    out.unshift(line); budget -= line.length + 1;
-  }
-  return out.join("\n");
+  return takeWithinBudget(merged.map((i) => `${opts.includeTimestamp && i.tl ? `[${i.tl}] ` : ""}${i.speakerName}: ${i.text}`), opts.maxItems, opts.maxChars);
 }
 
 export function buildUnifiedDialogueContext(session: Pick<PlushkinSession, "transcriptBuffer" | "recentAgentTurns">, agentName: string, opts: { maxItems?: number; maxChars?: number } = {}): string {
@@ -168,25 +192,19 @@ export function buildUnifiedDialogueContext(session: Pick<PlushkinSession, "tran
   for (const u of session.transcriptBuffer.slice(-(maxItems + 10))) {
     const clean = u.text.trim().replace(/\s+/g, " ");
     if (!clean) continue;
-    const tsIso = u.startedAt || u.createdAt || "", tsMs = Date.parse(tsIso) || 0, tl = tsIso.length >= 19 ? tsIso.slice(11, 19) : "";
+    const tsIso = u.startedAt || u.createdAt || "", tsMs = Date.parse(tsIso) || 0, tl = timeLabel(tsIso);
     const body = `${u.speakerName}: ${clean.slice(0, 360)}`, prev = entries[entries.length - 1];
     if (prev?.line.endsWith(body) && Math.abs(tsMs - prev.tsMs) <= 4_000) continue;
     entries.push({ tsMs, line: tl ? `[${tl}] ${body}` : body });
   }
   for (const t of session.recentAgentTurns.slice(-8)) {
-    const tsIso = t.updatedAt || t.createdAt, tsMs = Date.parse(tsIso) || 0, tl = tsIso.length >= 19 ? tsIso.slice(11, 19) : "";
+    const tsIso = t.updatedAt || t.createdAt, tsMs = Date.parse(tsIso) || 0, tl = timeLabel(tsIso);
     const tag = t.status === "interrupted" ? "ты начал говорить, но тебя перебили" : t.status === "completed" ? "ты сказал" : "ты хотел сказать, но уступил слово";
     const clipped = t.spokenText.trim().replace(/\s+/g, " ").slice(0, 360);
     if (clipped) entries.push({ tsMs, line: `${tl ? `[${tl}] ` : ""}${agentName} (${tag}): ${clipped}` });
   }
   entries.sort((a, b) => a.tsMs - b.tsMs);
-  const selected: string[] = [];
-  let rem = maxChars;
-  for (const e of entries.slice(-maxItems).reverse()) {
-    if (selected.length && e.line.length + 1 > rem) break;
-    selected.unshift(e.line); rem -= e.line.length + 1;
-  }
-  return selected.join("\n");
+  return takeWithinBudget(entries.map((e) => e.line), maxItems, maxChars);
 }
 
 export function formatInterruptedMemoryBlock(session: Pick<PlushkinSession, "lastInterruptedSpeech" | "lastSpokenSpeech">, nowMs = Date.now()): string {
@@ -196,8 +214,7 @@ export function formatInterruptedMemoryBlock(session: Pick<PlushkinSession, "las
     return `ВАЖНО — твоя последняя недосказанная/перебитая реплика (${why}; если просят «повтори», «договори» или «что ты хотел сказать?», опирайся именно на неё):\n"${int.spokenText.slice(0, 500)}"`;
   }
   const spk = session.lastSpokenSpeech;
-  return spk && nowMs - (Date.parse(spk.updatedAt || spk.createdAt) || 0) <= SPEECH_MEM_TTL_MS
-    ? `Твоя последняя сказанная реплика:\n"${spk.spokenText.slice(0, 500)}"` : "";
+  return spk && nowMs - (Date.parse(spk.updatedAt || spk.createdAt) || 0) <= SPEECH_MEM_TTL_MS ? `Твоя последняя сказанная реплика:\n"${spk.spokenText.slice(0, 500)}"` : "";
 }
 
 function appendUtterance(s: PlushkinSession, u: TranscriptUtteranceDTO, glossary: AiAgentRuntimeConfigDTO["glossary"], webhookTier?: SpeakerPrivilegeTier): TranscriptUtteranceDTO {
@@ -209,7 +226,9 @@ function appendUtterance(s: PlushkinSession, u: TranscriptUtteranceDTO, glossary
     const trim = s.transcriptBuffer.length - MAX_HISTORY;
     s.transcriptBuffer.splice(0, trim); s.lastHeartbeatProcessedIndex = Math.max(0, s.lastHeartbeatProcessedIndex - trim);
   }
-  if (enr.isFinal !== false && enr.speakerIdentity && s.activeSpeakers.delete(enr.speakerIdentity) && !s.activeSpeakers.size) s.lastSpeakerSilenceAt = Date.now();
+  if (enr.isFinal !== false && enr.speakerIdentity && s.activeSpeakers.delete(enr.speakerIdentity) && !s.activeSpeakers.size) {
+    s.lastSpeakerSilenceAt = Date.now(); notifyFloorWaiters(s);
+  }
   return enr;
 }
 
@@ -217,6 +236,7 @@ function abortActiveSpeech(s: PlushkinSession, interruptedBy: string | null) {
   if (s.activeSpeechAttempt) recordAgentSpeechAttempt(s, { ...s.activeSpeechAttempt, status: "interrupted", interruptedBy });
   s.livekitPublisher?.stopSpeaking();
   if (s.speakingDoneTimer) { clearTimeout(s.speakingDoneTimer); s.speakingDoneTimer = undefined; }
+  notifyFloorWaiters(s);
 }
 
 function preemptHeartbeat(s: PlushkinSession): void {
@@ -227,6 +247,7 @@ function preemptHeartbeat(s: PlushkinSession): void {
     if (s.activeSpeechAttempt) recordAgentSpeechAttempt(s, { ...s.activeSpeechAttempt, status: "preempted" });
     s.livekitPublisher?.stopSpeaking();
   }
+  notifyFloorWaiters(s);
 }
 
 function clearSessionTimers(s: PlushkinSession): void {
@@ -235,7 +256,7 @@ function clearSessionTimers(s: PlushkinSession): void {
   try { s.heartbeatAbortController?.abort(); } catch {}
   s.heartbeatAbortController = null;
   for (const p of s.pendingBareWake.values()) clearTimeout(p.timer);
-  s.pendingBareWake.clear(); s.followUpSpeakers.clear();
+  s.pendingBareWake.clear(); s.followUpSpeakers.clear(); notifyFloorWaiters(s);
 }
 
 async function fetchBootstrap(sessionId: string) {
@@ -313,6 +334,8 @@ const postSession = (s: PlushkinSession, sub: string, body: unknown, timeoutMs =
 const postStatus = (s: PlushkinSession, status: AgentSessionStatus, detail?: string) => { s.status = status; return postSession(s, "/status", { status, detail }); };
 const postChat = (s: PlushkinSession, content: string, type: "text" | "ai_summary" = "text") =>
   connectorFetch(`${s.apiBaseUrl}/conversations/${s.conversationId}/messages`, { method: "POST", bearerToken: s.bearerToken, body: { content, type }, timeoutMs: 10_000 }).catch(() => {});
+const postSpeechNonBlocking = (s: PlushkinSession, body: Record<string, unknown>) =>
+  postConnectorQuiet(`${s.apiBaseUrl}/sessions/${s.sessionId}/speech`, { method: "POST", bearerToken: s.bearerToken, body, timeoutMs: 15_000 }, "plushkin:speech");
 
 const TOOL_LABELS: Record<string, [string, string, string]> = {
   jira_search_issues: ["Ищу задачи в Jira...", "Поиск в Jira завершён", "Ошибка поиска в Jira"],
@@ -350,10 +373,50 @@ function getToolProgressMeta(toolName: string, status: "running" | "done" | "err
   return { provider, label: e ? e[idx]! : `${status === "running" ? "Выполняю" : status === "done" ? "Готово:" : "Ошибка:"} ${toolName}` };
 }
 
+interface PrefetchedSpeechChunk { synth: SynthesizedSpeech; pcm16: Int16Array | null }
+
+class SentenceTtsPrefetcher {
+  private readonly ready: Array<Promise<PrefetchedSpeechChunk>> = [];
+  private readonly backlog: string[] = [];
+  private pushedChars = 0;
+  private totalCount = 0;
+  private canceled = false;
+  constructor(private readonly cfg: AiAgentRuntimeConfigDTO, private readonly usageContext: { operation: "tts_reply"; callSessionId: string; conversationId: string }, private readonly shouldStop: () => boolean) {}
+  public hasPushed = () => this.totalCount > 0;
+  public count = () => this.totalCount;
+  public push(rawSentence: string): void {
+    if (this.canceled || this.shouldStop() || this.pushedChars >= 550) return;
+    const clean = sanitizeTextForSpeech(rawSentence, this.cfg.glossary, 550 - this.pushedChars);
+    if (!clean) return;
+    this.pushedChars += clean.length + 1; this.totalCount++; this.backlog.push(clean); this.pump();
+  }
+  public rearm(): void { this.canceled = false; this.backlog.length = this.ready.length = this.pushedChars = this.totalCount = 0; }
+  public cancel(): void { this.canceled = true; this.backlog.length = this.ready.length = 0; }
+  private pump(): void {
+    while (!this.canceled && this.ready.length < 2 && this.backlog.length > 0) {
+      const text = this.backlog.shift()!;
+      this.ready.push((async (): Promise<PrefetchedSpeechChunk> => {
+        const empty: SynthesizedSpeech = { ttsEngine: "client_browser", audioBase64: null, audioMimeType: null, spokenText: text, latencyMs: 0 };
+        if (this.canceled || this.shouldStop()) return { synth: empty, pcm16: null };
+        try {
+          const synth = await synthesizeLocalSpeech(this.cfg, text, { preferredFormat: "wav", usageContext: this.usageContext });
+          const raw = synth.audioBuffer ?? synth.audioBase64;
+          return { synth, pcm16: !this.canceled && !this.shouldStop() && raw && synth.audioMimeType ? await decodeAudioToPcm48k(raw, synth.audioMimeType) : null };
+        } catch { return { synth: empty, pcm16: null }; }
+      })());
+    }
+  }
+  public next(): Promise<PrefetchedSpeechChunk | null> {
+    if (this.canceled) return Promise.resolve(null);
+    this.pump(); const p = this.ready.shift(); this.pump(); return p ?? Promise.resolve(null);
+  }
+}
+
 async function deliverPoliteSpeech(input: {
   session: PlushkinSession; cfg: AiAgentRuntimeConfigDTO; spokenText: string; chatText?: string;
   priority: "direct" | "heartbeat"; replyToSpeaker?: string | null; replyToSpeakerKey?: string | null;
   alsoPostToChat?: boolean; skipFloorWait?: boolean; isAckOnly?: boolean; timingStartMs?: number; llmMs?: number;
+  speechPrefetch?: SentenceTtsPrefetcher;
 }): Promise<void> {
   const { session, cfg, spokenText, chatText, priority, replyToSpeaker, replyToSpeakerKey } = input;
   const startForce = session.forceStopCounter, myDirGen = session.directTurnGen;
@@ -369,18 +432,27 @@ async function deliverPoliteSpeech(input: {
   };
 
   const preferredFormat = session.mode === "active_voice" && process.env.PLUSHKIN_LIVEKIT_AUDIO_ENABLED !== "false" ? "wav" : "mp3";
-  let synthSettled = false, ttsTimer: ReturnType<typeof setTimeout> | null = null;
+  const usageCtx = { operation: "tts_reply" as const, callSessionId: session.meetingId, conversationId: session.conversationId };
+  let prefetcher = input.speechPrefetch?.hasPushed() ? input.speechPrefetch : null;
+  if (!prefetcher && !input.isAckOnly && isActiveVoice(session)) {
+    const sents = splitSpeechSentences(cleanSpeech);
+    if (sents.length >= 2) {
+      prefetcher = new SentenceTtsPrefetcher(cfg, usageCtx, () => !sessions.has(session.sessionId) || hbPreempted() || dirSuperseded() || forceStopped());
+      for (const s of sents) prefetcher.push(s);
+    }
+  }
+
+  let synthSettled = Boolean(prefetcher), ttsTimer: ReturnType<typeof setTimeout> | null = null;
   const emptySynth: SynthesizedSpeech = { ttsEngine: "client_browser", audioBase64: null, audioMimeType: null, spokenText: cleanSpeech, latencyMs: 0 };
-  const rawSynth = cleanSpeech ? synthesizeLocalSpeech(cfg, cleanSpeech, { preferredFormat, usageContext: { operation: "tts_reply", callSessionId: session.meetingId, conversationId: session.conversationId } }) : Promise.resolve({ ...emptySynth, spokenText: "" });
-  const synthPromise = Promise.race([
-    rawSynth,
-    new Promise<SynthesizedSpeech>((res) => { ttsTimer = setTimeout(() => res({ ...emptySynth, latencyMs: TTS_HARD_TIMEOUT_MS }), TTS_HARD_TIMEOUT_MS); ttsTimer.unref?.(); }),
+  const rawSynth = prefetcher ? Promise.resolve(emptySynth) : cleanSpeech ? synthesizeLocalSpeech(cfg, cleanSpeech, { preferredFormat, usageContext: usageCtx }) : Promise.resolve({ ...emptySynth, spokenText: "" });
+  const synthPromise = prefetcher ? rawSynth : Promise.race([
+    rawSynth, new Promise<SynthesizedSpeech>((res) => { ttsTimer = setTimeout(() => res({ ...emptySynth, latencyMs: TTS_HARD_TIMEOUT_MS }), TTS_HARD_TIMEOUT_MS); ttsTimer.unref?.(); }),
   ]).finally(() => { if (ttsTimer) clearTimeout(ttsTimer); synthSettled = true; });
 
   const runSlot = async (): Promise<void> => {
-    if (!sessions.has(session.sessionId)) return;
+    if (!sessions.has(session.sessionId)) { prefetcher?.cancel(); return; }
     const deferFallback = async (status: "interrupted" | "deferred_to_chat" | "preempted", txt: string, label?: string) => {
-      saveAttempt(status, txt);
+      prefetcher?.cancel(); saveAttempt(status, txt);
       if (status !== "preempted" && postToChat && !dirSuperseded()) await postChat(session, chatText || txt, "text");
       if (label) void postStatus(session, "listening", label);
     };
@@ -395,29 +467,38 @@ async function deliverPoliteSpeech(input: {
         if (hbPreempted()) return deferFallback("preempted", cleanSpeech || spokenText);
         if (dirSuperseded() || forceStopped()) { canSpeak = false; break; }
         const now = Date.now(); pruneStaleSpeakers(session, now);
-        if (!session.activeSpeakers.size && now - session.lastSpeakerSilenceAt >= silTarget) break;
-        if (now - floorStart >= maxWait) { canSpeak = priority === "direct"; break; }
+        const maxRem = maxWait - (now - floorStart);
+        if (maxRem <= 0) { canSpeak = priority === "direct"; break; }
+        const silRem = session.activeSpeakers.size ? Math.max(1, session.lastFloorUpdateAt + STALE_FLOOR_TTL_MS - now) : silTarget - (now - session.lastSpeakerSilenceAt);
+        if (!session.activeSpeakers.size && silRem <= 0) break;
         if (session.status !== "waiting_for_silence") void postStatus(session, "waiting_for_silence", "Жду паузу в речи коллег...");
-        await sleep(priority === "direct" ? 100 : 200);
+        await waitForFloorEvent(session, Math.min(silRem, maxRem));
       }
     }
     const floorMs = Date.now() - floorStart;
-    if (!sessions.has(session.sessionId)) return;
+    if (!sessions.has(session.sessionId)) { prefetcher?.cancel(); return; }
     if (hbPreempted()) return deferFallback("preempted", cleanSpeech || spokenText);
     if (!canSpeak) return deferFallback(forceStopped() ? "interrupted" : "deferred_to_chat", cleanSpeech || spokenText, "Ответ отправлен в чат, чтобы не перебивать");
     if (!synthSettled && session.status === "waiting_for_silence") void postStatus(session, "thinking", "Готовлю голосовой ответ...");
 
-    const synth = await synthPromise, finalText = synth.spokenText || cleanSpeech;
-    if (!sessions.has(session.sessionId)) return;
-    if (hbPreempted()) return deferFallback("preempted", finalText || spokenText);
-    if (!finalText) { void postStatus(session, "listening", "Слушаю участников"); return; }
-
-    let pcm16: Int16Array | null = null, pub: LivekitVoicePublisher | null = null;
-    if (synth.audioBase64 && synth.audioMimeType && isActiveVoice(session)) {
-      [pcm16, pub] = await Promise.all([decodeAudioToPcm48k(synth.audioBase64, synth.audioMimeType), ensureLivekitPublisher(session)]);
+    let synth: SynthesizedSpeech, pcm16: Int16Array | null = null, pub: LivekitVoicePublisher | null = null, firstChunk: PrefetchedSpeechChunk | null = null;
+    if (prefetcher) {
+      [firstChunk, pub] = await Promise.all([prefetcher.next(), isActiveVoice(session) ? ensureLivekitPublisher(session) : Promise.resolve(null)]);
+      if (!firstChunk?.pcm16 || !pub?.isConnected()) {
+        prefetcher.cancel();
+        synth = firstChunk && prefetcher.count() === 1 ? firstChunk.synth : cleanSpeech && firstChunk?.synth.ttsEngine !== "client_browser" ? await synthesizeLocalSpeech(cfg, cleanSpeech, { preferredFormat: "mp3", usageContext: usageCtx }) : (firstChunk?.synth ?? emptySynth);
+        prefetcher = null;
+      } else { synth = firstChunk.synth; pcm16 = firstChunk.pcm16; }
+    } else {
+      synth = await synthPromise;
+      const rawAudio = synth.audioBuffer ?? synth.audioBase64;
+      if (rawAudio && synth.audioMimeType && isActiveVoice(session)) [pcm16, pub] = await Promise.all([decodeAudioToPcm48k(rawAudio, synth.audioMimeType), ensureLivekitPublisher(session)]);
     }
-    if (!sessions.has(session.sessionId)) return;
-    if (hbPreempted()) return deferFallback("preempted", finalText);
+
+    const finalText = prefetcher ? cleanSpeech : (synth.spokenText || cleanSpeech);
+    if (!sessions.has(session.sessionId)) { prefetcher?.cancel(); return; }
+    if (hbPreempted()) return deferFallback("preempted", finalText || spokenText);
+    if (!finalText) { prefetcher?.cancel(); void postStatus(session, "listening", "Слушаю участников"); return; }
 
     pruneStaleSpeakers(session);
     if (!input.skipFloorWait) {
@@ -425,49 +506,58 @@ async function deliverPoliteSpeech(input: {
       if (session.activeSpeakers.size > 0) {
         if (priority === "heartbeat") return deferFallback("deferred_to_chat", finalText, "Ответ отправлен в чат, чтобы не перебивать");
         const deadline = Date.now() + 600;
-        while (sessions.has(session.sessionId) && Date.now() < deadline) {
+        while (sessions.has(session.sessionId) && session.activeSpeakers.size > 0) {
           if (forceStopped() || dirSuperseded()) return deferFallback("interrupted", finalText, "Уступил слово участнику");
-          pruneStaleSpeakers(session);
-          if (!session.activeSpeakers.size) break;
-          await sleep(80);
+          const now = Date.now(); pruneStaleSpeakers(session, now);
+          if (!session.activeSpeakers.size || now >= deadline) break;
+          await waitForFloorEvent(session, Math.min(deadline - now, Math.max(1, session.lastFloorUpdateAt + STALE_FLOOR_TTL_MS - now)));
         }
       }
     }
-    if (!sessions.has(session.sessionId) || hbPreempted() || forceStopped() || dirSuperseded()) return;
+    if (!sessions.has(session.sessionId) || hbPreempted() || forceStopped() || dirSuperseded()) { prefetcher?.cancel(); return; }
 
-    const useLk = Boolean(pcm16 && pub?.isConnected());
-    const fbAudio = synth.audioBase64 && synth.audioBase64.length <= 3_800_000 ? synth.audioBase64 : null;
-    const fbMime = fbAudio ? synth.audioMimeType : null, startBargeIn = session.bargeInCounter;
+    const useLk = Boolean(pcm16 && pub?.isConnected()), startBargeIn = session.bargeInCounter;
+    const toSafeB64 = () => { const b = synth.audioBase64 ?? synth.audioBuffer?.toString("base64") ?? null; return b && b.length <= 3_800_000 ? b : null; };
+    const fbAudio = useLk ? null : toSafeB64(), fbMime = fbAudio ? synth.audioMimeType : null;
     session.activeSpeechPriority = priority; session.speechStartedAt = Date.now();
     saveAttempt("speaking", finalText); void postStatus(session, "speaking", "Озвучиваю ответ");
 
     let deliveredViaLivekit = useLk, speakRes: { completed: boolean; durationMs: number } | null = null, abortedPlayback = false;
+    const markDone = () => { if (sessions.has(session.sessionId) && session.status === "speaking") void postStatus(session, "listening", "Слушаю участников"); };
     try {
       const baseSpeech = { text: finalText, chatText: chatText || spokenText, priority, ttsEngine: synth.ttsEngine, replyToSpeaker: replyToSpeaker ?? null };
-      await postSession(session, "/speech", { ...baseSpeech, alsoPostToChat: postToChat, deliveredViaLivekit: useLk, audioBase64: useLk ? null : fbAudio, audioMimeType: useLk ? null : fbMime }, 15_000);
+      const speechBody = { ...baseSpeech, alsoPostToChat: postToChat, deliveredViaLivekit: useLk, audioBase64: fbAudio, audioMimeType: fbMime };
+      if (useLk) void postSpeechNonBlocking(session, speechBody); else await postSpeechNonBlocking(session, speechBody);
       if (useLk && pcm16 && pub) {
         const shouldAbort = () => session.bargeInCounter !== startBargeIn || forceStopped() || !isActiveVoice(session) || hbPreempted();
-        speakRes = await pub.speakPcm(pcm16, shouldAbort); abortedPlayback = shouldAbort();
+        speakRes = prefetcher && firstChunk
+          ? await pub.speakStream((async function* () { yield pcm16!; while (!shouldAbort()) { const n = await prefetcher!.next(); if (!n) break; if (n.pcm16) yield n.pcm16; } })(), shouldAbort)
+          : await pub.speakPcm(pcm16, shouldAbort);
+        abortedPlayback = shouldAbort();
         if (!speakRes.completed && !abortedPlayback) {
           deliveredViaLivekit = false;
           if (!pub.isConnected()) dropPublisher(session, pub);
-          await postSession(session, "/speech", { ...baseSpeech, alsoPostToChat: false, deliveredViaLivekit: false, audioBase64: fbAudio, audioMimeType: fbMime }, 15_000);
+          const safeFb = toSafeB64();
+          void postSpeechNonBlocking(session, { ...baseSpeech, alsoPostToChat: false, deliveredViaLivekit: false, audioBase64: safeFb, audioMimeType: safeFb ? synth.audioMimeType : null });
         }
         saveAttempt(abortedPlayback ? (hbPreempted() ? "preempted" : "interrupted") : "completed", finalText);
         if (session.speakingDoneTimer) { clearTimeout(session.speakingDoneTimer); session.speakingDoneTimer = undefined; }
-        if (sessions.has(session.sessionId) && session.status === "speaking") void postStatus(session, "listening", "Слушаю участников");
+        markDone();
       } else {
         if (session.speakingDoneTimer) clearTimeout(session.speakingDoneTimer);
         session.speakingDoneTimer = setTimeout(() => {
           const barged = session.bargeInCounter !== startBargeIn || forceStopped();
           if (session.activeSpeechAttempt?.id === attemptId) saveAttempt(barged ? "interrupted" : "completed", finalText);
-          if (sessions.has(session.sessionId) && session.status === "speaking") void postStatus(session, "listening", "Слушаю участников");
+          markDone();
         }, Math.min(8000, Math.max(1200, finalText.length * 45)));
         session.speakingDoneTimer.unref?.();
       }
-    } finally { if (session.activeSpeechPriority === priority) session.activeSpeechPriority = null; }
+    } finally {
+      prefetcher?.cancel();
+      if (session.activeSpeechPriority === priority) { session.activeSpeechPriority = null; notifyFloorWaiters(session); }
+    }
     if (replyToSpeakerKey && spokenText.trim().endsWith("?") && !abortedPlayback && (!speakRes || speakRes.completed)) {
-      session.followUpSpeakers.set(replyToSpeakerKey, Date.now() + FOLLOW_UP_TTL_MS);
+      pruneFollowUpSpeakers(session); session.followUpSpeakers.set(replyToSpeakerKey, Date.now() + FOLLOW_UP_TTL_MS);
     }
     if (input.timingStartMs) {
       console.info(`[plushkin:timing] session=${session.sessionId.slice(0, 8)} llm=${input.llmMs ?? 0}ms floor=${floorMs}ms tts=${synth.latencyMs}ms engine=${synth.ttsEngine} delivery=${deliveredViaLivekit ? "livekit" : "socket"} total=${Date.now() - input.timingStartMs}ms`);
@@ -485,48 +575,63 @@ export async function runAgentTurnWithTools(input: {
   bearerToken: string; conversationId: string; sessionId: string; isHeartbeat?: boolean; isChatMention?: boolean;
   hasMeetingSession?: boolean; canSearchTranscript?: boolean; skipToolProgress?: boolean; maxTokens?: number;
   abortSignal?: AbortSignal; completeFn?: typeof runLlmCompletion; executeToolFn?: typeof executeAgentTool;
+  onSentenceDelta?: (sentence: string) => void; onToolCallsDetected?: () => void;
 }): Promise<{ spokenText: string; chatText: string; postedToChat: boolean; meetingEnded: boolean }> {
   const { session, cfg, speakerTier, isHeartbeat } = input, complete = input.completeFn ?? runLlmCompletion, runTool = input.executeToolFn ?? executeAgentTool;
   const tools = getEnabledToolDefinitions(cfg, { speakerTier, isHeartbeat, isChatMention: input.isChatMention, hasMeetingSession: input.hasMeetingSession, canSearchTranscript: input.canSearchTranscript });
-  const messages: LlmMessage[] = [{ role: "system", content: input.systemPrompt }, { role: "user", content: input.userPrompt }];
-  const links: string[] = [];
+  const messages: LlmMessage[] = [{ role: "system", content: input.systemPrompt }, { role: "user", content: input.userPrompt }], links: string[] = [];
   let postedToChat = false, meetingEnded = false, webIngested = false;
   const usageContext = { operation: input.isChatMention ? "chat_mention" as const : isHeartbeat ? "heartbeat" as const : "voice_command" as const, callSessionId: session?.meetingId ?? null, conversationId: input.conversationId };
-  const emitProg = async (toolName: string, status: "running" | "done" | "error") => {
+  const emitProg = (toolName: string, status: "running" | "done" | "error") => {
     if (!input.skipToolProgress && input.sessionId && !input.sessionId.startsWith("chat-mention:")) {
-      await connectorFetch(`${input.apiBaseUrl}/sessions/${encodeURIComponent(input.sessionId)}/tool-progress`, { method: "POST", bearerToken: input.bearerToken, timeoutMs: 5_000, body: { toolName, ...getToolProgressMeta(toolName, status), status } }).catch(() => {});
+      void postConnectorQuiet(`${input.apiBaseUrl}/sessions/${encodeURIComponent(input.sessionId)}/tool-progress`, { method: "POST", bearerToken: input.bearerToken, timeoutMs: 5_000, body: { toolName, ...getToolProgressMeta(toolName, status), status } }, `plushkin:progress:${toolName}`);
     }
   };
-  for (let step = 0; step < (input.isChatMention ? 4 : 3); step++) {
-    const comp = await complete({ config: cfg, messages, tools: webIngested ? [] : tools, maxTokens: input.maxTokens ?? 350, timeoutMs: input.isChatMention ? 22_000 : 16_000, abortSignal: input.abortSignal, preferFastModel: true, speakerTier, usageContext });
-    if (!comp.toolCalls.length) {
-      const ans = comp.content || "Готово, сделал.";
+  const toolCtx: CommsSessionContext = {
+    apiBaseUrl: input.apiBaseUrl, bearerToken: input.bearerToken, conversationId: input.conversationId, sessionId: input.sessionId,
+    requesterUserId: input.requesterCtx?.requesterUserId ?? null, requesterIdentity: input.requesterCtx?.requesterIdentity ?? null,
+    requesterName: input.requesterCtx?.requesterName ?? null, requesterTier: speakerTier,
+    transcriptBuffer: input.requesterCtx?.transcriptBuffer ?? session?.transcriptBuffer,
+    calendarSessionId: input.requesterCtx?.calendarSessionId, calendarBearerToken: input.requesterCtx?.calendarBearerToken,
+  };
+  const maxSteps = input.isChatMention ? 4 : 3;
+  for (let step = 0; step <= maxSteps; step++) {
+    const isLast = step === maxSteps;
+    const comp = await complete({
+      config: cfg, messages, ...(isLast ? (webIngested ? { tools: [] } : {}) : { tools: webIngested ? [] : tools }),
+      maxTokens: input.maxTokens ?? 350, timeoutMs: !isLast && input.isChatMention ? 22_000 : 16_000,
+      abortSignal: input.abortSignal, preferFastModel: true, speakerTier, usageContext,
+      onSentenceDelta: input.onSentenceDelta, onToolCallsDetected: input.onToolCallsDetected,
+    });
+    if (isLast || !comp.toolCalls.length) {
+      const ans = comp.content || (isLast ? "Выполнил." : "Готово, сделал.");
       return { spokenText: ans, chatText: links.length && !ans.includes("http") ? `${ans}\n\n${links.join("\n")}` : ans, postedToChat, meetingEnded };
     }
+    input.onToolCallsDetected?.();
     messages.push({ role: "assistant", content: comp.content, toolCalls: comp.toolCalls });
-    for (const tc of comp.toolCalls) {
+    const hasWeb = webIngested || comp.toolCalls.some((tc) => WEB_INGESTION_TOOLS.has(tc.name));
+    const execOne = async (tc: (typeof comp.toolCalls)[number]) => {
       if (session) session.toolCallsCount++;
-      await emitProg(tc.name, "running");
-      const res = webIngested
-        ? { ok: false, summary: BLOCKED_AFTER_WEB_ERROR, error: BLOCKED_AFTER_WEB_ERROR }
-        : await runTool(tc.name, tc.arguments, cfg, {
-            apiBaseUrl: input.apiBaseUrl, bearerToken: input.bearerToken, conversationId: input.conversationId, sessionId: input.sessionId,
-            requesterUserId: input.requesterCtx?.requesterUserId ?? null, requesterIdentity: input.requesterCtx?.requesterIdentity ?? null,
-            requesterName: input.requesterCtx?.requesterName ?? null, requesterTier: speakerTier,
-            transcriptBuffer: input.requesterCtx?.transcriptBuffer ?? session?.transcriptBuffer,
-            calendarSessionId: input.requesterCtx?.calendarSessionId, calendarBearerToken: input.requesterCtx?.calendarBearerToken,
-          });
-      if (!webIngested && WEB_INGESTION_TOOLS.has(tc.name)) webIngested = true;
-      await emitProg(tc.name, res.ok ? "done" : "error");
+      emitProg(tc.name, "running");
+      const res = webIngested ? { ok: false, summary: BLOCKED_AFTER_WEB_ERROR, error: BLOCKED_AFTER_WEB_ERROR } : await runTool(tc.name, tc.arguments, cfg, toolCtx);
+      emitProg(tc.name, res.ok ? "done" : "error");
+      return { tc, res };
+    };
+    const outcomes = hasWeb || comp.toolCalls.length === 1
+      ? await comp.toolCalls.reduce<Promise<Array<{ tc: (typeof comp.toolCalls)[number]; res: Awaited<ReturnType<typeof runTool>> }>>>(async (prev, tc) => {
+          const arr = await prev, item = await execOne(tc);
+          if (!webIngested && WEB_INGESTION_TOOLS.has(tc.name)) webIngested = true;
+          return [...arr, item];
+        }, Promise.resolve([]))
+      : await Promise.all(comp.toolCalls.map(execOne));
+    for (const { tc, res } of outcomes) {
       if (tc.name === "comms_send_chat_message" && res.ok) postedToChat = true;
       if (tc.name === "room_end_meeting" && res.ok) meetingEnded = true;
       if (res.url) links.push(`- ${res.summary}: ${res.url}`);
       messages.push({ role: "tool", toolCallId: tc.id, content: JSON.stringify(res) });
     }
   }
-  const final = await complete({ config: cfg, messages, maxTokens: input.maxTokens ?? 350, timeoutMs: 16_000, abortSignal: input.abortSignal, preferFastModel: true, speakerTier, usageContext });
-  const ans = final.content || "Выполнил.";
-  return { spokenText: ans, chatText: links.length && !ans.includes("http") ? `${ans}\n\n${links.join("\n")}` : ans, postedToChat, meetingEnded };
+  return { spokenText: "Выполнил.", chatText: "Выполнил.", postedToChat, meetingEnded };
 }
 
 function buildContextPrompts(cfg: AiAgentRuntimeConfigDTO, tier: SpeakerPrivilegeTier) {
@@ -580,20 +685,25 @@ async function handleDirectWakeCommand(session: PlushkinSession, utterance: Tran
       `К тебе напрямую обратился(ась) ${utterance.speakerName}: "${commandText}"`,
     ].filter(Boolean).join("\n\n");
 
-    const llmStart = Date.now();
+    const llmStart = Date.now(), myDirGen = session.directTurnGen;
+    const ttsPrefetch = isActiveVoice(session) && cfg.ttsEngine !== "client_browser"
+      ? new SentenceTtsPrefetcher(cfg, { operation: "tts_reply", callSessionId: session.meetingId, conversationId: session.conversationId }, () => !sessions.has(session.sessionId) || session.directTurnGen !== myDirGen)
+      : undefined;
     const res = await runAgentTurnWithTools({
       session, cfg, systemPrompt, userPrompt, speakerTier, apiBaseUrl: session.apiBaseUrl, bearerToken: session.bearerToken,
       conversationId: session.conversationId, sessionId: session.sessionId, maxTokens: 350,
       requesterCtx: { requesterUserId: utterance.speakerId, requesterIdentity: utterance.speakerIdentity, requesterName: utterance.speakerName, requesterTier: speakerTier, transcriptBuffer: session.transcriptBuffer },
+      onSentenceDelta: ttsPrefetch ? (s) => ttsPrefetch.push(s) : undefined, onToolCallsDetected: ttsPrefetch ? () => ttsPrefetch.rearm() : undefined,
     });
     await deliverPoliteSpeech({
       session, cfg, spokenText: res.spokenText, chatText: res.chatText, priority: "direct", replyToSpeaker: utterance.speakerName,
-      replyToSpeakerKey: speakerKeyOf(utterance), alsoPostToChat: !res.postedToChat, skipFloorWait: res.meetingEnded, timingStartMs: turnStartMs, llmMs: Date.now() - llmStart,
+      replyToSpeakerKey: speakerKeyOf(utterance), alsoPostToChat: !res.postedToChat, skipFloorWait: res.meetingEnded,
+      timingStartMs: turnStartMs, llmMs: Date.now() - llmStart, speechPrefetch: ttsPrefetch,
     });
   } catch (err) {
     console.error("[plushkin:direct] Error:", err); void postStatus(session, "listening", "Слушаю участников");
   } finally {
-    session.isProcessingDirect = false;
+    session.isProcessingDirect = false; notifyFloorWaiters(session);
     const next = session.directQueue.shift();
     if (next && sessions.has(session.sessionId)) void handleDirectWakeCommand(session, next.utterance, next.commandText, resolveSpeakerTier(next.utterance));
   }
@@ -603,8 +713,8 @@ async function runHeartbeatTick(session: PlushkinSession, options?: { manual?: b
   if (!sessions.has(session.sessionId) || session.mode !== "active_voice") return;
   const isBusy = () => session.isProcessingHeartbeat || session.isProcessingDirect || session.activeSpeechPriority !== null || session.pendingBareWake.size > 0;
   if (options?.manual) {
-    const deadline = Date.now() + 6_000;
-    while (sessions.has(session.sessionId) && session.mode === "active_voice" && isBusy() && Date.now() < deadline) await sleep(100);
+    const deadline = Date.now() + 20_000;
+    while (sessions.has(session.sessionId) && session.mode === "active_voice" && isBusy() && Date.now() < deadline) await waitForFloorEvent(session, Math.min(250, deadline - Date.now()));
   }
   if (!sessions.has(session.sessionId) || session.mode !== "active_voice" || isBusy()) return;
   const snapLen = session.transcriptBuffer.length, newUtts = session.transcriptBuffer.slice(session.lastHeartbeatProcessedIndex, snapLen);
@@ -646,7 +756,7 @@ async function runHeartbeatTick(session: PlushkinSession, options?: { manual?: b
     session.heartbeatTick++; session.lastHeartbeatProcessedIndex = Math.min(snapLen, session.transcriptBuffer.length);
 
     let parsed: { updatedSummary?: string; decisions?: unknown; actionItems?: unknown; openQuestions?: unknown; decision?: "silent" | "speak" | "act" | "speak_and_act"; confidence?: number; reason?: string; replyText?: string; suggestedAction?: string; actionQuery?: string } = {};
-    try { parsed = JSON.parse(res.content.replace(/^```json\s*|\s*```$/gi, "").trim()); }
+    try { parsed = JSON.parse(stripJsonFence(res.content)); }
     catch { parsed = { updatedSummary: session.rollingSummary || newLines.slice(0, 400), decision: "silent", confidence: 0.2, reason: "Обновлено краткое саммари" }; }
 
     if (parsed.updatedSummary?.trim() && (parsed.updatedSummary.trim().length >= 12 || !session.rollingSummary)) session.rollingSummary = parsed.updatedSummary.trim().slice(0, 3000);
@@ -726,8 +836,7 @@ export async function handleTranscriptUtterance(payload: AgentTranscriptUtteranc
   if (!session) return;
   const cfg = await getPlushkinConfig();
   for (const ctxU of payload.contextUtterances ?? []) appendUtterance(session, ctxU, cfg.glossary);
-  const enriched = appendUtterance(session, payload.utterance, cfg.glossary, payload.speakerTier);
-  const tier = resolveSpeakerTier(enriched, payload.speakerTier);
+  const enriched = appendUtterance(session, payload.utterance, cfg.glossary, payload.speakerTier), tier = resolveSpeakerTier(enriched, payload.speakerTier);
   if (session.mode !== "active_voice") return;
 
   const sk = speakerKeyOf(enriched), localWake = detectWakeWord(enriched.text, cfg.wakeWords), manualForced = enriched.source === "manual" && enriched.wakeWordDetected;
@@ -742,7 +851,7 @@ export async function handleTranscriptUtterance(payload: AgentTranscriptUtteranc
     const timer = setTimeout(() => {
       session.pendingBareWake.delete(sk);
       if (!sessions.has(session.sessionId)) return;
-      session.followUpSpeakers.set(sk, Date.now() + FOLLOW_UP_TTL_MS);
+      pruneFollowUpSpeakers(session); session.followUpSpeakers.set(sk, Date.now() + FOLLOW_UP_TTL_MS);
       void deliverPoliteSpeech({ session, cfg, spokenText: "Да, слушаю!", alsoPostToChat: false, priority: "direct", isAckOnly: true, replyToSpeaker: enriched.speakerName, replyToSpeakerKey: sk });
     }, BARE_WAKE_HOLD_MS);
     timer.unref?.(); session.pendingBareWake.set(sk, { utterance: enriched, timer });
@@ -754,29 +863,41 @@ export async function handleTranscriptUtterance(payload: AgentTranscriptUtteranc
     if (cmd.trim().length >= 2) void handleDirectWakeCommand(session, enriched, cmd, tier);
     return;
   }
+  pruneFollowUpSpeakers(session);
   const followUntil = session.followUpSpeakers.get(sk);
   session.followUpSpeakers.delete(sk);
   if (followUntil && Date.now() <= followUntil && enriched.text.trim().length >= 2) void handleDirectWakeCommand(session, enriched, enriched.text.trim(), tier);
 }
 
-export async function handleFloorUpdated(payload: AgentFloorUpdateWebhook): Promise<void> {
-  const session = sessions.get(payload.sessionId) ?? (await rehydrateSession(payload.sessionId));
-  if (!session) return;
-  const now = Date.now(), prevSize = session.activeSpeakers.size;
-  session.activeSpeakers = new Set(payload.speakingIdentities); session.lastFloorUpdateAt = now;
-  if (!session.activeSpeakers.size && prevSize > 0) session.lastSpeakerSilenceAt = now;
-  if (!payload.bargeIn) return;
+function applyFloorBargeIn(session: PlushkinSession, payload: AgentFloorUpdateWebhook, now: number): boolean {
+  if (!payload.bargeIn) return false;
   const isForced = payload.force === true;
   if (!isForced) {
-    if (session.status !== "speaking") return;
+    if (session.status !== "speaking") return false;
     const grace = session.activeSpeechPriority === "heartbeat" ? HEARTBEAT_BARGE_MS : DIRECT_BARGE_MS;
-    if (session.speechStartedAt > 0 && now - session.speechStartedAt < grace) return;
+    if (session.speechStartedAt > 0 && now - session.speechStartedAt < grace) return false;
   } else session.forceStopCounter++;
   session.bargeInCounter++; session.lastBargeInBy = payload.bargeInBy ?? null;
   abortActiveSpeech(session, session.lastBargeInBy);
   if (session.status === "speaking" || (isForced && session.status === "waiting_for_silence")) {
     void postStatus(session, "listening", payload.bargeInBy ? `Уступил слово (${payload.bargeInBy})` : "Уступил слово");
   }
+  return true;
+}
+
+export function fastPathFloorBargeIn(payload: AgentFloorUpdateWebhook): boolean {
+  const session = payload.bargeIn ? sessions.get(payload.sessionId) : undefined;
+  return session ? applyFloorBargeIn(session, payload, Date.now()) : false;
+}
+
+export async function handleFloorUpdated(payload: AgentFloorUpdateWebhook & { bargeInHandled?: boolean }): Promise<void> {
+  const session = sessions.get(payload.sessionId) ?? (await rehydrateSession(payload.sessionId));
+  if (!session) return;
+  const now = Date.now(), prevSize = session.activeSpeakers.size;
+  session.activeSpeakers = new Set(payload.speakingIdentities); session.lastFloorUpdateAt = now;
+  if (!session.activeSpeakers.size && prevSize > 0) session.lastSpeakerSilenceAt = now;
+  notifyFloorWaiters(session);
+  if (payload.bargeIn && !payload.bargeInHandled) applyFloorBargeIn(session, payload, now);
 }
 
 export async function handleModeChanged(payload: AgentModeChangedWebhook): Promise<void> {
@@ -818,6 +939,9 @@ export async function handleCallEnded(payload: AgentCallEndedWebhook): Promise<v
   if (posted && payload.recordingCount === 0) setBoundedMapEntry(summaryPostedForCall, payload.meetingId, Date.now());
 }
 
+const mkCatchUp = (summary: string, keyPoints: string[], decisions: string[], actionItems: MeetingActionItemDTO[]): MeetingCatchUpResponseDTO =>
+  ({ summary, keyPoints, decisions, actionItems, generatedAt: new Date().toISOString() });
+
 export async function generateSessionCatchUp(sessionId: string, opts?: { requesterName?: string; sinceMinutes?: number }): Promise<MeetingCatchUpResponseDTO | null> {
   const session = sessions.get(sessionId);
   if (!session) return null;
@@ -827,7 +951,7 @@ export async function generateSessionCatchUp(sessionId: string, opts?: { request
   const recentLines = src.slice(-60).map((u) => `[${u.startedAt.slice(11, 19)}] ${u.speakerName}: ${u.text}`).join("\n");
   const fbKeyPoints = src.slice(-5).map((u) => `${u.speakerName}: ${u.text.trim().slice(0, 180)}`), baseIns = session.insights;
   if (!recentLines && !baseIns.summary && !session.rollingSummary) {
-    return { summary: "Пока нет распознанных реплик или инсайтов для сводки.", keyPoints: [], decisions: [...baseIns.decisions], actionItems: [...baseIns.actionItems], generatedAt: new Date().toISOString() };
+    return mkCatchUp("Пока нет распознанных реплик или инсайтов для сводки.", [], [...baseIns.decisions], [...baseIns.actionItems]);
   }
   const prompt = [
     `Ты — ${cfg.agentName}. Подготовь приватный catch-up («Что я пропустил?») для участника${opts?.requesterName ? ` ${opts.requesterName}` : ""}. Не пиши в общий чат и вслух.`,
@@ -841,14 +965,14 @@ export async function generateSessionCatchUp(sessionId: string, opts?: { request
   ].filter(Boolean).join("\n\n");
   try {
     const comp = await runLlmCompletion({ config: cfg, messages: [{ role: "system", content: prompt }, { role: "user", content: userContent }], jsonMode: true, maxTokens: 700, timeoutMs: 14_000, preferFastModel: true, usageContext: { operation: "catch_up", callSessionId: session.meetingId, conversationId: session.conversationId } });
-    const raw = JSON.parse(comp.content.replace(/^```json\s*|\s*```$/gi, "").trim()) as Record<string, unknown>, norm = normalizeInsights(raw);
+    const raw = JSON.parse(stripJsonFence(comp.content)) as Record<string, unknown>, norm = normalizeInsights(raw);
     const keyPoints = Array.isArray(raw.keyPoints) ? raw.keyPoints.map((x) => String(x ?? "").trim()).filter(Boolean).slice(0, 10) : fbKeyPoints;
     const decisions = Array.from(new Set([...baseIns.decisions, ...(norm?.decisions ?? [])])).slice(0, 50);
     const items = [...baseIns.actionItems], seen = new Set(items.map((i) => normStr(i.text)));
     for (const a of norm?.actionItems ?? []) if (!seen.has(normStr(a.text))) { seen.add(normStr(a.text)); items.push({ id: `cu-${randomBytes(4).toString("hex")}`, text: a.text, assigneeName: a.assigneeName ?? null, dueDate: a.dueDate ?? null, status: "open", jiraKey: null, jiraUrl: null }); }
-    return { summary: norm?.summary || baseIns.summary || session.rollingSummary || "Обсуждение идёт в штатном режиме.", keyPoints, decisions, actionItems: items.slice(0, 50), generatedAt: new Date().toISOString() };
+    return mkCatchUp(norm?.summary || baseIns.summary || session.rollingSummary || "Обсуждение идёт в штатном режиме.", keyPoints, decisions, items.slice(0, 50));
   } catch {
-    return { summary: baseIns.summary || session.rollingSummary || (fbKeyPoints.length ? fbKeyPoints.join("\n") : "Пока нет распознанных реплик или инсайтов для сводки."), keyPoints: fbKeyPoints, decisions: [...baseIns.decisions], actionItems: [...baseIns.actionItems], generatedAt: new Date().toISOString() };
+    return mkCatchUp(baseIns.summary || session.rollingSummary || (fbKeyPoints.length ? fbKeyPoints.join("\n") : "Пока нет распознанных реплик или инсайтов для сводки."), fbKeyPoints, [...baseIns.decisions], [...baseIns.actionItems]);
   }
 }
 

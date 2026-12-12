@@ -7,15 +7,9 @@ export function useDismissible(open: boolean, onClose: () => void, refs: Array<R
   onCloseRef.current = onClose;
   useEffect(() => {
     if (!open) return;
-    const onPointer = (e: MouseEvent | TouchEvent) => {
-      const target = e.target as Node | null;
-      if (target && refs.some((r) => r.current?.contains(target))) return;
-      onCloseRef.current();
-    };
+    const onPointer = (e: MouseEvent | TouchEvent) => { if (!(e.target instanceof Node && refs.some((r) => r.current?.contains(e.target as Node)))) onCloseRef.current(); };
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onCloseRef.current(); };
-    document.addEventListener("mousedown", onPointer);
-    document.addEventListener("touchstart", onPointer);
-    window.addEventListener("keydown", onKey);
+    document.addEventListener("mousedown", onPointer); document.addEventListener("touchstart", onPointer); window.addEventListener("keydown", onKey);
     return () => { document.removeEventListener("mousedown", onPointer); document.removeEventListener("touchstart", onPointer); window.removeEventListener("keydown", onKey); };
   }, [open, refs]);
 }
@@ -23,10 +17,10 @@ export function useDismissible(open: boolean, onClose: () => void, refs: Array<R
 const MODAL_SIZES = { sm: "max-w-sm", md: "max-w-md", lg: "max-w-lg", xl: "max-w-2xl", "2xl": "max-w-3xl", "3xl": "max-w-4xl" } as const;
 
 export interface ModalProps {
-  open: boolean; onClose: () => void; title?: ReactNode; subtitle?: ReactNode; icon?: ReactNode;
-  headerExtra?: ReactNode; footer?: ReactNode; children: ReactNode; size?: keyof typeof MODAL_SIZES;
-  testId?: string; closeTestId?: string; ariaLabel?: string; zIndexClass?: string; cinemaDark?: boolean;
-  disabled?: boolean; initialFocusRef?: RefObject<HTMLElement | null>; className?: string; bodyClassName?: string;
+  open: boolean; onClose: () => void; title?: ReactNode; subtitle?: ReactNode; icon?: ReactNode; headerExtra?: ReactNode;
+  footer?: ReactNode; children: ReactNode; size?: keyof typeof MODAL_SIZES; testId?: string; closeTestId?: string;
+  ariaLabel?: string; zIndexClass?: string; cinemaDark?: boolean; disabled?: boolean;
+  initialFocusRef?: RefObject<HTMLElement | null>; className?: string; bodyClassName?: string;
 }
 
 export function Modal({
@@ -45,10 +39,7 @@ export function Modal({
           <div className="flex items-center justify-between gap-3 border-b border-line px-5 py-3.5 shrink-0">
             <div className="flex min-w-0 items-center gap-2.5">
               {icon && <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent">{icon}</div>}
-              <div className="min-w-0">
-                {title && <h2 className="truncate text-sm font-semibold text-fg">{title}</h2>}
-                {subtitle && <p className="truncate text-[11px] text-fg-muted">{subtitle}</p>}
-              </div>
+              <div className="min-w-0">{title && <h2 className="truncate text-sm font-semibold text-fg">{title}</h2>}{subtitle && <p className="truncate text-[11px] text-fg-muted">{subtitle}</p>}</div>
             </div>
             <div className="flex items-center gap-2 shrink-0">
               {headerExtra}
@@ -78,17 +69,8 @@ export function Drawer({ open, onClose, title, subtitle, icon, headerExtra, chil
       onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div ref={ref} className={`animate-lsm-slide-in-right flex h-full ${widthClass} flex-col border-l border-line-strong bg-surface text-fg shadow-2xl`}>
         <div className="flex items-center justify-between gap-2 border-b border-line px-4 py-3 shrink-0">
-          <div className="flex min-w-0 items-center gap-2">
-            {icon}
-            <div className="min-w-0">
-              <h2 className="truncate text-sm font-semibold text-fg">{title}</h2>
-              {subtitle && <p className="truncate text-[11px] text-fg-muted">{subtitle}</p>}
-            </div>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            {headerExtra}
-            <button type="button" data-testid={closeTestId} onClick={onClose} aria-label="Закрыть" className="rounded-lg p-1.5 text-fg-muted hover:bg-surface-hover hover:text-fg transition"><X className="h-4 w-4" /></button>
-          </div>
+          <div className="flex min-w-0 items-center gap-2">{icon}<div className="min-w-0"><h2 className="truncate text-sm font-semibold text-fg">{title}</h2>{subtitle && <p className="truncate text-[11px] text-fg-muted">{subtitle}</p>}</div></div>
+          <div className="flex items-center gap-1.5 shrink-0">{headerExtra}<button type="button" data-testid={closeTestId} onClick={onClose} aria-label="Закрыть" className="rounded-lg p-1.5 text-fg-muted hover:bg-surface-hover hover:text-fg transition"><X className="h-4 w-4" /></button></div>
         </div>
         <div className="flex-1 min-h-0 flex flex-col overflow-hidden">{children}</div>
       </div>

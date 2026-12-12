@@ -6,8 +6,8 @@ import { users } from "../db/schema.js";
 import { env } from "../env.js";
 import { HttpError, parseBody, pgErrorCode, requireUser as requireUserHttp } from "../lib/http.js";
 import { recordAuditLog } from "../services/audit.js";
-import { hashPassword, signUserToken, verifyPassword } from "../services/auth.js";
-import { toPublicUser } from "../services/user-profile.js";
+import { getCachedPublicUser, hashPassword, invalidateEmployeeDirectoryCache, invalidateUserAuthCache, setCachedPublicUser, signUserToken, verifyPassword } from "../services/auth.js";
+import { publicUserSelectColumns, toPublicUser } from "../services/user-profile.js";
 
 const RATE_WINDOW_MS = 60_000;
 const ipRateMap = new Map<string, { count: number; resetAt: number }>();
@@ -27,9 +27,13 @@ function consumeRateSlot(map: Map<string, { count: number; resetAt: number }>, k
 }
 
 export async function getPublicUserOrThrow(userId: string, notFoundMsg = "User not found") {
-  const [user] = await db.select().from(users).where(eq(users.id, userId)).limit(1);
+  const cached = getCachedPublicUser(userId);
+  if (cached) return cached;
+  const [user] = await db.select(publicUserSelectColumns).from(users).where(eq(users.id, userId)).limit(1);
   if (!user) throw new HttpError(404, notFoundMsg);
-  return toPublicUser(user);
+  const pub = toPublicUser(user);
+  setCachedPublicUser(userId, pub);
+  return pub;
 }
 
 export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
@@ -71,6 +75,9 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
     }
     if (!created) throw new HttpError(409, "Пользователь с таким email уже существует");
 
+    invalidateEmployeeDirectoryCache();
+    const pub = toPublicUser(created);
+    setCachedPublicUser(created.id, pub);
     const token = await signUserToken({ id: created.id, role: created.role, displayName: created.displayName });
     void recordAuditLog({
       actorId: created.id, actorName: created.displayName, actorRole: created.role, action: "auth.register",
@@ -78,7 +85,7 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
       summary: `Регистрация пользователя ${created.displayName} (${created.email ?? "без email"}) с ролью ${created.role}`,
       ipAddress: request.ip,
     });
-    return reply.code(201).send({ token, user: toPublicUser(created) });
+    return reply.code(201).send({ token, user: pub });
   });
 
   app.post("/api/v1/auth/login", async (request) => {
@@ -113,9 +120,12 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
     }
 
     emailFailMap.delete(email);
+    invalidateUserAuthCache(user.id);
+    const pub = toPublicUser(user);
+    setCachedPublicUser(user.id, pub);
     const token = await signUserToken({ id: user.id, role: user.role, displayName: user.displayName });
     void recordAuditLog({ actorId: user.id, actorName: user.displayName, actorRole: user.role, action: "auth.login_success", targetType: "user", targetId: user.id, summary: `Успешный вход пользователя ${user.displayName}`, ipAddress: request.ip });
-    return { token, user: toPublicUser(user) };
+    return { token, user: pub };
   });
 
   app.get("/api/v1/auth/me", async (request) => {

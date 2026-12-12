@@ -69,7 +69,7 @@ export function AdminPanel({ token, currentUser, onResetUserPassword, onUsersCha
     finally { activeReqRef.current = Math.max(0, activeReqRef.current - 1); if (mountedRef.current && activeReqRef.current === 0) setLoading(false); }
   }, []);
 
-  useEffect(() => () => { mountedRef.current = false; }, []);
+  useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
   useEffect(() => { const t = window.setTimeout(() => setDebouncedUserSearch(userSearch), 220); return () => window.clearTimeout(t); }, [userSearch]);
   useEffect(() => { const t = window.setTimeout(() => setDebouncedAuditSearch(auditSearch), 220); return () => window.clearTimeout(t); }, [auditSearch]);
 

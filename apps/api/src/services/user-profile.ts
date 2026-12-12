@@ -27,8 +27,9 @@ export function verifyAvatarSignature(kind: "user" | "conversation", id: string,
   return expectedBuf.length === actualBuf.length && timingSafeEqual(expectedBuf, actualBuf);
 }
 
-export function ensureSignedAvatarUrl(kind: "user" | "conversation", id: string, rawUrl: string | null | undefined): string | null {
+export function ensureSignedAvatarUrl(kind: "user" | "conversation", id: string, rawUrl: string | null | undefined, verify = false): string | null {
   if (!rawUrl) return null;
+  if (!verify && rawUrl.includes("&sig=")) return rawUrl;
   if (!rawUrl.startsWith(`/api/v1/${kind === "user" ? "users" : "conversations"}/${id}/avatar`)) return rawUrl;
   const p = new URL(rawUrl, "http://localhost");
   const v = p.searchParams.get("v") || "1", sig = p.searchParams.get("sig") || undefined;
@@ -40,11 +41,11 @@ export async function backfillLegacyAvatarUrls(): Promise<void> {
     import("../db/index.js"), import("../db/schema.js"), import("drizzle-orm"),
   ]);
   for (const row of await db.select({ id: users.id, avatarUrl: users.avatarUrl }).from(users).where(and(isNotNull(users.avatarS3Key), isNotNull(users.avatarUrl)))) {
-    const signed = ensureSignedAvatarUrl("user", row.id, row.avatarUrl);
+    const signed = ensureSignedAvatarUrl("user", row.id, row.avatarUrl, true);
     if (signed && signed !== row.avatarUrl) await db.update(users).set({ avatarUrl: signed }).where(eq(users.id, row.id));
   }
   for (const row of await db.select({ id: conversations.id, avatarUrl: conversations.avatarUrl }).from(conversations).where(and(isNotNull(conversations.avatarS3Key), isNotNull(conversations.avatarUrl)))) {
-    const signed = ensureSignedAvatarUrl("conversation", row.id, row.avatarUrl);
+    const signed = ensureSignedAvatarUrl("conversation", row.id, row.avatarUrl, true);
     if (signed && signed !== row.avatarUrl) await db.update(conversations).set({ avatarUrl: signed }).where(eq(conversations.id, row.id));
   }
 }

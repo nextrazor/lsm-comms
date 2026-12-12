@@ -5,38 +5,18 @@ import { api } from "../api";
 import { Button, Field, Input, Modal, SectionCard, Textarea } from "./ui/Primitives";
 import { UserAvatar } from "./UserAvatar";
 
-export interface ProfileSettingsModalProps {
-  open: boolean;
-  token: string;
-  user: PublicUser;
-  onClose: () => void;
-  onUpdated: (user: PublicUser) => void;
-}
-
-const ROLE_LABELS: Record<PublicUser["role"], string> = {
-  admin: "Администратор",
-  employee: "Сотрудник",
-  guest: "Внешний пользователь",
-  ai_agent: "ИИ-агент",
-};
+export interface ProfileSettingsModalProps { open: boolean; token: string; user: PublicUser; onClose: () => void; onUpdated: (user: PublicUser) => void; }
+const ROLE_LABELS: Record<PublicUser["role"], string> = { admin: "Администратор", employee: "Сотрудник", guest: "Внешний пользователь", ai_agent: "ИИ-агент" };
 
 export function ProfileSettingsModal({ open, token, user, onClose, onUpdated }: ProfileSettingsModalProps) {
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const prevOpenRef = useRef(false);
-  const [displayName, setDisplayName] = useState(user.displayName);
-  const [fullName, setFullName] = useState(user.fullName ?? "");
-  const [jobTitle, setJobTitle] = useState(user.jobTitle ?? "");
-  const [phone, setPhone] = useState(user.phone ?? "");
-  const [address, setAddress] = useState(user.address ?? "");
-  const [bio, setBio] = useState(user.bio ?? "");
-  const [statusText, setStatusText] = useState(user.statusText ?? "");
-  const [statusEmoji, setStatusEmoji] = useState(user.statusEmoji ?? "");
-  const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [uploadingAvatar, setUploadingAvatar] = useState(false);
-  const [deletingAvatar, setDeletingAvatar] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [savedNotice, setSavedNotice] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null), prevOpenRef = useRef(false);
+  const [displayName, setDisplayName] = useState(user.displayName), [fullName, setFullName] = useState(user.fullName ?? "");
+  const [jobTitle, setJobTitle] = useState(user.jobTitle ?? ""), [phone, setPhone] = useState(user.phone ?? "");
+  const [address, setAddress] = useState(user.address ?? ""), [bio, setBio] = useState(user.bio ?? "");
+  const [statusText, setStatusText] = useState(user.statusText ?? ""), [statusEmoji, setStatusEmoji] = useState(user.statusEmoji ?? "");
+  const [emojiPickerOpen, setEmojiPickerOpen] = useState(false), [saving, setSaving] = useState(false);
+  const [uploadingAvatar, setUploadingAvatar] = useState(false), [deletingAvatar, setDeletingAvatar] = useState(false);
+  const [error, setError] = useState<string | null>(null), [savedNotice, setSavedNotice] = useState<string | null>(null);
 
   useEffect(() => {
     const justOpened = open && !prevOpenRef.current;
@@ -47,50 +27,31 @@ export function ProfileSettingsModal({ open, token, user, onClose, onUpdated }: 
     setStatusText(user.statusText ?? ""); setStatusEmoji(user.statusEmoji ?? "");
     setEmojiPickerOpen(false); setError(null); setSavedNotice(null);
   }, [open, user]);
-
   if (!open) return null;
 
-  async function handleAvatarFileChange(e: ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    if (!file) return;
-    if (file.size > 5 * 1024 * 1024) return setError("Максимальный размер аватара — 5 МБ");
-    setUploadingAvatar(true); setError(null); setSavedNotice(null);
-    try { onUpdated((await api.uploadMyAvatar(token, file)).user); setSavedNotice("Аватар обновлён"); }
-    catch (err) { setError(err instanceof Error ? err.message : "Не удалось загрузить аватар"); }
-    finally { setUploadingAvatar(false); }
+  async function runAvatarAction(setBusy: (b: boolean) => void, fn: () => Promise<{ user: PublicUser }>, okMsg: string, failMsg: string) {
+    setBusy(true); setError(null); setSavedNotice(null);
+    try { onUpdated((await fn()).user); setSavedNotice(okMsg); }
+    catch (err) { setError(err instanceof Error ? err.message : failMsg); }
+    finally { setBusy(false); }
   }
 
-  async function handleDeleteAvatar() {
-    setDeletingAvatar(true); setError(null); setSavedNotice(null);
-    try { onUpdated((await api.deleteMyAvatar(token)).user); setSavedNotice("Аватар удалён"); }
-    catch (err) { setError(err instanceof Error ? err.message : "Не удалось удалить аватар"); }
-    finally { setDeletingAvatar(false); }
+  async function handleAvatarFileChange(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0]; e.target.value = "";
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) return setError("Максимальный размер аватара — 5 МБ");
+    await runAvatarAction(setUploadingAvatar, () => api.uploadMyAvatar(token, file), "Аватар обновлён", "Не удалось загрузить аватар");
   }
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     const trimmed = displayName.trim();
     if (trimmed.length < 2) return setError("Отображаемое имя должно содержать минимум 2 символа");
-    setSaving(true); setError(null); setSavedNotice(null);
-    try {
-      const payload: UpdateProfileInput = {
-        displayName: trimmed,
-        fullName: fullName.trim() || null,
-        jobTitle: jobTitle.trim() || null,
-        phone: phone.trim() || null,
-        address: address.trim() || null,
-        bio: bio.trim() || null,
-        statusText: statusText.trim() || null,
-        statusEmoji: statusEmoji.trim() || null,
-      };
-      onUpdated((await api.updateMyProfile(token, payload)).user);
-      setSavedNotice("Профиль сохранён");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Не удалось сохранить профиль");
-    } finally {
-      setSaving(false);
-    }
+    const payload: UpdateProfileInput = {
+      displayName: trimmed, fullName: fullName.trim() || null, jobTitle: jobTitle.trim() || null, phone: phone.trim() || null,
+      address: address.trim() || null, bio: bio.trim() || null, statusText: statusText.trim() || null, statusEmoji: statusEmoji.trim() || null,
+    };
+    await runAvatarAction(setSaving, () => api.updateMyProfile(token, payload), "Профиль сохранён", "Не удалось сохранить профиль");
   }
 
   const TEXT_FIELDS = [
@@ -107,11 +68,7 @@ export function ProfileSettingsModal({ open, token, user, onClose, onUpdated }: 
         <SectionCard className="flex flex-col sm:flex-row items-center gap-4 p-4">
           <div className="relative">
             <UserAvatar displayName={displayName || user.displayName} avatarUrl={user.avatarUrl} size="2xl" testId="profile-settings-avatar" />
-            {statusEmoji && (
-              <span data-testid="profile-settings-avatar-emoji" className="absolute -bottom-1 -right-1 flex h-7 w-7 items-center justify-center rounded-full border border-white/15 bg-surface text-base shadow-md">
-                {statusEmoji}
-              </span>
-            )}
+            {statusEmoji && <span data-testid="profile-settings-avatar-emoji" className="absolute -bottom-1 -right-1 flex h-7 w-7 items-center justify-center rounded-full border border-white/15 bg-surface text-base shadow-md">{statusEmoji}</span>}
           </div>
           <div className="flex-1 text-center sm:text-left">
             <div className="text-sm font-semibold text-fg">{fullName.trim() || displayName || user.displayName}</div>
@@ -125,9 +82,7 @@ export function ProfileSettingsModal({ open, token, user, onClose, onUpdated }: 
                 {user.avatarUrl ? "Сменить фото" : "Загрузить фото"}
               </Button>
               {user.avatarUrl && (
-                <Button variant="ghost" size="xs" data-testid="profile-avatar-delete-btn" disabled={uploadingAvatar || deletingAvatar} loading={deletingAvatar} icon={!deletingAvatar ? <Trash2 className="h-3.5 w-3.5" /> : undefined} onClick={handleDeleteAvatar} className="border-rose-500/30 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20">
-                  Удалить
-                </Button>
+                <Button variant="ghost" size="xs" data-testid="profile-avatar-delete-btn" disabled={uploadingAvatar || deletingAvatar} loading={deletingAvatar} icon={!deletingAvatar ? <Trash2 className="h-3.5 w-3.5" /> : undefined} onClick={() => void runAvatarAction(setDeletingAvatar, () => api.deleteMyAvatar(token), "Аватар удалён", "Не удалось удалить аватар")} className="border-rose-500/30 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20">Удалить</Button>
               )}
             </div>
           </div>
@@ -136,9 +91,7 @@ export function ProfileSettingsModal({ open, token, user, onClose, onUpdated }: 
         <SectionCard className="space-y-2.5 p-4">
           <div className="flex items-center justify-between">
             <label className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-fg-secondary"><Smile className="h-3.5 w-3.5 text-sky-400" />Статус и эмодзи</label>
-            {(statusEmoji || statusText) && (
-              <button type="button" data-testid="profile-clear-status-btn" onClick={() => { setStatusEmoji(""); setStatusText(""); }} className="text-[11px] text-fg-muted hover:text-fg transition">Очистить статус</button>
-            )}
+            {(statusEmoji || statusText) && <button type="button" data-testid="profile-clear-status-btn" onClick={() => { setStatusEmoji(""); setStatusText(""); }} className="text-[11px] text-fg-muted hover:text-fg transition">Очистить статус</button>}
           </div>
           <div className="flex items-center gap-2">
             <button type="button" data-testid="profile-emoji-picker-toggle" onClick={() => setEmojiPickerOpen((v) => !v)} title="Выбрать эмодзи статуса" className="flex h-10 w-12 shrink-0 items-center justify-center rounded-xl border border-line-strong bg-canvas text-lg hover:border-accent/50 transition">
@@ -149,20 +102,14 @@ export function ProfileSettingsModal({ open, token, user, onClose, onUpdated }: 
           {emojiPickerOpen && (
             <div data-testid="profile-emoji-grid" className="grid grid-cols-8 gap-1 rounded-xl border border-line-strong bg-black/30 p-2">
               {USER_STATUS_EMOJIS.map((emoji) => (
-                <button key={emoji} type="button" data-testid={`profile-emoji-option-${emoji}`} onClick={() => { setStatusEmoji(emoji); setEmojiPickerOpen(false); }} className={`flex h-8 w-8 items-center justify-center rounded-lg text-base hover:bg-white/10 transition ${statusEmoji === emoji ? "bg-sky-500/25 ring-1 ring-sky-400" : ""}`}>
-                  {emoji}
-                </button>
+                <button key={emoji} type="button" data-testid={`profile-emoji-option-${emoji}`} onClick={() => { setStatusEmoji(emoji); setEmojiPickerOpen(false); }} className={`flex h-8 w-8 items-center justify-center rounded-lg text-base hover:bg-white/10 transition ${statusEmoji === emoji ? "bg-sky-500/25 ring-1 ring-sky-400" : ""}`}>{emoji}</button>
               ))}
             </div>
           )}
           <div className="flex flex-wrap gap-1.5 pt-1">
             {USER_STATUS_PRESETS.map((preset) => (
-              <button
-                key={preset.text}
-                type="button"
-                onClick={() => { setStatusEmoji(preset.emoji); setStatusText(preset.text); }}
-                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] transition ${statusEmoji === preset.emoji && statusText === preset.text ? "border-sky-400/60 bg-sky-500/20 text-sky-100" : "border-line bg-tint text-fg-secondary hover:bg-surface-hover"}`}
-              >
+              <button key={preset.text} type="button" onClick={() => { setStatusEmoji(preset.emoji); setStatusText(preset.text); }}
+                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] transition ${statusEmoji === preset.emoji && statusText === preset.text ? "border-sky-400/60 bg-sky-500/20 text-sky-100" : "border-line bg-tint text-fg-secondary hover:bg-surface-hover"}`}>
                 <span>{preset.emoji}</span><span>{preset.text}</span>
               </button>
             ))}

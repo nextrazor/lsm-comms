@@ -1,7 +1,16 @@
+import { existsSync } from "node:fs";
+import path from "node:path";
+import { config as loadDotenv } from "dotenv";
 import { buildDefaultAiRuntimeConfig, type AiAgentRuntimeConfigDTO, type GlossaryEntryDTO } from "@lsm/shared/agent";
 import { connectorFetch, getAgentSecret, getApiBaseUrl } from "./lib/http-client.js";
 
 export { getAgentSecret, getApiBaseUrl };
+
+export function loadAiAgentEnv(baseDir: string): void {
+  for (const p of [path.resolve(baseDir, "../../../.env"), path.resolve(baseDir, "../../.env"), path.resolve(process.cwd(), ".env")]) {
+    if (existsSync(p)) { loadDotenv({ path: p }); return; }
+  }
+}
 
 export function formatGlossaryForPrompt(glossary?: GlossaryEntryDTO[]): string {
   if (!glossary?.length) return "";
@@ -12,8 +21,16 @@ export function formatGlossaryForPrompt(glossary?: GlossaryEntryDTO[]): string {
   }).join("\n");
 }
 
-let cachedConfig: AiAgentRuntimeConfigDTO | null = null, cacheExpiresAt = 0, inFlightConfigFetch: Promise<AiAgentRuntimeConfigDTO> | null = null;
+export const CACHE_TTL_MS = 60_000;
+let cachedConfig: AiAgentRuntimeConfigDTO | null = null, cacheExpiresAt = 0, inFlightConfigFetch: Promise<AiAgentRuntimeConfigDTO> | null = null, lastSyncedAt = 0;
 export function invalidatePlushkinConfigCache(): void { cachedConfig = null; cacheExpiresAt = 0; }
+export const getCachedPlushkinConfig = (): AiAgentRuntimeConfigDTO | null => cachedConfig;
+export const getLastConfigSyncTimestamp = (): number => lastSyncedAt;
+export function setPlushkinConfigSnapshot(cfg: AiAgentRuntimeConfigDTO): void {
+  cachedConfig = cfg;
+  cacheExpiresAt = Date.now() + CACHE_TTL_MS;
+  lastSyncedAt = Date.now();
+}
 
 function buildFallbackConfig(): AiAgentRuntimeConfigDTO {
   const e = process.env, num = (k: string, d: number) => Number(e[k] || d), str = (k: string, d = "") => e[k] || d;
@@ -55,7 +72,7 @@ export async function getPlushkinConfig(forceRefresh = false): Promise<AiAgentRu
   const promise = (async () => {
     try {
       const res = await connectorFetch("/config", { timeoutMs: 5_000 });
-      if (res.ok) { cachedConfig = ((await res.json()) as { config: AiAgentRuntimeConfigDTO }).config; cacheExpiresAt = Date.now() + 10_000; return cachedConfig; }
+      if (res.ok) { const cfg = ((await res.json()) as { config: AiAgentRuntimeConfigDTO }).config; setPlushkinConfigSnapshot(cfg); return cfg; }
     } catch {}
     cachedConfig = cachedConfig ?? buildFallbackConfig();
     cacheExpiresAt = Date.now() + 5_000;

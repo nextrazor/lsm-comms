@@ -151,3 +151,61 @@ test("virtual backgrounds: 12 serious + 12 meme packs, audience filtering, sanit
     if (prevWindow === undefined) delete (globalThis as Record<string, unknown>).window; else (globalThis as Record<string, unknown>).window = prevWindow;
   }
 });
+
+test("phase3 perf guards: socketResilience isolation, debounced persistence, live store & bounded sets", async () => {
+  const fs = await import("node:fs"), path = await import("node:path");
+  const srcDir = path.resolve(import.meta.dirname, "../src/lib");
+  const sockSrc = fs.readFileSync(path.join(srcDir, "socketResilience.ts"), "utf8");
+  assert.doesNotMatch(sockSrc, /livekit-client|videoStreaming|noiseSuppression/);
+  const prefsSrc = fs.readFileSync(path.join(srcDir, "mediaPrefs.ts"), "utf8");
+  assert.doesNotMatch(prefsSrc, /livekit-client|@sapphi-red|track-processors|mediapipe/);
+
+  const { addBoundedSetEntry } = await import("../src/lib/uiHelpers.js");
+  const bounded = new Set<string>();
+  for (let i = 0; i < 10; i++) addBoundedSetEntry(bounded, `id-${i}`, 5);
+  assert.equal(bounded.size, 5);
+  assert.deepEqual([...bounded], ["id-5", "id-6", "id-7", "id-8", "id-9"]);
+  assert.equal(addBoundedSetEntry(bounded, "id-9", 5), false);
+
+  const { upsertPresence, getPresenceSnapshot, upsertConversationTyping, clearWorkspaceLiveStore } = await import("../src/lib/workspaceLiveStore.js");
+  upsertPresence({ userId: "u1", status: "online", lastSeenAt: "2026-01-01T00:00:00Z" });
+  assert.equal(getPresenceSnapshot("u1")?.status, "online");
+  upsertConversationTyping("c1", "u1", "Alice", true, 5000);
+  clearWorkspaceLiveStore();
+  assert.equal(getPresenceSnapshot("u1"), undefined);
+
+  const prevWindow = (globalThis as Record<string, unknown>).window;
+  const store = new Map<string, string>();
+  let writes = 0, events = 0;
+  try {
+    (globalThis as Record<string, unknown>).window = {
+      localStorage: {
+        get length() { return store.size; },
+        key: (i: number) => [...store.keys()][i] ?? null,
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => { writes++; store.set(k, v); },
+        removeItem: (k: string) => { store.delete(k); },
+      },
+      dispatchEvent: () => { events++; return true; },
+    };
+    const { saveChatDraft, loadChatDraft, flushChatDraft } = await import("../src/lib/chatDrafts.js");
+    saveChatDraft("conv-1", { text: "hel" });
+    saveChatDraft("conv-1", { text: "hello" });
+    assert.equal(writes, 0);
+    assert.equal(events, 0);
+    assert.equal(loadChatDraft("conv-1").text, "hello");
+    flushChatDraft("conv-1");
+    assert.equal(writes, 1);
+    assert.equal(events, 1);
+
+    const { saveMediaConfig, loadSavedMediaConfig, flushMediaConfig, DEFAULT_MEDIA_CONFIG } = await import("../src/lib/mediaPrefs.js");
+    const writesBefore = writes;
+    saveMediaConfig({ ...DEFAULT_MEDIA_CONFIG, micVolumePercent: 125 });
+    assert.equal(writes, writesBefore);
+    assert.equal(loadSavedMediaConfig().micVolumePercent, 125);
+    flushMediaConfig();
+    assert.equal(writes, writesBefore + 1);
+  } finally {
+    if (prevWindow === undefined) delete (globalThis as Record<string, unknown>).window; else (globalThis as Record<string, unknown>).window = prevWindow;
+  }
+});

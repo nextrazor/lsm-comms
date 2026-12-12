@@ -20,32 +20,37 @@ import { toAttachmentDto, toIso, toIsoOrNull, toScheduledMessageDto } from "../l
 import { getSocketServer } from "../realtime/socket.js";
 import { enqueueAndDispatchAgentWebhook } from "../services/ai-connector.js";
 import { recordAuditLog } from "../services/audit.js";
-import { extractBearerToken, signConnectorToken, verifyAuthToken, type UserTokenPayload } from "../services/auth.js";
+import { extractBearerToken, signConnectorToken, verifyAuthToken, type AnyAuthToken, type UserTokenPayload } from "../services/auth.js";
 import { extractPreviewCandidateUrls, scheduleLinkPreviewUnfurl } from "../services/link-preview.js";
 import { resolveSpeakerTierForMeeting } from "../services/meeting-security.js";
 import { deleteObjectFromS3 } from "../services/s3.js";
-import { dispatchScheduledMessageById } from "../services/scheduler.js";
+import { invalidateGlobalStorageUsageCache } from "../services/quotas.js";
+import { dispatchScheduledMessageById, nudgeScheduler } from "../services/scheduler.js";
 import { ensureSignedAvatarUrl } from "../services/user-profile.js";
 import { canAuthAccessMeetingTranscriptByConversation } from "./meetings.js";
-import { assertConversationAccess, markSenderReadAndNotifyNewMessage } from "./messenger.js";
+import { assertConversationAccess, assertConversationsAccessBatch, evaluateConversationAccess, markSenderReadAndNotifyNewMessage } from "./messenger.js";
 
 const requireAuthedUser = (request: FastifyRequest, msg: string) =>
-  requireUser(request).catch((e) => {
-    if (e instanceof HttpError && e.message === "Invalid user token") throw new HttpError(403, msg);
-    throw e;
-  });
+  requireUser(request).catch((e) => { if (e instanceof HttpError && e.message === "Invalid user token") throw new HttpError(403, msg); throw e; });
+const getMeetingForConv = (conversationId: string) =>
+  db.select({ id: callSessions.id, createdById: callSessions.createdById }).from(callSessions).where(and(eq(callSessions.conversationId, conversationId), eq(callSessions.kind, "meeting"))).limit(1).then((r) => r[0] ?? null);
+const shouldHideAiSummary = async (auth: AnyAuthToken, conv: { id: string; type: string }) =>
+  conv.type === "meeting" && !(await canAuthAccessMeetingTranscriptByConversation(auth, conv.id));
+
+function parseFutureScheduleDate(raw: string): Date {
+  const dt = new Date(raw);
+  if (Number.isNaN(dt.getTime()) || dt.getTime() < Date.now() + 1_000) throw new HttpError(400, "Время отправки должно быть в будущем");
+  return dt;
+}
 
 async function isActorOwnerOrAdmin(auth: UserTokenPayload, conv: typeof conversations.$inferSelect, memberRole: MemberRole | null): Promise<boolean> {
   if (auth.role === "admin" || memberRole === "owner" || memberRole === "admin") return true;
-  if (conv.type === "meeting") {
-    const [m] = await db.select({ id: callSessions.id, createdById: callSessions.createdById }).from(callSessions).where(and(eq(callSessions.conversationId, conv.id), eq(callSessions.kind, "meeting"))).limit(1);
-    if (m?.createdById === auth.sub) return true;
-    if (m) {
-      const [p] = await db.select({ role: meetingParticipants.role }).from(meetingParticipants).where(and(eq(meetingParticipants.callSessionId, m.id), eq(meetingParticipants.userId, auth.sub))).limit(1);
-      if (p?.role === "organizer") return true;
-    }
-  }
-  return false;
+  if (conv.type !== "meeting") return false;
+  const m = await getMeetingForConv(conv.id);
+  if (!m) return false;
+  if (m.createdById === auth.sub) return true;
+  const [p] = await db.select({ role: meetingParticipants.role }).from(meetingParticipants).where(and(eq(meetingParticipants.callSessionId, m.id), eq(meetingParticipants.userId, auth.sub))).limit(1);
+  return p?.role === "organizer";
 }
 
 async function findProtectedTargets(conv: typeof conversations.$inferSelect, userIds: string[]): Promise<Set<string>> {
@@ -54,7 +59,7 @@ async function findProtectedTargets(conv: typeof conversations.$inferSelect, use
   const [uRows, mRows, mtg] = await Promise.all([
     db.select({ id: users.id, role: users.role }).from(users).where(inArray(users.id, uniq)),
     db.select({ userId: conversationMembers.userId, role: conversationMembers.role }).from(conversationMembers).where(and(eq(conversationMembers.conversationId, conv.id), inArray(conversationMembers.userId, uniq))),
-    conv.type === "meeting" ? db.select({ id: callSessions.id, createdById: callSessions.createdById }).from(callSessions).where(and(eq(callSessions.conversationId, conv.id), eq(callSessions.kind, "meeting"))).limit(1).then((r) => r[0] ?? null) : Promise.resolve(null),
+    conv.type === "meeting" ? getMeetingForConv(conv.id) : Promise.resolve(null),
   ]);
   const out = new Set<string>();
   uRows.forEach((u) => { if (u.role === "admin") out.add(u.id); });
@@ -75,7 +80,7 @@ async function dispatchChatMentionWebhook(p: { auth: UserTokenPayload; conversat
   if (!agent) return;
   let tier: SpeakerPrivilegeTier = auth.role === "admin" ? "organizer" : "internal", hideAiSummary = false;
   if (conversation.type === "meeting") {
-    const [mtg] = await db.select({ id: callSessions.id, createdById: callSessions.createdById }).from(callSessions).where(and(eq(callSessions.conversationId, conversation.id), eq(callSessions.kind, "meeting"))).limit(1);
+    const mtg = await getMeetingForConv(conversation.id);
     if (mtg) tier = await resolveSpeakerTierForMeeting(auth, mtg);
     hideAiSummary = !(await canAuthAccessMeetingTranscriptByConversation(auth, conversation.id));
   }
@@ -133,10 +138,9 @@ async function buildPollsMap(rawIds: string[], currentUserId: string | null): Pr
     db.select().from(pollOptions).where(inArray(pollOptions.pollId, pollIds)).orderBy(asc(pollOptions.position)),
     db.select().from(pollVotes).where(inArray(pollVotes.pollId, pollIds)),
   ]);
-  const optsByPoll = new Map<string, Array<typeof pollOptions.$inferSelect>>();
-  optRows.forEach((o) => { const l = optsByPoll.get(o.pollId) ?? []; l.push(o); optsByPoll.set(o.pollId, l); });
-  const votersByOpt = new Map<string, string[]>(), countByPoll = new Map<string, number>();
-  voteRows.forEach((v) => { const l = votersByOpt.get(v.optionId) ?? []; l.push(v.userId); votersByOpt.set(v.optionId, l); countByPoll.set(v.pollId, (countByPoll.get(v.pollId) ?? 0) + 1); });
+  const optsByPoll = new Map<string, Array<typeof pollOptions.$inferSelect>>(), votersByOpt = new Map<string, string[]>(), countByPoll = new Map<string, number>();
+  optRows.forEach((o) => (optsByPoll.get(o.pollId) ?? optsByPoll.set(o.pollId, []).get(o.pollId)!).push(o));
+  voteRows.forEach((v) => { (votersByOpt.get(v.optionId) ?? votersByOpt.set(v.optionId, []).get(v.optionId)!).push(v.userId); countByPoll.set(v.pollId, (countByPoll.get(v.pollId) ?? 0) + 1); });
   return new Map(pollRows.map((p) => [p.id, {
     id: p.id, question: p.question, allowMultiple: p.allowMultiple, isAnonymous: p.isAnonymous,
     totalVotes: countByPoll.get(p.id) ?? 0, closedAt: toIsoOrNull(p.closedAt),
@@ -146,6 +150,11 @@ async function buildPollsMap(rawIds: string[], currentUserId: string | null): Pr
     }),
   }]));
 }
+
+const stripPollViewerState = (poll: PollDTO): PollDTO => ({ ...poll, options: poll.options.map((o) => ({ ...o, votedByMe: false })) });
+const stripMessageViewerState = (dto: ChatMessageDTO): ChatMessageDTO => ({
+  ...dto, personalPinnedAt: null, reactions: (dto.reactions ?? []).map((r) => ({ ...r, reactedByMe: false })), poll: dto.poll ? stripPollViewerState(dto.poll) : null,
+});
 
 interface ThreadSummaryData { commentCount: number; lastCommentAt: string | null; recentCommentAuthors: ThreadCommentAuthorDTO[] }
 async function buildThreadSummariesMap(rootIds: string[]): Promise<Map<string, ThreadSummaryData>> {
@@ -162,7 +171,9 @@ async function buildThreadSummariesMap(rootIds: string[]): Promise<Map<string, T
     ),
   ]);
   const authorsByRoot = new Map<string, ThreadCommentAuthorDTO[]>();
-  authorRes.rows.forEach((r) => { const l = authorsByRoot.get(r.threadRootId) ?? []; l.push({ senderId: r.senderId, senderName: r.senderName, senderAvatarUrl: r.senderId ? ensureSignedAvatarUrl("user", r.senderId, r.senderAvatarUrl) : null }); authorsByRoot.set(r.threadRootId, l); });
+  authorRes.rows.forEach((r) => (authorsByRoot.get(r.threadRootId) ?? authorsByRoot.set(r.threadRootId, []).get(r.threadRootId)!).push({
+    senderId: r.senderId, senderName: r.senderName, senderAvatarUrl: r.senderId ? ensureSignedAvatarUrl("user", r.senderId, r.senderAvatarUrl) : null,
+  }));
   const map = new Map<string, ThreadSummaryData>();
   aggRows.forEach((r) => { if (r.threadRootId) map.set(r.threadRootId, { commentCount: Number(r.commentCount ?? 0), lastCommentAt: toIsoOrNull(r.lastCommentAt), recentCommentAuthors: authorsByRoot.get(r.threadRootId) ?? [] }); });
   return map;
@@ -207,6 +218,7 @@ async function softDeleteMessages(p: { conversationId: string; messageIds: strin
     if (attRows.length > 0) await tx.delete(attachments).where(and(eq(attachments.conversationId, p.conversationId), inArray(attachments.messageId, deletedIds)));
     return { deletedIds, affectedThreadRootIds, attRows };
   });
+  if (txRes.attRows.length > 0) invalidateGlobalStorageUsageCache();
   const keys = Array.from(new Set(txRes.attRows.map((a) => a.s3Key)));
   if (keys.length > 0) {
     const used = new Set((await db.select({ s3Key: attachments.s3Key }).from(attachments).where(inArray(attachments.s3Key, keys))).map((r) => r.s3Key));
@@ -216,13 +228,13 @@ async function softDeleteMessages(p: { conversationId: string; messageIds: strin
   return { deletedIds: txRes.deletedIds, affectedThreadRootIds: txRes.affectedThreadRootIds, deletedAt: now };
 }
 
-export async function hydrateMessages(rows: Array<typeof messages.$inferSelect>, currentUserId: string | null, options?: { hideAiSummary?: boolean }): Promise<ChatMessageDTO[]> {
+export async function hydrateMessages(rows: Array<typeof messages.$inferSelect>, currentUserId: string | null, options?: { hideAiSummary?: boolean; includeThreadSummaries?: boolean }): Promise<ChatMessageDTO[]> {
   if (rows.length === 0) return [];
-  const msgIds = rows.map((r) => r.id), rootIds = Array.from(new Set(rows.filter((r) => r.threadRootId === null).map((r) => r.id)));
+  const msgIds = rows.map((r) => r.id);
+  const rootIds = options?.includeThreadSummaries === false ? [] : Array.from(new Set(rows.filter((r) => r.threadRootId === null).map((r) => r.id)));
   const senderIds = Array.from(new Set(rows.map((r) => r.senderId).filter((id): id is string => Boolean(id))));
   const replyIds = Array.from(new Set(rows.map((r) => r.replyToId).filter((id): id is string => Boolean(id))));
   const pollIds = Array.from(new Set(rows.filter((r) => !r.deletedAt && Boolean(r.pollId)).map((r) => r.pollId!)));
-
   const [attRows, reactRows, parentRows, pinRows, pollsById, senderRows, threadSummaries] = await Promise.all([
     db.select().from(attachments).where(inArray(attachments.messageId, msgIds)).orderBy(asc(attachments.createdAt)),
     db.select({ messageId: reactions.messageId, userId: reactions.userId, emoji: reactions.emoji, displayName: users.displayName }).from(reactions).leftJoin(users, eq(reactions.userId, users.id)).where(inArray(reactions.messageId, msgIds)).orderBy(asc(reactions.createdAt)),
@@ -232,13 +244,11 @@ export async function hydrateMessages(rows: Array<typeof messages.$inferSelect>,
     senderIds.length > 0 ? db.select({ id: users.id, avatarUrl: users.avatarUrl, statusEmoji: users.statusEmoji, statusText: users.statusText }).from(users).where(inArray(users.id, senderIds)) : Promise.resolve([]),
     rootIds.length > 0 ? buildThreadSummariesMap(rootIds) : Promise.resolve(new Map()),
   ]);
-
   const senderById = new Map(senderRows.map((u) => [u.id, u])), personalPins = new Map(pinRows.map((p) => [p.messageId, toIso(p.pinnedAt)]));
   const attsByMsg = new Map<string, AttachmentDTO[]>(), reactionsByMsg = new Map<string, ReactionRow[]>(), replyById = new Map<string, ReplyPreviewDTO>();
-  attRows.forEach((a) => { const l = attsByMsg.get(a.messageId) ?? []; l.push(toAttachmentDto(a)); attsByMsg.set(a.messageId, l); });
-  reactRows.forEach((r) => { const l = reactionsByMsg.get(r.messageId) ?? []; l.push(r); reactionsByMsg.set(r.messageId, l); });
+  attRows.forEach((a) => (attsByMsg.get(a.messageId) ?? attsByMsg.set(a.messageId, []).get(a.messageId)!).push(toAttachmentDto(a)));
+  reactRows.forEach((r) => (reactionsByMsg.get(r.messageId) ?? reactionsByMsg.set(r.messageId, []).get(r.messageId)!).push(r));
   parentRows.forEach((p) => { if (!(options?.hideAiSummary && p.type === "ai_summary")) replyById.set(p.id, { id: p.id, senderName: p.senderName, content: p.deletedAt ? "" : p.content, type: p.type }); });
-
   return rows.map((r) => {
     const del = Boolean(r.deletedAt), sp = r.senderId ? senderById.get(r.senderId) : undefined, ts = r.threadRootId === null ? threadSummaries.get(r.id) : undefined, rx = reactionsByMsg.get(r.id);
     return {
@@ -278,36 +288,32 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
       if (!access.ok) throw new HttpError(access.status, access.error);
       const q = request.query.q?.trim(), rootRaw = request.query.threadRootId?.trim() || null, uid = auth.kind === "user" ? auth.sub : null;
       const conds = [eq(messages.conversationId, request.params.id)];
-      let hideAiSummary = false;
-      if (access.conversation.type === "meeting" && !(await canAuthAccessMeetingTranscriptByConversation(auth, access.conversation.id))) {
-        hideAiSummary = true; conds.push(ne(messages.type, "ai_summary"));
-      }
+      const hideAiSummary = await shouldHideAiSummary(auth, access.conversation);
+      if (hideAiSummary) conds.push(ne(messages.type, "ai_summary"));
+      const includeThreadSummaries = access.conversation.type === "channel" && access.conversation.commentsEnabled;
       let hydratedRootMessage: ChatMessageDTO | null = null;
       if (rootRaw) {
         const rootId = assertUuid(rootRaw, 400, "Некорректный threadRootId");
         const [rootRow] = await db.select().from(messages).where(and(eq(messages.id, rootId), eq(messages.conversationId, request.params.id), isNull(messages.threadRootId), ...(hideAiSummary ? [ne(messages.type, "ai_summary")] : []))).limit(1);
         if (!rootRow) throw new HttpError(404, "Исходное сообщение не найдено");
-        hydratedRootMessage = (await hydrateMessages([rootRow], uid, { hideAiSummary }))[0] ?? null;
+        hydratedRootMessage = (await hydrateMessages([rootRow], uid, { hideAiSummary, includeThreadSummaries }))[0] ?? null;
         conds.push(eq(messages.threadRootId, rootId));
       } else if (!q) conds.push(isNull(messages.threadRootId));
-
       if (request.query.pinnedOnly === "true") {
         conds.push(isNull(messages.deletedAt));
         const pinIds = uid ? (await db.select({ messageId: personalMessagePins.messageId }).from(personalMessagePins).where(and(eq(personalMessagePins.conversationId, request.params.id), eq(personalMessagePins.userId, uid)))).map((r) => r.messageId) : [];
         conds.push(pinIds.length > 0 ? or(isNotNull(messages.pinnedAt), inArray(messages.id, pinIds))! : isNotNull(messages.pinnedAt));
       }
       if (q) conds.push(isNull(messages.deletedAt), ilike(messages.content, `%${escapeLikePattern(q)}%`));
-
       const beforeCursor = parseCursor(request.query.before), afterCursor = !beforeCursor ? parseCursor(request.query.after) : null;
       if (beforeCursor) conds.push(buildCursorFilter({ conversationId: request.params.id, cursor: beforeCursor, direction: "before" }));
       else if (afterCursor) conds.push(buildCursorFilter({ conversationId: request.params.id, cursor: afterCursor, direction: "after" }));
-
       const reqLimit = Number(request.query.limit), pageLimit = Number.isFinite(reqLimit) && reqLimit > 0 ? Math.min(Math.floor(reqLimit), 200) : 200;
       const rawRows = await db.select({ message: messages, exactCreatedAt: exactIsoSql(messages.createdAt) }).from(messages).where(and(...conds))
         .orderBy(afterCursor ? asc(messages.createdAt) : desc(messages.createdAt), afterCursor ? asc(messages.id) : desc(messages.id)).limit(pageLimit + 1);
       const hasMore = rawRows.length > pageLimit;
       const sliced = afterCursor ? (hasMore ? rawRows.slice(0, pageLimit) : rawRows) : (hasMore ? rawRows.slice(0, pageLimit) : rawRows).reverse();
-      const hydrated = await hydrateMessages(sliced.map((r) => r.message), uid, { hideAiSummary });
+      const hydrated = await hydrateMessages(sliced.map((r) => r.message), uid, { hideAiSummary, includeThreadSummaries });
       const edge = afterCursor ? sliced[sliced.length - 1] : sliced[0];
       const nextCursor = hasMore && edge ? `${edge.exactCreatedAt}|${edge.message.id}` : null;
       return rootRaw ? { messages: hydrated, hasMore, nextCursor, rootMessage: hydratedRootMessage } : { messages: hydrated, hasMore, nextCursor };
@@ -319,8 +325,7 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
     if (auth.kind === "connector") throw new HttpError(401, "Unauthorized");
     const readAccess = await assertConversationAccess(auth, request.params.id, "read");
     if (!readAccess.ok) throw new HttpError(readAccess.status, readAccess.error);
-    const data = parseBody(sendMessageSchema, request.body);
-    const access = await assertConversationAccess(auth, request.params.id, data.threadRootId ? "comment" : "post");
+    const data = parseBody(sendMessageSchema, request.body), access = evaluateConversationAccess(auth, readAccess.context, data.threadRootId ? "comment" : "post");
     if (!access.ok) throw new HttpError(access.status, access.error);
     const refs = await validateMessageParentReferences({ conversationId: request.params.id, threadRootId: data.threadRootId ?? null, replyToId: data.replyToId ?? null });
     if (!refs.ok) throw new HttpError(refs.status, refs.error);
@@ -329,10 +334,9 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
       conversationId: request.params.id, senderId, senderName: auth.displayName, senderRole: auth.kind === "user" ? auth.role : "guest",
       type: data.type, content: data.content, replyToId: refs.replyToId, threadRootId: refs.threadRootId,
     }).returning();
-    const [dto] = await hydrateMessages([inserted!], senderId);
+    const [dto] = await hydrateMessages([inserted!], senderId, { includeThreadSummaries: false });
     getSocketServer()?.to(`conversation:${request.params.id}`).emit("message:new", dto!);
-    if (refs.threadRootId) void emitThreadSummaryUpdate(request.params.id, refs.threadRootId);
-    else void markSenderReadAndNotifyNewMessage(request.params.id, dto!);
+    if (refs.threadRootId) void emitThreadSummaryUpdate(request.params.id, refs.threadRootId); else void markSenderReadAndNotifyNewMessage(request.params.id, dto!);
     if (data.type === "text") scheduleLinkPreviewUnfurl({ messageId: inserted!.id, conversationId: request.params.id, content: data.content });
     if (!refs.threadRootId && auth.kind === "user" && auth.role !== "guest" && auth.role !== "ai_agent" && data.type === "text" && PLUSHKIN_MENTION_RE.test(data.content)) {
       void dispatchChatMentionWebhook({ auth, conversation: access.conversation, message: inserted! }).catch((err) => app.log.warn({ err, conversationId: request.params.id }, "Failed chat.mention webhook"));
@@ -350,16 +354,17 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
     if (existing.deletedAt) throw new HttpError(400, "Нельзя редактировать удалённое сообщение");
     if (existing.type !== "text") throw new HttpError(400, "Редактировать можно только текстовые сообщения");
     if (!existing.senderId || existing.senderId !== auth.sub) throw new HttpError(403, "Можно редактировать только собственные сообщения");
-    const writeAccess = await assertConversationAccess(auth, request.params.id, existing.threadRootId ? "comment" : "post");
+    const writeAccess = evaluateConversationAccess(auth, readAccess.context, existing.threadRootId ? "comment" : "post");
     if (!writeAccess.ok) throw new HttpError(writeAccess.status, writeAccess.error);
-    if (existing.content === data.content) return { message: (await hydrateMessages([existing], auth.sub))[0] };
+    const includeThreadSummaries = readAccess.conversation.type === "channel" && readAccess.conversation.commentsEnabled;
+    if (existing.content === data.content) return { message: (await hydrateMessages([existing], auth.sub, { includeThreadSummaries }))[0] };
     const prevUrls = extractPreviewCandidateUrls(existing.content), nextUrls = extractPreviewCandidateUrls(data.content);
     const urlsChanged = prevUrls.length !== nextUrls.length || prevUrls.some((u, i) => u !== nextUrls[i]);
     const [updated] = await db.update(messages).set({ content: data.content, editedAt: new Date(), ...(urlsChanged ? { linkPreviews: [] } : {}) })
       .where(and(eq(messages.id, existing.id), eq(messages.conversationId, request.params.id), isNull(messages.deletedAt))).returning();
     if (!updated) throw new HttpError(404, "Сообщение не найдено");
-    const [[userDto], [broadcastDto]] = await Promise.all([hydrateMessages([updated], auth.sub), hydrateMessages([updated], null)]);
-    getSocketServer()?.to(`conversation:${request.params.id}`).emit("message:updated", broadcastDto ?? userDto!);
+    const [userDto] = await hydrateMessages([updated], auth.sub, { includeThreadSummaries });
+    getSocketServer()?.to(`conversation:${request.params.id}`).emit("message:updated", userDto ? stripMessageViewerState(userDto) : userDto!);
     if (!updated.threadRootId) void emitConvUpdatedForMembers(request.params.id);
     if (urlsChanged && nextUrls.length > 0) scheduleLinkPreviewUnfurl({ messageId: updated.id, conversationId: request.params.id, content: updated.content });
     return { message: userDto };
@@ -373,10 +378,10 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
     if (!existing) throw new HttpError(404, "Сообщение не найдено");
     let canDelete = existing.senderId === auth.sub;
     if (!canDelete) {
-      const mod = await assertConversationAccess(auth, request.params.id, "moderate");
+      const mod = evaluateConversationAccess(auth, access.context, "moderate");
       if (mod.ok) {
-        if (existing.senderId && existing.senderId !== auth.sub && !(await isActorOwnerOrAdmin(auth, mod.conversation, mod.memberRole))) {
-          if ((await findProtectedTargets(mod.conversation, [existing.senderId])).has(existing.senderId)) throw new HttpError(403, "Модератор не может удалять сообщения владельца, администратора или другого модератора");
+        if (existing.senderId && existing.senderId !== auth.sub && !(await isActorOwnerOrAdmin(auth, mod.conversation, mod.memberRole)) && (await findProtectedTargets(mod.conversation, [existing.senderId])).has(existing.senderId)) {
+          throw new HttpError(403, "Модератор не может удалять сообщения владельца, администратора или другого модератора");
         }
         canDelete = true;
       }
@@ -385,8 +390,7 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
     if (existing.deletedAt) return { ok: true, messageId: existing.id, deletedAt: toIso(existing.deletedAt) };
     const deletedAt = (await softDeleteMessages({ conversationId: request.params.id, messageIds: [existing.id], deletedById: auth.sub })).deletedAt.toISOString();
     getSocketServer()?.to(`conversation:${request.params.id}`).emit("message:deleted", { conversationId: request.params.id, messageId: existing.id, deletedAt, threadRootId: existing.threadRootId ?? null });
-    if (existing.threadRootId) void emitThreadSummaryUpdate(request.params.id, existing.threadRootId);
-    else void emitConvUpdatedForMembers(request.params.id);
+    if (existing.threadRootId) void emitThreadSummaryUpdate(request.params.id, existing.threadRootId); else void emitConvUpdatedForMembers(request.params.id);
     return { ok: true, messageId: existing.id, deletedAt };
   });
 
@@ -402,13 +406,11 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
     const baseConds = [eq(messages.conversationId, request.params.id), isNull(messages.deletedAt), ne(messages.type, "system")];
     if (data.threadRootId) baseConds.push(eq(messages.threadRootId, data.threadRootId));
     else if (data.threadRootId === null || data.mode === "all") baseConds.push(isNull(messages.threadRootId));
-
     const qBase = (extra?: ReturnType<typeof inArray> | ReturnType<typeof eq>) => db.select({ id: messages.id, senderId: messages.senderId }).from(messages).where(extra ? and(...baseConds, extra) : and(...baseConds));
     const targetRows = data.mode === "selected" ? await qBase(inArray(messages.id, Array.from(new Set(data.messageIds ?? []))))
       : data.mode === "by_user" ? await qBase(eq(messages.senderId, data.targetUserId!)).orderBy(desc(messages.createdAt), desc(messages.id)).limit(500)
       : data.mode === "last_n" ? await qBase().orderBy(desc(messages.createdAt), desc(messages.id)).limit(Math.min(Math.max(1, data.count ?? 1), 200))
       : await qBase();
-
     if (!ownerOrAdmin && (data.mode === "selected" || data.mode === "last_n")) {
       const others = Array.from(new Set(targetRows.map((r) => r.senderId).filter((s): s is string => Boolean(s) && s !== auth.sub)));
       if (others.length > 0 && (await findProtectedTargets(access.conversation, others)).size > 0) throw new HttpError(403, "Модератор не может удалять сообщения владельца, администратора или другого модератора");
@@ -435,40 +437,41 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
     if (!srcAccess.ok) throw new HttpError(srcAccess.status, srcAccess.error);
     const data = parseBody(forwardMessagesSchema, request.body);
     if (auth.role === "guest" && !srcAccess.conversation.isExternalAllowed) throw new HttpError(403, "Внешним пользователям запрещено пересылать сообщения из внутренних чатов");
-    const targetIds = Array.from(new Set(data.targetConversationIds));
+    const targetIds = Array.from(new Set(data.targetConversationIds)), targetAccessMap = await assertConversationsAccessBatch(auth, targetIds, "post");
     for (const tid of targetIds) {
-      const ta = await assertConversationAccess(auth, tid, "post");
+      const ta = targetAccessMap.get(tid)!;
       if (!ta.ok) throw new HttpError(ta.status, ta.error);
       if (auth.role === "guest" && !ta.conversation.isExternalAllowed) throw new HttpError(403, "Внешним пользователям запрещено пересылать сообщения во внутренние чаты");
     }
-    const hideAiSummary = srcAccess.conversation.type === "meeting" ? !(await canAuthAccessMeetingTranscriptByConversation(auth, srcAccess.conversation.id)) : false;
+    const hideAiSummary = await shouldHideAiSummary(auth, srcAccess.conversation);
     const srcMsgs = await db.select().from(messages).where(and(eq(messages.conversationId, request.params.id), inArray(messages.id, Array.from(new Set(data.messageIds))), isNull(messages.deletedAt), ...(hideAiSummary ? [ne(messages.type, "ai_summary")] : []))).orderBy(asc(messages.createdAt), asc(messages.id));
     if (srcMsgs.length === 0) throw new HttpError(404, "Сообщения для пересылки не найдены");
     const attsByMsg = new Map<string, Array<typeof attachments.$inferSelect>>();
-    (await db.select().from(attachments).where(inArray(attachments.messageId, srcMsgs.map((m) => m.id))).orderBy(asc(attachments.createdAt))).forEach((a) => {
-      const l = attsByMsg.get(a.messageId) ?? []; l.push(a); attsByMsg.set(a.messageId, l);
-    });
+    (await db.select().from(attachments).where(inArray(attachments.messageId, srcMsgs.map((m) => m.id))).orderBy(asc(attachments.createdAt))).forEach((a) => (attsByMsg.get(a.messageId) ?? attsByMsg.set(a.messageId, []).get(a.messageId)!).push(a));
     const srcTitle = srcAccess.conversation.type === "dm" ? null : srcAccess.conversation.title || null;
+    const pendingMsgs: Array<{ targetId: string; src: typeof messages.$inferSelect; nextType: typeof messages.$inferSelect.type }> = [];
+    for (const targetId of targetIds) for (const src of srcMsgs) pendingMsgs.push({ targetId, src, nextType: (["poll", "system", "call_log", "ai_summary"].includes(src.type) ? "text" : src.type) as typeof messages.$inferSelect.type });
     const createdPairs = await db.transaction(async (tx) => {
-      const out: Array<{ targetId: string; message: typeof messages.$inferSelect }> = [];
-      for (const targetId of targetIds) {
-        for (const src of srcMsgs) {
-          const nextType = ["poll", "system", "call_log", "ai_summary"].includes(src.type) ? "text" : src.type;
-          const [msg] = await tx.insert(messages).values({
-            conversationId: targetId, senderId: auth.sub, senderName: auth.displayName, senderRole: auth.role, type: nextType, content: src.content,
-            forwardedFromMessageId: src.forwardedFromMessageId ?? src.id, forwardedFromSenderName: src.forwardedFromSenderName ?? src.senderName,
-            forwardedFromChatTitle: src.forwardedFromChatTitle ?? srcTitle, linkPreviews: Array.isArray(src.linkPreviews) ? src.linkPreviews : [],
-          }).returning();
-          const sa = attsByMsg.get(src.id) ?? [];
-          if (sa.length > 0 && nextType !== "text") {
-            await tx.insert(attachments).values(sa.map((a) => ({ messageId: msg!.id, conversationId: targetId, s3Key: a.s3Key, fileName: a.fileName, mimeType: a.mimeType, sizeBytes: a.sizeBytes, kind: a.kind, durationSec: a.durationSec, waveform: a.waveform })));
+      const inserted = await tx.insert(messages).values(pendingMsgs.map(({ targetId, src, nextType }) => ({
+        conversationId: targetId, senderId: auth.sub, senderName: auth.displayName, senderRole: auth.role, type: nextType, content: src.content,
+        forwardedFromMessageId: src.forwardedFromMessageId ?? src.id, forwardedFromSenderName: src.forwardedFromSenderName ?? src.senderName,
+        forwardedFromChatTitle: src.forwardedFromChatTitle ?? srcTitle, linkPreviews: Array.isArray(src.linkPreviews) ? src.linkPreviews : [],
+      }))).returning();
+      const attValues: Array<typeof attachments.$inferInsert> = [], out: Array<{ targetId: string; message: typeof messages.$inferSelect }> = [];
+      inserted.forEach((msg, idx) => {
+        const meta = pendingMsgs[idx]!;
+        out.push({ targetId: meta.targetId, message: msg });
+        if (meta.nextType !== "text") {
+          for (const a of attsByMsg.get(meta.src.id) ?? []) {
+            attValues.push({ messageId: msg.id, conversationId: meta.targetId, s3Key: a.s3Key, fileName: a.fileName, mimeType: a.mimeType, sizeBytes: a.sizeBytes, kind: a.kind, durationSec: a.durationSec, waveform: a.waveform });
           }
-          out.push({ targetId, message: msg! });
         }
-      }
+      });
+      if (attValues.length > 0) await tx.insert(attachments).values(attValues);
       return out;
     });
-    const hydratedAll = await hydrateMessages(createdPairs.map((p) => p.message), auth.sub), io = getSocketServer();
+    if (createdPairs.some((p) => attsByMsg.size > 0 && p.message.type !== "text")) invalidateGlobalStorageUsageCache();
+    const hydratedAll = await hydrateMessages(createdPairs.map((p) => p.message), auth.sub, { includeThreadSummaries: false }), io = getSocketServer();
     createdPairs.forEach((p, i) => { const dto = hydratedAll[i]!; io?.to(`conversation:${p.targetId}`).emit("message:new", dto); void markSenderReadAndNotifyNewMessage(p.targetId, dto); });
     return reply.code(201).send({ messages: hydratedAll });
   });
@@ -476,8 +479,7 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
   app.get<{ Params: { id: string; messageId: string } }>("/api/v1/conversations/:id/messages/around/:messageId", async (request) => {
     const auth = await requireAnyAuth(request), access = await assertConversationAccess(auth, request.params.id, "read");
     if (!access.ok) throw new HttpError(access.status, access.error);
-    const msgId = assertUuid(request.params.messageId, 404, "Сообщение не найдено");
-    const hideAiSummary = access.conversation.type === "meeting" ? !(await canAuthAccessMeetingTranscriptByConversation(auth, access.conversation.id)) : false;
+    const msgId = assertUuid(request.params.messageId, 404, "Сообщение не найдено"), hideAiSummary = await shouldHideAiSummary(auth, access.conversation);
     const [anchor] = await db.select({ message: messages, exactCreatedAt: exactIsoSql(messages.createdAt) }).from(messages)
       .where(and(eq(messages.id, msgId), eq(messages.conversationId, request.params.id), ...(hideAiSummary ? [ne(messages.type, "ai_summary")] : []))).limit(1);
     if (!anchor) throw new HttpError(404, "Сообщение не найдено");
@@ -491,7 +493,7 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
     const win = [...(hasMoreOlder ? olderRaw.slice(0, half) : olderRaw).reverse(), anchor, ...(hasMoreNewer ? newerRaw.slice(0, half) : newerRaw)];
     const first = win[0], last = win[win.length - 1];
     return {
-      messages: await hydrateMessages(win.map((r) => r.message), auth.kind === "user" ? auth.sub : null, { hideAiSummary }),
+      messages: await hydrateMessages(win.map((r) => r.message), auth.kind === "user" ? auth.sub : null, { hideAiSummary, includeThreadSummaries: access.conversation.type === "channel" && access.conversation.commentsEnabled }),
       anchorMessageId: anchor.message.id, hasMoreOlder, hasMoreNewer,
       olderCursor: hasMoreOlder && first ? `${first.exactCreatedAt}|${first.message.id}` : null,
       newerCursor: hasMoreNewer && last ? `${last.exactCreatedAt}|${last.message.id}` : null,
@@ -532,16 +534,14 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
     if (!access.ok) throw new HttpError(access.status, access.error);
     const rawKind = (request.query.kind ?? "media").trim().toLowerCase();
     if (!["media", "files", "links"].includes(rawKind)) throw new HttpError(400, "kind должен быть media, files или links");
-    const reqLimit = Number(request.query.limit), limit = Number.isFinite(reqLimit) && reqLimit > 0 ? Math.min(Math.floor(reqLimit), 100) : 40;
-    const beforeCursor = parseCursor(request.query.before);
+    const reqLimit = Number(request.query.limit), limit = Number.isFinite(reqLimit) && reqLimit > 0 ? Math.min(Math.floor(reqLimit), 100) : 40, beforeCursor = parseCursor(request.query.before);
     if (rawKind === "links") {
       const conds = [eq(messages.conversationId, request.params.id), isNull(messages.deletedAt), ne(messages.type, "ai_summary"), sql`${messages.content} ~* 'https?://'`];
       if (beforeCursor) conds.push(buildCursorFilter({ conversationId: request.params.id, cursor: beforeCursor, direction: "before" }));
       return {
         kind: "links" as const,
         items: (await db.select().from(messages).where(and(...conds)).orderBy(desc(messages.createdAt), desc(messages.id)).limit(limit))
-          .map((r) => ({ id: r.id, messageId: r.id, urls: extractUrlsFromText(r.content), linkPreviews: Array.isArray(r.linkPreviews) ? r.linkPreviews : [], content: r.content, senderId: r.senderId, senderName: r.senderName, createdAt: toIso(r.createdAt) }))
-          .filter((i) => i.urls.length > 0),
+          .map((r) => ({ id: r.id, messageId: r.id, urls: extractUrlsFromText(r.content), linkPreviews: Array.isArray(r.linkPreviews) ? r.linkPreviews : [], content: r.content, senderId: r.senderId, senderName: r.senderName, createdAt: toIso(r.createdAt) })).filter((i) => i.urls.length > 0),
       };
     }
     const conds = [eq(attachments.conversationId, request.params.id), isNull(messages.deletedAt), inArray(attachments.kind, rawKind === "media" ? ["image", "video"] : ["file", "audio"])];
@@ -587,7 +587,7 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
       await tx.insert(pollOptions).values(data.options.map((text, idx) => ({ pollId: cp!.id, position: idx, text })));
       return (await tx.insert(messages).values({ conversationId: convId, senderId, senderName, senderRole, type: "poll", content: data.question, pollId: cp!.id }).returning())[0]!;
     });
-    const [dto] = await hydrateMessages([inserted], senderId);
+    const [dto] = await hydrateMessages([inserted], senderId, { includeThreadSummaries: false });
     getSocketServer()?.to(`conversation:${convId}`).emit("message:new", dto!);
     void markSenderReadAndNotifyNewMessage(convId, dto!);
     return reply.code(201).send({ message: dto, poll: dto!.poll ?? null });
@@ -619,8 +619,7 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
       if (existing.length > 0) await tx.delete(pollVotes).where(inArray(pollVotes.id, existing.map((v) => v.id)));
       if (toAdd.length > 0) await tx.insert(pollVotes).values(toAdd.map((optionId) => ({ pollId: poll.id, optionId, userId: auth.sub }))).onConflictDoNothing();
     });
-    const [uMap, bMap] = await Promise.all([buildPollsMap([poll.id], auth.sub), buildPollsMap([poll.id], null)]);
-    const userPoll = uMap.get(poll.id) ?? null, broadcastPoll = bMap.get(poll.id) ?? userPoll;
+    const userPoll = (await buildPollsMap([poll.id], auth.sub)).get(poll.id) ?? null, broadcastPoll = userPoll ? stripPollViewerState(userPoll) : null;
     if (broadcastPoll) getSocketServer()?.to(`conversation:${poll.conversationId}`).emit("poll:updated", { conversationId: poll.conversationId, poll: broadcastPoll });
     return { poll: userPoll };
   });
@@ -643,9 +642,10 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
 
   app.post<{ Params: { id: string; messageId: string } }>("/api/v1/conversations/:id/messages/:messageId/pin", async (request) => {
     const auth = await requireAuthedUser(request, "Закрепление сообщений доступно только авторизованным пользователям");
-    const data = parseBody(pinMessageSchema, request.body ?? {}), scope: PinScope = data.scope;
-    let access = await assertConversationAccess(auth, request.params.id, scope === "self" ? "read" : "post");
-    if (!access.ok && scope === "all") { const mod = await assertConversationAccess(auth, request.params.id, "moderate"); if (mod.ok) access = mod; }
+    const data = parseBody(pinMessageSchema, request.body ?? {}), scope: PinScope = data.scope, readAccess = await assertConversationAccess(auth, request.params.id, "read");
+    if (!readAccess.ok) throw new HttpError(readAccess.status, readAccess.error);
+    let access = scope === "self" ? readAccess : evaluateConversationAccess(auth, readAccess.context, "post");
+    if (!access.ok && scope === "all") { const mod = evaluateConversationAccess(auth, readAccess.context, "moderate"); if (mod.ok) access = mod; }
     if (!access.ok) throw new HttpError(access.status, access.error);
     const [msg] = await db.select({ id: messages.id, pinnedAt: messages.pinnedAt, deletedAt: messages.deletedAt }).from(messages).where(and(eq(messages.id, assertUuid(request.params.messageId, 404, "Сообщение не найдено")), eq(messages.conversationId, request.params.id))).limit(1);
     if (!msg) throw new HttpError(404, "Сообщение не найдено");
@@ -683,29 +683,25 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
     const auth = await requireAuthedUser(request, "Отложенные сообщения доступны только авторизованным пользователям");
     const access = await assertConversationAccess(auth, request.params.id, "post");
     if (!access.ok) throw new HttpError(access.status, access.error);
-    const data = parseBody(createScheduledMessageSchema, request.body), scheduledFor = new Date(data.scheduledFor);
-    if (Number.isNaN(scheduledFor.getTime()) || scheduledFor.getTime() < Date.now() + 1_000) throw new HttpError(400, "Время отправки должно быть в будущем");
+    const data = parseBody(createScheduledMessageSchema, request.body), scheduledFor = parseFutureScheduleDate(data.scheduledFor);
     const parent = data.replyToId ? (await db.select({ id: messages.id }).from(messages).where(and(eq(messages.id, data.replyToId), eq(messages.conversationId, request.params.id))).limit(1))[0] : null;
     const [inserted] = await db.insert(scheduledMessages).values({
       conversationId: request.params.id, senderId: auth.sub, senderName: auth.displayName, senderRole: auth.role,
       type: data.type, content: data.content, replyToId: parent?.id ?? null, scheduledFor, status: "pending",
     }).returning();
+    nudgeScheduler(inserted!.scheduledFor);
     getSocketServer()?.to(`user:${auth.sub}`).emit("scheduled:updated", { conversationId: request.params.id });
     return reply.code(201).send({ scheduledMessage: toScheduledMessageDto(inserted!) });
   });
 
   app.patch<{ Params: { id: string; scheduledId: string } }>("/api/v1/conversations/:id/scheduled-messages/:scheduledId", async (request) => {
-    const auth = await requireUser(request);
-    const convId = assertUuid(request.params.id, 404, "Отложенное сообщение не найдено"), scheduledId = assertUuid(request.params.scheduledId, 404, "Отложенное сообщение не найдено");
+    const auth = await requireUser(request), convId = assertUuid(request.params.id, 404, "Отложенное сообщение не найдено"), scheduledId = assertUuid(request.params.scheduledId, 404, "Отложенное сообщение не найдено");
     const access = await assertConversationAccess(auth, convId, "post");
     if (!access.ok) throw new HttpError(access.status, access.error);
     const data = parseBody(updateScheduledMessageSchema, request.body), existing = await findPendingScheduledOrThrow(convId, scheduledId, auth.sub);
-    let nextDate: Date | undefined;
-    if (data.scheduledFor !== undefined) {
-      nextDate = new Date(data.scheduledFor);
-      if (Number.isNaN(nextDate.getTime()) || nextDate.getTime() < Date.now() + 1_000) throw new HttpError(400, "Время отправки должно быть в будущем");
-    }
+    const nextDate = data.scheduledFor !== undefined ? parseFutureScheduleDate(data.scheduledFor) : undefined;
     const [updated] = await db.update(scheduledMessages).set({ ...(data.content !== undefined ? { content: data.content } : {}), ...(nextDate ? { scheduledFor: nextDate } : {}) }).where(eq(scheduledMessages.id, existing.id)).returning();
+    if (nextDate && updated) nudgeScheduler(updated.scheduledFor);
     getSocketServer()?.to(`user:${auth.sub}`).emit("scheduled:updated", { conversationId: convId });
     return { scheduledMessage: toScheduledMessageDto(updated!) };
   });
@@ -714,8 +710,7 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
     const auth = await requireUser(request), convId = assertUuid(request.params.id, 404, "Отложенное сообщение не найдено"), scheduledId = assertUuid(request.params.scheduledId, 404, "Отложенное сообщение не найдено");
     const access = await assertConversationAccess(auth, convId, "post");
     if (!access.ok) throw new HttpError(access.status, access.error);
-    const existing = await findPendingScheduledOrThrow(convId, scheduledId, auth.sub);
-    const message = await dispatchScheduledMessageById(existing.id);
+    const existing = await findPendingScheduledOrThrow(convId, scheduledId, auth.sub), message = await dispatchScheduledMessageById(existing.id);
     if (!message) throw new HttpError(409, "Сообщение уже было отправлено");
     return { message };
   });

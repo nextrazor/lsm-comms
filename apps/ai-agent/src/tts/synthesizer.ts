@@ -3,26 +3,21 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import {
-  inferTtsEngineFromVoice, sanitizeTextForSpeech, SILERO_V5_VOICES, TERATTS_V2_VOICES,
-  ttsEngineSchema, type AiAgentRuntimeConfigDTO, type TtsEngine,
-} from "@lsm/shared/agent";
-import { callSupervisorLocal } from "../lib/http-client.js";
-import { JsonlSubprocessClient } from "../lib/jsonl-worker.js";
+import { inferTtsEngineFromVoice, sanitizeTextForSpeech, SILERO_V5_VOICES, TERATTS_V2_VOICES, ttsEngineSchema, type AiAgentRuntimeConfigDTO, type TtsEngine } from "@lsm/shared/agent";
+import { supervisorFetch } from "../lib/http-client.js";
+import { JsonlSubprocessClient, resolveScriptPath } from "../lib/jsonl-worker.js";
 import { reportTtsUsage, type AiUsageContext } from "../usage-tracker.js";
 
 const execFileAsync = promisify(execFile);
 
 export interface SynthesizeSpeechOptions { preferredFormat?: "mp3" | "wav"; skipUsageTracking?: boolean; usageContext?: AiUsageContext }
-export interface SynthesizedSpeech { ttsEngine: TtsEngine; audioBase64: string | null; audioMimeType: string | null; spokenText: string; latencyMs: number; voiceUsed?: string }
+export interface SynthesizedSpeech { ttsEngine: TtsEngine; audioBase64: string | null; audioBuffer?: Buffer | null; audioMimeType: string | null; spokenText: string; latencyMs: number; voiceUsed?: string }
 interface WorkerResponse { id?: string; ok?: boolean; engine?: string; voice?: string; audioBase64?: string; audioMimeType?: string; error?: string }
-type AudioPiece = { audioBase64: string; audioMimeType: string; voiceUsed: string };
+type AudioPiece = { audioBase64: string | null; audioBuffer?: Buffer | null; audioMimeType: string; voiceUsed: string };
 
 const ttsWorker = new JsonlSubprocessClient<WorkerResponse>({
-  label: "tts-worker",
-  scriptPath: path.resolve(import.meta.dirname, "../../scripts/tts_worker.py"),
-  pythonBinEnvVars: ["PLUSHKIN_PYTHON_BIN"],
-  shouldKillOnTimeout: (p) => p.engine === "teratts_v2" || p.engine === "silero_v5",
+  label: "tts-worker", scriptPath: resolveScriptPath(import.meta.dirname, "tts_worker.py"),
+  pythonBinEnvVars: ["PLUSHKIN_PYTHON_BIN"], shouldKillOnTimeout: (p) => p.engine === "teratts_v2" || p.engine === "silero_v5",
 });
 
 let edgeNeuralCooldownUntil = 0;
@@ -30,6 +25,13 @@ const FEMALE_RE = /ru_f|irina|svetlana|xenia|baya|kseniya|female/;
 export const resolveTeraTtsVoice = (v?: string | null) => { const r = (v || "").trim().toLowerCase(); return (TERATTS_V2_VOICES as readonly string[]).includes(r) ? r : FEMALE_RE.test(r) ? "ru_f1" : "ru_m5"; };
 export const resolveSileroVoice = (v?: string | null) => { const r = (v || "").trim().toLowerCase(); return (SILERO_V5_VOICES as readonly string[]).includes(r) ? r : /ru_f|irina|svetlana|female/.test(r) ? "xenia" : "eugene"; };
 export const resolveEdgeVoice = (v?: string | null) => { const r = (v || "").trim(); return /^[a-z]{2}-[A-Z]{2}-.+Neural$/i.test(r) ? r : FEMALE_RE.test(r.toLowerCase()) ? "ru-RU-SvetlanaNeural" : "ru-RU-DmitryNeural"; };
+const validAudioBuf = (buf: Buffer, audioMimeType: string, voiceUsed: string): AudioPiece | null =>
+  buf.length >= 100 && buf.length <= 2_800_000 ? { audioBase64: null, audioBuffer: buf, audioMimeType, voiceUsed } : null;
+
+async function withTmpDir<T>(prefix: string, fn: (dir: string) => Promise<T>): Promise<T | null> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
+  try { return await fn(dir); } catch { return null; } finally { await fs.rm(dir, { recursive: true, force: true }).catch(() => {}); }
+}
 
 async function resolvePiperModelPath(cfg: AiAgentRuntimeConfigDTO): Promise<string | null> {
   const exp = (cfg.piperModelPath || "").trim();
@@ -56,9 +58,8 @@ async function synthesizePiper(cfg: AiAgentRuntimeConfigDTO, text: string): Prom
   const voiceUsed = path.basename(modelPath, ".onnx");
   const warm = await requestTtsWorker({ engine: "piper", text, modelPath, speed: cfg.ttsSpeed || 1.0 }, 10_000, voiceUsed);
   if (warm) return warm;
-  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "plushkin-tts-")), outWav = path.join(tmpDir, "reply.wav");
-  try {
-    const lenScale = cfg.ttsSpeed > 0 ? String((1 / cfg.ttsSpeed).toFixed(2)) : "1.0";
+  return withTmpDir("plushkin-tts-", async (tmpDir) => {
+    const outWav = path.join(tmpDir, "reply.wav"), lenScale = cfg.ttsSpeed > 0 ? String((1 / cfg.ttsSpeed).toFixed(2)) : "1.0";
     await new Promise<void>((resolve, reject) => {
       const child = spawn(cfg.piperBinPath || "piper", ["--model", modelPath, "--length_scale", lenScale, "--output_file", outWav], { stdio: ["pipe", "ignore", "pipe"] });
       let stderr = "", settled = false;
@@ -69,9 +70,8 @@ async function synthesizePiper(cfg: AiAgentRuntimeConfigDTO, text: string): Prom
       child.on("close", (code) => done(code === 0 ? undefined : new Error(`piper exited ${code}: ${stderr.slice(0, 180)}`)));
       child.stdin.write(text); child.stdin.end();
     });
-    const buf = await fs.readFile(outWav);
-    return buf.length >= 100 && buf.length <= 2_800_000 ? { audioBase64: buf.toString("base64"), audioMimeType: "audio/wav", voiceUsed } : null;
-  } catch { return null; } finally { await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {}); }
+    return validAudioBuf(await fs.readFile(outWav), "audio/wav", voiceUsed);
+  });
 }
 
 async function synthesizeOpenAi(cfg: AiAgentRuntimeConfigDTO, text: string, fmt: "mp3" | "wav"): Promise<AudioPiece | null> {
@@ -83,27 +83,25 @@ async function synthesizeOpenAi(cfg: AiAgentRuntimeConfigDTO, text: string, fmt:
     try {
       const res = await fetch(url, { method: "POST", headers, body: JSON.stringify({ model, voice, input: text, speed: cfg.ttsSpeed || 1.0, response_format }), signal: AbortSignal.timeout(12_000) });
       if (!res.ok) continue;
-      const arr = Buffer.from(await res.arrayBuffer());
-      if (arr.length < 100 || arr.length > 2_800_000) continue;
       const defMime = response_format === "wav" ? "audio/wav" : "audio/mpeg";
-      return { audioBase64: arr.toString("base64"), audioMimeType: (res.headers.get("content-type") || defMime).split(";")[0] || defMime, voiceUsed: voice };
+      const piece = validAudioBuf(Buffer.from(await res.arrayBuffer()), (res.headers.get("content-type") || defMime).split(";")[0] || defMime, voice);
+      if (piece) return piece;
     } catch {}
   }
   return null;
 }
 
 async function synthesizeSystemOs(text: string): Promise<AudioPiece | null> {
-  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "plushkin-os-tts-")), outWav = path.join(tmpDir, "reply.wav");
-  try {
+  if (process.platform !== "darwin" && process.platform !== "linux") return null;
+  return withTmpDir("plushkin-os-tts-", async (tmpDir) => {
+    const outWav = path.join(tmpDir, "reply.wav");
     if (process.platform === "darwin") {
       const outAiff = path.join(tmpDir, "reply.aiff");
       await execFileAsync("say", ["-o", outAiff, text], { timeout: 12_000 });
       await execFileAsync("afconvert", ["-f", "WAVE", "-d", "LEI16@22050", outAiff, outWav], { timeout: 12_000 });
-    } else if (process.platform === "linux") await execFileAsync("espeak-ng", ["-v", "ru", "-w", outWav, text], { timeout: 12_000 });
-    else return null;
-    const buf = await fs.readFile(outWav);
-    return buf.length >= 100 && buf.length <= 2_800_000 ? { audioBase64: buf.toString("base64"), audioMimeType: "audio/wav", voiceUsed: process.platform === "darwin" ? "macos-say" : "espeak-ng" } : null;
-  } catch { return null; } finally { await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {}); }
+    } else await execFileAsync("espeak-ng", ["-v", "ru", "-w", outWav, text], { timeout: 12_000 });
+    return validAudioBuf(await fs.readFile(outWav), "audio/wav", process.platform === "darwin" ? "macos-say" : "espeak-ng");
+  });
 }
 
 type EngineStep = "teratts_v2" | "silero_v5" | "piper" | "openai_compatible" | "edge_neural" | "edge_neural_fast" | "system_os";
@@ -141,13 +139,26 @@ export async function synthesizeLocalSpeech(cfg: AiAgentRuntimeConfigDTO, rawTex
   const result = await (async (): Promise<SynthesizedSpeech> => {
     if (!cleanText || cfg.ttsEngine === "client_browser") return { ...fallback, latencyMs: Date.now() - startedAt };
     if (process.env.PLUSHKIN_WORKER_ID && process.env.PLUSHKIN_TTS_PROXY_SUPERVISOR !== "false") {
-      const sup = await callSupervisorLocal<{ ok?: boolean; ttsEngine?: string; voiceUsed?: string; voice?: string; audioBase64?: string | null; audioMimeType?: string | null; spokenText?: string; text?: string }>(
-        "/tts/preview", { ttsEngine: cfg.ttsEngine, ttsVoice: cfg.ttsVoice, ttsSpeed: cfg.ttsSpeed, ttsApiUrl: cfg.ttsApiUrl, ttsModel: cfg.ttsModel, piperModelPath: cfg.piperModelPath, text: cleanText, preferredFormat: fmt, internalProxy: true }, 30_000,
-      );
-      if (sup.ok && sup.data?.ok) {
-        const pe = ttsEngineSchema.safeParse(sup.data.ttsEngine);
-        return { ttsEngine: pe.success ? pe.data : "client_browser", audioBase64: sup.data.audioBase64 ?? null, audioMimeType: sup.data.audioMimeType ?? null, spokenText: sup.data.spokenText ?? sup.data.text ?? cleanText, latencyMs: Date.now() - startedAt, voiceUsed: sup.data.voiceUsed ?? sup.data.voice };
-      }
+      try {
+        const res = await supervisorFetch("/internal/tts", {
+          headers: { "content-type": "application/json", accept: "application/octet-stream, application/json" },
+          body: JSON.stringify({ ttsEngine: cfg.ttsEngine, ttsVoice: cfg.ttsVoice, ttsSpeed: cfg.ttsSpeed, ttsApiUrl: cfg.ttsApiUrl, ttsModel: cfg.ttsModel, piperModelPath: cfg.piperModelPath, text: cleanText, preferredFormat: fmt }),
+          timeoutMs: 30_000,
+        });
+        if (res.ok) {
+          const ct = (res.headers.get("content-type") || "").split(";")[0]?.trim() || "";
+          if (!ct.includes("application/json")) {
+            const audioBuffer = Buffer.from(await res.arrayBuffer()), pe = ttsEngineSchema.safeParse(res.headers.get("x-tts-engine"));
+            const dec = (h: string | null) => { if (!h) return ""; try { return decodeURIComponent(h); } catch { return h; } };
+            return { ttsEngine: pe.success ? pe.data : "client_browser", audioBase64: null, audioBuffer, audioMimeType: ct || "audio/wav", spokenText: dec(res.headers.get("x-tts-spoken-text")) || cleanText, latencyMs: Date.now() - startedAt, voiceUsed: dec(res.headers.get("x-tts-voice")) || cfg.ttsVoice };
+          }
+          const d = (await res.json().catch(() => null)) as { ok?: boolean; ttsEngine?: string; voiceUsed?: string; voice?: string; audioBase64?: string | null; audioMimeType?: string | null; spokenText?: string; text?: string } | null;
+          if (d?.ok) {
+            const pe = ttsEngineSchema.safeParse(d.ttsEngine);
+            return { ttsEngine: pe.success ? pe.data : "client_browser", audioBase64: d.audioBase64 ?? null, audioMimeType: d.audioMimeType ?? null, spokenText: d.spokenText ?? d.text ?? cleanText, latencyMs: Date.now() - startedAt, voiceUsed: d.voiceUsed ?? d.voice };
+          }
+        }
+      } catch {}
       if (cfg.ttsApiUrl) { const api = await synthesizeOpenAi(cfg, cleanText, fmt); if (api) return { ttsEngine: "openai_compatible", ...api, spokenText: cleanText, latencyMs: Date.now() - startedAt }; }
       return { ...fallback, latencyMs: Date.now() - startedAt };
     }
@@ -180,9 +191,8 @@ export function warmupLocalTts(cfg: AiAgentRuntimeConfigDTO): Promise<void> {
   }
   if (!target || ttsWarmupInFlight || (lastWarmedEngine === target && Date.now() - lastWarmedAt < 60_000)) return ttsWarmupInFlight ?? Promise.resolve();
   const startedAt = Date.now(), eng = target;
-  ttsWarmupInFlight = runTtsStep(eng, cfg, "Привет.", "wav")
+  return (ttsWarmupInFlight = runTtsStep(eng, cfg, "Привет.", "wav")
     .then((res) => { if (res) { lastWarmedEngine = eng; lastWarmedAt = Date.now(); console.info(`[plushkin:tts-warmup] ${eng} (${res.piece.voiceUsed}) ready in ${Date.now() - startedAt}ms`); } })
     .catch((err) => console.warn(`[plushkin:tts-warmup] ${eng} warmup failed:`, err instanceof Error ? err.message : String(err)))
-    .finally(() => { ttsWarmupInFlight = null; });
-  return ttsWarmupInFlight;
+    .finally(() => { ttsWarmupInFlight = null; }));
 }

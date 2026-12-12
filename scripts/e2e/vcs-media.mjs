@@ -82,7 +82,9 @@ async function runVideoStreaming() {
   ]);
   const meetingSlug = (await apiJson("/api/v1/meetings", { method: "POST", token: alice.token, body: { title: `Тест стриминга ${tag}` } })).data.meeting.inviteSlug;
 
-  const browser = await launchBrowser();
+  const browser = await launchBrowser({
+    args: ["--autoplay-policy=no-user-gesture-required", "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream"],
+  });
   try {
     const sA = await createUserSession(browser, { label: "alice", consoleErrors: report.data.consoleErrors });
     const sB = await createUserSession(browser, { label: "bob", consoleErrors: report.data.consoleErrors });
@@ -99,8 +101,10 @@ async function runVideoStreaming() {
     await sA.page.click('[data-testid="prejoin-stream-screen-preset-active"]');
     const badge = await sA.page.textContent('[data-testid="prejoin-stream-screen-bitrate-badge"]');
     assert(badge?.includes("6.0") && badge?.includes("VP8"), `Unexpected badge: ${badge}`);
-    const prefs = await sA.page.evaluate(() => JSON.parse(localStorage.getItem("lsm_comms_media_prefs") || "{}"));
-    assert(prefs?.screenShareStream?.presetId === "active" && prefs.screenShareStream.frameRate === 60, "Active preset not saved");
+    await sA.page.waitForFunction(() => {
+      const prefs = JSON.parse(localStorage.getItem("lsm_comms_media_prefs") || "{}");
+      return prefs?.screenShareStream?.presetId === "active" && prefs.screenShareStream.frameRate === 60;
+    }, { timeout: 2000 });
     await sA.page.click('[data-testid="prejoin-stream-target-camera"]');
     await sA.page.waitForSelector('[data-testid="prejoin-stream-camera-preset-universal"]', { timeout: 5_000 });
     await sA.page.click('[data-testid="prejoin-stream-target-screen"]');
@@ -214,7 +218,9 @@ async function runNoiseSuppression() {
   const slug = (await apiJson("/api/v1/meetings", { method: "POST", token: alice.token, body: { title: `Тест шумодава ${tag}` } })).data.meeting.inviteSlug;
   await apiJson("/api/v1/conversations/dm", { method: "POST", token: alice.token, body: { targetUserId: bob.user.id } });
 
-  const browser = await launchBrowser();
+  const browser = await launchBrowser({
+    args: ["--autoplay-policy=no-user-gesture-required", "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream"],
+  });
   try {
     const sA = await createUserSession(browser, { label: "alice", viewport: { width: 1366, height: 860 }, consoleErrors: report.data.consoleErrors });
     const sB = await createUserSession(browser, { label: "bob", viewport: { width: 1280, height: 800 }, consoleErrors: report.data.consoleErrors });
@@ -321,7 +327,9 @@ async function runRecordingStudio() {
   const LK_KEY = process.env.LIVEKIT_API_KEY || env.LIVEKIT_API_KEY || "devkey";
   const LK_SEC = process.env.LIVEKIT_API_SECRET || env.LIVEKIT_API_SECRET || "devsecret_change_me_in_production_32chars";
   const report = new ReportWriter("vcs-recording-studio");
-  const browser = await launchBrowser();
+  const browser = await launchBrowser({
+    args: ["--autoplay-policy=no-user-gesture-required", "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream"],
+  });
   try {
     const demoSess = await createUserSession(browser, { label: "demo", viewport: { width: 1280, height: 720 }, consoleErrors: report.data.consoleErrors });
     const dp = demoSess.page;
@@ -432,7 +440,9 @@ async function runMinimizedCall() {
   const meetingTitle = `Ежедневный синк ${stamp % 10000}`;
   assert((await apiJson("/api/v1/meetings", { method: "POST", token: alice.token, body: { title: meetingTitle } })).ok, "Create meeting failed");
 
-  const browser = await launchBrowser();
+  const browser = await launchBrowser({
+    args: ["--autoplay-policy=no-user-gesture-required", "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream"],
+  });
   const mediaPrefs = (videoEnabled) => JSON.stringify({ audioEnabled: true, videoEnabled, audioInputDeviceId: "", videoInputDeviceId: "", audioOutputDeviceId: "", backgroundEffect: { mode: "none" } });
   try {
     const dSess = await createUserSession(browser, { label: "desktop", viewport: { width: 1280, height: 800 } });

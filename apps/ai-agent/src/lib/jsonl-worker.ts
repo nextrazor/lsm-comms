@@ -1,6 +1,13 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
+import path from "node:path";
 import readline from "node:readline";
+
+export function resolveScriptPath(baseDir: string, scriptName: string): string {
+  const cands = [path.resolve(baseDir, "../scripts", scriptName), path.resolve(baseDir, "../../scripts", scriptName)];
+  return cands.find((p) => existsSync(p)) ?? cands[0]!;
+}
 
 export class ConcurrencyLimiter {
   private active = 0;

@@ -105,29 +105,29 @@ export async function registerBreakoutRoutes(app: FastifyInstance): Promise<void
 
   breakoutRoute("get", "/api/v1/meetings/:id/breakouts", {}, ({ callSession, auth }) => getBreakoutSessionState(callSession, auth));
   breakoutRoute("patch", "/api/v1/meetings/:id/breakouts/enabled", { manager: true }, ({ callSession, auth, request }) =>
-    setBreakoutRoomsEnabled(callSession, auth, parseBody(toggleBreakoutsEnabledSchema, request.body).enabled));
+    setBreakoutRoomsEnabled(callSession, auth, parseBody(toggleBreakoutsEnabledSchema, request.body).enabled, { verifiedModerator: true }));
   breakoutRoute("post", "/api/v1/meetings/:id/breakouts", { manager: true, status: 201 }, async ({ callSession, auth, request }) => {
     const data = parseBody(createBreakoutSessionSchema, request.body ?? {});
-    const state = await createBreakoutSession(callSession, auth, data);
+    const state = await createBreakoutSession(callSession, auth, data, { verifiedModerator: true });
     if (data.openImmediately) auditBreakout(auth, callSession, "breakouts.opened", `Открыты сессионные залы (${state.session?.rooms.length ?? 0}) в «${callSession.title}»`, {
       breakoutSessionId: state.session?.id ?? null, roomCount: state.session?.rooms.length ?? 0, assignmentMode: state.session?.assignmentMode ?? null, durationMinutes: state.session?.durationMinutes ?? null,
     }, request.ip);
     return state;
   });
   breakoutRoute("patch", "/api/v1/meetings/:id/breakouts/options", { manager: true }, ({ callSession, auth, request }) =>
-    updateBreakoutOptions(callSession, auth, parseBody(updateBreakoutOptionsSchema, request.body)));
+    updateBreakoutOptions(callSession, auth, parseBody(updateBreakoutOptionsSchema, request.body), { verifiedModerator: true }));
   breakoutRoute("post", "/api/v1/meetings/:id/breakouts/rooms", { manager: true, status: 201 }, ({ callSession, auth, request }) =>
-    addBreakoutRoom(callSession, auth, parseBody(addBreakoutRoomSchema, request.body ?? {})));
+    addBreakoutRoom(callSession, auth, parseBody(addBreakoutRoomSchema, request.body ?? {}), { verifiedModerator: true }));
   breakoutRoute<{ id: string; roomId: string }>("patch", "/api/v1/meetings/:id/breakouts/rooms/:roomId", { manager: true }, ({ callSession, auth, request }) =>
-    renameBreakoutRoom(callSession, auth, request.params.roomId, parseBody(renameBreakoutRoomSchema, request.body).name));
+    renameBreakoutRoom(callSession, auth, request.params.roomId, parseBody(renameBreakoutRoomSchema, request.body).name, { verifiedModerator: true }));
   breakoutRoute<{ id: string; roomId: string }>("delete", "/api/v1/meetings/:id/breakouts/rooms/:roomId", { manager: true }, ({ callSession, auth, request }) =>
-    deleteBreakoutRoom(callSession, auth, request.params.roomId));
+    deleteBreakoutRoom(callSession, auth, request.params.roomId, { verifiedModerator: true }));
   breakoutRoute("post", "/api/v1/meetings/:id/breakouts/assign", { manager: true }, ({ callSession, auth, request }) =>
-    assignBreakoutParticipants(callSession, auth, parseBody(assignBreakoutParticipantsSchema, request.body)));
+    assignBreakoutParticipants(callSession, auth, parseBody(assignBreakoutParticipantsSchema, request.body), { verifiedModerator: true }));
   breakoutRoute("post", "/api/v1/meetings/:id/breakouts/auto-assign", { manager: true }, ({ callSession, auth, request }) =>
-    autoAssignBreakoutParticipants(callSession, auth, parseBody(autoAssignBreakoutSchema, request.body ?? {})));
+    autoAssignBreakoutParticipants(callSession, auth, parseBody(autoAssignBreakoutSchema, request.body ?? {}), { verifiedModerator: true }));
   breakoutRoute("post", "/api/v1/meetings/:id/breakouts/open", { manager: true }, async ({ callSession, auth, request }) => {
-    const state = await openBreakoutSession(callSession, auth);
+    const state = await openBreakoutSession(callSession, auth, { verifiedModerator: true });
     auditBreakout(auth, callSession, "breakouts.opened", `Открыты сессионные залы (${state.session?.rooms.length ?? 0}) в «${callSession.title}»`, {
       breakoutSessionId: state.session?.id ?? null, roomCount: state.session?.rooms.length ?? 0, assignmentMode: state.session?.assignmentMode ?? null, durationMinutes: state.session?.durationMinutes ?? null,
     }, request.ip);
@@ -135,7 +135,7 @@ export async function registerBreakoutRoutes(app: FastifyInstance): Promise<void
   });
   breakoutRoute("post", "/api/v1/meetings/:id/breakouts/close", { manager: true }, async ({ callSession, auth, request }) => {
     const data = parseBody(closeBreakoutSessionSchema, request.body ?? {});
-    const state = await closeBreakoutSession(callSession, auth, data);
+    const state = await closeBreakoutSession(callSession, auth, data, { verifiedModerator: true });
     auditBreakout(auth, callSession, "breakouts.closed", state.session?.status === "closing"
       ? `Запущено закрытие сессионных залов (${state.session.countdownSeconds} сек) в «${callSession.title}»`
       : `Закрыты сессионные залы в «${callSession.title}»`, { immediate: data.immediate, resultingStatus: state.session?.status ?? "closed" }, request.ip);
@@ -144,7 +144,7 @@ export async function registerBreakoutRoutes(app: FastifyInstance): Promise<void
   breakoutRoute("post", "/api/v1/meetings/:id/breakouts/join", {}, ({ callSession, auth, request }) =>
     joinBreakoutRoom(callSession, auth, parseBody(joinBreakoutRoomSchema, request.body).roomId));
   breakoutRoute("post", "/api/v1/meetings/:id/breakouts/broadcast", { manager: true }, async ({ callSession, auth, request }) => {
-    const result = await broadcastToBreakoutRooms(callSession, auth, parseBody(broadcastBreakoutSchema, request.body).message);
+    const result = await broadcastToBreakoutRooms(callSession, auth, parseBody(broadcastBreakoutSchema, request.body).message, { verifiedModerator: true });
     auditBreakout(auth, callSession, "breakouts.broadcast", `Объявление в сессионные залы «${callSession.title}»: ${result.broadcast.message.slice(0, 80)}`, {
       broadcastId: result.broadcast.id, messageLength: result.broadcast.message.length,
     }, request.ip);
@@ -154,5 +154,5 @@ export async function registerBreakoutRoutes(app: FastifyInstance): Promise<void
     request: await requestBreakoutHelp(callSession, auth, parseBody(requestBreakoutHelpSchema, request.body ?? {}).roomId),
   }));
   breakoutRoute<{ id: string; requestId: string }>("post", "/api/v1/meetings/:id/breakouts/help/:requestId/resolve", { manager: true }, ({ callSession, auth, request }) =>
-    resolveBreakoutHelp(callSession, auth, request.params.requestId));
+    resolveBreakoutHelp(callSession, auth, request.params.requestId, { verifiedModerator: true }));
 }

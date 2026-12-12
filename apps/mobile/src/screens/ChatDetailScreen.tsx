@@ -4,10 +4,10 @@ import {
   toggleBlockquoteFormat, toggleInlineFormat, transformTextCase,
   type InlineFormatDelimiter, type TextFormatAction, type TextFormatResult,
 } from "@lsm/shared/client";
-import { RecordingPresets, requestRecordingPermissionsAsync, setAudioModeAsync, useAudioRecorder, useAudioRecorderState } from "expo-audio";
+import { RecordingPresets, requestRecordingPermissionsAsync, setAudioModeAsync, useAudioRecorder } from "expo-audio";
 import { File } from "expo-file-system";
 import * as ImagePicker from "expo-image-picker";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   ActivityIndicator, Alert, Clipboard, FlatList, Image, KeyboardAvoidingView,
   Platform, Pressable, Text, TextInput, View, AppState,
@@ -28,21 +28,22 @@ import { MobilePollCreatorModal } from "../components/MobilePollCreatorModal";
 import { MobilePostDiscussionModal } from "../components/MobilePostDiscussionModal";
 import { MobileUserAvatar } from "../components/MobileUserAvatar";
 import { pauseActiveMobileVoicePlayer } from "../components/MobileVoicePlayer";
+import { usePresence, useTypingUsers } from "../realtimeStores";
 import { joinMobileConversationRoom } from "../socket";
 import { formatShortTime, getAvatarColor, getInitials, useAppTheme } from "../theme";
 import type {
-  ChatMessageDTO, ConversationReadEventDTO, ConversationSummaryDTO, ConversationTypingEventDTO,
-  PinScope, PollDTO, ThreadCommentAuthorDTO, UserPresenceDTO, UserRole,
+  ChatMessageDTO, ConversationReadEventDTO, ConversationSummaryDTO,
+  PinScope, PollDTO, ThreadCommentAuthorDTO, UserRole,
 } from "../types";
 import {
-  ActionSheet, Btn, ErrorBanner, ModalSheet, SearchBar, createThemedStyles, formatChatMuteBanner,
+  ActionSheet, Btn, ErrorBanner, ModalSheet, PERF_FLATLIST_PROPS, SearchBar, createThemedStyles, formatChatMuteBanner,
   formatCommentCountLabel, formatMessageDateLabel, getLocalDateKey, type ActionSheetItem,
 } from "../ui";
 
 interface ChatDetailScreenProps {
   serverUrl: string; token: string; currentUserId: string; currentUserRole?: UserRole;
   conversation: ConversationSummaryDTO; conversations?: ConversationSummaryDTO[];
-  presenceMap?: Record<string, UserPresenceDTO>; socket: Socket | null; threadRootPost?: ChatMessageDTO;
+  socket: Socket | null; threadRootPost?: ChatMessageDTO;
   initialJumpMessageId?: string | null; onJumpHandled?: () => void;
   onConversationUpdated?: (conv: ConversationSummaryDTO) => void;
   onLeftConversation?: (conversationId: string) => void;
@@ -51,6 +52,7 @@ interface ChatDetailScreenProps {
 
 const VOICE_OPTIONS = { ...RecordingPresets.HIGH_QUALITY, numberOfChannels: 1, bitRate: 64000, isMeteringEnabled: true };
 const GROUP_WINDOW_MS = 120_000;
+const MAX_ANCHORED_MESSAGES = 250;
 const mergeFetched = (fetched: ChatMessageDTO[], prev: ChatMessageDTO[]) => {
   if (!prev.length) return fetched;
   const byId = new Map(prev.map((m) => [m.id, m]));
@@ -68,8 +70,50 @@ const applyDeletedPatch = (m: ChatMessageDTO, deletedAt: string): ChatMessageDTO
   ...m, content: "", deletedAt, attachments: [], linkPreviews: [], poll: null, pinnedAt: null, personalPinnedAt: null,
 });
 
+const ChatHeaderProfile = memo(function ChatHeaderProfile({
+  serverUrl, currentUserId, conversation, onOpenInfo,
+}: { serverUrl: string; currentUserId: string; conversation: ConversationSummaryDTO; onOpenInfo: () => void }) {
+  const { colors } = useAppTheme();
+  const s = useStyles();
+  const peerUid = conversation.peerUserId ?? conversation.peerUser?.id ?? null;
+  const peerPresence = usePresence(conversation.type === "dm" ? peerUid : null);
+  const typingMap = useTypingUsers(conversation.id);
+  const typingNames = useMemo(
+    () => Object.entries(typingMap).filter(([uid]) => uid !== currentUserId).map(([, name]) => name),
+    [typingMap, currentUserId],
+  );
+  const headerSub = useMemo(() => {
+    if (typingNames.length > 0) return { text: typingNames.length === 1 ? `${typingNames[0]} печатает...` : `${typingNames[0]} и ещё ${typingNames.length - 1} печатают...`, accent: true };
+    if (conversation.type === "dm") { const l = formatLastSeenLabel(peerPresence?.status, peerPresence?.lastSeenAt); return l ? { text: l, accent: peerPresence?.status === "online" || peerPresence?.status === "in_call" } : { text: "Личный чат", accent: false }; }
+    if (conversation.type === "meeting") return { text: "Чат встречи", accent: false };
+    if (conversation.type === "channel") return { text: `Канал · ${conversation.memberCount} участн.${conversation.hasExternalMember ? " · Внеш." : ""}`, accent: false };
+    return { text: `${conversation.memberCount} участн.`, accent: false };
+  }, [typingNames, conversation.type, conversation.memberCount, conversation.hasExternalMember, peerPresence?.status, peerPresence?.lastSeenAt]);
+
+  return (
+    <Pressable style={({ pressed }) => [s.hdrProfile, pressed && { opacity: 0.72 }]} onPress={onOpenInfo}>
+      <View style={{ position: "relative" }}>
+        {conversation.type === "dm" && conversation.peerUser ? (
+          <MobileUserAvatar serverUrl={serverUrl} displayName={conversation.peerUser.displayName || conversation.title} avatarUrl={conversation.peerUser.avatarUrl} size={38} fontSize={14} />
+        ) : conversation.avatarUrl ? (
+          <MobileUserAvatar serverUrl={serverUrl} displayName={conversation.title} avatarUrl={conversation.avatarUrl} size={38} fontSize={14} />
+        ) : (
+          <View style={[s.avatar, { backgroundColor: getAvatarColor(conversation.title) }]}><Text style={s.avatarText}>{getInitials(conversation.title)}</Text></View>
+        )}
+        {conversation.type === "dm" && (peerPresence?.status === "online" || peerPresence?.status === "in_call") ? (
+          <View style={[s.dot, { backgroundColor: peerPresence.status === "in_call" ? colors.primary : colors.success }]} />
+        ) : null}
+      </View>
+      <View style={{ flex: 1, minWidth: 0 }}>
+        <Text style={s.title} numberOfLines={1}>{conversation.title}{conversation.type === "dm" && conversation.peerUser?.statusEmoji ? ` ${conversation.peerUser.statusEmoji}` : ""}</Text>
+        <Text style={[s.sub, headerSub.accent && { color: peerPresence?.status === "online" && !typingNames.length ? colors.success : colors.primary, fontWeight: "600" }]} numberOfLines={1}>{headerSub.text}</Text>
+      </View>
+    </Pressable>
+  );
+});
+
 export function ChatDetailScreen({
-  serverUrl, token, currentUserId, currentUserRole, conversation, conversations = [], presenceMap = {},
+  serverUrl, token, currentUserId, currentUserRole, conversation, conversations = [],
   socket, threadRootPost, initialJumpMessageId = null, onJumpHandled, onConversationUpdated, onLeftConversation,
   onBack, onStartDirectCall,
 }: ChatDetailScreenProps) {
@@ -120,7 +164,6 @@ export function ChatDetailScreen({
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<ChatMessageDTO[]>([]);
   const [searching, setSearching] = useState(false);
-  const [typingUsers, setTypingUsers] = useState<Record<string, string>>({});
   const [peerLastReadAt, setPeerLastReadAt] = useState<string | null>(conversation.peerLastReadAt ?? null);
   const [unreadBelow, setUnreadBelow] = useState(0);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
@@ -134,19 +177,21 @@ export function ChatDetailScreen({
   );
 
   const [recordingVoice, setRecordingVoice] = useState(false);
-  const [recElapsedSec, setRecElapsedSec] = useState(0);
-  const [liveMeterBars, setLiveMeterBars] = useState<number[]>([]);
   const recorder = useAudioRecorder(VOICE_OPTIONS);
-  const recorderState = useAudioRecorderState(recorder, 120);
 
   const inputRef = useRef<TextInput>(null);
   const selRef = useRef({ start: 0, end: 0 });
   const forcedSelTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
+  const scrollEndTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const listRef = useRef<FlatList<ChatMessageDTO>>(null);
   const nearBottomRef = useRef(true);
   const initScrollRef = useRef(false);
   const suppressAutoScrollRef = useRef(false);
   const hasNewerRef = useRef(false); hasNewerRef.current = hasMoreNewer;
+  const messagesRef = useRef(messages); messagesRef.current = messages;
+  const votingPollIdRef = useRef(votingPollId); votingPollIdRef.current = votingPollId;
+  const textRef = useRef(text); textRef.current = text;
   const initJumpRef = useRef(initialJumpMessageId); initJumpRef.current = initialJumpMessageId;
   const unreadRef = useRef({ unreadCount: conversation.unreadCount, markedUnread: Boolean(conversation.markedUnread) });
   unreadRef.current = { unreadCount: conversation.unreadCount, markedUnread: Boolean(conversation.markedUnread) };
@@ -156,12 +201,28 @@ export function ChatDetailScreen({
   const loadSeqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
   const hlTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const typingTimersRef = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   const typingEmitLastRef = useRef(0);
   const typingStopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const voiceSamplesRef = useRef<number[]>([]);
   const voiceStartMsRef = useRef(0);
   const voiceUnmountRef = useRef(false);
+
+  const scheduleTimer = useCallback((fn: () => void, ms: number) => {
+    const id = setTimeout(() => { pendingTimersRef.current.delete(id); fn(); }, ms);
+    pendingTimersRef.current.add(id);
+    return id;
+  }, []);
+  const scheduleScrollEnd = useCallback((ms = 80, animated = true) => {
+    if (scrollEndTimerRef.current) clearTimeout(scrollEndTimerRef.current);
+    scrollEndTimerRef.current = setTimeout(() => { scrollEndTimerRef.current = null; listRef.current?.scrollToEnd({ animated }); }, ms);
+  }, []);
+  const applyAnchoredWindow = useCallback((list: ChatMessageDTO[]) => {
+    if (!nearBottomRef.current || hasNewerRef.current || list.length <= MAX_ANCHORED_MESSAGES) return list;
+    const sliced = list.slice(-MAX_ANCHORED_MESSAGES);
+    const head = sliced[0];
+    if (head) { setHasMoreOlder(true); setOlderCursor(`${head.createdAt}|${head.id}`); }
+    return sliced;
+  }, []);
 
   const chatMuteBanner = useMemo(() => formatChatMuteBanner(conversation.myChatMutedUntil), [conversation.myChatMutedUntil]);
   const isChatMuted = Boolean(chatMuteBanner);
@@ -170,8 +231,6 @@ export function ChatDetailScreen({
   const canPost = !isChatMuted && conversation.myRole !== "readonly" && !isBroadcastBlocked && !isThreadBlocked;
   const canManage = conversation.myRole === "owner" || conversation.myRole === "admin" || conversation.myRole === "moderator" || currentUserRole === "admin";
   const canDirectCall = !threadRootPost && (conversation.type === "dm" || conversation.type === "group") && Boolean(onStartDirectCall);
-  const peerUid = conversation.peerUserId ?? conversation.peerUser?.id ?? null;
-  const peerPresence = peerUid ? presenceMap[peerUid] : undefined;
 
   useEffect(() => {
     setPeerLastReadAt((p) => {
@@ -192,15 +251,21 @@ export function ChatDetailScreen({
   }, [serverUrl, token, unreadBelow]);
 
   const cleanupRecording = useCallback(async () => {
-    voiceUnmountRef.current = false; setRecordingVoice(false); setRecElapsedSec(0); setLiveMeterBars([]); voiceSamplesRef.current = [];
+    voiceUnmountRef.current = false; setRecordingVoice(false); voiceSamplesRef.current = [];
     try { if (recorder.isRecording) await recorder.stop(); if (recorder.uri) { const f = new File(recorder.uri); if (f.exists) f.delete(); } } catch { /* ignore */ }
     try { await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true, shouldRouteThroughEarpiece: false }); } catch { /* ignore */ }
   }, [recorder]);
 
+  const clearPendingTimers = useCallback(() => {
+    pendingTimersRef.current.forEach(clearTimeout);
+    pendingTimersRef.current.clear();
+    if (scrollEndTimerRef.current) { clearTimeout(scrollEndTimerRef.current); scrollEndTimerRef.current = null; }
+  }, []);
+
   useEffect(() => {
     activeConvRef.current = conversation.id; activeThreadRef.current = threadRootPost?.id;
     loadSeqRef.current += 1; abortRef.current?.abort(); abortRef.current = null;
-    typingTimersRef.current.forEach(clearTimeout); typingTimersRef.current.clear();
+    clearPendingTimers();
     if (typingStopTimerRef.current) { clearTimeout(typingStopTimerRef.current); typingStopTimerRef.current = null; }
     typingEmitLastRef.current = 0;
     if (hlTimerRef.current) { clearTimeout(hlTimerRef.current); hlTimerRef.current = null; }
@@ -211,36 +276,28 @@ export function ChatDetailScreen({
     setEmojiPickerMsg(null); setPinnedOpen(false); setForwardMsg(null); setPollOpen(false); setAttachOpen(false);
     setChatInfoOpen(false); setDiscussionPost(null); setMultiSelect(false); setSelectedIds([]); setCleanOpen(false);
     setFormattingOpen(false); setHasTextSelection(false); setForcedSelection(undefined); selRef.current = { start: 0, end: 0 };
-    setLightbox(null); setSearchOpen(false); setSearchQuery(""); setSearchResults([]); setTypingUsers({});
+    setLightbox(null); setSearchOpen(false); setSearchQuery(""); setSearchResults([]);
     setPeerLastReadAt(conversation.peerLastReadAt ?? null); setUnreadBelow(0); setShowScrollBottom(false);
     setHighlightedId(null); setError(null); setText(getChatDraft(draftKey));
     initScrollRef.current = false; nearBottomRef.current = true; suppressAutoScrollRef.current = false;
-  }, [conversation.id, draftKey, threadRootPost, cleanupRecording]);
+  }, [conversation.id, draftKey, threadRootPost, cleanupRecording, clearPendingTimers]);
 
   useEffect(() => () => {
     abortRef.current?.abort();
+    clearPendingTimers();
     if (hlTimerRef.current) clearTimeout(hlTimerRef.current);
     if (typingStopTimerRef.current) clearTimeout(typingStopTimerRef.current);
     if (forcedSelTimer.current) clearTimeout(forcedSelTimer.current);
-    typingTimersRef.current.forEach(clearTimeout); typingTimersRef.current.clear();
     flushChatDrafts();
+    pauseActiveMobileVoicePlayer();
     if (voiceUnmountRef.current) void cleanupRecording();
-  }, [cleanupRecording]);
+  }, [cleanupRecording, clearPendingTimers]);
 
   const draftKeyRef = useRef(draftKey);
   useEffect(() => {
     if (draftKeyRef.current !== draftKey) { draftKeyRef.current = draftKey; return; }
     if (!editingMessage) setChatDraft(draftKey, text);
   }, [draftKey, text, editingMessage]);
-
-  useEffect(() => {
-    if (!recordingVoice) return;
-    setRecElapsedSec(Math.floor(Math.max(recorderState.durationMillis || 0, Date.now() - voiceStartMsRef.current) / 1000));
-    const db = typeof recorderState.metering === "number" ? recorderState.metering : -42;
-    const norm = Math.max(10, Math.min(100, Math.round(((db + 55) / 55) * 100)));
-    voiceSamplesRef.current.push(norm);
-    setLiveMeterBars((p) => [...p.slice(-21), norm]);
-  }, [recordingVoice, recorderState.durationMillis, recorderState.metering]);
 
   const triggerHighlight = useCallback((id: string) => {
     setHighlightedId(id);
@@ -288,15 +345,15 @@ export function ChatDetailScreen({
   const scrollToIndex = useCallback((idx: number, len: number) => {
     if (idx < 0 || idx >= len) return;
     suppressAutoScrollRef.current = true;
-    setTimeout(() => {
+    scheduleTimer(() => {
       try { listRef.current?.scrollToIndex({ index: idx, animated: true, viewPosition: 0.4 }); } catch { /* handled */ }
-      setTimeout(() => { suppressAutoScrollRef.current = false; }, 450);
+      scheduleTimer(() => { suppressAutoScrollRef.current = false; }, 450);
     }, 80);
-  }, []);
+  }, [scheduleTimer]);
 
   const jumpToMessage = useCallback(async (targetId: string) => {
-    const convId = conversation.id, idx = messages.findIndex((m) => m.id === targetId);
-    if (idx !== -1) { scrollToIndex(idx, messages.length); triggerHighlight(targetId); return; }
+    const convId = conversation.id, cur = messagesRef.current, idx = cur.findIndex((m) => m.id === targetId);
+    if (idx !== -1) { scrollToIndex(idx, cur.length); triggerHighlight(targetId); return; }
     const seq = ++loadSeqRef.current; abortRef.current?.abort(); const ctrl = new AbortController(); abortRef.current = ctrl;
     try {
       const res = await mobileApi.listMessagesAround(serverUrl, token, convId, targetId, { signal: ctrl.signal });
@@ -309,7 +366,7 @@ export function ChatDetailScreen({
     } catch (e) {
       if (!ctrl.signal.aborted && activeConvRef.current === convId) setError(e instanceof Error ? e.message : "Сообщение не найдено в истории");
     }
-  }, [conversation.id, messages, scrollToIndex, serverUrl, token, triggerHighlight]);
+  }, [conversation.id, scrollToIndex, serverUrl, token, triggerHighlight]);
 
   useEffect(() => {
     if (!initialJumpMessageId || loading) return;
@@ -327,9 +384,9 @@ export function ChatDetailScreen({
       setHasMoreOlder(Boolean(res.hasMore)); setOlderCursor(res.nextCursor ?? null);
       if (res.messages.length) setMessages((p) => { const ex = new Set(p.map((m) => m.id)); return [...res.messages.filter((m) => !ex.has(m.id)), ...p]; });
     } catch { /* non-fatal */ } finally {
-      if (activeConvRef.current === convId) { setLoadingOlder(false); setTimeout(() => { suppressAutoScrollRef.current = false; }, 250); }
+      if (activeConvRef.current === convId) { setLoadingOlder(false); scheduleTimer(() => { suppressAutoScrollRef.current = false; }, 250); }
     }
-  }, [conversation.id, threadRootPost?.id, hasMoreOlder, loadingOlder, olderCursor, serverUrl, token]);
+  }, [conversation.id, threadRootPost?.id, hasMoreOlder, loadingOlder, olderCursor, serverUrl, token, scheduleTimer]);
 
   const loadNewer = useCallback(async () => {
     const convId = conversation.id, threadId = threadRootPost?.id;
@@ -344,15 +401,17 @@ export function ChatDetailScreen({
         setUnreadBelow(0); void mobileApi.markConversationRead(serverUrl, token, convId).catch(() => {});
       }
     } catch { /* non-fatal */ } finally {
-      if (activeConvRef.current === convId) { setLoadingNewer(false); setTimeout(() => { suppressAutoScrollRef.current = false; }, 250); }
+      if (activeConvRef.current === convId) { setLoadingNewer(false); scheduleTimer(() => { suppressAutoScrollRef.current = false; }, 250); }
     }
-  }, [conversation.id, threadRootPost?.id, hasMoreNewer, loadingNewer, newerCursor, serverUrl, token]);
+  }, [conversation.id, threadRootPost?.id, hasMoreNewer, loadingNewer, newerCursor, serverUrl, token, scheduleTimer]);
 
   const jumpToLatest = useCallback(async () => {
     const convId = conversation.id, threadId = threadRootPost?.id;
     setUnreadBelow(0); setShowScrollBottom(false);
     if (!hasMoreNewer) {
-      nearBottomRef.current = true; listRef.current?.scrollToEnd({ animated: true });
+      nearBottomRef.current = true;
+      setMessages((p) => applyAnchoredWindow(p));
+      listRef.current?.scrollToEnd({ animated: true });
       if (!threadId && appStateRef.current === "active") void mobileApi.markConversationRead(serverUrl, token, convId).catch(() => {});
       return;
     }
@@ -361,10 +420,10 @@ export function ChatDetailScreen({
       if (activeConvRef.current !== convId || activeThreadRef.current !== threadId) return;
       setMessages(res.messages); setHasMoreOlder(Boolean(res.hasMore)); setOlderCursor(res.nextCursor ?? null);
       setHasMoreNewer(false); setNewerCursor(null); nearBottomRef.current = true;
-      setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 80);
+      scheduleScrollEnd(80);
       if (!threadId && appStateRef.current === "active") void mobileApi.markConversationRead(serverUrl, token, convId).catch(() => {});
     } catch { /* ignore */ }
-  }, [conversation.id, threadRootPost?.id, hasMoreNewer, serverUrl, token]);
+  }, [conversation.id, threadRootPost?.id, hasMoreNewer, serverUrl, token, applyAnchoredWindow, scheduleScrollEnd]);
 
   useEffect(() => {
     if (!socket) return;
@@ -383,18 +442,14 @@ export function ChatDetailScreen({
       ["connect", () => {
         if (hasNewerRef.current) return;
         void mobileApi.listMessages(serverUrl, token, convId, { limit: 100, threadRootId: threadId }).then((res) => {
-          if (activeConvRef.current === convId && activeThreadRef.current === threadId) setMessages((p) => mergeFetched(res.messages, p));
+          if (activeConvRef.current === convId && activeThreadRef.current === threadId) setMessages((p) => applyAnchoredWindow(mergeFetched(res.messages, p)));
         }).catch(() => {});
       }],
       ["message:new", (msg: ChatMessageDTO) => {
         if (msg.conversationId !== convId || (threadId ? msg.threadRootId !== threadId : msg.threadRootId != null)) return;
-        if (msg.senderId) {
-          const t = typingTimersRef.current.get(msg.senderId); if (t) { clearTimeout(t); typingTimersRef.current.delete(msg.senderId); }
-          setTypingUsers((p) => { if (!(msg.senderId! in p)) return p; const n = { ...p }; delete n[msg.senderId!]; return n; });
-        }
         if (hasNewerRef.current) { if (msg.senderId !== currentUserId) setUnreadBelow((c) => c + 1); return; }
-        setMessages((p) => (p.some((m) => m.id === msg.id) ? p : [...p, msg]));
-        if (nearBottomRef.current) setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 60);
+        setMessages((p) => (p.some((m) => m.id === msg.id) ? p : applyAnchoredWindow([...p, msg])));
+        if (nearBottomRef.current) scheduleScrollEnd(60);
         else if (msg.senderId !== currentUserId) setUnreadBelow((c) => c + 1);
         if (!threadId && msg.senderId !== currentUserId && nearBottomRef.current && appStateRef.current === "active") {
           void mobileApi.markConversationRead(serverUrl, token, convId).catch(() => {});
@@ -438,15 +493,6 @@ export function ChatDetailScreen({
         if (ev.conversationId !== convId) return;
         setMessages((p) => p.map((m) => (!m.poll || m.poll.id !== ev.poll.id ? m : { ...m, poll: normPoll(ev.poll, currentUserId, m.poll) })));
       }],
-      ["conversation:typing", (ev: ConversationTypingEventDTO) => {
-        if (ev.conversationId !== convId || ev.userId === currentUserId) return;
-        const prev = typingTimersRef.current.get(ev.userId);
-        if (prev) { clearTimeout(prev); typingTimersRef.current.delete(ev.userId); }
-        const clear = () => setTypingUsers((p) => { if (!(ev.userId in p)) return p; const n = { ...p }; delete n[ev.userId]; return n; });
-        if (!ev.isTyping) return clear();
-        setTypingUsers((p) => ({ ...p, [ev.userId]: ev.displayName }));
-        typingTimersRef.current.set(ev.userId, setTimeout(() => { typingTimersRef.current.delete(ev.userId); clear(); }, 5000));
-      }],
       ["conversation:read", (ev: ConversationReadEventDTO) => {
         if (ev.conversationId === convId && ev.userId !== currentUserId) {
           setPeerLastReadAt((p) => (!p || Date.parse(ev.lastReadAt) >= Date.parse(p) ? ev.lastReadAt : p));
@@ -459,7 +505,7 @@ export function ChatDetailScreen({
       leaveRoom();
       handlers.forEach(([ev, fn]) => socket.off(ev, fn));
     };
-  }, [socket, conversation.id, threadRootPost?.id, currentUserId, serverUrl, token, refreshPinned]);
+  }, [socket, conversation.id, threadRootPost?.id, currentUserId, serverUrl, token, refreshPinned, applyAnchoredWindow, scheduleScrollEnd]);
 
   const pinnedMessages = useMemo(() => {
     const byId = new Map<string, ChatMessageDTO>();
@@ -508,13 +554,13 @@ export function ChatDetailScreen({
   }, [emitTyping]);
 
   const handleFormatAction = useCallback((action: Exclude<TextFormatAction, "link" | "date">) => {
-    const { start, end } = selRef.current;
+    const { start, end } = selRef.current, curText = textRef.current;
     const inlineMap: Record<string, InlineFormatDelimiter> = { bold: "**", italic: "*", underline: "__", strikethrough: "~~", spoiler: "||", monospace: "`" };
-    if (inlineMap[action]) return applyFmt(toggleInlineFormat(text, start, end, inlineMap[action]!));
-    if (action === "quote") return applyFmt(toggleBlockquoteFormat(text, start, end));
-    if (action === "clear") return applyFmt(clearTextFormatting(text, start, end));
-    applyFmt(transformTextCase(text, start, end, action === "uppercase" ? "upper" : action === "lowercase" ? "lower" : "capitalize"));
-  }, [applyFmt, text]);
+    if (inlineMap[action]) return applyFmt(toggleInlineFormat(curText, start, end, inlineMap[action]!));
+    if (action === "quote") return applyFmt(toggleBlockquoteFormat(curText, start, end));
+    if (action === "clear") return applyFmt(clearTextFormatting(curText, start, end));
+    applyFmt(transformTextCase(curText, start, end, action === "uppercase" ? "upper" : action === "lowercase" ? "lower" : "capitalize"));
+  }, [applyFmt]);
 
   const resetComposerAfterSend = (clearReply = true) => {
     setText(""); setChatDraft(draftKey, ""); selRef.current = { start: 0, end: 0 }; setHasTextSelection(false);
@@ -539,7 +585,7 @@ export function ChatDetailScreen({
         });
         if (activeConvRef.current !== convId || activeThreadRef.current !== threadRootPost?.id) return;
         if (hasNewerRef.current) await jumpToLatest();
-        else { setMessages((p) => (p.some((m) => m.id === res.message.id) ? p : [...p, res.message])); setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 80); }
+        else { setMessages((p) => (p.some((m) => m.id === res.message.id) ? p : applyAnchoredWindow([...p, res.message]))); scheduleScrollEnd(80); }
         resetComposerAfterSend();
       }
     } catch (e) {
@@ -551,16 +597,16 @@ export function ChatDetailScreen({
   useEffect(() => mobileChatUploadQueue.subscribeCommitted((targetConvId, msg) => {
     if (activeConvRef.current !== targetConvId || (activeThreadRef.current ? msg.threadRootId !== activeThreadRef.current : msg.threadRootId != null)) return;
     if (hasNewerRef.current) return void jumpLatestRef.current();
-    setMessages((p) => (p.some((m) => m.id === msg.id) ? p : [...p, msg]));
-    setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 80);
-  }), []);
+    setMessages((p) => (p.some((m) => m.id === msg.id) ? p : applyAnchoredWindow([...p, msg])));
+    scheduleScrollEnd(80);
+  }), [applyAnchoredWindow, scheduleScrollEnd]);
 
   const enqueuePickedFiles = (files: MobilePickedFileInput[]) => {
     const replyPreview = replyTo ? { id: replyTo.id, senderName: replyTo.senderName, content: formatMobilePreview(replyTo.type, replyTo.content, replyTo.deletedAt), type: replyTo.type } : null;
     const caption = text.trim() || undefined;
     setError(null); stopTypingNow(); resetComposerAfterSend();
     mobileChatUploadQueue.enqueue({ serverUrl, token, conversationId: conversation.id, threadRootId: threadRootPost?.id, files, caption, replyTo: replyPreview });
-    setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 80);
+    scheduleScrollEnd(80);
   };
 
   const handlePickImage = async () => {
@@ -590,7 +636,7 @@ export function ChatDetailScreen({
     } catch (e) { setError(e instanceof Error ? e.message : "Не удалось загрузить файл"); }
   };
 
-  const handleStartVoice = async () => {
+  const handleStartVoice = useCallback(async () => {
     if (!canPost || sending || recordingVoice || editingMessage) return;
     setError(null); pauseActiveMobileVoicePlayer(); stopTypingNow();
     try {
@@ -598,16 +644,17 @@ export function ChatDetailScreen({
       await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true, shouldRouteThroughEarpiece: false });
       await recorder.prepareToRecordAsync();
       voiceSamplesRef.current = []; voiceStartMsRef.current = Date.now();
-      setLiveMeterBars([]); setRecElapsedSec(0); recorder.record(); voiceUnmountRef.current = true; setRecordingVoice(true);
+      recorder.record(); voiceUnmountRef.current = true; setRecordingVoice(true);
     } catch (e) { setError(e instanceof Error ? e.message : "Не удалось начать запись голоса"); await cleanupRecording(); }
-  };
+  }, [canPost, sending, recordingVoice, editingMessage, stopTypingNow, recorder, cleanupRecording]);
 
-  const handleSendVoice = async () => {
+  const handleSendVoice = useCallback(async () => {
     if (!recordingVoice) return;
     const convId = conversation.id, replyId = replyTo?.id;
-    const durationSec = Math.max(1, Math.round(Math.max(recorderState.durationMillis || 0, Date.now() - voiceStartMsRef.current) / 1000));
+    const durMs = recorder.getStatus().durationMillis || 0;
+    const durationSec = Math.max(1, Math.round(Math.max(durMs, Date.now() - voiceStartMsRef.current) / 1000));
     const waveform = downsampleWaveform(voiceSamplesRef.current, 28);
-    voiceUnmountRef.current = false; setRecordingVoice(false); setRecElapsedSec(0); setLiveMeterBars([]); voiceSamplesRef.current = [];
+    voiceUnmountRef.current = false; setRecordingVoice(false); voiceSamplesRef.current = [];
     let uri: string | null = null;
     setSending(true); setError(null);
     try {
@@ -619,16 +666,16 @@ export function ChatDetailScreen({
       });
       if (activeConvRef.current !== convId) return;
       if (hasNewerRef.current) await jumpToLatest();
-      else { setMessages((p) => (p.some((m) => m.id === res.message.id) ? p : [...p, res.message])); setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 80); }
+      else { setMessages((p) => (p.some((m) => m.id === res.message.id) ? p : applyAnchoredWindow([...p, res.message]))); scheduleScrollEnd(80); }
       setReplyTo(null);
     } catch (e) { if (activeConvRef.current === convId) setError(e instanceof Error ? e.message : "Не удалось отправить голосовое сообщение"); }
     finally {
       if (uri) try { const f = new File(uri); if (f.exists) f.delete(); } catch { /* ignore */ }
       if (activeConvRef.current === convId) setSending(false);
     }
-  };
+  }, [recordingVoice, conversation.id, replyTo?.id, recorder, serverUrl, token, threadRootPost?.id, jumpToLatest, applyAnchoredWindow, scheduleScrollEnd]);
 
-  const handleReact = async (msg: ChatMessageDTO, emoji: string) => {
+  const handleReact = useCallback(async (msg: ChatMessageDTO, emoji: string) => {
     setMenuMessage(null); setEmojiPickerMsg(null);
     if (msg.deletedAt) return;
     try {
@@ -636,7 +683,7 @@ export function ChatDetailScreen({
       const norm = res.reactions.map((r) => ({ ...r, reactedByMe: Array.isArray(r.userIds) ? r.userIds.includes(currentUserId) : r.reactedByMe }));
       setMessages((p) => p.map((m) => (m.id === msg.id ? { ...m, reactions: norm } : m)));
     } catch (e) { setError(e instanceof Error ? e.message : "Не удалось поставить реакцию"); }
-  };
+  }, [serverUrl, token, conversation.id, currentUserId]);
 
   const handleTogglePin = async (msg: ChatMessageDTO, scope: PinScope) => {
     setMenuMessage(null); setEmojiPickerMsg(null);
@@ -681,8 +728,8 @@ export function ChatDetailScreen({
     },
   ]);
 
-  const handleVotePoll = async (poll: PollDTO, optionId: string, currentlyVoted: boolean) => {
-    if (votingPollId || poll.closedAt) return;
+  const handleVotePoll = useCallback(async (poll: PollDTO, optionId: string, currentlyVoted: boolean) => {
+    if (votingPollIdRef.current || poll.closedAt) return;
     setVotingPollId(poll.id);
     try {
       const nextIds = poll.allowMultiple
@@ -692,16 +739,16 @@ export function ChatDetailScreen({
       if (res.poll) setMessages((p) => p.map((m) => (!m.poll || m.poll.id !== poll.id ? m : { ...m, poll: normPoll(res.poll!, currentUserId, m.poll) })));
     } catch (e) { setError(e instanceof Error ? e.message : "Не удалось проголосовать"); }
     finally { setVotingPollId(null); }
-  };
+  }, [serverUrl, token, currentUserId]);
 
-  const typingNames = useMemo(() => Object.values(typingUsers), [typingUsers]);
-  const headerSub = useMemo(() => {
-    if (typingNames.length > 0) return { text: typingNames.length === 1 ? `${typingNames[0]} печатает...` : `${typingNames[0]} и ещё ${typingNames.length - 1} печатают...`, accent: true };
-    if (conversation.type === "dm") { const l = formatLastSeenLabel(peerPresence?.status, peerPresence?.lastSeenAt); return l ? { text: l, accent: peerPresence?.status === "online" || peerPresence?.status === "in_call" } : { text: "Личный чат", accent: false }; }
-    if (conversation.type === "meeting") return { text: "Чат встречи", accent: false };
-    if (conversation.type === "channel") return { text: `Канал · ${conversation.memberCount} участн.${conversation.hasExternalMember ? " · Внеш." : ""}`, accent: false };
-    return { text: `${conversation.memberCount} участн.`, accent: false };
-  }, [typingNames, conversation.type, conversation.memberCount, conversation.hasExternalMember, peerPresence?.status, peerPresence?.lastSeenAt]);
+  const handleToggleSelect = useCallback((id: string) => {
+    setSelectedIds((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
+  }, []);
+  const handleOpenLightbox = useCallback((url: string, fileName: string) => setLightbox({ url, fileName }), []);
+  const handleJumpCb = useCallback((id: string) => void jumpToMessage(id), [jumpToMessage]);
+  const handleVotePollCb = useCallback((poll: PollDTO, optId: string, v: boolean) => void handleVotePoll(poll, optId, v), [handleVotePoll]);
+  const handleReactCb = useCallback((m: ChatMessageDTO, em: string) => void handleReact(m, em), [handleReact]);
+  const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
 
   const cleanAuthors = useMemo(() => {
     const map = new Map(cleanMembers.map((m) => [m.userId, m.displayName]));
@@ -732,6 +779,101 @@ export function ChatDetailScreen({
 
   const forwardCandidates = useMemo(() => (conversations.some((c) => c.id === conversation.id) ? conversations : [conversation, ...conversations]), [conversations, conversation]);
   const asModalSheet = !threadRootPost;
+  const openChatInfo = useCallback(() => setChatInfoOpen(true), []);
+
+  const listHeader = useMemo(() => (
+    <View>
+      {liveRootPost ? (
+        <View style={s.threadCard}>
+          <View style={s.rowGap}>
+            <MobileUserAvatar serverUrl={serverUrl} displayName={liveRootPost.senderName} avatarUrl={liveRootPost.senderAvatarUrl} size={26} fontSize={10} />
+            <Text style={s.threadAuthor} numberOfLines={1}>{liveRootPost.senderName}</Text>
+            <Text style={s.sub}>{formatShortTime(liveRootPost.createdAt)}</Text>
+          </View>
+          <Text style={s.threadBody} numberOfLines={6}>{liveRootPost.deletedAt ? "Пост удалён" : formatMobilePreview(liveRootPost.type, liveRootPost.content)}</Text>
+        </View>
+      ) : null}
+      {hasMoreOlder ? (
+        <Pressable onPress={() => void loadOlder()} disabled={loadingOlder} style={s.loadMoreBtn}>
+          {loadingOlder ? <ActivityIndicator size="small" color={colors.primary} /> : <Text style={s.loadMoreText}>Загрузить более ранние сообщения</Text>}
+        </Pressable>
+      ) : null}
+    </View>
+  ), [liveRootPost, hasMoreOlder, loadingOlder, loadOlder, serverUrl, s, colors.primary]);
+
+  const listFooter = useMemo(() => (
+    <View>
+      {convJobs.map((job) => {
+        const pct = computeMobileJobProgress(job), isErr = job.status === "error";
+        return (
+          <View key={job.id} style={s.uploadJobCard}>
+            <View style={s.rowBetween}>
+              <Text style={s.uploadJobStatus}>{isErr ? job.error || "Ошибка загрузки" : job.status === "committing" ? "Публикация..." : job.status === "queued" ? "В очереди..." : `Загрузка ${pct}%`}</Text>
+              <View style={s.rowGap}>
+                {isErr ? <Pressable onPress={() => mobileChatUploadQueue.retryJob(job.id)}><Ionicons name="refresh" size={15} color="#fff" /></Pressable> : null}
+                <Pressable onPress={() => mobileChatUploadQueue.cancelJob(job.id)}><Ionicons name="close" size={16} color="#e2e8f0" /></Pressable>
+              </View>
+            </View>
+            {job.files.map((f) => (
+              <View key={f.id} style={s.uploadFileRow}>
+                {f.isImage ? <Image source={{ uri: f.previewUrl || f.file.uri }} style={s.uploadThumb} resizeMethod="resize" /> : <Ionicons name={f.isVideo ? "film-outline" : "document-outline"} size={18} color="#bae6fd" />}
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text style={s.uploadFileName} numberOfLines={1}>{f.fileName}</Text>
+                  <Text style={s.uploadFilePct}>{f.status === "uploaded" ? "Загружен" : f.status === "uploading" ? `${f.progress}%` : f.status === "queued" ? "В очереди" : f.error || "Ошибка"}{f.sizeBytes > 0 ? ` · ${formatFileSize(f.sizeBytes)}` : ""}</Text>
+                </View>
+                <Pressable onPress={() => mobileChatUploadQueue.cancelFile(job.id, f.id)}><Ionicons name="close" size={14} color="#e2e8f0" /></Pressable>
+              </View>
+            ))}
+            {job.caption ? <Text style={s.uploadCap}>{job.caption}</Text> : null}
+          </View>
+        );
+      })}
+      {hasMoreNewer ? (
+        <Pressable onPress={() => void loadNewer()} disabled={loadingNewer} style={s.loadMoreBtn}>
+          {loadingNewer ? <ActivityIndicator size="small" color={colors.primary} /> : <Text style={s.loadMoreText}>Загрузить более новые сообщения</Text>}
+        </Pressable>
+      ) : null}
+    </View>
+  ), [convJobs, hasMoreNewer, loadingNewer, loadNewer, s, colors.primary]);
+
+  const isChannelWithComments = !threadRootPost && conversation.type === "channel" && Boolean(conversation.commentsEnabled);
+  const renderMessageItem = useCallback(({ item, index }: { item: ChatMessageDTO; index: number }) => {
+    const prev = index > 0 ? messagesRef.current[index - 1]! : null;
+    const curKey = getLocalDateKey(item.createdAt), prevKey = prev ? getLocalDateKey(prev.createdAt) : "";
+    const showDate = index === 0 || (curKey !== "" && curKey !== prevKey);
+    const prevNorm = prev !== null && prev.type !== "system" && prev.type !== "call_log";
+    const sameSender = prevNorm && (item.senderId && prev.senderId ? item.senderId === prev.senderId : !item.senderId && !prev.senderId && prev.senderName === item.senderName);
+    const diff = prev ? Date.parse(item.createdAt) - Date.parse(prev.createdAt) : -1;
+    return (
+      <MessageBubbleRow
+        item={item} dateLabel={showDate ? formatMessageDateLabel(item.createdAt) : ""} showDateSeparator={showDate}
+        isGroupedWithPrev={!showDate && sameSender && Number.isFinite(diff) && diff >= 0 && diff <= GROUP_WINDOW_MS}
+        serverUrl={serverUrl} token={token} currentUserId={currentUserId}
+        isChannelWithComments={isChannelWithComments || (!threadRootPost && conversation.type === "channel" && (item.commentCount ?? 0) > 0)}
+        multiSelectMode={multiSelect} selected={selectedIdSet.has(item.id)} isHighlighted={highlightedId === item.id}
+        peerLastReadAt={peerLastReadAt} votingPollId={votingPollId}
+        onToggleSelect={handleToggleSelect} onOpenMenu={setMenuMessage} onJumpToMessage={handleJumpCb}
+        onOpenLightbox={handleOpenLightbox} onVotePoll={handleVotePollCb}
+        onReact={handleReactCb} onOpenDiscussion={setDiscussionPost}
+      />
+    );
+  }, [serverUrl, token, currentUserId, isChannelWithComments, threadRootPost, conversation.type, multiSelect, selectedIdSet, highlightedId, peerLastReadAt, votingPollId, handleToggleSelect, handleJumpCb, handleOpenLightbox, handleVotePollCb, handleReactCb]);
+
+  const onCancelEdit = useCallback(() => { setEditingMessage(null); setText(getChatDraft(draftKey)); }, [draftKey]);
+  const onClearReply = useCallback(() => setReplyTo(null), []);
+  const onCancelVoice = useCallback(() => void cleanupRecording(), [cleanupRecording]);
+  const onSendVoiceCb = useCallback(() => void handleSendVoice(), [handleSendVoice]);
+  const onOpenFormatModalCb = useCallback((sv: "menu" | "link" | "date") => { setFormattingSubView(sv); setFormattingOpen(true); }, []);
+  const onOpenAttachCb = useCallback(() => setAttachOpen(true), []);
+  const onPickImageCb = useCallback(() => void handlePickImage(), [canPost, recordingVoice, conversation.id]);
+  const onChangeComposerText = useCallback((n: string) => {
+    setText(n);
+    if (!n.length) { selRef.current = { start: 0, end: 0 }; setHasTextSelection(false); }
+    emitTyping(n);
+  }, [emitTyping]);
+  const onSelectionChangeCb = useCallback((sel: { start: number; end: number }) => { selRef.current = sel; setHasTextSelection(sel.end > sel.start); }, []);
+  const onClearForcedSelCb = useCallback(() => setForcedSelection(undefined), []);
+  const onStartVoiceCb = useCallback(() => void handleStartVoice(), [handleStartVoice]);
 
   return (
     <KeyboardAvoidingView style={s.container} behavior={Platform.OS === "ios" ? "padding" : "height"} keyboardVerticalOffset={Platform.OS === "ios" ? insets.top : 0}>
@@ -747,24 +889,7 @@ export function ChatDetailScreen({
             </View>
           </View>
         ) : (
-          <Pressable style={({ pressed }) => [s.hdrProfile, pressed && { opacity: 0.72 }]} onPress={() => setChatInfoOpen(true)}>
-            <View style={{ position: "relative" }}>
-              {conversation.type === "dm" && conversation.peerUser ? (
-                <MobileUserAvatar serverUrl={serverUrl} displayName={conversation.peerUser.displayName || conversation.title} avatarUrl={conversation.peerUser.avatarUrl} size={38} fontSize={14} />
-              ) : conversation.avatarUrl ? (
-                <MobileUserAvatar serverUrl={serverUrl} displayName={conversation.title} avatarUrl={conversation.avatarUrl} size={38} fontSize={14} />
-              ) : (
-                <View style={[s.avatar, { backgroundColor: getAvatarColor(conversation.title) }]}><Text style={s.avatarText}>{getInitials(conversation.title)}</Text></View>
-              )}
-              {conversation.type === "dm" && (peerPresence?.status === "online" || peerPresence?.status === "in_call") ? (
-                <View style={[s.dot, { backgroundColor: peerPresence.status === "in_call" ? colors.primary : colors.success }]} />
-              ) : null}
-            </View>
-            <View style={{ flex: 1, minWidth: 0 }}>
-              <Text style={s.title} numberOfLines={1}>{conversation.title}{conversation.type === "dm" && conversation.peerUser?.statusEmoji ? ` ${conversation.peerUser.statusEmoji}` : ""}</Text>
-              <Text style={[s.sub, headerSub.accent && { color: peerPresence?.status === "online" && !typingNames.length ? colors.success : colors.primary, fontWeight: "600" }]} numberOfLines={1}>{headerSub.text}</Text>
-            </View>
-          </Pressable>
+          <ChatHeaderProfile serverUrl={serverUrl} currentUserId={currentUserId} conversation={conversation} onOpenInfo={openChatInfo} />
         )}
         <View style={s.rowGap}>
           <Pressable hitSlop={8} style={s.iconBtn} onPress={() => setSearchOpen((p) => !p)}><Ionicons name={searchOpen ? "close" : "search"} size={18} color={searchOpen ? colors.primary : colors.textMuted} /></Pressable>
@@ -797,6 +922,7 @@ export function ChatDetailScreen({
                 : !searchResults.length ? <Text style={s.searchEmpty}>Ничего не найдено</Text>
                 : (
                   <FlatList
+                    {...PERF_FLATLIST_PROPS}
                     data={searchResults} keyExtractor={(m) => m.id} style={{ maxHeight: 180 }} keyboardShouldPersistTaps="handled"
                     renderItem={({ item }) => (
                       <Pressable style={s.searchRow} onPress={() => { setSearchOpen(false); void jumpToMessage(item.id); }}>
@@ -827,18 +953,23 @@ export function ChatDetailScreen({
       ) : (
         <View style={{ flex: 1 }}>
           <FlatList
+            {...PERF_FLATLIST_PROPS}
             ref={listRef} data={messages} keyExtractor={(m) => m.id} contentContainerStyle={s.listContent}
             keyboardShouldPersistTaps="handled" scrollEventThrottle={100}
-            onScrollToIndexFailed={(info) => setTimeout(() => {
-              if (messages.length) listRef.current?.scrollToIndex({ index: Math.max(0, Math.min(info.index, messages.length - 1)), animated: true, viewPosition: 0.4 });
+            onScrollToIndexFailed={(info) => scheduleTimer(() => {
+              const len = messagesRef.current.length;
+              if (len) listRef.current?.scrollToIndex({ index: Math.max(0, Math.min(info.index, len - 1)), animated: true, viewPosition: 0.4 });
             }, 160)}
             onScroll={(e) => {
               const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
               const nowNear = contentSize.height - contentOffset.y - layoutMeasurement.height <= 140;
               const became = !nearBottomRef.current && nowNear;
               if (nearBottomRef.current !== nowNear) { nearBottomRef.current = nowNear; setShowScrollBottom(!nowNear); }
-              if (!threadRootPost && became && !hasNewerRef.current && unreadBelow > 0 && appStateRef.current === "active") {
-                setUnreadBelow(0); void mobileApi.markConversationRead(serverUrl, token, conversation.id).catch(() => {});
+              if (became && !hasNewerRef.current) {
+                if (messagesRef.current.length > MAX_ANCHORED_MESSAGES) setMessages((p) => applyAnchoredWindow(p));
+                if (!threadRootPost && unreadBelow > 0 && appStateRef.current === "active") {
+                  setUnreadBelow(0); void mobileApi.markConversationRead(serverUrl, token, conversation.id).catch(() => {});
+                }
               }
             }}
             onContentSizeChange={() => {
@@ -847,82 +978,9 @@ export function ChatDetailScreen({
                 initScrollRef.current = true; listRef.current?.scrollToEnd({ animated: false });
               }
             }}
-            ListHeaderComponent={
-              <View>
-                {liveRootPost ? (
-                  <View style={s.threadCard}>
-                    <View style={s.rowGap}>
-                      <MobileUserAvatar serverUrl={serverUrl} displayName={liveRootPost.senderName} avatarUrl={liveRootPost.senderAvatarUrl} size={26} fontSize={10} />
-                      <Text style={s.threadAuthor} numberOfLines={1}>{liveRootPost.senderName}</Text>
-                      <Text style={s.sub}>{formatShortTime(liveRootPost.createdAt)}</Text>
-                    </View>
-                    <Text style={s.threadBody} numberOfLines={6}>{liveRootPost.deletedAt ? "Пост удалён" : formatMobilePreview(liveRootPost.type, liveRootPost.content)}</Text>
-                  </View>
-                ) : null}
-                {hasMoreOlder ? (
-                  <Pressable onPress={() => void loadOlder()} disabled={loadingOlder} style={s.loadMoreBtn}>
-                    {loadingOlder ? <ActivityIndicator size="small" color={colors.primary} /> : <Text style={s.loadMoreText}>Загрузить более ранние сообщения</Text>}
-                  </Pressable>
-                ) : null}
-              </View>
-            }
-            ListFooterComponent={
-              <View>
-                {convJobs.map((job) => {
-                  const pct = computeMobileJobProgress(job), isErr = job.status === "error";
-                  return (
-                    <View key={job.id} style={s.uploadJobCard}>
-                      <View style={s.rowBetween}>
-                        <Text style={s.uploadJobStatus}>{isErr ? job.error || "Ошибка загрузки" : job.status === "committing" ? "Публикация..." : job.status === "queued" ? "В очереди..." : `Загрузка ${pct}%`}</Text>
-                        <View style={s.rowGap}>
-                          {isErr ? <Pressable onPress={() => mobileChatUploadQueue.retryJob(job.id)}><Ionicons name="refresh" size={15} color="#fff" /></Pressable> : null}
-                          <Pressable onPress={() => mobileChatUploadQueue.cancelJob(job.id)}><Ionicons name="close" size={16} color="#e2e8f0" /></Pressable>
-                        </View>
-                      </View>
-                      {job.files.map((f) => (
-                        <View key={f.id} style={s.uploadFileRow}>
-                          {f.isImage ? <Image source={{ uri: f.previewUrl || f.file.uri }} style={s.uploadThumb} /> : <Ionicons name={f.isVideo ? "film-outline" : "document-outline"} size={18} color="#bae6fd" />}
-                          <View style={{ flex: 1, minWidth: 0 }}>
-                            <Text style={s.uploadFileName} numberOfLines={1}>{f.fileName}</Text>
-                            <Text style={s.uploadFilePct}>{f.status === "uploaded" ? "Загружен" : f.status === "uploading" ? `${f.progress}%` : f.status === "queued" ? "В очереди" : f.error || "Ошибка"}{f.sizeBytes > 0 ? ` · ${formatFileSize(f.sizeBytes)}` : ""}</Text>
-                          </View>
-                          <Pressable onPress={() => mobileChatUploadQueue.cancelFile(job.id, f.id)}><Ionicons name="close" size={14} color="#e2e8f0" /></Pressable>
-                        </View>
-                      ))}
-                      {job.caption ? <Text style={s.uploadCap}>{job.caption}</Text> : null}
-                    </View>
-                  );
-                })}
-                {hasMoreNewer ? (
-                  <Pressable onPress={() => void loadNewer()} disabled={loadingNewer} style={s.loadMoreBtn}>
-                    {loadingNewer ? <ActivityIndicator size="small" color={colors.primary} /> : <Text style={s.loadMoreText}>Загрузить более новые сообщения</Text>}
-                  </Pressable>
-                ) : null}
-              </View>
-            }
-            renderItem={({ item, index }) => {
-              const prev = index > 0 ? messages[index - 1]! : null;
-              const curKey = getLocalDateKey(item.createdAt), prevKey = prev ? getLocalDateKey(prev.createdAt) : "";
-              const showDate = index === 0 || (curKey !== "" && curKey !== prevKey);
-              const prevNorm = prev !== null && prev.type !== "system" && prev.type !== "call_log";
-              const sameSender = prevNorm && (item.senderId && prev.senderId ? item.senderId === prev.senderId : !item.senderId && !prev.senderId && prev.senderName === item.senderName);
-              const diff = prev ? Date.parse(item.createdAt) - Date.parse(prev.createdAt) : -1;
-              return (
-                <MessageBubbleRow
-                  item={item} dateLabel={showDate ? formatMessageDateLabel(item.createdAt) : ""} showDateSeparator={showDate}
-                  isGroupedWithPrev={!showDate && sameSender && Number.isFinite(diff) && diff >= 0 && diff <= GROUP_WINDOW_MS}
-                  serverUrl={serverUrl} token={token} currentUserId={currentUserId}
-                  isChannelWithComments={!threadRootPost && conversation.type === "channel" && (Boolean(conversation.commentsEnabled) || (item.commentCount ?? 0) > 0)}
-                  multiSelectMode={multiSelect} selected={selectedIds.includes(item.id)} isHighlighted={highlightedId === item.id}
-                  peerLastReadAt={peerLastReadAt} votingPollId={votingPollId}
-                  onToggleSelect={(id) => setSelectedIds((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]))}
-                  onOpenMenu={setMenuMessage} onJumpToMessage={(id) => void jumpToMessage(id)}
-                  onOpenLightbox={(url, fileName) => setLightbox({ url, fileName })}
-                  onVotePoll={(poll, optId, v) => void handleVotePoll(poll, optId, v)}
-                  onReact={(m, em) => void handleReact(m, em)} onOpenDiscussion={setDiscussionPost}
-                />
-              );
-            }}
+            ListHeaderComponent={listHeader}
+            ListFooterComponent={listFooter}
+            renderItem={renderMessageItem}
           />
           {(showScrollBottom || hasMoreNewer || unreadBelow > 0) ? (
             <Pressable testID="chat-scroll-bottom-btn" hitSlop={8} onPress={() => void jumpToLatest()} style={s.jumpBtn} accessibilityLabel="Прокрутить вниз">
@@ -937,121 +995,132 @@ export function ChatDetailScreen({
         allUploadJobs={allUploadJobs} canPost={canPost} isChatMuted={isChatMuted} chatMuteBanner={chatMuteBanner}
         isThreadCommentsBlocked={isThreadBlocked} myRole={conversation.myRole} editingMessage={editingMessage}
         replyTo={replyTo} isThread={Boolean(threadRootPost)} recordingVoice={recordingVoice}
-        recordingElapsedSec={recElapsedSec} liveMeterBars={liveMeterBars} sending={sending}
+        recorder={recorder} voiceStartMsRef={voiceStartMsRef} voiceSamplesRef={voiceSamplesRef} sending={sending}
         text={text} hasTextSelection={hasTextSelection} forcedSelection={forcedSelection} inputRef={inputRef}
-        onCancelEdit={() => { setEditingMessage(null); setText(getChatDraft(draftKey)); }}
-        onClearReply={() => setReplyTo(null)} onCancelVoice={() => void cleanupRecording()}
-        onSendVoice={() => void handleSendVoice()} onApplyFormat={handleFormatAction}
-        onOpenFormatModal={(sv) => { setFormattingSubView(sv); setFormattingOpen(true); }}
-        onOpenAttach={() => setAttachOpen(true)} onPickImage={() => void handlePickImage()}
-        onChangeText={(n) => { setText(n); if (!n.length) { selRef.current = { start: 0, end: 0 }; setHasTextSelection(false); } emitTyping(n); }}
-        onSelectionChange={(sel) => { selRef.current = sel; setHasTextSelection(sel.end > sel.start); }}
-        onClearForcedSelection={() => setForcedSelection(undefined)}
-        onSend={() => void handleSend()} onStartVoice={() => void handleStartVoice()}
+        onCancelEdit={onCancelEdit} onClearReply={onClearReply} onCancelVoice={onCancelVoice}
+        onSendVoice={onSendVoiceCb} onApplyFormat={handleFormatAction}
+        onOpenFormatModal={onOpenFormatModalCb} onOpenAttach={onOpenAttachCb} onPickImage={onPickImageCb}
+        onChangeText={onChangeComposerText} onSelectionChange={onSelectionChangeCb}
+        onClearForcedSelection={onClearForcedSelCb} onSend={() => void handleSend()} onStartVoice={onStartVoiceCb}
       />
 
-      <ActionSheet visible={attachOpen} asModal={asModalSheet} title="Прикрепить" items={attachItems} onClose={() => setAttachOpen(false)} />
-      <ActionSheet
-        visible={Boolean(menuMessage)} asModal={asModalSheet} onClose={() => setMenuMessage(null)} items={menuItems}
-        header={menuMessage ? (
-          <View style={s.quickReactRow}>
-            {QUICK_CHAT_REACTIONS.map((em) => (
-              <Pressable key={em} hitSlop={6} onPress={() => void handleReact(menuMessage, em)} style={s.quickReactBtn}><Text style={{ fontSize: 22 }}>{em}</Text></Pressable>
-            ))}
-            <Pressable hitSlop={8} onPress={() => { const t = menuMessage; setMenuMessage(null); setEmojiPickerMsg(t); }} style={s.quickReactBtn}>
-              <Ionicons name="add-circle-outline" size={24} color={colors.textMuted} />
-            </Pressable>
-          </View>
-        ) : undefined}
-      />
-
-      <FullEmojiPickerModal visible={Boolean(emojiPickerMsg)} onSelect={(em) => emojiPickerMsg ? void handleReact(emojiPickerMsg, em) : setEmojiPickerMsg(null)} onClose={() => setEmojiPickerMsg(null)} />
-
-      <ModalSheet visible={pinnedOpen} onClose={() => setPinnedOpen(false)} title="Закреплённые сообщения" maxHeight="72%">
-        <FlatList
-          data={pinnedMessages} keyExtractor={(m) => m.id} style={{ maxHeight: 380 }}
-          renderItem={({ item }) => (
-            <Pressable style={s.pinnedItem} onPress={() => { setPinnedOpen(false); void jumpToMessage(item.id); }}>
-              <View style={s.rowBetween}>
-                <Text style={s.pinnedAuthor}>{item.senderName}</Text>
-                <View style={s.rowGap}>
-                  {item.pinnedAt ? <View style={s.pinScope}><Text style={s.pinScopeText}>Для всех</Text></View> : null}
-                  {item.personalPinnedAt ? <View style={[s.pinScope, { backgroundColor: colors.violetSurface }]}><Text style={s.pinScopeText}>Только мне</Text></View> : null}
-                </View>
-              </View>
-              <Text style={s.sub} numberOfLines={2}>{formatMobilePreview(item.type, item.content, item.deletedAt)}</Text>
-            </Pressable>
-          )}
+      {attachOpen && <ActionSheet visible asModal={asModalSheet} title="Прикрепить" items={attachItems} onClose={() => setAttachOpen(false)} />}
+      {Boolean(menuMessage) && (
+        <ActionSheet
+          visible asModal={asModalSheet} onClose={() => setMenuMessage(null)} items={menuItems}
+          header={menuMessage ? (
+            <View style={s.quickReactRow}>
+              {QUICK_CHAT_REACTIONS.map((em) => (
+                <Pressable key={em} hitSlop={6} onPress={() => void handleReact(menuMessage, em)} style={s.quickReactBtn}><Text style={{ fontSize: 22 }}>{em}</Text></Pressable>
+              ))}
+              <Pressable hitSlop={8} onPress={() => { const t = menuMessage; setMenuMessage(null); setEmojiPickerMsg(t); }} style={s.quickReactBtn}>
+                <Ionicons name="add-circle-outline" size={24} color={colors.textMuted} />
+              </Pressable>
+            </View>
+          ) : undefined}
         />
-      </ModalSheet>
+      )}
 
-      <MobilePollCreatorModal
-        visible={pollOpen} submitting={creatingPoll} onClose={() => setPollOpen(false)}
-        onSubmit={async (payload) => {
-          setCreatingPoll(true);
-          try {
-            const res = await mobileApi.createPoll(serverUrl, token, conversation.id, payload);
-            setMessages((p) => (p.some((m) => m.id === res.message.id) ? p : [...p, res.message]));
-            setPollOpen(false);
-          } finally { setCreatingPoll(false); }
-        }}
-      />
+      {Boolean(emojiPickerMsg) && (
+        <FullEmojiPickerModal visible onSelect={(em) => emojiPickerMsg ? void handleReact(emojiPickerMsg, em) : setEmojiPickerMsg(null)} onClose={() => setEmojiPickerMsg(null)} />
+      )}
 
-      <MobileForwardModal
-        visible={Boolean(forwardMsg)} conversations={forwardCandidates} currentUserRole={currentUserRole} busy={forwarding} onClose={() => setForwardMsg(null)}
-        onForward={async (targetIds) => {
-          if (!forwardMsg) return;
-          setForwarding(true);
-          try { await mobileApi.forwardMessages(serverUrl, token, conversation.id, { messageIds: [forwardMsg.id], targetConversationIds: targetIds }); setForwardMsg(null); }
-          finally { setForwarding(false); }
-        }}
-      />
+      {pinnedOpen && (
+        <ModalSheet visible onClose={() => setPinnedOpen(false)} title="Закреплённые сообщения" maxHeight="72%">
+          <FlatList
+            {...PERF_FLATLIST_PROPS}
+            data={pinnedMessages} keyExtractor={(m) => m.id} style={{ maxHeight: 380 }}
+            renderItem={({ item }) => (
+              <Pressable style={s.pinnedItem} onPress={() => { setPinnedOpen(false); void jumpToMessage(item.id); }}>
+                <View style={s.rowBetween}>
+                  <Text style={s.pinnedAuthor}>{item.senderName}</Text>
+                  <View style={s.rowGap}>
+                    {item.pinnedAt ? <View style={s.pinScope}><Text style={s.pinScopeText}>Для всех</Text></View> : null}
+                    {item.personalPinnedAt ? <View style={[s.pinScope, { backgroundColor: colors.violetSurface }]}><Text style={s.pinScopeText}>Только мне</Text></View> : null}
+                  </View>
+                </View>
+                <Text style={s.sub} numberOfLines={2}>{formatMobilePreview(item.type, item.content, item.deletedAt)}</Text>
+              </Pressable>
+            )}
+          />
+        </ModalSheet>
+      )}
 
-      <MobileImageLightbox visible={Boolean(lightbox)} imageUrl={lightbox?.url ?? null} fileName={lightbox?.fileName ?? null} onClose={() => setLightbox(null)} />
+      {pollOpen && (
+        <MobilePollCreatorModal
+          visible submitting={creatingPoll} onClose={() => setPollOpen(false)}
+          onSubmit={async (payload) => {
+            setCreatingPoll(true);
+            try {
+              const res = await mobileApi.createPoll(serverUrl, token, conversation.id, payload);
+              setMessages((p) => (p.some((m) => m.id === res.message.id) ? p : applyAnchoredWindow([...p, res.message])));
+              setPollOpen(false);
+            } finally { setCreatingPoll(false); }
+          }}
+        />
+      )}
 
-      {!threadRootPost ? (
+      {Boolean(forwardMsg) && (
+        <MobileForwardModal
+          visible conversations={forwardCandidates} currentUserRole={currentUserRole} busy={forwarding} onClose={() => setForwardMsg(null)}
+          onForward={async (targetIds) => {
+            if (!forwardMsg) return;
+            setForwarding(true);
+            try { await mobileApi.forwardMessages(serverUrl, token, conversation.id, { messageIds: [forwardMsg.id], targetConversationIds: targetIds }); setForwardMsg(null); }
+            finally { setForwarding(false); }
+          }}
+        />
+      )}
+
+      {Boolean(lightbox) && <MobileImageLightbox visible imageUrl={lightbox?.url ?? null} fileName={lightbox?.fileName ?? null} onClose={() => setLightbox(null)} />}
+
+      {!threadRootPost && chatInfoOpen ? (
         <MobileChatInfoModal
-          visible={chatInfoOpen} serverUrl={serverUrl} token={token} currentUserId={currentUserId} currentUserRole={currentUserRole}
+          visible serverUrl={serverUrl} token={token} currentUserId={currentUserId} currentUserRole={currentUserRole}
           conversation={conversation} onClose={() => setChatInfoOpen(false)} onConversationUpdated={onConversationUpdated}
           onLeftConversation={onLeftConversation} onOpenImageLightbox={(url, fileName) => setLightbox({ url, fileName })}
           onJumpToMessage={(id) => void jumpToMessage(id)}
         />
       ) : null}
 
-      <MobileFormattingModal
-        visible={formattingOpen} initialSubView={formattingSubView} selectedText={text.slice(selRef.current.start, selRef.current.end)}
-        onClose={() => setFormattingOpen(false)} onApplyAction={handleFormatAction}
-        onInsertLink={(url, lbl) => applyFmt(applyLinkFormat(text, selRef.current.start, selRef.current.end, url, lbl))}
-        onInsertDate={(iso, lbl) => applyFmt(applyDateFormat(text, selRef.current.start, selRef.current.end, iso, lbl))}
-      />
-
-      <ModalSheet visible={cleanOpen} onClose={() => setCleanOpen(false)} title="Чистка сообщений" scrollable maxHeight="78%">
-        {selectedIds.length > 0 ? <Btn label={`Удалить выбранные (${selectedIds.length})`} icon="checkbox-outline" variant="danger" disabled={cleaningBusy} onPress={() => confirmClean("Удалить выбранные сообщения?", `Будет удалено сообщений: ${selectedIds.length}`, { mode: "selected", messageIds: selectedIds })} /> : null}
-        <Btn label="Удалить последние 10" icon="time-outline" variant="secondary" disabled={cleaningBusy} onPress={() => confirmClean("Удалить последние 10 сообщений?", "Последние 10 сообщений будут удалены для всех.", { mode: "last_n", count: 10 })} />
-        <Btn label="Удалить последние 25" icon="time-outline" variant="secondary" disabled={cleaningBusy} onPress={() => confirmClean("Удалить последние 25 сообщений?", "Последние 25 сообщений будут удалены для всех.", { mode: "last_n", count: 25 })} />
-        <View style={s.rowGap}>
-          <TextInput style={s.cleanNInput} value={cleanLastN} onChangeText={setCleanLastN} keyboardType="number-pad" placeholder="N" placeholderTextColor={colors.textDim} />
-          <Btn label="Удалить N последних" variant="secondary" disabled={cleaningBusy} style={{ flex: 1 }} onPress={() => { const c = Math.max(1, Math.min(200, Number(cleanLastN) || 0)); if (c) confirmClean(`Удалить последние ${c} сообщений?`, `Будет удалено последних сообщений: ${c}`, { mode: "last_n", count: c }); }} />
-        </View>
-        {cleanAuthors.length > 0 ? (
-          <View style={{ gap: 6 }}>
-            <Text style={s.sub}>Удалить сообщения участника</Text>
-            {cleanAuthors.map((a) => (
-              <Btn key={a.userId} label={a.displayName} icon="person-remove-outline" variant="secondary" disabled={cleaningBusy} onPress={() => confirmClean(`Удалить сообщения ${a.displayName}?`, "Все сообщения этого участника в текущем чате будут удалены.", { mode: "by_user", targetUserId: a.userId })} />
-            ))}
-          </View>
-        ) : null}
-        <Btn
-          label={threadRootPost ? "Очистить все комментарии" : "Очистить все сообщения"} icon="trash-outline" variant="danger" disabled={cleaningBusy}
-          onPress={() => confirmClean("Очистить все сообщения?", threadRootPost ? "Все комментарии под этим постом будут удалены без возможности восстановления." : "Вся переписка в этом чате будет удалена без возможности восстановления.", { mode: "all" })}
+      {formattingOpen && (
+        <MobileFormattingModal
+          visible initialSubView={formattingSubView} selectedText={text.slice(selRef.current.start, selRef.current.end)}
+          onClose={() => setFormattingOpen(false)} onApplyAction={handleFormatAction}
+          onInsertLink={(url, lbl) => applyFmt(applyLinkFormat(text, selRef.current.start, selRef.current.end, url, lbl))}
+          onInsertDate={(iso, lbl) => applyFmt(applyDateFormat(text, selRef.current.start, selRef.current.end, iso, lbl))}
         />
-      </ModalSheet>
+      )}
 
-      {!threadRootPost ? (
+      {cleanOpen && (
+        <ModalSheet visible onClose={() => setCleanOpen(false)} title="Чистка сообщений" scrollable maxHeight="78%">
+          {selectedIds.length > 0 ? <Btn label={`Удалить выбранные (${selectedIds.length})`} icon="checkbox-outline" variant="danger" disabled={cleaningBusy} onPress={() => confirmClean("Удалить выбранные сообщения?", `Будет удалено сообщений: ${selectedIds.length}`, { mode: "selected", messageIds: selectedIds })} /> : null}
+          <Btn label="Удалить последние 10" icon="time-outline" variant="secondary" disabled={cleaningBusy} onPress={() => confirmClean("Удалить последние 10 сообщений?", "Последние 10 сообщений будут удалены для всех.", { mode: "last_n", count: 10 })} />
+          <Btn label="Удалить последние 25" icon="time-outline" variant="secondary" disabled={cleaningBusy} onPress={() => confirmClean("Удалить последние 25 сообщений?", "Последние 25 сообщений будут удалены для всех.", { mode: "last_n", count: 25 })} />
+          <View style={s.rowGap}>
+            <TextInput style={s.cleanNInput} value={cleanLastN} onChangeText={setCleanLastN} keyboardType="number-pad" placeholder="N" placeholderTextColor={colors.textDim} />
+            <Btn label="Удалить N последних" variant="secondary" disabled={cleaningBusy} style={{ flex: 1 }} onPress={() => { const c = Math.max(1, Math.min(200, Number(cleanLastN) || 0)); if (c) confirmClean(`Удалить последние ${c} сообщений?`, `Будет удалено последних сообщений: ${c}`, { mode: "last_n", count: c }); }} />
+          </View>
+          {cleanAuthors.length > 0 ? (
+            <View style={{ gap: 6 }}>
+              <Text style={s.sub}>Удалить сообщения участника</Text>
+              {cleanAuthors.map((a) => (
+                <Btn key={a.userId} label={a.displayName} icon="person-remove-outline" variant="secondary" disabled={cleaningBusy} onPress={() => confirmClean(`Удалить сообщения ${a.displayName}?`, "Все сообщения этого участника в текущем чате будут удалены.", { mode: "by_user", targetUserId: a.userId })} />
+              ))}
+            </View>
+          ) : null}
+          <Btn
+            label={threadRootPost ? "Очистить все комментарии" : "Очистить все сообщения"} icon="trash-outline" variant="danger" disabled={cleaningBusy}
+            onPress={() => confirmClean("Очистить все сообщения?", threadRootPost ? "Все комментарии под этим постом будут удалены без возможности восстановления." : "Вся переписка в этом чате будет удалена без возможности восстановления.", { mode: "all" })}
+          />
+        </ModalSheet>
+      )}
+
+      {!threadRootPost && Boolean(discussionPost) ? (
         <MobilePostDiscussionModal
-          visible={Boolean(discussionPost)} post={discussionPost} serverUrl={serverUrl} token={token}
+          visible post={discussionPost} serverUrl={serverUrl} token={token}
           currentUserId={currentUserId} currentUserRole={currentUserRole} conversation={conversation}
-          conversations={conversations} presenceMap={presenceMap} socket={socket}
+          conversations={conversations} socket={socket}
           onConversationUpdated={onConversationUpdated} onLeftConversation={onLeftConversation} onClose={() => setDiscussionPost(null)}
         />
       ) : null}

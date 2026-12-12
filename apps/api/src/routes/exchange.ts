@@ -33,8 +33,8 @@ import { canUserViewMeeting, listVisibleMeetingsForUser } from "./meetings.js";
 const SYSTEM_FOLDER_LABELS: Record<ExchangeSystemMailFolder, string> = {
   inbox: "Входящие", sentitems: "Отправленные", drafts: "Черновики", archive: "Архив", junkemail: "Спам", deleteditems: "Удалённые",
 };
-const CONTACTS_CACHE_TTL_MS = 60_000;
-const CONTACTS_CACHE_MAX = 500;
+const CONTACTS_CACHE_TTL_MS = 5 * 60_000;
+const CONTACTS_CACHE_MAX = 100;
 const contactsCache = new Map<string, { expiresAt: number; contacts: ExchangeContactDTO[] }>();
 let contactsCleanupTimer: NodeJS.Timeout | null = null;
 
@@ -318,6 +318,17 @@ export async function registerExchangeRoutes(app: FastifyInstance): Promise<void
     return { ok: true };
   });
 
+  const mailSummaryCols = {
+    id: exchangeMailMessages.id, folder: exchangeMailMessages.folder, ewsItemId: exchangeMailMessages.ewsItemId,
+    conversationId: exchangeMailMessages.conversationId, threadKey: exchangeMailMessages.threadKey,
+    internetMessageId: exchangeMailMessages.internetMessageId, inReplyTo: exchangeMailMessages.inReplyTo,
+    subject: exchangeMailMessages.subject, fromName: exchangeMailMessages.fromName, fromEmail: exchangeMailMessages.fromEmail,
+    toRecipients: exchangeMailMessages.toRecipients, ccRecipients: exchangeMailMessages.ccRecipients,
+    bccRecipients: exchangeMailMessages.bccRecipients, bodyPreview: exchangeMailMessages.bodyPreview,
+    importance: exchangeMailMessages.importance, isRead: exchangeMailMessages.isRead,
+    hasAttachments: exchangeMailMessages.hasAttachments, attachments: exchangeMailMessages.attachments, receivedAt: exchangeMailMessages.receivedAt,
+  };
+
   app.get<{ Querystring: { folder?: string; q?: string } }>("/api/v1/exchange/mail", async (request) => {
     const auth = await requireExchEmployee(request);
     const folder: ExchangeMailFolder = request.query.folder ? parseBody(exchangeMailFolderSchema, request.query.folder, "Некорректная папка почты") : "inbox";
@@ -329,16 +340,7 @@ export async function registerExchangeRoutes(app: FastifyInstance): Promise<void
       conditions.push(or(ilike(exchangeMailMessages.subject, p), ilike(exchangeMailMessages.fromName, p), ilike(exchangeMailMessages.fromEmail, p), ilike(exchangeMailMessages.bodyPreview, p))!);
     }
     const [rows, [unreadRow]] = await Promise.all([
-      db.select({
-        id: exchangeMailMessages.id, folder: exchangeMailMessages.folder, ewsItemId: exchangeMailMessages.ewsItemId,
-        conversationId: exchangeMailMessages.conversationId, threadKey: exchangeMailMessages.threadKey,
-        internetMessageId: exchangeMailMessages.internetMessageId, inReplyTo: exchangeMailMessages.inReplyTo,
-        subject: exchangeMailMessages.subject, fromName: exchangeMailMessages.fromName, fromEmail: exchangeMailMessages.fromEmail,
-        toRecipients: exchangeMailMessages.toRecipients, ccRecipients: exchangeMailMessages.ccRecipients,
-        bccRecipients: exchangeMailMessages.bccRecipients, bodyPreview: exchangeMailMessages.bodyPreview,
-        importance: exchangeMailMessages.importance, isRead: exchangeMailMessages.isRead,
-        hasAttachments: exchangeMailMessages.hasAttachments, attachments: exchangeMailMessages.attachments, receivedAt: exchangeMailMessages.receivedAt,
-      }).from(exchangeMailMessages).where(and(...conditions)).orderBy(desc(exchangeMailMessages.receivedAt)).limit(200),
+      db.select(mailSummaryCols).from(exchangeMailMessages).where(and(...conditions)).orderBy(desc(exchangeMailMessages.receivedAt)).limit(200),
       db.select({ count: sql<number>`count(*)::int` }).from(exchangeMailMessages).where(and(eq(exchangeMailMessages.userId, auth.sub), eq(exchangeMailMessages.folder, "inbox"), eq(exchangeMailMessages.isRead, false))),
     ]);
     return { folder, unreadInboxCount: Number(unreadRow?.count ?? 0), messages: rows.map(toMailDto) };
@@ -351,7 +353,8 @@ export async function registerExchangeRoutes(app: FastifyInstance): Promise<void
     const matchCond = threadKey && conversationId
       ? or(eq(exchangeMailMessages.threadKey, threadKey), eq(exchangeMailMessages.conversationId, conversationId))!
       : threadKey ? eq(exchangeMailMessages.threadKey, threadKey) : eq(exchangeMailMessages.conversationId, conversationId!);
-    const rows = await db.select().from(exchangeMailMessages).where(and(eq(exchangeMailMessages.userId, auth.sub), matchCond)).orderBy(asc(exchangeMailMessages.receivedAt)).limit(100);
+    const rows = await db.select({ ...mailSummaryCols, bodyText: exchangeMailMessages.bodyText })
+      .from(exchangeMailMessages).where(and(eq(exchangeMailMessages.userId, auth.sub), matchCond)).orderBy(asc(exchangeMailMessages.receivedAt)).limit(100);
     return { threadKey: threadKey || (rows[0] ? toMailDto(rows[0]).threadKey : ""), messages: rows.map(toMailDto) };
   });
 
@@ -470,8 +473,11 @@ export async function registerExchangeRoutes(app: FastifyInstance): Promise<void
     const config = accountRowToEwsConfig(account);
     let warning: string | null = null, personalContacts: ExchangeContactDTO[] = [];
     const now = Date.now(), cached = contactsCache.get(auth.sub);
-    if (cached && cached.expiresAt > now) personalContacts = cached.contacts;
-    else {
+    if (cached && cached.expiresAt > now) {
+      contactsCache.delete(auth.sub);
+      contactsCache.set(auth.sub, cached);
+      personalContacts = cached.contacts;
+    } else {
       contactsCache.delete(auth.sub);
       try {
         personalContacts = await ewsFindPersonalContacts(config, 100);

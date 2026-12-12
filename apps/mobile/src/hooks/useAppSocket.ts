@@ -4,6 +4,7 @@ import type { Socket } from "socket.io-client";
 import { ApiError, mobileApi } from "../api";
 import { attachMobileAppStateRecovery } from "../callResilience";
 import type { ToastKind } from "../components/ToastBanner";
+import { presenceStore, typingStore } from "../realtimeStores";
 import { connectMobileSocket, joinMobileConversationRoom } from "../socket";
 import { clearActiveCallRecovery } from "../storage";
 import type {
@@ -13,11 +14,22 @@ import type {
   MeetingSummary, PublicUser, UserNotificationItem, UserPresenceDTO,
 } from "../types";
 
+const canShowMissedToast = (map: Map<string, number>, callId: string): boolean => {
+  const now = Date.now();
+  const last = map.get(callId);
+  if (last && now - last < 3500) return false;
+  for (const [k, ts] of map) if (now - ts >= 60_000) map.delete(k);
+  if (map.size >= 50) { const old = map.keys().next().value; if (old !== undefined) map.delete(old); }
+  map.set(callId, now);
+  return true;
+};
+
 export interface UseAppSocketParams {
   serverUrl: string;
   token: string | null;
   currentUserId: string | null;
   conversations: ConversationSummaryDTO[];
+  isCallActive: boolean;
   activeCallRef: { current: ActiveCallState | null };
   isCallMinimizedRef: { current: boolean };
   userRef: { current: PublicUser | null };
@@ -41,8 +53,6 @@ export interface UseAppSocketParams {
   setUser: React.Dispatch<React.SetStateAction<PublicUser | null>>;
   setMeetings: React.Dispatch<React.SetStateAction<MeetingSummary[]>>;
   setCalendarEvents: React.Dispatch<React.SetStateAction<CalendarEventDTO[]>>;
-  setPresenceMap: React.Dispatch<React.SetStateAction<Record<string, UserPresenceDTO>>>;
-  setTypingByConvId: React.Dispatch<React.SetStateAction<Record<string, Record<string, string>>>>;
   setNotifications: React.Dispatch<React.SetStateAction<UserNotificationItem[]>>;
   setUnreadNotificationsCount: React.Dispatch<React.SetStateAction<number>>;
   setNotificationsModalOpen: (v: boolean) => void;
@@ -64,8 +74,11 @@ export function useAppSocket(p: UseAppSocketParams) {
   useEffect(() => {
     const { serverUrl, token, currentUserId } = p;
     if (!token || !currentUserId) {
-      socketRef.current?.disconnect();
-      socketRef.current = null;
+      if (socketRef.current) {
+        socketRef.current.removeAllListeners();
+        socketRef.current.disconnect();
+        socketRef.current = null;
+      }
       setSocketInstance(null);
       setSocketConnected(false);
       return;
@@ -128,13 +141,7 @@ export function useAppSocket(p: UseAppSocketParams) {
       const key = `${convId}:${uid}`;
       const prevTimer = pRef.current.typingExpireTimersRef.current.get(key);
       if (prevTimer) { clearTimeout(prevTimer); pRef.current.typingExpireTimersRef.current.delete(key); }
-      pRef.current.setTypingByConvId((prev) => {
-        const cm = prev[convId];
-        if (!cm || !(uid in cm)) return prev;
-        const nextConv = { ...cm };
-        delete nextConv[uid];
-        return { ...prev, [convId]: nextConv };
-      });
+      typingStore.deleteEntry(convId, uid);
     };
 
     const refreshConversationsDebounced = () => {
@@ -166,13 +173,7 @@ export function useAppSocket(p: UseAppSocketParams) {
           void syncCallsState();
         } else {
           void mobileApi.getUsersPresence(serverUrl, token).then((pr) => {
-            if (pr.presences.length > 0) {
-              pRef.current.setPresenceMap((prev) => {
-                const next = { ...prev };
-                for (const item of pr.presences) next[item.userId] = item;
-                return next;
-              });
-            }
+            if (pr.presences.length > 0) presenceStore.setMany(pr.presences);
           }).catch(() => {});
         }
         hasConnectedOnce = true;
@@ -239,11 +240,7 @@ export function useAppSocket(p: UseAppSocketParams) {
         const meetingId = typeof payloadObj.meetingId === "string" ? payloadObj.meetingId : null;
         const slug = typeof payloadObj.slug === "string" ? payloadObj.slug : null;
 
-        if (item.type === "missed_call" && callId) {
-          const last = s.recentMissedCallToastsRef.current.get(callId);
-          if (last && Date.now() - last < 3500) return;
-          s.recentMissedCallToastsRef.current.set(callId, Date.now());
-        }
+        if (item.type === "missed_call" && callId && !canShowMissedToast(s.recentMissedCallToastsRef.current, callId)) return;
         const kind: ToastKind =
           item.type === "missed_call" ? "error"
             : item.type === "meeting_deleted" || item.type === "lobby_request" ? "warning"
@@ -264,9 +261,7 @@ export function useAppSocket(p: UseAppSocketParams) {
           });
         }
       },
-      "presence:update": (payload: UserPresenceDTO) => {
-        pRef.current.setPresenceMap((prev) => ({ ...prev, [payload.userId]: payload }));
-      },
+      "presence:update": (payload: UserPresenceDTO) => { presenceStore.set(payload); },
       "user:profile_updated": (updated: PublicUser) => {
         const s = pRef.current;
         if (!updated?.id) return;
@@ -282,10 +277,7 @@ export function useAppSocket(p: UseAppSocketParams) {
         const prevTimer = s.typingExpireTimersRef.current.get(timerKey);
         if (prevTimer) { clearTimeout(prevTimer); s.typingExpireTimersRef.current.delete(timerKey); }
         if (!payload.isTyping) { clearTypingEntry(payload.conversationId, payload.userId); return; }
-        s.setTypingByConvId((prev) => ({
-          ...prev,
-          [payload.conversationId]: { ...(prev[payload.conversationId] ?? {}), [payload.userId]: payload.displayName },
-        }));
+        typingStore.setEntry(payload.conversationId, payload.userId, payload.displayName);
         const timer = setTimeout(() => {
           pRef.current.typingExpireTimersRef.current.delete(timerKey);
           clearTypingEntry(payload.conversationId, payload.userId);
@@ -329,9 +321,7 @@ export function useAppSocket(p: UseAppSocketParams) {
         s.setIncomingCall((prev) => (prev?.callId === payload.callId ? null : prev));
         s.setActiveCall((prev) => { if (prev?.directCallId === payload.callId) { void clearActiveCallRecovery(); return null; } return prev; });
         if (payload.reason === "missed") {
-          const last = s.recentMissedCallToastsRef.current.get(payload.callId);
-          if (!last || Date.now() - last >= 3500) {
-            s.recentMissedCallToastsRef.current.set(payload.callId, Date.now());
+          if (canShowMissedToast(s.recentMissedCallToastsRef.current, payload.callId)) {
             s.showToastRef.current({ title: "Пропущенный звонок", body: "Абонент не ответил на вызов", kind: "error" });
           }
         } else if (payload.reason === "declined") s.showToastRef.current({ title: "Вызов отклонён", kind: "warning" });
@@ -353,6 +343,7 @@ export function useAppSocket(p: UseAppSocketParams) {
       pRef.current.typingExpireTimersRef.current.clear();
       detachAppState();
       entries.forEach(([ev, fn]) => socket.off(ev, fn));
+      socket.removeAllListeners();
       socket.disconnect();
       if (socketRef.current === socket) socketRef.current = null;
       setSocketInstance((prev) => (prev === socket ? null : prev));
@@ -360,16 +351,31 @@ export function useAppSocket(p: UseAppSocketParams) {
     };
   }, [p.serverUrl, p.token, p.currentUserId]);
 
+  const joinedRoomsRef = useRef(new Map<string, () => void>());
+  const joinedSocketRef = useRef<Socket | null>(null);
   const messengerRoomIdsKey = useMemo(
-    () => p.conversations.filter((c) => c.type !== "meeting").slice(0, 50).map((c) => c.id).sort().join(","),
-    [p.conversations],
+    () => (!socketInstance || p.isCallActive ? "" : p.conversations.filter((c) => c.type !== "meeting").slice(0, 50).map((c) => c.id).sort().join(",")),
+    [socketInstance, p.isCallActive, p.conversations],
   );
 
   useEffect(() => {
-    if (!socketInstance || !messengerRoomIdsKey) return;
-    const leaves = messengerRoomIdsKey.split(",").filter(Boolean).map((id) => joinMobileConversationRoom(socketInstance, id));
-    return () => { leaves.forEach((fn) => fn()); };
+    const joined = joinedRoomsRef.current;
+    if (joinedSocketRef.current !== socketInstance) {
+      joined.forEach((leave) => leave());
+      joined.clear();
+      joinedSocketRef.current = socketInstance;
+    }
+    if (!socketInstance) return;
+    const desired = new Set(messengerRoomIdsKey ? messengerRoomIdsKey.split(",") : []);
+    for (const [id, leave] of joined.entries()) if (!desired.has(id)) { leave(); joined.delete(id); }
+    for (const id of desired) if (!joined.has(id)) joined.set(id, joinMobileConversationRoom(socketInstance, id));
   }, [socketInstance, messengerRoomIdsKey]);
+
+  useEffect(() => () => {
+    joinedRoomsRef.current.forEach((leave) => leave());
+    joinedRoomsRef.current.clear();
+    joinedSocketRef.current = null;
+  }, []);
 
   return { socketRef, socketInstance, socketConnected };
 }

@@ -9,7 +9,7 @@ import {
   type TranscriptUtteranceDTO, type UpsertMeetingInsightsInput,
 } from "@lsm/shared/agent";
 import { formatGlossaryForPrompt, getPlushkinConfig } from "../config-client.js";
-import { connectorFetch } from "../lib/http-client.js";
+import { connectorFetch, stripJsonFence } from "../lib/http-client.js";
 import { runLlmCompletion } from "../llm/router.js";
 import { transcribeMediaFile } from "./transcriber.js";
 
@@ -115,7 +115,7 @@ export async function generateMeetingSummaryAndInsights(input: {
     : `\n\n_Саммари по ${input.clientSegments.length} репликам участников (LLM: ${comp.providerUsed}/${comp.modelUsed})._`;
 
   let parsed: UpsertMeetingInsightsInput | null = null;
-  try { parsed = normalizeInsights(JSON.parse(comp.content.replace(/^```json\s*|\s*```$/gi, "").trim())); } catch {}
+  try { parsed = normalizeInsights(JSON.parse(stripJsonFence(comp.content))); } catch {}
   return parsed
     ? { markdown: `${formatInsightsMd(input.meetingTitle, parsed, input.cfg.agentName)}${footer}`, insights: parsed }
     : { markdown: `${comp.content}${footer}`, insights: { summary: comp.content.trim().slice(0, 15_000), decisions: [], actionItems: [], openQuestions: [] } };

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type MutableRefObject } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type MutableRefObject } from "react";
 import { RoomEvent, Track, type Participant, type Room } from "livekit-client";
 import {
   FloorBargeInTracker, detectWakeWord, findTtsVoicePreset, type AgentHeartbeatEventDTO, type AgentMode,
@@ -11,13 +11,74 @@ import { AgentAudioPlayer } from "../../lib/agentAudioPlayer";
 import { ClientLocalSttController } from "../../lib/clientStt";
 import type { ActiveAgentState, PushToastFn } from "./meetingTypes";
 
+export interface PlushkinSttStatus {
+  state: "idle" | "loading_model" | "listening" | "error";
+  engine: "server_vad" | "web_speech" | "off";
+  detail?: string;
+  progress?: number;
+}
+
+export interface PlushkinLiveState {
+  sttStatus: PlushkinSttStatus;
+  interimCaption: string;
+  interimWakeDetected: boolean;
+  transcriptSegments: TranscriptUtteranceDTO[];
+  latestHeartbeat: AgentHeartbeatEventDTO | null;
+  toolLogs: AgentToolExecutionDTO[];
+  toolProgress: AgentToolProgressEventDTO | null;
+  meetingInsights: MeetingAiInsightsDTO | null;
+  speakerTalkTime: SpeakerTalkTimeDTO[];
+}
+
+export class PlushkinLiveStore {
+  private snapshot: PlushkinLiveState = {
+    sttStatus: { state: "idle", engine: "off" },
+    interimCaption: "",
+    interimWakeDetected: false,
+    transcriptSegments: [],
+    latestHeartbeat: null,
+    toolLogs: [],
+    toolProgress: null,
+    meetingInsights: null,
+    speakerTalkTime: [],
+  };
+  private listeners = new Set<() => void>();
+
+  subscribe = (cb: () => void): (() => void) => {
+    this.listeners.add(cb);
+    return () => { this.listeners.delete(cb); };
+  };
+
+  getSnapshot = (): PlushkinLiveState => this.snapshot;
+
+  update(patch: Partial<PlushkinLiveState>): void {
+    this.snapshot = { ...this.snapshot, ...patch };
+    for (const cb of this.listeners) cb();
+  }
+
+  updateWith(updater: (prev: PlushkinLiveState) => PlushkinLiveState | null): void {
+    const next = updater(this.snapshot);
+    if (!next || next === this.snapshot) return;
+    this.snapshot = next;
+    for (const cb of this.listeners) cb();
+  }
+}
+
+export function usePlushkinLiveState(store: PlushkinLiveStore): PlushkinLiveState {
+  return useSyncExternalStore(store.subscribe, store.getSnapshot);
+}
+
 interface UsePlushkinParams {
   session: JoinMeetingResponse; userToken: string | null; userRole?: UserRole; isEmployee: boolean; canManageAgent: boolean;
   room: Room; activeBreakoutRoomId: string | null; activeBreakoutRoomIdRef: MutableRefObject<string | null>;
+  isDrawerOpenRef: MutableRefObject<boolean>;
   unmountedRef: MutableRefObject<boolean>; setActionError: (msg: string | null) => void; pushToast: PushToastFn;
 }
 
-export function usePlushkinSession({ session, userToken, userRole, isEmployee, canManageAgent, room, activeBreakoutRoomId, activeBreakoutRoomIdRef, unmountedRef, setActionError, pushToast }: UsePlushkinParams) {
+export function usePlushkinSession({
+  session, userToken, userRole, isEmployee, canManageAgent, room, activeBreakoutRoomId,
+  activeBreakoutRoomIdRef, isDrawerOpenRef, unmountedRef, setActionError, pushToast,
+}: UsePlushkinParams) {
   const [agents, setAgents] = useState<RegisteredAgentDTO[]>([]);
   const [agentsLoaded, setAgentsLoaded] = useState(false);
   const [activeAgent, setActiveAgent] = useState<ActiveAgentState>(session.meeting.activeAgentSession);
@@ -26,15 +87,10 @@ export function usePlushkinSession({ session, userToken, userRole, isEmployee, c
   const [agentVoiceMuted, setAgentVoiceMuted] = useState(false);
   const [isAgentPlayingAudio, setIsAgentPlayingAudio] = useState(false);
   const [sttMode, setSttMode] = useState<ClientSttMode>("auto");
-  const [sttStatus, setSttStatus] = useState<{ state: "idle" | "loading_model" | "listening" | "error"; engine: "server_vad" | "web_speech" | "off"; detail?: string; progress?: number }>({ state: "idle", engine: "off" });
-  const [interimCaption, setInterimCaption] = useState("");
-  const [interimWakeDetected, setInterimWakeDetected] = useState(false);
-  const [transcriptSegments, setTranscriptSegments] = useState<TranscriptUtteranceDTO[]>([]);
-  const [latestHeartbeat, setLatestHeartbeat] = useState<AgentHeartbeatEventDTO | null>(null);
-  const [toolLogs, setToolLogs] = useState<AgentToolExecutionDTO[]>([]);
-  const [toolProgress, setToolProgress] = useState<AgentToolProgressEventDTO | null>(null);
-  const [meetingInsights, setMeetingInsights] = useState<MeetingAiInsightsDTO | null>(null);
-  const [speakerTalkTime, setSpeakerTalkTime] = useState<SpeakerTalkTimeDTO[]>([]);
+  const liveStoreRef = useRef<PlushkinLiveStore | null>(null);
+  if (!liveStoreRef.current) liveStoreRef.current = new PlushkinLiveStore();
+  const liveStore = liveStoreRef.current;
+
   const [clientAiSettings, setClientAiSettings] = useState({ wakeWords: [] as string[], serverSttAvailable: true });
   const clientAiSettingsRef = useRef(clientAiSettings); clientAiSettingsRef.current = clientAiSettings;
   const [plushkinTtsEngine, setPlushkinTtsEngine] = useState<TtsEngine>("auto");
@@ -57,21 +113,36 @@ export function usePlushkinSession({ session, userToken, userRole, isEmployee, c
   }, [canManageAgent, userToken]);
 
   const mergeInsightsIfNewer = useCallback((next: MeetingAiInsightsDTO | null) => {
-    setMeetingInsights((prev) => {
-      if (!next) return prev ?? null;
-      if (!prev) return next;
-      const prevMs = Date.parse(prev.updatedAt), nextMs = Date.parse(next.updatedAt);
-      return Number.isFinite(prevMs) && Number.isFinite(nextMs) && nextMs < prevMs ? prev : next;
+    if (!next) return;
+    liveStore.updateWith((prev) => {
+      const cur = prev.meetingInsights;
+      if (!cur) return { ...prev, meetingInsights: next };
+      const prevMs = Date.parse(cur.updatedAt), nextMs = Date.parse(next.updatedAt);
+      if (Number.isFinite(prevMs) && Number.isFinite(nextMs) && nextMs < prevMs) return null;
+      return { ...prev, meetingInsights: next };
     });
-  }, []);
+  }, [liveStore]);
 
   const refreshInsights = useCallback(async () => {
     if (!isEmployee) return;
     try {
       const res = await api.getMeetingInsights(session.chatToken, session.meeting.id);
-      if (!unmountedRef.current) { mergeInsightsIfNewer(res?.insights ?? null); setSpeakerTalkTime(Array.isArray(res?.talkTime) ? res.talkTime : []); }
+      if (!unmountedRef.current) {
+        liveStore.updateWith((prev) => {
+          const incoming = res?.insights ?? null;
+          let nextInsights = prev.meetingInsights;
+          if (incoming) {
+            if (!nextInsights) nextInsights = incoming;
+            else {
+              const prevMs = Date.parse(nextInsights.updatedAt), nextMs = Date.parse(incoming.updatedAt);
+              if (!Number.isFinite(prevMs) || !Number.isFinite(nextMs) || nextMs >= prevMs) nextInsights = incoming;
+            }
+          }
+          return { ...prev, meetingInsights: nextInsights, speakerTalkTime: Array.isArray(res?.talkTime) ? res.talkTime : [] };
+        });
+      }
     } catch { /* ignore */ }
-  }, [isEmployee, mergeInsightsIfNewer, session.chatToken, session.meeting.id, unmountedRef]);
+  }, [isEmployee, liveStore, session.chatToken, session.meeting.id, unmountedRef]);
 
   const initPlayerAndFetchSettings = useCallback(() => {
     const player = new AgentAudioPlayer((playing) => setIsAgentPlayingAudio(playing));
@@ -88,12 +159,23 @@ export function usePlushkinSession({ session, userToken, userRole, isEmployee, c
     const reload = () => {
       api.getMeetingTranscript(session.chatToken, session.meeting.id).then((res) => {
         if (!active) return;
-        setTranscriptSegments(res.segments); if (res.latestHeartbeat) setLatestHeartbeat(res.latestHeartbeat); setToolLogs(res.toolLogs);
+        liveStore.updateWith((prev) => ({
+          ...prev,
+          transcriptSegments: res.segments,
+          latestHeartbeat: res.latestHeartbeat ?? prev.latestHeartbeat,
+          toolLogs: res.toolLogs,
+        }));
       }).catch(() => {});
-      if (isEmployee) api.getMeetingInsights(session.chatToken, session.meeting.id).then((res) => {
-        if (!active) return;
-        mergeInsightsIfNewer(res?.insights ?? null); setSpeakerTalkTime(Array.isArray(res?.talkTime) ? res.talkTime : []);
-      }).catch(() => {});
+      if (isEmployee && isDrawerOpenRef.current) {
+        api.getMeetingInsights(session.chatToken, session.meeting.id).then((res) => {
+          if (!active) return;
+          liveStore.updateWith((prev) => ({
+            ...prev,
+            meetingInsights: res?.insights ?? prev.meetingInsights,
+            speakerTalkTime: Array.isArray(res?.talkTime) ? res.talkTime : [],
+          }));
+        }).catch(() => {});
+      }
     };
     reload();
     return {
@@ -105,7 +187,7 @@ export function usePlushkinSession({ session, userToken, userRole, isEmployee, c
         player.stop(); audioPlayerRef.current = null;
       },
     };
-  }, [isEmployee, mergeInsightsIfNewer, session.chatToken, session.meeting.id]);
+  }, [isEmployee, isDrawerOpenRef, liveStore, session.chatToken, session.meeting.id]);
 
   useEffect(() => {
     const syncLocalMic = () => {
@@ -120,7 +202,6 @@ export function usePlushkinSession({ session, userToken, userRole, isEmployee, c
     return () => events.forEach((e) => room.off(e, syncLocalMic));
   }, [room]);
 
-  // Floor control + barge-in: heartbeat only runs when Plushkin is active in active_voice in main room
   const isPlushkinActiveVoice = activeBreakoutRoomId === null && activeAgent?.mode === "active_voice";
   useEffect(() => {
     if (!isPlushkinActiveVoice) return;
@@ -156,12 +237,14 @@ export function usePlushkinSession({ session, userToken, userRole, isEmployee, c
 
   useEffect(() => {
     if (!isPlushkinActiveVoice || sttMode === "off" || !localMicActive || !localMicMediaTrack) {
-      sttControllerRef.current?.stop(); sttControllerRef.current = null; setInterimCaption(""); setInterimWakeDetected(false); return;
+      sttControllerRef.current?.stop(); sttControllerRef.current = null;
+      liveStore.update({ interimCaption: "", interimWakeDetected: false });
+      return;
     }
     const ctrl = new ClientLocalSttController({
       onInterim: (text, wakeDetected) => {
         if (audioPlayerRef.current?.getIsPlaying()) { if (!wakeDetected) return; audioPlayerRef.current.stop(); }
-        setInterimCaption(text); setInterimWakeDetected(wakeDetected);
+        liveStore.update({ interimCaption: text, interimWakeDetected: wakeDetected });
       },
       shouldSuppressCapture: () => Boolean(audioPlayerRef.current?.getIsPlaying()),
       onAudioChunk: async (chunk) => {
@@ -173,12 +256,12 @@ export function usePlushkinSession({ session, userToken, userRole, isEmployee, c
         else if (audioPlayerRef.current?.isLikelyOwnEcho(u.text) || audioPlayerRef.current?.getIsPlaying()) return;
         void api.submitTranscriptUtterance(session.chatToken, session.meeting.id, { text: u.text, isFinal: true, source: u.source, language: "ru", confidence: u.confidence, startedAt: u.startedAt, endedAt: u.endedAt }).catch(() => {});
       },
-      onStatusChange: setSttStatus,
+      onStatusChange: (sttStatus) => liveStore.update({ sttStatus }),
     });
     ctrl.setWakeWords(clientAiSettings.wakeWords); ctrl.setServerSttAvailable(clientAiSettings.serverSttAvailable);
     sttControllerRef.current = ctrl; void ctrl.start(sttMode, localMicMediaTrack);
     return () => { ctrl.stop(); if (sttControllerRef.current === ctrl) sttControllerRef.current = null; };
-  }, [activeAgent?.sessionId, clientAiSettings.serverSttAvailable, clientAiSettings.wakeWords, isPlushkinActiveVoice, localMicActive, localMicMediaTrack, session.chatToken, session.meeting.id, sttMode]);
+  }, [activeAgent?.sessionId, clientAiSettings.serverSttAvailable, clientAiSettings.wakeWords, isPlushkinActiveVoice, liveStore, localMicActive, localMicMediaTrack, session.chatToken, session.meeting.id, sttMode]);
 
   const runAgentOp = useCallback(async (fn: (tok: string) => Promise<void>, fallbackErr: string) => {
     if (!userToken || agentBusy) return;
@@ -220,7 +303,8 @@ export function usePlushkinSession({ session, userToken, userRole, isEmployee, c
     onAgentStatus: ((ev) => {
       if (ev.meetingId !== session.meeting.id) return;
       if (ev.status === "disconnected" || ev.status === "error") {
-        setActiveAgent(null); setToolProgress(null);
+        setActiveAgent(null);
+        liveStore.update({ toolProgress: null });
         if (toolProgressClearTimerRef.current !== null) { window.clearTimeout(toolProgressClearTimerRef.current); toolProgressClearTimerRef.current = null; }
         audioPlayerRef.current?.stop();
       } else {
@@ -230,7 +314,11 @@ export function usePlushkinSession({ session, userToken, userRole, isEmployee, c
     }) as ServerToClientEvents["meeting:agent_status"],
     onTranscriptSegment: ((seg) => {
       if (seg.meetingId !== session.meeting.id) return;
-      setTranscriptSegments((prev) => (prev.some((x) => x.id === seg.id) ? prev : [...prev.slice(-199), seg]));
+      liveStore.updateWith((prev) => {
+        if (prev.transcriptSegments.some((x) => x.id === seg.id)) return null;
+        return { ...prev, transcriptSegments: [...prev.transcriptSegments.slice(-199), seg] };
+      });
+      if (!isDrawerOpenRef.current) return;
       if (insightsRefreshTimerRef.current !== null) window.clearTimeout(insightsRefreshTimerRef.current);
       insightsRefreshTimerRef.current = window.setTimeout(() => { insightsRefreshTimerRef.current = null; void refreshInsights(); }, 1500);
     }) as ServerToClientEvents["meeting:transcript_segment"],
@@ -240,25 +328,24 @@ export function usePlushkinSession({ session, userToken, userRole, isEmployee, c
       pushToast({ message: `${speech.agentName}: ${speech.text.slice(0, 90)}${speech.text.length > 90 ? "…" : ""}`, tone: "info", icon: "ai" });
     }) as ServerToClientEvents["meeting:agent_speech"],
     onAgentSpeechCancel: ((ev) => { if (ev.meetingId === session.meeting.id) audioPlayerRef.current?.stop(); }) as ServerToClientEvents["meeting:agent_speech_cancel"],
-    onAgentHeartbeat: ((hb) => { if (hb.meetingId === session.meeting.id) setLatestHeartbeat(hb); }) as ServerToClientEvents["meeting:agent_heartbeat"],
+    onAgentHeartbeat: ((hb) => { if (hb.meetingId === session.meeting.id) liveStore.update({ latestHeartbeat: hb }); }) as ServerToClientEvents["meeting:agent_heartbeat"],
     onAgentToolLog: ((log) => {
       if (log.meetingId !== session.meeting.id) return;
-      setToolLogs((prev) => [log, ...prev.filter((l) => l.id !== log.id)].slice(0, 50));
+      liveStore.updateWith((prev) => ({ ...prev, toolLogs: [log, ...prev.toolLogs.filter((l) => l.id !== log.id)].slice(0, 50) }));
       pushToast({ message: `Плюшкин (${log.provider.toUpperCase()}): ${log.summary.slice(0, 80)}`, tone: log.status === "ok" ? "success" : "warning", icon: "ai" });
     }) as ServerToClientEvents["meeting:agent_tool_log"],
     onAgentToolProgress: ((ev) => {
       if (ev.callSessionId !== session.meeting.id) return;
       if (toolProgressClearTimerRef.current !== null) { window.clearTimeout(toolProgressClearTimerRef.current); toolProgressClearTimerRef.current = null; }
-      setToolProgress(ev);
-      if (ev.status !== "running") toolProgressClearTimerRef.current = window.setTimeout(() => { toolProgressClearTimerRef.current = null; setToolProgress((prev) => (prev === ev ? null : prev)); }, 4_000);
+      liveStore.update({ toolProgress: ev });
+      if (ev.status !== "running") toolProgressClearTimerRef.current = window.setTimeout(() => { toolProgressClearTimerRef.current = null; liveStore.updateWith((prev) => (prev.toolProgress === ev ? { ...prev, toolProgress: null } : null)); }, 4_000);
     }) as ServerToClientEvents["meeting:agent_tool_progress"],
     onAgentInsights: ((ev) => { if (ev.meetingId === session.meeting.id) mergeInsightsIfNewer(ev.insights); }) as ServerToClientEvents["meeting:agent_insights"],
   };
 
   return {
     agents, agentsLoaded, activeAgent, setActiveAgent, agentBusy, agentError, setAgentError, agentVoiceMuted, setAgentVoiceMuted,
-    isAgentPlayingAudio, sttMode, setSttMode, sttStatus, interimCaption, interimWakeDetected, transcriptSegments, latestHeartbeat,
-    toolLogs, toolProgress, meetingInsights, speakerTalkTime, plushkinTtsEngine, plushkinTtsVoice, plushkinVoiceChanging,
+    isAgentPlayingAudio, sttMode, setSttMode, liveStore, plushkinTtsEngine, plushkinTtsVoice, plushkinVoiceChanging,
     audioPlayerRef, initPlayerAndFetchSettings, mergeInsightsIfNewer, refreshInsights, inviteAgentWithMode, switchAgentMode, disconnectAgent,
     stopAgentSpeech: useCallback(() => { audioPlayerRef.current?.stop(); void api.stopAgentSpeech(session.chatToken, session.meeting.id).catch(() => {}); }, [session.chatToken, session.meeting.id]),
     sendManualUtterance: useCallback(async (text: string, forceDirect: boolean) => { await api.submitTranscriptUtterance(session.chatToken, session.meeting.id, { text, isFinal: true, source: "manual", language: "ru", forceDirect }); }, [session.chatToken, session.meeting.id]),

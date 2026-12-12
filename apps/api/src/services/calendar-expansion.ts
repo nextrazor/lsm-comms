@@ -138,12 +138,14 @@ export function clampCalendarRange(
   return { from, to };
 }
 
+export type SlimCalendarEventDTO = Omit<CalendarEventDTO, "meeting">;
+
 export async function expandMeetingsToCalendarEvents(params: {
   meetings: MeetingSummary[];
   rangeStart: Date;
   rangeEnd: Date;
   includeUnscheduled: boolean;
-}): Promise<CalendarEventDTO[]> {
+}): Promise<SlimCalendarEventDTO[]> {
   const { meetings, rangeStart, rangeEnd, includeUnscheduled } = params;
   const meetingIds = meetings.map((m) => m.id);
   const overrideRows =
@@ -161,7 +163,7 @@ export async function expandMeetingsToCalendarEvents(params: {
     overridesByMeeting.set(row.callSessionId, list);
   }
 
-  const events: CalendarEventDTO[] = [];
+  const events: SlimCalendarEventDTO[] = [];
   for (const meeting of meetings) {
     const occurrences = expandMeetingOccurrences({
       meetingId: meeting.id,
@@ -190,7 +192,6 @@ export async function expandMeetingsToCalendarEvents(params: {
         effectiveDescription:
           occ.overrideDescription !== null ? occ.overrideDescription : meeting.description,
         effectiveDurationMinutes: occ.overrideDurationMinutes ?? meeting.durationMinutes,
-        meeting,
       });
     }
   }

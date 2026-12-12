@@ -1,32 +1,42 @@
 import { fork, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import type {
   AgentPoolEventDTO, AgentPoolMode, AgentPoolStatusDTO, AgentSessionRequestedWebhook,
-  AgentWebhookPayload, AgentWorkerMeetingDTO, AgentWorkerStatusDTO, MeetingCatchUpResponseDTO, ScaleAgentPoolInput,
+  AgentWebhookPayload, AgentWorkerMeetingDTO, AgentWorkerStatusDTO, AiAgentRuntimeConfigDTO,
+  MeetingCatchUpResponseDTO, ScaleAgentPoolInput,
 } from "@lsm/shared/agent";
-import { getPlushkinConfig, invalidatePlushkinConfigCache } from "./config-client.js";
+import { getCachedPlushkinConfig, getLastConfigSyncTimestamp, getPlushkinConfig, invalidatePlushkinConfigCache } from "./config-client.js";
 import { setBoundedMapEntry } from "./lib/http-client.js";
-import type { SupervisorToWorkerMsg, WorkerToSupervisorMsg } from "./worker.js";
+import { createWorkerRuntime, type SupervisorToWorkerMsg, type WorkerRuntime, type WorkerToSupervisorMsg } from "./worker.js";
 
 interface ManagedWorker {
-  workerId: string; child: ChildProcess; pid: number | null; status: AgentWorkerStatusDTO["status"];
+  workerId: string; inProcess: boolean; child: ChildProcess | null; pid: number | null; status: AgentWorkerStatusDTO["status"];
   activeSessions: number; activePostProcessJobs: number; memoryRssMb: number; uptimeSec: number;
   totalHandledSessions: number; meetings: AgentWorkerMeetingDTO[]; startedAt: number; lastBusyAt: number;
-  readyResolve?: () => void; readyPromise: Promise<void>;
+  readyResolve?: () => void; readyPromise: Promise<void>; isConnected: () => boolean; sendMsg: (msg: SupervisorToWorkerMsg) => void;
 }
-
 interface PoolPolicy {
   poolMode: AgentPoolMode; minWorkers: number; maxWorkers: number; desiredWorkers: number;
   maxSessionsPerWorker: number; scaleUpUtilizationPct: number; scaleDownIdleSec: number; maxConcurrentPostProcess: number;
 }
-
 interface PendingRpc { workerId: string; resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout>; fallback?: unknown; hasFallback: boolean }
 
 const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, Math.floor(n)));
+const rssMb = () => Math.round(process.memoryUsage().rss / (1024 * 1024));
+
+function resolveWorkerEntry(): { scriptPath: string; isTs: boolean } {
+  const isTs = (import.meta.filename ?? "").endsWith(".ts"), dir = import.meta.dirname;
+  const cands = isTs
+    ? [path.resolve(dir, "worker.ts"), path.resolve(dir, "../src/worker.ts"), path.resolve(dir, "worker.js")]
+    : [path.resolve(dir, "worker.js"), path.resolve(dir, "../dist/worker.js")];
+  return { scriptPath: cands.find((p) => existsSync(p)) ?? cands[0]!, isTs };
+}
 
 export class PlushkinPoolSupervisor {
   private workers = new Map<string, ManagedWorker>();
+  private worker0Runtime: WorkerRuntime | null = null;
   private sessionToWorker = new Map<string, string>();
   private meetingToWorker = new Map<string, string>();
   private meetingToLastSession = new Map<string, string>();
@@ -34,6 +44,7 @@ export class PlushkinPoolSupervisor {
   private pendingRpcs = new Map<string, PendingRpc>();
   private events: AgentPoolEventDTO[] = [];
   private workerSeq = 0;
+  private lastPushedConfigTs = 0;
   private isShuttingDown = false;
   private reconcileTimer: ReturnType<typeof setInterval> | null = null;
   private reconcileInFlight: Promise<void> | null = null;
@@ -46,9 +57,11 @@ export class PlushkinPoolSupervisor {
   private policy: PoolPolicy = { poolMode: "auto", minWorkers: 1, maxWorkers: 6, desiredWorkers: 1, maxSessionsPerWorker: 3, scaleUpUtilizationPct: 70, scaleDownIdleSec: 120, maxConcurrentPostProcess: 2 };
 
   public async start(): Promise<void> {
+    this.isShuttingDown = false;
     await this.syncPolicyFromConfig(true);
-    const n = this.policy.poolMode === "manual" ? clamp(this.policy.desiredWorkers, this.policy.minWorkers, this.policy.maxWorkers) : this.policy.minWorkers;
-    await Promise.all(Array.from({ length: n }, () => this.spawnWorker()));
+    this.ensureInProcessWorker0();
+    const target = this.policy.poolMode === "manual" ? clamp(this.policy.desiredWorkers, this.policy.minWorkers, this.policy.maxWorkers) : this.policy.minWorkers;
+    if (target > 1) await Promise.all(Array.from({ length: target - 1 }, () => this.spawnWorker()));
     this.reconcileTimer = setInterval(() => void this.reconcilePool(), 5_000);
     this.reconcileTimer.unref?.();
   }
@@ -58,17 +71,21 @@ export class PlushkinPoolSupervisor {
     if (this.reconcileTimer) { clearInterval(this.reconcileTimer); this.reconcileTimer = null; }
     if (this.restartTimer) { clearTimeout(this.restartTimer); this.restartTimer = null; }
     this.failPendingRpcs(() => true, "Pool supervisor shutting down");
-    for (const w of this.workers.values()) { try { w.child.send({ type: "shutdown" } satisfies SupervisorToWorkerMsg); } catch { w.child.kill(); } }
-    this.workers.clear();
+    for (const w of this.workers.values()) {
+      if (w.inProcess) void this.worker0Runtime?.shutdown();
+      else if (w.child) { try { w.child.send({ type: "shutdown" } satisfies SupervisorToWorkerMsg); } catch { w.child.kill(); } }
+    }
+    this.workers.clear(); this.worker0Runtime = null;
   }
 
   public async stopAndDrain(timeoutMs = 2_500): Promise<void> {
-    const exits = Array.from(this.workers.values()).map((w) => new Promise<void>((res) => {
-      if (w.child.exitCode !== null || w.child.killed) return res();
+    const exits = Array.from(this.workers.values()).filter((w) => w.child).map((w) => new Promise<void>((res) => {
+      if (!w.child || w.child.exitCode !== null || w.child.killed) return res();
       w.child.once("exit", () => res());
     }));
+    const w0Shutdown = this.worker0Runtime?.shutdown() ?? Promise.resolve();
     this.stop();
-    if (exits.length) await Promise.race([Promise.allSettled(exits), new Promise<void>((r) => setTimeout(r, timeoutMs).unref?.())]);
+    await Promise.race([Promise.allSettled([w0Shutdown, ...exits]), new Promise<void>((r) => setTimeout(r, timeoutMs).unref?.())]);
   }
 
   private failPendingRpcs(pred: (p: PendingRpc) => boolean, reason: string) {
@@ -85,7 +102,7 @@ export class PlushkinPoolSupervisor {
       const timer = setTimeout(() => { this.pendingRpcs.delete(reqId); hasFallback ? resolve(fallback as T) : reject(new Error(`Timeout waiting for ${worker.workerId}`)); }, timeoutMs);
       timer.unref?.();
       this.pendingRpcs.set(reqId, { workerId: worker.workerId, resolve: resolve as (v: unknown) => void, reject, timer, fallback, hasFallback });
-      try { worker.child.send(buildMsg(reqId)); }
+      try { worker.sendMsg(buildMsg(reqId)); }
       catch (err) { clearTimeout(timer); this.pendingRpcs.delete(reqId); hasFallback ? resolve(fallback as T) : reject(err instanceof Error ? err : new Error(String(err))); }
     });
   }
@@ -95,8 +112,13 @@ export class PlushkinPoolSupervisor {
     if (this.events.length > 40) this.events.length = 40;
   }
 
-  public async syncPolicyFromConfig(forceRefresh = false): Promise<void> {
-    const cfg = await getPlushkinConfig(forceRefresh);
+  private pushConfigToChildren(cfg: AiAgentRuntimeConfigDTO): void {
+    for (const w of this.workers.values()) if (!w.inProcess && w.isConnected()) w.sendMsg({ type: "reload_config", config: cfg });
+  }
+
+  public async syncPolicyFromConfig(forceRefresh = false): Promise<AiAgentRuntimeConfigDTO> {
+    const cfg = await getPlushkinConfig(forceRefresh), syncTs = getLastConfigSyncTimestamp();
+    if (syncTs > this.lastPushedConfigTs) { this.lastPushedConfigTs = syncTs; this.pushConfigToChildren(cfg); }
     const minW = clamp(Number(cfg.poolMinWorkers || 1), 1, 16), maxW = Math.max(minW, clamp(Number(cfg.poolMaxWorkers || 6), 1, 32));
     this.policy = {
       poolMode: cfg.poolMode === "manual" ? "manual" : "auto", minWorkers: minW, maxWorkers: maxW,
@@ -106,35 +128,60 @@ export class PlushkinPoolSupervisor {
       scaleDownIdleSec: clamp(Number(cfg.poolScaleDownIdleSec || 120), 15, 3600),
       maxConcurrentPostProcess: clamp(Number(cfg.poolMaxConcurrentPostProcess || 2), 1, 8),
     };
+    return cfg;
+  }
+
+  private handleWorkerMessage(m: ManagedWorker, msg: WorkerToSupervisorMsg): void {
+    if (!msg || typeof msg !== "object") return;
+    if (msg.type === "ready") {
+      m.pid = msg.pid; m.status = m.activeSessions >= this.policy.maxSessionsPerWorker ? "busy" : "ready"; m.readyResolve?.();
+      const cached = getCachedPlushkinConfig();
+      if (!m.inProcess && cached && m.isConnected()) m.sendMsg({ type: "reload_config", config: cached });
+    } else if (msg.type === "session_ack" || msg.type === "catch_up_res") {
+      const p = this.pendingRpcs.get(msg.reqId);
+      if (!p) return;
+      clearTimeout(p.timer); this.pendingRpcs.delete(msg.reqId);
+      if (msg.type === "session_ack") msg.ok ? p.resolve(undefined) : p.reject(new Error(msg.error || "Worker rejected session"));
+      else p.resolve(msg.ok && msg.data ? msg.data : null);
+    } else if (msg.type === "stats") {
+      Object.assign(m, { pid: msg.pid, activeSessions: msg.activeSessions, activePostProcessJobs: msg.activePostProcessJobs, memoryRssMb: msg.memoryRssMb, uptimeSec: msg.uptimeSec, totalHandledSessions: msg.totalHandledSessions, meetings: msg.meetings });
+      if (msg.activeSessions > 0 || msg.activePostProcessJobs > 0) m.lastBusyAt = Date.now();
+      m.status = msg.draining ? "draining" : msg.activeSessions >= this.policy.maxSessionsPerWorker ? "busy" : "ready";
+      this.drainPostProcessQueue();
+    }
+  }
+
+  private ensureInProcessWorker0(): ManagedWorker {
+    const existing = this.workers.get("plushkin-1");
+    if (existing) return existing;
+    if (this.workerSeq < 1) this.workerSeq = 1;
+    const now = Date.now();
+    const m: ManagedWorker = {
+      workerId: "plushkin-1", inProcess: true, child: null, pid: process.pid, status: "ready", activeSessions: 0, activePostProcessJobs: 0,
+      memoryRssMb: rssMb(), uptimeSec: Math.round(process.uptime()), totalHandledSessions: 0, meetings: [], startedAt: now, lastBusyAt: now,
+      readyPromise: Promise.resolve(), isConnected: () => !this.isShuttingDown,
+      sendMsg: (msg) => { void this.worker0Runtime!.handleMessage(msg).catch((err) => console.error("[plushkin-1] runtime error:", err)); },
+    };
+    this.worker0Runtime = createWorkerRuntime({ workerId: "plushkin-1", emit: (msg) => this.handleWorkerMessage(m, msg) });
+    this.workers.set("plushkin-1", m);
+    return m;
   }
 
   private async spawnWorker(): Promise<ManagedWorker> {
-    const workerId = `plushkin-${++this.workerSeq}`, isTs = import.meta.filename.endsWith(".ts");
-    const scriptPath = path.resolve(import.meta.dirname, isTs ? "worker.ts" : "worker.js");
+    if (!this.workers.has("plushkin-1")) return this.ensureInProcessWorker0();
+    const workerId = `plushkin-${++this.workerSeq}`, { scriptPath, isTs } = resolveWorkerEntry();
+    const execArgv = [...(isTs ? process.execArgv.filter((a) => !a.startsWith("--max-old-space-size")) : []), "--max-old-space-size=256"];
     let readyResolve!: () => void;
     const readyPromise = new Promise<void>((r) => { readyResolve = r; });
-    const child = fork(scriptPath, [], { execArgv: isTs ? process.execArgv : [], env: { ...process.env, PLUSHKIN_WORKER_ID: workerId }, stdio: ["ignore", "inherit", "inherit", "ipc"] });
+    const child = fork(scriptPath, [], { execArgv, env: { ...process.env, PLUSHKIN_WORKER_ID: workerId }, stdio: ["ignore", "inherit", "inherit", "ipc"] });
     const now = Date.now();
-    const m: ManagedWorker = { workerId, child, pid: child.pid ?? null, status: "starting", activeSessions: 0, activePostProcessJobs: 0, memoryRssMb: 0, uptimeSec: 0, totalHandledSessions: 0, meetings: [], startedAt: now, lastBusyAt: now, readyResolve, readyPromise };
+    const m: ManagedWorker = {
+      workerId, inProcess: false, child, pid: child.pid ?? null, status: "starting", activeSessions: 0, activePostProcessJobs: 0,
+      memoryRssMb: 0, uptimeSec: 0, totalHandledSessions: 0, meetings: [], startedAt: now, lastBusyAt: now, readyResolve, readyPromise,
+      isConnected: () => child.connected, sendMsg: (msg) => child.send(msg),
+    };
     this.workers.set(workerId, m);
-
-    child.on("message", (msg: WorkerToSupervisorMsg) => {
-      if (!msg || typeof msg !== "object") return;
-      if (msg.type === "ready") { m.pid = msg.pid; m.status = m.activeSessions >= this.policy.maxSessionsPerWorker ? "busy" : "ready"; m.readyResolve?.(); }
-      else if (msg.type === "session_ack" || msg.type === "catch_up_res") {
-        const p = this.pendingRpcs.get(msg.reqId);
-        if (!p) return;
-        clearTimeout(p.timer); this.pendingRpcs.delete(msg.reqId);
-        if (msg.type === "session_ack") msg.ok ? p.resolve(undefined) : p.reject(new Error(msg.error || "Worker rejected session"));
-        else p.resolve(msg.ok && msg.data ? msg.data : null);
-      } else if (msg.type === "stats") {
-        Object.assign(m, { pid: msg.pid, activeSessions: msg.activeSessions, activePostProcessJobs: msg.activePostProcessJobs, memoryRssMb: msg.memoryRssMb, uptimeSec: msg.uptimeSec, totalHandledSessions: msg.totalHandledSessions, meetings: msg.meetings });
-        if (msg.activeSessions > 0 || msg.activePostProcessJobs > 0) m.lastBusyAt = Date.now();
-        m.status = msg.draining ? "draining" : msg.activeSessions >= this.policy.maxSessionsPerWorker ? "busy" : "ready";
-        this.drainPostProcessQueue();
-      }
-    });
-
+    child.on("message", (msg: WorkerToSupervisorMsg) => this.handleWorkerMessage(m, msg));
     child.on("exit", (code) => {
       const wasDraining = m.status === "draining";
       this.workers.delete(workerId);
@@ -148,23 +195,21 @@ export class PlushkinPoolSupervisor {
         if (!this.restartTimer) { this.restartTimer = setTimeout(() => { this.restartTimer = null; void this.reconcilePool(); }, delay); this.restartTimer.unref?.(); }
       }
     });
-
     await Promise.race([m.readyPromise, new Promise<void>((r) => setTimeout(r, 6_000))]);
     return m;
   }
 
   private getActive = () => Array.from(this.workers.values()).filter((w) => w.status !== "draining");
   private getPostJobs = () => Array.from(this.workers.values()).reduce((acc, w) => acc + w.activePostProcessJobs, 0);
-  private liveWorker = (wid?: string) => { const w = wid ? this.workers.get(wid) : null; return w?.child.connected ? w : null; };
-  private pickLeastLoaded = () => this.getActive().filter((w) => w.child.connected).sort((a, b) => a.activeSessions - b.activeSessions || a.activePostProcessJobs - b.activePostProcessJobs)[0] ?? null;
+  private liveWorker = (wid?: string) => { const w = wid ? this.workers.get(wid) : null; return w?.isConnected() ? w : null; };
+  private pickLeastLoaded = () => this.getActive().filter((w) => w.isConnected()).sort((a, b) => a.activeSessions - b.activeSessions || a.activePostProcessJobs - b.activePostProcessJobs)[0] ?? null;
 
   private drainWorkers(candidates: ManagedWorker[], count: number, action: AgentPoolEventDTO["action"], reason: string): number {
     let drained = 0;
-    for (const w of [...candidates].sort((a, b) => a.activeSessions - b.activeSessions)) {
+    for (const w of candidates.filter((c) => !c.inProcess && c.status !== "draining").sort((a, b) => a.activeSessions - b.activeSessions)) {
       if (drained >= count) break;
-      if (w.status === "draining") continue;
       w.status = "draining";
-      if (w.child.connected) w.child.send({ type: "drain" } satisfies SupervisorToWorkerMsg);
+      if (w.isConnected()) w.sendMsg({ type: "drain" } satisfies SupervisorToWorkerMsg);
       drained++;
     }
     if (drained > 0) this.recordEvent(action, candidates.length, Math.max(0, candidates.length - drained), reason);
@@ -183,13 +228,13 @@ export class PlushkinPoolSupervisor {
       const next = this.postProcessQueue.shift()!, target = this.pickLeastLoaded();
       if (!target) { this.postProcessQueue.unshift(next); break; }
       target.activePostProcessJobs++;
-      target.child.send({ type: "webhook_event", payload: next, knownSessionId: "meetingId" in next && next.meetingId ? (this.meetingToLastSession.get(next.meetingId) ?? null) : null } satisfies SupervisorToWorkerMsg);
+      target.sendMsg({ type: "webhook_event", payload: next, knownSessionId: "meetingId" in next && next.meetingId ? (this.meetingToLastSession.get(next.meetingId) ?? null) : null } satisfies SupervisorToWorkerMsg);
     }
   }
 
   public async dispatchSessionRequested(payload: AgentSessionRequestedWebhook): Promise<{ workerId: string; sessionId: string }> {
     await this.syncPolicyFromConfig(false);
-    let target = this.getActive().filter((w) => w.child.connected && w.activeSessions < this.policy.maxSessionsPerWorker).sort((a, b) => a.activeSessions - b.activeSessions)[0];
+    let target = this.getActive().filter((w) => w.isConnected() && w.activeSessions < this.policy.maxSessionsPerWorker).sort((a, b) => a.activeSessions - b.activeSessions)[0];
     if (!target) {
       const cur = this.getActive().length;
       if (cur < this.policy.maxWorkers) {
@@ -199,11 +244,10 @@ export class PlushkinPoolSupervisor {
     }
     target.activeSessions++; target.lastBusyAt = Date.now();
     if (target.activeSessions >= this.policy.maxSessionsPerWorker) target.status = "busy";
-    setBoundedMapEntry(this.sessionToWorker, payload.sessionId, target.workerId);
-    setBoundedMapEntry(this.meetingToWorker, payload.meetingId, target.workerId);
-    setBoundedMapEntry(this.meetingToLastSession, payload.meetingId, payload.sessionId);
-    setBoundedMapEntry(this.conversationToWorker, payload.conversationId, target.workerId);
-
+    setBoundedMapEntry(this.sessionToWorker, payload.sessionId, target.workerId, 500);
+    setBoundedMapEntry(this.meetingToWorker, payload.meetingId, target.workerId, 500);
+    setBoundedMapEntry(this.meetingToLastSession, payload.meetingId, payload.sessionId, 500);
+    setBoundedMapEntry(this.conversationToWorker, payload.conversationId, target.workerId, 500);
     try { await this.sendRpc<void>(target, (reqId) => ({ type: "session_requested", reqId, payload }), 10_000); }
     catch (err) {
       target.activeSessions = Math.max(0, target.activeSessions - 1);
@@ -219,9 +263,8 @@ export class PlushkinPoolSupervisor {
   public dispatchEvent(payload: AgentWebhookPayload): void {
     if (payload.event === "recording.ready") {
       if (this.getPostJobs() >= this.policy.maxConcurrentPostProcess) { if (this.postProcessQueue.length < 100) this.postProcessQueue.push(payload); return; }
-      const sticky = this.liveWorker(this.meetingToWorker.get(payload.meetingId));
-      const target = (sticky && sticky.status !== "draining" ? sticky : null) ?? this.pickLeastLoaded();
-      if (target) { target.activePostProcessJobs++; target.child.send({ type: "webhook_event", payload, knownSessionId: this.meetingToLastSession.get(payload.meetingId) ?? null } satisfies SupervisorToWorkerMsg); }
+      const sticky = this.liveWorker(this.meetingToWorker.get(payload.meetingId)), target = (sticky?.status !== "draining" ? sticky : null) ?? this.pickLeastLoaded();
+      if (target) { target.activePostProcessJobs++; target.sendMsg({ type: "webhook_event", payload, knownSessionId: this.meetingToLastSession.get(payload.meetingId) ?? null } satisfies SupervisorToWorkerMsg); }
       else if (this.postProcessQueue.length < 100) this.postProcessQueue.push(payload);
       return;
     }
@@ -231,7 +274,7 @@ export class PlushkinPoolSupervisor {
     const target = (payload.event === "chat.mention" && sticky?.status === "draining" ? null : sticky) ?? this.pickLeastLoaded();
     if (payload.event === "agent.session.terminated" && "sessionId" in payload) this.sessionToWorker.delete(payload.sessionId);
     if (payload.event === "call.ended" && "meetingId" in payload) this.meetingToWorker.delete(payload.meetingId);
-    target?.child.send({ type: "webhook_event", payload } satisfies SupervisorToWorkerMsg);
+    target?.sendMsg({ type: "webhook_event", payload } satisfies SupervisorToWorkerMsg);
   }
 
   public requestCatchUp(sessionId: string, params: { meetingId?: string; requesterName?: string; sinceMinutes?: number }): Promise<MeetingCatchUpResponseDTO | null> {
@@ -242,7 +285,7 @@ export class PlushkinPoolSupervisor {
   public triggerHeartbeatNow(sessionId: string): boolean {
     const w = this.liveWorker(this.sessionToWorker.get(sessionId));
     if (!w) return false;
-    w.child.send({ type: "heartbeat_now", sessionId } satisfies SupervisorToWorkerMsg);
+    w.sendMsg({ type: "heartbeat_now", sessionId } satisfies SupervisorToWorkerMsg);
     return true;
   }
 
@@ -260,10 +303,7 @@ export class PlushkinPoolSupervisor {
 
   private async reconcilePoolOnce(forceConfigRefresh = false): Promise<void> {
     if (this.isShuttingDown) return;
-    if (forceConfigRefresh) {
-      invalidatePlushkinConfigCache();
-      for (const w of this.workers.values()) if (w.child.connected) w.child.send({ type: "reload_config" } satisfies SupervisorToWorkerMsg);
-    }
+    if (forceConfigRefresh) invalidatePlushkinConfigCache();
     await this.syncPolicyFromConfig(forceConfigRefresh);
     const active = this.getActive(), count = active.length;
     if (count < this.policy.minWorkers) return this.scaleWorkersTo(active, this.policy.minWorkers, "scale_up", `Поддержание минимума воркеров (minWorkers=${this.policy.minWorkers})`);
@@ -276,7 +316,7 @@ export class PlushkinPoolSupervisor {
       this.recordEvent("scale_up", count, count + 1, `Загрузка ${util}% ≥ порога ${this.policy.scaleUpUtilizationPct}% (${totalSessions}/${cap} слотов)`);
       await this.spawnWorker();
     } else if (count > this.policy.minWorkers) {
-      const idle = active.find((w) => !w.activeSessions && !w.activePostProcessJobs && Date.now() - w.lastBusyAt >= this.policy.scaleDownIdleSec * 1000);
+      const idle = active.find((w) => !w.inProcess && !w.activeSessions && !w.activePostProcessJobs && Date.now() - w.lastBusyAt >= this.policy.scaleDownIdleSec * 1000);
       if (idle && Math.round((totalSessions / Math.max(1, (count - 1) * this.policy.maxSessionsPerWorker)) * 100) < this.policy.scaleUpUtilizationPct) {
         this.drainWorkers([idle], 1, "scale_down", `Воркер ${idle.workerId} простаивал ≥ ${this.policy.scaleDownIdleSec} сек — освобождена RAM`);
       }
@@ -288,7 +328,7 @@ export class PlushkinPoolSupervisor {
     const active = this.getActive(), count = active.length;
     if (input.action === "drain_worker" && input.workerId) {
       const t = this.workers.get(input.workerId);
-      if (t && t.status !== "draining") this.drainWorkers([t], 1, "drain", `Мягкий вывод воркера ${t.workerId} администратором`);
+      if (t && !t.inProcess && t.status !== "draining") this.drainWorkers([t], 1, "drain", `Мягкий вывод воркера ${t.workerId} администратором`);
     } else if (input.action === "scale_up" && count < this.policy.maxWorkers) {
       const next = count + 1;
       if (this.policy.poolMode === "manual") { this.manualDesiredOverride = next; this.policy.desiredWorkers = next; }
@@ -297,7 +337,7 @@ export class PlushkinPoolSupervisor {
     } else if (input.action === "scale_down" && count > this.policy.minWorkers) {
       const next = count - 1;
       if (this.policy.poolMode === "manual") { this.manualDesiredOverride = next; this.policy.desiredWorkers = next; }
-      const cand = [...active].sort((a, b) => a.activeSessions - b.activeSessions)[0];
+      const cand = active.filter((w) => !w.inProcess).sort((a, b) => a.activeSessions - b.activeSessions)[0];
       if (cand) this.drainWorkers([cand], 1, "manual_scale", `Администратор уменьшил пул (-1 воркер: ${cand.workerId})`);
     } else if (input.action === "set_desired" && typeof input.desiredWorkers === "number") {
       const target = clamp(input.desiredWorkers, this.policy.minWorkers, this.policy.maxWorkers);
@@ -311,19 +351,24 @@ export class PlushkinPoolSupervisor {
   public getAllSessionsSnapshot = (): Array<AgentWorkerMeetingDTO & { workerId: string }> => Array.from(this.workers.values()).flatMap((w) => w.meetings.map((m) => ({ ...m, workerId: w.workerId })));
 
   public getStatus(): AgentPoolStatusDTO {
-    const now = Date.now();
+    const now = Date.now(), supRssMb = rssMb(), w0 = this.workers.get("plushkin-1"), snap = w0 && this.worker0Runtime ? this.worker0Runtime.getStatsSnapshot() : null;
+    if (w0 && snap) {
+      Object.assign(w0, { pid: snap.pid, activeSessions: snap.activeSessions, activePostProcessJobs: snap.activePostProcessJobs, memoryRssMb: supRssMb, uptimeSec: snap.uptimeSec, totalHandledSessions: snap.totalHandledSessions, meetings: snap.meetings, status: snap.activeSessions >= this.policy.maxSessionsPerWorker ? "busy" : "ready" });
+      if (snap.activeSessions > 0 || snap.activePostProcessJobs > 0) w0.lastBusyAt = now;
+    }
     const workers: AgentWorkerStatusDTO[] = Array.from(this.workers.values()).map((w) => ({
       workerId: w.workerId, pid: w.pid, status: w.status, activeSessions: w.activeSessions, maxSessions: this.policy.maxSessionsPerWorker,
-      memoryRssMb: w.memoryRssMb, uptimeSec: w.uptimeSec, idleSec: w.activeSessions || w.activePostProcessJobs ? 0 : Math.max(0, Math.floor((now - w.lastBusyAt) / 1000)),
+      memoryRssMb: w.inProcess ? supRssMb : w.memoryRssMb, uptimeSec: w.uptimeSec,
+      idleSec: w.activeSessions || w.activePostProcessJobs ? 0 : Math.max(0, Math.floor((now - w.lastBusyAt) / 1000)),
       totalHandledSessions: w.totalHandledSessions, meetings: w.meetings, startedAt: new Date(w.startedAt).toISOString(),
     }));
     const nonDraining = workers.filter((w) => w.status !== "draining");
     const totalActiveSessions = workers.reduce((acc, w) => acc + w.activeSessions, 0), totalCapacity = Math.max(1, nonDraining.length * this.policy.maxSessionsPerWorker);
+    const childRssMb = Array.from(this.workers.values()).filter((w) => !w.inProcess).reduce((acc, w) => acc + w.memoryRssMb, 0);
     return {
       available: true, service: "lsm-plushkin-pool-supervisor", ...this.policy, activeWorkers: nonDraining.length, totalActiveSessions, totalCapacity,
       utilizationPct: Math.min(100, Math.round((totalActiveSessions / totalCapacity) * 100)),
-      totalMemoryRssMb: Math.round(process.memoryUsage().rss / (1024 * 1024)) + workers.reduce((acc, w) => acc + w.memoryRssMb, 0),
-      activePostProcessJobs: this.getPostJobs(), workers, recentEvents: this.events.slice(0, 20),
+      totalMemoryRssMb: supRssMb + childRssMb, activePostProcessJobs: this.getPostJobs(), workers, recentEvents: this.events.slice(0, 20),
     };
   }
 }

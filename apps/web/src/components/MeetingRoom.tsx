@@ -2,31 +2,30 @@ import "@livekit/components-styles";
 import { RoomAudioRenderer, RoomContext, useConnectionState, useLocalParticipant, useParticipants, useRoomContext, useStartAudio, useTracks, isTrackReference, type TrackReferenceOrPlaceholder } from "@livekit/components-react";
 import { ConnectionState, DisconnectReason, MediaDeviceFailure, Room, RoomEvent, Track, type LocalAudioTrack, type LocalVideoTrack, type Participant, type RemoteParticipant, type RemoteTrackPublication, type TrackPublication } from "livekit-client";
 import { DoorOpen, MessageCircle, Send, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type MutableRefObject } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type MutableRefObject } from "react";
 import {
   AUDIO_VOLUME_DEFAULT_PERCENT, clampAudioVolumePercent, type AgentSessionStatus, type CallInviteDTO,
   type LobbyRequestDTO, type MeetingParticipantDTO, type RecordingLayout, type RecordingMode, type ServerToClientEvents,
 } from "@lsm/shared/client";
 import { ApiError, api } from "../api";
-import { attachSocketLifecycleRecovery, classifyDisconnectReason, createMobileRoomOptions, disableCameraResilient, disableMicrophoneResilient, enableCameraResilient, enableMicrophoneResilient, getOuterReconnectDelayMs, isLocalAudioTrackHealthy, isLocalVideoTrackHealthy, MOBILE_CONNECT_OPTIONS, withTimeout } from "../lib/callResilience";
 import { getDesktopBridge } from "../lib/desktopBridge";
-import { DEFAULT_BACKGROUND_EFFECT, DEFAULT_CAMERA_STREAM_CONFIG, DEFAULT_MEDIA_CONFIG, DEFAULT_NOISE_SUPPRESSION, DEFAULT_SCREEN_STREAM_CONFIG, sanitizeBackgroundEffectForAudience, sanitizeNoiseSuppressionConfig, sanitizeVideoStreamConfig, saveMediaConfig, useBackgroundEffectManager, type PreJoinMediaConfig, type VideoStreamConfig } from "../lib/mediaStudio";
+import { classifyDisconnectReason, createMobileRoomOptions, disableCameraResilient, disableMicrophoneResilient, enableCameraResilient, enableMicrophoneResilient, getOuterReconnectDelayMs, isLocalAudioTrackHealthy, isLocalVideoTrackHealthy, MOBILE_CONNECT_OPTIONS, withTimeout } from "../lib/livekitResilience";
+import { DEFAULT_BACKGROUND_EFFECT, DEFAULT_CAMERA_STREAM_CONFIG, DEFAULT_MEDIA_CONFIG, DEFAULT_NOISE_SUPPRESSION, DEFAULT_SCREEN_STREAM_CONFIG, sanitizeBackgroundEffectForAudience, sanitizeNoiseSuppressionConfig, sanitizeVideoStreamConfig, saveMediaConfig, type PreJoinMediaConfig, type VideoStreamConfig } from "../lib/mediaPrefs";
+import { useBackgroundEffectManager } from "../lib/mediaStudio";
 import { NoiseSuppressionManager } from "../lib/noiseSuppression";
 import { clampScreenAudioVolumePercent, loadSavedParticipantVolumes, loadSavedScreenShareVolumes, RemoteParticipantVolumeManager, saveParticipantVolumes, saveScreenShareVolumes, SCREEN_AUDIO_VOLUME_DEFAULT_PERCENT, ScreenShareAudioGainManager, type RemoteMicVolumeInfo } from "../lib/participantAudioVolume";
 import { useScreenWakeLock } from "../lib/screenWakeLock";
 import { acquireSharedSocket, retainSharedRoom } from "../lib/sharedSocket";
+import { attachSocketLifecycleRecovery } from "../lib/socketResilience";
 import { playToneProfile } from "../lib/soundEffects";
+import { addBoundedSetEntry } from "../lib/uiHelpers";
 import { getOpenModalCount } from "../lib/useModalA11y";
 import { computeVideoGridLayout } from "../lib/videoGridLayout";
 import { applyVideoStreamConfigToLiveTrack, buildScreenShareCaptureOptions, buildScreenSharePublishOptions, buildVideoStreamConfigFromPreset, getVideoResolutionSpec, getVideoStreamConfigSignature, getVideoStreamPreset, resolveVideoStreamProfile } from "../lib/videoStreaming";
 import { BreakoutHelpToastStack, BreakoutInviteModal, BreakoutSwitchingOverlay } from "./BreakoutOverlays";
-import { BreakoutRoomsPanel, type BreakoutRoomChatMessage } from "./BreakoutRoomsPanel";
-import { CallInviteModal } from "./CallInviteModal";
+import type { BreakoutRoomChatMessage } from "./BreakoutRoomsPanel";
 import { CLOWN_EMOJI, CLOWN_MASK_DURATION_MS, evaluateClownEasterEgg, type CallToastItem, type FloatingReactionItem } from "./CallReactionsLayer";
 import { ChatPanel } from "./ChatPanel";
-import { MediaEffectsModal } from "./MediaEffectsModal";
-import { MinimizedCallOverlay } from "./MinimizedCallOverlay";
-import { PlushkinDrawer } from "./PlushkinDrawer";
 import { MeetingHeaderAndBanners, MeetingToolbar } from "./meeting/MeetingChrome";
 import { MeetingRoomContext, type MeetingRoomContextValue } from "./meeting/MeetingContext";
 import { CONTROL_DATA_TOPIC, formatMediaError, parseParticipantMeta, type MeetingRoomProps, type OpenPopover, type PushToastFn, type ReconnectPhase, type RightPanel } from "./meeting/meetingTypes";
@@ -35,6 +34,12 @@ import { useBreakoutSession } from "./meeting/useBreakoutSession";
 import { usePlushkinSession } from "./meeting/usePlushkinSession";
 import { VideoStage } from "./meeting/VideoStage";
 import { useDismissible } from "./ui/Primitives";
+
+const BreakoutRoomsPanel = lazy(() => import("./BreakoutRoomsPanel").then((m) => ({ default: m.BreakoutRoomsPanel })));
+const CallInviteModal = lazy(() => import("./CallInviteModal").then((m) => ({ default: m.CallInviteModal })));
+const MediaEffectsModal = lazy(() => import("./MediaEffectsModal").then((m) => ({ default: m.MediaEffectsModal })));
+const MinimizedCallOverlay = lazy(() => import("./MinimizedCallOverlay").then((m) => ({ default: m.MinimizedCallOverlay })));
+const PlushkinDrawer = lazy(() => import("./PlushkinDrawer").then((m) => ({ default: m.PlushkinDrawer })));
 
 export type { MeetingRoomProps };
 interface NetworkInformationLike { addEventListener?: (t: string, l: () => void) => void; removeEventListener?: (t: string, l: () => void) => void; }
@@ -85,7 +90,8 @@ function useLiveVideoStreamSync(opts: {
 }
 
 function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOuter> }) {
-  const { outerProps: outer, isEmployee, isHost, canManageAgent, canModerateMeeting, plushkin, breakout } = state;
+  const { outerProps: outer, isEmployee, isHost, canManageAgent, canModerateMeeting, plushkin, breakout, leavingRef: stateLeavingRef, suppressMediaDeviceErrorRef: stateSuppressMediaErrRef, suppressNextMicRestoredToastRef: stateSuppressMicToastRef, desiredCamRef: stateDesiredCamRef, switchingRoomRef: stateSwitchingRoomRef, setActionError: stateSetActionError, pushToast: statePushToast, onRemoteMicVolumeReceived: stateOnRemoteMicVol, incrementUnreadChat: stateIncUnreadChat, setRightPanel: stateSetRightPanel, wakeLock: stateWakeLock } = state;
+  const wakeLockReacquire = stateWakeLock.reacquire;
   const { session, userToken, directCallId, canMinimize = false, isMinimized = false, onExpand, desktopHeaderSlot = null, mobileHeaderSlot = null, onLeave } = outer;
   const room = useRoomContext(), connectionState = useConnectionState(), participants = useParticipants();
   const { localParticipant, isMicrophoneEnabled, isCameraEnabled, isScreenShareEnabled, cameraTrack, microphoneTrack } = useLocalParticipant();
@@ -127,9 +133,9 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
   const micVolDebounceTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
   const runWsAction = useCallback(async <T,>(setBusy: ((b: boolean) => void) | null, fn: () => Promise<T>, errMsg: string) => {
-    setBusy?.(true); state.setActionError(null);
-    try { return await fn(); } catch (err) { state.setActionError(err instanceof Error ? err.message : errMsg); return undefined; } finally { setBusy?.(false); }
-  }, [state]);
+    setBusy?.(true); stateSetActionError(null);
+    try { return await fn(); } catch (err) { stateSetActionError(err instanceof Error ? err.message : errMsg); return undefined; } finally { setBusy?.(false); }
+  }, [stateSetActionError]);
 
   useEffect(() => {
     if (!userToken) return;
@@ -189,8 +195,8 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
   }, [state.setMediaConfig]);
 
   const syncDesiredMediaTracks = useCallback(async (reason: "initial" | "reconnected" | "foreground" | "online" | "track-ended" | "track-muted" | "device-change") => {
-    if (state.leavingRef.current || room.state !== ConnectionState.Connected || mediaSyncInFlightRef.current) return;
-    mediaSyncInFlightRef.current = true; state.suppressMediaDeviceErrorRef.current = true;
+    if (stateLeavingRef.current || room.state !== ConnectionState.Connected || mediaSyncInFlightRef.current) return;
+    mediaSyncInFlightRef.current = true; stateSuppressMediaErrRef.current = true;
     try {
       const cfg = mediaConfigRef.current;
       if (cfg.audioOutputDeviceId) void room.switchActiveDevice("audiooutput", cfg.audioOutputDeviceId).catch(() => {});
@@ -202,27 +208,27 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
           micBusyRef.current = true; setMicBusy(true);
           try {
             const res = await enableMicrophoneResilient(room, { deviceId: cfg.audioInputDeviceId || undefined, noiseSuppression: cfg.noiseSuppression ?? DEFAULT_NOISE_SUPPRESSION, forceRecreate: reason !== "initial" && (micRecoveryNeededRef.current || stuckMuted || Boolean(micPub && !isLocalAudioTrackHealthy(micPub))) });
-            micRecoveryNeededRef.current = false; setMicRecoveryPrompt(false); state.setActionError(null);
+            micRecoveryNeededRef.current = false; setMicRecoveryPrompt(false); stateSetActionError(null);
             if (res.clearedStaleDeviceId) clearStaleDevice("audio");
-            if (reason !== "initial" && res.recreated && !state.suppressNextMicRestoredToastRef.current) state.pushToast({ message: "Микрофон восстановлен", tone: "success" }, 3000);
-            state.suppressNextMicRestoredToastRef.current = false;
-          } catch (err) { micRecoveryNeededRef.current = true; setMicRecoveryPrompt(true); state.setActionError(formatMediaError("mic", err)); }
+            if (reason !== "initial" && res.recreated && !stateSuppressMicToastRef.current) statePushToast({ message: "Микрофон восстановлен", tone: "success" }, 3000);
+            stateSuppressMicToastRef.current = false;
+          } catch (err) { micRecoveryNeededRef.current = true; setMicRecoveryPrompt(true); stateSetActionError(formatMediaError("mic", err)); }
           finally { micBusyRef.current = false; setMicBusy(false); }
         }
       }
-      if (state.desiredCamRef.current && !camBusyRef.current) {
+      if (stateDesiredCamRef.current && !camBusyRef.current) {
         const camPub = room.localParticipant.getTrackPublication(Track.Source.Camera);
         if (reason === "initial" || !isLocalVideoTrackHealthy(camPub)) {
           camBusyRef.current = true; setCamBusy(true);
           try {
             const res = await enableCameraResilient(room, { deviceId: cfg.videoInputDeviceId || undefined, cameraStream: cfg.cameraStream ?? DEFAULT_CAMERA_STREAM_CONFIG, forceRecreate: reason !== "initial" && Boolean(camPub && !isLocalVideoTrackHealthy(camPub)) });
             if (res.clearedStaleDeviceId) clearStaleDevice("video");
-          } catch (err) { if (reason === "initial") state.setActionError(formatMediaError("camera", err)); }
+          } catch (err) { if (reason === "initial") stateSetActionError(formatMediaError("camera", err)); }
           finally { camBusyRef.current = false; setCamBusy(false); }
         }
       }
-    } finally { state.suppressNextMicRestoredToastRef.current = false; mediaSyncInFlightRef.current = false; state.suppressMediaDeviceErrorRef.current = false; }
-  }, [clearStaleDevice, room, state]);
+    } finally { stateSuppressMicToastRef.current = false; mediaSyncInFlightRef.current = false; stateSuppressMediaErrRef.current = false; }
+  }, [clearStaleDevice, room, stateLeavingRef, stateSuppressMediaErrRef, stateSetActionError, stateSuppressMicToastRef, statePushToast, stateDesiredCamRef]);
 
   useEffect(() => {
     if (connectionState !== ConnectionState.Connected) return;
@@ -234,11 +240,11 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
     let fgTimer: number | null = null;
     const onRec = () => void syncDesiredMediaTracks("reconnected");
     const onMute = (pub: TrackPublication, part: Participant) => {
-      if (!part.isLocal || state.switchingRoomRef.current) return;
+      if (!part.isLocal || stateSwitchingRoomRef.current) return;
       if (pub.source === Track.Source.Camera && room.state === ConnectionState.Connected) {
-        const remoteMute = state.desiredCamRef.current && !camBusyRef.current && !mediaSyncInFlightRef.current;
-        state.desiredCamRef.current = false;
-        if (remoteMute) state.pushToast({ id: "remote-cam-mute", message: "Камера отключена модератором", tone: "warning", icon: "mute" });
+        const remoteMute = stateDesiredCamRef.current && !camBusyRef.current && !mediaSyncInFlightRef.current;
+        stateDesiredCamRef.current = false;
+        if (remoteMute) statePushToast({ id: "remote-cam-mute", message: "Камера отключена модератором", tone: "warning", icon: "mute" });
         return;
       }
       if (pub.source === Track.Source.Microphone) {
@@ -249,7 +255,7 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
     };
     const onFg = () => {
       if (document.visibilityState !== "visible") return;
-      void state.wakeLock.reacquire(); void room.startAudio().catch(() => {});
+      void wakeLockReacquire(); void room.startAudio().catch(() => {});
       if (room.state !== ConnectionState.Connected) return;
       if (fgTimer !== null) window.clearTimeout(fgTimer);
       fgTimer = window.setTimeout(() => { fgTimer = null; void syncDesiredMediaTracks("foreground"); }, 300);
@@ -258,7 +264,7 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
     room.on(RoomEvent.Reconnected, onRec); room.on(RoomEvent.TrackMuted, onMute);
     document.addEventListener("visibilitychange", onFg); window.addEventListener("pageshow", onFg); window.addEventListener("online", onOnline);
     return () => { if (fgTimer !== null) window.clearTimeout(fgTimer); room.off(RoomEvent.Reconnected, onRec); room.off(RoomEvent.TrackMuted, onMute); document.removeEventListener("visibilitychange", onFg); window.removeEventListener("pageshow", onFg); window.removeEventListener("online", onOnline); };
-  }, [room, state, syncDesiredMediaTracks]);
+  }, [room, stateSwitchingRoomRef, stateDesiredCamRef, statePushToast, wakeLockReacquire, syncDesiredMediaTracks]);
 
   useEffect(() => {
     if (!micStreamTrack) return;
@@ -362,9 +368,7 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
 
   const processReaction = useCallback((params: { id: string; emoji: string; senderIdentity: string; senderName: string }) => {
     const { id, emoji, senderIdentity, senderName } = params;
-    if (!id || !emoji || seenReactionIdsRef.current.has(id)) return;
-    seenReactionIdsRef.current.add(id);
-    if (seenReactionIdsRef.current.size > 400) { const first = seenReactionIdsRef.current.values().next().value; if (first) seenReactionIdsRef.current.delete(first); }
+    if (!id || !emoji || !addBoundedSetEntry(seenReactionIdsRef.current, id, 500)) return;
     const now = Date.now();
     setFloatingReactions((prev) => [...prev.slice(-24), { id, emoji, senderName, leftPercent: 16 + Math.random() * 68, swayPx: Math.round((Math.random() - 0.5) * 56), createdAt: now }]);
     const ft = window.setTimeout(() => { reactionTimersRef.current.delete(ft); setFloatingReactions((prev) => prev.filter((r) => r.id !== id)); }, 3400);
@@ -402,7 +406,8 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
   const sendRoomChatMessage = useCallback((text: string) => {
     const trimmed = text.trim(); if (!trimmed) return;
     const id = `${localParticipant.identity}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, senderName = session.participant.displayName || localParticipant.name || "Вы", sentAt = new Date().toISOString();
-    seenBreakoutChatIdsRef.current.add(id); setRoomChatMessages((prev) => [...prev, { id, senderIdentity: localParticipant.identity, senderName, text: trimmed, sentAt }]);
+    addBoundedSetEntry(seenBreakoutChatIdsRef.current, id, 500);
+    setRoomChatMessages((prev) => [...prev.slice(-299), { id, senderIdentity: localParticipant.identity, senderName, text: trimmed, sentAt }]);
     sendControlPayload({ type: "breakout_chat", id, senderName, text: trimmed, sentAt });
   }, [localParticipant.identity, localParticipant.name, sendControlPayload, session.participant.displayName]);
 
@@ -412,35 +417,33 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
   }, [breakout.roomSwitchSeq]);
   useEffect(() => { setChatScope(breakout.activeBreakoutRoomId !== null ? "room" : "main"); if (breakout.activeBreakoutRoomId === null) setOpenPopover((p) => (p === "leave" ? null : p)); }, [breakout.activeBreakoutRoomId]);
   useEffect(() => { if (state.rightPanel === "chat" && chatScope === "room") roomChatBottomRef.current?.scrollIntoView({ behavior: "smooth" }); }, [chatScope, state.rightPanel, roomChatMessages.length]);
-
   useEffect(() => {
     const onData = (payload: Uint8Array, participant?: RemoteParticipant, _kind?: unknown, topic?: string) => {
       if (topic !== CONTROL_DATA_TOPIC || !participant) return;
       try {
         const parsed = JSON.parse(new TextDecoder().decode(payload)) as { type?: string; raised?: boolean; id?: string; emoji?: string; senderName?: string; text?: string; sentAt?: string; volumePercent?: number; appliedLocally?: boolean };
-        if (parsed.type === "mic_volume" && typeof parsed.volumePercent === "number") state.onRemoteMicVolumeReceived(participant.identity, { volumePercent: clampAudioVolumePercent(parsed.volumePercent, AUDIO_VOLUME_DEFAULT_PERCENT), appliedLocally: parsed.appliedLocally !== false });
+        if (parsed.type === "mic_volume" && typeof parsed.volumePercent === "number") stateOnRemoteMicVol(participant.identity, { volumePercent: clampAudioVolumePercent(parsed.volumePercent, AUDIO_VOLUME_DEFAULT_PERCENT), appliedLocally: parsed.appliedLocally !== false });
         else if (parsed.type === "hand" && typeof parsed.raised === "boolean") {
           setRaisedHands((prev) => { const n = new Set(prev); if (parsed.raised) n.add(participant.identity); else n.delete(participant.identity); return n; });
-          if (parsed.raised) state.pushToast({ message: `${participant.name || participant.identity} поднял(а) руку`, tone: "warning", icon: "hand" });
+          if (parsed.raised) statePushToast({ message: `${participant.name || participant.identity} поднял(а) руку`, tone: "warning", icon: "hand" });
         } else if (parsed.type === "reaction" && typeof parsed.emoji === "string" && typeof parsed.id === "string") {
           processReaction({ id: parsed.id, emoji: parsed.emoji, senderIdentity: participant.identity, senderName: parsed.senderName || participant.name || participant.identity });
-        } else if (parsed.type === "breakout_chat" && typeof parsed.id === "string" && typeof parsed.text === "string" && !seenBreakoutChatIdsRef.current.has(parsed.id)) {
-          seenBreakoutChatIdsRef.current.add(parsed.id);
+        } else if (parsed.type === "breakout_chat" && typeof parsed.id === "string" && typeof parsed.text === "string" && addBoundedSetEntry(seenBreakoutChatIdsRef.current, parsed.id, 500)) {
           const msg = { id: parsed.id, senderIdentity: participant.identity, senderName: parsed.senderName || participant.name || participant.identity, text: parsed.text, sentAt: typeof parsed.sentAt === "string" ? parsed.sentAt : new Date().toISOString() };
-          setRoomChatMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
-          if (rightPanelRef.current !== "chat" || isMinimizedRef.current) { state.incrementUnreadChat(); state.pushToast({ id: "meeting-chat-unread", message: "Новое сообщение в чате встречи", tone: "info", icon: "chat", onClick: () => state.setRightPanel("chat") }); }
+          setRoomChatMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev.slice(-299), msg]));
+          if (rightPanelRef.current !== "chat" || isMinimizedRef.current) { stateIncUnreadChat(); statePushToast({ id: "meeting-chat-unread", message: "Новое сообщение в чате встречи", tone: "info", icon: "chat", onClick: () => stateSetRightPanel("chat") }); }
         }
       } catch { /* ignore */ }
     };
-    const onJoin = (rp: RemoteParticipant) => state.pushToast({ message: `${rp.name || rp.identity} присоединился(лась) к звонку`, tone: "success", icon: "join" });
+    const onJoin = (rp: RemoteParticipant) => statePushToast({ message: `${rp.name || rp.identity} присоединился(лась) к звонку`, tone: "success", icon: "join" });
     const onLeave = (rp: RemoteParticipant) => {
       setRaisedHands((prev) => { if (!prev.has(rp.identity)) return prev; const n = new Set(prev); n.delete(rp.identity); return n; });
       clownVotesRef.current.delete(rp.identity); setClownTarget((prev) => (prev?.identity === rp.identity ? null : prev));
-      state.pushToast({ message: `${rp.name || rp.identity} покинул(а) звонок`, tone: "info", icon: "leave" });
+      statePushToast({ message: `${rp.name || rp.identity} покинул(а) звонок`, tone: "info", icon: "leave" });
     };
-    const onTrackPub = (pub: RemoteTrackPublication, rp: RemoteParticipant) => { if (pub.source === Track.Source.ScreenShare && pub.kind === Track.Kind.Video) state.pushToast({ message: `${rp.name || rp.identity} начал(а) показ экрана`, tone: "info", icon: "screen" }); };
+    const onTrackPub = (pub: RemoteTrackPublication, rp: RemoteParticipant) => { if (pub.source === Track.Source.ScreenShare && pub.kind === Track.Kind.Video) statePushToast({ message: `${rp.name || rp.identity} начал(а) показ экрана`, tone: "info", icon: "screen" }); };
     return bindSocketMany(room as never, [[RoomEvent.DataReceived, onData], [RoomEvent.ParticipantConnected, onJoin], [RoomEvent.ParticipantDisconnected, onLeave], [RoomEvent.TrackPublished, onTrackPub]]);
-  }, [state, processReaction, room]);
+  }, [statePushToast, stateOnRemoteMicVol, stateIncUnreadChat, stateSetRightPanel, processReaction, room]);
 
   const tracks = useTracks([{ source: Track.Source.Camera, withPlaceholder: true }, { source: Track.Source.ScreenShare, withPlaceholder: false }], { onlySubscribed: false });
   const screenTracks = useMemo(() => tracks.filter((t): t is Extract<TrackReferenceOrPlaceholder, { publication: NonNullable<unknown> }> => isTrackReference(t) && t.source === Track.Source.ScreenShare && t.publication.kind === Track.Kind.Video), [tracks]);
@@ -607,13 +610,13 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
       if ((e.code === "KeyM" || k === "m") && !micBusy && conn) { e.preventDefault(); void toggleMic(); }
       else if ((e.code === "KeyV" || k === "v") && !camBusy && conn) { e.preventDefault(); void toggleCamera(); }
       else if ((e.code === "KeyH" || k === "h") && conn) { e.preventDefault(); toggleRaiseHand(); }
-      else if (e.code === "KeyC" || k === "c") { e.preventDefault(); state.setRightPanel((p) => (p === "chat" ? null : "chat")); }
-      else if (e.code === "KeyP" || k === "p") { e.preventDefault(); state.setRightPanel((p) => (p === "participants" ? null : "participants")); }
-      else if (e.code === "KeyA" || k === "a") { e.preventDefault(); state.setRightPanel((p) => (p === "plushkin" ? null : "plushkin")); }
+      else if ((e.code === "KeyC" || k === "c") && true) { e.preventDefault(); stateSetRightPanel((p) => (p === "chat" ? null : "chat")); }
+      else if (e.code === "KeyP" || k === "p") { e.preventDefault(); stateSetRightPanel((p) => (p === "participants" ? null : "participants")); }
+      else if (e.code === "KeyA" || k === "a") { e.preventDefault(); stateSetRightPanel((p) => (p === "plushkin" ? null : "plushkin")); }
       else if ((e.code === "KeyS" || k === "s") && !screenBusy && conn) { e.preventDefault(); void toggleScreenShare(); }
     };
     window.addEventListener("keydown", onKeyDown); return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isMinimized, mediaModalOpen, inviteModalOpen, breakout.pendingBreakoutInvite, breakout.switchingRoomLabel, micBusy, camBusy, screenBusy, connectionState, toggleMic, toggleCamera, toggleRaiseHand, toggleScreenShare, state]);
+  }, [isMinimized, mediaModalOpen, inviteModalOpen, breakout.pendingBreakoutInvite, breakout.switchingRoomLabel, micBusy, camBusy, screenBusy, connectionState, toggleMic, toggleCamera, toggleRaiseHand, toggleScreenShare, stateSetRightPanel]);
 
   const gridLayout = useMemo(() => computeVideoGridLayout(gridBounds.width, gridBounds.height, visibleCameraTracks.length, 12), [gridBounds.height, gridBounds.width, visibleCameraTracks.length]);
   const gridTileStyle = useMemo<CSSProperties | undefined>(() => (gridLayout ? { width: `${gridLayout.tileWidth}px`, height: `${gridLayout.tileHeight}px` } : undefined), [gridLayout]);
@@ -649,11 +652,13 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
     <MeetingRoomContext.Provider value={ctxValue}>
       <RoomAudioRenderer />
       {isMinimized && onExpand && (
-        <MinimizedCallOverlay title={state.meetingTitle} callStartedAt={state.callStartedAt} connectionState={connectionState} reconnectPhase={state.reconnectPhase}
-          participantCount={participants.length} recordingActive={state.recordingActive} isMicrophoneEnabled={isMicrophoneEnabled} isCameraEnabled={isCameraEnabled}
-          micBusy={micBusy} camBusy={camBusy} screenTracks={screenTracks} cameraTracks={cameraTracks} desktopHeaderSlot={desktopHeaderSlot} mobileHeaderSlot={mobileHeaderSlot}
-          activeBreakoutRoomName={breakout.activeBreakoutRoomName} onToggleMicrophone={() => void toggleMic()} onToggleCamera={() => void toggleCamera()}
-          onExpand={onExpand} onLeave={() => void handleLeaveClick()} />
+        <Suspense fallback={null}>
+          <MinimizedCallOverlay title={state.meetingTitle} callStartedAt={state.callStartedAt} connectionState={connectionState} reconnectPhase={state.reconnectPhase}
+            participantCount={participants.length} recordingActive={state.recordingActive} isMicrophoneEnabled={isMicrophoneEnabled} isCameraEnabled={isCameraEnabled}
+            micBusy={micBusy} camBusy={camBusy} screenTracks={screenTracks} cameraTracks={cameraTracks} desktopHeaderSlot={desktopHeaderSlot} mobileHeaderSlot={mobileHeaderSlot}
+            activeBreakoutRoomName={breakout.activeBreakoutRoomName} onToggleMicrophone={() => void toggleMic()} onToggleCamera={() => void toggleCamera()}
+            onExpand={onExpand} onLeave={() => void handleLeaveClick()} />
+        </Suspense>
       )}
       <div style={isMinimized ? undefined : { backgroundColor: "#18191B" }} className={isMinimized ? "hidden" : "flex h-[100dvh] pt-safe pb-safe flex-col bg-canvas text-zinc-100 select-none"}>
         <MeetingHeaderAndBanners />
@@ -708,46 +713,54 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
             </aside>
           )}
           {state.rightPanel === "plushkin" && (
-            <PlushkinDrawer open={true} onClose={() => state.setRightPanel(null)} meetingId={session.meeting.id} meetingTitle={state.meetingTitle}
-              authToken={session.chatToken} mutationToken={userToken} canManageInsights={canManageAgent}
-              isHost={isHost} canManageAgent={canManageAgent} agents={plushkin.agents} agentsLoaded={plushkin.agentsLoaded}
-              activeAgent={plushkin.activeAgent} agentBusy={plushkin.agentBusy} agentError={plushkin.agentError} onClearAgentError={() => plushkin.setAgentError(null)}
-              onInviteAgent={(mode, agentId) => void plushkin.inviteAgentWithMode(mode, agentId)} onSwitchMode={(mode) => void plushkin.switchAgentMode(mode)}
-              onDisconnectAgent={() => void plushkin.disconnectAgent()} onStopSpeech={plushkin.stopAgentSpeech}
-              agentVoiceMuted={plushkin.agentVoiceMuted} onToggleAgentVoiceMuted={() => plushkin.setAgentVoiceMuted((m) => !m)} isAgentPlayingAudio={plushkin.isAgentPlayingAudio}
-              sttMode={plushkin.sttMode} onChangeSttMode={plushkin.setSttMode} sttStatus={plushkin.sttStatus}
-              interimCaption={plushkin.interimCaption} interimWakeDetected={plushkin.interimWakeDetected} segments={plushkin.transcriptSegments}
-              latestHeartbeat={plushkin.latestHeartbeat} toolLogs={plushkin.toolLogs} toolProgress={plushkin.toolProgress}
-              insights={plushkin.meetingInsights} talkTime={plushkin.speakerTalkTime} onInsightsChange={plushkin.mergeInsightsIfNewer}
-              onRefreshInsights={plushkin.refreshInsights} onSendManualUtterance={plushkin.sendManualUtterance}
-              ttsEngine={plushkin.plushkinTtsEngine} ttsVoice={plushkin.plushkinTtsVoice} canChangeVoice={outer.userRole === "admin"}
-              voiceChanging={plushkin.plushkinVoiceChanging} onChangeVoice={plushkin.handleChangePlushkinVoice} />
+            <Suspense fallback={null}>
+              <PlushkinDrawer open={true} onClose={() => state.setRightPanel(null)} meetingId={session.meeting.id} meetingTitle={state.meetingTitle}
+                authToken={session.chatToken} mutationToken={userToken} canManageInsights={canManageAgent}
+                isHost={isHost} canManageAgent={canManageAgent} agents={plushkin.agents} agentsLoaded={plushkin.agentsLoaded}
+                activeAgent={plushkin.activeAgent} agentBusy={plushkin.agentBusy} agentError={plushkin.agentError} onClearAgentError={() => plushkin.setAgentError(null)}
+                onInviteAgent={(mode, agentId) => void plushkin.inviteAgentWithMode(mode, agentId)} onSwitchMode={(mode) => void plushkin.switchAgentMode(mode)}
+                onDisconnectAgent={() => void plushkin.disconnectAgent()} onStopSpeech={plushkin.stopAgentSpeech}
+                agentVoiceMuted={plushkin.agentVoiceMuted} onToggleAgentVoiceMuted={() => plushkin.setAgentVoiceMuted((m) => !m)} isAgentPlayingAudio={plushkin.isAgentPlayingAudio}
+                sttMode={plushkin.sttMode} onChangeSttMode={plushkin.setSttMode} liveStore={plushkin.liveStore}
+                onInsightsChange={plushkin.mergeInsightsIfNewer}
+                onRefreshInsights={plushkin.refreshInsights} onSendManualUtterance={plushkin.sendManualUtterance}
+                ttsEngine={plushkin.plushkinTtsEngine} ttsVoice={plushkin.plushkinTtsVoice} canChangeVoice={outer.userRole === "admin"}
+                voiceChanging={plushkin.plushkinVoiceChanging} onChangeVoice={plushkin.handleChangePlushkinVoice} />
+            </Suspense>
           )}
           {state.rightPanel === "breakouts" && (
-            <BreakoutRoomsPanel session={breakout.breakoutSession} breakoutRoomsEnabled={breakout.breakoutRoomsEnabled} canManage={canModerateMeeting}
-              myIdentity={session.participant.identity} myAssignedRoomId={myAssignedRoomId} activeBreakoutRoomId={breakout.activeBreakoutRoomId}
-              switchingRoom={Boolean(breakout.switchingRoomLabel)} busyAction={breakout.breakoutBusyAction} recordingActive={state.recordingActive}
-              agentActive={aiActive} mainParticipantCount={participants.length} onClose={() => state.setRightPanel(null)}
-              onCreateSession={breakout.createBreakoutSession} onUpdateOptions={breakout.updateBreakoutOptions} onAddRoom={breakout.addBreakoutRoom}
-              onRenameRoom={breakout.renameBreakoutRoom} onDeleteRoom={breakout.deleteBreakoutRoom} onAssignParticipant={breakout.assignBreakoutParticipant}
-              onAutoAssign={breakout.autoAssignBreakout} onOpenAllRooms={breakout.openBreakoutSession} onCloseAllRooms={breakout.closeBreakoutSession}
-              onJoinRoom={breakout.joinBreakoutRoom} onBroadcast={breakout.broadcastBreakout} onRequestHelp={breakout.requestBreakoutHelp}
-              onResolveHelp={breakout.resolveBreakoutHelp} onDisableBreakouts={canModerateMeeting ? breakout.disableBreakoutRooms : undefined} />
+            <Suspense fallback={null}>
+              <BreakoutRoomsPanel session={breakout.breakoutSession} breakoutRoomsEnabled={breakout.breakoutRoomsEnabled} canManage={canModerateMeeting}
+                myIdentity={session.participant.identity} myAssignedRoomId={myAssignedRoomId} activeBreakoutRoomId={breakout.activeBreakoutRoomId}
+                switchingRoom={Boolean(breakout.switchingRoomLabel)} busyAction={breakout.breakoutBusyAction} recordingActive={state.recordingActive}
+                agentActive={aiActive} mainParticipantCount={participants.length} onClose={() => state.setRightPanel(null)}
+                onCreateSession={breakout.createBreakoutSession} onUpdateOptions={breakout.updateBreakoutOptions} onAddRoom={breakout.addBreakoutRoom}
+                onRenameRoom={breakout.renameBreakoutRoom} onDeleteRoom={breakout.deleteBreakoutRoom} onAssignParticipant={breakout.assignBreakoutParticipant}
+                onAutoAssign={breakout.autoAssignBreakout} onOpenAllRooms={breakout.openBreakoutSession} onCloseAllRooms={breakout.closeBreakoutSession}
+                onJoinRoom={breakout.joinBreakoutRoom} onBroadcast={breakout.broadcastBreakout} onRequestHelp={breakout.requestBreakoutHelp}
+                onResolveHelp={breakout.resolveBreakoutHelp} onDisableBreakouts={canModerateMeeting ? breakout.disableBreakoutRooms : undefined} />
+            </Suspense>
           )}
           {state.rightPanel === "participants" && <ParticipantsPanel />}
         </div>
         <MeetingToolbar />
-        {isEmployee && userToken && (
-          <CallInviteModal open={inviteModalOpen} onClose={() => setInviteModalOpen(false)} userToken={userToken} callSessionId={session.meeting.id} callTitle={state.meetingTitle}
-            currentUserId={state.currentUserId ?? null} activeParticipantIdentities={activeParticipantIdentities} invites={callInvites} onInviteCreated={handleInvitesCreated} onCancelInvite={handleCancelCallInvite} />
+        {isEmployee && userToken && inviteModalOpen && (
+          <Suspense fallback={null}>
+            <CallInviteModal open onClose={() => setInviteModalOpen(false)} userToken={userToken} callSessionId={session.meeting.id} callTitle={state.meetingTitle}
+              currentUserId={state.currentUserId ?? null} activeParticipantIdentities={activeParticipantIdentities} invites={callInvites} onInviteCreated={handleInvitesCreated} onCancelInvite={handleCancelCallInvite} />
+          </Suspense>
         )}
-        <MediaEffectsModal open={mediaModalOpen} onClose={() => setMediaModalOpen(false)} config={state.mediaConfig} onChangeConfig={handleModalConfigChange}
-          micStreamTrack={micStreamTrack} micEnabled={isMicrophoneEnabled} cameraEnabled={isCameraEnabled} screenShareEnabled={isScreenShareEnabled}
-          cameraVideoTrack={localCamVideoTrack ?? null} screenVideoTrack={localScreenVideoTrack ?? null} effectWarning={effectWarning} effectBusy={effectBusy}
-          noiseWarning={noiseWarning} noiseBusy={noiseBusy} streamWarning={streamWarning} cameraStreamBusy={camStreamBusy} screenStreamBusy={screenStreamBusy}
-          showLobbyControl={isHost && !directCallId} lobbyEnabled={state.lobbyEnabled} lobbyBusy={state.lobbyBusy} onToggleLobby={state.onToggleLobby}
-          showBreakoutControl={canModerateMeeting} breakoutRoomsEnabled={breakout.breakoutRoomsEnabled} breakoutBusy={breakout.breakoutBusyAction === "toggle-enabled"}
-          onToggleBreakoutRooms={() => void breakout.toggleBreakoutRooms()} onOpenBreakoutPanel={() => { setMediaModalOpen(false); state.setRightPanel("breakouts"); }} allowMemeBackgrounds={isEmployee} />
+        {mediaModalOpen && (
+          <Suspense fallback={null}>
+            <MediaEffectsModal open onClose={() => setMediaModalOpen(false)} config={state.mediaConfig} onChangeConfig={handleModalConfigChange}
+              micStreamTrack={micStreamTrack} micEnabled={isMicrophoneEnabled} cameraEnabled={isCameraEnabled} screenShareEnabled={isScreenShareEnabled}
+              cameraVideoTrack={localCamVideoTrack ?? null} screenVideoTrack={localScreenVideoTrack ?? null} effectWarning={effectWarning} effectBusy={effectBusy}
+              noiseWarning={noiseWarning} noiseBusy={noiseBusy} streamWarning={streamWarning} cameraStreamBusy={camStreamBusy} screenStreamBusy={screenStreamBusy}
+              showLobbyControl={isHost && !directCallId} lobbyEnabled={state.lobbyEnabled} lobbyBusy={state.lobbyBusy} onToggleLobby={state.onToggleLobby}
+              showBreakoutControl={canModerateMeeting} breakoutRoomsEnabled={breakout.breakoutRoomsEnabled} breakoutBusy={breakout.breakoutBusyAction === "toggle-enabled"}
+              onToggleBreakoutRooms={() => void breakout.toggleBreakoutRooms()} onOpenBreakoutPanel={() => { setMediaModalOpen(false); state.setRightPanel("breakouts"); }} allowMemeBackgrounds={isEmployee} />
+          </Suspense>
+        )}
       </div>
       <BreakoutSwitchingOverlay switchingRoomLabel={breakout.switchingRoomLabel} />
       <BreakoutInviteModal open={Boolean(breakout.pendingBreakoutInvite)} roomName={breakout.pendingBreakoutInvite?.roomName ?? ""} busy={Boolean(breakout.switchingRoomLabel)}
@@ -856,23 +869,26 @@ function useMeetingRoomOuter(props: MeetingRoomProps) {
     audioPlayerRef: audioPlayerRefProxy, clearOuterReconnectTimer, scheduleOuterReconnect: (d) => scheduleOuterReconnectRef.current(d),
     setReconnectPhase, setReconnectAttempt, setReconnectMessage, setActionError, pushToast, onBreakoutRoomChange: props.onBreakoutRoomChange, meetingTitle,
   });
+  const { activeBreakoutRoomIdRef, setActiveBreakoutRoomId, setActiveBreakoutRoomName, refreshBreakouts, handleBreakoutHelpRequested, handleBreakoutHelpResolved } = breakout;
+  const isPlushkinDrawerOpenRef = useRef(false);
+  isPlushkinDrawerOpenRef.current = rightPanel === "plushkin";
   const plushkin = usePlushkinSession({
     session, userToken, userRole, isEmployee, canManageAgent, room, activeBreakoutRoomId: breakout.activeBreakoutRoomId,
-    activeBreakoutRoomIdRef: breakout.activeBreakoutRoomIdRef, unmountedRef, setActionError, pushToast,
+    activeBreakoutRoomIdRef: breakout.activeBreakoutRoomIdRef, isDrawerOpenRef: isPlushkinDrawerOpenRef, unmountedRef, setActionError, pushToast,
   });
   audioPlayerRefProxy.current = plushkin.audioPlayerRef.current;
 
   const refreshLiveKitCredentials = useCallback(async (): Promise<{ status: "ok" | "fallback"; url: string; token: string } | { status: "ended"; message: string }> => {
     const cur = liveSessionRef.current, auth = userTokenRef.current, callId = directCallIdRef.current;
     try {
-      if (breakout.activeBreakoutRoomIdRef.current !== null) {
+      if (activeBreakoutRoomIdRef.current !== null) {
         try {
-          const joined = await api.joinBreakoutRoom(cur.chatToken, cur.meeting.id, breakout.activeBreakoutRoomIdRef.current);
+          const joined = await api.joinBreakoutRoom(cur.chatToken, cur.meeting.id, activeBreakoutRoomIdRef.current);
           activeLivekitCredentialsRef.current = { url: joined.livekit.url, token: joined.livekit.token };
-          breakout.setActiveBreakoutRoomName(joined.isMainRoom ? null : joined.roomName);
+          setActiveBreakoutRoomName(joined.isMainRoom ? null : joined.roomName);
           return { status: "ok", url: joined.livekit.url, token: joined.livekit.token };
         } catch (err) {
-          if (err instanceof ApiError && [403, 404, 409].includes(err.status)) { breakout.activeBreakoutRoomIdRef.current = null; breakout.setActiveBreakoutRoomId(null); breakout.setActiveBreakoutRoomName(null); activeLivekitCredentialsRef.current = null; }
+          if (err instanceof ApiError && [403, 404, 409].includes(err.status)) { activeBreakoutRoomIdRef.current = null; setActiveBreakoutRoomId(null); setActiveBreakoutRoomName(null); activeLivekitCredentialsRef.current = null; }
           else throw err;
         }
       }
@@ -881,7 +897,7 @@ function useMeetingRoomOuter(props: MeetingRoomProps) {
       if (cur.participant.isExternal && cur.chatToken) { const f = await api.rejoinMeetingAsGuest(cur.chatToken, cur.meeting.id, { timeoutMs: 10_000 }); liveSessionRef.current = f; activeLivekitCredentialsRef.current = null; onSessionRefreshedRef.current?.(f); return { status: "ok", url: f.livekit.url, token: f.livekit.token }; }
     } catch (err) { if (err instanceof ApiError && [403, 404, 409].includes(err.status)) return { status: "ended", message: err.message || "Звонок уже завершён" }; }
     return { status: "fallback", url: activeLivekitCredentialsRef.current?.url ?? cur.livekit.url, token: activeLivekitCredentialsRef.current?.token ?? cur.livekit.token };
-  }, [breakout]);
+  }, [activeBreakoutRoomIdRef, setActiveBreakoutRoomId, setActiveBreakoutRoomName]);
 
   const runReconnectAttemptRef = useRef<((opts: { refreshToken: boolean; manual?: boolean }) => Promise<void>) | null>(null);
   const scheduleOuterReconnect = useCallback((delayMs?: number) => {
@@ -988,9 +1004,9 @@ function useMeetingRoomOuter(props: MeetingRoomProps) {
     let active = true;
     const canManageLobby = Boolean(isHost && !directCallId);
     const refreshLobby = () => { if (canManageLobby) api.listLobbyRequests(userToken, session.meeting.id).then((r) => active && setLobbyRequests(r.requests)).catch(() => {}); };
-    refreshLobby(); void breakout.refreshBreakouts();
+    refreshLobby(); void refreshBreakouts();
     const { socket, release } = acquireSharedSocket(userToken), releaseRoom = retainSharedRoom(socket, "meeting:join_host", "meeting:leave_host", session.meeting.id);
-    const onConnect = () => { refreshLobby(); if (active) void breakout.refreshBreakouts(); };
+    const onConnect = () => { refreshLobby(); if (active) void refreshBreakouts(); };
     const onLobbyReq: ServerToClientEvents["meeting:lobby_request"] = (req) => {
       if (!active || !canManageLobby || req.meetingId !== session.meeting.id) return;
       const isNew = !lobbyRequestsRef.current.some((i) => i.id === req.id);
@@ -1001,12 +1017,12 @@ function useMeetingRoomOuter(props: MeetingRoomProps) {
     const onLobbyRes: ServerToClientEvents["meeting:lobby_resolved"] = (ev) => { if (active && canManageLobby && ev.meetingId === session.meeting.id) setLobbyRequests((p) => p.filter((i) => i.id !== ev.requestId)); };
     const unbind = bindSocketMany(socket, [
       ["connect", onConnect], ["meeting:lobby_request", onLobbyReq], ["meeting:lobby_resolved", onLobbyRes],
-      ["meeting:breakout_help_requested", (ev: Parameters<typeof breakout.handleBreakoutHelpRequested>[0]) => active && breakout.handleBreakoutHelpRequested(ev)],
-      ["meeting:breakout_help_resolved", (ev: Parameters<typeof breakout.handleBreakoutHelpResolved>[0]) => active && breakout.handleBreakoutHelpResolved(ev)],
+      ["meeting:breakout_help_requested", (ev: Parameters<typeof handleBreakoutHelpRequested>[0]) => active && handleBreakoutHelpRequested(ev)],
+      ["meeting:breakout_help_resolved", (ev: Parameters<typeof handleBreakoutHelpResolved>[0]) => active && handleBreakoutHelpResolved(ev)],
     ]);
     const detach = attachSocketLifecycleRecovery(socket, onConnect);
     return () => { active = false; detach(); unbind(); releaseRoom(); release(); };
-  }, [canModerateMeeting, directCallId, isHost, pushToast, breakout, session.meeting.id, userToken]);
+  }, [canModerateMeeting, directCallId, isHost, pushToast, refreshBreakouts, handleBreakoutHelpRequested, handleBreakoutHelpResolved, session.meeting.id, userToken]);
 
   useEffect(() => {
     let active = true;
@@ -1125,9 +1141,11 @@ function useMeetingRoomOuter(props: MeetingRoomProps) {
     if (userToken && !recordingBusy) void runOuterAction(setRecordingBusy, async () => { await api.stopRecording(userToken, session.meeting.id); recordingActiveRef.current = false; setRecordingActive(false); setRecordingMode(null); setRecordingLayout(null); playToneProfile("recording_stop"); pushToast({ id: "meeting-recording-state", message: "Запись остановлена", tone: "info", icon: "record" }); }, "Ошибка записи");
   }, [pushToast, recordingBusy, runOuterAction, session.meeting.id, userToken]);
 
+  const incrementUnreadChat = useCallback(() => setUnreadChatCount((c) => c + 1), []);
+
   return {
     room, outerProps: props, meetingTitle, isEmployee, isHost, canManageAgent, canModerateMeeting, meetingParticipants, setMeetingParticipants,
-    currentUserId, userToken, mediaConfig, setMediaConfig, desiredCamRef, rightPanel, setRightPanel, unreadChatCount, incrementUnreadChat: () => setUnreadChatCount((c) => c + 1),
+    currentUserId, userToken, mediaConfig, setMediaConfig, desiredCamRef, rightPanel, setRightPanel, unreadChatCount, incrementUnreadChat,
     leavingRef, suppressMediaDeviceErrorRef, switchingRoomRef, suppressNextMicRestoredToastRef, wakeLock,
     reconnectPhase, reconnectAttempt, reconnectMessage, reconnectBusy, onManualReconnect: () => { void wakeLock.reacquire(); void room.startAudio().catch(() => {}); void runReconnectAttempt({ refreshToken: true, manual: true }); },
     toasts, pushToast, dismissToast, actionError, setActionError, copied, onCopyInviteLink: () => void copyInviteLink(),

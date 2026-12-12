@@ -44,6 +44,9 @@ function computeTextSimilarity(a: string, b: string): number {
   return maxLen === 0 ? 1 : prefix / maxLen;
 }
 
+const STT_WORKLET_NAME = "lsm-stt-vad-processor";
+const STT_WORKLET_SOURCE = `class LsmSttVadProcessor extends AudioWorkletProcessor{constructor(){super();this._b=new Float32Array(4096);this._p=0;}process(inputs){const ch=inputs[0]&&inputs[0][0];if(!ch)return true;let i=0;while(i<ch.length){const n=Math.min(4096-this._p,ch.length-i);this._b.set(ch.subarray(i,i+n),this._p);this._p+=n;i+=n;if(this._p>=4096){const out=this._b;this._b=new Float32Array(4096);this._p=0;this.port.postMessage(out.buffer,[out.buffer]);}}return true;}}registerProcessor("${STT_WORKLET_NAME}",LsmSttVadProcessor);`;
+
 export class ClientLocalSttController {
   private mode: ClientSttMode = "off";
   private wakeWords: readonly string[] = DEFAULT_WAKE_WORDS;
@@ -59,6 +62,7 @@ export class ClientLocalSttController {
   private audioCtx: AudioContext | null = null;
   private mediaStream: MediaStream | null = null;
   private ownsMediaStream = false;
+  private workletNode: AudioWorkletNode | null = null;
   private processorNode: ScriptProcessorNode | null = null;
   private preRollChunks: Float32Array[] = [];
   private pcmChunks: Float32Array[] = [];
@@ -113,6 +117,10 @@ export class ClientLocalSttController {
   }
 
   private teardownAudioPipeline(): void {
+    if (this.workletNode) {
+      try { this.workletNode.port.onmessage = null; this.workletNode.disconnect(); } catch { /* ignore */ }
+      this.workletNode = null;
+    }
     if (this.processorNode) {
       try { this.processorNode.onaudioprocess = null; this.processorNode.disconnect(); } catch { /* ignore */ }
       this.processorNode = null;
@@ -240,8 +248,7 @@ export class ClientLocalSttController {
       this.audioCtx = audioCtx;
       if (audioCtx.state === "suspended") await audioCtx.resume().catch(() => {});
 
-      const source = audioCtx.createMediaStreamSource(this.mediaStream), processor = audioCtx.createScriptProcessor(4096, 1, 1);
-      this.processorNode = processor;
+      const source = audioCtx.createMediaStreamSource(this.mediaStream);
       const TARGET_SAMPLE_RATE = 16_000, srcRate = audioCtx.sampleRate || 48_000;
       const downsampleTo16k = (input: Float32Array): Float32Array => {
         if (srcRate === TARGET_SAMPLE_RATE) return new Float32Array(input);
@@ -286,13 +293,12 @@ export class ClientLocalSttController {
         }).finally(() => { this.inFlightChunks = Math.max(0, this.inFlightChunks - 1); });
       };
 
-      processor.onaudioprocess = (ev) => {
-        if (!this.running || runId !== this.runId) return;
+      const processAudioFrame = (input: Float32Array) => {
+        if (!this.running || runId !== this.runId || input.length === 0) return;
         if (this.callbacks.shouldSuppressCapture?.()) {
           if (this.isSpeechActive) { this.pcmChunks = []; this.isSpeechActive = false; this.callbacks.onInterim("", false); }
           return;
         }
-        const input = ev.inputBuffer.getChannelData(0);
         let sumSq = 0;
         for (let i = 0; i < input.length; i++) sumSq += input[i]! * input[i]!;
         const rms = Math.sqrt(sumSq / input.length), now = Date.now(), frame16k = downsampleTo16k(input);
@@ -325,7 +331,32 @@ export class ClientLocalSttController {
 
       const silentGain = audioCtx.createGain();
       silentGain.gain.value = 0;
-      source.connect(processor); processor.connect(silentGain); silentGain.connect(audioCtx.destination);
+      let processingNode: AudioNode | null = null;
+      if (typeof AudioWorkletNode !== "undefined" && audioCtx.audioWorklet && typeof URL.createObjectURL === "function") {
+        const workletUrl = URL.createObjectURL(new Blob([STT_WORKLET_SOURCE], { type: "application/javascript" }));
+        try {
+          await audioCtx.audioWorklet.addModule(workletUrl);
+          if (!this.running || runId !== this.runId) return;
+          const worklet = new AudioWorkletNode(audioCtx, STT_WORKLET_NAME, { numberOfInputs: 1, numberOfOutputs: 1, channelCount: 1 });
+          worklet.port.onmessage = (ev: MessageEvent<ArrayBuffer>) => processAudioFrame(new Float32Array(ev.data));
+          this.workletNode = worklet;
+          processingNode = worklet;
+        } catch {
+          processingNode = null;
+        } finally {
+          URL.revokeObjectURL(workletUrl);
+        }
+      }
+
+      if (!processingNode) {
+        if (!this.running || runId !== this.runId) return;
+        const processor = audioCtx.createScriptProcessor(4096, 1, 1);
+        this.processorNode = processor;
+        processor.onaudioprocess = (ev) => processAudioFrame(ev.inputBuffer.getChannelData(0));
+        processingNode = processor;
+      }
+
+      source.connect(processingNode); processingNode.connect(silentGain); silentGain.connect(audioCtx.destination);
       this.callbacks.onStatusChange({ state: "listening", engine: "server_vad", detail: "Серверный STT активен (VAD · 0% в тишине)" });
     } catch (err) {
       this.teardownAudioPipeline();

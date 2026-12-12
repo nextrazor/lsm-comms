@@ -203,7 +203,7 @@ async function runPwaPush() {
     assert((await apiRaw("/api/v1/push/test", { method: "POST", token: alice.token, body: {} })).data.result?.attempted >= 1, "Test push failed");
 
     const dmId = (await apiRaw("/api/v1/conversations/dm", { method: "POST", token: bob.token, body: { targetUserId: alice.user.id } })).data.conversation.id;
-    await apiRaw(`/api/v1/conversations/${dmId}/messages`, { method: "POST", token: bob.token, body: { body: "Привет PWA!" } });
+    await apiRaw(`/api/v1/conversations/${dmId}/messages`, { method: "POST", token: bob.token, body: { content: "Привет PWA!" } });
     const callStart = await apiRaw(`/api/v1/conversations/${dmId}/call`, { method: "POST", token: bob.token, body: { withVideo: false } });
     await sleep(250);
     await apiRaw(`/api/v1/calls/${callStart.data.call.callId}/end`, { method: "POST", token: bob.token });

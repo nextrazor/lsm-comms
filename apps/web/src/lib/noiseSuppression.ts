@@ -2,17 +2,10 @@ import type { AudioCaptureOptions, AudioProcessorOptions, LocalAudioTrack, Track
 import { AUDIO_VOLUME_DEFAULT_PERCENT, clampAudioVolumePercent } from "@lsm/shared/client";
 import { loadRnnoise, RnnoiseWorkletNode } from "@sapphi-red/web-noise-suppressor";
 import { applyLinearGain, createGainLimiterGraph, disconnectNodes, disposeTrackProcessorBinding, SerializedQueue } from "./audioGainGraph";
+import { DEFAULT_NOISE_SUPPRESSION, sanitizeNoiseSuppressionConfig, type NoiseSuppressionConfig, type NoiseSuppressionMode } from "./mediaPrefs";
 
-export type NoiseSuppressionMode = "off" | "standard" | "enhanced";
-export interface NoiseSuppressionConfig { mode: NoiseSuppressionMode; strength: number; }
-export const DEFAULT_NOISE_SUPPRESSION: NoiseSuppressionConfig = { mode: "standard", strength: 85 };
+export { DEFAULT_NOISE_SUPPRESSION, sanitizeNoiseSuppressionConfig, type NoiseSuppressionConfig, type NoiseSuppressionMode };
 export const RNNOISE_ASSET_URLS = { wasmUrl: "/rnnoise/rnnoise.wasm", simdWasmUrl: "/rnnoise/rnnoise_simd.wasm", workletUrl: "/rnnoise/workletProcessor.js" } as const;
-
-export function sanitizeNoiseSuppressionConfig(raw: Partial<NoiseSuppressionConfig> | null | undefined): NoiseSuppressionConfig {
-  const mode: NoiseSuppressionMode = raw?.mode === "off" || raw?.mode === "standard" || raw?.mode === "enhanced" ? raw.mode : DEFAULT_NOISE_SUPPRESSION.mode;
-  const strength = typeof raw?.strength === "number" && Number.isFinite(raw.strength) ? Math.min(100, Math.max(0, Math.round(raw.strength))) : DEFAULT_NOISE_SUPPRESSION.strength;
-  return { mode, strength };
-}
 
 export function buildAudioCaptureOptions(ns: NoiseSuppressionConfig = DEFAULT_NOISE_SUPPRESSION, deviceId?: string): AudioCaptureOptions {
   return { echoCancellation: true, noiseSuppression: ns.mode !== "off", autoGainControl: true, voiceIsolation: ns.mode === "enhanced", ...(deviceId ? { deviceId } : {}) };

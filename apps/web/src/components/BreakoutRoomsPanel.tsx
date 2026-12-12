@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import type { BreakoutAssignmentMode, BreakoutParticipantDTO, BreakoutRoomDTO, BreakoutSessionPublicDTO, CreateBreakoutSessionInput, UpdateBreakoutOptionsInput } from "@lsm/shared/client";
 import { AlertTriangle, ArrowLeft, Check, ChevronDown, Clock, DoorOpen, HandHelping, Layers, Loader2, Megaphone, Minus, Pencil, Plus, RefreshCw, Send, Shield, Shuffle, Trash2, Users, X } from "lucide-react";
-import { computeEstimatedPerRoom, formatBreakoutCountdown } from "../lib/breakoutRooms";
+import { computeEstimatedPerRoom } from "../lib/breakoutRooms";
+import { useBreakoutTimerText } from "./BreakoutOverlays";
 
 export interface BreakoutRoomChatMessage { id: string; senderIdentity: string; senderName: string; text: string; sentAt: string; }
 export interface BreakoutRoomsPanelProps {
@@ -27,15 +28,17 @@ const SEC_BTN_CLS = "inline-flex items-center justify-center gap-1.5 rounded-xl 
 const PRI_BTN_CLS = "inline-flex items-center justify-center gap-1.5 rounded-xl bg-sky-600 px-3 py-2 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50 transition cursor-pointer";
 const HERE_BADGE = <span className="rounded-full border border-emerald-500/35 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-200">Вы здесь</span>;
 
-function useNowTick(enabled: boolean): number {
-  const [nowMs, setNowMs] = useState(() => Date.now());
-  useEffect(() => {
-    if (!enabled) return;
-    setNowMs(Date.now());
-    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
-    return () => window.clearInterval(id);
-  }, [enabled]);
-  return nowMs;
+function BreakoutPanelTimerBadge({ targetIso, textOnly = false, fallback, className }: {
+  targetIso: string | null; textOnly?: boolean; fallback?: string; className?: string;
+}) {
+  const activeCountdown = useBreakoutTimerText(targetIso);
+  if (textOnly) return <span className={className}>{activeCountdown ?? fallback ?? "00:00"}</span>;
+  if (!activeCountdown) return null;
+  return (
+    <span data-testid="breakout-panel-timer" className={className ?? "inline-flex items-center gap-1 rounded-full border border-white/10 bg-surface-elevated px-2 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-zinc-200"}>
+      <Clock className="h-2.5 w-2.5" />{activeCountdown}
+    </span>
+  );
 }
 
 function ParticipantRow({ participant: p, dotClass, dotTitle, right }: { participant: BreakoutParticipantDTO; dotClass?: string; dotTitle?: string; right: ReactNode }) {
@@ -133,7 +136,6 @@ export function BreakoutRoomsPanel(props: BreakoutRoomsPanelProps) {
   const [broadcastDraft, setBroadcastDraft] = useState(""), [localError, setLocalError] = useState<string | null>(null), [localBusy, setLocalBusy] = useState<string | null>(null);
 
   const effectiveBusy = busyAction ?? localBusy, isBusy = effectiveBusy !== null || switchingRoom, isRunning = session?.status === "open" || session?.status === "closing";
-  const nowMs = useNowTick(Boolean(isRunning && (session?.closingEndsAt || session?.autoCloseAt)));
   useEffect(() => { if (isRunning) setRecreating(false); }, [isRunning]);
 
   const runAction = async (key: string, fn: () => Promise<void>) => {
@@ -147,7 +149,7 @@ export function BreakoutRoomsPanel(props: BreakoutRoomsPanelProps) {
     if (session?.participants?.length) return session.participants.filter((p) => setupIncludeManagers || !p.isManager).length;
     return typeof mainParticipantCount === "number" ? (setupIncludeManagers ? mainParticipantCount : Math.max(0, mainParticipantCount - 1)) : 0;
   }, [session?.participants, mainParticipantCount, setupIncludeManagers]);
-  const activeCountdown = session ? formatBreakoutCountdown(session.status === "closing" ? session.closingEndsAt : session.autoCloseAt, nowMs) : null;
+  const countdownTargetIso = isRunning && session ? (session.status === "closing" ? session.closingEndsAt : session.autoCloseAt) ?? null : null;
 
   const submitRenameRoom = async (roomId: string) => {
     const trimmed = editingRoomName.trim(), current = roomsById.get(roomId); setEditingRoomId(null);
@@ -214,7 +216,7 @@ export function BreakoutRoomsPanel(props: BreakoutRoomsPanelProps) {
         <div className="flex min-w-0 items-center gap-2">
           <Layers className="h-4 w-4 shrink-0 text-sky-400" /><span className="truncate text-sm font-semibold text-white">Сессионные залы</span>
           {statusBadgeText && <span className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${session?.status === "closing" ? "bg-amber-500/20 text-amber-200 border-amber-500/35" : session?.status === "open" ? "bg-emerald-500/20 text-emerald-200 border-emerald-500/35" : "bg-zinc-700/60 text-zinc-200 border-white/10"}`}>{statusBadgeText}</span>}
-          {activeCountdown && <span data-testid="breakout-panel-timer" className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-surface-elevated px-2 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-zinc-200"><Clock className="h-2.5 w-2.5" />{activeCountdown}</span>}
+          <BreakoutPanelTimerBadge targetIso={countdownTargetIso} />
         </div>
         <div className="flex items-center gap-1">
           {canManage && onDisableBreakouts && breakoutRoomsEnabled && (!session || session.status === "closed" || session.status === "draft") && (
@@ -370,7 +372,7 @@ export function BreakoutRoomsPanel(props: BreakoutRoomsPanelProps) {
               <button type="button" data-testid="breakout-close-all-btn" disabled={isBusy} onClick={() => void runAction("close-all", () => onCloseAllRooms(false))} className="flex w-full items-center justify-center gap-2 rounded-xl bg-rose-600 px-3 py-2.5 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50 transition cursor-pointer">{effectiveBusy === "close-all" && <Loader2 className="h-3.5 w-3.5 animate-spin" />}Закрыть все залы</button>
             ) : (
               <div className="space-y-1.5">
-                <div className="text-center text-[11px] font-medium text-amber-300">Закрытие через <span className="font-mono font-semibold tabular-nums">{activeCountdown ?? "00:00"}</span></div>
+                <div className="text-center text-[11px] font-medium text-amber-300">Закрытие через <BreakoutPanelTimerBadge targetIso={countdownTargetIso} textOnly fallback="00:00" className="font-mono font-semibold tabular-nums" /></div>
                 <button type="button" data-testid="breakout-close-now-btn" disabled={isBusy} onClick={() => void runAction("close-now", () => onCloseAllRooms(true))} className="flex w-full items-center justify-center gap-2 rounded-xl bg-rose-600 px-3 py-2.5 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50 transition cursor-pointer">{effectiveBusy === "close-now" && <Loader2 className="h-3.5 w-3.5 animate-spin" />}Закрыть немедленно</button>
               </div>
             )}
@@ -390,7 +392,7 @@ export function BreakoutRoomsPanel(props: BreakoutRoomsPanelProps) {
               <div data-testid="breakout-participant-current-card" className={`${CARD_CLS} p-3.5 space-y-3`}>
                 <div className="flex items-center justify-between gap-2">
                   <div><div className="text-[11px] text-zinc-400">Вы сейчас</div><div className="mt-0.5 flex items-center gap-1.5 text-sm font-semibold text-white"><DoorOpen className="h-4 w-4 text-sky-400" /><span>{currentRoom ? currentRoom.name : "Общий зал"}</span></div></div>
-                  {activeCountdown && <span className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-surface-elevated px-2.5 py-1 font-mono text-xs font-semibold tabular-nums text-zinc-200"><Clock className="h-3 w-3" />{activeCountdown}</span>}
+                  <BreakoutPanelTimerBadge targetIso={countdownTargetIso} className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-surface-elevated px-2.5 py-1 font-mono text-xs font-semibold tabular-nums text-zinc-200" />
                 </div>
                 {myAssignedRoomId && activeBreakoutRoomId !== myAssignedRoomId && <button type="button" data-testid="breakout-enter-assigned-btn" disabled={isBusy} onClick={() => void runAction("enter-assigned", () => onJoinRoom(myAssignedRoomId))} className={`${PRI_BTN_CLS} w-full py-2.5 gap-2`}><DoorOpen className="h-4 w-4" />Перейти в назначенный зал{assignedRoom ? ` (${assignedRoom.name})` : ""}</button>}
                 {activeBreakoutRoomId !== null && (

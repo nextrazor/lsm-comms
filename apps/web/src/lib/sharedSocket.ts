@@ -1,6 +1,6 @@
 import type { Socket } from "socket.io-client";
 import type { ClientToServerEvents, ServerToClientEvents } from "@lsm/shared/client";
-import { attachSocketLifecycleRecovery, createResilientSocket } from "./callResilience";
+import { attachSocketLifecycleRecovery, createResilientSocket } from "./socketResilience";
 
 export type SharedSocket = Socket<ServerToClientEvents, ClientToServerEvents>;
 export type SharedJoinEvent = "conversation:join" | "meeting:join_host" | "call:join";

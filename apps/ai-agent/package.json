@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/index.ts",
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && esbuild src/index.ts src/worker.ts src/livekit-publisher.ts src/priority-queue.ts --bundle --platform=node --format=esm --target=node22 --minify --splitting --outdir=dist --external:@livekit/rtc-node --banner:js='import { createRequire as __cr } from \"node:module\"; const require = __cr(import.meta.url);'",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "start": "node dist/index.js"
   },
@@ -17,6 +17,7 @@
   },
   "devDependencies": {
     "@types/node": "^22.14.0",
+    "esbuild": "^0.25.0",
     "tsx": "^4.19.3"
   }
 }

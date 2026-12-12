@@ -10,7 +10,20 @@ import type {
   BreakoutRoomDTO, BreakoutSessionStateDTO, UpdateBreakoutOptionsInput,
 } from "../types";
 import { ActionSheet, Btn, ChipGroup, EmptyState, ErrorBanner, SwitchRow, createThemedStyles, type ActionSheetItem } from "../ui";
+import { BreakoutCountdownText } from "./MeetingSubModals";
 import { MobileUserAvatar } from "./MobileUserAvatar";
+
+function BreakoutCloseNowBtn({ targetIso, loading, onPress }: { targetIso?: string | null; loading: boolean; onPress: () => void }) {
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (!targetIso) return;
+    setNowMs(Date.now());
+    const id = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [targetIso]);
+  const cd = formatBreakoutCountdown(targetIso, nowMs, { allowHours: true });
+  return <Btn testID="mobile-breakout-close-now-btn" label={`Закрыть немедленно${cd ? ` (${cd})` : ""}`} icon="flash-outline" variant="danger" loading={loading} onPress={onPress} />;
+}
 
 export interface MobileBreakoutModalProps {
   visible: boolean; onClose: () => void; serverUrl: string; token: string; meetingId: string; meetingTitle: string;
@@ -61,7 +74,6 @@ export function MobileBreakoutModal({
   const [sendingBroadcast, setSendingBroadcast] = useState(false);
   const [helpSending, setHelpSending] = useState(false);
   const [helpSentNotice, setHelpSentNotice] = useState(false);
-  const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
     if (!visible) { setError(null); setRenamingRoomId(null); setPickerTarget(null); setForceSetup(false); return; }
@@ -72,18 +84,10 @@ export function MobileBreakoutModal({
     if (!session || session.status === "closed" || session.status === "open" || session.status === "closing") setForceSetup(false);
   }, [session]);
 
-  useEffect(() => {
-    if (!visible || !session || (session.status !== "open" && session.status !== "closing") || (!session.closingEndsAt && !session.autoCloseAt)) return;
-    setNowMs(Date.now());
-    const id = setInterval(() => setNowMs(Date.now()), 1000);
-    return () => clearInterval(id);
-  }, [visible, session]);
-
   const effectiveMyIdentity = breakoutState?.myIdentity || myIdentity;
   const myAssignedRoomId = breakoutState?.myAssignedRoomId !== undefined
     ? breakoutState.myAssignedRoomId
     : session?.participants.find((p) => p.identity === effectiveMyIdentity)?.assignedRoomId ?? null;
-  const countdownText = formatBreakoutCountdown(session?.status === "closing" ? session.closingEndsAt : session?.autoCloseAt ?? null, nowMs, { allowHours: true });
   const setupEligible = session?.participants?.length
     ? (includeManagers ? session.participants.length : session.participants.filter((p) => !p.isManager).length)
     : (includeManagers ? liveParticipantCount : liveNonManagerCount);
@@ -245,9 +249,13 @@ export function MobileBreakoutModal({
                 <Text style={s.title} numberOfLines={1}>Сессионные залы</Text>
                 {session && session.status !== "closed" ? (
                   <View style={[s.statusBadge, session.status === "closing" ? { backgroundColor: colors.warningSurface } : session.status === "open" ? { backgroundColor: colors.successSurface } : { backgroundColor: colors.chipBg }]}>
-                    <Text style={[s.statusText, { color: session.status === "closing" ? colors.warningText : session.status === "open" ? colors.successText : colors.textMuted }]}>
-                      {session.status === "draft" ? "Черновик" : session.status === "closing" ? (countdownText ? `Закрытие ${countdownText}` : "Закрытие") : (countdownText ? `Открыты · ${countdownText}` : "Открыты")}
-                    </Text>
+                    {session.status === "draft" ? (
+                      <Text style={[s.statusText, { color: colors.textMuted }]}>Черновик</Text>
+                    ) : session.status === "closing" ? (
+                      <BreakoutCountdownText targetIso={session.closingEndsAt} prefix="Закрытие " fallback="Закрытие" allowHours style={[s.statusText, { color: colors.warningText }]} />
+                    ) : (
+                      <BreakoutCountdownText targetIso={session.autoCloseAt} prefix="Открыты · " fallback="Открыты" allowHours style={[s.statusText, { color: colors.successText }]} />
+                    )}
                   </View>
                 ) : null}
               </View>
@@ -379,7 +387,7 @@ export function MobileBreakoutModal({
               {session.status === "open" ? (
                 <Btn testID="mobile-breakout-close-all-btn" label={`Закрыть все залы${session.countdownSeconds > 0 ? ` (${session.countdownSeconds} с)` : ""}`} icon="stop-circle-outline" variant="danger" loading={busy} onPress={() => void runAction(async () => onStateChange(await mobileApi.closeBreakoutSession(serverUrl, token, meetingId, { immediate: false })))} />
               ) : (
-                <Btn testID="mobile-breakout-close-now-btn" label={`Закрыть немедленно${countdownText ? ` (${countdownText})` : ""}`} icon="flash-outline" variant="danger" loading={busy} onPress={() => void runAction(async () => onStateChange(await mobileApi.closeBreakoutSession(serverUrl, token, meetingId, { immediate: true })))} />
+                <BreakoutCloseNowBtn targetIso={session.closingEndsAt} loading={busy} onPress={() => void runAction(async () => onStateChange(await mobileApi.closeBreakoutSession(serverUrl, token, meetingId, { immediate: true })))} />
               )}
             </>
           ) : null}
@@ -392,7 +400,11 @@ export function MobileBreakoutModal({
                 <View style={s.card}>
                   <Text style={s.label}>Текущее расположение</Text>
                   <Text style={s.curRoomTitle}>{currentRoomObj ? currentRoomObj.name : "Общий зал"}</Text>
-                  {session.status === "closing" && countdownText ? <Text style={{ color: colors.warningText, fontSize: 12.5, fontWeight: "700" }}>Залы закроются через {countdownText}</Text> : countdownText ? <Text style={{ color: colors.successText, fontSize: 12.5, fontWeight: "600" }}>Осталось времени: {countdownText}</Text> : null}
+                  {session.status === "closing" ? (
+                    <BreakoutCountdownText targetIso={session.closingEndsAt} prefix="Залы закроются через " allowHours style={{ color: colors.warningText, fontSize: 12.5, fontWeight: "700" }} />
+                  ) : (
+                    <BreakoutCountdownText targetIso={session.autoCloseAt} prefix="Осталось времени: " allowHours style={{ color: colors.successText, fontSize: 12.5, fontWeight: "600" }} />
+                  )}
                 </View>
 
                 {session.lastBroadcast ? (

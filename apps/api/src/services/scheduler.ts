@@ -1,4 +1,4 @@
-import { and, asc, eq, lte } from "drizzle-orm";
+import { and, asc, eq, lte, sql } from "drizzle-orm";
 import type { ChatMessageDTO } from "@lsm/shared";
 import { db } from "../db/index.js";
 import { messages, scheduledMessages, users } from "../db/schema.js";
@@ -42,7 +42,7 @@ export async function dispatchScheduledMessageById(scheduledId: string): Promise
   if (!txResult) return null;
 
   const { claimed, inserted } = txResult;
-  const [dto] = await hydrateMessages([inserted], claimed.senderId);
+  const [dto] = await hydrateMessages([inserted], claimed.senderId, { includeThreadSummaries: false });
   const io = getSocketServer();
   io?.to(`conversation:${claimed.conversationId}`).emit("message:new", dto!);
   io?.to(`user:${claimed.senderId}`).emit("scheduled:updated", { conversationId: claimed.conversationId });
@@ -53,11 +53,46 @@ export async function dispatchScheduledMessageById(scheduledId: string): Promise
   return dto!;
 }
 
-let schedulerTimer: ReturnType<typeof setInterval> | null = null;
+let schedulerTimer: ReturnType<typeof setTimeout> | null = null;
+let schedulerDueMs: number | null = null;
 let isPolling = false;
+let schedulerStopped = false;
+
+function armSchedulerAt(dueMs: number): void {
+  if (schedulerStopped) return;
+  if (schedulerTimer && schedulerDueMs !== null && schedulerDueMs <= dueMs) return;
+  if (schedulerTimer) { clearTimeout(schedulerTimer); schedulerTimer = null; }
+  schedulerDueMs = dueMs;
+  const delayMs = Math.max(0, Math.min(dueMs - Date.now() + 25, 2_147_483_647));
+  schedulerTimer = setTimeout(() => {
+    schedulerTimer = null;
+    schedulerDueMs = null;
+    void pollDueScheduledMessages();
+  }, delayMs);
+  schedulerTimer.unref?.();
+}
+
+export function nudgeScheduler(dueAt?: Date | null): void {
+  if (schedulerStopped) return;
+  if (dueAt) armSchedulerAt(dueAt.getTime());
+  else void scheduleNextScheduledMessage();
+}
+
+async function scheduleNextScheduledMessage(): Promise<void> {
+  if (schedulerStopped) return;
+  try {
+    const [row] = await db
+      .select({ nextDue: sql<Date | string | null>`min(${scheduledMessages.scheduledFor})` })
+      .from(scheduledMessages)
+      .where(eq(scheduledMessages.status, "pending"));
+    if (!row?.nextDue) return;
+    const dueMs = new Date(row.nextDue).getTime();
+    if (Number.isFinite(dueMs)) armSchedulerAt(dueMs);
+  } catch { /* ignore transient errors */ }
+}
 
 async function pollDueScheduledMessages(): Promise<void> {
-  if (isPolling) return;
+  if (isPolling || schedulerStopped) return;
   isPolling = true;
   try {
     const dueRows = await db.select({ id: scheduledMessages.id }).from(scheduledMessages)
@@ -66,17 +101,21 @@ async function pollDueScheduledMessages(): Promise<void> {
     for (const row of dueRows) {
       await dispatchScheduledMessageById(row.id).catch((err) => console.error("[scheduler] Failed to dispatch scheduled message", row.id, err));
     }
-  } catch { /* ignore transient errors */ } finally { isPolling = false; }
+  } catch { /* ignore transient errors */ } finally {
+    isPolling = false;
+    await scheduleNextScheduledMessage();
+  }
 }
 
-export function startScheduledMessagesDispatcher(intervalMs = 2000): void {
-  if (schedulerTimer) return;
-  schedulerTimer = setInterval(() => void pollDueScheduledMessages(), intervalMs);
-  schedulerTimer.unref?.();
+export function startScheduledMessagesDispatcher(): void {
+  schedulerStopped = false;
+  void scheduleNextScheduledMessage();
 }
 
 export function stopScheduledMessagesDispatcher(): void {
+  schedulerStopped = true;
   if (!schedulerTimer) return;
-  clearInterval(schedulerTimer);
+  clearTimeout(schedulerTimer);
   schedulerTimer = null;
+  schedulerDueMs = null;
 }

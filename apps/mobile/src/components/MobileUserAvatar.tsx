@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import { Image, StyleSheet, Text, View } from "react-native";
 import { getAvatarColor, getInitials } from "../theme";
 
@@ -17,7 +17,7 @@ export interface MobileUserAvatarProps {
   fontSize?: number;
 }
 
-export function MobileUserAvatar({ serverUrl, displayName, avatarUrl, size = 44, fontSize = 15 }: MobileUserAvatarProps) {
+export const MobileUserAvatar = memo(function MobileUserAvatar({ serverUrl, displayName, avatarUrl, size = 44, fontSize = 15 }: MobileUserAvatarProps) {
   const [failed, setFailed] = useState(false);
   const uri = resolveAvatarUri(serverUrl, avatarUrl);
   useEffect(() => { setFailed(false); }, [uri]);
@@ -26,6 +26,7 @@ export function MobileUserAvatar({ serverUrl, displayName, avatarUrl, size = 44,
     return (
       <Image
         source={{ uri }}
+        resizeMethod="resize"
         onError={() => setFailed(true)}
         style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: "#1e293b" }}
       />
@@ -36,7 +37,7 @@ export function MobileUserAvatar({ serverUrl, displayName, avatarUrl, size = 44,
       <Text style={[styles.initials, { fontSize }]}>{getInitials(displayName)}</Text>
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   fallback: { alignItems: "center", justifyContent: "center" },

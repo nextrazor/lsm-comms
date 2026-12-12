@@ -1,10 +1,9 @@
-import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { useCallback, useEffect, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import type { PublicUser } from "@lsm/shared/client";
 import { api, isLobbyWaitingResponse } from "../api";
 import type { IncomingCallPayload } from "../components/IncomingCallModal";
-import { attachSocketLifecycleRecovery, clearActiveCallRecovery, createResilientSocket, loadActiveCallRecovery, saveActiveCallRecovery } from "../lib/callResilience";
 import { getDesktopBridge } from "../lib/desktopBridge";
-import { loadSavedMediaConfig, saveMediaConfig, type PreJoinMediaConfig } from "../lib/mediaStudio";
+import { clearActiveCallRecovery, loadActiveCallRecovery, loadSavedMediaConfig, saveActiveCallRecovery, saveMediaConfig, type PreJoinMediaConfig } from "../lib/mediaPrefs";
 import { setWebAutoUpdaterBusy } from "../lib/webAutoUpdater";
 import type { ActiveCallState } from "./useMeetingsDomain";
 
@@ -24,11 +23,12 @@ export function useDirectCalls(opts: {
   isCallMinimized: boolean;
   setIsCallMinimized: Dispatch<SetStateAction<boolean>>;
   setActiveBreakoutRoomName: Dispatch<SetStateAction<string | null>>;
-  setPreJoinMeeting: (v: null) => void;
+  setPreJoinMeeting?: (v: null) => void;
+  clearPreJoinRef?: MutableRefObject<(() => void) | null>;
   setGuestError: Dispatch<SetStateAction<string | null>>;
   setWorkspaceError: Dispatch<SetStateAction<string | null>>;
 }) {
-  const { token, user, guestSlug, activeCall, setActiveCall, isCallMinimized, setIsCallMinimized, setActiveBreakoutRoomName, setPreJoinMeeting, setGuestError, setWorkspaceError } = opts;
+  const { token, user, guestSlug, activeCall, setActiveCall, isCallMinimized, setIsCallMinimized, setActiveBreakoutRoomName, setPreJoinMeeting, clearPreJoinRef, setGuestError, setWorkspaceError } = opts;
 
   const [incomingCall, setIncomingCall] = useState<IncomingCallPayload | null>(null);
   const [callBusy, setCallBusy] = useState(false);
@@ -96,11 +96,9 @@ export function useDirectCalls(opts: {
   useEffect(() => {
     if (!lobbyWaiting) return;
     let active = true, resolved = false;
-    const socket = createResilientSocket({ lobbyRequestId: lobbyWaiting.requestId, waitingToken: lobbyWaiting.waitingToken });
-    socket.on("lobby:admitted", (session) => { if (active && !resolved) { resolved = true; setActiveCall({ session, mediaConfig: lobbyWaiting.mediaConfig }); setLobbyWaiting(null); setLobbyRejectedReason(null); } });
-    socket.on("lobby:rejected", (p) => { if (active && !resolved) { resolved = true; setLobbyRejectedReason(p.reason || "Организатор отклонил ваш запрос на вход."); setLobbyWaiting(null); } });
+    let cleanupSocket: (() => void) | null = null;
     const pollStatus = async () => {
-      if (resolved) return;
+      if (resolved || document.hidden) return;
       try {
         const res = await api.getLobbyStatus(lobbyWaiting.meeting.inviteSlug, lobbyWaiting.requestId, lobbyWaiting.waitingToken);
         if (!active || resolved) return;
@@ -108,10 +106,17 @@ export function useDirectCalls(opts: {
         else if (res.status === "rejected") { resolved = true; setLobbyRejectedReason(res.reason || "Организатор отклонил ваш запрос на вход."); setLobbyWaiting(null); }
       } catch { /* ignore */ }
     };
-    socket.on("connect", () => void pollStatus());
-    const intervalId = window.setInterval(() => { if (!socket.connected) void pollStatus(); }, 2500);
-    const detachLifecycle = attachSocketLifecycleRecovery(socket, () => void pollStatus());
-    return () => { active = false; detachLifecycle(); window.clearInterval(intervalId); socket.disconnect(); };
+    void import("../lib/socketResilience").then(({ attachSocketLifecycleRecovery, createResilientSocket }) => {
+      if (!active || resolved) return;
+      const socket = createResilientSocket({ lobbyRequestId: lobbyWaiting.requestId, waitingToken: lobbyWaiting.waitingToken });
+      socket.on("lobby:admitted", (session) => { if (active && !resolved) { resolved = true; setActiveCall({ session, mediaConfig: lobbyWaiting.mediaConfig }); setLobbyWaiting(null); setLobbyRejectedReason(null); } });
+      socket.on("lobby:rejected", (p) => { if (active && !resolved) { resolved = true; setLobbyRejectedReason(p.reason || "Организатор отклонил ваш запрос на вход."); setLobbyWaiting(null); } });
+      socket.on("connect", () => void pollStatus());
+      const intervalId = window.setInterval(() => { if (!socket.connected) void pollStatus(); }, 2500);
+      const detachLifecycle = attachSocketLifecycleRecovery(socket, () => void pollStatus());
+      cleanupSocket = () => { detachLifecycle(); window.clearInterval(intervalId); socket.disconnect(); };
+    });
+    return () => { active = false; cleanupSocket?.(); };
   }, [lobbyWaiting, setActiveCall]);
 
   const handleGuestPreJoinJoin = useCallback(async (mediaConfig: PreJoinMediaConfig, guestDisplayName?: string) => {
@@ -163,13 +168,13 @@ export function useDirectCalls(opts: {
       const res = await api.acceptCall(token, targetCall.callId);
       const mediaConfig = { ...loadSavedMediaConfig(), videoEnabled: targetCall.withVideo };
       const isDirectCall = res.callKind !== "meeting" && targetCall.callKind !== "meeting";
-      setPreJoinMeeting(null); setIncomingCall(null);
+      setPreJoinMeeting?.(null); clearPreJoinRef?.current?.(); setIncomingCall(null);
       setActiveCall({ session: res.session, mediaConfig, directCallId: isDirectCall ? targetCall.callId : undefined, directCallRinging: false });
     } catch (err) {
       setWorkspaceError(err instanceof Error ? err.message : "Не удалось принять звонок");
       setIncomingCall(null);
     } finally { setCallBusy(false); }
-  }, [token, incomingCall, callBusy, handleLeaveActiveCallForSwitch, setPreJoinMeeting, setActiveCall, setWorkspaceError]);
+  }, [token, incomingCall, callBusy, handleLeaveActiveCallForSwitch, setPreJoinMeeting, clearPreJoinRef, setActiveCall, setWorkspaceError]);
 
   const handleDeclineIncomingCall = useCallback(async () => {
     if (!token || !incomingCall || callBusy) return;

@@ -13,6 +13,7 @@ import { NotificationsModal } from "./components/NotificationsModal";
 import { ToastBanner, type InAppToastState, type ToastKind } from "./components/ToastBanner";
 import { UpdateModal } from "./components/UpdateModal";
 import { useAppSocket } from "./hooks/useAppSocket";
+import { presenceStore, typingStore } from "./realtimeStores";
 import { AuthScreen } from "./screens/AuthScreen";
 import { ChatDetailScreen } from "./screens/ChatDetailScreen";
 import { ChatsScreen } from "./screens/ChatsScreen";
@@ -28,7 +29,7 @@ import { ThemeProvider, useAppTheme } from "./theme";
 import type {
   ActiveCallState, CalendarEventDTO, ChatFolderDTO, ConversationSummaryDTO,
   IncomingCallPayload, MeetingSummary, MemberRole, PublicUser,
-  UserNotificationItem, UserPresenceDTO,
+  UserNotificationItem,
 } from "./types";
 import { createThemedStyles, type IoniconName } from "./ui";
 import { checkForMobileUpdate, type MobileUpdateCheckResult } from "./updater";
@@ -124,8 +125,6 @@ function AppContent() {
   const [selectedConversationId, setSelectedConversationId] = useState<string | null>(null);
   const [pendingJumpMessageId, setPendingJumpMessageId] = useState<string | null>(null);
   const [activeMeetingConversation, setActiveMeetingConversation] = useState<ConversationSummaryDTO | null>(null);
-  const [presenceMap, setPresenceMap] = useState<Record<string, UserPresenceDTO>>({});
-  const [typingByConvId, setTypingByConvId] = useState<Record<string, Record<string, string>>>({});
   const [pendingMeetingSlug, setPendingMeetingSlug] = useState<string | null>(null);
   const [activeCall, setActiveCall] = useState<ActiveCallState | null>(null);
   const [isCallMinimized, setIsCallMinimized] = useState(false);
@@ -217,12 +216,13 @@ function AppContent() {
     socketDisconnectRef.current?.();
     for (const t of typingExpireTimersRef.current.values()) clearTimeout(t);
     typingExpireTimersRef.current.clear();
+    recentMissedCallToastsRef.current.clear();
     await Promise.all([saveToken(null), saveStoredUser(null), clearActiveCallRecovery()]);
     callRecoveryAttemptedRef.current = false;
     if (opts?.nextServerUrl !== undefined) setServerUrl(opts.nextServerUrl);
     setToken(null); setUser(null); setOfflineStartupPending(false);
     setSelectedConversationId(null); setPendingJumpMessageId(null); setActiveMeetingConversation(null);
-    setPresenceMap({}); setTypingByConvId({});
+    presenceStore.clear(); typingStore.clear();
     notificationsRef.current = []; setNotifications([]); setUnreadNotificationsCount(0); setNotificationsModalOpen(false);
     setActiveCall(null); setIsCallMinimized(false); setIncomingCall(null);
     if (opts?.nextServerUrl === undefined) setGlobalError(opts?.reasonMessage ?? null);
@@ -333,9 +333,7 @@ function AppContent() {
       setConversations(convR.conversations); setFolders(fldR.folders); setUsers(usrR.users);
       setMeetings(mtR.meetings); setCalendarEvents(calR.events);
       notificationsRef.current = ntfR.items; setNotifications(ntfR.items); setUnreadNotificationsCount(ntfR.unreadCount);
-      if (prR.presences.length > 0) {
-        setPresenceMap((prev) => { const next = { ...prev }; for (const pr of prR.presences) next[pr.userId] = pr; return next; });
-      }
+      if (prR.presences.length > 0) presenceStore.setMany(prR.presences);
       setOfflineStartupPending(false);
       return convR.conversations;
     } catch (err) {
@@ -346,10 +344,10 @@ function AppContent() {
   }, [signOutCleanly]);
 
   const { socketRef, socketInstance, socketConnected } = useAppSocket({
-    serverUrl, token, currentUserId: user?.id ?? null, conversations, activeCallRef, isCallMinimizedRef, userRef,
+    serverUrl, token, currentUserId: user?.id ?? null, conversations, isCallActive: Boolean(activeCall), activeCallRef, isCallMinimizedRef, userRef,
     selectedConversationIdRef, notificationsRef, recentMissedCallToastsRef, typingExpireTimersRef, refreshWorkspace,
     signOutCleanly, saveStoredUser, showToastRef, scheduleLocalNotifRef, setOfflineStartupPending, setConversations,
-    setFolders, setUsers, setUser, setMeetings, setCalendarEvents, setPresenceMap, setTypingByConvId, setNotifications,
+    setFolders, setUsers, setUser, setMeetings, setCalendarEvents, setNotifications,
     setUnreadNotificationsCount, setNotificationsModalOpen, setActiveCall, setIsCallMinimized, setIncomingCall,
     openConversation: openConversationFromOutside,
     openMeetingFromNotification: (slug) => {
@@ -357,7 +355,7 @@ function AppContent() {
       else { setActiveTab("meetings"); if (activeCallRef.current) setIsCallMinimized(true); }
     },
   });
-  socketDisconnectRef.current = () => { socketRef.current?.disconnect(); };
+  socketDisconnectRef.current = () => { socketRef.current?.removeAllListeners(); socketRef.current?.disconnect(); };
 
   const selectedConversation = useMemo(() => {
     if (!selectedConversationId) return null;
@@ -431,9 +429,15 @@ function AppContent() {
   const handleOpenMeetingChat = async (meeting: MeetingSummary) => {
     if (!token) return;
     setPendingJumpMessageId(null);
-    const found = ((await refreshWorkspace(serverUrl, token)) ?? conversations).find((c) => c.id === meeting.conversationId);
-    if (found) { setActiveMeetingConversation(null); setSelectedConversationId(found.id); }
-    else {
+    let found = conversations.find((c) => c.id === meeting.conversationId);
+    if (!found) {
+      const res = await mobileApi.listConversations(serverUrl, token, "meeting").catch(() => null);
+      found = res?.conversations.find((c) => c.id === meeting.conversationId);
+    }
+    if (found) {
+      setActiveMeetingConversation(conversations.some((c) => c.id === found!.id) ? null : found);
+      setSelectedConversationId(found.id);
+    } else {
       const isMod = Boolean(meeting.isModerator || meeting.participants?.some((p) => p.userId === user?.id && p.role === "moderator"));
       const myRole: MemberRole = meeting.isOrganizer || user?.role === "admin" ? "owner" : isMod ? "moderator" : "member";
       setActiveMeetingConversation({
@@ -525,7 +529,7 @@ function AppContent() {
           {selectedConversation ? (
             <ChatDetailScreen
               serverUrl={serverUrl} token={token} currentUserId={user.id} currentUserRole={user.role} conversation={selectedConversation}
-              conversations={conversations} presenceMap={presenceMap} socket={socketInstance} initialJumpMessageId={pendingJumpMessageId}
+              conversations={conversations} socket={socketInstance} initialJumpMessageId={pendingJumpMessageId}
               onJumpHandled={() => setPendingJumpMessageId(null)}
               onConversationUpdated={(upd) => setConversations((prev) => prev.map((c) => (c.id === upd.id ? { ...c, ...upd } : c)))}
               onLeftConversation={(cid) => { setConversations((prev) => prev.filter((c) => c.id !== cid)); clearConvSelection(); }}
@@ -548,7 +552,7 @@ function AppContent() {
                 {activeTab === "chats" && (
                   <ChatsScreen
                     serverUrl={serverUrl} token={token} conversations={conversations} folders={folders} users={users} currentUserId={user.id}
-                    currentUserRole={user.role} presenceMap={presenceMap} typingByConvId={typingByConvId} refreshing={refreshing}
+                    currentUserRole={user.role} refreshing={refreshing}
                     onRefresh={() => void refreshWorkspace(serverUrl, token)}
                     onSelectConversation={(c, msgId) => { setActiveMeetingConversation(conversations.some((x) => x.id === c.id) ? null : c); setPendingJumpMessageId(msgId ?? null); setSelectedConversationId(c.id); }}
                     onCreateDm={handleCreateDm} onCreateGroup={handleCreateGroup} onChannelJoinedOrCreated={openCreatedConversation}
@@ -558,7 +562,7 @@ function AppContent() {
                 )}
                 {activeTab === "contacts" && (
                   <ContactsScreen
-                    serverUrl={serverUrl} users={users} currentUserId={user.id} presenceMap={presenceMap} refreshing={refreshing}
+                    serverUrl={serverUrl} users={users} currentUserId={user.id} refreshing={refreshing}
                     onRefresh={() => void refreshWorkspace(serverUrl, token)}
                     onStartDm={(uid) => void handleCreateDm(uid).catch((e) => setGlobalError(e instanceof Error ? e.message : "Не удалось открыть личный чат"))}
                     onStartCall={(uid, v) => void handleStartCallWithUser(uid, v)}
@@ -611,21 +615,27 @@ function AppContent() {
         </View>
       )}
 
-      <IncomingCallOverlay
-        serverUrl={serverUrl} call={incomingCall} isCallWaiting={Boolean(incomingCall && activeCall)}
-        onAccept={(c) => void handleAcceptIncoming(c)}
-        onDecline={(c) => { setIncomingCall(null); if (token) void mobileApi.declineDirectCall(serverUrl, token, c.callId).catch(() => {}); }}
-      />
-      <NotificationsModal
-        visible={notificationsModalOpen} onClose={() => setNotificationsModalOpen(false)} notifications={notifications}
-        unreadCount={unreadNotificationsCount} busy={notificationsBusy} onMarkAllRead={() => void handleMarkNotificationsRead()}
-        onAction={(item) => void handleNotificationAction(item)}
-      />
-      <UpdateModal
-        visible={updateModalOpen && Boolean(updateCheck?.latest)} serverUrl={serverUrl} currentVersion={updateCheck?.currentVersion ?? "0.1.0"}
-        currentBuild={updateCheck?.currentBuild ?? 1} release={updateCheck?.latest ?? null} mandatory={Boolean(updateCheck?.mandatory)}
-        onDismiss={() => setUpdateModalOpen(false)}
-      />
+      {incomingCall && (
+        <IncomingCallOverlay
+          serverUrl={serverUrl} call={incomingCall} isCallWaiting={Boolean(activeCall)}
+          onAccept={(c) => void handleAcceptIncoming(c)}
+          onDecline={(c) => { setIncomingCall(null); if (token) void mobileApi.declineDirectCall(serverUrl, token, c.callId).catch(() => {}); }}
+        />
+      )}
+      {notificationsModalOpen && (
+        <NotificationsModal
+          visible onClose={() => setNotificationsModalOpen(false)} notifications={notifications}
+          unreadCount={unreadNotificationsCount} busy={notificationsBusy} onMarkAllRead={() => void handleMarkNotificationsRead()}
+          onAction={(item) => void handleNotificationAction(item)}
+        />
+      )}
+      {updateModalOpen && Boolean(updateCheck?.latest) && (
+        <UpdateModal
+          visible serverUrl={serverUrl} currentVersion={updateCheck?.currentVersion ?? "0.1.0"}
+          currentBuild={updateCheck?.currentBuild ?? 1} release={updateCheck?.latest ?? null} mandatory={Boolean(updateCheck?.mandatory)}
+          onDismiss={() => setUpdateModalOpen(false)}
+        />
+      )}
       <ToastBanner toast={toast} anim={toastAnim} onDismiss={dismissToast} />
     </SafeAreaView>
   );
