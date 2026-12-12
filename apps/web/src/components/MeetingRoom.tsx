@@ -135,6 +135,7 @@ import {
 } from "./meeting/meetingTypes";
 import { ParticipantsPanel } from "./meeting/ParticipantsPanel";
 import { useBreakoutSession } from "./meeting/useBreakoutSession";
+import { useLocalMicNoiseEffect } from "./meeting/useLocalMicNoiseEffect";
 import { usePlushkinSession } from "./meeting/usePlushkinSession";
 import { VideoStage } from "./meeting/VideoStage";
 import { useDismissible } from "./ui/Primitives";
@@ -333,7 +334,7 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
   const [camStreamBusy, setCamStreamBusy] = useState(false);
   const [screenStreamBusy, setScreenStreamBusy] = useState(false);
   const [streamWarning, setStreamWarning] = useState<string | null>(null);
-  const [processedMicTrack, setProcessedMicTrack] = useState<MediaStreamTrack | null>(null);
+  const { processedMicTrack, setProcessedMicTrack: setMicTrack } = plushkin;
   const [floatingReactions, setFloatingReactions] = useState<FloatingReactionItem[]>([]);
   const [recentReactions, setRecentReactions] = useState<Record<string, string>>({});
   const [clownTarget, setClownTarget] = useState<{ identity: string; name: string } | null>(null);
@@ -899,11 +900,6 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
     isMicrophoneEnabled && microphoneTrack?.track
       ? (microphoneTrack.track as LocalAudioTrack)
       : undefined;
-  const rawNoiseConfig = state.mediaConfig.noiseSuppression ?? DEFAULT_NOISE_SUPPRESSION;
-  const activeNoiseConfig = useMemo(
-    () => ({ mode: rawNoiseConfig.mode, strength: rawNoiseConfig.strength }),
-    [rawNoiseConfig.mode, rawNoiseConfig.strength],
-  );
   const activeMicVolumePercent = clampAudioVolumePercent(
     state.mediaConfig.micVolumePercent,
     AUDIO_VOLUME_DEFAULT_PERCENT,
@@ -939,40 +935,17 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
     [],
   );
 
-  useEffect(() => {
-    const mgr = noiseManagerRef.current;
-    if (!mgr) return;
-    if (!localMicAudioTrack || !isMicrophoneEnabled) {
-      setNoiseBusy(false);
-      setProcessedMicTrack(null);
-      void mgr.dispose();
-      return;
-    }
-    if (
-      activeNoiseConfig.mode !== "enhanced" &&
-      mgr.updateVolumeFast(localMicAudioTrack, activeMicVolumePercent)
-    ) {
-      setProcessedMicTrack(
-        localMicAudioTrack.getProcessor()?.processedTrack ?? localMicAudioTrack.mediaStreamTrack,
-      );
-      return;
-    }
-    const seq = ++noiseSeqRef.current;
-    let cancelled = false;
-    void (async () => {
-      if (activeNoiseConfig.mode === "enhanced") setNoiseBusy(true);
-      const res = await mgr.apply(localMicAudioTrack, activeNoiseConfig, activeMicVolumePercent);
-      if (cancelled || seq !== noiseSeqRef.current) return;
-      setNoiseWarning(res.warning);
-      setProcessedMicTrack(
-        localMicAudioTrack.getProcessor()?.processedTrack ?? localMicAudioTrack.mediaStreamTrack,
-      );
-      setNoiseBusy(false);
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [localMicAudioTrack, isMicrophoneEnabled, activeNoiseConfig, activeMicVolumePercent]);
+  useLocalMicNoiseEffect({
+    noiseManagerRef,
+    noiseSeqRef,
+    localMicAudioTrack,
+    isMicrophoneEnabled,
+    noiseSuppression: state.mediaConfig.noiseSuppression,
+    activeMicVolumePercent,
+    setNoiseBusy,
+    setNoiseWarning,
+    setProcessedMicTrack: setMicTrack,
+  });
 
   useEffect(() => {
     if (connectionState !== ConnectionState.Connected) return;

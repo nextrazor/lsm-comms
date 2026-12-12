@@ -5,6 +5,14 @@ import {
   type TranscriptSource,
 } from "@lsm/shared/client";
 import { encodePcm16WavBase64, getAudioContextCtor } from "./soundEffects";
+import {
+  computeVadDynamicThreshold,
+  createSttWorkletNode,
+  downsamplePcm,
+  resumeAudioContextWithRecovery,
+  STT_NOISE_FLOOR_MAX,
+  updateNoiseFloorAfterLongChunk,
+} from "./sttAudioUtils";
 
 interface BrowserSpeechRecognitionEvent {
   resultIndex: number;
@@ -90,9 +98,6 @@ function computeTextSimilarity(a: string, b: string): number {
   return maxLen === 0 ? 1 : prefix / maxLen;
 }
 
-const STT_WORKLET_NAME = "lsm-stt-vad-processor";
-const STT_WORKLET_SOURCE = `class LsmSttVadProcessor extends AudioWorkletProcessor{constructor(){super();this._b=new Float32Array(4096);this._p=0;}process(inputs){const ch=inputs[0]&&inputs[0][0];if(!ch)return true;let i=0;while(i<ch.length){const n=Math.min(4096-this._p,ch.length-i);this._b.set(ch.subarray(i,i+n),this._p);this._p+=n;i+=n;if(this._p>=4096){const out=this._b;this._b=new Float32Array(4096);this._p=0;this.port.postMessage(out.buffer,[out.buffer]);}}return true;}}registerProcessor("${STT_WORKLET_NAME}",LsmSttVadProcessor);`;
-
 export class ClientLocalSttController {
   private mode: ClientSttMode = "off";
   private wakeWords: readonly string[] = DEFAULT_WAKE_WORDS;
@@ -117,6 +122,8 @@ export class ClientLocalSttController {
   private speechStartMs = 0;
   private inFlightChunks = 0;
   private consecutiveServerErrors = 0;
+  private webSpeechFailed = false;
+  private audioCtxCleanup: (() => void) | null = null;
   private noiseFloorRms = 0.004;
   private chunkMinRms = Infinity;
   private vadStartedAt = 0;
@@ -220,6 +227,10 @@ export class ClientLocalSttController {
         /* ignore */
       }
       this.processorNode = null;
+    }
+    if (this.audioCtxCleanup) {
+      this.audioCtxCleanup();
+      this.audioCtxCleanup = null;
     }
     if (this.audioCtx) {
       void this.audioCtx.close().catch(() => {});
@@ -351,6 +362,7 @@ export class ClientLocalSttController {
           return;
         }
         if (ev.error === "network" || ev.error === "audio-capture") {
+          this.webSpeechFailed = true;
           detachRecognition();
           if (this.mode === "auto" && this.serverSttAvailable && this.callbacks.onAudioChunk)
             void this.startServerVad(this.lastMicTrack, runId);
@@ -447,30 +459,24 @@ export class ClientLocalSttController {
       if (!AudioCtx) throw new Error("AudioContext unavailable");
       const audioCtx = new AudioCtx();
       this.audioCtx = audioCtx;
-      if (audioCtx.state === "suspended") await audioCtx.resume().catch(() => {});
+      this.audioCtxCleanup = await resumeAudioContextWithRecovery(audioCtx, {
+        isAlive: () => this.running && runId === this.runId,
+        onResumed: () =>
+          this.callbacks.onStatusChange({
+            state: "listening",
+            engine: "server_vad",
+            detail: "Серверный STT активен (VAD · 0% в тишине)",
+          }),
+      });
+      if (!this.running || runId !== this.runId) return;
 
       const source = audioCtx.createMediaStreamSource(this.mediaStream);
       const TARGET_SAMPLE_RATE = 16_000;
       const srcRate = audioCtx.sampleRate || 48_000;
-      const downsampleTo16k = (input: Float32Array): Float32Array => {
-        if (srcRate === TARGET_SAMPLE_RATE) return new Float32Array(input);
-        const ratio = srcRate / TARGET_SAMPLE_RATE;
-        const outLen = Math.max(1, Math.floor(input.length / ratio));
-        const out = new Float32Array(outLen);
-        for (let i = 0; i < outLen; i++) {
-          const srcIdx = i * ratio;
-          const idx0 = Math.floor(srcIdx);
-          const idx1 = Math.min(input.length - 1, idx0 + 1);
-          const frac = srcIdx - idx0;
-          out[i] = input[idx0]! * (1 - frac) + input[idx1]! * frac;
-        }
-        return out;
-      };
 
       const SILENCE_HANGOVER_MS = 500;
       const MAX_CHUNK_MS = 7_000;
       const MIN_SPEECH_SEC = 0.32;
-      const MIN_RMS_THRESHOLD = 0.011;
       const PRE_ROLL_MAX_CHUNKS = 3;
       this.vadStartedAt = Date.now();
       this.chunkMinRms = Infinity;
@@ -524,7 +530,12 @@ export class ClientLocalSttController {
             this.callbacks.onInterim("", false);
             const msg = err instanceof Error ? err.message : "Ошибка серверного STT";
             if (this.consecutiveServerErrors >= 3) {
-              if (this.mode === "auto" && !isDesktopClient() && isWebSpeechSupported()) {
+              if (
+                this.mode === "auto" &&
+                !this.webSpeechFailed &&
+                !isDesktopClient() &&
+                isWebSpeechSupported()
+              ) {
                 this.teardownAudioPipeline();
                 if (this.startWebSpeech(runId)) return;
               }
@@ -554,8 +565,8 @@ export class ClientLocalSttController {
         for (let i = 0; i < input.length; i++) sumSq += input[i]! * input[i]!;
         const rms = Math.sqrt(sumSq / input.length);
         const now = Date.now();
-        const frame16k = downsampleTo16k(input);
-        const dynamicThreshold = Math.max(MIN_RMS_THRESHOLD, this.noiseFloorRms * 2.35);
+        const frame16k = downsamplePcm(input, srcRate, TARGET_SAMPLE_RATE);
+        const dynamicThreshold = computeVadDynamicThreshold(this.noiseFloorRms);
         if (rms >= dynamicThreshold) {
           if (!this.isSpeechActive) {
             this.isSpeechActive = true;
@@ -570,7 +581,8 @@ export class ClientLocalSttController {
           this.lastVoiceMs = now;
         } else if (!this.isSpeechActive) {
           const alpha = now - this.vadStartedAt < 1200 ? 0.18 : 0.04;
-          this.noiseFloorRms = this.noiseFloorRms * (1 - alpha) + Math.min(rms, 0.045) * alpha;
+          this.noiseFloorRms =
+            this.noiseFloorRms * (1 - alpha) + Math.min(rms, STT_NOISE_FLOOR_MAX) * alpha;
           this.preRollChunks.push(frame16k);
           if (this.preRollChunks.length > PRE_ROLL_MAX_CHUNKS) this.preRollChunks.shift();
         } else this.chunkMinRms = Math.min(this.chunkMinRms, rms);
@@ -580,14 +592,11 @@ export class ClientLocalSttController {
           const silentTooLong = now - this.lastVoiceMs >= SILENCE_HANGOVER_MS;
           const chunkTooLong = now - this.speechStartMs >= MAX_CHUNK_MS;
           if (silentTooLong || chunkTooLong) {
-            if (
-              chunkTooLong &&
-              Number.isFinite(this.chunkMinRms) &&
-              this.chunkMinRms >= dynamicThreshold * 0.85
-            ) {
-              this.noiseFloorRms = Math.min(
-                0.045,
-                Math.max(this.noiseFloorRms, this.chunkMinRms * 1.12),
+            if (chunkTooLong) {
+              this.noiseFloorRms = updateNoiseFloorAfterLongChunk(
+                this.noiseFloorRms,
+                this.chunkMinRms,
+                dynamicThreshold,
               );
             }
             flushChunk(now);
@@ -597,33 +606,14 @@ export class ClientLocalSttController {
 
       const silentGain = audioCtx.createGain();
       silentGain.gain.value = 0;
-      let processingNode: AudioNode | null = null;
-      if (
-        typeof AudioWorkletNode !== "undefined" &&
-        audioCtx.audioWorklet &&
-        typeof URL.createObjectURL === "function"
-      ) {
-        const workletUrl = URL.createObjectURL(
-          new Blob([STT_WORKLET_SOURCE], { type: "application/javascript" }),
-        );
-        try {
-          await audioCtx.audioWorklet.addModule(workletUrl);
-          if (!this.running || runId !== this.runId) return;
-          const worklet = new AudioWorkletNode(audioCtx, STT_WORKLET_NAME, {
-            numberOfInputs: 1,
-            numberOfOutputs: 1,
-            channelCount: 1,
-          });
-          worklet.port.onmessage = (ev: MessageEvent<ArrayBuffer>) =>
-            processAudioFrame(new Float32Array(ev.data));
-          this.workletNode = worklet;
-          processingNode = worklet;
-        } catch {
-          processingNode = null;
-        } finally {
-          URL.revokeObjectURL(workletUrl);
-        }
-      }
+      const worklet = await createSttWorkletNode(
+        audioCtx,
+        () => this.running && runId === this.runId,
+        processAudioFrame,
+      );
+      if (!this.running || runId !== this.runId) return;
+      let processingNode: AudioNode | null = worklet;
+      if (worklet) this.workletNode = worklet;
 
       if (!processingNode) {
         if (!this.running || runId !== this.runId) return;

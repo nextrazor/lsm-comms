@@ -17,7 +17,7 @@ import {
   type TtsEngine,
   type UserRole,
 } from "@lsm/shared/client";
-import { type Participant, type Room, RoomEvent, Track } from "livekit-client";
+import { type Participant, type Room, RoomEvent } from "livekit-client";
 import {
   type MutableRefObject,
   useCallback,
@@ -29,6 +29,7 @@ import {
 import { api, type RegisteredAgentDTO } from "../../api";
 import { AgentAudioPlayer } from "../../lib/agentAudioPlayer";
 import { ClientLocalSttController } from "../../lib/clientStt";
+import { resolveActiveMicTrack, subscribeLocalMicSync } from "../../lib/sttAudioUtils";
 import type { ActiveAgentState, PushToastFn } from "./meetingTypes";
 
 interface PlushkinSttStatus {
@@ -148,6 +149,7 @@ export function usePlushkinSession({
   const insightsRefreshTimerRef = useRef<number | null>(null);
   const [localMicActive, setLocalMicActive] = useState(false);
   const [localMicMediaTrack, setLocalMicMediaTrack] = useState<MediaStreamTrack | null>(null);
+  const [processedMicTrack, setProcessedMicTrack] = useState<MediaStreamTrack | null>(null);
 
   useEffect(() => {
     if (!canManageAgent || !userToken) return;
@@ -282,37 +284,17 @@ export function usePlushkinSession({
     };
   }, [isEmployee, isDrawerOpenRef, liveStore, session.chatToken, session.meeting.id]);
 
-  useEffect(() => {
-    const syncLocalMic = () => {
-      const pub = room.localParticipant.getTrackPublication(Track.Source.Microphone);
-      const track = pub?.track?.mediaStreamTrack ?? null;
-      const enabled = Boolean(
-        pub &&
-          track &&
-          !pub.isMuted &&
-          track.readyState === "live" &&
-          room.localParticipant.isMicrophoneEnabled,
-      );
-      setLocalMicActive(enabled);
-      setLocalMicMediaTrack(enabled ? track : null);
-    };
-    syncLocalMic();
-    const events = [
-      RoomEvent.LocalTrackPublished,
-      RoomEvent.LocalTrackUnpublished,
-      RoomEvent.TrackMuted,
-      RoomEvent.TrackUnmuted,
-      RoomEvent.Connected,
-      RoomEvent.Reconnected,
-    ];
-    for (const e of events) room.on(e, syncLocalMic);
-    return () => {
-      for (const e of events) room.off(e, syncLocalMic);
-    };
-  }, [room]);
-
   const isPlushkinActiveVoice =
     activeBreakoutRoomId === null && activeAgent?.mode === "active_voice";
+  const syncLocalMic = useCallback(() => {
+    const snap = resolveActiveMicTrack(room, processedMicTrack);
+    setLocalMicActive(snap.enabled);
+    setLocalMicMediaTrack(snap.track);
+  }, [room, processedMicTrack]);
+  useEffect(() => subscribeLocalMicSync(room, syncLocalMic), [room, syncLocalMic]);
+  useEffect(() => {
+    if (isPlushkinActiveVoice) syncLocalMic();
+  }, [isPlushkinActiveVoice, syncLocalMic]);
   useEffect(() => {
     if (!isPlushkinActiveVoice) return;
     let lastSentKey = "";
@@ -651,6 +633,8 @@ export function usePlushkinSession({
     plushkinTtsEngine,
     plushkinTtsVoice,
     plushkinVoiceChanging,
+    processedMicTrack,
+    setProcessedMicTrack,
     audioPlayerRef,
     initPlayerAndFetchSettings,
     mergeInsightsIfNewer,
