@@ -24,7 +24,13 @@ await build({
   define: { __APP_VERSION__: JSON.stringify(appVersion) },
 });
 
-for (const file of ["common.css", "common.js", "connect.html", "screen-picker.html", "updater.html"]) {
+for (const file of [
+  "common.css",
+  "common.js",
+  "connect.html",
+  "screen-picker.html",
+  "updater.html",
+]) {
   fs.copyFileSync(path.join(ROOT, "src/ui", file), path.join(outDir, "ui", file));
 }
 

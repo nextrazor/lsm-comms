@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "typeRoots": ["./node_modules/@types", "../../packages/shared/node_modules/@types"],
+    "types": ["vite/client", "node"]
+  },
+  "include": ["src", "tests"]
+}

@@ -7,14 +7,23 @@ import net from "node:net";
 function parseIpv4Octets(ip: string): [number, number, number, number] | null {
   const parts = ip.split(".").map(Number);
   return parts.length === 4 && parts.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)
-    ? (parts as [number, number, number, number]) : null;
+    ? (parts as [number, number, number, number])
+    : null;
 }
 export function isPrivateOrReservedIpv4(ip: string): boolean {
   const o = parseIpv4Octets(ip);
   if (!o) return true;
   const [a, b] = o;
-  return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) ||
-    (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || a >= 224;
+  return (
+    a === 0 ||
+    a === 10 ||
+    a === 127 ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    a >= 224
+  );
 }
 export function isMetadataOrLinkLocalIpv4(ip: string): boolean {
   const o = parseIpv4Octets(ip);
@@ -22,7 +31,8 @@ export function isMetadataOrLinkLocalIpv4(ip: string): boolean {
 }
 function parseIpv6Side(side: string): number[] | null {
   if (side === "") return [];
-  const parts = side.split(":"), out: number[] = [];
+  const parts = side.split(":");
+  const out: number[] = [];
   for (let i = 0; i < parts.length; i++) {
     const p = parts[i]!;
     if (!p) return null;
@@ -57,31 +67,51 @@ function ipv4FromLow32(addr: bigint): string {
 export function isPrivateOrReservedIpv6(ip: string): boolean {
   const a = parseIpv6ToBigInt(ip);
   if (a === null) return true;
-  return a === 0n || a === 1n || a >> 32n === 0n || a >> 32n === 0xffffn ||
-    a >> 64n === 0x0100_0000_0000_0000n || a >> 32n === 0x0064_ff9b_0000_0000_0000_0000n ||
-    a >> 80n === 0x0064_ff9b_0001n || a >> 96n === 0x2001_0000n || a >> 96n === 0x2001_0db8n ||
-    a >> 112n === 0x2002n || ((a >> 120n) & 0xfen) === 0xfcn ||
-    a >> 118n === 0x3fan || a >> 118n === 0x3fbn || a >> 120n === 0xffn;
+  return (
+    a === 0n ||
+    a === 1n ||
+    a >> 32n === 0n ||
+    a >> 32n === 0xffffn ||
+    a >> 64n === 0x0100_0000_0000_0000n ||
+    a >> 32n === 0x0064_ff9b_0000_0000_0000_0000n ||
+    a >> 80n === 0x0064_ff9b_0001n ||
+    a >> 96n === 0x2001_0000n ||
+    a >> 96n === 0x2001_0db8n ||
+    a >> 112n === 0x2002n ||
+    ((a >> 120n) & 0xfen) === 0xfcn ||
+    a >> 118n === 0x3fan ||
+    a >> 118n === 0x3fbn ||
+    a >> 120n === 0xffn
+  );
 }
 export function isMetadataOrLinkLocalIpv6(ip: string): boolean {
   const a = parseIpv6ToBigInt(ip);
   if (a === null || a === 0n) return true;
-  if (a >> 32n === 0xffffn || (a >> 32n === 0n && a !== 1n) || a >> 32n === 0x0064_ff9b_0000_0000_0000_0000n) {
+  if (
+    a >> 32n === 0xffffn ||
+    (a >> 32n === 0n && a !== 1n) ||
+    a >> 32n === 0x0064_ff9b_0000_0000_0000_0000n
+  ) {
     return isMetadataOrLinkLocalIpv4(ipv4FromLow32(a));
   }
   if (a >> 112n === 0x2002n) return isMetadataOrLinkLocalIpv4(ipv4FromLow32(a >> 80n));
-  return a >> 118n === 0x3fan || a >> 120n === 0xffn || a === 0xfd00_0ec2_0000_0000_0000_0000_0000_0254n;
+  return (
+    a >> 118n === 0x3fan || a >> 120n === 0xffn || a === 0xfd00_0ec2_0000_0000_0000_0000_0000_0254n
+  );
 }
 const stripIp = (ip: string) => ip.trim().replace(/^\[|\]$/g, "");
 export function isPrivateOrReservedIp(ip: string): boolean {
-  const c = stripIp(ip), v = net.isIP(c);
+  const c = stripIp(ip);
+  const v = net.isIP(c);
   return v === 4 ? isPrivateOrReservedIpv4(c) : v === 6 ? isPrivateOrReservedIpv6(c) : true;
 }
 export function isMetadataOrLinkLocalIp(ip: string): boolean {
-  const c = stripIp(ip), v = net.isIP(c);
+  const c = stripIp(ip);
+  const v = net.isIP(c);
   return v === 4 ? isMetadataOrLinkLocalIpv4(c) : v === 6 ? isMetadataOrLinkLocalIpv6(c) : true;
 }
-const isBlockedIp = (ip: string, allowPrivate: boolean) => allowPrivate ? isMetadataOrLinkLocalIp(ip) : isPrivateOrReservedIp(ip);
+const isBlockedIp = (ip: string, allowPrivate: boolean) =>
+  allowPrivate ? isMetadataOrLinkLocalIp(ip) : isPrivateOrReservedIp(ip);
 
 export type OutboundUrlValidationResult =
   | { ok: true; url: URL; resolvedIp?: string; resolvedFamily?: 4 | 6 }
@@ -92,45 +122,85 @@ export async function validateOutboundUrl(
   options: { requireHttps: boolean; allowPrivateNetwork: boolean; rejectSingleLabelHost?: boolean },
 ): Promise<OutboundUrlValidationResult> {
   let parsed: URL;
-  try { parsed = new URL(rawUrl.trim()); } catch { return { ok: false, error: "Некорректный URL" }; }
-  if (options.requireHttps && parsed.protocol !== "https:") return { ok: false, error: "Разрешены только HTTPS URL" };
-  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return { ok: false, error: "Поддерживаются только протоколы HTTP/HTTPS" };
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return { ok: false, error: "Некорректный URL" };
+  }
+  if (options.requireHttps && parsed.protocol !== "https:")
+    return { ok: false, error: "Разрешены только HTTPS URL" };
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:")
+    return { ok: false, error: "Поддерживаются только протоколы HTTP/HTTPS" };
   const host = stripIp(parsed.hostname.toLowerCase()).replace(/\.+$/, "");
   if (!host) return { ok: false, error: "URL должен содержать имя хоста" };
-  if (host === "metadata.google.internal" || host === "metadata.goog") return { ok: false, error: "Запрещённый адрес назначения" };
+  if (host === "metadata.google.internal" || host === "metadata.goog")
+    return { ok: false, error: "Запрещённый адрес назначения" };
   const ipVer = net.isIP(host);
   if (ipVer) {
     return isBlockedIp(host, options.allowPrivateNetwork)
       ? { ok: false, error: "Запрещённый IP-адрес назначения" }
       : { ok: true, url: parsed, resolvedIp: host, resolvedFamily: ipVer === 6 ? 6 : 4 };
   }
-  if (!options.allowPrivateNetwork && (
-    host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") ||
-    host.endsWith(".internal") || (options.rejectSingleLabelHost && !host.includes("."))
-  )) return { ok: false, error: "Локальные и внутренние адреса не допускаются" };
+  if (
+    !options.allowPrivateNetwork &&
+    (host === "localhost" ||
+      host.endsWith(".localhost") ||
+      host.endsWith(".local") ||
+      host.endsWith(".internal") ||
+      (options.rejectSingleLabelHost && !host.includes(".")))
+  )
+    return { ok: false, error: "Локальные и внутренние адреса не допускаются" };
   try {
     const records = await dns.lookup(host, { all: true, verbatim: true });
     if (records.length === 0) return { ok: false, error: "Не удалось разрешить DNS-имя хоста" };
-    if (records.some((r) => isBlockedIp(r.address, options.allowPrivateNetwork))) return { ok: false, error: "Адрес назначения указывает на запрещённую сеть" };
-    return { ok: true, url: parsed, resolvedIp: records[0]!.address, resolvedFamily: records[0]!.family === 6 ? 6 : 4 };
+    if (records.some((r) => isBlockedIp(r.address, options.allowPrivateNetwork)))
+      return { ok: false, error: "Адрес назначения указывает на запрещённую сеть" };
+    return {
+      ok: true,
+      url: parsed,
+      resolvedIp: records[0]!.address,
+      resolvedFamily: records[0]!.family === 6 ? 6 : 4,
+    };
   } catch {
-    if (!options.allowPrivateNetwork) return { ok: false, error: "Не удалось проверить адрес назначения" };
+    if (!options.allowPrivateNetwork)
+      return { ok: false, error: "Не удалось проверить адрес назначения" };
   }
   return { ok: true, url: parsed };
 }
 
-export async function validatePublicWebUrl(rawUrl: string): Promise<{ ok: true; url: URL; ip: string; family: 4 | 6 } | { ok: false; error: string }> {
-  const res = await validateOutboundUrl(rawUrl, { requireHttps: false, allowPrivateNetwork: false, rejectSingleLabelHost: true });
+export async function validatePublicWebUrl(
+  rawUrl: string,
+): Promise<{ ok: true; url: URL; ip: string; family: 4 | 6 } | { ok: false; error: string }> {
+  const res = await validateOutboundUrl(rawUrl, {
+    requireHttps: false,
+    allowPrivateNetwork: false,
+    rejectSingleLabelHost: true,
+  });
   if (!res.ok) return res;
-  return res.resolvedIp && res.resolvedFamily ? { ok: true, url: res.url, ip: res.resolvedIp, family: res.resolvedFamily } : { ok: false, error: "Не удалось проверить DNS-запись хоста" };
+  return res.resolvedIp && res.resolvedFamily
+    ? { ok: true, url: res.url, ip: res.resolvedIp, family: res.resolvedFamily }
+    : { ok: false, error: "Не удалось проверить DNS-запись хоста" };
 }
 
 export interface PinnedOutboundRequestOptions {
-  method?: string; headers?: Record<string, string>; requireHttps: boolean; allowPrivateNetwork: boolean;
-  timeoutMs: number; maxRedirects: number; maxBytes: number; allowedContentTypes?: string[]; stopAtHeadClose?: boolean;
+  method?: string;
+  headers?: Record<string, string>;
+  requireHttps: boolean;
+  allowPrivateNetwork: boolean;
+  timeoutMs: number;
+  maxRedirects: number;
+  maxBytes: number;
+  allowedContentTypes?: string[];
+  stopAtHeadClose?: boolean;
 }
 export type PinnedOutboundRequestResult =
-  | { ok: true; finalUrl: string; status: number; headers: http.IncomingHttpHeaders; bodyText: string }
+  | {
+      ok: true;
+      finalUrl: string;
+      status: number;
+      headers: http.IncomingHttpHeaders;
+      bodyText: string;
+    }
   | { ok: false; status?: number; error: string };
 export type PinnedFetchOutcome =
   | { kind: "redirect"; status: number; location: string | undefined }
@@ -143,131 +213,270 @@ type LowLevelPinnedResult =
   | { kind: "http_error"; status: number }
   | { kind: "unsupported_type"; contentType: string }
   | { kind: "transport_error"; message: string }
-  | { kind: "ok"; finalUrl: string; status: number; headers: http.IncomingHttpHeaders; contentType: string; bodyText: string; byteTruncated: boolean };
+  | {
+      kind: "ok";
+      finalUrl: string;
+      status: number;
+      headers: http.IncomingHttpHeaders;
+      contentType: string;
+      bodyText: string;
+      byteTruncated: boolean;
+    };
 
 const REDIRECT_CODES = new Set([301, 302, 303, 307, 308]);
 const DEFAULT_UA = "Mozilla/5.0 (compatible; LSM-Comms-Plushkin/1.0)";
 
 function executeLowLevelPinnedRequest(p: {
-  url: URL; resolvedIp?: string; resolvedFamily?: 4 | 6; method: string; headers?: Record<string, string>;
-  timeoutMs: number; maxBytes: number; allowedContentTypes?: string[]; stopAtHeadClose?: boolean;
-  any3xxRedirect?: boolean; enforceLookupHostMatch?: boolean; timeoutMessage?: string; abortedMessage?: string; closedMessage?: string;
+  url: URL;
+  resolvedIp?: string;
+  resolvedFamily?: 4 | 6;
+  method: string;
+  headers?: Record<string, string>;
+  timeoutMs: number;
+  maxBytes: number;
+  allowedContentTypes?: string[];
+  stopAtHeadClose?: boolean;
+  any3xxRedirect?: boolean;
+  enforceLookupHostMatch?: boolean;
+  timeoutMessage?: string;
+  abortedMessage?: string;
+  closedMessage?: string;
 }): Promise<LowLevelPinnedResult> {
-  const isHttps = p.url.protocol === "https:", hostname = stripIp(p.url.hostname), targetHost = hostname.toLowerCase().replace(/\.+$/, "");
+  const isHttps = p.url.protocol === "https:";
+  const hostname = stripIp(p.url.hostname);
+  const targetHost = hostname.toLowerCase().replace(/\.+$/, "");
   const headers: Record<string, string> = { ...p.headers };
   if (!Object.keys(headers).some((k) => k.toLowerCase() === "host")) headers.host = p.url.host;
-  if (!Object.keys(headers).some((k) => k.toLowerCase() === "accept-encoding")) headers["accept-encoding"] = "identity";
+  if (!Object.keys(headers).some((k) => k.toLowerCase() === "accept-encoding"))
+    headers["accept-encoding"] = "identity";
 
   let lookup: net.LookupFunction | undefined;
   if (p.resolvedIp) {
-    const ip = p.resolvedIp, fam: 4 | 6 = p.resolvedFamily ?? (net.isIP(ip) === 6 ? 6 : 4);
+    const ip = p.resolvedIp;
+    const fam: 4 | 6 = p.resolvedFamily ?? (net.isIP(ip) === 6 ? 6 : 4);
     lookup = (reqHost, optsOrCb, maybeCb) => {
-      const hasOpts = typeof optsOrCb === "object" && optsOrCb !== null, opts = hasOpts ? optsOrCb : {};
-      const cb = (hasOpts ? maybeCb : optsOrCb) as (err: NodeJS.ErrnoException | null, addr: string | LookupAddress[], f?: number) => void;
-      if ((p.enforceLookupHostMatch ?? true) && stripIp(reqHost).toLowerCase().replace(/\.+$/, "") !== targetHost) {
+      const hasOpts = typeof optsOrCb === "object" && optsOrCb !== null;
+      const opts = hasOpts ? optsOrCb : {};
+      const cb = (hasOpts ? maybeCb : optsOrCb) as (
+        err: NodeJS.ErrnoException | null,
+        addr: string | LookupAddress[],
+        f?: number,
+      ) => void;
+      if (
+        (p.enforceLookupHostMatch ?? true) &&
+        stripIp(reqHost).toLowerCase().replace(/\.+$/, "") !== targetHost
+      ) {
         const err = new Error(`Unexpected DNS lookup for ${reqHost}`);
         return "all" in opts && opts.all ? cb(err, []) : cb(err, "", 4);
       }
-      if ("all" in opts && opts.all) cb(null, [{ address: ip, family: fam }]); else cb(null, ip, fam);
+      if ("all" in opts && opts.all) cb(null, [{ address: ip, family: fam }]);
+      else cb(null, ip, fam);
     };
   }
 
   return new Promise<LowLevelPinnedResult>((resolve) => {
-    let settled = false, activeRes: http.IncomingMessage | null = null;
-    const finish = (o: LowLevelPinnedResult) => { if (!settled) { settled = true; clearTimeout(timer); resolve(o); } };
+    let settled = false;
+    let activeRes: http.IncomingMessage | null = null;
+    const finish = (o: LowLevelPinnedResult) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        resolve(o);
+      }
+    };
     const fail = (message: string) => {
       if (settled) return;
-      settled = true; clearTimeout(timer);
+      settled = true;
+      clearTimeout(timer);
       if (activeRes && !activeRes.destroyed) activeRes.destroy();
       if (!req.destroyed) req.destroy();
       resolve({ kind: "transport_error", message });
     };
     const reqOpts: https.RequestOptions = {
-      protocol: p.url.protocol, hostname, port: p.url.port ? Number(p.url.port) : isHttps ? 443 : 80,
-      method: p.method, path: `${p.url.pathname}${p.url.search}` || "/", headers, agent: false,
-      ...(lookup ? { lookup } : {}), ...(isHttps && !net.isIP(hostname) ? { servername: hostname } : {}),
+      protocol: p.url.protocol,
+      hostname,
+      port: p.url.port ? Number(p.url.port) : isHttps ? 443 : 80,
+      method: p.method,
+      path: `${p.url.pathname}${p.url.search}` || "/",
+      headers,
+      agent: false,
+      ...(lookup ? { lookup } : {}),
+      ...(isHttps && !net.isIP(hostname) ? { servername: hostname } : {}),
     };
     const req = isHttps ? https.request(reqOpts, onResponse) : http.request(reqOpts, onResponse);
-    const timer = setTimeout(() => fail(p.timeoutMessage ?? "Request timeout"), Math.max(1, p.timeoutMs));
+    const timer = setTimeout(
+      () => fail(p.timeoutMessage ?? "Request timeout"),
+      Math.max(1, p.timeoutMs),
+    );
     timer.unref?.();
     req.on("error", (err) => fail(err instanceof Error ? err.message : String(err)));
 
     function onResponse(res: http.IncomingMessage): void {
       activeRes = res;
       const status = res.statusCode ?? 0;
-      const rejectRes = (o: LowLevelPinnedResult) => { res.resume(); res.destroy(); finish(o); };
+      const rejectRes = (o: LowLevelPinnedResult) => {
+        res.resume();
+        res.destroy();
+        finish(o);
+      };
       if (p.any3xxRedirect ? status >= 300 && status < 400 : REDIRECT_CODES.has(status)) {
         const loc = res.headers.location;
-        return rejectRes({ kind: "redirect", status, location: Array.isArray(loc) ? loc[0] : loc });
+        rejectRes({ kind: "redirect", status, location: Array.isArray(loc) ? loc[0] : loc });
+        return;
       }
-      if (status < 200 || status >= 300) return rejectRes({ kind: "http_error", status });
+      if (status < 200 || status >= 300) {
+        rejectRes({ kind: "http_error", status });
+        return;
+      }
       const rawCt = res.headers["content-type"];
       const contentType = ((Array.isArray(rawCt) ? rawCt[0] : rawCt) || "").toLowerCase();
-      if (p.allowedContentTypes?.length && !p.allowedContentTypes.some((a) => (contentType || "text/plain").includes(a.toLowerCase()))) {
-        return rejectRes({ kind: "unsupported_type", contentType });
+      if (
+        p.allowedContentTypes?.length &&
+        !p.allowedContentTypes.some((a) => (contentType || "text/plain").includes(a.toLowerCase()))
+      ) {
+        rejectRes({ kind: "unsupported_type", contentType });
+        return;
       }
       const ok = (bodyText: string, byteTruncated: boolean): LowLevelPinnedResult => ({
-        kind: "ok", finalUrl: p.url.toString(), status, headers: res.headers, contentType: contentType || "text/plain", bodyText, byteTruncated,
+        kind: "ok",
+        finalUrl: p.url.toString(),
+        status,
+        headers: res.headers,
+        contentType: contentType || "text/plain",
+        bodyText,
+        byteTruncated,
       });
-      if (p.maxBytes <= 0) return rejectRes(ok("", false));
+      if (p.maxBytes <= 0) {
+        rejectRes(ok("", false));
+        return;
+      }
       const decoder = new TextDecoder("utf-8", { fatal: false });
-      let total = 0, acc = "";
+      let total = 0;
+      let acc = "";
       res.on("data", (chunk: Buffer | string) => {
         if (settled) return;
-        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk), hit = buf.length > p.maxBytes - total;
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        const hit = buf.length > p.maxBytes - total;
         const slice = hit ? buf.subarray(0, Math.max(0, p.maxBytes - total)) : buf;
-        if (slice.length > 0) { total += slice.length; acc += decoder.decode(slice, { stream: true }); }
+        if (slice.length > 0) {
+          total += slice.length;
+          acc += decoder.decode(slice, { stream: true });
+        }
         if ((p.stopAtHeadClose && /<\/head>/i.test(acc)) || hit || total >= p.maxBytes) {
-          finish(ok(acc + decoder.decode(), hit)); res.destroy(); req.destroy();
+          finish(ok(acc + decoder.decode(), hit));
+          res.destroy();
+          req.destroy();
         }
       });
-      res.on("end", () => { if (!settled) finish(ok(acc + decoder.decode(), false)); });
+      res.on("end", () => {
+        if (!settled) finish(ok(acc + decoder.decode(), false));
+      });
       res.on("aborted", () => fail(p.abortedMessage ?? "Connection aborted by remote server"));
       res.on("error", (err) => fail(err instanceof Error ? err.message : String(err)));
-      res.on("close", () => { if (!settled) fail(p.closedMessage ?? "Connection closed before response ended"); });
+      res.on("close", () => {
+        if (!settled) fail(p.closedMessage ?? "Connection closed before response ended");
+      });
     }
     req.end();
   });
 }
 
-export async function pinnedOutboundRequest(rawUrl: string, options: PinnedOutboundRequestOptions): Promise<PinnedOutboundRequestResult> {
+export async function pinnedOutboundRequest(
+  rawUrl: string,
+  options: PinnedOutboundRequestOptions,
+): Promise<PinnedOutboundRequestResult> {
   const deadline = Date.now() + Math.max(1, options.timeoutMs);
-  let url = rawUrl, method = (options.method ?? "GET").toUpperCase();
+  let url = rawUrl;
+  let method = (options.method ?? "GET").toUpperCase();
   for (let hop = 0; hop <= options.maxRedirects; hop += 1) {
     const remaining = deadline - Date.now();
     if (remaining <= 0) return { ok: false, error: "Request timeout" };
-    const check = await validateOutboundUrl(url, { requireHttps: options.requireHttps, allowPrivateNetwork: options.allowPrivateNetwork });
+    const check = await validateOutboundUrl(url, {
+      requireHttps: options.requireHttps,
+      allowPrivateNetwork: options.allowPrivateNetwork,
+    });
     if (!check.ok) return { ok: false, error: check.error };
     const r = await executeLowLevelPinnedRequest({
-      url: check.url, resolvedIp: check.resolvedIp, resolvedFamily: check.resolvedFamily, method,
-      headers: options.headers, timeoutMs: remaining, maxBytes: options.maxBytes,
-      allowedContentTypes: options.allowedContentTypes, stopAtHeadClose: options.stopAtHeadClose,
+      url: check.url,
+      resolvedIp: check.resolvedIp,
+      resolvedFamily: check.resolvedFamily,
+      method,
+      headers: options.headers,
+      timeoutMs: remaining,
+      maxBytes: options.maxBytes,
+      allowedContentTypes: options.allowedContentTypes,
+      stopAtHeadClose: options.stopAtHeadClose,
     });
     if (r.kind === "redirect") {
-      if (!r.location) return { ok: false, status: r.status, error: `Redirect HTTP ${r.status} without Location header` };
-      if (hop >= options.maxRedirects) return { ok: false, status: r.status, error: "Too many redirects" };
-      try { url = new URL(r.location, check.url).toString(); } catch { return { ok: false, status: r.status, error: "Invalid redirect Location URL" }; }
-      if (method === "POST" && (r.status === 301 || r.status === 302 || r.status === 303)) method = "GET";
+      if (!r.location)
+        return {
+          ok: false,
+          status: r.status,
+          error: `Redirect HTTP ${r.status} without Location header`,
+        };
+      if (hop >= options.maxRedirects)
+        return { ok: false, status: r.status, error: "Too many redirects" };
+      try {
+        url = new URL(r.location, check.url).toString();
+      } catch {
+        return { ok: false, status: r.status, error: "Invalid redirect Location URL" };
+      }
+      if (method === "POST" && (r.status === 301 || r.status === 302 || r.status === 303))
+        method = "GET";
       continue;
     }
     if (r.kind === "http_error") return { ok: false, status: r.status, error: `HTTP ${r.status}` };
-    if (r.kind === "unsupported_type") return { ok: false, error: `Unsupported content-type: ${r.contentType || "unknown"}` };
+    if (r.kind === "unsupported_type")
+      return { ok: false, error: `Unsupported content-type: ${r.contentType || "unknown"}` };
     if (r.kind === "transport_error") return { ok: false, error: r.message };
-    return { ok: true, finalUrl: r.finalUrl, status: r.status, headers: r.headers, bodyText: r.bodyText };
+    return {
+      ok: true,
+      finalUrl: r.finalUrl,
+      status: r.status,
+      headers: r.headers,
+      bodyText: r.bodyText,
+    };
   }
   return { ok: false, error: "Too many redirects" };
 }
 
 export async function fetchPinnedUrlOnce(params: {
-  url: URL; ip: string; family: 4 | 6; timeoutMs: number; maxBytes: number; headers?: Record<string, string>; allowedContentTypes?: string[];
+  url: URL;
+  ip: string;
+  family: 4 | 6;
+  timeoutMs: number;
+  maxBytes: number;
+  headers?: Record<string, string>;
+  allowedContentTypes?: string[];
 }): Promise<PinnedFetchOutcome> {
   const r = await executeLowLevelPinnedRequest({
-    url: params.url, resolvedIp: params.ip, resolvedFamily: params.family, method: "GET",
-    headers: { "user-agent": DEFAULT_UA, accept: "text/html,application/xhtml+xml,application/json,text/plain;q=0.9,*/*;q=0.5", "accept-language": "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7", ...params.headers },
-    timeoutMs: params.timeoutMs, maxBytes: params.maxBytes, allowedContentTypes: params.allowedContentTypes ?? ["text/", "json", "xml", "xhtml"],
-    any3xxRedirect: true, enforceLookupHostMatch: false,
-    timeoutMessage: "Превышено время ожидания загрузки страницы", abortedMessage: "Соединение разорвано сервером", closedMessage: "Соединение закрыто до завершения ответа",
+    url: params.url,
+    resolvedIp: params.ip,
+    resolvedFamily: params.family,
+    method: "GET",
+    headers: {
+      "user-agent": DEFAULT_UA,
+      accept: "text/html,application/xhtml+xml,application/json,text/plain;q=0.9,*/*;q=0.5",
+      "accept-language": "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7",
+      ...params.headers,
+    },
+    timeoutMs: params.timeoutMs,
+    maxBytes: params.maxBytes,
+    allowedContentTypes: params.allowedContentTypes ?? ["text/", "json", "xml", "xhtml"],
+    any3xxRedirect: true,
+    enforceLookupHostMatch: false,
+    timeoutMessage: "Превышено время ожидания загрузки страницы",
+    abortedMessage: "Соединение разорвано сервером",
+    closedMessage: "Соединение закрыто до завершения ответа",
   });
   if (r.kind === "transport_error") throw new Error(r.message);
-  return r.kind === "ok" ? { kind: "ok", status: r.status, contentType: r.contentType, body: r.bodyText, byteTruncated: r.byteTruncated } : r;
+  return r.kind === "ok"
+    ? {
+        kind: "ok",
+        status: r.status,
+        contentType: r.contentType,
+        body: r.bodyText,
+        byteTruncated: r.byteTruncated,
+      }
+    : r;
 }

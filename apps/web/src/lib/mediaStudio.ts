@@ -1,67 +1,123 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import type {
+  BackgroundProcessorWrapper,
+  SwitchBackgroundProcessorOptions,
+} from "@livekit/track-processors";
 import type { LocalVideoTrack } from "livekit-client";
-import type { BackgroundProcessorWrapper, SwitchBackgroundProcessorOptions } from "@livekit/track-processors";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  AUDIO_VOLUME_DEFAULT_PERCENT, AUDIO_VOLUME_MAX_PERCENT, AUDIO_VOLUME_MIN_PERCENT, VIRTUAL_BACKGROUNDS,
-  VIRTUAL_BACKGROUND_PACK_META, clampAudioVolumePercent, DEFAULT_BACKGROUND_EFFECT, DEFAULT_CAMERA_STREAM_CONFIG,
-  DEFAULT_MEDIA_CONFIG, DEFAULT_NOISE_SUPPRESSION, DEFAULT_SCREEN_STREAM_CONFIG, findVirtualBackgroundPreset,
-  flushMediaConfig, getVirtualBackgroundsByPack, getVirtualBackgroundsForAudience, isMemeVirtualBackground,
-  loadSavedMediaConfig, sanitizeBackgroundEffectForAudience, sanitizeNoiseSuppressionConfig, sanitizeVideoStreamConfig,
-  saveMediaConfig, type BackgroundEffectConfig, type BackgroundEffectMode, type NoiseSuppressionConfig,
-  type NoiseSuppressionMode, type PreJoinMediaConfig, type VideoStreamConfig, type VirtualBackgroundAudience,
-  type VirtualBackgroundPack, type VirtualBackgroundPackMeta, type VirtualBackgroundPreset,
+  AUDIO_VOLUME_DEFAULT_PERCENT,
+  AUDIO_VOLUME_MAX_PERCENT,
+  AUDIO_VOLUME_MIN_PERCENT,
+  type BackgroundEffectConfig,
+  clampAudioVolumePercent,
+  DEFAULT_CAMERA_STREAM_CONFIG,
+  DEFAULT_NOISE_SUPPRESSION,
+  DEFAULT_SCREEN_STREAM_CONFIG,
+  getVirtualBackgroundsByPack,
+  getVirtualBackgroundsForAudience,
+  isMemeVirtualBackground,
+  loadSavedMediaConfig,
+  type NoiseSuppressionConfig,
+  type NoiseSuppressionMode,
+  type PreJoinMediaConfig,
+  sanitizeBackgroundEffectForAudience,
+  saveMediaConfig,
+  VIRTUAL_BACKGROUND_PACK_META,
+  VIRTUAL_BACKGROUNDS,
+  type VideoStreamConfig,
+  type VirtualBackgroundPack,
 } from "./mediaPrefs";
 import { encodePcm16WavBlob, getAudioContextCtor } from "./soundEffects";
 
 export {
-  AUDIO_VOLUME_DEFAULT_PERCENT, AUDIO_VOLUME_MAX_PERCENT, AUDIO_VOLUME_MIN_PERCENT, clampAudioVolumePercent,
-  DEFAULT_BACKGROUND_EFFECT, DEFAULT_CAMERA_STREAM_CONFIG, DEFAULT_MEDIA_CONFIG, DEFAULT_NOISE_SUPPRESSION,
-  DEFAULT_SCREEN_STREAM_CONFIG, findVirtualBackgroundPreset, flushMediaConfig, getVirtualBackgroundsByPack,
-  getVirtualBackgroundsForAudience, isMemeVirtualBackground, loadSavedMediaConfig, sanitizeBackgroundEffectForAudience,
-  sanitizeNoiseSuppressionConfig, sanitizeVideoStreamConfig, saveMediaConfig, VIRTUAL_BACKGROUND_PACK_META,
-  VIRTUAL_BACKGROUNDS, type BackgroundEffectConfig, type BackgroundEffectMode, type NoiseSuppressionConfig,
-  type NoiseSuppressionMode, type PreJoinMediaConfig, type VideoStreamConfig, type VirtualBackgroundAudience,
-  type VirtualBackgroundPack, type VirtualBackgroundPackMeta, type VirtualBackgroundPreset,
+  AUDIO_VOLUME_DEFAULT_PERCENT,
+  AUDIO_VOLUME_MAX_PERCENT,
+  AUDIO_VOLUME_MIN_PERCENT,
+  type BackgroundEffectConfig,
+  clampAudioVolumePercent,
+  DEFAULT_CAMERA_STREAM_CONFIG,
+  DEFAULT_NOISE_SUPPRESSION,
+  DEFAULT_SCREEN_STREAM_CONFIG,
+  getVirtualBackgroundsByPack,
+  getVirtualBackgroundsForAudience,
+  isMemeVirtualBackground,
+  loadSavedMediaConfig,
+  type NoiseSuppressionConfig,
+  type NoiseSuppressionMode,
+  type PreJoinMediaConfig,
+  sanitizeBackgroundEffectForAudience,
+  saveMediaConfig,
+  VIRTUAL_BACKGROUND_PACK_META,
+  VIRTUAL_BACKGROUNDS,
+  type VideoStreamConfig,
+  type VirtualBackgroundPack,
 };
 
-const MEDIAPIPE_ASSET_PATHS = { tasksVisionFileSet: "/mediapipe/wasm", modelAssetPath: "/mediapipe/selfie_segmenter.tflite" } as const;
+const MEDIAPIPE_ASSET_PATHS = {
+  tasksVisionFileSet: "/mediapipe/wasm",
+  modelAssetPath: "/mediapipe/selfie_segmenter.tflite",
+} as const;
 
 export interface MediaDevicesState {
-  audioInputs: MediaDeviceInfo[]; videoInputs: MediaDeviceInfo[]; audioOutputs: MediaDeviceInfo[];
-  supportsSinkId: boolean; supportsSelectAudioOutput: boolean; refresh: () => Promise<void>;
+  audioInputs: MediaDeviceInfo[];
+  videoInputs: MediaDeviceInfo[];
+  audioOutputs: MediaDeviceInfo[];
+  supportsSinkId: boolean;
+  supportsSelectAudioOutput: boolean;
+  refresh: () => Promise<void>;
 }
-interface MediaDevicesWithSelectAudioOutput extends MediaDevices { selectAudioOutput?: (options?: { deviceId?: string }) => Promise<MediaDeviceInfo>; }
-type AudioElementWithOptionalSinkId = HTMLAudioElement & { setSinkId?: (sinkId: string) => Promise<void>; };
+interface MediaDevicesWithSelectAudioOutput extends MediaDevices {
+  selectAudioOutput?: (options?: { deviceId?: string }) => Promise<MediaDeviceInfo>;
+}
+type AudioElementWithOptionalSinkId = HTMLAudioElement & {
+  setSinkId?: (sinkId: string) => Promise<void>;
+};
 
-export async function pickBrowserAudioOutput(): Promise<{ deviceId: string; label: string } | null> {
+export async function pickBrowserAudioOutput(): Promise<{
+  deviceId: string;
+  label: string;
+} | null> {
   if (typeof navigator === "undefined" || !navigator.mediaDevices) return null;
   const md = navigator.mediaDevices as MediaDevicesWithSelectAudioOutput;
   if (typeof md.selectAudioOutput !== "function") return null;
   try {
     const selected = await md.selectAudioOutput();
-    return selected?.deviceId ? { deviceId: selected.deviceId, label: selected.label || "Выбранный динамик" } : null;
-  } catch { return null; }
+    return selected?.deviceId
+      ? { deviceId: selected.deviceId, label: selected.label || "Выбранный динамик" }
+      : null;
+  } catch {
+    return null;
+  }
 }
 
 export function useMediaDevicesList(): MediaDevicesState {
   const [audioInputs, setAudioInputs] = useState<MediaDeviceInfo[]>([]);
   const [videoInputs, setVideoInputs] = useState<MediaDeviceInfo[]>([]);
   const [audioOutputs, setAudioOutputs] = useState<MediaDeviceInfo[]>([]);
-  const supportsSinkId = typeof HTMLMediaElement !== "undefined" && "setSinkId" in HTMLMediaElement.prototype;
-  const supportsSelectAudioOutput = typeof navigator !== "undefined" && Boolean(navigator.mediaDevices && "selectAudioOutput" in navigator.mediaDevices);
+  const supportsSinkId =
+    typeof HTMLMediaElement !== "undefined" && "setSinkId" in HTMLMediaElement.prototype;
+  const supportsSelectAudioOutput =
+    typeof navigator !== "undefined" &&
+    Boolean(navigator.mediaDevices && "selectAudioOutput" in navigator.mediaDevices);
 
   const refresh = useCallback(async () => {
     if (typeof navigator === "undefined" || !navigator.mediaDevices?.enumerateDevices) return;
     try {
       const list = await navigator.mediaDevices.enumerateDevices();
-      const mic: MediaDeviceInfo[] = [], cam: MediaDeviceInfo[] = [], spk: MediaDeviceInfo[] = [];
+      const mic: MediaDeviceInfo[] = [];
+      const cam: MediaDeviceInfo[] = [];
+      const spk: MediaDeviceInfo[] = [];
       for (const dev of list) {
         if (dev.kind === "audioinput") mic.push(dev);
         else if (dev.kind === "videoinput") cam.push(dev);
         else if (dev.kind === "audiooutput") spk.push(dev);
       }
-      setAudioInputs(mic); setVideoInputs(cam); setAudioOutputs(spk);
-    } catch { /* ignore */ }
+      setAudioInputs(mic);
+      setVideoInputs(cam);
+      setAudioOutputs(spk);
+    } catch {
+      /* ignore */
+    }
   }, []);
 
   useEffect(() => {
@@ -72,27 +128,66 @@ export function useMediaDevicesList(): MediaDevicesState {
     return () => navigator.mediaDevices.removeEventListener("devicechange", handleChange);
   }, [refresh]);
 
-  return { audioInputs, videoInputs, audioOutputs, supportsSinkId, supportsSelectAudioOutput, refresh };
+  return {
+    audioInputs,
+    videoInputs,
+    audioOutputs,
+    supportsSinkId,
+    supportsSelectAudioOutput,
+    refresh,
+  };
 }
 
 const ZERO_BARS: number[] = Array.from({ length: 12 }, () => 0);
-export interface AudioLevelState { level: number; bars: number[]; isSpeaking: boolean; }
+export interface AudioLevelState {
+  level: number;
+  bars: number[];
+  isSpeaking: boolean;
+}
 
-export function useAudioLevel(track: MediaStreamTrack | null | undefined, enabled: boolean): AudioLevelState {
-  const [state, setState] = useState<AudioLevelState>({ level: 0, bars: ZERO_BARS, isSpeaking: false });
+export function useAudioLevel(
+  track: MediaStreamTrack | null | undefined,
+  enabled: boolean,
+): AudioLevelState {
+  const [state, setState] = useState<AudioLevelState>({
+    level: 0,
+    bars: ZERO_BARS,
+    isSpeaking: false,
+  });
 
   useEffect(() => {
     const reset = () => setState({ level: 0, bars: ZERO_BARS, isSpeaking: false });
-    if (!enabled || !track || track.readyState === "ended") { reset(); return; }
+    if (!enabled || !track || track.readyState === "ended") {
+      reset();
+      return;
+    }
     const AudioCtx = getAudioContextCtor();
-    if (!AudioCtx) { reset(); return; }
+    if (!AudioCtx) {
+      reset();
+      return;
+    }
 
-    let cancelled = false, rafId = 0, audioCtx: AudioContext | null = null, source: MediaStreamAudioSourceNode | null = null, analyser: AnalyserNode | null = null;
+    let cancelled = false;
+    let rafId = 0;
+    let audioCtx: AudioContext | null = null;
+    let source: MediaStreamAudioSourceNode | null = null;
+    let analyser: AnalyserNode | null = null;
     const teardown = () => {
       cancelled = true;
-      if (rafId) { window.cancelAnimationFrame(rafId); rafId = 0; }
-      try { source?.disconnect(); } catch { /* ignore */ }
-      try { analyser?.disconnect(); } catch { /* ignore */ }
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      try {
+        source?.disconnect();
+      } catch {
+        /* ignore */
+      }
+      try {
+        analyser?.disconnect();
+      } catch {
+        /* ignore */
+      }
       if (audioCtx && audioCtx.state !== "closed") void audioCtx.close().catch(() => undefined);
     };
 
@@ -101,10 +196,13 @@ export function useAudioLevel(track: MediaStreamTrack | null | undefined, enable
       if (audioCtx.state === "suspended") void audioCtx.resume().catch(() => undefined);
       source = audioCtx.createMediaStreamSource(new MediaStream([track]));
       analyser = audioCtx.createAnalyser();
-      analyser.fftSize = 256; analyser.smoothingTimeConstant = 0.72;
+      analyser.fftSize = 256;
+      analyser.smoothingTimeConstant = 0.72;
       source.connect(analyser);
-      const timeData = new Uint8Array(analyser.fftSize), freqData = new Uint8Array(analyser.frequencyBinCount);
-      let lastUpdate = 0, lastWasZero = true;
+      const timeData = new Uint8Array(analyser.fftSize);
+      const freqData = new Uint8Array(analyser.frequencyBinCount);
+      let lastUpdate = 0;
+      let lastWasZero = true;
 
       const tick = (now: number) => {
         if (cancelled || !analyser) return;
@@ -112,11 +210,24 @@ export function useAudioLevel(track: MediaStreamTrack | null | undefined, enable
         if ((typeof document !== "undefined" && document.hidden) || now - lastUpdate < 66) return;
         lastUpdate = now;
         const ctxState = audioCtx ? (audioCtx.state as string) : "closed";
-        if (audioCtx && (ctxState === "suspended" || ctxState === "interrupted")) { void audioCtx.resume().catch(() => undefined); return; }
-        if (track.readyState === "ended") { if (!lastWasZero) { lastWasZero = true; reset(); } return; }
-        analyser.getByteTimeDomainData(timeData); analyser.getByteFrequencyData(freqData);
+        if (audioCtx && (ctxState === "suspended" || ctxState === "interrupted")) {
+          void audioCtx.resume().catch(() => undefined);
+          return;
+        }
+        if (track.readyState === "ended") {
+          if (!lastWasZero) {
+            lastWasZero = true;
+            reset();
+          }
+          return;
+        }
+        analyser.getByteTimeDomainData(timeData);
+        analyser.getByteFrequencyData(freqData);
         let sumSq = 0;
-        for (let i = 0; i < timeData.length; i++) { const c = ((timeData[i] ?? 128) - 128) / 128; sumSq += c * c; }
+        for (let i = 0; i < timeData.length; i++) {
+          const c = ((timeData[i] ?? 128) - 128) / 128;
+          sumSq += c * c;
+        }
         const level = Math.min(1, Math.sqrt(sumSq / timeData.length) * 2.4);
         const bars: number[] = [];
         const binsPerBar = Math.max(1, Math.floor(Math.min(48, freqData.length) / 12));
@@ -131,14 +242,26 @@ export function useAudioLevel(track: MediaStreamTrack | null | undefined, enable
         const isZeroNow = level < 0.005 && maxBar < 0.01;
         if (isZeroNow && lastWasZero) return;
         lastWasZero = isZeroNow;
-        setState({ level: isZeroNow ? 0 : level, bars: isZeroNow ? ZERO_BARS : bars, isSpeaking: level > 0.04 });
+        setState({
+          level: isZeroNow ? 0 : level,
+          bars: isZeroNow ? ZERO_BARS : bars,
+          isSpeaking: level > 0.04,
+        });
       };
       rafId = window.requestAnimationFrame(tick);
-    } catch { reset(); }
+    } catch {
+      reset();
+    }
 
-    const onTrackEnded = () => { teardown(); reset(); };
+    const onTrackEnded = () => {
+      teardown();
+      reset();
+    };
     track.addEventListener("ended", onTrackEnded);
-    return () => { track.removeEventListener("ended", onTrackEnded); teardown(); };
+    return () => {
+      track.removeEventListener("ended", onTrackEnded);
+      teardown();
+    };
   }, [track, enabled]);
 
   return state;
@@ -147,99 +270,194 @@ export function useAudioLevel(track: MediaStreamTrack | null | undefined, enable
 export async function playSpeakerTestTone(audioOutputDeviceId?: string): Promise<void> {
   if (typeof window === "undefined") return;
   const blob = encodePcm16WavBlob(44100, 0.45, (t) => {
-    let s = t < 0.24 ? Math.sin(2 * Math.PI * 440 * t) * Math.min(1, t / 0.015) * Math.max(0, 1 - (t / 0.24) * 0.85) * 0.28 : 0;
-    if (t >= 0.17) { const t2 = t - 0.17; s += Math.sin(2 * Math.PI * 660 * t2) * Math.min(1, t2 / 0.015) * Math.max(0, 1 - t2 / 0.28) * 0.28; }
+    let s =
+      t < 0.24
+        ? Math.sin(2 * Math.PI * 440 * t) *
+          Math.min(1, t / 0.015) *
+          Math.max(0, 1 - (t / 0.24) * 0.85) *
+          0.28
+        : 0;
+    if (t >= 0.17) {
+      const t2 = t - 0.17;
+      s +=
+        Math.sin(2 * Math.PI * 660 * t2) *
+        Math.min(1, t2 / 0.015) *
+        Math.max(0, 1 - t2 / 0.28) *
+        0.28;
+    }
     return s;
   });
-  const url = URL.createObjectURL(blob), audio = new Audio(url) as AudioElementWithOptionalSinkId;
+  const url = URL.createObjectURL(blob);
+  const audio = new Audio(url) as AudioElementWithOptionalSinkId;
   audio.volume = 0.85;
   const cleanup = () => URL.revokeObjectURL(url);
   try {
-    if (audioOutputDeviceId && typeof audio.setSinkId === "function") { try { await audio.setSinkId(audioOutputDeviceId); } catch { /* ignore */ } }
+    if (audioOutputDeviceId && typeof audio.setSinkId === "function") {
+      try {
+        await audio.setSinkId(audioOutputDeviceId);
+      } catch {
+        /* ignore */
+      }
+    }
     await new Promise<void>((resolve, reject) => {
-      const done = (err?: unknown) => { window.clearTimeout(timer); cleanup(); if (err) reject(err); else resolve(); };
+      const done = (err?: unknown) => {
+        window.clearTimeout(timer);
+        cleanup();
+        if (err) reject(err);
+        else resolve();
+      };
       const timer = window.setTimeout(() => done(), 1500);
       audio.onended = () => done();
       audio.onerror = () => done(new Error("Не удалось воспроизвести тестовый звук"));
       void audio.play().catch(done);
     });
-  } catch (err) { cleanup(); throw err; }
+  } catch (err) {
+    cleanup();
+    throw err;
+  }
 }
 
 export function readImageFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
-    const objectUrl = URL.createObjectURL(file), img = new Image();
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
     img.onload = () => {
       try {
-        const srcW = img.naturalWidth || img.width || 1280, srcH = img.naturalHeight || img.height || 720;
+        const srcW = img.naturalWidth || img.width || 1280;
+        const srcH = img.naturalHeight || img.height || 720;
         const scale = Math.min(1, 1280 / srcW, 720 / srcH);
-        const targetW = Math.max(1, Math.round(srcW * scale)), targetH = Math.max(1, Math.round(srcH * scale));
+        const targetW = Math.max(1, Math.round(srcW * scale));
+        const targetH = Math.max(1, Math.round(srcH * scale));
         const canvas = document.createElement("canvas");
-        canvas.width = targetW; canvas.height = targetH;
+        canvas.width = targetW;
+        canvas.height = targetH;
         const ctx = canvas.getContext("2d");
         URL.revokeObjectURL(objectUrl);
-        if (!ctx) { reject(new Error("Не удалось обработать изображение в браузере")); return; }
+        if (!ctx) {
+          reject(new Error("Не удалось обработать изображение в браузере"));
+          return;
+        }
         ctx.drawImage(img, 0, 0, targetW, targetH);
         resolve(canvas.toDataURL("image/jpeg", 0.88));
-      } catch (err) { URL.revokeObjectURL(objectUrl); reject(err instanceof Error ? err : new Error("Ошибка обработки изображения")); }
+      } catch (err) {
+        URL.revokeObjectURL(objectUrl);
+        reject(err instanceof Error ? err : new Error("Ошибка обработки изображения"));
+      }
     };
-    img.onerror = () => { URL.revokeObjectURL(objectUrl); reject(new Error("Не удалось прочитать файл изображения")); };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error("Не удалось прочитать файл изображения"));
+    };
     img.src = objectUrl;
   });
 }
 
-export interface BackgroundEffectApplyResult { warning: string | null; }
-export interface BackgroundEffectController { track: LocalVideoTrack | null; processor: BackgroundProcessorWrapper | null; }
+export interface BackgroundEffectApplyResult {
+  warning: string | null;
+}
+export interface BackgroundEffectController {
+  track: LocalVideoTrack | null;
+  processor: BackgroundProcessorWrapper | null;
+}
 
 function buildSwitchOptions(effect: BackgroundEffectConfig): SwitchBackgroundProcessorOptions {
-  if (effect.mode === "blur") return { mode: "background-blur", blurRadius: Math.max(2, Math.round(effect.blurRadius || 10)) };
-  if (effect.mode === "image" && effect.imageUrl) return { mode: "virtual-background", imagePath: effect.imageUrl };
+  if (effect.mode === "blur")
+    return {
+      mode: "background-blur",
+      blurRadius: Math.max(2, Math.round(effect.blurRadius || 10)),
+    };
+  if (effect.mode === "image" && effect.imageUrl)
+    return { mode: "virtual-background", imagePath: effect.imageUrl };
   return { mode: "disabled" };
 }
 
-export async function applyBackgroundEffect(
-  track: LocalVideoTrack | null | undefined, effect: BackgroundEffectConfig, controllerRef: { current: BackgroundEffectController },
+async function applyBackgroundEffect(
+  track: LocalVideoTrack | null | undefined,
+  effect: BackgroundEffectConfig,
+  controllerRef: { current: BackgroundEffectController },
 ): Promise<BackgroundEffectApplyResult> {
   if (!track) return { warning: null };
   const state = controllerRef.current;
   if (state.track && state.track !== track) {
-    try { await state.track.stopProcessor(); } catch { /* ignore */ }
-    state.track = null; state.processor = null;
+    try {
+      await state.track.stopProcessor();
+    } catch {
+      /* ignore */
+    }
+    state.track = null;
+    state.processor = null;
   }
   if (effect.mode === "none") {
     if ((state.processor && state.track === track) || track.getProcessor?.()) {
-      try { await track.stopProcessor?.(); } catch { /* ignore */ }
-      state.track = null; state.processor = null;
+      try {
+        await track.stopProcessor?.();
+      } catch {
+        /* ignore */
+      }
+      state.track = null;
+      state.processor = null;
     }
     return { warning: null };
   }
-  if (effect.mode === "image" && !effect.imageUrl) return { warning: "Выберите изображение для виртуального фона." };
+  if (effect.mode === "image" && !effect.imageUrl)
+    return { warning: "Выберите изображение для виртуального фона." };
 
-  const { BackgroundProcessor, supportsBackgroundProcessors } = await import("@livekit/track-processors");
+  const { BackgroundProcessor, supportsBackgroundProcessors } = await import(
+    "@livekit/track-processors"
+  );
   let supported = false;
-  try { supported = supportsBackgroundProcessors(); } catch { supported = false; }
-  if (!supported) return { warning: "Эффекты фона не поддерживаются в этом браузере. Камера продолжит работать без фона." };
+  try {
+    supported = supportsBackgroundProcessors();
+  } catch {
+    supported = false;
+  }
+  if (!supported)
+    return {
+      warning:
+        "Эффекты фона не поддерживаются в этом браузере. Камера продолжит работать без фона.",
+    };
 
   const switchOpts = buildSwitchOptions(effect);
   try {
-    if (state.processor && state.track === track) { await state.processor.switchTo(switchOpts); return { warning: null }; }
-    const processor = BackgroundProcessor({ ...switchOpts, assetPaths: { ...MEDIAPIPE_ASSET_PATHS } });
+    if (state.processor && state.track === track) {
+      await state.processor.switchTo(switchOpts);
+      return { warning: null };
+    }
+    const processor = BackgroundProcessor({
+      ...switchOpts,
+      assetPaths: { ...MEDIAPIPE_ASSET_PATHS },
+    });
     await track.setProcessor(processor);
-    state.track = track; state.processor = processor;
+    state.track = track;
+    state.processor = processor;
     return { warning: null };
   } catch (err) {
-    state.track = null; state.processor = null;
-    try { await track.stopProcessor(); } catch { /* ignore */ }
+    state.track = null;
+    state.processor = null;
+    try {
+      await track.stopProcessor();
+    } catch {
+      /* ignore */
+    }
     const detail = err instanceof Error ? err.message : "";
-    return { warning: detail ? `Не удалось применить эффект фона (${detail}). Камера работает в обычном режиме.` : "Не удалось применить эффект фона (проверьте WebGL). Камера работает в обычном режиме." };
+    return {
+      warning: detail
+        ? `Не удалось применить эффект фона (${detail}). Камера работает в обычном режиме.`
+        : "Не удалось применить эффект фона (проверьте WebGL). Камера работает в обычном режиме.",
+    };
   }
 }
 
 export class BackgroundEffectManager {
-  private readonly controllerRef: { current: BackgroundEffectController } = { current: { track: null, processor: null } };
+  private readonly controllerRef: { current: BackgroundEffectController } = {
+    current: { track: null, processor: null },
+  };
   private pendingChain: Promise<unknown> = Promise.resolve();
 
-  apply(track: LocalVideoTrack | null | undefined, effect: BackgroundEffectConfig): Promise<BackgroundEffectApplyResult> {
+  apply(
+    track: LocalVideoTrack | null | undefined,
+    effect: BackgroundEffectConfig,
+  ): Promise<BackgroundEffectApplyResult> {
     const run = () => applyBackgroundEffect(track, effect, this.controllerRef);
     const task = this.pendingChain.then(run, run);
     this.pendingChain = task.catch(() => undefined);
@@ -250,7 +468,13 @@ export class BackgroundEffectManager {
     const cleanup = async () => {
       const { track } = this.controllerRef.current;
       this.controllerRef.current = { track: null, processor: null };
-      if (track) { try { await track.stopProcessor(); } catch { /* ignore */ } }
+      if (track) {
+        try {
+          await track.stopProcessor();
+        } catch {
+          /* ignore */
+        }
+      }
     };
     const task = this.pendingChain.then(cleanup, cleanup);
     this.pendingChain = task.catch(() => undefined);

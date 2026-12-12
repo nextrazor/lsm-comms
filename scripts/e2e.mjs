@@ -59,7 +59,11 @@ function parseArgs(argv) {
       throw new Error("--case requires a single <suite> argument");
     }
     opts.targets = [`${opts.targets[0]}:${explicitCase}`];
-  } else if (opts.targets.length === 2 && SUITE_IDS.includes(opts.targets[0]) && !opts.targets[1].includes(":")) {
+  } else if (
+    opts.targets.length === 2 &&
+    SUITE_IDS.includes(opts.targets[0]) &&
+    !opts.targets[1].includes(":")
+  ) {
     opts.targets = [`${opts.targets[0]}:${opts.targets[1]}`];
   }
   return opts;

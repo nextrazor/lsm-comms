@@ -1,5 +1,5 @@
-import { NativeEventEmitter, NativeModules, Platform } from "react-native";
 import Constants from "expo-constants";
+import { NativeEventEmitter, NativeModules, Platform } from "react-native";
 import type { AppVersionInfo, ClientReleaseDTO, UpdateCheckResponseDTO } from "./types";
 
 interface LsmUpdaterNative {

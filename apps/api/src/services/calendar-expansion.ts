@@ -1,21 +1,21 @@
-import { and, asc, eq, gt, inArray, lt } from "drizzle-orm";
 import {
-  expandMeetingOccurrences,
-  getZonedParts,
   type AvailabilityBlockDTO,
   type AvailabilityBusyType,
   type CalendarEventDTO,
   type ExchangeExternalEventDTO,
+  expandMeetingOccurrences,
+  getZonedParts,
   type MeetingOccurrenceOverrideDTO,
   type MeetingSummary,
   type WorkingHoursDTO,
 } from "@lsm/shared";
+import { and, asc, eq, gt, inArray, lt } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { exchangeExternalEvents, meetingOccurrenceOverrides } from "../db/schema.js";
 import { HttpError } from "../lib/http.js";
 import { toExternalEventDto, toOverrideDto } from "../lib/serializers.js";
 
-export const BUSY_SEVERITY: Record<AvailabilityBusyType, number> = {
+const BUSY_SEVERITY: Record<AvailabilityBusyType, number> = {
   free: 0,
   working_elsewhere: 1,
   no_data: 2,
@@ -24,7 +24,7 @@ export const BUSY_SEVERITY: Record<AvailabilityBusyType, number> = {
   oof: 5,
 };
 
-export function worseBusyType(a: AvailabilityBusyType, b: AvailabilityBusyType): AvailabilityBusyType {
+function worseBusyType(a: AvailabilityBusyType, b: AvailabilityBusyType): AvailabilityBusyType {
   return BUSY_SEVERITY[b] > BUSY_SEVERITY[a] ? b : a;
 }
 
@@ -110,10 +110,7 @@ export function isWithinWorkingHours(
   return true;
 }
 
-export function clampCalendarRange(
-  rawFrom?: string,
-  rawTo?: string,
-): { from: Date; to: Date } {
+export function clampCalendarRange(rawFrom?: string, rawTo?: string): { from: Date; to: Date } {
   const now = new Date();
   const defaultFrom = new Date(
     Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1) - 7 * 86_400_000,

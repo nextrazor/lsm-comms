@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Check & Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CI: "true"
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # Reads pnpm@11.20.0 from root package.json#packageManager
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      # Python 3.11 matches ruff.toml target-version ("py311"); worker tests use stdlib unittest only
+      - name: Setup Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Setup Ruff
+        uses: astral-sh/setup-ruff@v3
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install mobile dependencies
+        run: npm --prefix apps/mobile ci
+
+      # Packages and apps/mobile resolve @lsm/shared types via packages/shared/dist/*.d.ts
+      - name: Build @lsm/shared
+        run: pnpm --filter @lsm/shared build
+
+      - name: Run CI checks and full build
+        run: pnpm run ci

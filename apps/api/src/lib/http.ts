@@ -1,16 +1,16 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import type { FastifyReply, FastifyRequest } from "fastify";
-import { and, eq } from "drizzle-orm";
-import { z } from "zod";
 import type { AgentCapability } from "@lsm/shared";
+import { and, eq } from "drizzle-orm";
+import type { FastifyReply, FastifyRequest } from "fastify";
+import { z } from "zod";
 import { db } from "../db/index.js";
-import { aiAgents, aiAgentSessions } from "../db/schema.js";
+import { aiAgentSessions, aiAgents } from "../db/schema.js";
 import {
-  extractBearerToken,
-  verifyAuthToken,
   type AnyAuthToken,
   type ConnectorTokenPayload,
+  extractBearerToken,
   type UserTokenPayload,
+  verifyAuthToken,
 } from "../services/auth.js";
 
 export const uuidSchema = z.string().uuid();
@@ -56,8 +56,10 @@ export function parseBody<S extends z.ZodTypeAny>(
 
 export function pgErrorCode(err: unknown): string | undefined {
   if (!err || typeof err !== "object") return undefined;
-  return (err as { code?: string; cause?: { code?: string } }).code ??
-    (err as { cause?: { code?: string } }).cause?.code;
+  return (
+    (err as { code?: string; cause?: { code?: string } }).code ??
+    (err as { cause?: { code?: string } }).cause?.code
+  );
 }
 
 export function isFileTooLargeError(err: unknown): boolean {
@@ -85,11 +87,13 @@ export function extractCookieToken(cookieHeader: string | undefined): string | n
 }
 
 export function sanitizeS3FileName(raw: string, maxLen = 180): string {
-  return raw
-    .replace(/[\r\n"\\]/g, "_")
-    .replace(/\.\.+/g, ".")
-    .trim()
-    .slice(0, maxLen) || "file";
+  return (
+    raw
+      .replace(/[\r\n"\\/]/g, "_")
+      .replace(/\.\.+/g, ".")
+      .trim()
+      .slice(0, maxLen) || "file"
+  );
 }
 
 export function escapeLikePattern(input: string): string {
@@ -120,7 +124,7 @@ export async function requireUser(
     throw new HttpError(401, "Unauthorized");
   }
   const auth = await verifyAuthToken(token);
-  if (!auth || auth.kind !== "user") {
+  if (auth?.kind !== "user") {
     throw new HttpError(401, "Invalid user token");
   }
   return auth;
@@ -184,7 +188,7 @@ export async function requireConnectorSession(
   if (!token) throw new HttpError(401, "Invalid connector token");
 
   const auth = await verifyAuthToken(token);
-  if (!auth || auth.kind !== "connector") {
+  if (auth?.kind !== "connector") {
     throw new HttpError(401, "Invalid connector token");
   }
 
@@ -201,10 +205,7 @@ export async function requireConnectorSession(
     options?.requiredAnyCapabilities &&
     !options.requiredAnyCapabilities.some((cap) => auth.capabilities.includes(cap))
   ) {
-    throw new HttpError(
-      403,
-      `Missing capability: ${options.requiredAnyCapabilities.join(" or ")}`,
-    );
+    throw new HttpError(403, `Missing capability: ${options.requiredAnyCapabilities.join(" or ")}`);
   }
 
   const [agent] = await db

@@ -1,9 +1,8 @@
+import type { LsmDesktopInfo } from "@lsm/shared/client";
 import { contextBridge, ipcRenderer } from "electron";
-import { onChannel } from "./dialog-preload";
+import { onChannel, registerDialogBridges } from "./dialog-preload";
 
 declare const __APP_VERSION__: string;
-
-export interface LsmDesktopInfo { version: string; platform: string; serverUrl: string; }
 
 const isNonEmptyStr = (v: unknown): v is string => typeof v === "string" && v.length > 0;
 
@@ -13,29 +12,53 @@ contextBridge.exposeInMainWorld("lsmDesktop", {
   version: typeof __APP_VERSION__ === "string" ? __APP_VERSION__ : "0.1.0",
   getInfo: (): Promise<LsmDesktopInfo> => ipcRenderer.invoke("desktop:get-info"),
   setUnreadCount: (count: number) =>
-    ipcRenderer.send("desktop:set-unread-count", Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0),
-  notifyIncomingCall: (p: { callId: string; callerName: string; withVideo: boolean; callKind?: "direct_call" | "meeting"; conversationTitle?: string }) =>
-    ipcRenderer.send("desktop:notify-incoming-call", p),
+    ipcRenderer.send(
+      "desktop:set-unread-count",
+      Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0,
+    ),
+  notifyIncomingCall: (p: {
+    callId: string;
+    callerName: string;
+    withVideo: boolean;
+    callKind?: "direct_call" | "meeting";
+    conversationTitle?: string;
+  }) => ipcRenderer.send("desktop:notify-incoming-call", p),
   notifyMessage: (p: { title: string; body: string; conversationId: string }) =>
     ipcRenderer.send("desktop:notify-message", p),
   notifyBreakoutAlert: (p: { title: string; body: string; urgent?: boolean }): Promise<boolean> =>
     !p || typeof p.body !== "string"
       ? Promise.resolve(false)
-      : ipcRenderer.invoke("desktop:notify-alert", { title: p.title, body: p.body, urgency: p.urgent === true ? "critical" : "normal" }),
-  notifyAlert: (p: { title: string; body: string; urgency?: "low" | "normal" | "critical"; force?: boolean }): Promise<boolean> =>
-    ipcRenderer.invoke("desktop:notify-alert", p),
+      : ipcRenderer.invoke("desktop:notify-alert", {
+          title: p.title,
+          body: p.body,
+          urgency: p.urgent === true ? "critical" : "normal",
+        }),
+  notifyAlert: (p: {
+    title: string;
+    body: string;
+    urgency?: "low" | "normal" | "critical";
+    force?: boolean;
+  }): Promise<boolean> => ipcRenderer.invoke("desktop:notify-alert", p),
   openServerSettings: () => ipcRenderer.send("desktop:open-server-settings"),
   checkForUpdates: (): Promise<unknown> => ipcRenderer.invoke("desktop:check-updates"),
+  openUpdater: () => ipcRenderer.send("desktop:open-updater"),
   clearCacheAndReload: (): Promise<unknown> => ipcRenderer.invoke("desktop:clear-cache-and-reload"),
   setCallActive: (active: boolean) => ipcRenderer.send("desktop:set-call-active", Boolean(active)),
-  setTheme: (theme: "dark" | "light") => ipcRenderer.send("desktop:set-theme", theme === "light" ? "light" : "dark"),
+  setTheme: (theme: "dark" | "light") =>
+    ipcRenderer.send("desktop:set-theme", theme === "light" ? "light" : "dark"),
   setScreenSharePreset: (id: string) => {
-    if (isNonEmptyStr(id) && id.length <= 32) ipcRenderer.send("desktop:set-screen-share-preset", id);
+    if (isNonEmptyStr(id) && id.length <= 32)
+      ipcRenderer.send("desktop:set-screen-share-preset", id);
   },
   dismissIncomingCall: () => ipcRenderer.send("desktop:dismiss-incoming-call"),
-  onOpenConversation: (cb: (id: string) => void) => onChannel("desktop:open-conversation", cb, isNonEmptyStr),
+  onOpenConversation: (cb: (id: string) => void) =>
+    onChannel("desktop:open-conversation", cb, isNonEmptyStr),
   onSystemResumed: (cb: () => void) => onChannel("desktop:system-resumed", cb as () => void),
   onScreenSharePresetSelected: (cb: (id: string) => void) =>
     onChannel("desktop:screen-share-preset-selected", cb, isNonEmptyStr),
-  onFormatAction: (cb: (action: string) => void) => onChannel("desktop:format-action", cb, isNonEmptyStr),
+  onFormatAction: (cb: (action: string) => void) =>
+    onChannel("desktop:format-action", cb, isNonEmptyStr),
 });
+
+// Explicitly register local dialog bridge when mainWindow falls back to `connect.html?mode=error`.
+registerDialogBridges();

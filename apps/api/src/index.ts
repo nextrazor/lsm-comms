@@ -1,9 +1,12 @@
 import { createHash } from "node:crypto";
+import { realpathSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import compress from "@fastify/compress";
 import cors from "@fastify/cors";
 import multipart from "@fastify/multipart";
-import Fastify from "fastify";
 import { eq } from "drizzle-orm";
+import Fastify, { type FastifyInstance } from "fastify";
 import { db, pool } from "./db/index.js";
 import { aiAgents } from "./db/schema.js";
 import { env } from "./env.js";
@@ -27,47 +30,116 @@ import { registerNotificationRoutes } from "./routes/notifications.js";
 import { registerProfileRoutes } from "./routes/profile.js";
 import { registerPushRoutes } from "./routes/push.js";
 import { registerUpdateRoutes } from "./routes/updates.js";
-import { startWebhookRetryDispatcher, stopWebhookRetryDispatcher } from "./services/ai-connector.js";
+import {
+  startWebhookRetryDispatcher,
+  stopWebhookRetryDispatcher,
+} from "./services/ai-connector.js";
 import { stopAuthCacheCleanup } from "./services/auth.js";
 import { startBreakoutTimerReaper, stopBreakoutTimerReaper } from "./services/breakout-rooms.js";
-import { startExchangeBackgroundSync, stopExchangeBackgroundSync } from "./services/exchange-sync.js";
+import {
+  startExchangeBackgroundSync,
+  stopExchangeBackgroundSync,
+} from "./services/exchange-sync.js";
 import { stopRecordingFallbackTimers } from "./services/recording-control.js";
-import { startScheduledMessagesDispatcher, stopScheduledMessagesDispatcher } from "./services/scheduler.js";
+import {
+  startScheduledMessagesDispatcher,
+  stopScheduledMessagesDispatcher,
+} from "./services/scheduler.js";
 import { backfillLegacyAvatarUrls } from "./services/user-profile.js";
 import { stopCallPushPulseTimers } from "./services/web-push.js";
 
+export function registerApiErrorHandler(app: FastifyInstance): void {
+  app.setErrorHandler((err, _request, reply) => {
+    if (err instanceof HttpError) {
+      return reply.code(err.statusCode).send({
+        ...(err.extra ?? {}),
+        error: err.message,
+        ...(err.details !== undefined ? { details: err.details } : {}),
+      });
+    }
+    if (isFileTooLargeError(err))
+      return reply.code(413).send({ error: "Размер файла превышает допустимый лимит" });
+    const status = (err as { statusCode?: number }).statusCode;
+    if (typeof status === "number" && status >= 400 && status < 500) {
+      return reply.code(status).send({ error: err instanceof Error ? err.message : String(err) });
+    }
+    app.log.error({ err }, "Unhandled route error");
+    return reply.code(500).send({ error: "Internal server error" });
+  });
+}
+
 async function seedDefaultAgents(): Promise<void> {
-  const plushkinUrl = env.PLUSHKIN_WEBHOOK_URL ?? (process.env.NODE_ENV !== "production" ? "http://localhost:4150/v1/lsm-hook" : undefined);
-  const plushkinSecret = env.PLUSHKIN_WEBHOOK_SECRET ?? (process.env.NODE_ENV === "production"
-    ? createHash("sha256").update(`lsm-plushkin-secret:${env.JWT_SECRET}`, "utf8").digest("hex")
-    : "dev_plushkin_webhook_secret_change_me");
+  const plushkinUrl =
+    env.PLUSHKIN_WEBHOOK_URL ??
+    (process.env.NODE_ENV !== "production" ? "http://localhost:4150/v1/lsm-hook" : undefined);
+  const plushkinSecret =
+    env.PLUSHKIN_WEBHOOK_SECRET ??
+    (process.env.NODE_ENV === "production"
+      ? createHash("sha256").update(`lsm-plushkin-secret:${env.JWT_SECRET}`, "utf8").digest("hex")
+      : "dev_plushkin_webhook_secret_change_me");
 
   if (plushkinUrl && plushkinSecret) {
-    const reqCaps: Array<"voice_listen" | "voice_speak" | "chat_read" | "chat_write" | "recording_read" | "room_control"> = [
-      "voice_listen", "voice_speak", "chat_read", "chat_write", "recording_read", "room_control",
+    const reqCaps: Array<
+      | "voice_listen"
+      | "voice_speak"
+      | "chat_read"
+      | "chat_write"
+      | "recording_read"
+      | "room_control"
+    > = [
+      "voice_listen",
+      "voice_speak",
+      "chat_read",
+      "chat_write",
+      "recording_read",
+      "room_control",
     ];
-    const [current] = await db.select().from(aiAgents).where(eq(aiAgents.slug, "plushkin")).limit(1);
+    const [current] = await db
+      .select()
+      .from(aiAgents)
+      .where(eq(aiAgents.slug, "plushkin"))
+      .limit(1);
     if (!current) {
       await db.insert(aiAgents).values({
-        slug: "plushkin", displayName: "Плюшкин (ИИ-ассистент)", webhookUrl: plushkinUrl,
-        webhookSecret: plushkinSecret, capabilities: reqCaps, defaultMode: "active_voice", enabled: true,
+        slug: "plushkin",
+        displayName: "Плюшкин (ИИ-ассистент)",
+        webhookUrl: plushkinUrl,
+        webhookSecret: plushkinSecret,
+        capabilities: reqCaps,
+        defaultMode: "active_voice",
+        enabled: true,
       });
-    } else if (current.webhookUrl !== plushkinUrl || current.webhookSecret !== plushkinSecret || reqCaps.some((c) => !current.capabilities.includes(c))) {
-      await db.update(aiAgents).set({
-        webhookUrl: plushkinUrl, webhookSecret: plushkinSecret,
-        capabilities: Array.from(new Set([...current.capabilities, ...reqCaps])),
-      }).where(eq(aiAgents.id, current.id));
+    } else if (
+      current.webhookUrl !== plushkinUrl ||
+      current.webhookSecret !== plushkinSecret ||
+      reqCaps.some((c) => !current.capabilities.includes(c))
+    ) {
+      await db
+        .update(aiAgents)
+        .set({
+          webhookUrl: plushkinUrl,
+          webhookSecret: plushkinSecret,
+          capabilities: Array.from(new Set([...current.capabilities, ...reqCaps])),
+        })
+        .where(eq(aiAgents.id, current.id));
     }
   }
 
   if (!env.MOCK_AI_AGENT_WEBHOOK_URL || !env.MOCK_AI_AGENT_WEBHOOK_SECRET) return;
-  const [existing] = await db.select().from(aiAgents).where(eq(aiAgents.slug, "mock-assistant")).limit(1);
+  const [existing] = await db
+    .select()
+    .from(aiAgents)
+    .where(eq(aiAgents.slug, "mock-assistant"))
+    .limit(1);
   if (!existing) {
     await db.insert(aiAgents).values({
-      slug: "mock-assistant", displayName: "ИИ-Секретарь (Mock PoC)",
-      webhookUrl: env.MOCK_AI_AGENT_WEBHOOK_URL, webhookSecret: env.MOCK_AI_AGENT_WEBHOOK_SECRET,
+      slug: "mock-assistant",
+      displayName: "ИИ-Секретарь (Mock PoC)",
+      webhookUrl: env.MOCK_AI_AGENT_WEBHOOK_URL,
+      webhookSecret: env.MOCK_AI_AGENT_WEBHOOK_SECRET,
       capabilities: ["voice_listen", "voice_speak", "chat_read", "chat_write", "recording_read"],
-      defaultMode: "passive_notetaker", enabled: true,
+      defaultMode: "passive_notetaker",
+      enabled: true,
     });
   }
 }
@@ -93,7 +165,10 @@ async function main(): Promise<void> {
   await app.register(cors, {
     origin: (origin, cb) => {
       if (!origin || origin === env.WEB_URL) return cb(null, true);
-      if (process.env.NODE_ENV !== "production" && /^https?:\/\/(localhost|127\.0\.0\.1|10\.0\.2\.2)(:\d+)?$/i.test(origin)) {
+      if (
+        process.env.NODE_ENV !== "production" &&
+        /^https?:\/\/(localhost|127\.0\.0\.1|10\.0\.2\.2)(:\d+)?$/i.test(origin)
+      ) {
         return cb(null, true);
       }
       cb(null, false);
@@ -103,30 +178,34 @@ async function main(): Promise<void> {
   await app.register(compress, { global: true, threshold: 1024 });
   await app.register(multipart, { limits: { fileSize: 500 * 1024 * 1024, files: 10 } });
 
-  app.setErrorHandler((err, _request, reply) => {
-    if (err instanceof HttpError) {
-      return reply.code(err.statusCode).send({ error: err.message, ...(err.details !== undefined ? { details: err.details } : {}) });
-    }
-    if (isFileTooLargeError(err)) return reply.code(413).send({ error: "Размер файла превышает допустимый лимит" });
-    const status = (err as { statusCode?: number }).statusCode;
-    if (typeof status === "number" && status >= 400 && status < 500) {
-      return reply.code(status).send({ error: err instanceof Error ? err.message : String(err) });
-    }
-    app.log.error({ err }, "Unhandled route error");
-    return reply.code(500).send({ error: "Internal server error" });
-  });
+  registerApiErrorHandler(app);
 
   app.get("/health", async () => ({
-    status: "ok", service: "lsm-comms-api",
-    revision: process.env.APP_REVISION || null, timestamp: new Date().toISOString(),
+    status: "ok",
+    service: "lsm-comms-api",
+    revision: process.env.APP_REVISION || null,
+    timestamp: new Date().toISOString(),
   }));
 
   for (const register of [
-    registerAuthRoutes, registerProfileRoutes, registerAdminRoutes, registerAiConfigRoutes,
-    registerMeetingRoutes, registerBreakoutRoutes, registerMessengerRoutes, registerFolderRoutes,
-    registerCallRoutes, registerMediaLibraryRoutes, registerConversationRoutes, registerDeviceRoutes,
-    registerAttachmentRoutes, registerConnectorRoutes, registerExchangeRoutes, registerPushRoutes,
-    registerNotificationRoutes, registerUpdateRoutes,
+    registerAuthRoutes,
+    registerProfileRoutes,
+    registerAdminRoutes,
+    registerAiConfigRoutes,
+    registerMeetingRoutes,
+    registerBreakoutRoutes,
+    registerMessengerRoutes,
+    registerFolderRoutes,
+    registerCallRoutes,
+    registerMediaLibraryRoutes,
+    registerConversationRoutes,
+    registerDeviceRoutes,
+    registerAttachmentRoutes,
+    registerConnectorRoutes,
+    registerExchangeRoutes,
+    registerPushRoutes,
+    registerNotificationRoutes,
+    registerUpdateRoutes,
   ]) {
     await register(app);
   }
@@ -137,11 +216,20 @@ async function main(): Promise<void> {
   startExchangeBackgroundSync();
   startBreakoutTimerReaper();
 
-  try { await seedDefaultAgents(); }
-  catch (err) { app.log.warn({ err }, "Skipping default AI agents seed (run `pnpm db:push` after PostgreSQL starts)"); }
+  try {
+    await seedDefaultAgents();
+  } catch (err) {
+    app.log.warn(
+      { err },
+      "Skipping default AI agents seed (run `pnpm db:push` after PostgreSQL starts)",
+    );
+  }
 
-  try { await backfillLegacyAvatarUrls(); }
-  catch (err) { app.log.warn({ err }, "Skipping avatar URL backfill"); }
+  try {
+    await backfillLegacyAvatarUrls();
+  } catch (err) {
+    app.log.warn({ err }, "Skipping avatar URL backfill");
+  }
 
   let shuttingDown = false;
   const shutdown = async (signal: string): Promise<void> => {
@@ -149,19 +237,46 @@ async function main(): Promise<void> {
     shuttingDown = true;
     app.log.info({ signal }, "Shutting down LSM.Comms API...");
     for (const stopTimer of [
-      stopBreakoutTimerReaper, stopScheduledMessagesDispatcher, stopWebhookRetryDispatcher,
-      stopExchangeBackgroundSync, stopCallTimers, stopExchangeRouteTimers, stopAttachmentRouteTimers,
-      stopSocketTimers, stopAuthCacheCleanup, stopCallPushPulseTimers, stopRecordingFallbackTimers,
+      stopBreakoutTimerReaper,
+      stopScheduledMessagesDispatcher,
+      stopWebhookRetryDispatcher,
+      stopExchangeBackgroundSync,
+      stopCallTimers,
+      stopExchangeRouteTimers,
+      stopAttachmentRouteTimers,
+      stopSocketTimers,
+      stopAuthCacheCleanup,
+      stopCallPushPulseTimers,
+      stopRecordingFallbackTimers,
     ]) {
-      try { stopTimer(); } catch (err) { app.log.warn({ err }, "Error stopping background timer"); }
+      try {
+        stopTimer();
+      } catch (err) {
+        app.log.warn({ err }, "Error stopping background timer");
+      }
     }
 
-    const forceTimer = setTimeout(() => { app.log.error("Graceful shutdown timed out, forcing exit"); process.exit(1); }, 10_000);
+    const forceTimer = setTimeout(() => {
+      app.log.error("Graceful shutdown timed out, forcing exit");
+      process.exit(1);
+    }, 10_000);
     forceTimer.unref?.();
 
-    try { await io.close(); } catch (err) { app.log.warn({ err }, "Error closing Socket.IO server"); }
-    try { await app.close(); } catch (err) { app.log.warn({ err }, "Error closing Fastify app"); }
-    try { await pool.end(); } catch (err) { app.log.warn({ err }, "Error closing PostgreSQL pool"); }
+    try {
+      await io.close();
+    } catch (err) {
+      app.log.warn({ err }, "Error closing Socket.IO server");
+    }
+    try {
+      await app.close();
+    } catch (err) {
+      app.log.warn({ err }, "Error closing Fastify app");
+    }
+    try {
+      await pool.end();
+    } catch (err) {
+      app.log.warn({ err }, "Error closing PostgreSQL pool");
+    }
 
     clearTimeout(forceTimer);
     process.exit(0);
@@ -174,7 +289,20 @@ async function main(): Promise<void> {
   app.log.info(`LSM.Comms API listening on http://localhost:${env.PORT}`);
 }
 
-main().catch((err) => {
-  console.error("Failed to start LSM.Comms API:", err);
-  process.exit(1);
-});
+function isDirectEntry(): boolean {
+  if (!process.argv[1]) return false;
+  const entryPath = path.resolve(process.argv[1]);
+  const selfPath = fileURLToPath(import.meta.url);
+  try {
+    return realpathSync(entryPath) === realpathSync(selfPath);
+  } catch {
+    return entryPath === selfPath;
+  }
+}
+
+if (isDirectEntry()) {
+  main().catch((err) => {
+    console.error("Failed to start LSM.Comms API:", err);
+    process.exit(1);
+  });
+}

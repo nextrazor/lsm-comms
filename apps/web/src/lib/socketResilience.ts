@@ -1,21 +1,42 @@
-import { io, type Socket } from "socket.io-client";
 import type { ClientToServerEvents, ServerToClientEvents } from "@lsm/shared/client";
+import { io, type Socket } from "socket.io-client";
 import { getDesktopBridge } from "./desktopBridge";
 
-export function bindEventMany<T extends { [K in keyof T]: (...args: any[]) => void }>(
-  target: { on: (ev: any, fn: any) => unknown; off: (ev: any, fn: any) => unknown } | null | undefined,
+interface EventEmitterLike {
+  on: (ev: string, fn: (...args: never[]) => void) => unknown;
+  off: (ev: string, fn: (...args: never[]) => void) => unknown;
+}
+
+export function bindEventMany<T extends { [K in keyof T]: (...args: never[]) => void }>(
+  target: Socket<ServerToClientEvents, ClientToServerEvents> | EventEmitterLike | null | undefined,
   handlers: { [K in keyof T]?: T[K] },
 ): () => void {
   if (!target) return () => {};
-  const entries = Object.entries(handlers).filter((e): e is [string, (...args: any[]) => void] => Boolean(e[1]));
-  for (const [ev, fn] of entries) target.on(ev, fn);
-  return () => { for (const [ev, fn] of entries) target.off(ev, fn); };
+  const emitter = target as unknown as EventEmitterLike;
+  const entries: Array<[string, (...args: never[]) => void]> = [];
+  for (const key of Object.keys(handlers) as Array<keyof T & string>) {
+    const fn = handlers[key];
+    if (fn) {
+      emitter.on(key, fn);
+      entries.push([key, fn]);
+    }
+  }
+  return () => {
+    for (const [ev, fn] of entries) emitter.off(ev, fn);
+  };
 }
 
-export function createResilientSocket(auth: Record<string, string>): Socket<ServerToClientEvents, ClientToServerEvents> {
+export function createResilientSocket(
+  auth: Record<string, string>,
+): Socket<ServerToClientEvents, ClientToServerEvents> {
   const socket = io("/", {
-    auth, reconnection: true, reconnectionAttempts: Infinity,
-    reconnectionDelay: 1000, reconnectionDelayMax: 10_000, randomizationFactor: 0.4, timeout: 15_000,
+    auth,
+    reconnection: true,
+    reconnectionAttempts: Infinity,
+    reconnectionDelay: 1000,
+    reconnectionDelayMax: 10_000,
+    randomizationFactor: 0.4,
+    timeout: 15_000,
   });
   socket.on("connect_error", (err) => {
     const msg = err?.message ?? "";
@@ -34,11 +55,17 @@ export function attachSocketLifecycleRecovery(
   const nudge = () => {
     if (typeof navigator !== "undefined" && navigator.onLine === false) return;
     if (!socket.connected && socket.io.opts.reconnection !== false) {
-      try { socket.connect(); } catch { /* ignore */ }
+      try {
+        socket.connect();
+      } catch {
+        /* ignore */
+      }
     }
     onForegroundOrOnline?.();
   };
-  const onVis = () => { if (document.visibilityState === "visible") nudge(); };
+  const onVis = () => {
+    if (document.visibilityState === "visible") nudge();
+  };
   window.addEventListener("online", nudge);
   window.addEventListener("pageshow", nudge);
   document.addEventListener("visibilitychange", onVis);

@@ -1,63 +1,183 @@
 <!doctype html>
 <html lang="ru">
   <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Обновление LSM.Comms</title>
-    <link rel="stylesheet" href="./common.css" />
+    <link rel="stylesheet" href="./common.css">
     <script src="./common.js"></script>
     <style>
-      .card { max-width: 480px; border-radius: 16px; padding: 22px; }
-      .header { margin-bottom: 14px; }
-      .logo { width: 40px; height: 40px; border-radius: 12px; }
-      .badges { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
-      .badge { border-radius: 999px; padding: 3px 10px; font-size: 11px; font-weight: 600; background: var(--lsm-badge-bg); color: var(--lsm-badge-text); }
-      .badge.mandatory { background: var(--lsm-warn-bg); color: var(--lsm-warn-text); }
-      .badge.verified { background: var(--lsm-verified-bg); color: var(--lsm-verified-text); }
-      .notes { background: var(--lsm-surface-muted); border: 1px solid var(--lsm-border-soft); border-radius: 10px; padding: 12px; font-size: 12px; line-height: 1.5; color: var(--lsm-text-secondary); max-height: 140px; overflow-y: auto; white-space: pre-wrap; margin-bottom: 14px; }
-      .progressWrap { display: none; margin-bottom: 14px; }
-      .progressRow { display: flex; justify-content: space-between; font-size: 11px; color: var(--lsm-text-muted); margin-bottom: 6px; }
-      .bar { position: relative; width: 100%; height: 8px; border-radius: 999px; background: var(--lsm-surface-control); overflow: hidden; }
-      .barFill { height: 100%; width: 0%; border-radius: 999px; background: linear-gradient(90deg, #3390ec, #6366f1); transition: width 150ms ease; }
-      .bar.indeterminate .barFill { position: relative; width: 42% !important; background: linear-gradient(90deg, #0ea5e9, #3390ec, #6366f1); animation: lsm-indeterminate 1.35s ease-in-out infinite; }
-      .bar.verifying .barFill { width: 100% !important; background: linear-gradient(90deg, #3390ec 0%, #38bdf8 32%, #a5b4fc 50%, #10b981 68%, #3390ec 100%); background-size: 220% 100%; animation: lsm-verify-shimmer 1.25s linear infinite; }
-      @keyframes lsm-indeterminate { 0% { transform: translateX(-110%); } 100% { transform: translateX(260%); } }
-      @keyframes lsm-verify-shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
-      .actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
-      .actions button { border-radius: 10px; padding: 9px 15px; font-weight: 600; }
-      .actions button.secondary { font-weight: 500; }
+      .card {
+        max-width: 480px;
+        border-radius: 16px;
+        padding: 22px;
+      }
+      .header {
+        margin-bottom: 14px;
+      }
+      .logo {
+        width: 40px;
+        height: 40px;
+        border-radius: 12px;
+      }
+      .badges {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-bottom: 12px;
+      }
+      .badge {
+        border-radius: 999px;
+        padding: 3px 10px;
+        font-size: 11px;
+        font-weight: 600;
+        background: var(--lsm-badge-bg);
+        color: var(--lsm-badge-text);
+      }
+      .badge.mandatory {
+        background: var(--lsm-warn-bg);
+        color: var(--lsm-warn-text);
+      }
+      .badge.verified {
+        background: var(--lsm-verified-bg);
+        color: var(--lsm-verified-text);
+      }
+      .notes {
+        background: var(--lsm-surface-muted);
+        border: 1px solid var(--lsm-border-soft);
+        border-radius: 10px;
+        padding: 12px;
+        font-size: 12px;
+        line-height: 1.5;
+        color: var(--lsm-text-secondary);
+        max-height: 140px;
+        overflow-y: auto;
+        white-space: pre-wrap;
+        margin-bottom: 14px;
+      }
+      .progressWrap {
+        display: none;
+        margin-bottom: 14px;
+      }
+      .progressRow {
+        display: flex;
+        justify-content: space-between;
+        font-size: 11px;
+        color: var(--lsm-text-muted);
+        margin-bottom: 6px;
+      }
+      .bar {
+        position: relative;
+        width: 100%;
+        height: 8px;
+        border-radius: 999px;
+        background: var(--lsm-surface-control);
+        overflow: hidden;
+      }
+      .barFill {
+        height: 100%;
+        width: 0%;
+        border-radius: 999px;
+        background: linear-gradient(90deg, #3390ec, #6366f1);
+        transition: width 150ms ease;
+      }
+      .bar.indeterminate .barFill {
+        position: relative;
+        width: 42% !important;
+        background: linear-gradient(90deg, #0ea5e9, #3390ec, #6366f1);
+        animation: lsm-indeterminate 1.35s ease-in-out infinite;
+      }
+      .bar.verifying .barFill {
+        width: 100% !important;
+        background: linear-gradient(
+          90deg,
+          #3390ec 0%,
+          #38bdf8 32%,
+          #a5b4fc 50%,
+          #10b981 68%,
+          #3390ec 100%
+        );
+        background-size: 220% 100%;
+        animation: lsm-verify-shimmer 1.25s linear infinite;
+      }
+      @keyframes lsm-indeterminate {
+        0% {
+          transform: translateX(-110%);
+        }
+        100% {
+          transform: translateX(260%);
+        }
+      }
+      @keyframes lsm-verify-shimmer {
+        0% {
+          background-position: 200% 0;
+        }
+        100% {
+          background-position: -200% 0;
+        }
+      }
+      .actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        justify-content: flex-end;
+      }
+      .actions button {
+        border-radius: 10px;
+        padding: 9px 15px;
+        font-weight: 600;
+      }
+      .actions button.secondary {
+        font-weight: 500;
+      }
     </style>
   </head>
   <body class="lsm-scroll card-page">
     <div class="card">
       <div class="header">
         <div class="logo" data-logo="chat" aria-hidden="true"></div>
-        <div><h1 id="titleText">Обновление LSM.Comms</h1><div id="subtitleText" class="sub">Проверка доступной версии...</div></div>
+        <div>
+          <h1 id="titleText">Обновление LSM.Comms</h1>
+          <div id="subtitleText" class="sub">Проверка доступной версии...</div>
+        </div>
       </div>
 
       <div id="badgesRow" class="badges"></div>
       <div id="statusBox" class="alert" role="status" aria-live="polite"></div>
-      <div id="notesBox" class="notes lsm-scroll" style="display: none"></div>
+      <div id="notesBox" class="notes lsm-scroll" style="display: none;"></div>
 
       <div id="progressWrap" class="progressWrap">
-        <div class="progressRow"><span id="progressLabel">Скачивание...</span><span id="progressValue">0%</span></div>
+        <div class="progressRow">
+          <span id="progressLabel">Скачивание...</span><span id="progressValue">0%</span>
+        </div>
         <div id="progressBar" class="bar"><div id="progressFill" class="barFill"></div></div>
       </div>
 
       <div class="actions">
         <button type="button" id="laterBtn" class="secondary">Позже</button>
         <button type="button" id="checkBtn" class="secondary">Проверить</button>
-        <button type="button" id="downloadBtn" class="primary" style="display: none">Скачать обновление</button>
-        <button type="button" id="installBtn" class="success" style="display: none">Установить и перезапустить</button>
+        <button type="button" id="downloadBtn" class="primary" style="display: none;">
+          Скачать обновление
+        </button>
+        <button type="button" id="installBtn" class="success" style="display: none;">
+          Установить и перезапустить
+        </button>
       </div>
 
       <div class="meta"><span id="serverLabel"></span><span id="shaLabel"></span></div>
     </div>
 
     <script>
-      const titleText = $id("titleText"), subtitleText = $id("subtitleText"), badgesRow = $id("badgesRow");
-      const statusBox = $id("statusBox"), notesBox = $id("notesBox"), progressWrap = $id("progressWrap");
-      const laterBtn = $id("laterBtn"), checkBtn = $id("checkBtn"), downloadBtn = $id("downloadBtn"), installBtn = $id("installBtn");
+      const titleText = $id("titleText");
+      const subtitleText = $id("subtitleText");
+      const badgesRow = $id("badgesRow");
+      const statusBox = $id("statusBox");
+      const notesBox = $id("notesBox");
+      const progressWrap = $id("progressWrap");
+      const laterBtn = $id("laterBtn");
+      const checkBtn = $id("checkBtn");
+      const downloadBtn = $id("downloadBtn");
+      const installBtn = $id("installBtn");
       let currentState = null;
 
       function setProgress(cls, label, val, pct) {
@@ -81,34 +201,122 @@
         $id("shaLabel").textContent = s.release ? `SHA-256: ${s.release.sha256.slice(0, 12)}…` : "";
 
         badgesRow.replaceChildren(
-          $el("span", "badge", s.release ? `v${s.currentVersion} → v${s.release.version} (${formatMb(s.release.sizeBytes)})` : `Установлена v${s.currentVersion}`),
+          $el(
+            "span",
+            "badge",
+            s.release
+              ? `v${s.currentVersion} → v${s.release.version} (${formatMb(s.release.sizeBytes)})`
+              : `Установлена v${s.currentVersion}`,
+          ),
         );
-        if (s.mandatory) badgesRow.appendChild($el("span", "badge mandatory", "Обязательное обновление"));
-        if (s.sha256Verified) badgesRow.appendChild($el("span", "badge verified", "SHA-256 подтверждён"));
+        if (s.mandatory)
+          badgesRow.appendChild($el("span", "badge mandatory", "Обязательное обновление"));
+        if (s.sha256Verified)
+          badgesRow.appendChild($el("span", "badge verified", "SHA-256 подтверждён"));
 
         notesBox.style.display = s.release?.releaseNotes ? "block" : "none";
         notesBox.textContent = s.release?.releaseNotes || "";
 
-        statusBox.style.display = progressWrap.style.display = downloadBtn.style.display = installBtn.style.display = "none";
+        statusBox.style.display =
+          progressWrap.style.display =
+          downloadBtn.style.display =
+          installBtn.style.display =
+            "none";
         $id("progressBar").className = "bar";
         checkBtn.style.display = "inline-flex";
-        checkBtn.disabled = ["checking", "downloading", "verifying", "installing"].includes(s.status);
+        checkBtn.disabled = ["checking", "downloading", "verifying", "installing"].includes(
+          s.status,
+        );
         laterBtn.style.display = s.mandatory ? "none" : "inline-flex";
         laterBtn.textContent = s.status === "up-to-date" ? "Закрыть" : "Позже";
 
         const views = {
-          checking: ["Проверка обновлений...", "Запрос последнего релиза с сервера", () => setProgress("bar indeterminate", "Поиск новой версии на сервере...", "…", "42%")],
-          idle: ["Установлена актуальная версия", `LSM.Comms v${s.currentVersion}`, () => setAlert("alert ok", "Новых обновлений пока нет.")],
-          "up-to-date": ["Установлена актуальная версия", `LSM.Comms v${s.currentVersion}`, () => setAlert("alert ok", "Новых обновлений пока нет.")],
-          available: [`Доступно обновление v${s.release?.version || ""}`, "Готово к загрузке и проверке целостности", () => { downloadBtn.style.display = "inline-flex"; downloadBtn.disabled = false; checkBtn.style.display = "none"; }],
-          downloading: ["Скачивание обновления...", s.release?.fileName || "", () => { setProgress("bar", `${formatMb(s.downloadedBytes)} / ${formatMb(s.totalBytes)}`, `${s.percent}%`, `${s.percent}%`); checkBtn.style.display = "none"; }],
-          verifying: ["Проверка SHA-256...", s.release?.fileName || "", () => { setProgress("bar verifying", "Проверка криптографической контрольной суммы...", "SHA-256", "100%"); checkBtn.style.display = "none"; }],
-          downloaded: ["Обновление готово к установке", "Файл скачан и проверен по SHA-256", () => { installBtn.style.display = "inline-flex"; installBtn.disabled = false; checkBtn.style.display = "none"; }],
-          installing: ["Запуск установки...", "Приложение сейчас перезапустится", () => { installBtn.style.display = "inline-flex"; installBtn.disabled = true; checkBtn.style.display = "none"; }],
-          error: ["Ошибка обновления", "Проверьте подключение или права доступа", () => { setAlert("alert", s.errorMessage || "Неизвестная ошибка"); if (s.release) { downloadBtn.style.display = "inline-flex"; downloadBtn.disabled = false; } }],
+          checking: [
+            "Проверка обновлений...",
+            "Запрос последнего релиза с сервера",
+            () => setProgress("bar indeterminate", "Поиск новой версии на сервере...", "…", "42%"),
+          ],
+          idle: [
+            "Установлена актуальная версия",
+            `LSM.Comms v${s.currentVersion}`,
+            () => setAlert("alert ok", "Новых обновлений пока нет."),
+          ],
+          "up-to-date": [
+            "Установлена актуальная версия",
+            `LSM.Comms v${s.currentVersion}`,
+            () => setAlert("alert ok", "Новых обновлений пока нет."),
+          ],
+          available: [
+            `Доступно обновление v${s.release?.version || ""}`,
+            "Готово к загрузке и проверке целостности",
+            () => {
+              downloadBtn.style.display = "inline-flex";
+              downloadBtn.disabled = false;
+              checkBtn.style.display = "none";
+            },
+          ],
+          downloading: [
+            "Скачивание обновления...",
+            s.release?.fileName || "",
+            () => {
+              setProgress(
+                "bar",
+                `${formatMb(s.downloadedBytes)} / ${formatMb(s.totalBytes)}`,
+                `${s.percent}%`,
+                `${s.percent}%`,
+              );
+              checkBtn.style.display = "none";
+            },
+          ],
+          verifying: [
+            "Проверка SHA-256...",
+            s.release?.fileName || "",
+            () => {
+              setProgress(
+                "bar verifying",
+                "Проверка криптографической контрольной суммы...",
+                "SHA-256",
+                "100%",
+              );
+              checkBtn.style.display = "none";
+            },
+          ],
+          downloaded: [
+            "Обновление готово к установке",
+            "Файл скачан и проверен по SHA-256",
+            () => {
+              installBtn.style.display = "inline-flex";
+              installBtn.disabled = false;
+              checkBtn.style.display = "none";
+            },
+          ],
+          installing: [
+            "Запуск установки...",
+            "Приложение сейчас перезапустится",
+            () => {
+              installBtn.style.display = "inline-flex";
+              installBtn.disabled = true;
+              checkBtn.style.display = "none";
+            },
+          ],
+          error: [
+            "Ошибка обновления",
+            "Проверьте подключение или права доступа",
+            () => {
+              setAlert("alert", s.errorMessage || "Неизвестная ошибка");
+              if (s.release) {
+                downloadBtn.style.display = "inline-flex";
+                downloadBtn.disabled = false;
+              }
+            },
+          ],
         };
         const [title, sub, fn] = views[s.status] || [];
-        if (title) { titleText.textContent = title; subtitleText.textContent = sub; fn(); }
+        if (title) {
+          titleText.textContent = title;
+          subtitleText.textContent = sub;
+          fn();
+        }
       }
 
       checkBtn.addEventListener("click", () => void window.lsmUpdater.checkNow());
@@ -117,18 +325,32 @@
       laterBtn.addEventListener("click", () => void window.lsmUpdater.close());
 
       window.__lsmBindKeys(
-        (e) => { if (currentState && !currentState.mandatory && currentState.status !== "installing") { e.preventDefault(); void window.lsmUpdater.close(); } },
+        (e) => {
+          if (currentState && !currentState.mandatory && currentState.status !== "installing") {
+            e.preventDefault();
+            void window.lsmUpdater.close();
+          }
+        },
         (e) => {
           const t = e.target;
-          if ((t instanceof HTMLElement && ["BUTTON", "A"].includes(t.tagName)) || !currentState) return;
+          if ((t instanceof HTMLElement && ["BUTTON", "A"].includes(t.tagName)) || !currentState)
+            return;
           const ok = (b) => b.style.display !== "none" && !b.disabled;
           const st = currentState.status;
-          const act = (st === "available" || (st === "error" && currentState.release)) && ok(downloadBtn) ? () => window.lsmUpdater.download()
-            : st === "downloaded" && ok(installBtn) ? () => window.lsmUpdater.install()
-            : st === "up-to-date" && !currentState.mandatory ? () => window.lsmUpdater.close()
-            : (st === "idle" || (st === "error" && !currentState.release)) && ok(checkBtn) ? () => window.lsmUpdater.checkNow()
-            : null;
-          if (act) { e.preventDefault(); void act(); }
+          const act =
+            (st === "available" || (st === "error" && currentState.release)) && ok(downloadBtn)
+              ? () => window.lsmUpdater.download()
+              : st === "downloaded" && ok(installBtn)
+                ? () => window.lsmUpdater.install()
+                : st === "up-to-date" && !currentState.mandatory
+                  ? () => window.lsmUpdater.close()
+                  : (st === "idle" || (st === "error" && !currentState.release)) && ok(checkBtn)
+                    ? () => window.lsmUpdater.checkNow()
+                    : null;
+          if (act) {
+            e.preventDefault();
+            void act();
+          }
         },
       );
 

@@ -5,14 +5,24 @@ export type BreakoutMoveResolution =
   | { action: "switch"; targetRoomId: string | null; targetRoomName: string }
   | { action: "prompt"; targetRoomId: string; targetRoomName: string };
 
-export function computeEstimatedPerRoom(participantCount: number, roomCount: number, style: "web" | "mobile" = "web"): string {
-  if (roomCount <= 0 || participantCount <= 0) return style === "mobile" ? "Нет участников для распределения" : "0 чел.";
-  const min = Math.floor(participantCount / roomCount), max = Math.ceil(participantCount / roomCount);
+export function computeEstimatedPerRoom(
+  participantCount: number,
+  roomCount: number,
+  style: "web" | "mobile" = "web",
+): string {
+  if (roomCount <= 0 || participantCount <= 0)
+    return style === "mobile" ? "Нет участников для распределения" : "0 чел.";
+  const min = Math.floor(participantCount / roomCount);
+  const max = Math.ceil(participantCount / roomCount);
   if (min === max) return style === "mobile" ? `По ${min} уч. в зале` : `~${min} чел. на зал`;
   return style === "mobile" ? `${min}–${max} уч. в зале` : `~${min}–${max} чел. на зал`;
 }
 
-export function formatBreakoutCountdown(targetIso: string | null | undefined, nowMs = Date.now(), options?: { allowHours?: boolean }): string | null {
+export function formatBreakoutCountdown(
+  targetIso: string | null | undefined,
+  nowMs = Date.now(),
+  options?: { allowHours?: boolean },
+): string | null {
   if (!targetIso) return null;
   const targetMs = Date.parse(targetIso);
   if (!Number.isFinite(targetMs)) return null;
@@ -27,12 +37,17 @@ export function formatBreakoutCountdown(targetIso: string | null | undefined, no
 }
 
 export function canParticipantEnterRoom(params: {
-  canManage: boolean; session: BreakoutSessionPublicDTO | null; myAssignedRoomId: string | null; targetRoomId: string | null;
+  canManage: boolean;
+  session: BreakoutSessionPublicDTO | null;
+  myAssignedRoomId: string | null;
+  targetRoomId: string | null;
 }): boolean {
   const { canManage, session, myAssignedRoomId, targetRoomId } = params;
   if (targetRoomId === null) {
     if (!session || session.status === "draft" || session.status === "closed") return true;
-    return canManage || session.allowReturnToMain || session.status === "closing" || !myAssignedRoomId;
+    return (
+      canManage || session.allowReturnToMain || session.status === "closing" || !myAssignedRoomId
+    );
   }
   if (!session || (session.status !== "open" && session.status !== "closing")) return false;
   if (!session.rooms.some((r) => r.id === targetRoomId)) return false;
@@ -41,20 +56,37 @@ export function canParticipantEnterRoom(params: {
 
 export function resolveBreakoutMoveAction(params: {
   moves: Array<{ targetIdentity: string; targetRoomId: string | null; targetRoomName: string }>;
-  autoMove: boolean; reason: "opened" | "reassigned" | "room_deleted" | "closed";
-  myIdentity: string; activeBreakoutRoomId: string | null; canManage?: boolean;
+  autoMove: boolean;
+  reason: "opened" | "reassigned" | "room_deleted" | "closed";
+  myIdentity: string;
+  activeBreakoutRoomId: string | null;
+  canManage?: boolean;
 }): BreakoutMoveResolution {
   const move = params.moves.find((m) => m.targetIdentity === params.myIdentity);
   if (!move || move.targetRoomId === params.activeBreakoutRoomId) return { action: "none" };
-  if (move.targetRoomId === null) return { action: "switch", targetRoomId: null, targetRoomName: move.targetRoomName || "Общий зал" };
+  if (move.targetRoomId === null)
+    return {
+      action: "switch",
+      targetRoomId: null,
+      targetRoomName: move.targetRoomName || "Общий зал",
+    };
   return {
-    action: params.autoMove || params.reason === "room_deleted" || params.reason === "closed" ? "switch" : "prompt",
-    targetRoomId: move.targetRoomId, targetRoomName: move.targetRoomName,
+    action:
+      params.autoMove || params.reason === "room_deleted" || params.reason === "closed"
+        ? "switch"
+        : "prompt",
+    targetRoomId: move.targetRoomId,
+    targetRoomName: move.targetRoomName,
   };
 }
 
-export function getBreakoutDisplayTitle(meetingTitle: string, activeRoomName: string | null, order: "meeting-first" | "room-first" = "meeting-first"): string {
-  const title = meetingTitle.trim(), room = activeRoomName?.trim() || "";
+export function getBreakoutDisplayTitle(
+  meetingTitle: string,
+  activeRoomName: string | null,
+  order: "meeting-first" | "room-first" = "meeting-first",
+): string {
+  const title = meetingTitle.trim();
+  const room = activeRoomName?.trim() || "";
   if (!room || !title) return room || title;
   return order === "room-first" ? `${room} · ${title}` : `${title} · ${room}`;
 }

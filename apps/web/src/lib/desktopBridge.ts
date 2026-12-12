@@ -1,15 +1,32 @@
-import type { TextFormatAction } from "@lsm/shared/client";
+import type { LsmDesktopInfo, TextFormatAction } from "@lsm/shared/client";
 
-export interface LsmDesktopInfo { version: string; platform: string; serverUrl: string; }
+export type { LsmDesktopInfo };
 
 export interface LsmDesktopBridge {
-  isDesktop: true; platform: string; version: string;
+  isDesktop: true;
+  platform: string;
+  version: string;
   getInfo: () => Promise<LsmDesktopInfo>;
   setUnreadCount: (count: number) => void;
-  notifyIncomingCall: (payload: { callId: string; callerName: string; withVideo: boolean; callKind?: "direct_call" | "meeting"; conversationTitle?: string }) => void;
+  notifyIncomingCall: (payload: {
+    callId: string;
+    callerName: string;
+    withVideo: boolean;
+    callKind?: "direct_call" | "meeting";
+    conversationTitle?: string;
+  }) => void;
   notifyMessage: (payload: { title: string; body: string; conversationId: string }) => void;
-  notifyBreakoutAlert?: (payload: { title: string; body: string; urgent?: boolean }) => Promise<boolean>;
-  notifyAlert?: (payload: { title: string; body: string; urgency?: "low" | "normal" | "critical"; force?: boolean }) => Promise<boolean>;
+  notifyBreakoutAlert?: (payload: {
+    title: string;
+    body: string;
+    urgent?: boolean;
+  }) => Promise<boolean>;
+  notifyAlert?: (payload: {
+    title: string;
+    body: string;
+    urgency?: "low" | "normal" | "critical";
+    force?: boolean;
+  }) => Promise<boolean>;
   openServerSettings: () => void;
   checkForUpdates?: () => Promise<unknown>;
   openUpdater?: () => void;
@@ -24,6 +41,10 @@ export interface LsmDesktopBridge {
   onFormatAction?: (cb: (action: TextFormatAction) => void) => () => void;
 }
 
-export type DesktopBridge = LsmDesktopBridge;
-declare global { interface Window { lsmDesktop?: LsmDesktopBridge; } }
-export const getDesktopBridge = (): LsmDesktopBridge | undefined => (typeof window === "undefined" ? undefined : window.lsmDesktop);
+declare global {
+  interface Window {
+    lsmDesktop?: LsmDesktopBridge;
+  }
+}
+export const getDesktopBridge = (): LsmDesktopBridge | undefined =>
+  typeof window === "undefined" ? undefined : window.lsmDesktop;

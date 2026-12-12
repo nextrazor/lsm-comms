@@ -13,6 +13,24 @@ const FILE_PATHS_XML = `<?xml version="1.0" encoding="utf-8"?>
 </paths>
 `;
 
+const PROGUARD_MARKER = "# --- LSM.Comms R8/ProGuard keep rules ---";
+
+function buildProguardRules(packageName) {
+  return [
+    PROGUARD_MARKER,
+    `-keep class ${packageName}.LsmUpdaterModule { *; }`,
+    `-keep class ${packageName}.LsmUpdaterPackage { *; }`,
+    "-keepclassmembers class * {",
+    "    @com.facebook.react.bridge.ReactMethod <methods>;",
+    "}",
+    "-keep class com.livekit.** { *; }",
+    "-keep class org.webrtc.** { *; }",
+    "-dontwarn com.livekit.**",
+    "-dontwarn org.webrtc.**",
+    "",
+  ].join("\n");
+}
+
 function buildLsmUpdaterModuleKt(packageName) {
   return `package ${packageName}
 
@@ -304,9 +322,7 @@ function withAndroidUpdater(config) {
     const manifest = cfg.modResults.manifest;
     manifest["uses-permission"] = manifest["uses-permission"] || [];
     const reqInstall = "android.permission.REQUEST_INSTALL_PACKAGES";
-    const hasPerm = manifest["uses-permission"].some(
-      (p) => p?.$?.["android:name"] === reqInstall,
-    );
+    const hasPerm = manifest["uses-permission"].some((p) => p?.$?.["android:name"] === reqInstall);
     if (!hasPerm) {
       manifest["uses-permission"].push({ $: { "android:name": reqInstall } });
     }
@@ -314,10 +330,9 @@ function withAndroidUpdater(config) {
     const appNode = manifest.application?.[0];
     if (appNode) {
       appNode.provider = appNode.provider || [];
-      const authority = "${applicationId}.lsmupdater.fileprovider";
-      const hasProvider = appNode.provider.some(
-        (p) => p?.$?.["android:authorities"] === authority,
-      );
+      const appIdPlaceholder = ["$", "{applicationId}"].join("");
+      const authority = `${appIdPlaceholder}.lsmupdater.fileprovider`;
+      const hasProvider = appNode.provider.some((p) => p?.$?.["android:authorities"] === authority);
       if (!hasProvider) {
         appNode.provider.push({
           $: {
@@ -360,6 +375,20 @@ function withAndroidUpdater(config) {
         buildLsmUpdaterPackageKt(pkgName),
         "utf8",
       );
+
+      const proguardPath = path.join(projectRoot, "app/proguard-rules.pro");
+      const existingProguard = fs.existsSync(proguardPath)
+        ? fs.readFileSync(proguardPath, "utf8")
+        : "";
+      if (!existingProguard.includes(PROGUARD_MARKER)) {
+        const separator =
+          existingProguard.length === 0 ? "" : existingProguard.endsWith("\n") ? "\n" : "\n\n";
+        fs.writeFileSync(
+          proguardPath,
+          `${existingProguard}${separator}${buildProguardRules(pkgName)}`,
+          "utf8",
+        );
+      }
       return cfg;
     },
   ]);

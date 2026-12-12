@@ -11,9 +11,12 @@ const readJson = (rel) => JSON.parse(fs.readFileSync(path.join(ROOT, rel), "utf8
 
 function detectPlatform(fileName) {
   const lower = fileName.toLowerCase();
-  if (lower.endsWith(".dmg")) return lower.includes("x64") ? "desktop_mac_x64" : "desktop_mac_arm64";
-  if (lower.endsWith(".exe")) return lower.includes("portable") ? "desktop_win_portable" : "desktop_win_x64";
-  if (lower.endsWith(".apk")) return lower.includes("universal") ? "android_universal" : "android_arm64";
+  if (lower.endsWith(".dmg"))
+    return lower.includes("x64") ? "desktop_mac_x64" : "desktop_mac_arm64";
+  if (lower.endsWith(".exe"))
+    return lower.includes("portable") ? "desktop_win_portable" : "desktop_win_x64";
+  if (lower.endsWith(".apk"))
+    return lower.includes("universal") ? "android_universal" : "android_arm64";
   return null;
 }
 
@@ -25,7 +28,8 @@ function extractVersion(fileName, fallbackVersion) {
 }
 
 async function main() {
-  const rawServer = getArg("--server") || process.env.LSM_SERVER_URL || process.env.LSM_RELEASE_SERVER || "";
+  const rawServer =
+    getArg("--server") || process.env.LSM_SERVER_URL || process.env.LSM_RELEASE_SERVER || "";
   if (!rawServer.trim()) {
     console.error("Укажите --server <url> или переменную окружения LSM_SERVER_URL.");
     process.exit(1);
@@ -42,7 +46,9 @@ async function main() {
     const email = getArg("--email") || process.env.LSM_RELEASE_EMAIL || "";
     const password = getArg("--password") || process.env.LSM_RELEASE_PASSWORD || "";
     if (!email || !password) {
-      console.error("Укажите --token <admin_jwt> или --email/--password (или LSM_RELEASE_TOKEN / LSM_RELEASE_EMAIL+PASSWORD).");
+      console.error(
+        "Укажите --token <admin_jwt> или --email/--password (или LSM_RELEASE_TOKEN / LSM_RELEASE_EMAIL+PASSWORD).",
+      );
       process.exit(1);
     }
     const loginRes = await fetch(`${server}/api/v1/auth/login`, {
@@ -70,17 +76,21 @@ async function main() {
   const defaultBuild = Number(mobileApp?.expo?.android?.versionCode) || 1;
   const explicitBuild = getArg("--build") ? Number(getArg("--build")) : null;
 
-  const candidates = fs.readdirSync(dir).sort().map((fileName) => {
-    const platform = detectPlatform(fileName);
-    if (!platform) return null;
-    return {
-      fileName,
-      fullPath: path.join(dir, fileName),
-      platform,
-      version: extractVersion(fileName, defaultVersion),
-      versionCode: explicitBuild || defaultBuild,
-    };
-  }).filter(Boolean);
+  const candidates = fs
+    .readdirSync(dir)
+    .sort()
+    .map((fileName) => {
+      const platform = detectPlatform(fileName);
+      if (!platform) return null;
+      return {
+        fileName,
+        fullPath: path.join(dir, fileName),
+        platform,
+        version: extractVersion(fileName, defaultVersion),
+        versionCode: explicitBuild || defaultBuild,
+      };
+    })
+    .filter(Boolean);
 
   if (candidates.length === 0) {
     console.error(`В ${dir} не найдено подходящих сборок (.dmg, .exe, .apk).`);
@@ -101,7 +111,9 @@ async function main() {
     form.append("releaseNotes", notes);
     form.append("file", await fs.openAsBlob(item.fullPath), item.fileName);
 
-    console.log(`-> Загрузка ${item.fileName} (${item.platform} v${item.version}, ${(stat.size / 1048576).toFixed(1)} MiB)...`);
+    console.log(
+      `-> Загрузка ${item.fileName} (${item.platform} v${item.version}, ${(stat.size / 1048576).toFixed(1)} MiB)...`,
+    );
     const res = await fetch(`${server}/api/v1/admin/releases`, {
       method: "POST",
       headers: { authorization: `Bearer ${token}` },

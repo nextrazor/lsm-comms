@@ -4,7 +4,7 @@ import type {
   MeetingRsvpStatus,
 } from "@lsm/shared";
 
-export interface IcsMeetingParticipant {
+interface IcsMeetingParticipant {
   displayName: string;
   email: string | null;
   role: "organizer" | "moderator" | "participant";
@@ -25,7 +25,15 @@ export interface IcsMeetingInput {
   externalAttendeeEmails?: string[];
 }
 
-const ICS_WEEKDAYS: Record<number, string> = { 1: "MO", 2: "TU", 3: "WE", 4: "TH", 5: "FR", 6: "SA", 7: "SU" };
+const ICS_WEEKDAYS: Record<number, string> = {
+  1: "MO",
+  2: "TU",
+  3: "WE",
+  4: "TH",
+  5: "FR",
+  6: "SA",
+  7: "SU",
+};
 const PARTSTAT: Record<MeetingRsvpStatus, string> = {
   accepted: "ACCEPTED",
   declined: "DECLINED",
@@ -39,11 +47,18 @@ function formatIcsUtc(date: Date): string {
 }
 
 function escapeIcsText(value: string): string {
-  return value.replace(/\\/g, "\\\\").replace(/\r?\n|\r/g, "\\n").replace(/;/g, "\\;").replace(/,/g, "\\,");
+  return value
+    .replace(/\\/g, "\\\\")
+    .replace(/\r?\n|\r/g, "\\n")
+    .replace(/;/g, "\\;")
+    .replace(/,/g, "\\,");
 }
 
 function escapeIcsParam(value: string): string {
-  return value.replace(/["\r\n]/g, "").replace(/[;:]/g, " ").trim();
+  return value
+    .replace(/["\r\n]/g, "")
+    .replace(/[;:]/g, " ")
+    .trim();
 }
 
 function foldIcsLine(line: string): string {
@@ -77,11 +92,15 @@ export function buildRruleString(rule: MeetingRecurrenceRule | null | undefined)
     parts.push(`FREQ=${freqMap[rule.frequency]}`);
     if (interval > 1) parts.push(`INTERVAL=${interval}`);
     if (rule.frequency === "weekly" && rule.byWeekday?.length) {
-      const days = Array.from(new Set(rule.byWeekday)).sort((a, b) => a - b).map((d) => ICS_WEEKDAYS[d]).filter(Boolean);
+      const days = Array.from(new Set(rule.byWeekday))
+        .sort((a, b) => a - b)
+        .map((d) => ICS_WEEKDAYS[d])
+        .filter(Boolean);
       if (days.length > 0) parts.push(`BYDAY=${days.join(",")}`);
     }
   }
-  if (rule.endType === "count" && rule.count) parts.push(`COUNT=${Math.max(1, Math.min(365, rule.count))}`);
+  if (rule.endType === "count" && rule.count)
+    parts.push(`COUNT=${Math.max(1, Math.min(365, rule.count))}`);
   else if (rule.endType === "until" && rule.until) {
     const until = new Date(rule.until);
     if (Number.isFinite(until.getTime())) parts.push(`UNTIL=${formatIcsUtc(until)}`);
@@ -94,11 +113,22 @@ function appendVEvent(
   meeting: IcsMeetingInput,
   joinUrl: string,
   organizer: IcsMeetingParticipant | undefined,
-  opts: { start: Date; end: Date; title: string; description: string | null; rrule?: string | null; exdates?: Date[]; recurrenceId?: Date },
+  opts: {
+    start: Date;
+    end: Date;
+    title: string;
+    description: string | null;
+    rrule?: string | null;
+    exdates?: Date[];
+    recurrenceId?: Date;
+  },
 ): void {
   const descParts: string[] = [];
   if (opts.description?.trim()) descParts.push(opts.description.trim());
-  descParts.push(`Ссылка для подключения в LSM.Comms: ${joinUrl}`, `Код комнаты: ${meeting.inviteSlug}`);
+  descParts.push(
+    `Ссылка для подключения в LSM.Comms: ${joinUrl}`,
+    `Код комнаты: ${meeting.inviteSlug}`,
+  );
 
   lines.push("BEGIN:VEVENT", `UID:lsm-meeting-${meeting.id}@lsm.comms`);
   if (opts.recurrenceId) lines.push(`RECURRENCE-ID:${formatIcsUtc(opts.recurrenceId)}`);
@@ -114,7 +144,8 @@ function appendVEvent(
   );
   if (opts.rrule) lines.push(`RRULE:${opts.rrule}`);
   for (const ex of opts.exdates ?? []) lines.push(`EXDATE:${formatIcsUtc(ex)}`);
-  if (organizer?.email) lines.push(`ORGANIZER;CN="${escapeIcsParam(organizer.displayName)}":mailto:${organizer.email}`);
+  if (organizer?.email)
+    lines.push(`ORGANIZER;CN="${escapeIcsParam(organizer.displayName)}":mailto:${organizer.email}`);
 
   const seen = new Set<string>(organizer?.email ? [organizer.email.toLowerCase()] : []);
   for (const p of meeting.participants) {
@@ -122,13 +153,17 @@ function appendVEvent(
     const lower = p.email.toLowerCase();
     if (seen.has(lower)) continue;
     seen.add(lower);
-    lines.push(`ATTENDEE;CN="${escapeIcsParam(p.displayName)}";ROLE=REQ-PARTICIPANT;PARTSTAT=${PARTSTAT[p.rsvpStatus] ?? "NEEDS-ACTION"}:mailto:${p.email}`);
+    lines.push(
+      `ATTENDEE;CN="${escapeIcsParam(p.displayName)}";ROLE=REQ-PARTICIPANT;PARTSTAT=${PARTSTAT[p.rsvpStatus] ?? "NEEDS-ACTION"}:mailto:${p.email}`,
+    );
   }
   for (const extEmail of meeting.externalAttendeeEmails ?? []) {
     const clean = extEmail.trim().toLowerCase();
     if (!clean || seen.has(clean)) continue;
     seen.add(clean);
-    lines.push(`ATTENDEE;CN="${escapeIcsParam(clean)}";ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION:mailto:${clean}`);
+    lines.push(
+      `ATTENDEE;CN="${escapeIcsParam(clean)}";ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION:mailto:${clean}`,
+    );
   }
   lines.push("END:VEVENT");
 }
@@ -139,12 +174,19 @@ function buildVEventLines(meeting: IcsMeetingInput, webBaseUrl: string): string[
   const joinUrl = `${webBaseUrl.replace(/\/$/, "")}/m/${meeting.inviteSlug}`;
   const organizer = meeting.participants.find((p) => p.role === "organizer" && p.email);
   const overrides = meeting.overrides ?? [];
-  const exdates = overrides.filter((ov) => ov.isCancelled).map((ov) => new Date(ov.originalStartAt)).filter((d) => Number.isFinite(d.getTime()));
+  const exdates = overrides
+    .filter((ov) => ov.isCancelled)
+    .map((ov) => new Date(ov.originalStartAt))
+    .filter((d) => Number.isFinite(d.getTime()));
 
   const lines: string[] = [];
   appendVEvent(lines, meeting, joinUrl, organizer, {
-    start, end, title: meeting.title, description: meeting.description,
-    rrule: meeting.scheduledAt ? buildRruleString(meeting.recurrence) : null, exdates,
+    start,
+    end,
+    title: meeting.title,
+    description: meeting.description,
+    rrule: meeting.scheduledAt ? buildRruleString(meeting.recurrence) : null,
+    exdates,
   });
 
   for (const ov of overrides) {
@@ -152,9 +194,13 @@ function buildVEventLines(meeting: IcsMeetingInput, webBaseUrl: string): string[
     const orig = new Date(ov.originalStartAt);
     if (!Number.isFinite(orig.getTime())) continue;
     const effStart = ov.overrideStartAt ? new Date(ov.overrideStartAt) : orig;
-    const effEnd = new Date(effStart.getTime() + Math.max(5, ov.overrideDurationMinutes ?? meeting.durationMinutes ?? 60) * 60_000);
+    const effEnd = new Date(
+      effStart.getTime() +
+        Math.max(5, ov.overrideDurationMinutes ?? meeting.durationMinutes ?? 60) * 60_000,
+    );
     appendVEvent(lines, meeting, joinUrl, organizer, {
-      start: effStart, end: effEnd,
+      start: effStart,
+      end: effEnd,
       title: ov.overrideTitle?.trim() || meeting.title,
       description: ov.overrideDescription !== null ? ov.overrideDescription : meeting.description,
       recurrenceId: orig,
@@ -163,16 +209,39 @@ function buildVEventLines(meeting: IcsMeetingInput, webBaseUrl: string): string[
   return lines;
 }
 
-export function generateMeetingIcs(meeting: IcsMeetingInput, webBaseUrl: string, method: "PUBLISH" | "REQUEST" | "CANCEL" = "PUBLISH"): string {
-  const lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//LSM.Comms//Calendar//RU", "CALSCALE:GREGORIAN", `METHOD:${method}`, ...buildVEventLines(meeting, webBaseUrl), "END:VCALENDAR"];
+export function generateMeetingIcs(
+  meeting: IcsMeetingInput,
+  webBaseUrl: string,
+  method: "PUBLISH" | "REQUEST" | "CANCEL" = "PUBLISH",
+): string {
+  const lines = [
+    "BEGIN:VCALENDAR",
+    "VERSION:2.0",
+    "PRODID:-//LSM.Comms//Calendar//RU",
+    "CALSCALE:GREGORIAN",
+    `METHOD:${method}`,
+    ...buildVEventLines(meeting, webBaseUrl),
+    "END:VCALENDAR",
+  ];
   return `${lines.map(foldIcsLine).join("\r\n")}\r\n`;
 }
 
-export function generateCalendarFeedIcs(meetings: IcsMeetingInput[], webBaseUrl: string, calendarName = "LSM.Comms — Встречи"): string {
+export function generateCalendarFeedIcs(
+  meetings: IcsMeetingInput[],
+  webBaseUrl: string,
+  calendarName = "LSM.Comms — Встречи",
+): string {
   const lines = [
-    "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//LSM.Comms//Calendar//RU", "CALSCALE:GREGORIAN", "METHOD:PUBLISH",
-    `X-WR-CALNAME:${escapeIcsText(calendarName)}`, "REFRESH-INTERVAL;VALUE=DURATION:PT15M", "X-PUBLISHED-TTL:PT15M",
-    ...meetings.flatMap((m) => buildVEventLines(m, webBaseUrl)), "END:VCALENDAR",
+    "BEGIN:VCALENDAR",
+    "VERSION:2.0",
+    "PRODID:-//LSM.Comms//Calendar//RU",
+    "CALSCALE:GREGORIAN",
+    "METHOD:PUBLISH",
+    `X-WR-CALNAME:${escapeIcsText(calendarName)}`,
+    "REFRESH-INTERVAL;VALUE=DURATION:PT15M",
+    "X-PUBLISHED-TTL:PT15M",
+    ...meetings.flatMap((m) => buildVEventLines(m, webBaseUrl)),
+    "END:VCALENDAR",
   ];
   return `${lines.map(foldIcsLine).join("\r\n")}\r\n`;
 }

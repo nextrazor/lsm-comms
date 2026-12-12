@@ -21,7 +21,10 @@ export class SessionPriorityQueue {
     opts?: { coalesceKey?: string; maxPendingForPriority?: number },
   ): Promise<void> {
     let buckets = this.queues.get(sessionId);
-    if (!buckets) this.queues.set(sessionId, (buckets = [[], [], []]));
+    if (!buckets) {
+      buckets = [[], [], []];
+      this.queues.set(sessionId, buckets);
+    }
 
     if (opts?.coalesceKey) {
       for (let p = 0; p < 3; p++) {
@@ -36,8 +39,14 @@ export class SessionPriorityQueue {
           return new Promise<void>((resolve, reject) => {
             const prevResolve = existing.resolve;
             const prevReject = existing.reject;
-            existing.resolve = () => { prevResolve(); resolve(); };
-            existing.reject = (err) => { prevReject(err); reject(err); };
+            existing.resolve = () => {
+              prevResolve();
+              resolve();
+            };
+            existing.reject = (err) => {
+              prevReject(err);
+              reject(err);
+            };
           });
         }
       }
@@ -66,9 +75,19 @@ export class SessionPriorityQueue {
     try {
       while (true) {
         const buckets = this.queues.get(sessionId);
-        const next = buckets ? buckets[0].shift() ?? buckets[1].shift() ?? buckets[2].shift() : undefined;
-        if (!next) { this.queues.delete(sessionId); break; }
-        try { await next.run(); next.resolve(); } catch (err) { next.reject(err); }
+        const next = buckets
+          ? (buckets[0].shift() ?? buckets[1].shift() ?? buckets[2].shift())
+          : undefined;
+        if (!next) {
+          this.queues.delete(sessionId);
+          break;
+        }
+        try {
+          await next.run();
+          next.resolve();
+        } catch (err) {
+          next.reject(err);
+        }
       }
     } finally {
       this.running.delete(sessionId);

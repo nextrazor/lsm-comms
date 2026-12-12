@@ -1,9 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Clock, Loader2, Search, X } from "lucide-react";
 import type { EmojiCategoryData, EmojiCategoryId, EmojiTuple } from "@lsm/shared/emoji-catalog";
+import { Clock, Loader2, Search, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { loadRecentEmojis, recordRecentEmoji } from "../lib/emojiStorage";
-
-export { loadRecentEmojis, recordRecentEmoji };
 
 type EmojiCatalogModule = {
   FULL_EMOJI_CATEGORIES: readonly EmojiCategoryData[];
@@ -13,7 +11,7 @@ type EmojiCatalogModule = {
 let catalogCache: EmojiCatalogModule | null = null;
 let catalogPromise: Promise<EmojiCatalogModule> | null = null;
 
-export function useEmojiCatalog(enabled = true): EmojiCatalogModule | null {
+function useEmojiCatalog(enabled = true): EmojiCatalogModule | null {
   const [catalog, setCatalog] = useState<EmojiCatalogModule | null>(() => catalogCache);
   useEffect(() => {
     if (!enabled || catalogCache) return;
@@ -28,7 +26,9 @@ export function useEmojiCatalog(enabled = true): EmojiCatalogModule | null {
     void catalogPromise.then((loaded) => {
       if (active) setCatalog(loaded);
     });
-    return () => { active = false; };
+    return () => {
+      active = false;
+    };
   }, [enabled]);
   return catalog;
 }
@@ -51,7 +51,9 @@ export function EmojiCatalogBody({
   heightClass = "h-64",
 }: EmojiCatalogBodyProps) {
   const catalog = useEmojiCatalog(true);
-  const [recentEmojis, setRecentEmojis] = useState<string[]>(() => (showRecent ? loadRecentEmojis() : []));
+  const [recentEmojis, setRecentEmojis] = useState<string[]>(() =>
+    showRecent ? loadRecentEmojis() : [],
+  );
   const trimmed = query.trim();
 
   const searchResults = useMemo<readonly EmojiTuple[]>(() => {
@@ -69,7 +71,9 @@ export function EmojiCatalogBody({
 
   if (!catalog) {
     return (
-      <div className={`flex ${heightClass} items-center justify-center gap-2 text-xs text-fg-muted`}>
+      <div
+        className={`flex ${heightClass} items-center justify-center gap-2 text-xs text-fg-muted`}
+      >
         <Loader2 className="h-4 w-4 animate-spin text-accent" />
         Загрузка эмодзи...
       </div>
@@ -88,7 +92,9 @@ export function EmojiCatalogBody({
               aria-label="Недавние"
               onClick={() => onTabChange("recent")}
               className={`flex h-7 w-7 items-center justify-center rounded-lg transition-colors ${
-                activeTab === "recent" ? "bg-accent-soft text-sky-300" : "text-fg-muted hover:bg-tint-strong hover:text-fg"
+                activeTab === "recent"
+                  ? "bg-accent-soft text-sky-300"
+                  : "text-fg-muted hover:bg-tint-strong hover:text-fg"
               }`}
             >
               <Clock className="h-3.5 w-3.5" />
@@ -103,7 +109,9 @@ export function EmojiCatalogBody({
               aria-label={cat.label}
               onClick={() => onTabChange(cat.id)}
               className={`flex h-7 w-7 items-center justify-center rounded-lg text-sm transition-colors ${
-                activeTab === cat.id ? "bg-accent-soft ring-1 ring-sky-400/40" : "opacity-75 hover:bg-tint-strong hover:opacity-100"
+                activeTab === cat.id
+                  ? "bg-accent-soft ring-1 ring-sky-400/40"
+                  : "opacity-75 hover:bg-tint-strong hover:opacity-100"
               }`}
             >
               {cat.icon}
@@ -114,24 +122,48 @@ export function EmojiCatalogBody({
       <div className={`${heightClass} overflow-y-auto p-2`}>
         {trimmed ? (
           searchResults.length === 0 ? (
-            <div className="flex h-full items-center justify-center text-xs text-fg-dim">Эмодзи не найдены</div>
+            <div className="flex h-full items-center justify-center text-xs text-fg-dim">
+              Эмодзи не найдены
+            </div>
           ) : (
-            <EmojiGrid label={`Результаты (${searchResults.length})`} items={searchResults} onPick={handlePick} />
+            <EmojiGrid
+              label={`Результаты (${searchResults.length})`}
+              items={searchResults}
+              onPick={handlePick}
+            />
           )
         ) : activeTab === "recent" && showRecent && recentEmojis.length > 0 ? (
-          <EmojiGrid label="Недавние" items={recentEmojis.map((e): EmojiTuple => [e, e, ""])} onPick={handlePick} />
+          <EmojiGrid
+            label="Недавние"
+            items={recentEmojis.map((e): EmojiTuple => [e, e, ""])}
+            onPick={handlePick}
+          />
         ) : activeCategory ? (
-          <EmojiGrid label={activeCategory.label} items={activeCategory.items} onPick={handlePick} />
+          <EmojiGrid
+            label={activeCategory.label}
+            items={activeCategory.items}
+            onPick={handlePick}
+          />
         ) : null}
       </div>
     </>
   );
 }
 
-function EmojiGrid({ label, items, onPick }: { label: string; items: readonly EmojiTuple[]; onPick: (e: string) => void }) {
+function EmojiGrid({
+  label,
+  items,
+  onPick,
+}: {
+  label: string;
+  items: readonly EmojiTuple[];
+  onPick: (e: string) => void;
+}) {
   return (
     <div>
-      <div className="mb-1.5 px-1 text-[10px] font-medium uppercase tracking-wider text-fg-muted">{label}</div>
+      <div className="mb-1.5 px-1 text-[10px] font-medium uppercase tracking-wider text-fg-muted">
+        {label}
+      </div>
       <div className="grid grid-cols-8 gap-0.5">
         {items.map(([emoji, title]) => (
           <button
@@ -172,11 +204,16 @@ export function FullEmojiPicker({
   const [search, setSearch] = useState("");
   const inputRef = useRef<HTMLInputElement | null>(null);
 
-  useEffect(() => { if (autoFocusSearch) inputRef.current?.focus(); }, [autoFocusSearch]);
+  useEffect(() => {
+    if (autoFocusSearch) inputRef.current?.focus();
+  }, [autoFocusSearch]);
   useEffect(() => {
     if (!onClose) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") { e.stopPropagation(); onClose(); }
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        onClose();
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -185,6 +222,8 @@ export function FullEmojiPicker({
   return (
     <div
       data-testid="full-emoji-picker"
+      role="dialog"
+      aria-label="Выбор эмодзи"
       className={`flex flex-col overflow-hidden rounded-2xl border border-line-strong bg-surface/98 text-fg shadow-2xl shadow-black/70 backdrop-blur-md ${compact ? "w-[300px]" : "w-[336px]"} ${className}`}
       onMouseDown={(e) => e.stopPropagation()}
     >

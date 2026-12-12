@@ -1,26 +1,92 @@
 <!doctype html>
 <html lang="ru">
   <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Сервер LSM.Comms</title>
-    <link rel="stylesheet" href="./common.css" />
+    <link rel="stylesheet" href="./common.css">
     <script src="./common.js"></script>
     <style>
-      .card { max-width: 400px; padding: 28px; border-radius: 12px; }
-      .header { margin-bottom: 20px; }
-      .logo { width: 36px; height: 36px; border-radius: 8px; background: var(--lsm-accent); box-shadow: none; }
-      label { display: block; font-size: 12px; color: var(--lsm-text-secondary); margin-bottom: 6px; font-weight: 500; }
-      input[type="url"] { width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--lsm-border-strong); background: var(--lsm-surface-input); color: var(--lsm-text); font-size: 13px; outline: none; transition: border-color 0.15s ease, box-shadow 0.15s ease; }
-      input[type="url"]::placeholder { color: var(--lsm-text-dim); }
-      input[type="url"]:focus { border-color: var(--lsm-accent); box-shadow: 0 0 0 3px var(--lsm-accent-soft); }
-      .presets { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin: 8px 0 18px; }
-      .chip { border: none; background: transparent; color: var(--lsm-accent); border-radius: 6px; padding: 2px 0; font-size: 12px; font-weight: 500; }
-      .chip:hover { opacity: 0.82; text-decoration: underline; }
-      .actions { display: grid; grid-template-columns: 1fr 1.35fr; gap: 8px; margin-top: 12px; }
-      .actions button { height: 36px; border-radius: 8px; }
-      button.secondary { background: transparent; color: var(--lsm-text-secondary); }
-      .meta { margin-top: 14px; border-top-color: var(--lsm-border); }
+      .card {
+        max-width: 400px;
+        padding: 28px;
+        border-radius: 12px;
+      }
+      .header {
+        margin-bottom: 20px;
+      }
+      .logo {
+        width: 36px;
+        height: 36px;
+        border-radius: 8px;
+        background: var(--lsm-accent);
+        box-shadow: none;
+      }
+      label {
+        display: block;
+        font-size: 12px;
+        color: var(--lsm-text-secondary);
+        margin-bottom: 6px;
+        font-weight: 500;
+      }
+      input[type="url"] {
+        width: 100%;
+        padding: 10px 12px;
+        border-radius: 10px;
+        border: 1px solid var(--lsm-border-strong);
+        background: var(--lsm-surface-input);
+        color: var(--lsm-text);
+        font-size: 13px;
+        outline: none;
+        transition:
+          border-color 0.15s ease,
+          box-shadow 0.15s ease;
+      }
+      input[type="url"]::placeholder {
+        color: var(--lsm-text-dim);
+      }
+      input[type="url"]:focus {
+        border-color: var(--lsm-accent);
+        box-shadow: 0 0 0 3px var(--lsm-accent-soft);
+      }
+      .presets {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        margin: 8px 0 18px;
+      }
+      .chip {
+        border: none;
+        background: transparent;
+        color: var(--lsm-accent);
+        border-radius: 6px;
+        padding: 2px 0;
+        font-size: 12px;
+        font-weight: 500;
+      }
+      .chip:hover {
+        opacity: 0.82;
+        text-decoration: underline;
+      }
+      .actions {
+        display: grid;
+        grid-template-columns: 1fr 1.35fr;
+        gap: 8px;
+        margin-top: 12px;
+      }
+      .actions button {
+        height: 36px;
+        border-radius: 8px;
+      }
+      button.secondary {
+        background: transparent;
+        color: var(--lsm-text-secondary);
+      }
+      .meta {
+        margin-top: 14px;
+        border-top-color: var(--lsm-border);
+      }
     </style>
   </head>
   <body class="lsm-scroll card-page">
@@ -37,25 +103,40 @@
 
       <form id="serverForm">
         <label for="serverUrlInput">Адрес сервера</label>
-        <input id="serverUrlInput" type="url" placeholder="https://comms.company.local" required />
+        <input id="serverUrlInput" type="url" placeholder="https://comms.company.local" required>
         <div class="presets">
-          <button type="button" class="chip" data-url="https://comms.countryclub.dev">Подставить сервер по умолчанию</button>
+          <button type="button" class="chip" data-url="https://comms.countryclub.dev">
+            Подставить сервер по умолчанию
+          </button>
         </div>
         <div class="actions">
-          <button type="button" id="closeBtn" class="secondary" style="display: none">Закрыть</button>
+          <button type="button" id="closeBtn" class="secondary" style="display: none;">
+            Закрыть
+          </button>
           <button type="button" id="testBtn" class="secondary">Проверить</button>
-          <button type="button" id="retryBtn" class="secondary" style="display: none">Повторить</button>
+          <button type="button" id="retryBtn" class="secondary" style="display: none;">
+            Повторить
+          </button>
           <button type="submit" id="submitBtn" class="primary">Сохранить и открыть</button>
         </div>
       </form>
 
-      <div class="meta"><span id="versionInfo">LSM.Comms Desktop</span><span id="platformInfo"></span></div>
+      <div class="meta">
+        <span id="versionInfo">LSM.Comms Desktop</span><span id="platformInfo"></span>
+      </div>
     </div>
 
     <script>
-      const statusBox = $id("statusBox"), input = $id("serverUrlInput"), closeBtn = $id("closeBtn");
-      const testBtn = $id("testBtn"), retryBtn = $id("retryBtn"), submitBtn = $id("submitBtn"), form = $id("serverForm");
-      let currentMode = "settings", isTesting = false, isSubmitting = false;
+      const statusBox = $id("statusBox");
+      const input = $id("serverUrlInput");
+      const closeBtn = $id("closeBtn");
+      const testBtn = $id("testBtn");
+      const retryBtn = $id("retryBtn");
+      const submitBtn = $id("submitBtn");
+      const form = $id("serverForm");
+      let currentMode = "settings";
+      let isTesting = false;
+      let isSubmitting = false;
 
       function showStatus(text, variant = "error", withSpinner = false) {
         statusBox.replaceChildren();
@@ -65,7 +146,8 @@
           statusBox.appendChild(s);
         }
         statusBox.appendChild($el("span", "", text));
-        statusBox.className = variant === "ok" ? "alert ok" : variant === "info" ? "alert info" : "alert";
+        statusBox.className =
+          variant === "ok" ? "alert ok" : variant === "info" ? "alert info" : "alert";
         statusBox.style.display = "flex";
       }
 
@@ -73,7 +155,10 @@
         isTesting = loading;
         testBtn.disabled = loading;
         testBtn.setAttribute("aria-busy", String(loading));
-        if (!loading) return (testBtn.textContent = "Проверить");
+        if (!loading) {
+          testBtn.textContent = "Проверить";
+          return;
+        }
         const s = $el("span", "spinner");
         s.setAttribute("aria-hidden", "true");
         testBtn.replaceChildren(s, document.createTextNode("Проверка..."));
@@ -89,11 +174,17 @@
         if (currentMode === "settings") closeBtn.style.display = "inline-flex";
         else {
           retryBtn.style.display = "inline-flex";
-          if (state.errorMessage) showStatus(`Не удалось подключиться к серверу: ${state.errorMessage}`, "error");
+          if (state.errorMessage)
+            showStatus(`Не удалось подключиться к серверу: ${state.errorMessage}`, "error");
         }
       }
 
-      document.querySelectorAll(".chip").forEach((b) => b.addEventListener("click", () => { input.value = b.dataset.url || ""; input.focus(); }));
+      document.querySelectorAll(".chip").forEach((b) => {
+        b.addEventListener("click", () => {
+          input.value = b.dataset.url || "";
+          input.focus();
+        });
+      });
       retryBtn.addEventListener("click", () => window.lsmConnect.retryConnect());
       closeBtn.addEventListener("click", () => window.lsmConnect.closeWindow());
 
@@ -108,7 +199,10 @@
             showStatus("Сервер доступен и готов к работе.", "ok");
           } else showStatus(`Ошибка: ${res.error || "Сервер недоступен"}`, "error");
         } catch (err) {
-          showStatus(`Ошибка: ${err instanceof Error ? err.message : "Не удалось проверить сервер"}`, "error");
+          showStatus(
+            `Ошибка: ${err instanceof Error ? err.message : "Не удалось проверить сервер"}`,
+            "error",
+          );
         } finally {
           setTestingState(false);
         }
@@ -131,10 +225,16 @@
       });
 
       window.__lsmBindKeys(
-        (e) => { if (currentMode === "settings") { e.preventDefault(); void window.lsmConnect.closeWindow(); } },
+        (e) => {
+          if (currentMode === "settings") {
+            e.preventDefault();
+            void window.lsmConnect.closeWindow();
+          }
+        },
         (e) => {
           const t = e.target;
-          if (t instanceof HTMLElement && ["BUTTON", "A"].includes(t.tagName) || t === input) return;
+          if ((t instanceof HTMLElement && ["BUTTON", "A"].includes(t.tagName)) || t === input)
+            return;
           e.preventDefault();
           form.requestSubmit();
         },

@@ -1,0 +1,40 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "ignoreBinaries": ["ffmpeg", "ruff", "sips", "iconutil", "hdiutil", "file", "say"],
+  "workspaces": {
+    ".": {
+      "entry": ["scripts/*.mjs", "scripts/e2e/*.mjs", "scripts/tests/*.test.mjs"],
+      "project": ["scripts/**/*.mjs"]
+    },
+    "packages/shared": {
+      "entry": ["tests/**/*.test.ts"],
+      "project": ["src/**/*.ts", "tests/**/*.ts"]
+    },
+    "apps/api": {
+      "entry": ["src/scripts/*.ts", "tests/**/*.test.ts"],
+      "project": ["src/**/*.ts", "tests/**/*.ts"]
+    },
+    "apps/web": {
+      "entry": ["src/main.tsx", "tests/**/*.test.ts"],
+      "project": ["src/**/*.{ts,tsx,css}", "tests/**/*.ts"]
+    },
+    "apps/desktop": {
+      "entry": [
+        "src/main.ts",
+        "src/preload.ts",
+        "src/dialog-preload.ts",
+        "src/ui/common.js",
+        "scripts/*.mjs",
+        "tests/**/*.test.ts"
+      ],
+      "project": ["src/**/*.{ts,js}", "scripts/**/*.mjs", "tests/**/*.ts"]
+    },
+    "apps/ai-agent": {
+      "entry": ["tests/**/*.test.ts"],
+      "project": ["src/**/*.ts", "tests/**/*.ts"]
+    },
+    "apps/mock-ai-agent": {
+      "project": ["src/**/*.ts"]
+    }
+  }
+}

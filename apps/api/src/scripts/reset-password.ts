@@ -49,17 +49,23 @@ async function main(): Promise<void> {
   const passwordHash = await hashPassword(newPassword);
   await db.update(users).set({ passwordHash }).where(eq(users.id, target.id));
 
-  console.log(`Password updated for ${target.displayName} <${target.email}> (role: ${target.role}).`);
+  console.log(
+    `Password updated for ${target.displayName} <${target.email}> (role: ${target.role}).`,
+  );
   if (!explicitPassword) {
     console.log(`Generated temporary password: ${newPassword}`);
   }
 }
 
-main()
-  .catch((err) => {
+async function run(): Promise<void> {
+  try {
+    await main();
+  } catch (err) {
     console.error("Failed to reset password:", err);
     process.exitCode = 1;
-  })
-  .finally(async () => {
+  } finally {
     await pool.end();
-  });
+  }
+}
+
+void run();

@@ -7,10 +7,12 @@
 ## 1. Подготовка DNS и портов
 
 Создайте 2 A-записи на IP сервера (например):
+
 - `comms.<your-domain>` — Web-клиент, REST API, Socket.IO, PWA
 - `rtc.<your-domain>` — LiveKit SFU WebSocket (`wss://rtc.<your-domain>`)
 
 Откройте в фаерволе:
+
 - `80/tcp`, `443/tcp+udp` — Caddy (TLS + HTTP/3)
 - `7881/tcp` — WebRTC over TCP fallback
 - `7882/udp` — WebRTC media UDP mux
@@ -85,6 +87,7 @@ pnpm release:publish
 Для автоматического обновления сборки на сервере при каждом пуше в `main` используется локальный `systemd`-таймер на VDS (`infra/deploy/`), опрашивающий репозиторий каждые 60 секунд через **read-only GitHub Deploy Key** — без GitHub Actions и без открытия входящих вебхуков.
 
 1. **Подготовьте каталоги и read-only Deploy Key на сервере:**
+
    ```bash
    sudo mkdir -p /var/lib/lsm-comms-autodeploy/{bin,ssh,state,repo,docker}
    sudo chown -R <deploy-user>:<deploy-user> /var/lib/lsm-comms-autodeploy
@@ -93,9 +96,11 @@ pnpm release:publish
    ssh-keygen -t ed25519 -N "" -C "lsm-comms-vds-autodeploy" -f /var/lib/lsm-comms-autodeploy/ssh/id_ed25519
    ssh-keyscan -t ed25519 github.com > /var/lib/lsm-comms-autodeploy/ssh/known_hosts
    ```
+
    Добавьте содержимое `/var/lib/lsm-comms-autodeploy/ssh/id_ed25519.pub` в **Settings → Deploy keys** репозитория без права записи (`read-only`).
 
 2. **Настройте конфиг и скрипты:**
+
    ```bash
    cp infra/deploy/autodeploy.env.example /var/lib/lsm-comms-autodeploy/config.env
    chmod 600 /var/lib/lsm-comms-autodeploy/config.env
@@ -107,12 +112,14 @@ pnpm release:publish
 
 3. **Установите `systemd`-юниты:**
    Скопируйте шаблоны из `infra/deploy/systemd/` в `/etc/systemd/system/` (подставив `<deploy-user>`), затем включите таймер:
+
    ```bash
    sudo systemctl daemon-reload
    sudo systemctl enable --now lsm-comms-autodeploy.timer
    ```
 
 4. **Ручной запуск и проверка логов:**
+
    ```bash
    # Запустить внеплановую проверку/деплой вручную:
    sudo systemctl start lsm-comms-autodeploy.service

@@ -1,0 +1,102 @@
+#!/usr/bin/env sh
+set -eu
+
+START_SEC=$(date +%s)
+REPO_ROOT=$(git rev-parse --show-toplevel)
+cd "$REPO_ROOT"
+
+STAGED_FILES=$(git -c core.quotepath=false diff --cached --name-only --diff-filter=ACMR)
+if [ -z "$STAGED_FILES" ]; then
+  exit 0
+fi
+
+NL='
+'
+
+run_biome_on_staged() (
+  set -f
+  IFS=$NL
+  set --
+  for file in $STAGED_FILES; do
+    [ -n "$file" ] || continue
+    [ -f "$file" ] || continue
+    case "$file" in
+      *.js|*.jsx|*.ts|*.tsx|*.mjs|*.cjs|*.json|*.jsonc|*.css|*.html)
+        if [ "$#" -eq 0 ]; then
+          set -- "$file"
+        else
+          set -- "$@" "$file"
+        fi
+        ;;
+    esac
+  done
+  unset IFS
+  set +f
+
+  if [ "$#" -eq 0 ]; then
+    exit 0
+  fi
+
+  printf '[pre-commit] Biome check (%s staged file(s))...\n' "$#"
+  if [ -x "./node_modules/.bin/biome" ]; then
+    ./node_modules/.bin/biome check --error-on-warnings --no-errors-on-unmatched -- "$@"
+  else
+    pnpm exec biome check --error-on-warnings --no-errors-on-unmatched -- "$@"
+  fi
+)
+
+run_ruff_on_staged() (
+  set -f
+  IFS=$NL
+  set --
+  for file in $STAGED_FILES; do
+    [ -n "$file" ] || continue
+    [ -f "$file" ] || continue
+    case "$file" in
+      apps/ai-agent/scripts/*.py)
+        if [ "$#" -eq 0 ]; then
+          set -- "$file"
+        else
+          set -- "$@" "$file"
+        fi
+        ;;
+    esac
+  done
+  unset IFS
+  set +f
+
+  if [ "$#" -eq 0 ]; then
+    exit 0
+  fi
+
+  if ! command -v ruff >/dev/null 2>&1; then
+    printf '[pre-commit] ERROR: ruff is required to check staged Python files in apps/ai-agent/scripts/.\n' >&2
+    printf '[pre-commit] Install ruff (e.g. brew install ruff or pip install ruff) and retry.\n' >&2
+    exit 1
+  fi
+
+  printf '[pre-commit] Ruff & Pyright check (%s staged Python file(s))...\n' "$#"
+  ruff check -- "$@"
+  ruff format --check -- "$@"
+  if [ -x "./node_modules/.bin/pyright" ]; then
+    ./node_modules/.bin/pyright
+  else
+    pnpm exec pyright
+  fi
+)
+
+run_guardrails() {
+  if [ ! -f "scripts/guardrails.mjs" ]; then
+    return 0
+  fi
+
+  printf '[pre-commit] Guardrails check (--staged)...\n'
+  node scripts/guardrails.mjs --staged
+}
+
+run_biome_on_staged
+run_ruff_on_staged
+run_guardrails
+
+ELAPSED=$(($(date +%s) - START_SEC))
+printf '[pre-commit] Passed in %ss.\n' "$ELAPSED"

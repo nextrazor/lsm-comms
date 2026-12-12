@@ -3,18 +3,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { _electron as electron } from "playwright-core";
-import {
-  ROOT,
-  ReportWriter,
-  assert,
-  readAppVersion,
-  sleep,
-} from "../lib/e2e.mjs";
+import { assert, ReportWriter, ROOT, readAppVersion } from "../lib/e2e.mjs";
 
 async function runDesktop() {
   const rawServer = process.env.LSM_SERVER_URL || process.env.LSM_DESKTOP_SERVER_URL;
   if (!rawServer) {
-    throw new Error("LSM_SERVER_URL env variable is required for desktop E2E (do not hardcode private domains).");
+    throw new Error(
+      "LSM_SERVER_URL env variable is required for desktop E2E (do not hardcode private domains).",
+    );
   }
   const serverUrl = new URL(rawServer).origin;
   const macOnly = process.env.MAC_ONLY === "1" || process.argv.includes("--mac-only");
@@ -33,7 +29,10 @@ async function runDesktop() {
   if (!macOnly) {
     for (const exe of [`LSM.Comms-Setup-${ver}.exe`, `LSM.Comms-Portable-${ver}.exe`]) {
       const p = path.join(relDir, exe);
-      assert(fs.existsSync(p) && fs.statSync(p).size > 50 * 1024 * 1024, `Missing/small Windows EXE: ${p}`);
+      assert(
+        fs.existsSync(p) && fs.statSync(p).size > 50 * 1024 * 1024,
+        `Missing/small Windows EXE: ${p}`,
+      );
       const kind = execSync(`file "${p}"`, { encoding: "utf8" });
       assert(kind.includes("PE32"), `Unexpected EXE file type: ${kind}`);
     }
@@ -50,7 +49,10 @@ async function runDesktop() {
     const win = await app.firstWindow();
     await win.waitForLoadState("domcontentloaded");
     await win.getByText("Регистрация").first().waitFor({ timeout: 20000 });
-    assert(win.url().startsWith(serverUrl), `Expected Electron URL to start with ${serverUrl}, got ${win.url()}`);
+    assert(
+      win.url().startsWith(serverUrl),
+      `Expected Electron URL to start with ${serverUrl}, got ${win.url()}`,
+    );
 
     const bridge = await win.evaluate(async () => {
       const d = window.lsmDesktop;
@@ -60,31 +62,44 @@ async function runDesktop() {
       const info = await d.getInfo?.();
       return { isDesktop: d.isDesktop, serverUrl: info?.serverUrl || d.serverUrl };
     });
-    assert(bridge?.isDesktop === true && bridge?.serverUrl === serverUrl, `Desktop bridge mismatch: ${JSON.stringify(bridge)}`);
+    assert(
+      bridge?.isDesktop === true && bridge?.serverUrl === serverUrl,
+      `Desktop bridge mismatch: ${JSON.stringify(bridge)}`,
+    );
     await report.screenshot(win, "01-desktop-main-window.png");
 
     // Server settings modal + testServer IPC
+    const settingsWinPromise = app.waitForEvent("window", { timeout: 10000 });
     await win.evaluate(() => window.lsmDesktop?.openServerSettings?.());
-    await sleep(500);
-    const settingsWin = app.windows().find((w) => w !== win) || win;
-    const testRes = await settingsWin.evaluate(async (url) => window.lsmConnect?.testServer?.(url), serverUrl);
-    assert(!testRes || testRes.ok !== false, `testServer failed: ${JSON.stringify(testRes)}`);
+    const settingsWin = await settingsWinPromise;
+    await settingsWin.waitForLoadState("domcontentloaded");
+    const testRes = await settingsWin.evaluate(
+      async (url) => window.lsmConnect?.testServer?.(url),
+      serverUrl,
+    );
+    assert(testRes && testRes.ok !== false, `testServer failed: ${JSON.stringify(testRes)}`);
     await report.screenshot(settingsWin, "02-desktop-server-settings.png");
     if (settingsWin !== win) await settingsWin.close().catch(() => {});
 
     // Screen picker opens & #cancelBtn rejects getDisplayMedia cleanly
+    const pickerWinPromise = app.waitForEvent("window", { timeout: 10000 });
     const pickPromise = win.evaluate(() =>
-      navigator.mediaDevices.getDisplayMedia({ video: true }).then(() => "resolved").catch((e) => `rejected:${e?.name || e}`),
+      navigator.mediaDevices
+        .getDisplayMedia({ video: true })
+        .then(() => "resolved")
+        .catch((e) => `rejected:${e?.name || e}`),
     );
-    await sleep(500);
-    const pickerWin = app.windows().find((w) => w !== win);
-    if (pickerWin) {
-      await pickerWin.locator("#grid").waitFor({ timeout: 5000 });
-      await report.screenshot(pickerWin, "03-desktop-screen-picker.png");
-      await pickerWin.locator("#cancelBtn").click();
-    }
+    const pickerWin = await pickerWinPromise;
+    assert(pickerWin && pickerWin !== win, "Screen picker window did not open");
+    await pickerWin.waitForLoadState("domcontentloaded");
+    await pickerWin.locator("#grid").waitFor({ timeout: 5000 });
+    await report.screenshot(pickerWin, "03-desktop-screen-picker.png");
+    await pickerWin.locator("#cancelBtn").click();
     const pickOut = await pickPromise;
-    assert(pickOut.startsWith("rejected"), `Expected screen picker cancel rejection, got ${pickOut}`);
+    assert(
+      pickOut.startsWith("rejected"),
+      `Expected screen picker cancel rejection, got ${pickOut}`,
+    );
     report.data.checks.electronWindowAndBridge = "passed";
     report.save();
   } finally {
@@ -95,8 +110,12 @@ async function runDesktop() {
 
 export const suite = {
   id: "desktop",
-  description: "Electron Desktop installer verification & packaged app runtime checks (bridge, server settings, screen picker)",
+  description:
+    "Electron Desktop installer verification & packaged app runtime checks (bridge, server settings, screen picker)",
   cases: {
-    desktop: { description: "Verify DMG/EXE artifacts & packaged Electron runtime against LSM_SERVER_URL", run: runDesktop },
+    desktop: {
+      description: "Verify DMG/EXE artifacts & packaged Electron runtime against LSM_SERVER_URL",
+      run: runDesktop,
+    },
   },
 };

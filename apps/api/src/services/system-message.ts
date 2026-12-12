@@ -8,7 +8,7 @@ import { eq } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { conversationMembers, messages, userNotifications } from "../db/schema.js";
 import { toIso, toIsoOrNull, toSimpleMessageDto } from "../lib/serializers.js";
-import { getSocketServer, type AppSocketServer } from "../realtime/socket.js";
+import { type AppSocketServer, getSocketServer } from "../realtime/socket.js";
 
 /**
  * Persists a system or call_log message in a conversation and broadcasts `message:new` via Socket.IO.
@@ -88,13 +88,15 @@ export async function createAndEmitUserNotificationsBatch(
   try {
     const rows = await db
       .insert(userNotifications)
-      .values(clean.map((input) => ({
-        userId: input.userId,
-        type: input.type,
-        title: input.title.trim().slice(0, 200) || "Уведомление",
-        body: input.body.trim().slice(0, 1000),
-        payload: input.payload ?? {},
-      })))
+      .values(
+        clean.map((input) => ({
+          userId: input.userId,
+          type: input.type,
+          title: input.title.trim().slice(0, 200) || "Уведомление",
+          body: input.body.trim().slice(0, 1000),
+          payload: input.payload ?? {},
+        })),
+      )
       .returning();
     return rows.map((row) => {
       const item = toUserNotificationItem(row);

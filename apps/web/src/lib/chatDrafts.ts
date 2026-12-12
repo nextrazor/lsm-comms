@@ -1,9 +1,9 @@
-import { useSyncExternalStore } from "react";
 import type { MessageType, ReplyPreviewDTO } from "@lsm/shared/client";
+import { useSyncExternalStore } from "react";
 
 const DRAFT_STORAGE_PREFIX = "lsm_chat_draft_v2:";
 const DRAFT_DEBOUNCE_MS = 300;
-export const CHAT_DRAFT_CHANGED_EVENT = "lsm:chat-draft-changed";
+const CHAT_DRAFT_CHANGED_EVENT = "lsm:chat-draft-changed";
 
 export interface ChatDraftData {
   text: string;
@@ -69,11 +69,18 @@ export function loadChatDraft(conversationId: string): ChatDraftData {
   return { text: "", replyTo: null };
 }
 
-function commitDraftWrite(conversationId: string, normalized: ChatDraftData, hasContent: boolean): void {
+function commitDraftWrite(
+  conversationId: string,
+  normalized: ChatDraftData,
+  hasContent: boolean,
+): void {
   if (typeof window !== "undefined") {
     try {
       if (hasContent) {
-        window.localStorage.setItem(`${DRAFT_STORAGE_PREFIX}${conversationId}`, JSON.stringify(normalized));
+        window.localStorage.setItem(
+          `${DRAFT_STORAGE_PREFIX}${conversationId}`,
+          JSON.stringify(normalized),
+        );
       } else {
         window.localStorage.removeItem(`${DRAFT_STORAGE_PREFIX}${conversationId}`);
       }
@@ -115,7 +122,12 @@ export function flushChatDraft(conversationId?: string): void {
 }
 
 function ensureFlushListeners(): void {
-  if (flushListenersAttached || typeof window === "undefined" || typeof window.addEventListener !== "function") return;
+  if (
+    flushListenersAttached ||
+    typeof window === "undefined" ||
+    typeof window.addEventListener !== "function"
+  )
+    return;
   flushListenersAttached = true;
   window.addEventListener("pagehide", () => flushChatDraft());
   window.addEventListener("beforeunload", () => flushChatDraft());
@@ -166,13 +178,13 @@ export function saveChatDraft(
   pendingWrites.set(conversationId, { normalized, hasContent, timer });
 }
 
-export function loadAllChatDraftSummaries(): Record<string, string> {
+function loadAllChatDraftSummaries(): Record<string, string> {
   const summaries: Record<string, string> = {};
   if (typeof window === "undefined") return summaries;
   try {
     for (let i = 0; i < window.localStorage.length; i += 1) {
       const key = window.localStorage.key(i);
-      if (!key || !key.startsWith(DRAFT_STORAGE_PREFIX)) continue;
+      if (!key?.startsWith(DRAFT_STORAGE_PREFIX)) continue;
       const convId = key.slice(DRAFT_STORAGE_PREFIX.length);
       if (!convId) continue;
       const draft = loadChatDraft(convId);

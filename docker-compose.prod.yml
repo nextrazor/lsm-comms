@@ -54,7 +54,18 @@ services:
     image: redis:7-alpine
     container_name: lsm-prod-redis
     restart: unless-stopped
-    command: ["redis-server", "--maxmemory", "192mb", "--maxmemory-policy", "noeviction", "--save", "", "--appendonly", "no"]
+    command:
+      [
+        "redis-server",
+        "--maxmemory",
+        "192mb",
+        "--maxmemory-policy",
+        "noeviction",
+        "--save",
+        "",
+        "--appendonly",
+        "no",
+      ]
     volumes:
       - lsm_redis_data:/data
     healthcheck:
@@ -84,7 +95,11 @@ services:
       - lsm_seaweedfs_data:/data
       - ./infra/seaweedfs/s3.prod.config.json:/etc/seaweedfs/s3.config.json:ro
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9333/cluster/status >/dev/null && wget -qO- http://127.0.0.1:8333/status >/dev/null || exit 1"]
+      test:
+        [
+          "CMD-SHELL",
+          "wget -qO- http://127.0.0.1:9333/cluster/status >/dev/null && curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8333/status | grep -Ex '200|400|403' >/dev/null || exit 1",
+        ]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -123,9 +138,9 @@ services:
         condition: service_healthy
     ports:
       - "127.0.0.1:7880:7880" # Проксируется наружу через Caddy (wss://rtc.*)
-      - "7881:7881/tcp"       # WebRTC over TCP fallback
-      - "7882:7882/udp"       # WebRTC UDP mux
-      - "3478:3478/udp"       # STUN / TURN UDP
+      - "7881:7881/tcp" # WebRTC over TCP fallback
+      - "7882:7882/udp" # WebRTC UDP mux
+      - "3478:3478/udp" # STUN / TURN UDP
     volumes:
       - ./infra/livekit/livekit.prod.yaml:/etc/livekit.yaml:ro
     healthcheck:

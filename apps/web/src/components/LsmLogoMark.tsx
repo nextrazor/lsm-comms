@@ -1,4 +1,10 @@
-export function LsmLogoMark({ className = "h-8 w-8", iconClassName = "h-4 w-4" }: { className?: string; iconClassName?: string }) {
+export function LsmLogoMark({
+  className = "h-8 w-8",
+  iconClassName = "h-4 w-4",
+}: {
+  className?: string;
+  iconClassName?: string;
+}) {
   return (
     <div
       className={`inline-flex shrink-0 items-center justify-center rounded-lg bg-[var(--lsm-accent)] text-white ${className}`}
@@ -7,6 +13,7 @@ export function LsmLogoMark({ className = "h-8 w-8", iconClassName = "h-4 w-4" }
       <svg
         viewBox="0 0 24 24"
         fill="none"
+        aria-hidden="true"
         className={iconClassName}
         xmlns="http://www.w3.org/2000/svg"
       >

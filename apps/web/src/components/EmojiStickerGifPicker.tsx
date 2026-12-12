@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
-import { Film, Loader2, Search, Smile, Sticker, Upload, X } from "lucide-react";
 import { buildAuthAssetUrl, type MediaLibraryItemDTO } from "@lsm/shared/client";
 import type { EmojiCategoryId } from "@lsm/shared/emoji-catalog";
+import { Film, Loader2, Search, Smile, Sticker, Upload, X } from "lucide-react";
+import { type ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { EmojiCatalogBody } from "./FullEmojiPicker";
 
 export interface EmojiStickerGifPickerProps {
@@ -13,7 +13,11 @@ export interface EmojiStickerGifPickerProps {
   onSelectSticker: (item: MediaLibraryItemDTO) => void;
   onSelectGif: (item: MediaLibraryItemDTO) => void;
   loadMediaLibrary: () => Promise<{ stickers: MediaLibraryItemDTO[]; gifs: MediaLibraryItemDTO[] }>;
-  onUploadMedia?: (kind: "sticker" | "gif", title: string, file: File) => Promise<MediaLibraryItemDTO>;
+  onUploadMedia?: (
+    kind: "sticker" | "gif",
+    title: string,
+    file: File,
+  ) => Promise<MediaLibraryItemDTO>;
 }
 
 type PickerTab = "emoji" | "stickers" | "gifs";
@@ -33,7 +37,9 @@ export function EmojiStickerGifPicker({
   onUploadMedia,
 }: EmojiStickerGifPickerProps) {
   const [activeTab, setActiveTab] = useState<PickerTab>("emoji");
-  const [activeEmojiCat, setActiveEmojiCat] = useState<"recent" | EmojiCategoryId>("smileys-emotion");
+  const [activeEmojiCat, setActiveEmojiCat] = useState<"recent" | EmojiCategoryId>(
+    "smileys-emotion",
+  );
   const [search, setSearch] = useState("");
   const [stickers, setStickers] = useState<MediaLibraryItemDTO[]>([]);
   const [gifs, setGifs] = useState<MediaLibraryItemDTO[]>([]);
@@ -62,7 +68,9 @@ export function EmojiStickerGifPicker({
   useEffect(() => {
     if (!open) return;
     if (!loadedOnce) void fetchLibrary();
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [open, loadedOnce, fetchLibrary, onClose]);
@@ -70,7 +78,14 @@ export function EmojiStickerGifPicker({
   const query = search.trim().toLowerCase();
   const filterMedia = useCallback(
     (items: MediaLibraryItemDTO[]) =>
-      !query ? items : items.filter((i) => i.title.toLowerCase().includes(query) || i.packName.toLowerCase().includes(query) || i.id.toLowerCase().includes(query)),
+      !query
+        ? items
+        : items.filter(
+            (i) =>
+              i.title.toLowerCase().includes(query) ||
+              i.packName.toLowerCase().includes(query) ||
+              i.id.toLowerCase().includes(query),
+          ),
     [query],
   );
   const filteredStickers = useMemo(() => filterMedia(stickers), [stickers, filterMedia]);
@@ -85,7 +100,8 @@ export function EmojiStickerGifPicker({
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file || !onUploadMedia) return;
-    const title = file.name.replace(/\.[^.]+$/, "").trim() || (uploadKind === "gif" ? "GIF" : "Стикер");
+    const title =
+      file.name.replace(/\.[^.]+$/, "").trim() || (uploadKind === "gif" ? "GIF" : "Стикер");
     setUploading(true);
     setUploadError(null);
     try {
@@ -105,7 +121,12 @@ export function EmojiStickerGifPicker({
     { id: "gifs", label: "GIF", testId: "picker-tab-gifs", icon: Film },
   ];
 
-  const renderMediaTab = (items: MediaLibraryItemDTO[], kind: "sticker" | "gif", emptyLabel: string, loadingLabel: string) => {
+  const renderMediaTab = (
+    items: MediaLibraryItemDTO[],
+    kind: "sticker" | "gif",
+    emptyLabel: string,
+    loadingLabel: string,
+  ) => {
     if (loading) {
       return (
         <div className="flex h-72 items-center justify-center gap-2 text-xs text-fg-muted">
@@ -118,17 +139,27 @@ export function EmojiStickerGifPicker({
       return (
         <div className="flex h-72 flex-col items-center justify-center gap-2 px-4 text-center">
           <p className="text-xs text-rose-400">{loadError}</p>
-          <button type="button" onClick={() => void fetchLibrary()} className="rounded-lg bg-surface-elevated px-3 py-1 text-xs text-fg hover:bg-surface-hover">
+          <button
+            type="button"
+            onClick={() => void fetchLibrary()}
+            className="rounded-lg bg-surface-elevated px-3 py-1 text-xs text-fg hover:bg-surface-hover"
+          >
             Повторить
           </button>
         </div>
       );
     }
     if (items.length === 0) {
-      return <div className="flex h-72 items-center justify-center text-xs text-fg-dim">{emptyLabel}</div>;
+      return (
+        <div className="flex h-72 items-center justify-center text-xs text-fg-dim">
+          {emptyLabel}
+        </div>
+      );
     }
     return (
-      <div className={`grid gap-2 p-3 h-72 overflow-y-auto ${kind === "sticker" ? "grid-cols-4" : "grid-cols-2"}`}>
+      <div
+        className={`grid gap-2 p-3 h-72 overflow-y-auto ${kind === "sticker" ? "grid-cols-4" : "grid-cols-2"}`}
+      >
         {items.map((item) =>
           kind === "sticker" ? (
             <button
@@ -139,7 +170,12 @@ export function EmojiStickerGifPicker({
               onClick={() => onSelectSticker(item)}
               className="group relative flex aspect-square items-center justify-center rounded-xl border border-line bg-surface-subtle p-1.5 transition-all hover:border-accent hover:bg-surface-hover active:scale-95"
             >
-              <img src={buildMediaUrl(item.url, token)} alt={item.title} loading="lazy" className="h-full w-full object-contain drop-shadow-sm transition-transform group-hover:scale-105" />
+              <img
+                src={buildMediaUrl(item.url, token)}
+                alt={item.title}
+                loading="lazy"
+                className="h-full w-full object-contain drop-shadow-sm transition-transform group-hover:scale-105"
+              />
             </button>
           ) : (
             <button
@@ -151,10 +187,19 @@ export function EmojiStickerGifPicker({
               className="group relative overflow-hidden rounded-xl border border-line bg-surface-subtle text-left transition-all hover:border-accent active:scale-[0.98]"
             >
               <div className="relative aspect-[4/3] w-full overflow-hidden bg-canvas">
-                <img src={buildMediaUrl(item.url, token)} alt={item.title} loading="lazy" className="h-full w-full object-cover transition-transform group-hover:scale-105" />
-                <span className="absolute left-1.5 top-1.5 rounded border border-line bg-canvas/85 px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-sky-400">GIF</span>
+                <img
+                  src={buildMediaUrl(item.url, token)}
+                  alt={item.title}
+                  loading="lazy"
+                  className="h-full w-full object-cover transition-transform group-hover:scale-105"
+                />
+                <span className="absolute left-1.5 top-1.5 rounded border border-line bg-canvas/85 px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-sky-400">
+                  GIF
+                </span>
               </div>
-              <div className="truncate bg-surface-subtle/90 px-2 py-1 text-[11px] font-medium text-fg-secondary">{item.title}</div>
+              <div className="truncate bg-surface-subtle/90 px-2 py-1 text-[11px] font-medium text-fg-secondary">
+                {item.title}
+              </div>
             </button>
           ),
         )}
@@ -178,9 +223,14 @@ export function EmojiStickerGifPicker({
               role="tab"
               aria-selected={activeTab === id}
               data-testid={testId}
-              onClick={() => { setActiveTab(id); setUploadError(null); }}
+              onClick={() => {
+                setActiveTab(id);
+                setUploadError(null);
+              }}
               className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
-                activeTab === id ? "bg-accent text-white shadow-sm" : "text-fg-muted hover:bg-surface-hover hover:text-fg"
+                activeTab === id
+                  ? "bg-accent text-white shadow-sm"
+                  : "text-fg-muted hover:bg-surface-hover hover:text-fg"
               }`}
             >
               <Icon className="h-3.5 w-3.5" />
@@ -188,7 +238,12 @@ export function EmojiStickerGifPicker({
             </button>
           ))}
         </div>
-        <button type="button" onClick={onClose} aria-label="Закрыть" className="rounded-lg p-1 text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg">
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Закрыть"
+          className="rounded-lg p-1 text-fg-muted transition-colors hover:bg-surface-hover hover:text-fg"
+        >
           <X className="h-4 w-4" />
         </button>
       </div>
@@ -206,7 +261,13 @@ export function EmojiStickerGifPicker({
         </div>
         {canUpload && (
           <>
-            <input ref={fileInputRef} type="file" accept={uploadKind === "gif" ? "image/gif" : "image/png,image/webp,image/jpeg"} onChange={handleFileChange} className="hidden" />
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept={uploadKind === "gif" ? "image/gif" : "image/png,image/webp,image/jpeg"}
+              onChange={handleFileChange}
+              className="hidden"
+            />
             <button
               type="button"
               disabled={uploading}
@@ -214,7 +275,11 @@ export function EmojiStickerGifPicker({
               title={uploadKind === "gif" ? "Загрузить свой GIF" : "Загрузить свой стикер"}
               className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface-elevated px-2.5 py-1.5 text-xs font-medium text-fg-secondary transition-colors hover:bg-surface-hover disabled:opacity-50"
             >
-              {uploading ? <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" /> : <Upload className="h-3.5 w-3.5 text-accent" />}
+              {uploading ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
+              ) : (
+                <Upload className="h-3.5 w-3.5 text-accent" />
+              )}
               <span>Загрузить</span>
             </button>
           </>
@@ -227,11 +292,20 @@ export function EmojiStickerGifPicker({
         </div>
       )}
 
-      {activeTab === "emoji"
-        ? <EmojiCatalogBody query={search} activeTab={activeEmojiCat} onTabChange={setActiveEmojiCat} onSelect={onSelectEmoji} showRecent={false} heightClass="h-72" />
-        : activeTab === "stickers"
-          ? renderMediaTab(filteredStickers, "sticker", "Стикеры не найдены", "Загрузка стикеров...")
-          : renderMediaTab(filteredGifs, "gif", "GIF не найдены", "Загрузка GIF...")}
+      {activeTab === "emoji" ? (
+        <EmojiCatalogBody
+          query={search}
+          activeTab={activeEmojiCat}
+          onTabChange={setActiveEmojiCat}
+          onSelect={onSelectEmoji}
+          showRecent={false}
+          heightClass="h-72"
+        />
+      ) : activeTab === "stickers" ? (
+        renderMediaTab(filteredStickers, "sticker", "Стикеры не найдены", "Загрузка стикеров...")
+      ) : (
+        renderMediaTab(filteredGifs, "gif", "GIF не найдены", "Загрузка GIF...")
+      )}
     </div>
   );
 }

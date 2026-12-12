@@ -4,17 +4,12 @@ export const api = createLsmApi(() => "");
 
 export {
   ApiError,
-  UploadAbortedError,
-  buildAuthAssetUrl,
-  isLobbyWaitingResponse,
-  type AiClientSettingsDTO,
   type ConversationAttachmentItemDTO,
-  type ConversationAttachmentsResponseDTO,
   type ConversationLinkItemDTO,
   type GlobalSearchMessageDTO,
-  type MessagesAroundResponseDTO,
+  isLobbyWaitingResponse,
   type OAuthPresetDTO,
   type RegisteredAgentDTO,
   type StagedAttachmentDTO,
-  type UploadMessageAttachmentsOptions,
+  UploadAbortedError,
 } from "@lsm/shared/client";

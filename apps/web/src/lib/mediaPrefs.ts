@@ -2,16 +2,16 @@ import {
   AUDIO_VOLUME_DEFAULT_PERCENT,
   AUDIO_VOLUME_MAX_PERCENT,
   AUDIO_VOLUME_MIN_PERCENT,
+  clampAudioVolumePercent,
   DEFAULT_CAMERA_STREAM_CONFIG,
   DEFAULT_SCREEN_STREAM_CONFIG,
-  VIRTUAL_BACKGROUND_PACK_META,
-  VIRTUAL_BACKGROUNDS,
-  clampAudioVolumePercent,
   findVirtualBackgroundPreset,
   getVirtualBackgroundsByPack,
   getVirtualBackgroundsForAudience,
   isMemeVirtualBackground,
   sanitizeVideoStreamConfig,
+  VIRTUAL_BACKGROUND_PACK_META,
+  VIRTUAL_BACKGROUNDS,
   type VideoStreamConfig,
   type VirtualBackgroundAudience,
   type VirtualBackgroundPack,
@@ -150,10 +150,18 @@ function sanitizeBackgroundEffect(
   const presetId = typeof raw?.presetId === "string" && raw.presetId.trim() ? raw.presetId : null;
   if (mode === "image") {
     if (!imageUrl) return { mode: "none", blurRadius, imageUrl: null, presetId: null };
-    const migratedId = (presetId && LEGACY_PRESET_MIGRATION[presetId]) || LEGACY_PRESET_MIGRATION[imageUrl] || null;
-    const preset = findVirtualBackgroundPreset(migratedId ?? presetId ?? imageUrl) ?? findVirtualBackgroundPreset(imageUrl);
+    const migratedId =
+      (presetId && LEGACY_PRESET_MIGRATION[presetId]) || LEGACY_PRESET_MIGRATION[imageUrl] || null;
+    const preset =
+      findVirtualBackgroundPreset(migratedId ?? presetId ?? imageUrl) ??
+      findVirtualBackgroundPreset(imageUrl);
     if (preset) return { mode: "image", blurRadius, imageUrl: preset.url, presetId: preset.id };
-    if (imageUrl.startsWith("blob:") || (forPersistence && imageUrl.startsWith("data:") && imageUrl.length > MAX_PERSISTED_DATA_URL_LENGTH)) {
+    if (
+      imageUrl.startsWith("blob:") ||
+      (forPersistence &&
+        imageUrl.startsWith("data:") &&
+        imageUrl.length > MAX_PERSISTED_DATA_URL_LENGTH)
+    ) {
       return { mode: "none", blurRadius, imageUrl: null, presetId: null };
     }
     return { mode: "image", blurRadius, imageUrl, presetId };
@@ -173,8 +181,10 @@ function defaultMediaSnapshot(): PreJoinMediaConfig {
 
 function normalizeMediaConfig(raw: Partial<PreJoinMediaConfig>): PreJoinMediaConfig {
   return {
-    audioEnabled: typeof raw.audioEnabled === "boolean" ? raw.audioEnabled : DEFAULT_MEDIA_CONFIG.audioEnabled,
-    videoEnabled: typeof raw.videoEnabled === "boolean" ? raw.videoEnabled : DEFAULT_MEDIA_CONFIG.videoEnabled,
+    audioEnabled:
+      typeof raw.audioEnabled === "boolean" ? raw.audioEnabled : DEFAULT_MEDIA_CONFIG.audioEnabled,
+    videoEnabled:
+      typeof raw.videoEnabled === "boolean" ? raw.videoEnabled : DEFAULT_MEDIA_CONFIG.videoEnabled,
     audioInputDeviceId: typeof raw.audioInputDeviceId === "string" ? raw.audioInputDeviceId : "",
     videoInputDeviceId: typeof raw.videoInputDeviceId === "string" ? raw.videoInputDeviceId : "",
     audioOutputDeviceId: typeof raw.audioOutputDeviceId === "string" ? raw.audioOutputDeviceId : "",
@@ -182,11 +192,15 @@ function normalizeMediaConfig(raw: Partial<PreJoinMediaConfig>): PreJoinMediaCon
     noiseSuppression: sanitizeNoiseSuppressionConfig(raw.noiseSuppression),
     micVolumePercent: clampAudioVolumePercent(raw.micVolumePercent, AUDIO_VOLUME_DEFAULT_PERCENT),
     screenShareAudioVolumePercent:
-      typeof raw.screenShareAudioVolumePercent === "number" && Number.isFinite(raw.screenShareAudioVolumePercent)
+      typeof raw.screenShareAudioVolumePercent === "number" &&
+      Number.isFinite(raw.screenShareAudioVolumePercent)
         ? Math.min(150, Math.max(0, Math.round(raw.screenShareAudioVolumePercent)))
         : 100,
     cameraStream: sanitizeVideoStreamConfig(raw.cameraStream, DEFAULT_CAMERA_STREAM_CONFIG),
-    screenShareStream: sanitizeVideoStreamConfig(raw.screenShareStream, DEFAULT_SCREEN_STREAM_CONFIG),
+    screenShareStream: sanitizeVideoStreamConfig(
+      raw.screenShareStream,
+      DEFAULT_SCREEN_STREAM_CONFIG,
+    ),
   };
 }
 
@@ -213,7 +227,12 @@ export function flushMediaConfig(): void {
 }
 
 function ensureFlushListeners(): void {
-  if (flushListenersAttached || typeof window === "undefined" || typeof window.addEventListener !== "function") return;
+  if (
+    flushListenersAttached ||
+    typeof window === "undefined" ||
+    typeof window.addEventListener !== "function"
+  )
+    return;
   flushListenersAttached = true;
   window.addEventListener("pagehide", flushMediaConfig);
   window.addEventListener("beforeunload", flushMediaConfig);
@@ -223,7 +242,9 @@ export function loadSavedMediaConfig(): PreJoinMediaConfig {
   if (typeof window === "undefined") return defaultMediaSnapshot();
   try {
     const raw = pendingMediaConfigJson ?? window.localStorage.getItem(STORAGE_KEY);
-    return raw ? normalizeMediaConfig(JSON.parse(raw) as Partial<PreJoinMediaConfig>) : defaultMediaSnapshot();
+    return raw
+      ? normalizeMediaConfig(JSON.parse(raw) as Partial<PreJoinMediaConfig>)
+      : defaultMediaSnapshot();
   } catch {
     return defaultMediaSnapshot();
   }
@@ -274,8 +295,17 @@ export function loadActiveCallRecovery(): ActiveCallRecoveryRecord | null {
     const raw = window.sessionStorage.getItem(ACTIVE_CALL_RECOVERY_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<ActiveCallRecoveryRecord>;
-    const validKind = parsed?.kind === "direct_call" || parsed?.kind === "meeting" || parsed?.kind === "guest_meeting";
-    if (!validKind || typeof parsed.meetingId !== "string" || !parsed.meetingId || typeof parsed.savedAt !== "number" || Date.now() - parsed.savedAt > ACTIVE_CALL_RECOVERY_TTL_MS) {
+    const validKind =
+      parsed?.kind === "direct_call" ||
+      parsed?.kind === "meeting" ||
+      parsed?.kind === "guest_meeting";
+    if (
+      !validKind ||
+      typeof parsed.meetingId !== "string" ||
+      !parsed.meetingId ||
+      typeof parsed.savedAt !== "number" ||
+      Date.now() - parsed.savedAt > ACTIVE_CALL_RECOVERY_TTL_MS
+    ) {
       window.sessionStorage.removeItem(ACTIVE_CALL_RECOVERY_KEY);
       return null;
     }

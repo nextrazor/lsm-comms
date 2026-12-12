@@ -1,5 +1,5 @@
-import { useSyncExternalStore } from "react";
 import type { UserPresenceDTO } from "@lsm/shared/client";
+import { useSyncExternalStore } from "react";
 
 export interface TypingUserEntry {
   userId: string;
@@ -19,7 +19,11 @@ const allPresenceListeners = new Set<() => void>();
 const userPresenceListeners = new Map<string, Set<() => void>>();
 const typingListeners = new Map<string, Set<() => void>>();
 
-function subscribeKeyed(map: Map<string, Set<() => void>>, key: string, cb: () => void): () => void {
+function subscribeKeyed(
+  map: Map<string, Set<() => void>>,
+  key: string,
+  cb: () => void,
+): () => void {
   let set = map.get(key);
   if (!set) {
     set = new Set();
@@ -72,7 +76,12 @@ function pruneExpiredTypers(): void {
 }
 
 function ensureVisibilityHook(): void {
-  if (visibilityHooked || typeof document === "undefined" || typeof document.addEventListener !== "function") return;
+  if (
+    visibilityHooked ||
+    typeof document === "undefined" ||
+    typeof document.addEventListener !== "function"
+  )
+    return;
   visibilityHooked = true;
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") {
@@ -134,7 +143,9 @@ export function upsertConversationTyping(
   ttlMs = 4500,
 ): void {
   const now = Date.now();
-  const current = (typingByConv[conversationId] ?? EMPTY_TYPING).filter((t) => t.expiresAt > now && t.userId !== userId);
+  const current = (typingByConv[conversationId] ?? EMPTY_TYPING).filter(
+    (t) => t.expiresAt > now && t.userId !== userId,
+  );
   const nextList = isTyping ? [...current, { userId, userName, expiresAt: now + ttlMs }] : current;
   const prevLen = (typingByConv[conversationId] ?? EMPTY_TYPING).length;
   if (nextList.length === 0 && prevLen === 0) return;
@@ -151,7 +162,7 @@ export function upsertConversationTyping(
 
 export function removeConversationTypingUser(conversationId: string, userId: string): void {
   const current = typingByConv[conversationId];
-  if (!current || !current.some((t) => t.userId === userId)) return;
+  if (!current?.some((t) => t.userId === userId)) return;
   const filtered = current.filter((t) => t.userId !== userId);
   if (filtered.length > 0) {
     typingByConv = { ...typingByConv, [conversationId]: filtered };
@@ -178,7 +189,9 @@ export function clearWorkspaceLiveStore(): void {
   for (const convId of oldConvIds) notifyKeyed(typingListeners, convId);
 }
 
-export function getPresenceSnapshot(userId: string | null | undefined): UserPresenceDTO | undefined {
+export function getPresenceSnapshot(
+  userId: string | null | undefined,
+): UserPresenceDTO | undefined {
   return userId ? presenceMap[userId] : undefined;
 }
 
@@ -193,15 +206,19 @@ export function useAllPresences(): Record<string, UserPresenceDTO> {
   return useSyncExternalStore(
     (cb) => {
       allPresenceListeners.add(cb);
-      return () => { allPresenceListeners.delete(cb); };
+      return () => {
+        allPresenceListeners.delete(cb);
+      };
     },
     () => presenceMap,
   );
 }
 
-export function useConversationTyping(conversationId: string | null | undefined): TypingUserEntry[] {
+export function useConversationTyping(
+  conversationId: string | null | undefined,
+): TypingUserEntry[] {
   return useSyncExternalStore(
     (cb) => (conversationId ? subscribeKeyed(typingListeners, conversationId, cb) : () => {}),
-    () => (conversationId ? typingByConv[conversationId] ?? EMPTY_TYPING : EMPTY_TYPING),
+    () => (conversationId ? (typingByConv[conversationId] ?? EMPTY_TYPING) : EMPTY_TYPING),
   );
 }

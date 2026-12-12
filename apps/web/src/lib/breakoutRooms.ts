@@ -5,7 +5,6 @@ export {
   formatBreakoutCountdown,
   getBreakoutDisplayTitle,
   resolveBreakoutMoveAction,
-  type BreakoutMoveResolution,
 } from "@lsm/shared/client";
 
 export function computeEstimatedPerRoom(participantCount: number, roomCount: number): string {

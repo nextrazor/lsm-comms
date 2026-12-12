@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /**
- * Runs TypeScript unit tests via `tsx --test` and Python worker tests via `unittest`.
+ * Runs TypeScript unit tests via `tsx --test`, script harness tests via `node --test`,
+ * and Python worker tests via `unittest`.
  * Optional CLI filter argument matches substrings of discovered test paths.
  */
 import { spawnSync } from "node:child_process";
@@ -26,7 +27,25 @@ function discoverTsTestFiles() {
       }
     }
   }
+  const scriptsTestsDir = path.join(repoRoot, "scripts/tests");
+  if (fs.existsSync(scriptsTestsDir)) {
+    for (const file of fs.readdirSync(scriptsTestsDir, { withFileTypes: true })) {
+      if (file.isFile() && file.name.endsWith(".test.ts")) {
+        found.push(path.join("scripts/tests", file.name));
+      }
+    }
+  }
   return found.sort();
+}
+
+function discoverScriptMjsTestFiles() {
+  const scriptsTestsDir = path.join(repoRoot, "scripts/tests");
+  if (!fs.existsSync(scriptsTestsDir)) return [];
+  return fs
+    .readdirSync(scriptsTestsDir, { withFileTypes: true })
+    .filter((f) => f.isFile() && f.name.endsWith(".test.mjs"))
+    .map((f) => path.join("scripts/tests", f.name))
+    .sort();
 }
 
 function discoverPyTestFiles() {
@@ -65,15 +84,16 @@ function runStep(label, command, args) {
   }
 }
 
-const matchesFilter = (file) => !filter || file.toLowerCase().includes(filter);
+const matchesFilter = (file) => !filter || file.replace(/\\/g, "/").toLowerCase().includes(filter);
 const tsTestFiles = discoverTsTestFiles().filter(matchesFilter);
+const scriptMjsTestFiles = discoverScriptMjsTestFiles().filter(matchesFilter);
 const pyTestFiles = discoverPyTestFiles().filter(matchesFilter);
 
-if (tsTestFiles.length === 0 && pyTestFiles.length === 0) {
+if (tsTestFiles.length === 0 && scriptMjsTestFiles.length === 0 && pyTestFiles.length === 0) {
   console.error(
     filter
       ? `[unit-tests] No unit test files matched filter "${filter}"`
-      : "[unit-tests] No TypeScript or Python unit test files discovered",
+      : "[unit-tests] No TypeScript, Script, or Python unit test files discovered",
   );
   process.exit(1);
 }
@@ -85,11 +105,25 @@ if (tsTestFiles.length > 0) {
   runStep("TypeScript Unit Tests (tsx --test)", cmd, [...prefixArgs, "--test", ...tsTestFiles]);
 }
 
+if (scriptMjsTestFiles.length > 0) {
+  console.log(`\n[unit-tests] Discovered ${scriptMjsTestFiles.length} Script harness test files:`);
+  for (const file of scriptMjsTestFiles) console.log(`  - ${file}`);
+  runStep("Script Harness Unit Tests (node --test)", process.execPath, [
+    "--test",
+    ...scriptMjsTestFiles,
+  ]);
+}
+
 if (pyTestFiles.length > 0) {
   console.log(`\n[unit-tests] Discovered ${pyTestFiles.length} Python worker test files:`);
   for (const file of pyTestFiles) console.log(`  - ${file}`);
   const pythonBin = process.env.PYTHON_BIN || "python3";
-  runStep("Python AI Worker Unit Tests (unittest)", pythonBin, ["-m", "unittest", "-v", ...pyTestFiles]);
+  runStep("Python AI Worker Unit Tests (unittest)", pythonBin, [
+    "-m",
+    "unittest",
+    "-v",
+    ...pyTestFiles,
+  ]);
 }
 
 console.log("\n[unit-tests] All unit test suites passed.");

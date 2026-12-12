@@ -1,10 +1,23 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
-import type { AttachmentDTO, ChatMessageDTO, ConversationType, PublicUser } from "@lsm/shared/client";
+import type {
+  AttachmentDTO,
+  ChatMessageDTO,
+  ConversationType,
+  PublicUser,
+} from "@lsm/shared/client";
 import { Loader2, X } from "lucide-react";
+import {
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { isSameCalendarDay } from "../../lib/uiHelpers";
+import { isSameMessageGroup } from "./chatUtils";
 import { MessageRow } from "./MessageRow";
 import { ConversationUploadRows } from "./UploadingMessageRow";
-import { isSameMessageGroup } from "./chatUtils";
 
 const WINDOW_THRESHOLD = 120;
 const WINDOW_INITIAL = 120;
@@ -104,11 +117,13 @@ export function MessageFeedList({
   emptyOrLoading,
 }: MessageFeedListProps) {
   const scopeKey = `${conversationId}:${threadRootId ?? ""}`;
-  const [windowState, setWindowState] = useState<{ scopeKey: string; start: number; end: number }>(() => ({
-    scopeKey,
-    start: Math.max(0, messages.length - WINDOW_INITIAL),
-    end: messages.length,
-  }));
+  const [windowState, setWindowState] = useState<{ scopeKey: string; start: number; end: number }>(
+    () => ({
+      scopeKey,
+      start: Math.max(0, messages.length - WINDOW_INITIAL),
+      end: messages.length,
+    }),
+  );
 
   const prevMetaRef = useRef<{ scopeKey: string; len: number; firstId: string | null }>({
     scopeKey,
@@ -117,14 +132,25 @@ export function MessageFeedList({
   });
   const topSentinelRef = useRef<HTMLDivElement>(null);
   const bottomSentinelRef = useRef<HTMLDivElement>(null);
-  const scrollAnchorRef = useRef<{ prevScrollHeight: number; prevScrollTop: number } | null>(null);
+  const scrollAnchorRef = useRef<{
+    prevScrollHeight: number;
+    prevScrollTop: number;
+    fromStart: number;
+    fromEnd: number;
+  } | null>(null);
 
   const isWindowed = messages.length > WINDOW_THRESHOLD;
   const { effStart, effEnd } = useMemo(() => {
     if (!isWindowed) return { effStart: 0, effEnd: messages.length };
-    let start = windowState.scopeKey === scopeKey ? windowState.start : Math.max(0, messages.length - WINDOW_INITIAL);
+    let start =
+      windowState.scopeKey === scopeKey
+        ? windowState.start
+        : Math.max(0, messages.length - WINDOW_INITIAL);
     let end = windowState.scopeKey === scopeKey ? windowState.end : messages.length;
-    end = Math.min(messages.length, Math.max(end, Math.min(messages.length, start + WINDOW_INITIAL)));
+    end = Math.min(
+      messages.length,
+      Math.max(end, Math.min(messages.length, start + WINDOW_INITIAL)),
+    );
     start = Math.max(0, Math.min(start, end - Math.min(messages.length, WINDOW_INITIAL)));
 
     if (highlightedId) {
@@ -142,7 +168,11 @@ export function MessageFeedList({
     const firstId = messages[0]?.id ?? null;
     if (prev.scopeKey !== scopeKey) {
       prevMetaRef.current = { scopeKey, len: messages.length, firstId };
-      setWindowState({ scopeKey, start: Math.max(0, messages.length - WINDOW_INITIAL), end: messages.length });
+      setWindowState({
+        scopeKey,
+        start: Math.max(0, messages.length - WINDOW_INITIAL),
+        end: messages.length,
+      });
       return;
     }
     const delta = messages.length - prev.len;
@@ -150,14 +180,24 @@ export function MessageFeedList({
     prevMetaRef.current = { scopeKey, len: messages.length, firstId };
 
     if (messages.length <= WINDOW_THRESHOLD) {
-      setWindowState((cur) => (cur.scopeKey === scopeKey && cur.start === 0 && cur.end === messages.length ? cur : { scopeKey, start: 0, end: messages.length }));
+      setWindowState((cur) =>
+        cur.scopeKey === scopeKey && cur.start === 0 && cur.end === messages.length
+          ? cur
+          : { scopeKey, start: 0, end: messages.length },
+      );
       return;
     }
 
     setWindowState((cur) => {
-      if (cur.scopeKey !== scopeKey) return { scopeKey, start: Math.max(0, messages.length - WINDOW_INITIAL), end: messages.length };
+      if (cur.scopeKey !== scopeKey)
+        return {
+          scopeKey,
+          start: Math.max(0, messages.length - WINDOW_INITIAL),
+          end: messages.length,
+        };
       if (prepended) {
-        if (cur.start === 0) return { scopeKey, start: 0, end: Math.min(messages.length, WINDOW_MAX) };
+        if (cur.start === 0)
+          return { scopeKey, start: 0, end: Math.min(messages.length, WINDOW_MAX) };
         const shiftedStart = Math.min(messages.length, cur.start + delta);
         const shiftedEnd = Math.min(messages.length, cur.end + delta);
         return { scopeKey, start: shiftedStart, end: shiftedEnd };
@@ -178,6 +218,7 @@ export function MessageFeedList({
     const anchor = scrollAnchorRef.current;
     const container = scrollContainerRef?.current;
     if (!anchor || !container) return;
+    if (anchor.fromStart === effStart && anchor.fromEnd === effEnd) return;
     scrollAnchorRef.current = null;
     container.scrollTop = anchor.prevScrollTop + (container.scrollHeight - anchor.prevScrollHeight);
   }, [effStart, effEnd, scrollContainerRef]);
@@ -192,18 +233,32 @@ export function MessageFeedList({
         for (const entry of entries) {
           if (!entry.isIntersecting) continue;
           if (entry.target === topEl && effStart > 0) {
-            scrollAnchorRef.current = { prevScrollHeight: root.scrollHeight, prevScrollTop: root.scrollTop };
+            scrollAnchorRef.current = {
+              prevScrollHeight: root.scrollHeight,
+              prevScrollTop: root.scrollTop,
+              fromStart: effStart,
+              fromEnd: effEnd,
+            };
             setWindowState((cur) => {
               const nextStart = Math.max(0, effStart - WINDOW_STEP);
               const nextEnd = Math.min(messages.length, nextStart + WINDOW_MAX);
-              return cur.start === nextStart && cur.end === nextEnd ? cur : { scopeKey, start: nextStart, end: nextEnd };
+              return cur.start === nextStart && cur.end === nextEnd
+                ? cur
+                : { scopeKey, start: nextStart, end: nextEnd };
             });
           } else if (entry.target === bottomEl && effEnd < messages.length) {
-            scrollAnchorRef.current = { prevScrollHeight: root.scrollHeight, prevScrollTop: root.scrollTop };
+            scrollAnchorRef.current = {
+              prevScrollHeight: root.scrollHeight,
+              prevScrollTop: root.scrollTop,
+              fromStart: effStart,
+              fromEnd: effEnd,
+            };
             setWindowState((cur) => {
               const nextEnd = Math.min(messages.length, effEnd + WINDOW_STEP);
               const nextStart = Math.max(0, nextEnd - WINDOW_MAX);
-              return cur.start === nextStart && cur.end === nextEnd ? cur : { scopeKey, start: nextStart, end: nextEnd };
+              return cur.start === nextStart && cur.end === nextEnd
+                ? cur
+                : { scopeKey, start: nextStart, end: nextEnd };
             });
           }
         }
@@ -216,7 +271,8 @@ export function MessageFeedList({
   }, [isWindowed, scrollContainerRef, effStart, effEnd, messages.length, scopeKey]);
 
   const visibleMessages = useMemo(
-    () => (effStart === 0 && effEnd === messages.length ? messages : messages.slice(effStart, effEnd)),
+    () =>
+      effStart === 0 && effEnd === messages.length ? messages : messages.slice(effStart, effEnd),
     [messages, effStart, effEnd],
   );
 
@@ -231,7 +287,14 @@ export function MessageFeedList({
             onClick={onLoadOlder}
             className="inline-flex items-center gap-1.5 rounded-full border border-line bg-surface/90 px-3.5 py-1 text-xs font-medium text-sky-300 shadow-sm transition-colors hover:bg-surface-elevated disabled:opacity-50"
           >
-            {loadingOlder ? <><Loader2 className="h-3.5 w-3.5 animate-spin" /><span>Загрузка...</span></> : <span>{loadOlderLabel}</span>}
+            {loadingOlder ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                <span>Загрузка...</span>
+              </>
+            ) : (
+              <span>{loadOlderLabel}</span>
+            )}
           </button>
         </div>
       )}
@@ -239,7 +302,12 @@ export function MessageFeedList({
       {error && (
         <div className="mb-3 flex items-center justify-between gap-2 rounded-xl border border-red-500/30 bg-red-950/75 px-3 py-2 text-xs text-red-200 shadow-sm">
           <span>{error}</span>
-          <button type="button" onClick={onClearError} className="shrink-0 text-red-300 hover:text-red-100" aria-label="Скрыть ошибку">
+          <button
+            type="button"
+            onClick={onClearError}
+            className="shrink-0 text-red-300 hover:text-red-100"
+            aria-label="Скрыть ошибку"
+          >
             <X className="h-3.5 w-3.5" />
           </button>
         </div>
@@ -248,7 +316,11 @@ export function MessageFeedList({
       {emptyOrLoading}
 
       {isWindowed && effStart > 0 && (
-        <div ref={topSentinelRef} aria-hidden="true" style={{ height: effStart * ESTIMATED_ROW_HEIGHT }} />
+        <div
+          ref={topSentinelRef}
+          aria-hidden="true"
+          style={{ height: effStart * ESTIMATED_ROW_HEIGHT }}
+        />
       )}
 
       {visibleMessages.map((msg, localIdx) => {
@@ -299,7 +371,11 @@ export function MessageFeedList({
       })}
 
       {isWindowed && effEnd < messages.length && (
-        <div ref={bottomSentinelRef} aria-hidden="true" style={{ height: (messages.length - effEnd) * ESTIMATED_ROW_HEIGHT }} />
+        <div
+          ref={bottomSentinelRef}
+          aria-hidden="true"
+          style={{ height: (messages.length - effEnd) * ESTIMATED_ROW_HEIGHT }}
+        />
       )}
 
       {effEnd >= messages.length && (

@@ -1,11 +1,14 @@
-import { useEffect, useState } from "react";
-import { Bot } from "lucide-react";
 import type { PresenceStatus } from "@lsm/shared/client";
+import { Bot } from "lucide-react";
+import { useState } from "react";
 import { getAvatarGradient, getInitials } from "../lib/uiHelpers";
 
-export type UserAvatarSize = "xs" | "sm" | "md" | "lg" | "xl" | "2xl";
+type UserAvatarSize = "xs" | "sm" | "md" | "lg" | "xl" | "2xl";
 
-const SIZE_CLASSES: Record<UserAvatarSize, { box: string; text: string; dot: string; icon: string }> = {
+const SIZE_CLASSES: Record<
+  UserAvatarSize,
+  { box: string; text: string; dot: string; icon: string }
+> = {
   xs: { box: "h-6 w-6", text: "text-[10px]", dot: "h-2 w-2", icon: "h-3.5 w-3.5" },
   sm: { box: "h-7 w-7", text: "text-[11px]", dot: "h-2 w-2", icon: "h-3.5 w-3.5" },
   md: { box: "h-8 w-8", text: "text-[11px]", dot: "h-2.5 w-2.5", icon: "h-4 w-4" },
@@ -15,27 +18,82 @@ const SIZE_CLASSES: Record<UserAvatarSize, { box: string; text: string; dot: str
 };
 
 export interface UserAvatarProps {
-  displayName: string; avatarUrl?: string | null; size?: UserAvatarSize; isAi?: boolean;
-  presenceStatus?: PresenceStatus | null; ringClassName?: string; className?: string; testId?: string;
+  displayName: string;
+  avatarUrl?: string | null;
+  size?: UserAvatarSize;
+  isAi?: boolean;
+  presenceStatus?: PresenceStatus | null;
+  ringClassName?: string;
+  className?: string;
+  testId?: string;
 }
 
-export function UserAvatar({ displayName, avatarUrl, size = "md", isAi = false, presenceStatus = null, ringClassName = "ring-surface", className = "", testId }: UserAvatarProps) {
-  const [imgFailed, setImgFailed] = useState(false);
-  useEffect(() => { setImgFailed(false); }, [avatarUrl]);
+export function UserAvatar({
+  displayName,
+  avatarUrl,
+  size = "md",
+  isAi = false,
+  presenceStatus = null,
+  ringClassName = "ring-surface",
+  className = "",
+  testId,
+}: UserAvatarProps) {
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  if (failedUrl !== null && failedUrl !== (avatarUrl ?? null)) {
+    setFailedUrl(null);
+  }
+  const imgFailed = Boolean(avatarUrl && failedUrl === avatarUrl);
   const dims = SIZE_CLASSES[size];
 
   return (
-    <span data-testid={testId} className={`relative inline-flex shrink-0 items-center justify-center rounded-full ${dims.box} ${className}`}>
-      {avatarUrl && !imgFailed && !isAi
-        ? <img src={avatarUrl} alt={displayName} loading="lazy" decoding="async" onError={() => setImgFailed(true)} className="h-full w-full rounded-full object-cover ring-1 ring-white/10" />
-        : <span className={`flex h-full w-full items-center justify-center rounded-full bg-gradient-to-br font-semibold text-white select-none ${dims.text} ${isAi ? "from-[#334155] to-[#1e293b]" : getAvatarGradient(displayName)}`}>{isAi ? <Bot className={dims.icon} /> : getInitials(displayName)}</span>}
+    <span
+      data-testid={testId}
+      className={`relative inline-flex shrink-0 items-center justify-center rounded-full ${dims.box} ${className}`}
+    >
+      {avatarUrl && !imgFailed && !isAi ? (
+        <img
+          src={avatarUrl}
+          alt={displayName}
+          loading="lazy"
+          decoding="async"
+          onError={() => setFailedUrl(avatarUrl ?? null)}
+          className="h-full w-full rounded-full object-cover ring-1 ring-white/10"
+        />
+      ) : (
+        <span
+          className={`flex h-full w-full items-center justify-center rounded-full bg-gradient-to-br font-semibold text-white select-none ${dims.text} ${isAi ? "from-[#334155] to-[#1e293b]" : getAvatarGradient(displayName)}`}
+        >
+          {isAi ? <Bot className={dims.icon} /> : getInitials(displayName)}
+        </span>
+      )}
       {presenceStatus && presenceStatus !== "offline" && (
-        <span title={presenceStatus === "in_call" ? "В звонке" : "В сети"} className={`absolute -bottom-0.5 -right-0.5 rounded-full ring-2 ${dims.dot} ${ringClassName} ${presenceStatus === "in_call" ? "bg-amber-400" : "bg-emerald-500"}`} />
+        <span
+          title={presenceStatus === "in_call" ? "В звонке" : "В сети"}
+          className={`absolute -bottom-0.5 -right-0.5 rounded-full ring-2 ${dims.dot} ${ringClassName} ${presenceStatus === "in_call" ? "bg-amber-400" : "bg-emerald-500"}`}
+        />
       )}
     </span>
   );
 }
 
-export function StatusEmojiBadge({ emoji, statusText, className = "", testId = "user-status-emoji" }: { emoji?: string | null; statusText?: string | null; className?: string; testId?: string }) {
-  return emoji ? <span data-testid={testId} title={statusText ? `${emoji} ${statusText}` : emoji} className={`inline-flex shrink-0 items-center leading-none select-none ${className}`}>{emoji}</span> : null;
+export function StatusEmojiBadge({
+  emoji,
+  statusText,
+  className = "",
+  testId = "user-status-emoji",
+}: {
+  emoji?: string | null;
+  statusText?: string | null;
+  className?: string;
+  testId?: string;
+}) {
+  return emoji ? (
+    <span
+      data-testid={testId}
+      title={statusText ? `${emoji} ${statusText}` : emoji}
+      className={`inline-flex shrink-0 items-center leading-none select-none ${className}`}
+    >
+      {emoji}
+    </span>
+  ) : null;
 }

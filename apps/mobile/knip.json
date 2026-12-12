@@ -1,0 +1,7 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "entry": ["tests/**/*.test.ts"],
+  "project": ["src/**/*.{ts,tsx}", "plugins/**/*.js", "scripts/**/*.mjs", "tests/**/*.ts"],
+  "ignoreDependencies": ["@expo/cli", "@expo/config-plugins", "expo-system-ui", "expo-updates"],
+  "ignoreUnresolved": ["./gradlew"]
+}

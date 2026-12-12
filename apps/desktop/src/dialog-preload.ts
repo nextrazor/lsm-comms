@@ -16,32 +16,52 @@ export function onChannel<T = void>(
 }
 
 const BRIDGES: Record<string, [string, Record<string, unknown>]> = {
-  "/connect.html": ["lsmConnect", {
-    getState: () => ipcRenderer.invoke("desktop:get-connect-state"),
-    testServer: (url: string) => ipcRenderer.invoke("desktop:test-server-url", url),
-    saveAndConnect: (url: string) => ipcRenderer.invoke("desktop:set-server-url", url),
-    retryConnect: () => ipcRenderer.invoke("desktop:retry-connect"),
-    closeWindow: () => ipcRenderer.invoke("desktop:close-connect-window"),
-  }],
-  "/updater.html": ["lsmUpdater", {
-    getState: () => ipcRenderer.invoke("desktop:updater-get-state"),
-    checkNow: () => ipcRenderer.invoke("desktop:check-updates"),
-    download: () => ipcRenderer.invoke("desktop:updater-download"),
-    install: () => ipcRenderer.invoke("desktop:updater-install"),
-    close: () => ipcRenderer.invoke("desktop:updater-close"),
-    onState: (cb: (state: UpdaterState) => void) => onChannel("desktop:updater-state", cb),
-  }],
-  "/screen-picker.html": ["lsmScreenPicker", {
-    getSources: () => ipcRenderer.invoke("desktop:get-screen-sources"),
-    openSystemSettings: () => ipcRenderer.invoke("desktop:open-screen-privacy"),
-    selectSource: (sourceId: string, withSystemAudio: boolean, presetId?: string) =>
-      ipcRenderer.invoke("desktop:select-screen-source", { sourceId, withSystemAudio, presetId }),
-    cancel: () => ipcRenderer.invoke("desktop:cancel-screen-source"),
-  }],
+  "/connect.html": [
+    "lsmConnect",
+    {
+      getState: () => ipcRenderer.invoke("desktop:get-connect-state"),
+      testServer: (url: string) => ipcRenderer.invoke("desktop:test-server-url", url),
+      saveAndConnect: (url: string) => ipcRenderer.invoke("desktop:set-server-url", url),
+      retryConnect: () => ipcRenderer.invoke("desktop:retry-connect"),
+      closeWindow: () => ipcRenderer.invoke("desktop:close-connect-window"),
+    },
+  ],
+  "/updater.html": [
+    "lsmUpdater",
+    {
+      getState: () => ipcRenderer.invoke("desktop:updater-get-state"),
+      checkNow: () => ipcRenderer.invoke("desktop:check-updates"),
+      download: () => ipcRenderer.invoke("desktop:updater-download"),
+      install: () => ipcRenderer.invoke("desktop:updater-install"),
+      close: () => ipcRenderer.invoke("desktop:updater-close"),
+      onState: (cb: (state: UpdaterState) => void) => onChannel("desktop:updater-state", cb),
+    },
+  ],
+  "/screen-picker.html": [
+    "lsmScreenPicker",
+    {
+      getSources: () => ipcRenderer.invoke("desktop:get-screen-sources"),
+      openSystemSettings: () => ipcRenderer.invoke("desktop:open-screen-privacy"),
+      selectSource: (sourceId: string, withSystemAudio: boolean, presetId?: string) =>
+        ipcRenderer.invoke("desktop:select-screen-source", { sourceId, withSystemAudio, presetId }),
+      cancel: () => ipcRenderer.invoke("desktop:cancel-screen-source"),
+    },
+  ],
 };
 
-if (typeof location !== "undefined" && location.protocol === "file:") {
+let dialogBridgeRegistered = false;
+
+/** Expose the matching local dialog bridge (`lsmConnect`, `lsmUpdater`, or `lsmScreenPicker`) on `file:` dialog pages. */
+export function registerDialogBridges(): void {
+  if (dialogBridgeRegistered) return;
+  if (typeof location === "undefined" || location.protocol !== "file:") return;
   for (const [suffix, [key, api]] of Object.entries(BRIDGES)) {
-    if (location.pathname.endsWith(suffix)) { contextBridge.exposeInMainWorld(key, api); break; }
+    if (location.pathname.endsWith(suffix)) {
+      dialogBridgeRegistered = true;
+      contextBridge.exposeInMainWorld(key, api);
+      break;
+    }
   }
 }
+
+registerDialogBridges();

@@ -1,9 +1,21 @@
-import { useEffect, useRef, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
-import type { Socket } from "socket.io-client";
 import type {
-  CalendarEventDTO, ConversationMemberDTO, ConversationSummaryDTO, ExchangeMailFolder,
-  MeetingSummary, PublicUser, ServerToClientEvents, UserNotificationItem,
+  CalendarEventDTO,
+  ConversationMemberDTO,
+  ConversationSummaryDTO,
+  ExchangeMailFolder,
+  MeetingSummary,
+  PublicUser,
+  ServerToClientEvents,
+  UserNotificationItem,
 } from "@lsm/shared/client";
+import {
+  type Dispatch,
+  type MutableRefObject,
+  type SetStateAction,
+  useEffect,
+  useRef,
+} from "react";
+import type { Socket } from "socket.io-client";
 import { api } from "../api";
 import type { IncomingCallPayload } from "../components/IncomingCallModal";
 import type { WorkspaceToastItem } from "../components/WorkspaceToastStack";
@@ -15,28 +27,51 @@ import { acquireSharedSocket } from "../lib/sharedSocket";
 import { attachSocketLifecycleRecovery } from "../lib/socketResilience";
 import { playToneProfile } from "../lib/soundEffects";
 import { addBoundedSetEntry } from "../lib/uiHelpers";
-import { removeConversationTypingUser, upsertConversationTyping, upsertPresence } from "../lib/workspaceLiveStore";
+import {
+  removeConversationTypingUser,
+  upsertConversationTyping,
+  upsertPresence,
+} from "../lib/workspaceLiveStore";
 import type { ActiveCallState } from "./useMeetingsDomain";
 import { isConversationMuted, type MessageNotificationToast } from "./useMessengerDomain";
 
 export function useWorkspacePushLinks(opts: {
-  token: string | null; user: PublicUser | null;
+  token: string | null;
+  user: PublicUser | null;
   setActiveNav: (nav: "chats" | "contacts" | "meetings" | "calendar" | "mail" | "admin") => void;
-  setSelectedConversationId: (id: string | null) => void; setMobileDetailOpen: (v: boolean) => void;
+  setSelectedConversationId: (id: string | null) => void;
+  setMobileDetailOpen: (v: boolean) => void;
   setIncomingCall: Dispatch<SetStateAction<IncomingCallPayload | null>>;
-  setActiveCall: Dispatch<SetStateAction<ActiveCallState | null>>; setWorkspaceError: Dispatch<SetStateAction<string | null>>;
+  setActiveCall: Dispatch<SetStateAction<ActiveCallState | null>>;
+  setWorkspaceError: Dispatch<SetStateAction<string | null>>;
 }) {
-  const { token, user, setActiveNav, setSelectedConversationId, setMobileDetailOpen, setIncomingCall, setActiveCall, setWorkspaceError } = opts;
+  const {
+    token,
+    user,
+    setActiveNav,
+    setSelectedConversationId,
+    setMobileDetailOpen,
+    setIncomingCall,
+    setActiveCall,
+    setWorkspaceError,
+  } = opts;
 
   useEffect(() => {
     if (!token || !user) return;
     void syncExistingPushSubscription(token);
     const handleDeepLinkParams = async (params: URLSearchParams) => {
-      const openChat = params.get("openChat"), openSection = params.get("openSection");
-      const openCall = params.get("openCall"), callAction = params.get("callAction");
-      if (openChat) { setActiveNav("chats"); setSelectedConversationId(openChat); setMobileDetailOpen(true); }
-      else if (openSection === "mail" && user.role !== "guest") { setActiveNav("mail"); setMobileDetailOpen(false); }
-      else if (openCall) {
+      const openChat = params.get("openChat");
+      const openSection = params.get("openSection");
+      const openCall = params.get("openCall");
+      const callAction = params.get("callAction");
+      if (openChat) {
+        setActiveNav("chats");
+        setSelectedConversationId(openChat);
+        setMobileDetailOpen(true);
+      } else if (openSection === "mail" && user.role !== "guest") {
+        setActiveNav("mail");
+        setMobileDetailOpen(false);
+      } else if (openCall) {
         if (callAction === "decline") {
           await api.declineCall(token, openCall).catch(() => {});
           setIncomingCall((prev) => (prev?.callId === openCall ? null : prev));
@@ -44,61 +79,155 @@ export function useWorkspacePushLinks(opts: {
           try {
             const res = await api.acceptCall(token, openCall);
             setIncomingCall(null);
-            setActiveCall({ session: res.session, mediaConfig: { ...loadSavedMediaConfig() }, directCallId: res.callKind !== "meeting" ? openCall : undefined, directCallRinging: false });
-          } catch (err) { setWorkspaceError(err instanceof Error ? err.message : "Звонок уже завершён или недоступен"); }
+            setActiveCall({
+              session: res.session,
+              mediaConfig: { ...loadSavedMediaConfig() },
+              directCallId: res.callKind !== "meeting" ? openCall : undefined,
+              directCallRinging: false,
+            });
+          } catch (err) {
+            setWorkspaceError(
+              err instanceof Error ? err.message : "Звонок уже завершён или недоступен",
+            );
+          }
         } else {
           const activeRes = await api.listActiveCalls(token).catch(() => null);
           const matched = activeRes?.incomingCalls.find((c) => c.callId === openCall);
           if (matched) setIncomingCall({ ...matched, inviteId: matched.inviteId ?? null });
-          else { const convId = params.get("conv"); if (convId) { setActiveNav("chats"); setSelectedConversationId(convId); setMobileDetailOpen(true); } }
+          else {
+            const convId = params.get("conv");
+            if (convId) {
+              setActiveNav("chats");
+              setSelectedConversationId(convId);
+              setMobileDetailOpen(true);
+            }
+          }
         }
       }
     };
     const initial = new URLSearchParams(window.location.search);
     if (initial.has("openChat") || initial.has("openCall") || initial.has("openSection")) {
-      void handleDeepLinkParams(initial).finally(() => window.history.replaceState({}, "", `${window.location.pathname}${window.location.hash}`));
+      void handleDeepLinkParams(initial).finally(() =>
+        window.history.replaceState({}, "", `${window.location.pathname}${window.location.hash}`),
+      );
     }
     const onSwMessage = (event: MessageEvent) => {
-      if (event.data?.type === "LSM_PUSH_NOTIFICATION_CLICK" && typeof event.data.url === "string") {
-        try { void handleDeepLinkParams(new URL(event.data.url, window.location.origin).searchParams); } catch { /* ignore */ }
+      if (
+        event.data?.type === "LSM_PUSH_NOTIFICATION_CLICK" &&
+        typeof event.data.url === "string"
+      ) {
+        try {
+          void handleDeepLinkParams(new URL(event.data.url, window.location.origin).searchParams);
+        } catch {
+          /* ignore */
+        }
       }
     };
     navigator.serviceWorker?.addEventListener("message", onSwMessage);
     return () => navigator.serviceWorker?.removeEventListener("message", onSwMessage);
-  }, [token, user, setActiveNav, setSelectedConversationId, setMobileDetailOpen, setIncomingCall, setActiveCall, setWorkspaceError]);
+  }, [
+    token,
+    user,
+    setActiveNav,
+    setSelectedConversationId,
+    setMobileDetailOpen,
+    setIncomingCall,
+    setActiveCall,
+    setWorkspaceError,
+  ]);
 }
 
 export function useWorkspaceSocket(opts: {
-  token: string | null; userId: string | null; userRole: string | null;
-  effectiveNavRef: MutableRefObject<string>; soundEnabledRef: MutableRefObject<boolean>; mobileDetailOpenRef: MutableRefObject<boolean>;
-  activeCallRef: MutableRefObject<ActiveCallState | null>; incomingCallRef: MutableRefObject<IncomingCallPayload | null>; isCallMinimizedRef: MutableRefObject<boolean>;
-  selectedConversationIdRef: MutableRefObject<string | null>; conversationsRef: MutableRefObject<ConversationSummaryDTO[]>;
-  meetingsRef: MutableRefObject<MeetingSummary[]>; notificationsRef: MutableRefObject<UserNotificationItem[]>;
+  token: string | null;
+  userId: string | null;
+  userRole: string | null;
+  effectiveNavRef: MutableRefObject<string>;
+  soundEnabledRef: MutableRefObject<boolean>;
+  mobileDetailOpenRef: MutableRefObject<boolean>;
+  activeCallRef: MutableRefObject<ActiveCallState | null>;
+  incomingCallRef: MutableRefObject<IncomingCallPayload | null>;
+  isCallMinimizedRef: MutableRefObject<boolean>;
+  selectedConversationIdRef: MutableRefObject<string | null>;
+  conversationsRef: MutableRefObject<ConversationSummaryDTO[]>;
+  meetingsRef: MutableRefObject<MeetingSummary[]>;
+  notificationsRef: MutableRefObject<UserNotificationItem[]>;
   countedNotifyMsgIdsRef: MutableRefObject<Set<string>>;
-  pendingNotifyByConvRef: MutableRefObject<Map<string, { messageId: string; senderName: string; content: string; createdAt: string; expiresAt: number }>>;
-  calendarRefreshArgsRef: MutableRefObject<{ anchorDate: Date; viewMode: CalendarViewMode; scope: CalendarScope; includeInstant: boolean }>;
+  pendingNotifyByConvRef: MutableRefObject<
+    Map<
+      string,
+      {
+        messageId: string;
+        senderName: string;
+        content: string;
+        createdAt: string;
+        expiresAt: number;
+      }
+    >
+  >;
+  calendarRefreshArgsRef: MutableRefObject<{
+    anchorDate: Date;
+    viewMode: CalendarViewMode;
+    scope: CalendarScope;
+    includeInstant: boolean;
+  }>;
   mailRefreshArgsRef: MutableRefObject<{ folder: ExchangeMailFolder; search: string }>;
-  setSocketConnected: Dispatch<SetStateAction<boolean>>; setUser: Dispatch<SetStateAction<PublicUser | null>>;
-  setDirectoryUsers: Dispatch<SetStateAction<PublicUser[]>>; setConversations: Dispatch<SetStateAction<ConversationSummaryDTO[]>>;
-  setSelectedMembers: Dispatch<SetStateAction<ConversationMemberDTO[]>>; setViewingProfileUser: Dispatch<SetStateAction<PublicUser | null>>;
-  setIncomingCall: Dispatch<SetStateAction<IncomingCallPayload | null>>; setActiveCall: Dispatch<SetStateAction<ActiveCallState | null>>;
-  setSelectedCalendarEvent: Dispatch<SetStateAction<CalendarEventDTO | null>>; setNotifications: Dispatch<SetStateAction<UserNotificationItem[]>>;
-  setUnreadNotificationsCount: Dispatch<SetStateAction<number>>; setUnreadInboxCount: Dispatch<SetStateAction<number>>;
+  setSocketConnected: Dispatch<SetStateAction<boolean>>;
+  setUser: Dispatch<SetStateAction<PublicUser | null>>;
+  setDirectoryUsers: Dispatch<SetStateAction<PublicUser[]>>;
+  setConversations: Dispatch<SetStateAction<ConversationSummaryDTO[]>>;
+  setSelectedMembers: Dispatch<SetStateAction<ConversationMemberDTO[]>>;
+  setViewingProfileUser: Dispatch<SetStateAction<PublicUser | null>>;
+  setIncomingCall: Dispatch<SetStateAction<IncomingCallPayload | null>>;
+  setActiveCall: Dispatch<SetStateAction<ActiveCallState | null>>;
+  setSelectedCalendarEvent: Dispatch<SetStateAction<CalendarEventDTO | null>>;
+  setNotifications: Dispatch<SetStateAction<UserNotificationItem[]>>;
+  setUnreadNotificationsCount: Dispatch<SetStateAction<number>>;
+  setUnreadInboxCount: Dispatch<SetStateAction<number>>;
   setMessageToasts: Dispatch<SetStateAction<MessageNotificationToast[]>>;
   setActiveNav: (nav: "chats" | "contacts" | "meetings" | "calendar" | "mail" | "admin") => void;
-  setActiveFolderId: (id: string) => void; setSelectedConversationId: (id: string | null) => void; setMobileDetailOpen: (v: boolean) => void;
-  pushToast: (t: Omit<WorkspaceToastItem, "id"> & { id?: string }) => string | void;
-  refreshConversations: (t: string) => Promise<void>; refreshChatFolders: (t: string) => Promise<void>;
-  refreshPresences: (t: string) => Promise<void>; refreshNotifications: (t: string) => Promise<void>;
-  refreshMembers: (t: string, id: string) => Promise<void>; refreshMeetings: (t: string) => Promise<void>;
-  refreshCalendar: (t: string, anchor: Date, view: CalendarViewMode, scope: CalendarScope, includeInstant?: boolean) => Promise<void>;
-  refreshExchangeAccount: (t: string) => Promise<void>; refreshMail: (t: string, folder: ExchangeMailFolder, q?: string) => Promise<void>;
-  onStartDirectCall: (convId: string) => Promise<void>; onJoinMeetingById: (meetingId: string) => Promise<void>;
-  onOpenNotificationConversation: (convId: string) => void; onCallBackNotification: (o: { conversationId?: string; callerId?: string }) => Promise<void>;
-  shownMissedCallToastIdsRef: MutableRefObject<Set<string>>; deletedMeetingToastIdsRef: MutableRefObject<Set<string>>;
+  setActiveFolderId: (id: string) => void;
+  setSelectedConversationId: (id: string | null) => void;
+  setMobileDetailOpen: (v: boolean) => void;
+  pushToast: (t: Omit<WorkspaceToastItem, "id"> & { id?: string }) => string;
+  refreshConversations: (t: string) => Promise<void>;
+  refreshChatFolders: (t: string) => Promise<void>;
+  refreshPresences: (t: string) => Promise<void>;
+  refreshNotifications: (t: string) => Promise<void>;
+  refreshMembers: (t: string, id: string) => Promise<void>;
+  refreshMeetings: (t: string) => Promise<void>;
+  refreshCalendar: (
+    t: string,
+    anchor: Date,
+    view: CalendarViewMode,
+    scope: CalendarScope,
+    includeInstant?: boolean,
+  ) => Promise<void>;
+  refreshExchangeAccount: (t: string) => Promise<void>;
+  refreshMail: (t: string, folder: ExchangeMailFolder, q?: string) => Promise<void>;
+  onStartDirectCall: (convId: string) => Promise<void>;
+  onJoinMeetingById: (meetingId: string) => Promise<void>;
+  onOpenNotificationConversation: (convId: string) => void;
+  onCallBackNotification: (o: { conversationId?: string; callerId?: string }) => Promise<void>;
+  shownMissedCallToastIdsRef: MutableRefObject<Set<string>>;
+  deletedMeetingToastIdsRef: MutableRefObject<Set<string>>;
 }) {
-  const callbacksRef = useRef(opts); callbacksRef.current = opts;
-  const { token, userId, userRole, pushToast, refreshConversations, refreshChatFolders, refreshPresences, refreshNotifications, refreshMembers, refreshMeetings, refreshCalendar, refreshExchangeAccount, refreshMail } = opts;
+  const callbacksRef = useRef(opts);
+  callbacksRef.current = opts;
+  const {
+    token,
+    userId,
+    userRole,
+    pushToast,
+    refreshConversations,
+    refreshChatFolders,
+    refreshPresences,
+    refreshNotifications,
+    refreshMembers,
+    refreshMeetings,
+    refreshCalendar,
+    refreshExchangeAccount,
+    refreshMail,
+  } = opts;
 
   useEffect(() => {
     if (!token || !userId || !userRole) return;
@@ -106,17 +235,37 @@ export function useWorkspaceSocket(opts: {
     const c = () => callbacksRef.current;
 
     const syncIncomingCalls = () => {
-      api.listActiveCalls(token).then((res) => {
-        if (!active) return;
-        const activeMeetingId = c().activeCallRef.current?.session.meeting.id, activeDirectId = c().activeCallRef.current?.directCallId;
-        const first = res.incomingCalls.find((i) => i.callId !== activeMeetingId && i.callId !== activeDirectId);
-        if (!first) { c().setIncomingCall(null); return; }
-        const isCallWaiting = Boolean(c().activeCallRef.current);
-        if (c().incomingCallRef.current?.callId !== first.callId) {
-          getDesktopBridge()?.notifyIncomingCall({ callId: first.callId, callerName: first.callerName, withVideo: first.withVideo, callKind: first.callKind, conversationTitle: first.conversationTitle });
-        }
-        c().setIncomingCall({ ...first, callerAvatarUrl: first.callerAvatarUrl ?? null, inviteId: first.inviteId ?? null, isCallWaiting });
-      }).catch(() => {});
+      api
+        .listActiveCalls(token)
+        .then((res) => {
+          if (!active) return;
+          const activeMeetingId = c().activeCallRef.current?.session.meeting.id;
+          const activeDirectId = c().activeCallRef.current?.directCallId;
+          const first = res.incomingCalls.find(
+            (i) => i.callId !== activeMeetingId && i.callId !== activeDirectId,
+          );
+          if (!first) {
+            c().setIncomingCall(null);
+            return;
+          }
+          const isCallWaiting = Boolean(c().activeCallRef.current);
+          if (c().incomingCallRef.current?.callId !== first.callId) {
+            getDesktopBridge()?.notifyIncomingCall({
+              callId: first.callId,
+              callerName: first.callerName,
+              withVideo: first.withVideo,
+              callKind: first.callKind,
+              conversationTitle: first.conversationTitle,
+            });
+          }
+          c().setIncomingCall({
+            ...first,
+            callerAvatarUrl: first.callerAvatarUrl ?? null,
+            inviteId: first.inviteId ?? null,
+            isCallWaiting,
+          });
+        })
+        .catch(() => {});
     };
 
     syncIncomingCalls();
@@ -124,11 +273,15 @@ export function useWorkspaceSocket(opts: {
     c().setSocketConnected(socket.connected);
     if (socket.connected) void refreshPresences(token);
 
-    let convTimer: number | null = null, meetTimer: number | null = null;
+    let convTimer: number | null = null;
+    let meetTimer: number | null = null;
     const scheduleConv = () => {
       if (!active) return;
       if (convTimer !== null) window.clearTimeout(convTimer);
-      convTimer = window.setTimeout(() => { convTimer = null; if (active) void refreshConversations(token); }, 150);
+      convTimer = window.setTimeout(() => {
+        convTimer = null;
+        if (active) void refreshConversations(token);
+      }, 150);
     };
     const scheduleMeetCal = () => {
       if (!active || userRole === "guest") return;
@@ -138,7 +291,8 @@ export function useWorkspaceSocket(opts: {
         if (!active) return;
         void refreshMeetings(token);
         if (c().effectiveNavRef.current === "calendar") {
-          const { anchorDate, viewMode, scope, includeInstant } = c().calendarRefreshArgsRef.current;
+          const { anchorDate, viewMode, scope, includeInstant } =
+            c().calendarRefreshArgsRef.current;
           void refreshCalendar(token, anchorDate, viewMode, scope, includeInstant);
         }
       }, 150);
@@ -146,24 +300,63 @@ export function useWorkspaceSocket(opts: {
 
     const trackNotifiedMsg = (id?: string) => {
       if (!id) return;
-      const set = c().countedNotifyMsgIdsRef.current; set.add(id);
-      if (set.size > 200) { const first = set.values().next().value; if (first) set.delete(first); }
+      const set = c().countedNotifyMsgIdsRef.current;
+      set.add(id);
+      if (set.size > 200) {
+        const first = set.values().next().value;
+        if (first) set.delete(first);
+      }
     };
 
-    const onConnect = () => { if (!active) return; c().setSocketConnected(true); syncIncomingCalls(); void refreshConversations(token); void refreshPresences(token); void refreshNotifications(token); };
-    const onDisconnect = () => { if (active) c().setSocketConnected(false); };
-    const onConvUpdated: ServerToClientEvents["conversation:updated"] = () => { if (active) scheduleConv(); };
-    const onMembersUpdated = (p: { conversationId?: string }) => {
-      if (!active) return; scheduleConv();
-      if (p?.conversationId && p.conversationId === c().selectedConversationIdRef.current) void refreshMembers(token, p.conversationId);
+    const onConnect = () => {
+      if (!active) return;
+      c().setSocketConnected(true);
+      syncIncomingCalls();
+      void refreshConversations(token);
+      void refreshPresences(token);
+      void refreshNotifications(token);
     };
-    const onPresenceUpdate: ServerToClientEvents["presence:update"] = (p) => { if (active && p?.userId) upsertPresence(p); };
+    const onDisconnect = () => {
+      if (active) c().setSocketConnected(false);
+    };
+    const onConvUpdated: ServerToClientEvents["conversation:updated"] = () => {
+      if (active) scheduleConv();
+    };
+    const onMembersUpdated = (p: { conversationId?: string }) => {
+      if (!active) return;
+      scheduleConv();
+      if (p?.conversationId && p.conversationId === c().selectedConversationIdRef.current)
+        void refreshMembers(token, p.conversationId);
+    };
+    const onPresenceUpdate: ServerToClientEvents["presence:update"] = (p) => {
+      if (active && p?.userId) upsertPresence(p);
+    };
     const onProfileUpdated: ServerToClientEvents["user:profile_updated"] = (u) => {
       if (!active || !u?.id) return;
       c().setUser((prev) => (prev && prev.id === u.id ? u : prev));
       c().setDirectoryUsers((prev) => prev.map((i) => (i.id === u.id ? u : i)));
-      c().setConversations((prev) => prev.map((cv) => (cv.type === "dm" && (cv.peerUser?.id === u.id || cv.peerUserId === u.id) ? { ...cv, title: u.displayName, peerUser: u } : cv)));
-      c().setSelectedMembers((prev) => prev.map((m) => (m.userId === u.id ? { ...m, displayName: u.displayName, fullName: u.fullName, avatarUrl: u.avatarUrl, jobTitle: u.jobTitle, statusText: u.statusText, statusEmoji: u.statusEmoji } : m)));
+      c().setConversations((prev) =>
+        prev.map((cv) =>
+          cv.type === "dm" && (cv.peerUser?.id === u.id || cv.peerUserId === u.id)
+            ? { ...cv, title: u.displayName, peerUser: u }
+            : cv,
+        ),
+      );
+      c().setSelectedMembers((prev) =>
+        prev.map((m) =>
+          m.userId === u.id
+            ? {
+                ...m,
+                displayName: u.displayName,
+                fullName: u.fullName,
+                avatarUrl: u.avatarUrl,
+                jobTitle: u.jobTitle,
+                statusText: u.statusText,
+                statusEmoji: u.statusEmoji,
+              }
+            : m,
+        ),
+      );
       c().setViewingProfileUser((prev) => (prev && prev.id === u.id ? u : prev));
     };
     const onTyping: ServerToClientEvents["conversation:typing"] = (p) => {
@@ -172,75 +365,217 @@ export function useWorkspaceSocket(opts: {
     };
     const onRead: ServerToClientEvents["conversation:read"] = (p) => {
       if (!active || !p?.conversationId || p.userId === userId) return;
-      c().setConversations((prev) => prev.map((cv) => {
-        if (cv.id !== p.conversationId || (cv.peerUserId && p.userId !== cv.peerUserId)) return cv;
-        const prevTs = cv.peerLastReadAt ? Date.parse(cv.peerLastReadAt) : 0, nextTs = Date.parse(p.lastReadAt);
-        return Number.isFinite(prevTs) && Number.isFinite(nextTs) && nextTs <= prevTs ? cv : { ...cv, peerLastReadAt: p.lastReadAt };
-      }));
+      c().setConversations((prev) =>
+        prev.map((cv) => {
+          if (cv.id !== p.conversationId || (cv.peerUserId && p.userId !== cv.peerUserId))
+            return cv;
+          const prevTs = cv.peerLastReadAt ? Date.parse(cv.peerLastReadAt) : 0;
+          const nextTs = Date.parse(p.lastReadAt);
+          return Number.isFinite(prevTs) && Number.isFinite(nextTs) && nextTs <= prevTs
+            ? cv
+            : { ...cv, peerLastReadAt: p.lastReadAt };
+        }),
+      );
     };
     const onCallIncoming: ServerToClientEvents["call:incoming"] = (p) => {
-      if (!active || c().activeCallRef.current?.session.meeting.id === p.callId || c().activeCallRef.current?.directCallId === p.callId) return;
+      if (
+        !active ||
+        c().activeCallRef.current?.session.meeting.id === p.callId ||
+        c().activeCallRef.current?.directCallId === p.callId
+      )
+        return;
       const isCallWaiting = Boolean(c().activeCallRef.current);
-      getDesktopBridge()?.notifyIncomingCall({ callId: p.callId, callerName: p.callerName, withVideo: p.withVideo, callKind: p.callKind, conversationTitle: p.conversationTitle });
-      c().setIncomingCall({ ...p, callerAvatarUrl: p.callerAvatarUrl ?? null, inviteId: p.inviteId ?? null, isCallWaiting });
+      getDesktopBridge()?.notifyIncomingCall({
+        callId: p.callId,
+        callerName: p.callerName,
+        withVideo: p.withVideo,
+        callKind: p.callKind,
+        conversationTitle: p.conversationTitle,
+      });
+      c().setIncomingCall({
+        ...p,
+        callerAvatarUrl: p.callerAvatarUrl ?? null,
+        inviteId: p.inviteId ?? null,
+        isCallWaiting,
+      });
     };
-    const onCallAnsweredElsewhere: ServerToClientEvents["call:answered_elsewhere"] = (p) => { if (active) c().setIncomingCall((prev) => (prev?.callId === p.callId ? null : prev)); };
-    const onCallAccepted: ServerToClientEvents["call:accepted"] = (p) => { if (active) c().setActiveCall((prev) => (prev?.directCallId === p.callId ? { ...prev, directCallRinging: false } : prev)); };
+    const onCallAnsweredElsewhere: ServerToClientEvents["call:answered_elsewhere"] = (p) => {
+      if (active) c().setIncomingCall((prev) => (prev?.callId === p.callId ? null : prev));
+    };
+    const onCallAccepted: ServerToClientEvents["call:accepted"] = (p) => {
+      if (active)
+        c().setActiveCall((prev) =>
+          prev?.directCallId === p.callId ? { ...prev, directCallRinging: false } : prev,
+        );
+    };
     const onCallEnded: ServerToClientEvents["call:ended"] = (p) => {
       if (!active) return;
-      const endedIncoming = c().incomingCallRef.current?.callId === p.callId ? c().incomingCallRef.current : null;
-      const endedDirect = c().activeCallRef.current?.directCallId === p.callId ? c().activeCallRef.current : null;
+      const endedIncoming =
+        c().incomingCallRef.current?.callId === p.callId ? c().incomingCallRef.current : null;
+      const endedDirect =
+        c().activeCallRef.current?.directCallId === p.callId ? c().activeCallRef.current : null;
       c().setIncomingCall((prev) => (prev?.callId === p.callId ? null : prev));
       c().setActiveCall((prev) => {
         if (prev?.directCallId !== p.callId) return prev;
         clearActiveCallRecovery();
-        if (p.reason === "declined") pushToast({ tone: "warning", title: "Вызов отклонён", message: "Собеседник отклонил входящий звонок", durationMs: 7500 });
+        if (p.reason === "declined")
+          pushToast({
+            tone: "warning",
+            title: "Вызов отклонён",
+            message: "Собеседник отклонил входящий звонок",
+            durationMs: 7500,
+          });
         else if (p.reason === "missed") {
           if (c().soundEnabledRef.current) playToneProfile("missed");
           const convId = prev.session.meeting.conversationId;
-          pushToast({ id: `missed-caller-${p.callId}`, tone: "warning", title: "Абонент не ответил", message: "Собеседник не успел ответить на звонок", durationMs: 8500, action: convId ? { label: "Перезвонить", onClick: () => void c().onStartDirectCall(convId) } : undefined });
+          pushToast({
+            id: `missed-caller-${p.callId}`,
+            tone: "warning",
+            title: "Абонент не ответил",
+            message: "Собеседник не успел ответить на звонок",
+            durationMs: 8500,
+            action: convId
+              ? { label: "Перезвонить", onClick: () => void c().onStartDirectCall(convId) }
+              : undefined,
+          });
         }
         return null;
       });
-      if (!endedDirect && p.reason === "missed" && endedIncoming && addBoundedSetEntry(c().shownMissedCallToastIdsRef.current, p.callId, 500)) {
+      if (
+        !endedDirect &&
+        p.reason === "missed" &&
+        endedIncoming &&
+        addBoundedSetEntry(c().shownMissedCallToastIdsRef.current, p.callId, 500)
+      ) {
         if (c().soundEnabledRef.current) playToneProfile("missed");
         const convId = endedIncoming.conversationId;
-        pushToast({ id: `missed-callee-${p.callId}`, tone: "warning", title: "Пропущенный звонок", message: `${endedIncoming.callerName} — ${endedIncoming.conversationTitle}`, durationMs: 9000, action: convId ? { label: "Перезвонить", onClick: () => void c().onStartDirectCall(convId) } : undefined });
+        pushToast({
+          id: `missed-callee-${p.callId}`,
+          tone: "warning",
+          title: "Пропущенный звонок",
+          message: `${endedIncoming.callerName} — ${endedIncoming.conversationTitle}`,
+          durationMs: 9000,
+          action: convId
+            ? { label: "Перезвонить", onClick: () => void c().onStartDirectCall(convId) }
+            : undefined,
+        });
       }
       scheduleConv();
     };
-    const onFoldersUpdated: ServerToClientEvents["folders:updated"] = () => { if (active) void refreshChatFolders(token); };
+    const onFoldersUpdated: ServerToClientEvents["folders:updated"] = () => {
+      if (active) void refreshChatFolders(token);
+    };
     const onMessageNotify: ServerToClientEvents["conversation:message_notify"] = (p) => {
       if (!active) return;
       if (p.senderId) removeConversationTypingUser(p.conversationId, p.senderId);
       if (p.senderId === userId) return;
-      const isMobile = typeof window !== "undefined" && window.matchMedia("(max-width: 767px)").matches;
-      const viewing = c().effectiveNavRef.current === "chats" && c().selectedConversationIdRef.current === p.conversationId && !document.hidden && (!c().activeCallRef.current || c().isCallMinimizedRef.current) && (!isMobile || c().mobileDetailOpenRef.current);
+      const isMobile =
+        typeof window !== "undefined" && window.matchMedia("(max-width: 767px)").matches;
+      const viewing =
+        c().effectiveNavRef.current === "chats" &&
+        c().selectedConversationIdRef.current === p.conversationId &&
+        !document.hidden &&
+        (!c().activeCallRef.current || c().isCallMinimizedRef.current) &&
+        (!isMobile || c().mobileDetailOpenRef.current);
       if (viewing) {
         trackNotifiedMsg(p.messageId);
-        c().setConversations((prev) => prev.map((cv) => (cv.id === p.conversationId ? { ...cv, unreadCount: 0, markedUnread: false, lastMessage: { id: p.messageId, senderName: p.senderName, content: p.preview, type: cv.lastMessage?.id === p.messageId ? cv.lastMessage.type : "text", createdAt: p.createdAt } } : cv)));
+        c().setConversations((prev) =>
+          prev.map((cv) =>
+            cv.id === p.conversationId
+              ? {
+                  ...cv,
+                  unreadCount: 0,
+                  markedUnread: false,
+                  lastMessage: {
+                    id: p.messageId,
+                    senderName: p.senderName,
+                    content: p.preview,
+                    type: cv.lastMessage?.id === p.messageId ? cv.lastMessage.type : "text",
+                    createdAt: p.createdAt,
+                  },
+                }
+              : cv,
+          ),
+        );
         void api.markConversationRead(token, p.conversationId).catch(() => {});
         return;
       }
       if (p.messageId && c().countedNotifyMsgIdsRef.current.has(p.messageId)) return;
       trackNotifiedMsg(p.messageId);
-      if (p.messageId) c().pendingNotifyByConvRef.current.set(p.conversationId, { messageId: p.messageId, senderName: p.senderName, content: p.preview, createdAt: p.createdAt, expiresAt: Date.now() + 8000 });
-      c().setConversations((prev) => prev.map((cv) => {
-        if (cv.id !== p.conversationId) return cv;
-        const dup = Boolean(p.messageId && cv.lastMessage?.id === p.messageId);
-        return { ...cv, unreadCount: dup ? cv.unreadCount || 0 : (cv.unreadCount || 0) + 1, markedUnread: false, lastMessage: dup ? cv.lastMessage : { id: p.messageId, senderName: p.senderName, content: p.preview, type: "text", createdAt: p.createdAt } };
-      }));
-      if (isConversationMuted(c().conversationsRef.current.find((cv) => cv.id === p.conversationId))) return;
+      if (p.messageId)
+        c().pendingNotifyByConvRef.current.set(p.conversationId, {
+          messageId: p.messageId,
+          senderName: p.senderName,
+          content: p.preview,
+          createdAt: p.createdAt,
+          expiresAt: Date.now() + 8000,
+        });
+      c().setConversations((prev) =>
+        prev.map((cv) => {
+          if (cv.id !== p.conversationId) return cv;
+          const dup = Boolean(p.messageId && cv.lastMessage?.id === p.messageId);
+          return {
+            ...cv,
+            unreadCount: dup ? cv.unreadCount || 0 : (cv.unreadCount || 0) + 1,
+            markedUnread: false,
+            lastMessage: dup
+              ? cv.lastMessage
+              : {
+                  id: p.messageId,
+                  senderName: p.senderName,
+                  content: p.preview,
+                  type: "text",
+                  createdAt: p.createdAt,
+                },
+          };
+        }),
+      );
+      if (
+        isConversationMuted(c().conversationsRef.current.find((cv) => cv.id === p.conversationId))
+      )
+        return;
       if (c().soundEnabledRef.current) playToneProfile("message");
       const toastId = p.messageId || `${p.conversationId}-${Date.now()}`;
-      c().setMessageToasts((prev) => [...prev.filter((t) => t.id !== toastId), { id: toastId, conversationId: p.conversationId, conversationTitle: p.conversationTitle, senderName: p.senderName, preview: p.preview, createdAt: p.createdAt }].slice(-3));
-      const title = p.conversationType === "dm" ? p.senderName : `${p.conversationTitle} · ${p.senderName}`;
-      getDesktopBridge()?.notifyMessage({ title, body: p.preview, conversationId: p.conversationId });
-      if (!getDesktopBridge() && document.hidden && typeof window !== "undefined" && "Notification" in window && Notification.permission === "granted") {
+      c().setMessageToasts((prev) =>
+        [
+          ...prev.filter((t) => t.id !== toastId),
+          {
+            id: toastId,
+            conversationId: p.conversationId,
+            conversationTitle: p.conversationTitle,
+            senderName: p.senderName,
+            preview: p.preview,
+            createdAt: p.createdAt,
+          },
+        ].slice(-3),
+      );
+      const title =
+        p.conversationType === "dm" ? p.senderName : `${p.conversationTitle} · ${p.senderName}`;
+      getDesktopBridge()?.notifyMessage({
+        title,
+        body: p.preview,
+        conversationId: p.conversationId,
+      });
+      if (
+        !getDesktopBridge() &&
+        document.hidden &&
+        typeof window !== "undefined" &&
+        "Notification" in window &&
+        Notification.permission === "granted"
+      ) {
         try {
           const n = new Notification(title, { body: p.preview, tag: `chat-${p.conversationId}` });
-          n.onclick = () => { window.focus(); c().setActiveNav("chats"); c().setActiveFolderId("all"); c().setSelectedConversationId(p.conversationId); c().setMobileDetailOpen(true); n.close(); };
-        } catch { /* ignore */ }
+          n.onclick = () => {
+            window.focus();
+            c().setActiveNav("chats");
+            c().setActiveFolderId("all");
+            c().setSelectedConversationId(p.conversationId);
+            c().setMobileDetailOpen(true);
+            n.close();
+          };
+        } catch {
+          /* ignore */
+        }
       }
     };
     const onMeetingUpdated: ServerToClientEvents["meeting:updated"] = () => scheduleMeetCal();
@@ -251,7 +586,13 @@ export function useWorkspaceSocket(opts: {
       scheduleMeetCal();
       if (addBoundedSetEntry(c().deletedMeetingToastIdsRef.current, p.meetingId, 500)) {
         if (c().soundEnabledRef.current) playToneProfile("alert");
-        pushToast({ id: `meeting-deleted-${p.meetingId}`, tone: "warning", title: "Встреча отменена", message: title ? `«${title}» удалена организатором` : "Встреча отменена", durationMs: 7500 });
+        pushToast({
+          id: `meeting-deleted-${p.meetingId}`,
+          tone: "warning",
+          title: "Встреча отменена",
+          message: title ? `«${title}» удалена организатором` : "Встреча отменена",
+          durationMs: 7500,
+        });
       }
     };
     const onExchangeUpdated: ServerToClientEvents["exchange:updated"] = (p) => {
@@ -259,54 +600,153 @@ export function useWorkspaceSocket(opts: {
       void refreshExchangeAccount(token);
       if (p.scope === "calendar" || p.scope === "account") scheduleMeetCal();
       if (p.scope === "mail" || p.scope === "account") {
-        if (c().effectiveNavRef.current === "mail") void refreshMail(token, c().mailRefreshArgsRef.current.folder, c().mailRefreshArgsRef.current.search.trim() || undefined);
-        else void api.listExchangeMail(token, { folder: "inbox" }).then((r) => { if (active) c().setUnreadInboxCount(r.unreadInboxCount); }).catch(() => {});
+        if (c().effectiveNavRef.current === "mail")
+          void refreshMail(
+            token,
+            c().mailRefreshArgsRef.current.folder,
+            c().mailRefreshArgsRef.current.search.trim() || undefined,
+          );
+        else
+          void api
+            .listExchangeMail(token, { folder: "inbox" })
+            .then((r) => {
+              if (active) c().setUnreadInboxCount(r.unreadInboxCount);
+            })
+            .catch(() => {});
       }
     };
     const onUserNotification: ServerToClientEvents["user:notification"] = (item) => {
       if (!active || !item?.id) return;
       if (!c().notificationsRef.current.some((n) => n.id === item.id)) {
         const nextItems = [item, ...c().notificationsRef.current].slice(0, 50);
-        c().notificationsRef.current = nextItems; c().setNotifications(nextItems);
+        c().notificationsRef.current = nextItems;
+        c().setNotifications(nextItems);
         if (!item.readAt) c().setUnreadNotificationsCount((n) => n + 1);
       }
       const callId = typeof item.payload?.callId === "string" ? item.payload.callId : undefined;
-      const meetingId = typeof item.payload?.meetingId === "string" ? item.payload.meetingId : undefined;
-      const convId = typeof item.payload?.conversationId === "string" ? item.payload.conversationId : undefined;
-      const callerId = typeof item.payload?.callerId === "string" ? item.payload.callerId : undefined;
-      if (item.type === "missed_call" && callId && !addBoundedSetEntry(c().shownMissedCallToastIdsRef.current, callId, 500)) return;
-      if (item.type === "meeting_deleted" && meetingId && !addBoundedSetEntry(c().deletedMeetingToastIdsRef.current, meetingId, 500)) return;
-      if (c().soundEnabledRef.current) playToneProfile(item.type === "meeting_invited" ? "invite" : item.type === "missed_call" ? "missed" : "alert");
-      const tone = item.type === "missed_call" || item.type === "meeting_deleted" || item.type === "lobby_request" ? "warning" : "info";
+      const meetingId =
+        typeof item.payload?.meetingId === "string" ? item.payload.meetingId : undefined;
+      const convId =
+        typeof item.payload?.conversationId === "string" ? item.payload.conversationId : undefined;
+      const callerId =
+        typeof item.payload?.callerId === "string" ? item.payload.callerId : undefined;
+      if (
+        item.type === "missed_call" &&
+        callId &&
+        !addBoundedSetEntry(c().shownMissedCallToastIdsRef.current, callId, 500)
+      )
+        return;
+      if (
+        item.type === "meeting_deleted" &&
+        meetingId &&
+        !addBoundedSetEntry(c().deletedMeetingToastIdsRef.current, meetingId, 500)
+      )
+        return;
+      if (c().soundEnabledRef.current)
+        playToneProfile(
+          item.type === "meeting_invited"
+            ? "invite"
+            : item.type === "missed_call"
+              ? "missed"
+              : "alert",
+        );
+      const tone =
+        item.type === "missed_call" ||
+        item.type === "meeting_deleted" ||
+        item.type === "lobby_request"
+          ? "warning"
+          : "info";
       pushToast({
-        id: `user-notif-${item.id}`, tone, title: item.title, message: item.body, durationMs: item.type === "meeting_invited" || item.type === "lobby_request" ? 9500 : 8000,
-        action: item.type === "meeting_invited" && meetingId ? { label: "Войти во встречу", onClick: () => void c().onJoinMeetingById(meetingId) }
-          : item.type === "missed_call" && (convId || callerId) ? { label: "Перезвонить", onClick: () => void c().onCallBackNotification({ conversationId: convId, callerId }) }
-          : item.type === "added_to_conversation" && convId ? { label: "Перейти к чату", onClick: () => c().onOpenNotificationConversation(convId) } : undefined,
+        id: `user-notif-${item.id}`,
+        tone,
+        title: item.title,
+        message: item.body,
+        durationMs: item.type === "meeting_invited" || item.type === "lobby_request" ? 9500 : 8000,
+        action:
+          item.type === "meeting_invited" && meetingId
+            ? { label: "Войти во встречу", onClick: () => void c().onJoinMeetingById(meetingId) }
+            : item.type === "missed_call" && (convId || callerId)
+              ? {
+                  label: "Перезвонить",
+                  onClick: () =>
+                    void c().onCallBackNotification({ conversationId: convId, callerId }),
+                }
+              : item.type === "added_to_conversation" && convId
+                ? {
+                    label: "Перейти к чату",
+                    onClick: () => c().onOpenNotificationConversation(convId),
+                  }
+                : undefined,
       });
-      if (item.type === "meeting_invited" || item.type === "missed_call" || item.type === "lobby_request") {
-        void getDesktopBridge()?.notifyAlert?.({ title: item.title, body: item.body, urgency: item.type === "missed_call" || item.type === "lobby_request" ? "critical" : "normal", force: false });
+      if (
+        item.type === "meeting_invited" ||
+        item.type === "missed_call" ||
+        item.type === "lobby_request"
+      ) {
+        void getDesktopBridge()?.notifyAlert?.({
+          title: item.title,
+          body: item.body,
+          urgency:
+            item.type === "missed_call" || item.type === "lobby_request" ? "critical" : "normal",
+          force: false,
+        });
       }
     };
 
     const bindings: Array<[string, (...args: never[]) => void]> = [
-      ["connect", onConnect], ["disconnect", onDisconnect], ["conversation:updated", onConvUpdated], ["conversation:members_updated", onMembersUpdated],
-      ["presence:update", onPresenceUpdate], ["user:profile_updated", onProfileUpdated], ["conversation:typing", onTyping], ["conversation:read", onRead],
-      ["call:incoming", onCallIncoming], ["call:answered_elsewhere", onCallAnsweredElsewhere], ["call:accepted", onCallAccepted], ["call:ended", onCallEnded],
-      ["folders:updated", onFoldersUpdated], ["conversation:message_notify", onMessageNotify], ["meeting:updated", onMeetingUpdated],
-      ["meeting:deleted", onMeetingDeleted], ["exchange:updated", onExchangeUpdated], ["user:notification", onUserNotification],
+      ["connect", onConnect],
+      ["disconnect", onDisconnect],
+      ["conversation:updated", onConvUpdated],
+      ["conversation:members_updated", onMembersUpdated],
+      ["presence:update", onPresenceUpdate],
+      ["user:profile_updated", onProfileUpdated],
+      ["conversation:typing", onTyping],
+      ["conversation:read", onRead],
+      ["call:incoming", onCallIncoming],
+      ["call:answered_elsewhere", onCallAnsweredElsewhere],
+      ["call:accepted", onCallAccepted],
+      ["call:ended", onCallEnded],
+      ["folders:updated", onFoldersUpdated],
+      ["conversation:message_notify", onMessageNotify],
+      ["meeting:updated", onMeetingUpdated],
+      ["meeting:deleted", onMeetingDeleted],
+      ["exchange:updated", onExchangeUpdated],
+      ["user:notification", onUserNotification],
     ];
-    bindings.forEach(([ev, fn]) => (socket as Socket).on(ev, fn as unknown as () => void));
+    for (const [ev, fn] of bindings) {
+      (socket as Socket).on(ev, fn as unknown as () => void);
+    }
     const detachLifecycle = attachSocketLifecycleRecovery(socket, () => {
-      if (!active) return; syncIncomingCalls(); void refreshConversations(token); void refreshPresences(token); void refreshNotifications(token);
+      if (!active) return;
+      syncIncomingCalls();
+      void refreshConversations(token);
+      void refreshPresences(token);
+      void refreshNotifications(token);
     });
     return () => {
       active = false;
       if (convTimer !== null) window.clearTimeout(convTimer);
       if (meetTimer !== null) window.clearTimeout(meetTimer);
-      detachLifecycle(); c().setSocketConnected(false);
-      bindings.forEach(([ev, fn]) => (socket as Socket).off(ev, fn as unknown as () => void));
+      detachLifecycle();
+      c().setSocketConnected(false);
+      for (const [ev, fn] of bindings) {
+        (socket as Socket).off(ev, fn as unknown as () => void);
+      }
       release();
     };
-  }, [token, userId, userRole, pushToast, refreshConversations, refreshChatFolders, refreshPresences, refreshNotifications, refreshMembers, refreshMeetings, refreshCalendar, refreshExchangeAccount, refreshMail]);
+  }, [
+    token,
+    userId,
+    userRole,
+    pushToast,
+    refreshConversations,
+    refreshChatFolders,
+    refreshPresences,
+    refreshNotifications,
+    refreshMembers,
+    refreshMeetings,
+    refreshCalendar,
+    refreshExchangeAccount,
+    refreshMail,
+  ]);
 }

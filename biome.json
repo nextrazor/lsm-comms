@@ -1,0 +1,379 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "vcs": {
+    "enabled": true,
+    "clientKind": "git",
+    "useIgnoreFile": true
+  },
+  "files": {
+    "ignoreUnknown": true,
+    "includes": [
+      "**",
+      "!**/dist",
+      "!**/dist-electron",
+      "!**/build",
+      "!**/node_modules",
+      "!**/coverage",
+      "!**/*.min.js",
+      "!apps/web/public/mediapipe",
+      "!apps/web/public/rnnoise",
+      "!apps/web/public/worklets",
+      "!apps/mobile/android",
+      "!apps/mobile/ios",
+      "!apps/mobile/.expo",
+      "!packages/shared/src/emoji-catalog.ts",
+      "!pnpm-lock.yaml",
+      "!apps/mobile/package-lock.json"
+    ]
+  },
+  "formatter": {
+    "enabled": true,
+    "indentStyle": "space",
+    "indentWidth": 2,
+    "lineEnding": "lf",
+    "lineWidth": 100,
+    "expand": "auto"
+  },
+  "javascript": {
+    "formatter": {
+      "quoteStyle": "double",
+      "jsxQuoteStyle": "double",
+      "semicolons": "always",
+      "trailingCommas": "all",
+      "arrowParentheses": "always",
+      "bracketSpacing": true
+    }
+  },
+  "css": {
+    "parser": {
+      "tailwindDirectives": true
+    },
+    "formatter": {
+      "enabled": true,
+      "indentStyle": "space",
+      "indentWidth": 2,
+      "lineWidth": 100
+    },
+    "linter": {
+      "enabled": true
+    }
+  },
+  "json": {
+    "formatter": {
+      "enabled": true,
+      "indentStyle": "space",
+      "indentWidth": 2,
+      "lineWidth": 100
+    }
+  },
+  "html": {
+    "formatter": {
+      "enabled": true,
+      "indentStyle": "space",
+      "indentWidth": 2,
+      "lineWidth": 100,
+      "indentScriptAndStyle": true
+    }
+  },
+  "assist": {
+    "enabled": true,
+    "actions": {
+      "source": {
+        "organizeImports": "on"
+      }
+    }
+  },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "preset": "recommended",
+      "a11y": {
+        "noAutofocus": "off",
+        "noLabelWithoutControl": "error",
+        "noStaticElementInteractions": "error",
+        "noSvgWithoutTitle": "error",
+        "useKeyWithClickEvents": "error",
+        "useMediaCaption": "off",
+        "useSemanticElements": "error"
+      },
+      "complexity": {
+        "noArguments": "error",
+        "noCommaOperator": "error",
+        "noImportantStyles": "off",
+        "useArrowFunction": "off",
+        "useOptionalChain": "error"
+      },
+      "nursery": {
+        "noFloatingPromises": "error",
+        "noMisusedPromises": "error"
+      },
+      "performance": {
+        "useDomNodeTextContent": "error"
+      },
+      "style": {
+        "noDescendingSpecificity": "error",
+        "noNonNullAssertion": "off",
+        "useCollapsedElseIf": "error",
+        "useConst": "error",
+        "useImportType": "error",
+        "useNodejsImportProtocol": "error",
+        "useSingleVarDeclarator": "error",
+        "useTemplate": "error"
+      },
+      "correctness": {
+        "noUnusedImports": "error",
+        "noUnusedVariables": "error",
+        "useExhaustiveDependencies": "error"
+      },
+      "suspicious": {
+        "noApproximativeNumericConstant": "error",
+        "noArrayIndexKey": "error",
+        "noConfusingVoidType": "error",
+        "noControlCharactersInRegex": "off",
+        "noDebugger": "error",
+        "noDoubleEquals": "error",
+        "noExplicitAny": "error",
+        "noTemplateCurlyInString": "error",
+        "noTsIgnore": "error",
+        "useIterableCallbackReturn": "error"
+      }
+    }
+  },
+  "overrides": [
+    {
+      "includes": ["apps/web/**", "apps/mobile/**"],
+      "linter": {
+        "domains": {
+          "react": "recommended"
+        }
+      }
+    },
+    {
+      "includes": ["apps/mobile/**"],
+      "linter": {
+        "domains": {
+          "reactNative": "recommended"
+        },
+        "rules": {
+          "correctness": {
+            "useReactNativePlatformComponents": "error"
+          }
+        }
+      }
+    },
+    {
+      "includes": ["apps/api/**"],
+      "linter": {
+        "domains": {
+          "drizzle": "recommended"
+        }
+      }
+    },
+    {
+      "includes": ["**/tests/**", "scripts/**"],
+      "linter": {
+        "domains": {
+          "test": "recommended"
+        },
+        "rules": {
+          "suspicious": {
+            "noThenProperty": "off"
+          }
+        }
+      }
+    },
+    {
+      "includes": ["packages/shared/src/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
+                  "react": "packages/shared must remain framework-agnostic (do not import react).",
+                  "react-dom": "packages/shared must remain framework-agnostic (do not import react-dom).",
+                  "react-native": "packages/shared must remain framework-agnostic (do not import react-native).",
+                  "electron": "packages/shared must remain runtime-agnostic (do not import electron).",
+                  "fastify": "packages/shared must remain runtime-agnostic (do not import fastify).",
+                  "drizzle-orm": "packages/shared must remain storage-agnostic (do not import drizzle-orm).",
+                  "livekit-server-sdk": "packages/shared must remain server-agnostic (do not import livekit-server-sdk).",
+                  "socket.io": "packages/shared must remain server-agnostic (do not import socket.io).",
+                  "@lsm/api": "packages/shared must not depend on apps/*.",
+                  "@lsm/web": "packages/shared must not depend on apps/*.",
+                  "@lsm/desktop": "packages/shared must not depend on apps/*.",
+                  "@lsm/ai-agent": "packages/shared must not depend on apps/*.",
+                  "@lsm/mock-ai-agent": "packages/shared must not depend on apps/*.",
+                  "lsm-comms-mobile": "packages/shared must not depend on apps/*."
+                },
+                "patterns": [
+                  {
+                    "group": [
+                      "apps/*",
+                      "apps/**",
+                      "**/apps/**",
+                      "@lsm/api/**",
+                      "@lsm/web/**",
+                      "@lsm/desktop/**",
+                      "@lsm/ai-agent/**",
+                      "@lsm/mock-ai-agent/**",
+                      "lsm-comms-mobile/**",
+                      "react/**",
+                      "react-dom/**",
+                      "react-native/**",
+                      "electron/**",
+                      "fastify/**",
+                      "drizzle-orm/**",
+                      "livekit-server-sdk/**",
+                      "socket.io/**"
+                    ],
+                    "message": "packages/shared must not import from apps/* or runtime/framework-specific packages."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["apps/web/src/**", "apps/desktop/src/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
+                  "@lsm/api": "Client apps must not import directly from apps/api; use @lsm/shared contracts.",
+                  "@lsm/ai-agent": "Client apps must not import directly from apps/ai-agent; use @lsm/shared contracts."
+                },
+                "patterns": [
+                  {
+                    "group": [
+                      "@lsm/api/**",
+                      "@lsm/ai-agent/**",
+                      "apps/api",
+                      "apps/api/**",
+                      "apps/ai-agent",
+                      "apps/ai-agent/**",
+                      "**/apps/api",
+                      "**/apps/api/**",
+                      "**/apps/ai-agent",
+                      "**/apps/ai-agent/**",
+                      "**/api/src/**",
+                      "**/ai-agent/src/**"
+                    ],
+                    "message": "Client apps must not import from apps/api or apps/ai-agent; use @lsm/shared contracts."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["apps/mobile/src/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
+                  "@lsm/api": "apps/mobile must not import directly from apps/api; use @lsm/shared contracts.",
+                  "@lsm/ai-agent": "apps/mobile must not import directly from apps/ai-agent; use @lsm/shared contracts.",
+                  "@lsm/web": "apps/mobile must not import from apps/web; share code via @lsm/shared.",
+                  "react-dom": "apps/mobile must not import react-dom.",
+                  "electron": "apps/mobile must not import electron."
+                },
+                "patterns": [
+                  {
+                    "group": [
+                      "@lsm/api/**",
+                      "@lsm/ai-agent/**",
+                      "@lsm/web/**",
+                      "react-dom/**",
+                      "electron/**",
+                      "apps/api",
+                      "apps/api/**",
+                      "apps/ai-agent",
+                      "apps/ai-agent/**",
+                      "apps/web",
+                      "apps/web/**",
+                      "**/apps/api",
+                      "**/apps/api/**",
+                      "**/apps/ai-agent",
+                      "**/apps/ai-agent/**",
+                      "**/apps/web",
+                      "**/apps/web/**",
+                      "**/api/src/**",
+                      "**/ai-agent/src/**",
+                      "**/web/src/**"
+                    ],
+                    "message": "apps/mobile must not import from apps/api, apps/ai-agent, apps/web, react-dom, or electron."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "includes": ["apps/api/src/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
+                  "react": "apps/api must not import client UI frameworks (react).",
+                  "react-dom": "apps/api must not import client UI frameworks (react-dom).",
+                  "react-native": "apps/api must not import client UI frameworks (react-native).",
+                  "electron": "apps/api must not import desktop runtime (electron).",
+                  "@lsm/web": "apps/api must not import from apps/web.",
+                  "@lsm/desktop": "apps/api must not import from apps/desktop.",
+                  "@lsm/mobile": "apps/api must not import from apps/mobile.",
+                  "lsm-comms-mobile": "apps/api must not import from apps/mobile."
+                },
+                "patterns": [
+                  {
+                    "group": [
+                      "react/**",
+                      "react-dom/**",
+                      "react-native/**",
+                      "electron/**",
+                      "@lsm/web/**",
+                      "@lsm/desktop/**",
+                      "@lsm/mobile/**",
+                      "lsm-comms-mobile/**",
+                      "apps/web",
+                      "apps/web/**",
+                      "apps/desktop",
+                      "apps/desktop/**",
+                      "apps/mobile",
+                      "apps/mobile/**",
+                      "**/apps/web",
+                      "**/apps/web/**",
+                      "**/apps/desktop",
+                      "**/apps/desktop/**",
+                      "**/apps/mobile",
+                      "**/apps/mobile/**",
+                      "**/web/src/**",
+                      "**/desktop/src/**",
+                      "**/mobile/src/**"
+                    ],
+                    "message": "apps/api must not import from client apps or UI frameworks (react, react-dom, react-native, electron)."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

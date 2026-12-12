@@ -48,9 +48,7 @@ function ensureSigningEnv() {
       LSM_ANDROID_KEYSTORE_PASSWORD: process.env.LSM_ANDROID_KEYSTORE_PASSWORD || "",
       LSM_ANDROID_KEY_ALIAS: process.env.LSM_ANDROID_KEY_ALIAS || "lsm-comms-pilot",
       LSM_ANDROID_KEY_PASSWORD:
-        process.env.LSM_ANDROID_KEY_PASSWORD ||
-        process.env.LSM_ANDROID_KEYSTORE_PASSWORD ||
-        "",
+        process.env.LSM_ANDROID_KEY_PASSWORD || process.env.LSM_ANDROID_KEYSTORE_PASSWORD || "",
     };
   }
 
@@ -127,25 +125,45 @@ function ensureSigningEnv() {
   };
 }
 
+const sharedClientDist = path.join(REPO_ROOT, "packages/shared/dist/client.js");
+if (!fs.existsSync(sharedClientDist)) {
+  console.log("Building @lsm/shared workspace package (dist/client.js missing)...");
+  try {
+    execFileSync("pnpm", ["--filter", "@lsm/shared", "build"], {
+      cwd: REPO_ROOT,
+      stdio: "inherit",
+    });
+  } catch (err) {
+    if (err && typeof err === "object" && "code" in err && err.code === "ENOENT") {
+      execFileSync("npm", ["--prefix", path.join(REPO_ROOT, "packages/shared"), "run", "build"], {
+        cwd: REPO_ROOT,
+        stdio: "inherit",
+      });
+    } else {
+      throw err;
+    }
+  }
+}
+
 const updaterKotlinPath = path.join(
   ANDROID_DIR,
   "app/src/main/java",
   ...pkgName.split("."),
   "LsmUpdaterModule.kt",
 );
-const forceClean = process.argv.includes("--clean") || !fs.existsSync(updaterKotlinPath);
+const proguardPath = path.join(ANDROID_DIR, "app/proguard-rules.pro");
+const hasProguardRules =
+  fs.existsSync(proguardPath) && fs.readFileSync(proguardPath, "utf8").includes("LsmUpdaterModule");
+const forceClean =
+  process.argv.includes("--clean") || !fs.existsSync(updaterKotlinPath) || !hasProguardRules;
 
 if (!fs.existsSync(ANDROID_DIR) || forceClean) {
   console.log("Running expo prebuild --clean for Android (generating native updater plugin)...");
-  execFileSync(
-    "npx",
-    ["expo", "prebuild", "--platform", "android", "--clean"],
-    {
-      cwd: MOBILE_ROOT,
-      stdio: "inherit",
-      env: { ...process.env, CI: "1", JAVA_HOME, ANDROID_HOME },
-    },
-  );
+  execFileSync("npx", ["expo", "prebuild", "--platform", "android", "--clean"], {
+    cwd: MOBILE_ROOT,
+    stdio: "inherit",
+    env: { ...process.env, CI: "1", JAVA_HOME, ANDROID_HOME },
+  });
 }
 
 if (fs.existsSync(GRADLE_PROPS)) {

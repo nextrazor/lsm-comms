@@ -4,7 +4,9 @@ import path from "node:path";
 const DESKTOP_ROOT = path.resolve(import.meta.dirname, "..");
 const RELEASE_DIR = path.join(DESKTOP_ROOT, "release");
 const DIST_RELEASES = path.resolve(DESKTOP_ROOT, "../../dist/releases");
-const version = String(JSON.parse(fs.readFileSync(path.join(DESKTOP_ROOT, "package.json"), "utf8")).version || "0.1.0");
+const version = String(
+  JSON.parse(fs.readFileSync(path.join(DESKTOP_ROOT, "package.json"), "utf8")).version || "0.1.0",
+);
 
 fs.mkdirSync(DIST_RELEASES, { recursive: true });
 
@@ -24,4 +26,5 @@ for (const file of files) {
   console.log(`Copied ${file} -> ${dest}`);
   copied++;
 }
-if (copied === 0) console.warn(`No desktop release binaries found in ${RELEASE_DIR} for v${version}`);
+if (copied === 0)
+  console.warn(`No desktop release binaries found in ${RELEASE_DIR} for v${version}`);

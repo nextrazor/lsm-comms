@@ -9,6 +9,7 @@
 ## Принятое решение
 
 ### 1. Архитектура STT (обновлено 2026-12-11): Клиентский VAD → Серверный STT (GigaAM ONNX / OpenAI-compatible API)
+
 - **Отказ от браузерного Whisper ONNX (`whisper-tiny`):** модель `whisper-tiny` в WASM давала неприемлемо низкое качество русского языка (~35–45% WER), требовала скачивания весов с CDN и не работала на Mobile.
 - **Активный режим (Вариант 1 — Клиентский VAD → Серверный STT):**
   - На клиентах Web/Desktop выполняется только сверхлёгкий адаптивный RMS-VAD с 250 мс pre-roll буфером по **собственному включённому микрофону** участника. По окончании фразы (пауза 650 мс) клиент кодирует 16kHz 16-bit mono WAV в памяти и отправляет его на `POST /api/v1/meetings/:id/transcript/audio-chunk`.
@@ -26,6 +27,7 @@
   - При завершении записи (`recording.ready` webhook, если запись действительно включалась) `apps/ai-agent` использует тот же `transcribeMediaFile` (OpenAI-compatible API / GigaAM ONNX с нарезкой на 24-сек окна / `whisper.cpp`), объединяет с клиентскими репликами и публикует `type: "ai_summary"` с проверкой `transcriptAccess`.
 
 ### 2. Двухконтурная оркестрация: Wake-Word + Heartbeat + Turn-Taking
+
 - **Быстрый контур (Wake-Word «Плюшкин»):**
   - Общая функция `detectWakeWord` в `@lsm/shared` распознаёт имя «Плюшкин» (включая русские склонения и латиницу `Plushkin`) как на клиенте, так и на сервере агента.
   - Фраза, идущая после имени, немедленно отправляется агенту с приоритетом `direct`, запуская LLM + tool calling (Jira / Confluence / Comms) без ожидания heartbeat.
@@ -38,6 +40,7 @@
   - Если человек начинает говорить во время озвучки Плюшкина, клиенты мгновенно останавливают воспроизведение (`barge_in`) и уведомляют агента.
 
 ### 3. Локальный синтезатор речи (TTS) с graceful fallback
+
 - Сервис `apps/ai-agent` синтезирует речь локально по приоритетной цепочке:
   1. **Piper TTS** (локальный ONNX-движок, ~60 МБ RAM, русские модели `ru_RU-*` быстрее реального времени на CPU) → WAV base64.
   2. **OpenAI-compatible Local TTS** (Kokoro / Silero / OpenedAI-Speech `/v1/audio/speech`).
@@ -45,6 +48,7 @@
   4. **Client Browser/Native Fallback** (`speechSynthesis` / мобильный аудиоплеер) — гарантирует работу голоса из коробки даже без установленных серверных моделей.
 
 ### 4. Универсальный LLM-роутер (в стиле Hermes и T3 Code)
+
 - Поддержка всех основных способов подключения LLM с хранением секретов в PostgreSQL под AES-256-GCM и управлением из Админ-панели:
   - **Universal OpenAI-compatible** (Ollama, vLLM, llama.cpp, OpenAI, корпоративные прокси).
   - **OpenRouter** (спец-заголовки + цепочка fallback-моделей).
@@ -54,10 +58,12 @@
   - **Локальный эвристический режим (`local_heuristic`)** — детерминированный fallback без внешнего LLM для оффлайн-стендов и E2E-тестов.
 
 ### 5. Интеграция инструментов Jira, Confluence и LSM.Comms
+
 - **Jira и Confluence:** единый клиент для **On-Premise Server / Data Center** (PAT / Basic, REST API v2 / `/rest/api`, опция `allowSelfSignedTls`) и **Atlassian Cloud** (Email + API Token, REST API v3 ADF / `/wiki/rest/api`).
 - **LSM.Comms:** расширение AI Agent Connector v2 скоупированными эндпоинтами поиска сотрудников, просмотра и создания встреч, чтения/записи персистентного чата. Все вызовы инструментов логируются в `ai_agent_tool_logs` и `audit_logs`.
 
 ### 6. Динамический пул воркеров и масштабирование на несколько параллельных встреч
+
 - Сервис `apps/ai-agent` работает как **Pool Supervisor (`src/pool-supervisor.ts`)**, управляющий изолированными дочерними процессами воркеров (`src/worker.ts` через `child_process.fork`) с индивидуальным V8-хипом и sticky-маршрутизацией (`sessionId -> workerId`, `meetingId -> workerId`).
 - **Режимы масштабирования (управляются из Админ-панели в реальном времени):**
   - `auto` (Autoscaling): удерживает `minWorkers`, автоматически поднимает нового воркера при заполнении слотов или достижении порога `scaleUpUtilizationPct` (до `maxWorkers`), и мягко освобождает простаивающих пустых воркеров через `scaleDownIdleSec`.
@@ -65,6 +71,7 @@
 - **Защита RAM на VDS (11 GiB без swap):** контейнер `ai-agent` ограничен `mem_limit: 1024m`, а очередь постобработки записей ограничена `maxConcurrentPostProcess` (по умолчанию 2 одновременных ffmpeg/Whisper-задачи).
 
 ## Последствия
+
 - **Плюсы:**
   - Сервер LSM.Comms остаётся лёгким (укладывается в 11–16 GiB RAM даже с активным ИИ-агентом).
   - Точная атрибуция спикеров без тяжёлой серверной диаризации.

@@ -1,8 +1,34 @@
-import { io, type Socket } from "socket.io-client";
+import type { ClientToServerEvents, ServerToClientEvents } from "@lsm/shared/client";
+import { io, type Socket, type SocketReservedEvents } from "socket.io-client";
 
-const roomRefCounts = new WeakMap<Socket, Map<string, number>>();
+export type MobileSocket = Socket<ServerToClientEvents, ClientToServerEvents>;
 
-function getRoomMap(socket: Socket): Map<string, number> {
+type MobileSocketListenEvents = ServerToClientEvents & SocketReservedEvents;
+
+export function bindMobileSocketEvents(
+  socket: MobileSocket,
+  handlers: { [K in keyof MobileSocketListenEvents]?: MobileSocketListenEvents[K] },
+): () => void {
+  const raw = socket as unknown as {
+    on: (ev: string, fn: (...args: never[]) => void) => unknown;
+    off: (ev: string, fn: (...args: never[]) => void) => unknown;
+  };
+  const entries: Array<[string, (...args: never[]) => void]> = [];
+  for (const key of Object.keys(handlers) as Array<keyof MobileSocketListenEvents>) {
+    const fn = handlers[key];
+    if (fn) {
+      raw.on(key, fn as (...args: never[]) => void);
+      entries.push([key, fn as (...args: never[]) => void]);
+    }
+  }
+  return () => {
+    for (const [ev, fn] of entries) raw.off(ev, fn);
+  };
+}
+
+const roomRefCounts = new WeakMap<MobileSocket, Map<string, number>>();
+
+function getRoomMap(socket: MobileSocket): Map<string, number> {
   let map = roomRefCounts.get(socket);
   if (!map) {
     map = new Map<string, number>();
@@ -11,7 +37,10 @@ function getRoomMap(socket: Socket): Map<string, number> {
   return map;
 }
 
-export function joinMobileConversationRoom(socket: Socket, conversationId: string): () => void {
+export function joinMobileConversationRoom(
+  socket: MobileSocket,
+  conversationId: string,
+): () => void {
   const map = getRoomMap(socket);
   const prev = map.get(conversationId) ?? 0;
   map.set(conversationId, prev + 1);
@@ -36,7 +65,7 @@ export interface ConnectMobileSocketOptions {
   onAuthError?: (error: Error) => void;
 }
 
-export function isSocketAuthError(err: unknown): boolean {
+function isSocketAuthError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : typeof err === "string" ? err : "";
   return msg === "Invalid token" || msg === "Unauthorized" || msg === "Invalid lobby token";
 }
@@ -45,9 +74,9 @@ export function connectMobileSocket(
   serverUrl: string,
   token: string,
   options?: ConnectMobileSocketOptions,
-): Socket {
+): MobileSocket {
   const baseUrl = serverUrl.replace(/\/+$/, "");
-  const socket = io(baseUrl, {
+  const socket: MobileSocket = io(baseUrl, {
     auth: { token },
     transports: ["websocket", "polling"],
     reconnection: true,

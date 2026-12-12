@@ -1,20 +1,20 @@
+import * as SecureStore from "expo-secure-store";
 import {
   createContext,
   createElement,
+  type ReactNode,
   useCallback,
   useContext,
   useEffect,
   useMemo,
   useState,
-  type ReactNode,
 } from "react";
-import * as SecureStore from "expo-secure-store";
 
 export type ThemeMode = "dark" | "light";
 
-export const THEME_STORAGE_KEY = "lsm_theme";
+const THEME_STORAGE_KEY = "lsm_theme";
 
-export const DARK_COLORS = {
+const DARK_COLORS = {
   bg: "#0b0d11",
   chatBg: "#0c0e13",
   surface: "#11141a",
@@ -76,7 +76,7 @@ export type ThemePalette = {
   [K in keyof typeof DARK_COLORS]: string;
 };
 
-export const LIGHT_COLORS: ThemePalette = {
+const LIGHT_COLORS: ThemePalette = {
   bg: "#f5f6f8",
   chatBg: "#f7f8fa",
   surface: "#ffffff",
@@ -134,10 +134,7 @@ export const LIGHT_COLORS: ThemePalette = {
   warnText: "#b45309",
 };
 
-/** Backwards compatibility alias pointing to DARK_COLORS */
-export const COLORS = DARK_COLORS;
-
-export function getPalette(mode: ThemeMode): ThemePalette {
+function getPalette(mode: ThemeMode): ThemePalette {
   return mode === "light" ? LIGHT_COLORS : DARK_COLORS;
 }
 
@@ -155,7 +152,7 @@ function normalizeThemeMode(raw: unknown): ThemeMode | null {
   return raw === "light" || raw === "dark" ? raw : null;
 }
 
-export const ThemeContext = createContext<ThemeContextValue>({
+const ThemeContext = createContext<ThemeContextValue>({
   mode: "dark",
   colors: DARK_COLORS,
   isDark: true,
@@ -221,15 +218,7 @@ export function useAppTheme(): ThemeContextValue {
   return useContext(ThemeContext);
 }
 
-const AVATAR_COLORS = [
-  "#2E5B88",
-  "#2B6E68",
-  "#48528C",
-  "#8E4F46",
-  "#876536",
-  "#6A4C7A",
-  "#3C6E52",
-];
+const AVATAR_COLORS = ["#2E5B88", "#2B6E68", "#48528C", "#8E4F46", "#876536", "#6A4C7A", "#3C6E52"];
 
 export function getAvatarColor(name: string): string {
   let hash = 0;

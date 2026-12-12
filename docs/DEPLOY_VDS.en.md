@@ -9,22 +9,27 @@ This guide covers deploying **LSM.Comms** on a Linux server using Docker Compose
 ## 1. Prerequisites, DNS, and Firewall Ports
 
 ### Server Requirements
+
 - Linux x86_64 (**Ubuntu 24.04 LTS** or **Debian 12**)
 - Docker Engine + Docker Compose v2
 - Static public IPv4 (no double NAT for reliable WebRTC STUN/TURN)
 
 ### DNS Records
+
 Create **2 A records** pointing to your server IP:
+
 - `comms.<your-domain>` — Web/PWA client, REST API, Socket.IO, Self-Hosted Release Hub
 - `rtc.<your-domain>` — LiveKit SFU WebSocket (`wss://rtc.<your-domain>`) and built-in STUN/TURN
 
 ### Firewall Ports
+
 Open the following inbound ports:
+
 - `80/tcp`, `443/tcp+udp` — Caddy (TLS + HTTP/2 + HTTP/3 + WSS)
 - `7881/tcp` — WebRTC over TCP fallback
 - `7882/udp` — WebRTC media UDP mux (single port — no wide `50000–60000/udp` range required)
 - `3478/udp` — LiveKit built-in STUN/TURN UDP
-- `5349/tcp` *(recommended)* — TURN over TLS for strict corporate firewalls/proxies
+- `5349/tcp` _(recommended)_ — TURN over TLS for strict corporate firewalls/proxies
 
 ---
 
@@ -66,6 +71,7 @@ docker compose -f docker-compose.prod.yml --profile recording up -d
 ```
 
 Verify health:
+
 ```bash
 curl -sf https://comms.<your-domain>/health
 ```
@@ -113,6 +119,7 @@ pnpm release:publish
 To automatically update the server on every push to `main` without GitHub Actions or inbound webhooks, use the `systemd` timer templates in `infra/deploy/` with a **read-only GitHub Deploy Key**:
 
 1. **Create directories and a read-only Deploy Key:**
+
    ```bash
    sudo mkdir -p /var/lib/lsm-comms-autodeploy/{bin,ssh,state,repo,docker}
    sudo chown -R <deploy-user>:<deploy-user> /var/lib/lsm-comms-autodeploy
@@ -121,9 +128,11 @@ To automatically update the server on every push to `main` without GitHub Action
    ssh-keygen -t ed25519 -N "" -C "lsm-comms-vds-autodeploy" -f /var/lib/lsm-comms-autodeploy/ssh/id_ed25519
    ssh-keyscan -t ed25519 github.com > /var/lib/lsm-comms-autodeploy/ssh/known_hosts
    ```
+
    Add `/var/lib/lsm-comms-autodeploy/ssh/id_ed25519.pub` under **Settings → Deploy keys** with **read-only** access.
 
 2. **Install configuration and scripts:**
+
    ```bash
    cp infra/deploy/autodeploy.env.example /var/lib/lsm-comms-autodeploy/config.env
    chmod 600 /var/lib/lsm-comms-autodeploy/config.env
@@ -135,12 +144,14 @@ To automatically update the server on every push to `main` without GitHub Action
 
 3. **Enable `systemd` units:**
    Copy the unit files from `infra/deploy/systemd/` to `/etc/systemd/system/` (substituting `<deploy-user>`), then enable the timer:
+
    ```bash
    sudo systemctl daemon-reload
    sudo systemctl enable --now lsm-comms-autodeploy.timer
    ```
 
 4. **Manual trigger & logs:**
+
    ```bash
    sudo systemctl start lsm-comms-autodeploy.service
    systemctl list-timers lsm-comms-autodeploy.timer --no-pager

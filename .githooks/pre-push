@@ -1,0 +1,19 @@
+#!/usr/bin/env sh
+set -eu
+
+START_SEC=$(date +%s)
+REPO_ROOT=$(git rev-parse --show-toplevel)
+cd "$REPO_ROOT"
+
+printf '[pre-push] Running full verification suite (pnpm run check)...\n'
+
+STATUS=0
+pnpm run check || STATUS=$?
+if [ "$STATUS" -ne 0 ]; then
+  ELAPSED=$(($(date +%s) - START_SEC))
+  printf '[pre-push] Failed after %ss (exit %s). Push aborted.\n' "$ELAPSED" "$STATUS" >&2
+  exit "$STATUS"
+fi
+
+ELAPSED=$(($(date +%s) - START_SEC))
+printf '[pre-push] All checks passed in %ss.\n' "$ELAPSED"

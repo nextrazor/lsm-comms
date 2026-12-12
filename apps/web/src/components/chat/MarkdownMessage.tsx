@@ -1,36 +1,43 @@
 import {
+  formatDateEntityDisplay,
+  type LinkPreviewDTO,
+  type MarkdownBlockNode,
+  type MarkdownInlineNode,
+  parseMessageMarkdown,
+} from "@lsm/shared/client";
+import { Calendar, Check, Copy, ExternalLink } from "lucide-react";
+import {
   Fragment,
   memo,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
   useEffect,
   useMemo,
   useRef,
   useState,
-  type KeyboardEvent,
-  type MouseEvent as ReactMouseEvent,
-  type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
-import { Calendar, Check, Copy, ExternalLink } from "lucide-react";
-import {
-  formatDateEntityDisplay,
-  parseMessageMarkdown,
-  type LinkPreviewDTO,
-  type MarkdownBlockNode,
-  type MarkdownInlineNode,
-} from "@lsm/shared/client";
 import { isSafeHttpUrl } from "../../lib/uiHelpers";
 import { useDismissible } from "../ui/Primitives";
 
 function useTransientCopied(text: string): [boolean, () => Promise<void>] {
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<number | null>(null);
-  useEffect(() => () => { if (timerRef.current !== null) window.clearTimeout(timerRef.current); }, []);
+  useEffect(
+    () => () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    },
+    [],
+  );
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(text);
       setCopied(true);
       if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-      timerRef.current = window.setTimeout(() => { setCopied(false); timerRef.current = null; }, 2000);
+      timerRef.current = window.setTimeout(() => {
+        setCopied(false);
+        timerRef.current = null;
+      }, 2000);
     } catch {
       // ignore clipboard errors
     }
@@ -41,7 +48,10 @@ function useTransientCopied(text: string): [boolean, () => Promise<void>] {
 function CodeBlockView({ language, code }: { language: string | null; code: string }) {
   const [copied, copy] = useTransientCopied(code);
   return (
-    <div data-testid="markdown-code-block" className="lsm-cinema-dark my-1.5 w-full min-w-0 max-w-full overflow-hidden rounded-xl border border-white/10 bg-canvas text-slate-100">
+    <div
+      data-testid="markdown-code-block"
+      className="lsm-cinema-dark my-1.5 w-full min-w-0 max-w-full overflow-hidden rounded-xl border border-white/10 bg-canvas text-slate-100"
+    >
       <div className="flex items-center justify-between gap-2 border-b border-white/[0.08] bg-white/[0.04] px-3 py-1.5">
         <span className="truncate font-mono text-[10px] font-medium uppercase tracking-wider text-slate-400">
           {language || "code"}
@@ -52,14 +62,27 @@ function CodeBlockView({ language, code }: { language: string | null; code: stri
           onClick={() => void copy()}
           className="inline-flex shrink-0 items-center gap-1 rounded-md border border-white/10 bg-white/[0.05] px-2 py-0.5 text-[10px] font-medium text-slate-200 transition-colors hover:bg-white/15 hover:text-white"
         >
-          {copied ? <><Check className="h-3 w-3 text-emerald-400" /><span>Скопировано</span></> : <><Copy className="h-3 w-3" /><span>Копировать код</span></>}
+          {copied ? (
+            <>
+              <Check className="h-3 w-3 text-emerald-400" />
+              <span>Скопировано</span>
+            </>
+          ) : (
+            <>
+              <Copy className="h-3 w-3" />
+              <span>Копировать код</span>
+            </>
+          )}
         </button>
       </div>
       <div className="relative">
         <pre className="lsm-scroll max-w-full overflow-x-auto pl-3 pr-7 py-2.5 font-mono text-xs leading-relaxed text-slate-100">
           <code>{code}</code>
         </pre>
-        <div aria-hidden="true" className="pointer-events-none absolute inset-y-0 right-0 w-6 bg-gradient-to-l from-[#0b121b] to-transparent" />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-0 right-0 w-6 bg-gradient-to-l from-[#0b121b] to-transparent"
+        />
       </div>
     </div>
   );
@@ -67,33 +90,45 @@ function CodeBlockView({ language, code }: { language: string | null; code: stri
 
 function SpoilerSpan({ children }: { children: ReactNode }) {
   const [revealed, setRevealed] = useState(false);
-  const toggle = (e: ReactMouseEvent | KeyboardEvent) => {
+  const toggle = (e: ReactMouseEvent<HTMLButtonElement>) => {
     e.stopPropagation();
     setRevealed((prev) => !prev);
   };
   return (
-    <span
-      role="button"
-      tabIndex={0}
+    <button
+      type="button"
       data-testid="markdown-spoiler"
       data-revealed={revealed ? "true" : "false"}
       aria-pressed={revealed}
-      aria-label={revealed ? "Скрытый текст раскрыт, нажмите чтобы скрыть" : "Скрытый текст, нажмите чтобы показать"}
+      aria-label={
+        revealed
+          ? "Скрытый текст раскрыт, нажмите чтобы скрыть"
+          : "Скрытый текст, нажмите чтобы показать"
+      }
       title={revealed ? "Нажмите, чтобы скрыть" : "Нажмите, чтобы показать скрытый текст"}
       onClick={toggle}
-      onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(e); } }}
-      className={`inline cursor-pointer rounded px-1 py-0.25 transition-all duration-150 [box-decoration-break:clone] ${
+      className={`inline cursor-pointer rounded px-1 py-0.25 text-left transition-all duration-150 [box-decoration-break:clone] ${
         revealed ? "bg-accent-soft" : "bg-line-strong hover:opacity-90"
       }`}
     >
-      <span className={`transition-all duration-150 ${revealed ? "blur-0 opacity-100" : "blur-[5px] opacity-65 select-none"}`}>
+      <span
+        className={`transition-all duration-150 ${revealed ? "blur-0 opacity-100" : "blur-[5px] opacity-65 select-none"}`}
+      >
         {children}
       </span>
-    </span>
+    </button>
   );
 }
 
-function DateEntitySpan({ iso, label, isOutgoing }: { iso: string; label: string; isOutgoing: boolean }) {
+function DateEntitySpan({
+  iso,
+  label,
+  isOutgoing,
+}: {
+  iso: string;
+  label: string;
+  isOutgoing: boolean;
+}) {
   const [open, setOpen] = useState(false);
   const [coords, setCoords] = useState({ left: 0, top: 0 });
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -108,7 +143,8 @@ function DateEntitySpan({ iso, label, isOutgoing }: { iso: string; label: string
     if (open) return setOpen(false);
     const rect = e.currentTarget.getBoundingClientRect();
     const left = Math.max(12, Math.min(rect.left, window.innerWidth - 276));
-    const top = rect.bottom + 138 > window.innerHeight ? Math.max(12, rect.top - 120) : rect.bottom + 6;
+    const top =
+      rect.bottom + 138 > window.innerHeight ? Math.max(12, rect.top - 120) : rect.bottom + 6;
     setCoords({ left, top });
     setOpen(true);
   };
@@ -122,67 +158,127 @@ function DateEntitySpan({ iso, label, isOutgoing }: { iso: string; label: string
         title={display.full}
         onClick={handleToggle}
         className={`inline cursor-pointer rounded px-0.5 text-left border-b border-dotted transition-colors ${
-          isOutgoing ? "border-sky-200/75 hover:bg-white/15" : "border-accent/75 text-accent hover:bg-accent-soft"
+          isOutgoing
+            ? "border-sky-200/75 hover:bg-white/15"
+            : "border-accent/75 text-accent hover:bg-accent-soft"
         }`}
       >
         <time dateTime={iso}>{label}</time>
       </button>
-      {open && typeof document !== "undefined" && createPortal(
-        <div
-          ref={popoverRef}
-          data-testid="markdown-date-popover"
-          onClick={(e) => e.stopPropagation()}
-          style={{ left: `${coords.left}px`, top: `${coords.top}px` }}
-          className="lsm-floating-surface animate-lsm-pop fixed z-[80] w-[264px] rounded-xl border border-line-strong bg-surface-elevated p-3 text-xs text-fg shadow-2xl backdrop-blur-md"
-        >
-          <div className="flex items-start gap-2">
-            <Calendar className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
-            <div className="min-w-0 flex-1">
-              <div className="font-medium leading-snug capitalize">{display.full}</div>
-              {display.relative && <div className="mt-0.5 text-[11px] text-fg-muted">{display.relative}</div>}
+      {open &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={popoverRef}
+            role="dialog"
+            aria-label={display.full}
+            data-testid="markdown-date-popover"
+            onClick={(e) => e.stopPropagation()}
+            onKeyDown={(e) => {
+              if (e.key !== "Escape") e.stopPropagation();
+            }}
+            style={{ left: `${coords.left}px`, top: `${coords.top}px` }}
+            className="lsm-floating-surface animate-lsm-pop fixed z-[80] w-[264px] rounded-xl border border-line-strong bg-surface-elevated p-3 text-xs text-fg shadow-2xl backdrop-blur-md"
+          >
+            <div className="flex items-start gap-2">
+              <Calendar className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
+              <div className="min-w-0 flex-1">
+                <div className="font-medium leading-snug capitalize">{display.full}</div>
+                {display.relative && (
+                  <div className="mt-0.5 text-[11px] text-fg-muted">{display.relative}</div>
+                )}
+              </div>
             </div>
-          </div>
-          <div className="mt-2.5 flex items-center justify-end gap-1.5 border-t border-line pt-2">
-            <button
-              type="button"
-              data-testid="markdown-date-copy-btn"
-              onClick={(e) => { e.stopPropagation(); void copy(); }}
-              className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2.5 py-1 text-[11px] font-medium transition hover:bg-surface-hover"
-            >
-              {copied ? <><Check className="h-3 w-3 text-emerald-400" /><span>Скопировано</span></> : <><Copy className="h-3 w-3" /><span>Копировать</span></>}
-            </button>
-          </div>
-        </div>,
-        document.body,
-      )}
+            <div className="mt-2.5 flex items-center justify-end gap-1.5 border-t border-line pt-2">
+              <button
+                type="button"
+                data-testid="markdown-date-copy-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void copy();
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2.5 py-1 text-[11px] font-medium transition hover:bg-surface-hover"
+              >
+                {copied ? (
+                  <>
+                    <Check className="h-3 w-3 text-emerald-400" />
+                    <span>Скопировано</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3 w-3" />
+                    <span>Копировать</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>,
+          document.body,
+        )}
     </>
   );
 }
 
 type RenderOpts = { isOutgoing: boolean; currentUserName?: string; inQuote?: boolean };
 
-function renderInlineNodes(nodes: MarkdownInlineNode[], opts: RenderOpts, keyPrefix: string): ReactNode[] {
+function renderInlineNodes(
+  nodes: MarkdownInlineNode[],
+  opts: RenderOpts,
+  keyPrefix: string,
+): ReactNode[] {
   return nodes.map((node, idx) => {
     const key = `${keyPrefix}-${idx}`;
     switch (node.type) {
-      case "text": return <Fragment key={key}>{node.text}</Fragment>;
+      case "text":
+        return <Fragment key={key}>{node.text}</Fragment>;
       case "code":
         return (
           <code
             key={key}
-            className={opts.inQuote
-              ? "font-mono text-[0.86em] break-words [overflow-wrap:anywhere] text-fg"
-              : "rounded px-1.5 py-0.5 font-mono text-[0.85em] border border-white/[0.08] bg-black/15 text-fg [box-decoration-break:clone]"}
+            className={
+              opts.inQuote
+                ? "font-mono text-[0.86em] break-words [overflow-wrap:anywhere] text-fg"
+                : "rounded px-1.5 py-0.5 font-mono text-[0.85em] border border-white/[0.08] bg-black/15 text-fg [box-decoration-break:clone]"
+            }
           >
             {node.code}
           </code>
         );
-      case "bold": return <strong key={key} className="font-semibold">{renderInlineNodes(node.children, opts, key)}</strong>;
-      case "italic": return <em key={key} className="italic">{renderInlineNodes(node.children, opts, key)}</em>;
-      case "underline": return <u key={key} className="underline underline-offset-2">{renderInlineNodes(node.children, opts, key)}</u>;
-      case "strike": return <del key={key} className="line-through opacity-80">{renderInlineNodes(node.children, opts, key)}</del>;
-      case "spoiler": return <SpoilerSpan key={key}>{renderInlineNodes(node.children, opts, key)}</SpoilerSpan>;
-      case "date": return <DateEntitySpan key={key} iso={node.iso} label={node.label} isOutgoing={opts.isOutgoing} />;
+      case "bold":
+        return (
+          <strong key={key} className="font-semibold">
+            {renderInlineNodes(node.children, opts, key)}
+          </strong>
+        );
+      case "italic":
+        return (
+          <em key={key} className="italic">
+            {renderInlineNodes(node.children, opts, key)}
+          </em>
+        );
+      case "underline":
+        return (
+          <u key={key} className="underline underline-offset-2">
+            {renderInlineNodes(node.children, opts, key)}
+          </u>
+        );
+      case "strike":
+        return (
+          <del key={key} className="line-through opacity-80">
+            {renderInlineNodes(node.children, opts, key)}
+          </del>
+        );
+      case "spoiler":
+        return <SpoilerSpan key={key}>{renderInlineNodes(node.children, opts, key)}</SpoilerSpan>;
+      case "date":
+        return (
+          <DateEntitySpan
+            key={key}
+            iso={node.iso}
+            label={node.label}
+            isOutgoing={opts.isOutgoing}
+          />
+        );
       case "link": {
         const inner = node.children ? renderInlineNodes(node.children, opts, key) : node.label;
         if (!isSafeHttpUrl(node.url)) return <Fragment key={key}>{inner}</Fragment>;
@@ -194,7 +290,9 @@ function renderInlineNodes(nodes: MarkdownInlineNode[], opts: RenderOpts, keyPre
             rel="noopener noreferrer"
             onClick={(e) => e.stopPropagation()}
             className={`break-words underline underline-offset-2 transition-colors ${
-              opts.isOutgoing ? "text-sky-100 decoration-sky-200/60 hover:text-white" : "text-sky-300 decoration-sky-400/50 hover:text-sky-200"
+              opts.isOutgoing
+                ? "text-sky-100 decoration-sky-200/60 hover:text-white"
+                : "text-sky-300 decoration-sky-400/50 hover:text-sky-200"
             }`}
           >
             {inner}
@@ -210,27 +308,49 @@ function renderInlineNodes(nodes: MarkdownInlineNode[], opts: RenderOpts, keyPre
             ? "bg-amber-500/20 text-amber-200 border border-amber-400/30"
             : isSelf
               ? "bg-emerald-500/20 text-emerald-200 border border-emerald-400/30"
-              : opts.isOutgoing ? "bg-white/20 text-white" : "bg-sky-500/15 text-sky-300";
-        return <span key={key} className={`inline-block rounded px-1 py-0.25 font-medium ${cls}`}>{node.raw}</span>;
+              : opts.isOutgoing
+                ? "bg-white/20 text-white"
+                : "bg-sky-500/15 text-sky-300";
+        return (
+          <span key={key} className={`inline-block rounded px-1 py-0.25 font-medium ${cls}`}>
+            {node.raw}
+          </span>
+        );
       }
-      default: return null;
+      default:
+        return null;
     }
   });
 }
 
-function renderBlockNodes(blocks: MarkdownBlockNode[], opts: RenderOpts, keyPrefix: string): ReactNode[] {
+function renderBlockNodes(
+  blocks: MarkdownBlockNode[],
+  opts: RenderOpts,
+  keyPrefix: string,
+): ReactNode[] {
   return blocks.map((block, idx) => {
     const key = `${keyPrefix}-b${idx}`;
-    if (block.type === "code_block") return <CodeBlockView key={key} language={block.language} code={block.code} />;
+    if (block.type === "code_block")
+      return <CodeBlockView key={key} language={block.language} code={block.code} />;
     if (block.type === "blockquote") {
       return (
-        <blockquote key={key} className="my-1.5 space-y-1 rounded-r-lg border-l-2 border-accent/60 bg-black/15 py-1.5 pl-2.5 pr-2.5 text-fg opacity-90">
+        <blockquote
+          key={key}
+          className="my-1.5 space-y-1 rounded-r-lg border-l-2 border-accent/60 bg-black/15 py-1.5 pl-2.5 pr-2.5 text-fg opacity-90"
+        >
           {renderBlockNodes(block.children, { ...opts, inQuote: true }, key)}
         </blockquote>
       );
     }
     if (block.type === "paragraph") {
-      return <p key={key} className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] leading-relaxed">{renderInlineNodes(block.children, opts, key)}</p>;
+      return (
+        <p
+          key={key}
+          className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] leading-relaxed"
+        >
+          {renderInlineNodes(block.children, opts, key)}
+        </p>
+      );
     }
     return null;
   });
@@ -252,14 +372,21 @@ export const MarkdownMessage = memo(function MarkdownMessage({
   className = "",
 }: MarkdownMessageProps) {
   const blocks = useMemo(() => parseMessageMarkdown(content), [content]);
-  const safePreviews = useMemo(() => (linkPreviews ?? []).filter((lp) => isSafeHttpUrl(lp.url)), [linkPreviews]);
+  const safePreviews = useMemo(
+    () => (linkPreviews ?? []).filter((lp) => isSafeHttpUrl(lp.url)),
+    [linkPreviews],
+  );
 
   return (
     <div className={`min-w-0 max-w-full space-y-1.5 ${className}`}>
       {blocks.length > 0 ? (
-        <div className="min-w-0 max-w-full space-y-1">{renderBlockNodes(blocks, { isOutgoing, currentUserName }, "md")}</div>
+        <div className="min-w-0 max-w-full space-y-1">
+          {renderBlockNodes(blocks, { isOutgoing, currentUserName }, "md")}
+        </div>
       ) : content ? (
-        <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] leading-relaxed">{content}</p>
+        <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] leading-relaxed">
+          {content}
+        </p>
       ) : null}
 
       {safePreviews.length > 0 && (
@@ -274,7 +401,9 @@ export const MarkdownMessage = memo(function MarkdownMessage({
                 rel="noopener noreferrer"
                 data-testid="link-preview-card"
                 className={`block overflow-hidden rounded-xl border border-l-2 p-2.5 transition-colors ${
-                  isOutgoing ? "border-white/15 border-l-sky-200 bg-black/20 hover:bg-black/30" : "border-white/10 border-l-sky-400 bg-black/25 hover:bg-black/35"
+                  isOutgoing
+                    ? "border-white/15 border-l-sky-200 bg-black/20 hover:bg-black/30"
+                    : "border-white/10 border-l-sky-400 bg-black/25 hover:bg-black/35"
                 }`}
               >
                 <div className="flex items-start gap-2.5">
@@ -285,8 +414,14 @@ export const MarkdownMessage = memo(function MarkdownMessage({
                         <ExternalLink className="h-2.5 w-2.5 shrink-0 opacity-75" />
                       </div>
                     )}
-                    <div className="line-clamp-2 text-xs font-semibold text-slate-100">{preview.title || preview.url}</div>
-                    {preview.description && <div className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-slate-300/90">{preview.description}</div>}
+                    <div className="line-clamp-2 text-xs font-semibold text-slate-100">
+                      {preview.title || preview.url}
+                    </div>
+                    {preview.description && (
+                      <div className="mt-0.5 line-clamp-2 text-[11px] leading-snug text-slate-300/90">
+                        {preview.description}
+                      </div>
+                    )}
                   </div>
                   {safeImage && (
                     <img

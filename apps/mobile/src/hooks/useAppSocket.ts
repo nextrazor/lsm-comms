@@ -1,17 +1,25 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AppState } from "react-native";
-import type { Socket } from "socket.io-client";
 import { ApiError, mobileApi } from "../api";
 import { attachMobileAppStateRecovery } from "../callResilience";
 import type { ToastKind } from "../components/ToastBanner";
 import { presenceStore, typingStore } from "../realtimeStores";
-import { connectMobileSocket, joinMobileConversationRoom } from "../socket";
+import {
+  bindMobileSocketEvents,
+  connectMobileSocket,
+  joinMobileConversationRoom,
+  type MobileSocket,
+} from "../socket";
 import { clearActiveCallRecovery } from "../storage";
 import type {
-  ActiveCallState, CalendarEventDTO, ChatFolderDTO, ChatMessageDTO,
-  ConversationReadEventDTO, ConversationSummaryDTO, ConversationType,
-  ConversationTypingEventDTO, IncomingCallPayload, LobbyRequestDTO,
-  MeetingSummary, PublicUser, UserNotificationItem, UserPresenceDTO,
+  ActiveCallState,
+  CalendarEventDTO,
+  ChatFolderDTO,
+  ConversationSummaryDTO,
+  IncomingCallPayload,
+  MeetingSummary,
+  PublicUser,
+  UserNotificationItem,
 } from "../types";
 
 const canShowMissedToast = (map: Map<string, number>, callId: string): boolean => {
@@ -19,7 +27,10 @@ const canShowMissedToast = (map: Map<string, number>, callId: string): boolean =
   const last = map.get(callId);
   if (last && now - last < 3500) return false;
   for (const [k, ts] of map) if (now - ts >= 60_000) map.delete(k);
-  if (map.size >= 50) { const old = map.keys().next().value; if (old !== undefined) map.delete(old); }
+  if (map.size >= 50) {
+    const old = map.keys().next().value;
+    if (old !== undefined) map.delete(old);
+  }
   map.set(callId, now);
   return true;
 };
@@ -37,14 +48,28 @@ export interface UseAppSocketParams {
   notificationsRef: { current: UserNotificationItem[] };
   recentMissedCallToastsRef: { current: Map<string, number> };
   typingExpireTimersRef: { current: Map<string, ReturnType<typeof setTimeout>> };
-  refreshWorkspace: (baseUrl: string, authToken: string) => Promise<ConversationSummaryDTO[] | null>;
+  refreshWorkspace: (
+    baseUrl: string,
+    authToken: string,
+  ) => Promise<ConversationSummaryDTO[] | null>;
   signOutCleanly: (reasonMessage?: string) => Promise<void>;
   saveStoredUser: (user: PublicUser | null) => Promise<void>;
   showToastRef: {
-    current: (input: { title: string; body?: string; kind?: ToastKind; actionLabel?: string; onAction?: () => void }) => void;
+    current: (input: {
+      title: string;
+      body?: string;
+      kind?: ToastKind;
+      actionLabel?: string;
+      onAction?: () => void;
+    }) => void;
   };
   scheduleLocalNotifRef: {
-    current: (input: { title: string; body: string; data?: Record<string, unknown>; channelId?: "calls" | "messages" }) => Promise<void>;
+    current: (input: {
+      title: string;
+      body: string;
+      data?: Record<string, unknown>;
+      channelId?: "calls" | "messages";
+    }) => Promise<void>;
   };
   setOfflineStartupPending: (v: boolean) => void;
   setConversations: React.Dispatch<React.SetStateAction<ConversationSummaryDTO[]>>;
@@ -64,15 +89,15 @@ export interface UseAppSocketParams {
 }
 
 export function useAppSocket(p: UseAppSocketParams) {
-  const socketRef = useRef<Socket | null>(null);
-  const [socketInstance, setSocketInstance] = useState<Socket | null>(null);
+  const socketRef = useRef<MobileSocket | null>(null);
+  const [socketInstance, setSocketInstance] = useState<MobileSocket | null>(null);
   const [socketConnected, setSocketConnected] = useState(false);
 
+  const { serverUrl, token, currentUserId } = p;
   const pRef = useRef(p);
   pRef.current = p;
 
   useEffect(() => {
-    const { serverUrl, token, currentUserId } = p;
     if (!token || !currentUserId) {
       if (socketRef.current) {
         socketRef.current.removeAllListeners();
@@ -90,20 +115,30 @@ export function useAppSocket(p: UseAppSocketParams) {
         const { incomingCalls } = await mobileApi.listActiveCalls(serverUrl, token);
         const curCall = s.activeCallRef.current;
         const candidates = curCall
-          ? incomingCalls.filter((c) => c.callId !== curCall.session.meeting.id && c.callId !== curCall.directCallId)
+          ? incomingCalls.filter(
+              (c) => c.callId !== curCall.session.meeting.id && c.callId !== curCall.directCallId,
+            )
           : incomingCalls;
         const first = candidates[0];
         s.setIncomingCall(
           first
             ? {
-                callId: first.callId, conversationId: first.conversationId, conversationTitle: first.conversationTitle,
-                callerId: first.callerId, callerName: first.callerName, callerAvatarUrl: first.callerAvatarUrl ?? null,
-                withVideo: first.withVideo, callKind: first.callKind, inviteId: first.inviteId ?? null,
+                callId: first.callId,
+                conversationId: first.conversationId,
+                conversationTitle: first.conversationTitle,
+                callerId: first.callerId,
+                callerName: first.callerName,
+                callerAvatarUrl: first.callerAvatarUrl ?? null,
+                withVideo: first.withVideo,
+                callKind: first.callKind,
+                inviteId: first.inviteId ?? null,
                 isCallWaiting: first.isCallWaiting ?? Boolean(curCall),
               }
             : null,
         );
-      } catch { /* transient */ }
+      } catch {
+        /* transient */
+      }
 
       const curCall = s.activeCallRef.current;
       if (curCall?.directCallId) {
@@ -113,10 +148,17 @@ export function useAppSocket(p: UseAppSocketParams) {
             void clearActiveCallRecovery();
             s.setActiveCall((prev) => (prev?.directCallId === curCall.directCallId ? null : prev));
           } else if (res.status === "active" && curCall.directCallRinging) {
-            s.setActiveCall((prev) => (prev?.directCallId === curCall.directCallId ? { ...prev, directCallRinging: false } : prev));
+            s.setActiveCall((prev) =>
+              prev?.directCallId === curCall.directCallId
+                ? { ...prev, directCallRinging: false }
+                : prev,
+            );
           }
         } catch (err) {
-          if (err instanceof ApiError && (err.status === 404 || err.status === 409 || err.status === 410)) {
+          if (
+            err instanceof ApiError &&
+            (err.status === 404 || err.status === 409 || err.status === 410)
+          ) {
             void clearActiveCallRecovery();
             s.setActiveCall((prev) => (prev?.directCallId === curCall.directCallId ? null : prev));
           }
@@ -124,11 +166,13 @@ export function useAppSocket(p: UseAppSocketParams) {
       }
     };
 
-    void p.refreshWorkspace(serverUrl, token);
+    void pRef.current.refreshWorkspace(serverUrl, token);
     void syncCallsState();
 
     const socket = connectMobileSocket(serverUrl, token, {
-      onAuthError: () => { void pRef.current.signOutCleanly("Сессия истекла. Войдите снова."); },
+      onAuthError: () => {
+        void pRef.current.signOutCleanly("Сессия истекла. Войдите снова.");
+      },
     });
     socketRef.current = socket;
     setSocketInstance(socket);
@@ -140,7 +184,10 @@ export function useAppSocket(p: UseAppSocketParams) {
     const clearTypingEntry = (convId: string, uid: string) => {
       const key = `${convId}:${uid}`;
       const prevTimer = pRef.current.typingExpireTimersRef.current.get(key);
-      if (prevTimer) { clearTimeout(prevTimer); pRef.current.typingExpireTimersRef.current.delete(key); }
+      if (prevTimer) {
+        clearTimeout(prevTimer);
+        pRef.current.typingExpireTimersRef.current.delete(key);
+      }
       typingStore.deleteEntry(convId, uid);
     };
 
@@ -148,7 +195,10 @@ export function useAppSocket(p: UseAppSocketParams) {
       if (convRefreshTimer) clearTimeout(convRefreshTimer);
       convRefreshTimer = setTimeout(() => {
         convRefreshTimer = null;
-        void mobileApi.listConversations(serverUrl, token).then((r) => pRef.current.setConversations(r.conversations)).catch(() => {});
+        void mobileApi
+          .listConversations(serverUrl, token)
+          .then((r) => pRef.current.setConversations(r.conversations))
+          .catch(() => {});
       }, 200);
     };
 
@@ -159,12 +209,18 @@ export function useAppSocket(p: UseAppSocketParams) {
         const now = new Date();
         const from = new Date(now.getTime() - 24 * 3600_000).toISOString();
         const to = new Date(now.getTime() + 14 * 24 * 3600_000).toISOString();
-        void mobileApi.listMeetings(serverUrl, token).then((r) => pRef.current.setMeetings(r.meetings)).catch(() => {});
-        void mobileApi.listCalendarEvents(serverUrl, token, from, to).then((r) => pRef.current.setCalendarEvents(r.events)).catch(() => {});
+        void mobileApi
+          .listMeetings(serverUrl, token)
+          .then((r) => pRef.current.setMeetings(r.meetings))
+          .catch(() => {});
+        void mobileApi
+          .listCalendarEvents(serverUrl, token, from, to)
+          .then((r) => pRef.current.setCalendarEvents(r.events))
+          .catch(() => {});
       }, 200);
     };
 
-    const handlers: Record<string, (...args: any[]) => void> = {
+    const unbindSocket = bindMobileSocketEvents(socket, {
       connect: () => {
         setSocketConnected(true);
         pRef.current.setOfflineStartupPending(false);
@@ -172,9 +228,12 @@ export function useAppSocket(p: UseAppSocketParams) {
           void pRef.current.refreshWorkspace(serverUrl, token);
           void syncCallsState();
         } else {
-          void mobileApi.getUsersPresence(serverUrl, token).then((pr) => {
-            if (pr.presences.length > 0) presenceStore.setMany(pr.presences);
-          }).catch(() => {});
+          void mobileApi
+            .getUsersPresence(serverUrl, token)
+            .then((pr) => {
+              if (pr.presences.length > 0) presenceStore.setMany(pr.presences);
+            })
+            .catch(() => {});
         }
         hasConnectedOnce = true;
       },
@@ -182,21 +241,34 @@ export function useAppSocket(p: UseAppSocketParams) {
       "conversation:updated": refreshConversationsDebounced,
       "conversation:members_updated": refreshConversationsDebounced,
       "folders:updated": () => {
-        void mobileApi.listChatFolders(serverUrl, token).then((r) => pRef.current.setFolders(r.folders)).catch(() => {});
+        void mobileApi
+          .listChatFolders(serverUrl, token)
+          .then((r) => pRef.current.setFolders(r.folders))
+          .catch(() => {});
       },
       "meeting:updated": refreshMeetingsDebounced,
-      "meeting:deleted": (payload: { meetingId: string }) => {
+      "meeting:deleted": (payload) => {
         const s = pRef.current;
         refreshMeetingsDebounced();
         s.setMeetings((prev) => prev.filter((m) => m.id !== payload.meetingId));
         if (s.activeCallRef.current?.session.meeting.id === payload.meetingId) {
-          void clearActiveCallRecovery(); s.setActiveCall(null); s.setIsCallMinimized(false);
+          void clearActiveCallRecovery();
+          s.setActiveCall(null);
+          s.setIsCallMinimized(false);
         }
-        s.showToastRef.current({ title: "Встреча отменена", body: "Организатор отменил встречу", kind: "warning" });
+        s.showToastRef.current({
+          title: "Встреча отменена",
+          body: "Организатор отменил встречу",
+          kind: "warning",
+        });
       },
-      "meeting:lobby_request": (payload: LobbyRequestDTO) => {
+      "meeting:lobby_request": (payload) => {
         const s = pRef.current;
-        if (s.activeCallRef.current?.session.meeting.id === payload.meetingId && !s.isCallMinimizedRef.current) return;
+        if (
+          s.activeCallRef.current?.session.meeting.id === payload.meetingId &&
+          !s.isCallMinimizedRef.current
+        )
+          return;
         s.showToastRef.current({
           title: "Запрос на вход в лобби",
           body: `${payload.displayName} ожидает допуска во встречу`,
@@ -205,25 +277,37 @@ export function useAppSocket(p: UseAppSocketParams) {
           onAction: s.activeCallRef.current ? () => s.setIsCallMinimized(false) : undefined,
         });
       },
-      "conversation:message_notify": (payload: {
-        conversationId: string; conversationTitle: string; conversationType: ConversationType;
-        messageId: string; senderId: string | null; senderName: string; preview: string;
-      }) => {
+      "conversation:message_notify": (payload) => {
         const s = pRef.current;
         const meId = s.userRef.current?.id ?? currentUserId;
         if (payload.senderId && payload.senderId === meId) return;
-        if (AppState.currentState === "active" && s.selectedConversationIdRef.current === payload.conversationId && !s.activeCallRef.current) return;
-        const title = payload.conversationType === "dm" ? payload.senderName : payload.conversationTitle;
-        const body = payload.conversationType === "dm" ? payload.preview : `${payload.senderName}: ${payload.preview}`;
+        if (
+          AppState.currentState === "active" &&
+          s.selectedConversationIdRef.current === payload.conversationId &&
+          !s.activeCallRef.current
+        )
+          return;
+        const title =
+          payload.conversationType === "dm" ? payload.senderName : payload.conversationTitle;
+        const body =
+          payload.conversationType === "dm"
+            ? payload.preview
+            : `${payload.senderName}: ${payload.preview}`;
         s.showToastRef.current({
-          title, body, kind: "info", actionLabel: "Открыть",
+          title,
+          body,
+          kind: "info",
+          actionLabel: "Открыть",
           onAction: () => s.openConversation(payload.conversationId),
         });
         void s.scheduleLocalNotifRef.current({
-          title, body, channelId: "messages", data: { conversationId: payload.conversationId, messageId: payload.messageId },
+          title,
+          body,
+          channelId: "messages",
+          data: { conversationId: payload.conversationId, messageId: payload.messageId },
         });
       },
-      "user:notification": (item: UserNotificationItem) => {
+      "user:notification": (item) => {
         const s = pRef.current;
         if (!item?.id) return;
         const exists = s.notificationsRef.current.some((n) => n.id === item.id);
@@ -236,47 +320,83 @@ export function useAppSocket(p: UseAppSocketParams) {
 
         const payloadObj = item.payload ?? {};
         const callId = typeof payloadObj.callId === "string" ? payloadObj.callId : null;
-        const convId = typeof payloadObj.conversationId === "string" ? payloadObj.conversationId : null;
+        const convId =
+          typeof payloadObj.conversationId === "string" ? payloadObj.conversationId : null;
         const meetingId = typeof payloadObj.meetingId === "string" ? payloadObj.meetingId : null;
         const slug = typeof payloadObj.slug === "string" ? payloadObj.slug : null;
 
-        if (item.type === "missed_call" && callId && !canShowMissedToast(s.recentMissedCallToastsRef.current, callId)) return;
+        if (
+          item.type === "missed_call" &&
+          callId &&
+          !canShowMissedToast(s.recentMissedCallToastsRef.current, callId)
+        )
+          return;
         const kind: ToastKind =
-          item.type === "missed_call" ? "error"
-            : item.type === "meeting_deleted" || item.type === "lobby_request" ? "warning"
-            : item.type === "meeting_invited" ? "success" : "info";
+          item.type === "missed_call"
+            ? "error"
+            : item.type === "meeting_deleted" || item.type === "lobby_request"
+              ? "warning"
+              : item.type === "meeting_invited"
+                ? "success"
+                : "info";
         let actionLabel: string | undefined;
         let onAction: (() => void) | undefined;
         if (item.type === "added_to_conversation" && convId) {
-          actionLabel = "Открыть"; onAction = () => s.openConversation(convId);
+          actionLabel = "Открыть";
+          onAction = () => s.openConversation(convId);
         } else if (item.type === "meeting_invited" && (slug || meetingId)) {
-          actionLabel = "Открыть"; onAction = () => s.openMeetingFromNotification(slug);
+          actionLabel = "Открыть";
+          onAction = () => s.openMeetingFromNotification(slug);
         } else if (item.type === "missed_call") {
-          actionLabel = "Центр"; onAction = () => s.setNotificationsModalOpen(true);
+          actionLabel = "Центр";
+          onAction = () => s.setNotificationsModalOpen(true);
         }
         s.showToastRef.current({ title: item.title, body: item.body, kind, actionLabel, onAction });
         if (item.type === "meeting_invited" || item.type === "missed_call") {
           void s.scheduleLocalNotifRef.current({
-            title: item.title, body: item.body, channelId: item.type === "missed_call" ? "calls" : "messages", data: payloadObj,
+            title: item.title,
+            body: item.body,
+            channelId: item.type === "missed_call" ? "calls" : "messages",
+            data: payloadObj,
           });
         }
       },
-      "presence:update": (payload: UserPresenceDTO) => { presenceStore.set(payload); },
-      "user:profile_updated": (updated: PublicUser) => {
+      "presence:update": (payload) => {
+        presenceStore.set(payload);
+      },
+      "user:profile_updated": (updated) => {
         const s = pRef.current;
         if (!updated?.id) return;
-        s.setUser((prev) => { if (prev && prev.id === updated.id) { void s.saveStoredUser(updated); return updated; } return prev; });
+        s.setUser((prev) => {
+          if (prev && prev.id === updated.id) {
+            void s.saveStoredUser(updated);
+            return updated;
+          }
+          return prev;
+        });
         s.setUsers((prev) => prev.map((u) => (u.id === updated.id ? updated : u)));
-        s.setConversations((prev) => prev.map((c) => (c.type === "dm" && (c.peerUser?.id === updated.id || c.peerUserId === updated.id) ? { ...c, title: updated.displayName, peerUser: updated } : c)));
+        s.setConversations((prev) =>
+          prev.map((c) =>
+            c.type === "dm" && (c.peerUser?.id === updated.id || c.peerUserId === updated.id)
+              ? { ...c, title: updated.displayName, peerUser: updated }
+              : c,
+          ),
+        );
       },
-      "conversation:typing": (payload: ConversationTypingEventDTO) => {
+      "conversation:typing": (payload) => {
         const s = pRef.current;
         const meId = s.userRef.current?.id ?? currentUserId;
         if (payload.userId === meId) return;
         const timerKey = `${payload.conversationId}:${payload.userId}`;
         const prevTimer = s.typingExpireTimersRef.current.get(timerKey);
-        if (prevTimer) { clearTimeout(prevTimer); s.typingExpireTimersRef.current.delete(timerKey); }
-        if (!payload.isTyping) { clearTypingEntry(payload.conversationId, payload.userId); return; }
+        if (prevTimer) {
+          clearTimeout(prevTimer);
+          s.typingExpireTimersRef.current.delete(timerKey);
+        }
+        if (!payload.isTyping) {
+          clearTypingEntry(payload.conversationId, payload.userId);
+          return;
+        }
         typingStore.setEntry(payload.conversationId, payload.userId, payload.displayName);
         const timer = setTimeout(() => {
           pRef.current.typingExpireTimersRef.current.delete(timerKey);
@@ -284,8 +404,10 @@ export function useAppSocket(p: UseAppSocketParams) {
         }, 5000);
         s.typingExpireTimersRef.current.set(timerKey, timer);
       },
-      "message:new": (msg: ChatMessageDTO) => { if (msg.senderId) clearTypingEntry(msg.conversationId, msg.senderId); },
-      "conversation:read": (payload: ConversationReadEventDTO) => {
+      "message:new": (msg) => {
+        if (msg.senderId) clearTypingEntry(msg.conversationId, msg.senderId);
+      },
+      "conversation:read": (payload) => {
         const meId = pRef.current.userRef.current?.id ?? currentUserId;
         pRef.current.setConversations((prev) =>
           prev.map((c) => {
@@ -293,44 +415,62 @@ export function useAppSocket(p: UseAppSocketParams) {
             if (payload.userId === meId) return { ...c, unreadCount: 0, markedUnread: false };
             if (c.type === "dm") {
               const exTs = c.peerLastReadAt ? Date.parse(c.peerLastReadAt) : 0;
-              if (!c.peerLastReadAt || Date.parse(payload.lastReadAt) >= exTs) return { ...c, peerLastReadAt: payload.lastReadAt };
+              if (!c.peerLastReadAt || Date.parse(payload.lastReadAt) >= exTs)
+                return { ...c, peerLastReadAt: payload.lastReadAt };
             }
             return c;
           }),
         );
       },
-      "call:incoming": (payload: IncomingCallPayload) => {
+      "call:incoming": (payload) => {
         const s = pRef.current;
         const cur = s.activeCallRef.current;
-        if (cur && (payload.callId === cur.session.meeting.id || payload.callId === cur.directCallId)) return;
+        if (
+          cur &&
+          (payload.callId === cur.session.meeting.id || payload.callId === cur.directCallId)
+        )
+          return;
         s.setIncomingCall({ ...payload, isCallWaiting: payload.isCallWaiting ?? Boolean(cur) });
         void s.scheduleLocalNotifRef.current({
           title: payload.callKind === "meeting" ? "Приглашение в созвон" : "Входящий звонок",
           body: `${payload.callerName} · ${payload.conversationTitle}`,
-          channelId: "calls", data: { callId: payload.callId, conversationId: payload.conversationId },
+          channelId: "calls",
+          data: { callId: payload.callId, conversationId: payload.conversationId },
         });
       },
-      "call:answered_elsewhere": (payload: { callId: string }) => {
+      "call:answered_elsewhere": (payload) => {
         pRef.current.setIncomingCall((prev) => (prev?.callId === payload.callId ? null : prev));
       },
-      "call:accepted": (payload: { callId: string }) => {
-        pRef.current.setActiveCall((prev) => (prev?.directCallId === payload.callId ? { ...prev, directCallRinging: false } : prev));
+      "call:accepted": (payload) => {
+        pRef.current.setActiveCall((prev) =>
+          prev?.directCallId === payload.callId ? { ...prev, directCallRinging: false } : prev,
+        );
       },
-      "call:ended": (payload: { callId: string; reason?: string }) => {
+      "call:ended": (payload) => {
         const s = pRef.current;
         s.setIncomingCall((prev) => (prev?.callId === payload.callId ? null : prev));
-        s.setActiveCall((prev) => { if (prev?.directCallId === payload.callId) { void clearActiveCallRecovery(); return null; } return prev; });
+        s.setActiveCall((prev) => {
+          if (prev?.directCallId === payload.callId) {
+            void clearActiveCallRecovery();
+            return null;
+          }
+          return prev;
+        });
         if (payload.reason === "missed") {
           if (canShowMissedToast(s.recentMissedCallToastsRef.current, payload.callId)) {
-            s.showToastRef.current({ title: "Пропущенный звонок", body: "Абонент не ответил на вызов", kind: "error" });
+            s.showToastRef.current({
+              title: "Пропущенный звонок",
+              body: "Абонент не ответил на вызов",
+              kind: "error",
+            });
           }
-        } else if (payload.reason === "declined") s.showToastRef.current({ title: "Вызов отклонён", kind: "warning" });
-        else if (payload.reason === "cancelled") s.showToastRef.current({ title: "Вызов отменён", kind: "info" });
+        } else if (payload.reason === "declined")
+          s.showToastRef.current({ title: "Вызов отклонён", kind: "warning" });
+        else if (payload.reason === "cancelled")
+          s.showToastRef.current({ title: "Вызов отменён", kind: "info" });
       },
-    };
+    });
 
-    const entries = Object.entries(handlers);
-    entries.forEach(([ev, fn]) => socket.on(ev, fn));
     const detachAppState = attachMobileAppStateRecovery(socket, () => {
       void pRef.current.refreshWorkspace(serverUrl, token);
       void syncCallsState();
@@ -342,40 +482,56 @@ export function useAppSocket(p: UseAppSocketParams) {
       for (const t of pRef.current.typingExpireTimersRef.current.values()) clearTimeout(t);
       pRef.current.typingExpireTimersRef.current.clear();
       detachAppState();
-      entries.forEach(([ev, fn]) => socket.off(ev, fn));
+      unbindSocket();
       socket.removeAllListeners();
       socket.disconnect();
       if (socketRef.current === socket) socketRef.current = null;
       setSocketInstance((prev) => (prev === socket ? null : prev));
       setSocketConnected(false);
     };
-  }, [p.serverUrl, p.token, p.currentUserId]);
+  }, [serverUrl, token, currentUserId]);
 
   const joinedRoomsRef = useRef(new Map<string, () => void>());
-  const joinedSocketRef = useRef<Socket | null>(null);
+  const joinedSocketRef = useRef<MobileSocket | null>(null);
   const messengerRoomIdsKey = useMemo(
-    () => (!socketInstance || p.isCallActive ? "" : p.conversations.filter((c) => c.type !== "meeting").slice(0, 50).map((c) => c.id).sort().join(",")),
+    () =>
+      !socketInstance || p.isCallActive
+        ? ""
+        : p.conversations
+            .filter((c) => c.type !== "meeting")
+            .slice(0, 50)
+            .map((c) => c.id)
+            .sort()
+            .join(","),
     [socketInstance, p.isCallActive, p.conversations],
   );
 
   useEffect(() => {
     const joined = joinedRoomsRef.current;
     if (joinedSocketRef.current !== socketInstance) {
-      joined.forEach((leave) => leave());
+      for (const leave of joined.values()) leave();
       joined.clear();
       joinedSocketRef.current = socketInstance;
     }
     if (!socketInstance) return;
     const desired = new Set(messengerRoomIdsKey ? messengerRoomIdsKey.split(",") : []);
-    for (const [id, leave] of joined.entries()) if (!desired.has(id)) { leave(); joined.delete(id); }
-    for (const id of desired) if (!joined.has(id)) joined.set(id, joinMobileConversationRoom(socketInstance, id));
+    for (const [id, leave] of joined.entries())
+      if (!desired.has(id)) {
+        leave();
+        joined.delete(id);
+      }
+    for (const id of desired)
+      if (!joined.has(id)) joined.set(id, joinMobileConversationRoom(socketInstance, id));
   }, [socketInstance, messengerRoomIdsKey]);
 
-  useEffect(() => () => {
-    joinedRoomsRef.current.forEach((leave) => leave());
-    joinedRoomsRef.current.clear();
-    joinedSocketRef.current = null;
-  }, []);
+  useEffect(
+    () => () => {
+      for (const leave of joinedRoomsRef.current.values()) leave();
+      joinedRoomsRef.current.clear();
+      joinedSocketRef.current = null;
+    },
+    [],
+  );
 
   return { socketRef, socketInstance, socketConnected };
 }

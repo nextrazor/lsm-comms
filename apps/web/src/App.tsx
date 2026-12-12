@@ -1,26 +1,38 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
-import { Loader2 } from "lucide-react";
 import type { PublicUser } from "@lsm/shared/client";
-import { api, ApiError } from "./api";
-import { WorkspaceToastStack, useWorkspaceToasts } from "./components/WorkspaceToastStack";
+import { Loader2 } from "lucide-react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { ApiError, api } from "./api";
 import {
-  EmployeeAuthScreen, ExternalInviteScreen, GuestMeetingEntryView, LoadingScreen, LobbyWaitingScreen,
-  getExternalInviteTokenFromUrl, getGuestSlugFromUrl, type ExternalInviteInfo, type PublicMeetingInfo,
+  EmployeeAuthScreen,
+  type ExternalInviteInfo,
+  ExternalInviteScreen,
+  GuestMeetingEntryView,
+  getExternalInviteTokenFromUrl,
+  getGuestSlugFromUrl,
+  LoadingScreen,
+  LobbyWaitingScreen,
+  type PublicMeetingInfo,
 } from "./components/app/AppAuthGate";
 import type { BeforeInstallPromptEvent } from "./components/app/WorkspaceApp";
+import { useWorkspaceToasts, WorkspaceToastStack } from "./components/WorkspaceToastStack";
 import { useDirectCalls } from "./hooks/useDirectCalls";
 import type { ActiveCallState } from "./hooks/useMeetingsDomain";
 import { clearActiveCallRecovery } from "./lib/mediaPrefs";
 import { registerAppServiceWorker, unsubscribeCurrentDeviceFromPush } from "./lib/pushClient";
 import { useTheme } from "./lib/theme";
 
-const loadWorkspaceApp = () => import("./components/app/WorkspaceApp").then((m) => ({ default: m.WorkspaceApp }));
+const loadWorkspaceApp = () =>
+  import("./components/app/WorkspaceApp").then((m) => ({ default: m.WorkspaceApp }));
 const preloadWorkspace = () => {
   void loadWorkspaceApp().catch(() => {});
   void import("./components/ChatPanel").catch(() => {});
 };
-const MeetingRoom = lazy(() => import("./components/MeetingRoom").then((m) => ({ default: m.MeetingRoom })));
-const IncomingCallModal = lazy(() => import("./components/IncomingCallModal").then((m) => ({ default: m.IncomingCallModal })));
+const MeetingRoom = lazy(() =>
+  import("./components/MeetingRoom").then((m) => ({ default: m.MeetingRoom })),
+);
+const IncomingCallModal = lazy(() =>
+  import("./components/IncomingCallModal").then((m) => ({ default: m.IncomingCallModal })),
+);
 const WorkspaceApp = lazy(loadWorkspaceApp);
 
 const TOKEN_KEY = "lsm_comms_token";
@@ -28,7 +40,9 @@ const SOUND_KEY = "lsm_comms_sound_enabled";
 
 export function App() {
   const [guestSlug, setGuestSlug] = useState<string | null>(() => getGuestSlugFromUrl());
-  const [externalInviteToken, setExternalInviteToken] = useState<string | null>(() => getExternalInviteTokenFromUrl());
+  const [externalInviteToken, setExternalInviteToken] = useState<string | null>(() =>
+    getExternalInviteTokenFromUrl(),
+  );
   const [token, setToken] = useState<string | null>(() => {
     const saved = localStorage.getItem(TOKEN_KEY);
     if (saved) preloadWorkspace();
@@ -41,8 +55,15 @@ export function App() {
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
   const { toasts: workspaceToasts, pushToast, dismissToast } = useWorkspaceToasts();
   const { theme, toggleTheme } = useTheme();
-  const [soundEnabled, setSoundEnabled] = useState<boolean>(() => { try { return localStorage.getItem(SOUND_KEY) !== "false"; } catch { return true; } });
-  const [deferredInstallPrompt, setDeferredInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(SOUND_KEY) !== "false";
+    } catch {
+      return true;
+    }
+  });
+  const [deferredInstallPrompt, setDeferredInstallPrompt] =
+    useState<BeforeInstallPromptEvent | null>(null);
 
   const [guestMeetingInfo, setGuestMeetingInfo] = useState<PublicMeetingInfo | null>(null);
   const [guestLoading, setGuestLoading] = useState(false);
@@ -58,8 +79,17 @@ export function App() {
 
   const clearPreJoinRef = useRef<(() => void) | null>(null);
   const directCalls = useDirectCalls({
-    token, user, guestSlug, activeCall, setActiveCall, isCallMinimized, setIsCallMinimized,
-    setActiveBreakoutRoomName, clearPreJoinRef, setGuestError, setWorkspaceError,
+    token,
+    user,
+    guestSlug,
+    activeCall,
+    setActiveCall,
+    isCallMinimized,
+    setIsCallMinimized,
+    setActiveBreakoutRoomName,
+    clearPreJoinRef,
+    setGuestError,
+    setWorkspaceError,
   });
 
   useEffect(() => {
@@ -70,7 +100,10 @@ export function App() {
 
   useEffect(() => {
     void registerAppServiceWorker();
-    const onBefore = (e: Event) => { e.preventDefault(); setDeferredInstallPrompt(e as BeforeInstallPromptEvent); };
+    const onBefore = (e: Event) => {
+      e.preventDefault();
+      setDeferredInstallPrompt(e as BeforeInstallPromptEvent);
+    };
     const onInst = () => setDeferredInstallPrompt(null);
     window.addEventListener("beforeinstallprompt", onBefore);
     window.addEventListener("appinstalled", onInst);
@@ -80,37 +113,72 @@ export function App() {
     };
   }, []);
 
-  useEffect(() => { api.getAuthProviders().then((r) => setOidcEnabled(r.oidc)).catch(() => {}); }, []);
+  useEffect(() => {
+    api
+      .getAuthProviders()
+      .then((r) => setOidcEnabled(r.oidc))
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
-    if (!externalInviteToken || user) { setInviteInfo(null); setInviteError(null); setInviteLoading(false); return; }
+    if (!externalInviteToken || user) {
+      setInviteInfo(null);
+      setInviteError(null);
+      setInviteLoading(false);
+      return;
+    }
     let active = true;
     setInviteLoading(true);
     setInviteError(null);
-    api.getExternalInvite(externalInviteToken)
+    api
+      .getExternalInvite(externalInviteToken)
       .then((r) => active && setInviteInfo(r))
-      .catch((err) => active && (setInviteInfo(null), setInviteError(err instanceof Error ? err.message : "Приглашение не найдено или недействительно")))
+      .catch((err) => {
+        if (!active) return;
+        setInviteInfo(null);
+        setInviteError(
+          err instanceof Error ? err.message : "Приглашение не найдено или недействительно",
+        );
+      })
       .finally(() => active && setInviteLoading(false));
-    return () => { active = false; };
+    return () => {
+      active = false;
+    };
   }, [externalInviteToken, user]);
 
   useEffect(() => {
-    if (!guestSlug) { setGuestMeetingInfo(null); setGuestError(null); setGuestLoading(false); return; }
+    if (!guestSlug) {
+      setGuestMeetingInfo(null);
+      setGuestError(null);
+      setGuestLoading(false);
+      return;
+    }
     let active = true;
     setGuestLoading(true);
     setGuestError(null);
-    api.getPublicMeeting(guestSlug)
+    api
+      .getPublicMeeting(guestSlug)
       .then((r) => active && setGuestMeetingInfo(r.meeting))
-      .catch((err) => active && (setGuestMeetingInfo(null), setGuestError(err instanceof Error ? err.message : "Встреча не найдена")))
+      .catch((err) => {
+        if (!active) return;
+        setGuestMeetingInfo(null);
+        setGuestError(err instanceof Error ? err.message : "Встреча не найдена");
+      })
       .finally(() => active && setGuestLoading(false));
-    return () => { active = false; };
+    return () => {
+      active = false;
+    };
   }, [guestSlug]);
 
   useEffect(() => {
-    if (!token) { setUser(null); return; }
+    if (!token) {
+      setUser(null);
+      return;
+    }
     preloadWorkspace();
     let active = true;
-    api.me(token)
+    api
+      .me(token)
       .then((r) => active && setUser(r.user))
       .catch((err) => {
         if (active && err instanceof ApiError && err.status === 401) {
@@ -118,7 +186,9 @@ export function App() {
           setToken(null);
         }
       });
-    return () => { active = false; };
+    return () => {
+      active = false;
+    };
   }, [token]);
 
   const handleLogoutTokenAndUser = useCallback(() => {
@@ -138,17 +208,36 @@ export function App() {
     return (
       <Suspense fallback={<LoadingScreen text="Загрузка рабочего пространства..." />}>
         <WorkspaceApp
-          token={token} user={user} setUser={setUser} guestSlug={guestSlug} setGuestSlug={setGuestSlug}
-          guestMeetingInfo={guestMeetingInfo} guestLoading={guestLoading} guestError={guestError}
-          guestWantsEmployeeLogin={guestWantsEmployeeLogin} initialSelectedConvId={initialSelectedConvId}
+          token={token}
+          user={user}
+          setUser={setUser}
+          guestSlug={guestSlug}
+          setGuestSlug={setGuestSlug}
+          guestMeetingInfo={guestMeetingInfo}
+          guestLoading={guestLoading}
+          guestError={guestError}
+          guestWantsEmployeeLogin={guestWantsEmployeeLogin}
+          initialSelectedConvId={initialSelectedConvId}
           onConsumeInitialSelectedConvId={consumeInitialSelectedConvId}
-          activeCall={activeCall} setActiveCall={setActiveCall} isCallMinimized={isCallMinimized}
-          setIsCallMinimized={setIsCallMinimized} activeBreakoutRoomName={activeBreakoutRoomName}
-          setActiveBreakoutRoomName={setActiveBreakoutRoomName} directCalls={directCalls}
-          clearPreJoinRef={clearPreJoinRef} workspaceToasts={workspaceToasts} pushToast={pushToast}
-          dismissToast={dismissToast} setWorkspaceError={setWorkspaceError} theme={theme} toggleTheme={toggleTheme}
-          soundEnabled={soundEnabled} setSoundEnabled={setSoundEnabled} soundStorageKey={SOUND_KEY}
-          deferredInstallPrompt={deferredInstallPrompt} onClearInstallPrompt={clearInstallPrompt}
+          activeCall={activeCall}
+          setActiveCall={setActiveCall}
+          isCallMinimized={isCallMinimized}
+          setIsCallMinimized={setIsCallMinimized}
+          activeBreakoutRoomName={activeBreakoutRoomName}
+          setActiveBreakoutRoomName={setActiveBreakoutRoomName}
+          directCalls={directCalls}
+          clearPreJoinRef={clearPreJoinRef}
+          workspaceToasts={workspaceToasts}
+          pushToast={pushToast}
+          dismissToast={dismissToast}
+          setWorkspaceError={setWorkspaceError}
+          theme={theme}
+          toggleTheme={toggleTheme}
+          soundEnabled={soundEnabled}
+          setSoundEnabled={setSoundEnabled}
+          soundStorageKey={SOUND_KEY}
+          deferredInstallPrompt={deferredInstallPrompt}
+          onClearInstallPrompt={clearInstallPrompt}
           onLogoutTokenAndUser={handleLogoutTokenAndUser}
         />
       </Suspense>
@@ -159,11 +248,20 @@ export function App() {
     <>
       {directCalls.incomingCall && (
         <Suspense fallback={null}>
-          <IncomingCallModal call={directCalls.incomingCall} isCallWaiting={Boolean(activeCall)} busy={directCalls.callBusy} onAccept={() => void directCalls.handleAcceptIncomingCall()} onDecline={() => void directCalls.handleDeclineIncomingCall()} />
+          <IncomingCallModal
+            call={directCalls.incomingCall}
+            isCallWaiting={Boolean(activeCall)}
+            busy={directCalls.callBusy}
+            onAccept={() => void directCalls.handleAcceptIncomingCall()}
+            onDecline={() => void directCalls.handleDeclineIncomingCall()}
+          />
         </Suspense>
       )}
       {workspaceToasts.length > 0 && (
-        <div aria-live="polite" className="pointer-events-none fixed top-4 right-4 z-[110] flex w-[22rem] max-w-[calc(100vw-2rem)] flex-col gap-2.5">
+        <div
+          aria-live="polite"
+          className="pointer-events-none fixed top-4 right-4 z-[110] flex w-[22rem] max-w-[calc(100vw-2rem)] flex-col gap-2.5"
+        >
           <WorkspaceToastStack embedded toasts={workspaceToasts} onDismiss={dismissToast} />
         </div>
       )}
@@ -173,14 +271,51 @@ export function App() {
   if (activeCall) {
     return (
       <>
-        <Suspense fallback={<div className="flex min-h-screen items-center justify-center bg-surface text-slate-300"><Loader2 className="h-6 w-6 animate-spin text-sky-400" /></div>}>
-          <MeetingRoom key={activeCall.session.meeting.id} session={activeCall.session} userToken={token} userRole={undefined}
-            initialMediaConfig={activeCall.mediaConfig} directCallId={activeCall.directCallId ?? null} directCallRinging={activeCall.directCallRinging ?? false}
-            canMinimize={false} isMinimized={false} desktopHeaderSlot={null} mobileHeaderSlot={null}
-            onSessionRefreshed={(fs, st) => setActiveCall((p) => (p ? { ...p, session: fs, ...(st !== undefined ? { directCallRinging: st === "ringing" } : {}) } : p))}
-            onCallEndedRemotely={(reason) => { clearActiveCallRecovery(); setIsCallMinimized(false); setActiveBreakoutRoomName(null); if (reason) setWorkspaceError(reason); setActiveCall(null); }}
+        <Suspense
+          fallback={
+            <div className="flex min-h-screen items-center justify-center bg-surface text-slate-300">
+              <Loader2 className="h-6 w-6 animate-spin text-sky-400" />
+            </div>
+          }
+        >
+          <MeetingRoom
+            key={activeCall.session.meeting.id}
+            session={activeCall.session}
+            userToken={token}
+            userRole={undefined}
+            initialMediaConfig={activeCall.mediaConfig}
+            directCallId={activeCall.directCallId ?? null}
+            directCallRinging={activeCall.directCallRinging ?? false}
+            canMinimize={false}
+            isMinimized={false}
+            desktopHeaderSlot={null}
+            mobileHeaderSlot={null}
+            onSessionRefreshed={(fs, st) =>
+              setActiveCall((p) =>
+                p
+                  ? {
+                      ...p,
+                      session: fs,
+                      ...(st !== undefined ? { directCallRinging: st === "ringing" } : {}),
+                    }
+                  : p,
+              )
+            }
+            onCallEndedRemotely={(reason) => {
+              clearActiveCallRecovery();
+              setIsCallMinimized(false);
+              setActiveBreakoutRoomName(null);
+              if (reason) setWorkspaceError(reason);
+              setActiveCall(null);
+            }}
             onBreakoutRoomChange={setActiveBreakoutRoomName}
-            onLeave={() => { clearActiveCallRecovery(); setIsCallMinimized(false); setActiveBreakoutRoomName(null); setActiveCall(null); }} />
+            onLeave={() => {
+              clearActiveCallRecovery();
+              setIsCallMinimized(false);
+              setActiveBreakoutRoomName(null);
+              setActiveCall(null);
+            }}
+          />
         </Suspense>
         {renderUnauthOverlays()}
       </>
@@ -188,19 +323,43 @@ export function App() {
   }
 
   if (directCalls.lobbyWaiting) {
-    return <><LobbyWaitingScreen lobbyWaiting={directCalls.lobbyWaiting} onCancel={() => directCalls.setLobbyWaiting(null)} />{renderUnauthOverlays()}</>;
+    return (
+      <>
+        <LobbyWaitingScreen
+          lobbyWaiting={directCalls.lobbyWaiting}
+          onCancel={() => directCalls.setLobbyWaiting(null)}
+        />
+        {renderUnauthOverlays()}
+      </>
+    );
   }
 
   if (guestSlug && !guestWantsEmployeeLogin) {
     return (
       <>
-        <GuestMeetingEntryView user={null} token={token} isExternalUser={false} preJoinMeeting={null}
-          guestSlug={guestSlug} guestLoading={guestLoading} guestMeetingInfo={guestMeetingInfo} guestError={guestError}
-          guestWantsEmployeeLogin={guestWantsEmployeeLogin} joiningMeeting={false} joinError={null}
-          joiningGuest={directCalls.joiningGuest} lobbyRejectedReason={directCalls.lobbyRejectedReason}
-          onClearPreJoin={() => {}} onEmployeeJoin={async () => {}}
-          onClearGuestSlug={() => { window.history.replaceState(null, "", "/"); setGuestSlug(null); }}
-          onSwitchEmployeeLogin={() => setGuestWantsEmployeeLogin(true)} onGuestJoin={directCalls.handleGuestPreJoinJoin} />
+        <GuestMeetingEntryView
+          user={null}
+          token={token}
+          isExternalUser={false}
+          preJoinMeeting={null}
+          guestSlug={guestSlug}
+          guestLoading={guestLoading}
+          guestMeetingInfo={guestMeetingInfo}
+          guestError={guestError}
+          guestWantsEmployeeLogin={guestWantsEmployeeLogin}
+          joiningMeeting={false}
+          joinError={null}
+          joiningGuest={directCalls.joiningGuest}
+          lobbyRejectedReason={directCalls.lobbyRejectedReason}
+          onClearPreJoin={() => {}}
+          onEmployeeJoin={async () => {}}
+          onClearGuestSlug={() => {
+            window.history.replaceState(null, "", "/");
+            setGuestSlug(null);
+          }}
+          onSwitchEmployeeLogin={() => setGuestWantsEmployeeLogin(true)}
+          onGuestJoin={directCalls.handleGuestPreJoinJoin}
+        />
         {renderUnauthOverlays()}
       </>
     );
@@ -208,15 +367,29 @@ export function App() {
 
   if (externalInviteToken) {
     return (
-      <ExternalInviteScreen inviteLoading={inviteLoading} inviteInfo={inviteInfo} inviteError={inviteError} acceptingInvite={acceptingInvite}
-        onClearInvite={() => { window.history.replaceState(null, "", "/"); setExternalInviteToken(null); }}
+      <ExternalInviteScreen
+        inviteLoading={inviteLoading}
+        inviteInfo={inviteInfo}
+        inviteError={inviteError}
+        acceptingInvite={acceptingInvite}
+        onClearInvite={() => {
+          window.history.replaceState(null, "", "/");
+          setExternalInviteToken(null);
+        }}
         onAcceptInvite={async ({ displayName, email, password, confirm }) => {
           if (!externalInviteToken || acceptingInvite) return;
-          if (password !== confirm) { setInviteError("Пароли не совпадают"); return; }
+          if (password !== confirm) {
+            setInviteError("Пароли не совпадают");
+            return;
+          }
           setAcceptingInvite(true);
           setInviteError(null);
           try {
-            const res = await api.acceptExternalInvite(externalInviteToken, { displayName: displayName.trim(), email: email.trim(), password });
+            const res = await api.acceptExternalInvite(externalInviteToken, {
+              displayName: displayName.trim(),
+              email: email.trim(),
+              password,
+            });
             localStorage.setItem(TOKEN_KEY, res.token);
             window.history.replaceState(null, "", "/");
             setExternalInviteToken(null);
@@ -228,23 +401,34 @@ export function App() {
           } finally {
             setAcceptingInvite(false);
           }
-        }} />
+        }}
+      />
     );
   }
 
   return (
-    <EmployeeAuthScreen oidcEnabled={oidcEnabled} authError={authError} onClearError={() => setAuthError(null)}
+    <EmployeeAuthScreen
+      oidcEnabled={oidcEnabled}
+      authError={authError}
+      onClearError={() => setAuthError(null)}
       onSubmit={async ({ mode, email, password, confirmPassword, displayName }) => {
         setAuthError(null);
-        if (mode === "register" && password !== confirmPassword) { setAuthError("Пароли не совпадают"); return; }
+        if (mode === "register" && password !== confirmPassword) {
+          setAuthError("Пароли не совпадают");
+          return;
+        }
         try {
-          const res = mode === "register" ? await api.register({ email, password, displayName }) : await api.login({ email, password });
+          const res =
+            mode === "register"
+              ? await api.register({ email, password, displayName })
+              : await api.login({ email, password });
           localStorage.setItem(TOKEN_KEY, res.token);
           setToken(res.token);
           setUser(res.user);
         } catch (err) {
           setAuthError(err instanceof Error ? err.message : "Ошибка авторизации");
         }
-      }} />
+      }}
+    />
   );
 }

@@ -28,7 +28,10 @@ function readEnvFileVar(filePath, key) {
     if (eq === -1) continue;
     if (line.slice(0, eq).trim() === key) {
       let val = line.slice(eq + 1).trim();
-      if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+      if (
+        (val.startsWith('"') && val.endsWith('"')) ||
+        (val.startsWith("'") && val.endsWith("'"))
+      ) {
         val = val.slice(1, -1);
       } else {
         const hashIdx = val.indexOf(" #");
@@ -77,7 +80,9 @@ const nodeIp = explicitIp || detectLanIpv4();
 const extraArgs = process.argv.slice(2);
 const composeArgs = ["compose", ...extraArgs, "up", "-d"];
 
-console.log(`[infra:up] LIVEKIT_NODE_IP=${nodeIp} (${explicitIp ? "from env" : "auto-detected LAN IP"})`);
+console.log(
+  `[infra:up] LIVEKIT_NODE_IP=${nodeIp} (${explicitIp ? "from env" : "auto-detected LAN IP"})`,
+);
 console.log(`[infra:up] docker ${composeArgs.join(" ")}`);
 
 const res = spawnSync("docker", composeArgs, {

@@ -9,11 +9,25 @@ import { chromium } from "playwright-core";
 const require = createRequire(import.meta.url);
 
 export const ROOT = path.resolve(import.meta.dirname, "../..");
-export const API_URL = (process.env.E2E_API_URL || process.env.API_URL || process.env.API_BASE || "http://localhost:4000").replace(/\/+$/, "");
-export const WEB_URL = (process.env.E2E_WEB_URL || process.env.WEB_URL || process.env.WEB_BASE || "http://localhost:5173").replace(/\/+$/, "");
-export const PLUSHKIN_URL = (process.env.PLUSHKIN_URL || "http://localhost:4150").replace(/\/+$/, "");
+export const API_URL = (
+  process.env.E2E_API_URL ||
+  process.env.API_URL ||
+  process.env.API_BASE ||
+  "http://localhost:4000"
+).replace(/\/+$/, "");
+export const WEB_URL = (
+  process.env.E2E_WEB_URL ||
+  process.env.WEB_URL ||
+  process.env.WEB_BASE ||
+  "http://localhost:5173"
+).replace(/\/+$/, "");
+export const PLUSHKIN_URL = (process.env.PLUSHKIN_URL || "http://localhost:4150").replace(
+  /\/+$/,
+  "",
+);
 export const AGENT_URL = (process.env.AGENT_URL || "http://localhost:4100").replace(/\/+$/, "");
-export const PLUSHKIN_SECRET = process.env.PLUSHKIN_WEBHOOK_SECRET || "dev_plushkin_webhook_secret_change_me";
+const PLUSHKIN_SECRET =
+  process.env.PLUSHKIN_WEBHOOK_SECRET || "dev_plushkin_webhook_secret_change_me";
 
 export function assert(cond, message) {
   if (!cond) throw new Error(`ASSERTION FAILED: ${message}`);
@@ -40,7 +54,8 @@ export function readDotEnv(envPath = path.join(ROOT, ".env")) {
     const eq = line.indexOf("=");
     if (eq === -1) continue;
     let v = line.slice(eq + 1).trim();
-    if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) v = v.slice(1, -1);
+    if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'")))
+      v = v.slice(1, -1);
     out[line.slice(0, eq).trim()] = v;
   }
   return out;
@@ -59,7 +74,10 @@ export function decodeJwtPayload(token) {
   return JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
 }
 
-export async function apiRaw(urlOrPath, { method = "GET", token, body, headers = {}, baseUrl = API_URL } = {}) {
+export async function apiRaw(
+  urlOrPath,
+  { method = "GET", token, body, headers = {}, baseUrl = API_URL } = {},
+) {
   const url = /^https?:\/\//i.test(urlOrPath) ? urlOrPath : `${baseUrl}${urlOrPath}`;
   const isFormOrRaw = body instanceof FormData || Buffer.isBuffer(body) || typeof body === "string";
   const res = await fetch(url, {
@@ -78,7 +96,14 @@ export async function apiRaw(urlOrPath, { method = "GET", token, body, headers =
   } catch {
     parsed = null;
   }
-  return { ok: res.ok, status: res.status, headers: res.headers, text, data: parsed ?? {}, json: parsed };
+  return {
+    ok: res.ok,
+    status: res.status,
+    headers: res.headers,
+    text,
+    data: parsed ?? {},
+    json: parsed,
+  };
 }
 
 export const apiJson = (urlOrPath, opts = {}) => apiRaw(urlOrPath, opts);
@@ -92,7 +117,7 @@ export function plushkinJson(urlPath, { method = "GET", body } = {}) {
   });
 }
 
-export function resolveChromePath() {
+function resolveChromePath() {
   const candidates = [
     process.env.E2E_CHROME_PATH,
     process.env.CHROME_PATH,
@@ -101,7 +126,11 @@ export function resolveChromePath() {
     "/usr/bin/chromium",
     "/usr/bin/chromium-browser",
     (() => {
-      try { return chromium.executablePath(); } catch { return null; }
+      try {
+        return chromium.executablePath();
+      } catch {
+        return null;
+      }
     })(),
   ].filter(Boolean);
   return candidates.find((p) => fs.existsSync(p));
@@ -182,20 +211,39 @@ export async function createUserSession(browser, opts = {}) {
 }
 
 function defaultE2eEmail(displayName) {
-  const slug = String(displayName || "user").toLowerCase().replace(/[^a-z0-9]+/g, "").slice(0, 12) || "user";
+  const slug =
+    String(displayName || "user")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "")
+      .slice(0, 12) || "user";
   return `e2e-${slug}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}@lsm.local`;
 }
 
-export async function registerApiUser({ displayName, email = defaultE2eEmail(displayName), password = "Password123!" }) {
+export async function registerApiUser({
+  displayName,
+  email = defaultE2eEmail(displayName),
+  password = "Password123!",
+}) {
   const res = await apiJson("/api/v1/auth/register", {
     method: "POST",
     body: { displayName, email, password },
   });
-  assert(res.ok && res.data?.token && res.data?.user?.id, `Register failed for ${email}: ${res.status} ${res.text}`);
+  assert(
+    res.ok && res.data?.token && res.data?.user?.id,
+    `Register failed for ${email}: ${res.status} ${res.text}`,
+  );
   return { token: res.data.token, user: res.data.user, email, password };
 }
 
-export async function registerUserViaUi(page, { displayName, email = defaultE2eEmail(displayName), password = "Password123!", waitSelector = '[data-testid="nav-tab-chats"]' }) {
+export async function registerUserViaUi(
+  page,
+  {
+    displayName,
+    email = defaultE2eEmail(displayName),
+    password = "Password123!",
+    waitSelector = '[data-testid="nav-tab-chats"]',
+  },
+) {
   await page.goto(WEB_URL, { waitUntil: "networkidle" });
   await page.getByRole("button", { name: "Регистрация" }).click();
   await page.getByPlaceholder("Иван Петров").fill(displayName);
@@ -210,23 +258,21 @@ export async function registerUserViaUi(page, { displayName, email = defaultE2eE
   return { token, user: me.data.user, email, password };
 }
 
-export async function loginUserViaUi(page, { email, password = "Password123!", waitSelector = '[data-testid="nav-tab-chats"]' }) {
-  await page.goto(WEB_URL, { waitUntil: "networkidle" });
-  await page.getByPlaceholder("name@company.local").fill(email);
-  await page.getByPlaceholder("Пароль").fill(password);
-  await page.getByRole("button", { name: "Войти", exact: true }).click();
-  await page.waitForSelector(waitSelector, { timeout: 15_000 });
-  const token = await page.evaluate(() => localStorage.getItem("lsm_comms_token"));
-  return { token };
-}
-
-export async function loginWithToken(page, token, { waitSelector = null, extraStorage = {}, clearKeys = [] } = {}) {
+export async function loginWithToken(
+  page,
+  token,
+  { waitSelector = null, extraStorage = {}, clearKeys = [] } = {},
+) {
   await page.goto(WEB_URL, { waitUntil: "domcontentloaded" });
-  await page.evaluate(({ tok, extra, clear }) => {
-    localStorage.setItem("lsm_comms_token", tok);
-    for (const k of clear) localStorage.removeItem(k);
-    for (const [k, v] of Object.entries(extra)) localStorage.setItem(k, typeof v === "string" ? v : JSON.stringify(v));
-  }, { tok: token, extra: extraStorage, clear: clearKeys });
+  await page.evaluate(
+    ({ tok, extra, clear }) => {
+      localStorage.setItem("lsm_comms_token", tok);
+      for (const k of clear) localStorage.removeItem(k);
+      for (const [k, v] of Object.entries(extra))
+        localStorage.setItem(k, typeof v === "string" ? v : JSON.stringify(v));
+    },
+    { tok: token, extra: extraStorage, clear: clearKeys },
+  );
   await page.reload({ waitUntil: "networkidle" });
   if (waitSelector) await page.waitForSelector(waitSelector, { timeout: 15_000 });
 }
@@ -235,8 +281,17 @@ export function psql(sql) {
   const container = process.env.E2E_PG_CONTAINER || "lsm-postgres";
   const user = process.env.E2E_PG_USER || "lsm";
   const db = process.env.E2E_PG_DB || "lsm_comms";
-  const out = execFileSync("docker", ["exec", container, "psql", "-q", "-U", user, "-d", db, "-t", "-A", "-c", sql], { encoding: "utf8" });
-  return out.split("\n").map((l) => l.trim()).filter(Boolean)[0] ?? "";
+  const out = execFileSync(
+    "docker",
+    ["exec", container, "psql", "-q", "-U", user, "-d", db, "-t", "-A", "-c", sql],
+    { encoding: "utf8" },
+  );
+  return (
+    out
+      .split("\n")
+      .map((l) => l.trim())
+      .filter(Boolean)[0] ?? ""
+  );
 }
 
 export function promoteAdmin(userIdOrEmail) {
@@ -249,7 +304,11 @@ function getLivekitCreds(apiKey, apiSecret) {
   const env = readDotEnv();
   return {
     key: apiKey || process.env.LIVEKIT_API_KEY || env.LIVEKIT_API_KEY || "devkey",
-    secret: apiSecret || process.env.LIVEKIT_API_SECRET || env.LIVEKIT_API_SECRET || "devsecret_change_me_in_production_32chars",
+    secret:
+      apiSecret ||
+      process.env.LIVEKIT_API_SECRET ||
+      env.LIVEKIT_API_SECRET ||
+      "devsecret_change_me_in_production_32chars",
   };
 }
 
@@ -260,24 +319,36 @@ function signHs256Jwt(payloadObj, secret) {
   return `${signingInput}.${sig}`;
 }
 
-export function signLivekitJwt({ identity, roomName, name = "E2E User", hidden = false, recorder = false, ttlSec = 3600, apiKey, apiSecret }) {
+export function signLivekitJwt({
+  identity,
+  roomName,
+  name = "E2E User",
+  hidden = false,
+  recorder = false,
+  ttlSec = 3600,
+  apiKey,
+  apiSecret,
+}) {
   const { key, secret } = getLivekitCreds(apiKey, apiSecret);
   const now = Math.floor(Date.now() / 1000);
-  return signHs256Jwt({
-    iss: key,
-    sub: identity,
-    nbf: now - 10,
-    exp: now + ttlSec,
-    name,
-    video: {
-      roomJoin: true,
-      room: roomName,
-      canPublish: !recorder,
-      canSubscribe: true,
-      ...(hidden ? { hidden: true } : {}),
-      ...(recorder ? { recorder: true } : {}),
+  return signHs256Jwt(
+    {
+      iss: key,
+      sub: identity,
+      nbf: now - 10,
+      exp: now + ttlSec,
+      name,
+      video: {
+        roomJoin: true,
+        room: roomName,
+        canPublish: !recorder,
+        canSubscribe: true,
+        ...(hidden ? { hidden: true } : {}),
+        ...(recorder ? { recorder: true } : {}),
+      },
     },
-  }, secret);
+    secret,
+  );
 }
 
 export function signLivekitWebhook(rawBody, apiKey, apiSecret) {
@@ -345,7 +416,10 @@ export async function connectSocket(token, conversationId = null) {
       if (conversationId) socket.emit("conversation:join", conversationId);
       resolve();
     });
-    socket.on("connect_error", (err) => { clearTimeout(t); reject(err); });
+    socket.on("connect_error", (err) => {
+      clearTimeout(t);
+      reject(err);
+    });
   });
   return socket;
 }
@@ -353,11 +427,25 @@ export async function connectSocket(token, conversationId = null) {
 export class ReportWriter {
   constructor(suite, initial = {}) {
     this.suite = suite;
-    this.outDir = path.resolve(process.env.E2E_OUT_DIR || process.env.SCREENSHOT_DIR || path.join(ROOT, "tmp-e2e-artifacts", suite));
+    this.outDir = path.resolve(
+      process.env.E2E_OUT_DIR ||
+        process.env.SCREENSHOT_DIR ||
+        path.join(ROOT, "tmp-e2e-artifacts", suite),
+    );
     fs.mkdirSync(this.outDir, { recursive: true });
-    this.data = { startedAt: new Date().toISOString(), webUrl: WEB_URL, apiUrl: API_URL, checks: {}, screenshots: [], consoleErrors: [], ...initial };
+    this.data = {
+      startedAt: new Date().toISOString(),
+      webUrl: WEB_URL,
+      apiUrl: API_URL,
+      checks: {},
+      screenshots: [],
+      consoleErrors: [],
+      ...initial,
+    };
   }
-  path(name) { return path.join(this.outDir, name); }
+  path(name) {
+    return path.join(this.outDir, name);
+  }
   async screenshot(page, name, opts = {}) {
     const fullPath = this.path(name);
     await page.screenshot({ path: fullPath, ...opts });

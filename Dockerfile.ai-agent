@@ -58,7 +58,9 @@ RUN mkdir -p /opt/piper-models /opt/stt-models /opt/tts-models/silero /opt/tts-m
        (cd /opt/piper-models \
          && (/opt/tts-venv/bin/python -m piper_tts.download_voices ru_RU-dmitri-medium ru_RU-irina-medium ru_RU-ruslan-medium \
              || /opt/tts-venv/bin/python -m piper.download_voices ru_RU-dmitri-medium ru_RU-irina-medium ru_RU-ruslan-medium)) \
-       && wget -qO /opt/tts-models/silero/v5_ru.pt https://models.silero.ai/models/tts/ru/v5_ru.pt \
+       && if [ "$ENABLE_SILERO_TORCH" = "true" ]; then \
+            wget -qO /opt/tts-models/silero/v5_ru.pt https://models.silero.ai/models/tts/ru/v5_ru.pt; \
+          fi \
        && HF_HUB_DISABLE_XET=1 /opt/tts-venv/bin/python -c 'from huggingface_hub import snapshot_download; snapshot_download("TeraSpace/TeraTTSv2", local_dir="/opt/tts-models/teratts-v2", ignore_patterns=["models/sampler_teacher*", "examples/*", "*.mp3", "*.wav"])'; \
      fi \
   && if [ "$PRELOAD_STT_MODELS" = "true" ]; then \

@@ -9,35 +9,81 @@ import { pipeline } from "node:stream/promises";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { app, shell } from "electron";
 
-export type DesktopPlatformKey = "desktop_mac_arm64" | "desktop_mac_x64" | "desktop_win_x64" | "desktop_win_portable";
+type DesktopPlatformKey =
+  | "desktop_mac_arm64"
+  | "desktop_mac_x64"
+  | "desktop_win_x64"
+  | "desktop_win_portable";
 export type DetectedDesktopPlatform = DesktopPlatformKey | "unsupported";
-export type UpdaterStatus = "idle" | "checking" | "up-to-date" | "available" | "downloading" | "verifying" | "downloaded" | "installing" | "error";
+type UpdaterStatus =
+  | "idle"
+  | "checking"
+  | "up-to-date"
+  | "available"
+  | "downloading"
+  | "verifying"
+  | "downloaded"
+  | "installing"
+  | "error";
 
 export interface UpdaterReleaseInfo {
-  id: string; platform: DesktopPlatformKey | string; channel: string; version: string; versionCode: number;
-  minSupportedVersion: string | null; mandatory: boolean; releaseNotes: string; fileName: string;
-  sizeBytes: number; sha256: string; downloadUrl: string; createdAt: string;
+  id: string;
+  platform: DesktopPlatformKey | string;
+  channel: string;
+  version: string;
+  versionCode: number;
+  minSupportedVersion: string | null;
+  mandatory: boolean;
+  releaseNotes: string;
+  fileName: string;
+  sizeBytes: number;
+  sha256: string;
+  downloadUrl: string;
+  createdAt: string;
 }
 export interface UpdaterState {
-  status: UpdaterStatus; platform: DetectedDesktopPlatform; unsupportedPlatform: boolean;
-  currentVersion: string; serverUrl: string; release: UpdaterReleaseInfo | null; mandatory: boolean;
-  downloadedBytes: number; totalBytes: number; percent: number;
-  downloadedFilePath: string | null; sha256Verified: boolean; errorMessage: string | null; lastCheckedAt: string | null;
+  status: UpdaterStatus;
+  platform: DetectedDesktopPlatform;
+  unsupportedPlatform: boolean;
+  currentVersion: string;
+  serverUrl: string;
+  release: UpdaterReleaseInfo | null;
+  mandatory: boolean;
+  downloadedBytes: number;
+  totalBytes: number;
+  percent: number;
+  downloadedFilePath: string | null;
+  sha256Verified: boolean;
+  errorMessage: string | null;
+  lastCheckedAt: string | null;
 }
 export interface DesktopUpdaterDeps {
-  appVersion: string; getServerUrl: () => string; onStateChange: (state: UpdaterState) => void;
-  onOpenUpdaterWindow: () => void; onNotifyAvailable: (release: UpdaterReleaseInfo, mandatory: boolean) => void; onBeforeQuitForInstall: () => void;
+  appVersion: string;
+  getServerUrl: () => string;
+  onStateChange: (state: UpdaterState) => void;
+  onOpenUpdaterWindow: () => void;
+  onNotifyAvailable: (release: UpdaterReleaseInfo, mandatory: boolean) => void;
+  onBeforeQuitForInstall: () => void;
 }
 
 /** Detect the desktop release platform key for auto-updates. */
 export function detectDesktopPlatform(): DetectedDesktopPlatform {
-  if (process.platform === "darwin") return process.arch === "arm64" ? "desktop_mac_arm64" : process.arch === "x64" ? "desktop_mac_x64" : "unsupported";
-  if (process.platform === "win32") return process.env.PORTABLE_EXECUTABLE_FILE ? "desktop_win_portable" : "desktop_win_x64";
+  if (process.platform === "darwin")
+    return process.arch === "arm64"
+      ? "desktop_mac_arm64"
+      : process.arch === "x64"
+        ? "desktop_mac_x64"
+        : "unsupported";
+  if (process.platform === "win32")
+    return process.env.PORTABLE_EXECUTABLE_FILE ? "desktop_win_portable" : "desktop_win_x64";
   return "unsupported";
 }
 
 /** Compute and verify a file's SHA-256 hex digest. */
-export async function verifyFileSha256(filePath: string, expectedSha256: string): Promise<{ ok: boolean; actualSha256: string }> {
+export async function verifyFileSha256(
+  filePath: string,
+  expectedSha256: string,
+): Promise<{ ok: boolean; actualSha256: string }> {
   const hash = createHash("sha256");
   for await (const chunk of fs.createReadStream(filePath)) hash.update(chunk);
   const actualSha256 = hash.digest("hex").toLowerCase();
@@ -56,23 +102,42 @@ function resolveMacAppBundlePath(): string | null {
   return null;
 }
 
-const sanitizeFileName = (raw: string) => path.basename(raw || "update.bin").replace(/[^a-zA-Z0-9._-]+/g, "_") || "update.bin";
-const rmSafe = (p: string, recursive = false) => fsp.rm(p, { recursive, force: true }).catch(() => {});
+const sanitizeFileName = (raw: string) =>
+  path.basename(raw || "update.bin").replace(/[^a-zA-Z0-9._-]+/g, "_") || "update.bin";
+const rmSafe = (p: string, recursive = false) =>
+  fsp.rm(p, { recursive, force: true }).catch(() => {});
 const abortReasonMsg = (signal: AbortSignal, err: unknown, fallback: string) =>
-  (signal.aborted && signal.reason instanceof Error ? signal.reason.message : null) || (err instanceof Error ? err.message : fallback);
-const unsupportedPlatformMsg = () => `Автообновления не поддерживаются для платформы ${process.platform} (${process.arch}).`;
+  (signal.aborted && signal.reason instanceof Error ? signal.reason.message : null) ||
+  (err instanceof Error ? err.message : fallback);
+const unsupportedPlatformMsg = () =>
+  `Автообновления не поддерживаются для платформы ${process.platform} (${process.arch}).`;
 
 export function createDesktopUpdater(deps: DesktopUpdaterDeps) {
   const platform = detectDesktopPlatform();
   let state: UpdaterState = {
-    status: "idle", platform, unsupportedPlatform: platform === "unsupported", currentVersion: deps.appVersion,
-    serverUrl: deps.getServerUrl(), release: null, mandatory: false, downloadedBytes: 0, totalBytes: 0, percent: 0,
-    downloadedFilePath: null, sha256Verified: false, errorMessage: null, lastCheckedAt: null,
+    status: "idle",
+    platform,
+    unsupportedPlatform: platform === "unsupported",
+    currentVersion: deps.appVersion,
+    serverUrl: deps.getServerUrl(),
+    release: null,
+    mandatory: false,
+    downloadedBytes: 0,
+    totalBytes: 0,
+    percent: 0,
+    downloadedFilePath: null,
+    sha256Verified: false,
+    errorMessage: null,
+    lastCheckedAt: null,
   };
-  let activeCheckPromise: Promise<UpdaterState> | null = null, activeCheckSilent = true;
-  let activeCheckController: AbortController | null = null, activeDownloadPromise: Promise<UpdaterState> | null = null;
-  let activeDownloadController: AbortController | null = null, activeDownloadStream: fs.WriteStream | null = null;
-  let activeDownloadPartPath: string | null = null, abortingForQuit = false;
+  let activeCheckPromise: Promise<UpdaterState> | null = null;
+  let activeCheckSilent = true;
+  let activeCheckController: AbortController | null = null;
+  let activeDownloadPromise: Promise<UpdaterState> | null = null;
+  let activeDownloadController: AbortController | null = null;
+  let activeDownloadStream: fs.WriteStream | null = null;
+  let activeDownloadPartPath: string | null = null;
+  let abortingForQuit = false;
 
   const emit = (patch: Partial<UpdaterState>): UpdaterState => {
     state = { ...state, ...patch, serverUrl: deps.getServerUrl() };
@@ -91,14 +156,16 @@ export function createDesktopUpdater(deps: DesktopUpdaterDeps) {
     const keep = keepFilePath ? path.resolve(keepFilePath) : null;
     const candidates: Array<{ p: string; mtimeMs: number }> = [];
 
-    await Promise.all(entries.map(async (entry) => {
-      const fullPath = path.resolve(dir, entry.name);
-      if (keep) return fullPath !== keep ? rmSafe(fullPath, true) : undefined;
-      if (!entry.isFile() || entry.name.endsWith(".part")) return rmSafe(fullPath, true);
-      const st = await fsp.stat(fullPath).catch(() => null);
-      if (st) candidates.push({ p: fullPath, mtimeMs: st.mtimeMs });
-      else await rmSafe(fullPath, true);
-    }));
+    await Promise.all(
+      entries.map(async (entry) => {
+        const fullPath = path.resolve(dir, entry.name);
+        if (keep) return fullPath !== keep ? rmSafe(fullPath, true) : undefined;
+        if (!entry.isFile() || entry.name.endsWith(".part")) return rmSafe(fullPath, true);
+        const st = await fsp.stat(fullPath).catch(() => null);
+        if (st) candidates.push({ p: fullPath, mtimeMs: st.mtimeMs });
+        else await rmSafe(fullPath, true);
+      }),
+    );
     if (!keep && candidates.length > 1) {
       candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
       await Promise.all(candidates.slice(1).map((c) => rmSafe(c.p)));
@@ -110,11 +177,17 @@ export function createDesktopUpdater(deps: DesktopUpdaterDeps) {
     if (["downloading", "verifying", "installing"].includes(state.status)) return getState();
     if (platform === "unsupported") {
       return emit({
-        status: requestedSilent ? "idle" : "error", release: null, mandatory: false,
-        lastCheckedAt: new Date().toISOString(), errorMessage: requestedSilent ? null : unsupportedPlatformMsg(),
+        status: requestedSilent ? "idle" : "error",
+        release: null,
+        mandatory: false,
+        lastCheckedAt: new Date().toISOString(),
+        errorMessage: requestedSilent ? null : unsupportedPlatformMsg(),
       });
     }
-    if (activeCheckPromise) { if (!requestedSilent) activeCheckSilent = false; return activeCheckPromise; }
+    if (activeCheckPromise) {
+      if (!requestedSilent) activeCheckSilent = false;
+      return activeCheckPromise;
+    }
 
     activeCheckSilent = requestedSilent;
     const run = (async (): Promise<UpdaterState> => {
@@ -123,7 +196,10 @@ export function createDesktopUpdater(deps: DesktopUpdaterDeps) {
 
       const controller = new AbortController();
       activeCheckController = controller;
-      const timer = setTimeout(() => controller.abort(new Error("Таймаут проверки обновлений")), 10_000);
+      const timer = setTimeout(
+        () => controller.abort(new Error("Таймаут проверки обновлений")),
+        10_000,
+      );
       try {
         const url = new URL("/api/v1/updates/check", deps.getServerUrl().replace(/\/+$/, ""));
         url.searchParams.set("platform", platform);
@@ -134,35 +210,76 @@ export function createDesktopUpdater(deps: DesktopUpdaterDeps) {
         const isSilent = activeCheckSilent;
         if (res.status === 404) {
           return emit({
-            status: isSilent ? "idle" : "error", release: null, mandatory: false, lastCheckedAt: new Date().toISOString(),
-            errorMessage: isSilent ? null : "Сервер пока не поддерживает автообновления (/api/v1/updates/check вернул 404).",
+            status: isSilent ? "idle" : "error",
+            release: null,
+            mandatory: false,
+            lastCheckedAt: new Date().toISOString(),
+            errorMessage: isSilent
+              ? null
+              : "Сервер пока не поддерживает автообновления (/api/v1/updates/check вернул 404).",
           });
         }
         if (!res.ok) throw new Error(`Сервер вернул HTTP ${res.status}`);
-        const data = (await res.json()) as { updateAvailable?: boolean; mandatory?: boolean; latest?: UpdaterReleaseInfo | null };
+        const data = (await res.json()) as {
+          updateAvailable?: boolean;
+          mandatory?: boolean;
+          latest?: UpdaterReleaseInfo | null;
+        };
         const checkedAt = new Date().toISOString();
         if (!data.updateAvailable || !data.latest) {
           return emit({
-            status: "up-to-date", release: data.latest ?? null, mandatory: false, downloadedBytes: 0, totalBytes: 0,
-            percent: 0, downloadedFilePath: null, sha256Verified: false, errorMessage: null, lastCheckedAt: checkedAt,
+            status: "up-to-date",
+            release: data.latest ?? null,
+            mandatory: false,
+            downloadedBytes: 0,
+            totalBytes: 0,
+            percent: 0,
+            downloadedFilePath: null,
+            sha256Verified: false,
+            errorMessage: null,
+            lastCheckedAt: checkedAt,
           });
         }
-        const cached = Boolean(state.downloadedFilePath && state.release?.id === data.latest.id && state.sha256Verified && fs.existsSync(state.downloadedFilePath));
+        const cached = Boolean(
+          state.downloadedFilePath &&
+            state.release?.id === data.latest.id &&
+            state.sha256Verified &&
+            fs.existsSync(state.downloadedFilePath),
+        );
         const nextState = emit({
-          status: cached ? "downloaded" : "available", release: data.latest, mandatory: Boolean(data.mandatory),
-          totalBytes: data.latest.sizeBytes, downloadedBytes: cached ? data.latest.sizeBytes : 0, percent: cached ? 100 : 0,
-          downloadedFilePath: cached ? state.downloadedFilePath : null, sha256Verified: cached, errorMessage: null, lastCheckedAt: checkedAt,
+          status: cached ? "downloaded" : "available",
+          release: data.latest,
+          mandatory: Boolean(data.mandatory),
+          totalBytes: data.latest.sizeBytes,
+          downloadedBytes: cached ? data.latest.sizeBytes : 0,
+          percent: cached ? 100 : 0,
+          downloadedFilePath: cached ? state.downloadedFilePath : null,
+          sha256Verified: cached,
+          errorMessage: null,
+          lastCheckedAt: checkedAt,
         });
         if (data.mandatory || !isSilent) deps.onOpenUpdaterWindow();
         else deps.onNotifyAvailable(data.latest, Boolean(data.mandatory));
         return nextState;
       } catch (err) {
         const isSilent = activeCheckSilent || abortingForQuit;
-        return emit({ status: isSilent ? "idle" : "error", lastCheckedAt: new Date().toISOString(), errorMessage: isSilent ? null : abortReasonMsg(controller.signal, err, "Ошибка проверки обновлений") });
-      } finally { clearTimeout(timer); if (activeCheckController === controller) activeCheckController = null; }
-    })().finally(() => { if (activeCheckPromise === run) activeCheckPromise = null; });
+        return emit({
+          status: isSilent ? "idle" : "error",
+          lastCheckedAt: new Date().toISOString(),
+          errorMessage: isSilent
+            ? null
+            : abortReasonMsg(controller.signal, err, "Ошибка проверки обновлений"),
+        });
+      } finally {
+        clearTimeout(timer);
+        if (activeCheckController === controller) activeCheckController = null;
+      }
+    })().finally(() => {
+      if (activeCheckPromise === run) activeCheckPromise = null;
+    });
 
-    return (activeCheckPromise = run);
+    activeCheckPromise = run;
+    return run;
   }
 
   async function downloadUpdate(): Promise<UpdaterState> {
@@ -174,14 +291,23 @@ export function createDesktopUpdater(deps: DesktopUpdaterDeps) {
     const run = (async (): Promise<UpdaterState> => {
       const serverOrigin = new URL(deps.getServerUrl()).origin;
       const resolvedUrl = new URL(release.downloadUrl, serverOrigin);
-      if (resolvedUrl.origin !== serverOrigin) return emitError(`Недопустимый источник скачивания: ${resolvedUrl.origin}`);
+      if (resolvedUrl.origin !== serverOrigin)
+        return emitError(`Недопустимый источник скачивания: ${resolvedUrl.origin}`);
 
       const updatesDir = getUpdatesDir();
       await fsp.mkdir(updatesDir, { recursive: true });
       const finalPath = path.join(updatesDir, sanitizeFileName(release.fileName));
       const partPath = `${finalPath}.part`;
 
-      emit({ status: "downloading", downloadedBytes: 0, totalBytes: release.sizeBytes, percent: 0, downloadedFilePath: null, sha256Verified: false, errorMessage: null });
+      emit({
+        status: "downloading",
+        downloadedBytes: 0,
+        totalBytes: release.sizeBytes,
+        percent: 0,
+        downloadedFilePath: null,
+        sha256Verified: false,
+        errorMessage: null,
+      });
 
       const controller = new AbortController();
       activeDownloadController = controller;
@@ -190,18 +316,23 @@ export function createDesktopUpdater(deps: DesktopUpdaterDeps) {
       let inactivityTimer: ReturnType<typeof setTimeout> | null = null;
       const resetTimer = () => {
         if (inactivityTimer) clearTimeout(inactivityTimer);
-        inactivityTimer = setTimeout(() => controller.abort(new Error("Таймаут загрузки обновления (нет данных более 45с)")), 45_000);
+        inactivityTimer = setTimeout(
+          () => controller.abort(new Error("Таймаут загрузки обновления (нет данных более 45с)")),
+          45_000,
+        );
       };
 
       try {
         resetTimer();
         const res = await fetch(resolvedUrl.toString(), { signal: controller.signal });
         if (!res.ok || !res.body) throw new Error(`Ошибка загрузки обновления: HTTP ${res.status}`);
-        if (res.url && new URL(res.url).origin !== serverOrigin) throw new Error(`Недопустимый редирект загрузки: ${new URL(res.url).origin}`);
+        if (res.url && new URL(res.url).origin !== serverOrigin)
+          throw new Error(`Недопустимый редирект загрузки: ${new URL(res.url).origin}`);
 
         const hdrLen = Number(res.headers.get("content-length") || 0);
         const totalBytes = hdrLen > 0 ? hdrLen : release.sizeBytes;
-        let downloadedBytes = 0, lastEmitMs = 0;
+        let downloadedBytes = 0;
+        let lastEmitMs = 0;
         const hash = createHash("sha256");
 
         const tracker = new Transform({
@@ -213,7 +344,14 @@ export function createDesktopUpdater(deps: DesktopUpdaterDeps) {
               const now = Date.now();
               if (now - lastEmitMs >= 120) {
                 lastEmitMs = now;
-                emit({ downloadedBytes, totalBytes, percent: totalBytes > 0 ? Math.min(99, Math.round((downloadedBytes / totalBytes) * 100)) : 0 });
+                emit({
+                  downloadedBytes,
+                  totalBytes,
+                  percent:
+                    totalBytes > 0
+                      ? Math.min(99, Math.round((downloadedBytes / totalBytes) * 100))
+                      : 0,
+                });
               }
             }
             cb(null, chunk);
@@ -223,7 +361,9 @@ export function createDesktopUpdater(deps: DesktopUpdaterDeps) {
         const outStream = fs.createWriteStream(partPath);
         activeDownloadStream = outStream;
         try {
-          await pipeline(Readable.fromWeb(res.body as WebReadableStream), tracker, outStream, { signal: controller.signal });
+          await pipeline(Readable.fromWeb(res.body as WebReadableStream), tracker, outStream, {
+            signal: controller.signal,
+          });
         } finally {
           if (activeDownloadStream === outStream) activeDownloadStream = null;
         }
@@ -231,16 +371,33 @@ export function createDesktopUpdater(deps: DesktopUpdaterDeps) {
         emit({ status: "verifying", downloadedBytes, totalBytes, percent: 100 });
         if (hash.digest("hex").toLowerCase() !== release.sha256.trim().toLowerCase()) {
           await rmSafe(partPath);
-          return emitError("Ошибка проверки контрольной суммы SHA-256 — файл повреждён или подменён");
+          return emitError(
+            "Ошибка проверки контрольной суммы SHA-256 — файл повреждён или подменён",
+          );
         }
         await rmSafe(finalPath);
         await fsp.rename(partPath, finalPath);
         await pruneStaleInstallers(finalPath);
-        return emit({ status: "downloaded", downloadedBytes, totalBytes: downloadedBytes, percent: 100, downloadedFilePath: finalPath, sha256Verified: true, errorMessage: null });
+        return emit({
+          status: "downloaded",
+          downloadedBytes,
+          totalBytes: downloadedBytes,
+          percent: 100,
+          downloadedFilePath: finalPath,
+          sha256Verified: true,
+          errorMessage: null,
+        });
       } catch (err) {
         await rmSafe(partPath);
         if (abortingForQuit) {
-          return emit({ status: state.release ? "available" : "idle", downloadedBytes: 0, percent: 0, downloadedFilePath: null, sha256Verified: false, errorMessage: null });
+          return emit({
+            status: state.release ? "available" : "idle",
+            downloadedBytes: 0,
+            percent: 0,
+            downloadedFilePath: null,
+            sha256Verified: false,
+            errorMessage: null,
+          });
         }
         return emitError(abortReasonMsg(controller.signal, err, "Не удалось скачать обновление"));
       } finally {
@@ -249,9 +406,12 @@ export function createDesktopUpdater(deps: DesktopUpdaterDeps) {
         if (activeDownloadPartPath === partPath) activeDownloadPartPath = null;
         abortingForQuit = false;
       }
-    })().finally(() => { if (activeDownloadPromise === run) activeDownloadPromise = null; });
+    })().finally(() => {
+      if (activeDownloadPromise === run) activeDownloadPromise = null;
+    });
 
-    return (activeDownloadPromise = run);
+    activeDownloadPromise = run;
+    return run;
   }
 
   /** Abort active checks/downloads and remove partial files on quit. */
@@ -259,15 +419,26 @@ export function createDesktopUpdater(deps: DesktopUpdaterDeps) {
     abortingForQuit = true;
     activeCheckController?.abort(new Error("Проверка обновлений прервана при выходе"));
     activeDownloadController?.abort(new Error("Загрузка обновления прервана при выходе"));
-    try { activeDownloadStream?.destroy(); } catch { /* ignore */ }
+    try {
+      activeDownloadStream?.destroy();
+    } catch {
+      /* ignore */
+    }
     activeDownloadStream = null;
-    if (activeDownloadPartPath) try { fs.rmSync(activeDownloadPartPath, { force: true }); } catch { /* ignore */ }
+    if (activeDownloadPartPath)
+      try {
+        fs.rmSync(activeDownloadPartPath, { force: true });
+      } catch {
+        /* ignore */
+      }
   }
 
   async function installDownloadedUpdate(): Promise<{ ok: boolean; error?: string }> {
-    if (platform === "unsupported") return { ok: false, error: "Установка автообновлений для этой ОС не поддерживается" };
+    if (platform === "unsupported")
+      return { ok: false, error: "Установка автообновлений для этой ОС не поддерживается" };
     const filePath = state.downloadedFilePath;
-    if (!filePath || !state.sha256Verified || !fs.existsSync(filePath)) return { ok: false, error: "Проверенный файл обновления не найден" };
+    if (!filePath || !state.sha256Verified || !fs.existsSync(filePath))
+      return { ok: false, error: "Проверенный файл обновления не найден" };
     emit({ status: "installing", errorMessage: null });
 
     try {
@@ -275,25 +446,40 @@ export function createDesktopUpdater(deps: DesktopUpdaterDeps) {
         const appBundle = resolveMacAppBundlePath();
         let canSwap = false;
         if (app.isPackaged && appBundle && !appBundle.startsWith("/Volumes/")) {
-          try { fs.accessSync(path.dirname(appBundle), fs.constants.W_OK); canSwap = true; } catch { canSwap = false; }
+          try {
+            fs.accessSync(path.dirname(appBundle), fs.constants.W_OK);
+            canSwap = true;
+          } catch {
+            canSwap = false;
+          }
         }
         if (canSwap && appBundle) {
           const scriptPath = path.join(os.tmpdir(), `lsm-apply-update-${Date.now()}.sh`);
           const scriptBody = [
-            "#!/bin/sh", "set -eu", 'while kill -0 "$LSM_PID" 2>/dev/null; do sleep 0.2; done',
-            'MNT_DIR=$(mktemp -d /tmp/lsm-update-mnt.XXXXXX)',
+            "#!/bin/sh",
+            "set -eu",
+            'while kill -0 "$LSM_PID" 2>/dev/null; do sleep 0.2; done',
+            "MNT_DIR=$(mktemp -d /tmp/lsm-update-mnt.XXXXXX)",
             'cleanup() { hdiutil detach "$MNT_DIR" -quiet 2>/dev/null || true; rm -rf "$MNT_DIR"; rm -f "$LSM_SCRIPT"; }',
-            "trap cleanup EXIT", 'hdiutil attach -nobrowse -readonly -mountpoint "$MNT_DIR" "$LSM_DMG" >/dev/null',
+            "trap cleanup EXIT",
+            'hdiutil attach -nobrowse -readonly -mountpoint "$MNT_DIR" "$LSM_DMG" >/dev/null',
             'SRC_APP=$(find "$MNT_DIR" -maxdepth 2 -name "*.app" | head -n 1); if [ -z "$SRC_APP" ]; then exit 1; fi',
-            'APP_NEW="${LSM_APP}.new"; APP_BAK="${LSM_APP}.bak"; rm -rf "$APP_NEW" "$APP_BAK"',
+            'APP_NEW="$LSM_APP.new"; APP_BAK="$LSM_APP.bak"; rm -rf "$APP_NEW" "$APP_BAK"',
             'ditto "$SRC_APP" "$APP_NEW"; mv "$LSM_APP" "$APP_BAK"',
             'if mv "$APP_NEW" "$LSM_APP"; then rm -rf "$APP_BAK"; else mv "$APP_BAK" "$LSM_APP" || true; exit 1; fi',
             'xattr -cr "$LSM_APP" 2>/dev/null || true; open -n "$LSM_APP"',
           ].join("\n");
           await fsp.writeFile(scriptPath, scriptBody, { mode: 0o700 });
           spawn("/bin/sh", [scriptPath], {
-            detached: true, stdio: "ignore",
-            env: { ...process.env, LSM_PID: String(process.pid), LSM_DMG: filePath, LSM_APP: appBundle, LSM_SCRIPT: scriptPath },
+            detached: true,
+            stdio: "ignore",
+            env: {
+              ...process.env,
+              LSM_PID: String(process.pid),
+              LSM_DMG: filePath,
+              LSM_APP: appBundle,
+              LSM_SCRIPT: scriptPath,
+            },
           }).unref();
           deps.onBeforeQuitForInstall();
           app.quit();

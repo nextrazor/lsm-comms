@@ -1,8 +1,8 @@
-import { memo, useEffect, useState } from "react";
+import { memo, useState } from "react";
 import { Image, StyleSheet, Text, View } from "react-native";
 import { getAvatarColor, getInitials } from "../theme";
 
-export function resolveAvatarUri(serverUrl: string, avatarUrl?: string | null): string | null {
+function resolveAvatarUri(serverUrl: string, avatarUrl?: string | null): string | null {
   const trimmed = avatarUrl?.trim();
   if (!trimmed) return null;
   if (/^https?:\/\//i.test(trimmed)) return trimmed;
@@ -17,23 +17,38 @@ export interface MobileUserAvatarProps {
   fontSize?: number;
 }
 
-export const MobileUserAvatar = memo(function MobileUserAvatar({ serverUrl, displayName, avatarUrl, size = 44, fontSize = 15 }: MobileUserAvatarProps) {
-  const [failed, setFailed] = useState(false);
+export const MobileUserAvatar = memo(function MobileUserAvatar({
+  serverUrl,
+  displayName,
+  avatarUrl,
+  size = 44,
+  fontSize = 15,
+}: MobileUserAvatarProps) {
+  const [failedUri, setFailedUri] = useState<string | null>(null);
   const uri = resolveAvatarUri(serverUrl, avatarUrl);
-  useEffect(() => { setFailed(false); }, [uri]);
 
-  if (uri && !failed) {
+  if (uri && failedUri !== uri) {
     return (
       <Image
         source={{ uri }}
         resizeMethod="resize"
-        onError={() => setFailed(true)}
+        onError={() => setFailedUri(uri)}
         style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: "#1e293b" }}
       />
     );
   }
   return (
-    <View style={[styles.fallback, { width: size, height: size, borderRadius: size / 2, backgroundColor: getAvatarColor(displayName) }]}>
+    <View
+      style={[
+        styles.fallback,
+        {
+          width: size,
+          height: size,
+          borderRadius: size / 2,
+          backgroundColor: getAvatarColor(displayName),
+        },
+      ]}
+    >
       <Text style={[styles.initials, { fontSize }]}>{getInitials(displayName)}</Text>
     </View>
   );

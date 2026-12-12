@@ -2,9 +2,9 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import {
-  HttpError,
   assertUuid,
   extractCookieToken,
+  HttpError,
   isFileTooLargeError,
   requireAnyAuth,
   requireUser,
@@ -86,15 +86,14 @@ async function readMultipartImage(request: FastifyRequest): Promise<{
   const buffer = Buffer.concat(chunks);
   const detected = inspectImageMagicBytes(buffer);
   if (!detected) {
-    throw new HttpError(
-      400,
-      "Файл не является допустимым изображением (PNG, JPEG, WebP или GIF)",
-    );
+    throw new HttpError(400, "Файл не является допустимым изображением (PNG, JPEG, WebP или GIF)");
   }
   return { buffer, ext: detected.ext, mimeType: detected.mimeType };
 }
 
-export interface AvatarRouteConfig<TParams extends Record<string, string> = Record<string, string>> {
+export interface AvatarRouteConfig<
+  TParams extends Record<string, string> = Record<string, string>,
+> {
   kind: "user" | "conversation";
   uploadPath: string;
   deletePath: string;
@@ -112,9 +111,7 @@ export interface AvatarRouteConfig<TParams extends Record<string, string> = Reco
     s3Key: string;
     mimeType: string;
   }) => Promise<{ prevS3Key: string | null; payload: unknown } | null>;
-  clearAvatar: (
-    targetId: string,
-  ) => Promise<{ prevS3Key: string | null; payload: unknown } | null>;
+  clearAvatar: (targetId: string) => Promise<{ prevS3Key: string | null; payload: unknown } | null>;
   onUploadComplete?: (
     targetId: string,
     payload: unknown,
@@ -233,7 +230,7 @@ export function registerAvatarRoutes<TParams extends Record<string, string>>(
       await cfg.authorizeStream({ auth, targetId, row });
     }
 
-    if (!row || !row.avatarS3Key) {
+    if (!row?.avatarS3Key) {
       throw new HttpError(404, "Аватар не найден");
     }
 
