@@ -7,6 +7,9 @@ import { after, describe, it } from "node:test";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
 const GUARDRAILS_SRC = path.join(REPO_ROOT, "scripts/guardrails.mjs");
+const ISOLATED_GIT_ENV = Object.fromEntries(
+  Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_")),
+);
 
 const createdTempDirs = [];
 
@@ -17,10 +20,10 @@ after(() => {
 });
 
 function createTempGuardrailsRepo(initialOverrides = {}, initialTestOverrides = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "lsm-guardrails-test-"));
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "lsm-guardrails-test-")));
   createdTempDirs.push(dir);
 
-  execFileSync("git", ["init", "-q"], { cwd: dir });
+  execFileSync("git", ["init", "-q"], { cwd: dir, env: ISOLATED_GIT_ENV });
   fs.mkdirSync(path.join(dir, "scripts"), { recursive: true });
   fs.copyFileSync(GUARDRAILS_SRC, path.join(dir, "scripts/guardrails.mjs"));
 
@@ -51,6 +54,7 @@ function createTempGuardrailsRepo(initialOverrides = {}, initialTestOverrides = 
   const run = (args = []) =>
     spawnSync(process.execPath, [path.join(dir, "scripts/guardrails.mjs"), ...args], {
       cwd: dir,
+      env: ISOLATED_GIT_ENV,
       encoding: "utf8",
     });
 
@@ -629,7 +633,10 @@ describe("guardrails.mjs — Gate 7 (ui-antipatterns)", () => {
       assert.match(repoRes.stderr, pattern);
     }
 
-    execFileSync("git", ["add", "apps/web/src/components/BadNested.tsx"], { cwd: repo.dir });
+    execFileSync("git", ["add", "apps/web/src/components/BadNested.tsx"], {
+      cwd: repo.dir,
+      env: ISOLATED_GIT_ENV,
+    });
     const stagedRes = repo.run(["--staged"]);
     assert.equal(stagedRes.status, 1);
     assert.match(stagedRes.stderr, /BadNested\.tsx:4 \[ui-antipatterns\] Nested <button>/);
