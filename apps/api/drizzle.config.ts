@@ -1,11 +1,14 @@
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { config } from "dotenv";
 import { defineConfig } from "drizzle-kit";
 
 config({ path: path.resolve(process.cwd(), "../../.env") });
 
+const bundledSchema = path.resolve(process.cwd(), "dist/db-schema.cjs");
+
 export default defineConfig({
-  schema: "./src/db/schema.ts",
+  schema: existsSync(bundledSchema) ? "./dist/db-schema.cjs" : "./src/db/schema.ts",
   out: "./drizzle",
   dialect: "postgresql",
   dbCredentials: {
