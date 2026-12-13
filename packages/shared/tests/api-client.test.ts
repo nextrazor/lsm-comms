@@ -9,6 +9,7 @@ import {
   qs,
   resolveLivekitUrlForDevice,
 } from "../src/api-client.js";
+import { connectExchangeSchema } from "../src/schemas.js";
 import type { CalendarEventDTO, MeetingSummary } from "../src/types.js";
 
 const sampleMeeting = (id: string, title = "Weekly Sync"): MeetingSummary => ({
@@ -144,6 +145,69 @@ test("createLsmApi hydrates slim CalendarEventDTO.meeting from meetings[] and pr
       new Map([["m-1", meeting]]),
     );
     assert.equal(hydrated.meeting.title, "Architecture Review");
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("ApiError surfaces fieldErrors from details and connectExchangeSchema defaults username to email", async () => {
+  const parsed = connectExchangeSchema.parse({
+    ewsUrl: "mail.company.ru",
+    email: "ivanov@company.ru",
+    password: "",
+  });
+  assert.equal(parsed.ewsUrl, "https://mail.company.ru/EWS/Exchange.asmx");
+  assert.equal(parsed.username, "ivanov@company.ru");
+  assert.equal(parsed.password, undefined);
+  assert.equal(parsed.allowSelfSignedTls, true);
+
+  const explicitUser = connectExchangeSchema.parse({
+    ewsUrl: "mail.company.ru",
+    email: "ivanov@company.ru",
+    username: "CORP\\ivanov",
+    password: "secret",
+  });
+  assert.equal(explicitUser.username, "CORP\\ivanov");
+  assert.equal(explicitUser.password, "secret");
+
+  const invalid = connectExchangeSchema.safeParse({ ewsUrl: "badhost", email: "not-an-email" });
+  assert.equal(invalid.success, false);
+  const flat = invalid.error.flatten();
+  assert.match(flat.fieldErrors.ewsUrl?.[0] ?? "", /доменное имя/);
+  assert.match(flat.fieldErrors.email?.[0] ?? "", /корректный корпоративный email/);
+
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({
+        error: "Проверьте корректность полей Exchange",
+        details: {
+          formErrors: [],
+          fieldErrors: { email: ["Укажите корректный корпоративный email"] },
+        },
+      }),
+      { status: 400, headers: { "content-type": "application/json" } },
+    )) as typeof fetch;
+
+  try {
+    const api = createLsmApi(() => "https://api.test");
+    await assert.rejects(
+      () =>
+        api.testExchangeConnection("jwt-1", {
+          ewsUrl: "mail.company.ru",
+          email: "bad",
+          authType: "auto",
+          allowSelfSignedTls: true,
+          syncCalendarEnabled: true,
+          pushMeetingsEnabled: true,
+          syncMailEnabled: true,
+        }),
+      (err: unknown) =>
+        err instanceof ApiError &&
+        err.status === 400 &&
+        err.message.includes("Укажите корректный корпоративный email") &&
+        typeof err.details === "object",
+    );
   } finally {
     globalThis.fetch = origFetch;
   }

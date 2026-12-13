@@ -17,9 +17,11 @@ import {
   Shield,
   Trash2,
 } from "lucide-react";
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { ExchangeIcsTab } from "./ExchangeIcsTab";
+import { ExchangeSyncDirectionsCard } from "./ExchangeSyncDirectionsCard";
+import { type ExchangeFormField, validateExchangeForm } from "./exchangeFormUtils";
 import { Button, Modal } from "./ui/Primitives";
 import { type SettingsHubSection, SettingsTabBar } from "./ui/SettingsTabBar";
 
@@ -57,7 +59,7 @@ export function ExchangeSettingsModal({
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [authType, setAuthType] = useState<ExchangeAuthType>("auto");
-  const [allowSelfSignedTls, setAllowSelfSignedTls] = useState(false);
+  const [allowSelfSignedTls, setAllowSelfSignedTls] = useState(true);
   const [pushMeetingsEnabled, setPushMeetingsEnabled] = useState(true);
   const [syncCalendarEnabled, setSyncCalendarEnabled] = useState(true);
   const [syncMailEnabled, setSyncMailEnabled] = useState(true);
@@ -67,16 +69,19 @@ export function ExchangeSettingsModal({
   const [disconnecting, setDisconnecting] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [invalidField, setInvalidField] = useState<ExchangeFormField | null>(null);
   const [feed, setFeed] = useState<CalendarFeedInfoDTO | null>(null);
   const [feedLoading, setFeedLoading] = useState(false);
   const [rotatingFeed, setRotatingFeed] = useState(false);
   const [copiedField, setCopiedField] = useState<"webcal" | "https" | null>(null);
+  const alertRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!open) return;
     setTab(initialTab);
     setStatusMessage(null);
     setErrorMessage(null);
+    setInvalidField(null);
     setPassword("");
     setFeedLoading(true);
     api
@@ -104,7 +109,7 @@ export function ExchangeSettingsModal({
       setUsername(userEmail ?? "");
       setUsernameTouched(false);
       setAuthType("auto");
-      setAllowSelfSignedTls(false);
+      setAllowSelfSignedTls(true);
       setPushMeetingsEnabled(true);
       setSyncCalendarEnabled(true);
       setSyncMailEnabled(true);
@@ -130,10 +135,33 @@ export function ExchangeSettingsModal({
     syncMailEnabled,
   });
 
+  useEffect(() => {
+    if (errorMessage || statusMessage) {
+      alertRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }, [errorMessage, statusMessage]);
+
+  const validateForm = (): boolean => {
+    const res = validateExchangeForm({
+      ewsUrl,
+      email,
+      password,
+      hasExistingAccount: Boolean(account),
+    });
+    if (!res.ok) {
+      setInvalidField(res.field);
+      setErrorMessage(res.message);
+      return false;
+    }
+    setInvalidField(null);
+    return true;
+  };
+
   async function handleTest() {
-    setTesting(true);
     setErrorMessage(null);
     setStatusMessage(null);
+    if (!validateForm()) return;
+    setTesting(true);
     try {
       const res = await api.testExchangeConnection(token, buildPayload());
       setStatusMessage(
@@ -148,9 +176,10 @@ export function ExchangeSettingsModal({
 
   async function handleSave(e: FormEvent) {
     e.preventDefault();
-    setSaving(true);
     setErrorMessage(null);
     setStatusMessage(null);
+    if (!validateForm()) return;
+    setSaving(true);
     try {
       const res = await api.saveExchangeAccount(token, buildPayload());
       onAccountChanged(res.account);
@@ -217,7 +246,8 @@ export function ExchangeSettingsModal({
     }
   }
 
-  const missingRequired = !ewsUrl.trim() || !email.trim() || (!account && !password.trim());
+  const inputCls = (field?: "ewsUrl" | "email" | "password") =>
+    `${INP}${field && invalidField === field ? " border-rose-500/80 focus:border-rose-400" : ""}`;
 
   return (
     <Modal
@@ -242,14 +272,9 @@ export function ExchangeSettingsModal({
                 variant="secondary"
                 size="md"
                 data-testid="exchange-test-btn"
-                title={
-                  missingRequired
-                    ? "Заполните сервер Exchange, email и пароль для проверки связи"
-                    : "Проверить подключение к серверу Exchange"
-                }
-                disabled={testing || saving || missingRequired}
+                title="Проверить подключение к серверу Exchange"
+                disabled={testing || saving}
                 loading={testing}
-                className={missingRequired ? "lsm-btn-disabled" : undefined}
                 onClick={() => void handleTest()}
               >
                 Проверить связь
@@ -279,12 +304,8 @@ export function ExchangeSettingsModal({
                 variant="primary"
                 size="md"
                 data-testid="exchange-save-btn"
-                title={
-                  missingRequired ? "Заполните обязательные поля (*), чтобы сохранить" : undefined
-                }
-                disabled={saving || testing || missingRequired}
+                disabled={saving || testing}
                 loading={saving}
-                className={missingRequired ? "lsm-btn-primary-disabled" : undefined}
               >
                 Сохранить и синхронизировать
               </Button>
@@ -325,6 +346,7 @@ export function ExchangeSettingsModal({
       <div className="lsm-scroll flex-1 overflow-y-auto px-5 pt-3 pb-4 space-y-2.5">
         {errorMessage && (
           <div
+            ref={alertRef}
             role="alert"
             data-testid="exchange-modal-error"
             className="flex items-start gap-2 rounded-xl border border-rose-500/40 bg-rose-950/60 p-3 text-xs text-rose-200"
@@ -335,6 +357,7 @@ export function ExchangeSettingsModal({
         )}
         {statusMessage && (
           <div
+            ref={!errorMessage ? alertRef : undefined}
             data-testid="exchange-modal-status"
             className="flex items-start gap-2 rounded-xl border border-emerald-500/35 bg-emerald-950/50 p-3 text-xs text-emerald-200"
           >
@@ -343,28 +366,40 @@ export function ExchangeSettingsModal({
           </div>
         )}
         {tab === "ews" ? (
-          <form id="exchange-ews-form" onSubmit={(e) => void handleSave(e)} className="space-y-3">
+          <form
+            id="exchange-ews-form"
+            noValidate
+            onSubmit={(e) => void handleSave(e)}
+            className="space-y-3"
+          >
             {account && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.07] bg-canvas/80 px-3.5 py-2.5 text-xs">
-                <div className="flex items-center gap-2">
-                  <span
-                    className={`h-2.5 w-2.5 rounded-full ${account.status === "connected" ? "bg-emerald-400" : "bg-amber-400"}`}
-                  />
-                  <span className="font-medium text-slate-100">
-                    {account.status === "connected" ? "Подключено:" : "Требует внимания:"}{" "}
-                    {account.email}
-                  </span>
+              <div className="space-y-1.5 rounded-xl border border-white/[0.07] bg-canvas/80 px-3.5 py-2.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`h-2.5 w-2.5 rounded-full ${account.status === "connected" ? "bg-emerald-400" : "bg-amber-400"}`}
+                    />
+                    <span className="font-medium text-slate-100">
+                      {account.status === "connected" ? "Подключено:" : "Требует внимания:"}{" "}
+                      {account.email}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="exchange-sync-now-btn"
+                    disabled={syncingNow}
+                    onClick={() => void handleSyncNow()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/35 bg-sky-500/15 px-2.5 py-1 text-[11px] font-medium text-sky-200 hover:bg-sky-500/25 disabled:opacity-50"
+                  >
+                    <RefreshCw className={`h-3 w-3 ${syncingNow ? "animate-spin" : ""}`} />
+                    Синхронизировать сейчас
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  data-testid="exchange-sync-now-btn"
-                  disabled={syncingNow}
-                  onClick={() => void handleSyncNow()}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/35 bg-sky-500/15 px-2.5 py-1 text-[11px] font-medium text-sky-200 hover:bg-sky-500/25 disabled:opacity-50"
-                >
-                  <RefreshCw className={`h-3 w-3 ${syncingNow ? "animate-spin" : ""}`} />
-                  Синхронизировать сейчас
-                </button>
+                {account.status !== "connected" && account.lastError && (
+                  <p className="text-[11px] text-amber-300/90">
+                    Последняя ошибка: {account.lastError}
+                  </p>
+                )}
               </div>
             )}
             <div className="space-y-2 rounded-2xl border border-line bg-surface-subtle p-3">
@@ -372,7 +407,7 @@ export function ExchangeSettingsModal({
                 <div className="text-[11px] font-semibold uppercase tracking-wider text-fg-secondary">
                   Подключение к серверу
                 </div>
-                {missingRequired && !account && (
+                {!account && (
                   <span className="text-[11px] text-fg-muted">Обязательные поля отмечены *</span>
                 )}
               </div>
@@ -386,12 +421,14 @@ export function ExchangeSettingsModal({
                 <input
                   id="exchange-ews-url"
                   type="text"
-                  required
                   data-testid="exchange-ews-url"
                   value={ewsUrl}
-                  onChange={(e) => setEwsUrl(e.target.value)}
+                  onChange={(e) => {
+                    setEwsUrl(e.target.value);
+                    if (invalidField === "ewsUrl") setInvalidField(null);
+                  }}
                   placeholder="Например, mail.company.ru"
-                  className={INP}
+                  className={inputCls("ewsUrl")}
                 />
                 <p className="mt-1 text-[11px] text-fg-muted">
                   {resolvedEwsPreview ? (
@@ -415,16 +452,16 @@ export function ExchangeSettingsModal({
                   <input
                     id="exchange-email"
                     type="email"
-                    required
                     data-testid="exchange-email"
                     value={email}
                     onChange={(e) => {
                       const n = e.target.value;
                       setEmail(n);
+                      if (invalidField === "email") setInvalidField(null);
                       if (!usernameTouched) setUsername(n);
                     }}
                     placeholder="ivanov@company.ru"
-                    className={INP}
+                    className={inputCls("email")}
                   />
                 </div>
                 <div>
@@ -432,19 +469,18 @@ export function ExchangeSettingsModal({
                     htmlFor="exchange-username"
                     className="mb-1 block text-xs font-medium text-slate-300"
                   >
-                    Логин (email или DOMAIN\user) <span className="text-rose-400">*</span>
+                    Логин (если отличается от Email)
                   </label>
                   <input
                     id="exchange-username"
                     type="text"
-                    required
                     data-testid="exchange-username"
                     value={username}
                     onChange={(e) => {
                       setUsername(e.target.value);
                       setUsernameTouched(true);
                     }}
-                    placeholder="ivanov@company.ru или DOMAIN\ivanov"
+                    placeholder="По умолчанию Email или DOMAIN\ivanov"
                     className={INP}
                   />
                 </div>
@@ -459,14 +495,16 @@ export function ExchangeSettingsModal({
                     <input
                       id="exchange-password"
                       type={showPassword ? "text" : "password"}
-                      required={!account}
                       data-testid="exchange-password"
                       value={password}
-                      onChange={(e) => setPassword(e.target.value)}
+                      onChange={(e) => {
+                        setPassword(e.target.value);
+                        if (invalidField === "password") setInvalidField(null);
+                      }}
                       placeholder={
                         account ? "Оставьте пустым, чтобы не менять" : "Пароль от учётной записи"
                       }
-                      className={`${INP} pr-9`}
+                      className={`${inputCls("password")} pr-9`}
                     />
                     <button
                       type="button"
@@ -538,57 +576,14 @@ export function ExchangeSettingsModal({
                 </span>
               </label>
             </div>
-            <div className="space-y-1.5 rounded-2xl border border-line bg-surface-subtle p-3.5">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-fg-secondary">
-                Направления синхронизации
-              </div>
-              <div className="divide-y divide-line">
-                {(
-                  [
-                    [
-                      "Передавать встречи LSM.Comms в Outlook / Exchange",
-                      "Создание, перенос, отмена и повторения автоматически отправляются в ваш Exchange",
-                      pushMeetingsEnabled,
-                      setPushMeetingsEnabled,
-                    ],
-                    [
-                      "Загружать встречи из Outlook в календарь LSM.Comms",
-                      "Внешние события Outlook отображаются в календаре с бейджем «Outlook» (без дублей)",
-                      syncCalendarEnabled,
-                      setSyncCalendarEnabled,
-                    ],
-                    [
-                      "Синхронизировать почту Exchange (Входящие / Отправленные)",
-                      "Чтение, поиск и отправка писем прямо во вкладке «Почта» в LSM.Comms",
-                      syncMailEnabled,
-                      setSyncMailEnabled,
-                    ],
-                  ] as const
-                ).map(([t, d, val, setVal]) => (
-                  <div
-                    key={t}
-                    className="flex items-center justify-between gap-3 py-2 first:pt-1 last:pb-0 text-xs"
-                  >
-                    <div className="min-w-0">
-                      <div className="font-medium text-fg">{t}</div>
-                      <div className="mt-0.5 text-[11px] leading-snug text-fg-secondary">{d}</div>
-                    </div>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={val}
-                      aria-label={t}
-                      onClick={() => setVal(!val)}
-                      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition-colors ${val ? "bg-accent justify-end" : "bg-tint-strong border border-line-strong justify-start"}`}
-                    >
-                      <span
-                        className={`h-4 w-4 rounded-full shadow-xs ${val ? "bg-white" : "bg-white dark:bg-slate-400"}`}
-                      />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            </div>
+            <ExchangeSyncDirectionsCard
+              pushMeetingsEnabled={pushMeetingsEnabled}
+              syncCalendarEnabled={syncCalendarEnabled}
+              syncMailEnabled={syncMailEnabled}
+              onChangePushMeetings={setPushMeetingsEnabled}
+              onChangeSyncCalendar={setSyncCalendarEnabled}
+              onChangeSyncMail={setSyncMailEnabled}
+            />
           </form>
         ) : (
           <ExchangeIcsTab

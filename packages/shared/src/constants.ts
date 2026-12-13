@@ -277,6 +277,32 @@ export function normalizeExchangeServerUrl(raw: string): string {
   return url.toString();
 }
 
+export function validateExchangeServerUrl(
+  raw: string,
+): { ok: true; url: string } | { ok: false; error: string } {
+  const trimmed = raw.trim();
+  if (trimmed.length < 3) {
+    return { ok: false, error: "Укажите адрес сервера Exchange (например, mail.company.ru)" };
+  }
+  try {
+    const normalized = normalizeExchangeServerUrl(trimmed);
+    const { hostname } = new URL(normalized);
+    if (
+      !hostname.includes(".") &&
+      hostname !== "localhost" &&
+      !/^\d+\.\d+\.\d+\.\d+$/.test(hostname)
+    ) {
+      return {
+        ok: false,
+        error: "Укажите корректное доменное имя сервера (например, mail.company.ru)",
+      };
+    }
+    return { ok: true, url: normalized };
+  } catch {
+    return { ok: false, error: "Некорректный адрес сервера Exchange" };
+  }
+}
+
 function normalizeMailSubject(subject: string): string {
   let s = subject.trim();
   const prefixRe = /^(?:(?:re|fwd|fw|aw|sv|ответ|пересл|на)\s*(?:\[\d+\])?\s*:\s*)+/i;

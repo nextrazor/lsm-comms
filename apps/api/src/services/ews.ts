@@ -13,7 +13,10 @@ import type {
   MeetingRecurrenceRule,
   WorkingHoursDTO,
 } from "@lsm/shared";
+import { assertEwsSoapResponseBody, formatEwsTransportError } from "./ews-errors.js";
 import { validateOutboundUrl } from "./url-guard.js";
+
+export { formatEwsTransportError };
 
 export interface EwsConnectionConfig {
   ewsUrl: string;
@@ -392,36 +395,6 @@ function sendHttpRequest(
   });
 }
 
-function formatTransportError(err: unknown, hostname: string): Error {
-  const { code = "", message = String(err) } = (err as { code?: string; message?: string }) ?? {};
-  if (code === "ENOTFOUND")
-    return new Error(
-      `Сервер «${hostname}» не найден в DNS. Проверьте адрес сервера и подключение к корпоративному VPN.`,
-    );
-  if (code === "ECONNREFUSED")
-    return new Error(
-      `Сервер «${hostname}» отклонил подключение. Проверьте адрес, порт и корпоративный VPN.`,
-    );
-  if (code === "ETIMEDOUT" || code === "ECONNRESET")
-    return new Error(
-      `Нет ответа от сервера «${hostname}» (${code}). Возможно, требуется корпоративный VPN или доступ к EWS закрыт фаерволом.`,
-    );
-  if (
-    [
-      "SELF_SIGNED_CERT_IN_CHAIN",
-      "DEPTH_ZERO_SELF_SIGNED_CERT",
-      "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
-      "CERT_HAS_EXPIRED",
-    ].includes(code) ||
-    /certificate/i.test(message)
-  ) {
-    return new Error(
-      `Ошибка проверки SSL-сертификата (${code || message}). Включите опцию «Доверять самоподписанному корпоративному SSL-сертификату».`,
-    );
-  }
-  return err instanceof Error ? err : new Error(message);
-}
-
 const getWwwAuthHeader = (headers: http.IncomingHttpHeaders) => {
   const raw = headers["www-authenticate"];
   return !raw ? "" : Array.isArray(raw) ? raw.join(", ") : raw;
@@ -602,6 +575,7 @@ async function callEwsSoap(
           extractTagText(res.body, "MessageText") ||
           `Ошибка Exchange EWS: HTTP ${res.statusCode}`,
       );
+    assertEwsSoapResponseBody(res.body, urlObj.hostname);
     const hasErr = /<(?:[a-zA-Z0-9_-]+:)?\w*ResponseMessage\b[^>]*\bResponseClass="Error"/i.test(
       res.body,
     );
@@ -615,7 +589,7 @@ async function callEwsSoap(
     }
     return res.body;
   } catch (err) {
-    throw formatTransportError(err, urlObj.hostname);
+    throw formatEwsTransportError(err, urlObj.hostname);
   } finally {
     if (canReuseAgent) releaseEwsAgent(agentKey, agent);
     else agent.destroy();

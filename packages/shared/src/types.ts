@@ -1060,40 +1060,11 @@ export interface ClientToServerEvents {
 }
 
 // --- Exchange (EWS), Mail & Scheduling ---
-export interface ExchangeMailSettingsDTO {
-  groupByConversation: boolean;
-  defaultReplyAction: "reply" | "reply_all";
-  includeQuoteOnReply: boolean;
-  collapseQuotedText: boolean;
-  defaultComposeFormat: "html" | "text";
-  autoLoadExternalImages: boolean;
-  readerTheme: "light" | "dark";
-  markReadOnOpen: boolean;
-  signatureEnabled: boolean;
-  signatureText: string;
-}
-interface ExchangeAccountBase {
-  ewsUrl: string;
-  email: string;
-  username: string;
-  authType: ExchangeAuthType;
-  allowSelfSignedTls: boolean;
-  syncCalendarEnabled: boolean;
-  pushMeetingsEnabled: boolean;
-  syncMailEnabled: boolean;
-}
-export interface ConnectExchangeInput extends ExchangeAccountBase {
-  password?: string;
-}
-export interface ExchangeAccountDTO extends ExchangeAccountBase {
-  id: string;
-  mailSettings: ExchangeMailSettingsDTO;
-  status: ExchangeAccountStatus;
-  lastError: string | null;
-  lastCalendarSyncAt: string | null;
-  lastMailSyncAt: string | null;
-  updatedAt: string;
-}
+export type {
+  ConnectExchangeInput,
+  ExchangeAccountDTO,
+  ExchangeMailSettingsDTO,
+} from "./exchange-account-types.js";
 export interface SendExchangeMailInput {
   to: string[];
   cc: string[];

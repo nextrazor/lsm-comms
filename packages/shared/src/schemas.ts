@@ -386,42 +386,32 @@ export const createExchangeMailFolderSchema = z.object({
   name: str(1, 80, "Введите название папки"),
 });
 export const moveExchangeMailSchema = z.object({ targetFolder: exchangeMailFolderSchema });
-export const connectExchangeSchema = z.object({
-  ewsUrl: str(3, 300, "Укажите адрес сервера Exchange (например, mail.company.local)").transform(
-    (val, ctx) => {
-      try {
-        const normalized = C.normalizeExchangeServerUrl(val);
-        const { hostname } = new URL(normalized);
-        if (
-          !hostname.includes(".") &&
-          hostname !== "localhost" &&
-          !/^\d+\.\d+\.\d+\.\d+$/.test(hostname)
-        ) {
-          ctx.addIssue({
-            code: z.ZodIssueCode.custom,
-            message: "Укажите корректное доменное имя сервера (например, mail.company.local)",
-          });
+export const connectExchangeSchema = z
+  .object({
+    ewsUrl: str(3, 300, "Укажите адрес сервера Exchange (например, mail.company.ru)").transform(
+      (val, ctx) => {
+        const res = C.validateExchangeServerUrl(val);
+        if (!res.ok) {
+          ctx.addIssue({ code: z.ZodIssueCode.custom, message: res.error });
           return z.NEVER;
         }
-        return normalized;
-      } catch {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          message: "Некорректный адрес сервера Exchange",
-        });
-        return z.NEVER;
-      }
-    },
-  ),
-  email: email(),
-  username: str(1, 200),
-  password: z.string().min(1).max(256).optional(),
-  authType: exchangeAuthTypeSchema.default("auto"),
-  allowSelfSignedTls: bool().default(true),
-  syncCalendarEnabled: bool().default(true),
-  pushMeetingsEnabled: bool().default(true),
-  syncMailEnabled: bool().default(true),
-});
+        return res.url;
+      },
+    ),
+    email: z.string().trim().email("Укажите корректный корпоративный email"),
+    username: z.string().trim().max(200, "Логин не должен превышать 200 символов").optional(),
+    password: z
+      .string()
+      .max(256, "Пароль слишком длинный")
+      .optional()
+      .transform((v) => (v && v.length > 0 ? v : undefined)),
+    authType: exchangeAuthTypeSchema.default("auto"),
+    allowSelfSignedTls: bool().default(true),
+    syncCalendarEnabled: bool().default(true),
+    pushMeetingsEnabled: bool().default(true),
+    syncMailEnabled: bool().default(true),
+  })
+  .transform((d) => ({ ...d, username: d.username || d.email }));
 export const sendExchangeMailSchema = z.object({
   to: z.array(email()).min(1).max(50),
   cc: z.array(email()).max(50).default([]),

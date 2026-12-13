@@ -1,15 +1,9 @@
+import { ApiError, parseJsonBody, toApiError } from "./api-error.js";
 import type { PlushkinResponseMode } from "./plushkin.js";
 import { createPlushkinApiMethods } from "./plushkin-api.js";
 import type * as T from "./types.js";
 
-export class ApiError extends Error {
-  status: number;
-  constructor(message: string, status: number) {
-    super(message);
-    this.name = "ApiError";
-    this.status = status;
-  }
-}
+export { ApiError };
 
 export class UploadAbortedError extends Error {
   constructor(message = "Загрузка файла отменена") {
@@ -135,24 +129,6 @@ interface XhrLike {
 const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
 const DEFAULT_FORM_TIMEOUT_MS = 60_000;
 
-function parseJsonBody(text: string): Record<string, unknown> {
-  if (!text) return {};
-  try {
-    const parsed: unknown = JSON.parse(text);
-    return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
-  } catch {
-    return { error: text };
-  }
-}
-
-function toApiError(text: string, status: number): ApiError {
-  const data = parseJsonBody(text);
-  return new ApiError(
-    typeof data.error === "string" && data.error ? data.error : `HTTP ${status}`,
-    status || 500,
-  );
-}
-
 function createTransport(getBaseUrl: () => string) {
   const base = () => getBaseUrl().replace(/\/+$/, "");
 
@@ -203,7 +179,11 @@ function createTransport(getBaseUrl: () => string) {
       if (!res.ok) throw toApiError(text, res.status);
       return parseJsonBody(text) as R;
     } catch (err) {
-      if (timedOut) throw new Error(`Request timeout (${timeoutMs}ms)`);
+      if (timedOut) {
+        throw new Error(
+          `Превышено время ожидания ответа сервера (${Math.max(1, Math.round(timeoutMs / 1000))} сек). Проверьте соединение и повторите попытку.`,
+        );
+      }
       throw err;
     } finally {
       if (timerId !== null) clearTimeout(timerId);
@@ -1265,13 +1245,14 @@ export function createLsmApi(getBaseUrl: () => string) {
         "/api/v1/exchange/test",
         body,
         token,
+        { timeoutMs: 45_000 },
       ),
     saveExchangeAccount: (token: string, body: T.ConnectExchangeInput) =>
       t.put<{
         account: T.ExchangeAccountDTO;
         calendarSync: { importedCount: number; skippedDuplicates: number } | null;
         mailSync: { inboxCount: number; sentCount: number } | null;
-      }>("/api/v1/exchange/account", body, token),
+      }>("/api/v1/exchange/account", body, token, { timeoutMs: 90_000 }),
     disconnectExchangeAccount: (token: string) =>
       t.del<{ ok: boolean }>("/api/v1/exchange/account", token),
     syncExchangeCalendar: (token: string) =>
@@ -1279,12 +1260,14 @@ export function createLsmApi(getBaseUrl: () => string) {
         "/api/v1/exchange/sync-calendar",
         undefined,
         token,
+        { timeoutMs: 60_000 },
       ),
     syncExchangeMail: (token: string) =>
       t.post<{ ok: boolean; inboxCount: number; sentCount: number }>(
         "/api/v1/exchange/sync-mail",
         undefined,
         token,
+        { timeoutMs: 60_000 },
       ),
     syncMeetingToExchange: (token: string, meetingId: string) =>
       t.post<{ ok: boolean; ewsItemId?: string }>(
