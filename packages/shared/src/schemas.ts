@@ -1,7 +1,9 @@
 import { z } from "zod";
 import * as C from "./constants.js";
+import { plushkinResponseModeSchema } from "./plushkin.js";
 
 export * from "./constants.js";
+export { connectorChatMentionReplySchema } from "./plushkin.js";
 export * from "./types.js";
 
 export const uuidSchema = z.string().uuid();
@@ -195,6 +197,7 @@ export const sendMessageSchema = z.object({
   type: clientMessageTypeSchema.default("text"),
   replyToId: uuidSchema.optional(),
   threadRootId: uuidSchema.optional(),
+  aiMode: plushkinResponseModeSchema.optional(),
 });
 export const createScheduledMessageSchema = z.object({
   content: str(1, 8000),
@@ -820,13 +823,6 @@ export type ConnectorRoomInviteInput = z.infer<typeof connectorRoomInviteSchema>
 export const connectorRoomEndSchema = z.object({ ...connectorRequesterMetaFields });
 export type ConnectorRoomEndInput = z.infer<typeof connectorRoomEndSchema>;
 
-export const connectorChatMentionReplySchema = z.object({
-  conversationId: uuidSchema,
-  content: str(1, 8000),
-  replyToId: uuidSchema.nullable().optional(),
-  type: z.enum(["text", "ai_summary"]).default("text"),
-  senderName: str(1, 80).optional(),
-});
 export const connectorCalendarAvailabilitySchema = z.object({
   ...connectorRequesterMetaFields,
   ...baseAvailabilityFields,

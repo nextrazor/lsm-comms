@@ -54,19 +54,19 @@ const isAdvancedProfileActive = (config: VideoStreamConfig) =>
 
 const PRESET_HINTS: Record<string, { sub?: string; tone?: string; desc: () => string }> = {
   active: {
-    sub: "низкая компр.",
-    tone: "text-emerald-300/90",
+    sub: "плавное видео",
+    tone: "text-emerald-300",
     desc: () =>
       "720p 60 fps с низкой компрессией (до 6 Мбит/с): плавное видео и анимации без мыла.",
   },
   universal: {
     sub: "баланс HD",
-    tone: "text-fg-muted",
+    tone: "text-fg-secondary",
     desc: () => "1080p 30 fps: оптимальный баланс чёткости и плавности для ежедневных встреч.",
   },
   clean_text: {
     sub: "код и текст",
-    tone: "text-amber-300/90",
+    tone: "text-amber-300",
     desc: () => "4K 12 fps (VP9): максимальная резкость мелкого текста, кода, таблиц и схем.",
   },
   cinema_fhd: {
@@ -122,6 +122,17 @@ export function VideoStreamSettingsPanel({
     });
   };
   const isCompact = variant === "compact";
+  const primaryPresets = useMemo(
+    () =>
+      target === "camera"
+        ? PRIMARY_VIDEO_STREAM_PRESETS.map((p) =>
+            p.id === "clean_text"
+              ? (EXTRA_VIDEO_STREAM_PRESETS.find((e) => e.id === "cinema_fhd") ?? p)
+              : p,
+          )
+        : PRIMARY_VIDEO_STREAM_PRESETS,
+    [target],
+  );
   const desc =
     PRESET_HINTS[profile.presetId]?.desc() ??
     `Свой режим: ${profile.width}×${profile.height} · ${profile.frameRate} fps · ${profile.codec.toUpperCase()}.`;
@@ -129,42 +140,52 @@ export function VideoStreamSettingsPanel({
   return (
     <div
       data-testid={`${testIdPrefix}-panel`}
-      className={`space-y-2.5 rounded-xl border border-line ${isCompact ? "bg-surface p-3" : "bg-canvas/75 p-3.5"}`}
+      className={
+        isCompact ? "space-y-1.5" : "space-y-2.5 rounded-xl border border-line bg-canvas/75 p-3.5"
+      }
     >
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 text-xs font-medium text-fg-secondary min-w-0">
-          {target === "screen" ? (
-            <Monitor className="h-3.5 w-3.5 shrink-0 text-sky-400" />
-          ) : (
-            <Video className="h-3.5 w-3.5 shrink-0 text-sky-400" />
-          )}
-          <span className="truncate">
-            {target === "screen" ? "Стриминг экрана" : "Стриминг камеры"}
-          </span>
-        </div>
-        <div className="flex items-center gap-1.5 shrink-0">
-          {busy ? (
-            <span className="inline-flex items-center gap-1 text-[10px] text-sky-300">
-              <Loader2 className="h-3 w-3 animate-spin" />
-              Применяем…
+      {!isCompact && (
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 text-xs font-medium text-fg-secondary min-w-0">
+            {target === "screen" ? (
+              <Monitor className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+            ) : (
+              <Video className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+            )}
+            <span className="truncate">
+              {target === "screen" ? "Стриминг экрана" : "Стриминг камеры"}
             </span>
-          ) : (
-            <span
-              data-testid={`${testIdPrefix}-bitrate-badge`}
-              className="rounded-md bg-tint px-1.5 py-0.5 font-mono text-[10px] text-fg-secondary"
-              title="Целевой потолок битрейта и кодек"
-            >
-              до {formatVideoBitrateMbps(profile.maxBitrateBps)} · {profile.codec.toUpperCase()}
-            </span>
-          )}
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {busy ? (
+              <span className="inline-flex items-center gap-1 text-[10px] text-sky-300">
+                <Loader2 className="h-3 w-3 animate-spin" />
+                Применяем…
+              </span>
+            ) : (
+              <span
+                data-testid={`${testIdPrefix}-bitrate-badge`}
+                className="rounded-md bg-tint px-1.5 py-0.5 font-mono text-[10px] text-fg-secondary"
+                title="Целевой потолок битрейта и кодек"
+              >
+                до {formatVideoBitrateMbps(profile.maxBitrateBps)} · {profile.codec.toUpperCase()}
+              </span>
+            )}
+          </div>
         </div>
-      </div>
+      )}
 
       <div className="grid grid-cols-3 gap-1.5">
-        {PRIMARY_VIDEO_STREAM_PRESETS.map((preset) => {
+        {primaryPresets.map((preset) => {
           const selected = config.presetId === preset.id;
           const Icon =
-            preset.id === "active" ? Zap : preset.id === "clean_text" ? FileText : Sparkles;
+            preset.id === "active"
+              ? Zap
+              : preset.id === "clean_text"
+                ? FileText
+                : preset.id === "cinema_fhd"
+                  ? Video
+                  : Sparkles;
           const meta = PRESET_HINTS[preset.id];
           return (
             <button
@@ -174,25 +195,31 @@ export function VideoStreamSettingsPanel({
               aria-pressed={selected}
               title={preset.description}
               onClick={() => onChange(buildVideoStreamConfigFromPreset(preset.id, config.codec))}
-              className={`flex flex-col items-start rounded-lg border px-2 py-2 text-left transition cursor-pointer min-w-0 ${selected ? "border-sky-400/70 bg-sky-500/20 text-fg ring-1 ring-sky-400/40" : "border-line bg-tint text-fg-secondary hover:bg-surface-hover hover:text-fg"}`}
+              className={`flex flex-col items-start rounded-lg border ${isCompact ? "px-2 py-1.5" : "px-2.5 py-2"} text-left transition cursor-pointer min-w-0 ${selected ? "border-accent/65 bg-accent-soft text-fg" : "border-line bg-tint text-fg-secondary hover:bg-surface-hover hover:text-fg"}`}
             >
               <div className="flex items-center gap-1 w-full min-w-0">
                 {!isCompact && (
                   <Icon
-                    className={`h-3 w-3 shrink-0 ${selected ? "text-sky-300" : "text-fg-muted"}`}
+                    className={`h-3 w-3 shrink-0 ${selected ? "text-accent" : "text-fg-muted"}`}
                   />
                 )}
-                <span className="truncate text-[11px] font-semibold leading-tight">
-                  {preset.label}
+                <span className="text-[11px] font-semibold leading-tight">
+                  {preset.id === "cinema_fhd"
+                    ? "Максимум"
+                    : preset.id === "active"
+                      ? "Плавный"
+                      : isCompact && preset.id === "universal"
+                        ? "Баланс"
+                        : preset.label}
                 </span>
               </div>
               <span
-                className={`mt-1 whitespace-nowrap font-mono text-[10px] leading-none ${selected ? "text-sky-200" : "text-fg-muted"}`}
+                className={`mt-1 whitespace-nowrap font-mono ${isCompact ? "text-[10px]" : "text-[9.5px]"} leading-none ${selected ? "text-fg font-semibold" : "text-fg-secondary"}`}
               >
                 {preset.badge}
               </span>
-              {meta?.sub && (
-                <span className={`mt-0.5 text-[9px] leading-tight truncate w-full ${meta.tone}`}>
+              {!isCompact && meta?.sub && (
+                <span className={`mt-0.5 text-[9.5px] leading-tight truncate w-full ${meta.tone}`}>
                   {meta.sub}
                 </span>
               )}
@@ -201,14 +228,14 @@ export function VideoStreamSettingsPanel({
         })}
       </div>
 
-      <p className="text-[10px] leading-snug text-fg-muted">{desc}</p>
+      {!isCompact && <p className="text-[10px] leading-snug text-fg-muted">{desc}</p>}
 
       <button
         type="button"
         data-testid={`${testIdPrefix}-advanced-toggle`}
         aria-expanded={advancedOpen}
         onClick={() => setAdvancedOpen((p) => !p)}
-        className={`flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition cursor-pointer ${hasAdvanced && !advancedOpen ? "border-sky-400/40 bg-sky-500/10 text-sky-200 hover:bg-sky-500/15" : "border-line bg-tint text-fg-secondary hover:bg-surface-hover hover:text-fg"}`}
+        className={`flex w-full items-center justify-between gap-2 transition cursor-pointer ${isCompact ? "pt-1 text-[11px] font-medium text-fg-muted hover:text-fg" : `rounded-lg border px-2.5 py-1.5 text-[11px] font-medium ${hasAdvanced && !advancedOpen ? "border-sky-400/40 bg-sky-500/10 text-sky-200 hover:bg-sky-500/15" : "border-line bg-tint text-fg-secondary hover:bg-surface-hover hover:text-fg"}`}`}
       >
         <span className="inline-flex items-center gap-1.5 truncate">
           <SlidersHorizontal className="h-3 w-3 shrink-0 text-fg-muted" />
@@ -216,8 +243,21 @@ export function VideoStreamSettingsPanel({
             {hasAdvanced && !advancedOpen ? `Настройки: ${profile.label}` : "Расширенные настройки"}
           </span>
         </span>
-        <span className="inline-flex items-center gap-1 shrink-0 text-[10px] text-fg-muted">
-          {!advancedOpen && !hasAdvanced && <span>доп. пресеты, FPS</span>}
+        <span className="inline-flex items-center gap-1.5 shrink-0 text-[10px] text-fg-muted">
+          {isCompact ? (
+            busy ? (
+              <Loader2 className="h-3 w-3 animate-spin text-sky-300" />
+            ) : (
+              <span
+                data-testid={`${testIdPrefix}-bitrate-badge`}
+                className="font-mono text-[10px] text-fg-secondary"
+              >
+                до {formatVideoBitrateMbps(profile.maxBitrateBps)} · {profile.codec.toUpperCase()}
+              </span>
+            )
+          ) : (
+            !advancedOpen && !hasAdvanced && <span>доп. пресеты, FPS</span>
+          )}
           {advancedOpen ? (
             <ChevronUp className="h-3.5 w-3.5" />
           ) : (
@@ -368,13 +408,14 @@ export function VideoStreamSettingsPanel({
         </div>
       )}
 
-      {isStreaming && liveStats && liveStats.width > 0 && (
+      {isStreaming && liveStats && liveStats.width > 0 && (advancedOpen || target === "screen") && (
         <div
           data-testid={`${testIdPrefix}-live-stats`}
           className="flex flex-wrap items-center justify-between gap-1.5 rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-1.5 text-[10px]"
         >
           <span className="inline-flex items-center gap-1.5 font-mono text-emerald-200">
             <Activity className="h-3 w-3 text-emerald-400" />
+            <span className="font-sans text-[10px] text-emerald-300/80">Факт:</span>
             {liveStats.width}×{liveStats.height} · {liveStats.fps} fps
             {liveStats.bitrateKbps > 0
               ? ` · ${formatVideoBitrateMbps(liveStats.bitrateKbps * 1000)}`
@@ -397,7 +438,7 @@ export function VideoStreamSettingsPanel({
             ) : liveStats.limitation === "bandwidth" ? (
               <>
                 <Wifi className="h-2.5 w-2.5" />
-                Сеть
+                Адаптация: сеть
               </>
             ) : (
               <>

@@ -191,16 +191,16 @@ async function runBreakouts() {
     }
 
     await orgS.page.getByTestId("open-media-settings").click();
-    const mediaSpec = orgS.page.getByTestId("media-modal-special-settings-toggle");
+    const meetingTab = orgS.page.getByTestId("media-modal-tab-meeting");
     assert(
-      (await mediaSpec.getAttribute("aria-expanded")) === "false" &&
+      (await meetingTab.getAttribute("aria-selected")) === "false" &&
         (await orgS.page.getByTestId("toggle-breakout-rooms-btn").count()) === 0,
-      "Media modal special must be collapsed",
+      "Media modal meeting controls must be isolated in the meeting tab",
     );
     report.data.checks.stage1ProgressiveDisclosure = { pass: true, meetingId: meeting.id };
 
     // Stage 2: Enable breakouts + assign moderator
-    await mediaSpec.click();
+    await meetingTab.click();
     await orgS.page.getByTestId("toggle-breakout-rooms-btn").click();
     await orgS.page.waitForSelector(
       '[data-testid="toggle-breakout-rooms-btn"][aria-checked="true"]',

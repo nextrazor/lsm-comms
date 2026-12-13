@@ -9,7 +9,6 @@ import type { MultipartFile } from "@fastify/multipart";
 import type { AttachmentKind } from "@lsm/shared";
 import { eq } from "drizzle-orm";
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import { z } from "zod";
 import { db } from "../db/index.js";
 import { attachments, messages } from "../db/schema.js";
 import {
@@ -19,7 +18,6 @@ import {
   parseBody,
   requireAnyAuth,
   sanitizeS3FileName,
-  uuidSchema,
 } from "../lib/http.js";
 import { toAttachmentDto } from "../lib/serializers.js";
 import { getSocketServer } from "../realtime/socket.js";
@@ -39,6 +37,13 @@ import {
   uploadStreamToS3,
 } from "../services/s3.js";
 import {
+  commitStagedSchema,
+  type PendingSlot,
+  type PreparedFile,
+  type StagedRecord,
+  type StreamedTempFile,
+} from "./attachments-types.js";
+import {
   emitThreadSummaryUpdate,
   hydrateMessages,
   validateMessageParentReferences,
@@ -49,52 +54,7 @@ import {
   evaluateConversationAccess,
   markSenderReadAndNotifyNewMessage,
 } from "./messenger.js";
-
-const commitStagedSchema = z.object({
-  stagedIds: z.array(uuidSchema).min(1).max(10),
-  caption: z.string().max(8000).optional(),
-  replyToId: uuidSchema.optional().nullable(),
-  threadRootId: uuidSchema.optional().nullable(),
-});
-interface StagedRecord {
-  id: string;
-  conversationId: string;
-  threadRootId: string | null;
-  ownerKey: string;
-  uploaderId: string | null;
-  clientIp: string;
-  isGuest: boolean;
-  s3Key: string;
-  displayFileName: string;
-  mimeType: string;
-  sizeBytes: number;
-  kind: AttachmentKind;
-  createdAtMs: number;
-}
-interface PendingSlot {
-  ownerKey: string;
-  conversationId: string;
-  clientIp: string;
-  isGuest: boolean;
-  estimatedBytes: number;
-  quotaApproved: boolean;
-  reservedAtMs: number;
-}
-interface PreparedFile {
-  displayFileName: string;
-  mimeType: string;
-  kind: AttachmentKind;
-  s3Key: string;
-  sizeBytes: number;
-  durationSec?: number | null;
-  waveform?: number[] | null;
-}
-interface StreamedTempFile {
-  tmpPath: string;
-  sizeBytes: number;
-  filename: string;
-  mimetype: string;
-}
+import { maybeDispatchPlushkinForAttachmentMessage } from "./plushkin-chat-extras.js";
 
 const STAGED_TTL_MS = 30 * 60 * 1000;
 const PENDING_TTL_MS = 5 * 60 * 1000;
@@ -423,6 +383,13 @@ async function publishAttachmentMessage(p: {
       messageId: txResult.msg.id,
       conversationId: p.conversationId,
       content: txResult.msg.content,
+    });
+  if (!p.threadRootId)
+    void maybeDispatchPlushkinForAttachmentMessage({
+      auth: p.auth,
+      conversationId: p.conversationId,
+      message: txResult.msg,
+      isVoice: Boolean(p.isVoice),
     });
   return { message: dto, attachment: attDtos[0], attachments: attDtos };
 }

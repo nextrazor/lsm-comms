@@ -1203,7 +1203,7 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
     };
     const onJoin = (rp: RemoteParticipant) =>
       statePushToast({
-        message: `${rp.name || rp.identity} присоединился(лась) к звонку`,
+        message: `${rp.name || rp.identity} теперь на встрече`,
         tone: "success",
         icon: "join",
       });
@@ -1217,7 +1217,7 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
       clownVotesRef.current.delete(rp.identity);
       setClownTarget((prev) => (prev?.identity === rp.identity ? null : prev));
       statePushToast({
-        message: `${rp.name || rp.identity} покинул(а) звонок`,
+        message: `${rp.name || rp.identity} — выход из звонка`,
         tone: "info",
         icon: "leave",
       });
@@ -1225,7 +1225,7 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
     const onTrackPub = (pub: RemoteTrackPublication, rp: RemoteParticipant) => {
       if (pub.source === Track.Source.ScreenShare && pub.kind === Track.Kind.Video)
         statePushToast({
-          message: `${rp.name || rp.identity} начал(а) показ экрана`,
+          message: `${rp.name || rp.identity} показывает экран`,
           tone: "info",
           icon: "screen",
         });
@@ -1779,10 +1779,22 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
     stateSetRightPanel,
   ]);
 
+  const gridAspectRatio =
+    gridBounds.width > 0 &&
+    gridBounds.height > gridBounds.width * 1.15 &&
+    visibleCameraTracks.length <= 2
+      ? 1.05
+      : undefined;
   const gridLayout = useMemo(
     () =>
-      computeVideoGridLayout(gridBounds.width, gridBounds.height, visibleCameraTracks.length, 12),
-    [gridBounds.height, gridBounds.width, visibleCameraTracks.length],
+      computeVideoGridLayout(
+        gridBounds.width,
+        gridBounds.height,
+        visibleCameraTracks.length,
+        12,
+        gridAspectRatio,
+      ),
+    [gridAspectRatio, gridBounds.height, gridBounds.width, visibleCameraTracks.length],
   );
   const gridTileStyle = useMemo<CSSProperties | undefined>(
     () =>
@@ -2071,6 +2083,8 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
                     conversationId={session.meeting.conversationId}
                     token={session.chatToken}
                     conversationType="meeting"
+                    inCall
+                    onClosePanel={() => state.setRightPanel(null)}
                     isEmployee={isEmployee}
                     canModerate={canModerateMeeting}
                     currentUserId={state.currentUserId}
@@ -2109,6 +2123,7 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
                 open={true}
                 onClose={() => state.setRightPanel(null)}
                 meetingId={session.meeting.id}
+                conversationId={session.meeting.conversationId}
                 meetingTitle={state.meetingTitle}
                 authToken={session.chatToken}
                 mutationToken={userToken}
@@ -2202,6 +2217,8 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
               onChangeConfig={handleModalConfigChange}
               micStreamTrack={micStreamTrack}
               micEnabled={isMicrophoneEnabled}
+              micBusy={micBusy}
+              onRestartMic={() => void handleRestartMic()}
               cameraEnabled={isCameraEnabled}
               screenShareEnabled={isScreenShareEnabled}
               cameraVideoTrack={localCamVideoTrack ?? null}
@@ -3059,7 +3076,15 @@ function useMeetingRoomOuter(props: MeetingRoomProps) {
             msg.senderRole === "guest" &&
             msg.senderName === session.participant.displayName),
       );
-      if (!isSelf && (rightPanelRef.current !== "chat" || isMinimizedRef.current)) {
+      const isPlushkinMsgWhileDrawerOpen =
+        (msg.senderRole === "ai_agent" || msg.type === "ai_summary") &&
+        rightPanelRef.current === "plushkin" &&
+        !isMinimizedRef.current;
+      if (
+        !isSelf &&
+        !isPlushkinMsgWhileDrawerOpen &&
+        (rightPanelRef.current !== "chat" || isMinimizedRef.current)
+      ) {
         setUnreadChatCount((c) => c + 1);
         pushToast({
           id: "meeting-chat-unread",

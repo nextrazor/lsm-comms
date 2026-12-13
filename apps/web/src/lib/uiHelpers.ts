@@ -13,8 +13,8 @@ const AVATAR_GRADIENTS = [
 const SENDER_NAME_COLORS = [
   "text-sky-400",
   "text-emerald-400",
-  "text-indigo-300",
-  "text-rose-300",
+  "text-blue-300",
+  "text-violet-300",
   "text-amber-300",
   "text-cyan-300",
   "text-teal-300",

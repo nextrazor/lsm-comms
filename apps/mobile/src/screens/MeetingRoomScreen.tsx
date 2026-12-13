@@ -56,6 +56,7 @@ import {
   RecordingModal,
 } from "../components/MeetingSubModals";
 import { MobileBreakoutModal } from "../components/MobileBreakoutModal";
+import { buildMeetingPlushkinProps } from "../components/MobilePlushkinMeetingDialogue";
 import { PlushkinModal } from "../components/PlushkinModal";
 import { type MeetingToastInput, useMeetingSession } from "../hooks/useMeetingSession";
 import { requestMeetingMediaPermissions } from "../mediaPermissions";
@@ -2010,45 +2011,13 @@ export function MeetingRoomScreen(props: MeetingRoomScreenProps) {
 
       {!minimized && session.activeModal === "plushkin" && (
         <PlushkinModal
-          visible
-          onClose={onCloseModal}
-          meetingTitle={session.meetingTitle}
-          isHost={session.canManageAgent}
-          canManageInsights={currentUserRole !== "guest"}
-          agents={session.agents}
-          activeAgent={session.activeAgent}
-          busy={session.agentBusy}
-          onInvite={(m, id) => void session.handleInviteAgent(m, id)}
-          onSwitchMode={(m) => void session.handleSwitchAgentMode(m)}
-          onDisconnect={() => void session.handleDisconnectAgent()}
-          onStopSpeech={session.handleStopAgentSpeech}
-          voiceMuted={session.agentVoiceMuted}
-          onToggleVoiceMuted={() => session.setAgentVoiceMuted((v) => !v)}
-          serverSttAvailable={session.serverSttAvailable && session.activeBreakoutRoomId === null}
-          segments={session.transcriptSegments}
-          latestHeartbeat={session.latestHeartbeat}
-          toolLogs={session.toolLogs}
-          toolProgress={session.toolProgress}
-          insights={session.insights}
-          talkTime={session.talkTime}
-          insightsLoading={session.insightsLoading}
-          onRefreshInsights={session.refreshInsights}
-          catchUp={session.catchUp}
-          catchUpLoading={session.catchUpLoading}
-          catchUpError={session.catchUpError}
-          onRequestCatchUp={(m) => void session.handleRequestCatchUp(m)}
-          onToggleActionItem={(i) => void session.handleToggleActionItem(i)}
-          onCreateJiraFromActionItem={(i) => void session.handleCreateJiraFromActionItem(i)}
-          togglingActionItemId={session.togglingActionItemId}
-          creatingJiraItemId={session.creatingJiraItemId}
-          insightsActionError={session.insightsActionError}
-          onSendUtterance={session.handleSendMobileUtterance}
-          onSendAudioChunk={session.handleSendMobileAudioChunk}
-          ttsEngine={session.plushkinTtsEngine}
-          ttsVoice={session.plushkinTtsVoice}
-          canChangeVoice={currentUserRole === "admin"}
-          voiceChanging={session.plushkinVoiceChanging}
-          onChangeVoice={session.handleChangePlushkinVoice}
+          {...buildMeetingPlushkinProps(
+            session,
+            serverUrl,
+            currentUserRole,
+            onCloseModal,
+            callState.session.meeting.conversationId,
+          )}
         />
       )}
 

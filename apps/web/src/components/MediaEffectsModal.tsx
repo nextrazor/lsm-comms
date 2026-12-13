@@ -1,14 +1,5 @@
 import type { LocalVideoTrack } from "livekit-client";
-import {
-  Camera,
-  ChevronDown,
-  Layers,
-  Mic,
-  Monitor,
-  Shield,
-  SlidersHorizontal,
-  Video,
-} from "lucide-react";
+import { Layers, Mic, Monitor, RefreshCw, Shield, SlidersHorizontal, Video } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import {
   DEFAULT_CAMERA_STREAM_CONFIG,
@@ -23,6 +14,7 @@ import {
   BackgroundEffectPicker,
   MicLevelMeter,
   NoiseSuppressionControl,
+  OutgoingMicVolumeSlider,
   SpeakerOutputControl,
 } from "./ui/MediaControls";
 import { Button, Field, Modal, SectionCard, Select } from "./ui/Primitives";
@@ -35,6 +27,8 @@ export interface MediaEffectsModalProps {
   onChangeConfig: (next: PreJoinMediaConfig) => void;
   micStreamTrack?: MediaStreamTrack | null;
   micEnabled: boolean;
+  micBusy?: boolean;
+  onRestartMic?: () => void;
   cameraEnabled?: boolean;
   screenShareEnabled?: boolean;
   cameraVideoTrack?: LocalVideoTrack | null;
@@ -65,6 +59,8 @@ export function MediaEffectsModal({
   onChangeConfig,
   micStreamTrack,
   micEnabled,
+  micBusy = false,
+  onRestartMic,
   cameraEnabled = false,
   screenShareEnabled = false,
   cameraVideoTrack = null,
@@ -87,9 +83,24 @@ export function MediaEffectsModal({
   onOpenBreakoutPanel,
   allowMemeBackgrounds = false,
 }: MediaEffectsModalProps) {
-  const [streamTarget, setStreamTarget] = useState<VideoStreamTarget>("screen");
-  const [specialOpen, setSpecialOpen] = useState(() => Boolean(breakoutRoomsEnabled));
+  const hasMeetingControls = Boolean(
+    (showLobbyControl && onToggleLobby) || (showBreakoutControl && onToggleBreakoutRooms),
+  );
+  const [activeTab, setActiveTab] = useState<"devices" | "meeting">("devices");
+  const [streamTarget, setStreamTarget] = useState<VideoStreamTarget>(() =>
+    screenShareEnabled ? "screen" : "camera",
+  );
   const wasOpenRef = useRef(open);
+  const previewVideoRef = useRef<HTMLVideoElement | null>(null);
+
+  useEffect(() => {
+    const el = previewVideoRef.current;
+    if (!open || activeTab !== "devices" || !el || !cameraEnabled || !cameraVideoTrack) return;
+    cameraVideoTrack.attach(el);
+    return () => {
+      cameraVideoTrack.detach(el);
+    };
+  }, [open, activeTab, cameraEnabled, cameraVideoTrack]);
 
   const {
     audioInputs,
@@ -100,266 +111,358 @@ export function MediaEffectsModal({
   } = useMediaDevicesList();
   const activeStreamTrack = streamTarget === "screen" ? screenVideoTrack : cameraVideoTrack;
   const activeStreamLive = streamTarget === "screen" ? screenShareEnabled : cameraEnabled;
-  const liveVideoStats = useLiveVideoStreamStats(activeStreamTrack, open && activeStreamLive);
+  const liveVideoStats = useLiveVideoStreamStats(
+    activeStreamTrack,
+    open && activeTab === "devices" && activeStreamLive,
+  );
 
   useEffect(() => {
     const justOpened = open && !wasOpenRef.current;
     wasOpenRef.current = open;
     if (!open) return;
-    if (justOpened) setSpecialOpen(Boolean(breakoutRoomsEnabled));
+    if (justOpened) setActiveTab("devices");
     void refreshDevices();
-  }, [open, breakoutRoomsEnabled, refreshDevices]);
+  }, [open, refreshDevices]);
 
   const commit = (next: PreJoinMediaConfig) => {
     saveMediaConfig(next);
     onChangeConfig(next);
   };
-  const title =
-    showLobbyControl || showBreakoutControl
-      ? "Настройки встречи и устройств"
-      : "Эффекты фона и устройства";
+  const title = hasMeetingControls ? "Настройки встречи и устройств" : "Эффекты фона и устройства";
+  const subtitle =
+    activeTab === "meeting"
+      ? "Безопасность комнаты, лобби и сессионные залы для организатора"
+      : "Аудио, камера, виртуальный фон и качество видеопотока";
+  const activeMeetingBadges = Number(lobbyEnabled) + Number(breakoutRoomsEnabled);
 
   return (
     <Modal
       open={open}
       onClose={onClose}
       title={title}
+      subtitle={subtitle}
       icon={<SlidersHorizontal className="h-4 w-4" />}
-      size="lg"
+      size="3xl"
+      className="!max-w-4xl max-h-[min(94vh,860px)]"
       testId="media-effects-modal"
-      bodyClassName="p-5 space-y-5 overflow-y-auto lsm-scroll"
+      bodyClassName="!p-0 flex flex-1 min-h-0 flex-col overflow-hidden"
       footer={
-        <div className="flex justify-end">
+        <div className="flex items-center justify-between gap-3">
+          <span className="text-[11px] text-fg-muted">Изменения применяются сразу</span>
           <Button variant="primary" size="md" onClick={onClose}>
             Готово
           </Button>
         </div>
       }
     >
-      {showLobbyControl && onToggleLobby && (
-        <SectionCard className="space-y-3">
-          <div className="flex items-center gap-2 text-sm font-medium text-fg-secondary">
-            <Shield className="h-4 w-4 text-amber-400" />
-            Безопасность встречи
-          </div>
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <div className="text-sm font-medium text-fg">Комната ожидания (лобби)</div>
-              <div className="text-xs text-fg-muted">
-                Внешние гости ожидают ручного подтверждения от организатора перед входом
-              </div>
-            </div>
+      {hasMeetingControls && (
+        <div className="flex justify-center border-b border-line bg-surface-subtle/60 px-4 py-2 shrink-0">
+          <div
+            role="tablist"
+            aria-label="Разделы настроек звонка"
+            className="lsm-segment-track inline-flex items-center gap-1 rounded-xl p-1"
+          >
             <button
               type="button"
-              role="switch"
-              aria-checked={lobbyEnabled}
-              data-testid="toggle-lobby-btn"
-              disabled={lobbyBusy}
-              onClick={onToggleLobby}
-              className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full p-0.5 transition-colors disabled:opacity-50 ${lobbyEnabled ? "bg-amber-500 justify-end" : "bg-surface-elevated justify-start"}`}
+              role="tab"
+              aria-selected={activeTab === "devices"}
+              data-testid="media-modal-tab-devices"
+              onClick={() => setActiveTab("devices")}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition cursor-pointer ${activeTab === "devices" ? "lsm-segment-active font-semibold" : "text-fg-muted hover:text-fg"}`}
             >
-              <span className="h-5 w-5 rounded-full bg-white shadow" />
+              <Video className="h-3.5 w-3.5" />
+              <span>Устройства и видео</span>
             </button>
-          </div>
-        </SectionCard>
-      )}
-
-      {showBreakoutControl && onToggleBreakoutRooms && (
-        <SectionCard className="p-0 overflow-hidden">
-          <button
-            type="button"
-            data-testid="media-modal-special-settings-toggle"
-            aria-expanded={specialOpen}
-            onClick={() => setSpecialOpen((p) => !p)}
-            className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left hover:bg-tint transition"
-          >
-            <div className="flex items-center gap-2 text-sm font-medium text-fg-secondary">
-              <Layers className="h-4 w-4 text-sky-400" />
-              <span>Особые возможности встречи</span>
-              {breakoutRoomsEnabled && (
-                <span className="rounded-full border border-sky-500/35 bg-sky-500/15 px-2 py-0.5 text-[10px] font-semibold text-sky-300">
-                  Залы вкл
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "meeting"}
+              data-testid="media-modal-tab-meeting"
+              onClick={() => setActiveTab("meeting")}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition cursor-pointer ${activeTab === "meeting" ? "lsm-segment-active font-semibold" : "text-fg-muted hover:text-fg"}`}
+            >
+              <Shield className="h-3.5 w-3.5" />
+              <span>Управление встречей</span>
+              {activeMeetingBadges > 0 && (
+                <span className="rounded-full bg-accent-soft px-1.5 py-0.5 text-[10px] font-semibold leading-none text-accent tabular-nums">
+                  {activeMeetingBadges}
                 </span>
               )}
-            </div>
-            <ChevronDown
-              className={`h-4 w-4 text-fg-muted transition-transform ${specialOpen ? "rotate-180" : ""}`}
-            />
-          </button>
-          {specialOpen && (
-            <div className="border-t border-line px-4 py-3.5 space-y-3">
-              <div className="flex items-center justify-between gap-3">
-                <div>
-                  <div className="text-sm font-medium text-fg">
-                    Сессионные залы (разбиение по комнатам)
-                  </div>
-                  <div className="text-xs text-fg-muted">
-                    Позволяет делить участников на отдельные аудио/видео-комнаты
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={breakoutRoomsEnabled}
-                  data-testid="toggle-breakout-rooms-btn"
-                  disabled={breakoutBusy}
-                  onClick={onToggleBreakoutRooms}
-                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full p-0.5 transition-colors disabled:opacity-50 ${breakoutRoomsEnabled ? "bg-sky-500 justify-end" : "bg-surface-elevated justify-start"}`}
-                >
-                  <span className="h-5 w-5 rounded-full bg-white shadow" />
-                </button>
-              </div>
-              {breakoutRoomsEnabled && onOpenBreakoutPanel && (
-                <button
-                  type="button"
-                  data-testid="media-modal-open-breakouts-btn"
-                  onClick={() => {
-                    onClose();
-                    onOpenBreakoutPanel();
-                  }}
-                  className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-sky-500/35 bg-sky-500/15 px-3 py-2 text-xs font-medium text-sky-200 hover:bg-sky-500/25 transition"
-                >
-                  <Layers className="h-3.5 w-3.5" />
-                  Открыть управление залами
-                </button>
-              )}
-            </div>
-          )}
-        </SectionCard>
-      )}
-
-      <SectionCard>
-        <BackgroundEffectPicker
-          effect={config.backgroundEffect}
-          onChange={(next) => commit({ ...config, backgroundEffect: next })}
-          allowMemeBackgrounds={allowMemeBackgrounds}
-          effectBusy={effectBusy}
-          effectWarning={effectWarning}
-          testIdPrefix="modal-bg"
-        />
-      </SectionCard>
-
-      <div data-testid="modal-video-stream-section" className="space-y-2.5">
-        <div className="flex items-center justify-between gap-2 px-0.5">
-          <span className="text-xs font-medium text-fg-secondary">Качество стриминга видео</span>
-          <div className="inline-flex rounded-lg border border-line bg-canvas p-0.5">
-            {(
-              [
-                { id: "screen", label: "Экран", Icon: Monitor },
-                { id: "camera", label: "Камера", Icon: Video },
-              ] as const
-            ).map(({ id, label, Icon }) => (
-              <button
-                key={id}
-                type="button"
-                data-testid={`modal-stream-target-${id}`}
-                onClick={() => setStreamTarget(id)}
-                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-medium transition ${streamTarget === id ? "bg-accent text-white" : "text-fg-muted hover:text-fg"}`}
-              >
-                <Icon className="h-3 w-3" />
-                {label}
-              </button>
-            ))}
+            </button>
           </div>
         </div>
-        <VideoStreamSettingsPanel
-          target={streamTarget}
-          config={
-            streamTarget === "screen"
-              ? (config.screenShareStream ?? DEFAULT_SCREEN_STREAM_CONFIG)
-              : (config.cameraStream ?? DEFAULT_CAMERA_STREAM_CONFIG)
-          }
-          onChange={(next: VideoStreamConfig) =>
-            commit({
-              ...config,
-              ...(streamTarget === "screen" ? { screenShareStream: next } : { cameraStream: next }),
-            })
-          }
-          variant="full"
-          busy={streamTarget === "screen" ? screenStreamBusy : cameraStreamBusy}
-          warning={streamWarning}
-          liveStats={liveVideoStats}
-          isStreaming={activeStreamLive}
-          testIdPrefix={`modal-stream-${streamTarget}`}
-        />
+      )}
+
+      <div className="lsm-scroll flex-1 min-h-0 overflow-y-auto p-4">
+        {activeTab === "devices" || !hasMeetingControls ? (
+          <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-12 items-start">
+            <div className="space-y-3 lg:col-span-6">
+              <SectionCard className="space-y-2.5 p-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-semibold uppercase tracking-wider text-fg-secondary">
+                    Аудио
+                  </div>
+                  {onRestartMic && (
+                    <button
+                      type="button"
+                      disabled={micBusy}
+                      onClick={onRestartMic}
+                      title="Переподключить микрофон"
+                      className="inline-flex items-center gap-1 rounded-lg border border-line-strong bg-surface px-2 py-0.5 text-[11px] font-medium text-fg-secondary hover:bg-surface-hover hover:text-fg disabled:opacity-40 transition"
+                    >
+                      <RefreshCw className={`h-3 w-3 ${micBusy ? "animate-spin" : ""}`} />
+                      <span>Обновить</span>
+                    </button>
+                  )}
+                </div>
+                <Field
+                  label={
+                    <span className="inline-flex items-center gap-1.5">
+                      <Mic className="h-3.5 w-3.5" />
+                      Микрофон
+                    </span>
+                  }
+                  htmlFor="modal-mic-select"
+                >
+                  <Select
+                    id="modal-mic-select"
+                    data-testid="modal-mic-select"
+                    value={config.audioInputDeviceId}
+                    onChange={(e) => commit({ ...config, audioInputDeviceId: e.target.value })}
+                  >
+                    <option value="">По умолчанию</option>
+                    {audioInputs.map((d, i) => (
+                      <option key={d.deviceId || `mic-${i}`} value={d.deviceId}>
+                        {d.label || `Микрофон ${i + 1}`}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+                <MicLevelMeter
+                  track={open ? micStreamTrack : null}
+                  enabled={open && micEnabled}
+                  testId="modal-mic-meter"
+                  compact
+                />
+                <OutgoingMicVolumeSlider
+                  config={config}
+                  onChange={commit}
+                  testIdPrefix="modal-mic-volume"
+                  compact
+                />
+                <div
+                  data-testid="modal-noise-suppression-section"
+                  className="border-t border-line pt-2.5"
+                >
+                  <NoiseSuppressionControl
+                    value={config.noiseSuppression}
+                    onChange={(ns) => commit({ ...config, noiseSuppression: ns })}
+                    busy={noiseBusy}
+                    warning={noiseWarning}
+                    testIdPrefix="modal-ns"
+                  />
+                </div>
+                <div className="border-t border-line pt-2.5">
+                  <SpeakerOutputControl
+                    audioOutputDeviceId={config.audioOutputDeviceId}
+                    audioOutputs={audioOutputs}
+                    supportsSelectAudioOutput={supportsSelectAudioOutput}
+                    onChangeDevice={(id) => commit({ ...config, audioOutputDeviceId: id })}
+                    onRefreshDevices={refreshDevices}
+                    selectId="modal-speaker-select"
+                    selectTestId="modal-speaker-select"
+                    testButtonTestId="modal-test-speaker"
+                  />
+                </div>
+              </SectionCard>
+
+              <SectionCard className="space-y-2.5 p-3.5">
+                <div
+                  data-testid="modal-video-stream-section"
+                  className="flex items-center justify-between gap-2"
+                >
+                  <span className="text-xs font-semibold uppercase tracking-wider text-fg-secondary">
+                    Видео и качество потока
+                  </span>
+                  <div className="inline-flex rounded-lg border border-line bg-canvas p-0.5">
+                    {(
+                      [
+                        { id: "camera", label: "Камера", Icon: Video },
+                        { id: "screen", label: "Экран", Icon: Monitor },
+                      ] as const
+                    ).map(({ id, label, Icon }) => (
+                      <button
+                        key={id}
+                        type="button"
+                        data-testid={`modal-stream-target-${id}`}
+                        onClick={() => setStreamTarget(id)}
+                        className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-medium transition ${streamTarget === id ? "bg-surface-elevated text-fg font-semibold shadow-xs ring-1 ring-line-strong" : "text-fg-muted hover:text-fg"}`}
+                      >
+                        <Icon className="h-3 w-3" />
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <Field
+                  label={
+                    <span className="inline-flex items-center gap-1.5">
+                      <Video className="h-3.5 w-3.5" />
+                      Источник камеры
+                    </span>
+                  }
+                  htmlFor="modal-camera-select"
+                >
+                  <Select
+                    id="modal-camera-select"
+                    data-testid="modal-camera-select"
+                    value={config.videoInputDeviceId}
+                    onChange={(e) => commit({ ...config, videoInputDeviceId: e.target.value })}
+                  >
+                    <option value="">По умолчанию</option>
+                    {videoInputs.map((d, i) => (
+                      <option key={d.deviceId || `cam-${i}`} value={d.deviceId}>
+                        {d.label || `Камера ${i + 1}`}
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
+                <VideoStreamSettingsPanel
+                  target={streamTarget}
+                  config={
+                    streamTarget === "screen"
+                      ? (config.screenShareStream ?? DEFAULT_SCREEN_STREAM_CONFIG)
+                      : (config.cameraStream ?? DEFAULT_CAMERA_STREAM_CONFIG)
+                  }
+                  onChange={(next: VideoStreamConfig) =>
+                    commit({
+                      ...config,
+                      ...(streamTarget === "screen"
+                        ? { screenShareStream: next }
+                        : { cameraStream: next }),
+                    })
+                  }
+                  variant="compact"
+                  busy={streamTarget === "screen" ? screenStreamBusy : cameraStreamBusy}
+                  warning={streamWarning}
+                  liveStats={liveVideoStats}
+                  isStreaming={activeStreamLive}
+                  testIdPrefix={`modal-stream-${streamTarget}`}
+                />
+              </SectionCard>
+            </div>
+
+            <div className="space-y-3 lg:col-span-6">
+              <SectionCard className="space-y-3 p-3.5">
+                <div className="text-xs font-semibold uppercase tracking-wider text-fg-secondary">
+                  Предпросмотр и фон
+                </div>
+                {cameraEnabled && cameraVideoTrack && (
+                  <div className="lsm-cinema-dark relative aspect-video max-h-[248px] mx-auto w-full overflow-hidden rounded-xl border border-line-strong bg-canvas">
+                    <video
+                      ref={previewVideoRef}
+                      autoPlay
+                      playsInline
+                      muted
+                      className="h-full w-full -scale-x-100 object-cover"
+                    />
+                  </div>
+                )}
+                <BackgroundEffectPicker
+                  effect={config.backgroundEffect}
+                  onChange={(next) => commit({ ...config, backgroundEffect: next })}
+                  allowMemeBackgrounds={allowMemeBackgrounds}
+                  effectBusy={effectBusy}
+                  effectWarning={effectWarning}
+                  testIdPrefix="modal-bg"
+                  compactRows
+                  compactLimit={6}
+                />
+              </SectionCard>
+            </div>
+          </div>
+        ) : (
+          <div className="mx-auto max-w-2xl space-y-3">
+            {showLobbyControl && onToggleLobby && (
+              <SectionCard className="space-y-3 p-4">
+                <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-fg-secondary">
+                  <Shield className="h-3.5 w-3.5 text-amber-400" />
+                  Безопасность встречи
+                </div>
+                <div className="flex items-center justify-between gap-4">
+                  <div>
+                    <div className="text-xs font-semibold text-fg">Комната ожидания (лобби)</div>
+                    <div className="mt-0.5 text-xs text-fg-secondary">
+                      Внешние гости ожидают подтверждения от организатора перед входом в комнату
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={lobbyEnabled}
+                    data-testid="toggle-lobby-btn"
+                    disabled={lobbyBusy}
+                    onClick={onToggleLobby}
+                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full p-0.5 transition-colors disabled:opacity-50 ${lobbyEnabled ? "bg-amber-500 justify-end" : "bg-tint-strong border border-line-strong justify-start"}`}
+                  >
+                    <span className="h-5 w-5 rounded-full bg-white shadow" />
+                  </button>
+                </div>
+              </SectionCard>
+            )}
+
+            {showBreakoutControl && onToggleBreakoutRooms && (
+              <SectionCard className="space-y-3 p-4">
+                <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-fg-secondary">
+                  <Layers className="h-3.5 w-3.5 text-accent" />
+                  Сессионные залы
+                  {breakoutRoomsEnabled && (
+                    <span className="rounded-full border border-accent/35 bg-accent-soft px-2 py-0.5 text-[10px] font-semibold normal-case tracking-normal text-accent">
+                      Включены
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center justify-between gap-4">
+                  <div>
+                    <div className="text-xs font-semibold text-fg">
+                      Разбиение участников по комнатам
+                    </div>
+                    <div className="mt-0.5 text-xs text-fg-secondary">
+                      Позволяет организатору и модераторам делить участников на отдельные
+                      аудио/видео-комнаты во время встречи
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={breakoutRoomsEnabled}
+                    data-testid="toggle-breakout-rooms-btn"
+                    disabled={breakoutBusy}
+                    onClick={onToggleBreakoutRooms}
+                    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full p-0.5 transition-colors disabled:opacity-50 ${breakoutRoomsEnabled ? "bg-accent justify-end" : "bg-tint-strong border border-line-strong justify-start"}`}
+                  >
+                    <span className="h-5 w-5 rounded-full bg-white shadow" />
+                  </button>
+                </div>
+                {breakoutRoomsEnabled && onOpenBreakoutPanel && (
+                  <button
+                    type="button"
+                    data-testid="media-modal-open-breakouts-btn"
+                    onClick={() => {
+                      onClose();
+                      onOpenBreakoutPanel();
+                    }}
+                    className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-accent/35 bg-accent-soft px-3 py-2 text-xs font-medium text-accent hover:bg-accent/20 transition"
+                  >
+                    <Layers className="h-3.5 w-3.5" />
+                    Открыть управление залами
+                  </button>
+                )}
+              </SectionCard>
+            )}
+          </div>
+        )}
       </div>
-
-      <MicLevelMeter
-        track={open ? micStreamTrack : null}
-        enabled={open && micEnabled}
-        testId="modal-mic-meter"
-      />
-
-      <SectionCard className="space-y-3.5">
-        <Field
-          label={
-            <span className="inline-flex items-center gap-1.5">
-              <Camera className="h-3.5 w-3.5" />
-              Камера
-            </span>
-          }
-          htmlFor="modal-camera-select"
-        >
-          <Select
-            id="modal-camera-select"
-            data-testid="modal-camera-select"
-            value={config.videoInputDeviceId}
-            onChange={(e) => commit({ ...config, videoInputDeviceId: e.target.value })}
-          >
-            <option value="">По умолчанию</option>
-            {videoInputs.map((d, i) => (
-              <option key={d.deviceId || `cam-${i}`} value={d.deviceId}>
-                {d.label || `Камера ${i + 1}`}
-              </option>
-            ))}
-          </Select>
-        </Field>
-        <Field
-          label={
-            <span className="inline-flex items-center gap-1.5">
-              <Mic className="h-3.5 w-3.5" />
-              Микрофон
-            </span>
-          }
-          htmlFor="modal-mic-select"
-        >
-          <Select
-            id="modal-mic-select"
-            data-testid="modal-mic-select"
-            value={config.audioInputDeviceId}
-            onChange={(e) => commit({ ...config, audioInputDeviceId: e.target.value })}
-          >
-            <option value="">По умолчанию</option>
-            {audioInputs.map((d, i) => (
-              <option key={d.deviceId || `mic-${i}`} value={d.deviceId}>
-                {d.label || `Микрофон ${i + 1}`}
-              </option>
-            ))}
-          </Select>
-        </Field>
-        <div
-          data-testid="modal-noise-suppression-section"
-          className="rounded-lg border border-line bg-surface/80 p-3"
-        >
-          <NoiseSuppressionControl
-            value={config.noiseSuppression}
-            onChange={(ns) => commit({ ...config, noiseSuppression: ns })}
-            busy={noiseBusy}
-            warning={noiseWarning}
-            testIdPrefix="modal-ns"
-          />
-        </div>
-        <SpeakerOutputControl
-          audioOutputDeviceId={config.audioOutputDeviceId}
-          audioOutputs={audioOutputs}
-          supportsSelectAudioOutput={supportsSelectAudioOutput}
-          onChangeDevice={(id) => commit({ ...config, audioOutputDeviceId: id })}
-          onRefreshDevices={refreshDevices}
-          selectId="modal-speaker-select"
-          selectTestId="modal-speaker-select"
-          testButtonTestId="modal-test-speaker"
-        />
-      </SectionCard>
     </Modal>
   );
 }

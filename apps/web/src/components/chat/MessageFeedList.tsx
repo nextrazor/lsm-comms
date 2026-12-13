@@ -1,7 +1,11 @@
 import type {
+  AiMessageFeedback,
   AttachmentDTO,
   ChatMessageDTO,
+  ConversationAiProgressEventDTO,
   ConversationType,
+  PlushkinRefinementKind,
+  PlushkinResponseMode,
   PublicUser,
 } from "@lsm/shared/client";
 import { Loader2, X } from "lucide-react";
@@ -17,6 +21,7 @@ import {
 import { isSameCalendarDay } from "../../lib/uiHelpers";
 import { isSameMessageGroup } from "./chatUtils";
 import { MessageRow } from "./MessageRow";
+import { PlushkinAiProgressBubble } from "./PlushkinAiBlocks";
 import { ConversationUploadRows } from "./UploadingMessageRow";
 
 const WINDOW_THRESHOLD = 120;
@@ -68,6 +73,16 @@ export interface MessageFeedListProps {
   onVotePoll: (pollId: string, optionIds: string[], mode?: "toggle" | "replace") => void;
   onMediaLoad: () => void;
   onOpenUserProfile?: (userId: string) => void;
+  aiProgress?: ConversationAiProgressEventDTO | null;
+  isPlushkinBotChat?: boolean;
+  onStopAi?: () => void;
+  onSendAiFollowUp?: (prompt: string) => void;
+  onRegenerateAi?: (
+    msg: ChatMessageDTO,
+    opts?: { mode?: PlushkinResponseMode; refinement?: PlushkinRefinementKind },
+  ) => void;
+  onAiFeedback?: (msg: ChatMessageDTO, feedback: AiMessageFeedback | null) => void;
+  onSwitchAiVersion?: (msg: ChatMessageDTO, versionIndex: number) => void;
   emptyOrLoading?: ReactNode;
 }
 
@@ -114,6 +129,13 @@ export function MessageFeedList({
   onVotePoll,
   onMediaLoad,
   onOpenUserProfile,
+  aiProgress,
+  isPlushkinBotChat = false,
+  onStopAi,
+  onSendAiFollowUp,
+  onRegenerateAi,
+  onAiFeedback,
+  onSwitchAiVersion,
   emptyOrLoading,
 }: MessageFeedListProps) {
   const scopeKey = `${conversationId}:${threadRootId ?? ""}`;
@@ -323,52 +345,72 @@ export function MessageFeedList({
         />
       )}
 
-      {visibleMessages.map((msg, localIdx) => {
-        const i = effStart + localIdx;
-        const prev = i > 0 ? messages[i - 1] : undefined;
-        const next = i < messages.length - 1 ? messages[i + 1] : undefined;
-        const live = msg.senderId ? usersById?.[msg.senderId] : undefined;
-        return (
-          <MessageRow
-            key={msg.id}
-            msg={msg}
-            token={token}
-            currentUserId={currentUserId}
-            currentUserName={currentUserName}
-            senderAvatarUrl={live ? live.avatarUrl : msg.senderAvatarUrl}
-            senderStatusEmoji={live ? live.statusEmoji : msg.senderStatusEmoji}
-            senderStatusText={live ? live.statusText : msg.senderStatusText}
-            isEmployee={isEmployee}
-            canPost={canPost}
-            canModerate={canModerate}
-            conversationType={conversationType}
-            commentsEnabled={commentsEnabled}
-            selectionMode={selectionMode}
-            isSelected={selectedMessageSet?.has(msg.id) ?? false}
-            onToggleSelect={onToggleSelect}
-            onOpenDiscussion={onOpenDiscussion}
-            isSamePrev={isSameMessageGroup(prev, msg)}
-            isSameNext={isSameMessageGroup(msg, next)}
-            showDateSeparator={!prev || !isSameCalendarDay(prev.createdAt, msg.createdAt)}
-            isHighlighted={highlightedId === msg.id}
-            isReactionPickerOpen={openPickerMessageId === msg.id}
-            isReadByPeer={Number.isFinite(peerReadMs) && Date.parse(msg.createdAt) <= peerReadMs}
-            animateEntrance={animatedIds?.has(msg.id) ?? false}
-            onReply={onReply}
-            onToggleReactionPicker={onToggleReactionPicker}
-            onToggleReaction={onToggleReaction}
-            onOpenPinDialog={onOpenPinDialog}
-            onEdit={onEdit}
-            onDelete={onDelete}
-            onForward={onForward}
-            onJumpToMessage={onJumpToMessage}
-            onOpenLightbox={onOpenLightbox}
-            onVotePoll={onVotePoll}
-            onMediaLoad={onMediaLoad}
-            onOpenUserProfile={onOpenUserProfile}
-          />
-        );
-      })}
+      {(() => {
+        let latestAiId: string | null = null;
+        for (let k = messages.length - 1; k >= 0; k -= 1) {
+          const item = messages[k];
+          if (
+            item &&
+            !item.deletedAt &&
+            (item.senderRole === "ai_agent" || item.type === "ai_summary")
+          ) {
+            latestAiId = item.id;
+            break;
+          }
+        }
+        return visibleMessages.map((msg, localIdx) => {
+          const i = effStart + localIdx;
+          const prev = i > 0 ? messages[i - 1] : undefined;
+          const next = i < messages.length - 1 ? messages[i + 1] : undefined;
+          const live = msg.senderId ? usersById?.[msg.senderId] : undefined;
+          return (
+            <MessageRow
+              key={msg.id}
+              msg={msg}
+              token={token}
+              currentUserId={currentUserId}
+              currentUserName={currentUserName}
+              senderAvatarUrl={live ? live.avatarUrl : msg.senderAvatarUrl}
+              senderStatusEmoji={live ? live.statusEmoji : msg.senderStatusEmoji}
+              senderStatusText={live ? live.statusText : msg.senderStatusText}
+              isEmployee={isEmployee}
+              canPost={canPost}
+              canModerate={canModerate}
+              conversationType={conversationType}
+              commentsEnabled={commentsEnabled}
+              selectionMode={selectionMode}
+              isSelected={selectedMessageSet?.has(msg.id) ?? false}
+              onToggleSelect={onToggleSelect}
+              onOpenDiscussion={onOpenDiscussion}
+              isSamePrev={isSameMessageGroup(prev, msg)}
+              isSameNext={isSameMessageGroup(msg, next)}
+              showDateSeparator={!prev || !isSameCalendarDay(prev.createdAt, msg.createdAt)}
+              isHighlighted={highlightedId === msg.id}
+              isReactionPickerOpen={openPickerMessageId === msg.id}
+              isReadByPeer={Number.isFinite(peerReadMs) && Date.parse(msg.createdAt) <= peerReadMs}
+              animateEntrance={animatedIds?.has(msg.id) ?? false}
+              isLatestAi={msg.id === latestAiId}
+              isPlushkinBotChat={isPlushkinBotChat}
+              onSendAiFollowUp={onSendAiFollowUp}
+              onRegenerateAi={onRegenerateAi}
+              onAiFeedback={onAiFeedback}
+              onSwitchAiVersion={onSwitchAiVersion}
+              onReply={onReply}
+              onToggleReactionPicker={onToggleReactionPicker}
+              onToggleReaction={onToggleReaction}
+              onOpenPinDialog={onOpenPinDialog}
+              onEdit={onEdit}
+              onDelete={onDelete}
+              onForward={onForward}
+              onJumpToMessage={onJumpToMessage}
+              onOpenLightbox={onOpenLightbox}
+              onVotePoll={onVotePoll}
+              onMediaLoad={onMediaLoad}
+              onOpenUserProfile={onOpenUserProfile}
+            />
+          );
+        });
+      })()}
 
       {isWindowed && effEnd < messages.length && (
         <div
@@ -376,6 +418,10 @@ export function MessageFeedList({
           aria-hidden="true"
           style={{ height: (messages.length - effEnd) * ESTIMATED_ROW_HEIGHT }}
         />
+      )}
+
+      {effEnd >= messages.length && aiProgress && (
+        <PlushkinAiProgressBubble progress={aiProgress} onStop={onStopAi} />
       )}
 
       {effEnd >= messages.length && (

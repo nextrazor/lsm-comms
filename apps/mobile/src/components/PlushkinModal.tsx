@@ -42,6 +42,13 @@ import {
   SegmentedTabs,
   TtsVoicePicker,
 } from "../ui";
+import { MobileMarkdownText } from "./MobileMarkdownText";
+import { MobilePlushkinMeetingDialogue } from "./MobilePlushkinMeetingDialogue";
+import {
+  buildSummaryText,
+  computeLocalTalkTime,
+  MobilePlushkinQuickPrompts,
+} from "./plushkinModalHelpers";
 
 export interface MobileAudioChunkInput {
   audioBase64: string;
@@ -55,7 +62,7 @@ interface MobileAudioChunkResult {
   engine?: string;
   latencyMs?: number;
 }
-type TabKey = "overview" | "insights" | "transcript";
+type TabKey = "overview" | "dialogue" | "insights" | "transcript";
 
 function keyedStrings(items: readonly string[]): Array<{ key: string; text: string }> {
   const counts = new Map<string, number>();
@@ -66,10 +73,17 @@ function keyedStrings(items: readonly string[]): Array<{ key: string; text: stri
   });
 }
 
-interface PlushkinModalProps {
+export interface PlushkinModalProps {
   visible: boolean;
   onClose: () => void;
   meetingTitle?: string;
+  meetingCtx?: {
+    title?: string;
+    serverUrl: string;
+    token: string | null;
+    meetingId: string | null;
+    conversationId?: string | null;
+  };
   isHost: boolean;
   canManageInsights?: boolean;
   agents: RegisteredAgentDTO[];
@@ -161,93 +175,11 @@ const fmtDur = (sec: number) => {
       : `${Math.floor(s / 60)}м`;
 };
 
-function computeLocalTalkTime(segments: TranscriptUtteranceDTO[]): SpeakerTalkTimeDTO[] {
-  const elig = segments.filter(
-    (seg) => seg.speakerIdentity !== "server:whisper" && seg.text.trim().length > 0,
-  );
-  if (elig.length === 0) return [];
-  const agg = new Map<
-    string,
-    {
-      speakerIdentity: string;
-      speakerName: string;
-      speakerTier: string;
-      utteranceCount: number;
-      rawSeconds: number;
-    }
-  >();
-  for (const seg of elig) {
-    const key = seg.speakerIdentity || seg.speakerName;
-    let est = 0;
-    if (seg.endedAt) {
-      const diff = (Date.parse(seg.endedAt) - Date.parse(seg.startedAt)) / 1000;
-      if (Number.isFinite(diff) && diff >= 0.8 && diff <= 180) est = diff;
-    }
-    if (est <= 0) est = Math.max(1, seg.text.trim().split(/\s+/).filter(Boolean).length * 0.45);
-    const cur = agg.get(key);
-    if (cur) {
-      cur.utteranceCount += 1;
-      cur.rawSeconds += est;
-    } else
-      agg.set(key, {
-        speakerIdentity: key,
-        speakerName: seg.speakerName,
-        speakerTier: seg.speakerTier ?? "internal",
-        utteranceCount: 1,
-        rawSeconds: est,
-      });
-  }
-  const list = Array.from(agg.values()).map((x) => ({
-    speakerIdentity: x.speakerIdentity,
-    speakerName: x.speakerName,
-    speakerTier: x.speakerTier,
-    utteranceCount: x.utteranceCount,
-    estimatedSeconds: Math.max(1, Math.round(x.rawSeconds)),
-  }));
-  const total = list.reduce((a, b) => a + b.estimatedSeconds, 0);
-  return list
-    .map((i) => ({
-      ...i,
-      sharePct: total > 0 ? Math.round((i.estimatedSeconds / total) * 1000) / 10 : 0,
-    }))
-    .sort((a, b) => b.estimatedSeconds - a.estimatedSeconds || b.utteranceCount - a.utteranceCount);
-}
-
-function buildSummaryText(
-  title: string | undefined,
-  insights: MeetingAiInsightsDTO | null | undefined,
-): string {
-  if (!insights) return "";
-  const lines: string[] = [];
-  if (title?.trim()) lines.push(`Итоги встречи: ${title.trim()}`, "");
-  if (insights.summary.trim()) lines.push("Резюме:", insights.summary.trim(), "");
-  if (insights.decisions.length > 0)
-    lines.push("Решения:", ...insights.decisions.map((d) => `• ${d}`), "");
-  if (insights.actionItems.length > 0) {
-    lines.push(
-      "Задачи (Action Items):",
-      ...insights.actionItems.map((i) => {
-        const meta = [
-          i.assigneeName ? `@${i.assigneeName}` : null,
-          i.dueDate ? `до ${i.dueDate}` : null,
-          i.jiraKey || null,
-        ]
-          .filter(Boolean)
-          .join(" · ");
-        return `${i.status === "done" ? "[x]" : "[ ]"} ${i.text}${meta ? ` (${meta})` : ""}`;
-      }),
-      "",
-    );
-  }
-  if (insights.openQuestions.length > 0)
-    lines.push("Открытые вопросы:", ...insights.openQuestions.map((q) => `? ${q}`), "");
-  return lines.join("\n").trim();
-}
-
 export function PlushkinModal({
   visible,
   onClose,
   meetingTitle,
+  meetingCtx,
   isHost,
   canManageInsights = true,
   agents,
@@ -442,14 +374,15 @@ export function PlushkinModal({
     }
   };
 
+  const resolvedTitle = meetingTitle ?? meetingCtx?.title;
   const summaryText = useMemo(
-    () => buildSummaryText(meetingTitle, insights),
-    [insights, meetingTitle],
+    () => buildSummaryText(resolvedTitle, insights),
+    [insights, resolvedTitle],
   );
   const shareSummary = () =>
     summaryText
       ? void Share.share({
-          title: meetingTitle ? `Итоги: ${meetingTitle}` : "Итоги встречи",
+          title: resolvedTitle ? `Итоги: ${resolvedTitle}` : "Итоги встречи",
           message: summaryText,
         }).catch(() => {})
       : undefined;
@@ -548,15 +481,16 @@ export function PlushkinModal({
             }}
             options={[
               { id: "overview", label: "Обзор", testID: "plushkin-tab-overview" },
+              { id: "dialogue", label: "Диалог", testID: "plushkin-tab-dialogue" },
               {
                 id: "insights",
-                label: "Задачи и решения",
+                label: "Задачи",
                 badge: insightsBadge,
                 testID: "plushkin-tab-insights",
               },
               {
                 id: "transcript",
-                label: "Транскрипт",
+                label: "Текст",
                 badge: segments.length,
                 testID: "plushkin-tab-transcript",
               },
@@ -823,7 +757,7 @@ export function PlushkinModal({
                       </View>
                       {!catchUpCollapsed ? (
                         <View style={{ gap: 6, marginTop: 4 }}>
-                          <Text style={s.cardText}>{catchUp.summary}</Text>
+                          <MobileMarkdownText content={catchUp.summary} />
                           {catchUp.keyPoints.length > 0 ? (
                             <>
                               <Text style={s.subHead}>Ключевые реплики:</Text>
@@ -876,14 +810,13 @@ export function PlushkinModal({
                       </Pressable>
                     ) : null}
                   </View>
-                  <Text
-                    style={s.cardText}
-                    numberOfLines={
-                      latestHeartbeat.summary.length > 180 && !heartbeatExpanded ? 4 : undefined
+                  <MobileMarkdownText
+                    content={
+                      latestHeartbeat.summary.length > 180 && !heartbeatExpanded
+                        ? `${latestHeartbeat.summary.slice(0, 180)}…`
+                        : latestHeartbeat.summary
                     }
-                  >
-                    {latestHeartbeat.summary}
-                  </Text>
+                  />
                   {latestHeartbeat.reason ? (
                     <Text style={s.muted}>{latestHeartbeat.reason}</Text>
                   ) : null}
@@ -934,6 +867,13 @@ export function PlushkinModal({
               ) : null}
             </ScrollView>
 
+            <MobilePlushkinQuickPrompts
+              disabled={sending}
+              onPick={(prompt) => {
+                setInputText(prompt);
+              }}
+            />
+
             <View style={[s.inputRow, { paddingBottom: Math.max(insets.bottom, 12) + 6 }]}>
               {onSendAudioChunk ? (
                 <Pressable
@@ -978,6 +918,23 @@ export function PlushkinModal({
               </Pressable>
             </View>
           </>
+        ) : activeTab === "dialogue" ? (
+          <MobilePlushkinMeetingDialogue
+            serverUrl={meetingCtx?.serverUrl}
+            token={meetingCtx?.token}
+            meetingId={meetingCtx?.meetingId}
+            conversationId={meetingCtx?.conversationId}
+            canManageInsights={Boolean(canManageInsights)}
+            onSendPublicUtterance={onSendUtterance}
+            onRequestCatchUp={
+              onRequestCatchUp
+                ? () => {
+                    setActiveTab("overview");
+                    onRequestCatchUp();
+                  }
+                : undefined
+            }
+          />
         ) : activeTab === "insights" ? (
           <ScrollView
             style={{ flex: 1 }}
@@ -1031,7 +988,7 @@ export function PlushkinModal({
                 {insights?.summary.trim() ? (
                   <View style={s.card}>
                     <Text style={s.secTitle}>Резюме встречи</Text>
-                    <Text style={s.cardText}>{insights.summary.trim()}</Text>
+                    <MobileMarkdownText content={insights.summary.trim()} />
                   </View>
                 ) : null}
                 <View style={s.card}>

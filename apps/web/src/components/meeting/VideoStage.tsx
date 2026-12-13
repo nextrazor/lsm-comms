@@ -5,7 +5,15 @@ import {
   VideoTrack,
 } from "@livekit/components-react";
 import { Track } from "livekit-client";
-import { Maximize2, Mic, MicOff, Minimize2, Monitor, Shield, Volume2, VolumeX } from "lucide-react";
+import {
+  Maximize2,
+  Mic,
+  MicOff,
+  Minimize2,
+  Monitor,
+  Shield,
+  SlidersHorizontal,
+} from "lucide-react";
 import {
   type CSSProperties,
   lazy,
@@ -37,7 +45,8 @@ import {
 import { CallReactionsLayer, CallToastStack } from "../CallReactionsLayer";
 import { useDismissible } from "../ui/Primitives";
 import { useMeetingCtx } from "./MeetingContext";
-import { MeetingVolumeRow, volumeBadgeTone } from "./MeetingVolumeRow";
+import { GridPaginationBar, MeetingVolumeRow, ScreenShareAudioToolbar } from "./MeetingVolumeRow";
+import { MobileCameraFlipBtn } from "./MobileCameraFlipBtn";
 import { parseParticipantMeta } from "./meetingTypes";
 
 const ClownMaskOverlay = lazy(() =>
@@ -50,6 +59,7 @@ const CallParticipantTile = memo(function CallParticipantTile({
   recentReaction,
   isClownTarget,
   compact = false,
+  pip = false,
   fit = "cover",
   style,
   className = "",
@@ -67,6 +77,7 @@ const CallParticipantTile = memo(function CallParticipantTile({
   recentReaction?: string;
   isClownTarget: boolean;
   compact?: boolean;
+  pip?: boolean;
   fit?: "cover" | "contain";
   style?: CSSProperties;
   className?: string;
@@ -126,7 +137,7 @@ const CallParticipantTile = memo(function CallParticipantTile({
       ref={tileRef}
       style={style}
       data-testid="participant-tile"
-      className={`relative min-h-0 min-w-0 overflow-hidden rounded-2xl bg-surface-elevated transition-shadow duration-200 ${isSpeaking ? "shadow-[0_0_20px_rgba(52,211,153,0.2)]" : ""} ${className}`}
+      className={`relative min-h-0 min-w-0 overflow-hidden rounded-2xl bg-surface-elevated transition-shadow duration-200 ${className}`}
     >
       {isHandRaised && (
         <span
@@ -154,9 +165,9 @@ const CallParticipantTile = memo(function CallParticipantTile({
             aria-expanded={volumeMenuOpen}
             title={`Громкость собеседника: ${safeLocal}%`}
             onClick={() => setVolumeMenuOpen((p) => !p)}
-            className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium backdrop-blur-md transition cursor-pointer ${volumeMenuOpen || hasCustom ? "border-sky-400/40 bg-surface/88 text-sky-200 shadow-lg" : "border-white/10 bg-surface/65 text-zinc-200 opacity-75 hover:opacity-100 hover:bg-surface/85"}`}
+            className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium backdrop-blur-md transition cursor-pointer ${volumeMenuOpen || hasCustom ? "border-sky-400/50 bg-black/80 text-sky-200 shadow-lg opacity-100" : "border-white/20 bg-black/60 text-white opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-black/80"}`}
           >
-            <Volume2 className="h-3.5 w-3.5 shrink-0" />
+            <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
             {hasCustom && <span className="font-mono text-[10px]">{safeLocal}%</span>}
           </button>
           {volumeMenuOpen && (
@@ -274,27 +285,39 @@ const CallParticipantTile = memo(function CallParticipantTile({
           )}
         </div>
       )}
-      <div
-        title={name}
-        className={`pointer-events-none absolute z-10 inline-flex items-center gap-2 rounded-lg bg-surface/72 text-white backdrop-blur-md ${compact ? "bottom-2 left-2 px-2 py-0.5 text-[11px]" : "bottom-3.5 left-3.5 px-2.5 py-1.5 text-xs"}`}
-      >
-        {isMicrophoneEnabled ? (
-          <Mic
-            className={`h-3.5 w-3.5 shrink-0 ${isSpeaking ? "text-emerald-400" : "text-zinc-200"}`}
-          />
-        ) : (
-          <MicOff className="h-3.5 w-3.5 shrink-0 text-rose-400" />
-        )}
-        <span className="h-3 w-px bg-white/20" aria-hidden="true" />
-        <span className="max-w-[160px] truncate font-medium leading-none">
-          {isLocal ? "Вы" : name}
-        </span>
-        {isAiAgent && (
-          <span className="rounded bg-white/15 px-1.5 py-0.5 text-[10px] font-medium leading-none text-zinc-100">
-            ИИ
+      {pip ? (
+        <div
+          title={name}
+          className="pointer-events-none absolute bottom-1.5 left-1.5 z-10 flex h-6 w-6 items-center justify-center rounded-full bg-surface/75 text-white backdrop-blur-md"
+        >
+          {isMicrophoneEnabled ? (
+            <Mic className={`h-3 w-3 ${isSpeaking ? "text-emerald-400" : "text-zinc-200"}`} />
+          ) : (
+            <MicOff className="h-3 w-3 text-rose-400" />
+          )}
+        </div>
+      ) : (
+        <div
+          title={name}
+          className={`pointer-events-none absolute z-10 inline-flex items-center gap-1.5 rounded-lg bg-surface/76 text-white backdrop-blur-md ${compact ? "bottom-2 left-2 px-2 py-0.5 text-[11px]" : "bottom-3.5 left-3.5 px-2.5 py-1.5 text-xs"}`}
+        >
+          {isMicrophoneEnabled ? (
+            <Mic
+              className={`h-3.5 w-3.5 shrink-0 ${isSpeaking ? "text-emerald-400" : "text-zinc-200"}`}
+            />
+          ) : (
+            <MicOff className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+          )}
+          <span className="max-w-[160px] truncate font-medium leading-none">
+            {isLocal ? "Вы" : name}
           </span>
-        )}
-      </div>
+          {isAiAgent && (
+            <span className="rounded bg-white/15 px-1.5 py-0.5 text-[10px] font-medium leading-none text-zinc-100">
+              ИИ
+            </span>
+          )}
+        </div>
+      )}
       {isClownTarget && (
         <Suspense fallback={null}>
           <ClownMaskOverlay
@@ -307,7 +330,7 @@ const CallParticipantTile = memo(function CallParticipantTile({
       )}
       <div
         aria-hidden="true"
-        className={`pointer-events-none absolute inset-0 z-20 rounded-[inherit] transition-all duration-200 ${isSpeaking ? "border-2 border-emerald-400/90 shadow-[inset_0_0_20px_rgba(52,211,153,0.18)]" : "border border-white/[0.06]"}`}
+        className={`pointer-events-none absolute inset-0 z-20 rounded-[inherit] transition-all duration-200 ${isSpeaking ? "border-[1.5px] border-emerald-400/70" : pip ? "border border-white/35 shadow-[0_8px_24px_rgba(0,0,0,0.65)]" : "border border-white/[0.06]"}`}
       />
     </div>
   );
@@ -443,7 +466,7 @@ export function VideoStage() {
   });
 
   return (
-    <div className="lsm-cinema-dark flex relative flex-1 min-w-0 flex-col bg-surface px-3 sm:px-5 py-2 gap-3 overflow-hidden">
+    <div className="lsm-cinema-dark flex relative flex-1 min-w-0 flex-col bg-surface px-3 sm:px-5 py-3 sm:py-4 gap-3 overflow-hidden">
       <CallToastStack toasts={c.toasts} onDismiss={c.dismissToast} />
       <CallReactionsLayer reactions={c.floatingReactions} />
 
@@ -539,59 +562,12 @@ export function VideoStage() {
                         SCREEN_AUDIO_VOLUME_DEFAULT_PERCENT,
                 );
               return (
-                <div
-                  role="toolbar"
-                  aria-label={isOwn ? "Громкость звука моего стрима" : "Громкость звука стрима"}
-                  data-testid="screen-share-audio-volume-control"
-                  onClick={(e) => e.stopPropagation()}
-                  onDoubleClick={(e) => e.stopPropagation()}
-                  onKeyDown={(e) => {
-                    if (e.key !== "Escape") e.stopPropagation();
-                  }}
-                  className="absolute bottom-3.5 left-3.5 z-20 flex items-center gap-2 rounded-xl border border-white/15 bg-surface/85 px-2.5 py-1.5 text-xs text-zinc-100 shadow-lg backdrop-blur-md"
-                >
-                  <button
-                    type="button"
-                    data-testid="screen-share-audio-mute-btn"
-                    onClick={toggleMute}
-                    title={cur === 0 ? "Включить звук стрима" : "Выключить звук стрима"}
-                    aria-label={cur === 0 ? "Включить звук стрима" : "Выключить звук стрима"}
-                    className={`rounded-md p-1 transition cursor-pointer ${cur === 0 ? "bg-rose-500/20 text-rose-300 hover:bg-rose-500/30" : "text-sky-300 hover:bg-white/10"}`}
-                  >
-                    {cur === 0 ? (
-                      <VolumeX className="h-3.5 w-3.5" />
-                    ) : (
-                      <Volume2 className="h-3.5 w-3.5" />
-                    )}
-                  </button>
-                  <span className="hidden sm:inline text-[11px] font-medium text-zinc-300 whitespace-nowrap">
-                    {isOwn ? "Звук стрима (для всех)" : "Звук стрима (для меня)"}
-                  </span>
-                  <input
-                    type="range"
-                    data-testid="screen-share-audio-volume-slider"
-                    aria-label={
-                      isOwn
-                        ? "Громкость звука моего стрима для всех"
-                        : "Громкость звука стрима для меня"
-                    }
-                    min={SCREEN_AUDIO_VOLUME_MIN_PERCENT}
-                    max={SCREEN_AUDIO_VOLUME_MAX_PERCENT}
-                    step={5}
-                    value={cur}
-                    onChange={(e) => setVol(Number(e.target.value))}
-                    className="h-1.5 w-24 sm:w-28 cursor-pointer appearance-none rounded-lg bg-white/20 accent-sky-400"
-                  />
-                  <button
-                    type="button"
-                    data-testid="screen-share-audio-volume-value"
-                    onClick={() => setVol(SCREEN_AUDIO_VOLUME_DEFAULT_PERCENT)}
-                    title="Сбросить громкость стрима на 100%"
-                    className={`min-w-[38px] rounded px-1.5 py-0.5 text-center font-mono text-[10px] font-semibold transition cursor-pointer ${volumeBadgeTone(cur, true)}`}
-                  >
-                    {cur}%
-                  </button>
-                </div>
+                <ScreenShareAudioToolbar
+                  isOwn={isOwn}
+                  value={cur}
+                  onToggleMute={toggleMute}
+                  onChange={setVol}
+                />
               );
             })()}
             <button
@@ -656,43 +632,58 @@ export function VideoStage() {
         <div
           ref={c.videoGridContainerRef}
           data-testid="video-grid"
-          className="flex flex-1 min-h-0 w-full flex-wrap content-center items-center justify-center gap-3 overflow-hidden"
+          className={`relative flex flex-1 min-h-0 w-full flex-wrap content-center items-center justify-center gap-3 overflow-hidden ${c.rightPanel ? "py-2" : ""}`}
         >
-          {c.visibleCameraTracks.map((tr) => (
-            <CallParticipantTile
-              key={`${tr.participant.identity}-${tr.source}`}
-              {...tileProps(tr, {
-                compact: c.isCompactGridTile,
-                style: c.gridTileStyle,
-                className: c.gridLayout ? "shrink-0" : "aspect-video w-full max-w-2xl",
-              })}
-            />
-          ))}
+          {(() => {
+            const isMobileOneOnOne =
+              c.visibleCameraTracks.length === 2 &&
+              Boolean(c.gridLayout && c.gridLayout.cols === 1 && c.gridLayout.tileWidth < 500) &&
+              c.visibleCameraTracks.some((t) => t.participant.isLocal) &&
+              c.visibleCameraTracks.some((t) => !t.participant.isLocal);
+            if (isMobileOneOnOne) {
+              const remoteTr = c.visibleCameraTracks.find((t) => !t.participant.isLocal)!;
+              const localTr = c.visibleCameraTracks.find((t) => t.participant.isLocal)!;
+              return (
+                <>
+                  <CallParticipantTile
+                    key={`${remoteTr.participant.identity}-${remoteTr.source}`}
+                    {...tileProps(remoteTr, {
+                      compact: false,
+                      className: "h-full w-full",
+                    })}
+                  />
+                  <div className="absolute bottom-3.5 right-3.5 z-20 h-36 w-26 overflow-hidden rounded-2xl shadow-[0_14px_36px_rgba(0,0,0,0.75)] ring-1 ring-black/60">
+                    <CallParticipantTile
+                      key={`${localTr.participant.identity}-${localTr.source}`}
+                      pip
+                      {...tileProps(localTr, { compact: true, className: "h-full w-full" })}
+                    />
+                    <MobileCameraFlipBtn />
+                  </div>
+                </>
+              );
+            }
+            return c.visibleCameraTracks.map((tr) => (
+              <CallParticipantTile
+                key={`${tr.participant.identity}-${tr.source}`}
+                {...tileProps(tr, {
+                  compact: c.isCompactGridTile,
+                  style: c.gridTileStyle,
+                  className: c.gridLayout ? "shrink-0" : "aspect-video w-full max-w-2xl",
+                })}
+              />
+            ));
+          })()}
         </div>
       )}
 
       {c.totalPages > 1 && !c.activeScreenTrack && c.viewMode === "grid" && (
-        <div className="flex items-center justify-center gap-2 text-xs text-zinc-400">
-          <button
-            type="button"
-            disabled={c.safePage === 0}
-            onClick={() => c.setPage((x) => Math.max(0, x - 1))}
-            className="rounded-full bg-white/[0.08] px-3 py-1 hover:bg-white/[0.14] disabled:opacity-40 transition cursor-pointer"
-          >
-            Назад
-          </button>
-          <span className="tabular-nums">
-            Страница {c.safePage + 1} / {c.totalPages}
-          </span>
-          <button
-            type="button"
-            disabled={c.safePage >= c.totalPages - 1}
-            onClick={() => c.setPage((x) => Math.min(c.totalPages - 1, x + 1))}
-            className="rounded-full bg-white/[0.08] px-3 py-1 hover:bg-white/[0.14] disabled:opacity-40 transition cursor-pointer"
-          >
-            Вперед
-          </button>
-        </div>
+        <GridPaginationBar
+          safePage={c.safePage}
+          totalPages={c.totalPages}
+          onPrev={() => c.setPage((x) => Math.max(0, x - 1))}
+          onNext={() => c.setPage((x) => Math.min(c.totalPages - 1, x + 1))}
+        />
       )}
     </div>
   );

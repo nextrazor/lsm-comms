@@ -28,9 +28,9 @@ import { useLiveVideoStreamStats } from "../lib/videoStreaming";
 import {
   BackgroundEffectPicker,
   NoiseSuppressionControl,
-  OutgoingMicVolumeSlider,
   OutgoingScreenVolumeSlider,
 } from "./ui/MediaControls";
+import { Select } from "./ui/Primitives";
 import { VideoStreamSettingsPanel } from "./VideoStreamSettingsPanel";
 
 const MIC_BAR_SLOTS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] as const;
@@ -82,7 +82,7 @@ function DeviceOptionList({
         key={key}
         type="button"
         onClick={() => onSelect(id)}
-        className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs transition ${
+        className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1 text-left text-xs transition ${
           active ? "bg-tint-strong text-fg font-medium" : "text-fg-secondary hover:bg-tint"
         }`}
       >
@@ -152,7 +152,7 @@ export function DeviceSettingsPopover({
   const meta = {
     mic: {
       testId: "mic-settings-popover",
-      title: "Настройки микрофона",
+      title: "Настройки звука",
       Icon: Mic,
       iconCls: "text-fg-secondary",
       fullTestId: "mic-open-full-settings",
@@ -181,11 +181,11 @@ export function DeviceSettingsPopover({
       data-testid={meta.testId}
       role="dialog"
       aria-label={meta.title}
-      className={`animate-lsm-popover absolute bottom-full left-1/2 z-50 mb-3 ${kind === "mic" ? "w-80" : "w-[412px]"} max-w-[calc(100vw-2rem)] -translate-x-1/2 overflow-hidden rounded-2xl border border-line-strong bg-surface-elevated text-fg shadow-2xl shadow-black/80`}
+      className={`animate-lsm-popover absolute bottom-full z-50 mb-3 ${kind === "mic" ? "left-1/2 -translate-x-1/2 w-[292px]" : "left-1/2 -translate-x-1/2 w-[412px]"} max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-white/20 bg-surface-elevated text-fg ring-1 ring-black/45 shadow-[0_24px_64px_rgba(0,0,0,0.92)]`}
     >
-      <div className="flex items-center justify-between border-b border-line px-4 py-3">
-        <div className="flex items-center gap-2 text-sm font-semibold text-fg">
-          <meta.Icon className={`h-4 w-4 ${meta.iconCls}`} />
+      <div className="flex items-center justify-between border-b border-line px-3 py-2">
+        <div className="flex items-center gap-2 text-xs font-semibold text-fg">
+          <meta.Icon className={`h-3.5 w-3.5 ${meta.iconCls}`} />
           <span>{meta.title}</span>
         </div>
         <button
@@ -194,83 +194,89 @@ export function DeviceSettingsPopover({
           aria-label="Закрыть"
           className="rounded-lg p-1 text-fg-muted hover:bg-tint-strong hover:text-fg transition"
         >
-          <X className="h-4 w-4" />
+          <X className="h-3.5 w-3.5" />
         </button>
       </div>
 
-      <div className="lsm-scroll max-h-[64vh] space-y-3.5 overflow-y-auto p-3.5">
+      <div className="lsm-scroll max-h-[min(78vh,620px)] overflow-y-auto px-3 py-2">
         {kind === "mic" ? (
-          <>
-            <div className="space-y-1.5">
-              <div className="px-1 text-[11px] font-medium uppercase tracking-wider text-fg-muted">
-                Микрофон
-              </div>
-              <DeviceOptionList
-                items={audioInputs}
-                selectedId={config.audioInputDeviceId}
-                defaultLabel="По умолчанию (системный)"
-                prefix="Микрофон"
-                testId="mic-device-list"
-                onSelect={(id) => commit({ ...config, audioInputDeviceId: id })}
-              />
-            </div>
-
-            <div className="space-y-2 rounded-xl border border-line bg-surface px-3 py-2.5">
-              <div className="flex items-center justify-between text-[11px] text-fg-muted">
-                <span className="inline-flex items-center gap-1.5">
-                  {micEnabled ? (
-                    <Mic className="h-3.5 w-3.5 text-emerald-400" />
-                  ) : (
-                    <MicOff className="h-3.5 w-3.5 text-fg-dim" />
-                  )}
-                  Уровень сигнала
-                </span>
-                <span>{micEnabled ? "Активен" : "Микрофон выкл"}</span>
-              </div>
-              <div className="flex h-3 items-end gap-1">
-                {MIC_BAR_SLOTS.slice(0, Math.min(12, micLevel.bars.length)).map((slot) => {
-                  const val = micLevel.bars[slot] ?? 0;
-                  const active = micEnabled && val > 0.06;
-                  return (
-                    <span
-                      key={`mic-bar-${slot}`}
-                      style={{
-                        height: `${active ? Math.max(18, Math.min(100, Math.round(val * 100))) : 14}%`,
-                      }}
-                      className={`flex-1 rounded-full transition-all duration-75 ${active ? "bg-emerald-400" : "bg-tint-strong"}`}
-                    />
-                  );
-                })}
-              </div>
-              {onRestartMic && (
-                <button
-                  type="button"
-                  data-testid="restart-mic-btn"
-                  disabled={micBusy}
-                  onClick={onRestartMic}
-                  className="mt-1 flex w-full items-center justify-center gap-1.5 rounded-lg bg-tint px-2.5 py-1.5 text-[11px] font-medium text-fg-secondary hover:bg-tint-strong disabled:opacity-40 transition"
+          <div className="divide-y divide-line">
+            <div className="space-y-2 pb-2.5">
+              <div className="flex items-center justify-between">
+                <label
+                  htmlFor="popover-mic-select"
+                  className="text-[11px] font-medium uppercase tracking-wider text-fg-muted"
                 >
-                  <RefreshCw className={`h-3 w-3 ${micBusy ? "animate-spin" : ""}`} />
-                  <span>{micBusy ? "Перезапуск микрофона..." : "Перезапустить микрофон"}</span>
-                </button>
-              )}
+                  Микрофон
+                </label>
+                {onRestartMic && (
+                  <button
+                    type="button"
+                    data-testid="restart-mic-btn"
+                    disabled={micBusy}
+                    onClick={onRestartMic}
+                    aria-label="Переподключить микрофон"
+                    title="Переподключить микрофон"
+                    className="inline-flex items-center gap-1 rounded-lg border border-line-strong bg-surface px-2 py-0.5 text-[11px] font-medium text-fg-secondary hover:bg-surface-hover hover:text-fg disabled:opacity-40 transition"
+                  >
+                    <RefreshCw className={`h-3 w-3 ${micBusy ? "animate-spin" : ""}`} />
+                    <span>Обновить</span>
+                  </button>
+                )}
+              </div>
+              <Select
+                id="popover-mic-select"
+                data-testid="mic-device-list"
+                value={config.audioInputDeviceId}
+                onChange={(e) => commit({ ...config, audioInputDeviceId: e.target.value })}
+                className="!py-1.5 !text-xs"
+              >
+                <option value="">По умолчанию</option>
+                {audioInputs.map((d, i) => (
+                  <option key={d.deviceId || `mic-${i}`} value={d.deviceId}>
+                    {d.label || `Микрофон ${i + 1}`}
+                  </option>
+                ))}
+              </Select>
+              {(() => {
+                const activeCount = micEnabled
+                  ? Math.round(Math.min(1, micLevel.level * 1.45) * MIC_BAR_SLOTS.length)
+                  : 0;
+                const hasSignal = micEnabled && activeCount > 0;
+                return (
+                  <div className="space-y-1.5 pt-0.5">
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-fg-muted">
+                      <span className="inline-flex items-center gap-1.5">
+                        {micEnabled ? (
+                          <Mic
+                            className={`h-3.5 w-3.5 ${hasSignal ? "text-emerald-400" : "text-fg-muted"}`}
+                          />
+                        ) : (
+                          <MicOff className="h-3.5 w-3.5 text-fg-dim" />
+                        )}
+                        Уровень сигнала
+                      </span>
+                      <span className={hasSignal ? "text-emerald-400 font-medium" : undefined}>
+                        {micEnabled ? (hasSignal ? "Активен" : "Тишина") : "Выкл"}
+                      </span>
+                    </div>
+                    <div className="flex h-1.5 items-center gap-1">
+                      {MIC_BAR_SLOTS.map((slot) => {
+                        const lit = slot < activeCount;
+                        return (
+                          <span
+                            key={`mic-bar-${slot}`}
+                            className={`h-full flex-1 rounded-full ${lit ? (slot >= 10 ? "bg-amber-400" : "bg-emerald-400") : "bg-tint-strong"}`}
+                          />
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
 
-            <div
-              data-testid="mic-self-volume-section"
-              className="rounded-xl border border-line bg-surface p-3"
-            >
-              <OutgoingMicVolumeSlider
-                config={config}
-                onChange={commit}
-                testIdPrefix="mic-self-volume"
-              />
-            </div>
-
-            <div
-              data-testid="mic-noise-suppression-section"
-              className="rounded-xl border border-line bg-surface p-3"
-            >
+            <div data-testid="mic-noise-suppression-section" className="py-2">
               <NoiseSuppressionControl
                 value={config.noiseSuppression}
                 onChange={(ns) => commit({ ...config, noiseSuppression: ns })}
@@ -280,8 +286,8 @@ export function DeviceSettingsPopover({
               />
             </div>
 
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between px-1">
+            <div className="space-y-1.5 pt-2">
+              <div className="flex items-center justify-between">
                 <span className="text-[11px] font-medium uppercase tracking-wider text-fg-muted">
                   Динамики
                 </span>
@@ -300,20 +306,26 @@ export function DeviceSettingsPopover({
                       setSpeakerTesting(false);
                     }
                   }}
-                  className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] font-medium text-sky-300 hover:bg-sky-500/15 disabled:opacity-50"
+                  className="inline-flex items-center gap-1 rounded-lg border border-line-strong bg-surface px-2 py-0.5 text-[11px] font-medium text-fg-secondary hover:bg-surface-hover hover:text-fg disabled:opacity-50 transition"
                 >
-                  <Volume2 className="h-3 w-3" />
-                  {speakerTesting ? "Звук..." : "Проверить"}
+                  <Volume2 className="h-3 w-3 text-accent" />
+                  {speakerTesting ? "Звук..." : "Тест"}
                 </button>
               </div>
               {audioOutputs.length > 0 ? (
-                <DeviceOptionList
-                  items={audioOutputs}
-                  selectedId={config.audioOutputDeviceId}
-                  defaultLabel="По умолчанию (системные)"
-                  prefix="Динамики"
-                  onSelect={(id) => commit({ ...config, audioOutputDeviceId: id })}
-                />
+                <Select
+                  aria-label="Динамики"
+                  value={config.audioOutputDeviceId}
+                  onChange={(e) => commit({ ...config, audioOutputDeviceId: e.target.value })}
+                  className="!py-1.5 !text-xs"
+                >
+                  <option value="">По умолчанию</option>
+                  {audioOutputs.map((d, i) => (
+                    <option key={d.deviceId || `spk-${i}`} value={d.deviceId}>
+                      {d.label || `Динамики ${i + 1}`}
+                    </option>
+                  ))}
+                </Select>
               ) : supportsSelectAudioOutput ? (
                 <button
                   type="button"
@@ -337,7 +349,7 @@ export function DeviceSettingsPopover({
               )}
               {speakerError && <p className="px-1 text-[11px] text-rose-400">{speakerError}</p>}
             </div>
-          </>
+          </div>
         ) : kind === "camera" ? (
           <>
             <div className="space-y-1.5">
@@ -456,7 +468,7 @@ export function DeviceSettingsPopover({
         )}
       </div>
 
-      <div className="border-t border-line p-2">
+      <div className="border-t border-line p-1.5">
         <button
           type="button"
           data-testid={meta.fullTestId}
@@ -464,7 +476,7 @@ export function DeviceSettingsPopover({
             onClose();
             onOpenFullSettings();
           }}
-          className="flex w-full items-center justify-center gap-2 rounded-xl px-3 py-2 text-xs font-medium text-fg-secondary hover:bg-tint-strong transition"
+          className="flex w-full items-center justify-center gap-2 rounded-xl px-3 py-1.5 text-xs font-medium text-fg-secondary hover:bg-tint-strong transition"
         >
           <SlidersHorizontal className="h-3.5 w-3.5 text-fg-muted" />
           <span>{meta.fullLabel}</span>

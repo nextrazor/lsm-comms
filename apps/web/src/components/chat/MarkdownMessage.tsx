@@ -1,5 +1,7 @@
 import {
+  type AiMessageSourceDTO,
   formatDateEntityDisplay,
+  formatLatexToUnicode,
   type LinkPreviewDTO,
   type MarkdownBlockNode,
   type MarkdownInlineNode,
@@ -11,7 +13,6 @@ import {
   memo,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
-  useEffect,
   useMemo,
   useRef,
   useState,
@@ -19,74 +20,12 @@ import {
 import { createPortal } from "react-dom";
 import { isSafeHttpUrl } from "../../lib/uiHelpers";
 import { useDismissible } from "../ui/Primitives";
-
-function useTransientCopied(text: string): [boolean, () => Promise<void>] {
-  const [copied, setCopied] = useState(false);
-  const timerRef = useRef<number | null>(null);
-  useEffect(
-    () => () => {
-      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-    },
-    [],
-  );
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(true);
-      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-      timerRef.current = window.setTimeout(() => {
-        setCopied(false);
-        timerRef.current = null;
-      }, 2000);
-    } catch {
-      // ignore clipboard errors
-    }
-  };
-  return [copied, copy];
-}
-
-function CodeBlockView({ language, code }: { language: string | null; code: string }) {
-  const [copied, copy] = useTransientCopied(code);
-  return (
-    <div
-      data-testid="markdown-code-block"
-      className="lsm-cinema-dark my-1.5 w-full min-w-0 max-w-full overflow-hidden rounded-xl border border-white/10 bg-canvas text-slate-100"
-    >
-      <div className="flex items-center justify-between gap-2 border-b border-white/[0.08] bg-white/[0.04] px-3 py-1.5">
-        <span className="truncate font-mono text-[10px] font-medium uppercase tracking-wider text-slate-400">
-          {language || "code"}
-        </span>
-        <button
-          type="button"
-          data-testid="copy-code-btn"
-          onClick={() => void copy()}
-          className="inline-flex shrink-0 items-center gap-1 rounded-md border border-white/10 bg-white/[0.05] px-2 py-0.5 text-[10px] font-medium text-slate-200 transition-colors hover:bg-white/15 hover:text-white"
-        >
-          {copied ? (
-            <>
-              <Check className="h-3 w-3 text-emerald-400" />
-              <span>Скопировано</span>
-            </>
-          ) : (
-            <>
-              <Copy className="h-3 w-3" />
-              <span>Копировать код</span>
-            </>
-          )}
-        </button>
-      </div>
-      <div className="relative">
-        <pre className="lsm-scroll max-w-full overflow-x-auto pl-3 pr-7 py-2.5 font-mono text-xs leading-relaxed text-slate-100">
-          <code>{code}</code>
-        </pre>
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-y-0 right-0 w-6 bg-gradient-to-l from-[#0b121b] to-transparent"
-        />
-      </div>
-    </div>
-  );
-}
+import {
+  CitationBadgeView,
+  CodeBlockView,
+  InteractiveCheckItem,
+  useTransientCopied,
+} from "./MarkdownCodeBlock";
 
 function SpoilerSpan({ children }: { children: ReactNode }) {
   const [revealed, setRevealed] = useState(false);
@@ -219,7 +158,13 @@ function DateEntitySpan({
   );
 }
 
-type RenderOpts = { isOutgoing: boolean; currentUserName?: string; inQuote?: boolean };
+type RenderOpts = {
+  isOutgoing: boolean;
+  currentUserName?: string;
+  inQuote?: boolean;
+  sources?: AiMessageSourceDTO[];
+  persistSeed?: string;
+};
 
 function renderInlineNodes(
   nodes: MarkdownInlineNode[],
@@ -238,7 +183,7 @@ function renderInlineNodes(
             className={
               opts.inQuote
                 ? "font-mono text-[0.86em] break-words [overflow-wrap:anywhere] text-fg"
-                : "rounded px-1.5 py-0.5 font-mono text-[0.85em] border border-white/[0.08] bg-black/15 text-fg [box-decoration-break:clone]"
+                : "rounded px-1.5 py-px font-mono text-[0.85em] border border-line bg-tint-strong text-fg [box-decoration-break:clone]"
             }
           >
             {node.code}
@@ -292,7 +237,7 @@ function renderInlineNodes(
             className={`break-words underline underline-offset-2 transition-colors ${
               opts.isOutgoing
                 ? "text-sky-100 decoration-sky-200/60 hover:text-white"
-                : "text-sky-300 decoration-sky-400/50 hover:text-sky-200"
+                : "text-accent decoration-accent/50 hover:opacity-85"
             }`}
           >
             {inner}
@@ -303,24 +248,77 @@ function renderInlineNodes(
         const currentFirst = opts.currentUserName?.trim().split(/\s+/)[0]?.toLowerCase();
         const isSelf = Boolean(currentFirst && node.target.toLowerCase() === currentFirst);
         const cls = node.isAi
-          ? "bg-indigo-500/25 text-indigo-200 border border-indigo-400/35"
+          ? "bg-indigo-500/15 text-indigo-700 dark:text-indigo-200 border border-indigo-500/30"
           : node.isAll
-            ? "bg-amber-500/20 text-amber-200 border border-amber-400/30"
+            ? "bg-amber-500/15 text-amber-700 dark:text-amber-200 border border-amber-500/30"
             : isSelf
-              ? "bg-emerald-500/20 text-emerald-200 border border-emerald-400/30"
+              ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-200 border border-emerald-500/30"
               : opts.isOutgoing
                 ? "bg-white/20 text-white"
-                : "bg-sky-500/15 text-sky-300";
+                : "bg-sky-500/15 text-sky-700 dark:text-sky-300";
         return (
           <span key={key} className={`inline-block rounded px-1 py-0.25 font-medium ${cls}`}>
             {node.raw}
           </span>
         );
       }
+      case "citation": {
+        const src = opts.sources?.find((s) => s.index === node.index);
+        if (src && isSafeHttpUrl(src.url)) {
+          return <CitationBadgeView key={key} index={node.index} source={src} />;
+        }
+        return (
+          <span
+            key={key}
+            className="mx-0.5 inline-flex -translate-y-0.5 items-center justify-center rounded-full border border-line-strong bg-tint px-1.5 py-0.25 align-baseline font-mono text-[10px] font-semibold leading-none text-fg-secondary"
+          >
+            {node.index}
+          </span>
+        );
+      }
+      case "math":
+        return (
+          <span
+            key={key}
+            title={node.tex}
+            data-testid="markdown-math-inline"
+            className="mx-0.5 inline-block rounded border border-line bg-tint px-1.5 py-0.25 font-serif text-[0.95em] italic tracking-wide text-fg"
+          >
+            {formatLatexToUnicode(node.tex)}
+          </span>
+        );
       default:
         return null;
     }
   });
+}
+
+const HEADING_CLASSES: Record<1 | 2 | 3 | 4, string> = {
+  1: "mt-2.5 mb-1.5 border-b border-line pb-1 text-[15px] font-bold tracking-tight text-fg",
+  2: "mt-2.5 mb-1 text-[14px] font-semibold tracking-tight text-fg",
+  3: "mt-2 mb-0.5 text-[13px] font-semibold text-fg",
+  4: "mt-1.5 mb-0.5 text-[12px] font-semibold uppercase tracking-wide text-fg-secondary",
+};
+
+const ALIGN_CLASS: Record<"left" | "center" | "right", string> = {
+  left: "text-left",
+  center: "text-center",
+  right: "text-right",
+};
+
+function extractPlainText(nodes: MarkdownInlineNode[]): string {
+  return nodes
+    .map((n) => {
+      if (n.type === "text") return n.text;
+      if (n.type === "code") return n.code;
+      if (n.type === "citation") return `[${n.index}]`;
+      if (n.type === "math") return formatLatexToUnicode(n.tex);
+      if (n.type === "date") return n.label;
+      if (n.type === "mention") return n.raw;
+      if (n.type === "link") return n.label || n.url;
+      return extractPlainText(n.children);
+    })
+    .join("");
 }
 
 function renderBlockNodes(
@@ -332,11 +330,146 @@ function renderBlockNodes(
     const key = `${keyPrefix}-b${idx}`;
     if (block.type === "code_block")
       return <CodeBlockView key={key} language={block.language} code={block.code} />;
+    if (block.type === "math_block")
+      return (
+        <div
+          key={key}
+          title={block.tex}
+          data-testid="markdown-math-block"
+          className="my-2 overflow-x-auto rounded-xl border border-line bg-surface-subtle px-4 py-3 text-center font-serif text-[15px] italic tracking-wide text-fg"
+        >
+          {formatLatexToUnicode(block.tex)}
+        </div>
+      );
+    if (block.type === "heading") {
+      const cls = HEADING_CLASSES[block.level];
+      const headingContent = renderInlineNodes(block.children, opts, key);
+      if (block.level === 1)
+        return (
+          <h2 key={key} className={cls}>
+            {headingContent}
+          </h2>
+        );
+      if (block.level === 2)
+        return (
+          <h3 key={key} className={cls}>
+            {headingContent}
+          </h3>
+        );
+      if (block.level === 3)
+        return (
+          <h4 key={key} className={cls}>
+            {headingContent}
+          </h4>
+        );
+      return (
+        <h5 key={key} className={cls}>
+          {headingContent}
+        </h5>
+      );
+    }
+    if (block.type === "hr") {
+      return <hr key={key} className="my-2 border-0 border-t border-line" />;
+    }
+    if (block.type === "list") {
+      const hasCheckboxes = block.items.some((it) => typeof it.checked === "boolean");
+      const Tag = block.ordered ? "ol" : "ul";
+      return (
+        <Tag
+          key={key}
+          className={`my-1.5 space-y-1 ${hasCheckboxes ? "list-none pl-0.5" : block.ordered ? "list-decimal pl-5" : "list-disc pl-5"}`}
+        >
+          {block.items.map((item, itemIdx) => {
+            const itemKey = `${key}-i${itemIdx}`;
+            if (typeof item.checked === "boolean") {
+              return (
+                <InteractiveCheckItem
+                  key={itemKey}
+                  initialChecked={item.checked}
+                  persistKey={opts.persistSeed ? `${opts.persistSeed}-${itemKey}` : undefined}
+                >
+                  {renderInlineNodes(item.children, opts, itemKey)}
+                </InteractiveCheckItem>
+              );
+            }
+            return (
+              <li
+                key={itemKey}
+                className="break-words [overflow-wrap:anywhere] leading-relaxed marker:text-fg-muted"
+              >
+                {renderInlineNodes(item.children, opts, itemKey)}
+              </li>
+            );
+          })}
+        </Tag>
+      );
+    }
+    if (block.type === "table") {
+      const seenHead = new Map<string, number>();
+      const seenRow = new Map<string, number>();
+      return (
+        <div
+          key={key}
+          data-testid="markdown-table"
+          className="lsm-scroll my-2 max-w-full overflow-x-auto rounded-xl border border-line bg-surface-subtle/70"
+        >
+          <table className="w-full min-w-[280px] border-collapse text-xs">
+            <thead>
+              <tr className="border-b border-line bg-tint">
+                {block.headers.map((headCells, colIdx) => {
+                  const align = block.alignments[colIdx];
+                  const sig = extractPlainText(headCells).slice(0, 20);
+                  const count = (seenHead.get(sig) ?? 0) + 1;
+                  seenHead.set(sig, count);
+                  const hk = `${key}-h-${sig}-${count}`;
+                  return (
+                    <th
+                      key={hk}
+                      className={`px-2.5 py-2 font-semibold text-fg ${align ? ALIGN_CLASS[align] : "text-left"}`}
+                    >
+                      {renderInlineNodes(headCells, opts, hk)}
+                    </th>
+                  );
+                })}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-line">
+              {block.rows.map((row) => {
+                const rowSig = row.map((c) => extractPlainText(c).slice(0, 12)).join("|");
+                const rCount = (seenRow.get(rowSig) ?? 0) + 1;
+                seenRow.set(rowSig, rCount);
+                const rk = `${key}-r-${rowSig}-${rCount}`;
+                const seenCell = new Map<string, number>();
+                return (
+                  <tr key={rk} className="transition-colors hover:bg-tint">
+                    {row.map((cell, colIdx) => {
+                      const align = block.alignments[colIdx];
+                      const cSig = extractPlainText(cell).slice(0, 16);
+                      const cCount = (seenCell.get(cSig) ?? 0) + 1;
+                      seenCell.set(cSig, cCount);
+                      const ck = `${rk}-c-${cSig}-${cCount}`;
+                      return (
+                        <td
+                          key={ck}
+                          className={`px-2.5 py-2 align-top text-fg-secondary break-words [overflow-wrap:anywhere] ${align ? ALIGN_CLASS[align] : "text-left"}`}
+                        >
+                          {renderInlineNodes(cell, opts, ck)}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      );
+    }
     if (block.type === "blockquote") {
       return (
         <blockquote
           key={key}
-          className="my-1.5 space-y-1 rounded-r-lg border-l-2 border-accent/60 bg-black/15 py-1.5 pl-2.5 pr-2.5 text-fg opacity-90"
+          className="my-1.5 space-y-1 rounded-r-lg border-l-2 border-accent/60 bg-tint py-1.5 pl-2.5 pr-2.5 text-fg opacity-95"
         >
           {renderBlockNodes(block.children, { ...opts, inQuote: true }, key)}
         </blockquote>
@@ -359,6 +492,7 @@ function renderBlockNodes(
 export interface MarkdownMessageProps {
   content: string;
   linkPreviews?: LinkPreviewDTO[];
+  sources?: AiMessageSourceDTO[];
   isOutgoing?: boolean;
   currentUserName?: string;
   className?: string;
@@ -367,6 +501,7 @@ export interface MarkdownMessageProps {
 export const MarkdownMessage = memo(function MarkdownMessage({
   content,
   linkPreviews,
+  sources,
   isOutgoing = false,
   currentUserName,
   className = "",
@@ -377,11 +512,20 @@ export const MarkdownMessage = memo(function MarkdownMessage({
     [linkPreviews],
   );
 
+  const persistSeed = useMemo(() => {
+    let h = 2166136261;
+    for (let i = 0; i < Math.min(content.length, 256); i += 1) {
+      h ^= content.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return `${(h >>> 0).toString(36)}-${content.length}`;
+  }, [content]);
+
   return (
     <div className={`min-w-0 max-w-full space-y-1.5 ${className}`}>
       {blocks.length > 0 ? (
         <div className="min-w-0 max-w-full space-y-1">
-          {renderBlockNodes(blocks, { isOutgoing, currentUserName }, "md")}
+          {renderBlockNodes(blocks, { isOutgoing, currentUserName, sources, persistSeed }, "md")}
         </div>
       ) : content ? (
         <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] leading-relaxed">

@@ -2,55 +2,34 @@ import {
   AlertTriangle,
   AudioLines,
   Check,
+  ChevronDown,
   Loader2,
   Mic,
   MicOff,
   Sparkles,
   Upload,
-  Volume2,
 } from "lucide-react";
 import { type ChangeEvent, memo, useRef, useState } from "react";
 import {
-  AUDIO_VOLUME_DEFAULT_PERCENT,
-  AUDIO_VOLUME_MAX_PERCENT,
-  AUDIO_VOLUME_MIN_PERCENT,
   type BackgroundEffectConfig,
-  clampAudioVolumePercent,
   DEFAULT_NOISE_SUPPRESSION,
   getVirtualBackgroundsByPack,
   isMemeVirtualBackground,
   type NoiseSuppressionConfig,
   type NoiseSuppressionMode,
-  type PreJoinMediaConfig,
-  pickBrowserAudioOutput,
-  playSpeakerTestTone,
   readImageFileAsDataUrl,
   useAudioLevel,
   VIRTUAL_BACKGROUND_PACK_META,
   type VirtualBackgroundPack,
 } from "../../lib/mediaStudio";
-import {
-  clampScreenAudioVolumePercent,
-  SCREEN_AUDIO_VOLUME_DEFAULT_PERCENT,
-  SCREEN_AUDIO_VOLUME_MAX_PERCENT,
-  SCREEN_AUDIO_VOLUME_MIN_PERCENT,
-} from "../../lib/participantAudioVolume";
-import { Select, VolumeSlider } from "./Primitives";
 
-const METER_BAND_SLOTS = [
-  "band-0",
-  "band-1",
-  "band-2",
-  "band-3",
-  "band-4",
-  "band-5",
-  "band-6",
-  "band-7",
-  "band-8",
-  "band-9",
-  "band-10",
-  "band-11",
-] as const;
+export {
+  OutgoingMicVolumeSlider,
+  OutgoingScreenVolumeSlider,
+  SpeakerOutputControl,
+} from "./AudioDeviceControls";
+
+const METER_SEGMENTS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] as const;
 
 export const MicLevelMeter = memo(function MicLevelMeter({
   track,
@@ -66,39 +45,47 @@ export const MicLevelMeter = memo(function MicLevelMeter({
   compact?: boolean;
 }) {
   const audioLevel = useAudioLevel(track, enabled);
+  const normLevel = enabled && !permissionError ? Math.min(1, audioLevel.level * 1.45) : 0;
+  const activeCount = Math.round(normLevel * METER_SEGMENTS.length);
+  const hasSignal = enabled && !permissionError && activeCount > 0;
   return (
     <div
       data-testid={testId}
-      className={`flex items-center justify-between gap-3 rounded-xl border border-line bg-canvas/75 ${compact ? "px-3 py-2" : "px-4 py-3"}`}
+      className={`flex items-center gap-3 rounded-xl border border-line bg-canvas/75 ${compact ? "px-3 py-2" : "px-3.5 py-2.5"}`}
     >
-      <div className="flex items-center gap-2 min-w-0">
+      <div className="flex items-center gap-2 shrink-0">
         {enabled && !permissionError ? (
           <Mic
-            className={`h-4 w-4 shrink-0 ${audioLevel.isSpeaking ? "text-emerald-400" : "text-fg-muted"}`}
+            className={`h-3.5 w-3.5 shrink-0 ${hasSignal ? "text-emerald-400" : "text-fg-muted"}`}
           />
         ) : (
-          <MicOff className="h-4 w-4 shrink-0 text-fg-muted" />
+          <MicOff className="h-3.5 w-3.5 shrink-0 text-fg-muted" />
         )}
         <span
-          className={`text-xs truncate ${permissionError ? "text-amber-300" : enabled ? "text-fg-secondary" : "text-fg-muted"}`}
+          className={`text-xs whitespace-nowrap ${permissionError ? "text-amber-300" : enabled ? "text-fg-secondary" : "text-fg-muted"}`}
         >
-          {permissionError ?? (enabled ? "Говорите — уровень отслеживается" : "Микрофон выключен")}
+          {permissionError ?? (enabled ? "Уровень сигнала" : "Микрофон выключен")}
         </span>
       </div>
-      <div className="flex items-end gap-1 h-5 shrink-0" aria-hidden="true">
-        {METER_BAND_SLOTS.map((slotKey, i) => {
-          const val = audioLevel.bars[i] ?? 0;
-          const pct = Math.max(14, Math.min(100, Math.round(val * 100)));
-          const active = enabled && !permissionError && val > 0.08;
+      <div className="flex flex-1 items-center gap-1 h-1.5 min-w-0" aria-hidden="true">
+        {METER_SEGMENTS.map((idx) => {
+          const lit = idx < activeCount;
+          const isClip = idx >= 10;
           return (
             <span
-              key={slotKey}
-              style={{ height: `${active ? pct : 14}%` }}
-              className={`w-1.5 rounded-full transition-all duration-75 ${active ? (val > 0.65 ? "bg-amber-400" : "bg-emerald-400") : "bg-surface-elevated"}`}
+              key={idx}
+              className={`h-full flex-1 rounded-full ${lit ? (isClip ? "bg-amber-400" : "bg-emerald-400") : "bg-fg-dim/25"}`}
             />
           );
         })}
       </div>
+      {enabled && !permissionError && (
+        <span
+          className={`shrink-0 text-[11px] ${hasSignal ? "font-medium text-emerald-400" : "text-fg-muted"}`}
+        >
+          {hasSignal ? "Активен" : "Тишина"}
+        </span>
+      )}
     </div>
   );
 });
@@ -111,6 +98,9 @@ export function BackgroundEffectPicker({
   effectWarning = null,
   testIdPrefix = "bg",
   showPresets = true,
+  compactRows = false,
+  compactLimit = 3,
+  collapsibleGallery = false,
 }: {
   effect: BackgroundEffectConfig;
   onChange: (next: BackgroundEffectConfig) => void;
@@ -119,8 +109,15 @@ export function BackgroundEffectPicker({
   effectWarning?: string | null;
   testIdPrefix?: string;
   showPresets?: boolean;
+  compactRows?: boolean;
+  compactLimit?: number;
+  collapsibleGallery?: boolean;
 }) {
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [expandedAll, setExpandedAll] = useState(false);
+  const [galleryOpen, setGalleryOpen] = useState(
+    () => !collapsibleGallery || effect.mode === "image",
+  );
   const [bgPack, setBgPack] = useState<VirtualBackgroundPack>(() =>
     allowMemeBackgrounds && isMemeVirtualBackground(effect.presetId ?? effect.imageUrl)
       ? "meme"
@@ -167,7 +164,7 @@ export function BackgroundEffectPicker({
         setUploadError(null);
         onChange(next);
       }}
-      className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition ${active ? "border-accent bg-accent text-white" : "border-line bg-surface-elevated text-fg-secondary hover:bg-surface-hover"}`}
+      className={`flex-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition ${active ? "border-accent/55 bg-accent-soft text-accent font-semibold" : "border-line bg-surface-elevated text-fg-secondary hover:bg-surface-hover hover:text-fg"}`}
     >
       {label}
     </button>
@@ -181,20 +178,56 @@ export function BackgroundEffectPicker({
     presetId: null,
   });
   return (
-    <div className="space-y-3">
+    <div className="space-y-2.5">
       <div className="flex items-center justify-between gap-2">
         <span className="flex items-center gap-1.5 text-xs font-medium text-fg-secondary">
           <Sparkles className="h-3.5 w-3.5 text-sky-400" />
           Фон и размытие
         </span>
-        {effectBusy && (
-          <span className="inline-flex items-center gap-1.5 text-xs text-sky-300">
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            Применяется...
-          </span>
-        )}
+        <div className="flex items-center gap-2">
+          {effectBusy && (
+            <span className="inline-flex items-center gap-1.5 text-xs text-sky-300">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              Применяется...
+            </span>
+          )}
+          {showPresets && (
+            <>
+              {collapsibleGallery && (
+                <button
+                  type="button"
+                  data-testid={`${testIdPrefix}-gallery-toggle`}
+                  aria-expanded={galleryOpen}
+                  onClick={() => setGalleryOpen((v) => !v)}
+                  className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium whitespace-nowrap transition ${galleryOpen || effect.mode === "image" ? "border-accent/55 bg-accent-soft text-accent font-semibold" : "border-line bg-surface-elevated text-fg-secondary hover:bg-surface-hover hover:text-fg"}`}
+                >
+                  <span>Фоны ({getVirtualBackgroundsByPack(activePack).length})</span>
+                  <ChevronDown
+                    className={`h-3 w-3 transition-transform ${galleryOpen ? "rotate-180" : ""}`}
+                  />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => fileRef.current?.click()}
+                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium whitespace-nowrap transition ${effect.mode === "image" && effect.presetId === "custom" ? "border-accent/55 bg-accent-soft text-accent font-semibold" : "border-line bg-surface-elevated text-fg-secondary hover:bg-surface-hover hover:text-fg"}`}
+              >
+                <Upload className="h-3 w-3" />
+                Своё фото
+              </button>
+              <input
+                ref={fileRef}
+                type="file"
+                accept="image/*"
+                data-testid={`${testIdPrefix}-upload-input`}
+                onChange={handleUpload}
+                className="hidden"
+              />
+            </>
+          )}
+        </div>
       </div>
-      <div className="flex flex-wrap items-center gap-1.5">
+      <div className="grid grid-cols-3 gap-1.5">
         {modeBtn("none", "Без эффекта", effect.mode === "none", {
           mode: "none",
           blurRadius: effect.blurRadius,
@@ -213,29 +246,9 @@ export function BackgroundEffectPicker({
           effect.mode === "blur" && effect.blurRadius > 14,
           setBlur(20),
         )}
-        {showPresets && (
-          <>
-            <button
-              type="button"
-              onClick={() => fileRef.current?.click()}
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${effect.mode === "image" && effect.presetId === "custom" ? "border-accent bg-accent text-white" : "border-line bg-surface-elevated text-fg-secondary hover:bg-surface-hover"}`}
-            >
-              <Upload className="h-3.5 w-3.5" />
-              Своё фото
-            </button>
-            <input
-              ref={fileRef}
-              type="file"
-              accept="image/*"
-              data-testid={`${testIdPrefix}-upload-input`}
-              onChange={handleUpload}
-              className="hidden"
-            />
-          </>
-        )}
       </div>
 
-      {showPresets && (
+      {showPresets && galleryOpen && (
         <>
           <div className="flex items-center justify-between gap-2 pt-0.5">
             {allowMemeBackgrounds ? (
@@ -254,7 +267,7 @@ export function BackgroundEffectPicker({
                       aria-selected={active}
                       data-testid={`${testIdPrefix}-pack-${packId}`}
                       onClick={() => setBgPack(packId)}
-                      className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition ${active ? "bg-accent text-white shadow-sm" : "text-fg-secondary hover:text-fg"}`}
+                      className={`rounded-md px-2.5 py-1 text-[11px] font-medium transition ${active ? "bg-surface-elevated text-fg font-semibold shadow-xs ring-1 ring-line-strong" : "text-fg-muted hover:text-fg"}`}
                     >
                       {VIRTUAL_BACKGROUND_PACK_META[packId].label} (
                       {getVirtualBackgroundsByPack(packId).length})
@@ -276,48 +289,73 @@ export function BackgroundEffectPicker({
             </span>
           </div>
 
-          <div className="lsm-scroll grid max-h-[250px] grid-cols-2 gap-2.5 overflow-y-auto pr-1 sm:grid-cols-3">
-            {getVirtualBackgroundsByPack(activePack).map((bg) => {
-              const selected =
-                effect.mode === "image" &&
-                (effect.presetId === bg.id || effect.imageUrl === bg.url);
-              return (
-                <button
-                  key={bg.id}
-                  type="button"
-                  data-testid={`${testIdPrefix}-preset-${bg.id}`}
-                  onClick={() => {
-                    setUploadError(null);
-                    onChange({
-                      mode: "image",
-                      blurRadius: effect.blurRadius,
-                      imageUrl: bg.url,
-                      presetId: bg.id,
-                    });
-                  }}
-                  className={`group relative overflow-hidden rounded-lg border text-left transition ${selected ? "border-accent ring-2 ring-sky-500/40" : "border-line hover:border-line-strong"}`}
-                >
-                  <img
-                    src={bg.thumbUrl}
-                    alt={bg.label}
-                    loading="lazy"
-                    decoding="async"
-                    className="aspect-video w-full object-cover"
-                  />
-                  <div className="lsm-cinema-dark absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/75 to-transparent px-2 pb-1.5 pt-6">
-                    <span className="block truncate text-[11px] font-medium text-white [text-shadow:0_1px_2px_rgba(0,0,0,0.85)]">
-                      {bg.label}
-                    </span>
-                  </div>
-                  {selected && (
-                    <span className="absolute right-1.5 top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-accent text-white shadow">
-                      <Check className="h-3 w-3" />
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
+          {(() => {
+            const packItems = getVirtualBackgroundsByPack(activePack);
+            const visibleItems =
+              compactRows && !expandedAll ? packItems.slice(0, compactLimit) : packItems;
+            return (
+              <>
+                <div className="lsm-scroll grid max-h-[240px] grid-cols-2 gap-2 overflow-y-auto pr-0.5 sm:grid-cols-3">
+                  {visibleItems.map((bg) => {
+                    const selected =
+                      effect.mode === "image" &&
+                      (effect.presetId === bg.id || effect.imageUrl === bg.url);
+                    return (
+                      <button
+                        key={bg.id}
+                        type="button"
+                        data-testid={`${testIdPrefix}-preset-${bg.id}`}
+                        onClick={() => {
+                          setUploadError(null);
+                          onChange({
+                            mode: "image",
+                            blurRadius: effect.blurRadius,
+                            imageUrl: bg.url,
+                            presetId: bg.id,
+                          });
+                        }}
+                        className={`group relative overflow-hidden rounded-lg border text-left transition ${selected ? "border-accent ring-2 ring-sky-500/40" : "border-line hover:border-line-strong"}`}
+                      >
+                        <img
+                          src={bg.thumbUrl}
+                          alt={bg.label}
+                          loading="lazy"
+                          decoding="async"
+                          className={
+                            compactRows
+                              ? "h-[66px] w-full object-cover"
+                              : "aspect-video w-full object-cover"
+                          }
+                        />
+                        <div className="lsm-cinema-dark absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/88 to-black/15 px-2 pb-1.5 pt-7">
+                          <span
+                            title={bg.label}
+                            className={`block truncate font-medium tracking-tight leading-tight text-white [text-shadow:0_1px_2px_rgba(0,0,0,0.95)] ${compactRows ? "text-[9px]" : "text-[10px]"}`}
+                          >
+                            {bg.label}
+                          </span>
+                        </div>
+                        {selected && (
+                          <span className="absolute right-1.5 top-1.5 flex h-5 w-5 items-center justify-center rounded-full bg-accent text-white shadow">
+                            <Check className="h-3 w-3" />
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+                {compactRows && packItems.length > compactLimit && (
+                  <button
+                    type="button"
+                    onClick={() => setExpandedAll((v) => !v)}
+                    className="w-full rounded-lg border border-line bg-surface px-2.5 py-1.5 text-[11px] font-medium text-fg-secondary hover:bg-surface-hover hover:text-fg transition"
+                  >
+                    {expandedAll ? "Свернуть галерею" : `Показать все фоны (${packItems.length})`}
+                  </button>
+                )}
+              </>
+            );
+          })()}
 
           {customPreview && (
             <div className="flex items-center gap-2.5 pt-1">
@@ -383,15 +421,11 @@ export function NoiseSuppressionControl({
         </span>
         {busy ? (
           <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-400" />
-        ) : (
-          <span className="text-[11px] text-fg-muted">
-            {active.mode === "off"
-              ? "Выкл"
-              : active.mode === "standard"
-                ? "Стандарт"
-                : `RNNoise (${active.strength}%)`}
+        ) : active.mode === "enhanced" ? (
+          <span className="text-[11px] font-mono text-emerald-300">
+            RNNoise ({active.strength}%)
           </span>
-        )}
+        ) : null}
       </div>
       <div className="grid grid-cols-3 gap-1.5">
         {NS_MODES.map((m) => (
@@ -400,7 +434,7 @@ export function NoiseSuppressionControl({
             type="button"
             data-testid={`${testIdPrefix}-${m.id}`}
             onClick={() => onChange({ ...active, mode: m.id })}
-            className={`rounded-lg border px-2 py-1.5 text-xs font-medium transition ${active.mode === m.id ? "border-line-strong bg-tint-strong text-fg" : "border-line bg-surface-elevated text-fg-secondary hover:bg-surface-hover"}`}
+            className={`rounded-lg border px-2 py-1.5 text-xs font-medium transition ${active.mode === m.id ? "border-accent/60 bg-accent-soft text-fg font-semibold" : "border-line bg-surface-elevated text-fg-secondary hover:bg-surface-hover"}`}
           >
             {m.label}
           </button>
@@ -427,163 +461,5 @@ export function NoiseSuppressionControl({
       )}
       {warning && <p className="text-[11px] text-amber-300">{warning}</p>}
     </div>
-  );
-}
-
-export function SpeakerOutputControl({
-  audioOutputDeviceId,
-  audioOutputs,
-  supportsSelectAudioOutput,
-  onChangeDevice,
-  onRefreshDevices,
-  selectId = "speaker-select",
-  selectTestId = "speaker-select",
-  testButtonTestId = "test-speaker-btn",
-}: {
-  audioOutputDeviceId: string;
-  audioOutputs: MediaDeviceInfo[];
-  supportsSelectAudioOutput: boolean;
-  onChangeDevice: (deviceId: string) => void;
-  onRefreshDevices?: () => Promise<void> | void;
-  selectId?: string;
-  selectTestId?: string;
-  testButtonTestId?: string;
-}) {
-  const [testing, setTesting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [customLabel, setCustomLabel] = useState<string | null>(null);
-  const handleTest = async () => {
-    if (testing) return;
-    setTesting(true);
-    setError(null);
-    try {
-      await playSpeakerTestTone(audioOutputDeviceId || undefined);
-    } catch {
-      setError("Не удалось воспроизвести тестовый звук.");
-    } finally {
-      setTesting(false);
-    }
-  };
-  const handlePick = async () => {
-    const picked = await pickBrowserAudioOutput();
-    if (!picked) return;
-    setCustomLabel(picked.label);
-    onChangeDevice(picked.deviceId);
-    await onRefreshDevices?.();
-  };
-  return (
-    <div className="space-y-1.5">
-      <label
-        htmlFor={selectId}
-        className="flex items-center gap-1.5 text-xs font-medium text-fg-muted"
-      >
-        <Volume2 className="h-3.5 w-3.5" />
-        Динамики
-      </label>
-      {audioOutputs.length > 0 ? (
-        <Select
-          id={selectId}
-          data-testid={selectTestId}
-          value={audioOutputDeviceId}
-          onChange={(e) => onChangeDevice(e.target.value)}
-        >
-          <option value="">Системный выход по умолчанию</option>
-          {audioOutputs.map((dev, i) => (
-            <option key={dev.deviceId || `spk-${i}`} value={dev.deviceId}>
-              {dev.label || `Динамики ${i + 1}`}
-            </option>
-          ))}
-        </Select>
-      ) : !supportsSelectAudioOutput ? (
-        <p className="rounded-lg border border-line bg-surface/80 px-3 py-2 text-xs text-fg-muted">
-          Динамики: системный выход по умолчанию
-        </p>
-      ) : null}
-      {supportsSelectAudioOutput && (
-        <button
-          type="button"
-          onClick={() => void handlePick()}
-          className="w-full rounded-lg border border-line bg-surface-elevated px-3 py-2 text-left text-xs text-fg-secondary hover:bg-surface-hover transition"
-        >
-          {customLabel ? `Выход (браузер): ${customLabel}` : "Выбрать устройство вывода..."}
-        </button>
-      )}
-      <button
-        type="button"
-        data-testid={testButtonTestId}
-        onClick={() => void handleTest()}
-        disabled={testing}
-        className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface-elevated px-3 py-1.5 text-xs font-medium text-fg-secondary hover:bg-surface-hover disabled:opacity-60 transition"
-      >
-        <Volume2 className="h-3.5 w-3.5 text-fg-muted" />
-        {testing ? "Воспроизведение..." : "Проверить звук"}
-      </button>
-      {error && <p className="text-[11px] text-amber-300">{error}</p>}
-    </div>
-  );
-}
-
-export function OutgoingMicVolumeSlider({
-  config,
-  onChange,
-  testIdPrefix = "mic-self-volume",
-}: {
-  config: PreJoinMediaConfig;
-  onChange: (next: PreJoinMediaConfig) => void;
-  testIdPrefix?: string;
-}) {
-  return (
-    <VolumeSlider
-      value={clampAudioVolumePercent(config.micVolumePercent, AUDIO_VOLUME_DEFAULT_PERCENT)}
-      min={AUDIO_VOLUME_MIN_PERCENT}
-      max={AUDIO_VOLUME_MAX_PERCENT}
-      defaultValue={AUDIO_VOLUME_DEFAULT_PERCENT}
-      label="Громкость микрофона (для всех)"
-      icon={<Volume2 className="h-3.5 w-3.5 text-sky-400" />}
-      ariaLabel="Громкость микрофона для всех"
-      sliderTestId={`${testIdPrefix}-slider`}
-      valueTestId={`${testIdPrefix}-value`}
-      onChange={(next) =>
-        onChange({
-          ...config,
-          micVolumePercent: clampAudioVolumePercent(next, AUDIO_VOLUME_DEFAULT_PERCENT),
-        })
-      }
-    />
-  );
-}
-
-export function OutgoingScreenVolumeSlider({
-  config,
-  onChange,
-}: {
-  config: PreJoinMediaConfig;
-  onChange: (next: PreJoinMediaConfig) => void;
-}) {
-  return (
-    <VolumeSlider
-      value={clampScreenAudioVolumePercent(
-        config.screenShareAudioVolumePercent,
-        SCREEN_AUDIO_VOLUME_DEFAULT_PERCENT,
-      )}
-      min={SCREEN_AUDIO_VOLUME_MIN_PERCENT}
-      max={SCREEN_AUDIO_VOLUME_MAX_PERCENT}
-      defaultValue={SCREEN_AUDIO_VOLUME_DEFAULT_PERCENT}
-      label="Громкость звука стрима"
-      icon={<Volume2 className="h-3.5 w-3.5 text-sky-400" />}
-      ariaLabel="Громкость звука моего стрима для всех"
-      hint="Отдельно от микрофона (для всех)"
-      sliderTestId="screen-audio-self-volume-slider"
-      valueTestId="screen-audio-self-volume-value"
-      onChange={(next) =>
-        onChange({
-          ...config,
-          screenShareAudioVolumePercent: clampScreenAudioVolumePercent(
-            next,
-            SCREEN_AUDIO_VOLUME_DEFAULT_PERCENT,
-          ),
-        })
-      }
-    />
   );
 }

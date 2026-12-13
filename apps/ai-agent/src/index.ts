@@ -9,6 +9,8 @@ import {
 } from "@lsm/shared/agent";
 import { LSM_SIGNATURE_HEADER, verifyWebhookSignature } from "@lsm/shared/crypto";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
+import { abortPlushkinChatRequest } from "./chat-assistant.js";
+import { handlePrivateMeetingAsk } from "./chat-private.js";
 import {
   getAgentSecret,
   getPlushkinConfig,
@@ -418,6 +420,20 @@ async function main() {
     supervisor.dispatchEvent(p);
     if (p.event === "agent.mode.changed" && p.mode === "active_voice") warmupVoice();
     return { ok: true };
+  });
+
+  app.post("/v1/lsm-hook/chat/stop", async (req, reply) => {
+    const p = parseSignedWebhook<{ requestId?: string }>(req, reply);
+    if (!p) return;
+    const stopped = typeof p.requestId === "string" ? abortPlushkinChatRequest(p.requestId) : false;
+    return { ok: true, stopped };
+  });
+
+  app.post("/v1/lsm-hook/chat/private-ask", async (req, reply) => {
+    const p = parseSignedWebhook<Parameters<typeof handlePrivateMeetingAsk>[0]>(req, reply);
+    if (!p) return;
+    const res = await handlePrivateMeetingAsk(p);
+    return { ok: true, ...res };
   });
 
   await supervisor.start();

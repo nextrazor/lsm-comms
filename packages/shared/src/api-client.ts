@@ -1,3 +1,5 @@
+import type { PlushkinResponseMode } from "./plushkin.js";
+import { createPlushkinApiMethods } from "./plushkin-api.js";
 import type * as T from "./types.js";
 
 export class ApiError extends Error {
@@ -748,8 +750,19 @@ export function createLsmApi(getBaseUrl: () => string) {
       conversationId: string,
       contentOrBody:
         | string
-        | { content: string; type?: T.MessageType; replyToId?: string; threadRootId?: string },
-      options?: { type?: T.MessageType; replyToId?: string; threadRootId?: string },
+        | {
+            content: string;
+            type?: T.MessageType;
+            replyToId?: string;
+            threadRootId?: string;
+            aiMode?: PlushkinResponseMode;
+          },
+      options?: {
+        type?: T.MessageType;
+        replyToId?: string;
+        threadRootId?: string;
+        aiMode?: PlushkinResponseMode;
+      },
     ) => {
       const payload =
         typeof contentOrBody === "string"
@@ -758,6 +771,7 @@ export function createLsmApi(getBaseUrl: () => string) {
               ...(options?.type ? { type: options.type } : {}),
               ...(options?.replyToId ? { replyToId: options.replyToId } : {}),
               ...(options?.threadRootId ? { threadRootId: options.threadRootId } : {}),
+              ...(options?.aiMode ? { aiMode: options.aiMode } : {}),
             }
           : { type: "text" as const, ...contentOrBody };
       return t.post<{ message: T.ChatMessageDTO }>(
@@ -1644,23 +1658,7 @@ export function createLsmApi(getBaseUrl: () => string) {
         undefined,
         token,
       ),
-    getAdminAiToolLogs: (token: string) =>
-      t.get<{ logs: T.AgentToolExecutionDTO[] }>("/api/v1/admin/ai-config/tool-logs", token),
-    getAdminAiUsageStats: (token: string, range: T.AiUsageRange = "7d") =>
-      t.get<{ stats: T.AiAgentUsageStatsDTO }>(
-        `/api/v1/admin/ai-config/usage-stats${qs({ range })}`,
-        token,
-      ),
-    clearAdminAiUsageStats: (token: string) =>
-      t.del<{ ok: boolean; deletedCount: number }>("/api/v1/admin/ai-config/usage-stats", token),
-    getAdminAiPool: (token: string) =>
-      t.get<{ pool: T.AgentPoolStatusDTO }>("/api/v1/admin/ai-config/pool", token),
-    scaleAdminAiPool: (token: string, body: T.ScaleAgentPoolInput | "scale_up" | "scale_down") =>
-      t.post<{ ok: boolean; pool: T.AgentPoolStatusDTO }>(
-        "/api/v1/admin/ai-config/pool/scale",
-        typeof body === "string" ? { action: body } : body,
-        token,
-      ),
+    ...createPlushkinApiMethods(t),
   };
 }
 

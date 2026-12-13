@@ -705,7 +705,7 @@ async function runScheduling(shared) {
       );
       await report.screenshot(page, "03-scheduling-assistant-free-slot-picked.png");
 
-      await page.getByTestId("meeting-modal-back-to-details-btn").click();
+      await page.getByTestId("meeting-modal-tab-details").click();
       await page.getByTestId("meeting-modal-sync-exchange").check();
       await page.getByTestId("meeting-modal-submit").click();
       await page.getByTestId("meeting-modal").waitFor({ state: "detached", timeout: 10000 });

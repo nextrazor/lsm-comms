@@ -66,7 +66,7 @@ const TONE_META: Record<
 };
 const POSITION_CLASSES: Record<NonNullable<WorkspaceToastStackProps["position"]>, string> = {
   "bottom-right": "bottom-[5.25rem] right-4",
-  "top-right": "top-4 right-4",
+  "top-right": "top-[64px] right-4",
   "bottom-left": "bottom-4 left-4",
 };
 
@@ -278,10 +278,20 @@ export function useWorkspaceToasts(maxToasts = 4) {
   const pushToast = useCallback(
     (toast: Omit<WorkspaceToastItem, "id"> & { id?: string }) => {
       const id = toast.id ?? `ws-toast-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-      setToasts((p) => [
-        ...p.filter((item) => item.id !== id).slice(-(Math.max(1, maxToasts) - 1)),
-        { ...toast, id },
-      ]);
+      const tone = toast.tone ?? "info";
+      const title = toast.title ?? "";
+      setToasts((p) => {
+        const filtered = p.filter(
+          (item) =>
+            item.id !== id &&
+            !(
+              (item.tone ?? "info") === tone &&
+              (item.title ?? "") === title &&
+              item.message === toast.message
+            ),
+        );
+        return [...filtered.slice(-(Math.max(1, maxToasts) - 1)), { ...toast, id }];
+      });
       return id;
     },
     [maxToasts],

@@ -91,6 +91,7 @@ async function runVerify() {
     await sleep(300);
     await pageHost.getByTestId("bg-mode-blur").click();
     await sleep(1500);
+    await pageHost.getByTestId("bg-gallery-toggle").click();
     await pageHost.getByTestId("bg-preset-serious-modern-office").click();
     await sleep(1500);
     const preDims = await pageHost.evaluate(() => {
@@ -200,7 +201,9 @@ async function runVerify() {
 
     await pageHost.getByTestId("open-media-settings").click();
     await pageHost.waitForSelector('[data-testid="media-effects-modal"]', { timeout: 5_000 });
+    await pageHost.getByTestId("media-modal-tab-meeting").click();
     await pageHost.waitForSelector('[data-testid="toggle-lobby-btn"]', { timeout: 5_000 });
+    await pageHost.getByTestId("media-modal-tab-devices").click();
     await pageHost.getByTestId("modal-bg-mode-blur").click();
     await sleep(800);
     await pageHost.keyboard.press("Escape");

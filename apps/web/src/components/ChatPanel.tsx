@@ -1,30 +1,30 @@
-import type {
-  AttachmentDTO,
-  ChatMessageDTO,
-  CleanMessagesInput,
-  ConversationMemberDTO,
-  ConversationSummaryDTO,
-  MediaLibraryItemDTO,
-  PinScope,
-  PublicUser,
-  ReplyPreviewDTO,
-  ScheduledMessageDTO,
-  ServerToClientEvents,
-  UserPresenceDTO,
+import {
+  type AiMessageFeedback,
+  type AttachmentDTO,
+  type ChatMessageDTO,
+  type CleanMessagesInput,
+  type ConversationMemberDTO,
+  type ConversationSummaryDTO,
+  isPlushkinBotConversation,
+  type MediaLibraryItemDTO,
+  type PinScope,
+  type PlushkinRefinementKind,
+  type PlushkinResponseMode,
+  type PublicUser,
+  type ReplyPreviewDTO,
+  type ScheduledMessageDTO,
+  type ServerToClientEvents,
+  type UserPresenceDTO,
 } from "@lsm/shared/client";
 import {
-  ArrowLeft,
   CalendarClock,
   ChevronDown,
   Clock,
   Download,
   Eraser,
-  Hash,
   List,
   Loader2,
-  Megaphone,
   MessageCircle,
-  PanelRight,
   Pin,
   PinOff,
   Search,
@@ -49,10 +49,11 @@ import {
 import { api } from "../api";
 import { loadChatDraft } from "../lib/chatDrafts";
 import type { PhotoUploadQuality } from "../lib/imageUpload";
-import { addBoundedSetEntry, getAvatarGradient, getInitials } from "../lib/uiHelpers";
+import { addBoundedSetEntry } from "../lib/uiHelpers";
 import { toTombstoneMessage, useConversationMessages } from "../lib/useConversationMessages";
 import { getOpenModalCount } from "../lib/useModalA11y";
-import { useUserPresence } from "../lib/workspaceLiveStore";
+import { useConversationAiProgress, useUserPresence } from "../lib/workspaceLiveStore";
+import { ChatHeaderBar } from "./chat/ChatHeaderBar";
 import {
   formatMessagePreview,
   formatScheduledDateTime,
@@ -62,10 +63,10 @@ import {
 } from "./chat/chatUtils";
 import { MessageComposer, type MessageComposerHandle } from "./chat/MessageComposer";
 import { MessageFeedList } from "./chat/MessageFeedList";
+import { PlushkinWelcomeHero } from "./chat/PlushkinAiBlocks";
 import { ConversationUploadQueueBar, useHasConversationUploads } from "./chat/UploadingMessageRow";
 import { EmptyState } from "./EmptyState";
 import { ChatMessagesSkeleton } from "./Skeletons";
-import { StatusEmojiBadge, UserAvatar } from "./UserAvatar";
 import { Button, Modal } from "./ui/Primitives";
 
 const AttachmentComposerModal = lazy(() =>
@@ -98,6 +99,8 @@ interface ChatPanelProps {
   isBroadcast?: boolean;
   commentsEnabled?: boolean;
   hideHeader?: boolean;
+  inCall?: boolean;
+  onClosePanel?: () => void;
   isEmployee?: boolean;
   currentUserId?: string;
   currentUserName?: string;
@@ -119,6 +122,8 @@ interface ChatPanelProps {
   initialJumpMessageId?: string | null;
   onJumpHandled?: () => void;
   headerActions?: ReactNode;
+  headerEndActions?: ReactNode;
+  externalPanelCommand?: { kind: "media" | "clean"; seq: number } | null;
   onMobileBack?: () => void;
   onRecordingEvent?: (payload: {
     meetingId: string;
@@ -174,11 +179,13 @@ export function ChatPanel({
   conversationId,
   token,
   title = "Чат встречи",
-  subtitle = "История сохраняется после завершения звонка",
+  subtitle = "Сообщения и файлы участников",
   conversationType,
   isBroadcast = false,
   commentsEnabled = false,
   hideHeader = false,
+  inCall = false,
+  onClosePanel,
   isEmployee = true,
   currentUserId,
   currentUserName,
@@ -200,6 +207,8 @@ export function ChatPanel({
   initialJumpMessageId,
   onJumpHandled,
   headerActions,
+  headerEndActions,
+  externalPanelCommand,
   onMobileBack,
   onRecordingEvent,
   onAgentStatusEvent,
@@ -239,6 +248,14 @@ export function ChatPanel({
   const [mediaDrawerOpen, setMediaDrawerOpen] = useState(false);
   const [discussionPost, setDiscussionPost] = useState<ChatMessageDTO | null>(null);
   const [cleanOpen, setCleanOpen] = useState(false);
+  useEffect(() => {
+    if (!externalPanelCommand) return;
+    if (externalPanelCommand.kind === "media") setMediaDrawerOpen((v) => !v);
+    else {
+      setCleanAllConfirm(false);
+      setCleanOpen(true);
+    }
+  }, [externalPanelCommand]);
   const [cleanCountInput, setCleanCountInput] = useState("25");
   const [cleanUserId, setCleanUserId] = useState("");
   const [cleanAllConfirm, setCleanAllConfirm] = useState(false);
@@ -252,6 +269,10 @@ export function ChatPanel({
   const hasConversationUploads = useHasConversationUploads(conversationId);
   const livePeerPresence = useUserPresence(peerUser?.id);
   const effectivePeerPresence = livePeerPresence ?? peerPresence;
+  const isPlushkinBotChat = isPlushkinBotConversation({ type: conversationType, peerUser });
+  const [aiMode, setAiMode] = useState<PlushkinResponseMode>("fast");
+  const [resettingContext, setResettingContext] = useState(false);
+  const aiProgress = useConversationAiProgress(conversationId);
 
   const listRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<MessageComposerHandle>(null);
@@ -868,27 +889,100 @@ export function ChatPanel({
   );
 
   const handleSendMessage = useCallback(
-    (text: string) =>
+    (text: string, modeOverride?: PlushkinResponseMode) =>
       runSendAction(async () => {
+        const useAiMode = modeOverride ?? aiMode;
+        const shouldAttachMode =
+          isPlushkinBotChat ||
+          /(^|[^\p{L}\p{N}_])@(плюшкин|plushkin)(?=$|[^\p{L}\p{N}_])/iu.test(text);
         await appendOwnMessage(
           (
             await api.sendMessage(token, conversationId, text, {
               replyToId: replyToRef.current?.id,
+              ...(shouldAttachMode ? { aiMode: useAiMode } : {}),
             })
           ).message,
         );
         setReplyTo(null);
       }, "Не удалось отправить сообщение"),
-    [runSendAction, token, conversationId, appendOwnMessage],
+    [runSendAction, token, conversationId, appendOwnMessage, aiMode, isPlushkinBotChat],
+  );
+  const handleSendAiFollowUp = useCallback(
+    (prompt: string) => {
+      const text = isPlushkinBotChat ? prompt : `@Плюшкин ${prompt}`;
+      void handleSendMessage(text);
+    },
+    [handleSendMessage, isPlushkinBotChat],
+  );
+  const handleRegenerateAi = useCallback(
+    async (
+      msg: ChatMessageDTO,
+      opts?: { mode?: PlushkinResponseMode; refinement?: PlushkinRefinementKind },
+    ) => {
+      if (!canPost || !isEmployee) return;
+      try {
+        await api.regeneratePlushkinMessage(token, conversationId, msg.id, {
+          mode: opts?.mode ?? aiMode,
+          refinement: opts?.refinement,
+        });
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Не удалось повторить ответ Плюшкина");
+      }
+    },
+    [aiMode, canPost, conversationId, isEmployee, setError, token],
+  );
+  const handleAiFeedback = useCallback(
+    async (msg: ChatMessageDTO, feedback: AiMessageFeedback | null) => {
+      try {
+        const res = await api.sendPlushkinFeedback(token, conversationId, msg.id, feedback);
+        patchAllLists((m) => (m.id === res.message.id ? res.message : m));
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Не удалось сохранить оценку");
+      }
+    },
+    [conversationId, patchAllLists, setError, token],
+  );
+  const handleResetPlushkinContext = useCallback(async () => {
+    if (!canPost || !isEmployee || resettingContext) return;
+    setResettingContext(true);
+    try {
+      const res = await api.resetPlushkinContext(token, conversationId);
+      await appendOwnMessage(res.message);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Не удалось сбросить контекст");
+    } finally {
+      setResettingContext(false);
+    }
+  }, [appendOwnMessage, canPost, conversationId, isEmployee, resettingContext, setError, token]);
+  const handleStopAi = useCallback(async () => {
+    if (!isEmployee) return;
+    try {
+      await api.stopPlushkinGeneration(token, conversationId, aiProgress?.requestId);
+    } catch {
+      /* ignore stop error */
+    }
+  }, [aiProgress?.requestId, conversationId, isEmployee, token]);
+  const handleSwitchAiVersion = useCallback(
+    async (msg: ChatMessageDTO, versionIndex: number) => {
+      try {
+        const res = await api.switchPlushkinVersion(token, conversationId, msg.id, versionIndex);
+        patchAllLists((m) => (m.id === res.message.id ? res.message : m));
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Не удалось переключить версию ответа");
+      }
+    },
+    [conversationId, patchAllLists, setError, token],
   );
   const handleSaveEdit = useCallback(
     (id: string, text: string) =>
       runSendAction(async () => {
-        const res = await api.editMessage(token, conversationId, id, text);
+        const res = isPlushkinBotChat
+          ? await api.editAndResendToPlushkin(token, conversationId, id, text, aiMode)
+          : await api.editMessage(token, conversationId, id, text);
         patchAllLists((m) => (m.id === res.message.id ? res.message : m));
         setEditingMsg(null);
       }, "Не удалось сохранить изменения"),
-    [runSendAction, token, conversationId, patchAllLists],
+    [runSendAction, isPlushkinBotChat, token, conversationId, aiMode, patchAllLists],
   );
   const handleSelectMedia = useCallback(
     (kind: "sticker" | "gif", item: MediaLibraryItemDTO) =>
@@ -1146,183 +1240,39 @@ export function ChatPanel({
       )}
 
       {!hideHeader ? (
-        <div className="flex h-[54px] shrink-0 items-center justify-between gap-2 border-b border-line bg-surface px-2.5 sm:px-4">
-          <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-2.5">
-            {onMobileBack && (
-              <button
-                type="button"
-                data-testid="mobile-chat-back-btn"
-                onClick={onMobileBack}
-                aria-label="Назад к списку чатов"
-                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-fg-secondary hover:bg-tint-strong hover:text-fg transition md:hidden"
-              >
-                <ArrowLeft className="h-4.5 w-4.5" />
-              </button>
-            )}
-            {conversationType === "group" || conversationType === "channel" ? (
-              <button
-                type="button"
-                data-testid="chat-header-info-btn"
-                onClick={() => onOpenConversationInfo?.()}
-                title={
-                  conversationType === "channel"
-                    ? "Информация и настройки канала"
-                    : "Информация и настройки группы"
-                }
-                className="-mx-1 flex min-w-0 flex-1 items-center gap-2 rounded-lg px-1 py-0.5 text-left hover:bg-tint transition sm:gap-2.5"
-              >
-                <div className="relative shrink-0">
-                  {conversationAvatarUrl ? (
-                    <img
-                      src={conversationAvatarUrl}
-                      alt={title}
-                      loading="lazy"
-                      decoding="async"
-                      data-testid="chat-header-conv-avatar"
-                      className="h-8 w-8 rounded-full object-cover ring-1 ring-line-strong"
-                    />
-                  ) : (
-                    <div
-                      className={`flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br text-[11px] font-semibold text-white ${getAvatarGradient(title)}`}
-                    >
-                      {conversationType === "channel" ? (
-                        isBroadcast ? (
-                          <Megaphone className="h-4 w-4" />
-                        ) : (
-                          <Hash className="h-4 w-4" />
-                        )
-                      ) : (
-                        <Users className="h-4 w-4" />
-                      )}
-                    </div>
-                  )}
-                </div>
-                <div className="min-w-0 flex-1">
-                  <h3 className="truncate text-sm font-semibold leading-tight text-fg">{title}</h3>
-                  <p
-                    data-testid="chat-header-subtitle"
-                    className={`mt-0.5 truncate text-[11px] leading-tight ${typingText ? "font-medium text-accent" : "text-fg-muted"}`}
-                  >
-                    {headerSubtitleText}
-                  </p>
-                </div>
-              </button>
-            ) : (
-              <>
-                <div className="relative shrink-0">
-                  {conversationType === "dm" && peerUser ? (
-                    <button
-                      type="button"
-                      data-testid="chat-header-peer-avatar-btn"
-                      onClick={() => onOpenUserProfile?.(peerUser.id)}
-                      title={`Открыть профиль: ${peerUser.displayName}`}
-                      className="rounded-full focus:outline-none focus:ring-2 focus:ring-sky-400/60"
-                    >
-                      <UserAvatar
-                        displayName={peerUser.displayName}
-                        avatarUrl={peerUser.avatarUrl}
-                        size="md"
-                        testId="chat-header-peer-avatar"
-                      />
-                    </button>
-                  ) : (
-                    <div
-                      className={`flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br text-[11px] font-semibold text-white ${getAvatarGradient(title)}`}
-                    >
-                      {getInitials(title)}
-                    </div>
-                  )}
-                  {effectivePeerPresence && effectivePeerPresence.status !== "offline" && (
-                    <span
-                      data-testid="chat-header-presence-dot"
-                      title={effectivePeerPresence.status === "in_call" ? "В звонке" : "В сети"}
-                      className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-surface ${effectivePeerPresence.status === "in_call" ? "bg-accent" : "bg-emerald-500"}`}
-                    />
-                  )}
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="flex min-w-0 items-center gap-1.5">
-                    {conversationType === "dm" && peerUser && onOpenUserProfile ? (
-                      <button
-                        type="button"
-                        data-testid="chat-header-peer-name-btn"
-                        onClick={() => onOpenUserProfile(peerUser.id)}
-                        className="truncate text-left text-sm font-semibold leading-tight text-fg hover:underline"
-                      >
-                        {title}
-                      </button>
-                    ) : (
-                      <h3 className="truncate text-sm font-semibold leading-tight text-fg">
-                        {title}
-                      </h3>
-                    )}
-                    {conversationType === "dm" && peerUser?.statusEmoji && (
-                      <StatusEmojiBadge
-                        emoji={peerUser.statusEmoji}
-                        statusText={peerUser.statusText}
-                        className="text-sm"
-                        testId="chat-header-status-emoji"
-                      />
-                    )}
-                  </div>
-                  <p
-                    data-testid="chat-header-subtitle"
-                    className={`mt-0.5 truncate text-[11px] leading-tight ${typingText || effectivePeerPresence?.status === "in_call" ? "font-medium text-accent" : effectivePeerPresence?.status === "online" ? "text-emerald-400" : "text-fg-muted"}`}
-                  >
-                    {typingText
-                      ? typingText
-                      : conversationType === "dm" && peerUser?.statusText
-                        ? `${headerSubtitleText} · ${peerUser.statusText}`
-                        : headerSubtitleText}
-                  </p>
-                </div>
-              </>
-            )}
-          </div>
-          <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
-            {headerActions}
-            {canModerate && (
-              <button
-                type="button"
-                data-testid="clean-messages-btn"
-                onClick={() => {
-                  setCleanAllConfirm(false);
-                  setCleanOpen(true);
-                }}
-                title="Чистка сообщений"
-                aria-label="Чистка сообщений"
-                className={`inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs font-medium transition-colors ${selectionMode || cleanOpen ? "bg-accent-soft text-accent" : "text-fg-muted hover:bg-tint-strong hover:text-fg"}`}
-              >
-                <Eraser className="h-4 w-4" />
-                <span className="hidden lg:inline">Чистка</span>
-              </button>
-            )}
-            <button
-              type="button"
-              data-testid="chat-shared-media-btn"
-              onClick={() => setMediaDrawerOpen((v) => !v)}
-              title="Медиа, файлы и ссылки"
-              aria-label="Медиа, файлы и ссылки"
-              className={`hidden h-8 w-8 items-center justify-center rounded-lg transition-colors sm:inline-flex ${mediaDrawerOpen ? "bg-accent-soft text-accent" : "text-fg-muted hover:bg-tint-strong hover:text-fg"}`}
-            >
-              <PanelRight className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              data-testid="chat-search-toggle"
-              onClick={() =>
-                setSearchOpen((p) => {
-                  if (p) setSearchQuery("");
-                  return !p;
-                })
-              }
-              title={searchOpen ? "Скрыть поиск" : "Поиск по сообщениям"}
-              className={`inline-flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${searchOpen ? "bg-accent-soft text-accent" : "text-fg-muted hover:bg-tint-strong hover:text-fg"}`}
-            >
-              <Search className="h-4 w-4" />
-            </button>
-          </div>
-        </div>
+        <ChatHeaderBar
+          title={title}
+          headerSubtitleText={headerSubtitleText}
+          typingText={typingText}
+          conversationType={conversationType}
+          isBroadcast={isBroadcast}
+          inCall={inCall}
+          canModerate={canModerate}
+          selectionMode={selectionMode}
+          cleanOpen={cleanOpen}
+          mediaDrawerOpen={mediaDrawerOpen}
+          searchOpen={searchOpen}
+          conversationAvatarUrl={conversationAvatarUrl}
+          peerUser={peerUser}
+          effectivePeerPresence={effectivePeerPresence}
+          headerActions={headerActions}
+          headerEndActions={headerEndActions}
+          onMobileBack={onMobileBack}
+          onOpenConversationInfo={onOpenConversationInfo}
+          onOpenUserProfile={onOpenUserProfile}
+          onOpenClean={() => {
+            setCleanAllConfirm(false);
+            setCleanOpen(true);
+          }}
+          onToggleMediaDrawer={() => setMediaDrawerOpen((v) => !v)}
+          onToggleSearch={() =>
+            setSearchOpen((p) => {
+              if (p) setSearchQuery("");
+              return !p;
+            })
+          }
+          onClosePanel={onClosePanel}
+        />
       ) : (
         canModerate && (
           <div className="flex shrink-0 items-center justify-end gap-1.5 border-b border-line bg-surface px-3 py-1.5">
@@ -1380,7 +1330,7 @@ export function ChatPanel({
           {activePinned && (
             <div
               data-testid="pinned-bar"
-              className="sticky top-0 z-10 flex w-full items-center gap-2 border-b border-line bg-surface/95 px-3 py-2 backdrop-blur-xs"
+              className="lsm-pinned-shadow relative z-20 flex w-full shrink-0 items-center gap-2 border-b border-line-strong/80 bg-surface px-3 py-2"
             >
               <button
                 type="button"
@@ -1420,7 +1370,7 @@ export function ChatPanel({
                         : ""}
                     </span>
                     <span
-                      className={`rounded-full px-1.5 py-0.25 text-[10px] font-medium ${activePinned.pinnedAt ? "bg-sky-500/20 text-sky-300" : "bg-amber-500/20 text-amber-300"}`}
+                      className={`hidden sm:inline-flex rounded-full px-1.5 py-0.25 text-[10px] font-medium ${activePinned.pinnedAt ? "bg-sky-500/20 text-sky-300" : "bg-amber-500/20 text-amber-300"}`}
                     >
                       {activePinned.pinnedAt && activePinned.personalPinnedAt
                         ? "Для всех · Для меня"
@@ -1448,106 +1398,127 @@ export function ChatPanel({
             </div>
           )}
 
-          <div className="relative flex min-h-0 flex-1 flex-col">
+          <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
             <div
               ref={listRef}
               data-testid="chat-message-list"
               onScroll={handleScrollList}
-              className="tg-chat-bg lsm-scroll flex-1 overflow-y-auto px-3 py-4 sm:px-6"
+              className="tg-chat-bg lsm-scroll flex-1 overflow-y-auto px-3.5 pt-4 pb-8 sm:px-6"
             >
-              <MessageFeedList
-                messages={messages}
-                conversationId={conversationId}
-                uploadHidden={Boolean(searchQuery.trim())}
-                scrollContainerRef={listRef}
-                token={token}
-                currentUserId={currentUserId}
-                currentUserName={currentUserName}
-                usersById={usersById}
-                isEmployee={isEmployee}
-                canPost={canPost}
-                canModerate={canModerate}
-                conversationType={conversationType}
-                commentsEnabled={commentsEnabled}
-                selectionMode={selectionMode}
-                selectedMessageSet={selectedSet}
-                onToggleSelect={handleToggleSelect}
-                onOpenDiscussion={handleOpenDiscussion}
-                highlightedId={highlightedId}
-                openPickerMessageId={openPickerId}
-                peerReadMs={effectivePeerReadAt ? Date.parse(effectivePeerReadAt) : Number.NaN}
-                animatedIds={animatedIdsRef.current}
-                hasMoreOlder={hasMoreOlder && !searchQuery.trim()}
-                loadingOlder={loadingOlder}
-                loadOlderLabel="Загрузить более ранние сообщения"
-                loadOlderTestId="load-older-messages-btn"
-                onLoadOlder={handleLoadOlderClick}
-                error={error}
-                onClearError={handleClearError}
-                onReply={handleReplyMsg}
-                onToggleReactionPicker={handleToggleReactionPicker}
-                onToggleReaction={handleToggleReaction}
-                onOpenPinDialog={setPinDialogMsg}
-                onEdit={handleEditMsg}
-                onDelete={setDeleteTarget}
-                onForward={handleForwardMsg}
-                onJumpToMessage={handleJumpMsg}
-                onOpenLightbox={setLightboxAtt}
-                onVotePoll={handleVotePoll}
-                onMediaLoad={handleMediaLoad}
-                onOpenUserProfile={onOpenUserProfile}
-                emptyOrLoading={
-                  !isLoaded && !error ? (
-                    <ChatMessagesSkeleton />
-                  ) : messages.length === 0 && !hasConversationUploads && !error ? (
-                    <div className="flex h-full items-center justify-center py-10">
-                      <EmptyState
-                        compact
-                        tone={searchQuery.trim() ? "slate" : "sky"}
-                        icon={
-                          searchQuery.trim() ? (
-                            <Search className="h-5 w-5" />
-                          ) : (
-                            <MessageCircle className="h-5 w-5" />
-                          )
-                        }
-                        title={searchQuery.trim() ? "Совпадений не найдено" : "Сообщений пока нет"}
-                        description={
-                          searchQuery.trim()
-                            ? "Попробуйте изменить или сбросить поисковый запрос."
-                            : canPost
-                              ? "Напишите первое сообщение в этом чате."
-                              : "История сообщений пока пуста."
-                        }
-                        primaryAction={
-                          searchQuery.trim()
-                            ? { label: "Сбросить поиск", onClick: () => setSearchQuery("") }
-                            : undefined
-                        }
-                      />
-                    </div>
-                  ) : null
-                }
-              />
-              {hasMoreNewer && !searchQuery.trim() && (
-                <div className="mt-3 flex justify-center">
-                  <button
-                    type="button"
-                    disabled={loadingNewer}
-                    onClick={() => void handleLoadNewer()}
-                    className="inline-flex items-center gap-1.5 rounded-full border border-line bg-surface/90 px-3.5 py-1 text-xs font-medium text-sky-300 shadow-sm hover:bg-surface-elevated disabled:opacity-50"
-                  >
-                    {loadingNewer ? (
-                      <>
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        <span>Загрузка...</span>
-                      </>
-                    ) : (
-                      <span>Загрузить более новые сообщения</span>
-                    )}
-                  </button>
-                </div>
-              )}
+              <div className={inCall ? "w-full" : "mx-auto w-full max-w-[820px]"}>
+                <MessageFeedList
+                  messages={messages}
+                  conversationId={conversationId}
+                  uploadHidden={Boolean(searchQuery.trim())}
+                  scrollContainerRef={listRef}
+                  token={token}
+                  currentUserId={currentUserId}
+                  currentUserName={currentUserName}
+                  usersById={usersById}
+                  isEmployee={isEmployee}
+                  canPost={canPost}
+                  canModerate={canModerate}
+                  conversationType={conversationType}
+                  commentsEnabled={commentsEnabled}
+                  selectionMode={selectionMode}
+                  selectedMessageSet={selectedSet}
+                  onToggleSelect={handleToggleSelect}
+                  onOpenDiscussion={handleOpenDiscussion}
+                  highlightedId={highlightedId}
+                  openPickerMessageId={openPickerId}
+                  peerReadMs={effectivePeerReadAt ? Date.parse(effectivePeerReadAt) : Number.NaN}
+                  animatedIds={animatedIdsRef.current}
+                  hasMoreOlder={hasMoreOlder && !searchQuery.trim()}
+                  loadingOlder={loadingOlder}
+                  loadOlderLabel="Загрузить более ранние сообщения"
+                  loadOlderTestId="load-older-messages-btn"
+                  onLoadOlder={handleLoadOlderClick}
+                  error={error}
+                  onClearError={handleClearError}
+                  onReply={handleReplyMsg}
+                  onToggleReactionPicker={handleToggleReactionPicker}
+                  onToggleReaction={handleToggleReaction}
+                  onOpenPinDialog={setPinDialogMsg}
+                  onEdit={handleEditMsg}
+                  onDelete={setDeleteTarget}
+                  onForward={handleForwardMsg}
+                  onJumpToMessage={handleJumpMsg}
+                  onOpenLightbox={setLightboxAtt}
+                  onVotePoll={handleVotePoll}
+                  onMediaLoad={handleMediaLoad}
+                  onOpenUserProfile={onOpenUserProfile}
+                  aiProgress={!searchQuery.trim() ? aiProgress : null}
+                  isPlushkinBotChat={isPlushkinBotChat}
+                  onStopAi={handleStopAi}
+                  onSendAiFollowUp={handleSendAiFollowUp}
+                  onRegenerateAi={handleRegenerateAi}
+                  onAiFeedback={handleAiFeedback}
+                  onSwitchAiVersion={handleSwitchAiVersion}
+                  emptyOrLoading={
+                    !isLoaded && !error ? (
+                      <ChatMessagesSkeleton />
+                    ) : messages.length === 0 && !hasConversationUploads && !error ? (
+                      isPlushkinBotChat && !searchQuery.trim() ? (
+                        <PlushkinWelcomeHero
+                          mode={aiMode}
+                          onSelectStarter={(prompt, starterMode) => {
+                            setAiMode(starterMode);
+                            void handleSendMessage(prompt, starterMode);
+                          }}
+                        />
+                      ) : (
+                        <div className="flex h-full items-center justify-center py-10">
+                          <EmptyState
+                            compact
+                            tone={searchQuery.trim() ? "slate" : "sky"}
+                            icon={
+                              searchQuery.trim() ? (
+                                <Search className="h-5 w-5" />
+                              ) : (
+                                <MessageCircle className="h-5 w-5" />
+                              )
+                            }
+                            title={
+                              searchQuery.trim() ? "Совпадений не найдено" : "Сообщений пока нет"
+                            }
+                            description={
+                              searchQuery.trim()
+                                ? "Попробуйте изменить или сбросить поисковый запрос."
+                                : canPost
+                                  ? "Напишите первое сообщение в этом чате."
+                                  : "История сообщений пока пуста."
+                            }
+                            primaryAction={
+                              searchQuery.trim()
+                                ? { label: "Сбросить поиск", onClick: () => setSearchQuery("") }
+                                : undefined
+                            }
+                          />
+                        </div>
+                      )
+                    ) : null
+                  }
+                />
+                {hasMoreNewer && !searchQuery.trim() && (
+                  <div className="mt-3 flex justify-center">
+                    <button
+                      type="button"
+                      disabled={loadingNewer}
+                      onClick={() => void handleLoadNewer()}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-line bg-surface/90 px-3.5 py-1 text-xs font-medium text-sky-300 shadow-sm hover:bg-surface-elevated disabled:opacity-50"
+                    >
+                      {loadingNewer ? (
+                        <>
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          <span>Загрузка...</span>
+                        </>
+                      ) : (
+                        <span>Загрузить более новые сообщения</span>
+                      )}
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
             {showScrollDown && (
               <button
@@ -1616,6 +1587,13 @@ export function ChatPanel({
             token={token}
             isEmployee={isEmployee}
             canPost={canPost}
+            inCall={inCall}
+            isPlushkinBotChat={isPlushkinBotChat}
+            hasMessages={messages.length > 0}
+            aiMode={aiMode}
+            onChangeAiMode={setAiMode}
+            onResetPlushkinContext={() => void handleResetPlushkinContext()}
+            resettingContext={resettingContext}
             readOnlyReason={readOnlyReason}
             members={members}
             replyTo={replyTo}

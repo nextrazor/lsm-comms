@@ -1,5 +1,5 @@
 import type { PresenceStatus } from "@lsm/shared/client";
-import { Bot } from "lucide-react";
+import { Sparkles } from "lucide-react";
 import { useState } from "react";
 import { getAvatarGradient, getInitials } from "../lib/uiHelpers";
 
@@ -61,9 +61,9 @@ export function UserAvatar({
         />
       ) : (
         <span
-          className={`flex h-full w-full items-center justify-center rounded-full bg-gradient-to-br font-semibold text-white select-none ${dims.text} ${isAi ? "from-[#334155] to-[#1e293b]" : getAvatarGradient(displayName)}`}
+          className={`flex h-full w-full items-center justify-center rounded-full bg-gradient-to-br font-semibold text-white select-none ${dims.text} ${isAi ? "from-blue-600/90 to-indigo-600/90" : getAvatarGradient(displayName)}`}
         >
-          {isAi ? <Bot className={dims.icon} /> : getInitials(displayName)}
+          {isAi ? <Sparkles className={dims.icon} /> : getInitials(displayName)}
         </span>
       )}
       {presenceStatus && presenceStatus !== "offline" && (

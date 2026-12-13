@@ -8,7 +8,9 @@ import {
   Briefcase,
   Camera,
   Check,
+  ChevronDown,
   FileText,
+  IdCard,
   MapPin,
   Phone,
   Shield,
@@ -20,6 +22,7 @@ import { type ChangeEvent, type FormEvent, useEffect, useRef, useState } from "r
 import { api } from "../api";
 import { UserAvatar } from "./UserAvatar";
 import { Button, Field, Input, Modal, SectionCard, Textarea } from "./ui/Primitives";
+import { type SettingsHubSection, SettingsTabBar } from "./ui/SettingsTabBar";
 
 export interface ProfileSettingsModalProps {
   open: boolean;
@@ -27,6 +30,8 @@ export interface ProfileSettingsModalProps {
   user: PublicUser;
   onClose: () => void;
   onUpdated: (user: PublicUser) => void;
+  onSwitchSettingsTab?: (tab: SettingsHubSection) => void;
+  showExchangeTab?: boolean;
 }
 const ROLE_LABELS: Record<PublicUser["role"], string> = {
   admin: "Администратор",
@@ -41,6 +46,8 @@ export function ProfileSettingsModal({
   user,
   onClose,
   onUpdated,
+  onSwitchSettingsTab,
+  showExchangeTab = true,
 }: ProfileSettingsModalProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const prevOpenRef = useRef(false);
@@ -136,7 +143,9 @@ export function ProfileSettingsModal({
       label: (
         <span className="inline-flex items-center gap-1.5">
           <UserIcon className="h-3.5 w-3.5 text-fg-muted" />
-          Отображаемое имя *
+          <span>
+            Отображаемое имя <span className="text-rose-400">*</span>
+          </span>
         </span>
       ),
       testId: "profile-display-name-input",
@@ -150,7 +159,7 @@ export function ProfileSettingsModal({
     {
       label: (
         <span className="inline-flex items-center gap-1.5">
-          <UserIcon className="h-3.5 w-3.5 text-fg-muted" />
+          <IdCard className="h-3.5 w-3.5 text-fg-muted" />
           ФИО
         </span>
       ),
@@ -203,99 +212,159 @@ export function ProfileSettingsModal({
     },
   ];
 
+  const isDirty =
+    displayName !== user.displayName ||
+    fullName !== (user.fullName ?? "") ||
+    jobTitle !== (user.jobTitle ?? "") ||
+    phone !== (user.phone ?? "") ||
+    address !== (user.address ?? "") ||
+    bio !== (user.bio ?? "") ||
+    statusText !== (user.statusText ?? "") ||
+    statusEmoji !== (user.statusEmoji ?? "");
+
   return (
     <Modal
       open={open}
       onClose={onClose}
       disabled={saving || uploadingAvatar || deletingAvatar}
       size="xl"
+      className="max-h-[min(92vh,840px)]"
       testId="profile-settings-modal"
       ariaLabel="Настройки профиля"
-      title="Настройки профиля"
-      subtitle="Аватар и эмодзи видны в корпоративном чате; в созвонах отображается только аватар."
-      bodyClassName="lsm-scroll flex-1 min-h-0 overflow-y-auto px-5 py-4"
+      title="Настройки"
+      subtitle="Профиль, аватар и статус в корпоративном мессенджере"
+      icon={<UserIcon className="h-4 w-4" />}
+      bodyClassName="!p-0 flex flex-1 min-h-0 flex-col overflow-hidden"
+      footer={
+        <div className="flex items-center justify-between gap-3">
+          <span className="text-[11px] text-fg-muted">
+            {isDirty ? "Есть несохранённые изменения" : "Все изменения сохранены"}
+          </span>
+          <div className="flex items-center gap-2">
+            <Button variant="secondary" size="md" onClick={onClose}>
+              Закрыть
+            </Button>
+            <Button
+              type="submit"
+              form="profile-settings-form"
+              variant="primary"
+              size="md"
+              data-testid="profile-save-btn"
+              title={!isDirty ? "Внесите изменения в профиль, чтобы сохранить" : undefined}
+              disabled={!isDirty || saving}
+              loading={saving}
+              className={!isDirty ? "lsm-btn-primary-disabled" : undefined}
+            >
+              Сохранить изменения
+            </Button>
+          </div>
+        </div>
+      }
     >
-      <form onSubmit={handleSubmit} className="space-y-5">
-        <SectionCard className="flex flex-col sm:flex-row items-center gap-4 p-4">
-          <div className="relative">
+      <SettingsTabBar
+        active="profile"
+        onSelect={onSwitchSettingsTab}
+        showExchange={showExchangeTab}
+      />
+      <form
+        id="profile-settings-form"
+        onSubmit={handleSubmit}
+        className="lsm-scroll flex-1 min-h-0 overflow-y-auto px-5 pt-2.5 pb-3 space-y-2"
+      >
+        <SectionCard className="flex flex-col sm:flex-row items-center gap-3 p-2.5">
+          <button
+            type="button"
+            disabled={uploadingAvatar || deletingAvatar}
+            onClick={() => fileInputRef.current?.click()}
+            title={user.avatarUrl ? "Сменить фото профиля" : "Загрузить фото профиля"}
+            className="group relative rounded-full focus:outline-none focus:ring-2 focus:ring-accent"
+          >
             <UserAvatar
               displayName={displayName || user.displayName}
               avatarUrl={user.avatarUrl}
               size="2xl"
               testId="profile-settings-avatar"
             />
-            {statusEmoji && (
+            {statusEmoji ? (
               <span
                 data-testid="profile-settings-avatar-emoji"
-                className="absolute -bottom-1 -right-1 flex h-7 w-7 items-center justify-center rounded-full border border-white/15 bg-surface text-base shadow-md"
+                className="absolute -bottom-1 -right-1 flex h-7 w-7 items-center justify-center rounded-full border border-line-strong bg-surface text-[15px] leading-none shadow-md ring-2 ring-surface"
               >
-                {statusEmoji}
+                <span className="block translate-y-[0.5px]">{statusEmoji}</span>
+              </span>
+            ) : (
+              <span className="absolute -bottom-0.5 -right-0.5 flex h-7 w-7 items-center justify-center rounded-full border border-line-strong bg-surface-elevated text-fg-secondary shadow-md group-hover:bg-accent group-hover:text-white transition">
+                <Camera className="h-3.5 w-3.5" />
               </span>
             )}
-          </div>
-          <div className="flex-1 text-center sm:text-left">
-            <div className="text-sm font-semibold text-fg">
-              {fullName.trim() || displayName || user.displayName}
-            </div>
-            <div className="mt-0.5 flex flex-wrap items-center justify-center sm:justify-start gap-2 text-xs text-fg-muted">
-              <span>{user.email || "Без email"}</span>
-              <span className="inline-flex items-center gap-1 rounded-md bg-tint px-2 py-0.5 text-[11px] font-medium text-fg-secondary">
-                <Shield className="h-3 w-3 text-sky-400" />
+          </button>
+          <div className="flex-1 text-center sm:text-left min-w-0">
+            <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
+              <span className="text-sm font-semibold text-fg">
+                {displayName.trim() || user.displayName}
+              </span>
+              <span className="inline-flex items-center gap-1 rounded-md border border-line bg-tint px-2 py-0.5 text-[11px] font-medium text-fg-secondary">
+                <Shield className="h-3 w-3 text-accent" />
                 {ROLE_LABELS[user.role]}
               </span>
             </div>
-            <div className="mt-3 flex flex-wrap items-center justify-center sm:justify-start gap-2">
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/png,image/jpeg,image/webp,image/gif"
-                data-testid="profile-avatar-input"
-                onChange={handleAvatarFileChange}
-                className="hidden"
-              />
-              <Button
-                variant="primary"
-                size="xs"
-                data-testid="profile-avatar-upload-btn"
-                disabled={uploadingAvatar || deletingAvatar}
-                loading={uploadingAvatar}
-                icon={!uploadingAvatar ? <Camera className="h-3.5 w-3.5" /> : undefined}
-                onClick={() => fileInputRef.current?.click()}
-              >
-                {user.avatarUrl ? "Сменить фото" : "Загрузить фото"}
-              </Button>
-              {user.avatarUrl && (
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  data-testid="profile-avatar-delete-btn"
-                  disabled={uploadingAvatar || deletingAvatar}
-                  loading={deletingAvatar}
-                  icon={!deletingAvatar ? <Trash2 className="h-3.5 w-3.5" /> : undefined}
-                  onClick={() =>
-                    void runAvatarAction(
-                      setDeletingAvatar,
-                      () => api.deleteMyAvatar(token),
-                      "Аватар удалён",
-                      "Не удалось удалить аватар",
-                    )
-                  }
-                  className="border-rose-500/30 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20"
-                >
-                  Удалить
-                </Button>
-              )}
+            <div className="mt-0.5 flex flex-wrap items-center justify-center sm:justify-start gap-x-2 gap-y-0.5 text-xs text-fg-muted">
+              {jobTitle.trim() && <span className="text-fg-secondary">{jobTitle.trim()}</span>}
+              {jobTitle.trim() && <span aria-hidden="true">·</span>}
+              <span>{user.email || "Без email"}</span>
             </div>
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center justify-center sm:justify-end gap-2">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/gif"
+              data-testid="profile-avatar-input"
+              onChange={handleAvatarFileChange}
+              className="hidden"
+            />
+            <Button
+              variant="secondary"
+              size="xs"
+              data-testid="profile-avatar-upload-btn"
+              disabled={uploadingAvatar || deletingAvatar}
+              loading={uploadingAvatar}
+              icon={!uploadingAvatar ? <Camera className="h-3.5 w-3.5" /> : undefined}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              {user.avatarUrl ? "Сменить фото" : "Загрузить фото"}
+            </Button>
+            {user.avatarUrl && (
+              <Button
+                variant="ghost"
+                size="xs"
+                data-testid="profile-avatar-delete-btn"
+                disabled={uploadingAvatar || deletingAvatar}
+                loading={deletingAvatar}
+                icon={!deletingAvatar ? <Trash2 className="h-3.5 w-3.5" /> : undefined}
+                onClick={() =>
+                  void runAvatarAction(
+                    setDeletingAvatar,
+                    () => api.deleteMyAvatar(token),
+                    "Аватар удалён",
+                    "Не удалось удалить аватар",
+                  )
+                }
+                className="border-rose-500/30 bg-rose-500/10 text-rose-400 hover:bg-rose-500/20"
+              >
+                Удалить
+              </Button>
+            )}
           </div>
         </SectionCard>
 
-        <SectionCard className="space-y-2.5 p-4">
-          <div className="flex items-center justify-between">
+        <SectionCard className="space-y-2 p-2.5">
+          <div className="flex items-center justify-between gap-2">
             <label
               htmlFor="profile-status-text-input"
               className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-fg-secondary"
             >
-              <Smile className="h-3.5 w-3.5 text-sky-400" />
+              <Smile className="h-3.5 w-3.5 text-accent" />
               Статус и эмодзи
             </label>
             {(statusEmoji || statusText) && (
@@ -306,7 +375,7 @@ export function ProfileSettingsModal({
                   setStatusEmoji("");
                   setStatusText("");
                 }}
-                className="text-[11px] text-fg-muted hover:text-fg transition"
+                className="rounded-md border border-line bg-tint px-2 py-0.5 text-[11px] font-medium text-fg-secondary hover:bg-surface-hover hover:text-fg transition"
               >
                 Очистить статус
               </button>
@@ -318,9 +387,10 @@ export function ProfileSettingsModal({
               data-testid="profile-emoji-picker-toggle"
               onClick={() => setEmojiPickerOpen((v) => !v)}
               title="Выбрать эмодзи статуса"
-              className="flex h-10 w-12 shrink-0 items-center justify-center rounded-xl border border-line-strong bg-canvas text-lg hover:border-accent/50 transition"
+              className="flex h-10 w-14 shrink-0 items-center justify-center gap-1 rounded-xl border border-line-strong bg-surface text-base hover:border-accent/60 hover:bg-surface-hover transition"
             >
-              {statusEmoji || <Smile className="h-4 w-4 text-fg-muted" />}
+              <span>{statusEmoji || <Smile className="h-4 w-4 text-fg-muted" />}</span>
+              <ChevronDown className="h-3 w-3 text-fg-muted" />
             </button>
             <Input
               id="profile-status-text-input"
@@ -335,7 +405,7 @@ export function ProfileSettingsModal({
           {emojiPickerOpen && (
             <div
               data-testid="profile-emoji-grid"
-              className="grid grid-cols-8 gap-1 rounded-xl border border-line-strong bg-black/30 p-2"
+              className="grid grid-cols-8 gap-1 rounded-xl border border-line-strong bg-surface-elevated p-2"
             >
               {USER_STATUS_EMOJIS.map((emoji) => (
                 <button
@@ -346,72 +416,84 @@ export function ProfileSettingsModal({
                     setStatusEmoji(emoji);
                     setEmojiPickerOpen(false);
                   }}
-                  className={`flex h-8 w-8 items-center justify-center rounded-lg text-base hover:bg-white/10 transition ${statusEmoji === emoji ? "bg-sky-500/25 ring-1 ring-sky-400" : ""}`}
+                  className={`flex h-8 w-8 items-center justify-center rounded-lg text-base hover:bg-surface-hover transition ${statusEmoji === emoji ? "bg-accent-soft ring-1 ring-accent" : ""}`}
                 >
                   {emoji}
                 </button>
               ))}
             </div>
           )}
-          <div className="flex flex-wrap gap-1.5 pt-1">
-            {USER_STATUS_PRESETS.map((preset) => (
-              <button
-                key={preset.text}
-                type="button"
-                onClick={() => {
-                  setStatusEmoji(preset.emoji);
-                  setStatusText(preset.text);
-                }}
-                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] transition ${statusEmoji === preset.emoji && statusText === preset.text ? "border-sky-400/60 bg-sky-500/20 text-sky-100" : "border-line bg-tint text-fg-secondary hover:bg-surface-hover"}`}
-              >
-                <span>{preset.emoji}</span>
-                <span>{preset.text}</span>
-              </button>
-            ))}
+          <div className="flex flex-wrap gap-1.5 pt-0.5">
+            {USER_STATUS_PRESETS.map((preset) => {
+              const exact = statusEmoji === preset.emoji && statusText === preset.text;
+              return (
+                <button
+                  key={preset.text}
+                  type="button"
+                  onClick={() => {
+                    setStatusEmoji(preset.emoji);
+                    setStatusText(preset.text);
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs whitespace-nowrap transition ${exact ? "border-accent bg-accent-soft text-accent font-semibold" : "border-line-strong bg-surface-elevated text-fg-secondary hover:bg-surface-hover hover:text-fg"}`}
+                >
+                  <span className="shrink-0">{preset.emoji}</span>
+                  <span>{preset.text}</span>
+                </button>
+              );
+            })}
           </div>
         </SectionCard>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-          {TEXT_FIELDS.map((f) => (
-            <Field key={f.testId} label={f.label} className={f.span2 ? "sm:col-span-2" : undefined}>
-              <Input
-                type={f.type ?? "text"}
-                required={f.required}
-                minLength={f.minLength}
-                maxLength={f.maxLength}
-                data-testid={f.testId}
-                value={f.value}
-                onChange={(e) => f.onChange(e.target.value)}
-                placeholder={f.placeholder}
-                className="h-10"
+        <SectionCard className="space-y-1.5 p-2.5">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-fg-secondary">
+            Контактные данные
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {TEXT_FIELDS.map((f) => (
+              <Field
+                key={f.testId}
+                label={f.label}
+                className={f.span2 ? "sm:col-span-2" : undefined}
+              >
+                <Input
+                  type={f.type ?? "text"}
+                  required={f.required}
+                  minLength={f.minLength}
+                  maxLength={f.maxLength}
+                  data-testid={f.testId}
+                  value={f.value}
+                  onChange={(e) => f.onChange(e.target.value)}
+                  placeholder={f.placeholder}
+                  className="h-9"
+                />
+              </Field>
+            ))}
+            <Field
+              label={
+                <span className="inline-flex items-center gap-1.5">
+                  <FileText className="h-3.5 w-3.5 text-fg-muted" />
+                  Описание / О себе
+                </span>
+              }
+              className="sm:col-span-2"
+            >
+              <Textarea
+                rows={2}
+                maxLength={500}
+                data-testid="profile-bio-input"
+                value={bio}
+                onChange={(e) => setBio(e.target.value)}
+                placeholder="Зона ответственности, проекты, удобное время связи..."
+                className="resize-none"
               />
             </Field>
-          ))}
-          <Field
-            label={
-              <span className="inline-flex items-center gap-1.5">
-                <FileText className="h-3.5 w-3.5 text-fg-muted" />
-                Описание / О себе
-              </span>
-            }
-            className="sm:col-span-2"
-          >
-            <Textarea
-              rows={3}
-              maxLength={500}
-              data-testid="profile-bio-input"
-              value={bio}
-              onChange={(e) => setBio(e.target.value)}
-              placeholder="Зона ответственности, проекты, удобное время связи..."
-              className="resize-none"
-            />
-          </Field>
-        </div>
+          </div>
+        </SectionCard>
 
         {error && (
           <div
             data-testid="profile-settings-error"
-            className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300"
+            className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs text-rose-400"
           >
             {error}
           </div>
@@ -419,21 +501,12 @@ export function ProfileSettingsModal({
         {savedNotice && (
           <div
             data-testid="profile-settings-saved"
-            className="flex items-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300"
+            className="flex items-center gap-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-400"
           >
             <Check className="h-3.5 w-3.5 shrink-0" />
             <span>{savedNotice}</span>
           </div>
         )}
-
-        <div className="flex items-center justify-end gap-2 border-t border-line pt-4">
-          <Button variant="secondary" onClick={onClose}>
-            Закрыть
-          </Button>
-          <Button type="submit" variant="primary" data-testid="profile-save-btn" loading={saving}>
-            Сохранить изменения
-          </Button>
-        </div>
       </form>
     </Modal>
   );

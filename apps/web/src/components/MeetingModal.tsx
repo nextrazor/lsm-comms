@@ -16,8 +16,8 @@ import {
   type SuggestedTimeSlotDTO,
 } from "@lsm/shared/client";
 import {
+  AlertTriangle,
   CalendarClock,
-  Check,
   ChevronDown,
   Clock,
   FileText,
@@ -29,12 +29,10 @@ import {
   Lock,
   Mic,
   Repeat,
-  Search,
   Server,
   Shield,
   SlidersHorizontal,
   Sparkles,
-  Tag,
   Users,
   Video,
   X,
@@ -53,27 +51,27 @@ import {
   toLocalDateKey,
   toLocalTimeInput,
 } from "../lib/dateTime";
-import { getAvatarGradient, getInitials, getTagBadgeClass } from "../lib/uiHelpers";
 import { useModalA11y } from "../lib/useModalA11y";
+import { MeetingParticipantsSection } from "./MeetingParticipantsSection";
 import { AvailabilityStatusStrip, SchedulingAssistant } from "./SchedulingAssistant";
-import { ExchangeContactChipInput, SelectedUsersPicker } from "./ui/ContactChipPicker";
+import { SelectedUsersPicker } from "./ui/ContactChipPicker";
 
 const ACCESS_POLICY_OPTIONS: Array<{ value: MeetingAccessPolicy; label: string; hint: string }> = [
   {
     value: "organizer_only",
     label: "Только организатор",
-    hint: "Доступно только организатору встречи и администраторам",
+    hint: "Организатор и администраторы",
   },
   {
     value: "participants",
     label: "Участники встречи",
-    hint: "Организатор, приглашённые и подключившиеся сотрудники",
+    hint: "Приглашённые и подключившиеся",
   },
-  { value: "all_employees", label: "Все сотрудники", hint: "Любой внутренний сотрудник компании" },
+  { value: "all_employees", label: "Все сотрудники", hint: "Любой сотрудник компании" },
   {
     value: "selected_users",
     label: "Выбранные сотрудники",
-    hint: "Организатор + указанный ниже список сотрудников",
+    hint: "Организатор и список ниже",
   },
 ];
 type UiRecurrencePreset = "none" | "daily" | "weekdays" | "weekly" | "biweekly" | "monthly";
@@ -116,6 +114,7 @@ export interface MeetingModalProps {
   defaultSyncToExchange?: boolean;
   busy?: boolean;
   onOpenAiModal?: () => void;
+  onOpenExchangeSettings?: () => void;
   onSubmit: (payload: MeetingModalSubmitPayload, editingMeetingId?: string) => Promise<void>;
 }
 
@@ -134,6 +133,7 @@ export function MeetingModal({
   defaultSyncToExchange = true,
   busy = false,
   onOpenAiModal,
+  onOpenExchangeSettings,
   onSubmit,
 }: MeetingModalProps) {
   const isEdit = Boolean(initialMeeting);
@@ -606,49 +606,52 @@ export function MeetingModal({
     >
       <div
         ref={dialogRef}
-        className={`animate-lsm-pop flex max-h-[92vh] w-full flex-col overflow-hidden rounded-2xl border border-white/[0.1] bg-surface text-slate-100 shadow-2xl transition-[max-width] duration-200 ${activeTab === "assistant" && isScheduled ? "max-w-5xl" : "max-w-2xl"}`}
+        className={`animate-lsm-pop flex max-h-[92vh] w-full flex-col overflow-hidden rounded-2xl border border-line-strong bg-surface text-fg shadow-2xl transition-[max-width] duration-200 ${activeTab === "assistant" && isScheduled ? "max-w-5xl" : "max-w-2xl"}`}
       >
-        <div className="border-b border-white/[0.08] bg-surface-elevated px-5 py-3 shrink-0 space-y-2.5">
+        <div className="border-b border-line bg-surface-subtle/60 px-5 py-2.5 shrink-0 space-y-2 shadow-[0_1px_0_var(--lsm-border)]">
           <div className="flex items-center justify-between gap-3">
             <div className="flex min-w-0 items-center gap-2.5">
-              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-white/[0.09] bg-canvas text-accent">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-line bg-accent-soft text-accent">
                 <CalendarClock className="h-4 w-4" />
               </div>
-              <h2 className="truncate text-base font-semibold text-white">
+              <h2 className="truncate text-[15px] font-semibold tracking-tight text-fg">
                 {isEdit ? "Редактировать встречу" : "Новая встреча"}
               </h2>
             </div>
-            <div className="flex shrink-0 items-center gap-1.5">
+            <div className="flex shrink-0 items-center gap-3">
               {!isEdit && onOpenAiModal && (
-                <button
-                  type="button"
-                  data-testid="meeting-modal-switch-ai-btn"
-                  disabled={busy}
-                  onClick={onOpenAiModal}
-                  className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-white/[0.1] bg-surface px-2.5 text-xs font-medium text-slate-200 hover:bg-surface-hover hover:text-white transition"
-                >
-                  <Sparkles className="h-3.5 w-3.5 text-accent" />
-                  <span className="hidden sm:inline">Создать с ИИ</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    data-testid="meeting-modal-switch-ai-btn"
+                    disabled={busy}
+                    onClick={onOpenAiModal}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line-strong bg-surface px-2.5 text-xs font-medium text-fg-secondary hover:bg-surface-hover hover:text-fg transition"
+                  >
+                    <Sparkles className="h-3.5 w-3.5 text-accent" />
+                    <span className="hidden sm:inline">Создать с ИИ</span>
+                  </button>
+                  <span aria-hidden="true" className="h-4 w-px bg-line-strong" />
+                </>
               )}
               <button
                 type="button"
                 disabled={busy}
                 onClick={onClose}
                 aria-label="Закрыть"
-                className="rounded-lg p-1.5 text-slate-400 transition hover:bg-white/[0.07] hover:text-white"
+                className="rounded-lg p-1.5 text-fg-muted transition hover:bg-surface-hover hover:text-fg"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
           </div>
           {isScheduled && (
-            <div className="lsm-segment-track flex items-center gap-1 rounded-xl p-0.5">
+            <div className="lsm-segment-track mx-auto flex w-full max-w-[540px] items-center gap-1 rounded-xl p-1">
               <button
                 type="button"
                 data-testid="meeting-modal-tab-details"
                 onClick={() => setActiveTab("details")}
-                className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-1 text-xs font-semibold transition ${activeTab === "details" ? "lsm-segment-active" : "text-slate-400 hover:text-slate-200"}`}
+                className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${activeTab === "details" ? "lsm-segment-active" : "text-fg-muted hover:text-fg"}`}
               >
                 <Video className="h-3.5 w-3.5" />
                 <span>Детали встречи</span>
@@ -657,7 +660,7 @@ export function MeetingModal({
                 type="button"
                 data-testid="meeting-modal-tab-assistant"
                 onClick={() => setActiveTab("assistant")}
-                className={`flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-semibold transition ${activeTab === "assistant" ? "lsm-segment-active" : "text-slate-400 hover:text-slate-200"}`}
+                className={`flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${activeTab === "assistant" ? "lsm-segment-active" : "text-fg-muted hover:text-fg"}`}
               >
                 <LayoutGrid className="h-3.5 w-3.5 shrink-0 text-accent" />
                 <span>Помощник по планированию</span>
@@ -666,11 +669,10 @@ export function MeetingModal({
                     data-testid="meeting-modal-assistant-tab-badge"
                     className={`shrink-0 whitespace-nowrap rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none ${availabilityData.proposedSummary.conflictCount > 0 ? "bg-rose-500/20 text-rose-300 border border-rose-500/35" : availabilityData.proposedSummary.tentativeCount > 0 ? "bg-amber-500/20 text-amber-300 border border-amber-500/35" : "bg-emerald-500/20 text-emerald-300 border border-emerald-500/35"}`}
                   >
-                    {availabilityData.proposedSummary.conflictCount > 0
-                      ? `Конфликт: ${availabilityData.proposedSummary.conflictCount}`
-                      : availabilityData.proposedSummary.tentativeCount > 0
-                        ? `? ${availabilityData.proposedSummary.tentativeCount}`
-                        : "Свободно"}
+                    {availabilityData.proposedSummary.conflictCount > 0 ||
+                    availabilityData.proposedSummary.tentativeCount > 0
+                      ? `Свободно ${availabilityData.proposedSummary.freeCount}/${availabilityData.proposedSummary.totalCount}`
+                      : "Свободно"}
                   </span>
                 )}
               </button>
@@ -679,988 +681,924 @@ export function MeetingModal({
         </div>
 
         <form onSubmit={(e) => void handleFormSubmit(e)} className="flex flex-1 min-h-0 flex-col">
-          <div className="lsm-scroll flex-1 overflow-y-auto px-5 py-3.5 space-y-3">
-            {formError && (
-              <div
-                role="alert"
-                data-testid="meeting-modal-error"
-                className="rounded-xl border border-rose-500/40 bg-rose-950/60 px-3.5 py-2 text-xs text-rose-200"
-              >
-                {formError}
-              </div>
-            )}
-            {activeTab === "assistant" && isScheduled ? (
-              <SchedulingAssistant
-                token={token}
-                users={users}
-                availableTags={availableTags}
-                currentUserId={currentUserId}
-                dateStr={dateStr}
-                timeStr={timeStr}
-                durationMinutes={durationMinutes}
-                timezone={timezone}
-                participantIds={participantIds}
-                extraEmails={extraEmails}
-                onChangeExtraEmails={setExtraEmails}
-                onChangeParticipants={setParticipantIds}
-                onChangeDate={(nd) => {
-                  setDateStr(nd);
-                  if (recurrencePreset === "none")
-                    setRecurrenceWeekdays([getIsoDowFromDateStr(nd)]);
-                }}
-                onChangeTime={setTimeStr}
-                onChangeDuration={setDurationMinutes}
-                excludeMeetingId={initialMeeting?.id ?? null}
-                exchangeConnected={exchangeConnected}
-                externalData={availabilityData}
-                externalLoading={availabilityLoading}
-                externalError={availabilityError}
-                onRequestRefresh={(f = false) => {
-                  if (f) availForceRef.current = true;
-                  setAvailTick((t) => t + 1);
-                }}
-                mode="embedded"
-              />
-            ) : (
-              <>
-                <section className="space-y-2">
-                  <input
-                    type="text"
-                    required
-                    maxLength={120}
-                    data-testid="meeting-modal-title"
-                    value={title}
-                    onChange={(e) => setTitle(e.target.value)}
-                    placeholder="Название встречи *"
-                    aria-label="Название встречи"
-                    className="w-full rounded-xl border border-white/[0.1] bg-canvas px-3.5 py-2 text-sm font-medium text-slate-100 placeholder:text-slate-500 focus:border-sky-500/60 focus:outline-none"
-                  />
-                  <textarea
-                    rows={
-                      descFocused || description.trim().length > 0 || description.includes("\n")
-                        ? 3
-                        : 1
-                    }
-                    maxLength={2000}
-                    data-testid="meeting-modal-description"
-                    value={description}
-                    onFocus={() => setDescFocused(true)}
-                    onBlur={() => setDescFocused(false)}
-                    onChange={(e) => setDescription(e.target.value)}
-                    placeholder="Повестка, ссылки или заметка для участников..."
-                    aria-label="Описание и повестка"
-                    className="w-full resize-none rounded-xl border border-white/[0.08] bg-canvas px-3.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-500/60 focus:outline-none transition-[height]"
-                  />
-                </section>
-
-                <section className="space-y-2.5 rounded-2xl border border-white/[0.06] bg-surface-subtle/70 p-3.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
-                      <Clock className="h-3.5 w-3.5 text-sky-400" />
-                      <span>Когда</span>
-                    </div>
-                    <div className="flex items-center gap-3">
-                      {isScheduled && (
-                        <button
-                          type="button"
-                          data-testid="meeting-modal-timezone-toggle"
-                          onClick={() => toggleExp("tz")}
-                          title="Выбрать часовой пояс"
-                          className="inline-flex items-center gap-1 rounded-full border border-white/[0.08] bg-canvas/80 px-2 py-0.5 text-[11px] text-slate-400 hover:border-white/[0.16] hover:text-slate-200 transition"
-                        >
-                          <Globe className="h-3 w-3 text-slate-400" />
-                          <span>{timezone}</span>
-                          <ChevronDown
-                            className={`h-3 w-3 transition-transform ${exp.tz || timezone !== browserTz ? "rotate-180" : ""}`}
-                          />
-                        </button>
-                      )}
-                      <label className="inline-flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer select-none">
-                        <input
-                          type="checkbox"
-                          data-testid="meeting-modal-scheduled-toggle"
-                          checked={isScheduled}
-                          onChange={(e) => setIsScheduled(e.target.checked)}
-                          className="h-3.5 w-3.5 rounded border-white/20 bg-canvas text-sky-500 focus:ring-sky-500"
-                        />
-                        <span>Запланированная</span>
+          <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
+            <div className="lsm-scroll flex-1 overflow-y-auto px-5 pt-2.5 pb-4 space-y-2">
+              {formError && (
+                <div
+                  role="alert"
+                  data-testid="meeting-modal-error"
+                  className="rounded-xl border border-rose-500/40 bg-rose-950/60 px-3.5 py-2 text-xs text-rose-200"
+                >
+                  {formError}
+                </div>
+              )}
+              {activeTab === "assistant" && isScheduled ? (
+                <SchedulingAssistant
+                  token={token}
+                  users={users}
+                  availableTags={availableTags}
+                  currentUserId={currentUserId}
+                  dateStr={dateStr}
+                  timeStr={timeStr}
+                  durationMinutes={durationMinutes}
+                  timezone={timezone}
+                  participantIds={participantIds}
+                  extraEmails={extraEmails}
+                  onChangeExtraEmails={setExtraEmails}
+                  onChangeParticipants={setParticipantIds}
+                  onChangeDate={(nd) => {
+                    setDateStr(nd);
+                    if (recurrencePreset === "none")
+                      setRecurrenceWeekdays([getIsoDowFromDateStr(nd)]);
+                  }}
+                  onChangeTime={setTimeStr}
+                  onChangeDuration={setDurationMinutes}
+                  excludeMeetingId={initialMeeting?.id ?? null}
+                  exchangeConnected={exchangeConnected}
+                  onOpenExchangeSettings={onOpenExchangeSettings}
+                  externalData={availabilityData}
+                  externalLoading={availabilityLoading}
+                  externalError={availabilityError}
+                  onRequestRefresh={(f = false) => {
+                    if (f) availForceRef.current = true;
+                    setAvailTick((t) => t + 1);
+                  }}
+                  mode="embedded"
+                />
+              ) : (
+                <>
+                  <section className="space-y-2 rounded-2xl border border-line bg-surface-subtle p-3">
+                    <div className="space-y-1">
+                      <label
+                        htmlFor="meeting-modal-title-input"
+                        className="block text-[11px] font-medium text-fg-secondary"
+                      >
+                        Название встречи <span className="text-rose-400">*</span>
                       </label>
+                      <input
+                        id="meeting-modal-title-input"
+                        type="text"
+                        required
+                        maxLength={120}
+                        data-testid="meeting-modal-title"
+                        value={title}
+                        onChange={(e) => setTitle(e.target.value)}
+                        placeholder="Например, Демо спринта"
+                        aria-label="Название встречи"
+                        className="w-full rounded-xl border border-line-strong bg-surface px-3.5 py-2 text-[14px] font-semibold text-fg placeholder:font-normal placeholder:text-fg-dim focus:border-accent focus:outline-none transition"
+                      />
                     </div>
-                  </div>
-                  {isScheduled ? (
-                    <div className="space-y-2.5">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <input
-                          type="date"
-                          required={isScheduled}
-                          data-testid="meeting-modal-date"
-                          aria-label="Дата начала"
-                          value={dateStr}
-                          onChange={(e) => {
-                            setDateStr(e.target.value);
-                            if (recurrencePreset === "none")
-                              setRecurrenceWeekdays([getIsoDowFromDateStr(e.target.value)]);
-                          }}
-                          className="h-8 rounded-lg border border-white/[0.08] bg-canvas px-2.5 text-xs text-slate-100 focus:border-sky-500/60 focus:outline-none"
-                        />
-                        <input
-                          type="time"
-                          required={isScheduled}
-                          data-testid="meeting-modal-time"
-                          aria-label="Время начала"
-                          value={timeStr}
-                          onChange={(e) => setTimeStr(e.target.value)}
-                          className="h-8 rounded-lg border border-white/[0.08] bg-canvas px-2.5 text-xs text-slate-100 focus:border-sky-500/60 focus:outline-none"
-                        />
-                        <div className="flex flex-wrap items-center gap-1">
-                          {DURATION_PRESETS.map((p) => (
-                            <button
-                              key={p.minutes}
-                              type="button"
-                              onClick={() => setDurationMinutes(p.minutes)}
-                              className={`h-8 rounded-lg px-2 text-[11px] font-medium transition ${durationMinutes === p.minutes ? "bg-accent text-white" : "border border-white/[0.08] bg-canvas text-slate-300 hover:bg-surface-elevated"}`}
-                            >
-                              {p.label}
-                            </button>
-                          ))}
-                        </div>
-                        <div className="flex items-center gap-1 text-xs text-slate-400">
-                          <input
-                            type="number"
-                            min={5}
-                            max={1440}
-                            step={5}
-                            data-testid="meeting-modal-duration"
-                            aria-label="Длительность в минутах"
-                            value={durationMinutes}
-                            onChange={(e) => setDurationMinutes(Number(e.target.value) || 30)}
-                            className="h-8 w-14 rounded-lg border border-white/[0.08] bg-canvas px-2 text-right text-xs text-slate-100 focus:border-sky-500/60 focus:outline-none"
-                          />
-                          <span className="text-[11px]">мин</span>
-                        </div>
-                      </div>
-                      {(exp.tz || timezone !== browserTz) && (
-                        <div className="flex items-center gap-2">
-                          <span className="text-[11px] text-slate-400 shrink-0">Часовой пояс:</span>
-                          <select
-                            data-testid="meeting-modal-timezone"
-                            value={timezone}
-                            onChange={(e) => setTimezone(e.target.value)}
-                            className="h-8 flex-1 rounded-lg border border-white/[0.08] bg-canvas px-2.5 text-xs text-slate-100 focus:border-sky-500/60 focus:outline-none"
-                          >
-                            {timezoneOptions.map((tz) => (
-                              <option key={tz} value={tz}>
-                                {tz}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      )}
-                      {showAvailStrip && (
-                        <AvailabilityStatusStrip
-                          loading={availabilityLoading}
-                          error={availabilityError}
-                          data={availabilityData}
-                          timezone={timezone}
-                          onOpenAssistant={() => setActiveTab("assistant")}
-                          onApplySlot={handleApplyQuickSlot}
-                          showQuickSlots={true}
-                        />
-                      )}
+                    <div className="space-y-1">
+                      <label
+                        htmlFor="meeting-modal-description-input"
+                        className="block text-[11px] font-medium text-fg-secondary"
+                      >
+                        Повестка и заметки
+                      </label>
+                      <textarea
+                        id="meeting-modal-description-input"
+                        rows={
+                          descFocused || description.trim().length > 0 || description.includes("\n")
+                            ? 2
+                            : 1
+                        }
+                        maxLength={2000}
+                        data-testid="meeting-modal-description"
+                        value={description}
+                        onFocus={() => setDescFocused(true)}
+                        onBlur={() => setDescFocused(false)}
+                        onChange={(e) => setDescription(e.target.value)}
+                        placeholder="Повестка, ссылки или заметка для участников..."
+                        aria-label="Описание и повестка"
+                        className="w-full resize-none rounded-xl border border-line-strong bg-surface px-3.5 py-1.5 text-xs leading-relaxed text-fg placeholder:text-fg-dim focus:border-accent focus:outline-none transition-[height]"
+                      />
                     </div>
-                  ) : (
-                    <p className="text-xs text-slate-400">
-                      Мгновенная встреча откроется сразу после создания
-                      {participantIds.length > 0
-                        ? " — выбранные участники получат входящий вызов."
-                        : "."}
-                    </p>
-                  )}
-                </section>
+                  </section>
 
-                <section className="space-y-2.5 rounded-2xl border border-white/[0.06] bg-surface-subtle/70 p-3.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-slate-400">
-                      <Users className="h-3.5 w-3.5 text-sky-400" />
-                      <span>Участники ({participantIds.length + extraEmails.length + 1})</span>
-                      <span className="text-[10px] font-normal normal-case tracking-normal text-slate-500">
-                        · Вы — организатор
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      {availableTags.length > 0 && (
+                  <section className="space-y-2 rounded-2xl border border-line bg-surface-subtle p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-fg-secondary">
+                        <Clock className="h-3.5 w-3.5 text-accent" />
+                        <span>Когда</span>
+                      </div>
+                      <fieldset
+                        aria-label="Тип встречи по времени"
+                        className="lsm-segment-track inline-flex items-center rounded-lg border-0 p-0.5"
+                      >
                         <button
                           type="button"
-                          data-testid="meeting-modal-departments-toggle"
-                          aria-expanded={exp.dept}
-                          onClick={() => toggleExp("dept")}
-                          className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-medium transition ${exp.dept ? "border-sky-500/40 bg-sky-500/15 text-sky-300" : "border-white/[0.09] bg-canvas/70 text-slate-300 hover:bg-white/[0.06]"}`}
+                          aria-pressed={isScheduled}
+                          data-testid="meeting-modal-scheduled-toggle"
+                          onClick={() => setIsScheduled(true)}
+                          className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition ${isScheduled ? "lsm-segment-active font-semibold" : "text-fg-muted hover:text-fg"}`}
                         >
-                          <Tag className="h-3 w-3" />
-                          <span>+ По отделу</span>
+                          Запланировать
                         </button>
-                      )}
-                      {!exchangeConnected && (
                         <button
                           type="button"
-                          data-testid="meeting-modal-email-toggle"
-                          aria-expanded={exp.email || extraEmails.length > 0}
-                          onClick={() => toggleExp("email")}
-                          className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-medium transition ${exp.email || extraEmails.length > 0 ? "border-cyan-500/40 bg-cyan-500/15 text-cyan-200" : "border-white/[0.09] bg-canvas/70 text-slate-300 hover:bg-white/[0.06]"}`}
+                          aria-pressed={!isScheduled}
+                          data-testid="meeting-modal-instant-toggle"
+                          onClick={() => setIsScheduled(false)}
+                          className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition ${!isScheduled ? "lsm-segment-active font-semibold" : "text-fg-muted hover:text-fg"}`}
                         >
-                          <span>+ По email</span>
+                          Сейчас
                         </button>
-                      )}
+                      </fieldset>
                     </div>
-                  </div>
-                  {(selectedUsers.length > 0 || extraEmails.length > 0) && (
-                    <div className="flex flex-wrap gap-1.5">
-                      {selectedUsers.map((u) => {
-                        const isMod = moderatorUserIds.includes(u.id);
-                        return (
-                          <span
-                            key={u.id}
-                            className={`inline-flex items-center gap-1 rounded-full border pl-2 pr-1 py-0.5 text-xs ${isMod ? "border-violet-500/45 bg-violet-500/15 text-violet-100" : "border-sky-500/30 bg-sky-500/15 text-sky-100"}`}
-                          >
-                            {isMod && (
-                              <span title="Модератор встречи" className="inline-flex items-center">
-                                <Shield className="h-3 w-3 text-violet-400" />
-                              </span>
-                            )}
-                            <span>{u.displayName}</span>
-                            <button
-                              type="button"
-                              onClick={() => toggleParticipant(u.id)}
-                              className="rounded-full p-0.5 text-sky-300 hover:bg-sky-500/30 hover:text-white"
-                              aria-label={`Удалить ${u.displayName}`}
-                            >
-                              <X className="h-3 w-3" />
-                            </button>
+                    {isScheduled ? (
+                      <div className="space-y-2.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <input
+                            type="date"
+                            required={isScheduled}
+                            data-testid="meeting-modal-date"
+                            aria-label="Дата начала"
+                            value={dateStr}
+                            onChange={(e) => {
+                              setDateStr(e.target.value);
+                              if (recurrencePreset === "none")
+                                setRecurrenceWeekdays([getIsoDowFromDateStr(e.target.value)]);
+                            }}
+                            className="h-9 min-w-[140px] rounded-xl border border-line-strong bg-surface px-3 text-xs font-medium text-fg focus:border-accent focus:outline-none"
+                          />
+                          <input
+                            type="time"
+                            required={isScheduled}
+                            data-testid="meeting-modal-time"
+                            aria-label="Время начала"
+                            value={timeStr}
+                            onChange={(e) => setTimeStr(e.target.value)}
+                            className="h-9 w-[122px] rounded-xl border border-line-strong bg-surface px-2.5 text-xs font-medium text-fg focus:border-accent focus:outline-none"
+                          />
+                          <span className="inline-flex h-9 items-center px-0.5 text-xs font-medium text-fg-muted tabular-nums">
+                            {(() => {
+                              const [hh, mm] = timeStr.split(":").map(Number);
+                              const endTotal =
+                                ((hh || 0) * 60 + (mm || 0) + durationMinutes) % 1440;
+                              return `– ${String(Math.floor(endTotal / 60)).padStart(2, "0")}:${String(endTotal % 60).padStart(2, "0")}`;
+                            })()}
                           </span>
-                        );
-                      })}
-                      {extraEmails.map((email) => {
-                        const rn = externalNames[email.toLowerCase()];
-                        return (
-                          <span
-                            key={email}
-                            data-testid={`meeting-modal-external-chip-${email}`}
-                            className="inline-flex items-center gap-1 rounded-full border border-cyan-500/35 bg-cyan-500/15 pl-2 pr-1 py-0.5 text-xs text-cyan-100"
+                          <button
+                            type="button"
+                            data-testid="meeting-modal-timezone-toggle"
+                            onClick={() => toggleExp("tz")}
+                            title="Выбрать часовой пояс"
+                            className="ml-auto inline-flex h-8 items-center gap-1 rounded-lg border border-line bg-surface px-2.5 text-[11px] font-medium text-fg-secondary hover:border-line-strong hover:text-fg transition"
                           >
-                            <span className="truncate max-w-[200px]">
-                              {rn ? `${rn} (${email})` : email}
+                            <Globe className="h-3 w-3 text-fg-muted" />
+                            <span>{timezone}</span>
+                            <ChevronDown
+                              className={`h-3 w-3 transition-transform ${exp.tz || timezone !== browserTz ? "rotate-180" : ""}`}
+                            />
+                          </button>
+                          {getIsoDowFromDateStr(dateStr) >= 6 && (
+                            <span className="rounded-full border border-amber-500/30 bg-amber-500/12 px-2 py-0.5 text-[10px] font-medium text-amber-400">
+                              Выходной
                             </span>
-                            <span className="rounded bg-cyan-500/25 px-1 py-0 text-[9px] font-semibold text-cyan-200">
-                              Outlook
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setExtraEmails((p) =>
-                                  p.filter((e) => e.toLowerCase() !== email.toLowerCase()),
-                                )
-                              }
-                              className="rounded-full p-0.5 text-cyan-300 hover:bg-cyan-500/30 hover:text-white"
-                              aria-label={`Удалить ${email}`}
-                            >
-                              <X className="h-3 w-3" />
-                            </button>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-[11px] font-medium text-fg-muted">
+                            Длительность:
                           </span>
-                        );
-                      })}
-                    </div>
-                  )}
-                  {exp.dept && availableTags.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {availableTags.slice(0, 12).map((tag) => (
-                        <button
-                          key={tag}
-                          type="button"
-                          onClick={() => {
-                            const m = users
-                              .filter(
-                                (u) =>
-                                  u.id !== currentUserId &&
-                                  u.tags?.some((t) => t.toLowerCase() === tag.toLowerCase()),
-                              )
-                              .map((u) => u.id);
-                            if (m.length)
-                              setParticipantIds((p) => Array.from(new Set([...p, ...m])));
-                          }}
-                          className={`rounded-full border px-2 py-0.5 text-[11px] font-medium transition hover:brightness-125 ${getTagBadgeClass(tag)}`}
-                        >
-                          +{tag}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                  {(exchangeConnected || exp.email || extraEmails.length > 0) && (
-                    <ExchangeContactChipInput
-                      token={token}
-                      exchangeConnected={exchangeConnected}
-                      users={users}
-                      currentUserId={currentUserId}
-                      selectedParticipantIds={participantIds}
-                      selectedEmails={extraEmails}
-                      onAddEmail={(email: string, c?: ExchangeContactDTO) => {
-                        const l = email.trim().toLowerCase();
-                        if (c?.displayName && c.displayName !== l)
-                          setExternalNames((p) => ({ ...p, [l]: c.displayName }));
-                        setExtraEmails((p) =>
-                          p.some((e) => e.toLowerCase() === l) ? p : [...p, l],
-                        );
-                      }}
-                      onSelectRegisteredUser={(uid) =>
-                        setParticipantIds((p) => (p.includes(uid) ? p : [...p, uid]))
-                      }
-                      placeholder={
-                        exchangeConnected
-                          ? "Пригласить из Exchange / Outlook или по email..."
-                          : "Добавить внешнего участника по email..."
-                      }
-                      buttonLabel="Добавить"
-                      dropdownDirection="down"
-                      inputTestId="meeting-modal-exchange-contact-input"
-                      addButtonTestId="meeting-modal-exchange-contact-add-btn"
-                    />
-                  )}
-                  <div className="relative">
-                    <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-                    <input
-                      type="text"
-                      data-testid="meeting-modal-participants-search"
-                      value={participantSearch}
-                      onChange={(e) => setParticipantSearch(e.target.value)}
-                      placeholder="Поиск сотрудников по имени, email или тегу..."
-                      className="h-8 w-full rounded-xl border border-white/[0.08] bg-canvas pl-9 pr-3 text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-500/60 focus:outline-none"
-                    />
-                  </div>
-                  <div className="lsm-scroll max-h-32 space-y-1 overflow-y-auto pr-1">
-                    {colleagues.length === 0 ? (
-                      <div className="py-3 text-center text-xs text-slate-500">
-                        Другие сотрудники не найдены
+                          <div className="lsm-segment-track inline-flex items-center rounded-xl p-0.5">
+                            {DURATION_PRESETS.map((p) => (
+                              <button
+                                key={p.minutes}
+                                type="button"
+                                onClick={() => setDurationMinutes(p.minutes)}
+                                className={`h-7 rounded-lg px-2 text-[11px] font-medium transition ${durationMinutes === p.minutes ? "bg-accent text-white shadow-xs" : "text-fg-secondary hover:text-fg"}`}
+                              >
+                                {p.label}
+                              </button>
+                            ))}
+                          </div>
+                          <div className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line-strong bg-surface px-2 text-[11px] text-fg-secondary focus-within:border-accent">
+                            <span className="text-[11px] text-fg-secondary">Своя:</span>
+                            <input
+                              type="number"
+                              min={5}
+                              max={1440}
+                              step={5}
+                              data-testid="meeting-modal-duration"
+                              aria-label="Своя длительность в минутах"
+                              value={durationMinutes}
+                              onChange={(e) => setDurationMinutes(Number(e.target.value) || 30)}
+                              className="w-9 bg-transparent text-right text-xs font-medium text-fg tabular-nums focus:outline-none"
+                            />
+                            <span className="text-[11px] text-fg-secondary">мин</span>
+                          </div>
+                        </div>
+                        {(exp.tz || timezone !== browserTz) && (
+                          <div className="flex items-center gap-2">
+                            <span className="text-[11px] text-slate-400 shrink-0">
+                              Часовой пояс:
+                            </span>
+                            <select
+                              data-testid="meeting-modal-timezone"
+                              value={timezone}
+                              onChange={(e) => setTimezone(e.target.value)}
+                              className="h-8 flex-1 rounded-lg border border-white/[0.08] bg-canvas px-2.5 text-xs text-slate-100 focus:border-sky-500/60 focus:outline-none"
+                            >
+                              {timezoneOptions.map((tz) => (
+                                <option key={tz} value={tz}>
+                                  {tz}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        )}
+                        {showAvailStrip && (
+                          <AvailabilityStatusStrip
+                            loading={availabilityLoading}
+                            error={availabilityError}
+                            data={availabilityData}
+                            timezone={timezone}
+                            onOpenAssistant={() => setActiveTab("assistant")}
+                            onApplySlot={handleApplyQuickSlot}
+                            showQuickSlots={true}
+                          />
+                        )}
                       </div>
                     ) : (
-                      colleagues.map((u) => {
-                        const checked = participantSet.has(u.id);
-                        return (
-                          <button
-                            key={u.id}
-                            type="button"
-                            data-testid={`meeting-modal-participant-${u.id}`}
-                            onClick={() => toggleParticipant(u.id)}
-                            className={`flex w-full items-center justify-between gap-2.5 rounded-xl border px-2.5 py-1.5 text-left transition ${checked ? "border-sky-500/40 bg-sky-500/12 text-white" : "border-white/[0.05] bg-canvas/60 text-slate-200 hover:bg-surface-elevated"}`}
-                          >
-                            <div className="flex min-w-0 items-center gap-2">
-                              <div
-                                className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-gradient-to-br text-[10px] font-semibold text-white ${getAvatarGradient(u.displayName)}`}
+                      <p className="text-xs text-slate-400">
+                        Мгновенная встреча откроется сразу после создания
+                        {participantIds.length > 0
+                          ? " — выбранные участники получат входящий вызов."
+                          : "."}
+                      </p>
+                    )}
+                  </section>
+
+                  <MeetingParticipantsSection
+                    token={token}
+                    users={users}
+                    colleagues={colleagues}
+                    selectedUsers={selectedUsers}
+                    currentUserId={currentUserId}
+                    participantIds={participantIds}
+                    participantSet={participantSet}
+                    moderatorUserIds={moderatorUserIds}
+                    extraEmails={extraEmails}
+                    externalNames={externalNames}
+                    availableTags={availableTags}
+                    exchangeConnected={exchangeConnected}
+                    participantSearch={participantSearch}
+                    deptOpen={exp.dept}
+                    emailOpen={exp.email}
+                    onToggleDept={() => toggleExp("dept")}
+                    onToggleEmail={() => toggleExp("email")}
+                    onSearchChange={setParticipantSearch}
+                    onToggleParticipant={toggleParticipant}
+                    onAddParticipants={(ids) =>
+                      setParticipantIds((p) => Array.from(new Set([...p, ...ids])))
+                    }
+                    onAddExternalEmail={(email: string, c?: ExchangeContactDTO) => {
+                      const l = email.trim().toLowerCase();
+                      if (c?.displayName && c.displayName !== l)
+                        setExternalNames((p) => ({ ...p, [l]: c.displayName }));
+                      setExtraEmails((p) => (p.some((e) => e.toLowerCase() === l) ? p : [...p, l]));
+                    }}
+                    onRemoveExternalEmail={(email) =>
+                      setExtraEmails((p) =>
+                        p.filter((e) => e.toLowerCase() !== email.toLowerCase()),
+                      )
+                    }
+                  />
+
+                  {exchangeConnected && isScheduled && !isEdit && (
+                    <label className="flex items-center justify-between gap-3 rounded-xl border border-cyan-500/20 bg-cyan-500/[0.05] px-3.5 py-2 text-xs cursor-pointer">
+                      <span className="inline-flex items-center gap-2 font-medium text-cyan-100">
+                        <Server className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
+                        <span>Отправить приглашение в Exchange / Outlook</span>
+                      </span>
+                      <input
+                        type="checkbox"
+                        data-testid="meeting-modal-sync-exchange"
+                        checked={syncToExchange}
+                        onChange={(e) => setSyncToExchange(e.target.checked)}
+                        className="h-4 w-4 rounded border-white/20 bg-surface text-cyan-500"
+                      />
+                    </label>
+                  )}
+                  {isEdit && exchangeConnected && initialMeeting?.exchangeSynced && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-cyan-500/20 bg-cyan-500/[0.05] px-3.5 py-2 text-xs">
+                      <span className="inline-flex items-center gap-2 font-medium text-cyan-100">
+                        <Server className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
+                        <span>Уведомления в Exchange</span>
+                      </span>
+                      <select
+                        data-testid="meeting-modal-notify-mode"
+                        value={notifyAttendees}
+                        onChange={(e) => setNotifyAttendees(e.target.value as ExchangeNotifyMode)}
+                        className="h-8 rounded-lg border border-white/[0.08] bg-surface px-2.5 text-xs text-slate-100 focus:border-cyan-500/60 focus:outline-none"
+                      >
+                        <option value="auto">Умно (без спама)</option>
+                        <option value="none">Тихо (без писем)</option>
+                        <option value="changed_only">Только новым/удалённым</option>
+                        <option value="all">Отправить всем</option>
+                      </select>
+                    </div>
+                  )}
+
+                  <section className="rounded-2xl border border-line bg-surface-subtle overflow-hidden">
+                    <button
+                      type="button"
+                      data-testid="meeting-modal-advanced-toggle"
+                      aria-expanded={exp.adv}
+                      onClick={() => toggleExp("adv")}
+                      className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left hover:bg-tint transition cursor-pointer"
+                    >
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex items-center gap-2 text-xs font-semibold text-fg">
+                          <SlidersHorizontal className="h-3.5 w-3.5 shrink-0 text-accent" />
+                          <span>Дополнительные настройки</span>
+                        </div>
+                        {advChips.length > 0 ? (
+                          <div className="flex flex-wrap gap-1">
+                            {advChips.map((c) => (
+                              <span
+                                key={c}
+                                className="rounded-full border border-accent/30 bg-accent-soft px-2 py-0.5 text-[10px] font-medium text-accent"
                               >
-                                {getInitials(u.displayName)}
+                                {c}
+                              </span>
+                            ))}
+                          </div>
+                        ) : (
+                          <div className="truncate text-[11px] text-fg-muted">
+                            Повторение, гости и лобби, запись, сессионные залы
+                          </div>
+                        )}
+                      </div>
+                      <ChevronDown
+                        className={`h-4 w-4 shrink-0 text-fg-muted transition-transform ${exp.adv ? "rotate-180" : ""}`}
+                      />
+                    </button>
+
+                    {exp.adv && (
+                      <div className="border-t border-line bg-canvas/35 divide-y divide-line/70">
+                        {isScheduled && (
+                          <div>
+                            <button
+                              type="button"
+                              data-testid="meeting-modal-section-recurrence-toggle"
+                              aria-expanded={exp.rec}
+                              onClick={() => toggleExp("rec")}
+                              className="flex w-full items-center justify-between gap-2 px-4 py-2 text-left hover:bg-tint transition cursor-pointer"
+                            >
+                              <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-fg-secondary">
+                                <Repeat className="h-3.5 w-3.5 text-accent" />
+                                <span>Повторение</span>
+                                {builtRecurrence && (
+                                  <span className="rounded-full border border-accent/30 bg-accent-soft px-2 py-0.5 text-[10px] font-medium normal-case tracking-normal text-accent">
+                                    {formatRecurrenceSummary(builtRecurrence, scheduledIsoPreview)}
+                                  </span>
+                                )}
                               </div>
-                              <div className="min-w-0">
-                                <div className="truncate text-xs font-medium">{u.displayName}</div>
-                                {u.email && (
-                                  <div className="truncate text-[10px] text-slate-400">
-                                    {u.email}
+                              {!exp.rec && (
+                                <span className="text-[11px] font-medium text-fg-muted">
+                                  Настроить
+                                </span>
+                              )}
+                            </button>
+                            {exp.rec && (
+                              <div className="px-4 pb-3.5 pt-1 space-y-2.5">
+                                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                                  <select
+                                    data-testid="meeting-modal-recurrence-freq"
+                                    value={recurrencePreset}
+                                    onChange={(e) => {
+                                      const n = e.target.value as UiRecurrencePreset;
+                                      setRecurrencePreset(n);
+                                      if (n === "biweekly") setRecurrenceInterval(2);
+                                      else if (n === "weekly" || n === "daily" || n === "monthly")
+                                        setRecurrenceInterval(1);
+                                      if (
+                                        (n === "weekly" || n === "biweekly") &&
+                                        recurrenceWeekdays.length === 0
+                                      )
+                                        setRecurrenceWeekdays([getIsoDowFromDateStr(dateStr)]);
+                                    }}
+                                    className={`w-full rounded-xl border border-line-strong bg-surface px-3 py-2 text-xs text-fg focus:border-accent focus:outline-none ${recurrencePreset === "none" || recurrencePreset === "weekdays" || recurrencePreset === "biweekly" ? "sm:col-span-2" : ""}`}
+                                  >
+                                    <option value="none">Не повторять (однократно)</option>
+                                    <option value="daily">Ежедневно</option>
+                                    <option value="weekdays">По будням (Пн–Пт)</option>
+                                    <option value="weekly">Еженедельно</option>
+                                    <option value="biweekly">Раз в 2 недели</option>
+                                    <option value="monthly">Ежемесячно</option>
+                                  </select>
+                                  {recurrencePreset !== "none" &&
+                                    recurrencePreset !== "weekdays" &&
+                                    recurrencePreset !== "biweekly" && (
+                                      <div className="flex items-center gap-2 rounded-xl border border-white/[0.08] bg-surface-subtle px-3 py-1.5 text-xs text-slate-300">
+                                        <span className="shrink-0 text-slate-400">Интервал:</span>
+                                        <input
+                                          type="number"
+                                          min={1}
+                                          max={52}
+                                          data-testid="meeting-modal-recurrence-interval"
+                                          value={recurrenceInterval}
+                                          onChange={(e) =>
+                                            setRecurrenceInterval(
+                                              Math.max(1, Number(e.target.value) || 1),
+                                            )
+                                          }
+                                          className="w-14 rounded-md border border-white/10 bg-surface px-2 py-0.5 text-center text-xs text-white focus:border-sky-500/60 focus:outline-none"
+                                        />
+                                        <span className="text-slate-400">
+                                          {recurrencePreset === "daily"
+                                            ? "дн."
+                                            : recurrencePreset === "weekly"
+                                              ? "нед."
+                                              : "мес."}
+                                        </span>
+                                      </div>
+                                    )}
+                                </div>
+                                {(recurrencePreset === "weekly" ||
+                                  recurrencePreset === "biweekly") && (
+                                  <div className="space-y-1">
+                                    <span className="text-[11px] text-slate-400">Дни недели</span>
+                                    <div className="flex flex-wrap gap-1.5">
+                                      {[1, 2, 3, 4, 5, 6, 7].map((dow) => (
+                                        <button
+                                          key={dow}
+                                          type="button"
+                                          data-testid={`meeting-modal-weekday-${dow}`}
+                                          onClick={() =>
+                                            setRecurrenceWeekdays((p) =>
+                                              p.includes(dow)
+                                                ? p.length === 1
+                                                  ? p
+                                                  : p.filter((d) => d !== dow)
+                                                : [...p, dow].sort((a, b) => a - b),
+                                            )
+                                          }
+                                          className={`h-8 w-9 rounded-lg text-xs font-medium transition ${recurrenceWeekdays.includes(dow) ? "bg-accent text-white shadow-sm shadow-sky-500/20" : "border border-white/[0.08] bg-surface-subtle text-slate-400 hover:bg-surface-elevated hover:text-slate-200"}`}
+                                        >
+                                          {ISO_WEEKDAY_SHORT_RU[dow]}
+                                        </button>
+                                      ))}
+                                    </div>
+                                  </div>
+                                )}
+                                {recurrencePreset !== "none" && (
+                                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                                    <select
+                                      data-testid="meeting-modal-recurrence-end"
+                                      value={recurrenceEndType}
+                                      onChange={(e) =>
+                                        setRecurrenceEndType(e.target.value as RecurrenceEndType)
+                                      }
+                                      className={`w-full rounded-xl border border-line-strong bg-surface px-3 py-2 text-xs text-fg focus:border-accent focus:outline-none ${recurrenceEndType === "never" ? "sm:col-span-2" : ""}`}
+                                    >
+                                      <option value="never">Повторять бессрочно</option>
+                                      <option value="until">Повторять до даты</option>
+                                      <option value="count">Ограничить числом повторений</option>
+                                    </select>
+                                    {recurrenceEndType === "until" && (
+                                      <input
+                                        type="date"
+                                        data-testid="meeting-modal-recurrence-until"
+                                        value={recurrenceUntilDate}
+                                        min={dateStr}
+                                        onChange={(e) => setRecurrenceUntilDate(e.target.value)}
+                                        className="w-full rounded-xl border border-line-strong bg-surface px-3 py-2 text-xs text-fg focus:border-accent focus:outline-none"
+                                      />
+                                    )}
+                                    {recurrenceEndType === "count" && (
+                                      <div className="flex items-center gap-2 rounded-xl border border-white/[0.08] bg-surface-subtle px-3 py-1.5 text-xs text-slate-300">
+                                        <input
+                                          type="number"
+                                          min={1}
+                                          max={365}
+                                          data-testid="meeting-modal-recurrence-count"
+                                          value={recurrenceCount}
+                                          onChange={(e) =>
+                                            setRecurrenceCount(
+                                              Math.max(1, Number(e.target.value) || 1),
+                                            )
+                                          }
+                                          className="w-16 rounded-md border border-white/10 bg-surface px-2 py-0.5 text-center text-xs text-white focus:border-sky-500/60 focus:outline-none"
+                                        />
+                                        <span className="text-slate-400">встреч в серии</span>
+                                      </div>
+                                    )}
                                   </div>
                                 )}
                               </div>
-                            </div>
-                            <span
-                              className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${checked ? "border-sky-400 bg-sky-500 text-white" : "border-white/20 bg-transparent"}`}
-                            >
-                              {checked && <Check className="h-3 w-3" />}
-                            </span>
-                          </button>
-                        );
-                      })
-                    )}
-                  </div>
-                </section>
+                            )}
+                          </div>
+                        )}
 
-                {exchangeConnected && isScheduled && !isEdit && (
-                  <label className="flex items-center justify-between gap-3 rounded-xl border border-cyan-500/20 bg-cyan-500/[0.05] px-3.5 py-2 text-xs cursor-pointer">
-                    <span className="inline-flex items-center gap-2 font-medium text-cyan-100">
-                      <Server className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
-                      <span>Отправить приглашение в Exchange / Outlook</span>
-                    </span>
-                    <input
-                      type="checkbox"
-                      data-testid="meeting-modal-sync-exchange"
-                      checked={syncToExchange}
-                      onChange={(e) => setSyncToExchange(e.target.checked)}
-                      className="h-4 w-4 rounded border-white/20 bg-surface text-cyan-500"
-                    />
-                  </label>
-                )}
-                {isEdit && exchangeConnected && initialMeeting?.exchangeSynced && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-cyan-500/20 bg-cyan-500/[0.05] px-3.5 py-2 text-xs">
-                    <span className="inline-flex items-center gap-2 font-medium text-cyan-100">
-                      <Server className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
-                      <span>Уведомления в Exchange</span>
-                    </span>
-                    <select
-                      data-testid="meeting-modal-notify-mode"
-                      value={notifyAttendees}
-                      onChange={(e) => setNotifyAttendees(e.target.value as ExchangeNotifyMode)}
-                      className="h-8 rounded-lg border border-white/[0.08] bg-surface px-2.5 text-xs text-slate-100 focus:border-cyan-500/60 focus:outline-none"
-                    >
-                      <option value="auto">Умно (без спама)</option>
-                      <option value="none">Тихо (без писем)</option>
-                      <option value="changed_only">Только новым/удалённым</option>
-                      <option value="all">Отправить всем</option>
-                    </select>
-                  </div>
-                )}
-
-                <section className="rounded-2xl border border-white/[0.08] bg-surface-subtle/70 overflow-hidden">
-                  <button
-                    type="button"
-                    data-testid="meeting-modal-advanced-toggle"
-                    aria-expanded={exp.adv}
-                    onClick={() => toggleExp("adv")}
-                    className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left hover:bg-white/[0.03] transition cursor-pointer"
-                  >
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex items-center gap-2 text-xs font-semibold text-slate-200">
-                        <SlidersHorizontal className="h-3.5 w-3.5 shrink-0 text-sky-400" />
-                        <span>Дополнительные настройки</span>
-                      </div>
-                      {advChips.length > 0 ? (
-                        <div className="flex flex-wrap gap-1">
-                          {advChips.map((c) => (
-                            <span
-                              key={c}
-                              className="rounded-full border border-sky-500/30 bg-sky-500/12 px-2 py-0.5 text-[10px] font-medium text-sky-200"
-                            >
-                              {c}
-                            </span>
-                          ))}
-                        </div>
-                      ) : (
-                        <div className="truncate text-[11px] text-slate-400">
-                          Повторение, гости и лобби, запись, сессионные залы
-                        </div>
-                      )}
-                    </div>
-                    <ChevronDown
-                      className={`h-4 w-4 shrink-0 text-slate-400 transition-transform ${exp.adv ? "rotate-180" : ""}`}
-                    />
-                  </button>
-
-                  {exp.adv && (
-                    <div className="border-t border-white/[0.07] p-3 space-y-2.5">
-                      {isScheduled && (
-                        <div className="rounded-xl border border-white/[0.06] bg-canvas/75 overflow-hidden">
+                        <div>
                           <button
                             type="button"
-                            data-testid="meeting-modal-section-recurrence-toggle"
-                            aria-expanded={exp.rec}
-                            onClick={() => toggleExp("rec")}
-                            className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left hover:bg-white/[0.03] transition cursor-pointer"
+                            data-testid="meeting-modal-section-security-toggle"
+                            aria-expanded={exp.sec}
+                            onClick={() => toggleExp("sec")}
+                            className="flex w-full items-center justify-between gap-2 px-4 py-2 text-left hover:bg-tint transition cursor-pointer"
                           >
-                            <div className="flex items-center gap-2 text-xs font-semibold text-slate-200">
-                              <Repeat className="h-3.5 w-3.5 text-sky-400" />
-                              <span>Повторение</span>
-                              {builtRecurrence && (
-                                <span className="rounded-full border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 text-[10px] font-medium text-sky-300">
-                                  {formatRecurrenceSummary(builtRecurrence, scheduledIsoPreview)}
+                            <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-fg-secondary">
+                              <Globe className="h-3.5 w-3.5 text-amber-400" />
+                              <span>Безопасность и доступ</span>
+                              {!exp.sec && (
+                                <span className="rounded-full border border-line bg-tint px-2 py-0.5 text-[10px] font-normal normal-case tracking-normal text-fg-secondary">
+                                  {!allowExternalGuests
+                                    ? "Только сотрудники"
+                                    : lobbyEnabled
+                                      ? "Гости через лобби"
+                                      : "Гости по ссылке"}
                                 </span>
                               )}
                             </div>
-                            <ChevronDown
-                              className={`h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform ${exp.rec ? "rotate-180" : ""}`}
-                            />
+                            {!exp.sec && (
+                              <span className="text-[11px] font-medium text-fg-muted">
+                                Настроить
+                              </span>
+                            )}
                           </button>
-                          {exp.rec && (
-                            <div className="border-t border-white/[0.06] p-3 space-y-2.5">
-                              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                                <select
-                                  data-testid="meeting-modal-recurrence-freq"
-                                  value={recurrencePreset}
-                                  onChange={(e) => {
-                                    const n = e.target.value as UiRecurrencePreset;
-                                    setRecurrencePreset(n);
-                                    if (n === "biweekly") setRecurrenceInterval(2);
-                                    else if (n === "weekly" || n === "daily" || n === "monthly")
-                                      setRecurrenceInterval(1);
-                                    if (
-                                      (n === "weekly" || n === "biweekly") &&
-                                      recurrenceWeekdays.length === 0
-                                    )
-                                      setRecurrenceWeekdays([getIsoDowFromDateStr(dateStr)]);
-                                  }}
-                                  className="w-full rounded-xl border border-white/[0.08] bg-surface-subtle px-3 py-2 text-xs text-slate-100 focus:border-sky-500/60 focus:outline-none"
-                                >
-                                  <option value="none">Не повторять (однократно)</option>
-                                  <option value="daily">Ежедневно</option>
-                                  <option value="weekdays">По будням (Пн–Пт)</option>
-                                  <option value="weekly">Еженедельно</option>
-                                  <option value="biweekly">Раз в 2 недели</option>
-                                  <option value="monthly">Ежемесячно</option>
-                                </select>
-                                {recurrencePreset !== "none" &&
-                                  recurrencePreset !== "weekdays" &&
-                                  recurrencePreset !== "biweekly" && (
-                                    <div className="flex items-center gap-2 rounded-xl border border-white/[0.08] bg-surface-subtle px-3 py-1.5 text-xs text-slate-300">
-                                      <span className="shrink-0 text-slate-400">Интервал:</span>
-                                      <input
-                                        type="number"
-                                        min={1}
-                                        max={52}
-                                        data-testid="meeting-modal-recurrence-interval"
-                                        value={recurrenceInterval}
-                                        onChange={(e) =>
-                                          setRecurrenceInterval(
-                                            Math.max(1, Number(e.target.value) || 1),
-                                          )
-                                        }
-                                        className="w-14 rounded-md border border-white/10 bg-surface px-2 py-0.5 text-center text-xs text-white focus:border-sky-500/60 focus:outline-none"
-                                      />
-                                      <span className="text-slate-400">
-                                        {recurrencePreset === "daily"
-                                          ? "дн."
-                                          : recurrencePreset === "weekly"
-                                            ? "нед."
-                                            : "мес."}
-                                      </span>
-                                    </div>
-                                  )}
-                              </div>
-                              {(recurrencePreset === "weekly" ||
-                                recurrencePreset === "biweekly") && (
-                                <div className="space-y-1">
-                                  <span className="text-[11px] text-slate-400">Дни недели</span>
-                                  <div className="flex flex-wrap gap-1.5">
-                                    {[1, 2, 3, 4, 5, 6, 7].map((dow) => (
-                                      <button
-                                        key={dow}
-                                        type="button"
-                                        data-testid={`meeting-modal-weekday-${dow}`}
-                                        onClick={() =>
-                                          setRecurrenceWeekdays((p) =>
-                                            p.includes(dow)
-                                              ? p.length === 1
-                                                ? p
-                                                : p.filter((d) => d !== dow)
-                                              : [...p, dow].sort((a, b) => a - b),
-                                          )
-                                        }
-                                        className={`h-8 w-9 rounded-lg text-xs font-medium transition ${recurrenceWeekdays.includes(dow) ? "bg-accent text-white shadow-sm shadow-sky-500/20" : "border border-white/[0.08] bg-surface-subtle text-slate-400 hover:bg-surface-elevated hover:text-slate-200"}`}
-                                      >
-                                        {ISO_WEEKDAY_SHORT_RU[dow]}
-                                      </button>
-                                    ))}
+                          {exp.sec && (
+                            <div className="px-4 pb-2.5 pt-0.5 space-y-1.5">
+                              <label className="flex items-start justify-between gap-3 rounded-xl bg-surface/70 px-3 py-2 cursor-pointer">
+                                <div className="space-y-0.5">
+                                  <div className="text-xs font-medium text-fg">
+                                    Разрешить подключение внешних участников по ссылке
+                                  </div>
+                                  <div className="text-[11px] text-fg-muted">
+                                    {allowExternalGuests
+                                      ? "Клиенты и подрядчики смогут войти в браузере по ссылке без корпоративного аккаунта"
+                                      : "Доступ только для авторизованных сотрудников компании"}
                                   </div>
                                 </div>
-                              )}
-                              {recurrencePreset !== "none" && (
-                                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                                  <select
-                                    data-testid="meeting-modal-recurrence-end"
-                                    value={recurrenceEndType}
-                                    onChange={(e) =>
-                                      setRecurrenceEndType(e.target.value as RecurrenceEndType)
-                                    }
-                                    className="w-full rounded-xl border border-white/[0.08] bg-surface-subtle px-3 py-2 text-xs text-slate-100 focus:border-sky-500/60 focus:outline-none"
+                                <span className="relative mt-0.5 inline-flex shrink-0">
+                                  <input
+                                    type="checkbox"
+                                    data-testid="meeting-modal-allow-external"
+                                    checked={allowExternalGuests}
+                                    onChange={(e) => {
+                                      setAllowExternalGuests(e.target.checked);
+                                      if (!e.target.checked) setLobbyEnabled(false);
+                                    }}
+                                    className="peer sr-only"
+                                  />
+                                  <span
+                                    aria-hidden="true"
+                                    className={`inline-flex h-5 w-9 items-center rounded-full p-0.5 transition-colors peer-focus-visible:ring-2 peer-focus-visible:ring-accent ${allowExternalGuests ? "bg-accent justify-end" : "border border-line-strong bg-tint-strong justify-start"}`}
                                   >
-                                    <option value="never">Повторять бессрочно</option>
-                                    <option value="until">Повторять до даты</option>
-                                    <option value="count">Ограничить числом повторений</option>
-                                  </select>
-                                  {recurrenceEndType === "until" && (
-                                    <input
-                                      type="date"
-                                      data-testid="meeting-modal-recurrence-until"
-                                      value={recurrenceUntilDate}
-                                      min={dateStr}
-                                      onChange={(e) => setRecurrenceUntilDate(e.target.value)}
-                                      className="w-full rounded-xl border border-white/[0.08] bg-surface-subtle px-3 py-2 text-xs text-slate-100 focus:border-sky-500/60 focus:outline-none"
+                                    <span
+                                      className={`h-4 w-4 rounded-full shadow-xs ${allowExternalGuests ? "bg-white" : "bg-white dark:bg-slate-400"}`}
                                     />
-                                  )}
-                                  {recurrenceEndType === "count" && (
-                                    <div className="flex items-center gap-2 rounded-xl border border-white/[0.08] bg-surface-subtle px-3 py-1.5 text-xs text-slate-300">
-                                      <input
-                                        type="number"
-                                        min={1}
-                                        max={365}
-                                        data-testid="meeting-modal-recurrence-count"
-                                        value={recurrenceCount}
-                                        onChange={(e) =>
-                                          setRecurrenceCount(
-                                            Math.max(1, Number(e.target.value) || 1),
-                                          )
-                                        }
-                                        className="w-16 rounded-md border border-white/10 bg-surface px-2 py-0.5 text-center text-xs text-white focus:border-sky-500/60 focus:outline-none"
-                                      />
-                                      <span className="text-slate-400">встреч в серии</span>
+                                  </span>
+                                </span>
+                              </label>
+                              {allowExternalGuests ? (
+                                <label className="flex items-start justify-between gap-3 rounded-xl bg-surface/70 px-3 py-2 cursor-pointer">
+                                  <div className="space-y-0.5">
+                                    <div className="flex items-center gap-1.5 text-xs font-medium text-fg">
+                                      <Shield className="h-3.5 w-3.5 text-amber-400" />
+                                      Комната ожидания (лобби)
                                     </div>
-                                  )}
+                                    <div className="text-[11px] text-fg-muted">
+                                      Внешние гости ждут ручного подтверждения от организатора перед
+                                      входом в комнату
+                                    </div>
+                                  </div>
+                                  <span className="relative mt-0.5 inline-flex shrink-0">
+                                    <input
+                                      type="checkbox"
+                                      data-testid="meeting-modal-lobby"
+                                      checked={lobbyEnabled}
+                                      onChange={(e) => setLobbyEnabled(e.target.checked)}
+                                      className="peer sr-only"
+                                    />
+                                    <span
+                                      aria-hidden="true"
+                                      className={`inline-flex h-5 w-9 items-center rounded-full p-0.5 transition-colors peer-focus-visible:ring-2 peer-focus-visible:ring-amber-400 ${lobbyEnabled ? "bg-amber-500 justify-end" : "border border-line-strong bg-tint-strong justify-start"}`}
+                                    >
+                                      <span
+                                        className={`h-4 w-4 rounded-full shadow-xs ${lobbyEnabled ? "bg-white" : "bg-white dark:bg-slate-400"}`}
+                                      />
+                                    </span>
+                                  </span>
+                                </label>
+                              ) : (
+                                <div className="flex items-center gap-2 rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-300">
+                                  <Lock className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                                  <span>
+                                    Внешние гости при переходе по ссылке получат отказ — потребуется
+                                    вход в корпоративный аккаунт.
+                                  </span>
                                 </div>
                               )}
                             </div>
                           )}
                         </div>
-                      )}
 
-                      <div className="rounded-xl border border-white/[0.06] bg-canvas/75 overflow-hidden">
-                        <button
-                          type="button"
-                          data-testid="meeting-modal-section-security-toggle"
-                          aria-expanded={exp.sec}
-                          onClick={() => toggleExp("sec")}
-                          className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left hover:bg-white/[0.03] transition cursor-pointer"
-                        >
-                          <div className="flex items-center gap-2 text-xs font-semibold text-slate-200">
-                            <Globe className="h-3.5 w-3.5 text-amber-400" />
-                            <span>Безопасность и доступ</span>
-                            <span className="rounded-full border border-white/10 bg-white/[0.04] px-2 py-0.5 text-[10px] font-normal text-slate-300">
-                              {!allowExternalGuests
-                                ? "Только сотрудники"
-                                : lobbyEnabled
-                                  ? "Гости через лобби"
-                                  : "Гости по ссылке"}
-                            </span>
-                          </div>
-                          <ChevronDown
-                            className={`h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform ${exp.sec ? "rotate-180" : ""}`}
-                          />
-                        </button>
-                        {exp.sec && (
-                          <div className="border-t border-white/[0.06] p-3 space-y-2.5">
-                            <label className="flex items-start justify-between gap-3 rounded-xl border border-white/[0.06] bg-surface-subtle/80 p-3 cursor-pointer">
-                              <div className="space-y-0.5">
-                                <div className="text-xs font-medium text-slate-100">
-                                  Разрешить подключение внешних участников по ссылке
-                                </div>
-                                <div className="text-[11px] text-slate-400">
-                                  {allowExternalGuests
-                                    ? "Клиенты и подрядчики смогут войти в браузере по ссылке без корпоративного аккаунта"
-                                    : "Доступ только для авторизованных сотрудников компании"}
-                                </div>
-                              </div>
-                              <input
-                                type="checkbox"
-                                data-testid="meeting-modal-allow-external"
-                                checked={allowExternalGuests}
-                                onChange={(e) => {
-                                  setAllowExternalGuests(e.target.checked);
-                                  if (!e.target.checked) setLobbyEnabled(false);
-                                }}
-                                className="mt-0.5 h-4 w-4 shrink-0 rounded border-white/20 bg-surface text-sky-500 focus:ring-sky-500"
-                              />
-                            </label>
-                            {allowExternalGuests ? (
-                              <label className="flex items-start justify-between gap-3 rounded-xl border border-white/[0.06] bg-surface-subtle/80 p-3 cursor-pointer">
-                                <div className="space-y-0.5">
-                                  <div className="flex items-center gap-1.5 text-xs font-medium text-slate-100">
-                                    <Shield className="h-3.5 w-3.5 text-amber-400" />
-                                    Комната ожидания (лобби)
-                                  </div>
-                                  <div className="text-[11px] text-slate-400">
-                                    Внешние гости ждут ручного подтверждения от организатора перед
-                                    входом в комнату
-                                  </div>
-                                </div>
-                                <input
-                                  type="checkbox"
-                                  data-testid="meeting-modal-lobby"
-                                  checked={lobbyEnabled}
-                                  onChange={(e) => setLobbyEnabled(e.target.checked)}
-                                  className="mt-0.5 h-4 w-4 shrink-0 rounded border-white/20 bg-surface text-sky-500 focus:ring-sky-500"
-                                />
-                              </label>
-                            ) : (
-                              <div className="flex items-center gap-2 rounded-xl border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
-                                <Lock className="h-3.5 w-3.5 shrink-0 text-amber-400" />
-                                <span>
-                                  Внешние гости при переходе по ссылке получат отказ — потребуется
-                                  вход в корпоративный аккаунт.
+                        <div>
+                          <button
+                            type="button"
+                            data-testid="meeting-modal-section-recording-toggle"
+                            aria-expanded={exp.recSet}
+                            onClick={() => toggleExp("recSet")}
+                            className="flex w-full items-center justify-between gap-2 px-4 py-2 text-left hover:bg-tint transition cursor-pointer"
+                          >
+                            <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-fg-secondary">
+                              <Film className="h-3.5 w-3.5 text-emerald-400" />
+                              <span>Запись и доступ к материалам</span>
+                              {!exp.recSet && (
+                                <span className="rounded-full border border-line bg-tint px-2 py-0.5 text-[10px] font-normal normal-case tracking-normal text-fg-secondary">
+                                  {recordingMode === "audio_only" ? "Только звук" : "Видео + звук"}
                                 </span>
-                              </div>
-                            )}
-                          </div>
-                        )}
-                      </div>
-
-                      <div className="rounded-xl border border-white/[0.06] bg-canvas/75 overflow-hidden">
-                        <button
-                          type="button"
-                          data-testid="meeting-modal-section-recording-toggle"
-                          aria-expanded={exp.recSet}
-                          onClick={() => toggleExp("recSet")}
-                          className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left hover:bg-white/[0.03] transition cursor-pointer"
-                        >
-                          <div className="flex items-center gap-2 text-xs font-semibold text-slate-200">
-                            <Film className="h-3.5 w-3.5 text-emerald-400" />
-                            <span>Запись и доступ к материалам</span>
-                            <span className="rounded-full border border-white/10 bg-white/[0.04] px-2 py-0.5 text-[10px] font-normal text-slate-300">
-                              {recordingMode === "audio_only" ? "Только звук" : "Видео + звук"}
-                            </span>
-                          </div>
-                          <ChevronDown
-                            className={`h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform ${exp.recSet ? "rotate-180" : ""}`}
-                          />
-                        </button>
-                        {exp.recSet && (
-                          <div className="border-t border-white/[0.06] p-3 space-y-3">
-                            <div className="rounded-xl border border-white/[0.06] bg-surface-subtle/80 p-3 space-y-2">
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="flex items-center gap-1.5 text-xs font-medium text-slate-100">
-                                  <Film className="h-3.5 w-3.5 text-rose-400" />
-                                  Формат серверной записи по умолчанию
-                                </span>
-                                <span className="text-[11px] text-slate-400">
-                                  Можно изменить при старте
-                                </span>
-                              </div>
-                              <div className="grid grid-cols-2 gap-2">
-                                <button
-                                  type="button"
-                                  data-testid="meeting-modal-recording-mode-audio-video"
-                                  onClick={() => setRecordingMode("audio_video")}
-                                  className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-left transition cursor-pointer ${recordingMode === "audio_video" ? "border-sky-500/60 bg-sky-500/15 text-sky-100" : "border-white/[0.08] bg-surface text-slate-300 hover:bg-surface-elevated"}`}
-                                >
-                                  <Video className="h-4 w-4 shrink-0 text-sky-400" />
-                                  <div className="min-w-0">
-                                    <div className="text-xs font-medium">Видео + звук</div>
-                                    <div className="text-[10px] text-slate-400">
-                                      MP4 • камеры, экран, аудио
-                                    </div>
-                                  </div>
-                                </button>
-                                <button
-                                  type="button"
-                                  data-testid="meeting-modal-recording-mode-audio-only"
-                                  onClick={() => setRecordingMode("audio_only")}
-                                  className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-left transition cursor-pointer ${recordingMode === "audio_only" ? "border-sky-500/60 bg-sky-500/15 text-sky-100" : "border-white/[0.08] bg-surface text-slate-300 hover:bg-surface-elevated"}`}
-                                >
-                                  <Mic className="h-4 w-4 shrink-0 text-emerald-400" />
-                                  <div className="min-w-0">
-                                    <div className="text-xs font-medium">Только звук</div>
-                                    <div className="text-[10px] text-slate-400">
-                                      MP3 • лёгкая аудиозапись
-                                    </div>
-                                  </div>
-                                </button>
-                              </div>
-                              {recordingMode === "audio_video" && (
-                                <div className="pt-1.5 border-t border-white/[0.06] space-y-1.5">
-                                  <div className="text-[11px] text-slate-400">
-                                    Раскладка видеозаписи
-                                  </div>
-                                  <div className="grid grid-cols-2 gap-2">
-                                    <button
-                                      type="button"
-                                      data-testid="meeting-modal-recording-layout-smart"
-                                      onClick={() => setRecordingLayout("smart")}
-                                      className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left transition cursor-pointer ${recordingLayout === "smart" ? "border-sky-500/60 bg-sky-500/15 text-sky-100" : "border-white/[0.08] bg-surface text-slate-300 hover:bg-surface-elevated"}`}
-                                    >
-                                      <LayoutGrid className="h-3.5 w-3.5 shrink-0 text-sky-400" />
-                                      <div className="min-w-0">
-                                        <div className="text-[11px] font-medium">Сетка + экран</div>
-                                        <div className="text-[10px] text-slate-400">
-                                          Плитки, при шаре — фокус
-                                        </div>
-                                      </div>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      data-testid="meeting-modal-recording-layout-speaker"
-                                      onClick={() => setRecordingLayout("speaker")}
-                                      className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left transition cursor-pointer ${recordingLayout === "speaker" ? "border-sky-500/60 bg-sky-500/15 text-sky-100" : "border-white/[0.08] bg-surface text-slate-300 hover:bg-surface-elevated"}`}
-                                    >
-                                      <Users className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
-                                      <div className="min-w-0">
-                                        <div className="text-[11px] font-medium">
-                                          Активный докладчик
-                                        </div>
-                                        <div className="text-[10px] text-slate-400">
-                                          Крупно говорящий + экран
-                                        </div>
-                                      </div>
-                                    </button>
-                                  </div>
-                                </div>
                               )}
                             </div>
-                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                              {(
-                                [
-                                  [
-                                    "Доступ к записи встречи",
-                                    <Film key="f" className="h-3.5 w-3.5 text-sky-400" />,
-                                    "meeting-modal-recording-access",
-                                    "recording-access-user",
-                                    recordingAccess,
-                                    setRecordingAccess,
-                                    recordingAccessUserIds,
-                                    setRecordingAccessUserIds,
-                                  ],
-                                  [
-                                    "Доступ к транскрибации и ИИ-итогам",
-                                    <FileText key="t" className="h-3.5 w-3.5 text-violet-400" />,
-                                    "meeting-modal-transcript-access",
-                                    "transcript-access-user",
-                                    transcriptAccess,
-                                    setTranscriptAccess,
-                                    transcriptAccessUserIds,
-                                    setTranscriptAccessUserIds,
-                                  ],
-                                ] as const
-                              ).map(([lbl, icon, tid, pfx, val, setVal, ids, setIds]) => (
-                                <div
-                                  key={tid}
-                                  className="rounded-xl border border-white/[0.06] bg-surface-subtle/80 p-3 space-y-2"
-                                >
-                                  <label
-                                    htmlFor={tid}
-                                    className="flex items-center gap-1.5 text-xs font-medium text-slate-100"
-                                  >
-                                    {icon}
-                                    {lbl}
-                                  </label>
-                                  <select
-                                    id={tid}
-                                    data-testid={tid}
-                                    value={val}
-                                    onChange={(e) => setVal(e.target.value as MeetingAccessPolicy)}
-                                    className="w-full rounded-lg border border-white/[0.08] bg-surface px-2.5 py-2 text-xs text-slate-100 focus:border-sky-500/60 focus:outline-none"
-                                  >
-                                    {ACCESS_POLICY_OPTIONS.map((o) => (
-                                      <option key={o.value} value={o.value}>
-                                        {o.label}
-                                      </option>
-                                    ))}
-                                  </select>
-                                  <p className="text-[11px] leading-snug text-slate-400">
-                                    {ACCESS_POLICY_OPTIONS.find((o) => o.value === val)?.hint}
-                                  </p>
-                                  {val === "selected_users" && (
-                                    <SelectedUsersPicker
-                                      itemTestIdPrefix={pfx}
-                                      users={users}
-                                      excludeIds={[currentUserId]}
-                                      selectedIds={ids}
-                                      onChange={setIds}
-                                      maxHeightClass="max-h-28"
-                                    />
-                                  )}
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-                      </div>
-
-                      <div className="rounded-xl border border-white/[0.06] bg-canvas/75 overflow-hidden">
-                        <button
-                          type="button"
-                          data-testid="meeting-modal-special-settings-toggle"
-                          aria-expanded={exp.spec}
-                          onClick={() => toggleExp("spec")}
-                          className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left hover:bg-white/[0.03] transition cursor-pointer"
-                        >
-                          <div className="flex items-center gap-2 text-xs font-semibold text-slate-200">
-                            <SlidersHorizontal className="h-3.5 w-3.5 text-sky-400" />
-                            <span>Особые настройки</span>
-                            {breakoutRoomsEnabled && (
-                              <span className="rounded-full border border-sky-500/35 bg-sky-500/15 px-2 py-0.5 text-[10px] font-semibold text-sky-200">
-                                Сессионные залы
+                            {!exp.recSet && (
+                              <span className="text-[11px] font-medium text-fg-muted">
+                                Настроить
                               </span>
                             )}
-                          </div>
-                          <ChevronDown
-                            className={`h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform ${exp.spec ? "rotate-180" : ""}`}
-                          />
-                        </button>
-                        {exp.spec && (
-                          <div className="border-t border-white/[0.06] p-3 space-y-2.5">
-                            <label className="flex items-start justify-between gap-3 rounded-xl border border-white/[0.06] bg-surface-subtle/80 p-3 cursor-pointer">
-                              <div className="space-y-0.5">
-                                <div className="flex items-center gap-1.5 text-xs font-medium text-slate-100">
-                                  <Layers className="h-3.5 w-3.5 text-sky-400" />
-                                  Сессионные залы (разбиение по комнатам)
+                          </button>
+                          {exp.recSet && (
+                            <div className="px-4 pb-2.5 pt-0.5 space-y-2">
+                              <div className="space-y-2">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-xs font-medium text-fg">
+                                    Формат серверной записи по умолчанию
+                                  </span>
+                                  <span className="text-[11px] text-fg-muted">
+                                    Можно изменить при старте
+                                  </span>
                                 </div>
-                                <div className="text-[11px] text-slate-400">
-                                  Позволяет ведущим и модераторам делить участников на отдельные
-                                  комнаты во время встречи
+                                <div className="grid grid-cols-2 gap-2">
+                                  <button
+                                    type="button"
+                                    data-testid="meeting-modal-recording-mode-audio-video"
+                                    onClick={() => setRecordingMode("audio_video")}
+                                    className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-left transition cursor-pointer ${recordingMode === "audio_video" ? "border-accent bg-accent-soft text-fg" : "border-line bg-surface text-fg-secondary hover:bg-surface-hover"}`}
+                                  >
+                                    <Video className="h-4 w-4 shrink-0 text-accent" />
+                                    <div className="min-w-0">
+                                      <div className="text-xs font-semibold">Видео + звук</div>
+                                      <div className="text-[10px] text-fg-muted">
+                                        MP4 • камеры, экран, аудио
+                                      </div>
+                                    </div>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    data-testid="meeting-modal-recording-mode-audio-only"
+                                    onClick={() => setRecordingMode("audio_only")}
+                                    className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-left transition cursor-pointer ${recordingMode === "audio_only" ? "border-accent bg-accent-soft text-fg" : "border-line bg-surface text-fg-secondary hover:bg-surface-hover"}`}
+                                  >
+                                    <Mic className="h-4 w-4 shrink-0 text-emerald-400" />
+                                    <div className="min-w-0">
+                                      <div className="text-xs font-semibold">Только звук</div>
+                                      <div className="text-[10px] text-fg-muted">
+                                        MP3 • лёгкая аудиозапись
+                                      </div>
+                                    </div>
+                                  </button>
                                 </div>
+                                {recordingMode === "audio_video" && (
+                                  <div className="pt-1.5 border-t border-white/[0.06] space-y-1.5">
+                                    <div className="text-xs font-medium text-fg">
+                                      Раскладка видеозаписи
+                                    </div>
+                                    <div className="grid grid-cols-2 gap-2">
+                                      <button
+                                        type="button"
+                                        data-testid="meeting-modal-recording-layout-smart"
+                                        onClick={() => setRecordingLayout("smart")}
+                                        className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left transition cursor-pointer ${recordingLayout === "smart" ? "border-accent bg-accent-soft text-fg" : "border-line bg-surface text-fg-secondary hover:bg-surface-hover"}`}
+                                      >
+                                        <LayoutGrid className="h-3.5 w-3.5 shrink-0 text-accent" />
+                                        <div className="min-w-0">
+                                          <div className="text-[11px] font-semibold">
+                                            Сетка + экран
+                                          </div>
+                                          <div className="text-[10px] text-fg-muted">
+                                            Плитки, при шаре — фокус
+                                          </div>
+                                        </div>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        data-testid="meeting-modal-recording-layout-speaker"
+                                        onClick={() => setRecordingLayout("speaker")}
+                                        className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left transition cursor-pointer ${recordingLayout === "speaker" ? "border-accent bg-accent-soft text-fg" : "border-line bg-surface text-fg-secondary hover:bg-surface-hover"}`}
+                                      >
+                                        <Users className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                                        <div className="min-w-0">
+                                          <div className="text-[11px] font-semibold">
+                                            Активный докладчик
+                                          </div>
+                                          <div className="text-[10px] text-fg-muted">
+                                            Крупно говорящий + экран
+                                          </div>
+                                        </div>
+                                      </button>
+                                    </div>
+                                  </div>
+                                )}
                               </div>
-                              <input
-                                type="checkbox"
-                                data-testid="meeting-modal-breakout-enabled"
-                                checked={breakoutRoomsEnabled}
-                                onChange={(e) => setBreakoutRoomsEnabled(e.target.checked)}
-                                className="mt-0.5 h-4 w-4 shrink-0 rounded border-white/20 bg-surface text-sky-500 focus:ring-sky-500"
-                              />
-                            </label>
-                            <div className="rounded-xl border border-white/[0.06] bg-surface-subtle/80 p-3 space-y-1.5">
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="flex items-center gap-1.5 text-xs font-medium text-slate-100">
-                                  <Shield className="h-3.5 w-3.5 text-violet-400" />
-                                  Модераторы встречи
-                                </span>
-                                <span className="text-[11px] text-slate-400">
-                                  {moderatorUserIds.length > 0
-                                    ? users
-                                        .filter((u) => moderatorUserIds.includes(u.id))
-                                        .map((u) => u.displayName)
-                                        .slice(0, 2)
-                                        .join(", ") +
-                                      (moderatorUserIds.length > 2
-                                        ? ` +${moderatorUserIds.length - 2}`
-                                        : "")
-                                    : "Только организатор"}
-                                </span>
+                              <div className="grid grid-cols-1 gap-3 border-t border-line pt-3 sm:grid-cols-2">
+                                {(
+                                  [
+                                    [
+                                      "Доступ к записи встречи",
+                                      <Film key="f" className="h-3.5 w-3.5 text-sky-400" />,
+                                      "meeting-modal-recording-access",
+                                      "recording-access-user",
+                                      recordingAccess,
+                                      setRecordingAccess,
+                                      recordingAccessUserIds,
+                                      setRecordingAccessUserIds,
+                                    ],
+                                    [
+                                      "Доступ к транскрибации и ИИ-итогам",
+                                      <FileText key="t" className="h-3.5 w-3.5 text-violet-400" />,
+                                      "meeting-modal-transcript-access",
+                                      "transcript-access-user",
+                                      transcriptAccess,
+                                      setTranscriptAccess,
+                                      transcriptAccessUserIds,
+                                      setTranscriptAccessUserIds,
+                                    ],
+                                  ] as const
+                                ).map(([lbl, icon, tid, pfx, val, setVal, ids, setIds]) => (
+                                  <div key={tid} className="space-y-1.5">
+                                    <label
+                                      htmlFor={tid}
+                                      className="flex items-center gap-1.5 text-xs font-medium text-fg"
+                                    >
+                                      {icon}
+                                      {lbl}
+                                    </label>
+                                    <select
+                                      id={tid}
+                                      data-testid={tid}
+                                      value={val}
+                                      onChange={(e) =>
+                                        setVal(e.target.value as MeetingAccessPolicy)
+                                      }
+                                      className="w-full rounded-lg border border-line-strong bg-surface px-2.5 py-2 text-xs text-fg focus:border-accent focus:outline-none"
+                                    >
+                                      {ACCESS_POLICY_OPTIONS.map((o) => (
+                                        <option key={o.value} value={o.value}>
+                                          {o.label}
+                                        </option>
+                                      ))}
+                                    </select>
+                                    <p className="text-[11px] leading-snug text-fg-muted">
+                                      {ACCESS_POLICY_OPTIONS.find((o) => o.value === val)?.hint}
+                                    </p>
+                                    {val === "selected_users" && (
+                                      <SelectedUsersPicker
+                                        itemTestIdPrefix={pfx}
+                                        users={users}
+                                        excludeIds={[currentUserId]}
+                                        selectedIds={ids}
+                                        onChange={setIds}
+                                        maxHeightClass="max-h-28"
+                                      />
+                                    )}
+                                  </div>
+                                ))}
                               </div>
-                              <p className="text-[11px] text-slate-400">
-                                Модераторы могут управлять микрофонами, лобби, записью и сессионными
-                                залами.
-                              </p>
-                              <SelectedUsersPicker
-                                itemTestIdPrefix="special-moderators-user"
-                                users={users}
-                                excludeIds={[currentUserId]}
-                                selectedIds={moderatorUserIds}
-                                maxHeightClass="max-h-28"
-                                onChange={(nextMods) => {
-                                  setModeratorUserIds(nextMods);
-                                  setParticipantIds((p) =>
-                                    Array.from(new Set([...p, ...nextMods])),
-                                  );
-                                }}
-                              />
                             </div>
-                          </div>
-                        )}
+                          )}
+                        </div>
+
+                        <div>
+                          <button
+                            type="button"
+                            data-testid="meeting-modal-special-settings-toggle"
+                            aria-expanded={exp.spec}
+                            onClick={() => toggleExp("spec")}
+                            className="flex w-full items-center justify-between gap-2 px-4 py-2 text-left hover:bg-tint transition cursor-pointer"
+                          >
+                            <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-fg-secondary">
+                              <Layers className="h-3.5 w-3.5 text-sky-400" />
+                              <span>Сессионные залы и модераторы</span>
+                              {!exp.spec &&
+                                (breakoutRoomsEnabled || moderatorUserIds.length > 0) && (
+                                  <span className="rounded-full border border-accent/30 bg-accent-soft px-2 py-0.5 text-[10px] font-medium normal-case tracking-normal text-accent">
+                                    {breakoutRoomsEnabled
+                                      ? "Залы вкл"
+                                      : `Модераторы: ${moderatorUserIds.length}`}
+                                  </span>
+                                )}
+                            </div>
+                            <ChevronDown
+                              className={`h-4 w-4 shrink-0 text-fg-muted transition-transform ${exp.spec ? "rotate-180" : ""}`}
+                            />
+                          </button>
+                          {exp.spec && (
+                            <div className="px-4 pb-3.5 pt-1 space-y-2.5">
+                              <label className="flex items-start justify-between gap-3 rounded-xl bg-surface/70 px-3 py-2.5 cursor-pointer">
+                                <div className="space-y-0.5">
+                                  <div className="flex items-center gap-1.5 text-xs font-medium text-fg">
+                                    <Layers className="h-3.5 w-3.5 text-sky-400" />
+                                    Сессионные залы (разбиение по комнатам)
+                                  </div>
+                                  <div className="text-[11px] text-fg-muted">
+                                    Позволяет ведущим и модераторам делить участников на отдельные
+                                    комнаты во время встречи
+                                  </div>
+                                </div>
+                                <span className="relative mt-0.5 inline-flex shrink-0">
+                                  <input
+                                    type="checkbox"
+                                    data-testid="meeting-modal-breakout-enabled"
+                                    checked={breakoutRoomsEnabled}
+                                    onChange={(e) => setBreakoutRoomsEnabled(e.target.checked)}
+                                    className="peer sr-only"
+                                  />
+                                  <span
+                                    aria-hidden="true"
+                                    className={`inline-flex h-5 w-9 items-center rounded-full p-0.5 transition-colors peer-focus-visible:ring-2 peer-focus-visible:ring-accent ${breakoutRoomsEnabled ? "bg-accent justify-end" : "border border-line-strong bg-tint-strong justify-start"}`}
+                                  >
+                                    <span
+                                      className={`h-4 w-4 rounded-full shadow-xs ${breakoutRoomsEnabled ? "bg-white" : "bg-white dark:bg-slate-400"}`}
+                                    />
+                                  </span>
+                                </span>
+                              </label>
+                              <div className="rounded-xl bg-surface/70 px-3 py-2.5 space-y-1.5">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="flex items-center gap-1.5 text-xs font-medium text-fg">
+                                    <Shield className="h-3.5 w-3.5 text-violet-400" />
+                                    Модераторы встречи
+                                  </span>
+                                  <span className="text-[11px] text-fg-muted">
+                                    {moderatorUserIds.length > 0
+                                      ? users
+                                          .filter((u) => moderatorUserIds.includes(u.id))
+                                          .map((u) => u.displayName)
+                                          .slice(0, 2)
+                                          .join(", ") +
+                                        (moderatorUserIds.length > 2
+                                          ? ` +${moderatorUserIds.length - 2}`
+                                          : "")
+                                      : "Только организатор"}
+                                  </span>
+                                </div>
+                                <p className="text-[11px] text-fg-muted">
+                                  Модераторы могут управлять микрофонами, лобби, записью и
+                                  сессионными залами.
+                                </p>
+                                <SelectedUsersPicker
+                                  itemTestIdPrefix="special-moderators-user"
+                                  users={users}
+                                  excludeIds={[currentUserId]}
+                                  selectedIds={moderatorUserIds}
+                                  maxHeightClass="max-h-28"
+                                  onChange={(nextMods) => {
+                                    setModeratorUserIds(nextMods);
+                                    setParticipantIds((p) =>
+                                      Array.from(new Set([...p, ...nextMods])),
+                                    );
+                                  }}
+                                />
+                              </div>
+                            </div>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  )}
-                </section>
-              </>
-            )}
-          </div>
-          <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-white/[0.08] bg-surface-elevated px-5 py-3 shrink-0">
-            <div>
-              {activeTab === "assistant" && isScheduled && (
-                <button
-                  type="button"
-                  data-testid="meeting-modal-back-to-details-btn"
-                  onClick={() => setActiveTab("details")}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.1] bg-surface px-3 text-xs font-medium text-slate-200 hover:bg-surface-hover transition"
-                >
-                  <Check className="h-3.5 w-3.5 text-accent" />
-                  Применить время и вернуться к деталям
-                </button>
+                    )}
+                  </section>
+                </>
               )}
+            </div>
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-0 bottom-0 h-7 bg-gradient-to-t from-surface via-surface/75 to-transparent"
+            />
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line bg-surface-subtle/60 px-5 py-3 shrink-0">
+            <div className="text-[11px]">
+              {isScheduled &&
+                activeTab === "details" &&
+                exp.adv &&
+                (availabilityData?.proposedSummary?.conflictCount ?? 0) > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("assistant")}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-1 font-medium text-amber-500 dark:text-amber-300 hover:bg-amber-500/20 transition cursor-pointer"
+                  >
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                    <span>Есть конфликт · Подобрать слот →</span>
+                  </button>
+                )}
             </div>
             <div className="flex items-center gap-2">
               <button
                 type="button"
                 disabled={busy}
                 onClick={onClose}
-                className="h-8 rounded-lg border border-white/[0.1] bg-surface px-3.5 text-xs font-medium text-slate-200 hover:bg-surface-hover transition"
+                className="h-8 rounded-lg border border-line-strong bg-surface px-3.5 text-xs font-medium text-fg-secondary hover:bg-surface-hover hover:text-fg transition"
               >
                 Отмена
               </button>
@@ -1668,10 +1606,25 @@ export function MeetingModal({
                 type="submit"
                 data-testid="meeting-modal-submit"
                 disabled={busy || !title.trim()}
-                className="inline-flex h-8 items-center gap-2 rounded-lg bg-accent px-4 text-xs font-semibold text-white hover:bg-accent-hover disabled:opacity-50 transition"
+                title={
+                  isScheduled && (availabilityData?.proposedSummary?.conflictCount ?? 0) > 0
+                    ? "У части участников есть конфликт в это время"
+                    : undefined
+                }
+                className={`inline-flex h-8 items-center gap-2 rounded-lg px-4 text-xs font-semibold text-white disabled:opacity-50 transition ${
+                  !isEdit &&
+                  isScheduled &&
+                  (availabilityData?.proposedSummary?.conflictCount ?? 0) > 0
+                    ? "bg-amber-700 hover:bg-amber-600"
+                    : "bg-accent hover:bg-accent-hover"
+                }`}
               >
                 {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                {isEdit ? "Сохранить изменения" : "Создать встречу"}
+                {isEdit
+                  ? "Сохранить изменения"
+                  : isScheduled && (availabilityData?.proposedSummary?.conflictCount ?? 0) > 0
+                    ? "Создать с конфликтом"
+                    : "Создать встречу"}
               </button>
             </div>
           </div>

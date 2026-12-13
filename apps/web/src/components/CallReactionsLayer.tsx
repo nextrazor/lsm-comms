@@ -139,7 +139,7 @@ export function CallToastStack({
       data-testid="call-toast-stack"
       aria-live="polite"
       aria-label="Уведомления звонка"
-      className="lsm-cinema-dark pointer-events-none absolute bottom-4 right-4 z-[45] flex w-80 max-w-[calc(100%-2rem)] flex-col gap-2"
+      className="lsm-cinema-dark pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-[45] flex w-auto max-w-[min(360px,calc(100%-2rem))] flex-col items-center gap-1.5"
     >
       {toasts.map((toast) => {
         const tone: CallToastTone = toast.tone ?? "info";

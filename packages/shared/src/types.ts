@@ -1,4 +1,14 @@
 import type * as C from "./constants.js";
+import type { UserNotificationItem } from "./notification-types.js";
+import type {
+  AgentChatMentionAttachmentDTO,
+  AgentChatMentionRecentMessageDTO,
+  AiMessageMetaDTO,
+  ConversationAiProgressEventDTO,
+  PlushkinRefinementKind,
+  PlushkinResponseMode,
+  PlushkinResponseStyle,
+} from "./plushkin.js";
 
 type E<T extends readonly unknown[]> = T[number];
 
@@ -537,6 +547,7 @@ export interface ChatMessageDTO {
   attachments?: AttachmentDTO[];
   reactions?: ReactionSummaryDTO[];
   replyTo?: ReplyPreviewDTO | null;
+  aiMeta?: AiMessageMetaDTO | null;
 }
 export interface CleanMessagesInput {
   mode: "selected" | "by_user" | "last_n" | "all";
@@ -841,22 +852,23 @@ export interface AgentFloorUpdateWebhook extends AgentSessionWebhookEnvelope<"ro
 export interface AgentModeChangedWebhook extends AgentSessionWebhookEnvelope<"agent.mode.changed"> {
   mode: AgentMode;
 }
-export interface AgentChatMentionRecentMessageDTO {
-  id: string;
-  senderName: string;
-  senderRole: UserRole;
-  type: MessageType;
-  content: string;
-  createdAt: string;
-}
 export interface AgentChatMentionWebhook extends AgentWebhookEnvelope<"chat.mention"> {
   messageId: string;
+  requestId?: string;
+  replaceMessageId?: string | null;
+  mode?: PlushkinResponseMode;
+  refinement?: PlushkinRefinementKind;
+  isDirectBotChat?: boolean;
   conversationType: ConversationType;
   conversationTitle: string;
   prompt: string;
   rawContent: string;
   requester: { userId: string; displayName: string; role: UserRole; tier: SpeakerPrivilegeTier };
   canAccessMeetingTranscript?: boolean;
+  customInstructions?: string;
+  responseStyle?: PlushkinResponseStyle;
+  memoryNotes?: string[];
+  attachments?: AgentChatMentionAttachmentDTO[];
   recentMessages: AgentChatMentionRecentMessageDTO[];
   api: { baseUrl: string; bearerToken: string };
 }
@@ -907,6 +919,7 @@ export interface ServerToClientEvents {
   }) => void;
   "poll:updated": (payload: { conversationId: string; poll: PollDTO }) => void;
   "scheduled:updated": (payload: { conversationId: string }) => void;
+  "conversation:ai_progress": (payload: ConversationAiProgressEventDTO) => void;
   "meeting:recording": (payload: {
     meetingId: string;
     recordingId: string | null;
@@ -1922,21 +1935,8 @@ export interface AiAgentUsageStatsDTO {
 }
 
 // --- User Notification Center ---
-export interface UserNotificationItem {
-  id: string;
-  userId: string;
-  type: UserNotificationType;
-  title: string;
-  body: string;
-  payload: Record<string, unknown>;
-  readAt: string | null;
-  createdAt: string;
-}
-export interface MarkNotificationsReadInput {
-  ids?: string[];
-  all?: boolean;
-}
-export interface NotificationsListResponseDTO {
-  items: UserNotificationItem[];
-  unreadCount: number;
-}
+export type {
+  MarkNotificationsReadInput,
+  NotificationsListResponseDTO,
+  UserNotificationItem,
+} from "./notification-types.js";

@@ -5,20 +5,19 @@ import {
   type AgentToolExecutionDTO,
   type AgentToolProgressEventDTO,
   type ClientSttMode,
-  findTtsVoicePreset,
   type MeetingAiInsightsDTO,
   type MeetingCatchUpResponseDTO,
+  type PlushkinResponseMode,
+  pluralRu,
   type SpeakerTalkTimeDTO,
   type TranscriptExportFormat,
   type TranscriptUtteranceDTO,
-  TTS_VOICE_CATALOG,
   type TtsEngine,
 } from "@lsm/shared/client";
 import {
   Activity,
   AlertTriangle,
   BarChart3,
-  Bot,
   Check,
   CheckCircle2,
   CheckSquare,
@@ -33,11 +32,8 @@ import {
   ListChecks,
   Loader2,
   Lock,
-  Mic,
-  MicOff,
   RefreshCw,
   Search,
-  Send,
   Sparkles,
   Square,
   Volume2,
@@ -45,17 +41,29 @@ import {
   Wrench,
   X,
 } from "lucide-react";
-import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api, type RegisteredAgentDTO } from "../api";
 import { isSafeHttpUrl } from "../lib/uiHelpers";
+import { MarkdownMessage } from "./chat/MarkdownMessage";
+import {
+  DrawerErrorBanner,
+  deriveClientTalkTime,
+  PlushkinAudioSettingsSection,
+  PlushkinDrawerCommandBar,
+} from "./meeting/PlushkinDrawerControls";
+import {
+  PlushkinMeetingDialogue,
+  type PrivatePlushkinEntry,
+} from "./meeting/PlushkinMeetingDialogue";
 import { PlushkinLiveStore, usePlushkinLiveState } from "./meeting/usePlushkinSession";
 
-type PlushkinDrawerTab = "overview" | "insights" | "transcript";
+type PlushkinDrawerTab = "overview" | "dialogue" | "insights" | "transcript";
 
 export interface PlushkinDrawerProps {
   open: boolean;
   onClose: () => void;
   meetingId: string;
+  conversationId?: string;
   meetingTitle?: string;
   authToken: string;
   mutationToken?: string | null;
@@ -143,17 +151,6 @@ const TALK_BAR_COLORS = [
   "bg-fuchsia-400",
   "bg-cyan-400",
 ] as const;
-const VOICE_GROUPS = [
-  { label: "Студийный HD", filter: (e: TtsEngine) => e === "teratts_v2" },
-  { label: "Быстрый нейронный", filter: (e: TtsEngine) => e === "silero_v5" },
-  { label: "Дополнительные", filter: (e: TtsEngine) => e === "piper" || e === "edge_neural" },
-] as const;
-
-const formatHumanVoiceName = (shortLabel?: string | null) =>
-  shortLabel
-    ?.replace(/^[^·]+·\s*/u, "")
-    .replace(/\s*\([^)]*\)\s*/g, "")
-    .trim() || "Стандартный";
 
 function withUniqueTextKeys(
   items: readonly string[],
@@ -204,53 +201,6 @@ function buildInsightsMarkdown(title: string | undefined, insights: MeetingAiIns
   return lines.join("\n").trim();
 }
 
-function deriveClientTalkTime(segments: TranscriptUtteranceDTO[]): SpeakerTalkTimeDTO[] {
-  const agg = new Map<
-    string,
-    {
-      speakerIdentity: string;
-      speakerName: string;
-      speakerTier: string;
-      utteranceCount: number;
-      rawSeconds: number;
-    }
-  >();
-  for (const seg of segments) {
-    if (seg.isFinal === false || seg.speakerIdentity === "server:whisper") continue;
-    const sMs = Date.parse(seg.startedAt ?? "");
-    const eMs = Date.parse(seg.endedAt ?? "");
-    const raw = Number.isFinite(sMs) && Number.isFinite(eMs) ? Math.max(0, (eMs - sMs) / 1000) : 0;
-    const est =
-      raw >= 0.8 && raw <= 180
-        ? raw
-        : Math.max(1, seg.text.trim().split(/\s+/).filter(Boolean).length * 0.45);
-    const key = seg.speakerIdentity || seg.speakerName || "speaker";
-    const cur = agg.get(key);
-    if (cur) {
-      cur.utteranceCount += 1;
-      cur.rawSeconds += est;
-    } else
-      agg.set(key, {
-        speakerIdentity: key,
-        speakerName: seg.speakerName || "Участник",
-        speakerTier: seg.speakerTier ?? "internal",
-        utteranceCount: 1,
-        rawSeconds: est,
-      });
-  }
-  const list = Array.from(agg.values()).map((it) => ({
-    ...it,
-    estimatedSeconds: Math.max(1, Math.round(it.rawSeconds)),
-  }));
-  const total = list.reduce((s, it) => s + it.estimatedSeconds, 0);
-  return list
-    .map((it) => ({
-      ...it,
-      sharePct: total > 0 ? Math.round((it.estimatedSeconds / total) * 1000) / 10 : 0,
-    }))
-    .sort((a, b) => b.estimatedSeconds - a.estimatedSeconds || b.utteranceCount - a.utteranceCount);
-}
-
 function TranscriptSegmentRow({ seg }: { seg: TranscriptUtteranceDTO }) {
   return (
     <div
@@ -275,41 +225,6 @@ function TranscriptSegmentRow({ seg }: { seg: TranscriptUtteranceDTO }) {
   );
 }
 
-function DrawerErrorBanner({
-  message,
-  onDismiss,
-  testId,
-  ariaLabel,
-  icon,
-}: {
-  message: string;
-  onDismiss: () => void;
-  testId?: string;
-  ariaLabel?: string;
-  icon?: boolean;
-}) {
-  return (
-    <div
-      role={testId ? "alert" : undefined}
-      data-testid={testId}
-      className="flex items-start justify-between gap-2 rounded-xl border border-rose-400/35 bg-rose-500/15 px-3 py-2 text-xs text-rose-200 min-w-0"
-    >
-      <span className="inline-flex items-start gap-2 min-w-0">
-        {icon && <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-300" />}
-        <span className="break-words [overflow-wrap:anywhere]">{message}</span>
-      </span>
-      <button
-        type="button"
-        onClick={onDismiss}
-        aria-label={ariaLabel}
-        className="shrink-0 rounded p-0.5 text-rose-300 hover:bg-white/10 hover:text-white cursor-pointer"
-      >
-        <X className="h-3.5 w-3.5" />
-      </button>
-    </div>
-  );
-}
-
 const EMPTY_LIVE_STORE = new PlushkinLiveStore();
 
 export function PlushkinDrawer(props: PlushkinDrawerProps) {
@@ -317,6 +232,7 @@ export function PlushkinDrawer(props: PlushkinDrawerProps) {
     open,
     onClose,
     meetingId,
+    conversationId,
     meetingTitle,
     authToken,
     mutationToken,
@@ -366,6 +282,7 @@ export function PlushkinDrawer(props: PlushkinDrawerProps) {
     if (open) void onRefreshInsights?.();
   }, [open, onRefreshInsights]);
   const [activeTab, setActiveTab] = useState<PlushkinDrawerTab>("overview");
+  const [aiMode, setAiMode] = useState<PlushkinResponseMode>("fast");
   const [selectedAgentId, setSelectedAgentId] = useState("");
   const [commandInput, setCommandInput] = useState("");
   const [commandError, setCommandError] = useState<string | null>(null);
@@ -382,6 +299,28 @@ export function PlushkinDrawer(props: PlushkinDrawerProps) {
   const [transcriptQuery, setTranscriptQuery] = useState("");
   const [exportingFormat, setExportingFormat] = useState<TranscriptExportFormat | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
+  const [privateMode, setPrivateMode] = useState(false);
+  const [privatePendingPrompt, setPrivatePendingPrompt] = useState<string | null>(null);
+  const privateSeqRef = useRef(0);
+  const [privateEntries, setPrivateEntries] = useState<PrivatePlushkinEntry[]>(() => {
+    try {
+      const raw = window.sessionStorage.getItem(`lsm.priv.${meetingId}`);
+      return raw ? (JSON.parse(raw) as PrivatePlushkinEntry[]) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  useEffect(() => {
+    try {
+      window.sessionStorage.setItem(
+        `lsm.priv.${meetingId}`,
+        JSON.stringify(privateEntries.slice(-20)),
+      );
+    } catch {
+      /* ignore quota */
+    }
+  }, [meetingId, privateEntries]);
 
   const prevMeetingIdRef = useRef(meetingId);
 
@@ -394,6 +333,13 @@ export function PlushkinDrawer(props: PlushkinDrawerProps) {
     setTranscriptQuery("");
     setExportError(null);
     setCommandError(null);
+    setPrivatePendingPrompt(null);
+    try {
+      const raw = window.sessionStorage.getItem(`lsm.priv.${meetingId}`);
+      setPrivateEntries(raw ? (JSON.parse(raw) as PrivatePlushkinEntry[]) : []);
+    } catch {
+      setPrivateEntries([]);
+    }
   }, [meetingId]);
 
   const effectiveTalkTime = useMemo(
@@ -418,7 +364,6 @@ export function PlushkinDrawer(props: PlushkinDrawerProps) {
   const statusInfo = activeAgent
     ? (STATUS_META[activeAgent.status] ?? STATUS_META.listening)
     : STATUS_META.disconnected;
-  const activeVoicePreset = findTtsVoicePreset(ttsVoice);
   const isHeartbeatLong = Boolean(latestHeartbeat && latestHeartbeat.summary.length > 180);
   const decisions = Array.isArray(insights?.decisions) ? insights.decisions : [];
   const actionItems = Array.isArray(insights?.actionItems) ? insights.actionItems : [];
@@ -434,14 +379,55 @@ export function PlushkinDrawer(props: PlushkinDrawerProps) {
     if ((tab === "insights" || tab === "transcript") && onRefreshInsights) void onRefreshInsights();
   };
 
-  const handleSubmit = async (e: FormEvent, forceDirect: boolean) => {
-    e.preventDefault();
-    const text = commandInput.trim();
+  const handleSubmitPrompt = async (rawText: string, modeOverride?: PlushkinResponseMode) => {
+    const text = rawText.trim();
     if (!text || sending) return;
     setSending(true);
     setCommandError(null);
+    const useMode = modeOverride ?? aiMode;
     try {
-      await onSendManualUtterance(text, forceDirect);
+      const chatTok = mutationToken || authToken;
+      if (privateMode && chatTok && canManageInsights) {
+        setActiveTab("dialogue");
+        setPrivatePendingPrompt(text);
+        setCommandInput("");
+        const reqSeq = ++privateSeqRef.current;
+        const history = privateEntries.slice(-6).flatMap((e) => [
+          { role: "user" as const, content: e.prompt },
+          { role: "assistant" as const, content: e.answer },
+        ]);
+        try {
+          const res = await api.askPlushkinPrivateInMeeting(
+            chatTok,
+            meetingId,
+            text,
+            useMode,
+            history,
+          );
+          if (privateSeqRef.current === reqSeq) {
+            setPrivateEntries((prev) => [
+              ...prev,
+              {
+                id: `priv-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                prompt: text,
+                answer: res.answer,
+                aiMeta: res.aiMeta,
+                createdAt: res.createdAt,
+              },
+            ]);
+          }
+        } finally {
+          if (privateSeqRef.current === reqSeq) setPrivatePendingPrompt(null);
+        }
+      } else if (conversationId && chatTok && canManageInsights) {
+        const mentionText = /(^|[^\p{L}\p{N}_])@(плюшкин|plushkin)(?=$|[^\p{L}\p{N}_])/iu.test(text)
+          ? text
+          : `@Плюшкин ${text}`;
+        await api.sendMessage(chatTok, conversationId, mentionText, { aiMode: useMode });
+        setActiveTab("dialogue");
+      } else {
+        await onSendManualUtterance(text, true);
+      }
       setCommandInput("");
     } catch (err) {
       setCommandError(err instanceof Error ? err.message : "Не удалось отправить команду Плюшкину");
@@ -525,8 +511,8 @@ export function PlushkinDrawer(props: PlushkinDrawerProps) {
     >
       <div className="flex items-center justify-between gap-2 border-b border-white/[0.08] px-4 py-3 shrink-0 min-w-0">
         <div className="flex items-center gap-2.5 min-w-0 flex-1">
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/[0.1] bg-white/[0.05]">
-            <Bot className="h-4 w-4 text-zinc-200" />
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-blue-600/90 to-indigo-600/90 text-white shadow-xs">
+            <Sparkles className="h-4 w-4" />
           </div>
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2 min-w-0">
@@ -568,16 +554,16 @@ export function PlushkinDrawer(props: PlushkinDrawerProps) {
           {(
             [
               { id: "overview", label: "Обзор", testId: "plushkin-tab-overview" },
+              { id: "dialogue", label: "Диалог", testId: "plushkin-tab-dialogue" },
               {
                 id: "insights",
-                label: "Задачи и решения",
+                label: "Задачи",
                 testId: "plushkin-tab-insights",
                 badge: openActionItemsCount,
-                flex: true,
               },
               {
                 id: "transcript",
-                label: "Транскрипт",
+                label: "Текст",
                 testId: "plushkin-tab-transcript",
                 count: segments.length,
               },
@@ -590,16 +576,16 @@ export function PlushkinDrawer(props: PlushkinDrawerProps) {
               aria-selected={activeTab === t.id}
               data-testid={t.testId}
               onClick={() => handleSelectTab(t.id)}
-              className={`rounded-md px-2.5 py-1.5 text-[11px] font-medium transition cursor-pointer inline-flex items-center justify-center gap-1 ${"flex" in t ? "flex-1 min-w-0 px-2" : "shrink-0"} ${activeTab === t.id ? "bg-white/[0.12] text-white" : "text-zinc-400 hover:text-zinc-200"}`}
+              className={`flex-1 min-w-0 rounded-md px-1.5 py-1.5 text-[11px] font-medium transition cursor-pointer inline-flex items-center justify-center gap-1 ${activeTab === t.id ? "bg-white/[0.12] text-white" : "text-zinc-400 hover:text-zinc-200"}`}
             >
-              <span className={"flex" in t ? "truncate" : ""}>{t.label}</span>
+              <span className="truncate">{t.label}</span>
               {"badge" in t && t.badge > 0 && (
-                <span className="shrink-0 rounded bg-white/15 px-1.5 py-0.2 text-[10px] font-semibold text-white tabular-nums">
+                <span className="shrink-0 rounded bg-white/15 px-1 py-0.2 text-[9.5px] font-semibold text-white tabular-nums">
                   {t.badge}
                 </span>
               )}
               {"count" in t && t.count > 0 && (
-                <span className="text-[10px] text-zinc-400 tabular-nums">{t.count}</span>
+                <span className="text-[9.5px] text-zinc-400 tabular-nums">{t.count}</span>
               )}
             </button>
           ))}
@@ -750,79 +736,17 @@ export function PlushkinDrawer(props: PlushkinDrawerProps) {
                 </div>
               )}
 
-              <div className="border-y border-white/[0.08] py-3 space-y-2.5 min-w-0">
-                <div className="space-y-1.5 min-w-0">
-                  <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] items-center gap-2">
-                    <span className="inline-flex items-center gap-1.5 min-w-0 text-xs text-zinc-300">
-                      {sttStatus.state === "listening" ? (
-                        <Mic className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
-                      ) : (
-                        <MicOff className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
-                      )}
-                      <span className="truncate">Распознавание</span>
-                    </span>
-                    <select
-                      data-testid="client-stt-mode-select"
-                      value={sttMode === "whisper_local" ? "server_vad" : sttMode}
-                      onChange={(e) => onChangeSttMode(e.target.value as ClientSttMode)}
-                      className="h-7 w-full min-w-0 rounded-md border border-white/[0.09] bg-surface px-2 text-[11px] text-zinc-100 focus:border-blue-500/60 focus:outline-none"
-                    >
-                      <option value="auto">Авто</option>
-                      <option value="server_vad">Серверное</option>
-                      <option value="web_speech">Браузер</option>
-                      <option value="off">Выкл</option>
-                    </select>
-                  </div>
-                  {interimCaption && (
-                    <div
-                      className={`rounded-lg px-2.5 py-1.5 text-[11px] break-words [overflow-wrap:anywhere] ${interimWakeDetected ? "bg-blue-500/15 text-blue-100 border border-blue-400/30" : "bg-white/[0.04] text-zinc-300"}`}
-                    >
-                      {interimWakeDetected && (
-                        <span className="mr-1.5 font-semibold text-blue-300">[Плюшкин]</span>
-                      )}
-                      {interimCaption}
-                    </div>
-                  )}
-                </div>
-
-                <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] items-center gap-2 min-w-0">
-                  <span className="inline-flex items-center gap-1.5 min-w-0 text-xs text-zinc-300">
-                    <Volume2 className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
-                    <span className="truncate">Голос</span>
-                  </span>
-                  {canChangeVoice && onChangeVoice ? (
-                    <select
-                      data-testid="plushkin-drawer-voice-select"
-                      aria-label="Выбор голоса Плюшкина"
-                      disabled={voiceChanging}
-                      value={activeVoicePreset?.id ?? ""}
-                      onChange={(e) => {
-                        const p = findTtsVoicePreset(e.target.value);
-                        if (p) void onChangeVoice(p.engine, p.id);
-                      }}
-                      className="h-7 w-full min-w-0 rounded-md border border-white/[0.09] bg-surface px-2 text-[11px] text-zinc-100 disabled:opacity-50 focus:border-blue-500/60 focus:outline-none"
-                    >
-                      {!activeVoicePreset && ttsVoice && <option value="">{ttsVoice}</option>}
-                      {VOICE_GROUPS.map((g) => (
-                        <optgroup key={g.label} label={g.label}>
-                          {TTS_VOICE_CATALOG.filter((v) => g.filter(v.engine)).map((v) => (
-                            <option key={v.id} value={v.id}>
-                              {formatHumanVoiceName(v.shortLabel)}
-                            </option>
-                          ))}
-                        </optgroup>
-                      ))}
-                    </select>
-                  ) : (
-                    <span
-                      data-testid="plushkin-drawer-voice-badge"
-                      className="truncate text-right text-xs text-zinc-300"
-                    >
-                      {formatHumanVoiceName(activeVoicePreset?.shortLabel)}
-                    </span>
-                  )}
-                </div>
-              </div>
+              <PlushkinAudioSettingsSection
+                sttMode={sttMode}
+                onChangeSttMode={onChangeSttMode}
+                sttStatusState={sttStatus.state}
+                interimCaption={interimCaption}
+                interimWakeDetected={interimWakeDetected}
+                ttsVoice={ttsVoice}
+                canChangeVoice={canChangeVoice}
+                voiceChanging={voiceChanging}
+                onChangeVoice={onChangeVoice}
+              />
             </div>
 
             {toolProgress && (
@@ -896,9 +820,10 @@ export function PlushkinDrawer(props: PlushkinDrawerProps) {
                       <X className="h-3.5 w-3.5" />
                     </button>
                   </div>
-                  <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-xs leading-relaxed text-zinc-100">
-                    {catchUpData.summary}
-                  </p>
+                  <MarkdownMessage
+                    content={catchUpData.summary}
+                    className="text-xs text-zinc-100"
+                  />
                   {(
                     [
                       {
@@ -962,11 +887,11 @@ export function PlushkinDrawer(props: PlushkinDrawerProps) {
                     · {Math.round(latestHeartbeat.confidence * 100)}%
                   </span>
                 </div>
-                <p
-                  className={`mt-1.5 whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-xs leading-relaxed text-zinc-200 ${isHeartbeatLong && !heartbeatExpanded ? "line-clamp-4" : ""}`}
+                <div
+                  className={`mt-1.5 text-xs text-zinc-200 ${isHeartbeatLong && !heartbeatExpanded ? "line-clamp-4" : ""}`}
                 >
-                  {latestHeartbeat.summary}
-                </p>
+                  <MarkdownMessage content={latestHeartbeat.summary} />
+                </div>
                 {isHeartbeatLong && (
                   <button
                     type="button"
@@ -1069,6 +994,44 @@ export function PlushkinDrawer(props: PlushkinDrawerProps) {
           </>
         )}
 
+        {activeTab === "dialogue" && (
+          <PlushkinMeetingDialogue
+            conversationId={conversationId}
+            authToken={mutationToken || authToken}
+            canManageInsights={canManageInsights}
+            aiMode={aiMode}
+            privateEntries={privateEntries}
+            privatePendingPrompt={privatePendingPrompt}
+            onCancelPrivate={() => {
+              privateSeqRef.current += 1;
+              setPrivatePendingPrompt(null);
+              setSending(false);
+            }}
+            onSharePrivateToChat={
+              conversationId
+                ? async (entry) => {
+                    const tok = mutationToken || authToken;
+                    if (!tok) return;
+                    await api.sendMessage(
+                      tok,
+                      conversationId,
+                      `**Из ответа Плюшкина («${entry.prompt.slice(0, 80)}»):**\n\n${entry.answer}`,
+                    );
+                  }
+                : undefined
+            }
+            onSelectQuickPrompt={(prompt, mode) => {
+              if (mode) setAiMode(mode);
+              void handleSubmitPrompt(prompt, mode);
+            }}
+            onRequestCatchUp={() => {
+              setActiveTab("overview");
+              void handleCatchUp();
+            }}
+            catchUpLoading={catchUpLoading}
+          />
+        )}
+
         {activeTab === "insights" && (
           <div className="space-y-3 min-w-0">
             <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
@@ -1123,12 +1086,24 @@ export function PlushkinDrawer(props: PlushkinDrawerProps) {
               <DrawerErrorBanner message={insightsError} onDismiss={() => setInsightsError(null)} />
             )}
             {!hasAnyInsights ? (
-              <div className="flex flex-1 flex-col items-center justify-center rounded-lg bg-white/[0.02] px-5 py-10 text-center space-y-2 text-xs text-zinc-400">
-                <Sparkles className="h-5 w-5 mx-auto text-zinc-400" />
+              <div className="flex flex-1 flex-col items-center justify-center rounded-xl border border-dashed border-white/[0.1] bg-white/[0.02] px-5 py-10 text-center space-y-3 text-xs text-zinc-400">
+                <Sparkles className="h-5 w-5 mx-auto text-blue-400" />
                 <p className="leading-relaxed">
-                  Здесь появятся принятые решения, список задач и открытые вопросы после анализа
-                  встречи.
+                  {segments.length > 0
+                    ? `В транскрипте уже ${segments.length} ${pluralRu(segments.length, "реплика", "реплики", "реплик")}. Сформируйте структурированные решения и задачи прямо сейчас.`
+                    : "Здесь появятся принятые решения, список задач и открытые вопросы после анализа встречи."}
                 </p>
+                {segments.length > 0 && canManageInsights && (
+                  <button
+                    type="button"
+                    data-testid="plushkin-extract-tasks-cta"
+                    onClick={() => void handleSubmitPrompt("/tasks", "fast")}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-blue-600 px-3 text-xs font-semibold text-white hover:bg-blue-500 transition cursor-pointer"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    <span>Сформировать итоги и задачи</span>
+                  </button>
+                )}
               </div>
             ) : (
               <>
@@ -1428,30 +1403,16 @@ export function PlushkinDrawer(props: PlushkinDrawerProps) {
         )}
       </div>
 
-      <form
-        onSubmit={(e) => void handleSubmit(e, true)}
-        className="border-t border-white/[0.08] p-3 bg-surface-subtle shrink-0"
-      >
-        <div className="flex items-center gap-2 min-w-0">
-          <input
-            type="text"
-            data-testid="plushkin-command-input"
-            value={commandInput}
-            onChange={(e) => setCommandInput(e.target.value)}
-            placeholder="Спросите Плюшкина или дайте команду..."
-            className="h-9 flex-1 min-w-0 rounded-lg border border-white/[0.09] bg-surface px-3 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-blue-500/60 focus:outline-none"
-          />
-          <button
-            type="submit"
-            data-testid="plushkin-command-send"
-            disabled={sending || !commandInput.trim()}
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-blue-600 text-white hover:bg-blue-500 disabled:opacity-40 cursor-pointer transition"
-            title="Отправить Плюшкину"
-          >
-            <Send className="h-4 w-4" />
-          </button>
-        </div>
-      </form>
+      <PlushkinDrawerCommandBar
+        value={commandInput}
+        onChange={setCommandInput}
+        sending={sending}
+        aiMode={aiMode}
+        onChangeAiMode={setAiMode}
+        privateMode={privateMode}
+        onTogglePrivateMode={canManageInsights ? setPrivateMode : undefined}
+        onSubmitPrompt={handleSubmitPrompt}
+      />
     </aside>
   );
 }

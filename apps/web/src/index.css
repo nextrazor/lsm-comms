@@ -1,4 +1,7 @@
 @import "tailwindcss";
+@custom-variant dark (
+  &:where([data-theme="dark"], [data-theme="dark"] *, .lsm-cinema-dark, .lsm-cinema-dark *)
+);
 
 .lsm-cinema-dark {
   color-scheme: dark;
@@ -21,20 +24,20 @@ html[data-theme="light"] .lsm-cinema-dark {
   --lsm-tint: rgba(255, 255, 255, 0.04);
   --lsm-tint-strong: rgba(255, 255, 255, 0.08);
   --lsm-scrim: rgba(0, 0, 0, 0.72);
-  --lsm-text: #f1f4f9;
-  --lsm-text-secondary: #c4ccd9;
-  --lsm-text-muted: #8a94a6;
-  --lsm-text-dim: #5d6678;
+  --lsm-text: #f3f6fb;
+  --lsm-text-secondary: #d5dceb;
+  --lsm-text-muted: #b8c3d6;
+  --lsm-text-dim: #94a3b8;
   --lsm-accent: #3b82f6;
   --lsm-accent-hover: #2563eb;
   --lsm-accent-soft: rgba(59, 130, 246, 0.14);
   --lsm-selection-bg: #1c2433;
   --lsm-selection-text: #f1f5f9;
-  --lsm-bubble-out: #1b283d;
-  --lsm-bubble-out-border: rgba(96, 165, 250, 0.2);
-  --lsm-bubble-out-text: #f1f5f9;
-  --lsm-bubble-in: #151921;
-  --lsm-bubble-in-border: rgba(255, 255, 255, 0.07);
+  --lsm-bubble-out: #1d355b;
+  --lsm-bubble-out-border: rgba(96, 165, 250, 0.36);
+  --lsm-bubble-out-text: #f3f6fb;
+  --lsm-bubble-in: #161b25;
+  --lsm-bubble-in-border: rgba(255, 255, 255, 0.09);
   --lsm-bubble-ai: #161a22;
   --lsm-chat-bg: #0c0e13;
   --lsm-glass: rgba(17, 20, 26, 0.9);
@@ -57,23 +60,35 @@ html[data-theme="light"] {
   --lsm-scrim: rgba(15, 23, 42, 0.42);
   --lsm-text: #0f172a;
   --lsm-text-secondary: #334155;
-  --lsm-text-muted: #64748b;
-  --lsm-text-dim: #94a3b8;
+  --lsm-text-muted: #475569;
+  --lsm-text-dim: #64748b;
   --lsm-accent: #2563eb;
   --lsm-accent-hover: #1d4ed8;
   --lsm-accent-soft: rgba(37, 99, 235, 0.1);
   --lsm-selection-bg: #ebf2fe;
   --lsm-selection-text: #0f172a;
-  --lsm-bubble-out: #e8f0fe;
-  --lsm-bubble-out-border: rgba(37, 99, 235, 0.16);
+  --lsm-bubble-out: #dceafe;
+  --lsm-bubble-out-border: rgba(37, 99, 235, 0.3);
   --lsm-bubble-out-text: #0f172a;
   --lsm-bubble-in: #ffffff;
-  --lsm-bubble-in-border: rgba(15, 23, 42, 0.085);
+  --lsm-bubble-in-border: rgba(15, 23, 42, 0.13);
   --lsm-bubble-ai: #f4f6fa;
-  --lsm-chat-bg: #f7f8fa;
+  --lsm-chat-bg: #eef1f6;
   --lsm-glass: rgba(255, 255, 255, 0.92);
   --lsm-shimmer-base: rgba(15, 23, 42, 0.06);
   --lsm-shimmer-highlight: rgba(15, 23, 42, 0.12);
+}
+
+.lsm-slot-chip {
+  color: #34d399;
+  border-color: rgba(16, 185, 129, 0.42);
+  background: var(--lsm-surface);
+}
+html[data-theme="light"] .lsm-slot-chip {
+  color: #065f46;
+  border-color: rgba(5, 150, 105, 0.55);
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
 }
 
 @theme inline {
@@ -225,6 +240,14 @@ html[data-theme="light"] {
   border: 1px solid var(--lsm-bubble-out-border);
   color: var(--lsm-bubble-out-text);
 }
+html[data-theme="light"] .lsm-bubble-out {
+  box-shadow: 0 1px 2px rgba(37, 99, 235, 0.09);
+}
+html[data-theme="light"] .lsm-bubble-out code:not(pre code) {
+  background-color: rgba(255, 255, 255, 0.82);
+  border-color: rgba(37, 99, 235, 0.24);
+  color: #0f172a;
+}
 .lsm-bubble-in {
   background-color: var(--lsm-bubble-in);
   border: 1px solid var(--lsm-bubble-in-border);
@@ -254,48 +277,51 @@ html[data-theme="light"] .lsm-segment-active:not(.lsm-cinema-dark):not(.lsm-cine
     0 0 0 1px rgba(15, 23, 42, 0.06);
 }
 .lsm-call-btn {
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  background-color: rgba(255, 255, 255, 0.04);
-  color: #e2e8f0;
+  border: 1px solid #10b981;
+  background-color: #059669;
+  color: #ffffff;
+  box-shadow: 0 1px 2px rgba(5, 150, 105, 0.25);
 }
 .lsm-call-btn:hover {
-  background-color: rgba(255, 255, 255, 0.09);
-  color: #fff;
+  border-color: #34d399;
+  background-color: #047857;
+  color: #ffffff;
 }
 html[data-theme="light"] .lsm-call-btn:not(.lsm-cinema-dark):not(.lsm-cinema-dark *) {
-  border-color: rgba(5, 150, 105, 0.28);
-  background-color: rgba(16, 185, 129, 0.08);
-  color: #065f46;
+  border-color: #059669;
+  background-color: #059669;
+  color: #ffffff;
+  box-shadow: 0 1px 2px rgba(5, 150, 105, 0.25);
 }
 html[data-theme="light"] .lsm-call-btn:hover:not(.lsm-cinema-dark):not(.lsm-cinema-dark *) {
-  border-color: rgba(5, 150, 105, 0.42);
-  background-color: rgba(16, 185, 129, 0.14);
-  color: #064e3b;
+  border-color: #047857;
+  background-color: #047857;
+  color: #ffffff;
 }
 
 .lsm-scroll {
   scrollbar-width: thin;
-  scrollbar-color: rgba(148, 163, 184, 0.2) transparent;
+  scrollbar-color: rgba(148, 163, 184, 0.36) transparent;
 }
 .lsm-scroll::-webkit-scrollbar {
-  width: 5px;
-  height: 5px;
+  width: 6px;
+  height: 6px;
 }
 .lsm-scroll::-webkit-scrollbar-track {
   background: transparent;
 }
 .lsm-scroll::-webkit-scrollbar-thumb {
-  background-color: rgba(148, 163, 184, 0.2);
+  background-color: rgba(148, 163, 184, 0.36);
   border-radius: 9999px;
 }
 .lsm-scroll::-webkit-scrollbar-thumb:hover {
-  background-color: rgba(148, 163, 184, 0.36);
+  background-color: rgba(148, 163, 184, 0.55);
 }
 html[data-theme="light"] .lsm-scroll {
-  scrollbar-color: rgba(15, 23, 42, 0.18) transparent;
+  scrollbar-color: rgba(15, 23, 42, 0.26) transparent;
 }
 html[data-theme="light"] .lsm-scroll::-webkit-scrollbar-thumb {
-  background-color: rgba(15, 23, 42, 0.16);
+  background-color: rgba(15, 23, 42, 0.24);
 }
 
 /* Light mode contrast safeguards for semantic badges, surfaces & remaining Tailwind palette shades */
@@ -622,10 +648,16 @@ html[data-theme="light"]
   color: #4338ca;
 }
 html[data-theme="light"]
-  :is(.text-cyan-100, .text-cyan-200, .text-cyan-300, .text-cyan-400):not(.lsm-cinema-dark):not(
-    .lsm-cinema-dark *
-  ) {
-  color: #0e7490;
+  :is(
+    .text-cyan-100,
+    .text-cyan-200,
+    .text-cyan-300,
+    .text-cyan-400,
+    .text-teal-200,
+    .text-teal-300,
+    .text-teal-400
+  ):not(.lsm-cinema-dark):not(.lsm-cinema-dark *) {
+  color: #0f766e;
 }
 
 /* Animations & scheduling hatch */
@@ -799,19 +831,19 @@ html[data-theme="light"]
 .lsm-nonworking-hatch {
   background-image: repeating-linear-gradient(
     135deg,
-    rgba(255, 255, 255, 0.03) 0px,
-    rgba(255, 255, 255, 0.03) 5px,
-    rgba(0, 0, 0, 0.16) 5px,
-    rgba(0, 0, 0, 0.16) 10px
+    rgba(148, 163, 184, 0.28) 0px,
+    rgba(148, 163, 184, 0.28) 4px,
+    rgba(15, 23, 42, 0.34) 4px,
+    rgba(15, 23, 42, 0.34) 8px
   );
 }
 html[data-theme="light"] .lsm-nonworking-hatch {
   background-image: repeating-linear-gradient(
     135deg,
-    rgba(15, 23, 42, 0.035) 0px,
-    rgba(15, 23, 42, 0.035) 5px,
-    rgba(15, 23, 42, 0.08) 5px,
-    rgba(15, 23, 42, 0.08) 10px
+    rgba(15, 23, 42, 0.05) 0px,
+    rgba(15, 23, 42, 0.05) 4px,
+    rgba(15, 23, 42, 0.12) 4px,
+    rgba(15, 23, 42, 0.12) 8px
   );
 }
 html:not([data-theme="light"]) input[type="date"],
@@ -833,6 +865,32 @@ html[data-theme="light"] input[type="time"] {
   content-visibility: visible;
   position: relative;
   z-index: 30;
+}
+
+.lsm-pinned-shadow {
+  box-shadow: 0 10px 22px -8px rgba(0, 0, 0, 0.65);
+}
+html[data-theme="light"] .lsm-pinned-shadow {
+  box-shadow: 0 8px 18px -6px rgba(15, 23, 42, 0.16);
+}
+
+.lsm-btn-disabled,
+.lsm-btn-primary-disabled {
+  background-color: rgba(148, 163, 184, 0.06) !important;
+  color: rgba(148, 163, 184, 0.72) !important;
+  border: 1px solid rgba(148, 163, 184, 0.14) !important;
+  opacity: 1 !important;
+  box-shadow: none !important;
+  cursor: not-allowed !important;
+}
+html[data-theme="light"] .lsm-btn-disabled,
+html[data-theme="light"] .lsm-btn-primary-disabled {
+  background-color: #f1f5f9 !important;
+  color: #64748b !important;
+  border: 1px solid #cbd5e1 !important;
+  opacity: 1 !important;
+  box-shadow: none !important;
+  cursor: not-allowed !important;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -7,8 +7,10 @@ import {
   type RefObject,
   type SelectHTMLAttributes,
   type TextareaHTMLAttributes,
+  useCallback,
   useEffect,
   useRef,
+  useState,
 } from "react";
 import { useModalA11y } from "../../lib/useModalA11y";
 
@@ -101,7 +103,26 @@ export function Modal({
   bodyClassName = "p-5 overflow-y-auto lsm-scroll",
 }: ModalProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const [hasMoreBelow, setHasMoreBelow] = useState(false);
   useModalA11y({ open, onClose, containerRef: dialogRef, initialFocusRef, disabled });
+
+  const syncScrollFade = useCallback(() => {
+    const el = bodyRef.current;
+    if (!el) return;
+    setHasMoreBelow(el.scrollHeight - el.clientHeight - el.scrollTop > 10);
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    const el = bodyRef.current;
+    if (!el) return;
+    syncScrollFade();
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(syncScrollFade) : null;
+    ro?.observe(el);
+    return () => ro?.disconnect();
+  }, [open, syncScrollFade]);
+
   if (!open) return null;
   return (
     <div
@@ -125,16 +146,22 @@ export function Modal({
         className={`animate-lsm-pop flex max-h-[90vh] w-full flex-col overflow-hidden rounded-2xl border border-line-strong bg-surface text-fg shadow-2xl ${MODAL_SIZES[size]} ${className}`}
       >
         {(title || headerExtra) && (
-          <div className="flex items-center justify-between gap-3 border-b border-line px-5 py-3.5 shrink-0">
-            <div className="flex min-w-0 items-center gap-2.5">
+          <div className="flex items-center justify-between gap-3 border-b border-line bg-surface-subtle/60 px-5 py-3.5 shrink-0">
+            <div className="flex min-w-0 items-center gap-3">
               {icon && (
-                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-line bg-accent-soft text-accent">
                   {icon}
                 </div>
               )}
               <div className="min-w-0">
-                {title && <h2 className="truncate text-sm font-semibold text-fg">{title}</h2>}
-                {subtitle && <p className="truncate text-[11px] text-fg-muted">{subtitle}</p>}
+                {title && (
+                  <h2 className="truncate text-[15px] font-semibold tracking-tight text-fg">
+                    {title}
+                  </h2>
+                )}
+                {subtitle && (
+                  <p className="mt-0.5 truncate text-xs text-fg-secondary">{subtitle}</p>
+                )}
               </div>
             </div>
             <div className="flex items-center gap-2 shrink-0">
@@ -152,8 +179,26 @@ export function Modal({
             </div>
           </div>
         )}
-        <div className={`flex-1 min-h-0 ${bodyClassName}`}>{children}</div>
-        {footer && <div className="border-t border-line px-5 py-3.5 shrink-0">{footer}</div>}
+        <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
+          <div
+            ref={bodyRef}
+            onScroll={syncScrollFade}
+            className={`flex-1 min-h-0 ${bodyClassName}`}
+          >
+            {children}
+          </div>
+          {hasMoreBelow && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-x-0 bottom-0 h-7 bg-gradient-to-t from-surface via-surface/75 to-transparent"
+            />
+          )}
+        </div>
+        {footer && (
+          <div className="border-t border-line bg-surface-subtle/60 px-5 py-3.5 shrink-0">
+            {footer}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -206,7 +251,7 @@ export function Button({
 }
 
 const CONTROL_CLS =
-  "w-full rounded-lg border border-line-strong bg-surface-elevated px-3 py-1.5 text-sm text-fg placeholder:text-fg-dim focus:border-accent focus:outline-none transition disabled:opacity-50";
+  "w-full rounded-lg border border-line-strong bg-surface px-3 py-1.5 text-sm text-fg placeholder:text-fg-muted focus:border-accent focus:outline-none transition disabled:opacity-50";
 export function Input({
   className = "",
   ref,
@@ -251,7 +296,7 @@ export function Field({
       {(label || right) && (
         <div className="flex items-center justify-between gap-2">
           {label && (
-            <label htmlFor={htmlFor} className="block text-xs font-medium text-fg-muted">
+            <label htmlFor={htmlFor} className="block text-xs font-medium text-fg-secondary">
               {label}
             </label>
           )}
@@ -369,20 +414,36 @@ export function VolumeSlider({
           </button>
         </div>
       </div>
-      <input
-        type="range"
-        data-testid={sliderTestId}
-        aria-label={ariaLabel ?? (typeof label === "string" ? label : "Громкость")}
-        min={min}
-        max={max}
-        step={step}
-        value={value}
-        onChange={(e) => onChange(Number(e.target.value))}
-        className="h-1.5 w-full cursor-pointer appearance-none rounded-lg bg-tint-strong accent-sky-400"
-      />
-      <div className="flex items-center justify-between text-[10px] text-fg-dim">
+      <div className="relative flex items-center">
+        <span
+          aria-hidden="true"
+          style={{ left: `${max > min ? ((defaultValue - min) / (max - min)) * 100 : 50}%` }}
+          className="pointer-events-none absolute top-1/2 h-2.5 w-0.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-fg-dim/60"
+        />
+        <input
+          type="range"
+          data-testid={sliderTestId}
+          aria-label={ariaLabel ?? (typeof label === "string" ? label : "Громкость")}
+          min={min}
+          max={max}
+          step={step}
+          value={value}
+          onChange={(e) => onChange(Number(e.target.value))}
+          className="relative z-10 h-1.5 w-full cursor-pointer appearance-none rounded-lg bg-tint-strong accent-sky-400"
+        />
+      </div>
+      <div className="relative flex items-center justify-between text-[10px] text-fg-dim tabular-nums">
         <span>{min}%</span>
-        <span>{hint ?? `${defaultValue}% норма`}</span>
+        {hint ? (
+          <span>{hint}</span>
+        ) : (
+          <span
+            style={{ left: `${max > min ? ((defaultValue - min) / (max - min)) * 100 : 50}%` }}
+            className="absolute -translate-x-1/2 whitespace-nowrap text-fg-muted"
+          >
+            {defaultValue}% норма
+          </span>
+        )}
         <span>{max}%</span>
       </div>
     </div>

@@ -214,7 +214,15 @@ function stripMarkdown(input: string, mode: "clear" | "preview"): string {
       ? out.replace(/```[^\n]*\n?([\s\S]*?)```/g, "$1")
       : out.replace(/```[^\n]*\n([\s\S]*?)```/g, "$1").replace(/```([\s\S]*?)```/g, "$1");
   out = out.replace(/^[ \t]{0,3}>\s?/gm, "");
-  if (mode === "preview") out = out.replace(/\|\|([^\s|](?:[\s\S]*?[^\s|])?)\|\|/g, "•••");
+  if (mode === "preview") {
+    out = out
+      .replace(/^[ \t]{0,3}#{1,6}\s+/gm, "")
+      .replace(/^[ \t]*\|(?:\s*:?-{2,}:?\s*\|)+\s*$/gm, "")
+      .replace(/^[ \t]*(?:[-*_]\s*){3,}$/gm, "")
+      .replace(/^[ \t]*[-*+]\s+\[[ xX]\]\s+/gm, "")
+      .replace(/^[ \t]*[-*+]\s+/gm, "")
+      .replace(/\|\|([^\s|](?:[\s\S]*?[^\s|])?)\|\|/g, "•••");
+  }
   out = out
     .replace(/\[([^\]\n]+)\]\((?:date:[^)\n]+|https?:\/\/[^)\n]+)\)/gi, "$1")
     .replace(/`([^`\n]+)`/g, "$1");

@@ -1,4 +1,4 @@
-import type { UserPresenceDTO } from "@lsm/shared/client";
+import type { ConversationAiProgressEventDTO, UserPresenceDTO } from "@lsm/shared/client";
 import { useSyncExternalStore } from "react";
 
 export interface TypingUserEntry {
@@ -12,12 +12,15 @@ const EMPTY_PRESENCE_MAP: Record<string, UserPresenceDTO> = {};
 
 let presenceMap: Record<string, UserPresenceDTO> = EMPTY_PRESENCE_MAP;
 let typingByConv: Record<string, TypingUserEntry[]> = {};
+let aiProgressByConv: Record<string, { event: ConversationAiProgressEventDTO; expiresAt: number }> =
+  {};
 let expiryTimer: ReturnType<typeof setInterval> | null = null;
 let visibilityHooked = false;
 
 const allPresenceListeners = new Set<() => void>();
 const userPresenceListeners = new Map<string, Set<() => void>>();
 const typingListeners = new Map<string, Set<() => void>>();
+const aiProgressListeners = new Map<string, Set<() => void>>();
 
 function subscribeKeyed(
   map: Map<string, Set<() => void>>,
@@ -50,7 +53,7 @@ function hasAnyActiveTypers(): boolean {
   for (const list of Object.values(typingByConv)) {
     if (list.length > 0) return true;
   }
-  return false;
+  return Object.keys(aiProgressByConv).length > 0;
 }
 
 function pruneExpiredTypers(): void {
@@ -71,6 +74,16 @@ function pruneExpiredTypers(): void {
   if (nextMap) {
     typingByConv = nextMap;
     for (const convId of changedConvIds) notifyKeyed(typingListeners, convId);
+  }
+  const expiredAi: string[] = [];
+  for (const [convId, entry] of Object.entries(aiProgressByConv)) {
+    if (entry.expiresAt <= now) expiredAi.push(convId);
+  }
+  if (expiredAi.length > 0) {
+    const nextAi = { ...aiProgressByConv };
+    for (const convId of expiredAi) delete nextAi[convId];
+    aiProgressByConv = nextAi;
+    for (const convId of expiredAi) notifyKeyed(aiProgressListeners, convId);
   }
   syncExpiryTimer();
 }
@@ -175,11 +188,45 @@ export function removeConversationTypingUser(conversationId: string, userId: str
   syncExpiryTimer();
 }
 
+export function upsertConversationAiProgress(event: ConversationAiProgressEventDTO): void {
+  if (event.stage === "done" || event.stage === "error") {
+    clearConversationAiProgress(event.conversationId);
+    return;
+  }
+  const existing = aiProgressByConv[event.conversationId]?.event;
+  if (
+    existing &&
+    existing.requestId === event.requestId &&
+    typeof existing.seq === "number" &&
+    typeof event.seq === "number" &&
+    event.seq < existing.seq
+  ) {
+    return;
+  }
+  aiProgressByConv = {
+    ...aiProgressByConv,
+    [event.conversationId]: { event, expiresAt: Date.now() + 45_000 },
+  };
+  notifyKeyed(aiProgressListeners, event.conversationId);
+  syncExpiryTimer();
+}
+
+export function clearConversationAiProgress(conversationId: string): void {
+  if (!aiProgressByConv[conversationId]) return;
+  const copy = { ...aiProgressByConv };
+  delete copy[conversationId];
+  aiProgressByConv = copy;
+  notifyKeyed(aiProgressListeners, conversationId);
+  syncExpiryTimer();
+}
+
 export function clearWorkspaceLiveStore(): void {
   const oldUserIds = Object.keys(presenceMap);
   const oldConvIds = Object.keys(typingByConv);
+  const oldAiIds = Object.keys(aiProgressByConv);
   presenceMap = EMPTY_PRESENCE_MAP;
   typingByConv = {};
+  aiProgressByConv = {};
   if (expiryTimer !== null) {
     clearInterval(expiryTimer);
     expiryTimer = null;
@@ -187,6 +234,7 @@ export function clearWorkspaceLiveStore(): void {
   notifyAllPresences();
   for (const userId of oldUserIds) notifyKeyed(userPresenceListeners, userId);
   for (const convId of oldConvIds) notifyKeyed(typingListeners, convId);
+  for (const convId of oldAiIds) notifyKeyed(aiProgressListeners, convId);
 }
 
 export function getPresenceSnapshot(
@@ -220,5 +268,14 @@ export function useConversationTyping(
   return useSyncExternalStore(
     (cb) => (conversationId ? subscribeKeyed(typingListeners, conversationId, cb) : () => {}),
     () => (conversationId ? (typingByConv[conversationId] ?? EMPTY_TYPING) : EMPTY_TYPING),
+  );
+}
+
+export function useConversationAiProgress(
+  conversationId: string | null | undefined,
+): ConversationAiProgressEventDTO | null {
+  return useSyncExternalStore(
+    (cb) => (conversationId ? subscribeKeyed(aiProgressListeners, conversationId, cb) : () => {}),
+    () => (conversationId ? (aiProgressByConv[conversationId]?.event ?? null) : null),
   );
 }

@@ -4,6 +4,7 @@ import {
   type AgentSessionStatus,
   type AgentToolProvider,
   type AgentWebhookPayload,
+  type AiMessageMetaDTO,
   type AiUsageCostSource,
   type AiUsageOperation,
   type AiUsageServiceType,
@@ -76,10 +77,7 @@ const intD = (n: string, d: number) => integer(n).notNull().default(d);
 const b64 = (n: string) => bigint(n, { mode: "number" });
 const uRef = (n: string, onDelete: "cascade" | "set null" = "cascade") =>
   uuid(n).references(() => users.id, { onDelete });
-const uReq = (n: string) =>
-  uuid(n)
-    .notNull()
-    .references(() => users.id, { onDelete: "cascade" });
+const uReq = (n: string) => uRef(n, "cascade").notNull();
 const convReq = (n = "conversation_id") =>
   uuid(n)
     .notNull()
@@ -267,6 +265,7 @@ export const messages = pgTable(
     forwardedFromSenderName: text("forwarded_from_sender_name"),
     forwardedFromChatTitle: text("forwarded_from_chat_title"),
     linkPreviews: jsonb("link_previews").$type<LinkPreviewDTO[]>().notNull().default([]),
+    aiMeta: jsonb("ai_meta").$type<AiMessageMetaDTO | null>().default(null),
     pollId: text("poll_id"),
     createdAt: tsNow("created_at"),
   },
@@ -1154,3 +1153,4 @@ export const userNotifications = pgTable(
     index("user_notifications_unread_idx").on(t.userId).where(sql`${t.readAt} IS NULL`),
   ],
 );
+export * from "./schema-plushkin.js";

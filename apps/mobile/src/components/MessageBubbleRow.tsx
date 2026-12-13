@@ -4,12 +4,19 @@ import { Image, Linking, Pressable, Text, View } from "react-native";
 import { buildAuthAssetUrl } from "../api";
 import { formatFileSize, formatMobilePreview, parseMediaContent } from "../chatUtils";
 import { formatShortTime, useAppTheme } from "../theme";
-import type { ChatMessageDTO, PollDTO } from "../types";
+import type {
+  AiMessageFeedback,
+  ChatMessageDTO,
+  PlushkinRefinementKind,
+  PlushkinResponseMode,
+  PollDTO,
+} from "../types";
 import { createThemedStyles, formatCommentCountLabel } from "../ui";
 import { MobileLinkPreviews, MobileMarkdownText } from "./MobileMarkdownText";
 import { MobilePollCard } from "./MobilePollCard";
 import { MobileUserAvatar } from "./MobileUserAvatar";
 import { MobileVoicePlayer } from "./MobileVoicePlayer";
+import { MobilePlushkinAiFooter, MobilePlushkinAiHeader } from "./PlushkinAiBlocks";
 
 export interface MessageBubbleRowProps {
   item: ChatMessageDTO;
@@ -32,6 +39,14 @@ export interface MessageBubbleRowProps {
   onVotePoll: (poll: PollDTO, optionId: string, currentlyVoted: boolean) => void;
   onReact: (msg: ChatMessageDTO, emoji: string) => void;
   onOpenDiscussion: (msg: ChatMessageDTO) => void;
+  isLatestAi?: boolean;
+  onSendAiFollowUp?: (prompt: string) => void;
+  onRegenerateAi?: (
+    msg: ChatMessageDTO,
+    opts?: { mode?: PlushkinResponseMode; refinement?: PlushkinRefinementKind },
+  ) => void;
+  onAiFeedback?: (msg: ChatMessageDTO, feedback: AiMessageFeedback | null) => void;
+  onSwitchAiVersion?: (msg: ChatMessageDTO, versionIndex: number) => void;
 }
 
 export const MessageBubbleRow = memo(function MessageBubbleRow({
@@ -55,6 +70,11 @@ export const MessageBubbleRow = memo(function MessageBubbleRow({
   onVotePoll,
   onReact,
   onOpenDiscussion,
+  isLatestAi = false,
+  onSendAiFollowUp,
+  onRegenerateAi,
+  onAiFeedback,
+  onSwitchAiVersion,
 }: MessageBubbleRowProps) {
   const { colors, isDark } = useAppTheme();
   const s = useStyles();
@@ -274,7 +294,30 @@ export const MessageBubbleRow = memo(function MessageBubbleRow({
                 />
               ) : null}
               {!mediaItem && !isRedundantAttText && !isPoll && item.content ? (
-                <MobileMarkdownText content={item.content} isOutgoing={isMine} />
+                <>
+                  {item.senderRole === "ai_agent" || item.type === "ai_summary" ? (
+                    <MobilePlushkinAiHeader aiMeta={item.aiMeta} />
+                  ) : null}
+                  <MobileMarkdownText
+                    content={item.content}
+                    sources={item.aiMeta?.sources}
+                    isOutgoing={isMine}
+                  />
+                  {item.senderRole === "ai_agent" || item.type === "ai_summary" ? (
+                    <MobilePlushkinAiFooter
+                      content={item.content}
+                      aiMeta={item.aiMeta}
+                      canInteract={Boolean(onSendAiFollowUp || onRegenerateAi)}
+                      isLatestAi={isLatestAi}
+                      onSendFollowUp={onSendAiFollowUp}
+                      onRegenerate={onRegenerateAi ? (o) => onRegenerateAi(item, o) : undefined}
+                      onFeedback={onAiFeedback ? (fb) => onAiFeedback(item, fb) : undefined}
+                      onSwitchVersion={
+                        onSwitchAiVersion ? (idx) => onSwitchAiVersion(item, idx) : undefined
+                      }
+                    />
+                  ) : null}
+                </>
               ) : null}
               <MobileLinkPreviews previews={item.linkPreviews} isOutgoing={isMine} />
             </>

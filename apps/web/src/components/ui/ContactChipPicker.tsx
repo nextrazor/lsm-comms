@@ -266,7 +266,7 @@ export function ExchangeContactChipInput({
 
   return (
     <div ref={containerRef} className={`relative ${className}`}>
-      <div className="flex items-center gap-1.5">
+      <div className="flex items-center">
         <div className="relative flex-1 min-w-0">
           {exchangeConnected ? (
             <BookUser className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-fg-muted" />
@@ -297,7 +297,7 @@ export function ExchangeContactChipInput({
               } else if (e.key === "Escape") setOpen(false);
             }}
             placeholder={placeholder}
-            className="h-8 w-full rounded-lg border border-line bg-canvas pl-8 pr-7 text-xs text-fg placeholder:text-fg-dim focus:border-accent focus:outline-none"
+            className="h-8 w-full rounded-l-lg rounded-r-none border border-line-strong bg-canvas pl-8 pr-7 text-xs text-fg placeholder:text-fg-muted placeholder:opacity-100 focus:z-10 focus:border-accent focus:outline-none"
           />
           {loading && (
             <Loader2 className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 animate-spin text-accent" />
@@ -307,7 +307,7 @@ export function ExchangeContactChipInput({
           type="button"
           data-testid={addButtonTestId}
           onClick={commitRaw}
-          className="h-8 shrink-0 rounded-lg border border-line-strong bg-surface px-2.5 text-xs font-medium text-fg-secondary hover:bg-surface-hover transition"
+          className="h-8 shrink-0 rounded-r-lg rounded-l-none border border-l-0 border-line-strong bg-surface px-2.5 text-xs font-medium text-fg-secondary hover:bg-surface-hover hover:text-fg transition"
         >
           {buttonLabel}
         </button>

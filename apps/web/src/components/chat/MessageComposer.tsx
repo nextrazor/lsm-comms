@@ -2,24 +2,23 @@ import type {
   ChatMessageDTO,
   ConversationMemberDTO,
   MediaLibraryItemDTO,
+  PlushkinResponseMode,
+  PlushkinSlashCommandDef,
   ReplyPreviewDTO,
 } from "@lsm/shared/client";
 import {
-  BarChart2,
-  Bot,
   CalendarClock,
+  ChartBar,
   Check,
   Clock,
   Loader2,
   Lock,
   Mic,
   Paperclip,
-  Pencil,
+  Plus,
   Send,
-  Sticker,
-  Trash2,
+  Smile,
   Type,
-  X,
 } from "lucide-react";
 import {
   type ChangeEvent,
@@ -39,9 +38,19 @@ import {
 } from "react";
 import { flushChatDraft, loadChatDraft, saveChatDraft } from "../../lib/chatDrafts";
 import { acquireSharedSocket } from "../../lib/sharedSocket";
-import { getAudioContextCtor } from "../../lib/soundEffects";
-import { formatMessagePreview } from "./chatUtils";
+import {
+  filterSlashCommands,
+  PlushkinModeBar,
+  PlushkinSlashMenu,
+} from "./PlushkinComposerControls";
 import { SelectionFormatBar, useRichTextareaFormatting } from "./TextFormattingMenu";
+import {
+  ComposerMentionDropdown,
+  type ComposerMentionOption,
+  ComposerReplyEditBanner,
+  useVoiceRecorder,
+  VoiceRecordingBar,
+} from "./VoiceRecordingBar";
 
 const EmojiStickerGifPicker = lazy(() =>
   import("../EmojiStickerGifPicker").then((m) => ({ default: m.EmojiStickerGifPicker })),
@@ -61,6 +70,13 @@ export interface MessageComposerProps {
   readOnlyReason?: string;
   allowPolls?: boolean;
   allowSchedule?: boolean;
+  inCall?: boolean;
+  isPlushkinBotChat?: boolean;
+  hasMessages?: boolean;
+  aiMode?: PlushkinResponseMode;
+  onChangeAiMode?: (mode: PlushkinResponseMode) => void;
+  onResetPlushkinContext?: () => void;
+  resettingContext?: boolean;
   members?: ConversationMemberDTO[];
   replyTo: ReplyPreviewDTO | null;
   editingMessage: ChatMessageDTO | null;
@@ -89,33 +105,6 @@ export interface MessageComposerProps {
   ) => Promise<MediaLibraryItemDTO>;
 }
 
-interface MentionOption {
-  id: string;
-  insertName: string;
-  label: string;
-  sublabel?: string;
-  isAi?: boolean;
-}
-
-const formatRecordingTimer = (sec: number) =>
-  `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
-
-function downsampleWaveform(samples: number[], targetBars = 28): number[] {
-  if (samples.length === 0)
-    return Array.from({ length: targetBars }, (_, i) => 20 + ((i * 19) % 55));
-  return Array.from({ length: targetBars }, (_, i) => {
-    const start = Math.floor((i * samples.length) / targetBars);
-    const end = Math.max(start + 1, Math.floor(((i + 1) * samples.length) / targetBars));
-    let sum = 0;
-    let count = 0;
-    for (let j = start; j < end && j < samples.length; j += 1) {
-      sum += samples[j]!;
-      count += 1;
-    }
-    return Math.max(12, Math.min(100, Math.round(count > 0 ? sum / count : 18)));
-  });
-}
-
 export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposerProps>(
   function MessageComposer(
     {
@@ -127,6 +116,13 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
       readOnlyReason,
       allowPolls = true,
       allowSchedule = true,
+      inCall = false,
+      isPlushkinBotChat = false,
+      hasMessages = true,
+      aiMode = "fast",
+      onChangeAiMode,
+      onResetPlushkinContext,
+      resettingContext = false,
       members,
       replyTo,
       editingMessage,
@@ -173,26 +169,29 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
     );
     const [cursorPos, setCursorPos] = useState(() => draftState.text.length);
     const [mentionIndex, setMentionIndex] = useState(0);
+    const [slashIndex, setSlashIndex] = useState(0);
+    const [slashDismissed, setSlashDismissed] = useState(false);
     const [dismissedMentionKey, setDismissedMentionKey] = useState<string | null>(null);
     const [mediaPickerOpen, setMediaPickerOpen] = useState(false);
-    const [isRecordingVoice, setIsRecordingVoice] = useState(false);
-    const [recordingSeconds, setRecordingSeconds] = useState(0);
-    const [liveWaveform, setLiveWaveform] = useState<Array<{ id: string; amp: number }>>([]);
+    const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
+    const {
+      isRecordingVoice,
+      recordingSeconds,
+      liveWaveform,
+      start: handleStartVoiceRecording,
+      stop: handleStopVoiceRecording,
+    } = useVoiceRecorder({
+      conversationId,
+      canPost,
+      disabled: uploading || sending,
+      onBeforeStart: () => setMediaPickerOpen(false),
+      onError: onComposerError,
+      onSendVoice,
+    });
 
     const textInputRef = useRef<HTMLTextAreaElement>(null);
     const fileInputRef = useRef<HTMLInputElement>(null);
     const mediaPickerWrapRef = useRef<HTMLDivElement>(null);
-    const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-    const recordingStreamRef = useRef<MediaStream | null>(null);
-    const audioContextRef = useRef<AudioContext | null>(null);
-    const recordingChunksRef = useRef<Blob[]>([]);
-    const recordingSamplesRef = useRef<number[]>([]);
-    const recordingStartedAtRef = useRef(0);
-    const recordingTimerRef = useRef<number | null>(null);
-    const recordingSampleTimerRef = useRef<number | null>(null);
-    const shouldSendRecordingRef = useRef(false);
-    const recordingStartingRef = useRef(false);
-    const recordingSessionIdRef = useRef(0);
     const typingIdleTimerRef = useRef<number | null>(null);
     const lastTypingStartAtRef = useRef(0);
     const isTypingActiveRef = useRef(false);
@@ -282,7 +281,9 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
 
     useEffect(() => {
       if (draftState.draftKey !== effectiveDraftKey) return;
-      if (!editingMessage) saveChatDraft(effectiveDraftKey, { text: draftState.text, replyTo });
+      const draftToPersist =
+        isPlushkinBotChat && draftState.text.trim() === "/" ? "" : draftState.text;
+      if (!editingMessage) saveChatDraft(effectiveDraftKey, { text: draftToPersist, replyTo });
       const ta = textInputRef.current;
       if (!ta) return;
       if (!draftState.text) {
@@ -304,7 +305,7 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
         wasMultilineRef.current = nextH > 44;
         ta.style.height = `${nextH}px`;
       }
-    }, [effectiveDraftKey, draftState, replyTo, editingMessage]);
+    }, [effectiveDraftKey, draftState, replyTo, editingMessage, isPlushkinBotChat]);
 
     useEffect(() => () => flushChatDraft(effectiveDraftKey), [effectiveDraftKey]);
 
@@ -344,43 +345,6 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
       return () => document.removeEventListener("mousedown", onMouseDown);
     }, [mediaPickerOpen]);
 
-    const cleanupVoiceRecorderResources = useCallback(() => {
-      if (recordingTimerRef.current !== null) {
-        window.clearInterval(recordingTimerRef.current);
-        recordingTimerRef.current = null;
-      }
-      if (recordingSampleTimerRef.current !== null) {
-        window.clearInterval(recordingSampleTimerRef.current);
-        recordingSampleTimerRef.current = null;
-      }
-      if (audioContextRef.current) {
-        void audioContextRef.current.close().catch(() => {});
-        audioContextRef.current = null;
-      }
-      if (recordingStreamRef.current) {
-        for (const t of recordingStreamRef.current.getTracks()) t.stop();
-        recordingStreamRef.current = null;
-      }
-      mediaRecorderRef.current = null;
-    }, []);
-
-    useEffect(() => {
-      if (!conversationId) return;
-      return () => {
-        recordingSessionIdRef.current += 1;
-        recordingStartingRef.current = false;
-        shouldSendRecordingRef.current = false;
-        if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
-          try {
-            mediaRecorderRef.current.stop();
-          } catch {
-            /* ignore */
-          }
-        }
-        cleanupVoiceRecorderResources();
-      };
-    }, [conversationId, cleanupVoiceRecorderResources]);
-
     const activeMentionMatch = useMemo(() => {
       if (!canPost) return null;
       const safePos = Math.max(0, Math.min(cursorPos, text.length));
@@ -391,10 +355,10 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
       return { atStart, endPos: safePos, query, key: `${atStart}:${query}` };
     }, [canPost, text, cursorPos]);
 
-    const mentionSuggestions = useMemo<MentionOption[]>(() => {
+    const mentionSuggestions = useMemo<ComposerMentionOption[]>(() => {
       if (!activeMentionMatch || !canPost) return [];
       const query = activeMentionMatch.query.toLowerCase();
-      const items: MentionOption[] = [];
+      const items: ComposerMentionOption[] = [];
       if (!query || "all".startsWith(query) || "все участники".includes(query))
         items.push({ id: "__all__", insertName: "all", label: "@all", sublabel: "Все участники" });
       const hasPlushkinMember = (members ?? []).some(
@@ -524,8 +488,77 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
       }
     }
 
+    const hasPlushkinMention = /(^|[^\p{L}\p{N}_])@(плюшкин|plushkin)(?=$|[^\p{L}\p{N}_])/iu.test(
+      text,
+    );
+    const showAiModeBar =
+      canPost &&
+      isEmployee &&
+      !editingMessage &&
+      !isRecordingVoice &&
+      (isPlushkinBotChat || hasPlushkinMention) &&
+      Boolean(onChangeAiMode);
+    const activeSlashMatch = useMemo(() => {
+      if (!canPost || !isEmployee || editingMessage || !isPlushkinBotChat) {
+        if (!canPost || !isEmployee || editingMessage || !hasPlushkinMention) return null;
+      }
+      const m = /^(?:@(?:плюшкин|plushkin)\s+)?(\/[^\s]*)$/iu.exec(text.slice(0, cursorPos));
+      return m ? { query: m[1] ?? "/", start: text.slice(0, cursorPos).lastIndexOf("/") } : null;
+    }, [
+      canPost,
+      cursorPos,
+      editingMessage,
+      hasPlushkinMention,
+      isEmployee,
+      isPlushkinBotChat,
+      text,
+    ]);
+    const slashSuggestions = useMemo(
+      () => (activeSlashMatch ? filterSlashCommands(activeSlashMatch.query) : []),
+      [activeSlashMatch],
+    );
+    const showSlashDropdown = Boolean(
+      activeSlashMatch && slashSuggestions.length > 0 && !slashDismissed && !showMentionDropdown,
+    );
+
+    function handleSelectSlashCommand(cmd: PlushkinSlashCommandDef) {
+      if (cmd.mode && onChangeAiMode) onChangeAiMode(cmd.mode);
+      const prefix =
+        activeSlashMatch && activeSlashMatch.start > 0 ? text.slice(0, activeSlashMatch.start) : "";
+      const next = `${prefix}${cmd.command} `;
+      setText(next);
+      setCursorPos(next.length);
+      setSlashDismissed(false);
+      setSlashIndex(0);
+      focusWithSelection(next.length);
+    }
+
     function handleTextareaKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
       if (e.nativeEvent.isComposing || handleFormattingKeyDown(e)) return;
+      if (showSlashDropdown) {
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          setSlashIndex((p) => (p + 1) % slashSuggestions.length);
+          return;
+        }
+        if (e.key === "ArrowUp") {
+          e.preventDefault();
+          setSlashIndex((p) => (p - 1 + slashSuggestions.length) % slashSuggestions.length);
+          return;
+        }
+        if (e.key === "Enter" || e.key === "Tab") {
+          e.preventDefault();
+          const picked =
+            slashSuggestions[slashIndex % slashSuggestions.length] ?? slashSuggestions[0];
+          if (picked) handleSelectSlashCommand(picked);
+          return;
+        }
+        if (e.key === "Escape") {
+          e.preventDefault();
+          setSlashDismissed(true);
+          return;
+        }
+      }
       if (showMentionDropdown) {
         if (e.key === "ArrowDown") {
           e.preventDefault();
@@ -571,6 +604,7 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
       setText(next);
       setCursorPos(e.target.selectionStart ?? next.length);
       if (dismissedMentionKey) setDismissedMentionKey(null);
+      if (slashDismissed) setSlashDismissed(false);
       if (!editingMessage) {
         if (next.trim().length > 0) emitTypingStart();
         else emitTypingStop();
@@ -585,126 +619,6 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
       if (files.length > 0) {
         e.preventDefault();
         onQueueFiles(files, text);
-      }
-    }
-
-    async function handleStartVoiceRecording() {
-      if (!canPost || isRecordingVoice || recordingStartingRef.current || uploading || sending)
-        return;
-      if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined")
-        return onComposerError("Ваш браузер не поддерживает запись голосовых сообщений");
-      recordingStartingRef.current = true;
-      const mySessionId = ++recordingSessionIdRef.current;
-      onComposerError(null);
-      setMediaPickerOpen(false);
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        if (mySessionId !== recordingSessionIdRef.current) {
-          for (const t of stream.getTracks()) t.stop();
-          return;
-        }
-        recordingStreamRef.current = stream;
-        const supportedMime =
-          ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/mp4"].find((t) =>
-            MediaRecorder.isTypeSupported(t),
-          ) ?? "";
-        const recorder = supportedMime
-          ? new MediaRecorder(stream, { mimeType: supportedMime })
-          : new MediaRecorder(stream);
-        recordingChunksRef.current = [];
-        recordingSamplesRef.current = [];
-        recordingStartedAtRef.current = Date.now();
-        shouldSendRecordingRef.current = false;
-        recorder.ondataavailable = (ev) => {
-          if (ev.data?.size > 0) recordingChunksRef.current.push(ev.data);
-        };
-        recorder.onstop = () => {
-          const shouldSend = shouldSendRecordingRef.current;
-          const chunks = [...recordingChunksRef.current];
-          const samples = [...recordingSamplesRef.current];
-          const elapsedSec = Math.max(
-            1,
-            Math.round((Date.now() - recordingStartedAtRef.current) / 1000),
-          );
-          const finalMime = recorder.mimeType || supportedMime || "audio/webm";
-          cleanupVoiceRecorderResources();
-          setIsRecordingVoice(false);
-          setRecordingSeconds(0);
-          setLiveWaveform([]);
-          if (!shouldSend || chunks.length === 0) return;
-          const ext = finalMime.includes("mp4")
-            ? "m4a"
-            : finalMime.includes("ogg")
-              ? "ogg"
-              : "webm";
-          void onSendVoice(
-            new File([new Blob(chunks, { type: finalMime })], `voice-${Date.now()}.${ext}`, {
-              type: finalMime.split(";")[0] || "audio/webm",
-            }),
-            elapsedSec,
-            downsampleWaveform(samples, 28),
-          );
-        };
-        try {
-          const AudioCtx = getAudioContextCtor();
-          if (AudioCtx) {
-            const audioCtx = new AudioCtx();
-            audioContextRef.current = audioCtx;
-            const analyser = audioCtx.createAnalyser();
-            analyser.fftSize = 256;
-            audioCtx.createMediaStreamSource(stream).connect(analyser);
-            const dataArr = new Uint8Array(analyser.frequencyBinCount);
-            recordingSampleTimerRef.current = window.setInterval(() => {
-              analyser.getByteTimeDomainData(dataArr);
-              let sumSq = 0;
-              for (let i = 0; i < dataArr.length; i += 1) {
-                const norm = (dataArr[i]! - 128) / 128;
-                sumSq += norm * norm;
-              }
-              const level = Math.max(
-                12,
-                Math.min(100, Math.round(Math.sqrt(sumSq / dataArr.length) * 360)),
-              );
-              recordingSamplesRef.current.push(level);
-              const sampleId = `wf-${recordingSamplesRef.current.length}`;
-              setLiveWaveform((prev) => [...prev.slice(-27), { id: sampleId, amp: level }]);
-            }, 120);
-          }
-        } catch {
-          /* fallback if Web Audio API unavailable */
-        }
-        mediaRecorderRef.current = recorder;
-        recorder.start(250);
-        recordingStartingRef.current = false;
-        setIsRecordingVoice(true);
-        setRecordingSeconds(0);
-        setLiveWaveform([]);
-        recordingTimerRef.current = window.setInterval(
-          () =>
-            setRecordingSeconds(Math.floor((Date.now() - recordingStartedAtRef.current) / 1000)),
-          250,
-        );
-      } catch (err) {
-        recordingStartingRef.current = false;
-        cleanupVoiceRecorderResources();
-        setIsRecordingVoice(false);
-        onComposerError(
-          err instanceof Error
-            ? `Нет доступа к микрофону: ${err.message}`
-            : "Нет доступа к микрофону",
-        );
-      }
-    }
-
-    function handleStopVoiceRecording(send: boolean) {
-      shouldSendRecordingRef.current = send;
-      const recorder = mediaRecorderRef.current;
-      if (recorder && recorder.state !== "inactive") recorder.stop();
-      else {
-        cleanupVoiceRecorderResources();
-        setIsRecordingVoice(false);
-        setRecordingSeconds(0);
-        setLiveWaveform([]);
       }
     }
 
@@ -763,66 +677,52 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
         )}
 
         {showMentionDropdown && (
-          <div
-            data-testid="mention-dropdown"
-            className="lsm-scroll absolute bottom-full left-3 right-3 z-20 mb-2 max-h-56 overflow-y-auto rounded-2xl border border-white/10 bg-surface/95 p-1.5 shadow-2xl backdrop-blur-md"
-          >
-            {mentionSuggestions.map((item, idx) => (
-              <button
-                key={item.id}
-                type="button"
-                data-testid={`mention-option-${item.insertName}`}
-                onMouseEnter={() => setMentionIndex(idx)}
-                onClick={() => handleSelectMention(item.insertName)}
-                className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-1.5 text-left text-xs transition-colors ${idx === safeMentionIdx ? "bg-sky-500/20 text-white" : "hover:bg-white/[0.07]"}`}
-              >
-                <span className="flex min-w-0 items-center gap-1.5 truncate font-medium text-sky-300">
-                  {item.isAi && <Bot className="h-3.5 w-3.5 shrink-0 text-indigo-400" />}
-                  <span className="truncate">{item.label}</span>
-                </span>
-                {item.sublabel && (
-                  <span className="shrink-0 truncate text-[11px] text-slate-400">
-                    {item.sublabel}
-                  </span>
-                )}
-              </button>
-            ))}
-          </div>
+          <ComposerMentionDropdown
+            items={mentionSuggestions}
+            activeIndex={safeMentionIdx}
+            onHover={setMentionIndex}
+            onSelect={handleSelectMention}
+          />
         )}
 
-        {(editingMessage || replyTo) && (
-          <div
-            data-testid={editingMessage ? "editing-banner" : "reply-banner"}
-            className="flex items-center justify-between gap-2 border-b border-white/[0.06] bg-surface px-4 py-2 text-xs"
-          >
-            <div
-              className={`flex min-w-0 flex-1 items-center gap-2 border-l-2 pl-2.5 ${editingMessage ? "border-amber-400" : "border-sky-400"}`}
-            >
-              {editingMessage && <Pencil className="h-3.5 w-3.5 shrink-0 text-amber-400" />}
-              <div className="min-w-0 flex-1">
-                <div
-                  className={`font-medium ${editingMessage ? "text-amber-300" : "text-sky-400"}`}
-                >
-                  {editingMessage ? "Редактирование сообщения" : `Ответ ${replyTo!.senderName}`}
-                </div>
-                <div className="truncate text-slate-300">
-                  {editingMessage
-                    ? editingMessage.content
-                    : formatMessagePreview(replyTo!.type, replyTo!.content)}
-                </div>
-              </div>
-            </div>
-            <button
-              type="button"
-              data-testid={editingMessage ? "cancel-edit-btn" : undefined}
-              onClick={editingMessage ? onCancelEdit : onCancelReply}
-              title={editingMessage ? "Отменить редактирование (Esc)" : "Отменить ответ"}
-              className="shrink-0 rounded-full p-1 text-slate-400 transition-colors hover:bg-white/[0.06] hover:text-slate-100"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
+        {showSlashDropdown && activeSlashMatch && (
+          <PlushkinSlashMenu
+            query={activeSlashMatch.query}
+            activeIndex={slashIndex}
+            includeMeeting={inCall}
+            onHoverIndex={setSlashIndex}
+            onSelect={handleSelectSlashCommand}
+          />
         )}
+
+        {showAiModeBar && onChangeAiMode && (
+          <PlushkinModeBar
+            mode={aiMode}
+            onChangeMode={onChangeAiMode}
+            isDirectBotChat={isPlushkinBotChat}
+            token={token}
+            hasMessages={hasMessages}
+            onResetContext={onResetPlushkinContext}
+            resetting={resettingContext}
+            compact={inCall}
+            onOpenSlashMenu={() => {
+              const prefix = isPlushkinBotChat || hasPlushkinMention ? "" : "@Плюшкин ";
+              const next = `${prefix}/`;
+              setText(next);
+              setCursorPos(next.length);
+              setSlashDismissed(false);
+              setSlashIndex(0);
+              focusWithSelection(next.length);
+            }}
+          />
+        )}
+
+        <ComposerReplyEditBanner
+          editingMessage={editingMessage}
+          replyTo={replyTo}
+          onCancelEdit={onCancelEdit}
+          onCancelReply={onCancelReply}
+        />
 
         {uploading && (
           <div
@@ -848,201 +748,222 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
         )}
 
         {isRecordingVoice ? (
-          <div data-testid="voice-recording-bar" className="flex items-center gap-2.5 px-3 py-2.5">
-            <button
-              type="button"
-              data-testid="voice-cancel-btn"
-              onClick={() => handleStopVoiceRecording(false)}
-              title="Отменить запись"
-              className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-red-500/30 bg-red-500/15 text-red-300 transition-colors hover:bg-red-500/25 hover:text-red-100"
-            >
-              <Trash2 className="h-4 w-4" />
-            </button>
-            <div className="flex min-w-0 flex-1 items-center gap-3 rounded-full border border-red-500/30 bg-canvas px-3.5 py-2">
-              <span className="h-2.5 w-2.5 shrink-0 animate-pulse rounded-full bg-red-500" />
-              <span
-                data-testid="voice-recording-timer"
-                className="shrink-0 font-mono text-xs font-semibold text-red-300"
-              >
-                {formatRecordingTimer(recordingSeconds)}
-              </span>
-              <div className="flex h-5 min-w-0 flex-1 items-end gap-[2px] overflow-hidden">
-                {(liveWaveform.length > 0
-                  ? liveWaveform
-                  : [
-                      { id: "def-0", amp: 18 },
-                      { id: "def-1", amp: 28 },
-                      { id: "def-2", amp: 42 },
-                      { id: "def-3", amp: 24 },
-                      { id: "def-4", amp: 36 },
-                      { id: "def-5", amp: 52 },
-                      { id: "def-6", amp: 30 },
-                      { id: "def-7", amp: 22 },
-                      { id: "def-8", amp: 44 },
-                      { id: "def-9", amp: 34 },
-                      { id: "def-10", amp: 26 },
-                      { id: "def-11", amp: 40 },
-                    ]
-                ).map((bar) => (
-                  <span
-                    key={bar.id}
-                    style={{ height: `${Math.max(18, Math.min(100, bar.amp))}%` }}
-                    className="w-1 flex-1 rounded-full bg-sky-400/80 transition-all duration-100"
-                  />
-                ))}
-              </div>
-            </div>
-            <button
-              type="button"
-              data-testid="voice-send-btn"
-              onClick={() => handleStopVoiceRecording(true)}
-              title="Отправить голосовое"
-              className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-accent text-white shadow-md shadow-sky-500/25 transition hover:bg-accent-hover active:scale-95"
-            >
-              <Send className="h-4 w-4" />
-            </button>
-          </div>
+          <VoiceRecordingBar
+            recordingSeconds={recordingSeconds}
+            liveWaveform={liveWaveform}
+            onCancel={() => handleStopVoiceRecording(false)}
+            onSend={() => handleStopVoiceRecording(true)}
+          />
         ) : (
-          <form
-            onSubmit={(e) => void handleSubmitForm(e)}
-            className="flex min-w-0 items-center gap-2 px-3 py-2.5"
-          >
-            <input
-              ref={fileInputRef}
-              type="file"
-              multiple
-              accept="*/*"
-              data-testid="chat-file-input"
-              onChange={(e) => {
-                const selected = e.target.files ? Array.from(e.target.files) : [];
-                e.target.value = "";
-                if (selected.length > 0) onQueueFiles(selected, text);
-              }}
-              className="hidden"
-            />
-            <div className="flex min-w-0 flex-1 items-center gap-1 rounded-xl border border-white/[0.09] bg-canvas px-2 py-1 transition focus-within:border-accent/60">
-              <button
-                type="button"
-                data-testid="chat-media-picker-btn"
-                disabled={uploading || sending}
-                onClick={() => setMediaPickerOpen((p) => !p)}
-                title="Эмодзи, стикеры и GIF"
-                aria-label="Эмодзи, стикеры и GIF"
-                className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors disabled:opacity-40 ${mediaPickerOpen ? "bg-accent-soft text-accent" : "text-slate-400 hover:bg-white/[0.06] hover:text-slate-100"}`}
-              >
-                <Sticker className="h-4 w-4" />
-              </button>
-              <button
-                type="button"
-                data-testid="composer-format-btn"
-                disabled={uploading || sending}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={openMenuNearButton}
-                title="Форматировать текст"
-                aria-label="Форматировать текст"
-                aria-expanded={formatMenuOpen}
-                className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors disabled:opacity-40 ${formatMenuOpen ? "bg-accent-soft text-accent" : "text-slate-400 hover:bg-white/[0.06] hover:text-slate-100"}`}
-              >
-                <Type className="h-4 w-4" />
-              </button>
-              <textarea
-                ref={textInputRef}
-                rows={1}
-                value={text}
-                onChange={handleTextChange}
-                onBlur={() => flushChatDraft(effectiveDraftKey)}
-                onClick={(e) => updateCursorFromTarget(e.currentTarget)}
-                onKeyUp={(e) => updateCursorFromTarget(e.currentTarget)}
-                onSelect={(e) => updateCursorFromTarget(e.currentTarget)}
-                onContextMenu={handleTextareaContextMenu}
-                onKeyDown={handleTextareaKeyDown}
-                onPaste={handleComposerPaste}
-                placeholder="Написать в чат..."
-                className="min-h-[36px] max-h-32 w-full min-w-0 flex-1 resize-none bg-transparent px-1.5 py-2 text-sm leading-5 text-slate-100 placeholder-slate-400 focus:outline-none"
-              />
-              {allowSchedule && isEmployee && !editingMessage && scheduledCount > 0 && (
-                <button
-                  type="button"
-                  data-testid="scheduled-messages-btn"
-                  onClick={onOpenScheduledDrawer}
-                  title={`Отложенные сообщения (${scheduledCount})`}
-                  className="inline-flex h-8 shrink-0 items-center gap-1 rounded-full bg-sky-500/15 px-2 text-[11px] font-semibold text-sky-300 transition-colors hover:bg-sky-500/25"
-                >
-                  <CalendarClock className="h-3.5 w-3.5" />
-                  <span>{scheduledCount}</span>
-                </button>
-              )}
-              {allowSchedule && isEmployee && !editingMessage && text.trim().length > 0 && (
-                <button
-                  type="button"
-                  data-testid="schedule-open-btn"
-                  disabled={uploading || sending || scheduling}
-                  onClick={() => onOpenScheduleModal(text.trim())}
-                  title="Отложить отправку"
-                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-sky-400 transition-colors hover:bg-sky-500/15 hover:text-sky-300 disabled:opacity-40"
-                >
-                  <Clock className="h-4 w-4" />
-                </button>
-              )}
-              {allowPolls && isEmployee && !editingMessage && (
-                <button
-                  type="button"
-                  data-testid="chat-poll-btn"
-                  disabled={uploading || sending}
-                  onClick={onOpenPollModal}
-                  title="Создать опрос"
-                  aria-label="Создать опрос"
-                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-slate-400 transition-colors hover:bg-white/[0.06] hover:text-sky-300 disabled:opacity-40"
-                >
-                  <BarChart2 className="h-4 w-4" />
-                </button>
-              )}
-              {!editingMessage && (
-                <button
-                  type="button"
-                  data-testid="chat-upload-btn"
-                  disabled={uploading || sending}
-                  onClick={() => fileInputRef.current?.click()}
-                  title="Прикрепить файл"
-                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-slate-400 transition-colors hover:bg-white/[0.06] hover:text-slate-100 disabled:opacity-40"
-                >
-                  {uploading ? (
-                    <Loader2 className="h-4 w-4 animate-spin text-sky-400" />
-                  ) : (
-                    <Paperclip className="h-4 w-4" />
-                  )}
-                </button>
-              )}
-            </div>
-            {editingMessage || text.trim().length > 0 ? (
-              <button
-                type="submit"
-                disabled={sending || uploading || !text.trim()}
-                onContextMenu={(e) => {
-                  if (!isEmployee || editingMessage) return;
-                  e.preventDefault();
-                  onOpenScheduleModal(text.trim());
+          <div className={inCall ? "px-3 py-2.5" : "px-3.5 sm:px-6 py-2.5"}>
+            <form
+              onSubmit={(e) => void handleSubmitForm(e)}
+              className={`flex min-w-0 items-center gap-2 ${inCall ? "" : "mx-auto w-full max-w-[820px]"}`}
+            >
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                accept="*/*"
+                data-testid="chat-file-input"
+                onChange={(e) => {
+                  const selected = e.target.files ? Array.from(e.target.files) : [];
+                  e.target.value = "";
+                  if (selected.length > 0) onQueueFiles(selected, text);
                 }}
-                title={
-                  editingMessage ? "Сохранить изменения" : "Отправить (правый клик — отложить)"
-                }
-                className={`inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-white shadow-md transition active:scale-95 disabled:opacity-35 disabled:shadow-none ${editingMessage ? "bg-amber-500 shadow-amber-500/20 hover:bg-amber-400" : "bg-accent shadow-sky-500/20 hover:bg-accent-hover"}`}
-              >
-                {editingMessage ? <Check className="h-4 w-4" /> : <Send className="h-4 w-4" />}
-              </button>
-            ) : (
-              <button
-                type="button"
-                data-testid="voice-record-btn"
-                disabled={sending || uploading}
-                onClick={() => void handleStartVoiceRecording()}
-                title="Записать голосовое сообщение"
-                className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-surface-elevated text-slate-200 transition hover:bg-accent hover:text-white active:scale-95 disabled:opacity-35"
-              >
-                <Mic className="h-4 w-4" />
-              </button>
-            )}
-          </form>
+                className="hidden"
+              />
+              <div className="flex min-w-0 flex-1 items-center gap-1 rounded-2xl border border-line-strong bg-surface-elevated px-2 py-1 shadow-xs transition focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/15">
+                {!isPlushkinBotChat && (
+                  <button
+                    type="button"
+                    data-testid="chat-media-picker-btn"
+                    disabled={uploading || sending}
+                    onClick={() => setMediaPickerOpen((p) => !p)}
+                    title="Эмодзи, стикеры и GIF"
+                    aria-label="Эмодзи, стикеры и GIF"
+                    className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors disabled:opacity-40 ${mediaPickerOpen ? "bg-accent-soft text-accent" : "text-fg-muted hover:bg-tint-strong hover:text-fg"}`}
+                  >
+                    <Smile className="h-4 w-4" />
+                  </button>
+                )}
+                {!inCall && !editingMessage && (
+                  <div className="relative sm:hidden">
+                    <button
+                      type="button"
+                      data-testid="composer-mobile-more-btn"
+                      aria-expanded={mobileMoreOpen}
+                      disabled={uploading || sending}
+                      onClick={() => setMobileMoreOpen((v) => !v)}
+                      title="Форматирование и опрос"
+                      aria-label="Форматирование и опрос"
+                      className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors disabled:opacity-40 ${mobileMoreOpen ? "bg-accent-soft text-accent" : "text-fg-muted hover:bg-tint-strong hover:text-fg"}`}
+                    >
+                      <Plus className="h-4 w-4" />
+                    </button>
+                    {mobileMoreOpen && (
+                      <div className="animate-lsm-popover absolute bottom-full left-0 z-40 mb-2 w-44 rounded-xl border border-line-strong bg-surface p-1 text-xs text-fg shadow-xl">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMobileMoreOpen(false);
+                            fileInputRef.current?.click();
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-surface-hover transition"
+                        >
+                          <Paperclip className="h-3.5 w-3.5 text-fg-muted" />
+                          <span>Прикрепить файл</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            setMobileMoreOpen(false);
+                            openMenuNearButton(e);
+                          }}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-surface-hover transition"
+                        >
+                          <Type className="h-3.5 w-3.5 text-fg-muted" />
+                          <span>Форматирование</span>
+                        </button>
+                        {allowPolls && isEmployee && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMobileMoreOpen(false);
+                              onOpenPollModal();
+                            }}
+                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-surface-hover transition"
+                          >
+                            <ChartBar className="h-3.5 w-3.5 text-fg-muted" />
+                            <span>Создать опрос</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+                {!inCall && (
+                  <button
+                    type="button"
+                    data-testid="composer-format-btn"
+                    disabled={uploading || sending}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={openMenuNearButton}
+                    title="Форматировать текст"
+                    aria-label="Форматировать текст"
+                    aria-expanded={formatMenuOpen}
+                    className={`hidden sm:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors disabled:opacity-40 ${formatMenuOpen ? "bg-accent-soft text-accent" : "text-fg-muted hover:bg-tint-strong hover:text-fg"}`}
+                  >
+                    <Type className="h-4 w-4" />
+                  </button>
+                )}
+                <textarea
+                  ref={textInputRef}
+                  rows={1}
+                  value={text}
+                  onChange={handleTextChange}
+                  onBlur={() => flushChatDraft(effectiveDraftKey)}
+                  onClick={(e) => updateCursorFromTarget(e.currentTarget)}
+                  onKeyUp={(e) => updateCursorFromTarget(e.currentTarget)}
+                  onSelect={(e) => updateCursorFromTarget(e.currentTarget)}
+                  onContextMenu={handleTextareaContextMenu}
+                  onKeyDown={handleTextareaKeyDown}
+                  onPaste={handleComposerPaste}
+                  placeholder={
+                    isPlushkinBotChat
+                      ? "Спросите Плюшкина или введите / для команд..."
+                      : "Написать в чат..."
+                  }
+                  className="min-h-[36px] max-h-32 w-full min-w-0 flex-1 resize-none bg-transparent px-1.5 py-2 text-sm leading-5 text-fg placeholder:text-fg-muted focus:outline-none"
+                />
+                {allowSchedule && isEmployee && !editingMessage && scheduledCount > 0 && (
+                  <button
+                    type="button"
+                    data-testid="scheduled-messages-btn"
+                    onClick={onOpenScheduledDrawer}
+                    title={`Отложенные сообщения (${scheduledCount})`}
+                    className="inline-flex h-8 shrink-0 items-center gap-1 rounded-full bg-accent-soft px-2 text-[11px] font-semibold text-accent transition-colors hover:bg-accent/20"
+                  >
+                    <CalendarClock className="h-3.5 w-3.5" />
+                    <span>{scheduledCount}</span>
+                  </button>
+                )}
+                {allowSchedule &&
+                  !isPlushkinBotChat &&
+                  isEmployee &&
+                  !editingMessage &&
+                  text.trim().length > 0 && (
+                    <button
+                      type="button"
+                      data-testid="schedule-open-btn"
+                      disabled={uploading || sending || scheduling}
+                      onClick={() => onOpenScheduleModal(text.trim())}
+                      title="Отложить отправку"
+                      className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-accent transition-colors hover:bg-accent-soft disabled:opacity-40"
+                    >
+                      <Clock className="h-4 w-4" />
+                    </button>
+                  )}
+                {allowPolls && !inCall && isEmployee && !editingMessage && (
+                  <button
+                    type="button"
+                    data-testid="chat-poll-btn"
+                    disabled={uploading || sending}
+                    onClick={onOpenPollModal}
+                    title="Создать опрос"
+                    aria-label="Создать опрос"
+                    className="hidden sm:inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-fg-muted transition-colors hover:bg-tint-strong hover:text-fg disabled:opacity-40"
+                  >
+                    <ChartBar className="h-4 w-4" />
+                  </button>
+                )}
+                {!editingMessage && (
+                  <button
+                    type="button"
+                    data-testid="chat-upload-btn"
+                    disabled={uploading || sending}
+                    onClick={() => fileInputRef.current?.click()}
+                    title="Прикрепить файл"
+                    className={`${inCall ? "inline-flex" : "hidden sm:inline-flex"} h-8 w-8 shrink-0 items-center justify-center rounded-lg text-fg-muted transition-colors hover:bg-tint-strong hover:text-fg disabled:opacity-40`}
+                  >
+                    {uploading ? (
+                      <Loader2 className="h-4 w-4 animate-spin text-accent" />
+                    ) : (
+                      <Paperclip className="h-4 w-4" />
+                    )}
+                  </button>
+                )}
+              </div>
+              {inCall || editingMessage || text.trim().length > 0 ? (
+                <button
+                  type="submit"
+                  disabled={sending || uploading || !text.trim()}
+                  onContextMenu={(e) => {
+                    if (!isEmployee || editingMessage) return;
+                    e.preventDefault();
+                    onOpenScheduleModal(text.trim());
+                  }}
+                  title={
+                    editingMessage ? "Сохранить изменения" : "Отправить (правый клик — отложить)"
+                  }
+                  className={`inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition active:scale-95 ${!text.trim() ? "border border-line bg-tint text-fg-muted cursor-not-allowed" : editingMessage ? "bg-amber-500 text-white shadow-md shadow-amber-500/20 hover:bg-amber-400" : "bg-accent text-white shadow-md shadow-sky-500/20 hover:bg-accent-hover"}`}
+                >
+                  {editingMessage ? <Check className="h-4 w-4" /> : <Send className="h-4 w-4" />}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  data-testid="voice-record-btn"
+                  disabled={sending || uploading}
+                  onClick={() => void handleStartVoiceRecording()}
+                  title="Записать голосовое сообщение"
+                  className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-line-strong bg-surface-elevated text-fg-secondary transition hover:border-accent hover:bg-accent hover:text-white active:scale-95 disabled:opacity-35"
+                >
+                  <Mic className="h-4 w-4" />
+                </button>
+              )}
+            </form>
+          </div>
         )}
       </div>
     );

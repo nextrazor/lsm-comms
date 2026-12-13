@@ -13,6 +13,7 @@ import { chatUploadQueue } from "./chatUploadQueue";
 import type { PhotoUploadQuality } from "./imageUpload";
 import { acquireSharedSocket, retainSharedRoom } from "./sharedSocket";
 import { bindEventMany } from "./socketResilience";
+import { clearConversationAiProgress, upsertConversationAiProgress } from "./workspaceLiveStore";
 
 function normalizeReactions(
   reactions: ReactionSummaryDTO[] | undefined,
@@ -213,6 +214,9 @@ export function useConversationMessages({
     };
 
     const onMsgNew: ServerToClientEvents["message:new"] = (msg) => {
+      if (msg.conversationId === conversationId && msg.senderRole === "ai_agent") {
+        clearConversationAiProgress(conversationId);
+      }
       if (
         !active ||
         msg.conversationId !== conversationId ||
@@ -290,6 +294,9 @@ export function useConversationMessages({
     const onThread: ServerToClientEvents["thread:updated"] = (p) => {
       if (active && p.conversationId === conversationId) cbRef.current.onThreadUpdated?.(p);
     };
+    const onAiProgress: ServerToClientEvents["conversation:ai_progress"] = (p) => {
+      if (active && p.conversationId === conversationId) upsertConversationAiProgress(p);
+    };
     const onPinned: ServerToClientEvents["message:pinned"] = (p) => {
       if (active && p.conversationId === conversationId) cbRef.current.onMessagePinned?.(p);
     };
@@ -311,6 +318,7 @@ export function useConversationMessages({
       "poll:updated": onPoll,
       "thread:updated": onThread,
       "message:pinned": onPinned,
+      "conversation:ai_progress": onAiProgress,
       connect: onConnect,
     });
     document.addEventListener("visibilitychange", onVis);

@@ -1,25 +1,17 @@
-import Ionicons from "@expo/vector-icons/Ionicons";
 import {
+  type AiMessageSourceDTO,
   formatDateEntityDisplay,
+  formatLatexToUnicode,
   type MarkdownBlockNode,
   type MarkdownInlineNode,
   parseMessageMarkdown,
 } from "@lsm/shared/client";
-import { memo, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import {
-  Alert,
-  Clipboard,
-  Image,
-  Linking,
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from "react-native";
+import { memo, type ReactNode, useMemo, useState } from "react";
+import { Alert, Image, Linking, Pressable, ScrollView, Text, View } from "react-native";
 import { type ThemePalette, useAppTheme } from "../theme";
 import type { LinkPreviewDTO } from "../types";
+import { MobileCheckItem, MobileCodeBlockCard } from "./MobileCodeBlockCard";
+import { createMobileMarkdownStyles as createStyles } from "./mobileMarkdownStyles";
 
 export type { MarkdownBlockNode };
 
@@ -27,7 +19,6 @@ interface InlineMarks {
   underline?: boolean;
   strike?: boolean;
 }
-const MONO_FONT = Platform.select({ ios: "Menlo", android: "monospace", default: "monospace" });
 
 const decoLine = (
   m: InlineMarks,
@@ -55,7 +46,11 @@ function plainText(nodes: MarkdownInlineNode[]): string {
               ? n.label
               : n.type === "mention"
                 ? n.raw
-                : plainText(n.children),
+                : n.type === "citation"
+                  ? `[${n.index}]`
+                  : n.type === "math"
+                    ? formatLatexToUnicode(n.tex)
+                    : plainText(n.children),
     )
     .join("");
 }
@@ -102,66 +97,13 @@ function SpoilerInlineText({
   );
 }
 
-function CodeBlockCard({
-  language,
-  code,
-  styles,
-  colors,
-}: {
-  language: string | null;
-  code: string;
-  styles: ReturnType<typeof createStyles>;
-  colors: ThemePalette;
-}) {
-  const [copied, setCopied] = useState(false);
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(
-    () => () => {
-      if (timerRef.current) clearTimeout(timerRef.current);
-    },
-    [],
-  );
-  const handleCopy = () => {
-    if (typeof Clipboard?.setString !== "function") return;
-    Clipboard.setString(code);
-    setCopied(true);
-    if (timerRef.current) clearTimeout(timerRef.current);
-    timerRef.current = setTimeout(() => setCopied(false), 1800);
-  };
-  return (
-    <View style={styles.codeBlock}>
-      <View style={styles.codeHeader}>
-        <Text style={styles.codeLang}>{language || "code"}</Text>
-        <Pressable
-          hitSlop={8}
-          style={({ pressed }) => [styles.copyBtn, pressed && { opacity: 0.72 }]}
-          onPress={handleCopy}
-        >
-          <Ionicons
-            name={copied ? "checkmark" : "copy-outline"}
-            size={12}
-            color={copied ? colors.success : colors.textMuted}
-          />
-          <Text style={[styles.copyText, copied && { color: colors.success }]}>
-            {copied ? "Скопировано" : "Копировать"}
-          </Text>
-        </Pressable>
-      </View>
-      <ScrollView horizontal showsHorizontalScrollIndicator>
-        <Text selectable style={styles.codeBody}>
-          {code}
-        </Text>
-      </ScrollView>
-    </View>
-  );
-}
-
 function renderInlineNodes(
   nodes: MarkdownInlineNode[],
   isOutgoing: boolean,
   keyPrefix: string,
   styles: ReturnType<typeof createStyles>,
   marks: InlineMarks = {},
+  sources?: AiMessageSourceDTO[],
 ): ReactNode[] {
   return nodes.map((node, idx) => {
     const key = `${keyPrefix}-${idx}`;
@@ -264,6 +206,36 @@ function renderInlineNodes(
             {node.raw}
           </Text>
         );
+      case "citation": {
+        const src = sources?.find((s) => s.index === node.index);
+        return (
+          <Text
+            key={key}
+            style={styles.citation}
+            onPress={
+              src
+                ? () =>
+                    Alert.alert(
+                      src.title || src.domain || `Источник [${node.index}]`,
+                      [src.domain, src.snippet, src.url].filter(Boolean).join("\n\n"),
+                      [
+                        { text: "Закрыть", style: "cancel" },
+                        { text: "Открыть", onPress: () => openUrlSafe(src.url) },
+                      ],
+                    )
+                : undefined
+            }
+          >
+            {` [${node.index}]`}
+          </Text>
+        );
+      }
+      case "math":
+        return (
+          <Text key={key} style={[styles.inlineCode, { fontStyle: "italic" }]}>
+            {` ${formatLatexToUnicode(node.tex)} `}
+          </Text>
+        );
       default:
         return null;
     }
@@ -276,28 +248,140 @@ function renderBlocks(
   keyPrefix: string,
   styles: ReturnType<typeof createStyles>,
   colors: ThemePalette,
+  isDark: boolean,
+  sources?: AiMessageSourceDTO[],
 ): ReactNode[] {
   return blocks.map((b, idx) => {
     const key = `${keyPrefix}-b-${idx}`;
     if (b.type === "code_block")
       return (
-        <CodeBlockCard
+        <MobileCodeBlockCard
           key={key}
           language={b.language}
           code={b.code}
           styles={styles}
           colors={colors}
+          isDark={isDark}
         />
       );
+    if (b.type === "math_block")
+      return (
+        <View
+          key={key}
+          style={{
+            borderRadius: 10,
+            borderWidth: 1,
+            borderColor: colors.surfaceBorder,
+            backgroundColor: colors.surfaceAlt,
+            paddingVertical: 10,
+            paddingHorizontal: 12,
+            alignItems: "center",
+          }}
+        >
+          <Text selectable style={[styles.paragraph, { fontStyle: "italic", fontSize: 15 }]}>
+            {formatLatexToUnicode(b.tex)}
+          </Text>
+        </View>
+      );
+    if (b.type === "heading")
+      return (
+        <Text key={key} selectable style={b.level <= 2 ? styles.headingLg : styles.headingSm}>
+          {renderInlineNodes(b.children, isOutgoing, key, styles, {}, sources)}
+        </Text>
+      );
+    if (b.type === "hr") return <View key={key} style={styles.hr} />;
+    if (b.type === "list") {
+      const seenItems = new Map<string, number>();
+      return (
+        <View key={key} style={styles.listWrap}>
+          {b.items.map((it, itemIdx) => {
+            const label = plainText(it.children).slice(0, 24);
+            const count = (seenItems.get(label) ?? 0) + 1;
+            seenItems.set(label, count);
+            const itemKey = `${key}-i-${label}-${count}`;
+            if (typeof it.checked === "boolean") {
+              return (
+                <MobileCheckItem
+                  key={itemKey}
+                  initialChecked={it.checked}
+                  persistKey={`${itemKey}:${label}`}
+                  styles={styles}
+                  colors={colors}
+                >
+                  {renderInlineNodes(it.children, isOutgoing, itemKey, styles, {}, sources)}
+                </MobileCheckItem>
+              );
+            }
+            return (
+              <View key={itemKey} style={styles.listRow}>
+                <Text style={styles.listMarker}>{b.ordered ? `${itemIdx + 1}.` : "•"}</Text>
+                <Text selectable style={styles.listItemText}>
+                  {renderInlineNodes(it.children, isOutgoing, itemKey, styles, {}, sources)}
+                </Text>
+              </View>
+            );
+          })}
+        </View>
+      );
+    }
+    if (b.type === "table") {
+      const seenHead = new Map<string, number>();
+      const seenRow = new Map<string, number>();
+      return (
+        <ScrollView key={key} horizontal showsHorizontalScrollIndicator style={styles.tableWrap}>
+          <View style={styles.tableInner}>
+            <View style={styles.tableHeaderRow}>
+              {b.headers.map((h) => {
+                const label = plainText(h).slice(0, 20);
+                const count = (seenHead.get(label) ?? 0) + 1;
+                seenHead.set(label, count);
+                const hk = `${key}-h-${label}-${count}`;
+                return (
+                  <View key={hk} style={styles.tableCell}>
+                    <Text selectable style={styles.tableHeaderText}>
+                      {renderInlineNodes(h, isOutgoing, hk, styles, {}, sources)}
+                    </Text>
+                  </View>
+                );
+              })}
+            </View>
+            {b.rows.map((row) => {
+              const rowSig = row.map((c) => plainText(c).slice(0, 12)).join("|");
+              const rCount = (seenRow.get(rowSig) ?? 0) + 1;
+              seenRow.set(rowSig, rCount);
+              const rk = `${key}-r-${rowSig}-${rCount}`;
+              const seenCell = new Map<string, number>();
+              return (
+                <View key={rk} style={styles.tableRow}>
+                  {row.map((cell) => {
+                    const cSig = plainText(cell).slice(0, 16);
+                    const cCount = (seenCell.get(cSig) ?? 0) + 1;
+                    seenCell.set(cSig, cCount);
+                    const ck = `${rk}-c-${cSig}-${cCount}`;
+                    return (
+                      <View key={ck} style={styles.tableCell}>
+                        <Text selectable style={styles.tableCellText}>
+                          {renderInlineNodes(cell, isOutgoing, ck, styles, {}, sources)}
+                        </Text>
+                      </View>
+                    );
+                  })}
+                </View>
+              );
+            })}
+          </View>
+        </ScrollView>
+      );
+    }
     if (b.type === "blockquote")
       return (
         <View key={key} style={styles.blockquote}>
-          {renderBlocks(b.children, isOutgoing, key, styles, colors)}
+          {renderBlocks(b.children, isOutgoing, key, styles, colors, isDark, sources)}
         </View>
       );
     return (
       <Text key={key} selectable style={styles.paragraph}>
-        {renderInlineNodes(b.children, isOutgoing, key, styles)}
+        {renderInlineNodes(b.children, isOutgoing, key, styles, {}, sources)}
       </Text>
     );
   });
@@ -323,9 +407,11 @@ function parseMarkdownCached(content: string): MarkdownBlockNode[] {
 
 export const MobileMarkdownText = memo(function MobileMarkdownText({
   content,
+  sources,
   isOutgoing = false,
 }: {
   content: string;
+  sources?: AiMessageSourceDTO[];
   isOutgoing?: boolean;
 }) {
   const { colors, isDark } = useAppTheme();
@@ -341,7 +427,9 @@ export const MobileMarkdownText = memo(function MobileMarkdownText({
       </Text>
     );
   return (
-    <View style={styles.blocksWrap}>{renderBlocks(blocks, isOutgoing, "md", styles, colors)}</View>
+    <View style={styles.blocksWrap}>
+      {renderBlocks(blocks, isOutgoing, "md", styles, colors, isDark, sources)}
+    </View>
   );
 });
 
@@ -405,112 +493,3 @@ export const MobileLinkPreviews = memo(function MobileLinkPreviews({
     </View>
   );
 });
-
-const createStyles = (colors: ThemePalette, out: boolean, isDark: boolean) => {
-  const mask = isDark ? (out ? "#334866" : "#333c4d") : out ? "#bfd4f8" : "#cbd5e1";
-  const accentLeft = out && isDark ? "rgba(255,255,255,0.75)" : colors.primary;
-  return StyleSheet.create({
-    blocksWrap: { gap: 6 },
-    paragraph: { color: out ? colors.outgoingText : colors.text, fontSize: 14, lineHeight: 20 },
-    bold: { fontWeight: "700" },
-    italic: { fontStyle: "italic" },
-    strikeOpacity: { opacity: 0.85 },
-    spoilerMasked: { backgroundColor: mask, color: mask },
-    spoilerRevealed: {
-      backgroundColor: out && isDark ? "rgba(255,255,255,0.14)" : colors.chipBg,
-    },
-    inlineCode: {
-      fontFamily: MONO_FONT,
-      fontSize: 12.5,
-      backgroundColor: out ? (isDark ? "rgba(0,0,0,0.24)" : "rgba(15,23,42,0.08)") : colors.codeBg,
-      color: out ? colors.outgoingText : colors.codeText,
-    },
-    link: { color: out && isDark ? "#bae6fd" : colors.primary, textDecorationLine: "underline" },
-    dateEntity: {
-      color: out && isDark ? "#bae6fd" : colors.primary,
-      textDecorationLine: "underline",
-      textDecorationStyle: "dotted",
-      backgroundColor: out && isDark ? "rgba(255,255,255,0.14)" : colors.primarySurface,
-    },
-    mention: {
-      color: out ? (isDark ? "#e0f2fe" : colors.infoText) : colors.infoText,
-      fontWeight: "600",
-      backgroundColor: out && isDark ? "rgba(255,255,255,0.18)" : colors.infoSurface,
-    },
-    mentionAi: {
-      color: out ? (isDark ? "#ede9fe" : colors.violetText) : colors.violetText,
-      backgroundColor: out && isDark ? "rgba(139,92,246,0.34)" : colors.violetSurface,
-    },
-    mentionAll: {
-      color: out ? (isDark ? "#fef3c7" : colors.warningText) : colors.warningText,
-      backgroundColor: out && isDark ? "rgba(245,158,11,0.34)" : colors.warningSurface,
-    },
-    blockquote: {
-      borderLeftWidth: 3,
-      borderLeftColor: accentLeft,
-      paddingLeft: 8,
-      paddingVertical: 2,
-      backgroundColor: out && isDark ? "rgba(0,0,0,0.16)" : colors.chipBg,
-      borderRadius: 4,
-      gap: 4,
-    },
-    codeBlock: {
-      backgroundColor: colors.codeBg,
-      borderRadius: 8,
-      borderWidth: 1,
-      borderColor: colors.surfaceBorder,
-      overflow: "hidden",
-      marginVertical: 2,
-    },
-    codeHeader: {
-      flexDirection: "row",
-      alignItems: "center",
-      justifyContent: "space-between",
-      paddingHorizontal: 10,
-      paddingVertical: 5,
-      backgroundColor: colors.codeHeaderBg,
-      borderBottomWidth: 1,
-      borderBottomColor: colors.surfaceBorder,
-    },
-    codeLang: { color: colors.textMuted, fontSize: 11, fontWeight: "600" },
-    copyBtn: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 4,
-      paddingHorizontal: 6,
-      paddingVertical: 2,
-    },
-    copyText: { color: colors.textMuted, fontSize: 11, fontWeight: "500" },
-    codeBody: {
-      fontFamily: MONO_FONT,
-      fontSize: 12,
-      lineHeight: 17,
-      color: colors.codeText,
-      padding: 10,
-    },
-    previewsWrap: { marginTop: 6, gap: 6 },
-    previewCard: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 8,
-      borderLeftWidth: 3,
-      borderLeftColor: accentLeft,
-      backgroundColor: out && isDark ? "rgba(0,0,0,0.2)" : colors.chipBg,
-      borderRadius: 8,
-      padding: 8,
-    },
-    previewCol: { flex: 1, minWidth: 0, gap: 2 },
-    previewSite: {
-      color: out && isDark ? "#bae6fd" : colors.primary,
-      fontSize: 10,
-      fontWeight: "700",
-    },
-    previewTitle: {
-      color: out ? colors.outgoingText : colors.text,
-      fontSize: 12.5,
-      fontWeight: "600",
-    },
-    previewDesc: { color: out ? colors.outgoingTextMuted : colors.textMuted, fontSize: 11 },
-    previewThumb: { width: 48, height: 48, borderRadius: 6, backgroundColor: colors.surfaceAlt },
-  });
-};

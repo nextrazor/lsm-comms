@@ -1,5 +1,5 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
-import { memo, useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { ActivityIndicator, Alert, FlatList, Pressable, Text, View } from "react-native";
 import { mobileApi } from "../api";
 import {
@@ -9,8 +9,8 @@ import {
   subscribeChatDrafts,
 } from "../chatUtils";
 import { ConversationRow } from "../components/ConversationRow";
-import { MobileUserAvatar } from "../components/MobileUserAvatar";
-import { usePresence } from "../realtimeStores";
+import { MobilePlushkinLauncherBtn } from "../components/PlushkinAiBlocks";
+import { UserPickRow } from "../components/UserPickRow";
 import { formatShortDateTime, getAvatarColor, useAppTheme } from "../theme";
 import type {
   ChatFolderDTO,
@@ -59,62 +59,6 @@ interface ChatsScreenProps {
 }
 
 const CHAT_ROW_HEIGHT = 71;
-
-const UserPickRow = memo(function UserPickRow({
-  item,
-  serverUrl,
-  picked,
-  isGroup,
-  creating,
-  onPress,
-}: {
-  item: PublicUser;
-  serverUrl: string;
-  picked: boolean;
-  isGroup: boolean;
-  creating: boolean;
-  onPress: () => void;
-}) {
-  const { colors } = useAppTheme();
-  const s = useStyles();
-  const p = usePresence(item.id);
-  return (
-    <Pressable
-      style={({ pressed }) => [s.pickRow, pressed && { opacity: 0.72 }]}
-      disabled={creating}
-      onPress={onPress}
-    >
-      <View style={{ position: "relative" }}>
-        <MobileUserAvatar
-          serverUrl={serverUrl}
-          displayName={item.displayName}
-          avatarUrl={item.avatarUrl}
-          size={38}
-          fontSize={13}
-        />
-        {p?.status === "online" || p?.status === "in_call" ? (
-          <View
-            style={[
-              s.smDot,
-              { backgroundColor: p.status === "in_call" ? colors.primary : colors.success },
-            ]}
-          />
-        ) : null}
-      </View>
-      <View style={{ flex: 1 }}>
-        <Text style={s.pickTitle}>{item.displayName}</Text>
-        <Text style={s.pickSub}>{item.email || "Сотрудник"}</Text>
-      </View>
-      {isGroup ? (
-        <Ionicons
-          name={picked ? "checkbox" : "square-outline"}
-          size={20}
-          color={picked ? colors.primary : colors.textDim}
-        />
-      ) : null}
-    </Pressable>
-  );
-});
 
 const sortConvs = (list: ConversationSummaryDTO[]) =>
   [...list].sort((a, b) => {
@@ -581,6 +525,12 @@ export function ChatsScreen({
           onChangeText={setSearch}
           placeholder="Поиск чатов и сообщений..."
           style={{ flex: 1 }}
+        />
+        <MobilePlushkinLauncherBtn
+          serverUrl={serverUrl}
+          token={token}
+          onOpened={(conv) => onSelectConversation(conv)}
+          onError={setScreenError}
         />
         <Pressable
           hitSlop={8}

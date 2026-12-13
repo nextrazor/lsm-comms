@@ -4,8 +4,24 @@ import type {
   JoinMeetingResponse,
   UserRole,
 } from "@lsm/shared/client";
+import { useEffect, useState } from "react";
 import type { AudioLevelState, PreJoinMediaConfig } from "../../lib/mediaStudio";
 import type { CallToastItem } from "../CallReactionsLayer";
+
+export function useIsDesktopCall(): boolean {
+  const [isDesktop, setIsDesktop] = useState(() =>
+    typeof window !== "undefined" ? window.matchMedia("(min-width: 640px)").matches : true,
+  );
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const mq = window.matchMedia("(min-width: 640px)");
+    const onChange = (e: MediaQueryListEvent) => setIsDesktop(e.matches);
+    setIsDesktop(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+  return isDesktop;
+}
 
 export const CONTROL_DATA_TOPIC = "lsm.room.control";
 export const MINI_METER_INDICES = [1, 4, 7, 10] as const;

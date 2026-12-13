@@ -164,9 +164,14 @@ async function runVideoStreaming() {
     ]);
 
     await sA.page.goto(`${WEB_URL}/m/${meetingSlug}`, { waitUntil: "networkidle" });
+    await sA.page.getByTestId("prejoin-advanced-audio-video-toggle").click();
     await sA.page.waitForSelector('[data-testid="prejoin-video-stream-section"]', {
       timeout: 10_000,
     });
+    await sA.page.waitForSelector('[data-testid="prejoin-stream-camera-preset-universal"]', {
+      timeout: 5_000,
+    });
+    await sA.page.click('[data-testid="prejoin-stream-target-screen"]');
     assert(
       !(await sA.page
         .locator('[data-testid="prejoin-stream-screen-advanced-section"]')
@@ -459,6 +464,7 @@ async function runNoiseSuppression() {
     ]);
 
     await sA.page.goto(`${WEB_URL}/m/${slug}`, { waitUntil: "networkidle" });
+    await sA.page.getByTestId("prejoin-advanced-audio-video-toggle").click();
     await sA.page.getByTestId("prejoin-noise-suppression-section").waitFor({ timeout: 15_000 });
     await sA.page.getByTestId("prejoin-ns-enhanced").click();
     await sA.page.getByTestId("prejoin-ns-strength").fill("80");

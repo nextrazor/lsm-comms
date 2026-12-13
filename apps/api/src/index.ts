@@ -27,6 +27,7 @@ import { registerMediaLibraryRoutes } from "./routes/media-library.js";
 import { registerMeetingRoutes } from "./routes/meetings.js";
 import { registerMessengerRoutes } from "./routes/messenger.js";
 import { registerNotificationRoutes } from "./routes/notifications.js";
+import { ensurePlushkinBotUser, registerPlushkinChatRoutes } from "./routes/plushkin-chat.js";
 import { registerProfileRoutes } from "./routes/profile.js";
 import { registerPushRoutes } from "./routes/push.js";
 import { registerUpdateRoutes } from "./routes/updates.js";
@@ -199,6 +200,7 @@ async function main(): Promise<void> {
     registerCallRoutes,
     registerMediaLibraryRoutes,
     registerConversationRoutes,
+    registerPlushkinChatRoutes,
     registerDeviceRoutes,
     registerAttachmentRoutes,
     registerConnectorRoutes,
@@ -218,6 +220,7 @@ async function main(): Promise<void> {
 
   try {
     await seedDefaultAgents();
+    await ensurePlushkinBotUser();
   } catch (err) {
     app.log.warn(
       { err },

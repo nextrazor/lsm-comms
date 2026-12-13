@@ -1,5 +1,4 @@
 import {
-  type AgentChatMentionRecentMessageDTO,
   type AttachmentDTO,
   type ChatMessageDTO,
   cleanMessagesSchema,
@@ -14,7 +13,6 @@ import {
   pinMessageSchema,
   type ReactionSummaryDTO,
   type ReplyPreviewDTO,
-  type SpeakerPrivilegeTier,
   sendMessageSchema,
   type ThreadCommentAuthorDTO,
   toggleReactionSchema,
@@ -56,7 +54,6 @@ import {
   scheduledMessages,
   users,
 } from "../db/schema.js";
-import { env } from "../env.js";
 import {
   assertUuid,
   escapeLikePattern,
@@ -69,12 +66,10 @@ import {
 } from "../lib/http.js";
 import { toAttachmentDto, toIso, toIsoOrNull, toScheduledMessageDto } from "../lib/serializers.js";
 import { getSocketServer } from "../realtime/socket.js";
-import { enqueueAndDispatchAgentWebhook } from "../services/ai-connector.js";
 import { recordAuditLog } from "../services/audit.js";
 import {
   type AnyAuthToken,
   extractBearerToken,
-  signConnectorToken,
   type UserTokenPayload,
   verifyAuthToken,
 } from "../services/auth.js";
@@ -82,7 +77,6 @@ import {
   extractPreviewCandidateUrls,
   scheduleLinkPreviewUnfurl,
 } from "../services/link-preview.js";
-import { resolveSpeakerTierForMeeting } from "../services/meeting-security.js";
 import { invalidateGlobalStorageUsageCache } from "../services/quotas.js";
 import { deleteObjectFromS3 } from "../services/s3.js";
 import { dispatchScheduledMessageById, nudgeScheduler } from "../services/scheduler.js";
@@ -94,6 +88,11 @@ import {
   evaluateConversationAccess,
   markSenderReadAndNotifyNewMessage,
 } from "./messenger.js";
+import {
+  dispatchPlushkinChatTurn,
+  isPlushkinDmConversation,
+  PLUSHKIN_MENTION_RE,
+} from "./plushkin-chat.js";
 
 const requireAuthedUser = (request: FastifyRequest, msg: string) =>
   requireUser(request).catch((e) => {
@@ -180,97 +179,6 @@ async function findProtectedTargets(
     });
   }
   return out;
-}
-
-const PLUSHKIN_MENTION_RE = /(^|[^\p{L}\p{N}_])@(плюшкин|plushkin)(?=$|[^\p{L}\p{N}_])/iu;
-
-async function dispatchChatMentionWebhook(p: {
-  auth: UserTokenPayload;
-  conversation: typeof conversations.$inferSelect;
-  message: typeof messages.$inferSelect;
-}) {
-  const { auth, conversation, message } = p;
-  const [agent] = await db
-    .select()
-    .from(aiAgents)
-    .where(and(eq(aiAgents.slug, "plushkin"), eq(aiAgents.enabled, true)))
-    .limit(1);
-  if (!agent) return;
-  let tier: SpeakerPrivilegeTier = auth.role === "admin" ? "organizer" : "internal";
-  let hideAiSummary = false;
-  if (conversation.type === "meeting") {
-    const mtg = await getMeetingForConv(conversation.id);
-    if (mtg) tier = await resolveSpeakerTierForMeeting(auth, mtg);
-    hideAiSummary = !(await canAuthAccessMeetingTranscriptByConversation(auth, conversation.id));
-  }
-  const recentDesc = await db
-    .select({
-      id: messages.id,
-      senderName: messages.senderName,
-      senderRole: messages.senderRole,
-      type: messages.type,
-      content: messages.content,
-      createdAt: messages.createdAt,
-    })
-    .from(messages)
-    .where(and(eq(messages.conversationId, conversation.id), isNull(messages.deletedAt)))
-    .orderBy(desc(messages.createdAt), desc(messages.id))
-    .limit(20);
-  const recentMessages: AgentChatMentionRecentMessageDTO[] = recentDesc
-    .reverse()
-    .filter((m) => !(hideAiSummary && m.type === "ai_summary"))
-    .map((m) => ({
-      id: m.id,
-      senderName: m.senderName,
-      senderRole: m.senderRole,
-      type: m.type,
-      content: m.content,
-      createdAt: toIso(m.createdAt),
-    }));
-  const bearerToken = await signConnectorToken({
-    sessionId: `chat-mention:${message.id}`,
-    agentId: agent.id,
-    agentName: agent.displayName,
-    conversationId: conversation.id,
-    capabilities: agent.capabilities,
-    scope: "chat_mention",
-    ttl: "15m",
-  });
-  const prompt =
-    message.content
-      .replace(/(^|[^\p{L}\p{N}_])@(плюшкин|plushkin)(?=$|[^\p{L}\p{N}_])/giu, "$1")
-      .replace(/^[\s,:;—–-]+/, "")
-      .replace(/\s+/g, " ")
-      .trim() || message.content.trim();
-  await enqueueAndDispatchAgentWebhook({
-    agentId: agent.id,
-    callSessionId: null,
-    pathSuffix: "/events",
-    dedupeKey: `chat.mention:${message.id}:${agent.id}`,
-    maxAttempts: 2,
-    payload: {
-      event: "chat.mention",
-      timestamp: new Date().toISOString(),
-      conversationId: conversation.id,
-      messageId: message.id,
-      conversationType: conversation.type,
-      conversationTitle:
-        conversation.title ||
-        (conversation.type === "dm"
-          ? "Личный чат"
-          : conversation.type === "group"
-            ? "Группа"
-            : conversation.type === "channel"
-              ? "Канал"
-              : "Встреча"),
-      prompt,
-      rawContent: message.content,
-      requester: { userId: auth.sub, displayName: auth.displayName, role: auth.role, tier },
-      canAccessMeetingTranscript: !hideAiSummary,
-      recentMessages,
-      api: { baseUrl: `${env.API_PUBLIC_URL.replace(/\/+$/, "")}/api/v1/connector`, bearerToken },
-    },
-  });
 }
 
 type ReactionRow = { messageId: string; userId: string; emoji: string; displayName: string | null };
@@ -774,6 +682,7 @@ export async function hydrateMessages(
       attachments: del ? [] : (attsByMsg.get(r.id) ?? []),
       reactions: rx ? aggregateReactions(rx, currentUserId) : [],
       replyTo: r.replyToId ? (replyById.get(r.replyToId) ?? null) : null,
+      aiMeta: del ? null : (r.aiMeta ?? null),
     };
   });
 }
@@ -976,16 +885,20 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
         auth.kind === "user" &&
         auth.role !== "guest" &&
         auth.role !== "ai_agent" &&
-        data.type === "text" &&
-        PLUSHKIN_MENTION_RE.test(data.content)
+        data.type === "text"
       ) {
-        void dispatchChatMentionWebhook({
-          auth,
-          conversation: access.conversation,
-          message: inserted!,
-        }).catch((err) =>
-          app.log.warn({ err, conversationId: request.params.id }, "Failed chat.mention webhook"),
-        );
+        const directBot = await isPlushkinDmConversation(access.conversation);
+        if (directBot || PLUSHKIN_MENTION_RE.test(data.content)) {
+          void dispatchPlushkinChatTurn({
+            auth,
+            conversation: access.conversation,
+            message: inserted!,
+            aiMode: data.aiMode,
+            isDirectBotChat: directBot,
+          }).catch((err) =>
+            app.log.warn({ err, conversationId: request.params.id }, "Failed chat.mention webhook"),
+          );
+        }
       }
       return reply.code(201).send({ message: dto });
     },

@@ -270,6 +270,25 @@ export async function deleteObjectFromS3(key: string): Promise<void> {
   );
 }
 
+export async function readObjectBufferFromS3(
+  key: string,
+  maxBytes = 12_288,
+): Promise<Buffer | null> {
+  try {
+    const res = await s3Fetch("GET", key, {
+      headers: { range: `bytes=0-${Math.max(0, maxBytes - 1)}` },
+    });
+    if (!res.ok && res.status !== 206) {
+      await res.body?.cancel().catch(() => {});
+      return null;
+    }
+    const arr = await res.arrayBuffer();
+    return Buffer.from(arr.slice(0, maxBytes));
+  } catch {
+    return null;
+  }
+}
+
 export async function headObjectSizeFromS3(key: string): Promise<number | null> {
   try {
     const res = await s3Fetch("HEAD", key);

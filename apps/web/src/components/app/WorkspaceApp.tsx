@@ -1,32 +1,28 @@
 import {
   type ConversationSummaryDTO,
   formatRecurrenceSummary,
+  isPlushkinBotConversation,
   type PublicUser,
 } from "@lsm/shared/client";
 import {
   Archive,
   ArrowLeft,
-  Bell,
-  BellOff,
   CalendarClock,
   ChevronDown,
   ChevronRight,
   Folder,
-  FolderPlus,
   Loader2,
   Lock,
   MessageSquare,
-  MoreHorizontal,
   Pencil,
-  Phone,
   Pin,
-  PinOff,
   Plus,
   Repeat,
   Search,
   Shield,
   Sparkles,
   Tag,
+  TextSearch,
   Users,
   Video,
   X,
@@ -54,7 +50,9 @@ import { getDesktopBridge } from "../../lib/desktopBridge";
 import { clearActiveCallRecovery } from "../../lib/mediaPrefs";
 import { getOpenModalCount } from "../../lib/useModalA11y";
 import { ChatPanel } from "../ChatPanel";
+import { ConversationPrimaryHeaderAction, openPlushkinBotDm } from "../chat/PlushkinThreadBar";
 import { EmptyState } from "../EmptyState";
+import type { SettingsHubSection } from "../ui/SettingsTabBar";
 import { type WorkspaceToastItem, WorkspaceToastStack } from "../WorkspaceToastStack";
 import {
   GuestMeetingEntryView,
@@ -63,12 +61,13 @@ import {
   type NavSection,
   type PublicMeetingInfo,
 } from "./AppAuthGate";
+import { ChatFoldersBar } from "./ChatFoldersBar";
+import { ConversationHeaderMenu } from "./ConversationHeaderMenu";
 import { ConversationListItem } from "./ConversationListItem";
 import { MeetingDetailsPane } from "./MeetingDetailsPane";
 import {
   ComposeMenuPopover,
   DesktopNavRail,
-  FolderIconGlyph,
   MobileBottomNav,
   MobileTopHeader,
   NAV_SECTION_TITLE,
@@ -96,17 +95,14 @@ const AiMeetingModal = lazy(() =>
 const ConversationInfoModal = lazy(() =>
   import("../ConversationInfoModal").then((m) => ({ default: m.ConversationInfoModal })),
 );
-const ProfileSettingsModal = lazy(() =>
-  import("../ProfileSettingsModal").then((m) => ({ default: m.ProfileSettingsModal })),
-);
 const UserProfileModal = lazy(() =>
   import("../UserProfileModal").then((m) => ({ default: m.UserProfileModal })),
 );
 const ExchangeSettingsModal = lazy(() =>
   import("../ExchangeSettingsModal").then((m) => ({ default: m.ExchangeSettingsModal })),
 );
-const NotificationSettingsModal = lazy(() =>
-  import("../NotificationSettingsModal").then((m) => ({ default: m.NotificationSettingsModal })),
+const SettingsHubModals = lazy(() =>
+  import("../SettingsHubModals").then((m) => ({ default: m.SettingsHubModals })),
 );
 const CommandPalette = lazy(() =>
   import("../CommandPalette").then((m) => ({ default: m.CommandPalette })),
@@ -245,6 +241,7 @@ export function WorkspaceApp({
   const [sidebarSearch, setSidebarSearch] = useState("");
   const [socketConnected, setSocketConnected] = useState(false);
   const [profileSettingsOpen, setProfileSettingsOpen] = useState(false);
+  const [mediaSettingsOpen, setMediaSettingsOpen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
   const [globalSearchInitialQuery, setGlobalSearchInitialQuery] = useState("");
@@ -258,6 +255,9 @@ export function WorkspaceApp({
   const [openConvMenuId, setOpenConvMenuId] = useState<string | null>(null);
   const [composeMenuOpen, setComposeMenuOpen] = useState(false);
   const [chatHeaderMenuOpen, setChatHeaderMenuOpen] = useState(false);
+  const [chatPanelCmd, setChatPanelCmd] = useState<{ kind: "media" | "clean"; seq: number } | null>(
+    null,
+  );
   const [railNotificationsOpen, setRailNotificationsOpen] = useState(false);
   const [railProfileOpen, setRailProfileOpen] = useState(false);
   const [desktopCallHeaderSlot, setDesktopCallHeaderSlot] = useState<HTMLDivElement | null>(null);
@@ -293,6 +293,9 @@ export function WorkspaceApp({
   clearPreJoinRef.current = () => meetingsDom.setPreJoinMeeting(null);
   startDirectCallRef.current = directCalls.handleStartDirectCall;
 
+  const [activePlushkinThread, setActivePlushkinThread] = useState<ConversationSummaryDTO | null>(
+    null,
+  );
   const messenger = useMessengerDomain({
     token,
     user,
@@ -313,6 +316,7 @@ export function WorkspaceApp({
     soundEnabled,
     setSoundEnabled,
     soundStorageKey,
+    externalSelectedId: activePlushkinThread?.id ?? null,
   });
   const calendarDom = useCalendarDomain({
     token,
@@ -546,7 +550,9 @@ export function WorkspaceApp({
   ]);
 
   const callFullscreenOpen = Boolean(activeCall && !isCallMinimized);
-  const selectedConvObj = messenger.selectedConversation;
+  const selectedConvObj =
+    messenger.selectedConversation ??
+    (activePlushkinThread?.id === messenger.selectedConversationId ? activePlushkinThread : null);
   const selectedMeetingObj = meetingsDom.selectedMeeting;
   const dashTab = meetingsDom.dashboardTab;
   useEffect(() => {
@@ -922,26 +928,47 @@ export function WorkspaceApp({
     !isExternalUser &&
     Boolean(mailDom.exchangeAccount && mailDom.exchangeAccount.status !== "disconnected");
 
+  const handleSwitchSettingsTab = (tab: SettingsHubSection) => {
+    setProfileSettingsOpen(tab === "profile");
+    setMediaSettingsOpen(tab === "media");
+    setNotificationModalOpen(tab === "notifications");
+    mailDom.setExchangeModalOpen(tab === "exchange" && !isExternalUser);
+  };
+
+  const handleOpenPlushkinChat = async () => {
+    if (!token || isExternalUser) return;
+    await openPlushkinBotDm(token, messenger.setConversations, (conv) => {
+      handleSelectNavSection("chats");
+      messenger.setSelectedConversationId(conv.id);
+      setMobileDetailOpen(true);
+    });
+  };
+
+  const activeIsPlushkinBot = Boolean(
+    activeConversation && isPlushkinBotConversation(activeConversation),
+  );
+
   const conversationHeaderActions = activeConversation ? (
-    <div className="flex items-center gap-1">
-      {(activeConversation.type === "dm" || activeConversation.type === "group") && (
-        <button
-          type="button"
-          data-testid="direct-call-btn"
-          disabled={directCalls.startingCall}
-          onClick={() => void directCalls.handleStartDirectCall(activeConversation.id)}
-          title="Позвонить"
-          aria-label="Позвонить"
-          className="lsm-call-btn inline-flex h-8 items-center gap-1.5 rounded-lg px-2 sm:px-2.5 text-xs font-medium disabled:opacity-50 transition"
-        >
-          {directCalls.startingCall ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-500" />
-          ) : (
-            <Phone className="h-3.5 w-3.5 text-emerald-500" />
-          )}
-          <span className="hidden sm:inline">Позвонить</span>
-        </button>
-      )}
+    <ConversationPrimaryHeaderAction
+      conversation={activeConversation}
+      token={token}
+      conversations={messenger.conversations}
+      startingCall={directCalls.startingCall}
+      onStartDirectCall={(id) => void directCalls.handleStartDirectCall(id)}
+      onOpenThread={(c) => {
+        setActivePlushkinThread(c);
+        messenger.setSelectedConversationId(c.id);
+        setMobileDetailOpen(true);
+      }}
+      onUpdateThread={(c) => {
+        setActivePlushkinThread((p) => (p?.id === c.id ? c : p));
+        messenger.setConversations((p) => p.map((x) => (x.id === c.id ? c : x)));
+      }}
+    />
+  ) : undefined;
+
+  const conversationHeaderEndActions = activeConversation ? (
+    <div className="flex items-center gap-0.5 sm:gap-1">
       {(activeConversation.type === "group" || activeConversation.type === "channel") && (
         <button
           type="button"
@@ -949,86 +976,44 @@ export function WorkspaceApp({
           onClick={() => void messenger.handleOpenMembersModal()}
           title="Участники"
           aria-label="Участники"
-          className="hidden sm:inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-white/[0.06] hover:text-slate-100 transition"
+          className="hidden sm:inline-flex h-8 w-8 items-center justify-center rounded-lg text-fg-muted hover:bg-tint-strong hover:text-fg transition"
         >
           <Users className="h-4 w-4" />
         </button>
       )}
-      <div className="relative" data-ui-popover-root>
-        <button
-          type="button"
-          data-testid="conv-header-more-btn"
-          onClick={() => setChatHeaderMenuOpen((v) => !v)}
-          title="Действия с чатом"
-          aria-label="Действия с чатом"
-          className={`inline-flex h-8 w-8 items-center justify-center rounded-lg transition ${chatHeaderMenuOpen ? "bg-white/[0.08] text-slate-100" : "text-slate-400 hover:bg-white/[0.06] hover:text-slate-100"}`}
-        >
-          <MoreHorizontal className="h-4 w-4" />
-        </button>
-        {chatHeaderMenuOpen && (
-          <div className="animate-lsm-popover absolute right-0 top-full z-40 mt-1.5 w-48 rounded-xl border border-white/[0.1] bg-[var(--lsm-surface)] p-1 text-xs text-slate-200 shadow-xl">
-            <button
-              type="button"
-              data-testid="conv-header-mute-btn"
-              disabled={messenger.prefBusyId === activeConversation.id}
-              onClick={() => {
-                setChatHeaderMenuOpen(false);
-                void messenger.handleToggleMuteConversation(activeConversation);
-              }}
-              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-white/[0.06] disabled:opacity-50 transition"
-            >
-              {activeConversationMuted ? (
-                <BellOff className="h-3.5 w-3.5 text-amber-400" />
-              ) : (
-                <Bell className="h-3.5 w-3.5 text-slate-400" />
-              )}
-              <span>{activeConversationMuted ? "Включить звук" : "Без звука"}</span>
-            </button>
-            <button
-              type="button"
-              data-testid="conv-header-pin-btn"
-              disabled={messenger.pinBusyId === activeConversation.id}
-              onClick={() => {
-                setChatHeaderMenuOpen(false);
-                void messenger.handleTogglePinConversation(activeConversation);
-              }}
-              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-white/[0.06] disabled:opacity-50 transition"
-            >
-              {activeConversation.isPinned ? (
-                <PinOff className="h-3.5 w-3.5 text-slate-400" />
-              ) : (
-                <Pin className="h-3.5 w-3.5 text-slate-400" />
-              )}
-              <span>{activeConversation.isPinned ? "Открепить чат" : "Закрепить чат"}</span>
-            </button>
-            <button
-              type="button"
-              data-testid="conv-header-folders-btn"
-              onClick={() => {
-                setChatHeaderMenuOpen(false);
-                messenger.setAssignFoldersConv(activeConversation);
-              }}
-              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-white/[0.06] transition"
-            >
-              <Folder className="h-3.5 w-3.5 text-slate-400" />
-              <span>Папки чата</span>
-            </button>
-            {(activeConversation.type === "group" || activeConversation.type === "channel") && (
-              <button
-                type="button"
-                onClick={() => {
-                  setChatHeaderMenuOpen(false);
-                  void messenger.handleOpenMembersModal();
-                }}
-                className="flex sm:hidden w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-white/[0.06] transition"
-              >
-                <Users className="h-3.5 w-3.5 text-slate-400" />
-                <span>Участники</span>
-              </button>
-            )}
-          </div>
-        )}
-      </div>
+      <ConversationHeaderMenu
+        conv={activeConversation}
+        muted={activeConversationMuted}
+        open={chatHeaderMenuOpen}
+        prefBusy={messenger.prefBusyId === activeConversation.id}
+        pinBusy={messenger.pinBusyId === activeConversation.id}
+        canModerate={canModerateConv}
+        onToggleOpen={() => setChatHeaderMenuOpen((v) => !v)}
+        onOpenSharedMedia={() => {
+          setChatHeaderMenuOpen(false);
+          setChatPanelCmd((p) => ({ kind: "media", seq: (p?.seq ?? 0) + 1 }));
+        }}
+        onOpenClean={() => {
+          setChatHeaderMenuOpen(false);
+          setChatPanelCmd((p) => ({ kind: "clean", seq: (p?.seq ?? 0) + 1 }));
+        }}
+        onToggleMute={() => {
+          setChatHeaderMenuOpen(false);
+          void messenger.handleToggleMuteConversation(activeConversation);
+        }}
+        onTogglePin={() => {
+          setChatHeaderMenuOpen(false);
+          void messenger.handleTogglePinConversation(activeConversation);
+        }}
+        onOpenFolders={() => {
+          setChatHeaderMenuOpen(false);
+          messenger.setAssignFoldersConv(activeConversation);
+        }}
+        onOpenMembers={() => {
+          setChatHeaderMenuOpen(false);
+          void messenger.handleOpenMembersModal();
+        }}
+      />
     </div>
   ) : undefined;
 
@@ -1072,6 +1057,8 @@ export function WorkspaceApp({
     onOpenNewChannel: () => void messenger.handleOpenNewGroupOrChannel("channel"),
     onOpenDiscover: () => void messenger.handleOpenDiscoverChannels(),
     onOpenExternalInvite: () => messenger.setExternalInviteOpen(true),
+    isPlushkinActive: activeIsPlushkinBot,
+    onOpenPlushkinChat: () => void handleOpenPlushkinChat(),
   };
 
   const showMobileMain =
@@ -1104,9 +1091,12 @@ export function WorkspaceApp({
     <ConversationListItem
       key={c.id}
       conv={c}
+      currentUserName={user.displayName}
       pinnedIndex={pinnedIndex}
       pinnedCount={messenger.pinnedInView.length}
-      isSelected={activeConversation?.id === c.id}
+      isSelected={
+        activeConversation?.id === c.id || (activeIsPlushkinBot && isPlushkinBotConversation(c))
+      }
       pinReorderMode={messenger.pinReorderMode}
       isDragging={messenger.draggingPinnedId === c.id}
       isDragTarget={
@@ -1136,14 +1126,19 @@ export function WorkspaceApp({
 
   return (
     <div className="flex h-[100dvh] flex-col bg-[var(--lsm-bg)] text-[var(--lsm-text)]">
-      {!isDesktopViewport && !mobileDetailOpen && <MobileTopHeader {...shellProps} />}
+      {!callFullscreenOpen && !isDesktopViewport && !mobileDetailOpen && (
+        <MobileTopHeader {...shellProps} />
+      )}
       <div ref={setMobileCallHeaderSlot} className="shrink-0" />
       <div
         ref={setDesktopCallHeaderSlot}
         className="hidden md:flex empty:hidden shrink-0 items-center justify-center border-b border-white/[0.07] bg-[var(--lsm-surface)] px-4 py-1.5"
       />
 
-      <div className="flex flex-1 min-h-0 overflow-hidden">
+      <div
+        aria-hidden={callFullscreenOpen || undefined}
+        className={callFullscreenOpen ? "hidden" : "flex flex-1 min-h-0 overflow-hidden"}
+      >
         {isDesktopViewport && <DesktopNavRail {...shellProps} />}
 
         {!hideDesktopSidebar && (
@@ -1179,6 +1174,10 @@ export function WorkspaceApp({
                       setComposeMenuOpen(false);
                       messenger.setExternalInviteOpen(true);
                     }}
+                    onOpenPlushkin={() => {
+                      setComposeMenuOpen(false);
+                      void handleOpenPlushkinChat();
+                    }}
                   />
                 )}
               </div>
@@ -1187,21 +1186,23 @@ export function WorkspaceApp({
             {(effectiveNav === "chats" || effectiveNav === "meetings") && (
               <div className="px-3 pt-2.5 md:pt-0 pb-2">
                 <div className="flex items-center gap-1.5">
-                  <div className="relative flex flex-1 items-center">
-                    <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-slate-400" />
+                  <div className="flex h-8 flex-1 min-w-0 items-center gap-1.5 rounded-lg border border-line-strong bg-surface px-2.5 focus-within:border-accent transition">
+                    <Search className="h-3.5 w-3.5 shrink-0 text-fg-muted" />
                     <input
                       type="text"
                       value={sidebarSearch}
                       onChange={(e) => setSidebarSearch(e.target.value)}
-                      placeholder={effectiveNav === "meetings" ? "Поиск встреч..." : "Поиск..."}
-                      className="h-8 w-full rounded-lg border border-white/[0.07] bg-[var(--lsm-surface-elevated)] pl-8 pr-7 md:pr-12 text-xs text-slate-100 placeholder-slate-400 outline-none focus:border-[var(--lsm-accent)]/60 transition"
+                      placeholder={
+                        effectiveNav === "meetings" ? "Поиск встреч..." : "Фильтр чатов..."
+                      }
+                      className="h-full w-full min-w-0 flex-1 bg-transparent text-xs text-fg placeholder:text-fg-muted outline-none"
                     />
                     {sidebarSearch ? (
                       <button
                         type="button"
                         onClick={() => setSidebarSearch("")}
                         aria-label="Очистить поиск"
-                        className="absolute right-2 flex h-4 w-4 items-center justify-center rounded text-slate-400 hover:bg-white/10 hover:text-slate-100"
+                        className="flex h-4 w-4 shrink-0 items-center justify-center rounded text-fg-muted hover:bg-tint-strong hover:text-fg"
                       >
                         <X className="h-3 w-3" />
                       </button>
@@ -1212,7 +1213,7 @@ export function WorkspaceApp({
                         onClick={() => setCommandPaletteOpen(true)}
                         title="Командная палитра (⌘K / Ctrl+K)"
                         aria-label="Открыть командную палитру"
-                        className="hidden md:inline-flex absolute right-1.5 h-5 items-center rounded border border-white/[0.08] bg-white/[0.03] px-1.5 font-mono text-[10px] font-medium text-slate-400 transition hover:bg-white/[0.08] hover:text-slate-200 cursor-pointer"
+                        className="hidden md:inline-flex shrink-0 h-5 items-center rounded border border-line bg-tint px-1.5 font-mono text-[10px] font-medium text-fg-muted transition hover:bg-tint-strong hover:text-fg cursor-pointer"
                       >
                         ⌘K
                       </button>
@@ -1226,11 +1227,11 @@ export function WorkspaceApp({
                         setGlobalSearchInitialQuery("");
                         setGlobalSearchOpen(true);
                       }}
-                      title="Поиск по сообщениям"
-                      aria-label="Поиск по сообщениям"
-                      className="hidden md:flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/[0.07] bg-[var(--lsm-surface-elevated)] text-slate-400 transition hover:bg-white/[0.08] hover:text-slate-100"
+                      title="Поиск по всем сообщениям"
+                      aria-label="Поиск по всем сообщениям"
+                      className="hidden md:flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-line-strong bg-surface-elevated text-fg-muted transition hover:bg-surface-hover hover:text-fg"
                     >
-                      <Search className="h-3.5 w-3.5" />
+                      <TextSearch className="h-3.5 w-3.5" />
                     </button>
                   )}
                 </div>
@@ -1239,82 +1240,22 @@ export function WorkspaceApp({
 
             {effectiveNav === "chats" && (
               <>
-                <div
-                  data-testid="chat-folders-bar"
-                  className="flex items-center border-b border-white/[0.07] px-2.5 pb-2"
-                >
-                  <div className="lsm-scroll flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
-                    <button
-                      type="button"
-                      data-testid="folder-tab-all"
-                      onClick={() => messenger.setActiveFolderId("all")}
-                      className={`inline-flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition ${messenger.activeFolderId === "all" ? "bg-[var(--lsm-selection-bg)] text-[var(--lsm-selection-text)]" : "text-slate-400 hover:bg-white/[0.05] hover:text-slate-200"}`}
-                    >
-                      <span>Все</span>
-                      <span className="text-[11px] opacity-70 tabular-nums">
-                        {messenger.messengerConversations.length}
-                      </span>
-                    </button>
-                    {messenger.chatFolders.map((f) => {
-                      const active = messenger.activeFolderId === f.id;
-                      const cnt = messenger.folderCounts.get(f.id) ?? 0;
-                      const unrd = messenger.folderUnreadCounts.get(f.id) ?? 0;
-                      return (
-                        <div
-                          key={f.id}
-                          className={`inline-flex shrink-0 items-center rounded-md transition ${active ? "bg-[var(--lsm-selection-bg)] text-[var(--lsm-selection-text)]" : "text-slate-400 hover:bg-white/[0.05] hover:text-slate-200"}`}
-                        >
-                          <button
-                            type="button"
-                            data-testid={`folder-tab-${f.id}`}
-                            onClick={() => messenger.setActiveFolderId(f.id)}
-                            className="inline-flex items-center gap-1.5 py-1 pl-2.5 pr-1.5 text-xs font-medium"
-                          >
-                            <FolderIconGlyph icon={f.icon} className="h-3.5 w-3.5 shrink-0" />
-                            <span className="max-w-[110px] truncate">{f.name}</span>
-                            {unrd > 0 ? (
-                              <span
-                                data-testid={`folder-unread-${f.id}`}
-                                className="rounded-full bg-[var(--lsm-accent)] px-1.5 py-0.25 text-[10px] font-semibold text-white tabular-nums"
-                              >
-                                {unrd > 99 ? "99+" : unrd}
-                              </span>
-                            ) : (
-                              <span className="text-[11px] opacity-65 tabular-nums">{cnt}</span>
-                            )}
-                          </button>
-                          <button
-                            type="button"
-                            data-testid={`folder-edit-${f.id}`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              messenger.setEditingFolder(f);
-                              messenger.setFolderModalOpen(true);
-                            }}
-                            title={`Настроить папку «${f.name}»`}
-                            aria-label={`Настроить папку ${f.name}`}
-                            className="mr-1 rounded p-0.5 opacity-60 hover:opacity-100 transition"
-                          >
-                            <Pencil className="h-2.5 w-2.5" />
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                  <button
-                    type="button"
-                    data-testid="open-new-folder-btn"
-                    onClick={() => {
-                      messenger.setEditingFolder(null);
-                      messenger.setFolderModalOpen(true);
-                    }}
-                    title="Новая папка чатов"
-                    aria-label="Новая папка чатов"
-                    className="ml-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-slate-400 hover:bg-white/[0.06] hover:text-slate-100 transition"
-                  >
-                    <FolderPlus className="h-3.5 w-3.5" />
-                  </button>
-                </div>
+                <ChatFoldersBar
+                  activeFolderId={messenger.activeFolderId}
+                  totalConversations={messenger.messengerConversations.length}
+                  chatFolders={messenger.chatFolders}
+                  folderCounts={messenger.folderCounts}
+                  folderUnreadCounts={messenger.folderUnreadCounts}
+                  onSelectFolder={messenger.setActiveFolderId}
+                  onEditFolder={(f) => {
+                    messenger.setEditingFolder(f);
+                    messenger.setFolderModalOpen(true);
+                  }}
+                  onCreateFolder={() => {
+                    messenger.setEditingFolder(null);
+                    messenger.setFolderModalOpen(true);
+                  }}
+                />
 
                 <div className="lsm-scroll flex-1 overflow-y-auto p-1.5 space-y-0.5">
                   {messenger.filteredMessengerConversations.length === 0 ? (
@@ -1922,6 +1863,8 @@ export function WorkspaceApp({
                 }
                 onJumpHandled={() => messenger.setPendingJumpTarget(null)}
                 headerActions={conversationHeaderActions}
+                headerEndActions={conversationHeaderEndActions}
+                externalPanelCommand={chatPanelCmd}
                 onMobileBack={() => setMobileDetailOpen(false)}
               />
             </div>
@@ -1947,7 +1890,7 @@ export function WorkspaceApp({
         </main>
       </div>
 
-      {showMobileBottomNav && (
+      {!callFullscreenOpen && showMobileBottomNav && (
         <MobileBottomNav
           effectiveNav={effectiveNav}
           isExternalUser={isExternalUser}
@@ -1957,32 +1900,24 @@ export function WorkspaceApp({
         />
       )}
 
-      {notificationModalOpen && (
+      {(notificationModalOpen || profileSettingsOpen || mediaSettingsOpen) && (
         <Suspense fallback={null}>
-          <NotificationSettingsModal
-            open={notificationModalOpen}
-            onClose={() => setNotificationModalOpen(false)}
-            token={token}
-            soundEnabled={soundEnabled}
-            onToggleSound={messenger.handleToggleSoundNotifications}
-            deferredInstallPrompt={deferredInstallPrompt}
-            onTriggerInstallPrompt={async () => {
-              if (!deferredInstallPrompt) return;
-              await deferredInstallPrompt.prompt();
-              await deferredInstallPrompt.userChoice.catch(() => {});
-              onClearInstallPrompt();
-            }}
-          />
-        </Suspense>
-      )}
-      {profileSettingsOpen && (
-        <Suspense fallback={null}>
-          <ProfileSettingsModal
-            open={profileSettingsOpen}
+          <SettingsHubModals
             token={token}
             user={user}
-            onClose={() => setProfileSettingsOpen(false)}
-            onUpdated={messenger.handleProfileUpdated}
+            isExternalUser={isExternalUser}
+            profileOpen={profileSettingsOpen}
+            mediaOpen={mediaSettingsOpen}
+            notificationOpen={notificationModalOpen}
+            soundEnabled={soundEnabled}
+            deferredInstallPrompt={deferredInstallPrompt}
+            onCloseProfile={() => setProfileSettingsOpen(false)}
+            onCloseMedia={() => setMediaSettingsOpen(false)}
+            onCloseNotifications={() => setNotificationModalOpen(false)}
+            onUpdatedProfile={messenger.handleProfileUpdated}
+            onToggleSound={messenger.handleToggleSoundNotifications}
+            onClearInstallPrompt={onClearInstallPrompt}
+            onSwitchSettingsTab={handleSwitchSettingsTab}
           />
         </Suspense>
       )}
@@ -2105,6 +2040,10 @@ export function WorkspaceApp({
                 defaultScheduled
                 exchangeConnected={mailDom.exchangeAccount?.status === "connected"}
                 defaultSyncToExchange={mailDom.exchangeAccount?.pushMeetingsEnabled ?? true}
+                onOpenExchangeSettings={() => {
+                  closeMeetingModal();
+                  handleSwitchSettingsTab("exchange");
+                }}
                 busy={calendarDom.meetingModalBusy}
                 onOpenAiModal={() => {
                   closeMeetingModal();
@@ -2147,6 +2086,7 @@ export function WorkspaceApp({
                 userEmail={user.email}
                 account={mailDom.exchangeAccount}
                 initialTab={mailDom.exchangeModalTab}
+                onSwitchSettingsTab={handleSwitchSettingsTab}
                 onAccountChanged={(acc) => {
                   mailDom.setExchangeAccount(acc);
                   if (!acc) {

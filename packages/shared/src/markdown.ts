@@ -8,11 +8,30 @@ export type MarkdownInlineNode =
   | { type: "spoiler"; children: MarkdownInlineNode[] }
   | { type: "link"; url: string; label: string; children?: MarkdownInlineNode[] }
   | { type: "date"; iso: string; timestampMs: number; label: string }
-  | { type: "mention"; raw: string; target: string; isAll: boolean; isAi: boolean };
+  | { type: "mention"; raw: string; target: string; isAll: boolean; isAi: boolean }
+  | { type: "citation"; index: number }
+  | { type: "math"; tex: string };
+
+export interface MarkdownListItem {
+  children: MarkdownInlineNode[];
+  checked?: boolean;
+}
+
+export type MarkdownTableAlign = "left" | "center" | "right" | null;
 
 export type MarkdownBlockNode =
   | { type: "paragraph"; children: MarkdownInlineNode[] }
+  | { type: "heading"; level: 1 | 2 | 3 | 4; children: MarkdownInlineNode[] }
+  | { type: "list"; ordered: boolean; items: MarkdownListItem[] }
+  | {
+      type: "table";
+      headers: MarkdownInlineNode[][];
+      alignments: MarkdownTableAlign[];
+      rows: MarkdownInlineNode[][][];
+    }
+  | { type: "hr" }
   | { type: "code_block"; language: string | null; code: string }
+  | { type: "math_block"; tex: string }
   | { type: "blockquote"; children: MarkdownBlockNode[] };
 
 const TRAILING_PUNCT_RE = /[.,;:!?'"\u00BB\u201D\u2019\u2026<>]+$/;
@@ -27,6 +46,13 @@ const DELIMITER_PAIRS: ReadonlyArray<readonly [string, string]> = [
 ];
 const FENCE_OPEN_RE = /^[ \t]{0,3}(`{3,})([^`]*)$/;
 const BLOCKQUOTE_LINE_RE = /^[ \t]{0,3}> ?(.*)$/;
+const HEADING_LINE_RE = /^[ \t]{0,3}(#{1,4})[ \t]+(.+?)[ \t]*#*$/;
+const HR_LINE_RE = /^[ \t]{0,3}(?:[-*_][ \t]*){3,}$/;
+const UL_ITEM_RE = /^[ \t]{0,3}[-*•][ \t]+(.*)$/;
+const OL_ITEM_RE = /^[ \t]{0,3}\d+[.)][ \t]+(.*)$/;
+const TASK_PREFIX_RE = /^\[( |x|X)\][ \t]+(.*)$/;
+const TABLE_SEP_RE = /^[ \t]*\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)+\|?[ \t]*$/;
+const CITATION_RE = /^\[(\d{1,2})\](?!\()/;
 
 export function cleanMatchedUrl(rawCandidate: string): { url: string; trailing: string } | null {
   let candidate = rawCandidate;
@@ -210,6 +236,15 @@ function parseInlineNodes(text: string, depth = 0): MarkdownInlineNode[] {
       continue;
     }
     if (ch === "[") {
+      const cit = CITATION_RE.exec(text.slice(i));
+      if (cit) {
+        const idxNum = Number(cit[1]);
+        if (idxNum >= 1 && idxNum <= 30) {
+          nodes.push({ type: "citation", index: idxNum });
+          i += cit[0].length;
+          continue;
+        }
+      }
       const bl = matchBracketLink(text, i);
       if (bl?.target.toLowerCase().startsWith("date:")) {
         const isoRaw = bl.target.slice(5).trim();
@@ -314,8 +349,20 @@ function parseInlineNodes(text: string, depth = 0): MarkdownInlineNode[] {
         continue;
       }
     }
+    if (ch === "$" && text[i + 1] !== "$" && text[i + 1] && !/\s/.test(text[i + 1]!)) {
+      const closeIdx = text.indexOf("$", i + 1);
+      if (closeIdx > i + 1 && !/\s/.test(text[closeIdx - 1]!)) {
+        const inner = text.slice(i + 1, closeIdx);
+        if (inner.length <= 160 && !inner.includes("\n") && /[A-Za-z\\^_=+\-*/]/.test(inner)) {
+          nodes.push({ type: "math", tex: inner });
+          i = closeIdx + 1;
+          continue;
+        }
+      }
+    }
     let nextSpecial = i + 1;
-    while (nextSpecial < text.length && !"`[*~_|@hH".includes(text[nextSpecial]!)) nextSpecial += 1;
+    while (nextSpecial < text.length && !"`[*~_|@hH$".includes(text[nextSpecial]!))
+      nextSpecial += 1;
     pushText(nodes, text.slice(i, nextSpecial));
     i = nextSpecial;
   }
@@ -328,11 +375,81 @@ function findClosingFenceLine(lines: string[], openIdx: number, fenceLen: number
   return -1;
 }
 
+function splitTableCells(line: string): string[] {
+  const trimmed = line.trim().replace(/^\|/, "").replace(/\|$/, "");
+  const cells: string[] = [];
+  let cur = "";
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const ch = trimmed[i]!;
+    if (ch === "\\" && trimmed[i + 1] === "|") {
+      cur += "|";
+      i += 1;
+    } else if (ch === "|") {
+      cells.push(cur.trim());
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+
+function parseTableAlignments(sepLine: string): MarkdownTableAlign[] {
+  return splitTableCells(sepLine).map((cell) => {
+    const t = cell.trim();
+    const left = t.startsWith(":");
+    const right = t.endsWith(":");
+    if (left && right) return "center";
+    if (right) return "right";
+    if (left) return "left";
+    return null;
+  });
+}
+
+function isBlockStartLine(lines: string[], idx: number, depth: number): boolean {
+  const line = lines[idx]!;
+  if (HEADING_LINE_RE.test(line) || HR_LINE_RE.test(line)) return true;
+  if (UL_ITEM_RE.test(line) || OL_ITEM_RE.test(line)) return true;
+  if (depth < 8 && BLOCKQUOTE_LINE_RE.test(line)) return true;
+  const nextFence = FENCE_OPEN_RE.exec(line);
+  if (nextFence && findClosingFenceLine(lines, idx, nextFence[1]!.length) !== -1) return true;
+  if (idx + 1 < lines.length && line.includes("|") && TABLE_SEP_RE.test(lines[idx + 1]!))
+    return true;
+  return false;
+}
+
 function parseBlockLines(lines: string[], depth = 0): MarkdownBlockNode[] {
   const blocks: MarkdownBlockNode[] = [];
   for (let i = 0; i < lines.length; ) {
     const line = lines[i]!;
     if (line.trim() === "") {
+      i += 1;
+      continue;
+    }
+    if (line.trim() === "$$") {
+      let closeMath = -1;
+      for (let j = i + 1; j < lines.length; j += 1) {
+        if (lines[j]!.trim() === "$$") {
+          closeMath = j;
+          break;
+        }
+      }
+      if (closeMath !== -1) {
+        blocks.push({
+          type: "math_block",
+          tex: lines
+            .slice(i + 1, closeMath)
+            .join("\n")
+            .trim(),
+        });
+        i = closeMath + 1;
+        continue;
+      }
+    }
+    const singleMath = /^\$\$(.+?)\$\$$/.exec(line.trim());
+    if (singleMath) {
+      blocks.push({ type: "math_block", tex: singleMath[1]!.trim() });
       i += 1;
       continue;
     }
@@ -346,6 +463,65 @@ function parseBlockLines(lines: string[], depth = 0): MarkdownBlockNode[] {
           code: lines.slice(i + 1, closeIdx).join("\n"),
         });
         i = closeIdx + 1;
+        continue;
+      }
+    }
+    const heading = HEADING_LINE_RE.exec(line);
+    if (heading) {
+      const level = Math.min(4, Math.max(1, heading[1]!.length)) as 1 | 2 | 3 | 4;
+      blocks.push({ type: "heading", level, children: parseInlineNodes(heading[2]!.trim()) });
+      i += 1;
+      continue;
+    }
+    if (HR_LINE_RE.test(line)) {
+      blocks.push({ type: "hr" });
+      i += 1;
+      continue;
+    }
+    if (i + 1 < lines.length && line.includes("|") && TABLE_SEP_RE.test(lines[i + 1]!)) {
+      const rawHeaders = splitTableCells(line);
+      const alignments = parseTableAlignments(lines[i + 1]!);
+      if (rawHeaders.length >= 2) {
+        i += 2;
+        const rows: MarkdownInlineNode[][][] = [];
+        while (i < lines.length) {
+          const rowLine = lines[i]!;
+          if (rowLine.trim() === "" || !rowLine.includes("|")) break;
+          const cells = splitTableCells(rowLine);
+          const padded = rawHeaders.map((_, colIdx) => parseInlineNodes(cells[colIdx] ?? ""));
+          rows.push(padded);
+          i += 1;
+        }
+        blocks.push({
+          type: "table",
+          headers: rawHeaders.map((h) => parseInlineNodes(h)),
+          alignments,
+          rows,
+        });
+        continue;
+      }
+    }
+    if (UL_ITEM_RE.test(line) || OL_ITEM_RE.test(line)) {
+      const ordered = OL_ITEM_RE.test(line) && !UL_ITEM_RE.test(line);
+      const itemRe = ordered ? OL_ITEM_RE : UL_ITEM_RE;
+      const items: MarkdownListItem[] = [];
+      while (i < lines.length) {
+        const m = itemRe.exec(lines[i]!);
+        if (!m) break;
+        const body = m[1]!.trim();
+        const task = !ordered ? TASK_PREFIX_RE.exec(body) : null;
+        if (task) {
+          items.push({
+            checked: task[1]!.toLowerCase() === "x",
+            children: parseInlineNodes(task[2]!.trim()),
+          });
+        } else {
+          items.push({ children: parseInlineNodes(body) });
+        }
+        i += 1;
+      }
+      if (items.length > 0) {
+        blocks.push({ type: "list", ordered, items });
         continue;
       }
     }
@@ -364,11 +540,7 @@ function parseBlockLines(lines: string[], depth = 0): MarkdownBlockNode[] {
     while (i < lines.length) {
       const cur = lines[i]!;
       if (cur.trim() === "") break;
-      if (paraLines.length > 0) {
-        if (depth < 8 && BLOCKQUOTE_LINE_RE.test(cur)) break;
-        const nextFence = FENCE_OPEN_RE.exec(cur);
-        if (nextFence && findClosingFenceLine(lines, i, nextFence[1]!.length) !== -1) break;
-      }
+      if (paraLines.length > 0 && isBlockStartLine(lines, i, depth)) break;
       paraLines.push(cur);
       i += 1;
     }

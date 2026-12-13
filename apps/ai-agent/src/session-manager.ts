@@ -20,6 +20,7 @@ import {
   sanitizeTextForSpeech,
   type TranscriptUtteranceDTO,
 } from "@lsm/shared/agent";
+import { handleEnhancedChatMention } from "./chat-assistant.js";
 import { formatGlossaryForPrompt, getApiBaseUrl, getPlushkinConfig } from "./config-client.js";
 import {
   connectorFetch,
@@ -2256,72 +2257,22 @@ export async function generateSessionCatchUp(
 }
 
 export async function handleChatMention(payload: AgentChatMentionWebhook): Promise<void> {
-  if (processedMentionIds.has(payload.messageId)) return;
-  setBoundedMapEntry(processedMentionIds, payload.messageId, Date.now());
+  const dedupeId = payload.requestId || payload.messageId;
+  if (processedMentionIds.has(dedupeId)) return;
+  setBoundedMapEntry(processedMentionIds, dedupeId, Date.now());
   try {
-    const cfg = await getPlushkinConfig();
-    const tier: SpeakerPrivilegeTier =
-      payload.requester.role === "guest" ? "external" : payload.requester.tier;
     const activeMeeting = Array.from(sessions.values()).find(
       (s) => s.conversationId === payload.conversationId,
     );
-    const allowTranscript = payload.canAccessMeetingTranscript !== false;
-    const recentMsgs = (payload.recentMessages ?? [])
-      .slice(-20)
-      .map((m) => `[${m.createdAt.slice(11, 16)}] ${m.senderName}: ${m.content}`)
-      .join("\n");
-    const systemPrompt = [
-      `Ты — ${cfg.agentName}, ИИ-ассистент в чате LSM.Comms («${payload.conversationTitle}», ${payload.conversationType}). Отвечай по @упоминанию; в чате разрешены Markdown, списки и URL.`,
-      ...buildContextPrompts(cfg, tier),
-    ].join("\n");
-    const userPrompt = [
-      allowTranscript && activeMeeting?.rollingSummary
-        ? `Контекст активной встречи:\n${activeMeeting.rollingSummary}`
-        : "",
-      recentMsgs ? `Последние сообщения чата:\n${recentMsgs}` : "",
-      `Запрос от ${payload.requester.displayName}: "${payload.prompt || payload.rawContent}"`,
-    ]
-      .filter(Boolean)
-      .join("\n\n");
-    const { chatText } = await runAgentTurnWithTools({
-      cfg,
-      systemPrompt,
-      userPrompt,
-      speakerTier: tier,
-      apiBaseUrl: payload.api.baseUrl,
-      bearerToken: payload.api.bearerToken,
-      conversationId: payload.conversationId,
-      sessionId: `chat-mention:${payload.messageId}`,
-      isChatMention: true,
-      hasMeetingSession: Boolean(activeMeeting),
-      canSearchTranscript: allowTranscript,
-      skipToolProgress: true,
-      maxTokens: 700,
-      requesterCtx: {
-        requesterUserId: payload.requester.userId,
-        requesterIdentity: `user:${payload.requester.userId}`,
-        requesterName: payload.requester.displayName,
-        requesterTier: tier,
-        transcriptBuffer: allowTranscript ? activeMeeting?.transcriptBuffer : undefined,
-        calendarSessionId: activeMeeting?.sessionId ?? null,
-        calendarBearerToken: activeMeeting?.bearerToken ?? null,
-      },
+    const res = await handleEnhancedChatMention({
+      payload,
+      activeMeeting,
+      buildContextPrompts,
+      getToolProgressMeta,
     });
-    const res = await connectorFetch(`${payload.api.baseUrl}/chat-mention/reply`, {
-      method: "POST",
-      bearerToken: payload.api.bearerToken,
-      timeoutMs: 12_000,
-      body: {
-        conversationId: payload.conversationId,
-        content: (chatText || "Готово!").trim().slice(0, 8000),
-        replyToId: payload.messageId,
-        type: "text",
-        senderName: `${cfg.agentName} (ИИ)`,
-      },
-    });
-    if (!res.ok) processedMentionIds.delete(payload.messageId);
+    if (!res.ok) processedMentionIds.delete(dedupeId);
   } catch (err) {
-    processedMentionIds.delete(payload.messageId);
+    processedMentionIds.delete(dedupeId);
     console.error("[plushkin:chat-mention] Error:", err);
   }
 }

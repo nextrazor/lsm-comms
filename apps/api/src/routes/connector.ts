@@ -10,7 +10,6 @@ import {
   type ConnectorScheduleItemDTO,
   connectorCalendarAvailabilitySchema,
   connectorCalendarScheduleQuerySchema,
-  connectorChatMentionReplySchema,
   connectorCreateMeetingSchema,
   connectorHeartbeatSchema,
   connectorReportAiUsageSchema,
@@ -122,13 +121,11 @@ import {
   type RequesterBodyFields,
   requireAgent,
 } from "./connector-helpers.js";
-import { hydrateMessages } from "./conversations.js";
 import {
   canAuthAccessMeetingTranscriptByConversation,
   emitToEligibleMeetingTranscriptUsers,
   listVisibleMeetingsForUser,
 } from "./meetings.js";
-import { markSenderReadAndNotifyNewMessage } from "./messenger.js";
 
 async function emitConnectorChatMessage(
   conversationId: string,
@@ -1259,44 +1256,6 @@ export async function registerConnectorRoutes(app: FastifyInstance): Promise<voi
       lsmEventsCount: lsmItems.length,
       exchangeEventsCount: exchangeItems.length,
     };
-  });
-
-  app.post("/api/v1/connector/chat-mention/reply", async (request, reply) => {
-    const data = parseBody(connectorChatMentionReplySchema, request.body ?? {});
-    if (extractBearerToken(request.headers.authorization)) {
-      const { auth } = await requireConnectorSession(request, {
-        allowChatMention: true,
-        allowRecentDisconnectMs: 60_000,
-      });
-      if (auth.conversationId !== data.conversationId || !auth.capabilities.includes("chat_write"))
-        throw new HttpError(403, "Forbidden for this conversation");
-    } else {
-      const agent = await requireAgent(request);
-      if (!agent.capabilities.includes("chat_write"))
-        throw new HttpError(403, "Agent lacks chat_write capability");
-    }
-    const [conv] = await db
-      .select({ id: conversations.id })
-      .from(conversations)
-      .where(eq(conversations.id, data.conversationId))
-      .limit(1);
-    if (!conv) throw new HttpError(404, "Чат не найден");
-    const [inserted] = await db
-      .insert(messages)
-      .values({
-        conversationId: conv.id,
-        senderId: null,
-        senderName: data.senderName || "Плюшкин (ИИ)",
-        senderRole: "ai_agent",
-        type: data.type,
-        content: data.content,
-        replyToId: await resolveValidReplyTo(conv.id, data.replyToId ?? undefined),
-      })
-      .returning();
-    const [dto] = await hydrateMessages([inserted!], null, { includeThreadSummaries: false });
-    await emitConnectorChatMessage(conv.id, dto!);
-    void markSenderReadAndNotifyNewMessage(conv.id, dto!);
-    return reply.code(201).send({ ok: true, message: dto });
   });
 
   app.post("/api/v1/connector/comms/meetings", async (request, reply) => {

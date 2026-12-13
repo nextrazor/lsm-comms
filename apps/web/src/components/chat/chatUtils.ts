@@ -94,3 +94,12 @@ export function mergeMessagesChronological(
     (a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt) || a.id.localeCompare(b.id),
   );
 }
+
+export function formatDiscussionCountLabel(count: number): string {
+  if (count <= 0) return "Прокомментировать";
+  const mod100 = count % 100;
+  const mod10 = count % 10;
+  if (mod10 === 1 && mod100 !== 11) return `${count} комментарий`;
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 10 || mod100 >= 20)) return `${count} комментария`;
+  return `${count} комментариев`;
+}

@@ -1,11 +1,13 @@
 import type { PushSubscriptionDTO } from "@lsm/shared/client";
 import {
+  AlertTriangle,
   Bell,
   BellOff,
   BellRing,
   CheckCircle2,
   Download,
   Loader2,
+  Lock,
   Mail,
   MessageSquare,
   PhoneIncoming,
@@ -18,6 +20,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../api";
+import { playSpeakerTestTone } from "../lib/mediaStudio";
 import {
   detectPushEnvironment,
   getCurrentBrowserPushEndpoint,
@@ -25,8 +28,9 @@ import {
   unsubscribeCurrentDeviceFromPush,
 } from "../lib/pushClient";
 import { Button, Modal, SectionCard } from "./ui/Primitives";
+import { type SettingsHubSection, SettingsTabBar } from "./ui/SettingsTabBar";
 
-interface BeforeInstallPromptEvent extends Event {
+export interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
   userChoice: Promise<{ outcome: "accepted" | "dismissed"; platform: string }>;
 }
@@ -51,7 +55,8 @@ const PREF_ROWS = [
     field: "privacyHideContent",
     label: (
       <span>
-        Скрывать текст сообщений <span className="text-[10px] text-fg-muted">(приватность)</span>
+        Скрывать текст сообщений{" "}
+        <span className="text-[10.5px] text-fg-secondary/80">(приватность)</span>
       </span>
     ),
     icon: <Shield className="h-3.5 w-3.5 text-violet-400" />,
@@ -66,6 +71,8 @@ export function NotificationSettingsModal({
   onToggleSound,
   deferredInstallPrompt,
   onTriggerInstallPrompt,
+  onSwitchSettingsTab,
+  showExchangeTab = true,
 }: {
   open: boolean;
   onClose: () => void;
@@ -74,15 +81,21 @@ export function NotificationSettingsModal({
   onToggleSound: () => void;
   deferredInstallPrompt: BeforeInstallPromptEvent | null;
   onTriggerInstallPrompt: () => Promise<void>;
+  onSwitchSettingsTab?: (tab: SettingsHubSection) => void;
+  showExchangeTab?: boolean;
 }) {
   const [subscriptions, setSubscriptions] = useState<PushSubscriptionDTO[]>([]);
   const [currentEndpoint, setCurrentEndpoint] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [testBusy, setTestBusy] = useState(false);
+  const [soundTesting, setSoundTesting] = useState(false);
+  const [pwaHelpOpen, setPwaHelpOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const env = detectPushEnvironment();
+  const browserPerm =
+    typeof Notification !== "undefined" ? Notification.permission : ("unsupported" as const);
 
   const loadState = useCallback(async () => {
     setLoading(true);
@@ -203,222 +216,354 @@ export function NotificationSettingsModal({
     <Modal
       open={open}
       onClose={onClose}
-      size="lg"
+      size="xl"
+      className="max-h-[min(92vh,800px)]"
       testId="notification-settings-modal"
       ariaLabel="Уведомления и мобильное PWA"
-      title="Уведомления и мобильное PWA"
-      subtitle="Фоновые Web Push для звонков, чатов и почты"
+      title="Настройки"
+      subtitle="Звуки, фоновые Web Push для звонков и мобильное приложение PWA"
       icon={<BellRing className="h-4 w-4" />}
-      bodyClassName="lsm-scroll flex-1 min-h-0 space-y-4 overflow-y-auto p-4"
+      bodyClassName="!p-0 flex flex-1 min-h-0 flex-col overflow-hidden"
+      footer={
+        <div className="flex items-center justify-end">
+          <Button variant="secondary" size="md" onClick={onClose}>
+            Закрыть
+          </Button>
+        </div>
+      }
     >
-      {error && (
-        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
-          {error}
-        </div>
-      )}
-      {statusMessage && (
-        <div className="flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">
-          <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
-          <span>{statusMessage}</span>
-        </div>
-      )}
-
-      <SectionCard className="flex items-center justify-between gap-3 bg-surface-elevated">
-        <div className="flex items-center gap-2.5">
-          {soundEnabled ? (
-            <Volume2 className="h-4 w-4 text-sky-400" />
-          ) : (
-            <VolumeX className="h-4 w-4 text-fg-muted" />
-          )}
-          <div>
-            <div className="text-xs font-semibold text-fg">Звук в открытом приложении</div>
-            <div className="text-[11px] text-fg-muted">
-              Звуковой сигнал при новых сообщениях и событиях
-            </div>
+      <SettingsTabBar
+        active="notifications"
+        onSelect={onSwitchSettingsTab}
+        showExchange={showExchangeTab}
+      />
+      <div className="lsm-scroll flex-1 min-h-0 space-y-3.5 overflow-y-auto p-5">
+        {error && (
+          <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+            {error}
           </div>
-        </div>
-        <button
-          type="button"
-          data-testid="modal-toggle-sound-btn"
-          onClick={onToggleSound}
-          className={`rounded-full border px-3 py-1 text-xs font-medium transition ${soundEnabled ? "border-sky-500/40 bg-sky-500/20 text-sky-300" : "border-line bg-tint text-fg-secondary"}`}
-        >
-          {soundEnabled ? "Вкл" : "Выкл"}
-        </button>
-      </SectionCard>
+        )}
+        {statusMessage && (
+          <div className="flex items-center gap-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+            <span>{statusMessage}</span>
+          </div>
+        )}
 
-      <SectionCard className="space-y-3 bg-surface-elevated">
-        <div className="flex items-start justify-between gap-3">
-          <div className="flex items-start gap-2.5">
-            {currentSub ? (
-              <Bell className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
-            ) : (
-              <BellOff className="mt-0.5 h-4 w-4 shrink-0 text-fg-muted" />
-            )}
+        <SectionCard className="flex items-center justify-between gap-3 bg-surface-elevated p-4">
+          <div className="flex items-center gap-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-tint text-accent">
+              {soundEnabled ? (
+                <Volume2 className="h-4 w-4" />
+              ) : (
+                <VolumeX className="h-4 w-4 text-fg-muted" />
+              )}
+            </div>
             <div>
-              <div className="text-xs font-semibold text-fg">
-                Фоновые Push-уведомления (Web Push)
-              </div>
-              <div className="mt-0.5 text-[11px] text-fg-muted">
-                Приходят даже когда вкладка или PWA закрыты. При входящем звонке приходит
-                высокоприоритетный push с кнопками «Принять / Отклонить».
+              <div className="text-xs font-semibold text-fg">Звук в открытом приложении</div>
+              <div className="mt-0.5 text-xs text-fg-muted">
+                Звуковой сигнал при новых сообщениях и событиях
               </div>
             </div>
           </div>
-          {currentSub ? (
-            <Button
-              variant="ghost"
-              size="sm"
-              data-testid="disable-push-btn"
-              disabled={busy}
-              onClick={() => void runPushToggle(false)}
-              className="shrink-0 border-rose-500/35 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25"
-            >
-              Отключить
-            </Button>
-          ) : (
-            <Button
-              variant="primary"
-              size="sm"
-              data-testid="enable-push-btn"
-              disabled={busy || env.needsIosInstall || !env.supported}
-              onClick={() => void runPushToggle(true)}
-              className="shrink-0"
-            >
-              {busy ? "Подключение..." : "Включить"}
-            </Button>
-          )}
-        </div>
-        {env.needsIosInstall && (
-          <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-2.5 text-[11px] text-amber-200">
-            <strong>Для iPhone / iPad (iOS 16.4+):</strong> нажмите кнопку{" "}
-            <span className="font-semibold">«Поделиться»</span> в Safari →{" "}
-            <span className="font-semibold">«На экран Домой»</span>, затем откройте LSM.Comms с
-            рабочего стола, чтобы включить фоновые Push-уведомления.
-          </div>
-        )}
-        {!env.supported && !env.needsIosInstall && (
-          <div className="rounded-lg border border-slate-500/30 bg-slate-800/60 p-2.5 text-[11px] text-slate-300">
-            {!env.isSecureContext
-              ? "Для Web Push и мобильных звонков требуется HTTPS-подключение (или localhost)."
-              : "Этот браузер не поддерживает Web Push / Service Worker."}
-          </div>
-        )}
-        {currentSub && (
-          <div className="space-y-2 border-t border-line pt-3">
-            <div className="text-[11px] font-medium text-fg-secondary">
-              Что присылать на это устройство:
-            </div>
-            {PREF_ROWS.map((row) => (
-              <label
-                key={row.field}
-                className="flex cursor-pointer items-center justify-between gap-2 rounded-lg bg-surface/70 px-3 py-2 text-xs"
-              >
-                <span className="flex items-center gap-2 text-fg-secondary">
-                  {row.icon}
-                  {row.label}
-                </span>
-                <input
-                  type="checkbox"
-                  checked={currentSub[row.field]}
-                  disabled={busy}
-                  onChange={() => void handleTogglePref(currentSub, row.field)}
-                  className="h-4 w-4 accent-[#3390ec]"
-                />
-              </label>
-            ))}
-            <div className="pt-1">
+          <div className="flex items-center gap-2.5 shrink-0">
+            {soundEnabled && (
               <Button
                 variant="secondary"
                 size="sm"
-                data-testid="send-test-push-btn"
-                loading={testBusy}
-                icon={!testBusy ? <Send className="h-3.5 w-3.5" /> : undefined}
-                onClick={() => void handleSendTest()}
-                className="border-sky-500/35 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25"
+                icon={<Volume2 className="h-3.5 w-3.5" />}
+                disabled={soundTesting}
+                onClick={async () => {
+                  if (soundTesting) return;
+                  setSoundTesting(true);
+                  try {
+                    await playSpeakerTestTone();
+                  } catch {
+                    /* ignore */
+                  } finally {
+                    setSoundTesting(false);
+                  }
+                }}
               >
-                Отправить тестовое уведомление
+                {soundTesting ? "Звук..." : "Проверить"}
               </Button>
-            </div>
-          </div>
-        )}
-      </SectionCard>
-
-      <SectionCard className="flex items-center justify-between gap-3 bg-surface-elevated">
-        <div className="flex items-center gap-2.5">
-          <Smartphone className="h-4 w-4 shrink-0 text-sky-400" />
-          <div>
-            <div className="text-xs font-semibold text-fg">Мобильное приложение (PWA)</div>
-            <div className="text-[11px] text-fg-muted">
-              {env.isStandalone
-                ? "Приложение уже запущено в режиме PWA"
-                : "Установите на экран телефона для полноэкранного режима без адресной строки"}
-            </div>
-          </div>
-        </div>
-        {deferredInstallPrompt && !env.isStandalone && (
-          <Button
-            variant="success"
-            size="sm"
-            data-testid="install-pwa-btn"
-            icon={<Download className="h-3.5 w-3.5" />}
-            onClick={() => void onTriggerInstallPrompt()}
-            className="shrink-0"
-          >
-            Установить
-          </Button>
-        )}
-      </SectionCard>
-
-      <div className="space-y-2">
-        <div className="flex items-center justify-between text-xs font-semibold text-fg-secondary">
-          <span>Подключённые устройства ({subscriptions.length})</span>
-          {loading && <Loader2 className="h-3.5 w-3.5 animate-spin text-fg-muted" />}
-        </div>
-        {subscriptions.length === 0 ? (
-          <p className="rounded-xl border border-dashed border-line px-3 py-4 text-center text-xs text-fg-muted">
-            Нет подключённых push-устройств.
-          </p>
-        ) : (
-          subscriptions.map((sub) => (
-            <div
-              key={sub.id}
-              data-testid={`push-device-${sub.id}`}
-              className="flex items-center justify-between gap-2 rounded-xl border border-line bg-surface-elevated px-3 py-2"
+            )}
+            <button
+              type="button"
+              role="switch"
+              aria-checked={soundEnabled}
+              aria-label="Звук в открытом приложении"
+              data-testid="modal-toggle-sound-btn"
+              onClick={onToggleSound}
+              className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full p-0.5 transition-colors ${soundEnabled ? "bg-accent justify-end" : "bg-tint-strong border border-line-strong justify-start"}`}
             >
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5 text-xs font-medium text-fg">
-                  <span className="truncate">{sub.deviceLabel}</span>
-                  {sub.endpoint === currentEndpoint && (
-                    <span className="rounded-full bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
-                      Это устройство
+              <span className="h-5 w-5 rounded-full bg-white shadow-sm" />
+            </button>
+          </div>
+        </SectionCard>
+
+        <SectionCard className="space-y-2.5 bg-surface-elevated p-4">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-3">
+              <div
+                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${currentSub ? "bg-emerald-500/15 text-emerald-400" : "bg-tint text-fg-muted"}`}
+              >
+                {currentSub ? <Bell className="h-4 w-4" /> : <BellOff className="h-4 w-4" />}
+              </div>
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="truncate text-xs font-semibold text-fg">
+                  Фоновые Push-уведомления (Web Push)
+                </span>
+                <span
+                  title={
+                    browserPerm === "denied"
+                      ? "Уведомления заблокированы в настройках браузера"
+                      : undefined
+                  }
+                  className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                    browserPerm === "granted"
+                      ? "bg-emerald-500/15 text-emerald-400"
+                      : browserPerm === "denied"
+                        ? "border border-rose-500/35 bg-rose-500/20 text-rose-200"
+                        : "bg-tint text-fg-muted"
+                  }`}
+                >
+                  {browserPerm === "granted"
+                    ? "Разрешены"
+                    : browserPerm === "denied"
+                      ? "Заблокированы"
+                      : "Не запрошено"}
+                </span>
+              </div>
+            </div>
+            {currentSub ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                data-testid="disable-push-btn"
+                disabled={busy}
+                onClick={() => void runPushToggle(false)}
+                className="shrink-0 border-rose-500/35 bg-rose-500/15 text-rose-300 hover:bg-rose-500/25"
+              >
+                Отключить
+              </Button>
+            ) : browserPerm === "denied" ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                data-testid="enable-push-btn"
+                onClick={() => void loadState()}
+                className="shrink-0"
+              >
+                Проверить статус
+              </Button>
+            ) : (
+              <Button
+                variant="primary"
+                size="sm"
+                data-testid="enable-push-btn"
+                disabled={busy || env.needsIosInstall || !env.supported}
+                onClick={() => void runPushToggle(true)}
+                className="shrink-0"
+              >
+                {busy ? "Подключение..." : "Включить"}
+              </Button>
+            )}
+          </div>
+          <div className="text-xs leading-relaxed text-fg-muted">
+            Доставляются даже при закрытой вкладке или PWA. При входящем звонке приходит
+            высокоприоритетный push с кнопками «Принять / Отклонить».
+          </div>
+          {!currentSub && browserPerm === "denied" && (
+            <div className="flex items-start gap-2.5 rounded-lg border border-amber-500/40 bg-amber-500/12 px-3 py-2 text-[11px] leading-relaxed text-amber-100">
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+              <span>
+                Браузер заблокировал уведомления для этого сайта. Нажмите на значок настроек слева
+                от адресной строки →{" "}
+                <span className="font-semibold">«Уведомления» → «Разрешить»</span>, затем нажмите
+                «Проверить статус».
+              </span>
+            </div>
+          )}
+          {env.needsIosInstall && (
+            <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-2.5 text-[11px] text-amber-200">
+              <strong>Для iPhone / iPad (iOS 16.4+):</strong> нажмите кнопку{" "}
+              <span className="font-semibold">«Поделиться»</span> в Safari →{" "}
+              <span className="font-semibold">«На экран Домой»</span>, затем откройте LSM.Comms с
+              рабочего стола, чтобы включить фоновые Push-уведомления.
+            </div>
+          )}
+          {!env.supported && !env.needsIosInstall && (
+            <div className="rounded-lg border border-slate-500/30 bg-slate-800/60 p-2.5 text-[11px] text-slate-300">
+              {!env.isSecureContext
+                ? "Для Web Push и мобильных звонков требуется HTTPS-подключение (или localhost)."
+                : "Этот браузер не поддерживает Web Push / Service Worker."}
+            </div>
+          )}
+          {!currentSub && env.supported && !env.needsIosInstall && (
+            <div className="space-y-2 border-t border-line pt-3">
+              <div className="flex items-center gap-1.5 text-[11px] font-medium text-fg-secondary">
+                {browserPerm === "denied" && <Lock className="h-3 w-3 shrink-0 text-fg-muted" />}
+                <span>После включения вы сможете отдельно настроить:</span>
+              </div>
+              <ul className="grid grid-cols-1 gap-x-4 gap-y-1.5 sm:grid-cols-2">
+                {PREF_ROWS.map((row) => (
+                  <li
+                    key={row.field}
+                    className="flex items-center gap-2 py-0.5 text-xs text-fg-secondary"
+                  >
+                    <span
+                      className={`shrink-0 ${browserPerm === "denied" ? "grayscale opacity-75" : "opacity-90"}`}
+                    >
+                      {row.icon}
                     </span>
-                  )}
-                </div>
-                <div className="mt-0.5 text-[10px] text-fg-muted">
-                  Добавлено:{" "}
-                  {new Date(sub.createdAt).toLocaleString("ru-RU", {
-                    day: "2-digit",
-                    month: "2-digit",
-                    hour: "2-digit",
-                    minute: "2-digit",
-                  })}
-                  {sub.privacyHideContent ? " • Скрытый текст" : ""}
+                    <span className="truncate">{row.label}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {currentSub && (
+            <div className="space-y-2 border-t border-line pt-3">
+              <div className="text-[11px] font-medium text-fg-secondary">
+                Что присылать на это устройство:
+              </div>
+              {PREF_ROWS.map((row) => (
+                <label
+                  key={row.field}
+                  className="flex cursor-pointer items-center justify-between gap-2 rounded-lg bg-surface/70 px-3 py-2 text-xs"
+                >
+                  <span className="flex items-center gap-2 text-fg-secondary">
+                    {row.icon}
+                    {row.label}
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={currentSub[row.field]}
+                    disabled={busy}
+                    onChange={() => void handleTogglePref(currentSub, row.field)}
+                    className="h-4 w-4 accent-[#3390ec]"
+                  />
+                </label>
+              ))}
+              <div className="pt-1">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  data-testid="send-test-push-btn"
+                  loading={testBusy}
+                  icon={!testBusy ? <Send className="h-3.5 w-3.5" /> : undefined}
+                  onClick={() => void handleSendTest()}
+                  className="border-sky-500/35 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25"
+                >
+                  Отправить тестовое уведомление
+                </Button>
+              </div>
+            </div>
+          )}
+        </SectionCard>
+
+        <SectionCard className="space-y-2.5 bg-surface-elevated p-4">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-tint text-accent">
+                <Smartphone className="h-4 w-4" />
+              </div>
+              <div>
+                <div className="text-xs font-semibold text-fg">Мобильное приложение (PWA)</div>
+                <div className="mt-0.5 text-xs text-fg-muted">
+                  {env.isStandalone
+                    ? "Приложение уже запущено в режиме PWA"
+                    : "Полноэкранный режим без адресной строки и быстрый доступ с рабочего стола"}
                 </div>
               </div>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void handleDeleteSub(sub)}
-                title="Удалить устройство"
-                aria-label={`Удалить ${sub.deviceLabel}`}
-                className="rounded-lg p-1.5 text-fg-muted hover:bg-rose-500/15 hover:text-rose-300 transition"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </button>
             </div>
-          ))
-        )}
+            {deferredInstallPrompt && !env.isStandalone ? (
+              <Button
+                variant="success"
+                size="sm"
+                data-testid="install-pwa-btn"
+                icon={<Download className="h-3.5 w-3.5" />}
+                onClick={() => void onTriggerInstallPrompt()}
+                className="shrink-0"
+              >
+                Установить
+              </Button>
+            ) : !env.isStandalone ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => setPwaHelpOpen((v) => !v)}
+                className="shrink-0"
+              >
+                {pwaHelpOpen ? "Скрыть" : "Как установить"}
+              </Button>
+            ) : null}
+          </div>
+          {pwaHelpOpen && !env.isStandalone && (
+            <div className="rounded-xl border border-line bg-surface px-3.5 py-2.5 text-xs leading-relaxed text-fg-secondary space-y-1">
+              <div>
+                <strong>iOS (Safari):</strong> «Поделиться» → «На экран Домой».
+              </div>
+              <div>
+                <strong>Android / Chrome / Edge:</strong> меню браузера ⋮ → «Установить приложение».
+              </div>
+            </div>
+          )}
+        </SectionCard>
+
+        <SectionCard className="space-y-2 bg-surface-elevated p-4">
+          <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-fg-secondary">
+            <span>Подключённые устройства ({subscriptions.length})</span>
+            {loading && <Loader2 className="h-3.5 w-3.5 animate-spin text-fg-muted" />}
+          </div>
+          {subscriptions.length === 0 ? (
+            <div className="px-2 py-2 text-xs text-fg-secondary">
+              {browserPerm === "denied"
+                ? "Нет подключённых push-устройств. После разрешения уведомлений это устройство появится здесь автоматически."
+                : "Нет подключённых push-устройств. Нажмите «Включить» выше, чтобы получать уведомления."}
+            </div>
+          ) : (
+            subscriptions.map((sub) => (
+              <div
+                key={sub.id}
+                data-testid={`push-device-${sub.id}`}
+                className="flex items-center justify-between gap-2 rounded-xl border border-line bg-surface-elevated px-3 py-2"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 text-xs font-medium text-fg">
+                    <span className="truncate">{sub.deviceLabel}</span>
+                    {sub.endpoint === currentEndpoint && (
+                      <span className="rounded-full bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+                        Это устройство
+                      </span>
+                    )}
+                  </div>
+                  <div className="mt-0.5 text-[10px] text-fg-muted">
+                    Добавлено:{" "}
+                    {new Date(sub.createdAt).toLocaleString("ru-RU", {
+                      day: "2-digit",
+                      month: "2-digit",
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    })}
+                    {sub.privacyHideContent ? " • Скрытый текст" : ""}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleDeleteSub(sub)}
+                  title="Удалить устройство"
+                  aria-label={`Удалить ${sub.deviceLabel}`}
+                  className="rounded-lg p-1.5 text-fg-muted hover:bg-rose-500/15 hover:text-rose-300 transition"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ))
+          )}
+        </SectionCard>
       </div>
     </Modal>
   );

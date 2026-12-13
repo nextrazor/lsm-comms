@@ -2,6 +2,22 @@ import type { AiAgentRuntimeConfigDTO, SpeakerPrivilegeTier } from "@lsm/shared/
 import { persistRefreshedOAuthTokens } from "../config-client.js";
 import { stripJsonFence } from "../lib/http-client.js";
 import { type AiUsageContext, reportLlmUsage } from "../usage-tracker.js";
+import {
+  buildUsageMeta,
+  splitSpeechSentences,
+  toAnthropicUserContent,
+  toGeminiUserParts,
+  toOpenAiUserContent,
+} from "./multimodal.js";
+import {
+  type OpenAiRawToolAcc as RawToolAcc,
+  readAnthropicSse,
+  readGeminiSse,
+  readOpenAiSse,
+  type OpenAiUsageShape as UsageShape,
+} from "./streaming.js";
+
+export { splitSpeechSentences };
 
 export interface LlmToolDefinition {
   name: string;
@@ -16,6 +32,7 @@ export interface LlmToolCall {
 export interface LlmMessage {
   role: "system" | "user" | "assistant" | "tool";
   content: string;
+  imageUrls?: string[];
   toolCallId?: string;
   toolCalls?: LlmToolCall[];
 }
@@ -37,22 +54,6 @@ export interface LlmCompletionResult {
 const DEFAULT_TIMEOUT_MS = 16_000;
 const RETRYABLE_RE =
   /HTTP (429|500|502|503|504)\b|fetch failed|ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket hang up/i;
-const estMsgTokens = (msgs: LlmMessage[]) =>
-  Math.max(
-    1,
-    Math.ceil(
-      msgs.reduce(
-        (n, m) =>
-          n +
-          (m.content?.length ?? 0) +
-          12 +
-          (m.toolCalls?.length ? JSON.stringify(m.toolCalls).length : 0),
-        0,
-      ) / 4,
-    ),
-  );
-const estOutTokens = (content: string, calls: LlmToolCall[]) =>
-  Math.max(1, Math.ceil((content.length + (calls.length ? JSON.stringify(calls).length : 0)) / 4));
 const makeAbortErr = () => Object.assign(new Error("LLM request aborted"), { name: "AbortError" });
 const buildSignal = (timeoutMs: number, external?: AbortSignal) =>
   external
@@ -60,24 +61,6 @@ const buildSignal = (timeoutMs: number, external?: AbortSignal) =>
       ? AbortSignal.any([AbortSignal.timeout(timeoutMs), external])
       : external
     : AbortSignal.timeout(timeoutMs);
-
-function buildUsageMeta(
-  inp: ProviderCallInput,
-  content: string,
-  toolCalls: LlmToolCall[],
-  raw?: { inTok?: number; outTok?: number; cached?: number; total?: number; cost?: number | null },
-): LlmUsageMeta {
-  const inputTokens = typeof raw?.inTok === "number" ? raw.inTok : estMsgTokens(inp.messages);
-  const outputTokens =
-    typeof raw?.outTok === "number" ? raw.outTok : estOutTokens(content, toolCalls);
-  return {
-    inputTokens,
-    outputTokens,
-    cachedTokens: raw?.cached ?? 0,
-    totalTokens: raw?.total ?? inputTokens + outputTokens,
-    ...(raw?.cost !== undefined ? { providerCostUsd: raw.cost } : {}),
-  };
-}
 
 async function ensureFreshOAuthToken(cfg: AiAgentRuntimeConfigDTO): Promise<string | null> {
   const exp = cfg.oauthExpiresAt ? Date.parse(cfg.oauthExpiresAt) : null;
@@ -132,144 +115,8 @@ interface ProviderCallInput {
   timeoutMs?: number;
   abortSignal?: AbortSignal;
   onSentenceDelta?: (sentence: string) => void;
+  onRawDelta?: (delta: string) => void;
   onToolCallsDetected?: () => void;
-}
-
-export function splitSpeechSentences(text: string): string[] {
-  const s = text.trim();
-  if (!s) return [];
-  const out: string[] = [];
-  const re = /[.!?…]+\s+/g;
-  let start = 0;
-  for (const m of s.matchAll(re)) {
-    const end = m.index + m[0].length;
-    if (s.slice(start, end).trim().length >= 25) {
-      out.push(s.slice(start, end).trim());
-      start = end;
-    }
-  }
-  const rest = s.slice(start).trim();
-  if (rest) out.push(rest);
-  return out;
-}
-
-type RawToolAcc = { id?: string; function?: { name?: string; arguments?: string } };
-type UsageShape = {
-  prompt_tokens?: number;
-  completion_tokens?: number;
-  total_tokens?: number;
-  prompt_tokens_details?: { cached_tokens?: number };
-  cost?: number;
-  total_cost?: number;
-};
-
-async function readOpenAiSse(
-  res: Response,
-  onSentenceDelta: (s: string) => void,
-  onToolCallsDetected?: () => void,
-): Promise<{ content: string; rawTools: RawToolAcc[]; usage?: UsageShape }> {
-  const reader = res.body!.getReader();
-  const decoder = new TextDecoder("utf-8", { fatal: false });
-  let sseBuf = "";
-  let fullContent = "";
-  let sentenceBuf = "";
-  let emittedAny = false;
-  let hasToolCalls = false;
-  let usage: UsageShape | undefined;
-  const tcMap = new Map<number, { id: string; name: string; args: string }>();
-  const flush = (final: boolean) => {
-    if (hasToolCalls) return;
-    const parts = splitSpeechSentences(sentenceBuf);
-    if (!parts.length) return;
-    const last = parts[parts.length - 1]!;
-    const emitAll = final || (/[.!?…]+\s+$/.test(sentenceBuf) && last.length >= 25);
-    const emitList = emitAll ? parts : parts.slice(0, -1);
-    if (!emitList.length) return;
-    for (const p of emitList) {
-      onSentenceDelta(p);
-      emittedAny = true;
-    }
-    sentenceBuf = emitAll
-      ? ""
-      : sentenceBuf
-          .slice(emitList.reduce((a, p) => sentenceBuf.indexOf(p, a) + p.length, 0))
-          .replace(/^\s+/, "");
-  };
-  try {
-    for (let doneStream = false; !doneStream; ) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      sseBuf += decoder.decode(value, { stream: true });
-      for (let nl = sseBuf.indexOf("\n"); nl !== -1; nl = sseBuf.indexOf("\n")) {
-        const line = sseBuf.slice(0, nl).replace(/\r$/, "").trim();
-        sseBuf = sseBuf.slice(nl + 1);
-        if (!line.startsWith("data:")) continue;
-        const dataStr = line.slice(5).trim();
-        if (!dataStr) continue;
-        if (dataStr === "[DONE]") {
-          doneStream = true;
-          await reader.cancel().catch(() => {});
-          break;
-        }
-        let chunk: {
-          choices?: Array<{
-            delta?: {
-              content?: string | null;
-              tool_calls?: Array<{
-                index?: number;
-                id?: string;
-                function?: { name?: string; arguments?: string };
-              }>;
-            };
-          }>;
-          usage?: UsageShape;
-        };
-        try {
-          chunk = JSON.parse(dataStr) as typeof chunk;
-        } catch {
-          continue;
-        }
-        if (chunk.usage) usage = chunk.usage;
-        const delta = chunk.choices?.[0]?.delta;
-        if (delta?.tool_calls?.length) {
-          if (!hasToolCalls) {
-            hasToolCalls = true;
-            if (emittedAny) onToolCallsDetected?.();
-          }
-          for (const tc of delta.tool_calls) {
-            const idx = tc.index ?? 0;
-            const cur = tcMap.get(idx) ?? { id: tc.id || `call_${idx}`, name: "", args: "" };
-            if (tc.id) cur.id = tc.id;
-            if (tc.function?.name) cur.name += tc.function.name;
-            if (tc.function?.arguments) cur.args += tc.function.arguments;
-            tcMap.set(idx, cur);
-          }
-        }
-        if (typeof delta?.content === "string" && delta.content) {
-          fullContent += delta.content;
-          if (!hasToolCalls) {
-            sentenceBuf += delta.content;
-            flush(false);
-          }
-        }
-      }
-    }
-    sseBuf += decoder.decode();
-    if (!hasToolCalls) flush(true);
-  } catch (err) {
-    if (emittedAny) onToolCallsDetected?.();
-    await reader.cancel().catch(() => {});
-    throw err;
-  } finally {
-    reader.releaseLock();
-  }
-  return {
-    content: fullContent.trim(),
-    rawTools: Array.from(tcMap.entries())
-      .sort((a, b) => a[0] - b[0])
-      .map(([, t]) => ({ id: t.id, function: { name: t.name, arguments: t.args } })),
-    usage,
-  };
 }
 
 async function callOpenAiStyle(inp: ProviderCallInput): Promise<LlmCompletionResult> {
@@ -286,9 +133,15 @@ async function callOpenAiStyle(inp: ProviderCallInput): Promise<LlmCompletionRes
               function: { name: tc.name, arguments: JSON.stringify(tc.arguments) },
             })),
           }
-        : { role: m.role, content: m.content },
+        : {
+            role: m.role,
+            content:
+              m.role === "user" && m.imageUrls?.length
+                ? toOpenAiUserContent(m.content, m.imageUrls)
+                : m.content,
+          },
   );
-  const wantStream = Boolean(inp.onSentenceDelta && !inp.jsonMode);
+  const wantStream = Boolean((inp.onSentenceDelta || inp.onRawDelta) && !inp.jsonMode);
   const buildPayload = (includeUsage: boolean): Record<string, unknown> => ({
     model: inp.model,
     messages,
@@ -342,7 +195,8 @@ async function callOpenAiStyle(inp: ProviderCallInput): Promise<LlmCompletionRes
   if (isSse)
     ({ content, rawTools, usage } = await readOpenAiSse(
       res,
-      inp.onSentenceDelta!,
+      inp.onSentenceDelta,
+      inp.onRawDelta,
       inp.onToolCallsDetected,
     ));
   else {
@@ -416,7 +270,14 @@ async function callAnthropicStyle(inp: ProviderCallInput): Promise<LlmCompletion
           })),
         ],
       });
-    } else nonSys.push({ role: m.role === "assistant" ? "assistant" : "user", content: m.content });
+    } else
+      nonSys.push({
+        role: m.role === "assistant" ? "assistant" : "user",
+        content:
+          m.role === "user" && m.imageUrls?.length
+            ? toAnthropicUserContent(m.content, m.imageUrls)
+            : m.content,
+      });
   }
   const wantJson = Boolean(inp.jsonMode && !inp.tools?.length);
   const system = wantJson
@@ -437,6 +298,7 @@ async function callAnthropicStyle(inp: ProviderCallInput): Promise<LlmCompletion
       : { "x-api-key": inp.token || "" }),
   };
 
+  const wantStream = Boolean(inp.onRawDelta && !wantJson);
   const send = async (usePrefill: boolean) => {
     const payload: Record<string, unknown> = {
       model: inp.model,
@@ -444,6 +306,7 @@ async function callAnthropicStyle(inp: ProviderCallInput): Promise<LlmCompletion
       temperature: inp.temperature,
       messages: usePrefill ? [...nonSys, { role: "assistant" as const, content: "{" }] : nonSys,
       ...(system ? { system } : {}),
+      ...(wantStream ? { stream: true } : {}),
       ...(inp.tools?.length
         ? {
             tools: inp.tools.map((t) => ({
@@ -466,6 +329,13 @@ async function callAnthropicStyle(inp: ProviderCallInput): Promise<LlmCompletion
         `Anthropic HTTP ${res.status}: ${(await res.text().catch(() => "")).slice(0, 260)}`,
       );
     }
+    if (
+      wantStream &&
+      (res.headers.get("content-type") || "").toLowerCase().includes("text/event-stream") &&
+      res.body
+    ) {
+      return { streamed: await readAnthropicSse(res, inp.onRawDelta), usedPrefill: false };
+    }
     return {
       data: (await res.json()) as {
         content?: Array<
@@ -479,6 +349,16 @@ async function callAnthropicStyle(inp: ProviderCallInput): Promise<LlmCompletion
   };
   const resp = (await send(canPrefill)) ?? (canPrefill ? await send(false) : null);
   if (!resp) throw new Error("Anthropic HTTP 400: request rejected");
+  if ("streamed" in resp && resp.streamed) {
+    const st = resp.streamed;
+    return {
+      content: st.content,
+      toolCalls: st.toolCalls,
+      providerUsed: inp.providerLabel,
+      modelUsed: inp.model,
+      usage: buildUsageMeta(inp, st.content, st.toolCalls, st),
+    };
+  }
   const texts: string[] = [];
   const toolCalls: LlmToolCall[] = [];
   for (const b of resp.data.content ?? []) {
@@ -540,7 +420,10 @@ async function callGeminiStyle(inp: ProviderCallInput): Promise<LlmCompletionRes
     } else
       contents.push({
         role: m.role === "assistant" ? "model" : "user",
-        parts: [{ text: m.content }],
+        parts:
+          m.role === "user" && m.imageUrls?.length
+            ? toGeminiUserParts(m.content, m.imageUrls)
+            : [{ text: m.content }],
       });
   }
   const payload: Record<string, unknown> = {
@@ -558,20 +441,37 @@ async function callGeminiStyle(inp: ProviderCallInput): Promise<LlmCompletionRes
     ...inp.headers,
     ...(inp.isOAuthBearer ? { authorization: `Bearer ${inp.token}` } : {}),
   };
-  const baseUrl = `${inp.baseUrl.replace(/\/+$/, "")}/models/${encodeURIComponent(inp.model)}:generateContent`;
-  const res = await fetch(
-    inp.isOAuthBearer ? baseUrl : `${baseUrl}?key=${encodeURIComponent(inp.token || "")}`,
-    {
-      method: "POST",
-      headers,
-      body: JSON.stringify(payload),
-      signal: buildSignal(inp.timeoutMs ?? DEFAULT_TIMEOUT_MS, inp.abortSignal),
-    },
-  );
+  const wantStream = Boolean(inp.onRawDelta && !inp.jsonMode);
+  const method = wantStream ? "streamGenerateContent" : "generateContent";
+  const baseUrl = `${inp.baseUrl.replace(/\/+$/, "")}/models/${encodeURIComponent(inp.model)}:${method}`;
+  const query = [
+    ...(wantStream ? ["alt=sse"] : []),
+    ...(!inp.isOAuthBearer ? [`key=${encodeURIComponent(inp.token || "")}`] : []),
+  ].join("&");
+  const res = await fetch(query ? `${baseUrl}?${query}` : baseUrl, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(payload),
+    signal: buildSignal(inp.timeoutMs ?? DEFAULT_TIMEOUT_MS, inp.abortSignal),
+  });
   if (!res.ok)
     throw new Error(
       `Gemini HTTP ${res.status}: ${(await res.text().catch(() => "")).slice(0, 260)}`,
     );
+  if (
+    wantStream &&
+    (res.headers.get("content-type") || "").toLowerCase().includes("text/event-stream") &&
+    res.body
+  ) {
+    const st = await readGeminiSse(res, inp.onRawDelta);
+    return {
+      content: st.content,
+      toolCalls: st.toolCalls,
+      providerUsed: inp.providerLabel,
+      modelUsed: inp.model,
+      usage: buildUsageMeta(inp, st.content, st.toolCalls, st),
+    };
+  }
 
   const data = (await res.json()) as {
     candidates?: Array<{
@@ -1092,9 +992,8 @@ function runLocalHeuristic(input: {
     );
   }
 
-  const cmdFocus = (
-    lastUser.match(/К тебе напрямую обратился(?:\(ась\))?[^:]*:\s*"([^"]+)"/i)?.[1] ?? lastUser
-  ).trim();
+  const cmdM = lastUser.match(/(?:напрямую обратился(?:\(ась\))?|Запрос от)[^:]*:\s*"([^"]+)"/i);
+  const cmdFocus = (cmdM?.[1] ?? lastUser).trim();
   const cmdLower = cmdFocus.toLowerCase();
   const avail = new Set((input.tools ?? []).map((t) => t.name));
   if (
@@ -1180,6 +1079,7 @@ export async function runLlmCompletion(input: {
   speakerTier?: SpeakerPrivilegeTier;
   usageContext?: AiUsageContext;
   onSentenceDelta?: (sentence: string) => void;
+  onRawDelta?: (delta: string) => void;
   onToolCallsDetected?: () => void;
 }): Promise<LlmCompletionResult> {
   const { config: cfg, messages, tools, jsonMode } = input;
@@ -1230,6 +1130,7 @@ export async function runLlmCompletion(input: {
         timeoutMs: input.timeoutMs,
         abortSignal: input.abortSignal,
         onSentenceDelta: input.onSentenceDelta,
+        onRawDelta: input.onRawDelta,
         onToolCallsDetected: input.onToolCallsDetected,
       };
       const res =

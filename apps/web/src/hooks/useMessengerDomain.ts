@@ -1,14 +1,13 @@
-import {
-  type ChatFolderConversationType,
-  type ChatFolderDTO,
-  type ChatFolderIcon,
-  type ConversationMemberDTO,
-  type ConversationSummaryDTO,
-  type MemberRole,
-  type MuteConversationMemberInput,
-  type PublicUser,
-  stripMarkdownForPreview,
-  type UserNotificationItem,
+import type {
+  ChatFolderConversationType,
+  ChatFolderDTO,
+  ChatFolderIcon,
+  ConversationMemberDTO,
+  ConversationSummaryDTO,
+  MemberRole,
+  MuteConversationMemberInput,
+  PublicUser,
+  UserNotificationItem,
 } from "@lsm/shared/client";
 import {
   type Dispatch,
@@ -25,45 +24,13 @@ import type { WorkspaceToastItem } from "../components/WorkspaceToastStack";
 import { acquireSharedSocket, retainSharedRoom } from "../lib/sharedSocket";
 import { doesConversationMatchFolder } from "../lib/uiHelpers";
 import { clearWorkspaceLiveStore, setAllPresences } from "../lib/workspaceLiveStore";
+import {
+  formatLastMessageSnippet,
+  isConversationMuted,
+  type MessageNotificationToast,
+} from "./messengerFormatters";
 
-export interface MessageNotificationToast {
-  id: string;
-  conversationId: string;
-  conversationTitle: string;
-  senderName: string;
-  preview: string;
-  createdAt: string;
-}
-
-export function isConversationMuted(conv: ConversationSummaryDTO | undefined | null): boolean {
-  if (!conv?.mutedUntil) return false;
-  const ts = Date.parse(conv.mutedUntil);
-  return Number.isFinite(ts) && ts > Date.now();
-}
-
-export function formatLastMessageSnippet(conv: ConversationSummaryDTO): string {
-  const last = conv.lastMessage;
-  if (!last) return "Нет сообщений";
-  const clean = () => stripMarkdownForPreview(last.content);
-  switch (last.type) {
-    case "sticker":
-      return `${last.senderName}: Стикер`;
-    case "gif":
-      return `${last.senderName}: GIF`;
-    case "voice":
-      return `${last.senderName}: Голосовое сообщение`;
-    case "poll":
-      return `${last.senderName}: ${clean() ? `📊 ${clean()}` : "📊 Опрос"}`;
-    case "media":
-    case "file":
-      return `${last.senderName}: ${clean() || "Файл"}`;
-    case "call_log":
-    case "system":
-      return clean();
-    default:
-      return `${last.senderName}: ${clean()}`;
-  }
-}
+export { formatLastMessageSnippet, isConversationMuted, type MessageNotificationToast };
 
 export function useMessengerDomain(opts: {
   token: string | null;
@@ -85,6 +52,7 @@ export function useMessengerDomain(opts: {
   soundEnabled: boolean;
   setSoundEnabled: Dispatch<SetStateAction<boolean>>;
   soundStorageKey: string;
+  externalSelectedId?: string | null;
 }) {
   const {
     token,
@@ -106,6 +74,7 @@ export function useMessengerDomain(opts: {
     soundEnabled,
     setSoundEnabled,
     soundStorageKey,
+    externalSelectedId,
   } = opts;
 
   const [conversations, setConversations] = useState<ConversationSummaryDTO[]>([]);
@@ -376,11 +345,13 @@ export function useMessengerDomain(opts: {
 
   useEffect(() => {
     if (effectiveNav !== "chats") return;
-    const valid = messengerConversations.some((c) => c.id === selectedConversationId);
+    const valid =
+      (Boolean(externalSelectedId) && selectedConversationId === externalSelectedId) ||
+      messengerConversations.some((c) => c.id === selectedConversationId);
     const preferred =
       messengerConversations.find((c) => !c.isArchived) ?? messengerConversations[0];
     if (!valid && preferred) setSelectedConversationId(preferred.id);
-  }, [effectiveNav, messengerConversations, selectedConversationId]);
+  }, [effectiveNav, messengerConversations, selectedConversationId, externalSelectedId]);
 
   useEffect(() => {
     if (skipAutoReadConvIdRef.current && skipAutoReadConvIdRef.current !== selectedConversationId)

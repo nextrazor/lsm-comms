@@ -1,7 +1,6 @@
 import { ConnectionState } from "livekit-client";
 import {
   AlertTriangle,
-  Bot,
   Check,
   ChevronUp,
   Circle,
@@ -31,7 +30,6 @@ import {
   Video,
   VideoOff,
   Volume2,
-  VolumeX,
   WifiOff,
   X,
 } from "lucide-react";
@@ -45,7 +43,13 @@ import { CALL_REACTION_EMOJIS } from "../CallReactionsLayer";
 import type { DeviceSettingsPopoverProps } from "../DeviceSettingsPopover";
 import { useDismissible } from "../ui/Primitives";
 import { useMeetingCtx } from "./MeetingContext";
-import { IDLE_AUDIO_LEVEL, MINI_METER_INDICES, type OpenPopover } from "./meetingTypes";
+import { MeetingMoreMenu } from "./MeetingMoreMenu";
+import {
+  IDLE_AUDIO_LEVEL,
+  MINI_METER_INDICES,
+  type OpenPopover,
+  useIsDesktopCall,
+} from "./meetingTypes";
 
 const DeviceSettingsPopover = lazy(() =>
   import("../DeviceSettingsPopover").then((m) => ({ default: m.DeviceSettingsPopover })),
@@ -79,13 +83,20 @@ const CallDurationBadge = memo(function CallDurationBadge({ startedAt }: { start
       if (id !== null) window.clearInterval(id);
     };
   }, [startedAt]);
+  const hrs = Math.floor(elapsedSec / 3600);
+  const mins = Math.floor((elapsedSec % 3600) / 60);
+  const secs = elapsedSec % 60;
+  const formatted =
+    hrs > 0
+      ? `${hrs}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`
+      : `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
   return (
     <div
-      className="hidden sm:inline-flex items-center gap-1.5 px-1.5 sm:px-2 text-[13px] font-medium tabular-nums text-zinc-200"
-      title="Длительность звонка"
+      className="inline-flex items-center gap-1 sm:gap-1.5 px-1 sm:px-2 text-[11px] sm:text-[13px] font-medium tabular-nums text-zinc-300 sm:text-zinc-200 shrink-0"
+      title={`Длительность звонка: ${formatCallDuration(elapsedSec)}`}
     >
-      <span>{formatCallDuration(elapsedSec)}</span>
-      <Timer className="h-4 w-4 text-zinc-400" />
+      <Timer className="hidden sm:block h-3.5 w-3.5 text-zinc-400" />
+      <span>{formatted}</span>
     </div>
   );
 });
@@ -104,7 +115,7 @@ const MicLevelMeter = memo(function MicLevelMeter({
       {isLocalSpeaking && (
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute inset-0 rounded-full ring-1 ring-emerald-400/70"
+          className="pointer-events-none absolute inset-x-3 bottom-0 h-[2.5px] rounded-t-full bg-emerald-400/95 shadow-[0_0_6px_rgba(52,211,153,0.85)]"
         />
       )}
       <span data-testid="in-call-mic-level" aria-hidden="true" className="sr-only">
@@ -147,6 +158,7 @@ function ToolbarSplitBtn(p: {
   inactiveHoverBg?: string;
   label: string;
   hideOnMobile?: boolean;
+  hideChevronOnMobile?: boolean;
   popover: ReactNode;
   children: ReactNode;
   onToggle: () => void;
@@ -158,7 +170,7 @@ function ToolbarSplitBtn(p: {
     >
       {p.popover}
       <div
-        className={`inline-flex h-10 sm:h-11 items-center overflow-hidden rounded-xl transition ${p.active ? p.activeBg : `${p.inactiveBg ?? "bg-surface-elevated"} text-zinc-100`}`}
+        className={`inline-flex h-12 sm:h-11 items-center overflow-hidden rounded-xl border transition ${p.active ? `${p.activeBg} border-white/[0.20]` : `${p.inactiveBg ?? "bg-transparent text-zinc-400"} border-white/[0.10]`}`}
       >
         <button
           type="button"
@@ -168,7 +180,7 @@ function ToolbarSplitBtn(p: {
           onClick={p.onToggle}
           disabled={p.busy || p.disabled}
           title={p.title}
-          className={`relative inline-flex h-full items-center justify-center gap-1.5 px-3 sm:px-3.5 transition disabled:opacity-40 cursor-pointer ${p.active ? p.activeHoverBg : (p.inactiveHoverBg ?? "hover:bg-surface-elevated")}`}
+          className={`relative inline-flex h-full items-center justify-center gap-1.5 px-3.5 transition disabled:opacity-40 cursor-pointer ${p.active ? p.activeHoverBg : (p.inactiveHoverBg ?? "hover:bg-white/[0.06] hover:text-zinc-200")}`}
         >
           {p.children}
         </button>
@@ -182,20 +194,23 @@ function ToolbarSplitBtn(p: {
             e.stopPropagation();
             p.onTogglePopover();
           }}
-          className={`inline-flex h-full w-7 items-center justify-center border-l border-white/10 transition cursor-pointer ${p.popoverOpen ? "bg-white/20 text-white" : p.active ? `${p.activeHoverBg} text-white/90` : "hover:bg-surface-elevated text-zinc-300"}`}
+          className={`${p.hideChevronOnMobile ? "hidden sm:inline-flex" : "inline-flex"} h-full w-9 sm:w-8 items-center justify-center border-l border-white/12 transition cursor-pointer ${p.popoverOpen ? "bg-accent/25 text-blue-200" : p.active ? `${p.activeHoverBg} text-white/90` : "hover:bg-white/[0.06] text-zinc-400 hover:text-zinc-200"}`}
         >
           <ChevronUp
             className={`h-3.5 w-3.5 transition-transform duration-150 ${p.popoverOpen ? "rotate-180" : ""}`}
           />
         </button>
       </div>
-      <span className="hidden sm:block text-[11px] text-zinc-400 whitespace-nowrap">{p.label}</span>
+      <span className="text-[10px] sm:text-[11px] font-medium text-zinc-300 whitespace-nowrap">
+        {p.label}
+      </span>
     </div>
   );
 }
 
 export function MeetingHeaderAndBanners() {
   const c = useMeetingCtx();
+  const isDesktopCall = useIsDesktopCall();
   const { session, canMinimize, onMinimize, directCallId, directCallRinging } = c.outerProps;
   const [recMenuOpen, setRecMenuOpen] = useState(false);
   const recMenuRef = useRef<HTMLDivElement | null>(null);
@@ -215,7 +230,7 @@ export function MeetingHeaderAndBanners() {
 
   return (
     <>
-      <header className="lsm-cinema-dark relative z-30 flex h-13 shrink-0 items-center justify-between gap-2 sm:gap-3 border-b border-white/[0.07] bg-surface-subtle px-3 sm:px-5">
+      <header className="lsm-cinema-dark relative z-30 flex h-13 shrink-0 items-center justify-between gap-1.5 sm:gap-3 border-b border-white/[0.07] bg-surface-subtle px-2.5 sm:px-5">
         <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-2.5 overflow-hidden">
           {canMinimize && onMinimize && (
             <button
@@ -237,6 +252,7 @@ export function MeetingHeaderAndBanners() {
           <h1 className="truncate text-[14px] sm:text-[15px] font-semibold tracking-tight text-white">
             {c.meetingTitle}
           </h1>
+          <span className="sm:hidden h-3.5 w-px shrink-0 bg-white/15" aria-hidden="true" />
           {c.reconnectPhase === "offline" ? (
             <span
               data-testid="rtc-status"
@@ -251,11 +267,11 @@ export function MeetingHeaderAndBanners() {
             <span
               data-testid="rtc-status"
               data-connection-phase={c.reconnectPhase}
-              title="Подключено"
-              className="inline-flex shrink-0 items-center gap-1 text-emerald-400"
+              title="Стабильное подключение"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-full sm:bg-emerald-500/10 sm:px-2 sm:py-0.5 text-[11px] font-medium text-emerald-400"
             >
               <span className="h-2 w-2 rounded-full bg-emerald-500" />
-              <span className="sr-only">Подключено</span>
+              <span className="hidden sm:inline">Подключено</span>
             </span>
           ) : c.reconnectPhase === "reconnecting" ||
             c.connectionState === ConnectionState.Reconnecting ||
@@ -323,7 +339,7 @@ export function MeetingHeaderAndBanners() {
           )}
           {c.aiActive && c.plushkin.activeAgent && (
             <span className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-white/[0.08] bg-white/[0.05] px-2 py-0.5 text-[11px] font-medium text-zinc-200">
-              <Bot className="h-3 w-3 text-zinc-300" />
+              <Sparkles className="h-3 w-3 text-blue-400" />
               <span className="hidden sm:inline">{c.plushkin.activeAgent.displayName}</span>
             </span>
           )}
@@ -339,9 +355,9 @@ export function MeetingHeaderAndBanners() {
           )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-0.5 sm:gap-1 text-zinc-200">
+        <div className="flex shrink-0 items-center gap-1 text-zinc-200">
           <CallDurationBadge startedAt={c.callStartedAt} />
-          <span className="hidden sm:block mx-1.5 h-4 w-px bg-white/12" aria-hidden="true" />
+          <span className="hidden sm:block mx-1.5 h-4 w-px bg-white/18" aria-hidden="true" />
           {c.isEmployee && c.userToken && (
             <button
               type="button"
@@ -349,9 +365,9 @@ export function MeetingHeaderAndBanners() {
               onClick={() => c.setInviteModalOpen(true)}
               title="Позвонить коллеге и добавить в созвон"
               aria-label="Позвонить коллеге и добавить в созвон"
-              className={`relative inline-flex h-8 sm:h-9 items-center gap-1.5 rounded-lg px-1.5 sm:px-2 text-[13px] font-medium transition cursor-pointer ${c.inviteModalOpen || c.ringingInvites.length > 0 ? "bg-sky-500/20 text-sky-300 hover:bg-sky-500/30" : "text-zinc-200 hover:bg-white/[0.08]"}`}
+              className={`relative hidden sm:inline-flex h-8.5 items-center gap-1.5 rounded-lg border px-2.5 text-[12.5px] font-medium transition cursor-pointer ${c.inviteModalOpen || c.ringingInvites.length > 0 ? "border-sky-400/35 bg-sky-500/20 text-sky-300 hover:bg-sky-500/30" : "border-white/[0.09] bg-white/[0.04] text-zinc-200 hover:bg-white/[0.09]"}`}
             >
-              <UserPlus className="h-[17px] w-[17px]" />
+              <UserPlus className="h-[16px] w-[16px]" />
               <span className="hidden md:inline">Пригласить</span>
               {c.ringingInvites.length > 0 && (
                 <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-sky-500 px-1 text-[10px] font-bold text-white animate-pulse">
@@ -362,56 +378,52 @@ export function MeetingHeaderAndBanners() {
           )}
           <button
             type="button"
-            data-testid="participant-count"
-            onClick={() => togglePanel("participants")}
-            title="Участники (P)"
-            className={`relative inline-flex h-8 sm:h-9 items-center gap-1 sm:gap-1.5 rounded-lg px-1.5 sm:px-2 text-[13px] font-medium transition cursor-pointer ${c.rightPanel === "participants" ? "bg-white/14 text-white" : "text-zinc-200 hover:bg-white/[0.08]"}`}
+            data-testid="copy-invite-link-btn"
+            onClick={c.onCopyInviteLink}
+            title={c.copied ? "Ссылка скопирована" : "Скопировать ссылку на встречу"}
+            aria-label={c.copied ? "Ссылка скопирована" : "Скопировать ссылку на встречу"}
+            className={`hidden sm:inline-flex h-8.5 w-8.5 items-center justify-center rounded-lg border text-xs font-medium transition cursor-pointer ${c.copied ? "border-emerald-500/40 bg-emerald-500/20 text-emerald-400" : "border-white/[0.09] bg-white/[0.04] text-zinc-200 hover:bg-white/[0.09]"}`}
           >
-            <Users className="h-[18px] w-[18px]" />
-            <span className="sr-only">Участников: </span>
-            <span className="tabular-nums">{c.participants.length}</span>
-            {c.isHost && c.lobbyRequests.length > 0 && (
-              <span className="absolute right-1 top-1 h-2 w-2 rounded-full bg-amber-400" />
-            )}
+            {c.copied ? <Check className="h-4 w-4" /> : <Link2 className="h-4 w-4" />}
           </button>
-          <button
-            type="button"
-            data-testid="toggle-chat-btn"
-            onClick={() => togglePanel("chat")}
-            title="Чат (C)"
-            aria-label={c.unreadChatCount > 0 ? `Чат (непрочитанных: ${c.unreadChatCount})` : "Чат"}
-            className={`relative inline-flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-lg transition cursor-pointer ${c.rightPanel === "chat" ? "bg-white/14 text-white" : "text-zinc-200 hover:bg-white/[0.08]"}`}
-          >
-            <MessageCircle className="h-[18px] w-[18px]" />
-            {c.unreadChatCount > 0 && (
-              <span
-                data-testid="meeting-chat-unread-badge"
-                className="absolute -right-1 -top-1 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-sky-500 px-1 text-[10px] font-bold leading-none text-white shadow ring-2 ring-surface tabular-nums"
+          {!isDesktopCall && (
+            <>
+              <button
+                type="button"
+                data-testid="participant-count"
+                onClick={() => togglePanel("participants")}
+                title="Участники (P)"
+                className={`relative inline-flex h-8.5 items-center gap-1.5 rounded-lg border px-2 text-[13px] font-medium transition cursor-pointer ${c.rightPanel === "participants" ? "border-white/20 bg-white/14 text-white" : "border-white/[0.09] bg-white/[0.04] text-zinc-200 hover:bg-white/[0.09]"}`}
               >
-                {c.unreadChatCount > 99 ? "99+" : c.unreadChatCount}
-              </span>
-            )}
-          </button>
-          <button
-            type="button"
-            data-testid="toggle-plushkin-btn"
-            onClick={() => togglePanel("plushkin")}
-            title={
-              c.plushkin.activeAgent
-                ? `Плюшкин (${c.plushkin.activeAgent.mode === "active_voice" ? "Активный" : "Протокол"}) (A)`
-                : "Ассистент Плюшкин (A)"
-            }
-            aria-label="Ассистент Плюшкин"
-            className={`relative inline-flex h-8 sm:h-9 items-center gap-1.5 rounded-lg px-2 text-xs font-medium transition cursor-pointer ${c.rightPanel === "plushkin" ? "bg-white/[0.14] text-white" : c.plushkin.activeAgent ? "bg-white/[0.07] text-zinc-100 hover:bg-white/[0.12]" : "text-zinc-300 hover:bg-white/[0.08] hover:text-white"}`}
-          >
-            <Bot className="h-[17px] w-[17px]" />
-            <span className="hidden md:inline">Плюшкин</span>
-            {c.plushkin.activeAgent && (
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${c.plushkin.activeAgent.status === "speaking" || c.plushkin.activeAgent.status === "thinking" ? "bg-blue-400 animate-ping" : "bg-emerald-400"}`}
-              />
-            )}
-          </button>
+                <Users className="h-[18px] w-[18px]" />
+                <span className="sr-only">Участников: </span>
+                <span className="tabular-nums">{c.participants.length}</span>
+                {c.isHost && c.lobbyRequests.length > 0 && (
+                  <span className="absolute right-1 top-1 h-2 w-2 rounded-full bg-amber-400" />
+                )}
+              </button>
+              <button
+                type="button"
+                data-testid="toggle-chat-btn"
+                onClick={() => togglePanel("chat")}
+                title="Чат (C)"
+                aria-label={
+                  c.unreadChatCount > 0 ? `Чат (непрочитанных: ${c.unreadChatCount})` : "Чат"
+                }
+                className={`relative inline-flex h-8.5 w-8.5 items-center justify-center rounded-lg border text-[13px] font-medium transition cursor-pointer ${c.rightPanel === "chat" ? "border-white/20 bg-white/14 text-white" : "border-white/[0.09] bg-white/[0.04] text-zinc-200 hover:bg-white/[0.09]"}`}
+              >
+                <MessageCircle className="h-[17px] w-[17px]" />
+                {c.unreadChatCount > 0 && (
+                  <span
+                    data-testid="meeting-chat-unread-badge"
+                    className="absolute -right-1 -top-1 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-sky-500 px-1 text-[10px] font-bold leading-none text-white shadow ring-2 ring-surface tabular-nums"
+                  >
+                    {c.unreadChatCount > 99 ? "99+" : c.unreadChatCount}
+                  </span>
+                )}
+              </button>
+            </>
+          )}
           {c.showBreakoutButton && (
             <button
               type="button"
@@ -419,7 +431,7 @@ export function MeetingHeaderAndBanners() {
               onClick={() => togglePanel("breakouts")}
               title="Сессионные залы"
               aria-label="Сессионные залы"
-              className={`relative inline-flex h-8 sm:h-9 items-center gap-1.5 rounded-lg px-2 text-xs font-medium transition cursor-pointer ${c.rightPanel === "breakouts" ? "bg-white/[0.14] text-white" : c.isBreakoutActive ? "bg-sky-500/15 text-sky-200 hover:bg-sky-500/25" : "text-zinc-300 hover:bg-white/[0.08] hover:text-white"}`}
+              className={`relative hidden sm:inline-flex h-9 items-center gap-1.5 rounded-lg px-2 text-xs font-medium transition cursor-pointer ${c.rightPanel === "breakouts" ? "bg-white/[0.14] text-white" : c.isBreakoutActive ? "bg-sky-500/15 text-sky-200 hover:bg-sky-500/25" : "text-zinc-300 hover:bg-white/[0.08] hover:text-white"}`}
             >
               <Layers className="h-[17px] w-[17px]" />
               <span className="hidden md:inline">Залы</span>
@@ -433,9 +445,8 @@ export function MeetingHeaderAndBanners() {
               )}
             </button>
           )}
-          <span className="hidden sm:block mx-1.5 h-4 w-px bg-white/12" aria-hidden="true" />
           {c.isHost && (
-            <div ref={recMenuRef} className="relative">
+            <div ref={recMenuRef} className="relative hidden sm:block">
               <button
                 type="button"
                 data-testid="toggle-recording-btn"
@@ -454,11 +465,14 @@ export function MeetingHeaderAndBanners() {
                 }
                 aria-label={c.recordingActive ? "Управление записью" : "Начать запись"}
                 aria-expanded={recMenuOpen}
-                className={`inline-flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-lg transition cursor-pointer disabled:opacity-40 ${c.recordingActive ? "bg-rose-500/20 text-rose-400 hover:bg-rose-500/30" : recMenuOpen ? "bg-white/14 text-white" : "text-zinc-200 hover:bg-white/[0.08]"}`}
+                className={`inline-flex h-8.5 items-center justify-center gap-1.5 rounded-lg border px-2.5 text-[12.5px] font-medium transition cursor-pointer disabled:opacity-40 ${c.recordingActive ? "border-rose-500/40 bg-rose-500/20 text-rose-400 hover:bg-rose-500/30" : recMenuOpen ? "border-white/20 bg-white/14 text-white" : "border-white/[0.09] bg-white/[0.04] text-zinc-200 hover:bg-white/[0.09]"}`}
               >
                 <CircleDot
-                  className={`h-[18px] w-[18px] ${c.recordingActive ? "animate-pulse" : ""}`}
+                  className={`h-[17px] w-[17px] ${c.recordingActive ? "animate-pulse" : ""}`}
                 />
+                <span className="hidden lg:inline">
+                  {c.recordingActive ? "Идёт запись" : "Запись"}
+                </span>
               </button>
               {recMenuOpen && (
                 <div
@@ -611,21 +625,6 @@ export function MeetingHeaderAndBanners() {
           )}
           <button
             type="button"
-            data-testid="copy-invite-link-btn"
-            onClick={c.onCopyInviteLink}
-            title={c.copied ? "Ссылка скопирована" : "Скопировать ссылку"}
-            aria-label={c.copied ? "Ссылка скопирована" : "Скопировать ссылку"}
-            className={`inline-flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-lg transition cursor-pointer ${c.copied ? "bg-emerald-500/20 text-emerald-400" : "text-zinc-200 hover:bg-white/[0.08]"}`}
-          >
-            {c.copied ? (
-              <Check className="h-[18px] w-[18px]" />
-            ) : (
-              <Link2 className="h-[18px] w-[18px]" />
-            )}
-          </button>
-          <span className="hidden sm:block mx-1.5 h-4 w-px bg-white/12" aria-hidden="true" />
-          <button
-            type="button"
             data-testid="open-media-settings"
             onClick={() => {
               c.setOpenPopover(null);
@@ -633,7 +632,7 @@ export function MeetingHeaderAndBanners() {
             }}
             title="Настройки"
             aria-label="Настройки"
-            className={`relative inline-flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-lg transition cursor-pointer ${c.mediaModalOpen ? "bg-white/14 text-white" : "text-zinc-200 hover:bg-white/[0.08]"}`}
+            className={`relative hidden sm:inline-flex h-8.5 w-8.5 items-center justify-center rounded-lg border transition cursor-pointer ${c.mediaModalOpen ? "border-white/20 bg-white/14 text-white" : "border-white/[0.09] bg-white/[0.04] text-zinc-200 hover:bg-white/[0.09]"}`}
           >
             <Settings className="h-[18px] w-[18px]" />
             {c.mediaConfig.backgroundEffect.mode !== "none" && (
@@ -782,7 +781,10 @@ export function MeetingHeaderAndBanners() {
 
 export function MeetingToolbar() {
   const c = useMeetingCtx();
+  const isDesktopCall = useIsDesktopCall();
   const connected = c.connectionState === ConnectionState.Connected;
+  const togglePanel = (p: "chat" | "participants" | "plushkin" | "breakouts") =>
+    c.setRightPanel((prev) => (prev === p ? null : p));
   const togglePopover = (t: Exclude<OpenPopover, null>) =>
     c.setOpenPopover((prev) => (prev === t ? null : t));
   const layoutModes = [
@@ -793,9 +795,9 @@ export function MeetingToolbar() {
   return (
     <footer
       ref={c.bottomBarRef}
-      className="lsm-cinema-dark relative flex shrink-0 items-center justify-center sm:justify-between gap-2 border-t border-white/[0.07] bg-surface-subtle px-3 sm:px-6 py-3"
+      className="lsm-cinema-dark relative flex sm:grid sm:grid-cols-[1fr_auto_1fr] shrink-0 items-center justify-center gap-2 border-t border-white/[0.07] bg-surface-subtle px-3 sm:px-6 pt-3 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pb-3.5"
     >
-      <div className="flex items-center gap-2">
+      <div className="hidden sm:flex items-center gap-2 sm:justify-self-start">
         <div className="flex flex-col items-center gap-1">
           <button
             type="button"
@@ -806,11 +808,13 @@ export function MeetingToolbar() {
             disabled={!connected}
             title={c.handRaised ? "Опустить руку (H)" : "Поднять руку (H)"}
             aria-label={c.handRaised ? "Опустить руку" : "Поднять руку"}
-            className={`flex h-10 w-10 sm:h-11 sm:w-11 items-center justify-center rounded-xl transition active:scale-95 disabled:opacity-40 cursor-pointer ${c.handRaised ? "bg-amber-500 text-zinc-950 hover:bg-amber-400" : "bg-surface-elevated text-zinc-100 hover:bg-surface-elevated"}`}
+            className={`flex h-11 w-11 items-center justify-center rounded-xl border border-white/[0.08] transition active:scale-95 disabled:opacity-40 cursor-pointer ${c.handRaised ? "border-amber-400/50 bg-amber-500 text-zinc-950 hover:bg-amber-400" : "bg-surface-elevated text-zinc-100 hover:bg-surface-hover"}`}
           >
             <Hand className="h-[18px] w-[18px]" />
           </button>
-          <span className="hidden sm:block text-[11px] text-zinc-400 whitespace-nowrap">Рука</span>
+          <span className="hidden sm:block text-[11px] font-medium text-zinc-300 whitespace-nowrap">
+            Рука
+          </span>
         </div>
         <div className="relative flex flex-col items-center gap-1">
           {c.openPopover === "reactions" && (
@@ -871,20 +875,20 @@ export function MeetingToolbar() {
             disabled={!connected}
             title="Реакция"
             aria-label="Реакция"
-            className={`flex h-10 w-10 sm:h-11 sm:w-11 items-center justify-center rounded-xl transition active:scale-95 disabled:opacity-40 cursor-pointer ${c.openPopover === "reactions" ? "bg-white/15 text-white" : "bg-surface-elevated text-zinc-100 hover:bg-surface-elevated"}`}
+            className={`flex h-11 w-11 items-center justify-center rounded-xl border border-white/[0.08] transition active:scale-95 disabled:opacity-40 cursor-pointer ${c.openPopover === "reactions" ? "border-white/20 bg-white/15 text-white" : "bg-surface-elevated text-zinc-100 hover:bg-surface-hover"}`}
           >
             <SmilePlus className="h-[18px] w-[18px]" />
           </button>
-          <span className="hidden sm:block text-[11px] text-zinc-400 whitespace-nowrap">
+          <span className="hidden sm:block text-[11px] font-medium text-zinc-300 whitespace-nowrap">
             Реакция
           </span>
         </div>
       </div>
 
-      <div className="flex items-center gap-2 sm:gap-2.5">
+      <div className="flex items-center gap-2.5 sm:justify-self-center">
         <ToolbarSplitBtn
           testId="toggle-mic"
-          chevronTestId="mic-settings-chevron"
+          chevronTestId={isDesktopCall ? "mic-settings-chevron" : "mic-settings-chevron-desktop"}
           active={c.isMicrophoneEnabled}
           busy={c.micBusy}
           disabled={!connected}
@@ -892,11 +896,12 @@ export function MeetingToolbar() {
           chevronLabel="Настройки микрофона и выбор источника"
           chevronTitle="Настройки микрофона и выбор источника"
           popoverOpen={c.openPopover === "mic"}
-          activeBg="bg-surface-elevated text-zinc-100"
-          activeHoverBg="hover:bg-surface-elevated"
-          inactiveBg="bg-rose-600/90"
+          activeBg="bg-[#323a4b] text-white"
+          activeHoverBg="hover:bg-[#3d465a]"
+          inactiveBg="bg-rose-600/90 text-white"
           inactiveHoverBg="hover:bg-rose-500"
           label="Микрофон"
+          hideChevronOnMobile
           onToggle={c.toggleMic}
           onTogglePopover={() => togglePopover("mic")}
           popover={
@@ -936,11 +941,12 @@ export function MeetingToolbar() {
           chevronLabel="Настройки камеры и выбор источника"
           chevronTitle="Настройки камеры и выбор источника"
           popoverOpen={c.openPopover === "camera"}
-          activeBg="bg-surface-elevated text-zinc-100"
-          activeHoverBg="hover:bg-surface-elevated"
-          inactiveBg="bg-rose-600/90"
+          activeBg="bg-[#323a4b] text-white"
+          activeHoverBg="hover:bg-[#3d465a]"
+          inactiveBg="bg-rose-600/90 text-white"
           inactiveHoverBg="hover:bg-rose-500"
           label="Камера"
+          hideChevronOnMobile
           onToggle={c.toggleCamera}
           onTogglePopover={() => togglePopover("camera")}
           popover={
@@ -1028,7 +1034,24 @@ export function MeetingToolbar() {
           <span className="sr-only">Демонстрация</span>
         </ToolbarSplitBtn>
 
-        <div className="relative flex flex-col items-center gap-1">
+        {!isDesktopCall && (
+          <div className="sm:hidden flex flex-col items-center gap-1">
+            <button
+              type="button"
+              data-testid="mic-settings-chevron"
+              aria-expanded={c.openPopover === "mic"}
+              onClick={() => togglePopover("mic")}
+              title="Настройки звука и выбор устройств"
+              aria-label="Настройки звука и выбор устройств"
+              className={`flex h-12 w-12 items-center justify-center rounded-xl border transition active:scale-95 cursor-pointer ${c.openPopover === "mic" ? "border-accent/65 bg-accent/20 text-blue-200" : c.canPlayAudio ? "border-white/[0.24] bg-[#323a4b] text-white hover:bg-[#3d465a]" : "border-amber-400/50 bg-amber-500/20 text-amber-200"}`}
+            >
+              <Volume2 className="h-[18px] w-[18px]" />
+            </button>
+            <span className="text-[10px] font-medium text-zinc-300 whitespace-nowrap">Динамик</span>
+          </div>
+        )}
+
+        <div className="relative ml-1 sm:ml-2 pl-2.5 sm:pl-3.5 border-l border-white/12 flex flex-col items-center gap-1">
           {c.breakout.activeBreakoutRoomId !== null && (
             <BreakoutLeavePopover
               open={c.openPopover === "leave"}
@@ -1057,25 +1080,95 @@ export function MeetingToolbar() {
                 : c.handleLeaveClick()
             }
             title="Покинуть"
-            className="inline-flex h-10 sm:h-11 items-center justify-center gap-1.5 rounded-xl bg-rose-600 px-3.5 sm:px-4 text-xs font-medium text-white hover:bg-rose-500 transition active:scale-95 cursor-pointer"
+            className="inline-flex h-12 sm:h-11 items-center justify-center gap-1.5 rounded-xl bg-rose-600 px-4 sm:px-6 text-xs font-medium text-white hover:bg-rose-500 transition active:scale-95 cursor-pointer"
           >
             <Phone className="h-[18px] w-[18px] rotate-[135deg]" />
             <span className="sr-only">Покинуть</span>
           </button>
-          <span className="hidden sm:block text-[11px] text-zinc-400 whitespace-nowrap">
+          <span className="text-[10px] sm:text-[11px] font-medium text-zinc-300 whitespace-nowrap">
             Покинуть
           </span>
         </div>
       </div>
 
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-2 sm:justify-self-end">
+        {isDesktopCall && (
+          <>
+            <div className="flex flex-col items-center gap-1">
+              <button
+                type="button"
+                data-testid="participant-count"
+                onClick={() => togglePanel("participants")}
+                title="Участники (P)"
+                className={`relative flex h-11 min-w-[44px] items-center justify-center gap-1.5 rounded-xl border px-3 transition active:scale-95 cursor-pointer ${c.rightPanel === "participants" ? "border-accent/55 bg-accent/20 text-blue-300" : "border-white/[0.08] bg-surface-elevated text-zinc-100 hover:bg-surface-hover"}`}
+              >
+                <Users className="h-[18px] w-[18px]" />
+                <span className="sr-only">Участников: </span>
+                <span className="text-xs font-semibold tabular-nums">{c.participants.length}</span>
+                {c.isHost && c.lobbyRequests.length > 0 && (
+                  <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-amber-400" />
+                )}
+              </button>
+              <span className="text-[11px] font-medium text-zinc-300 whitespace-nowrap">
+                Участники
+              </span>
+            </div>
+            <div className="flex flex-col items-center gap-1">
+              <button
+                type="button"
+                data-testid="toggle-chat-btn"
+                onClick={() => togglePanel("chat")}
+                title="Чат (C)"
+                aria-label={
+                  c.unreadChatCount > 0 ? `Чат (непрочитанных: ${c.unreadChatCount})` : "Чат"
+                }
+                className={`relative flex h-11 w-11 items-center justify-center rounded-xl border transition active:scale-95 cursor-pointer ${c.rightPanel === "chat" ? "border-accent/55 bg-accent/20 text-blue-300" : "border-white/[0.08] bg-surface-elevated text-zinc-100 hover:bg-surface-hover"}`}
+              >
+                <MessageCircle className="h-[18px] w-[18px]" />
+                {c.unreadChatCount > 0 && (
+                  <span
+                    data-testid="meeting-chat-unread-badge"
+                    className="absolute -right-1 -top-1 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-sky-500 px-1 text-[10px] font-bold leading-none text-white shadow ring-2 ring-surface tabular-nums"
+                  >
+                    {c.unreadChatCount > 99 ? "99+" : c.unreadChatCount}
+                  </span>
+                )}
+              </button>
+              <span className="text-[11px] font-medium text-zinc-300 whitespace-nowrap">Чат</span>
+            </div>
+            <div className="flex flex-col items-center gap-1">
+              <button
+                type="button"
+                data-testid="toggle-plushkin-btn"
+                onClick={() => togglePanel("plushkin")}
+                title={
+                  c.plushkin.activeAgent
+                    ? `Плюшкин (${c.plushkin.activeAgent.mode === "active_voice" ? "Активный" : "Протокол"}) (A)`
+                    : "Ассистент Плюшкин (A)"
+                }
+                aria-label="Ассистент Плюшкин"
+                className={`relative flex h-11 w-11 items-center justify-center rounded-xl border transition active:scale-95 cursor-pointer ${c.rightPanel === "plushkin" ? "border-accent/55 bg-accent/20 text-blue-300" : c.plushkin.activeAgent ? "border-sky-400/35 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25" : "border-white/[0.08] bg-surface-elevated text-zinc-100 hover:bg-surface-hover"}`}
+              >
+                <Sparkles className="h-[18px] w-[18px]" />
+                {c.plushkin.activeAgent && (
+                  <span
+                    className={`absolute right-1.5 top-1.5 h-2 w-2 rounded-full ${c.plushkin.activeAgent.status === "speaking" || c.plushkin.activeAgent.status === "thinking" ? "bg-blue-400 animate-ping" : "bg-emerald-400"}`}
+                  />
+                )}
+              </button>
+              <span className="text-[11px] font-medium text-zinc-300 whitespace-nowrap">
+                Плюшкин
+              </span>
+            </div>
+          </>
+        )}
         <div className="relative hidden sm:flex flex-col items-center gap-1">
           {c.openPopover === "layout" && (
             <div
               data-testid="layout-popover"
               className="animate-lsm-popover absolute bottom-full right-0 z-50 mb-3 w-52 overflow-hidden rounded-xl border border-white/12 bg-surface p-1.5 text-zinc-100 shadow-2xl shadow-black/80"
             >
-              <div className="px-2.5 py-1.5 text-[11px] font-medium text-zinc-400">Раскладка</div>
+              <div className="px-2.5 py-1.5 text-[11px] font-medium text-zinc-300">Раскладка</div>
               {layoutModes.map(([mode, label, Icon]) => (
                 <button
                   key={mode}
@@ -1103,117 +1196,17 @@ export function MeetingToolbar() {
             onClick={() => togglePopover("layout")}
             title="Раскладка"
             aria-label="Раскладка"
-            className={`flex h-11 w-11 items-center justify-center rounded-xl transition active:scale-95 cursor-pointer ${c.openPopover === "layout" ? "bg-white/15 text-white" : "bg-surface-elevated text-zinc-100 hover:bg-surface-elevated"}`}
+            className={`flex h-11 w-11 items-center justify-center rounded-xl border border-white/[0.08] transition active:scale-95 cursor-pointer ${c.openPopover === "layout" ? "border-white/20 bg-white/15 text-white" : "bg-surface-elevated text-zinc-100 hover:bg-surface-hover"}`}
           >
             <LayoutGrid className="h-[18px] w-[18px]" />
           </button>
-          <span className="hidden sm:block text-[11px] text-zinc-400 whitespace-nowrap">
+          <span className="hidden sm:block text-[11px] font-medium text-zinc-300 whitespace-nowrap">
             Раскладка
           </span>
         </div>
 
         <div className="relative flex flex-col items-center gap-1">
-          {c.openPopover === "more" && (
-            <div
-              data-testid="more-menu-popover"
-              className="animate-lsm-popover absolute bottom-full right-0 z-50 mb-3 w-64 overflow-hidden rounded-2xl border border-white/15 bg-surface-elevated p-1.5 text-zinc-100 shadow-2xl shadow-black/80"
-            >
-              <div className="sm:hidden">
-                <div className="px-3 py-1 text-[10px] font-medium uppercase tracking-wider text-zinc-400">
-                  Раскладка
-                </div>
-                {layoutModes.map(([mode, label, Icon]) => (
-                  <button
-                    key={mode}
-                    type="button"
-                    onClick={() => {
-                      c.setViewMode(mode);
-                      c.setOpenPopover(null);
-                    }}
-                    className={`flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-xs transition cursor-pointer ${c.viewMode === mode ? "bg-white/12 font-medium text-white" : "text-zinc-200 hover:bg-white/[0.08]"}`}
-                  >
-                    <span className="inline-flex items-center gap-2.5">
-                      <Icon className="h-4 w-4 text-zinc-300" />
-                      <span>{label}</span>
-                    </span>
-                    {c.viewMode === mode && <Check className="h-3.5 w-3.5 text-emerald-400" />}
-                  </button>
-                ))}
-                <div className="my-1 h-px bg-white/[0.08]" />
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  c.setOpenPopover(null);
-                  c.setMediaModalOpen(true);
-                }}
-                className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs text-zinc-200 hover:bg-white/[0.08] transition cursor-pointer"
-              >
-                <Sparkles className="h-4 w-4 text-sky-400" />
-                <span>Фон, размытие и устройства</span>
-              </button>
-              {(c.canModerateMeeting || c.canManageAgent) && (
-                <div className="my-1 h-px bg-white/[0.08]" />
-              )}
-              {c.canModerateMeeting && (
-                <button
-                  type="button"
-                  data-testid="more-menu-breakouts-btn"
-                  onClick={() => {
-                    c.setOpenPopover(null);
-                    c.setRightPanel("breakouts");
-                  }}
-                  className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-xs text-zinc-200 hover:bg-white/[0.08] transition cursor-pointer"
-                >
-                  <span className="inline-flex items-center gap-2.5">
-                    <Layers className="h-4 w-4 text-sky-400" />
-                    <span>Сессионные залы</span>
-                  </span>
-                  {c.breakout.breakoutRoomsEnabled && (
-                    <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-medium text-sky-300">
-                      Вкл
-                    </span>
-                  )}
-                </button>
-              )}
-              {c.canManageAgent && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    c.setOpenPopover(null);
-                    void c.plushkin.toggleAiAgent();
-                  }}
-                  disabled={c.plushkin.agentBusy}
-                  className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-xs text-zinc-200 hover:bg-white/[0.08] disabled:opacity-40 transition cursor-pointer"
-                >
-                  <span className="inline-flex items-center gap-2.5">
-                    <Bot className="h-4 w-4 text-zinc-300" />
-                    <span>{c.aiActive ? "Отключить ассистента" : "Пригласить ассистента"}</span>
-                  </span>
-                  {c.aiActive && (
-                    <span className="rounded bg-white/12 px-1.5 py-0.5 text-[10px] text-zinc-200">
-                      Вкл
-                    </span>
-                  )}
-                </button>
-              )}
-              {c.canModerateMeeting && c.userToken && (
-                <button
-                  type="button"
-                  data-testid="mute-all-btn"
-                  onClick={() => {
-                    c.setOpenPopover(null);
-                    c.handleMuteAll();
-                  }}
-                  disabled={c.muteAllBusy || !connected}
-                  className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs text-zinc-200 hover:bg-white/[0.08] disabled:opacity-40 transition cursor-pointer"
-                >
-                  <VolumeX className="h-4 w-4 text-zinc-300" />
-                  <span>Выключить звук всем</span>
-                </button>
-              )}
-            </div>
-          )}
+          {c.openPopover === "more" && <MeetingMoreMenu connected={connected} />}
           <button
             type="button"
             data-testid="more-menu-btn"
@@ -1221,11 +1214,13 @@ export function MeetingToolbar() {
             onClick={() => togglePopover("more")}
             title="Ещё"
             aria-label="Ещё"
-            className={`flex h-10 w-10 sm:h-11 sm:w-11 items-center justify-center rounded-xl transition active:scale-95 cursor-pointer ${c.openPopover === "more" ? "bg-white/15 text-white" : "bg-surface-elevated text-zinc-100 hover:bg-surface-elevated"}`}
+            className={`flex h-12 w-12 sm:h-11 sm:w-11 items-center justify-center rounded-xl border transition active:scale-95 cursor-pointer ${c.openPopover === "more" ? "border-white/25 bg-white/15 text-white" : "border-white/[0.10] bg-transparent sm:bg-surface-elevated text-zinc-300 sm:text-zinc-100 hover:bg-white/[0.08] sm:hover:bg-surface-hover"}`}
           >
             <MoreVertical className="h-[18px] w-[18px]" />
           </button>
-          <span className="hidden sm:block text-[11px] text-zinc-400 whitespace-nowrap">Ещё</span>
+          <span className="text-[10px] sm:text-[11px] font-medium text-zinc-300 whitespace-nowrap">
+            Ещё
+          </span>
         </div>
       </div>
     </footer>

@@ -66,6 +66,11 @@ import {
 } from "../services/user-profile.js";
 import { sendNewMessagePush } from "../services/web-push.js";
 import { registerAvatarRoutes } from "./avatar-factory.js";
+import {
+  formatMsgPreview,
+  NON_SECONDARY_PLUSHKIN_DM_SQL,
+  resolveSummaryTitle,
+} from "./plushkin-multimodal.js";
 
 const EMP_PRESENCE_CACHE_TTL_MS = 3_000;
 const GUEST_VIS_CACHE_MAX = 2_000;
@@ -475,10 +480,7 @@ async function buildConversationSummariesBatch(
       {
         id: c.id,
         type: c.type,
-        title:
-          c.type === "dm"
-            ? peer?.displayName || c.title || "Личный чат"
-            : c.title || defaultRoomTitle(c.type),
+        title: resolveSummaryTitle(c.type, c.title, peer, defaultRoomTitle(c.type)),
         description: c.description,
         avatarUrl: ensureSignedAvatarUrl("conversation", c.id, c.avatarUrl),
         tags: Array.isArray(c.tags) ? c.tags : [],
@@ -514,24 +516,8 @@ async function buildConversationSummariesBatch(
   });
 }
 
-const getSummary = (cid: string, uid: string) =>
+export const getSummary = (cid: string, uid: string) =>
   buildConversationSummariesBatch([cid], uid).then((r) => r[0]!);
-function formatMsgPreview(msg: ChatMessageDTO): string {
-  if (msg.type === "sticker") return "Стикер";
-  if (msg.type === "gif") return "GIF";
-  if (msg.type === "voice") return "Голосовое сообщение";
-  if (msg.type === "poll")
-    return (
-      msg.poll?.question
-        ? `Опрос: ${msg.poll.question}`
-        : msg.content?.trim()
-          ? `Опрос: ${msg.content.trim()}`
-          : "Опрос"
-    ).slice(0, 140);
-  if (msg.type === "media" || msg.type === "file")
-    return msg.content?.trim() ? msg.content.slice(0, 120) : "Файл";
-  return (msg.content || "").slice(0, 140);
-}
 
 type ConvUpdatedHint = {
   conversationId: string;
@@ -636,7 +622,7 @@ export async function markSenderReadAndNotifyNewMessage(
     });
 }
 
-async function notifyConversationMembers(
+export async function notifyConversationMembers(
   conversationId: string,
   options?: {
     membersUpdated?: boolean;
@@ -986,7 +972,13 @@ export async function registerMessengerRoutes(app: FastifyInstance): Promise<voi
       .select({ conversationId: conversations.id })
       .from(conversationMembers)
       .innerJoin(conversations, eq(conversationMembers.conversationId, conversations.id))
-      .where(and(eq(conversationMembers.userId, auth.sub), inArray(conversations.type, allowed)));
+      .where(
+        and(
+          eq(conversationMembers.userId, auth.sub),
+          inArray(conversations.type, allowed),
+          NON_SECONDARY_PLUSHKIN_DM_SQL,
+        ),
+      );
     const summaries = await buildConversationSummariesBatch(
       memberConvs.map((r) => r.conversationId),
       auth.sub,

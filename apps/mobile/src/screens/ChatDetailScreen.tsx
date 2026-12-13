@@ -4,6 +4,7 @@ import {
   applyLinkFormat,
   clearTextFormatting,
   type InlineFormatDelimiter,
+  type PlushkinResponseMode,
   QUICK_CHAT_REACTIONS,
   type TextFormatAction,
   type TextFormatResult,
@@ -19,15 +20,7 @@ import {
 } from "expo-audio";
 import { File } from "expo-file-system";
 import * as ImagePicker from "expo-image-picker";
-import {
-  memo,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -53,25 +46,32 @@ import {
   downsampleWaveform,
   flushChatDrafts,
   formatFileSize,
-  formatLastSeenLabel,
   formatMobilePreview,
   getChatDraft,
   setChatDraft,
 } from "../chatUtils";
 import { ChatComposer } from "../components/ChatComposer";
+import { ChatHeaderProfile } from "../components/ChatHeaderProfile";
 import { FullEmojiPickerModal } from "../components/FullEmojiPickerModal";
 import { MessageBubbleRow } from "../components/MessageBubbleRow";
 import { MobileChatInfoModal } from "../components/MobileChatInfoModal";
 import { MobileFormattingModal } from "../components/MobileFormattingModal";
 import { MobileForwardModal } from "../components/MobileForwardModal";
 import { MobileImageLightbox } from "../components/MobileImageLightbox";
+import { MobilePlushkinSlashMenu } from "../components/MobilePlushkinSlashMenu";
+import { MobilePlushkinThreadsControl } from "../components/MobilePlushkinThreadSheet";
 import { MobilePollCreatorModal } from "../components/MobilePollCreatorModal";
 import { MobilePostDiscussionModal } from "../components/MobilePostDiscussionModal";
 import { MobileUserAvatar } from "../components/MobileUserAvatar";
 import { pauseActiveMobileVoicePlayer } from "../components/MobileVoicePlayer";
-import { usePresence, useTypingUsers } from "../realtimeStores";
+import {
+  MobilePlushkinModeBar,
+  MobilePlushkinProgressCard,
+  MobilePlushkinWelcome,
+} from "../components/PlushkinAiBlocks";
+import { useMobilePlushkinChat } from "../hooks/useMobilePlushkinChat";
 import { bindMobileSocketEvents, joinMobileConversationRoom, type MobileSocket } from "../socket";
-import { formatShortTime, getAvatarColor, getInitials, useAppTheme } from "../theme";
+import { formatShortTime, useAppTheme } from "../theme";
 import type { ChatMessageDTO, ConversationSummaryDTO, PinScope, PollDTO, UserRole } from "../types";
 import {
   ActionSheet,
@@ -87,6 +87,7 @@ import {
   PERF_FLATLIST_PROPS,
   SearchBar,
 } from "../ui";
+import { applyDeletedPatch, mergeFetched, normPoll } from "./chatDetailHelpers";
 
 interface ChatDetailScreenProps {
   serverUrl: string;
@@ -113,172 +114,13 @@ const VOICE_OPTIONS = {
 };
 const GROUP_WINDOW_MS = 120_000;
 const MAX_ANCHORED_MESSAGES = 250;
-const mergeFetched = (fetched: ChatMessageDTO[], prev: ChatMessageDTO[]) => {
-  if (!prev.length) return fetched;
-  const byId = new Map(prev.map((m) => [m.id, m]));
-  for (const m of fetched) byId.set(m.id, m);
-  return Array.from(byId.values()).sort(
-    (a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt),
-  );
-};
-const normPoll = (inc: PollDTO, uid: string, prev?: PollDTO | null): PollDTO => ({
-  ...inc,
-  options: inc.options.map((o) => ({
-    ...o,
-    votedByMe: Array.isArray(o.voterIds)
-      ? o.voterIds.includes(uid)
-      : (prev?.options.find((x) => x.id === o.id)?.votedByMe ?? o.votedByMe),
-  })),
-});
-const applyDeletedPatch = (m: ChatMessageDTO, deletedAt: string): ChatMessageDTO => ({
-  ...m,
-  content: "",
-  deletedAt,
-  attachments: [],
-  linkPreviews: [],
-  poll: null,
-  pinnedAt: null,
-  personalPinnedAt: null,
-});
-
-const ChatHeaderProfile = memo(function ChatHeaderProfile({
-  serverUrl,
-  currentUserId,
-  conversation,
-  onOpenInfo,
-}: {
-  serverUrl: string;
-  currentUserId: string;
-  conversation: ConversationSummaryDTO;
-  onOpenInfo: () => void;
-}) {
-  const { colors } = useAppTheme();
-  const s = useStyles();
-  const peerUid = conversation.peerUserId ?? conversation.peerUser?.id ?? null;
-  const peerPresence = usePresence(conversation.type === "dm" ? peerUid : null);
-  const typingMap = useTypingUsers(conversation.id);
-  const typingNames = useMemo(
-    () =>
-      Object.entries(typingMap)
-        .filter(([uid]) => uid !== currentUserId)
-        .map(([, name]) => name),
-    [typingMap, currentUserId],
-  );
-  const headerSub = useMemo(() => {
-    if (typingNames.length > 0)
-      return {
-        text:
-          typingNames.length === 1
-            ? `${typingNames[0]} печатает...`
-            : `${typingNames[0]} и ещё ${typingNames.length - 1} печатают...`,
-        accent: true,
-      };
-    if (conversation.type === "dm") {
-      const l = formatLastSeenLabel(peerPresence?.status, peerPresence?.lastSeenAt);
-      if (l) {
-        return {
-          text: l,
-          accent: peerPresence?.status === "online" || peerPresence?.status === "in_call",
-        };
-      }
-      return {
-        text:
-          (conversation.hasExternalMember ?? conversation.hasExternalParticipants)
-            ? "Внешний собеседник"
-            : "Личный чат",
-        accent: false,
-      };
-    }
-    if (conversation.type === "meeting") return { text: "Чат встречи", accent: false };
-    if (conversation.type === "channel")
-      return {
-        text: `Канал · ${conversation.memberCount} участн.${conversation.hasExternalMember ? " · Внеш." : ""}`,
-        accent: false,
-      };
-    return { text: `${conversation.memberCount} участн.`, accent: false };
-  }, [
-    typingNames,
-    conversation.type,
-    conversation.memberCount,
-    conversation.hasExternalMember,
-    conversation.hasExternalParticipants,
-    peerPresence?.status,
-    peerPresence?.lastSeenAt,
-  ]);
-
-  return (
-    <Pressable
-      style={({ pressed }) => [s.hdrProfile, pressed && { opacity: 0.72 }]}
-      onPress={onOpenInfo}
-    >
-      <View style={{ position: "relative" }}>
-        {conversation.type === "dm" && conversation.peerUser ? (
-          <MobileUserAvatar
-            serverUrl={serverUrl}
-            displayName={conversation.peerUser.displayName || conversation.title}
-            avatarUrl={conversation.peerUser.avatarUrl}
-            size={38}
-            fontSize={14}
-          />
-        ) : conversation.avatarUrl ? (
-          <MobileUserAvatar
-            serverUrl={serverUrl}
-            displayName={conversation.title}
-            avatarUrl={conversation.avatarUrl}
-            size={38}
-            fontSize={14}
-          />
-        ) : (
-          <View style={[s.avatar, { backgroundColor: getAvatarColor(conversation.title) }]}>
-            <Text style={s.avatarText}>{getInitials(conversation.title)}</Text>
-          </View>
-        )}
-        {conversation.type === "dm" &&
-        (peerPresence?.status === "online" || peerPresence?.status === "in_call") ? (
-          <View
-            style={[
-              s.dot,
-              {
-                backgroundColor:
-                  peerPresence.status === "in_call" ? colors.primary : colors.success,
-              },
-            ]}
-          />
-        ) : null}
-      </View>
-      <View style={{ flex: 1, minWidth: 0 }}>
-        <Text style={s.title} numberOfLines={1}>
-          {conversation.title}
-          {conversation.type === "dm" && conversation.peerUser?.statusEmoji
-            ? ` ${conversation.peerUser.statusEmoji}`
-            : ""}
-        </Text>
-        <Text
-          style={[
-            s.sub,
-            headerSub.accent && {
-              color:
-                peerPresence?.status === "online" && !typingNames.length
-                  ? colors.success
-                  : colors.primary,
-              fontWeight: "600",
-            },
-          ]}
-          numberOfLines={1}
-        >
-          {headerSub.text}
-        </Text>
-      </View>
-    </Pressable>
-  );
-});
 
 export function ChatDetailScreen({
   serverUrl,
   token,
   currentUserId,
   currentUserRole,
-  conversation,
+  conversation: initialConversation,
   conversations = [],
   socket,
   threadRootPost,
@@ -291,6 +133,14 @@ export function ChatDetailScreen({
 }: ChatDetailScreenProps) {
   const insets = useSafeAreaInsets();
   const { colors, isDark } = useAppTheme();
+  const [plushkinOverride, setPlushkinOverride] = useState<{
+    baseId: string;
+    conv: ConversationSummaryDTO;
+  } | null>(null);
+  const conversation =
+    plushkinOverride?.baseId === initialConversation.id
+      ? plushkinOverride.conv
+      : initialConversation;
   const s = useStyles();
   const draftKey = threadRootPost
     ? `${conversation.id}:thread:${threadRootPost.id}`
@@ -456,8 +306,20 @@ export function ChatDetailScreen({
     conversation.myRole === "admin" ||
     conversation.myRole === "moderator" ||
     currentUserRole === "admin";
+  const patchMessageInList = useCallback((updated: ChatMessageDTO) => {
+    setMessages((prev) => prev.map((m) => (m.id === updated.id ? { ...m, ...updated } : m)));
+  }, []);
+  const plushkin = useMobilePlushkinChat({
+    serverUrl,
+    token,
+    conversation,
+    socket,
+    onPatchMessage: patchMessageInList,
+    onError: setError,
+  });
   const canDirectCall =
     !threadRootPost &&
+    !plushkin.isPlushkinBotChat &&
     (conversation.type === "dm" || conversation.type === "group") &&
     Boolean(onStartDirectCall);
 
@@ -1160,13 +1022,16 @@ export function ChatDetailScreen({
     stopTypingNow();
     try {
       if (editingMessage) {
-        const res = await mobileApi.editMessage(
-          serverUrl,
-          token,
-          convId,
-          editingMessage.id,
-          content,
-        );
+        const res = plushkin.isPlushkinBotChat
+          ? await mobileApi.editAndResendToPlushkin(
+              serverUrl,
+              token,
+              convId,
+              editingMessage.id,
+              content,
+              plushkin.aiMode,
+            )
+          : await mobileApi.editMessage(serverUrl, token, convId, editingMessage.id, content);
         if (activeConvRef.current !== convId) return;
         setMessages((p) =>
           p.map((m) => (m.id === editingMessage.id ? { ...m, ...res.message } : m)),
@@ -1178,6 +1043,9 @@ export function ChatDetailScreen({
           content,
           replyToId: replyTo?.id,
           ...(threadRootPost ? { threadRootId: threadRootPost.id } : {}),
+          ...(plushkin.isPlushkinBotChat || /@плюшкин|@plushkin/i.test(content)
+            ? { aiMode: plushkin.aiMode }
+            : {}),
         });
         if (activeConvRef.current !== convId || activeThreadRef.current !== threadRootPost?.id)
           return;
@@ -1754,9 +1622,61 @@ export function ChatDetailScreen({
     [liveRootPost, hasMoreOlder, loadingOlder, loadOlder, serverUrl, s, colors.primary],
   );
 
+  const handleSendQuickPrompt = useCallback(
+    async (prompt: string, modeOverride?: PlushkinResponseMode) => {
+      if (!canPost || sending) return;
+      const content =
+        plushkin.isPlushkinBotChat || /@плюшкин|@plushkin/i.test(prompt)
+          ? prompt
+          : `@Плюшкин ${prompt}`;
+      const nextMode = modeOverride ?? plushkin.aiMode;
+      if (modeOverride) plushkin.setAiMode(modeOverride);
+      setSending(true);
+      setError(null);
+      try {
+        const res = await mobileApi.sendMessage(serverUrl, token, conversation.id, {
+          content,
+          aiMode: nextMode,
+        });
+        setMessages((p) =>
+          p.some((m) => m.id === res.message.id) ? p : applyAnchoredWindow([...p, res.message]),
+        );
+        scheduleScrollEnd(80);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Не удалось отправить запрос Плюшкину");
+      } finally {
+        setSending(false);
+      }
+    },
+    [
+      applyAnchoredWindow,
+      canPost,
+      conversation.id,
+      plushkin,
+      scheduleScrollEnd,
+      sending,
+      serverUrl,
+      token,
+    ],
+  );
+
+  const latestAiMessageId = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const m = messages[i];
+      if (m && m.senderRole === "ai_agent" && !m.deletedAt) return m.id;
+    }
+    return null;
+  }, [messages]);
+
   const listFooter = useMemo(
     () => (
       <View>
+        {plushkin.aiProgress ? (
+          <MobilePlushkinProgressCard
+            progress={plushkin.aiProgress}
+            onStop={() => void plushkin.handleStop()}
+          />
+        ) : null}
         {convJobs.map((job) => {
           const pct = computeMobileJobProgress(job);
           const isErr = job.status === "error";
@@ -1834,6 +1754,8 @@ export function ChatDetailScreen({
       </View>
     ),
     [
+      plushkin.aiProgress,
+      plushkin.handleStop,
       convJobs,
       hasMoreNewer,
       loadingNewer,
@@ -1888,6 +1810,13 @@ export function ChatDetailScreen({
           onVotePoll={handleVotePollCb}
           onReact={handleReactCb}
           onOpenDiscussion={setDiscussionPost}
+          isLatestAi={item.id === latestAiMessageId}
+          onSendAiFollowUp={canPost ? (p) => void handleSendQuickPrompt(p) : undefined}
+          onRegenerateAi={
+            canPost ? (m, opts) => void plushkin.handleRegenerate(m, opts) : undefined
+          }
+          onAiFeedback={(m, fb) => void plushkin.handleFeedback(m, fb)}
+          onSwitchAiVersion={(m, idx) => void plushkin.handleSwitchVersion(m, idx)}
         />
       );
     },
@@ -1908,6 +1837,10 @@ export function ChatDetailScreen({
       handleOpenLightbox,
       handleVotePollCb,
       handleReactCb,
+      latestAiMessageId,
+      canPost,
+      handleSendQuickPrompt,
+      plushkin,
     ],
   );
 
@@ -1980,6 +1913,17 @@ export function ChatDetailScreen({
           />
         )}
         <View style={s.rowGap}>
+          {plushkin.isPlushkinBotChat && !threadRootPost ? (
+            <MobilePlushkinThreadsControl
+              serverUrl={serverUrl}
+              token={token}
+              activeConversation={conversation}
+              conversations={conversations}
+              onSelectThread={(conv) =>
+                setPlushkinOverride({ baseId: initialConversation.id, conv })
+              }
+            />
+          ) : null}
           <Pressable hitSlop={8} style={s.iconBtn} onPress={() => setSearchOpen((p) => !p)}>
             <Ionicons
               name={searchOpen ? "close" : "search"}
@@ -2174,6 +2118,13 @@ export function ChatDetailScreen({
               }
             }}
             ListHeaderComponent={listHeader}
+            ListEmptyComponent={
+              plushkin.isPlushkinBotChat ? (
+                <MobilePlushkinWelcome
+                  onSelectStarter={(p, mode) => void handleSendQuickPrompt(p, mode)}
+                />
+              ) : null
+            }
             ListFooterComponent={listFooter}
             renderItem={renderMessageItem}
           />
@@ -2195,6 +2146,38 @@ export function ChatDetailScreen({
           ) : null}
         </View>
       )}
+
+      {canPost &&
+      !threadRootPost &&
+      plushkin.isPlushkinBotChat &&
+      /^\/[\p{L}\p{N}_-]*$/u.test(text.trim()) ? (
+        <MobilePlushkinSlashMenu
+          query={text.trim()}
+          includeMeeting={conversation.type === "meeting"}
+          onSelect={(cmd) => {
+            if (cmd.mode) plushkin.setAiMode(cmd.mode);
+            setText(`${cmd.command} `);
+            inputRef.current?.focus();
+          }}
+        />
+      ) : null}
+
+      {canPost &&
+      !threadRootPost &&
+      (plushkin.isPlushkinBotChat || /@плюшкин|@plushkin/i.test(text)) ? (
+        <MobilePlushkinModeBar
+          mode={plushkin.aiMode}
+          onChangeMode={plushkin.setAiMode}
+          isDirectBotChat={plushkin.isPlushkinBotChat}
+          serverUrl={serverUrl}
+          token={token}
+          onResetContext={() => void plushkin.handleResetContext()}
+          onOpenSlash={() => {
+            setText("/");
+            inputRef.current?.focus();
+          }}
+        />
+      ) : null}
 
       <ChatComposer
         allUploadJobs={allUploadJobs}

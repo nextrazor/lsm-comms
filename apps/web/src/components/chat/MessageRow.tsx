@@ -1,17 +1,17 @@
 import {
+  type AiMessageFeedback,
   type AttachmentDTO,
   type ChatMessageDTO,
   type ConversationType,
+  type PlushkinRefinementKind,
+  type PlushkinResponseMode,
   QUICK_CHAT_REACTIONS,
 } from "@lsm/shared/client";
 import {
   Ban,
-  Bot,
   Check,
   CheckCheck,
   ChevronRight,
-  Download,
-  FileText,
   Forward,
   MessageSquare,
   Pencil,
@@ -21,6 +21,7 @@ import {
   Plus,
   Reply,
   Smile,
+  Sparkles,
   Trash2,
 } from "lucide-react";
 import { Fragment, lazy, memo, Suspense, useEffect, useRef, useState } from "react";
@@ -32,30 +33,21 @@ import {
   getSenderNameColor,
 } from "../../lib/uiHelpers";
 import { StatusEmojiBadge, UserAvatar } from "../UserAvatar";
-import { VoiceMessagePlayer } from "../VoiceMessagePlayer";
 import {
-  formatFileSize,
+  formatDiscussionCountLabel,
   formatMessagePreview,
   formatTimeHHMM,
   parseMediaContent,
   resolveMediaSrc,
-  withAuthToken,
 } from "./chatUtils";
 import { MarkdownMessage } from "./MarkdownMessage";
+import { MessageAttachmentsBlock } from "./MessageAttachmentsBlock";
+import { PlushkinAiFooterActions, PlushkinAiHeaderMeta } from "./PlushkinAiBlocks";
 import { PollCard } from "./PollCard";
 
 const FullEmojiPicker = lazy(() =>
   import("../FullEmojiPicker").then((m) => ({ default: m.FullEmojiPicker })),
 );
-
-function formatDiscussionCountLabel(count: number): string {
-  if (count <= 0) return "Прокомментировать";
-  const mod100 = count % 100;
-  const mod10 = count % 10;
-  if (mod10 === 1 && mod100 !== 11) return `${count} комментарий`;
-  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 10 || mod100 >= 20)) return `${count} комментария`;
-  return `${count} комментариев`;
-}
 
 export interface MessageRowProps {
   msg: ChatMessageDTO;
@@ -97,6 +89,15 @@ export interface MessageRowProps {
   ) => Promise<void> | void;
   onMediaLoad: () => void;
   onOpenUserProfile?: (userId: string) => void;
+  isLatestAi?: boolean;
+  isPlushkinBotChat?: boolean;
+  onSendAiFollowUp?: (prompt: string) => void;
+  onRegenerateAi?: (
+    msg: ChatMessageDTO,
+    opts?: { mode?: PlushkinResponseMode; refinement?: PlushkinRefinementKind },
+  ) => void;
+  onAiFeedback?: (msg: ChatMessageDTO, feedback: AiMessageFeedback | null) => void;
+  onSwitchAiVersion?: (msg: ChatMessageDTO, versionIndex: number) => void;
 }
 
 export const MessageRow = memo(function MessageRow({
@@ -135,6 +136,12 @@ export const MessageRow = memo(function MessageRow({
   onVotePoll,
   onMediaLoad,
   onOpenUserProfile,
+  isLatestAi = false,
+  isPlushkinBotChat = false,
+  onSendAiFollowUp,
+  onRegenerateAi,
+  onAiFeedback,
+  onSwitchAiVersion,
 }: MessageRowProps) {
   const [showFullEmojiPicker, setShowFullEmojiPicker] = useState(false);
   const [fullPickerPlacement, setFullPickerPlacement] = useState<"top" | "bottom">("top");
@@ -147,7 +154,7 @@ export const MessageRow = memo(function MessageRow({
   const datePill =
     showDateSeparator && dateLabel ? (
       <div className="pointer-events-none my-2 flex justify-center">
-        <span className="rounded-full bg-surface/85 px-3 py-0.5 text-[11px] font-medium text-slate-300 shadow-sm backdrop-blur-xs">
+        <span className="rounded-full border border-line-strong/80 bg-surface/95 px-3 py-0.5 text-[11px] font-medium text-fg-secondary shadow-xs backdrop-blur-xs">
           {dateLabel}
         </span>
       </div>
@@ -220,7 +227,7 @@ export const MessageRow = memo(function MessageRow({
       msg.content.trim() === "Голосовое сообщение");
   const isPinnedAnywhere = !isDeleted && Boolean(msg.pinnedAt || msg.personalPinnedAt);
   const timeLabel = formatTimeHHMM(msg.createdAt);
-  const spacingClass = isSamePrev ? "mt-0.5" : "mt-2.5";
+  const spacingClass = isSamePrev ? "mt-0.5" : "mt-6";
   const bubbleSurfaceClass = isAi
     ? `lsm-bubble-ai rounded-2xl ${!isSameNext ? "rounded-bl-xs" : ""}`
     : isOutgoing
@@ -235,9 +242,7 @@ export const MessageRow = memo(function MessageRow({
   const canOpenProfile = Boolean(!isAi && msg.senderId && onOpenUserProfile);
 
   const quickActionsPill = hasQuickActions ? (
-    <div
-      className={`lsm-floating-surface absolute -top-3 ${isOutgoing ? "left-2" : "right-2"} z-10 inline-flex items-center gap-0.5 rounded-full border border-white/10 bg-surface/95 px-1 py-0.5 shadow-lg backdrop-blur-sm opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-150`}
-    >
+    <div className="lsm-floating-surface hidden sm:inline-flex absolute -top-[21px] right-2 z-20 items-center gap-0.5 rounded-full border border-line-strong bg-surface/95 px-1.5 py-0.5 shadow-lg backdrop-blur-sm opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-150">
       {canPost && (
         <button
           type="button"
@@ -287,22 +292,25 @@ export const MessageRow = memo(function MessageRow({
           type="button"
           data-testid="edit-message-btn"
           onClick={() => onEdit(msg)}
-          title="Редактировать"
+          title={isPlushkinBotChat ? "Изменить и переспросить Плюшкина" : "Редактировать"}
           className="rounded-full p-1 text-slate-300 transition-colors hover:bg-white/10 hover:text-white"
         >
           <Pencil className="h-3.5 w-3.5" />
         </button>
       )}
       {canDelete && (
-        <button
-          type="button"
-          data-testid="delete-message-btn"
-          onClick={() => onDelete(msg)}
-          title="Удалить сообщение"
-          className="rounded-full p-1 text-slate-300 transition-colors hover:bg-red-500/20 hover:text-red-300"
-        >
-          <Trash2 className="h-3.5 w-3.5" />
-        </button>
+        <>
+          <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-line-strong" />
+          <button
+            type="button"
+            data-testid="delete-message-btn"
+            onClick={() => onDelete(msg)}
+            title="Удалить сообщение"
+            className="rounded-full p-1 !text-rose-500 transition-colors hover:bg-rose-500/15 hover:!text-rose-400"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+          </button>
+        </>
       )}
     </div>
   ) : null;
@@ -375,7 +383,7 @@ export const MessageRow = memo(function MessageRow({
   const reactionPills =
     !isDeleted && reactions.length > 0 ? (
       <div
-        className={`mt-1.5 flex flex-wrap gap-1 ${isFramelessSticker && isOutgoing ? "justify-end" : ""}`}
+        className={`mt-2 flex flex-wrap gap-1.5 ${isFramelessSticker && isOutgoing ? "justify-end" : ""}`}
       >
         {reactions.map((r) => (
           <button
@@ -385,10 +393,10 @@ export const MessageRow = memo(function MessageRow({
             title={r.users.join(", ")}
             disabled={!isEmployee}
             onClick={() => onToggleReaction(msg.id, r.emoji)}
-            className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs transition-colors disabled:cursor-default ${r.reactedByMe ? "border-sky-400/60 bg-sky-500/20 text-sky-100" : "border-white/10 bg-black/25 text-slate-200 hover:border-white/25"}`}
+            className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs transition-colors disabled:cursor-default ${r.reactedByMe ? "border-accent/55 bg-accent-soft text-accent font-semibold" : "border-line-strong bg-tint text-fg-secondary hover:bg-tint-strong"}`}
           >
             <span>{r.emoji}</span>
-            <span className="text-[11px] font-medium">{r.count}</span>
+            <span className="text-[11px] font-medium tabular-nums">{r.count}</span>
           </button>
         ))}
       </div>
@@ -399,7 +407,7 @@ export const MessageRow = memo(function MessageRow({
       <span title="Прочитано">
         <CheckCheck
           data-testid="read-receipt-double"
-          className="h-3.5 w-3.5 text-sky-300"
+          className="h-3.5 w-3.5 text-accent"
           aria-label="Прочитано"
         />
       </span>
@@ -407,7 +415,7 @@ export const MessageRow = memo(function MessageRow({
       <span title="Отправлено">
         <Check
           data-testid="read-receipt-single"
-          className="h-3.5 w-3.5 text-sky-200/80"
+          className="h-3.5 w-3.5 text-fg-muted"
           aria-label="Отправлено"
         />
       </span>
@@ -471,8 +479,8 @@ export const MessageRow = memo(function MessageRow({
         className={`mb-1 flex flex-wrap items-center gap-1.5 text-xs font-medium ${isFramelessSticker ? "px-1" : ""}`}
       >
         {isAi && (
-          <Bot
-            className={`h-3.5 w-3.5 ${isFramelessSticker ? "text-indigo-400" : "text-indigo-300"}`}
+          <Sparkles
+            className={`h-3.5 w-3.5 ${isFramelessSticker ? "text-indigo-500 dark:text-indigo-400" : "text-indigo-600 dark:text-indigo-300"}`}
           />
         )}
         {!isFramelessSticker && canOpenProfile ? (
@@ -533,12 +541,14 @@ export const MessageRow = memo(function MessageRow({
       onClick={() => onJumpToMessage(msg.replyTo!.id)}
       className={
         isFramelessSticker
-          ? "mb-1.5 block max-w-[240px] rounded-lg border-l-2 border-sky-400 bg-surface/90 px-2.5 py-1.5 text-left text-xs shadow-sm transition-colors hover:bg-surface-hover"
-          : "mb-1.5 block w-full rounded-lg border-l-2 border-sky-400 bg-black/20 px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-black/30"
+          ? "mb-1.5 block max-w-[240px] rounded-lg border-l-2 border-accent bg-surface/90 px-2.5 py-1.5 text-left text-xs shadow-sm transition-colors hover:bg-surface-hover"
+          : `mb-2 block w-full rounded-lg border-l-2 border-accent px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-surface-hover ${isOutgoing ? "bg-surface/90 dark:bg-surface/65 border border-line/60 border-l-2 border-l-accent" : "bg-tint-strong"}`
       }
     >
-      <div className="truncate font-medium text-sky-300">{msg.replyTo.senderName}</div>
-      <div className="truncate text-slate-300/90">
+      <div className={`truncate font-semibold ${getSenderNameColor(msg.replyTo.senderName)}`}>
+        {msg.replyTo.senderName}
+      </div>
+      <div className="truncate text-fg/80">
         {formatMessagePreview(msg.replyTo.type, msg.replyTo.content)}
       </div>
     </button>
@@ -616,11 +626,9 @@ export const MessageRow = memo(function MessageRow({
       </div>
     );
   } else {
-    const imageAtts = attachments.filter((a) => a.kind === "image");
-    const otherAtts = attachments.filter((a) => a.kind !== "image");
     bubbleContent = (
       <div
-        className={`relative min-w-[88px] max-w-full px-3 py-2 text-sm shadow-xs transition-shadow ${bubbleSurfaceClass} ${isHighlighted ? "ring-2 ring-sky-400" : ""}`}
+        className={`relative min-w-[88px] max-w-full px-3.5 py-2.5 text-sm leading-[1.48] shadow-xs transition-shadow ${bubbleSurfaceClass} ${isHighlighted ? "ring-2 ring-accent" : "group-hover:shadow-sm"}`}
       >
         {quickActionsPill}
         {senderHeader}
@@ -652,95 +660,14 @@ export const MessageRow = memo(function MessageRow({
             </div>
           </div>
         )}
-        {attachments.length > 0 && (
-          <div className="mt-1 space-y-2">
-            {imageAtts.length > 0 && (
-              <div className={imageAtts.length > 1 ? "grid grid-cols-2 gap-1.5" : "space-y-1.5"}>
-                {imageAtts.map((att) => (
-                  <div key={att.id} className="overflow-hidden rounded-xl">
-                    <button
-                      type="button"
-                      onClick={() => onOpenLightbox(att)}
-                      className="block w-full overflow-hidden rounded-xl text-left"
-                    >
-                      <img
-                        src={withAuthToken(att.url, token)}
-                        alt={att.fileName}
-                        loading="lazy"
-                        decoding="async"
-                        data-testid="chat-image-thumb"
-                        onLoad={onMediaLoad}
-                        className={`cursor-pointer rounded-xl border border-white/10 object-cover transition-opacity hover:opacity-90 ${imageAtts.length > 1 ? "h-40 w-full" : "max-h-72 w-full"}`}
-                      />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-            {otherAtts.map((att) => {
-              if (att.kind === "audio")
-                return (
-                  <VoiceMessagePlayer
-                    key={att.id}
-                    src={withAuthToken(att.url, token)}
-                    durationSec={att.durationSec}
-                    waveform={att.waveform}
-                    isOutgoing={isOutgoing}
-                  />
-                );
-              if (att.kind === "video") {
-                return (
-                  <div key={att.id} className="space-y-1">
-                    <video
-                      src={withAuthToken(att.url, token)}
-                      controls
-                      preload="metadata"
-                      data-testid="chat-video-player"
-                      className="max-h-64 w-full rounded-xl bg-black"
-                    />
-                    <div className="flex items-center justify-between gap-2 text-xs text-slate-300">
-                      <span className="truncate">{att.fileName}</span>
-                      <a
-                        href={withAuthToken(att.url, token, true)}
-                        download={att.fileName}
-                        className="inline-flex shrink-0 items-center gap-1 text-sky-300 hover:text-sky-200"
-                      >
-                        <Download className="h-3.5 w-3.5" />
-                        Скачать
-                      </a>
-                    </div>
-                  </div>
-                );
-              }
-              return (
-                <div
-                  key={att.id}
-                  className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-black/20 px-3 py-2"
-                >
-                  <div className="flex min-w-0 items-center gap-2.5">
-                    <FileText className="h-5 w-5 shrink-0 text-sky-300" />
-                    <div className="min-w-0">
-                      <div className="truncate text-xs font-medium text-slate-100">
-                        {att.fileName}
-                      </div>
-                      <div className="text-[11px] text-slate-400">
-                        {formatFileSize(att.sizeBytes)}
-                      </div>
-                    </div>
-                  </div>
-                  <a
-                    href={withAuthToken(att.url, token, true)}
-                    download={att.fileName}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-white/10 bg-white/10 px-2.5 py-1 text-xs font-medium text-slate-100 transition-colors hover:bg-white/15"
-                  >
-                    <Download className="h-3.5 w-3.5" />
-                    Скачать
-                  </a>
-                </div>
-              );
-            })}
-          </div>
-        )}
+        <MessageAttachmentsBlock
+          attachments={attachments}
+          token={token}
+          isOutgoing={isOutgoing}
+          onOpenLightbox={onOpenLightbox}
+          onMediaLoad={onMediaLoad}
+        />
+        {isAi && <PlushkinAiHeaderMeta aiMeta={msg.aiMeta} />}
         {!isSticker &&
           !isGif &&
           !isPoll &&
@@ -749,15 +676,27 @@ export const MessageRow = memo(function MessageRow({
             <MarkdownMessage
               content={msg.content}
               linkPreviews={msg.linkPreviews}
+              sources={msg.aiMeta?.sources}
               isOutgoing={isOutgoing}
               currentUserName={currentUserName}
               className={attachments.length > 0 ? "mt-2" : ""}
             />
           )}
+        {isAi && !isDeleted && (
+          <PlushkinAiFooterActions
+            content={msg.content}
+            aiMeta={msg.aiMeta}
+            authToken={token}
+            canInteract={canPost && isEmployee}
+            isLatestAi={isLatestAi}
+            onSendFollowUp={onSendAiFollowUp}
+            onRegenerate={onRegenerateAi ? (o) => onRegenerateAi(msg, o) : undefined}
+            onFeedback={onAiFeedback ? (fb) => onAiFeedback(msg, fb) : undefined}
+            onSwitchVersion={onSwitchAiVersion ? (idx) => onSwitchAiVersion(msg, idx) : undefined}
+          />
+        )}
         {reactionPills}
-        <div
-          className={`mt-1.5 flex items-center justify-end gap-1 text-[10px] leading-none tabular-nums ${isOutgoing ? "opacity-65" : "text-slate-400"}`}
-        >
+        <div className="mt-1.5 flex items-center justify-end gap-1 text-[10.5px] leading-none tabular-nums text-fg/75 dark:text-fg-secondary">
           {pinBadges}
           {msg.editedAt && (
             <span data-testid="message-edited-badge" className="opacity-85">
@@ -802,7 +741,15 @@ export const MessageRow = memo(function MessageRow({
   ) : (
     <>
       {selectionCheckbox}
-      <div className="flex min-w-0 max-w-[88%] items-end gap-2 sm:max-w-[74%] lg:max-w-[66%]">
+      <div
+        className={`flex min-w-0 gap-2 ${isAi ? "items-start" : "items-end"} ${
+          isAi
+            ? isPlushkinBotChat
+              ? "max-w-[96%] sm:max-w-[90%] lg:max-w-[86%]"
+              : "max-w-[94%] sm:max-w-[84%] lg:max-w-[78%]"
+            : "max-w-[88%] sm:max-w-[74%] lg:max-w-[66%]"
+        }`}
+      >
         {!isSameNext ? (
           canOpenProfile ? (
             <button

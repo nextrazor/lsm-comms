@@ -228,6 +228,7 @@ async function runChatV2() {
     await report.screenshot(alicePage, "07-jump-around-highlight.png");
 
     await alicePage.getByTestId(`conv-item-${dmId}`).click();
+    await alicePage.getByTestId("conv-header-more-btn").click();
     await alicePage.getByTestId("chat-shared-media-btn").click();
     const sharedDrawer = alicePage.getByTestId("shared-media-drawer");
     await sharedDrawer.waitFor({ state: "visible", timeout: 5000 });
@@ -467,6 +468,7 @@ async function runModerationFormatting() {
       body: { content: "Спам 4" },
     });
 
+    await modPage.getByTestId("conv-header-more-btn").click();
     await modPage.locator('[data-testid="clean-messages-btn"]:visible').click();
     await modPage.getByTestId("clean-by-user-select").selectOption(member.user.id);
     await modPage.getByTestId("clean-by-user-submit-btn").click();
