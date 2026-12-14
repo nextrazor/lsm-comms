@@ -144,13 +144,17 @@ export function MessageFeedList({
   emptyOrLoading,
 }: MessageFeedListProps) {
   const scopeKey = `${conversationId}:${threadRootId ?? ""}`;
-  const [windowState, setWindowState] = useState<{ scopeKey: string; start: number; end: number }>(
-    () => ({
-      scopeKey,
-      start: Math.max(0, messages.length - WINDOW_INITIAL),
-      end: messages.length,
-    }),
-  );
+  const [windowState, setWindowState] = useState<{
+    scopeKey: string;
+    start: number;
+    end: number;
+    pinnedToTail: boolean;
+  }>(() => ({
+    scopeKey,
+    start: Math.max(0, messages.length - WINDOW_INITIAL),
+    end: messages.length,
+    pinnedToTail: true,
+  }));
 
   const prevMetaRef = useRef<{ scopeKey: string; len: number; firstId: string | null }>({
     scopeKey,
@@ -168,11 +172,9 @@ export function MessageFeedList({
   const isWindowed = messages.length > WINDOW_THRESHOLD;
   const { effStart, effEnd } = useMemo(() => {
     if (!isWindowed) return { effStart: 0, effEnd: messages.length };
-    let start =
-      windowState.scopeKey === scopeKey
-        ? windowState.start
-        : Math.max(0, messages.length - WINDOW_INITIAL);
-    let end = windowState.scopeKey === scopeKey ? windowState.end : messages.length;
+    const sameScope = windowState.scopeKey === scopeKey;
+    let start = sameScope ? windowState.start : Math.max(0, messages.length - WINDOW_INITIAL);
+    let end = !sameScope || windowState.pinnedToTail ? messages.length : windowState.end;
     end = Math.min(
       messages.length,
       Math.max(end, Math.min(messages.length, start + WINDOW_INITIAL)),
@@ -199,6 +201,7 @@ export function MessageFeedList({
         scopeKey,
         start: Math.max(0, messages.length - WINDOW_INITIAL),
         end: messages.length,
+        pinnedToTail: true,
       });
       return;
     }
@@ -209,9 +212,12 @@ export function MessageFeedList({
     if (messages.length <= WINDOW_THRESHOLD) {
       scrollAnchorRef.current = null;
       setWindowState((cur) =>
-        cur.scopeKey === scopeKey && cur.start === 0 && cur.end === messages.length
+        cur.scopeKey === scopeKey &&
+        cur.start === 0 &&
+        cur.end === messages.length &&
+        cur.pinnedToTail
           ? cur
-          : { scopeKey, start: 0, end: messages.length },
+          : { scopeKey, start: 0, end: messages.length, pinnedToTail: true },
       );
       return;
     }
@@ -222,30 +228,56 @@ export function MessageFeedList({
           scopeKey,
           start: Math.max(0, messages.length - WINDOW_INITIAL),
           end: messages.length,
+          pinnedToTail: true,
         };
       if (prepended) {
-        if (cur.start === 0)
-          return { scopeKey, start: 0, end: Math.min(messages.length, WINDOW_MAX) };
-        const shiftedStart = Math.min(messages.length, cur.start + delta);
-        const shiftedEnd = Math.min(messages.length, cur.end + delta);
-        return { scopeKey, start: shiftedStart, end: shiftedEnd };
-      }
-      if (delta > 0 && cur.end >= prev.len) {
-        const nextStart = Math.max(0, messages.length - WINDOW_MAX);
-        const nextEnd = messages.length;
-        if (nextStart !== cur.start && scrollContainerRef?.current) {
-          scrollAnchorRef.current = {
-            anchor: captureVisibleMessageAnchor(scrollContainerRef.current),
-            fromStart: cur.start,
-            fromEnd: cur.end,
+        if (cur.start === 0) {
+          const nextEnd = Math.min(messages.length, WINDOW_MAX);
+          return {
+            scopeKey,
+            start: 0,
+            end: nextEnd,
+            pinnedToTail: nextEnd >= messages.length,
           };
         }
-        return { scopeKey, start: nextStart, end: nextEnd };
+        const shiftedStart = Math.min(messages.length, cur.start + delta);
+        const shiftedEnd = Math.min(messages.length, cur.end + delta);
+        return {
+          scopeKey,
+          start: shiftedStart,
+          end: shiftedEnd,
+          pinnedToTail: cur.pinnedToTail || shiftedEnd >= messages.length,
+        };
+      }
+      if (delta > 0 && (cur.pinnedToTail || cur.end >= prev.len)) {
+        const nextEnd = messages.length;
+        // Trim head in batches instead of every single incoming message to avoid constant top-DOM churn
+        const shouldTrimHead = nextEnd - cur.start > WINDOW_MAX + WINDOW_STEP;
+        const nextStart = shouldTrimHead ? Math.max(0, nextEnd - WINDOW_MAX) : cur.start;
+        if (nextStart !== cur.start && scrollContainerRef?.current) {
+          const el = scrollContainerRef.current;
+          const distBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+          if (distBottom > 140) {
+            scrollAnchorRef.current = {
+              anchor: captureVisibleMessageAnchor(el),
+              fromStart: cur.start,
+              fromEnd: cur.end,
+            };
+          }
+        }
+        return cur.start === nextStart && cur.end === nextEnd && cur.pinnedToTail
+          ? cur
+          : { scopeKey, start: nextStart, end: nextEnd, pinnedToTail: true };
       }
       if (delta < 0) {
         const clampedEnd = Math.min(messages.length, cur.end);
         const clampedStart = Math.max(0, Math.min(cur.start, clampedEnd - WINDOW_INITIAL));
-        return { scopeKey, start: clampedStart, end: clampedEnd };
+        return {
+          scopeKey,
+          start: clampedStart,
+          end: clampedEnd,
+          pinnedToTail: clampedEnd >= messages.length,
+        };
       }
       return cur;
     });
@@ -270,6 +302,8 @@ export function MessageFeedList({
         for (const entry of entries) {
           if (!entry.isIntersecting) continue;
           if (entry.target === topEl && effStart > 0) {
+            // Do not shift window while container is still at scrollTop === 0 before initial scroll-to-bottom
+            if (root.scrollTop === 0 && root.scrollHeight > root.clientHeight) continue;
             const nextStart = Math.max(0, effStart - WINDOW_STEP);
             const nextEnd = Math.min(messages.length, nextStart + WINDOW_MAX);
             if (nextStart === effStart && nextEnd === effEnd) continue;
@@ -281,7 +315,12 @@ export function MessageFeedList({
             setWindowState((cur) =>
               cur.start === nextStart && cur.end === nextEnd
                 ? cur
-                : { scopeKey, start: nextStart, end: nextEnd },
+                : {
+                    scopeKey,
+                    start: nextStart,
+                    end: nextEnd,
+                    pinnedToTail: nextEnd >= messages.length,
+                  },
             );
           } else if (entry.target === bottomEl && effEnd < messages.length) {
             const nextEnd = Math.min(messages.length, effEnd + WINDOW_STEP);
@@ -295,7 +334,12 @@ export function MessageFeedList({
             setWindowState((cur) =>
               cur.start === nextStart && cur.end === nextEnd
                 ? cur
-                : { scopeKey, start: nextStart, end: nextEnd },
+                : {
+                    scopeKey,
+                    start: nextStart,
+                    end: nextEnd,
+                    pinnedToTail: nextEnd >= messages.length,
+                  },
             );
           }
         }

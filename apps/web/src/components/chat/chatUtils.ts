@@ -1,4 +1,9 @@
-import { type ChatMessageDTO, type MessageType, stripMarkdownForPreview } from "@lsm/shared/client";
+import {
+  type ChatMessageDTO,
+  type MessageType,
+  stripMarkdownForPreview,
+  type UserPresenceDTO,
+} from "@lsm/shared/client";
 import { isSameCalendarDay } from "../../lib/uiHelpers";
 
 export function withAuthToken(url: string, token: string, download = false): string {
@@ -123,4 +128,19 @@ export function formatTypingUsers(names: string[]): string | null {
   if (names.length === 1) return `${names[0]} печатает...`;
   if (names.length === 2) return `${names[0]}, ${names[1]} печатают...`;
   return `${names[0]} и ещё ${names.length - 1} печатают...`;
+}
+
+export function formatPresenceSubtitle(
+  p: UserPresenceDTO | null | undefined,
+  fallback?: string,
+): string {
+  if (!p) return fallback ?? "";
+  if (p.status === "in_call") return "В звонке";
+  if (p.status === "online") return "В сети";
+  if (p.lastSeenAt) {
+    const dt = new Date(p.lastSeenAt);
+    if (!Number.isNaN(dt.getTime()))
+      return `Был(а) в ${dt.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })}`;
+  }
+  return fallback ?? "Не в сети";
 }

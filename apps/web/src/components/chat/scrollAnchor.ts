@@ -96,7 +96,9 @@ export function observeNearBottomResize(
   container: HTMLElement,
   content: HTMLElement | null,
   canStickToBottom: () => boolean,
-  thresholdPx = 32,
+  thresholdPx = 48,
+  isProgrammaticBottomScroll?: () => boolean,
+  onUserScrollUp?: () => void,
 ): () => void {
   if (typeof ResizeObserver === "undefined") return () => {};
   let lastClientHeight = container.clientHeight;
@@ -105,12 +107,24 @@ export function observeNearBottomResize(
     const prevDistBottom = lastScrollHeight - container.scrollTop - lastClientHeight;
     lastClientHeight = container.clientHeight;
     lastScrollHeight = container.scrollHeight;
-    if (prevDistBottom > thresholdPx || !canStickToBottom()) return;
+    const forceStick = isProgrammaticBottomScroll?.() ?? false;
+    if ((!forceStick && prevDistBottom > thresholdPx) || !canStickToBottom()) return;
     if (container.scrollHeight - container.scrollTop - container.clientHeight > 1) {
       container.scrollTop = container.scrollHeight;
     }
   });
   observer.observe(container);
   if (content) observer.observe(content);
-  return () => observer.disconnect();
+  const onWheel = onUserScrollUp
+    ? (e: WheelEvent) => {
+        if (e.deltaY < 0) onUserScrollUp();
+      }
+    : null;
+  if (onWheel) container.addEventListener("wheel", onWheel, { passive: true });
+  if (onUserScrollUp) container.addEventListener("touchstart", onUserScrollUp, { passive: true });
+  return () => {
+    observer.disconnect();
+    if (onWheel) container.removeEventListener("wheel", onWheel);
+    if (onUserScrollUp) container.removeEventListener("touchstart", onUserScrollUp);
+  };
 }

@@ -56,6 +56,7 @@ import { useConversationAiProgress, useUserPresence } from "../lib/workspaceLive
 import { ChatHeaderBar } from "./chat/ChatHeaderBar";
 import {
   formatMessagePreview,
+  formatPresenceSubtitle,
   formatScheduledDateTime,
   formatTimeHHMM,
   formatTypingUsers,
@@ -150,18 +151,6 @@ interface ChatPanelProps {
     status: string;
     detail?: string | null;
   }) => void;
-}
-
-function formatPresenceSubtitle(p: UserPresenceDTO | null | undefined, fallback?: string): string {
-  if (!p) return fallback ?? "";
-  if (p.status === "in_call") return "В звонке";
-  if (p.status === "online") return "В сети";
-  if (p.lastSeenAt) {
-    const dt = new Date(p.lastSeenAt);
-    if (!Number.isNaN(dt.getTime()))
-      return `Был(а) в ${dt.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })}`;
-  }
-  return fallback ?? "Не в сети";
 }
 
 export function ChatPanel({
@@ -277,6 +266,7 @@ export function ChatPanel({
   const activeQueryRef = useRef("");
   const initialScrollDoneRef = useRef(false);
   const isNearBottomRef = useRef(true);
+  const programmaticScrollUntilRef = useRef(0);
   const pendingScrollRef = useRef<{
     anchor: VisibleMessageAnchor;
     prevFirstId: string | null;
@@ -635,6 +625,7 @@ export function ChatPanel({
   const scrollToBottom = useCallback((behavior: ScrollBehavior = "auto") => {
     const el = listRef.current;
     if (!el) return;
+    programmaticScrollUntilRef.current = behavior === "smooth" ? Date.now() + 450 : 0;
     if (behavior === "smooth") el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
     else el.scrollTop = el.scrollHeight;
     isNearBottomRef.current = true;
@@ -756,6 +747,11 @@ export function ChatPanel({
         !activeQueryRef.current &&
         !pendingJumpIdRef.current &&
         !pendingScrollRef.current,
+      48,
+      () => Date.now() < programmaticScrollUntilRef.current,
+      () => {
+        programmaticScrollUntilRef.current = 0;
+      },
     );
   }, []);
 
@@ -1198,8 +1194,10 @@ export function ChatPanel({
       const el = listRef.current;
       if (!el) return;
       const distBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-      const nearBottom = distBottom <= 140 && !hasMoreNewerRef.current;
+      const inSmoothBottom = Date.now() < programmaticScrollUntilRef.current;
+      const nearBottom = (distBottom <= 140 || inSmoothBottom) && !hasMoreNewerRef.current;
       isNearBottomRef.current = nearBottom;
+      if (distBottom <= 4) programmaticScrollUntilRef.current = 0;
       const shouldShow = distBottom > 240 || hasMoreNewerRef.current;
       setShowScrollDown((prev) => (prev === shouldShow ? prev : shouldShow));
       if (nearBottom && unreadBelowRef.current > 0) setUnreadBelow(0);

@@ -163,7 +163,14 @@ test("observeNearBottomResize keeps bottom pinned on shrink/growth only when pre
   try {
     const fakeEl = { clientHeight: 600, scrollHeight: 2000, scrollTop: 1400 };
     let allowed = true;
-    const stop = observeNearBottomResize(fakeEl as unknown as HTMLElement, null, () => allowed);
+    let programmatic = false;
+    const stop = observeNearBottomResize(
+      fakeEl as unknown as HTMLElement,
+      null,
+      () => allowed,
+      48,
+      () => programmatic,
+    );
 
     assert.ok(callback !== null);
 
@@ -178,12 +185,19 @@ test("observeNearBottomResize keeps bottom pinned on shrink/growth only when pre
     (callback as ResizeObserverCallback)([], {} as ResizeObserver);
     assert.equal(fakeEl.scrollTop, 1336);
 
+    // Smooth scroll to bottom in flight while tall message arrives (> 48px away): must still stick
+    programmatic = true;
+    fakeEl.scrollHeight = 2280;
+    (callback as ResizeObserverCallback)([], {} as ResizeObserver);
+    assert.equal(fakeEl.scrollTop, 2280);
+    programmatic = false;
+
     // Return to bottom, but gate denies sticking (e.g., pending jump)
-    fakeEl.scrollTop = 1536;
+    fakeEl.scrollTop = 1736;
     allowed = false;
     fakeEl.clientHeight = 500;
     (callback as ResizeObserverCallback)([], {} as ResizeObserver);
-    assert.equal(fakeEl.scrollTop, 1536);
+    assert.equal(fakeEl.scrollTop, 1736);
 
     stop();
     assert.equal(disconnected, true);
