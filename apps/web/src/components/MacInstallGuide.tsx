@@ -70,11 +70,16 @@ export function MacInstallGuide({ release }: MacInstallGuideProps) {
       <div className="flex items-start gap-2 border-t border-line pt-2.5 text-[11px] text-fg-muted">
         <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
         <div className="min-w-0 flex-1 space-y-1.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span>
-              Если уже скачали .dmg через браузер и macOS пишет «файл повреждён» («is damaged» —
-              из-за карантина на self-hosted сборке без платной нотаризации Apple):
-            </span>
+          <div className="font-medium text-fg">
+            Если после установки из .dmg macOS показывает «Not Opened» / «Apple could not verify…»
+          </div>
+          <p className="text-fg-secondary">
+            Без Терминала: нажмите «Done» (не «Move to Bin») → откройте Системные настройки →
+            Конфиденциальность и безопасность (Privacy &amp; Security) → прокрутите вниз и нажмите
+            «Всё равно открыть» (Open Anyway).
+          </p>
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+            <span>Или снимите карантин в Терминале:</span>
             <button
               type="button"
               data-testid="copy-mac-unlock-btn"
@@ -98,7 +103,8 @@ export function MacInstallGuide({ release }: MacInstallGuideProps) {
             {MAC_UNLOCK_COMMAND}
           </code>
           <p className="text-[10.5px] text-fg-dim">
-            Последующие автообновления внутри приложения устанавливаются автоматически в 1 клик.
+            После первого запуска последующие автообновления внутри приложения работают без этих
+            предупреждений.
           </p>
         </div>
       </div>

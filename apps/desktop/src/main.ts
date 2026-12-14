@@ -721,10 +721,16 @@ function createMainWindow(): void {
     return { action: "deny" };
   });
   const oidcGuard = createOidcNavigationGuard(getActiveOrigin);
+  mainWindow.webContents.on("did-start-navigation", (details) => {
+    if (details.isMainFrame && !details.isSameDocument)
+      oidcGuard.handleNavigationStart(details.url);
+  });
   mainWindow.webContents.on("will-redirect", (details) => {
+    if (!details.isMainFrame) return;
     oidcGuard.handleWillRedirect(mainWindow?.webContents.getURL() || "", details.url);
   });
   mainWindow.webContents.on("will-navigate", (details) => {
+    if (!details.isMainFrame) return;
     if (oidcGuard.isAllowedNavigation(mainWindow?.webContents.getURL() || "", details.url)) return;
     details.preventDefault();
     if (/^https?:\/\//i.test(details.url)) void shell.openExternal(details.url);

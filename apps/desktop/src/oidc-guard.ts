@@ -1,65 +1,99 @@
 const OIDC_FLOW_TTL_MS = 10 * 60_000;
 
 export interface OidcNavigationGuard {
+  handleNavigationStart: (targetUrl: string) => void;
   handleWillRedirect: (currentUrl: string, targetUrl: string) => void;
   isAllowedNavigation: (currentUrl: string, targetUrl: string) => boolean;
 }
 
-export function createOidcNavigationGuard(getActiveOrigin: () => string): OidcNavigationGuard {
-  let activeIdpOrigin: { origin: string; expiresAt: number } | null = null;
+function parseUrl(raw: string): URL | null {
+  if (!raw) return null;
+  try {
+    return new URL(raw);
+  } catch {
+    return null;
+  }
+}
 
-  const getValidIdpOrigin = (): string | null => {
-    if (!activeIdpOrigin) return null;
-    if (activeIdpOrigin.expiresAt <= Date.now()) {
-      activeIdpOrigin = null;
-      return null;
+export function createOidcNavigationGuard(getActiveOrigin: () => string): OidcNavigationGuard {
+  let oidcFlowExpiresAt = 0;
+  const allowedIdpOrigins = new Map<string, number>();
+
+  const isOidcPath = (url: URL, activeOrigin: string): boolean =>
+    url.origin === activeOrigin && url.pathname.startsWith("/api/v1/auth/oidc/");
+
+  const resetFlow = (): void => {
+    oidcFlowExpiresAt = 0;
+    allowedIdpOrigins.clear();
+  };
+
+  const pruneAndCheckIdpOrigin = (origin: string): boolean => {
+    const now = Date.now();
+    for (const [key, exp] of allowedIdpOrigins) {
+      if (exp <= now) allowedIdpOrigins.delete(key);
     }
-    return activeIdpOrigin.origin;
+    return allowedIdpOrigins.has(origin);
+  };
+
+  const armFlow = (clearPreviousOrigins: boolean): void => {
+    if (clearPreviousOrigins) allowedIdpOrigins.clear();
+    oidcFlowExpiresAt = Date.now() + OIDC_FLOW_TTL_MS;
   };
 
   return {
+    handleNavigationStart(targetUrl: string) {
+      const target = parseUrl(targetUrl);
+      if (!target) return;
+      const activeOrigin = getActiveOrigin();
+      if (isOidcPath(target, activeOrigin)) {
+        armFlow(target.pathname === "/api/v1/auth/oidc/login");
+      } else if (target.origin === activeOrigin) {
+        resetFlow();
+      }
+    },
+
     handleWillRedirect(currentUrl: string, targetUrl: string) {
-      try {
-        const activeOrigin = getActiveOrigin();
-        const target = new URL(targetUrl);
-        if (target.origin === activeOrigin) {
-          activeIdpOrigin = null;
-          return;
+      const target = parseUrl(targetUrl);
+      if (!target) return;
+      const activeOrigin = getActiveOrigin();
+      if (target.origin === activeOrigin) {
+        if (isOidcPath(target, activeOrigin)) {
+          armFlow(false);
+        } else {
+          resetFlow();
         }
-        const current = currentUrl ? new URL(currentUrl) : null;
-        const fromOidcLogin =
-          current?.origin === activeOrigin && current.pathname.startsWith("/api/v1/auth/oidc/");
-        const fromActiveIdp = current !== null && current.origin === getValidIdpOrigin();
-        if ((fromOidcLogin || fromActiveIdp) && /^https?:$/i.test(target.protocol)) {
-          activeIdpOrigin = {
-            origin: target.origin,
-            expiresAt: Date.now() + OIDC_FLOW_TTL_MS,
-          };
-        }
-      } catch {
-        /* ignore malformed redirect URL */
+        return;
+      }
+      const current = parseUrl(currentUrl);
+      const flowArmed = oidcFlowExpiresAt > Date.now();
+      const fromOidcPath = current !== null && isOidcPath(current, activeOrigin);
+      const fromAllowedIdp = current !== null && pruneAndCheckIdpOrigin(current.origin);
+      if ((flowArmed || fromOidcPath || fromAllowedIdp) && /^https?:$/i.test(target.protocol)) {
+        const exp = Date.now() + OIDC_FLOW_TTL_MS;
+        allowedIdpOrigins.set(target.origin, exp);
+        oidcFlowExpiresAt = exp;
       }
     },
 
     isAllowedNavigation(currentUrl: string, targetUrl: string): boolean {
-      try {
-        const activeOrigin = getActiveOrigin();
-        const target = new URL(targetUrl);
-        if (target.origin === activeOrigin) {
-          activeIdpOrigin = null;
-          return true;
+      const target = parseUrl(targetUrl);
+      if (!target) return false;
+      const activeOrigin = getActiveOrigin();
+      if (target.origin === activeOrigin) {
+        if (isOidcPath(target, activeOrigin)) {
+          armFlow(target.pathname === "/api/v1/auth/oidc/login");
+        } else {
+          resetFlow();
         }
-        if (target.protocol === "file:" && currentUrl.startsWith("file://")) {
-          return true;
-        }
-        const idpOrigin = getValidIdpOrigin();
-        if (idpOrigin && target.origin === idpOrigin && /^https?:$/i.test(target.protocol)) {
-          return true;
-        }
-        return false;
-      } catch {
-        return false;
+        return true;
       }
+      if (target.protocol === "file:" && currentUrl.startsWith("file://")) {
+        return true;
+      }
+      if (pruneAndCheckIdpOrigin(target.origin) && /^https?:$/i.test(target.protocol)) {
+        return true;
+      }
+      return false;
     },
   };
 }
