@@ -276,7 +276,7 @@ class LsmRealtimeService : Service() {
                 line.startsWith(":") -> Unit
                 line.startsWith("event:") -> eventName = line.substring(6).trim()
                 line.startsWith("data:") -> {
-                  if (dataBuf.isNotEmpty()) dataBuf.append('\n')
+                  if (dataBuf.isNotEmpty()) dataBuf.append("\\n")
                   dataBuf.append(line.substring(5).trimStart())
                 }
                 line.isEmpty() -> {
