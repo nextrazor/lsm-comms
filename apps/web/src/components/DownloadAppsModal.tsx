@@ -7,7 +7,6 @@ import {
   Loader2,
   Monitor,
   RefreshCw,
-  ShieldCheck,
   Smartphone,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -23,6 +22,7 @@ import {
 import { type DesktopUpdaterStateSnapshot, getDesktopBridge } from "../lib/desktopBridge";
 import { acquireSharedSocket } from "../lib/sharedSocket";
 import type { BeforeInstallPromptEvent } from "./app/WorkspaceApp";
+import { MacInstallGuide } from "./MacInstallGuide";
 import { Badge, Button, Modal, SectionCard } from "./ui/Primitives";
 
 export interface DownloadAppsModalProps {
@@ -422,16 +422,7 @@ export function DownloadAppsModal({
                   </div>
                 )}
 
-                {env.os === "macos" && (
-                  <div className="flex items-start gap-2 rounded-lg border border-line bg-surface/70 px-3 py-2 text-[11px] text-fg-muted">
-                    <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sky-400" />
-                    <span>
-                      После скачивания откройте .dmg и перетащите LSM.Comms в «Программы». При
-                      первом запуске (если macOS предупредит о неподтверждённом разработчике):
-                      правый клик → Открыть.
-                    </span>
-                  </div>
-                )}
+                {env.os === "macos" && <MacInstallGuide release={recommended.primary} />}
               </div>
             ) : (
               <div className="space-y-2.5">

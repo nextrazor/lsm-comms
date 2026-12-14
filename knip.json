@@ -1,6 +1,6 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
-  "ignoreBinaries": ["ffmpeg", "ruff", "sips", "iconutil", "hdiutil", "file", "say"],
+  "ignoreBinaries": ["ffmpeg", "ruff", "sips", "iconutil", "hdiutil", "file", "say", "xattr"],
   "workspaces": {
     ".": {
       "entry": ["scripts/*.mjs", "scripts/e2e/*.mjs", "scripts/tests/*.test.mjs"],

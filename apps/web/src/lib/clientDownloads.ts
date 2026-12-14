@@ -379,3 +379,37 @@ export function mapDesktopBridgePlatform(bridgePlatform: string): ClientReleaseP
   }
   return null;
 }
+
+export const MAC_UNLOCK_COMMAND =
+  "xattr -cr /Applications/LSM.Comms.app && open /Applications/LSM.Comms.app";
+
+function quoteShellSingle(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
+/**
+ * Builds a single-line macOS Terminal command that downloads the DMG directly
+ * (avoiding browser quarantine flags), verifies SHA-256, installs into `/Applications`,
+ * and launches `LSM.Comms.app`.
+ */
+export function buildMacTerminalInstallCommand(
+  origin: string,
+  release: Pick<ClientReleaseDTO, "downloadUrl" | "sha256">,
+): string {
+  const fullUrl = new URL(release.downloadUrl, origin).toString();
+  const sha = release.sha256.trim().toLowerCase();
+  const verifyStep = /^[0-9a-f]{64}$/.test(sha)
+    ? `printf '%s  %s\\n' ${quoteShellSingle(sha)} "$DIR/app.dmg" | shasum -a 256 -c - && `
+    : "";
+  return (
+    `DIR=$(mktemp -d /tmp/lsm-comms.XXXXXX) && mkdir -p "$DIR/mnt" && ` +
+    `(curl -fSL ${quoteShellSingle(fullUrl)} -o "$DIR/app.dmg" && ` +
+    verifyStep +
+    `hdiutil attach -nobrowse -readonly -mountpoint "$DIR/mnt" "$DIR/app.dmg" >/dev/null && ` +
+    `rm -rf /Applications/LSM.Comms.app && ` +
+    `ditto "$DIR/mnt/LSM.Comms.app" /Applications/LSM.Comms.app && ` +
+    `xattr -cr /Applications/LSM.Comms.app && ` +
+    `open /Applications/LSM.Comms.app); ` +
+    `hdiutil detach "$DIR/mnt" -quiet 2>/dev/null || true; rm -rf "$DIR"`
+  );
+}

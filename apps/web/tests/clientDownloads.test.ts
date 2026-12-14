@@ -2,11 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { ClientReleaseDTO, ClientReleasePlatform } from "@lsm/shared/client";
 import {
+  buildMacTerminalInstallCommand,
   CLIENT_PLATFORM_INFO,
   CLIENT_PLATFORMS_ORDERED,
   detectVisitorEnvironment,
   formatBytesMb,
   isDesktopReleasePlatform,
+  MAC_UNLOCK_COMMAND,
   mapDesktopBridgePlatform,
   parseDesktopUpdaterState,
   pickRecommendedReleases,
@@ -304,4 +306,29 @@ test("formatBytesMb, platform metadata, and desktop bridge mapping behave consis
   assert.equal(mapDesktopBridgePlatform("win32"), "desktop_win_x64");
   assert.equal(mapDesktopBridgePlatform("desktop_win_portable"), "desktop_win_portable");
   assert.equal(mapDesktopBridgePlatform("linux"), null);
+});
+
+test("macOS install and unlock commands resolve URLs safely and include SHA-256 verification when valid", () => {
+  assert.ok(MAC_UNLOCK_COMMAND.includes("xattr -cr /Applications/LSM.Comms.app"));
+  assert.ok(MAC_UNLOCK_COMMAND.includes("open /Applications/LSM.Comms.app"));
+
+  const validSha = "a".repeat(64);
+  const cmdWithSha = buildMacTerminalInstallCommand("https://comms.lanplm.ru", {
+    downloadUrl: "/api/v1/updates/download/rel-1/LSM.Comms-0.2.0-arm64.dmg",
+    sha256: validSha,
+  });
+  assert.ok(
+    cmdWithSha.includes(
+      "'https://comms.lanplm.ru/api/v1/updates/download/rel-1/LSM.Comms-0.2.0-arm64.dmg'",
+    ),
+  );
+  assert.ok(cmdWithSha.includes(`'${validSha}' "$DIR/app.dmg" | shasum -a 256 -c -`));
+  assert.ok(cmdWithSha.includes('ditto "$DIR/mnt/LSM.Comms.app" /Applications/LSM.Comms.app'));
+
+  const cmdWithQuoteAndBadSha = buildMacTerminalInstallCommand("https://comms.countryclub.dev", {
+    downloadUrl: "/api/v1/updates/download/rel-2/app'test.dmg",
+    sha256: "not-hex",
+  });
+  assert.ok(cmdWithQuoteAndBadSha.includes("app'\\''test.dmg"));
+  assert.equal(cmdWithQuoteAndBadSha.includes("shasum -a 256"), false);
 });
