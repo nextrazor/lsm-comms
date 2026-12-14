@@ -238,19 +238,14 @@ export async function fetchGitHubRepoSnapshot(
   const maxCommits = Math.max(1, Math.min(50, opts.maxCommits ?? 20));
   const token = feed.githubToken;
 
-  // 1. Fetch HEAD commit of tracked branch
+  // 1. Fetch HEAD commit of tracked branch & latest GitHub Releases
   const headRes = await githubJson<{
     sha: string;
     html_url?: string;
     commit?: { message?: string; author?: { name?: string; date?: string } };
     author?: { login?: string };
   }>(`/repos/${repoFullName}/commits/${encodeURIComponent(feed.branch)}`, token);
-  if (!headRes.ok || !headRes.data?.sha) {
-    throw new Error(headRes.error || `Не удалось прочитать ветку ${feed.branch} в ${repoFullName}`);
-  }
-  const headSha = headRes.data.sha;
 
-  // 2. Fetch latest GitHub Releases and Tags
   let latestRelease: RepoReleaseInfo | null = null;
   let latestMatchingTag: string | null = null;
 
@@ -283,6 +278,33 @@ export async function fetchGitHubRepoSnapshot(
       latestMatchingTag = match.tag_name;
     }
   }
+
+  if (!headRes.ok || !headRes.data?.sha) {
+    if (latestRelease && feed.releasesRepo && feed.releasesRepo !== repoFullName) {
+      const shaMatch = latestRelease.body.match(/Source revision:\s*`([0-9a-f]{7,40})`/i);
+      const pseudoSha = shaMatch?.[1] || latestRelease.tagName;
+      const repoMedia =
+        opts.collectMedia !== false && feed.maxScreenshots > 0
+          ? await fetchMarkdownImageUrls(latestRelease.body, token, feed.maxScreenshots)
+          : [];
+      return {
+        repoFullName: releasesRepo,
+        branch: feed.branch,
+        headSha: pseudoSha,
+        headShortSha: pseudoSha.slice(0, 7),
+        fromSha: opts.sinceSha ?? feed.lastPublishedSha ?? null,
+        commits: [],
+        changedFiles: [],
+        latestRelease,
+        latestMatchingTag,
+        releaseDocMarkdown: null,
+        compareUrl: latestRelease.htmlUrl,
+        repoMedia,
+      };
+    }
+    throw new Error(headRes.error || `Не удалось прочитать ветку ${feed.branch} в ${repoFullName}`);
+  }
+  const headSha = headRes.data.sha;
 
   if (!latestMatchingTag) {
     const tagsRes = await githubJson<Array<{ name: string }>>(

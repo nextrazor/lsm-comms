@@ -9,6 +9,7 @@ import type { AiAgentRuntimeConfigDTO, ReleaseFeedRuntimeDTO } from "@lsm/shared
 import { validateOutboundUrl } from "@lsm/shared/url-guard";
 import { connectorFetch } from "../lib/http-client.js";
 import type { GitHubRepoSnapshot, RepoImageAsset } from "./github-source.js";
+import { buildReviewerPreviewApiResponse } from "./reviewer-fixtures.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -181,118 +182,6 @@ const REVIEWER_MIME_BY_EXT: Record<string, string> = {
   ".json": "application/json; charset=utf-8",
   ".woff2": "font/woff2",
 };
-
-function buildReviewerPreviewApiResponse(urlPath: string): unknown | null {
-  const clean = urlPath.split("?")[0] || "/";
-  if (clean === "/api/auth/status") {
-    return { authRequired: false, authenticated: true };
-  }
-  if (clean === "/api/status") {
-    return {
-      worker: {
-        running: true,
-        activeRuns: 1,
-        queuedRuns: 0,
-        concurrency: 2,
-        startedAt: new Date(Date.now() - 3_600_000).toISOString(),
-      },
-      configured: { gitlab: true, modelProxy: true, confluence: true },
-    };
-  }
-  if (clean === "/api/runs") {
-    const nowIso = new Date().toISOString();
-    return {
-      total: 2,
-      runs: [
-        {
-          id: "preview-run-1",
-          projectPath: "lsm.backend/core-service",
-          mrIid: 412,
-          mrTitle: "feat(review): incremental delta tracking across rounds",
-          action: "review",
-          status: "completed",
-          roundNumber: 2,
-          findingsCount: 2,
-          fixedCount: 3,
-          dryRun: false,
-          model: "claude-sonnet-4-6",
-          costUsd: 0.042,
-          createdAt: nowIso,
-          finishedAt: nowIso,
-        },
-        {
-          id: "preview-run-2",
-          projectPath: "lsm.frontend/web-shell",
-          mrIid: 289,
-          mrTitle: "feat(changelog): delivery channels & cuts UI",
-          action: "describe",
-          status: "completed",
-          roundNumber: 1,
-          findingsCount: 0,
-          fixedCount: 0,
-          dryRun: false,
-          model: "gpt-5.6-luna",
-          costUsd: 0.011,
-          createdAt: nowIso,
-          finishedAt: nowIso,
-        },
-      ],
-    };
-  }
-  if (clean === "/api/changelog") {
-    return {
-      channel: "release",
-      entries: [
-        {
-          id: "ch-1",
-          channel: "release",
-          projectPath: "lsm.internaltools/lsm-reviewer",
-          mrIid: 108,
-          title: "Инкрементальный diff и трекинг дельты между раундами ревью",
-          jiraKeys: ["LSM-1420"],
-          mergedAt: new Date().toISOString(),
-        },
-      ],
-      cuts: [
-        {
-          id: "cut-1",
-          channel: "release",
-          label: "v1.4.0",
-          createdAt: new Date().toISOString(),
-        },
-      ],
-    };
-  }
-  if (clean === "/api/cuts") {
-    return { cuts: [] };
-  }
-  if (clean === "/api/analytics") {
-    return {
-      totalCostUsd: 4.82,
-      monthlyBudgetUsd: 50,
-      totalRuns: 64,
-      totalInputTokens: 1_240_000,
-      totalCachedTokens: 680_000,
-      totalOutputTokens: 145_000,
-      byDay: [],
-      byProject: [],
-      byModel: [],
-    };
-  }
-  if (clean === "/api/settings") {
-    return {
-      gitlabBaseUrl: "https://glab.lsm-platform.ru",
-      hasGitlabToken: true,
-      hasModelProxyKey: true,
-      hasConfluenceToken: true,
-      dryRun: false,
-      model: "claude-sonnet-4-6",
-      monthlyBudgetUsd: 50,
-      reviewApiTokenMasked: "lsmrev_••••••",
-    };
-  }
-  return null;
-}
 
 async function prepareReviewerWebDist(
   feed: ReleaseFeedRuntimeDTO,
