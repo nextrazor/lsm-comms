@@ -45,3 +45,13 @@ export function assertEwsSoapResponseBody(body: string, hostname: string): void 
       : `Сервер «${hostname}» вернул некорректный ответ (не EWS SOAP XML). Проверьте адрес сервера Exchange.`,
   );
 }
+
+export function formatEwsHttpFault(
+  statusCode: number,
+  faultCode: string | null,
+  faultText: string | null,
+): Error {
+  const codePart = faultCode ? `, ${faultCode}` : "";
+  const detail = faultText ? `: ${faultText}` : "";
+  return new Error(`Ошибка Exchange EWS (HTTP ${statusCode}${codePart})${detail}`);
+}

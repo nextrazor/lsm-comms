@@ -10,7 +10,11 @@ import type {
   MeetingRecurrenceRule,
   WorkingHoursDTO,
 } from "@lsm/shared";
-import { assertEwsSoapResponseBody, formatEwsTransportError } from "./ews-errors.js";
+import {
+  assertEwsSoapResponseBody,
+  formatEwsHttpFault,
+  formatEwsTransportError,
+} from "./ews-errors.js";
 import { validateOutboundUrl } from "./url-guard.js";
 
 export { formatEwsTransportError };
@@ -66,7 +70,7 @@ export interface EwsMailboxAvailability {
   workingHours: WorkingHoursDTO | null;
 }
 
-const EWS_NS = "http://schemas.microsoft.com/exchange/services/2006/messages/";
+const EWS_NS = "http://schemas.microsoft.com/exchange/services/2006/messages";
 const DISTINGUISHED_MAIL_FOLDERS = new Set([
   "inbox",
   "sentitems",
@@ -459,7 +463,7 @@ export async function callEwsSoap(
   });
   if (!urlCheck.ok) throw new Error(`Недопустимый EWS URL: ${urlCheck.error}`);
   const urlObj = urlCheck.url;
-  const soapAction = `${EWS_NS}${actionName}`;
+  const soapAction = `${EWS_NS}/${actionName}`;
   const isBasicAuth = config.authType === "basic";
   const passwordHash = isBasicAuth
     ? createHash("sha256").update(config.password, "utf8").digest("hex").slice(0, 16)
@@ -526,12 +530,13 @@ export async function callEwsSoap(
       throw new Error(
         `Точка входа EWS не найдена по адресу ${config.ewsUrl} (HTTP 404). Проверьте имя сервера.`,
       );
-    if (res.statusCode < 200 || res.statusCode >= 300)
-      throw new Error(
-        extractTagText(res.body, "faultstring") ||
-          extractTagText(res.body, "MessageText") ||
-          `Ошибка Exchange EWS: HTTP ${res.statusCode}`,
-      );
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      const faultCode =
+        extractTagText(res.body, "ResponseCode") || extractTagText(res.body, "faultcode");
+      const faultText =
+        extractTagText(res.body, "MessageText") || extractTagText(res.body, "faultstring");
+      throw formatEwsHttpFault(res.statusCode, faultCode, faultText);
+    }
     assertEwsSoapResponseBody(res.body, urlObj.hostname);
     const hasErr = /<(?:[a-zA-Z0-9_-]+:)?\w*ResponseMessage\b[^>]*\bResponseClass="Error"/i.test(
       res.body,

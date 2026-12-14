@@ -370,6 +370,16 @@ export async function startMockEwsServer(initialConfig = {}) {
       }
     }
 
+    if (
+      raw &&
+      !raw.includes('xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages"')
+    ) {
+      res.writeHead(500, { "Content-Type": "text/xml; charset=utf-8" });
+      return res.end(
+        `<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><s:Fault><faultcode>a:ErrorInvalidRequest</faultcode><faultstring>The request is invalid.</faultstring></s:Fault></s:Body></s:Envelope>`,
+      );
+    }
+
     const sendSoap = (inner) => {
       res.writeHead(200, { "Content-Type": "text/xml; charset=utf-8" });
       res.end(
