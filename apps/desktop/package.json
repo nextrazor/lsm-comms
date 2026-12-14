@@ -21,7 +21,7 @@
     "@lsm/shared": "workspace:*",
     "@types/node": "^22.14.0",
     "electron": "44.10.1",
-    "electron-builder": "26.16.1",
+    "electron-builder": "26.18.1",
     "esbuild": "^0.25.0",
     "typescript": "^5.8.2"
   }

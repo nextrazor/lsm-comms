@@ -28,14 +28,14 @@ export const exchangeOofSettingsSchema = z
     if (d.state === "Scheduled") {
       if (!d.startTime || !d.endTime) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           message: "Для автоответа по расписанию укажите даты начала и окончания",
         });
         return;
       }
       if (Date.parse(d.endTime) <= Date.parse(d.startTime)) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           message: "Дата окончания должна быть позже даты начала",
         });
       }

@@ -400,7 +400,7 @@ export const connectExchangeSchema = z
       (val, ctx) => {
         const res = C.validateExchangeServerUrl(val);
         if (!res.ok) {
-          ctx.addIssue({ code: z.ZodIssueCode.custom, message: res.error });
+          ctx.addIssue({ code: "custom", message: res.error });
           return z.NEVER;
         }
         return res.url;
@@ -605,8 +605,8 @@ export const agentToolExecutionSchema = z.object({
   status: z.enum(["ok", "error"]),
   summary: str(1, 1000),
   url: z.string().url().nullable().optional(),
-  input: z.record(z.unknown()).optional(),
-  output: z.record(z.unknown()).optional(),
+  input: z.record(z.string(), z.unknown()).optional(),
+  output: z.record(z.string(), z.unknown()).optional(),
 });
 export const connectorHeartbeatSchema = z.object({
   tickNumber: z.number().int().min(1),
@@ -690,7 +690,7 @@ export const updateAiAgentConfigSchema = z.object({
   llmFallbackModels: z.array(str(1, 200)).max(10).optional(),
   llmApiKey: optSecret(),
   llmTemperature: numRange(0, 2).optional(),
-  llmCustomHeaders: z.record(z.string().max(500)).optional(),
+  llmCustomHeaders: z.record(z.string(), z.string().max(500)).optional(),
   openRouterSiteUrl: optStr(300),
   openRouterAppName: optStr(120),
   modelProxyUrl: optStr(500),
