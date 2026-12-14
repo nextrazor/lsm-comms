@@ -21,6 +21,7 @@ import { type InAppToastState, ToastBanner, type ToastKind } from "./components/
 import { UpdateModal } from "./components/UpdateModal";
 import { extractMeetingSlugFromUrl, extractOidcCallbackFromUrl } from "./deep-links";
 import { useAppSocket } from "./hooks/useAppSocket";
+import { createOidcExchangeCoordinator } from "./oidcExchange";
 import { presenceStore, typingStore } from "./realtimeStores";
 import { AuthScreen } from "./screens/AuthScreen";
 import { ChatDetailScreen } from "./screens/ChatDetailScreen";
@@ -153,6 +154,7 @@ function AppContent() {
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const toastAnim = useRef(new Animated.Value(0)).current;
   const recentMissedCallToastsRef = useRef<Map<string, number>>(new Map());
+  const mountedRef = useRef(true);
 
   const dismissToast = useCallback(() => {
     if (toastTimerRef.current) {
@@ -229,12 +231,13 @@ function AppContent() {
   const scheduleLocalNotifRef = useRef(scheduleLocalNotif);
   scheduleLocalNotifRef.current = scheduleLocalNotif;
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
-    },
-    [],
-  );
+    };
+  }, []);
 
   useEffect(() => {
     if (Platform.OS !== "android") return;
@@ -374,6 +377,24 @@ function AppContent() {
     });
   }, [booting, token, user, serverUrl, pendingMeetingSlug]);
 
+  const applyIncomingUrl = useCallback((url: string, isInitial = false): boolean => {
+    const oidcCb = extractOidcCallbackFromUrl(url);
+    let hasOidcTicket = false;
+    if (oidcCb?.error) setGlobalError(oidcCb.error);
+    else if (oidcCb?.ticket) {
+      hasOidcTicket = true;
+      setPendingOidcTicket(oidcCb.ticket);
+    }
+    const slug = extractMeetingSlugFromUrl(url);
+    if (slug) {
+      if (isInitial) {
+        callRecoveryAttemptedRef.current = true;
+        setPendingMeetingSlug((prev) => prev ?? slug);
+      } else setPendingMeetingSlug(slug);
+    }
+    return hasOidcTicket;
+  }, []);
+
   const bootstrapAuth = useCallback(async () => {
     setOfflineRetryBusy(true);
     try {
@@ -384,16 +405,7 @@ function AppContent() {
         Linking.getInitialURL().catch(() => null),
       ]);
       setServerUrl(storedUrl);
-      if (initialUrl) {
-        const oidcCb = extractOidcCallbackFromUrl(initialUrl);
-        if (oidcCb?.error) setGlobalError(oidcCb.error);
-        else if (oidcCb?.ticket) setPendingOidcTicket(oidcCb.ticket);
-        const slug = extractMeetingSlugFromUrl(initialUrl);
-        if (slug) {
-          callRecoveryAttemptedRef.current = true;
-          setPendingMeetingSlug((prev) => prev ?? slug);
-        }
-      }
+      if (initialUrl && applyIncomingUrl(initialUrl, true)) return;
       if (!storedToken) {
         setToken(null);
         setUser(null);
@@ -420,21 +432,17 @@ function AppContent() {
       setOfflineRetryBusy(false);
       setBooting(false);
     }
-  }, [signOutCleanly]);
+  }, [applyIncomingUrl, signOutCleanly]);
 
   useEffect(() => {
     void bootstrapAuth();
   }, [bootstrapAuth]);
   useEffect(() => {
     const sub = Linking.addEventListener("url", ({ url }) => {
-      const oidcCb = extractOidcCallbackFromUrl(url);
-      if (oidcCb?.error) setGlobalError(oidcCb.error);
-      else if (oidcCb?.ticket) setPendingOidcTicket(oidcCb.ticket);
-      const slug = extractMeetingSlugFromUrl(url);
-      if (slug) setPendingMeetingSlug(slug);
+      applyIncomingUrl(url);
     });
     return () => sub.remove();
-  }, []);
+  }, [applyIncomingUrl]);
 
   const handleAuthenticated = useCallback(
     async (payload: { serverUrl: string; token: string; user: PublicUser }) => {
@@ -452,29 +460,25 @@ function AppContent() {
     [],
   );
 
+  const oidcCoordinator = useMemo(
+    () =>
+      createOidcExchangeCoordinator({
+        getServerUrl: getStoredServerUrl,
+        exchangeTicket: (targetUrl, ticket) => mobileApi.exchangeOidcTicket(targetUrl, ticket),
+        onAuthenticated: handleAuthenticated,
+        onExchangingChange: setOidcExchanging,
+        onError: setGlobalError,
+        isMounted: () => mountedRef.current,
+      }),
+    [handleAuthenticated],
+  );
+
   useEffect(() => {
     if (!pendingOidcTicket) return;
     const ticket = pendingOidcTicket;
     setPendingOidcTicket(null);
-    let active = true;
-    setOidcExchanging(true);
-    void (async () => {
-      try {
-        const targetUrl = await getStoredServerUrl();
-        const res = await mobileApi.exchangeOidcTicket(targetUrl, ticket);
-        if (!active) return;
-        await handleAuthenticated({ serverUrl: targetUrl, token: res.token, user: res.user });
-      } catch (err) {
-        if (active)
-          setGlobalError(err instanceof Error ? err.message : "Ошибка завершения входа через SSO");
-      } finally {
-        if (active) setOidcExchanging(false);
-      }
-    })();
-    return () => {
-      active = false;
-    };
-  }, [pendingOidcTicket, handleAuthenticated]);
+    void oidcCoordinator.exchange(ticket);
+  }, [pendingOidcTicket, oidcCoordinator]);
 
   useEffect(() => {
     if (booting || !token || !user || !pendingMeetingSlug) return;

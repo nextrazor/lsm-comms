@@ -42,10 +42,12 @@ export function AuthScreen({
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [loading, setLoading] = useState(false);
+  const [ssoOpening, setSsoOpening] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [oidcEnabled, setOidcEnabled] = useState(false);
   const [localAuthEnabled, setLocalAuthEnabled] = useState(true);
   const [oidcLabel, setOidcLabel] = useState("Корпоративный SSO");
+  const ssoBusy = oidcExchanging || ssoOpening;
 
   const probeProviders = useCallback(async (rawUrl: string, showStatus: boolean) => {
     if (showStatus) {
@@ -90,11 +92,14 @@ export function AuthScreen({
     } catch (err) {
       return setError(err instanceof Error ? err.message : "Некорректный URL сервера");
     }
+    setSsoOpening(true);
     try {
       await saveServerUrl(normalizedUrl);
       await Linking.openURL(buildMobileOidcLoginUrl(normalizedUrl));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Не удалось открыть страницу SSO");
+    } finally {
+      setSsoOpening(false);
     }
   };
 
@@ -165,9 +170,15 @@ export function AuthScreen({
             <Btn
               testID="auth-oidc-btn"
               icon="shield-checkmark-outline"
-              label={oidcExchanging ? "Завершаем вход через SSO…" : `Войти через ${oidcLabel}`}
+              label={
+                oidcExchanging
+                  ? "Завершаем вход через SSO…"
+                  : ssoOpening
+                    ? "Открываем браузер для SSO…"
+                    : `Войти через ${oidcLabel}`
+              }
               size="lg"
-              loading={oidcExchanging}
+              loading={ssoBusy}
               onPress={() => void handleSsoLogin()}
               style={{ marginTop: 4 }}
             />
@@ -235,10 +246,16 @@ export function AuthScreen({
                 <Btn
                   testID="auth-oidc-btn"
                   icon="shield-checkmark-outline"
-                  label={oidcExchanging ? "Завершаем вход через SSO…" : `Войти через ${oidcLabel}`}
+                  label={
+                    oidcExchanging
+                      ? "Завершаем вход через SSO…"
+                      : ssoOpening
+                        ? "Открываем браузер для SSO…"
+                        : `Войти через ${oidcLabel}`
+                  }
                   variant="secondary"
                   size="md"
-                  loading={oidcExchanging}
+                  loading={ssoBusy}
                   onPress={() => void handleSsoLogin()}
                   style={{ marginTop: 4 }}
                 />

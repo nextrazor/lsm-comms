@@ -18,6 +18,7 @@ const ANDROID_HOME =
 
 const appJson = JSON.parse(fs.readFileSync(APP_JSON_PATH, "utf8"));
 const appVersion = String(appJson?.expo?.version || "0.1.0");
+const appVersionCode = Number(appJson?.expo?.android?.versionCode) || 1;
 const pkgName = String(appJson?.expo?.android?.package || "dev.countryclub.lsmcomms");
 
 const RELEASES_DIR = path.join(REPO_ROOT, "dist/releases");
@@ -152,10 +153,20 @@ const updaterKotlinPath = path.join(
   "LsmUpdaterModule.kt",
 );
 const proguardPath = path.join(ANDROID_DIR, "app/proguard-rules.pro");
+const buildGradlePath = path.join(ANDROID_DIR, "app/build.gradle");
+const buildGradleText = fs.existsSync(buildGradlePath)
+  ? fs.readFileSync(buildGradlePath, "utf8")
+  : "";
+const hasMatchingGradleVersion =
+  new RegExp(`\\bversionCode\\s+${appVersionCode}\\b`).test(buildGradleText) &&
+  buildGradleText.includes(`versionName "${appVersion}"`);
 const hasProguardRules =
   fs.existsSync(proguardPath) && fs.readFileSync(proguardPath, "utf8").includes("LsmUpdaterModule");
 const forceClean =
-  process.argv.includes("--clean") || !fs.existsSync(updaterKotlinPath) || !hasProguardRules;
+  process.argv.includes("--clean") ||
+  !fs.existsSync(updaterKotlinPath) ||
+  !hasProguardRules ||
+  !hasMatchingGradleVersion;
 
 if (!fs.existsSync(ANDROID_DIR) || forceClean) {
   console.log("Running expo prebuild --clean for Android (generating native updater plugin)...");
@@ -179,7 +190,7 @@ if (fs.existsSync(GRADLE_PROPS)) {
 
 const signingEnv = ensureSigningEnv();
 console.log(
-  `Building signed Android Release APK (v${appVersion}, build ${appJson?.expo?.android?.versionCode || 1}) via Gradle...`,
+  `Building signed Android Release APK (v${appVersion}, build ${appVersionCode}) via Gradle...`,
 );
 execFileSync("./gradlew", ["assembleRelease"], {
   cwd: ANDROID_DIR,
