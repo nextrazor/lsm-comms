@@ -112,8 +112,10 @@ async function captureCommsLiveScreenshots(
     { key: "chat", label: "Чаты и каналы LSM.Comms", buttonText: "Чаты" },
     { key: "meetings", label: "Встречи и ВКС LSM.Comms", buttonText: "Встречи" },
     { key: "calendar", label: "Календарь LSM.Comms", buttonText: "Календарь" },
-    { key: "contacts", label: "Контакты LSM.Comms", buttonText: "Контакты" },
     { key: "mail", label: "Почта LSM.Comms", buttonText: "Почта" },
+    { key: "plushkin", label: "ИИ-ассистент Плюшкин в LSM.Comms", buttonText: "Плюшкин" },
+    { key: "settings", label: "Настройки LSM.Comms", buttonText: "Настройки" },
+    { key: "contacts", label: "Контакты LSM.Comms", buttonText: "Контакты" },
   ];
 
   const prioritized = [

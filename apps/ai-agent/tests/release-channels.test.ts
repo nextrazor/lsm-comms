@@ -4,6 +4,7 @@ import { buildDefaultAiRuntimeConfig, type ReleaseFeedRuntimeDTO } from "@lsm/sh
 import {
   generateReleaseEditorial,
   inferScreenshotHintsFromFiles,
+  parseEditorialJson,
 } from "../src/release-channels/editorial.js";
 import {
   detectImageMime,
@@ -189,5 +190,20 @@ describe("ai-agent release-channels watcher, scheduler, and editorial", () => {
     assert.equal(withFeature.worthPublishing, true);
     assert.ok(withFeature.markdown.includes("feat(chat): auto release channels"));
     assert.ok(withFeature.markdown.includes("Новые возможности"));
+  });
+
+  it("parses fenced and prose-wrapped editorial JSON and rejects truncated payloads", () => {
+    const fenced = parseEditorialJson(
+      '```json\n{"worthPublishing":true,"summary":"ok","markdown":"### Test"}\n```',
+    );
+    assert.equal(fenced?.summary, "ok");
+    assert.equal(fenced?.markdown, "### Test");
+
+    const wrapped = parseEditorialJson(
+      'Вот готовый ответ:\n{"worthPublishing":true,"summary":"s","markdown":"m"}\nГотово.',
+    );
+    assert.equal(wrapped?.markdown, "m");
+
+    assert.equal(parseEditorialJson('{"worthPublishing":true,"markdown":"truncated'), null);
   });
 });

@@ -150,6 +150,31 @@ function buildUntrustedRepoPayload(snapshot: GitHubRepoSnapshot): string {
   return parts.join("\n").slice(0, 24_000);
 }
 
+export function parseEditorialJson(raw: string): {
+  worthPublishing?: boolean;
+  summary?: string;
+  headline?: string;
+  markdown?: string;
+  screenshotHints?: unknown;
+} | null {
+  const cleaned = stripJsonFence(raw);
+  const candidates = [cleaned];
+  const firstBrace = cleaned.indexOf("{");
+  const lastBrace = cleaned.lastIndexOf("}");
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    candidates.push(cleaned.slice(firstBrace, lastBrace + 1));
+  }
+  for (const candidate of candidates) {
+    try {
+      const parsed = JSON.parse(candidate) as Record<string, unknown>;
+      if (parsed && typeof parsed === "object") return parsed;
+    } catch {
+      /* try next candidate */
+    }
+  }
+  return null;
+}
+
 export async function generateReleaseEditorial(input: {
   cfg: AiAgentRuntimeConfigDTO;
   feed: ReleaseFeedRuntimeDTO;
@@ -177,7 +202,7 @@ export async function generateReleaseEditorial(input: {
     "   - Если есть ссылка на релиз/сравнение в GitHub — добавь её внизу.",
     "4. Оцени `worthPublishing`: ставь `false`, только если изменения — чистый технический шум (форматирование, мелкий CI, правка опечаток в конфигах) и нет пользовательской пользы.",
     "5. Верни СТРОГО валидный JSON без лишнего текста вокруг:",
-    '{"worthPublishing":true,"summary":"1 строка до 140 символов","headline":"Заголовок","markdown":"Полный текст поста в Markdown","screenshotHints":["chat","meetings","calendar","mail","admin","contacts","dashboard","changelog","analytics","settings"]}',
+    '{"worthPublishing":true,"summary":"1 строка до 140 символов","headline":"Заголовок","markdown":"Полный текст поста в Markdown","screenshotHints":["chat","meetings","calendar","mail","settings","plushkin","contacts","dashboard","changelog","analytics"]}',
     feed.customPrompt ? `Дополнительные указания редакции: ${feed.customPrompt}` : "",
   ]
     .filter(Boolean)
@@ -202,42 +227,49 @@ export async function generateReleaseEditorial(input: {
       config: cfg,
       messages,
       jsonMode: true,
-      maxTokens: 2200,
-      timeoutMs: 45_000,
+      maxTokens: 8000,
+      timeoutMs: 90_000,
       usageContext: {
         operation: "release_digest",
         conversationId: feed.conversationId ?? undefined,
       },
     });
-    const parsed = JSON.parse(stripJsonFence(res.content)) as {
-      worthPublishing?: boolean;
-      summary?: string;
-      headline?: string;
-      markdown?: string;
-      screenshotHints?: unknown;
-    };
-    const markdown = typeof parsed.markdown === "string" ? parsed.markdown.trim() : "";
-    if (!markdown) return fallback;
+    const parsed = parseEditorialJson(res.content);
+    const markdown = typeof parsed?.markdown === "string" ? parsed.markdown.trim() : "";
+    if (!markdown) {
+      if (process.env.NODE_ENV !== "test") {
+        console.warn(
+          `[plushkin:release-editorial] Empty/invalid JSON from ${res.providerUsed}/${res.modelUsed} (finish=${res.finishReason ?? "?"} len=${res.content.length}), falling back`,
+        );
+      }
+      return fallback;
+    }
 
-    const llmHints = Array.isArray(parsed.screenshotHints)
+    const llmHints = Array.isArray(parsed?.screenshotHints)
       ? parsed.screenshotHints.filter((x): x is string => typeof x === "string").slice(0, 5)
       : [];
     const fileHints = inferScreenshotHintsFromFiles(snapshot.changedFiles.map((f) => f.filename));
     const mergedHints = Array.from(new Set([...llmHints, ...fileHints]));
 
     return {
-      worthPublishing: force || isReleaseEvent ? true : parsed.worthPublishing !== false,
+      worthPublishing: force || isReleaseEvent ? true : parsed?.worthPublishing !== false,
       summary:
-        (typeof parsed.summary === "string" && parsed.summary.trim().slice(0, 300)) ||
+        (typeof parsed?.summary === "string" && parsed.summary.trim().slice(0, 300)) ||
         fallback.summary,
       headline:
-        (typeof parsed.headline === "string" && parsed.headline.trim().slice(0, 180)) ||
+        (typeof parsed?.headline === "string" && parsed.headline.trim().slice(0, 180)) ||
         fallback.headline,
       markdown: markdown.slice(0, 11_000),
       screenshotHints: mergedHints,
       usedLlm: true,
     };
-  } catch {
+  } catch (err) {
+    if (process.env.NODE_ENV !== "test") {
+      console.warn(
+        "[plushkin:release-editorial] LLM failed, using fallback:",
+        err instanceof Error ? err.message : String(err),
+      );
+    }
     return fallback;
   }
 }
