@@ -49,6 +49,7 @@ import {
 import { recoverPrematurelyEndedScheduledMeetings } from "./services/meeting-join.js";
 import { stopOidcTimers } from "./services/oidc.js";
 import { startOidcDirectorySync, stopOidcDirectorySync } from "./services/oidc-sync.js";
+import { stopDeviceStreamTimers } from "./services/realtime-stream.js";
 import { stopRecordingFallbackTimers } from "./services/recording-control.js";
 import {
   startScheduledMessagesDispatcher,
@@ -279,6 +280,7 @@ async function main(): Promise<void> {
       stopSocketTimers,
       stopAuthCacheCleanup,
       stopCallPushPulseTimers,
+      stopDeviceStreamTimers,
       stopRecordingFallbackTimers,
     ]) {
       try {

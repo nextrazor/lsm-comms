@@ -37,6 +37,10 @@ const PROFILES = {
     { freq: 523.25, start: 0, dur: 0.11, peak: 0.15 },
     { freq: 659.25, start: 0.15, dur: 0.12, peak: 0.15 },
   ],
+  ringback: [
+    { freq: 440, start: 0, dur: 0.35, peak: 0.14 },
+    { freq: 440, start: 0.65, dur: 0.35, peak: 0.14 },
+  ],
 } as const satisfies Record<string, readonly ToneStep[]>;
 
 export type MobileSoundProfile = keyof typeof PROFILES;
@@ -213,4 +217,8 @@ export async function playToneProfile(
   } catch {
     releaseActivePlayer();
   }
+}
+
+export function stopToneProfile(): void {
+  releaseActivePlayer();
 }

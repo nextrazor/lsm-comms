@@ -239,7 +239,7 @@ export function MobileTopHeader(p: ShellProps) {
             onOpenConversation={p.onOpenConversation}
             onCallBack={p.onCallBack}
             placement="top-right"
-            showDevicePushSettings={!getDesktopBridge()}
+            showDevicePushSettings
           />
         </div>
         <div className="relative" data-ui-popover-root>
@@ -491,7 +491,7 @@ export function DesktopNavRail(p: ShellProps) {
             onOpenConversation={p.onOpenConversation}
             onCallBack={p.onCallBack}
             placement="rail"
-            showDevicePushSettings={!getDesktopBridge()}
+            showDevicePushSettings
           />
         </div>
 

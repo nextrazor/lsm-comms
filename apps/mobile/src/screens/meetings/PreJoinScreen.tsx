@@ -10,6 +10,7 @@ import { ActivityIndicator, Pressable, ScrollView, Text, View } from "react-nati
 import { SafeAreaView } from "react-native-safe-area-context";
 import { isLobbyWaitingResponse, mobileApi } from "../../api";
 import { MediaSettingsPanel } from "../../components/meeting/MediaSettingsModal";
+import { requestMeetingMediaPermissions } from "../../mediaPermissions";
 import {
   getDefaultOutgoingMicVolume,
   getNoiseSuppressionMode,
@@ -173,6 +174,7 @@ export function PreJoinScreen({
     if (!camOn || releaseLockRef.current) return;
     try {
       setPreviewError(null);
+      await requestMeetingMediaPermissions();
       const stream = await mediaDevices.getUserMedia({
         audio: false,
         video: { facingMode: facing },

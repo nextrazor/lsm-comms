@@ -10,6 +10,9 @@ files:
   - build/icon.png
   - package.json
 asar: true
+asarUnpack:
+  - build/icon.png
+  - build/tray*.png
 afterPack: ./scripts/after-pack.mjs
 protocols:
   - name: LSM.Comms URL
@@ -31,11 +34,13 @@ mac:
     NSCameraUsageDescription: LSM.Comms использует камеру для видеоконференций и звонков.
     NSMicrophoneUsageDescription: LSM.Comms использует микрофон для аудиосвязи во встречах и голосовых сообщений.
     NSScreenCaptureUsageDescription: LSM.Comms требует доступ к экрану для демонстрации экрана во время встреч.
+    NSUserNotificationAlertStyle: alert
+    NSAppSleepDisabled: true
 dmg:
   artifactName: LSM.Comms-${version}-${arch}.${ext}
 win:
   icon: build/icon.ico
-  signAndEditExecutable: false
+  signExecutable: false
   target:
     - target: nsis
       arch:

@@ -81,6 +81,8 @@ const envSchema = z.object({
   VAPID_PUBLIC_KEY: z.string().min(20).optional(),
   VAPID_PRIVATE_KEY: z.string().min(20).optional(),
   VAPID_SUBJECT: z.string().default("mailto:admin@lsm-comms.local"),
+  FCM_SERVICE_ACCOUNT_JSON: z.string().optional(),
+  FCM_SERVICE_ACCOUNT_PATH: z.string().optional(),
 });
 
 export const env = envSchema.parse(process.env);

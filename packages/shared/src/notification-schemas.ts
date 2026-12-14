@@ -1,0 +1,34 @@
+import { z } from "zod";
+import * as C from "./constants.js";
+
+const devicePrefFields = {
+  notifyMessages: z.boolean().optional(),
+  notifyCalls: z.boolean().optional(),
+  notifyMail: z.boolean().optional(),
+  privacyHideContent: z.boolean().optional(),
+};
+
+export const registerDeviceTokenSchema = z.object({
+  platform: z.enum(C.DEVICE_PLATFORMS),
+  token: z.string().trim().min(8).max(512),
+  deviceLabel: z.string().trim().max(120).optional(),
+  appVersion: z.string().trim().max(40).optional(),
+  ...devicePrefFields,
+});
+
+export const updateDeviceTokenSchema = z.object({
+  deviceLabel: z.string().trim().min(1).max(120).optional(),
+  ...devicePrefFields,
+});
+
+export const deleteDeviceTokenSchema = z.object({
+  token: z.string().trim().max(512).optional(),
+  id: z.string().uuid().optional(),
+});
+
+export const clientPresenceStateSchema = z.object({
+  focused: z.boolean(),
+  pushEndpoint: z.string().trim().max(2048).nullable().optional(),
+  deviceToken: z.string().trim().max(512).nullable().optional(),
+  clientType: z.enum(["web", "pwa", "desktop", "mobile"]).optional(),
+});

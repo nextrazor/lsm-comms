@@ -62,7 +62,11 @@ export function useWorkspaceDomains(p: UseWorkspaceDomainsParams) {
   const [activeMeetingConversation, setActiveMeetingConversation] =
     useState<ConversationSummaryDTO | null>(null);
 
-  const unregisterDevicePushToken = useDevicePushRegistration(p.serverUrl, p.token, p.user);
+  const { activeDeviceToken, unregisterDevicePushToken } = useDevicePushRegistration(
+    p.serverUrl,
+    p.token,
+    p.user,
+  );
 
   useEffect(() => {
     void getSoundEnabled()
@@ -457,6 +461,7 @@ export function useWorkspaceDomains(p: UseWorkspaceDomainsParams) {
     totalUnread,
     refreshWorkspace,
     refreshExchangeSummary,
+    activeDeviceToken,
     unregisterDevicePushToken,
     clearDomainState,
     openCreatedConversation,

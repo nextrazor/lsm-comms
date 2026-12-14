@@ -1,6 +1,9 @@
 import type { IncomingCallPayload } from "@lsm/shared/client";
 import { ArrowRightLeft, Loader2, Phone, PhoneOff, Video, Volume2 } from "lucide-react";
 import { type RefObject, useEffect, useRef, useState } from "react";
+import { getDesktopBridge } from "../lib/desktopBridge";
+import { loadSavedMediaConfig } from "../lib/mediaPrefs";
+import { getCachedBrowserPushEndpoint } from "../lib/pushClient";
 import { useScreenWakeLock } from "../lib/screenWakeLock";
 import { encodePcm16WavBlob } from "../lib/soundEffects";
 import { getInitials } from "../lib/uiHelpers";
@@ -12,6 +15,7 @@ export interface IncomingCallModalProps {
   call: IncomingCallPayload | null;
   isCallWaiting?: boolean;
   busy?: boolean;
+  soundEnabled?: boolean;
   onAccept: () => void;
   onDecline: () => void;
 }
@@ -128,6 +132,7 @@ export function IncomingCallModal({
   call,
   isCallWaiting,
   busy = false,
+  soundEnabled = true,
   onAccept,
   onDecline,
 }: IncomingCallModalProps) {
@@ -138,6 +143,9 @@ export function IncomingCallModal({
   const callWaiting = Boolean(isCallWaiting);
   const callWaitingRef = useRef(callWaiting);
   callWaitingRef.current = callWaiting;
+  const callRef = useRef(call);
+  callRef.current = call;
+  const activeCallId = call?.callId ?? null;
 
   useScreenWakeLock(Boolean(call));
   useModalA11y({
@@ -149,17 +157,24 @@ export function IncomingCallModal({
 
   useEffect(() => {
     setAudioBlocked(false);
-    if (!call) return;
+    const activeCall = callRef.current;
+    if (!activeCall || !activeCallId) return;
     let cancelled = false;
     let blobUrl: string | null = null;
     let notification: Notification | null = null;
-    const audioEl = audioRef.current;
-    try {
-      blobUrl = URL.createObjectURL(createRingtoneWavBlob());
-      if (audioEl) {
+    const audioEl = audioRef.current as
+      | (HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> })
+      | null;
+    if (soundEnabled && audioEl) {
+      try {
+        blobUrl = URL.createObjectURL(createRingtoneWavBlob());
         audioEl.src = blobUrl;
         audioEl.loop = true;
         audioEl.volume = callWaitingRef.current ? 0.18 : 0.7;
+        const savedOut = loadSavedMediaConfig().audioOutputDeviceId;
+        if (savedOut && typeof audioEl.setSinkId === "function") {
+          void audioEl.setSinkId(savedOut).catch(() => {});
+        }
         void audioEl
           .play()
           .then(() => {
@@ -168,11 +183,13 @@ export function IncomingCallModal({
           .catch(() => {
             if (!cancelled) setAudioBlocked(true);
           });
+      } catch {
+        /* ignore */
       }
-    } catch {
-      /* ignore */
     }
     if (
+      !getDesktopBridge() &&
+      !getCachedBrowserPushEndpoint() &&
       typeof Notification !== "undefined" &&
       typeof document !== "undefined" &&
       document.hidden &&
@@ -180,12 +197,15 @@ export function IncomingCallModal({
     ) {
       try {
         notification = new Notification(
-          call.callKind === "meeting"
+          activeCall.callKind === "meeting"
             ? "Приглашение в созвон"
-            : call.withVideo
+            : activeCall.withVideo
               ? "Входящий видеозвонок"
               : "Входящий аудиозвонок",
-          { body: `${call.callerName} — ${call.conversationTitle}`, tag: `call-${call.callId}` },
+          {
+            body: `${activeCall.callerName} — ${activeCall.conversationTitle}`,
+            tag: `call-${activeCall.callId}`,
+          },
         );
         notification.onclick = () => {
           window.focus();
@@ -205,7 +225,7 @@ export function IncomingCallModal({
       if (blobUrl) URL.revokeObjectURL(blobUrl);
       notification?.close();
     };
-  }, [call]);
+  }, [activeCallId, soundEnabled]);
 
   useEffect(() => {
     if (audioRef.current) audioRef.current.volume = callWaiting ? 0.18 : 0.7;

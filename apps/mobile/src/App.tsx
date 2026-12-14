@@ -4,7 +4,6 @@ import { StatusBar } from "expo-status-bar";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
-import { mobileApi } from "./api";
 import { AppAuthShell } from "./components/AppAuthShell";
 import { AppOverlaysHost } from "./components/AppOverlaysHost";
 import type { ComposeModalMode } from "./components/chat/ComposeChatModals";
@@ -89,6 +88,13 @@ function AppContent() {
   const socketDisconnectRef = useRef<(() => void) | null>(null);
   const userRoleRef = useRef<string | undefined>(undefined);
   const cleanupRef = useRef<(url: string, tok: string | null) => Promise<void>>(async () => {});
+  const callActionHandlersRef = useRef<{
+    accept: (callId: string) => Promise<void>;
+    decline: (callId: string) => Promise<void>;
+  }>({
+    accept: async () => {},
+    decline: async () => {},
+  });
 
   const selectConversationId = useCallback((id: string | null, jumpId?: string | null) => {
     setSelectedConversationId(id);
@@ -119,6 +125,8 @@ function AppContent() {
     openConversationFromOutside,
     onOpenSettings: () => setSettingsSheet({ open: true, tab: "profile" }),
     onOpenPreJoin: (target) => setPreJoinTarget(target),
+    onAcceptCallById: (callId) => callActionHandlersRef.current.accept(callId),
+    onDeclineCallById: (callId) => callActionHandlersRef.current.decline(callId),
     onCleanupOnSignOut: (u, t) => cleanupRef.current(u, t),
     showToast: pushToast,
   });
@@ -158,6 +166,10 @@ function AppContent() {
     setAdminOpen(false);
     setSettingsSheet({ open: false, tab: "profile" });
   };
+  callActionHandlersRef.current = {
+    accept: domain.handleAcceptCallById,
+    decline: domain.handleDeclineCallById,
+  };
 
   useEffect(() => {
     auth.persistCallRecovery(activeCall);
@@ -171,6 +183,7 @@ function AppContent() {
     serverUrl: auth.serverUrl,
     token: auth.token,
     currentUserId: auth.user?.id ?? null,
+    activeDeviceToken: domain.activeDeviceToken,
     conversations: domain.conversations,
     users: domain.users,
     isCallActive: Boolean(activeCall),
@@ -524,14 +537,7 @@ function AppContent() {
           call={incomingCall}
           isCallWaiting={Boolean(activeCall)}
           onAccept={(c) => void domain.handleAcceptIncoming(c)}
-          onDecline={(c) => {
-            setIncomingCall(null);
-            if (auth.token) {
-              void mobileApi
-                .declineDirectCall(auth.serverUrl, auth.token, c.callId)
-                .catch(() => {});
-            }
-          }}
+          onDecline={(c) => void domain.handleDeclineCallById(c.callId)}
         />
       ) : null}
 

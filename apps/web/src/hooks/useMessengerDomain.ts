@@ -21,6 +21,7 @@ import {
 } from "react";
 import { api } from "../api";
 import type { WorkspaceToastItem } from "../components/WorkspaceToastStack";
+import { getDesktopBridge } from "../lib/desktopBridge";
 import { acquireSharedSocket, retainSharedRoom } from "../lib/sharedSocket";
 import { doesConversationMatchFolder } from "../lib/uiHelpers";
 import { clearWorkspaceLiveStore, setAllPresences } from "../lib/workspaceLiveStore";
@@ -827,13 +828,8 @@ export function useMessengerDomain(opts: {
     const next = !soundEnabled;
     setSoundEnabled(next);
     localStorage.setItem(soundStorageKey, String(next));
-    if (
-      next &&
-      typeof window !== "undefined" &&
-      "Notification" in window &&
-      Notification.permission === "default"
-    )
-      void Notification.requestPermission().catch(() => {});
+    const Notif = !getDesktopBridge() && "Notification" in window ? Notification : null;
+    if (next && Notif?.permission === "default") void Notif.requestPermission().catch(() => {});
   }, [soundEnabled, setSoundEnabled, soundStorageKey]);
 
   const handleMarkNotificationsRead = useCallback(

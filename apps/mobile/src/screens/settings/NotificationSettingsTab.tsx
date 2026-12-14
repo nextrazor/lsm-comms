@@ -1,35 +1,48 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
-import Constants, { ExecutionEnvironment } from "expo-constants";
 import * as Notifications from "expo-notifications";
 import { useCallback, useEffect, useState } from "react";
 import { AppState, Linking, Platform, Pressable, Text, View } from "react-native";
 import { mobileApi } from "../../api";
+import {
+  getMobileRealtimeToken,
+  isOsNotificationPermissionGranted,
+  registerMobileDeviceForNotifications,
+  syncMobileDevicePrefsOnServer,
+} from "../../mobilePush";
+import {
+  getNativeNotificationCapabilities,
+  isNativeRealtimeServiceAvailable,
+  type NativeNotificationCapabilities,
+  openFullScreenIntentSettings,
+  openNativeNotificationSettings,
+  requestIgnoreBatteryOptimizations,
+} from "../../nativeNotifications";
 import { playToneProfile } from "../../soundEffects";
 import {
   DEFAULT_MOBILE_PUSH_PREFS,
   getPushPrefs,
   getSoundEnabled,
   type MobilePushPrefs,
-  savePushPrefs,
   saveSoundEnabled,
 } from "../../storage";
 import { formatShortDateTime, useAppTheme } from "../../theme";
-import type { DeviceTokenDTO, PublicUser } from "../../types";
+import type { DevicePlatform, DeviceTokenDTO, PublicUser, PushSubscriptionDTO } from "../../types";
 import { Badge, Btn, Card, createThemedStyles, SectionHeader, SwitchRow } from "../../ui";
 
-function isOsPermissionGranted(p: Notifications.NotificationPermissionsStatus): boolean {
-  return Boolean(
-    p.granted ||
-      p.status === "granted" ||
-      p.ios?.status === Notifications.IosAuthorizationStatus.PROVISIONAL,
-  );
-}
+const PLATFORM_LABELS: Record<DevicePlatform, string> = {
+  android_realtime: "Android • Self-Hosted",
+  android_fcm: "Android • FCM",
+  ios_realtime: "iOS • Realtime",
+  ios_apns: "iOS • APNs",
+  ios_voip: "iOS • CallKit",
+  desktop_electron: "Desktop",
+};
 
 export function NotificationSettingsTab({
   serverUrl,
   token,
-  user,
-  appVersionLabel,
+  user: _user,
+  appVersionLabel: _appVersionLabel,
 }: {
   serverUrl: string;
   token: string;
@@ -42,29 +55,38 @@ export function NotificationSettingsTab({
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [pushPrefs, setPushPrefs] = useState<MobilePushPrefs>(DEFAULT_MOBILE_PUSH_PREFS);
   const [osAllowed, setOsAllowed] = useState<boolean | null>(null);
+  const [nativeCaps, setNativeCaps] = useState<NativeNotificationCapabilities | null>(null);
   const [devices, setDevices] = useState<DeviceTokenDTO[]>([]);
+  const [webSubs, setWebSubs] = useState<PushSubscriptionDTO[]>([]);
+  const [currentRealtimeTok, setCurrentRealtimeTok] = useState<string>("");
   const [devicesLoading, setDevicesLoading] = useState(false);
   const [regBusy, setRegBusy] = useState(false);
+  const [testBusy, setTestBusy] = useState(false);
   const [removingId, setRemovingId] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const refreshOsPerms = useCallback(async () => {
+  const refreshDiagnostics = useCallback(async () => {
     try {
       const p = await Notifications.getPermissionsAsync();
-      setOsAllowed(isOsPermissionGranted(p));
+      setOsAllowed(isOsNotificationPermissionGranted(p));
     } catch {
       setOsAllowed(null);
+    }
+    if (Platform.OS === "android") {
+      setNativeCaps(await getNativeNotificationCapabilities());
     }
   }, []);
 
   const loadDevices = useCallback(async () => {
     setDevicesLoading(true);
     try {
-      const res = await mobileApi.listDeviceTokens(serverUrl, token);
-      setDevices(res.devices);
-    } catch {
-      /* optional endpoint may not have devices yet */
+      const [devRes, subRes] = await Promise.all([
+        mobileApi.listDeviceTokens(serverUrl, token).catch(() => ({ devices: [] })),
+        mobileApi.listPushSubscriptions(serverUrl, token).catch(() => ({ subscriptions: [] })),
+      ]);
+      setDevices(devRes.devices);
+      setWebSubs(subRes.subscriptions);
     } finally {
       setDevicesLoading(false);
     }
@@ -73,17 +95,19 @@ export function NotificationSettingsTab({
   useEffect(() => {
     void getSoundEnabled().then(setSoundEnabled);
     void getPushPrefs().then(setPushPrefs);
-    void refreshOsPerms();
+    void getMobileRealtimeToken().then(setCurrentRealtimeTok);
+    void refreshDiagnostics();
     void loadDevices();
     const sub = AppState.addEventListener("change", (st) => {
-      if (st === "active") void refreshOsPerms();
+      if (st === "active") void refreshDiagnostics();
     });
     return () => sub.remove();
-  }, [loadDevices, refreshOsPerms]);
+  }, [loadDevices, refreshDiagnostics]);
 
   const updatePref = (patch: Partial<MobilePushPrefs>) => {
     setPushPrefs((prev) => ({ ...prev, ...patch }));
-    void savePushPrefs(patch).then(setPushPrefs);
+    const known = new Set<string>(currentRealtimeTok ? [currentRealtimeTok] : []);
+    void syncMobileDevicePrefsOnServer(serverUrl, token, devices, known, patch).then(setPushPrefs);
   };
 
   const handleRegisterDevice = async () => {
@@ -91,95 +115,48 @@ export function NotificationSettingsTab({
     setStatusMsg(null);
     setErrorMsg(null);
     try {
-      if (Platform.OS === "android") {
-        await Notifications.setNotificationChannelAsync("default", {
-          name: "LSM.Comms",
-          importance: Notifications.AndroidImportance.MAX,
-        }).catch(() => {});
-      }
-      let perms = await Notifications.getPermissionsAsync();
-      if (!isOsPermissionGranted(perms)) {
-        perms = await Notifications.requestPermissionsAsync({
-          ios: { allowAlert: true, allowBadge: true, allowSound: true },
-        });
-      }
-      const allowed = isOsPermissionGranted(perms);
-      setOsAllowed(allowed);
-      if (!allowed) {
+      const res = await registerMobileDeviceForNotifications({
+        serverUrl,
+        token,
+        requestPermission: true,
+      });
+      setCurrentRealtimeTok(res.realtimeToken);
+      setOsAllowed(res.permissionStatus === "granted");
+      if (res.permissionStatus !== "granted") {
         setErrorMsg("Разрешение на уведомления не выдано. Включите их в настройках ОС.");
-        return;
-      }
-
-      const platform: "android_fcm" | "ios_apns" =
-        Platform.OS === "ios" ? "ios_apns" : "android_fcm";
-      const label = Platform.OS === "ios" ? "iOS Mobile App" : "Android Mobile App";
-      let resolved: string | null = null;
-      let kind = "";
-      let errReason = "";
-
-      try {
-        const dp = await Notifications.getDevicePushTokenAsync();
-        if (typeof dp?.data === "string" && dp.data.trim().length >= 8) {
-          resolved = dp.data.trim();
-          kind = Platform.OS === "ios" ? "APNs" : "FCM";
-        }
-      } catch (e) {
-        errReason = e instanceof Error ? e.message : "device push unavailable";
-      }
-
-      if (!resolved) {
-        try {
-          const pid =
-            (Constants.expoConfig?.extra as { eas?: { projectId?: string } } | undefined)?.eas
-              ?.projectId ?? Constants.easConfig?.projectId;
-          const ep = await Notifications.getExpoPushTokenAsync(
-            pid ? { projectId: pid } : undefined,
-          );
-          if (typeof ep?.data === "string" && ep.data.trim().length >= 8) {
-            resolved = ep.data.trim();
-            kind = "Expo Push";
-          }
-        } catch (e) {
-          if (!errReason) errReason = e instanceof Error ? e.message : "expo push unavailable";
-        }
-      }
-
-      if (resolved) {
-        const ok = await mobileApi.registerDeviceToken(serverUrl, token, {
-          platform,
-          token: resolved,
-          deviceLabel: label,
-          appVersion: appVersionLabel,
-        });
+      } else {
         setStatusMsg(
-          ok
-            ? `Устройство зарегистрировано на сервере (${kind}).`
-            : "Сервер без эндпоинта /api/v1/devices/token (используется WebSocket).",
+          res.mode === "realtime+fcm"
+            ? "Self-Hosted Realtime и Push-канал подключены."
+            : "Self-Hosted Realtime подключён и работает без Firebase.",
         );
-        if (ok) void loadDevices();
-        return;
       }
-
-      if (__DEV__ || Constants.executionEnvironment === ExecutionEnvironment.StoreClient) {
-        const ok = await mobileApi.registerDeviceToken(serverUrl, token, {
-          platform,
-          token: `dev-fallback-${Platform.OS}-${user.id}`,
-          deviceLabel: `${label} [dev-fallback]`,
-          appVersion: appVersionLabel,
-        });
-        setStatusMsg(
-          ok
-            ? `Push-токен ОС недоступен (${errReason || "Expo Go"}). Зарегистрирован dev-fallback.`
-            : "Push-токен недоступен в Expo Go; события доставляются по WebSocket.",
-        );
-        if (ok) void loadDevices();
-        return;
-      }
-      setErrorMsg(`Не удалось получить Push-токен (${errReason || "нет FCM/APNs"}).`);
+      await Promise.all([refreshDiagnostics(), loadDevices()]);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Ошибка регистрации устройства");
+      setErrorMsg(err instanceof Error ? err.message : "Ошибка подключения уведомлений");
     } finally {
       setRegBusy(false);
+    }
+  };
+
+  const handleTestPush = async () => {
+    setTestBusy(true);
+    setStatusMsg(null);
+    setErrorMsg(null);
+    try {
+      const { result } = await mobileApi.sendTestPush(serverUrl, token);
+      if (result.attempted === 0) {
+        setErrorMsg("На сервере нет активных устройств. Нажмите «Подключить / Обновить» выше.");
+      } else {
+        const ch = result.channels;
+        setStatusMsg(
+          `Тест отправлен (${result.delivered}/${result.attempted}): Realtime ${ch?.realtime ?? 0}, Web Push ${ch?.webPush ?? 0}, Desktop ${ch?.desktop ?? 0}, FCM ${ch?.fcm ?? 0}.`,
+        );
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Не удалось отправить тест");
+    } finally {
+      setTestBusy(false);
     }
   };
 
@@ -189,13 +166,40 @@ export function NotificationSettingsTab({
     try {
       await mobileApi.deleteDeviceToken(serverUrl, token, { id: dev.id });
       setDevices((prev) => prev.filter((x) => x.id !== dev.id));
-      setStatusMsg("Устройство отключено от push-уведомлений.");
+      setStatusMsg("Устройство отключено от уведомлений.");
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Не удалось удалить устройство");
     } finally {
       setRemovingId(null);
     }
   };
+
+  const handleRevokeWebSub = async (sub: PushSubscriptionDTO) => {
+    setRemovingId(sub.id);
+    setErrorMsg(null);
+    try {
+      await mobileApi.deletePushSubscription(serverUrl, token, { id: sub.id });
+      setWebSubs((prev) => prev.filter((x) => x.id !== sub.id));
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Не удалось удалить подписку");
+    } finally {
+      setRemovingId(null);
+    }
+  };
+
+  const hasCurrentDevice = Boolean(
+    currentRealtimeTok && devices.some((d) => d.token === currentRealtimeTok),
+  );
+  const fcmDevice = devices.find(
+    (d) =>
+      d.platform === (Platform.OS === "ios" ? "ios_apns" : "android_fcm") &&
+      d.token !== currentRealtimeTok,
+  );
+  const realtimeReady =
+    Platform.OS === "android"
+      ? Boolean(nativeCaps?.realtimeServiceRunning || isNativeRealtimeServiceAvailable())
+      : hasCurrentDevice;
+  const totalCount = devices.length + webSubs.length;
 
   return (
     <View style={s.root}>
@@ -213,26 +217,14 @@ export function NotificationSettingsTab({
       ) : null}
 
       <Card>
-        <SectionHeader title="Звук и разрешение ОС" />
-        <SwitchRow
-          label="Звуки сообщений и звонков в приложении"
-          subtitle="Воспроизводить звуковые сигналы при активном приложении"
-          value={soundEnabled}
-          onValueChange={(next) => {
-            setSoundEnabled(next);
-            void saveSoundEnabled(next);
-          }}
-        />
-        <Btn
-          testID="notif-test-tone-btn"
-          label="Проверить звук"
-          icon="musical-notes-outline"
-          size="sm"
-          variant="secondary"
-          onPress={() => {
-            void playToneProfile("message", { force: true });
-          }}
-        />
+        <SectionHeader title="Статус и разрешение ОС" />
+        <View style={s.statusPills}>
+          <Badge
+            label={realtimeReady ? "FOSS Realtime активен" : "Realtime не подключён"}
+            tone={realtimeReady ? "success" : "warning"}
+          />
+          {fcmDevice ? <Badge label="FCM/APNs активен" tone="success" /> : null}
+        </View>
         <View style={s.permRow}>
           <View style={s.permLeft}>
             <Text style={s.permLabel}>Уведомления в системе</Text>
@@ -249,23 +241,91 @@ export function NotificationSettingsTab({
             size="sm"
             variant="secondary"
             onPress={() => {
-              void Linking.openSettings().catch(() => {});
+              if (Platform.OS === "android") openNativeNotificationSettings();
+              else void Linking.openSettings().catch(() => {});
             }}
           />
         </View>
-        <Btn
-          testID="notif-register-device-btn"
-          label="Зарегистрировать это устройство"
-          icon="notifications-outline"
-          loading={regBusy}
-          onPress={() => {
-            void handleRegisterDevice();
-          }}
-        />
+        {Platform.OS === "android" && nativeCaps ? (
+          <View style={s.diagBox}>
+            <View style={s.permRow}>
+              <View style={s.permLeft}>
+                <Text style={s.permLabel}>Экран входящего вызова</Text>
+                <Badge
+                  label={nativeCaps.canUseFullScreenIntent ? "Разрешён" : "Нужно разрешение"}
+                  tone={nativeCaps.canUseFullScreenIntent ? "success" : "warning"}
+                />
+              </View>
+              {!nativeCaps.canUseFullScreenIntent ? (
+                <Btn
+                  label="Разрешить"
+                  size="sm"
+                  variant="secondary"
+                  onPress={openFullScreenIntentSettings}
+                />
+              ) : null}
+            </View>
+            <View style={s.permRow}>
+              <View style={s.permLeft}>
+                <Text style={s.permLabel}>Работа в фоне (батарея)</Text>
+                <Badge
+                  label={
+                    nativeCaps.isIgnoringBatteryOptimizations ? "Без ограничений" : "Ограничена"
+                  }
+                  tone={nativeCaps.isIgnoringBatteryOptimizations ? "success" : "warning"}
+                />
+              </View>
+              {!nativeCaps.isIgnoringBatteryOptimizations ? (
+                <Btn
+                  label="Исключить"
+                  size="sm"
+                  variant="secondary"
+                  onPress={requestIgnoreBatteryOptimizations}
+                />
+              ) : null}
+            </View>
+          </View>
+        ) : null}
+        <View style={s.btnRow}>
+          <View style={s.flex1}>
+            <Btn
+              testID="notif-register-device-btn"
+              label={hasCurrentDevice ? "Обновить подключение" : "Подключить устройство"}
+              icon="notifications-outline"
+              loading={regBusy}
+              onPress={() => void handleRegisterDevice()}
+            />
+          </View>
+          <Btn
+            testID="notif-send-test-btn"
+            label="Тест"
+            icon="send-outline"
+            variant="secondary"
+            loading={testBusy}
+            onPress={() => void handleTestPush()}
+          />
+        </View>
       </Card>
 
       <Card>
-        <SectionHeader title="Категории уведомлений" />
+        <SectionHeader title="Звук и категории" />
+        <SwitchRow
+          label="Звуки сообщений и звонков в приложении"
+          subtitle="Воспроизводить звуковые сигналы при активном приложении"
+          value={soundEnabled}
+          onValueChange={(next) => {
+            setSoundEnabled(next);
+            void saveSoundEnabled(next);
+          }}
+        />
+        <Btn
+          testID="notif-test-tone-btn"
+          label="Проверить звук"
+          icon="musical-notes-outline"
+          size="sm"
+          variant="secondary"
+          onPress={() => void playToneProfile("message", { force: true })}
+        />
         <SwitchRow
           label="Входящие звонки"
           value={pushPrefs.notifyCalls}
@@ -291,46 +351,65 @@ export function NotificationSettingsTab({
 
       <Card>
         <View style={s.rowBetween}>
-          <SectionHeader title={`Подключённые устройства (${devices.length})`} />
-          <Pressable
-            onPress={() => {
-              void loadDevices();
-            }}
-            hitSlop={8}
-          >
+          <SectionHeader title={`Подключённые устройства (${totalCount})`} />
+          <Pressable onPress={() => void loadDevices()} hitSlop={8}>
             <Ionicons name="refresh" size={17} color={colors.primary} />
           </Pressable>
         </View>
-        {devicesLoading && devices.length === 0 ? (
+        {devicesLoading && totalCount === 0 ? (
           <Text style={s.muted}>Загрузка устройств...</Text>
-        ) : devices.length === 0 ? (
-          <Text style={s.muted}>Нет зарегистрированных push-токенов для вашего аккаунта.</Text>
+        ) : totalCount === 0 ? (
+          <Text style={s.muted}>Нет подключённых устройств. Нажмите «Подключить устройство».</Text>
         ) : (
-          devices.map((dev) => (
-            <View key={dev.id} style={s.devRow}>
-              <View style={s.devInfo}>
-                <View style={s.devTop}>
-                  <Text style={s.devLabel} numberOfLines={1}>
-                    {dev.deviceLabel}
-                  </Text>
-                  <Badge label={dev.platform} tone="neutral" />
+          <>
+            {devices.map((dev) => {
+              const isCurrent = Boolean(currentRealtimeTok && dev.token === currentRealtimeTok);
+              return (
+                <View key={dev.id} style={s.devRow}>
+                  <View style={s.devInfo}>
+                    <View style={s.devTop}>
+                      <Text style={s.devLabel} numberOfLines={1}>
+                        {dev.deviceLabel}
+                      </Text>
+                      <Badge label={PLATFORM_LABELS[dev.platform] ?? dev.platform} tone="neutral" />
+                      {isCurrent ? <Badge label="Это" tone="success" /> : null}
+                    </View>
+                    <Text style={s.muted}>
+                      {dev.appVersion ? `v${dev.appVersion} · ` : ""}
+                      {formatShortDateTime(dev.updatedAt)}
+                    </Text>
+                  </View>
+                  <Btn
+                    label="Удалить"
+                    size="sm"
+                    variant="danger"
+                    loading={removingId === dev.id}
+                    onPress={() => void handleRevokeDevice(dev)}
+                  />
                 </View>
-                <Text style={s.muted}>
-                  {dev.appVersion ? `${dev.appVersion} · ` : ""}
-                  {formatShortDateTime(dev.updatedAt)}
-                </Text>
+              );
+            })}
+            {webSubs.map((sub) => (
+              <View key={`sub-${sub.id}`} style={s.devRow}>
+                <View style={s.devInfo}>
+                  <View style={s.devTop}>
+                    <Text style={s.devLabel} numberOfLines={1}>
+                      {sub.deviceLabel}
+                    </Text>
+                    <Badge label="Web / PWA" tone="neutral" />
+                  </View>
+                  <Text style={s.muted}>{formatShortDateTime(sub.createdAt)}</Text>
+                </View>
+                <Btn
+                  label="Удалить"
+                  size="sm"
+                  variant="danger"
+                  loading={removingId === sub.id}
+                  onPress={() => void handleRevokeWebSub(sub)}
+                />
               </View>
-              <Btn
-                label="Удалить"
-                size="sm"
-                variant="danger"
-                loading={removingId === dev.id}
-                onPress={() => {
-                  void handleRevokeDevice(dev);
-                }}
-              />
-            </View>
-          ))
+            ))}
+          </>
         )}
       </Card>
     </View>
@@ -339,6 +418,10 @@ export function NotificationSettingsTab({
 
 const useStyles = createThemedStyles((colors) => ({
   root: { gap: 12 },
+  flex1: { flex: 1 },
+  statusPills: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
+  diagBox: { gap: 8, paddingTop: 4, borderTopWidth: 1, borderTopColor: colors.surfaceBorder },
+  btnRow: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 4 },
   okBanner: {
     flexDirection: "row",
     alignItems: "center",
@@ -370,7 +453,7 @@ const useStyles = createThemedStyles((colors) => ({
     gap: 8,
     paddingTop: 4,
   },
-  permLeft: { gap: 4, alignItems: "flex-start" },
+  permLeft: { flex: 1, gap: 4, alignItems: "flex-start" },
   permLabel: { color: colors.text, fontSize: 13, fontWeight: "600" },
   rowBetween: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
   muted: { color: colors.textMuted, fontSize: 12 },
@@ -383,6 +466,6 @@ const useStyles = createThemedStyles((colors) => ({
     borderTopColor: colors.surfaceBorder,
   },
   devInfo: { flex: 1, minWidth: 0, gap: 2 },
-  devTop: { flexDirection: "row", alignItems: "center", gap: 6 },
+  devTop: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 },
   devLabel: { color: colors.text, fontSize: 13, fontWeight: "600", flexShrink: 1 },
 }));

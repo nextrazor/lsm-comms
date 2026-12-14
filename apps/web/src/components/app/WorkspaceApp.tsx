@@ -39,12 +39,13 @@ import {
 } from "react";
 import { api } from "../../api";
 import { useCalendarDomain } from "../../hooks/useCalendarDomain";
+import { useWorkspaceNotificationSync } from "../../hooks/useDesktopDeviceSync";
 import { useDesktopUpdateNotice } from "../../hooks/useDesktopUpdateNotice";
 import type { useDirectCalls } from "../../hooks/useDirectCalls";
 import { useMailDomain } from "../../hooks/useMailDomain";
 import { type ActiveCallState, useMeetingsDomain } from "../../hooks/useMeetingsDomain";
 import { isConversationMuted, useMessengerDomain } from "../../hooks/useMessengerDomain";
-import { useWorkspacePushLinks, useWorkspaceSocket } from "../../hooks/useWorkspaceSocket";
+import { useWorkspaceSocket } from "../../hooks/useWorkspaceSocket";
 import { loadSavedCalendarViewMode } from "../../lib/calendarViewMode";
 import { getDesktopBridge } from "../../lib/desktopBridge";
 import { clearActiveCallRecovery } from "../../lib/mediaPrefs";
@@ -382,41 +383,27 @@ export function WorkspaceApp({
   const handleJoinMeetingByIdRef = useRef(meetingsDom.handleJoinMeetingById);
   handleJoinMeetingByIdRef.current = meetingsDom.handleJoinMeetingById;
 
-  const openChatConv = useCallback(
-    (convId: string) => {
-      setOpenConvMenuId(null);
-      setActiveNav("chats");
-      messenger.setActiveFolderId("all");
-      messenger.setSelectedConversationId(convId);
-      setMobileDetailOpen(true);
-    },
-    [messenger],
-  );
-  const handleOpenNotificationConversation = useCallback(
-    (convId: string) => {
-      openChatConv(convId);
-      void messenger.refreshConversations(token);
-    },
-    [token, messenger, openChatConv],
-  );
-  const handleCallBackNotification = useCallback(
-    async (o: { conversationId?: string; callerId?: string }) => {
-      if (o.conversationId) await directCalls.handleStartDirectCall(o.conversationId);
-      else if (o.callerId) await messenger.handleStartCallFromContact(o.callerId);
-    },
-    [directCalls, messenger],
-  );
-
-  useWorkspacePushLinks({
-    token,
-    user,
-    setActiveNav,
-    setSelectedConversationId: messenger.setSelectedConversationId,
-    setMobileDetailOpen,
-    setIncomingCall: directCalls.setIncomingCall,
-    setActiveCall,
-    setWorkspaceError,
-  });
+  const { openChatConv, handleOpenNotificationConversation, handleCallBackNotification } =
+    useWorkspaceNotificationSync({
+      token,
+      user,
+      hasActiveCall: Boolean(activeCall),
+      activeCallRef: directCalls.activeCallRef,
+      conversationsRef: messenger.conversationsRef,
+      setActiveNav,
+      setActiveFolderId: messenger.setActiveFolderId,
+      setSelectedConversationId: messenger.setSelectedConversationId,
+      setMobileDetailOpen,
+      setOpenConvMenuId,
+      setIsCallMinimized,
+      setIncomingCall: directCalls.setIncomingCall,
+      refreshConversations: messenger.refreshConversations,
+      onStartDirectCall: directCalls.handleStartDirectCall,
+      onStartCallFromContact: messenger.handleStartCallFromContact,
+      onAcceptCallById: directCalls.handleAcceptCallById,
+      onDeclineCallById: directCalls.handleDeclineCallById,
+      onJoinMeetingById: (id) => handleJoinMeetingByIdRef.current(id),
+    });
   useWorkspaceSocket({
     token,
     userId: user.id,
@@ -452,6 +439,7 @@ export function WorkspaceApp({
     setActiveFolderId: messenger.setActiveFolderId,
     setSelectedConversationId: messenger.setSelectedConversationId,
     setMobileDetailOpen,
+    setIsCallMinimized,
     pushToast,
     refreshConversations: messenger.refreshConversations,
     refreshChatFolders: messenger.refreshChatFolders,
@@ -486,10 +474,6 @@ export function WorkspaceApp({
           : "LSM.Comms";
     getDesktopBridge()?.setUnreadCount(messenger.totalUnreadMessages);
   }, [activeBreakoutRoomName, messenger.totalUnreadMessages]);
-  useEffect(() => {
-    const bridge = getDesktopBridge();
-    return bridge?.onOpenConversation ? bridge.onOpenConversation(openChatConv) : undefined;
-  }, [openChatConv]);
   useEffect(() => {
     if (
       !openConvMenuId &&
@@ -758,6 +742,7 @@ export function WorkspaceApp({
             call={directCalls.incomingCall}
             isCallWaiting={Boolean(activeCall)}
             busy={directCalls.callBusy}
+            soundEnabled={soundEnabled}
             onAccept={() => void directCalls.handleAcceptIncomingCall()}
             onDecline={() => void directCalls.handleDeclineIncomingCall()}
           />

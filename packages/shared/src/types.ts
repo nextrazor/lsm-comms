@@ -1,5 +1,9 @@
 import type * as C from "./constants.js";
-import type { UserNotificationItem } from "./notification-types.js";
+import type {
+  ClientPresenceStateInput,
+  ExchangeNewMailNoticeDTO,
+  UserNotificationItem,
+} from "./notification-types.js";
 import type {
   AgentChatMentionAttachmentDTO,
   AgentChatMentionRecentMessageDTO,
@@ -1063,8 +1067,12 @@ export interface ServerToClientEvents {
   "folders:updated": (payload: Record<string, never>) => void;
   "meeting:updated": (payload: { meetingId: string }) => void;
   "meeting:deleted": (payload: { meetingId: string }) => void;
-  "exchange:updated": (payload: { scope: "calendar" | "mail" | "account" }) => void;
+  "exchange:updated": (payload: {
+    scope: "calendar" | "mail" | "account";
+    newMail?: ExchangeNewMailNoticeDTO;
+  }) => void;
   "user:notification": (payload: UserNotificationItem) => void;
+  "device:test_notification": (payload: { title: string; body: string; timestamp: string }) => void;
   "app:release_published": (payload: { release: ClientReleaseDTO }) => void;
 }
 export interface ClientToServerEvents {
@@ -1077,6 +1085,7 @@ export interface ClientToServerEvents {
   "meeting:join_host": (meetingId: string) => void;
   "meeting:leave_host": (meetingId: string) => void;
   "lobby:watch": (payload: { requestId: string; waitingToken: string }) => void;
+  "client:presence_state": (payload: ClientPresenceStateInput) => void;
 }
 
 // --- Exchange (EWS), Mail & Scheduling ---
@@ -1392,25 +1401,7 @@ export interface WebhookDeliveryDTO {
   deliveredAt: string | null;
   createdAt: string;
 }
-export interface RegisterDeviceTokenInput {
-  platform: DevicePlatform;
-  token: string;
-  deviceLabel?: string;
-  appVersion?: string;
-}
-export interface DeleteDeviceTokenInput {
-  token?: string;
-  id?: string;
-}
-export interface DeviceTokenDTO {
-  id: string;
-  platform: DevicePlatform;
-  token: string;
-  deviceLabel: string;
-  appVersion: string | null;
-  createdAt: string;
-  updatedAt: string;
-}
+export * from "./notification-types.js";
 export interface UpdateClientReleaseInput {
   isActive?: boolean;
   mandatory?: boolean;
@@ -1865,13 +1856,6 @@ export interface AiAgentUsageStatsDTO {
   topMeetings: AiAgentUsageByMeetingDTO[];
   recent: AiAgentUsageRecentItemDTO[];
 }
-
-// --- User Notification Center ---
-export type {
-  MarkNotificationsReadInput,
-  NotificationsListResponseDTO,
-  UserNotificationItem,
-} from "./notification-types.js";
 
 // --- OIDC / Corporate SSO ---
 export interface AuthProvidersDTO {

@@ -15,6 +15,7 @@ import {
 } from "./components/app/AppAuthGate";
 import type { BeforeInstallPromptEvent } from "./components/app/WorkspaceApp";
 import { useWorkspaceToasts, WorkspaceToastStack } from "./components/WorkspaceToastStack";
+import { DESKTOP_DEVICE_TOKEN_KEY } from "./hooks/useDesktopDeviceSync";
 import { useDirectCalls } from "./hooks/useDirectCalls";
 import type { ActiveCallState } from "./hooks/useMeetingsDomain";
 import { clearActiveCallRecovery } from "./lib/mediaPrefs";
@@ -244,7 +245,18 @@ export function App() {
   }, [token]);
 
   const handleLogoutTokenAndUser = useCallback(() => {
-    if (token) void unsubscribeCurrentDeviceFromPush(token).catch(() => {});
+    if (token) {
+      void unsubscribeCurrentDeviceFromPush(token).catch(() => {});
+      try {
+        const dt = localStorage.getItem(DESKTOP_DEVICE_TOKEN_KEY);
+        if (dt) {
+          localStorage.removeItem(DESKTOP_DEVICE_TOKEN_KEY);
+          void api.deleteDeviceToken(token, { token: dt }).catch(() => {});
+        }
+      } catch {
+        /* ignore storage errors */
+      }
+    }
     localStorage.removeItem(TOKEN_KEY);
     setToken(null);
     setUser(null);

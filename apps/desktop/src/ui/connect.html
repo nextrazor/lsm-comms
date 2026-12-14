@@ -169,6 +169,10 @@
         if (state.theme) window.__lsmApplyTheme?.(state.theme);
         currentMode = state.mode === "error" ? "error" : "settings";
         input.value = state.serverUrl || state.defaultServerUrl;
+        const defaultChip = document.querySelector(".chip[data-url]");
+        if (defaultChip instanceof HTMLElement && state.defaultServerUrl) {
+          defaultChip.dataset.url = state.defaultServerUrl;
+        }
         $id("versionInfo").textContent = `LSM.Comms Desktop v${state.version}`;
         $id("platformInfo").textContent = state.platform;
         if (currentMode === "settings") closeBtn.style.display = "inline-flex";

@@ -94,6 +94,7 @@ import {
   expandMeetingsToCalendarEvents,
   fetchUserExternalEvents,
 } from "../services/calendar-expansion.js";
+import { ensureMeetingJoinMembershipAndAcceptInvites } from "../services/call-lifecycle-helpers.js";
 import {
   pushMeetingToExchangeForUser,
   pushOccurrenceCancelToExchange,
@@ -1510,21 +1511,7 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
     const auth = await requireEmployee(request);
     const meeting = await findMeetingOrThrow(request.params.id);
     await assertMeetingJoinable(meeting);
-    await Promise.all([
-      db
-        .insert(conversationMembers)
-        .values({ conversationId: meeting.conversationId, userId: auth.sub, role: "member" })
-        .onConflictDoNothing(),
-      db
-        .insert(meetingParticipants)
-        .values({
-          callSessionId: meeting.id,
-          userId: auth.sub,
-          role: meeting.createdById === auth.sub ? "organizer" : "participant",
-          rsvpStatus: "accepted",
-        })
-        .onConflictDoNothing(),
-    ]);
+    await ensureMeetingJoinMembershipAndAcceptInvites(meeting, auth.sub);
     emitMeetingEventToUsers([auth.sub], "meeting:updated", meeting.id);
     const [uRow] = await db
       .select({ avatarUrl: users.avatarUrl })

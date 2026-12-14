@@ -308,13 +308,18 @@ async function runCallResilience() {
     report.data.checks.networkRecovery = "passed";
 
     let rejoinSeen = false;
+    let activeCallId = null;
     alicePage.on("request", (req) => {
-      if (/\/api\/v1\/calls\/[^/]+\/rejoin$/.test(req.url())) rejoinSeen = true;
+      const m = req.url().match(/\/api\/v1\/calls\/([^/]+)\/rejoin$/);
+      if (m) {
+        rejoinSeen = true;
+        activeCallId = m[1];
+      }
     });
     await alicePage.reload({ waitUntil: "domcontentloaded" });
     await alicePage.getByTestId("leave-meeting").waitFor({ timeout: 25000 });
     await waitForParticipantCount(alicePage, 2, 20000);
-    assert(rejoinSeen, "Expected /calls/:callId/rejoin after mobile reload");
+    assert(rejoinSeen && activeCallId, "Expected /calls/:callId/rejoin after mobile reload");
     await alicePage
       .locator('[data-testid="wake-lock-status"][data-wake-lock-active="true"]')
       .waitFor({ timeout: 10000 });
@@ -325,11 +330,8 @@ async function runCallResilience() {
     report.data.checks.jetsamReloadRecovery = "passed";
 
     // 6. Offline while Bob ends call -> online auto-exits + video-fallback wake lock
-    const activeCallId = (await apiRaw("/api/v1/calls/active", { token: alice.token })).data?.call
-      ?.callId;
     await setOffline(true);
-    if (activeCallId)
-      await apiRaw(`/api/v1/calls/${activeCallId}/end`, { method: "POST", token: bob.token });
+    await apiRaw(`/api/v1/calls/${activeCallId}/end`, { method: "POST", token: bob.token });
     await sleep(500);
     await setOffline(false);
     await alicePage.getByTestId("leave-meeting").waitFor({ state: "detached", timeout: 25000 });
@@ -396,7 +398,7 @@ async function runPwaPush() {
       assert(r.ok && (r.headers.get("content-type") || "").includes("image/png"), `Bad icon ${p}`);
     }
     const swText = await (await fetch(`${WEB_URL}/sw.js`)).text();
-    for (const k of ["incoming_call", "call_ended", "notificationclick"])
+    for (const k of ["incoming_call", "call_ended", "notificationclick", "pushsubscriptionchange"])
       assert(swText.includes(k), `/sw.js missing ${k}`);
 
     const [alice, bob] = await Promise.all([
@@ -434,11 +436,49 @@ async function runPwaPush() {
         patchRes.data.subscription.notifyMail === false,
       "Patch subscription failed",
     );
+    const devReg = await apiRaw("/api/v1/devices/token", {
+      method: "POST",
+      token: alice.token,
+      body: {
+        platform: "android_realtime",
+        token: `android-e2e-${Date.now()}`,
+        deviceLabel: "Android E2E",
+        appVersion: "0.2.2",
+        notifyMail: true,
+      },
+    });
+    assert(
+      devReg.status === 201 && devReg.data?.device?.id,
+      `Device register failed: ${devReg.text}`,
+    );
+    const devId = devReg.data.device.id;
+    assert(
+      (await apiRaw("/api/v1/devices", { token: alice.token })).data?.devices?.some(
+        (d) => d.id === devId,
+      ),
+      "Registered device missing from GET /api/v1/devices",
+    );
+    const devPatch = await apiRaw(`/api/v1/devices/${devId}`, {
+      method: "PATCH",
+      token: alice.token,
+      body: { notifyMail: false, privacyHideContent: true },
+    });
+    assert(
+      devPatch.ok &&
+        devPatch.data?.device?.notifyMail === false &&
+        devPatch.data?.device?.privacyHideContent === true,
+      "Patch device prefs failed",
+    );
     assert(
       (await apiRaw("/api/v1/push/test", { method: "POST", token: alice.token, body: {} })).data
         .result?.attempted >= 1,
       "Test push failed",
     );
+    await apiRaw("/api/v1/devices/token", {
+      method: "DELETE",
+      token: alice.token,
+      body: { id: devId },
+    });
 
     const dmId = (
       await apiRaw("/api/v1/conversations/dm", {

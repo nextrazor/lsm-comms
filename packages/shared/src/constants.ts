@@ -98,8 +98,10 @@ export const AVAILABILITY_SOURCES = ["lsm", "exchange_ews", "exchange_cache"] as
 export const WEBHOOK_DELIVERY_STATUSES = ["pending", "delivered", "failed"] as const;
 export const DEVICE_PLATFORMS = [
   "android_fcm",
+  "android_realtime",
   "ios_apns",
   "ios_voip",
+  "ios_realtime",
   "desktop_electron",
 ] as const;
 export const CLIENT_RELEASE_PLATFORMS = [

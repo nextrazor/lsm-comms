@@ -381,8 +381,9 @@ export async function registerPlushkinChatRoutes(app: FastifyInstance): Promise<
         })
         .returning();
       const [dto] = await hydrateMessages([inserted!], auth.sub, { includeThreadSummaries: false });
-      getSocketServer()?.to(`conversation:${convId}`).emit("message:new", dto!);
-      void markSenderReadAndNotifyNewMessage(convId, dto!);
+      const io = getSocketServer();
+      io?.to(`conversation:${convId}`).emit("message:new", dto!);
+      io?.to(`conversation:${convId}`).emit("conversation:updated", { conversationId: convId });
       return reply.code(201).send({ ok: true, message: dto });
     },
   );

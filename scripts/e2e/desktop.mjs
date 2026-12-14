@@ -59,11 +59,22 @@ async function runDesktop() {
       if (!d) return null;
       d.setUnreadCount?.(3);
       d.setTheme?.("dark");
-      const info = await d.getInfo?.();
-      return { isDesktop: d.isDesktop, serverUrl: info?.serverUrl || d.serverUrl };
+      const [info, notifSettings, osPerms] = await Promise.all([
+        d.getInfo?.(),
+        d.getNotificationSettings?.(),
+        d.getOsPermissions?.(),
+      ]);
+      return {
+        isDesktop: d.isDesktop,
+        serverUrl: info?.serverUrl || d.serverUrl,
+        hasNotifApi:
+          Boolean(notifSettings?.deviceId) &&
+          typeof osPerms?.notifications === "string" &&
+          typeof d.sendTestNotification === "function",
+      };
     });
     assert(
-      bridge?.isDesktop === true && bridge?.serverUrl === serverUrl,
+      bridge?.isDesktop === true && bridge?.serverUrl === serverUrl && bridge?.hasNotifApi === true,
       `Desktop bridge mismatch: ${JSON.stringify(bridge)}`,
     );
     await report.screenshot(win, "01-desktop-main-window.png");

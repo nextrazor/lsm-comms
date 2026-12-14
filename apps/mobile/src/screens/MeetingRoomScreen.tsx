@@ -22,8 +22,10 @@ import { PlushkinModal } from "../components/PlushkinModal";
 import { type MeetingToastInput, useMeetingSession } from "../hooks/useMeetingSession";
 import { requestMeetingMediaPermissions } from "../mediaPermissions";
 import type { MobileSocket } from "../socket";
+import { playToneProfile, stopToneProfile } from "../soundEffects";
 import {
   DEFAULT_MOBILE_NOISE_SUPPRESSION_MODE,
+  getAudioOutputPreference,
   getDefaultOutgoingMicVolume,
   getNoiseSuppressionMode,
   getNoiseSuppressionStrength,
@@ -121,18 +123,33 @@ export function MeetingRoomScreen(props: MeetingRoomScreenProps) {
     return () => stopMobileCallForegroundService();
   }, [permissionsReady, callState.session.meeting.title]);
 
+  useEffect(() => {
+    if (!callState.directCallRinging) {
+      stopToneProfile();
+      return;
+    }
+    void playToneProfile("ringback");
+    const timer = setInterval(() => void playToneProfile("ringback"), 3500);
+    return () => {
+      clearInterval(timer);
+      stopToneProfile();
+    };
+  }, [callState.directCallRinging]);
+
   const { cleanupTimers } = session;
   useEffect(() => {
     let active = true;
     void (async () => {
       await requestMeetingMediaPermissions();
-      const [savedNoise, savedStrength, savedMicVol, savedVideo, savedBg] = await Promise.all([
-        getNoiseSuppressionMode(),
-        getNoiseSuppressionStrength(),
-        getDefaultOutgoingMicVolume(),
-        getVideoStreamConfig(),
-        loadMobileVirtualBackground(allowMemeBackgrounds),
-      ]);
+      const [savedNoise, savedStrength, savedMicVol, savedVideo, savedBg, audioOut] =
+        await Promise.all([
+          getNoiseSuppressionMode(),
+          getNoiseSuppressionStrength(),
+          getDefaultOutgoingMicVolume(),
+          getVideoStreamConfig(),
+          loadMobileVirtualBackground(allowMemeBackgrounds),
+          getAudioOutputPreference(),
+        ]);
       if (active) {
         setNoiseMode(savedNoise);
         setNoiseStrength(savedStrength);
@@ -142,13 +159,14 @@ export function MeetingRoomScreen(props: MeetingRoomScreenProps) {
       }
       await AudioSession.configureAudio({
         android: {
-          preferredOutputList: ["speaker", "earpiece"],
+          preferredOutputList:
+            audioOut === "earpiece" ? ["earpiece", "speaker"] : ["speaker", "earpiece"],
           audioTypeOptions:
             savedNoise === "off"
               ? AndroidAudioTypePresets.media
               : AndroidAudioTypePresets.communication,
         },
-        ios: { defaultOutput: "speaker" },
+        ios: { defaultOutput: audioOut === "earpiece" ? "earpiece" : "speaker" },
       })
         .then(() => AudioSession.startAudioSession())
         .catch(() => {});

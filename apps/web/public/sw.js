@@ -101,6 +101,14 @@ self.addEventListener("push", (event) => {
       if (data.type === "call_ended") {
         const tag = data.tag || (data.callId ? `call-${data.callId}` : null);
         if (tag) for (const n of await self.registration.getNotifications({ tag })) n.close();
+        const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+        for (const c of clients) {
+          try {
+            c.postMessage({ type: "LSM_CALL_ENDED_PUSH", callId: data.callId || null });
+          } catch {
+            /* ignore */
+          }
+        }
         return;
       }
       if (data.type === "message" || data.type === "mail") {
@@ -138,6 +146,31 @@ self.addEventListener("push", (event) => {
   );
 });
 
+self.addEventListener("pushsubscriptionchange", (event) => {
+  event.waitUntil(
+    (async () => {
+      const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+      for (const c of clients) {
+        try {
+          c.postMessage({ type: "LSM_PUSH_SUBSCRIPTION_CHANGED" });
+        } catch {
+          /* ignore */
+        }
+      }
+    })(),
+  );
+});
+
+function isWorkspaceClientUrl(urlStr) {
+  try {
+    const u = new URL(urlStr);
+    if (u.origin !== self.location.origin) return false;
+    return !u.pathname.startsWith("/m/") && !u.pathname.startsWith("/egress-recorder");
+  } catch {
+    return false;
+  }
+}
+
 self.addEventListener("notificationclick", (event) => {
   const payload = event.notification.data || {};
   const action = event.action || "open";
@@ -148,18 +181,28 @@ self.addEventListener("notificationclick", (event) => {
     if (payload.conversationId) params.set("conv", payload.conversationId);
     if (action === "accept" || action === "decline") params.set("callAction", action);
     targetUrl = `/?${params.toString()}`;
-  } else if (payload.conversationId) {
+  } else if (payload.type === "mail") {
+    targetUrl = "/?openSection=mail";
+  } else if (payload.type !== "call_missed" && payload.conversationId) {
     targetUrl = `/?openChat=${encodeURIComponent(payload.conversationId)}`;
   }
   event.waitUntil(
     (async () => {
       const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-      for (const c of clients) {
-        if (c.url.startsWith(self.location.origin) && "focus" in c) {
-          await c.focus();
-          c.postMessage({ type: "LSM_PUSH_NOTIFICATION_CLICK", action, payload, url: targetUrl });
-          return;
+      const preferred =
+        clients.find((c) => isWorkspaceClientUrl(c.url)) ||
+        clients.find((c) => c.url.startsWith(self.location.origin));
+      if (preferred) {
+        if (action !== "decline" && "focus" in preferred) {
+          await preferred.focus();
         }
+        preferred.postMessage({
+          type: "LSM_PUSH_NOTIFICATION_CLICK",
+          action,
+          payload,
+          url: targetUrl,
+        });
+        return;
       }
       if (self.clients.openWindow) await self.clients.openWindow(targetUrl);
     })(),

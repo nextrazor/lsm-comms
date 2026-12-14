@@ -1,8 +1,12 @@
-import { PermissionsAndroid } from "react-native";
+import { PermissionsAndroid, Platform } from "react-native";
 
 export async function requestMeetingMediaPermissions(): Promise<void> {
-  await PermissionsAndroid.requestMultiple([
+  const permissions = [
     PermissionsAndroid.PERMISSIONS.CAMERA,
     PermissionsAndroid.PERMISSIONS.RECORD_AUDIO,
-  ]).catch(() => {});
+  ];
+  if (typeof Platform.Version === "number" && Platform.Version >= 31) {
+    permissions.push(PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT);
+  }
+  await PermissionsAndroid.requestMultiple(permissions).catch(() => {});
 }

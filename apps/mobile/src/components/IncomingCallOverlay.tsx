@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Animated,
+  AppState,
   Easing,
   Modal,
   Pressable,
@@ -11,7 +12,7 @@ import {
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { playToneProfile } from "../soundEffects";
+import { playToneProfile, stopToneProfile } from "../soundEffects";
 import { getAvatarColor, getInitials } from "../theme";
 import type { IncomingCallPayload } from "../types";
 import { createThemedStyles, type IoniconName } from "../ui";
@@ -39,6 +40,7 @@ export function IncomingCallOverlay({
   const pulse2 = useRef(new Animated.Value(0)).current;
   const ringTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const [busyAction, setBusyAction] = useState<"accept" | "decline" | null>(null);
+  const [appState, setAppState] = useState(() => AppState.currentState);
 
   const stopRingtone = useCallback(() => {
     try {
@@ -46,17 +48,23 @@ export function IncomingCallOverlay({
     } catch {
       // Simulator / unsupported hardware
     }
+    stopToneProfile();
     if (ringTimerRef.current) {
       clearInterval(ringTimerRef.current);
       ringTimerRef.current = null;
     }
   }, []);
 
+  useEffect(() => {
+    const sub = AppState.addEventListener("change", setAppState);
+    return () => sub.remove();
+  }, []);
+
   const callId = call?.callId ?? null;
 
   useEffect(() => {
     setBusyAction(null);
-    if (!callId) return stopRingtone;
+    if (!callId || appState !== "active") return stopRingtone;
     try {
       Vibration.vibrate(waitingMode ? [0, 220, 1400, 220] : [0, 700, 500, 700], true);
     } catch {
@@ -69,7 +77,7 @@ export function IncomingCallOverlay({
       waitingMode ? 2800 : 2200,
     );
     return stopRingtone;
-  }, [callId, waitingMode, stopRingtone]);
+  }, [appState, callId, waitingMode, stopRingtone]);
 
   useEffect(() => {
     if (!call || waitingMode) {

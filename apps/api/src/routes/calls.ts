@@ -1,10 +1,5 @@
 import { randomBytes } from "node:crypto";
-import {
-  type DirectCallDTO,
-  inviteToCallSchema,
-  type JoinMeetingResponse,
-  startDirectCallSchema,
-} from "@lsm/shared";
+import { type DirectCallDTO, inviteToCallSchema, startDirectCallSchema } from "@lsm/shared";
 import { and, desc, eq, gte, inArray, ne } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { db } from "../db/index.js";
@@ -16,7 +11,6 @@ import {
   meetingParticipants,
   users,
 } from "../db/schema.js";
-import { env } from "../env.js";
 import {
   assertUuid,
   extractCookieToken,
@@ -28,9 +22,17 @@ import {
 import { toIso } from "../lib/serializers.js";
 import { clearCallPresence, getSocketServer, isUserInActiveCall } from "../realtime/socket.js";
 import { extractBearerToken, type UserTokenPayload } from "../services/auth.js";
-import { createLivekitParticipantToken } from "../services/livekit.js";
 import {
-  buildMeetingSummary,
+  acceptPendingCallInvitesForUser,
+  buildParticipantJoinResponse,
+  clearGroupRingStopTimer,
+  getMemberUserIds,
+  isConversationMember,
+  leaveOrEndDirectCall,
+  stopCallLifecycleHelpers,
+  transitionRingingDirectCallToActive,
+} from "../services/call-lifecycle-helpers.js";
+import {
   callWithVideoMap,
   cancelAllRingingInvitesForCall,
   clearInviteMissedTimer,
@@ -38,7 +40,6 @@ import {
   dispatchMeetingCallInvites,
   emitCallInviteUpdated,
   emitToRooms,
-  endMeetingLifecycle,
   hydrateCallInvites,
   invitePulseKey,
   MISSED_CALL_TIMEOUT_MS,
@@ -61,62 +62,11 @@ import {
 
 export function stopCallTimers(): void {
   stopMeetingOpsTimers();
+  stopCallLifecycleHelpers();
 }
 
-const formatCallDuration = (createdAt: Date) => {
-  const s = Math.max(1, Math.round((Date.now() - createdAt.getTime()) / 1000));
-  return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
-};
-const getMemberUserIds = (conversationId: string) =>
-  db
-    .select({ userId: conversationMembers.userId })
-    .from(conversationMembers)
-    .where(eq(conversationMembers.conversationId, conversationId))
-    .then((r) => r.map((x) => x.userId));
-const isConversationMember = (conversationId: string, userId: string) =>
-  db
-    .select({ id: conversationMembers.id })
-    .from(conversationMembers)
-    .where(
-      and(
-        eq(conversationMembers.conversationId, conversationId),
-        eq(conversationMembers.userId, userId),
-      ),
-    )
-    .limit(1)
-    .then((r) => Boolean(r[0]));
 const getToken = (h: { authorization?: string; cookie?: string }) =>
   extractBearerToken(h.authorization) ?? extractCookieToken(h.cookie) ?? "";
-
-async function buildParticipantJoinResponse(
-  callRow: typeof callSessions.$inferSelect,
-  auth: UserTokenPayload,
-  chatToken: string,
-): Promise<JoinMeetingResponse> {
-  const identity = `user:${auth.sub}`;
-  const isExternal = auth.role === "guest";
-  const [userRow] = await db
-    .select({ avatarUrl: users.avatarUrl })
-    .from(users)
-    .where(eq(users.id, auth.sub))
-    .limit(1);
-  const [lkToken, meeting] = await Promise.all([
-    createLivekitParticipantToken({
-      roomName: callRow.livekitRoomName,
-      identity,
-      name: auth.displayName,
-      isExternal,
-      avatarUrl: ensureSignedAvatarUrl("user", auth.sub, userRow?.avatarUrl),
-    }),
-    buildMeetingSummary(callRow, auth),
-  ]);
-  return {
-    meeting,
-    livekit: { url: env.LIVEKIT_PUBLIC_URL, roomName: callRow.livekitRoomName, token: lkToken },
-    chatToken,
-    participant: { identity, displayName: auth.displayName, isExternal },
-  };
-}
 
 async function canUserAccessCallSession(
   call: typeof callSessions.$inferSelect,
@@ -247,25 +197,51 @@ export async function registerCallRoutes(app: FastifyInstance): Promise<void> {
       .limit(1);
 
     if (existingCall) {
+      let effectiveCall = existingCall;
+      if (existingCall.status === "ringing" && existingCall.createdById !== auth.sub) {
+        const memberIds = await getMemberUserIds(conv.id);
+        effectiveCall = await transitionRingingDirectCallToActive(
+          existingCall,
+          auth,
+          memberIds,
+          true,
+        );
+      } else if (existingCall.status === "active" && existingCall.createdById !== auth.sub) {
+        await db
+          .insert(meetingParticipants)
+          .values({
+            callSessionId: existingCall.id,
+            userId: auth.sub,
+            role: "participant",
+            rsvpStatus: "accepted",
+          })
+          .onConflictDoNothing();
+        getSocketServer()
+          ?.to(`user:${auth.sub}`)
+          .emit("call:answered_elsewhere", { callId: existingCall.id });
+        void sendCallEndedPush([auth.sub], existingCall.id, existingCall.conversationId, {
+          stopPulse: false,
+        });
+      }
       let callerName = auth.displayName;
-      if (existingCall.createdById && existingCall.createdById !== auth.sub) {
+      if (effectiveCall.createdById && effectiveCall.createdById !== auth.sub) {
         const [callerRow] = await db
           .select({ displayName: users.displayName })
           .from(users)
-          .where(eq(users.id, existingCall.createdById))
+          .where(eq(users.id, effectiveCall.createdById))
           .limit(1);
         if (callerRow) callerName = callerRow.displayName;
       }
-      const session = await buildParticipantJoinResponse(existingCall, auth, chatToken);
+      const session = await buildParticipantJoinResponse(effectiveCall, auth, chatToken);
       const call: DirectCallDTO = {
-        callId: existingCall.id,
-        conversationId: existingCall.conversationId,
-        conversationTitle: conv.title?.trim() || existingCall.title,
-        callerId: existingCall.createdById ?? auth.sub,
+        callId: effectiveCall.id,
+        conversationId: effectiveCall.conversationId,
+        conversationTitle: conv.title?.trim() || effectiveCall.title,
+        callerId: effectiveCall.createdById ?? auth.sub,
         callerName,
-        withVideo: callWithVideoMap.get(existingCall.id) ?? withVideo,
-        status: existingCall.status,
-        createdAt: toIso(existingCall.createdAt),
+        withVideo: callWithVideoMap.get(effectiveCall.id) ?? withVideo,
+        status: effectiveCall.status,
+        createdAt: toIso(effectiveCall.createdAt),
       };
       return reply.code(201).send({ call, session });
     }
@@ -374,26 +350,7 @@ export async function registerCallRoutes(app: FastifyInstance): Promise<void> {
       }
     }
 
-    const acceptedRows = await db
-      .update(callInvites)
-      .set({ status: "accepted", respondedAt: new Date() })
-      .where(
-        and(
-          eq(callInvites.callSessionId, call.id),
-          eq(callInvites.inviteeId, auth.sub),
-          eq(callInvites.status, "ringing"),
-        ),
-      )
-      .returning();
-    if (acceptedRows.length > 0) {
-      for (const dto of await hydrateCallInvites(acceptedRows)) {
-        clearInviteMissedTimer(dto.id);
-        emitCallInviteUpdated(activeCall, dto);
-        void sendCallEndedPush([auth.sub], activeCall.id, activeCall.conversationId, {
-          pulseKey: invitePulseKey(dto.id),
-        });
-      }
-    }
+    await acceptPendingCallInvitesForUser(activeCall, auth.sub);
 
     const io = getSocketServer();
     io?.to(`user:${auth.sub}`).emit("call:answered_elsewhere", { callId: activeCall.id });
@@ -419,26 +376,12 @@ export async function registerCallRoutes(app: FastifyInstance): Promise<void> {
       return { session, callKind: "meeting" as const, isInvitedParticipant: true };
     }
 
-    clearMissedTimer(activeCall.id);
-    await db
-      .insert(meetingParticipants)
-      .values({ callSessionId: activeCall.id, userId: auth.sub, role, rsvpStatus: "accepted" })
-      .onConflictDoNothing();
-    const [session, memberIds] = await Promise.all([
+    const memberIds = await getMemberUserIds(activeCall.conversationId);
+    const [updatedCall, session] = await Promise.all([
+      transitionRingingDirectCallToActive(activeCall, auth, memberIds, access.isConversationMember),
       buildParticipantJoinResponse(activeCall, auth, chatToken),
-      getMemberUserIds(activeCall.conversationId),
     ]);
-    emitToRooms(
-      memberIds.map((u) => `user:${u}`),
-      "call:accepted",
-      {
-        callId: activeCall.id,
-        conversationId: activeCall.conversationId,
-        acceptedByName: auth.displayName,
-      },
-    );
-    if (access.isConversationMember)
-      void sendCallEndedPush(memberIds, activeCall.id, activeCall.conversationId);
+    void updatedCall;
     return {
       session,
       callKind: "direct_call" as const,
@@ -498,6 +441,7 @@ export async function registerCallRoutes(app: FastifyInstance): Promise<void> {
       return { ok: true };
     }
     clearMissedTimer(call.id);
+    clearGroupRingStopTimer(call.id);
     if (call.status === "ringing") {
       const [updated] = await db
         .update(callSessions)
@@ -527,21 +471,7 @@ export async function registerCallRoutes(app: FastifyInstance): Promise<void> {
     const auth = await requireUser(request);
     const { call, access } = await resolveCallForUser(request.params.callId, auth, "direct_call");
     if (!access.isConversationMember || call.status === "ended") return { ok: true };
-    const wasRinging = call.status === "ringing";
-    await endMeetingLifecycle({
-      session: call,
-      reason: "call_ended",
-      mode: "end",
-      systemMessage: wasRinging
-        ? "Отмененный звонок"
-        : `Звонок завершен (${formatCallDuration(call.createdAt)})`,
-      systemMessageType: "call_log",
-      emitCallEndedToMembers: await getMemberUserIds(call.conversationId),
-      directCallReason: wasRinging ? "cancelled" : "ended",
-      deleteRoom: true,
-      asyncTeardown: true,
-    });
-    return { ok: true };
+    return leaveOrEndDirectCall(call, auth.sub);
   });
 
   app.post<{ Params: { callId: string } }>(

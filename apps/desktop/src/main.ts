@@ -8,7 +8,6 @@ import {
   ipcMain,
   Menu,
   type MenuItemConstructorOptions,
-  Notification,
   nativeImage,
   nativeTheme,
   powerMonitor,
@@ -22,17 +21,28 @@ import {
   ALLOWED_PERMISSIONS,
   DEFAULT_SERVER_URL,
   type DesktopConfig,
+  type DesktopNotificationSettings,
   type DesktopTheme,
+  getConfigPath,
   loadConfig,
   normalizeDesktopTheme,
   normalizeServerUrl,
+  resolveDesktopNotificationSettings,
   saveConfig,
   VALID_SCREEN_PRESETS,
   validateBoundsForDisplays,
   type WindowBounds,
 } from "./config";
 import { createGlobalMicHotkeyController } from "./global-shortcut";
+import { createDesktopNotificationController } from "./notifications";
 import { attachOidcNavigationGuard } from "./oidc-guard";
+import {
+  createWindowsBadgeImage,
+  ensureWindowsPortableAumid,
+  getOsPermissionStatus,
+  openOsSettings,
+  requestOsMediaAccess,
+} from "./permissions";
 import { createDesktopUpdater, type UpdaterReleaseInfo, type UpdaterState } from "./updater";
 
 declare const __APP_VERSION__: string;
@@ -67,7 +77,6 @@ let updater: ReturnType<typeof createDesktopUpdater> | null = null;
 let isQuitting = false;
 let isCallActive = false;
 let currentUnreadCount = 0;
-let incomingCallNotifiedAt = 0;
 let lastLoadError: string | null = null;
 let pendingDeepLinkUrl: string | null = null;
 let currentScreenSharePreset = "universal";
@@ -84,8 +93,6 @@ const clearIdleCacheTimer = () => {
     idleCacheClearTimer = null;
   }
 };
-const activeNotifications = new Set<Notification>();
-const incomingCallNotifications = new Set<Notification>();
 
 interface ScreenSourcesFetchResult {
   sources: DesktopCapturerSource[];
@@ -160,7 +167,10 @@ function resolveBuildAsset(fileName: string): string | null {
     path.join(process.resourcesPath || "", "build"),
   ]) {
     const candidate = path.join(dir, fileName);
-    if (dir && fs.existsSync(candidate)) return candidate;
+    if (!dir) continue;
+    const unpacked = candidate.replace(/app\.asar([\\/])/i, "app.asar.unpacked$1");
+    if (unpacked !== candidate && fs.existsSync(unpacked)) return unpacked;
+    if (fs.existsSync(candidate)) return candidate;
   }
   return null;
 }
@@ -195,56 +205,6 @@ function loadMainServerUrl(targetUrl?: string): void {
   void w.loadURL(targetUrl || getActiveServerUrl());
 }
 
-function clearFlashAndFocusMain(): void {
-  alive(mainWindow)?.flashFrame(false);
-  focusMainWindow();
-}
-
-function showTrackedNotification(
-  options: Electron.NotificationConstructorOptions,
-  handlers?: { isIncomingCall?: boolean; onClick?: () => void },
-): Notification | null {
-  if (!Notification.isSupported()) return null;
-  const notif = new Notification(options);
-  activeNotifications.add(notif);
-  if (handlers?.isIncomingCall) incomingCallNotifications.add(notif);
-  const cleanup = () => {
-    activeNotifications.delete(notif);
-    incomingCallNotifications.delete(notif);
-  };
-  notif.on("click", () => {
-    cleanup();
-    handlers?.onClick?.();
-  });
-  notif.on("close", cleanup);
-  notif.on("failed", cleanup);
-  notif.show();
-  return notif;
-}
-
-function showAlertNotification(payload: unknown): boolean {
-  if (!payload || typeof payload !== "object") return false;
-  const p = payload as { title?: unknown; body?: unknown; urgency?: unknown; force?: unknown };
-  if (typeof p.title !== "string") return false;
-  const title = p.title.trim();
-  const body = typeof p.body === "string" ? p.body.trim() : "";
-  if (!title) return false;
-  const urgency = p.urgency === "critical" ? "critical" : p.urgency === "low" ? "low" : "normal";
-  const shouldTrigger = p.force === true || isMainHiddenOrUnfocused();
-  if (urgency === "critical" && shouldTrigger) {
-    alive(mainWindow)?.flashFrame(true);
-    if (process.platform === "darwin") app.dock?.bounce("informational");
-  }
-  return Notification.isSupported() && shouldTrigger
-    ? Boolean(
-        showTrackedNotification(
-          { title, body, urgency, silent: false },
-          { onClick: clearFlashAndFocusMain },
-        ),
-      )
-    : false;
-}
-
 function refreshTrayTooltip(): void {
   if (!tray || tray.isDestroyed()) return;
   tray.setToolTip(
@@ -255,21 +215,21 @@ function refreshTrayTooltip(): void {
   );
 }
 
-function dismissIncomingCallIndicators(): void {
-  activeIncomingCallTooltip = null;
-  incomingCallNotifiedAt = 0;
-  refreshTrayTooltip();
-  alive(mainWindow)?.flashFrame(false);
-  for (const notif of Array.from(incomingCallNotifications)) {
-    incomingCallNotifications.delete(notif);
-    activeNotifications.delete(notif);
-    try {
-      notif.close();
-    } catch {
-      /* ignore */
-    }
-  }
-}
+const notifications = createDesktopNotificationController({
+  getMainWindow: () => alive(mainWindow),
+  isMainHiddenOrUnfocused,
+  focusMainWindow: (opts) => focusMainWindow(opts),
+  sendMain,
+  getSettings: () => resolveDesktopNotificationSettings(config ?? loadConfig()),
+  resolveIconPath: () => resolveBuildAsset("icon.png"),
+  onIncomingTooltipChange: (tooltip) => {
+    activeIncomingCallTooltip = tooltip;
+    refreshTrayTooltip();
+  },
+  openUpdaterWindow: () => openUpdaterWindow(),
+  powerSaveBlocker,
+  appDock: process.platform === "darwin" ? app.dock : undefined,
+});
 
 function setCallActiveState(active: boolean): void {
   isCallActive = active;
@@ -283,7 +243,7 @@ function setCallActiveState(active: boolean): void {
       powerSaveBlocker.stop(activeCallPowerSaveId);
     activeCallPowerSaveId = null;
   }
-  alive(mainWindow)?.webContents.setBackgroundThrottling(!active);
+  alive(mainWindow)?.webContents.setBackgroundThrottling(false);
   globalMicHotkey.setCallActive(active);
 }
 
@@ -400,20 +360,7 @@ const broadcastUpdaterState = (state: UpdaterState) => {
 };
 
 function notifyUpdateAvailable(release: UpdaterReleaseInfo, mandatory: boolean): void {
-  showTrackedNotification(
-    {
-      title: `${mandatory ? "Обязательное обновление" : "Доступно обновление"} LSM.Comms v${release.version}`,
-      body: release.releaseNotes
-        ? release.releaseNotes.slice(0, 140)
-        : "Нажмите, чтобы скачать и установить обновление.",
-    },
-    {
-      onClick: () => {
-        focusMainWindow();
-        openUpdaterWindow();
-      },
-    },
-  );
+  notifications.notifyUpdateAvailable(release.version, release.releaseNotes, mandatory);
 }
 
 function resolvePendingPick(result: { video?: DesktopCapturerSource; audio?: "loopback" }): void {
@@ -478,6 +425,16 @@ function updateUnreadBadge(count: number): void {
   currentUnreadCount = Math.max(0, Math.floor(count));
   if (process.platform === "darwin")
     app.dock?.setBadge(currentUnreadCount > 0 ? String(currentUnreadCount) : "");
+  if (process.platform === "win32") {
+    try {
+      alive(mainWindow)?.setOverlayIcon(
+        createWindowsBadgeImage(currentUnreadCount),
+        currentUnreadCount > 0 ? `Непрочитанных: ${currentUnreadCount}` : "",
+      );
+    } catch {
+      /* ignore */
+    }
+  }
   try {
     app.setBadgeCount(currentUnreadCount);
   } catch {
@@ -486,7 +443,7 @@ function updateUnreadBadge(count: number): void {
   refreshTrayTooltip();
 }
 
-function focusMainWindow(): void {
+function focusMainWindow(opts?: { steal?: boolean }): void {
   if (!app.isReady() || !config) return;
   const w = alive(mainWindow);
   if (!w) {
@@ -496,6 +453,13 @@ function focusMainWindow(): void {
   if (w.isMinimized()) w.restore();
   w.show();
   w.focus();
+  if (opts?.steal && process.platform === "darwin") {
+    try {
+      app.focus({ steal: true });
+    } catch {
+      /* ignore */
+    }
+  }
 }
 
 const quitApp = () => {
@@ -508,15 +472,19 @@ const checkUpdatesFromMenu = () => {
 };
 
 function setupTray(): void {
+  const macTemplate = process.platform === "darwin" ? resolveBuildAsset("trayTemplate.png") : null;
   const iconFile =
-    process.platform === "darwin"
+    macTemplate ||
+    (process.platform === "darwin"
       ? resolveBuildAsset("tray-mac.png") || resolveBuildAsset("tray.png")
-      : resolveBuildAsset("tray.png") || resolveBuildAsset("icon.png");
-  tray = new Tray(iconFile ? nativeImage.createFromPath(iconFile) : nativeImage.createEmpty());
+      : resolveBuildAsset("tray.png") || resolveBuildAsset("icon.png"));
+  const trayImg = iconFile ? nativeImage.createFromPath(iconFile) : nativeImage.createEmpty();
+  if (macTemplate) trayImg.setTemplateImage(true);
+  tray = new Tray(trayImg);
   tray.setToolTip(`LSM.Comms (${getActiveServerUrl()})`);
   tray.setContextMenu(
     Menu.buildFromTemplate([
-      { label: "Открыть LSM.Comms", click: focusMainWindow },
+      { label: "Открыть LSM.Comms", click: () => focusMainWindow() },
       {
         label: "Сменить сервер…",
         click: () => {
@@ -542,8 +510,8 @@ function setupTray(): void {
       { label: "Выйти", click: quitApp },
     ]),
   );
-  tray.on("click", focusMainWindow);
-  tray.on("double-click", focusMainWindow);
+  tray.on("click", () => focusMainWindow());
+  tray.on("double-click", () => focusMainWindow());
 }
 
 const FORMAT_ITEMS: Array<readonly [string, string, string?] | null> = [
@@ -710,7 +678,7 @@ function createMainWindow(): void {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
-      backgroundThrottling: !isCallActive,
+      backgroundThrottling: false,
     },
   });
   showWhenReady(mainWindow);
@@ -745,15 +713,9 @@ function createMainWindow(): void {
   globalMicHotkey.bindWindow(mainWindow);
   mainWindow.on("focus", () => {
     alive(mainWindow)?.flashFrame(false);
-    if (activeIncomingCallTooltip && Date.now() - incomingCallNotifiedAt > 400) {
-      activeIncomingCallTooltip = null;
-      incomingCallNotifiedAt = 0;
-      refreshTrayTooltip();
-    }
   });
   mainWindow.on("hide", () => {
     if (isCallActive) return;
-    alive(mainWindow)?.webContents.setBackgroundThrottling(true);
     clearIdleCacheTimer();
     idleCacheClearTimer = setTimeout(() => {
       idleCacheClearTimer = null;
@@ -786,40 +748,35 @@ function createMainWindow(): void {
   loadMainServerUrl((deepLinkArg && mapDeepLinkToServerPath(deepLinkArg)) || config.serverUrl);
 }
 
-function handleIncomingCallNotification(payload: unknown): void {
-  if (!payload || typeof payload !== "object") return;
-  const p = payload as {
-    callerName?: unknown;
-    withVideo?: unknown;
-    callKind?: unknown;
-    conversationTitle?: unknown;
+function updateDesktopNotificationSettings(rawPatch: unknown): DesktopNotificationSettings {
+  const base = config ?? loadConfig();
+  const patch =
+    rawPatch && typeof rawPatch === "object"
+      ? (rawPatch as Record<string, unknown>)
+      : ({} as Record<string, unknown>);
+  const next: DesktopConfig = {
+    ...base,
+    ...(typeof patch.notifyCalls === "boolean" ? { notifyCalls: patch.notifyCalls } : {}),
+    ...(typeof patch.notifyMessages === "boolean" ? { notifyMessages: patch.notifyMessages } : {}),
+    ...(typeof patch.notifyMail === "boolean" ? { notifyMail: patch.notifyMail } : {}),
+    ...(typeof patch.privacyHideContent === "boolean"
+      ? { privacyHideContent: patch.privacyHideContent }
+      : {}),
+    ...(typeof patch.focusOnIncomingCall === "boolean"
+      ? { focusOnIncomingCall: patch.focusOnIncomingCall }
+      : {}),
+    ...(typeof patch.minimizeToTray === "boolean" ? { minimizeToTray: patch.minimizeToTray } : {}),
+    ...(typeof patch.openAtLogin === "boolean" ? { openAtLogin: patch.openAtLogin } : {}),
   };
-  const callerName = typeof p.callerName === "string" ? p.callerName : "Коллега";
-  const isMeeting = p.callKind === "meeting";
-  const convTitle = typeof p.conversationTitle === "string" ? p.conversationTitle.trim() : "";
-
-  activeIncomingCallTooltip =
-    isMeeting && convTitle
-      ? `LSM.Comms — Приглашение в созвон: ${convTitle}`
-      : `LSM.Comms — Входящий звонок: ${callerName}`;
-  incomingCallNotifiedAt = Date.now();
-  refreshTrayTooltip();
-  focusMainWindow();
-  alive(mainWindow)?.flashFrame(true);
-  if (process.platform === "darwin") app.dock?.bounce("critical");
-  showTrackedNotification(
-    {
-      title: isMeeting
-        ? "Приглашение в созвон"
-        : `Входящий ${p.withVideo ? "видеозвонок" : "аудиозвонок"}`,
-      body:
-        isMeeting && convTitle
-          ? `${callerName} приглашает вас в созвон «${convTitle}»`
-          : `${callerName} приглашает вас в звонок LSM.Comms`,
-      urgency: "critical",
-    },
-    { isIncomingCall: true, onClick: clearFlashAndFocusMain },
-  );
+  saveConfigSafe(next);
+  if (typeof patch.openAtLogin === "boolean" && !TEST_USER_DATA_DIR) {
+    try {
+      app.setLoginItemSettings({ openAtLogin: patch.openAtLogin });
+    } catch {
+      /* ignore unsupported platform/mock */
+    }
+  }
+  return resolveDesktopNotificationSettings(next);
 }
 
 function registerIpcHandlers(): void {
@@ -838,30 +795,12 @@ function registerIpcHandlers(): void {
         if (typeof id === "string" && VALID_SCREEN_PRESETS.has(id)) currentScreenSharePreset = id;
       },
     ],
-    ["desktop:dismiss-incoming-call", dismissIncomingCallIndicators],
+    ["desktop:dismiss-incoming-call", () => notifications.dismissIncomingCallIndicators()],
     ["desktop:open-server-settings", openServerSettingsWindow],
     ["desktop:open-updater", openUpdaterWindow],
-    ["desktop:notify-incoming-call", handleIncomingCallNotification],
-    [
-      "desktop:notify-message",
-      (payload) => {
-        if (!payload || typeof payload !== "object" || !isMainHiddenOrUnfocused()) return;
-        const p = payload as { title?: unknown; body?: unknown; conversationId?: unknown };
-        const convId = typeof p.conversationId === "string" ? p.conversationId : "";
-        showTrackedNotification(
-          {
-            title: typeof p.title === "string" ? p.title : "Новое сообщение",
-            body: typeof p.body === "string" ? p.body : "",
-          },
-          {
-            onClick: () => {
-              focusMainWindow();
-              if (convId) sendMain("desktop:open-conversation", convId);
-            },
-          },
-        );
-      },
-    ],
+    ["desktop:notify-incoming-call", (p) => notifications.notifyIncomingCall(p)],
+    ["desktop:notify-message", (p) => notifications.notifyMessage(p)],
+    ["desktop:notify-mail", (p) => notifications.notifyMail(p)],
   ];
   for (const [ch, fn] of onMap) ipcMain.on(ch, (_e, ...args) => fn(...args));
 
@@ -876,7 +815,23 @@ function registerIpcHandlers(): void {
       platform: process.platform,
       serverUrl: getActiveServerUrl(),
     }),
-    "desktop:notify-alert": (_e, p) => showAlertNotification(p),
+    "desktop:notify-alert": (_e, p) => notifications.showAlertNotification(p),
+    "desktop:get-notification-settings": () =>
+      resolveDesktopNotificationSettings(config ?? loadConfig()),
+    "desktop:update-notification-settings": (_e, p) => updateDesktopNotificationSettings(p),
+    "desktop:send-test-notification": () => notifications.sendTestNotification(),
+    "desktop:get-os-permissions": () => getOsPermissionStatus(config ?? loadConfig()),
+    "desktop:request-os-media-access": (_e, kind) =>
+      kind === "microphone" || kind === "camera"
+        ? requestOsMediaAccess(kind)
+        : Promise.resolve({ granted: false, status: "unknown" as const }),
+    "desktop:open-os-settings": (_e, section) =>
+      section === "notifications" ||
+      section === "microphone" ||
+      section === "camera" ||
+      section === "screen"
+        ? openOsSettings(section)
+        : Promise.resolve(false),
     "desktop:check-updates": (_e, p) =>
       updater?.checkForUpdates({
         silent: Boolean(p && typeof p === "object" && (p as { silent?: unknown }).silent === true),
@@ -891,10 +846,7 @@ function registerIpcHandlers(): void {
     "desktop:retry-connect": () => loadMainServerUrl(),
     "desktop:close-connect-window": () => closeWin(settingsWindow),
     "desktop:open-screen-privacy": () => {
-      if (process.platform === "darwin")
-        void shell.openExternal(
-          "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
-        );
+      void openOsSettings("screen");
     },
     "desktop:cancel-screen-source": () => {
       resolvePendingPick({});
@@ -1048,19 +1000,37 @@ if (!(TEST_USER_DATA_DIR ? true : app.requestSingleInstanceLock())) {
     flushPersistBounds();
     setCallActiveState(false);
     globalMicHotkey.dispose();
-    dismissIncomingCallIndicators();
-    activeNotifications.clear();
+    notifications.dispose();
     updater?.abortDownload();
   });
-  app.on("activate", focusMainWindow);
+  app.on("activate", () => focusMainWindow());
   app.on("window-all-closed", () => {
     if (process.platform !== "darwin" && (!config?.minimizeToTray || isQuitting)) app.quit();
   });
 
   void app.whenReady().then(() => {
+    const configExisted = fs.existsSync(getConfigPath());
+    let storedHasDeviceId = false;
+    if (configExisted) {
+      try {
+        const raw = JSON.parse(fs.readFileSync(getConfigPath(), "utf8")) as { deviceId?: unknown };
+        storedHasDeviceId = typeof raw.deviceId === "string" && raw.deviceId.trim().length >= 8;
+      } catch {
+        storedHasDeviceId = false;
+      }
+    }
     config = loadConfig();
+    if (!TEST_USER_DATA_DIR && (!configExisted || !storedHasDeviceId)) {
+      saveConfigSafe(config);
+    }
     globalMicHotkey.init(config.globalMicHotkey);
     nativeTheme.themeSource = config.theme || "dark";
+    if (!TEST_USER_DATA_DIR && process.platform === "win32") {
+      void ensureWindowsPortableAumid(
+        "dev.countryclub.lsmcomms.desktop",
+        resolveBuildAsset("icon.png"),
+      );
+    }
     updater = createDesktopUpdater({
       appVersion: APP_VERSION,
       appBuild: APP_BUILD,
@@ -1076,6 +1046,7 @@ if (!(TEST_USER_DATA_DIR ? true : app.requestSingleInstanceLock())) {
       },
     });
     powerMonitor.on("resume", () => sendMain("desktop:system-resumed"));
+    powerMonitor.on("unlock-screen", () => sendMain("desktop:system-resumed"));
     setupApplicationMenu();
     setupPermissionsAndMedia();
     registerIpcHandlers();

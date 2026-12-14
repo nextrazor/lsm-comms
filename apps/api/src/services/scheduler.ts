@@ -195,15 +195,11 @@ async function pollExchangeMailAccounts(): Promise<void> {
       )
       .orderBy(sql`${exchangeAccounts.lastMailSyncAt} ASC NULLS FIRST`)
       .limit(50);
-    const io = getSocketServer();
     for (let i = 0; i < accounts.length; i += 3) {
       await Promise.all(
         accounts.slice(i, i + 3).map(async ({ userId }) => {
           try {
-            const res = await syncUserMailFromExchange(userId);
-            if (res.newCount > 0 || res.changedCount > 0) {
-              io?.to(`user:${userId}`).emit("exchange:updated", { scope: "mail" });
-            }
+            await syncUserMailFromExchange(userId);
           } catch {
             /* skip transient per-account sync errors */
           }

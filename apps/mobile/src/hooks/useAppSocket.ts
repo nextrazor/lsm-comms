@@ -1,6 +1,9 @@
+import * as Notifications from "expo-notifications";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { AppState } from "react-native";
 import { ApiError, mobileApi } from "../api";
 import { attachMobileAppStateRecovery } from "../callResilience";
+import { cancelNativeCallNotification } from "../nativeNotifications";
 import { aiProgressStore, presenceStore, typingStore } from "../realtimeStores";
 import {
   bindMobileSocketEvents,
@@ -9,7 +12,7 @@ import {
   type MobileSocket,
 } from "../socket";
 import { playToneProfile } from "../soundEffects";
-import { clearActiveCallRecovery } from "../storage";
+import { clearActiveCallRecovery, getPushPrefs } from "../storage";
 import type {
   ActiveCallState,
   CalendarEventDTO,
@@ -35,6 +38,7 @@ export interface UseAppSocketParams {
   serverUrl: string;
   token: string | null;
   currentUserId: string | null;
+  activeDeviceToken: string | null;
   conversations: ConversationSummaryDTO[];
   users: PublicUser[];
   isCallActive: boolean;
@@ -57,6 +61,7 @@ export interface UseAppSocketParams {
       body: string;
       data?: Record<string, unknown>;
       channelId?: "calls" | "messages";
+      category?: "calls" | "messages" | "mail";
     }) => Promise<void>;
   };
   setOfflineStartupPending: (v: boolean) => void;
@@ -93,9 +98,11 @@ export function useAppSocket(p: UseAppSocketParams) {
   const [socketInstance, setSocketInstance] = useState<MobileSocket | null>(null);
   const [socketConnected, setSocketConnected] = useState(false);
 
-  const { serverUrl, token, currentUserId } = p;
+  const { serverUrl, token, currentUserId, activeDeviceToken } = p;
   const pRef = useRef(p);
   pRef.current = p;
+  const activeDeviceTokenRef = useRef(activeDeviceToken);
+  activeDeviceTokenRef.current = activeDeviceToken;
 
   const countedNotifyMsgIdsRef = useRef<Set<string>>(new Set());
   const directCallConvMapRef = useRef<Map<string, string>>(new Map());
@@ -201,6 +208,15 @@ export function useAppSocket(p: UseAppSocketParams) {
     let convRefreshTimer: ReturnType<typeof setTimeout> | null = null;
     let meetingRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 
+    const emitPresenceState = () => {
+      if (!socket.connected) return;
+      socket.emit("client:presence_state", {
+        focused: AppState.currentState === "active",
+        deviceToken: activeDeviceTokenRef.current,
+        clientType: "mobile",
+      });
+    };
+
     const refreshConversationsDebounced = () => {
       if (convRefreshTimer) clearTimeout(convRefreshTimer);
       convRefreshTimer = setTimeout(() => {
@@ -234,6 +250,7 @@ export function useAppSocket(p: UseAppSocketParams) {
       connect: () => {
         setSocketConnected(true);
         pRef.current.setOfflineStartupPending(false);
+        emitPresenceState();
         if (hasConnectedOnce) {
           void pRef.current.refreshWorkspace(serverUrl, token);
           void syncCallsState();
@@ -267,6 +284,31 @@ export function useAppSocket(p: UseAppSocketParams) {
       "exchange:updated": (payload) => {
         refreshMeetingsDebounced();
         pRef.current.onExchangeUpdated?.(payload.scope);
+        if (payload.newMail) {
+          const mail = payload.newMail;
+          void getPushPrefs().then((prefs) => {
+            if (!prefs.notifyMail) return;
+            const title = prefs.privacyHideContent
+              ? "Корпоративная почта"
+              : mail.count > 1
+                ? `Новые письма (${mail.count})`
+                : `Письмо: ${mail.latestFrom}`;
+            const body = prefs.privacyHideContent ? "Новое письмо на почте" : mail.latestSubject;
+            void playToneProfile("message");
+            pRef.current.showToastRef.current({
+              title,
+              body,
+              kind: "info",
+            });
+            void pRef.current.scheduleLocalNotifRef.current({
+              title,
+              body,
+              channelId: "messages",
+              category: "mail",
+              data: { openSection: "mail", type: "new_mail" },
+            });
+          });
+        }
       },
       "conversation:ai_progress": (payload) => {
         aiProgressStore.upsert(payload);
@@ -355,6 +397,8 @@ export function useAppSocket(p: UseAppSocketParams) {
         });
       },
       "call:answered_elsewhere": (payload) => {
+        cancelNativeCallNotification(payload.callId);
+        void Notifications.dismissAllNotificationsAsync().catch(() => {});
         pRef.current.setIncomingCall((prev) => (prev?.callId === payload.callId ? null : prev));
       },
       "call:accepted": (payload) => {
@@ -362,16 +406,30 @@ export function useAppSocket(p: UseAppSocketParams) {
           prev?.directCallId === payload.callId ? { ...prev, directCallRinging: false } : prev,
         );
       },
-      "call:ended": (payload) => handleCallEndedEvent(getBridge(), payload),
+      "call:ended": (payload) => {
+        void Notifications.dismissAllNotificationsAsync().catch(() => {});
+        handleCallEndedEvent(getBridge(), payload);
+      },
+      "device:test_notification": (payload) => {
+        void playToneProfile("alert");
+        pRef.current.showToastRef.current({
+          title: payload.title,
+          body: payload.body,
+          kind: "info",
+        });
+      },
       "app:release_published": ({ release }) => pRef.current.onReleasePublished?.(release),
     });
 
+    const appStateSub = AppState.addEventListener("change", () => emitPresenceState());
     const detachAppState = attachMobileAppStateRecovery(socket, () => {
+      emitPresenceState();
       void pRef.current.refreshWorkspace(serverUrl, token);
       void syncCallsState();
     });
 
     return () => {
+      appStateSub.remove();
       if (convRefreshTimer) clearTimeout(convRefreshTimer);
       if (meetingRefreshTimer) clearTimeout(meetingRefreshTimer);
       detachAppState();
@@ -383,6 +441,16 @@ export function useAppSocket(p: UseAppSocketParams) {
       setSocketConnected(false);
     };
   }, [serverUrl, token, currentUserId]);
+
+  useEffect(() => {
+    const sock = socketInstance;
+    if (!sock?.connected) return;
+    sock.emit("client:presence_state", {
+      focused: AppState.currentState === "active",
+      deviceToken: activeDeviceToken,
+      clientType: "mobile",
+    });
+  }, [socketInstance, activeDeviceToken]);
 
   const joinedRoomsRef = useRef(new Map<string, () => void>());
   const joinedSocketRef = useRef<MobileSocket | null>(null);

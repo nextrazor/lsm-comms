@@ -2,6 +2,34 @@ import type { LsmDesktopInfo, TextFormatAction } from "@lsm/shared/client";
 
 export type { LsmDesktopInfo };
 
+export interface DesktopNotificationSettingsSnapshot {
+  deviceId: string;
+  notifyCalls: boolean;
+  notifyMessages: boolean;
+  notifyMail: boolean;
+  privacyHideContent: boolean;
+  focusOnIncomingCall: boolean;
+  minimizeToTray: boolean;
+  openAtLogin: boolean;
+}
+
+export type DesktopMediaAccessStatus =
+  | "granted"
+  | "denied"
+  | "restricted"
+  | "not-determined"
+  | "unknown";
+
+export interface DesktopOsPermissionsSnapshot {
+  platform: string;
+  notificationsSupported: boolean;
+  microphone: DesktopMediaAccessStatus;
+  camera: DesktopMediaAccessStatus;
+  screen: DesktopMediaAccessStatus;
+  openAtLogin: boolean;
+  minimizeToTray: boolean;
+}
+
 export interface DesktopUpdaterReleaseSnapshot {
   id: string;
   platform: string;
@@ -58,6 +86,7 @@ export interface LsmDesktopBridge {
     conversationTitle?: string;
   }) => void;
   notifyMessage: (payload: { title: string; body: string; conversationId: string }) => void;
+  notifyMail?: (payload: { title: string; body: string }) => void;
   notifyBreakoutAlert?: (payload: {
     title: string;
     body: string;
@@ -68,7 +97,21 @@ export interface LsmDesktopBridge {
     body: string;
     urgency?: "low" | "normal" | "critical";
     force?: boolean;
+    category?: "calls" | "messages" | "mail" | "system";
+    deepLink?: Record<string, unknown>;
   }) => Promise<boolean>;
+  getNotificationSettings?: () => Promise<DesktopNotificationSettingsSnapshot>;
+  updateNotificationSettings?: (
+    patch: Partial<Omit<DesktopNotificationSettingsSnapshot, "deviceId">>,
+  ) => Promise<DesktopNotificationSettingsSnapshot>;
+  sendTestNotification?: () => Promise<{ ok: boolean; supported: boolean; error?: string }>;
+  getOsPermissions?: () => Promise<DesktopOsPermissionsSnapshot>;
+  requestOsMediaAccess?: (
+    kind: "microphone" | "camera",
+  ) => Promise<{ granted: boolean; status: DesktopMediaAccessStatus }>;
+  openOsSettings?: (
+    section: "notifications" | "microphone" | "camera" | "screen",
+  ) => Promise<boolean>;
   openServerSettings: () => void;
   checkForUpdates?: (opts?: { silent?: boolean }) => Promise<unknown>;
   getUpdaterState?: () => Promise<unknown>;
@@ -80,6 +123,11 @@ export interface LsmDesktopBridge {
   setScreenSharePreset?: (presetId: string) => void;
   dismissIncomingCall?: () => void;
   onOpenConversation?: (cb: (conversationId: string) => void) => () => void;
+  onOpenSection?: (cb: (section: string) => void) => () => void;
+  onOpenNotification?: (cb: (payload: Record<string, unknown>) => void) => () => void;
+  onIncomingCallAction?: (
+    cb: (payload: { callId: string; action: "accept" | "decline" }) => void,
+  ) => () => void;
   onSystemResumed?: (cb: () => void) => () => void;
   onScreenSharePresetSelected?: (cb: (presetId: string) => void) => () => void;
   onFormatAction?: (cb: (action: TextFormatAction) => void) => () => void;

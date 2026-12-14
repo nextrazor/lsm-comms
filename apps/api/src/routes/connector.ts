@@ -96,6 +96,7 @@ import {
   handleBreakoutLivekitParticipantWebhook,
 } from "../services/breakout-rooms.js";
 import { clampCalendarRange } from "../services/calendar-expansion.js";
+import { finishRoomEndedLifecycle } from "../services/call-lifecycle-helpers.js";
 import { createLivekitParticipantToken, receiveLivekitWebhook } from "../services/livekit.js";
 import {
   controlRoomEndMeeting,
@@ -107,7 +108,6 @@ import {
   getRoomLiveState,
 } from "../services/meeting-control.js";
 import {
-  endMeetingLifecycle,
   markMeetingDirectFollowUpWindow,
   markSessionSpeechStarted,
 } from "../services/meeting-ops.js";
@@ -1551,14 +1551,7 @@ export async function registerConnectorRoutes(app: FastifyInstance): Promise<voi
             );
             clearCallPresence(target.id);
           } else {
-            await endMeetingLifecycle({
-              session: target,
-              reason: "room_finished",
-              mode: "end",
-              actor: { id: null, name: "LiveKit", role: "system" },
-              auditAction: "meeting.ended",
-              auditSummary: `Комната встречи «${target.title}» завершена (room_finished)`,
-            });
+            await finishRoomEndedLifecycle(target);
           }
         }
       }

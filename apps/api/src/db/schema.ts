@@ -64,6 +64,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
+import { pushPrefColumns } from "./schema-columns.js";
 
 const pk = () => uuid("id").defaultRandom().primaryKey();
 const ts = (n: string) => timestamp(n, { withTimezone: true });
@@ -737,14 +738,7 @@ export const pushSubscriptions = pgTable(
     auth: txtReq("auth"),
     deviceLabel: txtReq("device_label").default("Браузер"),
     userAgent: text("user_agent"),
-    notifyMessages: bool("notify_messages", true),
-    notifyCalls: bool("notify_calls", true),
-    notifyMail: bool("notify_mail", true),
-    privacyHideContent: bool("privacy_hide_content", false),
-    createdAt: tsNow("created_at"),
-    updatedAt: tsNow("updated_at"),
-    lastSuccessAt: ts("last_success_at"),
-    lastErrorAt: ts("last_error_at"),
+    ...pushPrefColumns(),
   },
   (t) => [
     uniqueIndex("push_subscriptions_endpoint_unique").on(t.endpoint),
@@ -824,8 +818,7 @@ export const deviceTokens = pgTable(
     token: txtReq("token"),
     deviceLabel: txtReq("device_label").default("Device"),
     appVersion: text("app_version"),
-    createdAt: tsNow("created_at"),
-    updatedAt: tsNow("updated_at"),
+    ...pushPrefColumns(),
   },
   (t) => [uniqueIndex("device_tokens_user_token_unique").on(t.userId, t.token)],
 );

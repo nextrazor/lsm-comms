@@ -19,6 +19,7 @@ import {
   saveActiveCallRecovery,
   saveMediaConfig,
 } from "../lib/mediaPrefs";
+import { playToneProfile } from "../lib/soundEffects";
 import { setWebAutoUpdaterBusy } from "../lib/webAutoUpdater";
 import type { ActiveCallState } from "./useMeetingsDomain";
 
@@ -266,6 +267,25 @@ export function useDirectCalls(opts: {
     [guestSlug, setActiveCall, setGuestError],
   );
 
+  const ringingCallId = activeCall?.directCallRinging
+    ? (activeCall.directCallId ?? "direct")
+    : null;
+  useEffect(() => {
+    if (!ringingCallId) return;
+    const playIfEnabled = () => {
+      try {
+        if (localStorage.getItem("lsm_comms_sound_enabled") !== "false") {
+          playToneProfile("ringback");
+        }
+      } catch {
+        playToneProfile("ringback");
+      }
+    };
+    playIfEnabled();
+    const timer = window.setInterval(playIfEnabled, 3500);
+    return () => window.clearInterval(timer);
+  }, [ringingCallId]);
+
   const handleStartDirectCall = useCallback(
     async (conversationId: string) => {
       if (!token || startingCall) return;
@@ -281,7 +301,7 @@ export function useDirectCalls(opts: {
           session: res.session,
           mediaConfig: loadSavedMediaConfig(),
           directCallId: res.call.callId,
-          directCallRinging: true,
+          directCallRinging: res.call.status === "ringing",
         });
       } catch (err) {
         setWorkspaceError(err instanceof Error ? err.message : "Не удалось начать звонок");
@@ -301,61 +321,82 @@ export function useDirectCalls(opts: {
     setActiveCall(null);
     activeCallRef.current = null;
     if (prev.directCallId && token) await api.endCall(token, prev.directCallId).catch(() => {});
-    await new Promise((resolve) => window.setTimeout(resolve, 60));
+    await new Promise((resolve) => window.setTimeout(resolve, 120));
   }, [token, setIsCallMinimized, setActiveBreakoutRoomName, setActiveCall]);
 
-  const handleAcceptIncomingCall = useCallback(async () => {
-    if (!token || !incomingCall || callBusy) return;
-    setCallBusy(true);
-    setWorkspaceError(null);
-    const targetCall = incomingCall;
-    try {
-      if (
-        activeCallRef.current &&
-        activeCallRef.current.session.meeting.id !== targetCall.callId &&
-        activeCallRef.current.directCallId !== targetCall.callId
-      ) {
-        await handleLeaveActiveCallForSwitch();
+  const handleAcceptCallById = useCallback(
+    async (callId: string, withVideoHint?: boolean, callKindHint?: "direct_call" | "meeting") => {
+      if (!token || callBusy) return;
+      setCallBusy(true);
+      setWorkspaceError(null);
+      try {
+        if (
+          activeCallRef.current &&
+          activeCallRef.current.session.meeting.id !== callId &&
+          activeCallRef.current.directCallId !== callId
+        ) {
+          await handleLeaveActiveCallForSwitch();
+        }
+        const res = await api.acceptCall(token, callId);
+        const savedMedia = loadSavedMediaConfig();
+        const resolvedVideo =
+          withVideoHint ??
+          (incomingCallRef.current?.callId === callId
+            ? incomingCallRef.current.withVideo
+            : savedMedia.videoEnabled);
+        const isDirectCall = res.callKind !== "meeting" && callKindHint !== "meeting";
+        setPreJoinMeeting?.(null);
+        clearPreJoinRef?.current?.();
+        setIncomingCall((prev) => (prev?.callId === callId ? null : prev));
+        getDesktopBridge()?.dismissIncomingCall?.();
+        setActiveCall({
+          session: res.session,
+          mediaConfig: { ...savedMedia, videoEnabled: resolvedVideo },
+          directCallId: isDirectCall ? callId : undefined,
+          directCallRinging: false,
+        });
+      } catch (err) {
+        setWorkspaceError(err instanceof Error ? err.message : "Не удалось принять звонок");
+        setIncomingCall((prev) => (prev?.callId === callId ? null : prev));
+      } finally {
+        setCallBusy(false);
       }
-      const res = await api.acceptCall(token, targetCall.callId);
-      const mediaConfig = { ...loadSavedMediaConfig(), videoEnabled: targetCall.withVideo };
-      const isDirectCall = res.callKind !== "meeting" && targetCall.callKind !== "meeting";
-      setPreJoinMeeting?.(null);
-      clearPreJoinRef?.current?.();
-      setIncomingCall(null);
-      setActiveCall({
-        session: res.session,
-        mediaConfig,
-        directCallId: isDirectCall ? targetCall.callId : undefined,
-        directCallRinging: false,
-      });
-    } catch (err) {
-      setWorkspaceError(err instanceof Error ? err.message : "Не удалось принять звонок");
-      setIncomingCall(null);
-    } finally {
-      setCallBusy(false);
-    }
-  }, [
-    token,
-    incomingCall,
-    callBusy,
-    handleLeaveActiveCallForSwitch,
-    setPreJoinMeeting,
-    clearPreJoinRef,
-    setActiveCall,
-    setWorkspaceError,
-  ]);
+    },
+    [
+      token,
+      callBusy,
+      handleLeaveActiveCallForSwitch,
+      setPreJoinMeeting,
+      clearPreJoinRef,
+      setActiveCall,
+      setWorkspaceError,
+    ],
+  );
+
+  const handleDeclineCallById = useCallback(
+    async (callId: string) => {
+      if (!token || callBusy) return;
+      setCallBusy(true);
+      try {
+        await api.declineCall(token, callId).catch(() => {});
+        setIncomingCall((prev) => (prev?.callId === callId ? null : prev));
+        getDesktopBridge()?.dismissIncomingCall?.();
+      } finally {
+        setCallBusy(false);
+      }
+    },
+    [token, callBusy],
+  );
+
+  const handleAcceptIncomingCall = useCallback(async () => {
+    if (!incomingCall) return;
+    await handleAcceptCallById(incomingCall.callId, incomingCall.withVideo, incomingCall.callKind);
+  }, [incomingCall, handleAcceptCallById]);
 
   const handleDeclineIncomingCall = useCallback(async () => {
-    if (!token || !incomingCall || callBusy) return;
-    setCallBusy(true);
-    try {
-      await api.declineCall(token, incomingCall.callId).catch(() => {});
-      setIncomingCall(null);
-    } finally {
-      setCallBusy(false);
-    }
-  }, [token, incomingCall, callBusy]);
+    if (!incomingCall) return;
+    await handleDeclineCallById(incomingCall.callId);
+  }, [incomingCall, handleDeclineCallById]);
 
   const resetDirectCallsState = useCallback(() => {
     clearActiveCallRecovery();
@@ -377,6 +418,8 @@ export function useDirectCalls(opts: {
     isCallMinimizedRef,
     handleGuestPreJoinJoin,
     handleStartDirectCall,
+    handleAcceptCallById,
+    handleDeclineCallById,
     handleAcceptIncomingCall,
     handleDeclineIncomingCall,
     resetDirectCallsState,

@@ -1,6 +1,7 @@
 import {
   DEFAULT_EXCHANGE_MAIL_SETTINGS,
   type ExchangeAccountDTO,
+  type ExchangeNewMailNoticeDTO,
   type ExchangeNotifyMode,
   exchangeMailSettingsSchema,
 } from "@lsm/shared";
@@ -32,7 +33,6 @@ import {
   ewsUpdateCalendarOccurrence,
   stopEwsAgents,
 } from "./ews.js";
-import { syncUserMailFromExchange } from "./exchange-mail-sync.js";
 
 export { loadMoreUserMailFromExchange, syncUserMailFromExchange } from "./exchange-mail-sync.js";
 
@@ -335,17 +335,29 @@ export async function runExchangeSyncForUser<T>(
   fn: (
     account: typeof exchangeAccounts.$inferSelect,
     config: EwsConnectionConfig,
-  ) => Promise<{ result: T; syncPatch: Partial<typeof exchangeAccounts.$inferInsert> }>,
+  ) => Promise<{
+    result: T;
+    syncPatch: Partial<typeof exchangeAccounts.$inferInsert>;
+    newMail?: ExchangeNewMailNoticeDTO;
+    emitUpdated?: boolean;
+  }>,
 ): Promise<T> {
   const account = await getActiveAccount(userId);
   if (!account) throw new Error("Аккаунт Exchange не подключён");
   try {
-    const { result, syncPatch } = await fn(account, accountRowToEwsConfig(account));
+    const { result, syncPatch, newMail, emitUpdated } = await fn(
+      account,
+      accountRowToEwsConfig(account),
+    );
     await db
       .update(exchangeAccounts)
       .set({ status: "connected", lastError: null, updatedAt: new Date(), ...syncPatch })
       .where(eq(exchangeAccounts.id, account.id));
-    getSocketServer()?.to(`user:${userId}`).emit("exchange:updated", { scope });
+    if (emitUpdated !== false) {
+      getSocketServer()
+        ?.to(`user:${userId}`)
+        .emit("exchange:updated", { scope, ...(newMail ? { newMail } : {}) });
+    }
     return result;
   } catch (err) {
     await db
@@ -500,12 +512,6 @@ export function startExchangeBackgroundSync(): void {
         if (acc.syncCalendarEnabled)
           try {
             await syncUserCalendarFromExchange(acc.userId);
-          } catch {
-            hadError = true;
-          }
-        if (acc.syncMailEnabled)
-          try {
-            await syncUserMailFromExchange(acc.userId);
           } catch {
             hadError = true;
           }

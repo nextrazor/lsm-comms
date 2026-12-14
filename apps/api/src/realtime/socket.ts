@@ -1,4 +1,3 @@
-import { createHash, timingSafeEqual } from "node:crypto";
 import type { Server as HttpServer } from "node:http";
 import type {
   ClientToServerEvents,
@@ -14,7 +13,6 @@ import {
   callInvites,
   callSessions,
   conversationMembers,
-  lobbyRequests,
   meetingParticipants,
   users,
 } from "../db/schema.js";
@@ -23,6 +21,12 @@ import { isValidUuid } from "../lib/http.js";
 import { assertConversationAccess } from "../routes/messenger.js";
 import { type AnyAuthToken, verifyAuthToken } from "../services/auth.js";
 import { getCallModerationRights } from "../services/meeting-security.js";
+import { clearSocketPresenceState, setSocketPresenceState } from "./client-focus.js";
+import {
+  extractConversationIdPayload,
+  setBoundedMap,
+  verifyLobbyWaitingToken,
+} from "./socket-helpers.js";
 
 const TYPING_THROTTLE_MS = 1_500;
 const TYPING_CACHE_TTL_MS = 10_000;
@@ -42,16 +46,6 @@ const livekitCallMarkedAt = new Map<string, number>();
 const socketCalls = new Map<string, Set<string>>();
 const typingThrottle = new Map<string, number>();
 const socketTypingConvs = new Map<string, Set<string>>();
-
-function setBoundedMap<K, V>(map: Map<K, V>, key: K, val: V, max = MAX_CACHED_USERS): void {
-  map.delete(key);
-  map.set(key, val);
-  while (map.size > max) {
-    const o = map.keys().next().value;
-    if (o === undefined) break;
-    map.delete(o);
-  }
-}
 
 const typingPruneTimer = setInterval(() => {
   const now = Date.now();
@@ -84,6 +78,18 @@ export function hasActiveCallSockets(callSessionId: string): boolean {
     if ((calls.get(callSessionId)?.size ?? 0) > 0 && (userSockets.get(uid)?.size ?? 0) > 0)
       return true;
   return false;
+}
+
+export function getActiveCallParticipantIds(callSessionId: string): Set<string> {
+  const ids = new Set<string>();
+  for (const [uid, calls] of userCallSockets) {
+    if ((calls.get(callSessionId)?.size ?? 0) > 0 && (userSockets.get(uid)?.size ?? 0) > 0)
+      ids.add(uid);
+  }
+  for (const [uid, lk] of userLivekitCalls) {
+    if ((lk.get(callSessionId)?.size ?? 0) > 0) ids.add(uid);
+  }
+  return ids;
 }
 
 async function emitUserScopedEvent<E extends "presence:update" | "user:profile_updated">(
@@ -279,34 +285,6 @@ export function clearCallPresence(callSessionId: string): void {
   affected.forEach((uid) => void emitPresenceUpdate(uid));
 }
 
-function extractConversationIdPayload(payload: unknown): string | null {
-  const raw =
-    typeof payload === "string"
-      ? payload
-      : payload &&
-          typeof payload === "object" &&
-          typeof (payload as { conversationId?: unknown }).conversationId === "string"
-        ? (payload as { conversationId: string }).conversationId
-        : null;
-  return raw && isValidUuid(raw) ? raw : null;
-}
-
-async function verifyLobbyWaitingToken(requestId: string, waitingToken: string): Promise<boolean> {
-  try {
-    const [row] = await db
-      .select({ waitingTokenHash: lobbyRequests.waitingTokenHash })
-      .from(lobbyRequests)
-      .where(eq(lobbyRequests.id, requestId))
-      .limit(1);
-    if (!row) return false;
-    const a = Buffer.from(createHash("sha256").update(waitingToken).digest("hex"), "utf8");
-    const b = Buffer.from(row.waitingTokenHash, "utf8");
-    return a.length === b.length && timingSafeEqual(a, b);
-  } catch {
-    return false;
-  }
-}
-
 function stopTypingInConv(
   socket: Socket<ClientToServerEvents, ServerToClientEvents>,
   userId: string,
@@ -386,7 +364,7 @@ export function attachSocketServer(httpServer: HttpServer): AppSocketServer {
     if (auth.kind === "user") {
       void socket.join(`user:${auth.sub}`);
       if (auth.role !== "guest") void socket.join("employees");
-      setBoundedMap(userRoles, auth.sub, auth.role);
+      setBoundedMap(userRoles, auth.sub, auth.role, MAX_CACHED_USERS);
       userLastSeen.delete(auth.sub);
       const prev = getUserPresence(auth.sub).status;
       let set = userSockets.get(auth.sub);
@@ -491,6 +469,10 @@ export function attachSocketServer(httpServer: HttpServer): AppSocketServer {
         if (removeUserCallSocket(auth.sub, callSessionId, socket.id))
           void emitPresenceUpdate(auth.sub, auth.role);
       });
+
+      socket.on("client:presence_state", (payload) => {
+        setSocketPresenceState(socket.id, auth.sub, payload);
+      });
     } else if (auth.kind === "guest") {
       void socket.join(`conversation:${auth.conversationId}`);
       if (auth.meetingId) {
@@ -591,6 +573,7 @@ export function attachSocketServer(httpServer: HttpServer): AppSocketServer {
     });
 
     socket.on("disconnect", () => {
+      clearSocketPresenceState(socket.id);
       if (isGuestSocket) activeGuestSocketCount = Math.max(0, activeGuestSocketCount - 1);
       if (auth.kind === "user" || auth.kind === "guest") {
         const convs = socketTypingConvs.get(socket.id);

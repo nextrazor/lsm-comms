@@ -1,8 +1,17 @@
-import Constants from "expo-constants";
 import * as Notifications from "expo-notifications";
-import { useCallback, useEffect, useRef } from "react";
-import { Platform } from "react-native";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { AppState, Platform } from "react-native";
 import { mobileApi } from "../api";
+import {
+  getMobileRealtimeToken,
+  registerMobileDeviceForNotifications,
+  unregisterMobileDeviceNotifications,
+} from "../mobilePush";
+import {
+  cancelNativeCallNotification,
+  isNativeRealtimeServiceAvailable,
+  startNativeRealtimeService,
+} from "../nativeNotifications";
 import { clearActiveCallRecovery } from "../storage";
 import type { ActiveCallState, IncomingCallPayload, PublicUser } from "../types";
 import type { ShowToastFn } from "./appSocketHandlers";
@@ -11,44 +20,65 @@ export function useDevicePushRegistration(
   serverUrl: string,
   token: string | null,
   user: PublicUser | null,
-) {
-  const registeredTokenRef = useRef<string | null>(null);
+): {
+  activeDeviceToken: string | null;
+  unregisterDevicePushToken: (baseUrl: string, authToken: string | null) => Promise<void>;
+} {
+  const registeredTokensRef = useRef<string[]>([]);
+  const [activeDeviceToken, setActiveDeviceToken] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!token || !user || Platform.OS === "web") return;
+    if (!token || !user || Platform.OS === "web") {
+      setActiveDeviceToken(null);
+      return;
+    }
     let active = true;
-    void (async () => {
+    const registerNow = async (requestPermission: boolean) => {
       try {
-        const perm = await Notifications.getPermissionsAsync();
-        if (perm.status !== "granted") return;
-        const projectId =
-          (Constants.expoConfig?.extra?.eas as { projectId?: string } | undefined)?.projectId ??
-          Constants.easConfig?.projectId;
-        const expoRes = await Notifications.getExpoPushTokenAsync(
-          projectId ? { projectId } : undefined,
-        );
-        if (!active || !expoRes.data) return;
-        registeredTokenRef.current = expoRes.data;
-        await mobileApi.registerDeviceToken(serverUrl, token, {
-          token: expoRes.data,
-          platform: Platform.OS === "ios" ? "ios_apns" : "android_fcm",
-          deviceLabel: Constants.deviceName ?? undefined,
+        const res = await registerMobileDeviceForNotifications({
+          serverUrl,
+          token,
+          requestPermission,
         });
+        if (!active) return;
+        registeredTokensRef.current = res.registeredTokens;
+        setActiveDeviceToken(res.realtimeToken);
       } catch {
-        /* non-fatal on emulators without FCM/APNs */
+        const fallbackTok = await getMobileRealtimeToken().catch(() => null);
+        if (active && fallbackTok) {
+          registeredTokensRef.current = [fallbackTok];
+          setActiveDeviceToken(fallbackTok);
+        }
       }
-    })();
+    };
+
+    void registerNow(true);
+
+    const sub = AppState.addEventListener("change", (nextState) => {
+      if (nextState !== "active" || !active) return;
+      if (Platform.OS === "android" && isNativeRealtimeServiceAvailable()) {
+        const currentTok = registeredTokensRef.current[0];
+        if (currentTok) startNativeRealtimeService(serverUrl, token, currentTok);
+      }
+    });
+
     return () => {
       active = false;
+      sub.remove();
     };
   }, [serverUrl, token, user]);
 
-  return useCallback(async (baseUrl: string, authToken: string | null) => {
-    const dt = registeredTokenRef.current;
-    registeredTokenRef.current = null;
-    if (!dt || !authToken) return;
-    await mobileApi.deleteDeviceToken(baseUrl, authToken, { token: dt }).catch(() => {});
-  }, []);
+  const unregisterDevicePushToken = useCallback(
+    async (baseUrl: string, authToken: string | null) => {
+      const tokens = [...registeredTokensRef.current];
+      registeredTokensRef.current = [];
+      setActiveDeviceToken(null);
+      await unregisterMobileDeviceNotifications(baseUrl, authToken, tokens);
+    },
+    [],
+  );
+
+  return { activeDeviceToken, unregisterDevicePushToken };
 }
 
 export function useCallActions(p: {
@@ -153,13 +183,15 @@ export function useCallActions(p: {
     }
   }, [p]);
 
-  const handleAcceptIncoming = useCallback(
-    async (call: IncomingCallPayload) => {
-      p.setIncomingCall(null);
+  const handleAcceptCallById = useCallback(
+    async (callId: string, withVideoHint = true, callKindHint?: "direct_call" | "meeting") => {
+      cancelNativeCallNotification(callId);
+      void Notifications.dismissAllNotificationsAsync().catch(() => {});
+      p.setIncomingCall((prev) => (prev?.callId === callId ? null : prev));
       if (!p.token) return;
       try {
         const prev = activeCallRef.current;
-        if (prev) {
+        if (prev && prev.directCallId !== callId && prev.session.meeting.id !== callId) {
           p.setActiveCall(null);
           p.setIsCallMinimized(false);
           await clearActiveCallRecovery();
@@ -167,20 +199,37 @@ export function useCallActions(p: {
             await mobileApi.endDirectCall(p.serverUrl, p.token, prev.directCallId).catch(() => {});
           }
         }
-        const res = await mobileApi.acceptDirectCall(p.serverUrl, p.token, call.callId);
+        const res = await mobileApi.acceptDirectCall(p.serverUrl, p.token, callId);
         p.setActiveCall({
           session: res.session,
-          directCallId:
-            res.callKind !== "meeting" && call.callKind !== "meeting" ? call.callId : null,
+          directCallId: res.callKind !== "meeting" && callKindHint !== "meeting" ? callId : null,
           directCallRinging: false,
           initialAudio: true,
-          initialVideo: call.withVideo,
+          initialVideo: withVideoHint,
         });
       } catch (err) {
         p.setGlobalError(err instanceof Error ? err.message : "Не удалось принять вызов");
       }
     },
     [p],
+  );
+
+  const handleDeclineCallById = useCallback(
+    async (callId: string) => {
+      cancelNativeCallNotification(callId);
+      void Notifications.dismissAllNotificationsAsync().catch(() => {});
+      p.setIncomingCall((prev) => (prev?.callId === callId ? null : prev));
+      if (!p.token) return;
+      await mobileApi.declineDirectCall(p.serverUrl, p.token, callId).catch(() => {});
+    },
+    [p],
+  );
+
+  const handleAcceptIncoming = useCallback(
+    async (call: IncomingCallPayload) => {
+      await handleAcceptCallById(call.callId, call.withVideo, call.callKind);
+    },
+    [handleAcceptCallById],
   );
 
   return {
@@ -192,5 +241,7 @@ export function useCallActions(p: {
     handleJoinMeetingImmediate,
     handleLeaveCall,
     handleAcceptIncoming,
+    handleAcceptCallById,
+    handleDeclineCallById,
   };
 }

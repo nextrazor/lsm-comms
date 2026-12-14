@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -40,6 +41,7 @@ export const ALLOWED_PERMISSIONS = new Set([
   "audioCapture",
   "speaker-selection",
   "speech-recognition",
+  "screen-wake-lock",
   "clipboard-read",
   "clipboard-sanitized-write",
   "fullscreen",
@@ -63,12 +65,44 @@ export interface DisplayLike {
   workArea?: DisplayRect;
 }
 export type DesktopTheme = "dark" | "light";
+export interface DesktopNotificationSettings {
+  deviceId: string;
+  notifyCalls: boolean;
+  notifyMessages: boolean;
+  notifyMail: boolean;
+  privacyHideContent: boolean;
+  focusOnIncomingCall: boolean;
+  minimizeToTray: boolean;
+  openAtLogin: boolean;
+}
 export interface DesktopConfig {
   serverUrl: string;
   minimizeToTray: boolean;
   windowBounds: WindowBounds;
   theme: DesktopTheme;
   globalMicHotkey: string | null;
+  deviceId?: string;
+  notifyCalls?: boolean;
+  notifyMessages?: boolean;
+  notifyMail?: boolean;
+  privacyHideContent?: boolean;
+  focusOnIncomingCall?: boolean;
+  openAtLogin?: boolean;
+}
+
+export function resolveDesktopNotificationSettings(
+  cfg: DesktopConfig | null | undefined,
+): DesktopNotificationSettings {
+  return {
+    deviceId: typeof cfg?.deviceId === "string" && cfg.deviceId.trim() ? cfg.deviceId : "desktop",
+    notifyCalls: cfg?.notifyCalls !== false,
+    notifyMessages: cfg?.notifyMessages !== false,
+    notifyMail: cfg?.notifyMail !== false,
+    privacyHideContent: cfg?.privacyHideContent === true,
+    focusOnIncomingCall: cfg?.focusOnIncomingCall !== false,
+    minimizeToTray: cfg?.minimizeToTray !== false,
+    openAtLogin: cfg?.openAtLogin === true,
+  };
 }
 
 const DEFAULT_BOUNDS = { width: 1280, height: 820 };
@@ -116,6 +150,18 @@ export function loadConfig(): DesktopConfig {
       typeof stored.globalMicHotkey === "string" && isGlobalHotkeyValid(stored.globalMicHotkey)
         ? normalizeMicHotkey(stored.globalMicHotkey)
         : null,
+    deviceId:
+      typeof stored.deviceId === "string" && stored.deviceId.trim().length >= 8
+        ? stored.deviceId.trim()
+        : randomUUID(),
+    notifyCalls: typeof stored.notifyCalls === "boolean" ? stored.notifyCalls : true,
+    notifyMessages: typeof stored.notifyMessages === "boolean" ? stored.notifyMessages : true,
+    notifyMail: typeof stored.notifyMail === "boolean" ? stored.notifyMail : true,
+    privacyHideContent:
+      typeof stored.privacyHideContent === "boolean" ? stored.privacyHideContent : false,
+    focusOnIncomingCall:
+      typeof stored.focusOnIncomingCall === "boolean" ? stored.focusOnIncomingCall : true,
+    openAtLogin: typeof stored.openAtLogin === "boolean" ? stored.openAtLogin : false,
   };
 }
 

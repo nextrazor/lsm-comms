@@ -11,10 +11,17 @@ import {
   extractOidcCallbackFromUrl,
   extractWorkspaceDeepLink,
 } from "../deep-links";
+import {
+  getNativeNotificationCapabilities,
+  isNativeRealtimeServiceAvailable,
+  setNativeAppForeground,
+} from "../nativeNotifications";
 import { createOidcExchangeCoordinator } from "../oidcExchange";
 import {
   clearActiveCallRecovery,
   DEFAULT_SERVER_URL,
+  getPushPrefs,
+  getSoundEnabled,
   getStoredServerUrl,
   getStoredToken,
   getStoredUser,
@@ -27,6 +34,19 @@ import {
 import type { ActiveCallState, IncomingCallPayload, MeetingSummary, PublicUser } from "../types";
 import { checkForMobileUpdate, type MobileUpdateCheckResult } from "../updater";
 import type { ShowToastFn } from "./appSocketHandlers";
+
+try {
+  Notifications.setNotificationHandler({
+    handleNotification: async () => ({
+      shouldShowBanner: true,
+      shouldShowList: true,
+      shouldPlaySound: true,
+      shouldSetBadge: false,
+    }),
+  });
+} catch {
+  /* non-native */
+}
 
 export function useWorkspaceAuth(p: {
   activeCallRef: { current: ActiveCallState | null };
@@ -41,6 +61,8 @@ export function useWorkspaceAuth(p: {
     meetingId?: string;
     slug?: string;
   }) => void;
+  onAcceptCallById: (callId: string) => Promise<void>;
+  onDeclineCallById: (callId: string) => Promise<void>;
   onCleanupOnSignOut: (prevUrl: string, prevToken: string | null) => Promise<void>;
   showToast: ShowToastFn;
 }) {
@@ -56,7 +78,10 @@ export function useWorkspaceAuth(p: {
   const [pendingChatInviteToken, setPendingChatInviteToken] = useState<string | null>(null);
   const [pendingOidcTicket, setPendingOidcTicket] = useState<string | null>(null);
   const [oidcExchanging, setOidcExchanging] = useState(false);
-  const [pendingOpenCallId, setPendingOpenCallId] = useState<string | null>(null);
+  const [pendingOpenCall, setPendingOpenCall] = useState<{
+    callId: string;
+    action?: "accept" | "decline";
+  } | null>(null);
 
   const [updateCheck, setUpdateCheck] = useState<MobileUpdateCheckResult | null>(null);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
@@ -123,7 +148,7 @@ export function useWorkspaceAuth(p: {
         if (wsLink.section === "settings") pRef.current.onOpenSettings();
         else pRef.current.navigateTab(wsLink.section);
       } else if (wsLink.kind === "call") {
-        setPendingOpenCallId(wsLink.callId);
+        setPendingOpenCall({ callId: wsLink.callId, action: wsLink.action });
       }
     }
     return false;
@@ -195,34 +220,62 @@ export function useWorkspaceAuth(p: {
   }, []);
 
   useEffect(() => {
+    setNativeAppForeground(AppState.currentState === "active");
+    const sub = AppState.addEventListener("change", (st) => {
+      setNativeAppForeground(st === "active");
+    });
+    return () => sub.remove();
+  }, []);
+
+  useEffect(() => {
+    const handledIds = new Set<string>();
+    const handleResponse = (res: Notifications.NotificationResponse | null | undefined) => {
+      if (!res) return;
+      const reqId = res.notification.request.identifier;
+      if (reqId && handledIds.has(reqId)) return;
+      if (reqId) handledIds.add(reqId);
+      const data = res.notification.request.content.data as Record<string, unknown> | undefined;
+      if (!data) return;
+      if (typeof data.callId === "string") {
+        const rawAction = data.callAction;
+        const action = rawAction === "accept" || rawAction === "decline" ? rawAction : undefined;
+        if (!action && pRef.current.activeCallRef.current?.directCallId === data.callId) {
+          pRef.current.setIsCallMinimized(false);
+        } else {
+          setPendingOpenCall({ callId: data.callId, action });
+        }
+        return;
+      }
+      if (typeof data.conversationId === "string") {
+        const msgId = typeof data.messageId === "string" ? data.messageId : undefined;
+        pRef.current.openConversationFromOutside(data.conversationId, msgId);
+        return;
+      }
+      if (data.openSection === "mail" || data.type === "new_mail") {
+        if (pRef.current.activeCallRef.current) pRef.current.setIsCallMinimized(true);
+        pRef.current.navigateTab("mail");
+        return;
+      }
+      if (typeof data.slug === "string") {
+        setPendingMeetingSlug(data.slug);
+        return;
+      }
+      if (typeof data.meetingId === "string") {
+        if (pRef.current.activeCallRef.current?.session.meeting.id === data.meetingId) {
+          pRef.current.setIsCallMinimized(false);
+        } else {
+          pRef.current.onOpenPreJoin({ meetingId: data.meetingId });
+        }
+      }
+    };
+
+    void Notifications.getLastNotificationResponseAsync()
+      .then(handleResponse)
+      .catch(() => {});
+
     let sub: { remove(): void } | null = null;
     try {
-      sub = Notifications.addNotificationResponseReceivedListener((res) => {
-        const data = res.notification.request.content.data as Record<string, unknown> | undefined;
-        if (!data) return;
-        if (typeof data.callId === "string") {
-          if (pRef.current.activeCallRef.current?.directCallId === data.callId) {
-            pRef.current.setIsCallMinimized(false);
-          } else {
-            setPendingOpenCallId(data.callId);
-          }
-          return;
-        }
-        if (typeof data.conversationId === "string") {
-          pRef.current.openConversationFromOutside(data.conversationId);
-          return;
-        }
-        if (typeof data.slug === "string") {
-          setPendingMeetingSlug(data.slug);
-          return;
-        }
-        if (typeof data.meetingId === "string") {
-          pRef.current.navigateTab("meetings");
-          if (pRef.current.activeCallRef.current?.session.meeting.id === data.meetingId) {
-            pRef.current.setIsCallMinimized(false);
-          }
-        }
-      });
+      sub = Notifications.addNotificationResponseReceivedListener(handleResponse);
     } catch {
       /* non-native */
     }
@@ -352,17 +405,25 @@ export function useWorkspaceAuth(p: {
   }, [booting, token, user, pendingChatInviteToken]);
 
   useEffect(() => {
-    if (!pendingOpenCallId || !token || !user) return;
-    const targetCallId = pendingOpenCallId;
-    setPendingOpenCallId(null);
+    if (!pendingOpenCall || !token || !user) return;
+    const { callId, action } = pendingOpenCall;
+    setPendingOpenCall(null);
+    if (action === "accept") {
+      void pRef.current.onAcceptCallById(callId);
+      return;
+    }
+    if (action === "decline") {
+      void pRef.current.onDeclineCallById(callId);
+      return;
+    }
     void mobileApi
       .listActiveCalls(serverUrl, token)
       .then(({ incomingCalls }) => {
-        const match = incomingCalls.find((c) => c.callId === targetCallId) ?? incomingCalls[0];
+        const match = incomingCalls.find((c) => c.callId === callId) ?? incomingCalls[0];
         if (match) pRef.current.setIncomingCall(match);
       })
       .catch(() => {});
-  }, [pendingOpenCallId, serverUrl, token, user]);
+  }, [pendingOpenCall, serverUrl, token, user]);
 
   const runUpdateCheck = useCallback(async (targetUrl: string, openIfMandatory = true) => {
     try {
@@ -392,15 +453,35 @@ export function useWorkspaceAuth(p: {
       body: string;
       data?: Record<string, unknown>;
       channelId?: "calls" | "messages";
+      category?: "calls" | "messages" | "mail";
     }) => {
       if (AppState.currentState === "active") return;
       try {
+        if (Platform.OS === "android" && isNativeRealtimeServiceAvailable()) {
+          const caps = await getNativeNotificationCapabilities();
+          if (caps.realtimeServiceRunning) return;
+        }
+        const [prefs, soundOn] = await Promise.all([getPushPrefs(), getSoundEnabled()]);
+        const category = input.category ?? (input.channelId === "calls" ? "calls" : "messages");
+        if (category === "calls" && !prefs.notifyCalls) return;
+        if (category === "messages" && !prefs.notifyMessages) return;
+        if (category === "mail" && !prefs.notifyMail) return;
+
+        const maskedTitle = prefs.privacyHideContent ? "LSM.Comms" : input.title;
+        const maskedBody = prefs.privacyHideContent
+          ? category === "calls"
+            ? "Входящий звонок"
+            : category === "mail"
+              ? "Новое письмо на почте"
+              : "Новое сообщение"
+          : input.body;
+
         await Notifications.scheduleNotificationAsync({
           content: {
-            title: input.title,
-            body: input.body,
+            title: maskedTitle,
+            body: maskedBody,
             data: input.data ?? {},
-            sound: "default",
+            sound: soundOn ? "default" : false,
             ...(Platform.OS === "android" ? { channelId: input.channelId ?? "messages" } : {}),
           },
           trigger: null,

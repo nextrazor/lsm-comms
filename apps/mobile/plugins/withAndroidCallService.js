@@ -100,7 +100,10 @@ class LsmCallForegroundService : Service() {
     val contentIntent = launchIntent?.let {
       PendingIntent.getActivity(this, 0, it, pendingFlags)
     }
-    val smallIcon = applicationInfo.icon.takeIf { it != 0 } ?: android.R.drawable.stat_sys_phone_call
+    val icRes = resources.getIdentifier("ic_lsm_notification", "drawable", packageName)
+    val smallIcon = icRes.takeIf { it != 0 }
+      ?: applicationInfo.icon.takeIf { it != 0 }
+      ?: android.R.drawable.stat_sys_phone_call
     return NotificationCompat.Builder(this, CHANNEL_ID)
       .setContentTitle(title)
       .setContentText(body)

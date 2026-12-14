@@ -1,6 +1,7 @@
 import { AppState } from "react-native";
 import { mobileApi } from "../api";
 import { isConversationMuted } from "../chatUtils";
+import { cancelNativeCallNotification } from "../nativeNotifications";
 import { typingStore } from "../realtimeStores";
 import { playToneProfile } from "../soundEffects";
 import { clearActiveCallRecovery } from "../storage";
@@ -46,6 +47,7 @@ export interface AppSocketBridge {
       body: string;
       data?: Record<string, unknown>;
       channelId?: "calls" | "messages";
+      category?: "calls" | "messages" | "mail";
     }) => Promise<void>;
   };
   setConversations: React.Dispatch<React.SetStateAction<ConversationSummaryDTO[]>>;
@@ -269,6 +271,7 @@ export function handleCallEndedEvent(
   s: AppSocketBridge,
   payload: { callId: string; reason: string },
 ): void {
+  cancelNativeCallNotification(payload.callId);
   s.setIncomingCall((prev) => (prev?.callId === payload.callId ? null : prev));
   s.setActiveCall((prev) => {
     if (prev?.directCallId === payload.callId) {

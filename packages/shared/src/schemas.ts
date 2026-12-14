@@ -535,13 +535,12 @@ export const adminUpdateAgentSchema = z.object({
   defaultMode: agentModeSchema.optional(),
   enabled: optBool(),
 });
-export const registerDeviceTokenSchema = z.object({
-  platform: devicePlatformSchema,
-  token: str(8, 512),
-  deviceLabel: optStr(120),
-  appVersion: optStr(40),
-});
-export const deleteDeviceTokenSchema = z.object({ token: optStr(512), id: uuidSchema.optional() });
+export {
+  clientPresenceStateSchema,
+  deleteDeviceTokenSchema,
+  registerDeviceTokenSchema,
+  updateDeviceTokenSchema,
+} from "./notification-schemas.js";
 export const semverStringSchema = z
   .string()
   .trim()

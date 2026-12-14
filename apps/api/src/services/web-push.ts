@@ -1,9 +1,16 @@
-import type { PushNotificationPayloadDTO } from "@lsm/shared";
+import type {
+  PushNotificationPayloadDTO,
+  SendPushChannelsDTO,
+  SendPushResultDTO,
+} from "@lsm/shared";
 import { eq, inArray } from "drizzle-orm";
 import * as webpush from "web-push";
 import { db } from "../db/index.js";
 import { pushSubscriptions, pushVapidKeys } from "../db/schema.js";
 import { env } from "../env.js";
+import { getFocusedPushEndpointsForUser } from "../realtime/client-focus.js";
+import { sendDevicePushToUsers } from "./device-push.js";
+import { applyPrivacyMask, isCategoryEnabledForDevice } from "./notification-privacy.js";
 import { validateOutboundUrl } from "./url-guard.js";
 
 interface VapidConfig {
@@ -11,16 +18,13 @@ interface VapidConfig {
   privateKey: string;
   subject: string;
 }
-export interface SendPushResult {
-  attempted: number;
-  delivered: number;
-  failed: number;
-  removed: number;
-}
+export type SendPushResult = SendPushResultDTO;
 
 let cachedVapid: VapidConfig | null = null;
 let vapidInitPromise: Promise<VapidConfig | null> | null = null;
+let warnedPartialVapid = false;
 const callPushPulseTimers = new Map<string, { timer: NodeJS.Timeout; recipients: Set<string> }>();
+const notifiedCallSubIds = new Map<string, Set<string>>();
 
 async function ensureVapidConfigured(): Promise<VapidConfig | null> {
   if (cachedVapid) return cachedVapid;
@@ -38,6 +42,12 @@ async function ensureVapidConfigured(): Promise<VapidConfig | null> {
           privateKey: env.VAPID_PRIVATE_KEY,
           subject: env.VAPID_SUBJECT,
         });
+      }
+      if ((env.VAPID_PUBLIC_KEY || env.VAPID_PRIVATE_KEY) && !warnedPartialVapid) {
+        warnedPartialVapid = true;
+        console.warn(
+          "[web-push] Only one of VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY is set; falling back to stored/auto-generated VAPID keys.",
+        );
       }
       const [existing] = await db
         .select()
@@ -85,28 +95,6 @@ export async function getVapidPublicConfig(): Promise<{
   return cfg ? { enabled: true, publicKey: cfg.publicKey } : { enabled: false, publicKey: null };
 }
 
-function applyPrivacyMask(
-  payload: PushNotificationPayloadDTO,
-  hideContent: boolean,
-): PushNotificationPayloadDTO {
-  if (!hideContent || payload.type === "call_ended" || payload.type === "test") return payload;
-  if (payload.type === "incoming_call") {
-    const { callerName: _c, ...rest } = payload;
-    return { ...rest, title: "Входящий звонок", body: "Откройте LSM.Comms, чтобы ответить" };
-  }
-  if (payload.type === "call_missed") {
-    const { callerName: _c, ...rest } = payload;
-    return {
-      ...rest,
-      title: "Пропущенный звонок",
-      body: "У вас есть пропущенный звонок в LSM.Comms",
-    };
-  }
-  if (payload.type === "mail")
-    return { ...payload, title: "Новая почта", body: "Новое письмо в LSM.Comms" };
-  return { ...payload, title: "LSM.Comms", body: "Новое сообщение" };
-}
-
 const PUSH_HOST_CACHE_TTL_MS = 5 * 60_000;
 const PUSH_HOST_CACHE_MAX = 500;
 const validatedPushHosts = new Map<string, number>();
@@ -144,32 +132,37 @@ async function isValidatedPushEndpoint(endpoint: string): Promise<boolean> {
     .ok;
 }
 
-export async function sendPushToUsers(
-  userIds: string[],
+async function sendWebPushToUserSubs(
+  uniqIds: string[],
   payload: PushNotificationPayloadDTO,
   options: {
     category: "messages" | "calls" | "mail" | "test";
     ttl?: number;
     urgency?: "very-low" | "low" | "normal" | "high";
   },
-): Promise<SendPushResult> {
-  const uniqIds = Array.from(new Set(userIds.filter(Boolean)));
-  if (uniqIds.length === 0 || !(await ensureVapidConfigured()))
+): Promise<{ attempted: number; delivered: number; failed: number; removed: number }> {
+  if (!(await ensureVapidConfigured())) {
     return { attempted: 0, delivered: 0, failed: 0, removed: 0 };
-
+  }
   const subs = await db
     .select()
     .from(pushSubscriptions)
     .where(inArray(pushSubscriptions.userId, uniqIds));
-  const eligible = subs.filter((s) =>
-    options.category === "messages"
-      ? s.notifyMessages
-      : options.category === "calls"
-        ? s.notifyCalls
-        : options.category === "mail"
-          ? s.notifyMail
-          : true,
-  );
+
+  const callId = payload.callId;
+  const trackedSubs =
+    payload.type === "call_ended" && callId ? notifiedCallSubIds.get(callId) : undefined;
+
+  const eligible = subs.filter((s) => {
+    if (payload.type === "call_ended") {
+      return trackedSubs ? trackedSubs.has(s.id) : s.notifyCalls;
+    }
+    if (!isCategoryEnabledForDevice(s, options.category)) return false;
+    if (options.category === "messages" || options.category === "mail") {
+      if (getFocusedPushEndpointsForUser(s.userId).has(s.endpoint)) return false;
+    }
+    return true;
+  });
   if (eligible.length === 0) return { attempted: 0, delivered: 0, failed: 0, removed: 0 };
 
   let delivered = 0;
@@ -178,10 +171,13 @@ export async function sendPushToUsers(
   const succeededIds: string[] = [];
   const removedIds: string[] = [];
   const failedIds: string[] = [];
+
   await Promise.all(
     eligible.map(async (sub) => {
       if (!(await isValidatedPushEndpoint(sub.endpoint))) {
+        console.warn("[web-push] Blocked push endpoint via outbound URL guard:", sub.id);
         failed += 1;
+        failedIds.push(sub.id);
         return;
       }
       try {
@@ -195,6 +191,14 @@ export async function sendPushToUsers(
         );
         delivered += 1;
         succeededIds.push(sub.id);
+        if (payload.type === "incoming_call" && callId) {
+          let set = notifiedCallSubIds.get(callId);
+          if (!set) {
+            set = new Set();
+            notifiedCallSubIds.set(callId, set);
+          }
+          set.add(sub.id);
+        }
       } catch (err) {
         const code =
           typeof err === "object" && err !== null && "statusCode" in err
@@ -204,12 +208,17 @@ export async function sendPushToUsers(
           removed += 1;
           removedIds.push(sub.id);
         } else {
+          console.warn(
+            `[web-push] Delivery failed (HTTP ${code || "unknown"}) for sub ${sub.id}:`,
+            err instanceof Error ? err.message : String(err),
+          );
           failed += 1;
           failedIds.push(sub.id);
         }
       }
     }),
   );
+
   const now = new Date();
   const writes: Promise<unknown>[] = [];
   if (succeededIds.length > 0)
@@ -229,7 +238,48 @@ export async function sendPushToUsers(
         .where(inArray(pushSubscriptions.id, failedIds)),
     );
   if (writes.length > 0) await Promise.allSettled(writes);
+
   return { attempted: eligible.length, delivered, failed, removed };
+}
+
+export async function sendPushToUsers(
+  userIds: string[],
+  payload: PushNotificationPayloadDTO,
+  options: {
+    category: "messages" | "calls" | "mail" | "test";
+    ttl?: number;
+    urgency?: "very-low" | "low" | "normal" | "high";
+  },
+): Promise<SendPushResult> {
+  const uniqIds = Array.from(new Set(userIds.filter(Boolean)));
+  if (uniqIds.length === 0) {
+    return {
+      attempted: 0,
+      delivered: 0,
+      failed: 0,
+      removed: 0,
+      channels: { webPush: 0, fcm: 0, realtime: 0, desktop: 0 },
+    };
+  }
+
+  const [webRes, devRes] = await Promise.all([
+    sendWebPushToUserSubs(uniqIds, payload, options),
+    sendDevicePushToUsers(uniqIds, payload, { category: options.category }),
+  ]);
+
+  const channels: SendPushChannelsDTO = {
+    webPush: webRes.delivered,
+    fcm: devRes.fcm,
+    realtime: devRes.realtime,
+    desktop: devRes.desktop,
+  };
+  return {
+    attempted: webRes.attempted + devRes.attempted,
+    delivered: webRes.delivered + devRes.delivered,
+    failed: webRes.failed + devRes.failed,
+    removed: webRes.removed + devRes.removed,
+    channels,
+  };
 }
 
 function stopIncomingCallPushPulse(pulseKey: string): void {
@@ -242,6 +292,7 @@ function stopIncomingCallPushPulse(pulseKey: string): void {
 export function stopCallPushPulseTimers(): void {
   for (const entry of callPushPulseTimers.values()) clearInterval(entry.timer);
   callPushPulseTimers.clear();
+  notifiedCallSubIds.clear();
 }
 
 export function startIncomingCallPushPulse(params: {
@@ -257,6 +308,10 @@ export function startIncomingCallPushPulse(params: {
   const key = params.pulseKey ?? params.callId;
   stopIncomingCallPushPulse(key);
   if (params.recipientUserIds.length === 0) return;
+
+  if (!notifiedCallSubIds.has(params.callId)) {
+    notifiedCallSubIds.set(params.callId, new Set());
+  }
 
   const isMeeting = params.callKind === "meeting";
   const makePayload = (): PushNotificationPayloadDTO => ({
@@ -318,22 +373,30 @@ export async function sendCallEndedPush(
       for (const uid of recipientUserIds) entry.recipients.delete(uid);
       if (entry.recipients.size === 0) stopIncomingCallPushPulse(key);
     }
-  } else stopIncomingCallPushPulse(key);
-  if (recipientUserIds.length === 0) return;
-  await sendPushToUsers(
-    recipientUserIds,
-    {
-      type: "call_ended",
-      title: "",
-      body: "",
-      tag: `call-${callId}`,
-      url: `/?openChat=${encodeURIComponent(conversationId)}`,
-      callId,
-      conversationId,
-      timestamp: new Date().toISOString(),
-    },
-    { category: "calls", ttl: 30, urgency: "high" },
-  );
+  } else {
+    stopIncomingCallPushPulse(key);
+  }
+  try {
+    if (recipientUserIds.length === 0) return;
+    await sendPushToUsers(
+      recipientUserIds,
+      {
+        type: "call_ended",
+        title: "",
+        body: "",
+        tag: `call-${callId}`,
+        url: `/?openChat=${encodeURIComponent(conversationId)}`,
+        callId,
+        conversationId,
+        timestamp: new Date().toISOString(),
+      },
+      { category: "calls", ttl: 30, urgency: "high" },
+    );
+  } finally {
+    if (options?.stopPulse !== false) {
+      notifiedCallSubIds.delete(callId);
+    }
+  }
 }
 
 export async function sendCallMissedPush(params: {
@@ -346,6 +409,7 @@ export async function sendCallMissedPush(params: {
   pulseKey?: string;
 }): Promise<void> {
   stopIncomingCallPushPulse(params.pulseKey ?? params.callId);
+  notifiedCallSubIds.delete(params.callId);
   if (params.recipientUserIds.length === 0) return;
   const isMeeting = params.callKind === "meeting";
   await sendPushToUsers(
@@ -392,7 +456,9 @@ export async function sendNewMessagePush(params: {
         ? raw || "Файл"
         : params.messageType === "poll"
           ? raw
-            ? `Опрос: ${raw}`
+            ? raw.startsWith("Опрос:")
+              ? raw
+              : `Опрос: ${raw}`
             : "Опрос"
           : raw);
   if (snippet.length > 140) snippet = `${snippet.slice(0, 137)}...`;
@@ -413,5 +479,32 @@ export async function sendNewMessagePush(params: {
       timestamp: new Date().toISOString(),
     },
     { category: "messages", ttl: 3600, urgency: "normal" },
+  );
+}
+
+export async function sendNewMailPush(params: {
+  userId: string;
+  count: number;
+  latestFrom: string;
+  latestSubject: string;
+}): Promise<void> {
+  if (!params.userId || params.count <= 0) return;
+  const from = params.latestFrom.trim() || "Корпоративная почта";
+  const subject = params.latestSubject.trim() || "(Без темы)";
+  const title = params.count > 1 ? `Новых писем: ${params.count}` : `Письмо: ${from}`;
+  const rawBody = params.count > 1 ? `От ${from}: ${subject}` : subject;
+  const body = rawBody.length > 140 ? `${rawBody.slice(0, 137)}...` : rawBody;
+  await sendPushToUsers(
+    [params.userId],
+    {
+      type: "mail",
+      title,
+      body,
+      tag: "lsm-exchange-mail",
+      url: "/?openSection=mail",
+      renotify: true,
+      timestamp: new Date().toISOString(),
+    },
+    { category: "mail", ttl: 3600, urgency: "normal" },
   );
 }

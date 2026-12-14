@@ -3,7 +3,7 @@
     "name": "LSM.Comms",
     "slug": "lsm-comms",
     "scheme": "lsmcomms",
-    "version": "0.2.1",
+    "version": "0.2.2",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
@@ -19,12 +19,12 @@
       "infoPlist": {
         "NSCameraUsageDescription": "LSM.Comms использует камеру для видеозвонков и конференций.",
         "NSMicrophoneUsageDescription": "LSM.Comms использует микрофон для голосовых вызовов и встреч.",
-        "UIBackgroundModes": ["audio", "voip"]
+        "UIBackgroundModes": ["audio", "remote-notification"]
       }
     },
     "android": {
       "package": "dev.countryclub.lsmcomms",
-      "versionCode": 4,
+      "versionCode": 5,
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#0e1621"
@@ -39,18 +39,24 @@
         "android.permission.WAKE_LOCK",
         "android.permission.POST_NOTIFICATIONS",
         "android.permission.VIBRATE",
+        "android.permission.USE_FULL_SCREEN_INTENT",
+        "android.permission.RECEIVE_BOOT_COMPLETED",
         "android.permission.REQUEST_INSTALL_PACKAGES",
+        "android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS",
         "android.permission.FOREGROUND_SERVICE",
         "android.permission.FOREGROUND_SERVICE_CAMERA",
         "android.permission.FOREGROUND_SERVICE_MICROPHONE",
-        "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"
+        "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+        "android.permission.FOREGROUND_SERVICE_REMOTE_MESSAGING"
       ]
     },
     "plugins": [
       "@livekit/react-native-expo-plugin",
       "expo-secure-store",
+      "expo-notifications",
       "./plugins/withAndroidUpdater",
       "./plugins/withAndroidCallService",
+      "./plugins/withAndroidRealtimeNotifications",
       [
         "expo-build-properties",
         {

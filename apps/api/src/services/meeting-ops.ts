@@ -11,7 +11,7 @@ import type {
   ServerToClientEvents,
   TranscriptUtteranceDTO,
 } from "@lsm/shared";
-import { and, asc, desc, eq, inArray, lt, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, ne, sql } from "drizzle-orm";
 import { db } from "../db/index.js";
 import {
   aiAgentSessions,
@@ -56,6 +56,7 @@ import {
 import { invalidateGlobalStorageUsageCache } from "./quotas.js";
 import { stopAndFinalizeRecording } from "./recording-control.js";
 import { deleteObjectFromS3 } from "./s3.js";
+import { reapStaleCallsAndInvites } from "./stale-call-cleanup.js";
 import {
   createAndEmitUserNotification,
   createAndEmitUserNotificationsBatch,
@@ -297,31 +298,12 @@ async function scheduleNextStaleCallReap(): Promise<void> {
 async function reapStaleRingingCalls(): Promise<void> {
   if (staleCallReaperStopped) return;
   const cutoff = new Date(Date.now() - MISSED_CALL_TIMEOUT_MS - 10_000);
-  const now = new Date();
   try {
-    const [expiredCalls, expiredInvites] = await Promise.all([
-      db
-        .update(callSessions)
-        .set({ status: "ended", endedAt: now })
-        .where(
-          and(
-            eq(callSessions.kind, "direct_call"),
-            eq(callSessions.status, "ringing"),
-            lt(callSessions.createdAt, cutoff),
-          ),
-        )
-        .returning({ id: callSessions.id }),
-      db
-        .update(callInvites)
-        .set({ status: "missed", respondedAt: now })
-        .where(and(eq(callInvites.status, "ringing"), lt(callInvites.createdAt, cutoff)))
-        .returning({ id: callInvites.id }),
-    ]);
-    for (const r of expiredCalls) {
-      clearMissedTimer(r.id);
-      callWithVideoMap.delete(r.id);
-    }
-    for (const inv of expiredInvites) clearInviteMissedTimer(inv.id);
+    await reapStaleCallsAndInvites(cutoff, {
+      clearMissedTimer,
+      clearInviteMissedTimer,
+      deleteCallWithVideo: (callId) => callWithVideoMap.delete(callId),
+    });
   } catch {
     /* ignore startup/transient error */
   } finally {

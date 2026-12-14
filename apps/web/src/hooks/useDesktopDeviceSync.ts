@@ -1,0 +1,356 @@
+import type { ConversationSummaryDTO, PublicUser } from "@lsm/shared/client";
+import {
+  type Dispatch,
+  type MutableRefObject,
+  type SetStateAction,
+  useCallback,
+  useEffect,
+  useRef,
+} from "react";
+import { api } from "../api";
+import type { IncomingCallPayload } from "../components/IncomingCallModal";
+import { getDesktopBridge } from "../lib/desktopBridge";
+import {
+  detectPushEnvironment,
+  ensureAutoPushSubscription,
+  getCachedBrowserPushEndpoint,
+} from "../lib/pushClient";
+import { acquireSharedSocket } from "../lib/sharedSocket";
+import type { ActiveCallState } from "./useMeetingsDomain";
+
+export const DESKTOP_DEVICE_TOKEN_KEY = "lsm_desktop_device_token";
+
+function useWorkspacePushLinks(opts: {
+  token: string | null;
+  user: PublicUser | null;
+  hasActiveCall: boolean;
+  setIsCallMinimized: (v: boolean) => void;
+  setActiveNav: (nav: "chats" | "contacts" | "meetings" | "calendar" | "mail" | "admin") => void;
+  setMobileDetailOpen: (v: boolean) => void;
+  setIncomingCall: Dispatch<SetStateAction<IncomingCallPayload | null>>;
+  onOpenChat: (convId: string) => void;
+  onAcceptCallById: (callId: string) => Promise<void>;
+  onDeclineCallById: (callId: string) => Promise<void>;
+}) {
+  const optsRef = useRef(opts);
+  optsRef.current = opts;
+  const { token, user } = opts;
+
+  useEffect(() => {
+    if (!token || !user) return;
+    const handleDeepLinkParams = async (params: URLSearchParams) => {
+      const cur = optsRef.current;
+      const openChat = params.get("openChat");
+      const openSection = params.get("openSection");
+      const openCall = params.get("openCall");
+      const callAction = params.get("callAction");
+      if (openChat) {
+        cur.onOpenChat(openChat);
+      } else if (openSection === "mail" && user.role !== "guest") {
+        if (cur.hasActiveCall) cur.setIsCallMinimized(true);
+        cur.setActiveNav("mail");
+        cur.setMobileDetailOpen(false);
+      } else if (openCall) {
+        if (callAction === "decline") {
+          await cur.onDeclineCallById(openCall);
+        } else if (callAction === "accept") {
+          await cur.onAcceptCallById(openCall);
+        } else {
+          const activeRes = await api.listActiveCalls(token).catch(() => null);
+          const matched = activeRes?.incomingCalls.find((c) => c.callId === openCall);
+          if (matched) cur.setIncomingCall({ ...matched, inviteId: matched.inviteId ?? null });
+          else {
+            const convId = params.get("conv");
+            if (convId) cur.onOpenChat(convId);
+          }
+        }
+      }
+    };
+    const initial = new URLSearchParams(window.location.search);
+    if (initial.has("openChat") || initial.has("openCall") || initial.has("openSection")) {
+      void handleDeepLinkParams(initial).finally(() =>
+        window.history.replaceState({}, "", `${window.location.pathname}${window.location.hash}`),
+      );
+    }
+    const onSwMessage = (event: MessageEvent) => {
+      if (
+        event.data?.type === "LSM_PUSH_NOTIFICATION_CLICK" &&
+        typeof event.data.url === "string"
+      ) {
+        try {
+          void handleDeepLinkParams(new URL(event.data.url, window.location.origin).searchParams);
+        } catch {
+          /* ignore */
+        }
+      }
+    };
+    navigator.serviceWorker?.addEventListener("message", onSwMessage);
+    return () => navigator.serviceWorker?.removeEventListener("message", onSwMessage);
+  }, [token, user]);
+}
+
+function useDesktopDeviceSync(opts: {
+  token: string | null;
+  userId: string | null;
+  userRole: string | null;
+  hasActiveCall: boolean;
+  setIsCallMinimized: (v: boolean) => void;
+  setIncomingCall: Dispatch<SetStateAction<IncomingCallPayload | null>>;
+  setActiveNav: (nav: "chats" | "contacts" | "meetings" | "calendar" | "mail" | "admin") => void;
+  setMobileDetailOpen: (v: boolean) => void;
+  onOpenConversation: (convId: string) => void;
+  onAcceptCallById: (callId: string) => Promise<void>;
+  onDeclineCallById: (callId: string) => Promise<void>;
+  onJoinMeetingById: (meetingId: string) => Promise<void>;
+}) {
+  const optsRef = useRef(opts);
+  optsRef.current = opts;
+  const { token, userId, userRole } = opts;
+
+  useEffect(() => {
+    if (!token || !userId || !userRole) return;
+    let active = true;
+    const bridge = getDesktopBridge();
+    const env = detectPushEnvironment();
+    const { socket, release } = acquireSharedSocket(token);
+
+    let activeDeviceToken: string | null = null;
+    const emitPresence = () => {
+      if (!active || !socket.connected) return;
+      const focused =
+        typeof document !== "undefined" &&
+        !document.hidden &&
+        (typeof document.hasFocus === "function" ? document.hasFocus() : true);
+      const clientType = bridge ? "desktop" : env.isStandalone ? "pwa" : "web";
+      socket.emit("client:presence_state", {
+        focused,
+        pushEndpoint: bridge ? null : getCachedBrowserPushEndpoint(),
+        deviceToken: activeDeviceToken,
+        clientType,
+      });
+    };
+
+    let removeGestureListener: (() => void) | null = null;
+    if (bridge) {
+      void (async () => {
+        try {
+          const [settings, info] = await Promise.all([
+            bridge.getNotificationSettings?.() ??
+              Promise.resolve({
+                deviceId: "default",
+                notifyCalls: true,
+                notifyMessages: true,
+                notifyMail: true,
+                privacyHideContent: false,
+                focusOnIncomingCall: true,
+                minimizeToTray: true,
+                openAtLogin: false,
+              }),
+            bridge.getInfo(),
+          ]);
+          if (!active) return;
+          const deviceToken = `desktop-${info.platform}-${settings.deviceId}`;
+          activeDeviceToken = deviceToken;
+          try {
+            localStorage.setItem(DESKTOP_DEVICE_TOKEN_KEY, deviceToken);
+          } catch {
+            /* ignore */
+          }
+          const platformLabel =
+            info.platform === "darwin" ? "macOS" : info.platform === "win32" ? "Windows" : "Linux";
+          await api.registerDeviceToken(token, {
+            platform: "desktop_electron",
+            token: deviceToken,
+            deviceLabel: `${platformLabel} • Desktop`,
+            appVersion: info.version,
+            notifyCalls: settings.notifyCalls,
+            notifyMessages: settings.notifyMessages,
+            notifyMail: settings.notifyMail,
+            privacyHideContent: settings.privacyHideContent,
+          });
+          emitPresence();
+        } catch {
+          /* non-fatal */
+        }
+      })();
+    } else {
+      void ensureAutoPushSubscription(token).then((res) => {
+        if (!active) return;
+        if (res.status === "subscribed") {
+          emitPresence();
+        } else if (res.status === "needs_gesture") {
+          const onGesture = () => {
+            removeGestureListener?.();
+            removeGestureListener = null;
+            void ensureAutoPushSubscription(token).then(() => emitPresence());
+          };
+          window.addEventListener("pointerdown", onGesture, { once: true, capture: true });
+          window.addEventListener("keydown", onGesture, { once: true, capture: true });
+          removeGestureListener = () => {
+            window.removeEventListener("pointerdown", onGesture, { capture: true });
+            window.removeEventListener("keydown", onGesture, { capture: true });
+          };
+        }
+      });
+    }
+
+    const onFocusOrVis = () => emitPresence();
+    window.addEventListener("focus", onFocusOrVis);
+    window.addEventListener("blur", onFocusOrVis);
+    document.addEventListener("visibilitychange", onFocusOrVis);
+    socket.on("connect", emitPresence);
+    if (socket.connected) emitPresence();
+
+    const onSwMsg = (event: MessageEvent) => {
+      const data = event.data as { type?: string; callId?: string | null } | undefined;
+      if (!data?.type) return;
+      if (data.type === "LSM_CALL_ENDED_PUSH") {
+        optsRef.current.setIncomingCall((prev) =>
+          !data.callId || prev?.callId === data.callId ? null : prev,
+        );
+      } else if (data.type === "LSM_PUSH_SUBSCRIPTION_CHANGED" && !bridge) {
+        void ensureAutoPushSubscription(token).then(() => emitPresence());
+      }
+    };
+    navigator.serviceWorker?.addEventListener("message", onSwMsg);
+
+    const offCallAction = bridge?.onIncomingCallAction?.(({ callId, action }) => {
+      if (action === "accept") void optsRef.current.onAcceptCallById(callId);
+      else void optsRef.current.onDeclineCallById(callId);
+    });
+    const offOpenSection = bridge?.onOpenSection?.((section) => {
+      if (section === "mail" && optsRef.current.userRole !== "guest") {
+        if (optsRef.current.hasActiveCall) optsRef.current.setIsCallMinimized(true);
+        optsRef.current.setActiveNav("mail");
+        optsRef.current.setMobileDetailOpen(false);
+      }
+    });
+    const offOpenNotif = bridge?.onOpenNotification?.((payload) => {
+      const convId =
+        typeof payload.conversationId === "string" ? payload.conversationId : undefined;
+      const meetingId = typeof payload.meetingId === "string" ? payload.meetingId : undefined;
+      if (meetingId) {
+        void optsRef.current.onJoinMeetingById(meetingId);
+      } else if (convId) {
+        optsRef.current.onOpenConversation(convId);
+      }
+    });
+    const offOpenConv = bridge?.onOpenConversation?.((convId) => {
+      optsRef.current.onOpenConversation(convId);
+    });
+
+    return () => {
+      active = false;
+      removeGestureListener?.();
+      window.removeEventListener("focus", onFocusOrVis);
+      window.removeEventListener("blur", onFocusOrVis);
+      document.removeEventListener("visibilitychange", onFocusOrVis);
+      socket.off("connect", emitPresence);
+      navigator.serviceWorker?.removeEventListener("message", onSwMsg);
+      offCallAction?.();
+      offOpenSection?.();
+      offOpenNotif?.();
+      offOpenConv?.();
+      release();
+    };
+  }, [token, userId, userRole]);
+}
+
+export function resolveNotificationCallBackTarget(
+  o: { conversationId?: string; callerId?: string },
+  conversations: Pick<ConversationSummaryDTO, "id" | "type">[],
+): { kind: "direct"; conversationId: string } | { kind: "contact"; callerId: string } | null {
+  if (o.conversationId) {
+    const conv = conversations.find((c) => c.id === o.conversationId);
+    if (!conv || conv.type === "dm" || conv.type === "group") {
+      return { kind: "direct", conversationId: o.conversationId };
+    }
+  }
+  if (o.callerId) return { kind: "contact", callerId: o.callerId };
+  return null;
+}
+
+export function useWorkspaceNotificationSync(opts: {
+  token: string | null;
+  user: PublicUser;
+  hasActiveCall: boolean;
+  activeCallRef: MutableRefObject<ActiveCallState | null>;
+  conversationsRef: MutableRefObject<ConversationSummaryDTO[]>;
+  setActiveNav: (nav: "chats" | "contacts" | "meetings" | "calendar" | "mail" | "admin") => void;
+  setActiveFolderId: (id: string) => void;
+  setSelectedConversationId: (id: string | null) => void;
+  setMobileDetailOpen: (v: boolean) => void;
+  setOpenConvMenuId: (id: string | null) => void;
+  setIsCallMinimized: (v: boolean) => void;
+  setIncomingCall: Dispatch<SetStateAction<IncomingCallPayload | null>>;
+  refreshConversations: (token: string) => Promise<void>;
+  onStartDirectCall: (convId: string) => Promise<void>;
+  onStartCallFromContact: (userId: string) => Promise<void>;
+  onAcceptCallById: (callId: string) => Promise<void>;
+  onDeclineCallById: (callId: string) => Promise<void>;
+  onJoinMeetingById: (meetingId: string) => Promise<void>;
+}) {
+  const optsRef = useRef(opts);
+  optsRef.current = opts;
+
+  const openChatConv = useCallback((convId: string) => {
+    const cur = optsRef.current;
+    if (cur.activeCallRef.current) cur.setIsCallMinimized(true);
+    cur.setOpenConvMenuId(null);
+    cur.setActiveNav("chats");
+    cur.setActiveFolderId("all");
+    cur.setSelectedConversationId(convId);
+    cur.setMobileDetailOpen(true);
+  }, []);
+
+  const handleOpenNotificationConversation = useCallback(
+    (convId: string) => {
+      openChatConv(convId);
+      const tok = optsRef.current.token;
+      if (tok) void optsRef.current.refreshConversations(tok);
+    },
+    [openChatConv],
+  );
+
+  const handleCallBackNotification = useCallback(
+    async (o: { conversationId?: string; callerId?: string }) => {
+      const target = resolveNotificationCallBackTarget(o, optsRef.current.conversationsRef.current);
+      if (target?.kind === "direct") {
+        await optsRef.current.onStartDirectCall(target.conversationId);
+      } else if (target?.kind === "contact") {
+        await optsRef.current.onStartCallFromContact(target.callerId);
+      }
+    },
+    [],
+  );
+
+  useWorkspacePushLinks({
+    token: opts.token,
+    user: opts.user,
+    hasActiveCall: opts.hasActiveCall,
+    setIsCallMinimized: opts.setIsCallMinimized,
+    setActiveNav: opts.setActiveNav,
+    setMobileDetailOpen: opts.setMobileDetailOpen,
+    setIncomingCall: opts.setIncomingCall,
+    onOpenChat: openChatConv,
+    onAcceptCallById: opts.onAcceptCallById,
+    onDeclineCallById: opts.onDeclineCallById,
+  });
+
+  useDesktopDeviceSync({
+    token: opts.token,
+    userId: opts.user.id,
+    userRole: opts.user.role,
+    hasActiveCall: opts.hasActiveCall,
+    setIsCallMinimized: opts.setIsCallMinimized,
+    setIncomingCall: opts.setIncomingCall,
+    setActiveNav: opts.setActiveNav,
+    setMobileDetailOpen: opts.setMobileDetailOpen,
+    onOpenConversation: openChatConv,
+    onAcceptCallById: opts.onAcceptCallById,
+    onDeclineCallById: opts.onDeclineCallById,
+    onJoinMeetingById: opts.onJoinMeetingById,
+  });
+
+  return { openChatConv, handleOpenNotificationConversation, handleCallBackNotification };
+}

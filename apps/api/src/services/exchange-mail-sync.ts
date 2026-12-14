@@ -1,6 +1,7 @@
 import {
   computeMailThreadKey,
   type ExchangeMailFolder,
+  type ExchangeNewMailNoticeDTO,
   type ExchangeSystemMailFolder,
   SYSTEM_MAIL_FOLDERS,
 } from "@lsm/shared";
@@ -14,6 +15,7 @@ import {
   ewsListMailFolders,
 } from "./ews-mail.js";
 import { runExchangeSyncForUser } from "./exchange-sync.js";
+import { sendNewMailPush } from "./web-push.js";
 
 const SYSTEM_FOLDER_DISPLAY_NAMES = new Set([
   "inbox",
@@ -483,14 +485,33 @@ export async function syncUserMailFromExchange(
       }),
     );
 
+    const changedCount = newCount + statusDiffCount + deletedOrphanCount;
+    let newMail: ExchangeNewMailNoticeDTO | undefined;
+    if (prevSnapRows.length > 0) {
+      const newUnreadInbox = inboxPage.items
+        .filter((it) => !prevSnap.has(it.ewsItemId) && !it.isRead)
+        .sort((a, b) => Date.parse(b.receivedAt) - Date.parse(a.receivedAt));
+      const newest = newUnreadInbox[0];
+      if (newest) {
+        newMail = {
+          count: newUnreadInbox.length,
+          latestFrom: newest.fromName?.trim() || newest.fromEmail?.trim() || "Корпоративная почта",
+          latestSubject: newest.subject.trim() || "(Без темы)",
+        };
+        void sendNewMailPush({ userId, ...newMail });
+      }
+    }
+
     return {
       result: {
         inboxCount: inboxPage.items.length,
         sentCount: sentPage.items.length,
         newCount,
-        changedCount: newCount + statusDiffCount + deletedOrphanCount,
+        changedCount,
       },
       syncPatch: { lastMailSyncAt: new Date() },
+      newMail,
+      emitUpdated: changedCount > 0,
     };
   });
 }

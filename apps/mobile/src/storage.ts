@@ -29,6 +29,7 @@ const K = {
   audioOutput: "lsm_comms_audio_output_pref_v1",
   virtualBgId: "lsm_comms_virtual_bg_id_v1",
   pushPrefs: "lsm_comms_push_prefs_v1",
+  deviceId: "lsm_comms_mobile_device_id_v1",
 } as const;
 
 export type MobileNoiseSuppressionMode = "off" | "standard" | "enhanced";
@@ -313,4 +314,12 @@ export async function savePushPrefs(prefs: Partial<MobilePushPrefs>): Promise<Mo
   };
   await writeKey(K.pushPrefs, JSON.stringify(next));
   return next;
+}
+
+export async function getOrCreateMobileDeviceId(): Promise<string> {
+  const existing = await readKey(K.deviceId);
+  if (existing?.trim()) return existing.trim();
+  const nextId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  await writeKey(K.deviceId, nextId);
+  return nextId;
 }

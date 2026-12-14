@@ -6,6 +6,10 @@ declare const __APP_VERSION__: string;
 declare const __APP_BUILD__: number;
 
 const isNonEmptyStr = (v: unknown): v is string => typeof v === "string" && v.length > 0;
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  Boolean(v && typeof v === "object" && !Array.isArray(v));
+const isIncomingCallAction = (v: unknown): v is { callId: string; action: "accept" | "decline" } =>
+  isRecord(v) && isNonEmptyStr(v.callId) && (v.action === "accept" || v.action === "decline");
 
 contextBridge.exposeInMainWorld("lsmDesktop", {
   isDesktop: true as const,
@@ -30,6 +34,7 @@ contextBridge.exposeInMainWorld("lsmDesktop", {
   }) => ipcRenderer.send("desktop:notify-incoming-call", p),
   notifyMessage: (p: { title: string; body: string; conversationId: string }) =>
     ipcRenderer.send("desktop:notify-message", p),
+  notifyMail: (p: { title: string; body: string }) => ipcRenderer.send("desktop:notify-mail", p),
   notifyBreakoutAlert: (p: { title: string; body: string; urgent?: boolean }): Promise<boolean> =>
     !p || typeof p.body !== "string"
       ? Promise.resolve(false)
@@ -43,7 +48,18 @@ contextBridge.exposeInMainWorld("lsmDesktop", {
     body: string;
     urgency?: "low" | "normal" | "critical";
     force?: boolean;
+    category?: "calls" | "messages" | "mail" | "system";
+    deepLink?: Record<string, unknown>;
   }): Promise<boolean> => ipcRenderer.invoke("desktop:notify-alert", p),
+  getNotificationSettings: () => ipcRenderer.invoke("desktop:get-notification-settings"),
+  updateNotificationSettings: (patch: Record<string, unknown>) =>
+    ipcRenderer.invoke("desktop:update-notification-settings", patch),
+  sendTestNotification: () => ipcRenderer.invoke("desktop:send-test-notification"),
+  getOsPermissions: () => ipcRenderer.invoke("desktop:get-os-permissions"),
+  requestOsMediaAccess: (kind: "microphone" | "camera") =>
+    ipcRenderer.invoke("desktop:request-os-media-access", kind),
+  openOsSettings: (section: "notifications" | "microphone" | "camera" | "screen") =>
+    ipcRenderer.invoke("desktop:open-os-settings", section),
   openServerSettings: () => ipcRenderer.send("desktop:open-server-settings"),
   checkForUpdates: (opts?: { silent?: boolean }): Promise<unknown> =>
     ipcRenderer.invoke(
@@ -63,6 +79,12 @@ contextBridge.exposeInMainWorld("lsmDesktop", {
   dismissIncomingCall: () => ipcRenderer.send("desktop:dismiss-incoming-call"),
   onOpenConversation: (cb: (id: string) => void) =>
     onChannel("desktop:open-conversation", cb, isNonEmptyStr),
+  onOpenSection: (cb: (section: string) => void) =>
+    onChannel("desktop:open-section", cb, isNonEmptyStr),
+  onOpenNotification: (cb: (payload: Record<string, unknown>) => void) =>
+    onChannel("desktop:open-notification", cb, isRecord),
+  onIncomingCallAction: (cb: (payload: { callId: string; action: "accept" | "decline" }) => void) =>
+    onChannel("desktop:incoming-call-action", cb, isIncomingCallAction),
   onSystemResumed: (cb: () => void) => onChannel("desktop:system-resumed", cb as () => void),
   onScreenSharePresetSelected: (cb: (id: string) => void) =>
     onChannel("desktop:screen-share-preset-selected", cb, isNonEmptyStr),

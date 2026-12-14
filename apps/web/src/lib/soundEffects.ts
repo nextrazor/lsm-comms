@@ -12,6 +12,7 @@ const PROFILES: Record<string, ToneStep[]> = {
     { freq: 659.25, start: 0.1, dur: 0.14, peak: 0.24 },
     { freq: 783.99, start: 0.2, dur: 0.2, peak: 0.24 },
   ],
+  ringback: [{ freq: 425, start: 0, dur: 0.38, peak: 0.12 }],
   missed: [
     { freq: 659.25, start: 0, dur: 0.14, peak: 0.24 },
     { freq: 440, start: 0.14, dur: 0.22, peak: 0.22 },
@@ -33,6 +34,7 @@ const PROFILES: Record<string, ToneStep[]> = {
 
 let sharedCtx: AudioContext | null = null;
 let suspendTimer: number | null = null;
+let gestureHooked = false;
 
 export function getAudioContextCtor(): typeof AudioContext | undefined {
   if (typeof window === "undefined") return undefined;
@@ -42,7 +44,20 @@ export function getAudioContextCtor(): typeof AudioContext | undefined {
   );
 }
 
+function ensureGestureUnlock(): void {
+  if (gestureHooked || typeof window === "undefined") return;
+  gestureHooked = true;
+  const unlock = () => {
+    if (sharedCtx && sharedCtx.state === "suspended") {
+      void sharedCtx.resume().catch(() => {});
+    }
+  };
+  window.addEventListener("pointerdown", unlock, { passive: true });
+  window.addEventListener("keydown", unlock, { passive: true });
+}
+
 function getSharedToneContext(): AudioContext | null {
+  ensureGestureUnlock();
   if (sharedCtx && sharedCtx.state !== "closed") return sharedCtx;
   const Ctor = getAudioContextCtor();
   if (!Ctor) return null;
@@ -50,45 +65,57 @@ function getSharedToneContext(): AudioContext | null {
   return sharedCtx;
 }
 
+function scheduleSteps(ctx: AudioContext, steps: ToneStep[]): void {
+  if (suspendTimer !== null) window.clearTimeout(suspendTimer);
+  const now = ctx.currentTime;
+  let maxEnd = 0;
+  for (const s of steps) {
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(s.freq, now + s.start);
+    if (s.freqEnd) osc.frequency.exponentialRampToValueAtTime(s.freqEnd, now + s.start + 0.09);
+    gain.gain.setValueAtTime(0.001, now + s.start);
+    gain.gain.exponentialRampToValueAtTime(s.peak, now + s.start + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + s.start + s.dur);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.onended = () => {
+      try {
+        osc.disconnect();
+        gain.disconnect();
+      } catch {
+        /* ignore */
+      }
+    };
+    osc.start(now + s.start);
+    osc.stop(now + s.start + s.dur + 0.02);
+    maxEnd = Math.max(maxEnd, s.start + s.dur + 0.02);
+  }
+  suspendTimer = window.setTimeout(
+    () => {
+      suspendTimer = null;
+      if (sharedCtx?.state === "running") void sharedCtx.suspend().catch(() => {});
+    },
+    Math.round(maxEnd * 1000) + 1200,
+  );
+}
+
 export function playToneProfile(profile: keyof typeof PROFILES): void {
   try {
     const ctx = getSharedToneContext();
     const steps = PROFILES[profile];
     if (!ctx || !steps) return;
-    if (ctx.state === "suspended") void ctx.resume().catch(() => {});
-    if (suspendTimer !== null) window.clearTimeout(suspendTimer);
-    const now = ctx.currentTime;
-    let maxEnd = 0;
-    for (const s of steps) {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = "sine";
-      osc.frequency.setValueAtTime(s.freq, now + s.start);
-      if (s.freqEnd) osc.frequency.exponentialRampToValueAtTime(s.freqEnd, now + s.start + 0.09);
-      gain.gain.setValueAtTime(0.001, now + s.start);
-      gain.gain.exponentialRampToValueAtTime(s.peak, now + s.start + 0.015);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + s.start + s.dur);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.onended = () => {
-        try {
-          osc.disconnect();
-          gain.disconnect();
-        } catch {
-          /* ignore */
-        }
-      };
-      osc.start(now + s.start);
-      osc.stop(now + s.start + s.dur + 0.02);
-      maxEnd = Math.max(maxEnd, s.start + s.dur + 0.02);
+    if (ctx.state === "suspended") {
+      void ctx
+        .resume()
+        .then(() => {
+          if (ctx.state === "running") scheduleSteps(ctx, steps);
+        })
+        .catch(() => {});
+      return;
     }
-    suspendTimer = window.setTimeout(
-      () => {
-        suspendTimer = null;
-        if (sharedCtx?.state === "running") void sharedCtx.suspend().catch(() => {});
-      },
-      Math.round(maxEnd * 1000) + 1000,
-    );
+    scheduleSteps(ctx, steps);
   } catch {
     /* ignore autoplay restrictions */
   }

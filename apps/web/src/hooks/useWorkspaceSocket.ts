@@ -21,8 +21,8 @@ import type { IncomingCallPayload } from "../components/IncomingCallModal";
 import type { WorkspaceToastItem } from "../components/WorkspaceToastStack";
 import type { CalendarScope, CalendarViewMode } from "../lib/calendarViewMode";
 import { getDesktopBridge } from "../lib/desktopBridge";
-import { clearActiveCallRecovery, loadSavedMediaConfig } from "../lib/mediaPrefs";
-import { syncExistingPushSubscription } from "../lib/pushClient";
+import { clearActiveCallRecovery } from "../lib/mediaPrefs";
+import { getCachedBrowserPushEndpoint } from "../lib/pushClient";
 import { acquireSharedSocket } from "../lib/sharedSocket";
 import { attachSocketLifecycleRecovery } from "../lib/socketResilience";
 import { playToneProfile } from "../lib/soundEffects";
@@ -35,108 +35,6 @@ import {
 import type { RefreshMailFn } from "./useMailDomain";
 import type { ActiveCallState } from "./useMeetingsDomain";
 import { isConversationMuted, type MessageNotificationToast } from "./useMessengerDomain";
-
-export function useWorkspacePushLinks(opts: {
-  token: string | null;
-  user: PublicUser | null;
-  setActiveNav: (nav: "chats" | "contacts" | "meetings" | "calendar" | "mail" | "admin") => void;
-  setSelectedConversationId: (id: string | null) => void;
-  setMobileDetailOpen: (v: boolean) => void;
-  setIncomingCall: Dispatch<SetStateAction<IncomingCallPayload | null>>;
-  setActiveCall: Dispatch<SetStateAction<ActiveCallState | null>>;
-  setWorkspaceError: Dispatch<SetStateAction<string | null>>;
-}) {
-  const {
-    token,
-    user,
-    setActiveNav,
-    setSelectedConversationId,
-    setMobileDetailOpen,
-    setIncomingCall,
-    setActiveCall,
-    setWorkspaceError,
-  } = opts;
-
-  useEffect(() => {
-    if (!token || !user) return;
-    void syncExistingPushSubscription(token);
-    const handleDeepLinkParams = async (params: URLSearchParams) => {
-      const openChat = params.get("openChat");
-      const openSection = params.get("openSection");
-      const openCall = params.get("openCall");
-      const callAction = params.get("callAction");
-      if (openChat) {
-        setActiveNav("chats");
-        setSelectedConversationId(openChat);
-        setMobileDetailOpen(true);
-      } else if (openSection === "mail" && user.role !== "guest") {
-        setActiveNav("mail");
-        setMobileDetailOpen(false);
-      } else if (openCall) {
-        if (callAction === "decline") {
-          await api.declineCall(token, openCall).catch(() => {});
-          setIncomingCall((prev) => (prev?.callId === openCall ? null : prev));
-        } else if (callAction === "accept") {
-          try {
-            const res = await api.acceptCall(token, openCall);
-            setIncomingCall(null);
-            setActiveCall({
-              session: res.session,
-              mediaConfig: { ...loadSavedMediaConfig() },
-              directCallId: res.callKind !== "meeting" ? openCall : undefined,
-              directCallRinging: false,
-            });
-          } catch (err) {
-            setWorkspaceError(
-              err instanceof Error ? err.message : "Звонок уже завершён или недоступен",
-            );
-          }
-        } else {
-          const activeRes = await api.listActiveCalls(token).catch(() => null);
-          const matched = activeRes?.incomingCalls.find((c) => c.callId === openCall);
-          if (matched) setIncomingCall({ ...matched, inviteId: matched.inviteId ?? null });
-          else {
-            const convId = params.get("conv");
-            if (convId) {
-              setActiveNav("chats");
-              setSelectedConversationId(convId);
-              setMobileDetailOpen(true);
-            }
-          }
-        }
-      }
-    };
-    const initial = new URLSearchParams(window.location.search);
-    if (initial.has("openChat") || initial.has("openCall") || initial.has("openSection")) {
-      void handleDeepLinkParams(initial).finally(() =>
-        window.history.replaceState({}, "", `${window.location.pathname}${window.location.hash}`),
-      );
-    }
-    const onSwMessage = (event: MessageEvent) => {
-      if (
-        event.data?.type === "LSM_PUSH_NOTIFICATION_CLICK" &&
-        typeof event.data.url === "string"
-      ) {
-        try {
-          void handleDeepLinkParams(new URL(event.data.url, window.location.origin).searchParams);
-        } catch {
-          /* ignore */
-        }
-      }
-    };
-    navigator.serviceWorker?.addEventListener("message", onSwMessage);
-    return () => navigator.serviceWorker?.removeEventListener("message", onSwMessage);
-  }, [
-    token,
-    user,
-    setActiveNav,
-    setSelectedConversationId,
-    setMobileDetailOpen,
-    setIncomingCall,
-    setActiveCall,
-    setWorkspaceError,
-  ]);
-}
 
 export function useWorkspaceSocket(opts: {
   token: string | null;
@@ -189,6 +87,7 @@ export function useWorkspaceSocket(opts: {
   setActiveFolderId: (id: string) => void;
   setSelectedConversationId: (id: string | null) => void;
   setMobileDetailOpen: (v: boolean) => void;
+  setIsCallMinimized: (v: boolean) => void;
   pushToast: (t: Omit<WorkspaceToastItem, "id"> & { id?: string }) => string;
   refreshConversations: (t: string) => Promise<void>;
   refreshChatFolders: (t: string) => Promise<void>;
@@ -449,6 +348,7 @@ export function useWorkspaceSocket(opts: {
         addBoundedSetEntry(c().shownMissedCallToastIdsRef.current, p.callId, 500)
       ) {
         if (c().soundEnabledRef.current) playToneProfile("missed");
+        const isMeetingCall = endedIncoming.callKind === "meeting";
         const convId = endedIncoming.conversationId;
         pushToast({
           id: `missed-callee-${p.callId}`,
@@ -456,9 +356,15 @@ export function useWorkspaceSocket(opts: {
           title: "Пропущенный звонок",
           message: `${endedIncoming.callerName} — ${endedIncoming.conversationTitle}`,
           durationMs: 9000,
-          action: convId
-            ? { label: "Перезвонить", onClick: () => void c().onStartDirectCall(convId) }
-            : undefined,
+          action: isMeetingCall
+            ? {
+                label: "Перезвонить",
+                onClick: () =>
+                  void c().onCallBackNotification({ callerId: endedIncoming.callerId }),
+              }
+            : convId
+              ? { label: "Перезвонить", onClick: () => void c().onStartDirectCall(convId) }
+              : undefined,
         });
       }
       scheduleConv();
@@ -535,7 +441,11 @@ export function useWorkspaceSocket(opts: {
         isConversationMuted(c().conversationsRef.current.find((cv) => cv.id === p.conversationId))
       )
         return;
-      if (c().soundEnabledRef.current) playToneProfile("message");
+      const bridge = getDesktopBridge();
+      const desktopBackground =
+        Boolean(bridge) &&
+        (document.hidden || (typeof document.hasFocus === "function" && !document.hasFocus()));
+      if (c().soundEnabledRef.current && !desktopBackground) playToneProfile("message");
       const toastId = p.messageId || `${p.conversationId}-${Date.now()}`;
       c().setMessageToasts((prev) =>
         [
@@ -552,13 +462,14 @@ export function useWorkspaceSocket(opts: {
       );
       const title =
         p.conversationType === "dm" ? p.senderName : `${p.conversationTitle} · ${p.senderName}`;
-      getDesktopBridge()?.notifyMessage({
+      bridge?.notifyMessage({
         title,
         body: p.preview,
         conversationId: p.conversationId,
       });
       if (
-        !getDesktopBridge() &&
+        !bridge &&
+        !getCachedBrowserPushEndpoint() &&
         document.hidden &&
         typeof window !== "undefined" &&
         "Notification" in window &&
@@ -568,6 +479,7 @@ export function useWorkspaceSocket(opts: {
           const n = new Notification(title, { body: p.preview, tag: `chat-${p.conversationId}` });
           n.onclick = () => {
             window.focus();
+            if (c().activeCallRef.current) c().setIsCallMinimized(true);
             c().setActiveNav("chats");
             c().setActiveFolderId("all");
             c().setSelectedConversationId(p.conversationId);
@@ -611,6 +523,52 @@ export function useWorkspaceSocket(opts: {
               if (active) c().setUnreadInboxCount(r.unreadInboxCount);
             })
             .catch(() => {});
+        if (p.newMail && p.newMail.count > 0) {
+          const bridge = getDesktopBridge();
+          const desktopBg =
+            Boolean(bridge) &&
+            (document.hidden || (typeof document.hasFocus === "function" && !document.hasFocus()));
+          if (c().soundEnabledRef.current && !desktopBg) playToneProfile("message");
+          const mailTitle =
+            p.newMail.count > 1
+              ? `Новых писем: ${p.newMail.count}`
+              : `Письмо: ${p.newMail.latestFrom}`;
+          const mailBody =
+            p.newMail.count > 1
+              ? `От ${p.newMail.latestFrom}: ${p.newMail.latestSubject}`
+              : p.newMail.latestSubject;
+          pushToast({
+            id: `mail-${Date.now()}`,
+            tone: "info",
+            title: mailTitle,
+            message: mailBody,
+            durationMs: 7500,
+            action: {
+              label: "Открыть почту",
+              onClick: () => {
+                if (c().activeCallRef.current) c().setIsCallMinimized(true);
+                c().setActiveNav("mail");
+                c().setMobileDetailOpen(false);
+              },
+            },
+          });
+          bridge?.notifyMail?.({ title: mailTitle, body: mailBody });
+        }
+      }
+    };
+    const onDeviceTestNotif: ServerToClientEvents["device:test_notification"] = (p) => {
+      if (!active) return;
+      const bridge = getDesktopBridge();
+      if (bridge?.sendTestNotification) {
+        void bridge.sendTestNotification();
+      } else {
+        pushToast({
+          id: `test-notif-${p.timestamp}`,
+          tone: "info",
+          title: p.title,
+          message: p.body,
+          durationMs: 5000,
+        });
       }
     };
     const onUserNotification: ServerToClientEvents["user:notification"] = (item) => {
@@ -687,6 +645,13 @@ export function useWorkspaceSocket(opts: {
           urgency:
             item.type === "missed_call" || item.type === "lobby_request" ? "critical" : "normal",
           force: false,
+          category: item.type === "missed_call" ? "calls" : "system",
+          deepLink: {
+            type: item.type,
+            ...(meetingId ? { meetingId } : {}),
+            ...(convId ? { conversationId: convId } : {}),
+            ...(callId ? { callId } : {}),
+          },
         });
       }
     };
@@ -709,6 +674,7 @@ export function useWorkspaceSocket(opts: {
       ["meeting:updated", onMeetingUpdated],
       ["meeting:deleted", onMeetingDeleted],
       ["exchange:updated", onExchangeUpdated],
+      ["device:test_notification", onDeviceTestNotif],
       ["user:notification", onUserNotification],
     ];
     for (const [ev, fn] of bindings) {

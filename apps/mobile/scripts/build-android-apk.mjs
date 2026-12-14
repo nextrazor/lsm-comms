@@ -146,12 +146,13 @@ if (!fs.existsSync(sharedClientDist)) {
   }
 }
 
-const updaterKotlinPath = path.join(
-  ANDROID_DIR,
-  "app/src/main/java",
-  ...pkgName.split("."),
+const javaBaseDir = path.join(ANDROID_DIR, "app/src/main/java", ...pkgName.split("."));
+const requiredKotlinPaths = [
   "LsmUpdaterModule.kt",
-);
+  "LsmCallForegroundService.kt",
+  "LsmRealtimeService.kt",
+  "LsmNotificationModule.kt",
+].map((file) => path.join(javaBaseDir, file));
 const proguardPath = path.join(ANDROID_DIR, "app/proguard-rules.pro");
 const buildGradlePath = path.join(ANDROID_DIR, "app/build.gradle");
 const buildGradleText = fs.existsSync(buildGradlePath)
@@ -160,11 +161,12 @@ const buildGradleText = fs.existsSync(buildGradlePath)
 const hasMatchingGradleVersion =
   new RegExp(`\\bversionCode\\s+${appVersionCode}\\b`).test(buildGradleText) &&
   buildGradleText.includes(`versionName "${appVersion}"`);
+const proguardText = fs.existsSync(proguardPath) ? fs.readFileSync(proguardPath, "utf8") : "";
 const hasProguardRules =
-  fs.existsSync(proguardPath) && fs.readFileSync(proguardPath, "utf8").includes("LsmUpdaterModule");
+  proguardText.includes("LsmUpdaterModule") && proguardText.includes("LsmRealtimeService");
 const forceClean =
   process.argv.includes("--clean") ||
-  !fs.existsSync(updaterKotlinPath) ||
+  requiredKotlinPaths.some((p) => !fs.existsSync(p)) ||
   !hasProguardRules ||
   !hasMatchingGradleVersion;
 
