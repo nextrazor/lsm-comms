@@ -17,7 +17,7 @@ import { formatDurationClock, formatMobilePreview } from "../chatUtils";
 import { extractReplyDeletedAt } from "../screens/chatDetailHelpers";
 import { useAppTheme } from "../theme";
 import type { ChatMessageDTO, ConversationSummaryDTO } from "../types";
-import { createThemedStyles } from "../ui";
+import { canSubmitInputText, createThemedStyles } from "../ui";
 import { MobileUploadQueueBar } from "./chat/UploadingMessageRow";
 
 const QUICK_FORMAT_ITEMS: ReadonlyArray<{
@@ -277,6 +277,12 @@ export const ChatComposer = memo(function ChatComposer(p: ChatComposerProps) {
                 placeholderTextColor={colors.textMuted}
                 multiline
                 maxLength={8000}
+                returnKeyType="send"
+                submitBehavior="submit"
+                enablesReturnKeyAutomatically
+                onSubmitEditing={() => {
+                  if (canSubmitInputText(p.text, p.sending)) p.onSend();
+                }}
                 style={s.input}
               />
               <Pressable hitSlop={6} onPress={p.onOpenEmojiSheet} style={s.insideBtn}>

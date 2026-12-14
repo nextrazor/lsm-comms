@@ -1,19 +1,19 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
-import {
-  ActivityIndicator,
-  KeyboardAvoidingView,
-  Platform,
-  Pressable,
-  ScrollView,
-  Text,
-  View,
-} from "react-native";
+import { ActivityIndicator, Pressable, ScrollView, Text, View } from "react-native";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { mobileApi } from "../../api";
 import { cardShadow, formatShortDateTime, RADII, useAppTheme } from "../../theme";
 import type { PublicUser } from "../../types";
-import { Btn, createThemedStyles, EmptyState, ErrorBanner, FormField, LsmLogoMark } from "../../ui";
+import {
+  Btn,
+  createThemedStyles,
+  EmptyState,
+  ErrorBanner,
+  FormField,
+  KeyboardAvoidView,
+  LsmLogoMark,
+} from "../../ui";
 
 type ExternalInviteInfo = Awaited<ReturnType<typeof mobileApi.getExternalInvite>>;
 
@@ -150,11 +150,7 @@ export function ExternalInviteScreen({
   }
 
   return (
-    <KeyboardAvoidingView
-      style={s.flex}
-      behavior={Platform.OS === "ios" ? "padding" : "height"}
-      keyboardVerticalOffset={Platform.OS === "ios" ? topPad : 0}
-    >
+    <KeyboardAvoidView style={s.flex}>
       <ScrollView
         contentContainerStyle={[s.scrollContent, { paddingTop: topPad, paddingBottom: botPad }]}
         keyboardShouldPersistTaps="handled"
@@ -235,6 +231,10 @@ export function ExternalInviteScreen({
             error={confirmMismatch ? "Пароли не совпадают" : null}
             secureTextEntry
             autoCapitalize="none"
+            returnKeyType="go"
+            onSubmitEditing={() => {
+              void handleAccept();
+            }}
           />
 
           <Btn
@@ -259,7 +259,7 @@ export function ExternalInviteScreen({
           />
         </View>
       </ScrollView>
-    </KeyboardAvoidingView>
+    </KeyboardAvoidView>
   );
 }
 

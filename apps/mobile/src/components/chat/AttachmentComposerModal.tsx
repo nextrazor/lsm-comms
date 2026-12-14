@@ -171,6 +171,11 @@ export function AttachmentComposerModal({
           placeholderTextColor={colors.textMuted}
           multiline
           maxLength={2000}
+          returnKeyType="send"
+          submitBehavior="submit"
+          onSubmitEditing={() => {
+            if (files.length > 0) onSend(caption.trim());
+          }}
           style={s.captionInput}
         />
       </ScrollView>

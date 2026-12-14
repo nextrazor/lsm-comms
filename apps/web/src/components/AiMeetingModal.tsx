@@ -39,6 +39,7 @@ import {
   getDayWindowInTimezone,
   parseDateInTimezone,
 } from "../lib/dateTime";
+import { createEnterSubmitKeyDown, useTextareaEnterSubmit } from "../lib/mobileInput";
 import { getAvatarGradient, getInitials } from "../lib/uiHelpers";
 import type { MeetingModalSubmitPayload } from "./MeetingModal";
 import { BUSY_META } from "./SchedulingAssistant";
@@ -591,6 +592,10 @@ export function AiMeetingModal({
     : prompt;
   const orgUser = userById.get(currentUserId);
   const orgStatus = statusByUid.get(currentUserId);
+  const triggerPrompt = () => void handleSubmitPrompt();
+  const handlePromptKeyDown = createEnterSubmitKeyDown(triggerPrompt);
+  useTextareaEnterSubmit(inputRef, triggerPrompt, open && !generating && !isBusy, hasDraft);
+
   const selectedStartIso = parseDateInTimezone(dateStr, timeStr, timezone)?.toISOString() ?? null;
   const closeModal = () => {
     if (!isBusy) {
@@ -702,6 +707,7 @@ export function AiMeetingModal({
             <textarea
               ref={inputRef}
               rows={3}
+              enterKeyHint="send"
               data-testid="ai-meeting-prompt-input"
               value={displayValue}
               disabled={generating}
@@ -710,12 +716,7 @@ export function AiMeetingModal({
                 setPrompt(e.target.value);
                 if (error) setError(null);
               }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) {
-                  e.preventDefault();
-                  void handleSubmitPrompt();
-                }
-              }}
+              onKeyDown={handlePromptKeyDown}
               placeholder="Например: Завтра в 15:00 с Дмитрием и Еленой на 45 минут — синк по релизу. Или: Найди свободный слот после среды на час по архитектуре"
               className="w-full resize-none bg-transparent text-sm leading-relaxed text-fg placeholder:text-fg-dim focus:outline-none disabled:opacity-60"
             />
@@ -886,6 +887,7 @@ export function AiMeetingModal({
                 <textarea
                   ref={inputRef}
                   rows={2}
+                  enterKeyHint="send"
                   data-testid="ai-meeting-refinement-input"
                   value={displayValue}
                   disabled={generating || isBusy}
@@ -894,12 +896,7 @@ export function AiMeetingModal({
                     setPrompt(e.target.value);
                     if (error) setError(null);
                   }}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey) {
-                      e.preventDefault();
-                      void handleSubmitPrompt();
-                    }
-                  }}
+                  onKeyDown={handlePromptKeyDown}
                   placeholder="Попросите правку: «добавь ещё Елену и найди слот после среды»..."
                   className="max-h-24 flex-1 resize-none bg-transparent text-xs leading-relaxed text-fg placeholder:text-fg-dim focus:outline-none disabled:opacity-60"
                 />

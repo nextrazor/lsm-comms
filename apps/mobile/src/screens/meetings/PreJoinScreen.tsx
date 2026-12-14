@@ -344,6 +344,10 @@ export function PreJoinScreen({
             value={guestName}
             onChangeText={setGuestName}
             placeholder="Например, Анна Иванова"
+            returnKeyType="go"
+            onSubmitEditing={() => {
+              if (!joining) void handleJoin();
+            }}
           />
         ) : null}
 

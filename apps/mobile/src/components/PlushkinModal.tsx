@@ -1,7 +1,7 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import type { PlushkinResponseMode } from "@lsm/shared/client";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { KeyboardAvoidingView, Modal, Platform, Pressable, Share, Text, View } from "react-native";
+import { Modal, Pressable, Share, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { mobileApi } from "../api";
 import type { MobileSocket } from "../socket";
@@ -19,7 +19,7 @@ import type {
   SpeakerTalkTimeDTO,
   TranscriptUtteranceDTO,
 } from "../types";
-import { copyText, createThemedStyles, ErrorBanner, SegmentedTabs } from "../ui";
+import { copyText, createThemedStyles, ErrorBanner, KeyboardAvoidView, SegmentedTabs } from "../ui";
 import { MobilePlushkinMeetingDialogue } from "./MobilePlushkinMeetingDialogue";
 import { MobilePlushkinInsightsTab, MobilePlushkinTranscriptTab } from "./PlushkinMeetingTabs";
 import { MobilePlushkinOverviewTab } from "./PlushkinOverviewTab";
@@ -285,12 +285,11 @@ export function PlushkinModal({
       ? openActions
       : (insights?.decisions.length ?? 0) + (insights?.openQuestions.length ?? 0);
 
+  const [keyboardVisible, setKeyboardVisible] = useState(false);
+
   return (
     <Modal visible={visible} animationType="slide" statusBarTranslucent onRequestClose={onClose}>
-      <KeyboardAvoidingView
-        style={s.container}
-        behavior={Platform.OS === "ios" ? "padding" : "height"}
-      >
+      <KeyboardAvoidView style={s.container} onKeyboardVisibilityChange={setKeyboardVisible}>
         <View style={[s.header, { paddingTop: Math.max(insets.top, 12) + 8 }]}>
           <View style={s.headerLeft}>
             <View style={s.headerIcon}>
@@ -456,7 +455,7 @@ export function PlushkinModal({
         </View>
 
         <MobilePlushkinUnifiedDock
-          bottomInset={insets.bottom}
+          bottomInset={keyboardVisible ? 0 : insets.bottom}
           aiMode={aiMode}
           onChangeAiMode={setAiMode}
           privateMode={privateMode}
@@ -479,7 +478,7 @@ export function PlushkinModal({
             void toggleVoiceCapture();
           }}
         />
-      </KeyboardAvoidingView>
+      </KeyboardAvoidView>
     </Modal>
   );
 }

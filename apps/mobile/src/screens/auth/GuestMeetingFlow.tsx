@@ -4,8 +4,6 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   AppState,
-  KeyboardAvoidingView,
-  Platform,
   ScrollView,
   Text,
   TouchableOpacity,
@@ -25,6 +23,7 @@ import {
   ErrorBanner,
   FormField,
   hapticLight,
+  KeyboardAvoidView,
   LsmLogoMark,
 } from "../../ui";
 import { LobbyWaitingScreen } from "./LobbyWaitingScreen";
@@ -314,7 +313,6 @@ export function GuestMeetingFlow(props: GuestMeetingFlowProps) {
   const sch = meeting.scheduledAt ? formatShortDateTime(meeting.scheduledAt) : null;
   const bannerMsg = joinErr ?? (availability.status !== "available" ? availability.message : null);
   const clearErr = joinErr ? () => setJoinErr(null) : undefined;
-  const kbd = Platform.OS === "ios" ? "padding" : "height";
   const renderBtn = (k: "initialAudio" | "initialVideo") => {
     const isAud = k === "initialAudio";
     const on = media[k];
@@ -336,7 +334,7 @@ export function GuestMeetingFlow(props: GuestMeetingFlowProps) {
   };
 
   return wrap(
-    <KeyboardAvoidingView style={s.flex} behavior={kbd}>
+    <KeyboardAvoidView style={s.flex}>
       <ScrollView
         contentContainerStyle={s.scrollContent}
         keyboardShouldPersistTaps="handled"
@@ -389,6 +387,10 @@ export function GuestMeetingFlow(props: GuestMeetingFlowProps) {
             onChangeText={setName}
             autoCapitalize="words"
             maxLength={80}
+            returnKeyType="go"
+            onSubmitEditing={() => {
+              if (availability.status === "available" && !joining) void handleJoin();
+            }}
           />
           <View style={s.mediaRow}>
             {renderBtn("initialAudio")}
@@ -414,7 +416,7 @@ export function GuestMeetingFlow(props: GuestMeetingFlowProps) {
           />
         </View>
       </ScrollView>
-    </KeyboardAvoidingView>,
+    </KeyboardAvoidView>,
   );
 }
 

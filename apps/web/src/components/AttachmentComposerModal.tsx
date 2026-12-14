@@ -16,6 +16,7 @@ import {
   isPreviewableImage,
   type PhotoUploadQuality,
 } from "../lib/imageUpload";
+import { useTextareaEnterSubmit } from "../lib/mobileInput";
 import { formatFileSize } from "./chat/chatUtils";
 import { SelectionFormatBar, useRichTextareaFormatting } from "./chat/TextFormattingMenu";
 import { Button, Modal } from "./ui/Primitives";
@@ -131,6 +132,7 @@ export function AttachmentComposerModal({
   const handleSubmit = () => {
     if (!submitting && items.length > 0) onSend({ caption: caption.trim(), photoQuality });
   };
+  useTextareaEnterSubmit(captionInputRef, handleSubmit, !submitting);
 
   return (
     <Modal
@@ -200,6 +202,7 @@ export function AttachmentComposerModal({
             <textarea
               ref={captionInputRef}
               rows={2}
+              enterKeyHint="send"
               value={caption}
               disabled={submitting}
               data-testid="attachment-caption-input"

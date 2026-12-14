@@ -37,6 +37,7 @@ import {
   useState,
 } from "react";
 import { flushChatDraft, loadChatDraft, saveChatDraft } from "../../lib/chatDrafts";
+import { handleComposerTextareaKeyDown, useTextareaEnterSubmit } from "../../lib/mobileInput";
 import { acquireSharedSocket } from "../../lib/sharedSocket";
 import {
   filterSlashCommands,
@@ -533,70 +534,47 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
       focusWithSelection(next.length);
     }
 
-    function handleTextareaKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
-      if (e.nativeEvent.isComposing || handleFormattingKeyDown(e)) return;
+    function handleEnterAction() {
       if (showSlashDropdown) {
-        if (e.key === "ArrowDown") {
-          e.preventDefault();
-          setSlashIndex((p) => (p + 1) % slashSuggestions.length);
-          return;
-        }
-        if (e.key === "ArrowUp") {
-          e.preventDefault();
-          setSlashIndex((p) => (p - 1 + slashSuggestions.length) % slashSuggestions.length);
-          return;
-        }
-        if (e.key === "Enter" || e.key === "Tab") {
-          e.preventDefault();
-          const picked =
-            slashSuggestions[slashIndex % slashSuggestions.length] ?? slashSuggestions[0];
-          if (picked) handleSelectSlashCommand(picked);
-          return;
-        }
-        if (e.key === "Escape") {
-          e.preventDefault();
-          setSlashDismissed(true);
-          return;
-        }
+        const picked =
+          slashSuggestions[slashIndex % slashSuggestions.length] ?? slashSuggestions[0];
+        if (picked) handleSelectSlashCommand(picked);
+        return;
       }
       if (showMentionDropdown) {
-        if (e.key === "ArrowDown") {
-          e.preventDefault();
-          setMentionIndex((p) => (p + 1) % mentionSuggestions.length);
-          return;
-        }
-        if (e.key === "ArrowUp") {
-          e.preventDefault();
-          setMentionIndex((p) => (p - 1 + mentionSuggestions.length) % mentionSuggestions.length);
-          return;
-        }
-        if (e.key === "Enter" || e.key === "Tab") {
-          e.preventDefault();
-          const picked =
-            mentionSuggestions[mentionIndex % mentionSuggestions.length] ?? mentionSuggestions[0];
-          if (picked) handleSelectMention(picked.insertName);
-          return;
-        }
-        if (e.key === "Escape") {
-          e.preventDefault();
+        const picked =
+          mentionSuggestions[mentionIndex % mentionSuggestions.length] ?? mentionSuggestions[0];
+        if (picked) handleSelectMention(picked.insertName);
+        return;
+      }
+      void handleSubmitForm();
+    }
+
+    useTextareaEnterSubmit(textInputRef, handleEnterAction, canPost && !isRecordingVoice);
+
+    function handleTextareaKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
+      if (handleFormattingKeyDown(e)) return;
+      handleComposerTextareaKeyDown(e, {
+        showSlashDropdown,
+        slashCount: slashSuggestions.length,
+        onStepSlash: (delta) =>
+          setSlashIndex((p) => (p + delta + slashSuggestions.length) % slashSuggestions.length),
+        onDismissSlash: () => setSlashDismissed(true),
+        showMentionDropdown,
+        mentionCount: mentionSuggestions.length,
+        onStepMention: (delta) =>
+          setMentionIndex(
+            (p) => (p + delta + mentionSuggestions.length) % mentionSuggestions.length,
+          ),
+        onDismissMention: () => {
           if (activeMentionMatch) setDismissedMentionKey(activeMentionMatch.key);
-          return;
-        }
-      }
-      if (e.key === "Escape" && editingMessage) {
-        e.preventDefault();
-        onCancelEdit();
-        return;
-      }
-      if (e.key === "ArrowUp" && text === "" && !editingMessage) {
-        e.preventDefault();
-        onRequestEditLastOwn();
-        return;
-      }
-      if (e.key === "Enter" && !e.shiftKey) {
-        e.preventDefault();
-        void handleSubmitForm();
-      }
+        },
+        editingMessage: Boolean(editingMessage),
+        isTextEmpty: text === "",
+        onCancelEdit,
+        onRequestEditLastOwn,
+        onEnterAction: handleEnterAction,
+      });
     }
 
     function handleTextChange(e: ChangeEvent<HTMLTextAreaElement>) {
@@ -860,6 +838,7 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
                 <textarea
                   ref={textInputRef}
                   rows={1}
+                  enterKeyHint="send"
                   value={text}
                   onChange={handleTextChange}
                   onBlur={() => flushChatDraft(effectiveDraftKey)}

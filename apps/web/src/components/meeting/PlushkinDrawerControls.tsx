@@ -339,6 +339,7 @@ export function PlushkinDrawerCommandBar({
           <input
             ref={inputRef}
             type="text"
+            enterKeyHint="send"
             data-testid="plushkin-command-input"
             value={value}
             onChange={(e) => {

@@ -345,7 +345,7 @@ export function PostDiscussionDrawer({
   return (
     <aside
       data-testid="post-discussion-drawer"
-      className="fixed inset-0 z-40 flex h-full w-full flex-col border-l border-line bg-canvas sm:static sm:z-auto sm:w-[390px] sm:shrink-0 lg:w-[430px]"
+      className="fixed inset-x-0 top-0 z-40 flex h-[var(--lsm-vh,100dvh)] w-full flex-col border-l border-line bg-canvas sm:static sm:z-auto sm:h-full sm:w-[390px] sm:shrink-0 lg:w-[430px]"
     >
       <div className="flex h-[54px] shrink-0 items-center justify-between gap-2 border-b border-line bg-surface px-3.5">
         <div className="flex min-w-0 items-center gap-2">

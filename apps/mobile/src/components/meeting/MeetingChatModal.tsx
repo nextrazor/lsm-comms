@@ -1,21 +1,17 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { useState } from "react";
-import {
-  FlatList,
-  KeyboardAvoidingView,
-  Modal,
-  Platform,
-  Pressable,
-  Text,
-  TextInput,
-  View,
-} from "react-native";
+import { FlatList, Modal, Pressable, Text, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { ChatDetailScreen } from "../../screens/ChatDetailScreen";
 import type { MobileSocket } from "../../socket";
 import { formatShortTime, RADII, useAppTheme } from "../../theme";
 import type { BreakoutRoomChatMessage, ConversationSummaryDTO, UserRole } from "../../types";
-import { createThemedStyles, PERF_FLATLIST_PROPS, SegmentedTabs } from "../../ui";
+import {
+  createThemedStyles,
+  KeyboardAvoidView,
+  PERF_FLATLIST_PROPS,
+  SegmentedTabs,
+} from "../../ui";
 
 export function MeetingChatModal({
   visible,
@@ -98,10 +94,7 @@ export function MeetingChatModal({
         </View>
 
         {activeBreakoutRoomId && chatModalTab === "room" ? (
-          <KeyboardAvoidingView
-            style={s.flex1}
-            behavior={Platform.OS === "ios" ? "padding" : undefined}
-          >
+          <KeyboardAvoidView style={s.flex1}>
             <FlatList
               {...PERF_FLATLIST_PROPS}
               data={breakoutMessages}
@@ -127,6 +120,9 @@ export function MeetingChatModal({
                 placeholder="Сообщение участникам зала..."
                 placeholderTextColor={colors.textDim}
                 style={s.input}
+                returnKeyType="send"
+                submitBehavior="submit"
+                enablesReturnKeyAutomatically
                 onSubmitEditing={() => void sendRoom()}
               />
               <Pressable
@@ -137,7 +133,7 @@ export function MeetingChatModal({
                 <Ionicons name="send" size={18} color="#ffffff" />
               </Pressable>
             </View>
-          </KeyboardAvoidingView>
+          </KeyboardAvoidView>
         ) : (
           <View style={s.flex1}>
             <ChatDetailScreen

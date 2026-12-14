@@ -7,7 +7,7 @@ import {
 import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { useAppTheme } from "../theme";
 import type { MeetingAiInsightsDTO, SpeakerTalkTimeDTO, TranscriptUtteranceDTO } from "../types";
-import { createThemedStyles } from "../ui";
+import { canSubmitInputText, createThemedStyles } from "../ui";
 import { MobilePlushkinSlashMenu } from "./MobilePlushkinSlashMenu";
 import { submitPrivateMeetingQuestion, usePlushkinVoiceCapture } from "./plushkinMeetingUtils";
 
@@ -289,6 +289,12 @@ export function MobilePlushkinUnifiedDock({
             placeholderTextColor={colors.textDim}
             multiline
             maxLength={600}
+            returnKeyType="send"
+            submitBehavior="submit"
+            enablesReturnKeyAutomatically
+            onSubmitEditing={() => {
+              if (canSubmitInputText(inputText, sending)) onSend();
+            }}
             style={s.textInput}
           />
           <Pressable

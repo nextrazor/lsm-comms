@@ -79,6 +79,9 @@ export const InChatSearchBar = memo(function InChatSearchBar({
           <SearchBar
             value={query}
             onChangeText={onChangeQuery}
+            onSubmitEditing={() => {
+              if (results.length > 0) onStep(1);
+            }}
             placeholder="Поиск по сообщениям..."
             autoFocus
           />

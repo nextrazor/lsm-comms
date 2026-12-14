@@ -99,6 +99,10 @@ export function MobilePollCreatorModal({
             placeholder={`Вариант ${idx + 1}`}
             placeholderTextColor={colors.textDim}
             maxLength={150}
+            returnKeyType={idx === options.length - 1 ? "done" : "next"}
+            onSubmitEditing={
+              idx === options.length - 1 && canSubmit ? () => void handleCreate() : undefined
+            }
             style={s.optInput}
           />
           {options.length > 2 ? (

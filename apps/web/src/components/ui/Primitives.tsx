@@ -130,7 +130,7 @@ export function Modal({
       role="dialog"
       aria-modal="true"
       aria-label={ariaLabel ?? (typeof title === "string" ? title : undefined)}
-      className={`fixed inset-0 ${zIndexClass} flex items-center justify-center bg-scrim p-4 backdrop-blur-sm animate-lsm-fade-in ${cinemaDark ? "lsm-cinema-dark" : ""}`}
+      className={`fixed inset-x-0 top-0 h-[var(--lsm-vh,100dvh)] ${zIndexClass} flex items-center justify-center bg-scrim p-4 backdrop-blur-sm animate-lsm-fade-in ${cinemaDark ? "lsm-cinema-dark" : ""}`}
       onClick={(e) => {
         if (e.target === e.currentTarget && !disabled) onClose();
       }}

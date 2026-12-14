@@ -21,6 +21,7 @@ import type { ActiveCallState } from "./hooks/useMeetingsDomain";
 import { clearActiveCallRecovery } from "./lib/mediaPrefs";
 import { registerAppServiceWorker, unsubscribeCurrentDeviceFromPush } from "./lib/pushClient";
 import { useTheme } from "./lib/theme";
+import { useVisualViewportSync } from "./lib/visualViewportSync";
 
 const loadWorkspaceApp = () =>
   import("./components/app/WorkspaceApp").then((m) => ({ default: m.WorkspaceApp }));
@@ -40,6 +41,7 @@ const TOKEN_KEY = "lsm_comms_token";
 const SOUND_KEY = "lsm_comms_sound_enabled";
 
 export function App() {
+  useVisualViewportSync();
   const [guestSlug, setGuestSlug] = useState<string | null>(() => getGuestSlugFromUrl());
   const [externalInviteToken, setExternalInviteToken] = useState<string | null>(() =>
     getExternalInviteTokenFromUrl(),

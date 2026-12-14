@@ -21,6 +21,7 @@ import { RADII, SPACING, useAppTheme } from "../../theme";
 import {
   Badge,
   Btn,
+  canSubmitInputText,
   createThemedStyles,
   ErrorBanner,
   FormField,
@@ -329,6 +330,12 @@ export function AiMeetingModal({
           placeholder="Например: перенеси на 16:30 и добавь Марию"
           multiline
           numberOfLines={2}
+          returnKeyType="send"
+          submitBehavior="submit"
+          enablesReturnKeyAutomatically
+          onSubmitEditing={() => {
+            if (canSubmitInputText(prompt, generating || transcribing)) void handleGenerate();
+          }}
           right={
             <Pressable
               onPress={() => void toggleVoiceRecording()}

@@ -18,7 +18,7 @@ import { mobileApi } from "../api";
 import type { MobileSocket } from "../socket";
 import { formatShortTime, useAppTheme } from "../theme";
 import type { ChatMessageDTO } from "../types";
-import { copyText } from "../ui";
+import { canSubmitInputText, copyText } from "../ui";
 import { MobileMarkdownText } from "./MobileMarkdownText";
 import { MobilePlushkinSlashMenu } from "./MobilePlushkinSlashMenu";
 import {
@@ -430,6 +430,14 @@ export function MobilePlushkinMeetingDialogue({
               placeholderTextColor={colors.textDim}
               multiline
               maxLength={600}
+              returnKeyType="send"
+              submitBehavior="submit"
+              enablesReturnKeyAutomatically
+              onSubmitEditing={() => {
+                if (canSubmitInputText(input, busy || Boolean(pendingPrivate))) {
+                  void submit(input);
+                }
+              }}
               style={s.input}
             />
             <Pressable

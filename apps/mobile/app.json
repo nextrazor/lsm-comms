@@ -25,6 +25,7 @@
     "android": {
       "package": "dev.countryclub.lsmcomms",
       "versionCode": 5,
+      "softwareKeyboardLayoutMode": "resize",
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#0e1621"

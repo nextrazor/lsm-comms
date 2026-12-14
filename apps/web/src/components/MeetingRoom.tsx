@@ -1958,14 +1958,14 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
         className={
           isMinimized
             ? "hidden"
-            : "flex h-[100dvh] pt-safe pb-safe flex-col bg-canvas text-zinc-100 select-none"
+            : "flex h-[var(--lsm-vh,100dvh)] pt-safe pb-safe flex-col bg-canvas text-zinc-100 select-none"
         }
       >
         <MeetingHeaderAndBanners />
         <div className="flex flex-1 min-h-0 overflow-hidden">
           <VideoStage />
           {state.rightPanel === "chat" && (
-            <aside className="fixed inset-0 z-40 pt-safe pb-safe sm:pt-0 sm:pb-0 sm:static sm:z-auto animate-lsm-slide-in-right flex w-full sm:max-w-sm shrink-0 flex-col border-l border-white/[0.08] bg-surface">
+            <aside className="fixed inset-x-0 top-0 h-[var(--lsm-vh,100dvh)] z-40 pt-safe pb-safe sm:pt-0 sm:pb-0 sm:static sm:h-auto sm:z-auto animate-lsm-slide-in-right flex w-full sm:max-w-sm shrink-0 flex-col border-l border-white/[0.08] bg-surface">
               {breakout.activeBreakoutRoomId !== null && (
                 <div className="flex shrink-0 items-center gap-1 border-b border-white/[0.08] bg-surface-subtle px-3 py-2">
                   {(["room", "main"] as const).map((sc) => (
@@ -3611,8 +3611,8 @@ export function MeetingRoom(props: MeetingRoomProps) {
           props.isMinimized
             ? "contents"
             : props.canMinimize
-              ? "fixed inset-0 z-50 h-[100dvh] w-full overflow-hidden"
-              : "h-[100dvh] w-full overflow-hidden"
+              ? "fixed inset-x-0 top-0 z-50 h-[var(--lsm-vh,100dvh)] w-full overflow-hidden"
+              : "h-[var(--lsm-vh,100dvh)] w-full overflow-hidden"
         }
       >
         <MeetingWorkspace state={outerState} />

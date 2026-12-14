@@ -1,10 +1,8 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import {
   type DimensionValue,
-  KeyboardAvoidingView,
   Modal,
-  Platform,
   Pressable,
   ScrollView,
   type StyleProp,
@@ -15,6 +13,7 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { cardShadow, useAppTheme } from "../theme";
+import { KeyboardAvoidView } from "./KeyboardAvoidView";
 import { createThemedStyles } from "./styles";
 
 interface ModalSheetProps {
@@ -59,7 +58,8 @@ export function ModalSheet({
   const { colors, isDark } = useAppTheme();
   const insets = useSafeAreaInsets();
   const styles = useStyles();
-  const bottomInset = Math.max(insets.bottom, 12);
+  const [keyboardVisible, setKeyboardVisible] = useState(false);
+  const bottomInset = keyboardVisible ? 8 : Math.max(insets.bottom, 12);
   const hasFooter = footer !== undefined && footer !== null && footer !== false;
 
   const sheet = (
@@ -135,13 +135,13 @@ export function ModalSheet({
           onPress={dismissOnBackdrop ? onClose : undefined}
         />
         {keyboardAvoiding ? (
-          <KeyboardAvoidingView
-            behavior={Platform.OS === "ios" ? "padding" : "height"}
+          <KeyboardAvoidView
             style={styles.kav}
             pointerEvents="box-none"
+            onKeyboardVisibilityChange={setKeyboardVisible}
           >
             {sheet}
-          </KeyboardAvoidingView>
+          </KeyboardAvoidView>
         ) : (
           sheet
         )}

@@ -7,7 +7,6 @@ import {
   type UserRole,
 } from "@lsm/shared/client";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { KeyboardAvoidingView, Platform } from "react-native";
 import { ChatComposer } from "../components/ChatComposer";
 import {
   ChatDetailComposerOverlays,
@@ -24,7 +23,7 @@ import { useChatRealtimeData } from "../components/chat/useChatRealtimeData";
 import { useMobilePlushkinChat } from "../hooks/useMobilePlushkinChat";
 import { usePresence, useTypingUsers } from "../realtimeStores";
 import type { MobileSocket } from "../socket";
-import { createThemedStyles, formatChatMuteBanner, isMuteActive } from "../ui";
+import { createThemedStyles, formatChatMuteBanner, isMuteActive, KeyboardAvoidView } from "../ui";
 import { deriveChatFeedMetadata } from "./chatDetailHelpers";
 
 interface ChatDetailScreenProps {
@@ -241,10 +240,11 @@ export function ChatDetailScreen({
   );
 
   return (
-    <KeyboardAvoidingView
+    <KeyboardAvoidView
       style={s.root}
-      behavior={Platform.OS === "ios" ? "padding" : undefined}
-      keyboardVerticalOffset={Platform.OS === "ios" ? 12 : 0}
+      onKeyboardVisibilityChange={(v) => {
+        if (v && feed.nearBottomRef.current) feed.scheduleScrollEnd(80);
+      }}
     >
       <ChatDetailTopChrome
         serverUrl={serverUrl}
@@ -588,7 +588,7 @@ export function ChatDetailScreen({
           />
         )}
       />
-    </KeyboardAvoidingView>
+    </KeyboardAvoidView>
   );
 }
 

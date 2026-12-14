@@ -2,7 +2,7 @@ import Ionicons from "@expo/vector-icons/Ionicons";
 import * as Linking from "expo-linking";
 import * as WebBrowser from "expo-web-browser";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, View } from "react-native";
+import { Platform, Pressable, ScrollView, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { mobileApi } from "../api";
 import { buildMobileOidcLoginUrl, extractOidcCallbackFromUrl } from "../deep-links";
@@ -15,6 +15,7 @@ import {
   Divider,
   ErrorBanner,
   FormField,
+  KeyboardAvoidView,
   LsmLogoMark,
   SegmentedTabs,
 } from "../ui";
@@ -197,11 +198,7 @@ export function AuthScreen({
       : `Войти через ${oidcLabel}`;
 
   return (
-    <KeyboardAvoidingView
-      style={s.flex}
-      behavior={Platform.OS === "ios" ? "padding" : "height"}
-      keyboardVerticalOffset={Platform.OS === "ios" ? insets.top : 0}
-    >
+    <KeyboardAvoidView style={s.flex}>
       <ScrollView
         ref={scrollRef}
         contentContainerStyle={[s.container, { paddingBottom: Math.max(24, insets.bottom + 16) }]}
@@ -282,6 +279,8 @@ export function AuthScreen({
                 onChangeText={setPassword}
                 secureTextEntry
                 autoCapitalize="none"
+                returnKeyType={mode === "register" ? "next" : "go"}
+                onSubmitEditing={mode === "login" ? () => void handleSubmit() : undefined}
               />
               {mode === "register" ? (
                 <FormField
@@ -293,6 +292,8 @@ export function AuthScreen({
                   error={confirmMismatch ? "Пароли не совпадают" : null}
                   secureTextEntry
                   autoCapitalize="none"
+                  returnKeyType="go"
+                  onSubmitEditing={() => void handleSubmit()}
                 />
               ) : null}
               <Btn
@@ -356,6 +357,8 @@ export function AuthScreen({
                 onFocus={scrollToServerBox}
                 autoCapitalize="none"
                 autoCorrect={false}
+                returnKeyType="done"
+                onSubmitEditing={() => void probeProviders(serverUrl, true)}
               />
               <View style={s.presetRow}>
                 {[
@@ -380,7 +383,7 @@ export function AuthScreen({
           ) : null}
         </View>
       </ScrollView>
-    </KeyboardAvoidingView>
+    </KeyboardAvoidView>
   );
 }
 

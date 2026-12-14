@@ -293,6 +293,7 @@ export function SearchBar(props: {
   onChangeText: (v: string) => void;
   placeholder?: string;
   onClear?: () => void;
+  onSubmitEditing?: () => void;
   style?: StyleProp<ViewStyle>;
   testID?: string;
   autoFocus?: boolean;
@@ -306,12 +307,14 @@ export function SearchBar(props: {
         testID={props.testID}
         value={props.value}
         onChangeText={props.onChangeText}
+        onSubmitEditing={props.onSubmitEditing}
         placeholder={props.placeholder ?? "Поиск..."}
         placeholderTextColor={colors.textDim}
         style={s.searchInput}
         autoFocus={props.autoFocus}
         autoCapitalize="none"
         autoCorrect={false}
+        returnKeyType="search"
       />
       {props.value ? (
         <Pressable onPress={props.onClear ?? (() => props.onChangeText(""))} hitSlop={8}>

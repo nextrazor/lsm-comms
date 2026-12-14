@@ -208,6 +208,12 @@ html[data-theme="light"] .lsm-slot-chip {
 .pb-safe {
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
+html[data-keyboard-open="true"] .pb-safe {
+  padding-bottom: 0px;
+}
+html[data-lsm-vh-active="true"] .h-\[100dvh\] {
+  height: var(--lsm-vh, 100dvh);
+}
 .pt-safe {
   padding-top: env(safe-area-inset-top, 0px);
 }
