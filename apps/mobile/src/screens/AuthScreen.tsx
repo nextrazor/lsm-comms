@@ -164,6 +164,7 @@ export function AuthScreen({
           {oidcEnabled && !localAuthEnabled ? (
             <Btn
               testID="auth-oidc-btn"
+              icon="shield-checkmark-outline"
               label={oidcExchanging ? "Завершаем вход через SSO…" : `Войти через ${oidcLabel}`}
               size="lg"
               loading={oidcExchanging}
@@ -233,6 +234,7 @@ export function AuthScreen({
               {oidcEnabled ? (
                 <Btn
                   testID="auth-oidc-btn"
+                  icon="shield-checkmark-outline"
                   label={oidcExchanging ? "Завершаем вход через SSO…" : `Войти через ${oidcLabel}`}
                   variant="secondary"
                   size="md"

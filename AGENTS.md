@@ -51,3 +51,7 @@ infra/ docs/ scripts/     # LiveKit/deploy, SPEC/ADR, guardrails/e2e/unit runner
 4. Границы модулей и SSOT контрактов в `@lsm/shared`.
 5. Соблюдён file-size ratchet (`scripts/guardrails-baseline.json`).
 6. Пройдены `pnpm run check` и затронутые тесты (`pnpm run test:affected`) с runtime-доказательствами.
+
+## 7. Инфраструктура и серверы
+
+Сведения о серверах, доступах, продуктивном развёртывании и автодеплое хранятся локально в базе знаний **Fleet** (`/Users/romannovikov/GitHub/fleet/servers/lsm-comms.md`). IP-адреса, домены, пути к ключам и секреты в этот репозиторий не коммитятся.

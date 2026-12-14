@@ -88,14 +88,16 @@ export function EmployeeAuthScreen(props: {
               data-testid="oidc-login-btn"
               disabled={ssoBusy}
               onClick={startSsoLogin}
-              className="flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-[var(--lsm-accent)] px-4 text-sm font-medium text-white hover:bg-[var(--lsm-accent-hover)] disabled:opacity-60 transition"
+              className="flex min-h-11 w-full items-center justify-center gap-2 rounded-lg bg-[var(--lsm-accent)] px-4 py-2.5 text-center text-sm font-medium leading-snug text-white shadow-sm hover:bg-[var(--lsm-accent-hover)] disabled:opacity-60 transition"
             >
               {ssoBusy ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
+                <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
               ) : (
-                <Shield className="h-4 w-4" />
+                <Shield className="h-4 w-4 shrink-0" />
               )}
-              {oidcExchanging ? "Завершаем вход через SSO…" : `Войти через ${oidcLabel}`}
+              <span>
+                {oidcExchanging ? "Завершаем вход через SSO…" : `Войти через ${oidcLabel}`}
+              </span>
             </button>
           </div>
         ) : (
@@ -210,14 +212,16 @@ export function EmployeeAuthScreen(props: {
                   data-testid="oidc-login-btn"
                   disabled={ssoBusy}
                   onClick={startSsoLogin}
-                  className="flex h-9 w-full items-center justify-center gap-2 rounded-lg border border-white/[0.1] bg-transparent px-4 text-xs font-medium text-slate-200 hover:bg-white/[0.05] disabled:opacity-60 transition"
+                  className="flex min-h-10 w-full items-center justify-center gap-2 rounded-lg border border-white/[0.1] bg-transparent px-4 py-2 text-center text-xs font-medium leading-snug text-slate-200 hover:bg-white/[0.05] disabled:opacity-60 transition"
                 >
                   {ssoBusy ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin text-slate-400" />
+                    <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-slate-400" />
                   ) : (
-                    <Shield className="h-3.5 w-3.5 text-slate-400" />
+                    <Shield className="h-3.5 w-3.5 shrink-0 text-slate-400" />
                   )}
-                  {oidcExchanging ? "Завершаем вход через SSO…" : `Войти через ${oidcLabel}`}
+                  <span>
+                    {oidcExchanging ? "Завершаем вход через SSO…" : `Войти через ${oidcLabel}`}
+                  </span>
                 </button>
               </div>
             )}
