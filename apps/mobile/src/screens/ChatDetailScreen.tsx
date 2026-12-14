@@ -541,7 +541,10 @@ export function ChatDetailScreen({
         onChangeCompress={media.setCompressImages}
         onRemoveStagedFile={(id) => media.setStagedFiles((p) => p.filter((f) => f.id !== id))}
         onAddMoreStaged={(src) => void media.stagePickedFiles(src)}
-        onSendStaged={media.sendStagedFiles}
+        onSendStaged={(caption) => {
+          media.sendStagedFiles(caption);
+          composer.setText("");
+        }}
         onCloseAttachmentModal={() => {
           media.setAttachmentComposerOpen(false);
           media.setStagedFiles([]);

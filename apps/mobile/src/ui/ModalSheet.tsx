@@ -153,7 +153,7 @@ export function ModalSheet({
 
 const useStyles = createThemedStyles((colors) => ({
   overlay: { flex: 1, backgroundColor: colors.scrim, justifyContent: "flex-end" },
-  kav: { width: "100%", justifyContent: "flex-end" },
+  kav: { flex: 1, width: "100%", justifyContent: "flex-end" },
   sheet: {
     width: "100%",
     backgroundColor: colors.surface,
@@ -164,6 +164,7 @@ const useStyles = createThemedStyles((colors) => ({
     overflow: "hidden",
   },
   grabber: {
+    flexShrink: 0,
     alignSelf: "center",
     width: 38,
     height: 4,
@@ -173,6 +174,7 @@ const useStyles = createThemedStyles((colors) => ({
     marginBottom: 2,
   },
   header: {
+    flexShrink: 0,
     flexDirection: "row",
     alignItems: "center",
     gap: 10,
@@ -193,10 +195,11 @@ const useStyles = createThemedStyles((colors) => ({
     alignItems: "center",
     justifyContent: "center",
   },
-  scroll: { flexGrow: 0 },
-  body: { paddingHorizontal: 16, paddingVertical: 14 },
+  scroll: { flexGrow: 0, flexShrink: 1 },
+  body: { flexShrink: 1, paddingHorizontal: 16, paddingVertical: 14 },
   bodyPad: { paddingHorizontal: 16, paddingVertical: 14, gap: 12 },
   footer: {
+    flexShrink: 0,
     paddingHorizontal: 16,
     paddingVertical: 12,
     borderTopWidth: 1,
