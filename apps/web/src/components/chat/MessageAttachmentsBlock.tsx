@@ -54,6 +54,12 @@ export function MessageAttachmentsBlock({
               durationSec={att.durationSec}
               waveform={att.waveform}
               isOutgoing={isOutgoing}
+              attachmentId={att.id}
+              token={token}
+              transcript={att.transcript}
+              transcriptStatus={att.transcriptStatus}
+              transcriptError={att.transcriptError}
+              transcriptUpdatedAt={att.transcriptUpdatedAt}
             />
           );
         }

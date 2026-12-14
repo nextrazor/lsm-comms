@@ -566,3 +566,16 @@ test("chatUtils: duration clock, waveform clamping/downsampling, mute helper, an
     unsubGood();
   }
 });
+
+test("mobile/storage: getMicHotkeysConfig & saveMicHotkeysConfig sanitize and persist hotkeys", async () => {
+  assert.deepEqual(await storageMod.getMicHotkeysConfig(), { inApp: "KeyM", global: null });
+
+  await storageMod.saveMicHotkeysConfig({ inApp: "ctrl+shift+m", global: null });
+  assert.deepEqual(await storageMod.getMicHotkeysConfig(), {
+    inApp: "Ctrl+Shift+KeyM",
+    global: null,
+  });
+
+  await storageMod.saveMicHotkeysConfig({ inApp: null, global: null });
+  assert.deepEqual(await storageMod.getMicHotkeysConfig(), { inApp: null, global: null });
+});

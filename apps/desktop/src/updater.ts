@@ -46,6 +46,7 @@ export interface UpdaterState {
   platform: DetectedDesktopPlatform;
   unsupportedPlatform: boolean;
   currentVersion: string;
+  currentBuild: number;
   serverUrl: string;
   release: UpdaterReleaseInfo | null;
   mandatory: boolean;
@@ -59,6 +60,7 @@ export interface UpdaterState {
 }
 export interface DesktopUpdaterDeps {
   appVersion: string;
+  appBuild?: number;
   getServerUrl: () => string;
   onStateChange: (state: UpdaterState) => void;
   onOpenUpdaterWindow: () => void;
@@ -114,11 +116,16 @@ const unsupportedPlatformMsg = () =>
 
 export function createDesktopUpdater(deps: DesktopUpdaterDeps) {
   const platform = detectDesktopPlatform();
+  const appBuild =
+    typeof deps.appBuild === "number" && Number.isInteger(deps.appBuild) && deps.appBuild > 0
+      ? deps.appBuild
+      : 1;
   let state: UpdaterState = {
     status: "idle",
     platform,
     unsupportedPlatform: platform === "unsupported",
     currentVersion: deps.appVersion,
+    currentBuild: appBuild,
     serverUrl: deps.getServerUrl(),
     release: null,
     mandatory: false,
@@ -140,13 +147,24 @@ export function createDesktopUpdater(deps: DesktopUpdaterDeps) {
   let abortingForQuit = false;
 
   const emit = (patch: Partial<UpdaterState>): UpdaterState => {
-    state = { ...state, ...patch, serverUrl: deps.getServerUrl() };
+    state = {
+      ...state,
+      ...patch,
+      currentVersion: deps.appVersion,
+      currentBuild: appBuild,
+      serverUrl: deps.getServerUrl(),
+    };
     deps.onStateChange(state);
     return state;
   };
   const emitError = (errorMessage: string) =>
     emit({ status: "error", downloadedFilePath: null, sha256Verified: false, errorMessage });
-  const getState = (): UpdaterState => ({ ...state, serverUrl: deps.getServerUrl() });
+  const getState = (): UpdaterState => ({
+    ...state,
+    currentVersion: deps.appVersion,
+    currentBuild: appBuild,
+    serverUrl: deps.getServerUrl(),
+  });
   const getUpdatesDir = () => path.join(app.getPath("userData"), "updates");
 
   async function pruneStaleInstallers(keepFilePath?: string | null): Promise<void> {
@@ -204,6 +222,7 @@ export function createDesktopUpdater(deps: DesktopUpdaterDeps) {
         const url = new URL("/api/v1/updates/check", deps.getServerUrl().replace(/\/+$/, ""));
         url.searchParams.set("platform", platform);
         url.searchParams.set("version", deps.appVersion);
+        url.searchParams.set("build", String(appBuild));
         url.searchParams.set("channel", "stable");
 
         const res = await fetch(url.toString(), { signal: controller.signal });
@@ -243,6 +262,9 @@ export function createDesktopUpdater(deps: DesktopUpdaterDeps) {
         const cached = Boolean(
           state.downloadedFilePath &&
             state.release?.id === data.latest.id &&
+            state.release?.version === data.latest.version &&
+            state.release?.versionCode === data.latest.versionCode &&
+            state.release?.sha256 === data.latest.sha256 &&
             state.sha256Verified &&
             fs.existsSync(state.downloadedFilePath),
         );

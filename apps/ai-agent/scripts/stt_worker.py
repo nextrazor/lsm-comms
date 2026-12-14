@@ -13,6 +13,7 @@ import os
 import select
 import subprocess
 import sys
+import tempfile
 import time
 import wave
 from collections.abc import Callable, Mapping
@@ -189,13 +190,22 @@ def _decode_wav_fast(raw_bytes: bytes) -> _FloatArray | None:
 def _decode_via_ffmpeg(
     input_arg: str, timeout_sec: int, raw_bytes: bytes | None = None
 ) -> _FloatArray:
+    tmp_path: str | None = None
+    effective_input = input_arg
+    stdin_bytes = raw_bytes
+    if raw_bytes is not None and input_arg == "pipe:0":
+        with tempfile.NamedTemporaryFile(prefix="lsm-stt-", delete=False) as tf:
+            tf.write(raw_bytes)
+            tmp_path = tf.name
+        effective_input = tmp_path
+        stdin_bytes = None
     cmd = [
         "ffmpeg",
         "-hide_banner",
         "-loglevel",
         "error",
         "-i",
-        input_arg,
+        effective_input,
         "-ar",
         str(SAMPLE_RATE),
         "-ac",
@@ -204,13 +214,20 @@ def _decode_via_ffmpeg(
         "s16le",
         "pipe:1",
     ]
-    proc = subprocess.run(
-        cmd,
-        input=raw_bytes,
-        capture_output=True,
-        timeout=timeout_sec,
-        check=False,
-    )
+    try:
+        proc = subprocess.run(
+            cmd,
+            input=stdin_bytes,
+            capture_output=True,
+            timeout=timeout_sec,
+            check=False,
+        )
+    finally:
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
     if proc.returncode != 0:
         err_msg = proc.stderr.decode("utf-8", errors="ignore").strip() or proc.returncode
         raise RuntimeError(f"ffmpeg decode failed: {err_msg}")
@@ -351,7 +368,7 @@ def _handle_request(req: Mapping[str, object]) -> dict[str, object]:
             raw = base64.b64decode(b64)
             pcm = _decode_wav_fast(raw)
             if pcm is None:
-                pcm = _decode_via_ffmpeg("pipe:0", 30, raw)
+                pcm = _decode_via_ffmpeg("pipe:0", 60, raw)
             model, used = _load_onnx_asr_model(model_req)
             text = _recognize_pcm(model, pcm)
         elif action == "transcribe_file":

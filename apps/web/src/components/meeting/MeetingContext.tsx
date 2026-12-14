@@ -77,6 +77,7 @@ export interface MeetingRoomContextValue {
   handRaised: boolean;
   raisedHands: Set<string>;
   toggleMic: () => void;
+  micHotkeyLabel: string | null;
   handleRestartMic: () => void;
   toggleCamera: () => void;
   toggleScreenShare: () => void;

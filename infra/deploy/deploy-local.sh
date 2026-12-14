@@ -8,6 +8,10 @@ HEALTHCHECK_URL="${HEALTHCHECK_URL:-}"
 API_CONTAINER="${API_CONTAINER:-lsm-prod-api}"
 WEB_CONTAINER="${WEB_CONTAINER:-lsm-prod-web}"
 AI_AGENT_CONTAINER="${AI_AGENT_CONTAINER:-lsm-prod-ai-agent}"
+COMMIT_BUILD_NUMBER="${COMMIT_BUILD_NUMBER:-}"
+COMMIT_RELEASE_NOTES="${COMMIT_RELEASE_NOTES:-}"
+AUTO_BUILD_CLIENT_RELEASES="${AUTO_BUILD_CLIENT_RELEASES:-}"
+FORCE_CLIENT_BUILD="${FORCE_CLIENT_BUILD:-}"
 
 log() {
   echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] deploy: $*"
@@ -205,5 +209,21 @@ if [[ -n "$HEALTHCHECK_URL" ]]; then
 fi
 
 printf '%s\n' "$revision" > "$DEPLOY_DIR/.deployed-revision"
+
+client_builder="$DEPLOY_DIR/infra/deploy/build-publish-clients.sh"
+if [[ -x "$client_builder" ]]; then
+  log "Checking/building automatic client desktop releases..."
+  if ! DEPLOY_DIR="$DEPLOY_DIR" \
+    COMPOSE_PROJECT_NAME="$COMPOSE_PROJECT_NAME" \
+    HEALTHCHECK_URL="$HEALTHCHECK_URL" \
+    COMMIT_BUILD_NUMBER="${COMMIT_BUILD_NUMBER:-1}" \
+    COMMIT_RELEASE_NOTES="${COMMIT_RELEASE_NOTES:-}" \
+    AUTO_BUILD_CLIENT_RELEASES="$AUTO_BUILD_CLIENT_RELEASES" \
+    FORCE_CLIENT_BUILD="$FORCE_CLIENT_BUILD" \
+    "$client_builder"; then
+    log "WARNING: client desktop build/publish failed; continuing with deployed api/web/ai-agent"
+  fi
+fi
+
 docker image prune -f >/dev/null 2>&1 || true
 log "Deployment succeeded for revision '$revision'"

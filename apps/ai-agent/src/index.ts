@@ -100,7 +100,7 @@ const sendSttReply = (reply: FastifyReply, r: ServerSttResult) =>
 const optStr = (v: unknown) => (typeof v === "string" && v ? v : undefined);
 
 async function main() {
-  const app = Fastify({ logger: true, bodyLimit: 4 * 1024 * 1024 });
+  const app = Fastify({ logger: true, bodyLimit: 20 * 1024 * 1024 });
   const supervisor = new PlushkinPoolSupervisor();
   app.addContentTypeParser("application/json", { parseAs: "string" }, (_req, body, done) =>
     done(null, body),
@@ -272,26 +272,49 @@ async function main() {
       );
     };
 
-    admin.post("/internal/stt", async (req, reply) => {
-      const hdr = (k: string) => {
-        const v = req.headers[k];
-        return (Array.isArray(v) ? v[0] : v) || "";
-      };
-      if (Buffer.isBuffer(req.body)) {
-        return sendSttReply(
-          reply,
-          await transcribeAudioChunk(await sttCfg(hdr("x-stt-engine"), hdr("x-stt-model")), {
-            audioBuf: req.body,
-            mimeType: hdr("x-stt-mime") || "audio/wav",
-            language: hdr("x-stt-language") || "ru",
-            skipUsageTracking: true,
-          }),
-        );
-      }
-      return handleSttJson(req, reply, true);
-    });
+    const readHdr = (req: FastifyRequest, k: string) => {
+      const v = req.headers[k];
+      return (Array.isArray(v) ? v[0] : v) || "";
+    };
+    const handleSttBinary = async (
+      req: FastifyRequest,
+      reply: FastifyReply,
+      isInternal: boolean,
+    ) => {
+      const opHdr = readHdr(req, "x-stt-operation");
+      const convId = readHdr(req, "x-stt-conversation-id") || undefined;
+      return sendSttReply(
+        reply,
+        await transcribeAudioChunk(
+          await sttCfg(
+            isInternal ? readHdr(req, "x-stt-engine") : undefined,
+            readHdr(req, "x-stt-model"),
+          ),
+          {
+            audioBuf: req.body as Buffer,
+            mimeType: readHdr(req, "x-stt-mime") || "audio/wav",
+            language: readHdr(req, "x-stt-language") || "ru",
+            skipUsageTracking: isInternal,
+            usageContext: {
+              operation: opHdr === "stt_postprocess" ? "stt_postprocess" : "stt_realtime",
+              conversationId: convId,
+            },
+          },
+        ),
+      );
+    };
 
-    admin.post("/stt/transcribe", (req, reply) => handleSttJson(req, reply, false));
+    admin.post("/internal/stt", async (req, reply) =>
+      Buffer.isBuffer(req.body)
+        ? handleSttBinary(req, reply, true)
+        : handleSttJson(req, reply, true),
+    );
+
+    admin.post("/stt/transcribe", (req, reply) =>
+      Buffer.isBuffer(req.body)
+        ? handleSttBinary(req, reply, false)
+        : handleSttJson(req, reply, false),
+    );
 
     admin.post("/stt/test", async (req, reply) => {
       const body = parseJsonBody(req, reply, true);

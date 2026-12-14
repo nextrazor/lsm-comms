@@ -4,11 +4,14 @@ import {
   AUDIO_VOLUME_MIN_PERCENT,
   clampAudioVolumePercent,
   DEFAULT_CAMERA_STREAM_CONFIG,
+  DEFAULT_MIC_HOTKEYS,
   DEFAULT_SCREEN_STREAM_CONFIG,
   findVirtualBackgroundPreset,
   getVirtualBackgroundsByPack,
   getVirtualBackgroundsForAudience,
   isMemeVirtualBackground,
+  type MicHotkeysConfig,
+  sanitizeMicHotkeysConfig,
   sanitizeVideoStreamConfig,
   VIRTUAL_BACKGROUND_PACK_META,
   VIRTUAL_BACKGROUNDS,
@@ -25,11 +28,14 @@ export {
   AUDIO_VOLUME_MIN_PERCENT,
   clampAudioVolumePercent,
   DEFAULT_CAMERA_STREAM_CONFIG,
+  DEFAULT_MIC_HOTKEYS,
   DEFAULT_SCREEN_STREAM_CONFIG,
   findVirtualBackgroundPreset,
   getVirtualBackgroundsByPack,
   getVirtualBackgroundsForAudience,
   isMemeVirtualBackground,
+  type MicHotkeysConfig,
+  sanitizeMicHotkeysConfig,
   sanitizeVideoStreamConfig,
   VIRTUAL_BACKGROUND_PACK_META,
   VIRTUAL_BACKGROUNDS,
@@ -87,6 +93,7 @@ export interface PreJoinMediaConfig {
   screenShareAudioVolumePercent?: number;
   cameraStream?: VideoStreamConfig;
   screenShareStream?: VideoStreamConfig;
+  micHotkeys?: MicHotkeysConfig;
 }
 
 const LEGACY_PRESET_MIGRATION: Record<string, string> = {
@@ -130,9 +137,11 @@ export const DEFAULT_MEDIA_CONFIG: PreJoinMediaConfig = {
   screenShareAudioVolumePercent: 100,
   cameraStream: { ...DEFAULT_CAMERA_STREAM_CONFIG },
   screenShareStream: { ...DEFAULT_SCREEN_STREAM_CONFIG },
+  micHotkeys: { ...DEFAULT_MIC_HOTKEYS },
 };
 
 const STORAGE_KEY = "lsm_comms_media_prefs";
+export const MEDIA_CONFIG_UPDATED_EVENT = "lsm:media-config-updated";
 const MAX_PERSISTED_DATA_URL_LENGTH = 256 * 1024;
 const MEDIA_CONFIG_SAVE_DEBOUNCE_MS = 250;
 
@@ -176,6 +185,7 @@ function defaultMediaSnapshot(): PreJoinMediaConfig {
     noiseSuppression: { ...DEFAULT_NOISE_SUPPRESSION },
     cameraStream: { ...DEFAULT_CAMERA_STREAM_CONFIG },
     screenShareStream: { ...DEFAULT_SCREEN_STREAM_CONFIG },
+    micHotkeys: { ...DEFAULT_MIC_HOTKEYS },
   };
 }
 
@@ -201,6 +211,7 @@ function normalizeMediaConfig(raw: Partial<PreJoinMediaConfig>): PreJoinMediaCon
       raw.screenShareStream,
       DEFAULT_SCREEN_STREAM_CONFIG,
     ),
+    micHotkeys: sanitizeMicHotkeysConfig(raw.micHotkeys),
   };
 }
 
@@ -253,10 +264,14 @@ export function loadSavedMediaConfig(): PreJoinMediaConfig {
 export function saveMediaConfig(cfg: PreJoinMediaConfig): void {
   if (typeof window === "undefined") return;
   ensureFlushListeners();
+  const normalized = normalizeMediaConfig(cfg);
   try {
-    pendingMediaConfigJson = JSON.stringify(normalizeMediaConfig(cfg));
+    pendingMediaConfigJson = JSON.stringify(normalized);
   } catch {
     return;
+  }
+  if (typeof window.dispatchEvent === "function" && typeof CustomEvent === "function") {
+    window.dispatchEvent(new CustomEvent(MEDIA_CONFIG_UPDATED_EVENT, { detail: normalized }));
   }
   if (mediaConfigTimer !== null) clearTimeout(mediaConfigTimer);
   mediaConfigTimer = setTimeout(() => {

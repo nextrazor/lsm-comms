@@ -248,6 +248,13 @@ export const MessageBubbleRow = memo(function MessageBubbleRow({
                       durationSec={att.durationSec}
                       waveform={att.waveform}
                       isOutgoing={isMine}
+                      attachmentId={att.id}
+                      serverUrl={serverUrl}
+                      token={token}
+                      transcript={att.transcript}
+                      transcriptStatus={att.transcriptStatus}
+                      transcriptError={att.transcriptError}
+                      transcriptUpdatedAt={att.transcriptUpdatedAt}
                     />
                   );
                 }

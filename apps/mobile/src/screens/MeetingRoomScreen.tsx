@@ -37,7 +37,12 @@ import {
 } from "react-native";
 import type { MobileFloorSpeakerSample } from "../agentAudio";
 import { mobileApi } from "../api";
-import { attachMobileAppStateRecovery, setMobileKeepScreenOn } from "../callResilience";
+import {
+  attachMobileAppStateRecovery,
+  setMobileKeepScreenOn,
+  startMobileCallForegroundService,
+  stopMobileCallForegroundService,
+} from "../callResilience";
 import {
   BreakoutCountdownText,
   CallDurationText,
@@ -1707,6 +1712,13 @@ export function MeetingRoomScreen(props: MeetingRoomScreenProps) {
     setMobileKeepScreenOn(true);
     return () => setMobileKeepScreenOn(false);
   }, []);
+
+  useEffect(() => {
+    if (!permissionsReady) return;
+    const title = callState.session.meeting.title?.trim() || "Активный звонок";
+    startMobileCallForegroundService(title, "Звонок активен — нажмите, чтобы вернуться");
+    return () => stopMobileCallForegroundService();
+  }, [permissionsReady, callState.session.meeting.title]);
 
   const { cleanupTimers } = session;
 

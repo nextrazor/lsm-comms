@@ -203,7 +203,7 @@ async function exchangeOAuthCodeForTokens(
   };
 }
 
-async function resolvePlushkinControl(): Promise<{
+export async function resolvePlushkinControl(): Promise<{
   baseUrl: string;
   secret: string;
 } | null> {

@@ -621,6 +621,10 @@ function AppContent() {
         if (activeCallRef.current) setIsCallMinimized(true);
       }
     },
+    onReleasePublished: (rel) => {
+      if (rel.platform === "android_arm64" || rel.platform === "android_universal")
+        void runUpdateCheck(serverUrl, !activeCallRef.current);
+    },
   });
   socketDisconnectRef.current = () => {
     socketRef.current?.removeAllListeners();
@@ -1139,6 +1143,12 @@ function AppContent() {
                             <Text style={s.badgeTxt}>{totalUnread > 99 ? "99+" : totalUnread}</Text>
                           </View>
                         )}
+                        {t.id === "settings" && updateCheck?.updateAvailable && (
+                          <View
+                            testID="mobile-tab-settings-update-dot"
+                            style={[s.updateDot, { backgroundColor: colors.primary }]}
+                          />
+                        )}
                       </View>
                       <Text style={[s.tabLabel, active && s.tabLabelActive]}>{t.label}</Text>
                     </Pressable>
@@ -1314,4 +1324,5 @@ const useStyles = createThemedStyles((colors) => ({
     minWidth: 18,
     alignItems: "center",
   },
+  updateDot: { position: "absolute", top: 1, right: 8, width: 8, height: 8, borderRadius: 4 },
 }));

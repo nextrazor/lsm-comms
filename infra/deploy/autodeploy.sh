@@ -136,7 +136,7 @@ mkdir -p "$DEPLOY_DIR"
 rsync -az --delete --exclude-from="$exclude_file" "$STATE_DIR/repo/" "$DEPLOY_DIR/"
 
 # Atomically self-update local bin copies so future improvements apply on next run
-for fname in autodeploy.sh deploy-local.sh rsync-exclude; do
+for fname in autodeploy.sh deploy-local.sh build-publish-clients.sh rsync-exclude; do
   src="$DEPLOY_DIR/infra/deploy/$fname"
   if [[ -f "$src" ]]; then
     mode=0644
@@ -157,7 +157,12 @@ elif [[ -x "$STATE_DIR/bin/deploy-local.sh" ]]; then
 fi
 test -x "$deploy_script" || { echo "autodeploy: deploy script '$deploy_script' is missing or not executable" >&2; exit 1; }
 
-if DEPLOY_DIR="$DEPLOY_DIR" COMPOSE_PROJECT_NAME="$COMPOSE_PROJECT_NAME" HEALTHCHECK_URL="$HEALTHCHECK_URL" "$deploy_script" "$remote_sha"; then
+commit_ts=$(git -C "$STATE_DIR/repo" show -s --format=%ct HEAD 2>/dev/null || date +%s)
+[[ "$commit_ts" =~ ^[0-9]+$ ]] || commit_ts=$(date +%s)
+commit_build_num=$(( commit_ts / 60 ))
+commit_notes=$(git -C "$STATE_DIR/repo" show -s --format=%s HEAD 2>/dev/null || true)
+
+if DEPLOY_DIR="$DEPLOY_DIR" COMPOSE_PROJECT_NAME="$COMPOSE_PROJECT_NAME" HEALTHCHECK_URL="$HEALTHCHECK_URL" COMMIT_BUILD_NUMBER="$commit_build_num" COMMIT_RELEASE_NOTES="$commit_notes" "$deploy_script" "$remote_sha"; then
   printf '%s\n' "$remote_sha" > "$STATE_DIR/state/last_deployed_sha"
   rm -f "$STATE_DIR/state/last_failed_sha" "$STATE_DIR/state/last_skipped_sha"
   echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] autodeploy: completed $remote_sha"

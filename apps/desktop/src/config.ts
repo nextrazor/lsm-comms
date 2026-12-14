@@ -1,9 +1,50 @@
 import fs from "node:fs";
 import path from "node:path";
-import { normalizeServerUrl as sharedNormalizeServerUrl } from "@lsm/shared/client";
+import {
+  isGlobalHotkeyValid,
+  normalizeMicHotkey,
+  normalizeServerUrl as sharedNormalizeServerUrl,
+} from "@lsm/shared/client";
 import { app } from "electron";
 
-export const DEFAULT_SERVER_URL = "https://comms.countryclub.dev";
+declare const __DEFAULT_SERVER_URL__: string | undefined;
+
+const FALLBACK_SERVER_URL = "https://comms.countryclub.dev";
+
+function resolveDefaultServerUrl(): string {
+  if (typeof __DEFAULT_SERVER_URL__ !== "string") return FALLBACK_SERVER_URL;
+  const trimmed = __DEFAULT_SERVER_URL__.trim();
+  if (!trimmed) return FALLBACK_SERVER_URL;
+  try {
+    return sharedNormalizeServerUrl(trimmed);
+  } catch {
+    return FALLBACK_SERVER_URL;
+  }
+}
+
+export const DEFAULT_SERVER_URL = resolveDefaultServerUrl();
+export const VALID_SCREEN_PRESETS = new Set([
+  "active",
+  "universal",
+  "clean_text",
+  "cinema_fhd",
+  "retina_qhd",
+  "slides_4k",
+  "data_saver",
+  "custom",
+]);
+export const ALLOWED_PERMISSIONS = new Set([
+  "media",
+  "display-capture",
+  "notifications",
+  "audioCapture",
+  "speaker-selection",
+  "speech-recognition",
+  "clipboard-read",
+  "clipboard-sanitized-write",
+  "fullscreen",
+  "pointerLock",
+]);
 export interface WindowBounds {
   width: number;
   height: number;
@@ -27,6 +68,7 @@ export interface DesktopConfig {
   minimizeToTray: boolean;
   windowBounds: WindowBounds;
   theme: DesktopTheme;
+  globalMicHotkey: string | null;
 }
 
 const DEFAULT_BOUNDS = { width: 1280, height: 820 };
@@ -70,6 +112,10 @@ export function loadConfig(): DesktopConfig {
       ...(typeof b?.y === "number" ? { y: b.y } : {}),
     },
     theme: normalizeDesktopTheme(stored.theme),
+    globalMicHotkey:
+      typeof stored.globalMicHotkey === "string" && isGlobalHotkeyValid(stored.globalMicHotkey)
+        ? normalizeMicHotkey(stored.globalMicHotkey)
+        : null,
   };
 }
 

@@ -67,9 +67,12 @@ docker compose -f docker-compose.prod.yml --profile recording up -d
 
 Платформа включает встроенный Release Hub для распространения обновлений с проверкой `SHA-256` без зависимости от внешних сторов:
 
+- **Windows Desktop (`desktop_win_x64` NSIS и `desktop_win_portable`):** при включённом автодеплое сервер автоматически собирает (через `Dockerfile.desktop-builder` на базе Wine) и публикует актуальные `.exe`-инсталляторы в Release Hub.
+- **macOS Desktop (`.dmg`) и Android (`.apk`):** собираются локально на профильных ОС и публикуются администратором через **Админ-панель → Обновления клиентов** или CLI `pnpm release:publish`.
+
 ```bash
 # 1. Поднять версию в манифестах Desktop и Android
-pnpm version:bump 0.2.0
+pnpm release:bump 0.2.0
 
 # 2. Собрать Desktop-дистрибутивы (macOS arm64 DMG / Windows x64 NSIS & Portable)
 npm --prefix apps/desktop run pack:mac
@@ -78,7 +81,7 @@ npm --prefix apps/desktop run pack:win
 # 3. Собрать подписанный Android APK (стабильный pilot keystore создаётся в ~/.lsm-comms/)
 npm --prefix apps/mobile run build:android
 
-# 4. Опубликовать релизы на сервер LSM.Comms (или загрузить через Админ-панель → Релизы)
+# 4. Опубликовать релизы на сервер LSM.Comms (или загрузить через Админ-панель → Обновления клиентов)
 pnpm release:publish
 ```
 
@@ -106,7 +109,7 @@ pnpm release:publish
    chmod 600 /var/lib/lsm-comms-autodeploy/config.env
    # Заполните REPO_URL=git@github.com:<org>/<repo>.git и HEALTHCHECK_URL=https://comms.<your-domain>/api/v1/auth/providers
 
-   install -m 755 infra/deploy/autodeploy.sh infra/deploy/deploy-local.sh /var/lib/lsm-comms-autodeploy/bin/
+   install -m 755 infra/deploy/autodeploy.sh infra/deploy/deploy-local.sh infra/deploy/build-publish-clients.sh /var/lib/lsm-comms-autodeploy/bin/
    install -m 644 infra/deploy/rsync-exclude /var/lib/lsm-comms-autodeploy/bin/
    ```
 
@@ -129,4 +132,11 @@ pnpm release:publish
    journalctl -u lsm-comms-autodeploy.service -n 100 --no-pager
    ```
 
-При обновлении `autodeploy.sh` переносит изменения в `/opt/lsm-comms`, сохраняя `.env`, `docker-compose.override.yml` и production-конфиги (`infra/deploy/rsync-exclude`), а `deploy-local.sh` пересобирает и перезапускает только `api` (после `db:push` и проверки `/health` + `APP_REVISION`) и `web` (`--force-recreate`), не затрагивая `postgres`, `redis`, `seaweedfs`, `livekit` и `livekit-egress`.
+При обновлении `autodeploy.sh` переносит изменения в `/opt/lsm-comms`, сохраняя `.env`, `docker-compose.override.yml` и production-конфиги (`infra/deploy/rsync-exclude`), а `deploy-local.sh` пересобирает и перезапускает только `api` (после `db:push` и проверки `/health` + `APP_REVISION`), `web` (`--force-recreate`) и `ai-agent`, не затрагивая `postgres`, `redis`, `seaweedfs`, `livekit` и `livekit-egress`.
+
+После успешного rollout-а серверных контейнеров `deploy-local.sh` вызывает `infra/deploy/build-publish-clients.sh`:
+
+- При изменении исходников Desktop (`packages/shared`, `apps/desktop`, `Dockerfile.desktop-builder` или URL сервера) или отсутствии активных релизов в `/api/v1/updates/latest?channel=stable` воркер автоматически собирает Windows-инсталляторы (`desktop_win_x64` и `desktop_win_portable`) с предзаданным адресом сервера и номером сборки и публикует их в Release Hub через внутреннюю Docker-сеть (`http://api:4000`).
+- Сбой клиентской сборки логируется как `WARNING` и не влияет на уже развёрнутые серверные сервисы (`api`, `web`, `ai-agent`).
+- Для отключения автосборки Windows-релизов задайте `AUTO_BUILD_CLIENT_RELEASES=false` в `/opt/lsm-comms/.env` или `/var/lib/lsm-comms-autodeploy/config.env` (принудительная пересборка без изменений — `FORCE_CLIENT_BUILD=true`).
+- Релизы macOS (`.dmg`) и Android (`.apk`) публикуются администратором отдельно через **Админ-панель → Обновления клиентов** или `pnpm release:publish`.

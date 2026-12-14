@@ -15,6 +15,7 @@ import type {
   ActiveCallState,
   CalendarEventDTO,
   ChatFolderDTO,
+  ClientReleaseDTO,
   ConversationSummaryDTO,
   IncomingCallPayload,
   MeetingSummary,
@@ -86,6 +87,7 @@ export interface UseAppSocketParams {
   setIncomingCall: React.Dispatch<React.SetStateAction<IncomingCallPayload | null>>;
   openConversation: (convId: string) => void;
   openMeetingFromNotification: (slug: string | null) => void;
+  onReleasePublished?: (release: ClientReleaseDTO) => void;
 }
 
 export function useAppSocket(p: UseAppSocketParams) {
@@ -468,6 +470,9 @@ export function useAppSocket(p: UseAppSocketParams) {
           s.showToastRef.current({ title: "Вызов отклонён", kind: "warning" });
         else if (payload.reason === "cancelled")
           s.showToastRef.current({ title: "Вызов отменён", kind: "info" });
+      },
+      "app:release_published": ({ release }) => {
+        pRef.current.onReleasePublished?.(release);
       },
     });
 

@@ -829,6 +829,17 @@ export function createLsmApi(getBaseUrl: () => string) {
         attachment: T.AttachmentDTO;
         attachments?: T.AttachmentDTO[];
       }>(`/api/v1/conversations/${conversationId}/attachments/commit`, body, token, { signal }),
+    transcribeAttachment: (
+      token: string,
+      attachmentId: string,
+      body?: T.TranscribeAttachmentRequestDTO,
+    ) =>
+      t.post<T.TranscribeAttachmentResponseDTO>(
+        `/api/v1/attachments/${attachmentId}/transcribe`,
+        body ?? {},
+        token,
+        { timeoutMs: 130_000 },
+      ),
     listMediaLibrary: (token: string) =>
       t.get<{ stickers: T.MediaLibraryItemDTO[]; gifs: T.MediaLibraryItemDTO[] }>(
         "/api/v1/media-library",
@@ -1376,6 +1387,20 @@ export function createLsmApi(getBaseUrl: () => string) {
       ),
     getLatestClientReleases: (channel: T.ClientReleaseChannel = "stable") =>
       t.get<T.LatestClientReleasesDTO>(`/api/v1/updates/latest${qs({ channel })}`),
+    checkClientUpdate: (query: {
+      platform: T.ClientReleasePlatform;
+      version: string;
+      build?: number;
+      channel?: T.ClientReleaseChannel;
+    }) =>
+      t.get<T.UpdateCheckResponseDTO>(
+        `/api/v1/updates/check${qs({
+          platform: query.platform,
+          version: query.version,
+          build: query.build,
+          channel: query.channel ?? "stable",
+        })}`,
+      ),
     listAdminReleases: (token: string) =>
       t.get<{ releases: T.ClientReleaseDTO[] }>("/api/v1/admin/releases", token),
     uploadAdminRelease: (

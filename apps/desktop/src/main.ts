@@ -19,6 +19,7 @@ import {
   Tray,
 } from "electron";
 import {
+  ALLOWED_PERMISSIONS,
   DEFAULT_SERVER_URL,
   type DesktopConfig,
   type DesktopTheme,
@@ -26,14 +27,21 @@ import {
   normalizeDesktopTheme,
   normalizeServerUrl,
   saveConfig,
+  VALID_SCREEN_PRESETS,
   validateBoundsForDisplays,
   type WindowBounds,
 } from "./config";
+import { createGlobalMicHotkeyController } from "./global-shortcut";
 import { createOidcNavigationGuard } from "./oidc-guard";
 import { createDesktopUpdater, type UpdaterReleaseInfo, type UpdaterState } from "./updater";
 
 declare const __APP_VERSION__: string;
+declare const __APP_BUILD__: number;
 const APP_VERSION = typeof __APP_VERSION__ === "string" ? __APP_VERSION__ : "0.1.0";
+const APP_BUILD =
+  typeof __APP_BUILD__ === "number" && Number.isInteger(__APP_BUILD__) && __APP_BUILD__ > 0
+    ? __APP_BUILD__
+    : 1;
 const TEST_USER_DATA_DIR = process.env.LSM_TEST_USER_DATA_DIR;
 
 if (TEST_USER_DATA_DIR) app.setPath("userData", TEST_USER_DATA_DIR);
@@ -48,29 +56,6 @@ for (const [sw, val] of [
 app.setName("LSM.Comms");
 if (process.platform === "win32") app.setAppUserModelId("dev.countryclub.lsmcomms.desktop");
 if (!TEST_USER_DATA_DIR) app.setAsDefaultProtocolClient("lsmcomms");
-
-const VALID_SCREEN_PRESETS = new Set([
-  "active",
-  "universal",
-  "clean_text",
-  "cinema_fhd",
-  "retina_qhd",
-  "slides_4k",
-  "data_saver",
-  "custom",
-]);
-const ALLOWED_PERMISSIONS = new Set([
-  "media",
-  "display-capture",
-  "notifications",
-  "audioCapture",
-  "speaker-selection",
-  "speech-recognition",
-  "clipboard-read",
-  "clipboard-sanitized-write",
-  "fullscreen",
-  "pointerLock",
-]);
 
 let config: DesktopConfig | null = null;
 let mainWindow: BrowserWindow | null = null;
@@ -117,6 +102,15 @@ const alive = (w: BrowserWindow | null): BrowserWindow | null => (w && !w.isDest
 const closeWin = (w: BrowserWindow | null) => alive(w)?.close();
 const sendMain = (ch: string, ...args: unknown[]) =>
   alive(mainWindow)?.webContents.send(ch, ...args);
+const saveConfigSafe = (next: DesktopConfig) => {
+  config = next;
+  try {
+    saveConfig(next);
+  } catch {
+    /* ignore */
+  }
+};
+const globalMicHotkey = createGlobalMicHotkeyController(() => sendMain("desktop:toggle-mic"));
 const getActiveTheme = (): DesktopTheme =>
   config?.theme === "light" || config?.theme === "dark"
     ? config.theme
@@ -147,14 +141,7 @@ function applyDesktopTheme(rawTheme: unknown): void {
   const nextTheme = normalizeDesktopTheme(rawTheme);
   nativeTheme.themeSource = nextTheme;
   const base = config ?? loadConfig();
-  if (base.theme !== nextTheme) {
-    config = { ...base, theme: nextTheme };
-    try {
-      saveConfig(config);
-    } catch {
-      /* ignore */
-    }
-  }
+  if (base.theme !== nextTheme) saveConfigSafe({ ...base, theme: nextTheme });
   const bg = getThemeBg(nextTheme);
   for (const w of [mainWindow, settingsWindow, updaterWindow, pickerWindow])
     alive(w)?.setBackgroundColor(bg);
@@ -297,6 +284,7 @@ function setCallActiveState(active: boolean): void {
     activeCallPowerSaveId = null;
   }
   alive(mainWindow)?.webContents.setBackgroundThrottling(!active);
+  globalMicHotkey.setCallActive(active);
 }
 
 function flushPersistBounds(): void {
@@ -305,13 +293,9 @@ function flushPersistBounds(): void {
     boundsPersistTimer = null;
   }
   if (!pendingWindowBounds || !config) return;
-  config = { ...config, windowBounds: pendingWindowBounds };
+  const bounds = pendingWindowBounds;
   pendingWindowBounds = null;
-  try {
-    saveConfig(config);
-  } catch {
-    /* ignore */
-  }
+  saveConfigSafe({ ...config, windowBounds: bounds });
 }
 
 function showConnectErrorPage(errorDesc: string): void {
@@ -410,8 +394,10 @@ const openUpdaterWindow = () =>
       }),
   );
 
-const broadcastUpdaterState = (state: UpdaterState) =>
+const broadcastUpdaterState = (state: UpdaterState) => {
   alive(updaterWindow)?.webContents.send("desktop:updater-state", state);
+  sendMain("desktop:updater-state", state);
+};
 
 function notifyUpdateAvailable(release: UpdaterReleaseInfo, mandatory: boolean): void {
   showTrackedNotification(
@@ -762,6 +748,7 @@ function createMainWindow(): void {
   };
   mainWindow.on("resize", schedulePersistBounds);
   mainWindow.on("move", schedulePersistBounds);
+  globalMicHotkey.bindWindow(mainWindow);
   mainWindow.on("focus", () => {
     alive(mainWindow)?.flashFrame(false);
     if (activeIncomingCallTooltip && Date.now() - incomingCallNotifiedAt > 400) {
@@ -891,11 +878,15 @@ function registerIpcHandlers(): void {
   > = {
     "desktop:get-info": () => ({
       version: APP_VERSION,
+      buildNumber: APP_BUILD,
       platform: process.platform,
       serverUrl: getActiveServerUrl(),
     }),
     "desktop:notify-alert": (_e, p) => showAlertNotification(p),
-    "desktop:check-updates": () => updater?.checkForUpdates({ silent: false }) ?? null,
+    "desktop:check-updates": (_e, p) =>
+      updater?.checkForUpdates({
+        silent: Boolean(p && typeof p === "object" && (p as { silent?: unknown }).silent === true),
+      }) ?? null,
     "desktop:updater-get-state": () => updater?.getState() ?? null,
     "desktop:updater-download": () => updater?.downloadUpdate() ?? null,
     "desktop:updater-install": () =>
@@ -1028,6 +1019,9 @@ function registerIpcHandlers(): void {
     },
   };
   for (const [ch, fn] of Object.entries(handleMap)) ipcMain.handle(ch, fn);
+  globalMicHotkey.registerIpc(ipcMain, (hotkey) =>
+    saveConfigSafe({ ...(config ?? loadConfig()), globalMicHotkey: hotkey }),
+  );
 }
 
 function handleDeepLink(deepLinkUrl?: string): void {
@@ -1059,6 +1053,7 @@ if (!(TEST_USER_DATA_DIR ? true : app.requestSingleInstanceLock())) {
     startupUpdateTimer = periodicUpdateTimer = null;
     flushPersistBounds();
     setCallActiveState(false);
+    globalMicHotkey.dispose();
     dismissIncomingCallIndicators();
     activeNotifications.clear();
     updater?.abortDownload();
@@ -1070,9 +1065,11 @@ if (!(TEST_USER_DATA_DIR ? true : app.requestSingleInstanceLock())) {
 
   void app.whenReady().then(() => {
     config = loadConfig();
+    globalMicHotkey.init(config.globalMicHotkey);
     nativeTheme.themeSource = config.theme || "dark";
     updater = createDesktopUpdater({
       appVersion: APP_VERSION,
+      appBuild: APP_BUILD,
       getServerUrl: getActiveServerUrl,
       onStateChange: broadcastUpdaterState,
       onOpenUpdaterWindow: () => {

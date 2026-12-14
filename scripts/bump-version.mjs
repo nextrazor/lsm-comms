@@ -23,17 +23,19 @@ function updateJson(relPath, mutator) {
   return data;
 }
 
-updateJson("package.json", (pkg) => {
-  pkg.version = versionArg;
-});
+const versionedPkgPaths = [
+  "package.json",
+  "apps/web/package.json",
+  "apps/api/package.json",
+  "apps/desktop/package.json",
+  "apps/mobile/package.json",
+];
 
-updateJson("apps/desktop/package.json", (pkg) => {
-  pkg.version = versionArg;
-});
-
-updateJson("apps/mobile/package.json", (pkg) => {
-  pkg.version = versionArg;
-});
+for (const relPath of versionedPkgPaths) {
+  updateJson(relPath, (pkg) => {
+    pkg.version = versionArg;
+  });
+}
 
 let nextVersionCode = 1;
 updateJson("apps/mobile/app.json", (cfg) => {
@@ -49,5 +51,5 @@ updateJson("apps/mobile/app.json", (cfg) => {
 });
 
 console.log(
-  `Версия обновлена до ${versionArg} (Android versionCode=${nextVersionCode}) в package.json, apps/desktop/package.json, apps/mobile/package.json и apps/mobile/app.json.`,
+  `Версия обновлена до ${versionArg} (Android versionCode=${nextVersionCode}) в: ${[...versionedPkgPaths, "apps/mobile/app.json"].join(", ")}.`,
 );

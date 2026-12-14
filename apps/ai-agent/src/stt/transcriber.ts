@@ -346,7 +346,7 @@ async function runGigaAmChunk(
           "x-stt-engine": "gigaam_onnx",
           "x-stt-model": model,
         },
-        timeoutMs: 60_000,
+        timeoutMs: 120_000,
       });
       const data = (await httpRes.json().catch(() => null)) as {
         ok?: boolean;
@@ -390,7 +390,7 @@ async function runGigaAmChunk(
       mimeType,
       model,
     },
-    60_000,
+    120_000,
   );
   if (!res.ok)
     return sttRes("gigaam_onnx", model, startedAt, null, null, res.error || "worker failed");
@@ -443,7 +443,7 @@ export async function transcribeAudioChunk(
     return sttLimiter.run(async () => {
       const errors: string[] = [];
       if (wantEngine(cfg, "openai_compatible", Boolean(cfg.serverSttUrl))) {
-        const r = await transcribeOpenAi(cfg, audioBuf, mime, lang, 25_000);
+        const r = await transcribeOpenAi(cfg, audioBuf, mime, lang, 60_000);
         if (!r.error)
           return sttRes("openai_compatible", r.modelUsed, startedAt, r.text, r.text ? 0.94 : null);
         errors.push(`openai_compatible: ${r.error}`);
@@ -503,7 +503,6 @@ export async function transcribeAudioChunk(
       status: result.error ? "error" : "ok",
       audioDurationMs: estimateAudioDurationMs(audioBuf, mime),
       latencyMs: result.latencyMs,
-      operation: "stt_realtime",
       errorMessage: result.error ?? null,
       context: input.usageContext,
     });

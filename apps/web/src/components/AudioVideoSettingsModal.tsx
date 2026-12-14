@@ -1,5 +1,5 @@
-import { Check, Mic, SlidersHorizontal, Video } from "lucide-react";
-import { useState } from "react";
+import { Check, Mic, RefreshCw, SlidersHorizontal, Video } from "lucide-react";
+import { useEffect, useState } from "react";
 import {
   loadSavedMediaConfig,
   type PreJoinMediaConfig,
@@ -12,6 +12,7 @@ import {
   OutgoingMicVolumeSlider,
   SpeakerOutputControl,
 } from "./ui/MediaControls";
+import { MicHotkeySettings } from "./ui/MicHotkeySettings";
 import { Button, Field, Modal, SectionCard, Select } from "./ui/Primitives";
 import { type SettingsHubSection, SettingsTabBar } from "./ui/SettingsTabBar";
 
@@ -37,8 +38,15 @@ export function AudioVideoSettingsModal({
     videoInputs,
     audioOutputs,
     supportsSelectAudioOutput,
+    needsAudioPermission,
+    permissionError,
     refresh: refreshDevices,
+    requestAudioPermission,
   } = useMediaDevicesList();
+
+  useEffect(() => {
+    if (open) void refreshDevices();
+  }, [open, refreshDevices]);
 
   const updateConfig = (next: PreJoinMediaConfig) => {
     setConfig(next);
@@ -85,9 +93,35 @@ export function AudioVideoSettingsModal({
       />
       <div className="lsm-scroll flex-1 min-h-0 overflow-y-auto px-5 pt-3 pb-4 space-y-3">
         <SectionCard className="space-y-3 p-3.5">
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-fg-secondary">
-            Устройства по умолчанию
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-fg-secondary">
+              Устройства по умолчанию
+            </div>
+            <button
+              type="button"
+              onClick={() => void refreshDevices()}
+              title="Обновить список устройств"
+              className="inline-flex items-center gap-1 rounded-lg border border-line-strong bg-surface px-2 py-0.5 text-[11px] font-medium text-fg-secondary hover:bg-surface-hover hover:text-fg transition"
+            >
+              <RefreshCw className="h-3 w-3" />
+              <span>Обновить</span>
+            </button>
           </div>
+          {needsAudioPermission && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+              <span>
+                Браузер скрывает Bluetooth-наушники и внешние устройства до разрешения доступа к
+                микрофону.
+              </span>
+              <button
+                type="button"
+                onClick={() => void requestAudioPermission()}
+                className="shrink-0 rounded-lg border border-amber-400/40 bg-amber-500/20 px-2.5 py-1 text-[11px] font-semibold text-amber-100 hover:bg-amber-500/30 transition"
+              >
+                Показать устройства
+              </button>
+            </div>
+          )}
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
             <Field
               label={
@@ -140,8 +174,11 @@ export function AudioVideoSettingsModal({
             audioOutputDeviceId={config.audioOutputDeviceId}
             audioOutputs={audioOutputs}
             supportsSelectAudioOutput={supportsSelectAudioOutput}
+            needsAudioPermission={needsAudioPermission}
+            permissionError={permissionError}
             onChangeDevice={(id) => updateConfig({ ...config, audioOutputDeviceId: id })}
             onRefreshDevices={refreshDevices}
+            onRequestAudioPermission={requestAudioPermission}
             selectId="settings-speaker-select"
             selectTestId="settings-speaker-select"
             testButtonTestId="settings-test-speaker"
@@ -161,6 +198,14 @@ export function AudioVideoSettingsModal({
               testIdPrefix="settings-ns"
             />
           </div>
+        </SectionCard>
+
+        <SectionCard className="p-3.5">
+          <MicHotkeySettings
+            value={config.micHotkeys}
+            onChange={(micHotkeys) => updateConfig({ ...config, micHotkeys })}
+            testIdPrefix="settings-mic-hotkey"
+          />
         </SectionCard>
 
         <SectionCard className="p-3.5">

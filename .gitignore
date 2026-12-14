@@ -18,6 +18,7 @@ infra/seaweedfs/s3.prod.config.json
 node_modules/
 dist/
 build/
+!apps/desktop/build/
 *.tsbuildinfo
 .next/
 __pycache__/

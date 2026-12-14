@@ -1,4 +1,10 @@
-import { type PublicUser, normalizeServerUrl as sharedNormalizeUrl } from "@lsm/shared/client";
+import {
+  DEFAULT_MIC_HOTKEYS,
+  type MicHotkeysConfig,
+  type PublicUser,
+  sanitizeMicHotkeysConfig,
+  normalizeServerUrl as sharedNormalizeUrl,
+} from "@lsm/shared/client";
 import * as SecureStore from "expo-secure-store";
 import {
   DEFAULT_MOBILE_VIDEO_STREAM_CONFIG,
@@ -14,6 +20,7 @@ const K = {
   call: "lsm_comms_active_call_recovery_v1",
   ns: "lsm_comms_noise_suppression_mode_v1",
   video: "lsm_comms_video_stream_config_v1",
+  micHotkeys: "lsm_comms_mic_hotkeys_v1",
 } as const;
 export type MobileNoiseSuppressionMode = "off" | "standard" | "enhanced";
 export const DEFAULT_MOBILE_NOISE_SUPPRESSION_MODE: MobileNoiseSuppressionMode = "standard";
@@ -126,6 +133,19 @@ export async function getVideoStreamConfig(): Promise<MobileVideoStreamConfig> {
 }
 export const saveVideoStreamConfig = (config: MobileVideoStreamConfig) =>
   writeKey(K.video, JSON.stringify(sanitizeMobileVideoStreamConfig(config)));
+
+export async function getMicHotkeysConfig(): Promise<MicHotkeysConfig> {
+  const raw = await readKey(K.micHotkeys);
+  if (!raw) return { ...DEFAULT_MIC_HOTKEYS };
+  try {
+    return sanitizeMicHotkeysConfig(JSON.parse(raw) as Partial<MicHotkeysConfig>);
+  } catch {
+    return { ...DEFAULT_MIC_HOTKEYS };
+  }
+}
+
+export const saveMicHotkeysConfig = (config: MicHotkeysConfig) =>
+  writeKey(K.micHotkeys, JSON.stringify(sanitizeMicHotkeysConfig(config)));
 
 export async function getStoredUser(): Promise<PublicUser | null> {
   const raw = await readKey(K.user);

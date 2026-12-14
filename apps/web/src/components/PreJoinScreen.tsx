@@ -110,7 +110,10 @@ export function PreJoinScreen({
     videoInputs,
     audioOutputs,
     supportsSelectAudioOutput,
+    needsAudioPermission,
+    permissionError,
     refresh: refreshDevices,
+    requestAudioPermission,
   } = useMediaDevicesList();
   useEffect(() => {
     saveMediaConfig(config);
@@ -588,8 +591,11 @@ export function PreJoinScreen({
                   audioOutputDeviceId={config.audioOutputDeviceId}
                   audioOutputs={audioOutputs}
                   supportsSelectAudioOutput={supportsSelectAudioOutput}
+                  needsAudioPermission={needsAudioPermission}
+                  permissionError={permissionError}
                   onChangeDevice={(id) => setConfig((p) => ({ ...p, audioOutputDeviceId: id }))}
                   onRefreshDevices={refreshDevices}
+                  onRequestAudioPermission={requestAudioPermission}
                   selectId="prejoin-speaker-select"
                   selectTestId="prejoin-speaker-select"
                   testButtonTestId="prejoin-test-speaker"

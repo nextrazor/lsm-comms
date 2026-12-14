@@ -9,6 +9,7 @@ import {
   type AiUsageOperation,
   type AiUsageServiceType,
   ATTACHMENT_KINDS,
+  type AttachmentTranscriptStatus,
   AUTH_PROVIDERS,
   BREAKOUT_ASSIGNMENT_MODES,
   BREAKOUT_HELP_STATUSES,
@@ -540,6 +541,10 @@ export const attachments = pgTable(
     kind: attachmentKindEnum("kind").notNull(),
     durationSec: integer("duration_sec"),
     waveform: jsonb("waveform").$type<number[] | null>(),
+    transcript: text("transcript"),
+    transcriptStatus: text("transcript_status").$type<AttachmentTranscriptStatus | null>(),
+    transcriptError: text("transcript_error"),
+    transcriptUpdatedAt: ts("transcript_updated_at"),
     createdAt: tsNow("created_at"),
   },
   (t) => [

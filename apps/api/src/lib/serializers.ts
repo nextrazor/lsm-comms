@@ -53,6 +53,10 @@ export function toAttachmentDto(att: typeof attachments.$inferSelect): Attachmen
     url: `/api/v1/attachments/${att.id}`,
     durationSec: att.durationSec,
     waveform: att.waveform,
+    transcript: att.transcript ?? null,
+    transcriptStatus: att.transcriptStatus ?? null,
+    transcriptError: att.transcriptError ?? null,
+    transcriptUpdatedAt: toIsoOrNull(att.transcriptUpdatedAt),
   };
 }
 

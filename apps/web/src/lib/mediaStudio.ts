@@ -5,6 +5,12 @@ import type {
 import type { LocalVideoTrack } from "livekit-client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  DEVICE_CHANGE_RETRY_DELAYS_MS,
+  formatAudioPermissionError,
+  partitionMediaDevices,
+  requestAudioDevicePermission,
+} from "./mediaDevices";
+import {
   AUDIO_VOLUME_DEFAULT_PERCENT,
   AUDIO_VOLUME_MAX_PERCENT,
   AUDIO_VOLUME_MIN_PERCENT,
@@ -64,7 +70,10 @@ export interface MediaDevicesState {
   audioOutputs: MediaDeviceInfo[];
   supportsSinkId: boolean;
   supportsSelectAudioOutput: boolean;
+  needsAudioPermission: boolean;
+  permissionError: string | null;
   refresh: () => Promise<void>;
+  requestAudioPermission: () => Promise<boolean>;
 }
 interface MediaDevicesWithSelectAudioOutput extends MediaDevices {
   selectAudioOutput?: (options?: { deviceId?: string }) => Promise<MediaDeviceInfo>;
@@ -94,6 +103,8 @@ export function useMediaDevicesList(): MediaDevicesState {
   const [audioInputs, setAudioInputs] = useState<MediaDeviceInfo[]>([]);
   const [videoInputs, setVideoInputs] = useState<MediaDeviceInfo[]>([]);
   const [audioOutputs, setAudioOutputs] = useState<MediaDeviceInfo[]>([]);
+  const [needsAudioPermission, setNeedsAudioPermission] = useState(false);
+  const [permissionError, setPermissionError] = useState<string | null>(null);
   const supportsSinkId =
     typeof HTMLMediaElement !== "undefined" && "setSinkId" in HTMLMediaElement.prototype;
   const supportsSelectAudioOutput =
@@ -104,28 +115,79 @@ export function useMediaDevicesList(): MediaDevicesState {
     if (typeof navigator === "undefined" || !navigator.mediaDevices?.enumerateDevices) return;
     try {
       const list = await navigator.mediaDevices.enumerateDevices();
-      const mic: MediaDeviceInfo[] = [];
-      const cam: MediaDeviceInfo[] = [];
-      const spk: MediaDeviceInfo[] = [];
-      for (const dev of list) {
-        if (dev.kind === "audioinput") mic.push(dev);
-        else if (dev.kind === "videoinput") cam.push(dev);
-        else if (dev.kind === "audiooutput") spk.push(dev);
-      }
-      setAudioInputs(mic);
-      setVideoInputs(cam);
-      setAudioOutputs(spk);
+      const partitioned = partitionMediaDevices(list);
+      setAudioInputs(partitioned.audioInputs);
+      setVideoInputs(partitioned.videoInputs);
+      setAudioOutputs(partitioned.audioOutputs);
+      setNeedsAudioPermission(partitioned.needsAudioPermission);
+      if (!partitioned.needsAudioPermission) setPermissionError(null);
     } catch {
       /* ignore */
     }
   }, []);
 
+  const requestAudioPermission = useCallback(async (): Promise<boolean> => {
+    setPermissionError(null);
+    const res = await requestAudioDevicePermission();
+    await refresh();
+    if (!res.ok) {
+      setPermissionError(formatAudioPermissionError(res.reason));
+      return false;
+    }
+    return true;
+  }, [refresh]);
+
   useEffect(() => {
     void refresh();
-    if (typeof navigator === "undefined" || !navigator.mediaDevices?.addEventListener) return;
-    const handleChange = () => void refresh();
-    navigator.mediaDevices.addEventListener("devicechange", handleChange);
-    return () => navigator.mediaDevices.removeEventListener("devicechange", handleChange);
+    if (typeof navigator === "undefined") return;
+    const retryTimers: number[] = [];
+    const clearRetries = () => {
+      while (retryTimers.length > 0) {
+        const id = retryTimers.pop();
+        if (id !== undefined) window.clearTimeout(id);
+      }
+    };
+    // On Windows, Bluetooth A2DP/HFP endpoints often finish registering slightly after
+    // the initial `devicechange` event, so re-enumerate immediately and after short delays.
+    const handleChange = () => {
+      void refresh();
+      clearRetries();
+      for (const delayMs of DEVICE_CHANGE_RETRY_DELAYS_MS) {
+        retryTimers.push(window.setTimeout(() => void refresh(), delayMs));
+      }
+    };
+    const handleFocus = () => void refresh();
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") void refresh();
+    };
+
+    const mediaDevices = navigator.mediaDevices;
+    mediaDevices?.addEventListener?.("devicechange", handleChange);
+    window.addEventListener("focus", handleFocus);
+    document.addEventListener("visibilitychange", handleVisibility);
+
+    let permissionStatus: PermissionStatus | null = null;
+    let disposed = false;
+    const handlePermChange = () => void refresh();
+    if (navigator.permissions?.query) {
+      void navigator.permissions
+        .query({ name: "microphone" as PermissionName })
+        .then((status) => {
+          if (disposed) return;
+          permissionStatus = status;
+          status.addEventListener("change", handlePermChange);
+        })
+        .catch(() => undefined);
+    }
+
+    return () => {
+      disposed = true;
+      clearRetries();
+      mediaDevices?.removeEventListener?.("devicechange", handleChange);
+      window.removeEventListener("focus", handleFocus);
+      document.removeEventListener("visibilitychange", handleVisibility);
+      permissionStatus?.removeEventListener("change", handlePermChange);
+    };
   }, [refresh]);
 
   return {
@@ -134,7 +196,10 @@ export function useMediaDevicesList(): MediaDevicesState {
     audioOutputs,
     supportsSinkId,
     supportsSelectAudioOutput,
+    needsAudioPermission,
+    permissionError,
     refresh,
+    requestAudioPermission,
   };
 }
 

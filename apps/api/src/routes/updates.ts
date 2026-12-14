@@ -12,6 +12,7 @@ import {
   type ClientReleasePlatform,
   clientReleaseChannelSchema,
   clientReleasePlatformSchema,
+  compareSemver,
   semverStringSchema,
   updateClientReleaseSchema,
 } from "@lsm/shared";
@@ -20,6 +21,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { db } from "../db/index.js";
 import { clientReleases, users } from "../db/schema.js";
+import { env } from "../env.js";
 import {
   assertUuid,
   HttpError,
@@ -28,12 +30,21 @@ import {
   requireAdmin,
   sendJsonWithEtag,
 } from "../lib/http.js";
-import { toIso } from "../lib/serializers.js";
+import {
+  MAX_RELEASE_BYTES,
+  MIME_BY_EXT,
+  PLATFORM_EXTS,
+  resolveUpdateCheckPlatforms,
+  sanitizeReleaseFileName,
+  sortReleasesDesc,
+  toClientReleaseDto,
+  verifyDeployReleaseToken,
+} from "../lib/releases.js";
+import { getSocketServer } from "../realtime/socket.js";
 import { recordAuditLog } from "../services/audit.js";
 import { extractBearerToken, verifyAuthToken } from "../services/auth.js";
 import { deleteObjectFromS3, streamS3ToFastifyReply, uploadStreamToS3 } from "../services/s3.js";
 
-const MAX_RELEASE_BYTES = 300 * 1024 * 1024;
 const checkQuerySchema = z.object({
   platform: clientReleasePlatformSchema,
   version: semverStringSchema,
@@ -41,99 +52,6 @@ const checkQuerySchema = z.object({
   channel: clientReleaseChannelSchema.default("stable"),
 });
 const latestQuerySchema = z.object({ channel: clientReleaseChannelSchema.default("stable") });
-
-const PLATFORM_EXTS: Record<ClientReleasePlatform, string[]> = {
-  desktop_mac_arm64: [".dmg", ".zip"],
-  desktop_mac_x64: [".dmg", ".zip"],
-  desktop_win_x64: [".exe"],
-  desktop_win_portable: [".exe"],
-  android_arm64: [".apk"],
-  android_universal: [".apk"],
-};
-const MIME_BY_EXT: Record<string, string> = {
-  ".apk": "application/vnd.android.package-archive",
-  ".dmg": "application/x-apple-diskimage",
-  ".exe": "application/vnd.microsoft.portable-executable",
-  ".zip": "application/zip",
-};
-
-function parseSemver(raw: string) {
-  const [core, pre] = raw.trim().replace(/^v/i, "").split("-", 2);
-  const parts = (core || "").split(".");
-  if (parts.length !== 3) return null;
-  const nums = parts.map(Number);
-  return nums.some((n) => !Number.isInteger(n) || n < 0)
-    ? null
-    : { major: nums[0]!, minor: nums[1]!, patch: nums[2]!, pre: pre ? pre.split(".") : null };
-}
-
-export function compareSemver(a: string, b: string): number {
-  const pa = parseSemver(a);
-  const pb = parseSemver(b);
-  if (!pa || !pb) return a.localeCompare(b);
-  if (pa.major !== pb.major) return pa.major - pb.major;
-  if (pa.minor !== pb.minor) return pa.minor - pb.minor;
-  if (pa.patch !== pb.patch) return pa.patch - pb.patch;
-  if (!pa.pre && !pb.pre) return 0;
-  if (!pa.pre) return 1;
-  if (!pb.pre) return -1;
-  for (let i = 0; i < Math.max(pa.pre.length, pb.pre.length); i++) {
-    const sA = pa.pre[i];
-    const sB = pb.pre[i];
-    if (sA === undefined) return -1;
-    if (sB === undefined) return 1;
-    const nA = /^\d+$/.test(sA) ? Number(sA) : null;
-    const nB = /^\d+$/.test(sB) ? Number(sB) : null;
-    if (nA !== null && nB !== null) {
-      if (nA !== nB) return nA - nB;
-    } else if (nA !== null) return -1;
-    else if (nB !== null) return 1;
-    else {
-      const c = sA.localeCompare(sB);
-      if (c !== 0) return c;
-    }
-  }
-  return 0;
-}
-
-const sanitizeReleaseFileName = (raw: string) =>
-  path
-    .basename(raw || "release.bin")
-    .replace(/[\x00-\x1F\x7F/\\]+/g, "_")
-    .replace(/\.\.+/g, ".")
-    .trim() || "release.bin";
-
-const toClientReleaseDto = (
-  row: typeof clientReleases.$inferSelect,
-  publishedByName: string | null,
-): ClientReleaseDTO => ({
-  id: row.id,
-  platform: row.platform,
-  channel: row.channel,
-  version: row.version,
-  versionCode: row.versionCode,
-  minSupportedVersion: row.minSupportedVersion ?? null,
-  mandatory: row.mandatory,
-  releaseNotes: row.releaseNotes,
-  fileName: row.fileName,
-  sizeBytes: row.sizeBytes,
-  sha256: row.sha256,
-  sha512Base64: row.sha512Base64,
-  contentType: row.contentType,
-  isActive: row.isActive,
-  downloadUrl: `/api/v1/updates/download/${row.id}/${encodeURIComponent(row.fileName)}`,
-  publishedById: row.publishedById ?? null,
-  publishedByName,
-  createdAt: toIso(row.createdAt),
-});
-
-const sortReleasesDesc = (rows: ClientReleaseDTO[]) =>
-  [...rows].sort(
-    (a, b) =>
-      compareSemver(b.version, a.version) ||
-      b.versionCode - a.versionCode ||
-      Date.parse(b.createdAt) - Date.parse(a.createdAt),
-  );
 
 const streamRelease = (
   row: typeof clientReleases.$inferSelect,
@@ -158,21 +76,25 @@ export async function registerUpdateRoutes(app: FastifyInstance): Promise<void> 
       request.query ?? {},
       "Invalid update query",
     );
-    const rows = await db
-      .select({ release: clientReleases, publishedByName: users.displayName })
-      .from(clientReleases)
-      .leftJoin(users, eq(clientReleases.publishedById, users.id))
-      .where(
-        and(
-          eq(clientReleases.platform, platform),
-          eq(clientReleases.channel, channel),
-          eq(clientReleases.isActive, true),
-        ),
-      );
-    const latest =
-      sortReleasesDesc(
-        rows.map((r) => toClientReleaseDto(r.release, r.publishedByName ?? null)),
-      )[0] ?? null;
+    let latest: ClientReleaseDTO | null = null;
+    for (const candidatePlatform of resolveUpdateCheckPlatforms(platform)) {
+      const rows = await db
+        .select({ release: clientReleases, publishedByName: users.displayName })
+        .from(clientReleases)
+        .leftJoin(users, eq(clientReleases.publishedById, users.id))
+        .where(
+          and(
+            eq(clientReleases.platform, candidatePlatform),
+            eq(clientReleases.channel, channel),
+            eq(clientReleases.isActive, true),
+          ),
+        );
+      latest =
+        sortReleasesDesc(
+          rows.map((r) => toClientReleaseDto(r.release, r.publishedByName ?? null)),
+        )[0] ?? null;
+      if (latest) break;
+    }
     const cmp = latest ? compareSemver(latest.version, version) : 0;
     const updateAvailable = latest
       ? cmp !== 0
@@ -346,7 +268,21 @@ export async function registerUpdateRoutes(app: FastifyInstance): Promise<void> 
   });
 
   app.post("/api/v1/admin/releases", async (request, reply) => {
-    const auth = await requireAdmin(request);
+    const isDeployWorker = await verifyDeployReleaseToken(
+      request.headers.authorization,
+      env.JWT_SECRET,
+    );
+    let actorId: string | null = null;
+    let actorName = "Auto-Deploy Worker";
+    let actorRole = "system";
+    let publishedById: string | null = null;
+    if (!isDeployWorker) {
+      const auth = await requireAdmin(request);
+      actorId = auth.sub;
+      actorName = auth.displayName;
+      actorRole = auth.role;
+      publishedById = auth.sub;
+    }
     if (!request.isMultipart())
       throw new HttpError(400, "Ожидается multipart/form-data запрос с файлом релиза");
     const tmpPath = path.join(os.tmpdir(), `lsm-release-${randomUUID()}.bin`);
@@ -457,7 +393,7 @@ export async function registerUpdateRoutes(app: FastifyInstance): Promise<void> 
         sha512Base64,
         contentType,
         isActive: true,
-        publishedById: auth.sub,
+        publishedById,
       };
       const saved = existing
         ? (
@@ -472,9 +408,9 @@ export async function registerUpdateRoutes(app: FastifyInstance): Promise<void> 
         await deleteObjectFromS3(existing.s3Key).catch(() => {});
 
       await recordAuditLog({
-        actorId: auth.sub,
-        actorName: auth.displayName,
-        actorRole: auth.role,
+        actorId,
+        actorName,
+        actorRole,
         action: "admin.release_published",
         targetType: "client_release",
         targetId: saved.id,
@@ -488,10 +424,13 @@ export async function registerUpdateRoutes(app: FastifyInstance): Promise<void> 
           fileName: safeFileName,
           sizeBytes,
           sha256,
+          ...(isDeployWorker ? { isDeployWorker: true } : {}),
         },
         ipAddress: request.ip,
       });
-      return reply.code(201).send({ release: toClientReleaseDto(saved, auth.displayName) });
+      const dto = toClientReleaseDto(saved, actorName);
+      getSocketServer()?.to("employees").emit("app:release_published", { release: dto });
+      return reply.code(201).send({ release: dto });
     } catch (err) {
       if (isFileTooLargeError(err))
         throw new HttpError(
@@ -543,7 +482,11 @@ export async function registerUpdateRoutes(app: FastifyInstance): Promise<void> 
       metadata: updates,
       ipAddress: request.ip,
     });
-    return { release: toClientReleaseDto(updated, pub?.displayName ?? null) };
+    const dto = toClientReleaseDto(updated, pub?.displayName ?? null);
+    if (updated.isActive) {
+      getSocketServer()?.to("employees").emit("app:release_published", { release: dto });
+    }
+    return { release: dto };
   });
 
   app.delete<{ Params: { id: string } }>("/api/v1/admin/releases/:id", async (request) => {

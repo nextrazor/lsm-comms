@@ -17,6 +17,7 @@ import {
   OutgoingMicVolumeSlider,
   SpeakerOutputControl,
 } from "./ui/MediaControls";
+import { MicHotkeySettings } from "./ui/MicHotkeySettings";
 import { Button, Field, Modal, SectionCard, Select } from "./ui/Primitives";
 import { VideoStreamSettingsPanel } from "./VideoStreamSettingsPanel";
 
@@ -107,7 +108,10 @@ export function MediaEffectsModal({
     videoInputs,
     audioOutputs,
     supportsSelectAudioOutput,
+    needsAudioPermission,
+    permissionError,
     refresh: refreshDevices,
+    requestAudioPermission,
   } = useMediaDevicesList();
   const activeStreamTrack = streamTarget === "screen" ? screenVideoTrack : cameraVideoTrack;
   const activeStreamLive = streamTarget === "screen" ? screenShareEnabled : cameraEnabled;
@@ -206,8 +210,11 @@ export function MediaEffectsModal({
                     <button
                       type="button"
                       disabled={micBusy}
-                      onClick={onRestartMic}
-                      title="Переподключить микрофон"
+                      onClick={() => {
+                        void refreshDevices();
+                        onRestartMic();
+                      }}
+                      title="Переподключить микрофон и обновить список устройств"
                       className="inline-flex items-center gap-1 rounded-lg border border-line-strong bg-surface px-2 py-0.5 text-[11px] font-medium text-fg-secondary hover:bg-surface-hover hover:text-fg disabled:opacity-40 transition"
                     >
                       <RefreshCw className={`h-3 w-3 ${micBusy ? "animate-spin" : ""}`} />
@@ -267,11 +274,21 @@ export function MediaEffectsModal({
                     audioOutputDeviceId={config.audioOutputDeviceId}
                     audioOutputs={audioOutputs}
                     supportsSelectAudioOutput={supportsSelectAudioOutput}
+                    needsAudioPermission={needsAudioPermission}
+                    permissionError={permissionError}
                     onChangeDevice={(id) => commit({ ...config, audioOutputDeviceId: id })}
                     onRefreshDevices={refreshDevices}
+                    onRequestAudioPermission={requestAudioPermission}
                     selectId="modal-speaker-select"
                     selectTestId="modal-speaker-select"
                     testButtonTestId="modal-test-speaker"
+                  />
+                </div>
+                <div className="border-t border-line pt-2.5">
+                  <MicHotkeySettings
+                    value={config.micHotkeys}
+                    onChange={(micHotkeys) => commit({ ...config, micHotkeys })}
+                    testIdPrefix="modal-mic-hotkey"
                   />
                 </div>
               </SectionCard>

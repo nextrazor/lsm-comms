@@ -50,6 +50,7 @@ import {
   useState,
 } from "react";
 import { ApiError, api } from "../api";
+import { useMeetingKeepAlive } from "../lib/backgroundCallKeepAlive";
 import { getDesktopBridge } from "../lib/desktopBridge";
 import {
   classifyDisconnectReason,
@@ -90,7 +91,6 @@ import {
   saveParticipantVolumes,
   saveScreenShareVolumes,
 } from "../lib/participantAudioVolume";
-import { useScreenWakeLock } from "../lib/screenWakeLock";
 import { acquireSharedSocket, retainSharedRoom } from "../lib/sharedSocket";
 import { attachSocketLifecycleRecovery } from "../lib/socketResilience";
 import { playToneProfile } from "../lib/soundEffects";
@@ -136,6 +136,7 @@ import {
 import { ParticipantsPanel } from "./meeting/ParticipantsPanel";
 import { useBreakoutSession } from "./meeting/useBreakoutSession";
 import { useLocalMicNoiseEffect } from "./meeting/useLocalMicNoiseEffect";
+import { isEditableElement, useMicHotkeys } from "./meeting/useMicHotkeys";
 import { usePlushkinSession } from "./meeting/usePlushkinSession";
 import { VideoStage } from "./meeting/VideoStage";
 import { useDismissible } from "./ui/Primitives";
@@ -1709,6 +1710,22 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
     return () => obs.disconnect();
   }, [hasActiveScreenShare, viewMode]);
 
+  const hotkeyBlockedByModal = Boolean(
+    mediaModalOpen ||
+      inviteModalOpen ||
+      breakout.pendingBreakoutInvite ||
+      breakout.switchingRoomLabel,
+  );
+  const { micHotkeyLabel } = useMicHotkeys({
+    micHotkeys: state.mediaConfig.micHotkeys,
+    connected: connectionState === ConnectionState.Connected,
+    micBusy,
+    isMicrophoneEnabled,
+    isMinimized,
+    blockedByModal: hotkeyBlockedByModal,
+    toggleMic,
+  });
+
   useEffect(() => {
     if (isMinimized) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1718,35 +1735,20 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
         e.ctrlKey ||
         e.metaKey ||
         e.altKey ||
-        mediaModalOpen ||
-        inviteModalOpen ||
-        breakout.pendingBreakoutInvite ||
-        breakout.switchingRoomLabel ||
-        getOpenModalCount() > 0
-      )
-        return;
-      const t = e.target as HTMLElement | null;
-      if (
-        t &&
-        (t.tagName === "INPUT" ||
-          t.tagName === "TEXTAREA" ||
-          t.tagName === "SELECT" ||
-          t.isContentEditable ||
-          Boolean(t.closest?.("input, textarea, select, [contenteditable='true']")))
+        hotkeyBlockedByModal ||
+        getOpenModalCount() > 0 ||
+        isEditableElement(e.target)
       )
         return;
       const k = e.key.toLowerCase();
       const conn = connectionState === ConnectionState.Connected;
-      if ((e.code === "KeyM" || k === "m") && !micBusy && conn) {
-        e.preventDefault();
-        void toggleMic();
-      } else if ((e.code === "KeyV" || k === "v") && !camBusy && conn) {
+      if ((e.code === "KeyV" || k === "v") && !camBusy && conn) {
         e.preventDefault();
         void toggleCamera();
       } else if ((e.code === "KeyH" || k === "h") && conn) {
         e.preventDefault();
         toggleRaiseHand();
-      } else if ((e.code === "KeyC" || k === "c") && true) {
+      } else if (e.code === "KeyC" || k === "c") {
         e.preventDefault();
         stateSetRightPanel((p) => (p === "chat" ? null : "chat"));
       } else if (e.code === "KeyP" || k === "p") {
@@ -1764,15 +1766,10 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     isMinimized,
-    mediaModalOpen,
-    inviteModalOpen,
-    breakout.pendingBreakoutInvite,
-    breakout.switchingRoomLabel,
-    micBusy,
+    hotkeyBlockedByModal,
     camBusy,
     screenBusy,
     connectionState,
-    toggleMic,
     toggleCamera,
     toggleRaiseHand,
     toggleScreenShare,
@@ -1874,6 +1871,7 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
     handRaised,
     raisedHands,
     toggleMic: () => void toggleMic(),
+    micHotkeyLabel,
     handleRestartMic: () => void handleRestartMic(),
     toggleCamera: () => void toggleCamera(),
     toggleScreenShare: () => void toggleScreenShare(),
@@ -2300,7 +2298,7 @@ function useMeetingRoomOuter(props: MeetingRoomProps) {
         ),
       ),
   );
-  const wakeLock = useScreenWakeLock(true);
+  const wakeLock = useMeetingKeepAlive(room, session.meeting.title);
 
   const [copied, setCopied] = useState(false);
   const [recordingActive, setRecordingActive] = useState(

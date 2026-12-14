@@ -32,6 +32,10 @@ import { registerProfileRoutes } from "./routes/profile.js";
 import { registerPushRoutes } from "./routes/push.js";
 import { registerUpdateRoutes } from "./routes/updates.js";
 import {
+  ensureAttachmentTranscriptColumns,
+  registerVoiceTranscriptionRoutes,
+} from "./routes/voice-transcription.js";
+import {
   startWebhookRetryDispatcher,
   stopWebhookRetryDispatcher,
 } from "./services/ai-connector.js";
@@ -206,6 +210,7 @@ async function main(): Promise<void> {
     registerPlushkinChatRoutes,
     registerDeviceRoutes,
     registerAttachmentRoutes,
+    registerVoiceTranscriptionRoutes,
     registerConnectorRoutes,
     registerExchangeRoutes,
     registerPushRoutes,
@@ -221,6 +226,12 @@ async function main(): Promise<void> {
   startExchangeBackgroundSync();
   startBreakoutTimerReaper();
   startOidcDirectorySync();
+
+  try {
+    await ensureAttachmentTranscriptColumns();
+  } catch (err) {
+    app.log.warn({ err }, "Skipping attachment transcript columns migration");
+  }
 
   try {
     await seedDefaultAgents();

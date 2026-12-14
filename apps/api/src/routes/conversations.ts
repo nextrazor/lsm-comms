@@ -1261,6 +1261,10 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
                 kind: a.kind,
                 durationSec: a.durationSec,
                 waveform: a.waveform,
+                transcript: a.transcript,
+                transcriptStatus: a.transcriptStatus,
+                transcriptError: a.transcriptError,
+                transcriptUpdatedAt: a.transcriptUpdatedAt,
               });
             }
           }

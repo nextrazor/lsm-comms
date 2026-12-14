@@ -111,6 +111,7 @@ export interface UserPresenceDTO {
 // --- Desktop / Mobile App Info ---
 export interface LsmDesktopInfo {
   version: string;
+  buildNumber?: number;
   platform: string;
   serverUrl: string;
 }
@@ -449,6 +450,8 @@ export interface BroadcastBreakoutInput {
 }
 
 // --- Persistent Chat & Conversations ---
+export type AttachmentTranscriptStatus = "pending" | "completed" | "failed";
+
 export interface AttachmentDTO {
   id: string;
   messageId: string;
@@ -459,6 +462,24 @@ export interface AttachmentDTO {
   url: string;
   durationSec?: number | null;
   waveform?: number[] | null;
+  transcript?: string | null;
+  transcriptStatus?: AttachmentTranscriptStatus | null;
+  transcriptError?: string | null;
+  transcriptUpdatedAt?: string | null;
+}
+
+export interface TranscribeAttachmentRequestDTO {
+  force?: boolean;
+  language?: string;
+}
+
+export interface TranscribeAttachmentResponseDTO {
+  attachment: AttachmentDTO;
+  message: ChatMessageDTO;
+  cached: boolean;
+  engine?: string;
+  model?: string;
+  latencyMs?: number;
 }
 export interface ReactionSummaryDTO {
   emoji: string;
@@ -1044,6 +1065,7 @@ export interface ServerToClientEvents {
   "meeting:deleted": (payload: { meetingId: string }) => void;
   "exchange:updated": (payload: { scope: "calendar" | "mail" | "account" }) => void;
   "user:notification": (payload: UserNotificationItem) => void;
+  "app:release_published": (payload: { release: ClientReleaseDTO }) => void;
 }
 export interface ClientToServerEvents {
   "conversation:join": (conversationId: string) => void;

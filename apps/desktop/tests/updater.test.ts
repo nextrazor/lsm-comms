@@ -5,6 +5,7 @@ import Module from "node:module";
 import os from "node:os";
 import path from "node:path";
 import test, { after, before } from "node:test";
+import { compareSemver } from "@lsm/shared/client";
 import type * as ConfigMod from "../src/config.js";
 import type * as UpdaterMod from "../src/updater.js";
 
@@ -29,20 +30,15 @@ modInternal._load = function mockedElectronLoad(request: string, parent: unknown
 
 let configMod!: typeof ConfigMod;
 let updaterMod!: typeof UpdaterMod;
-let compareSemver!: (a: string, b: string) => number;
-let apiPool: { end: () => Promise<void> } | null = null;
 
 before(async () => {
   configMod = await import("../src/config.js");
   updaterMod = await import("../src/updater.js");
-  compareSemver = (await import("../../api/src/routes/updates.js")).compareSemver;
-  apiPool = (await import("../../api/src/db/index.js")).pool;
 });
 
-after(async () => {
+after(() => {
   modInternal._load = origLoad;
   fs.rmSync(tmpUserData, { recursive: true, force: true });
-  await apiPool?.end().catch(() => {});
 });
 
 test("desktop/config: validateBoundsForDisplays handles disconnected external monitors & clamping", () => {
@@ -99,6 +95,7 @@ test("desktop/config: validateBoundsForDisplays handles disconnected external mo
     { width: 1000, height: 700, x: 100, y: -6 },
   );
 
+  assert.equal(configMod.DEFAULT_SERVER_URL, "https://comms.countryclub.dev");
   assert.equal(normalizeServerUrl("comms.example.com/chat"), "https://comms.example.com");
   assert.equal(normalizeServerUrl("http://localhost:5173/"), "http://localhost:5173");
   assert.throws(() => normalizeServerUrl("   "));
@@ -114,11 +111,13 @@ test("desktop/config: validateBoundsForDisplays handles disconnected external mo
       minimizeToTray: false,
       windowBounds: { width: 1400, height: 900, x: 50, y: 60 },
       theme: "light",
+      globalMicHotkey: "Ctrl+Shift+KeyM",
     });
     const loaded = loadConfig();
     assert.equal(loaded.serverUrl, "https://meet.corp.local");
     assert.equal(loaded.minimizeToTray, false);
     assert.equal(loaded.theme, "light");
+    assert.equal(loaded.globalMicHotkey, "Ctrl+Shift+KeyM");
     assert.deepEqual(loaded.windowBounds, { width: 1400, height: 900, x: 50, y: 60 });
   } finally {
     if (prevEnvUrl !== undefined) process.env.LSM_DESKTOP_SERVER_URL = prevEnvUrl;
@@ -249,6 +248,135 @@ test("desktop/updater: SHA-256 verification, update check/download state machine
     const crossOriginErr = await updater.downloadUpdate();
     assert.equal(crossOriginErr.status, "error");
     assert.ok(crossOriginErr.errorMessage?.includes("источник"));
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("desktop/updater: currentBuild tracking, build query param & silent notification behavior", async () => {
+  const { detectDesktopPlatform, createDesktopUpdater } = updaterMod;
+  const platform = detectDesktopPlatform();
+
+  for (const invalidBuild of [undefined, 0, -4, 1.5]) {
+    const fallbackUpdater = createDesktopUpdater({
+      appVersion: "0.2.0",
+      appBuild: invalidBuild,
+      getServerUrl: () => "https://comms.example.com",
+      onStateChange: () => {},
+      onOpenUpdaterWindow: () => {},
+      onNotifyAvailable: () => {},
+      onBeforeQuitForInstall: () => {},
+    });
+    assert.equal(fallbackUpdater.getState().currentBuild, 1);
+  }
+
+  const notified: Array<{ version: string; mandatory: boolean }> = [];
+  let openedWindow = 0;
+  const updater = createDesktopUpdater({
+    appVersion: "0.2.0",
+    appBuild: 42,
+    getServerUrl: () => "https://comms.example.com",
+    onStateChange: () => {},
+    onOpenUpdaterWindow: () => {
+      openedWindow++;
+    },
+    onNotifyAvailable: (release, mandatory) => {
+      notified.push({ version: release.version, mandatory });
+    },
+    onBeforeQuitForInstall: () => {},
+  });
+  assert.equal(updater.getState().currentBuild, 42);
+  if (platform === "unsupported") return;
+
+  const payloadV1 = Buffer.from("LSM.Comms build 43 installer bytes");
+  const payloadV2 = Buffer.from("LSM.Comms build 44 installer bytes");
+  const shaV1 = createHash("sha256").update(payloadV1).digest("hex");
+  const shaV2 = createHash("sha256").update(payloadV2).digest("hex");
+
+  let remoteBuild = 43;
+  let remoteMandatory = false;
+  let remotePayload = payloadV1;
+  let remoteSha = shaV1;
+  const requestedCheckUrls: URL[] = [];
+
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const rawUrl =
+      typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (rawUrl.includes("/api/v1/updates/check")) {
+      requestedCheckUrls.push(new URL(rawUrl));
+      return new Response(
+        JSON.stringify({
+          updateAvailable: true,
+          mandatory: remoteMandatory,
+          latest: {
+            id: "rel-build-test",
+            platform,
+            channel: "stable",
+            version: "0.2.0",
+            versionCode: remoteBuild,
+            minSupportedVersion: null,
+            mandatory: remoteMandatory,
+            releaseNotes: "Build 43 notes",
+            fileName: "LSM.Comms-0.2.0.dmg",
+            sizeBytes: remotePayload.length,
+            sha256: remoteSha,
+            createdAt: new Date().toISOString(),
+            downloadUrl: "/api/v1/updates/download/rel-build-test/LSM.Comms-0.2.0.dmg",
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    const stream = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(new Uint8Array(remotePayload));
+        c.close();
+      },
+    });
+    return new Response(stream, {
+      status: 200,
+      headers: { "content-length": String(remotePayload.length) },
+    });
+  }) as typeof fetch;
+
+  try {
+    const firstCheck = await updater.checkForUpdates({ silent: true });
+    assert.equal(requestedCheckUrls.length, 1);
+    assert.equal(requestedCheckUrls[0]?.pathname, "/api/v1/updates/check");
+    assert.equal(requestedCheckUrls[0]?.searchParams.get("version"), "0.2.0");
+    assert.equal(requestedCheckUrls[0]?.searchParams.get("build"), "42");
+    assert.equal(requestedCheckUrls[0]?.searchParams.get("channel"), "stable");
+    assert.equal(firstCheck.status, "available");
+    assert.equal(firstCheck.currentBuild, 42);
+    assert.equal(firstCheck.release?.versionCode, 43);
+    assert.equal(openedWindow, 0);
+    assert.deepEqual(notified, [{ version: "0.2.0", mandatory: false }]);
+
+    const downloaded = await updater.downloadUpdate();
+    assert.equal(downloaded.status, "downloaded");
+    assert.equal(downloaded.currentBuild, 42);
+    assert.equal(downloaded.sha256Verified, true);
+
+    const sameBuildRecheck = await updater.checkForUpdates({ silent: true });
+    assert.equal(sameBuildRecheck.status, "downloaded");
+    assert.equal(sameBuildRecheck.sha256Verified, true);
+
+    remoteBuild = 44;
+    remotePayload = payloadV2;
+    remoteSha = shaV2;
+    const newerBuildCheck = await updater.checkForUpdates({ silent: true });
+    assert.equal(newerBuildCheck.status, "available");
+    assert.equal(newerBuildCheck.release?.versionCode, 44);
+    assert.equal(newerBuildCheck.sha256Verified, false);
+    assert.equal(newerBuildCheck.downloadedFilePath, null);
+    assert.equal(openedWindow, 0);
+
+    remoteMandatory = true;
+    const mandatoryCheck = await updater.checkForUpdates({ silent: true });
+    assert.equal(mandatoryCheck.mandatory, true);
+    assert.equal(openedWindow, 1);
+    assert.equal(notified.length, 3);
   } finally {
     globalThis.fetch = origFetch;
   }

@@ -21,8 +21,11 @@ export function SpeakerOutputControl({
   audioOutputDeviceId,
   audioOutputs,
   supportsSelectAudioOutput,
+  needsAudioPermission = false,
+  permissionError = null,
   onChangeDevice,
   onRefreshDevices,
+  onRequestAudioPermission,
   selectId = "speaker-select",
   selectTestId = "speaker-select",
   testButtonTestId = "test-speaker-btn",
@@ -30,13 +33,17 @@ export function SpeakerOutputControl({
   audioOutputDeviceId: string;
   audioOutputs: MediaDeviceInfo[];
   supportsSelectAudioOutput: boolean;
+  needsAudioPermission?: boolean;
+  permissionError?: string | null;
   onChangeDevice: (deviceId: string) => void;
   onRefreshDevices?: () => Promise<void> | void;
+  onRequestAudioPermission?: () => Promise<boolean>;
   selectId?: string;
   selectTestId?: string;
   testButtonTestId?: string;
 }) {
   const [testing, setTesting] = useState(false);
+  const [unlocking, setUnlocking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [customLabel, setCustomLabel] = useState<string | null>(null);
   const handleTest = async () => {
@@ -57,6 +64,15 @@ export function SpeakerOutputControl({
     setCustomLabel(picked.label);
     onChangeDevice(picked.deviceId);
     await onRefreshDevices?.();
+  };
+  const handleUnlock = async () => {
+    if (!onRequestAudioPermission || unlocking) return;
+    setUnlocking(true);
+    try {
+      await onRequestAudioPermission();
+    } finally {
+      setUnlocking(false);
+    }
   };
   return (
     <div className="space-y-1.5">
@@ -83,11 +99,7 @@ export function SpeakerOutputControl({
               </option>
             ))}
           </Select>
-        ) : !supportsSelectAudioOutput ? (
-          <p className="flex-1 min-w-0 truncate rounded-lg border border-line bg-surface/80 px-3 py-2 text-xs text-fg-muted">
-            Системный выход по умолчанию
-          </p>
-        ) : (
+        ) : supportsSelectAudioOutput ? (
           <button
             type="button"
             onClick={() => void handlePick()}
@@ -95,6 +107,19 @@ export function SpeakerOutputControl({
           >
             {customLabel ? `Выход (браузер): ${customLabel}` : "Выбрать устройство вывода..."}
           </button>
+        ) : needsAudioPermission && onRequestAudioPermission ? (
+          <button
+            type="button"
+            disabled={unlocking}
+            onClick={() => void handleUnlock()}
+            className="flex-1 min-w-0 truncate rounded-lg border border-line-strong bg-surface-elevated px-3 py-2 text-left text-xs text-fg-secondary hover:bg-surface-hover disabled:opacity-60 transition"
+          >
+            {unlocking ? "Запрос доступа…" : "Показать динамики и Bluetooth-наушники…"}
+          </button>
+        ) : (
+          <p className="flex-1 min-w-0 truncate rounded-lg border border-line bg-surface/80 px-3 py-2 text-xs text-fg-muted">
+            Системный выход по умолчанию
+          </p>
         )}
         <button
           type="button"
@@ -117,6 +142,7 @@ export function SpeakerOutputControl({
           {customLabel ? `Выход (браузер): ${customLabel}` : "Выбрать устройство вывода..."}
         </button>
       )}
+      {permissionError && <p className="text-[11px] text-amber-300">{permissionError}</p>}
       {error && <p className="text-[11px] text-amber-300">{error}</p>}
     </div>
   );

@@ -892,7 +892,7 @@ export function MeetingToolbar() {
           active={c.isMicrophoneEnabled}
           busy={c.micBusy}
           disabled={!connected}
-          title={c.isMicrophoneEnabled ? "Выключить микрофон (M)" : "Включить микрофон (M)"}
+          title={`${c.isMicrophoneEnabled ? "Выключить микрофон" : "Включить микрофон"}${c.micHotkeyLabel ? ` (${c.micHotkeyLabel})` : ""}`}
           chevronLabel="Настройки микрофона и выбор источника"
           chevronTitle="Настройки микрофона и выбор источника"
           popoverOpen={c.openPopover === "mic"}

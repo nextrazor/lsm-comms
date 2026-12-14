@@ -6,6 +6,7 @@ import {
   Briefcase,
   Calendar,
   Code2,
+  Download,
   Flame,
   Folder,
   Mail,
@@ -96,6 +97,10 @@ interface ShellProps {
   onOpenExternalInvite: () => void;
   isPlushkinActive?: boolean;
   onOpenPlushkinChat?: () => void;
+  onOpenDownloadApps?: () => void;
+  desktopUpdateVersion?: string | null;
+  desktopUpdateMandatory?: boolean;
+  onOpenDesktopUpdater?: () => void;
 }
 
 export function MobileTopHeader(p: ShellProps) {
@@ -161,6 +166,18 @@ export function MobileTopHeader(p: ShellProps) {
           </button>
         )}
 
+        {!getDesktopBridge() && p.onOpenDownloadApps && (
+          <button
+            type="button"
+            data-testid="mobile-download-app-btn"
+            onClick={p.onOpenDownloadApps}
+            title="Скачать десктопное и мобильное приложение"
+            aria-label="Скачать приложение"
+            className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 transition hover:bg-white/[0.06] hover:text-slate-100"
+          >
+            <Download className="h-4 w-4" />
+          </button>
+        )}
         {user.role === "admin" && (
           <button
             type="button"
@@ -505,6 +522,64 @@ export function DesktopNavRail(p: ShellProps) {
       </div>
 
       <div className="flex flex-col gap-1 border-t border-white/[0.07] pt-2">
+        {getDesktopBridge() && p.desktopUpdateVersion && p.onOpenDesktopUpdater && (
+          <button
+            type="button"
+            data-testid="nav-desktop-update-btn"
+            onClick={p.onOpenDesktopUpdater}
+            title="Доступно обновление приложения"
+            aria-label="Доступно обновление приложения"
+            className={`relative flex w-full items-center rounded-xl transition cursor-pointer ${
+              p.desktopUpdateMandatory
+                ? "bg-amber-500/15 text-amber-300 hover:bg-amber-500/25"
+                : "bg-sky-500/15 text-sky-300 hover:bg-sky-500/25"
+            } ${navRailExpanded ? "flex-row gap-2.5 px-3 py-1.5 text-left" : "flex-col justify-center gap-0.5 px-1 py-1.5 text-center"}`}
+          >
+            <span className="relative inline-flex items-center justify-center shrink-0">
+              <Download className="h-[17px] w-[17px]" />
+              <span
+                aria-hidden="true"
+                className={`absolute -right-1 -top-1 h-2 w-2 rounded-full animate-pulse ${p.desktopUpdateMandatory ? "bg-amber-400" : "bg-sky-400"}`}
+              />
+            </span>
+            <span
+              className={
+                navRailExpanded
+                  ? "truncate text-xs font-semibold"
+                  : "w-full truncate text-[10px] leading-tight font-semibold"
+              }
+            >
+              {navRailExpanded ? `Обновить v${p.desktopUpdateVersion}` : "Обновить"}
+            </span>
+          </button>
+        )}
+        {p.onOpenDownloadApps && (
+          <button
+            type="button"
+            data-testid="nav-download-app-btn"
+            onClick={p.onOpenDownloadApps}
+            title="Скачать десктопное и мобильное приложение"
+            aria-label="Скачать десктопное и мобильное приложение"
+            className={`flex w-full items-center rounded-xl text-fg-secondary hover:bg-tint-strong hover:text-fg transition cursor-pointer ${navRailExpanded ? "flex-row gap-2.5 px-3 py-1.5 text-left" : "flex-col justify-center gap-0.5 px-1 py-1.5 text-center"}`}
+          >
+            <Download className="h-[17px] w-[17px] shrink-0" />
+            <span
+              className={
+                navRailExpanded
+                  ? "truncate text-xs font-medium"
+                  : "w-full truncate text-[10px] leading-tight font-medium"
+              }
+            >
+              {getDesktopBridge()
+                ? navRailExpanded
+                  ? "Приложения и версия"
+                  : "Приложения"
+                : navRailExpanded
+                  ? "Скачать приложение"
+                  : "Скачать"}
+            </span>
+          </button>
+        )}
         <button
           type="button"
           data-testid="toggle-theme-btn"

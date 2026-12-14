@@ -1,0 +1,27 @@
+# syntax=docker/dockerfile:1.7
+FROM electronuserland/builder:22-wine
+
+ENV PNPM_HOME="/pnpm"
+ENV PATH="$PNPM_HOME:$PATH"
+ENV ELECTRON_CACHE="/cache/electron"
+ENV ELECTRON_BUILDER_CACHE="/cache/electron-builder"
+ENV CSC_IDENTITY_AUTO_DISCOVERY="false"
+
+RUN npm install -g pnpm@11.20.0 \
+  && mkdir -p "$PNPM_HOME" /cache/electron /cache/electron-builder /out \
+  && pnpm --version
+
+WORKDIR /work
+
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
+COPY packages/shared/package.json ./packages/shared/
+COPY apps/desktop/package.json ./apps/desktop/
+
+RUN ELECTRON_SKIP_BINARY_DOWNLOAD=1 pnpm install --filter @lsm/shared... --filter @lsm/desktop... --frozen-lockfile
+
+COPY packages/shared ./packages/shared
+COPY apps/desktop ./apps/desktop
+
+RUN pnpm --filter @lsm/shared build
+
+ENTRYPOINT ["/bin/bash", "-euo", "pipefail", "-c"]

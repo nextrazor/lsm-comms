@@ -39,6 +39,7 @@ import {
 } from "react";
 import { api } from "../../api";
 import { useCalendarDomain } from "../../hooks/useCalendarDomain";
+import { useDesktopUpdateNotice } from "../../hooks/useDesktopUpdateNotice";
 import type { useDirectCalls } from "../../hooks/useDirectCalls";
 import { useMailDomain } from "../../hooks/useMailDomain";
 import { type ActiveCallState, useMeetingsDomain } from "../../hooks/useMeetingsDomain";
@@ -48,8 +49,10 @@ import { loadSavedCalendarViewMode } from "../../lib/calendarViewMode";
 import { getDesktopBridge } from "../../lib/desktopBridge";
 import { clearActiveCallRecovery } from "../../lib/mediaPrefs";
 import { getOpenModalCount } from "../../lib/useModalA11y";
+import type { AdminTab } from "../AdminPanel";
 import { ChatPanel } from "../ChatPanel";
 import { ConversationPrimaryHeaderAction, openPlushkinBotDm } from "../chat/PlushkinThreadBar";
+import { DesktopUpdateBanner } from "../DesktopUpdateBanner";
 import { EmptyState } from "../EmptyState";
 import type { SettingsHubSection } from "../ui/SettingsTabBar";
 import { type WorkspaceToastItem, WorkspaceToastStack } from "../WorkspaceToastStack";
@@ -73,6 +76,9 @@ import {
 } from "./WorkspaceShellNav";
 
 const AdminPanel = lazy(() => import("../AdminPanel").then((m) => ({ default: m.AdminPanel })));
+const DownloadAppsModal = lazy(() =>
+  import("../DownloadAppsModal").then((m) => ({ default: m.DownloadAppsModal })),
+);
 const CalendarPanel = lazy(() =>
   import("../CalendarPanel").then((m) => ({ default: m.CalendarPanel })),
 );
@@ -258,6 +264,9 @@ export function WorkspaceApp({
   );
   const [railNotificationsOpen, setRailNotificationsOpen] = useState(false);
   const [railProfileOpen, setRailProfileOpen] = useState(false);
+  const [downloadAppsOpen, setDownloadAppsOpen] = useState(false);
+  const [adminInitialTab, setAdminInitialTab] = useState<AdminTab | undefined>(undefined);
+  const desktopUpdate = useDesktopUpdateNotice(token);
   const [desktopCallHeaderSlot, setDesktopCallHeaderSlot] = useState<HTMLDivElement | null>(null);
   const [mobileCallHeaderSlot, setMobileCallHeaderSlot] = useState<HTMLDivElement | null>(null);
   const soundEnabledRef = useRef(soundEnabled);
@@ -647,11 +656,13 @@ export function WorkspaceApp({
     onLogoutTokenAndUser();
   }, [messenger, meetingsDom, calendarDom, mailDom, onLogoutTokenAndUser]);
 
-  const handleSelectNavSection = (s: NavSection) => {
+  const handleSelectNavSection = (s: NavSection, adminTab?: AdminTab) => {
     if (s === "calendar" && effectiveNav !== "calendar")
       calendarDom.setCalendarViewMode((prev) =>
         prev === "assistant" ? loadSavedCalendarViewMode() : prev,
       );
+    setAdminInitialTab(s === "admin" ? adminTab : undefined);
+    if (adminTab) setDownloadAppsOpen(false);
     setActiveNav(s);
     setMobileDetailOpen(false);
   };
@@ -772,6 +783,21 @@ export function WorkspaceApp({
           ))}
           <WorkspaceToastStack embedded toasts={workspaceToasts} onDismiss={dismissToast} />
         </div>
+      )}
+      {desktopUpdate.bannerProps && <DesktopUpdateBanner {...desktopUpdate.bannerProps} />}
+      {downloadAppsOpen && (
+        <Suspense fallback={null}>
+          <DownloadAppsModal
+            open
+            onClose={() => setDownloadAppsOpen(false)}
+            token={token}
+            isAdmin={user.role === "admin"}
+            deferredInstallPrompt={deferredInstallPrompt}
+            onClearInstallPrompt={onClearInstallPrompt}
+            {...desktopUpdate.modalUpdateProps}
+            onOpenAdminReleases={() => handleSelectNavSection("admin", "releases")}
+          />
+        </Suspense>
       )}
     </>
   );
@@ -1057,6 +1083,8 @@ export function WorkspaceApp({
     onOpenExternalInvite: () => messenger.setExternalInviteOpen(true),
     isPlushkinActive: activeIsPlushkinBot,
     onOpenPlushkinChat: () => void handleOpenPlushkinChat(),
+    onOpenDownloadApps: () => setDownloadAppsOpen(true),
+    ...desktopUpdate.navProps,
   };
 
   const showMobileMain =
@@ -1767,6 +1795,7 @@ export function WorkspaceApp({
                 <AdminPanel
                   token={token}
                   currentUser={user}
+                  initialTab={adminInitialTab}
                   onResetUserPassword={async (uid, pw) => {
                     await api.resetUserPassword(token, uid, pw);
                   }}

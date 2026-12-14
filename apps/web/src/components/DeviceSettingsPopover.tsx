@@ -132,7 +132,10 @@ export function DeviceSettingsPopover({
     videoInputs,
     audioOutputs,
     supportsSelectAudioOutput,
+    needsAudioPermission,
+    permissionError,
     refresh: refreshDevices,
+    requestAudioPermission,
   } = useMediaDevicesList();
   const activeTrack =
     kind === "screen" ? screenVideoTrack : kind === "camera" ? cameraVideoTrack : null;
@@ -214,9 +217,12 @@ export function DeviceSettingsPopover({
                     type="button"
                     data-testid="restart-mic-btn"
                     disabled={micBusy}
-                    onClick={onRestartMic}
-                    aria-label="Переподключить микрофон"
-                    title="Переподключить микрофон"
+                    onClick={() => {
+                      void refreshDevices();
+                      onRestartMic();
+                    }}
+                    aria-label="Переподключить микрофон и обновить список устройств"
+                    title="Переподключить микрофон и обновить список устройств"
                     className="inline-flex items-center gap-1 rounded-lg border border-line-strong bg-surface px-2 py-0.5 text-[11px] font-medium text-fg-secondary hover:bg-surface-hover hover:text-fg disabled:opacity-40 transition"
                   >
                     <RefreshCw className={`h-3 w-3 ${micBusy ? "animate-spin" : ""}`} />
@@ -342,10 +348,21 @@ export function DeviceSettingsPopover({
                     {customOutputLabel || "Выбрать динамики в браузере..."}
                   </span>
                 </button>
+              ) : needsAudioPermission ? (
+                <button
+                  type="button"
+                  onClick={() => void requestAudioPermission()}
+                  className="flex w-full items-center justify-between rounded-xl border border-line-strong bg-surface px-3 py-2 text-xs text-fg-secondary hover:bg-tint-strong"
+                >
+                  <span className="truncate">Показать динамики и Bluetooth-наушники…</span>
+                </button>
               ) : (
                 <div className="px-2.5 py-1.5 text-xs text-fg-muted">
                   Используется системный вывод звука
                 </div>
+              )}
+              {permissionError && (
+                <p className="px-1 text-[11px] text-amber-300">{permissionError}</p>
               )}
               {speakerError && <p className="px-1 text-[11px] text-rose-400">{speakerError}</p>}
             </div>

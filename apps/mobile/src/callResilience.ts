@@ -8,6 +8,31 @@ const KEEP_AWAKE_TAG = "lsm-comms-active-call";
 const nativeUpdater = NativeModules.LsmUpdater as
   | { setKeepScreenOn?: (enabled: boolean) => void }
   | undefined;
+const nativeCallService = NativeModules.LsmCallService as
+  | {
+      startCallService?: (title: string, body: string) => void;
+      stopCallService?: () => void;
+    }
+  | undefined;
+
+export function startMobileCallForegroundService(
+  title = "LSM.Comms — Активный звонок",
+  body = "Нажмите, чтобы вернуться во встречу",
+): void {
+  try {
+    nativeCallService?.startCallService?.(title, body);
+  } catch {
+    /* ignore without LsmCallService (iOS or dev client without plugin) */
+  }
+}
+
+export function stopMobileCallForegroundService(): void {
+  try {
+    nativeCallService?.stopCallService?.();
+  } catch {
+    /* ignore */
+  }
+}
 
 export function setMobileKeepScreenOn(enabled: boolean): void {
   try {

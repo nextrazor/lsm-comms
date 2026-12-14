@@ -27,6 +27,8 @@ const PROFILES: Record<string, ToneStep[]> = {
   lobby: [{ freq: 880, freqEnd: 1174.66, start: 0, dur: 0.22, peak: 0.065 }],
   recording: [{ freq: 659.25, freqEnd: 880, start: 0, dur: 0.18, peak: 0.045 }],
   recording_stop: [{ freq: 659.25, freqEnd: 523.25, start: 0, dur: 0.16, peak: 0.04 }],
+  mic_mute: [{ freq: 520, freqEnd: 340, start: 0, dur: 0.09, peak: 0.055 }],
+  mic_unmute: [{ freq: 440, freqEnd: 660, start: 0, dur: 0.09, peak: 0.055 }],
 };
 
 let sharedCtx: AudioContext | null = null;

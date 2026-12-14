@@ -1,15 +1,31 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import {
+  type AttachmentTranscriptStatus,
+  resolveVoiceTranscribeClick,
+  resolveVoiceTranscriptState,
+  type VoiceTranscriptSnapshot,
+} from "@lsm/shared/client";
+import {
   type AudioPlayer,
   type AudioStatus,
   createAudioPlayer,
   setAudioModeAsync,
 } from "expo-audio";
-import { memo, useCallback, useMemo, useState, useSyncExternalStore } from "react";
-import { ActivityIndicator, Pressable, Text, View } from "react-native";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { ActivityIndicator, Clipboard, Pressable, Text, View } from "react-native";
+import { mobileApi } from "../api";
 import { formatDurationClock } from "../chatUtils";
 import { useAppTheme } from "../theme";
 import { createThemedStyles } from "../ui";
+import { MobileVoiceTranscriptBox } from "./MobileVoiceTranscriptBox";
 
 const DEFAULT_WAVEFORM = [
   24, 42, 68, 52, 34, 78, 92, 60, 44, 30, 56, 84, 72, 48, 36, 66, 88, 54, 40, 28, 62, 76, 50, 38,
@@ -171,6 +187,13 @@ interface MobileVoicePlayerProps {
   durationSec?: number | null;
   waveform?: number[] | null;
   isOutgoing?: boolean;
+  attachmentId?: string;
+  serverUrl?: string;
+  token?: string;
+  transcript?: string | null;
+  transcriptStatus?: AttachmentTranscriptStatus | null;
+  transcriptError?: string | null;
+  transcriptUpdatedAt?: string | null;
 }
 
 export const MobileVoicePlayer = memo(function MobileVoicePlayer({
@@ -178,10 +201,108 @@ export const MobileVoicePlayer = memo(function MobileVoicePlayer({
   durationSec,
   waveform,
   isOutgoing = false,
+  attachmentId,
+  serverUrl,
+  token,
+  transcript,
+  transcriptStatus,
+  transcriptError,
+  transcriptUpdatedAt,
 }: MobileVoicePlayerProps) {
   const { colors, isDark } = useAppTheme();
   const s = useStyles();
+  const mountedRef = useRef(true);
+  const prevAttachmentIdRef = useRef(attachmentId);
   const [playbackRate, setPlaybackRate] = useState<1 | 1.5 | 2>(1);
+  const [transcriptExpanded, setTranscriptExpanded] = useState(false);
+  const [requestInFlight, setRequestInFlight] = useState(false);
+  const [localTranscript, setLocalTranscript] = useState<VoiceTranscriptSnapshot | null>(null);
+  const [copiedTranscript, setCopiedTranscript] = useState(false);
+
+  const canTranscribe = Boolean(attachmentId && serverUrl && token);
+  const transcriptState = useMemo(
+    () =>
+      resolveVoiceTranscriptState(
+        {
+          status: transcriptStatus ?? null,
+          text: transcript ?? null,
+          error: transcriptError ?? null,
+          updatedAt: transcriptUpdatedAt ?? null,
+        },
+        localTranscript,
+        requestInFlight,
+      ),
+    [
+      transcriptStatus,
+      transcript,
+      transcriptError,
+      transcriptUpdatedAt,
+      localTranscript,
+      requestInFlight,
+    ],
+  );
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevAttachmentIdRef.current === attachmentId) return;
+    prevAttachmentIdRef.current = attachmentId;
+    setLocalTranscript(null);
+    setTranscriptExpanded(false);
+    setRequestInFlight(false);
+    setCopiedTranscript(false);
+  }, [attachmentId]);
+
+  const requestTranscription = async (force = false) => {
+    if (!attachmentId || !serverUrl || !token || requestInFlight) return;
+    setTranscriptExpanded(true);
+    setRequestInFlight(true);
+    try {
+      const res = await mobileApi.transcribeAttachment(
+        serverUrl,
+        token,
+        attachmentId,
+        force ? { force: true } : {},
+      );
+      if (!mountedRef.current) return;
+      setLocalTranscript({
+        status: res.attachment.transcriptStatus ?? "completed",
+        text: res.attachment.transcript ?? "",
+        error: res.attachment.transcriptError ?? null,
+        updatedAt: res.attachment.transcriptUpdatedAt ?? new Date().toISOString(),
+      });
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setLocalTranscript({
+        status: "failed",
+        text: null,
+        error: err instanceof Error ? err.message : "Не удалось расшифровать голосовое сообщение",
+        updatedAt: new Date().toISOString(),
+      });
+    } finally {
+      if (mountedRef.current) setRequestInFlight(false);
+    }
+  };
+
+  const handleTranscribeToggle = () => {
+    const action = resolveVoiceTranscribeClick(transcriptState, transcriptExpanded);
+    setTranscriptExpanded(action.nextExpanded);
+    if (action.shouldFetch) void requestTranscription(action.forceRetry);
+  };
+
+  const handleCopyTranscript = () => {
+    if (!transcriptState.text || typeof Clipboard?.setString !== "function") return;
+    Clipboard.setString(transcriptState.text);
+    setCopiedTranscript(true);
+    setTimeout(() => {
+      if (mountedRef.current) setCopiedTranscript(false);
+    }, 1500);
+  };
 
   const subscribe = useCallback(
     (cb: () => void) => {
@@ -243,84 +364,129 @@ export const MobileVoicePlayer = memo(function MobileVoicePlayer({
       ? "rgba(148,163,184,0.45)"
       : "rgba(100,116,139,0.35)";
 
+  const showTranscriptBox = transcriptExpanded && canTranscribe;
+  const transcribeTint = outgoingDark ? "#fff" : colors.primary;
+
   return (
-    <View style={s.container}>
-      <Pressable
-        hitSlop={8}
-        onPress={() => void startOrToggleVoice(src, playbackRate)}
-        style={({ pressed }) => [
-          s.playBtn,
-          { backgroundColor: outgoingDark ? "#fff" : colors.primary },
-          pressed && { opacity: 0.72 },
-        ]}
-      >
-        {buffering ? (
-          <ActivityIndicator size="small" color={outgoingDark ? colors.outgoingBubble : "#fff"} />
-        ) : (
-          <Ionicons
-            name={playing ? "pause" : "play"}
-            size={18}
-            color={outgoingDark ? colors.outgoingBubble : "#fff"}
-            style={!playing ? { marginLeft: 2 } : undefined}
-          />
-        )}
-      </Pressable>
-      <View style={s.waveCol}>
-        <View style={s.waveRow}>
-          {bars.map((bar) => (
-            <Pressable key={bar.id} style={s.barHit} onPress={() => handleSeekByBar(bar.slot)}>
-              <View
-                style={[
-                  s.bar,
-                  {
-                    height: `${Math.max(18, Math.min(100, bar.amp))}%`,
-                    backgroundColor:
-                      bar.slot < activeBars
-                        ? outgoingDark
-                          ? "#fff"
-                          : colors.primary
-                        : idleBarColor,
-                  },
-                ]}
-              />
+    <View style={s.root}>
+      <View style={s.container}>
+        <Pressable
+          hitSlop={8}
+          onPress={() => void startOrToggleVoice(src, playbackRate)}
+          style={({ pressed }) => [
+            s.playBtn,
+            { backgroundColor: outgoingDark ? "#fff" : colors.primary },
+            pressed && { opacity: 0.72 },
+          ]}
+        >
+          {buffering ? (
+            <ActivityIndicator size="small" color={outgoingDark ? colors.outgoingBubble : "#fff"} />
+          ) : (
+            <Ionicons
+              name={playing ? "pause" : "play"}
+              size={18}
+              color={outgoingDark ? colors.outgoingBubble : "#fff"}
+              style={!playing ? { marginLeft: 2 } : undefined}
+            />
+          )}
+        </Pressable>
+        <View style={s.waveCol}>
+          <View style={s.waveRow}>
+            {bars.map((bar) => (
+              <Pressable key={bar.id} style={s.barHit} onPress={() => handleSeekByBar(bar.slot)}>
+                <View
+                  style={[
+                    s.bar,
+                    {
+                      height: `${Math.max(18, Math.min(100, bar.amp))}%`,
+                      backgroundColor:
+                        bar.slot < activeBars
+                          ? outgoingDark
+                            ? "#fff"
+                            : colors.primary
+                          : idleBarColor,
+                    },
+                  ]}
+                />
+              </Pressable>
+            ))}
+          </View>
+          <View style={s.footerRow}>
+            <Text style={[s.dur, isOutgoing && { color: colors.outgoingTextMuted }]}>
+              {status.error ||
+                (playing || currentTime > 0
+                  ? `${formatDurationClock(currentTime)} / ${formatDurationClock(effectiveDuration)}`
+                  : formatDurationClock(effectiveDuration))}
+            </Text>
+            <Pressable
+              hitSlop={8}
+              onPress={handleCycleSpeed}
+              style={({ pressed }) => [
+                s.speedBtn,
+                outgoingDark && { backgroundColor: "rgba(255,255,255,0.18)" },
+                pressed && { opacity: 0.72 },
+              ]}
+            >
+              <Text style={[s.speedText, isOutgoing && { color: colors.outgoingText }]}>
+                {playbackRate}x
+              </Text>
             </Pressable>
-          ))}
+          </View>
         </View>
-        <View style={s.footerRow}>
-          <Text style={[s.dur, isOutgoing && { color: colors.outgoingTextMuted }]}>
-            {status.error ||
-              (playing || currentTime > 0
-                ? `${formatDurationClock(currentTime)} / ${formatDurationClock(effectiveDuration)}`
-                : formatDurationClock(effectiveDuration))}
-          </Text>
+        {canTranscribe ? (
           <Pressable
+            testID="mobile-voice-transcribe-btn"
             hitSlop={8}
-            onPress={handleCycleSpeed}
+            onPress={handleTranscribeToggle}
+            accessibilityLabel={
+              showTranscriptBox ? "Скрыть расшифровку" : "Расшифровать голосовое сообщение"
+            }
             style={({ pressed }) => [
-              s.speedBtn,
-              outgoingDark && { backgroundColor: "rgba(255,255,255,0.18)" },
+              s.transcribeBtn,
+              outgoingDark
+                ? showTranscriptBox
+                  ? s.transcribeBtnOutActive
+                  : s.transcribeBtnOut
+                : showTranscriptBox
+                  ? s.transcribeBtnActive
+                  : null,
               pressed && { opacity: 0.72 },
             ]}
           >
-            <Text style={[s.speedText, isOutgoing && { color: colors.outgoingText }]}>
-              {playbackRate}x
-            </Text>
+            {transcriptState.phase === "loading" ? (
+              <ActivityIndicator size="small" color={transcribeTint} />
+            ) : showTranscriptBox ? (
+              <Ionicons name="chevron-up" size={14} color={transcribeTint} />
+            ) : (
+              <View style={s.transcribeLabelRow}>
+                <Ionicons name="arrow-forward" size={10} color={transcribeTint} />
+                <Text style={[s.transcribeLabel, { color: transcribeTint }]}>A</Text>
+              </View>
+            )}
           </Pressable>
-        </View>
+        ) : null}
       </View>
+
+      {showTranscriptBox ? (
+        <MobileVoiceTranscriptBox
+          state={transcriptState}
+          isOutgoing={isOutgoing}
+          copied={copiedTranscript}
+          onCopy={handleCopyTranscript}
+          onRetry={() => void requestTranscription(true)}
+        />
+      ) : null}
     </View>
   );
 });
 
 const useStyles = createThemedStyles((colors) => ({
+  root: { minWidth: 215, maxWidth: 295, marginBottom: 4 },
   container: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 10,
-    minWidth: 210,
-    maxWidth: 280,
+    gap: 8,
     paddingVertical: 2,
-    marginBottom: 4,
   },
   playBtn: {
     width: 38,
@@ -347,4 +513,27 @@ const useStyles = createThemedStyles((colors) => ({
     backgroundColor: colors.chipBg,
   },
   speedText: { color: colors.text, fontSize: 10, fontWeight: "700" },
+  transcribeBtn: {
+    height: 30,
+    minWidth: 32,
+    paddingHorizontal: 7,
+    borderRadius: 8,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: colors.primarySurface,
+  },
+  transcribeBtnActive: {
+    borderWidth: 1,
+    borderColor: colors.primary,
+  },
+  transcribeBtnOut: {
+    backgroundColor: "rgba(255,255,255,0.16)",
+  },
+  transcribeBtnOutActive: {
+    backgroundColor: "rgba(255,255,255,0.28)",
+    borderWidth: 1,
+    borderColor: "rgba(255,255,255,0.35)",
+  },
+  transcribeLabelRow: { flexDirection: "row", alignItems: "center", gap: 1 },
+  transcribeLabel: { fontSize: 11.5, fontWeight: "800" },
 }));

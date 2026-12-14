@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { Platform, Pressable, ScrollView, Text, View } from "react-native";
 import { MobileAgentAudioPlayer } from "../agentAudio";
 import { mobileApi } from "../api";
+import { MobileMicSettingsSection } from "../components/MobileMicSettingsSection";
 import { MobileUserAvatar } from "../components/MobileUserAvatar";
 import { MobileVideoStreamPicker } from "../components/MobileVideoStreamPicker";
 import {
@@ -623,28 +624,13 @@ export function SettingsScreen({
         />
       </View>
 
-      <View style={s.section}>
-        <Text style={s.secTitle}>Микрофон и шумоподавление</Text>
-        <SegmentedTabs
-          value={noiseMode}
-          onChange={(m) => {
-            setNoiseMode(m);
-            void saveNoiseSuppressionMode(m);
-          }}
-          options={[
-            { id: "off", label: "Выкл", testID: "settings-ns-off" },
-            { id: "standard", label: "Стандарт", testID: "settings-ns-standard" },
-            { id: "enhanced", label: "Усиленный", testID: "settings-ns-enhanced" },
-          ]}
-        />
-        <Text style={s.meta}>
-          {noiseMode === "off"
-            ? "Без фильтрации — чистый сигнал микрофона."
-            : noiseMode === "standard"
-              ? "Встроенное шумоподавление WebRTC для повседневных звонков."
-              : "Аппаратная изоляция голоса ОС (Voice Isolation + режим голосовой связи)."}
-        </Text>
-      </View>
+      <MobileMicSettingsSection
+        noiseMode={noiseMode}
+        onChangeNoiseMode={(m) => {
+          setNoiseMode(m);
+          void saveNoiseSuppressionMode(m);
+        }}
+      />
 
       <View style={s.section}>
         <Text style={s.secTitle}>Качество стриминга видео</Text>

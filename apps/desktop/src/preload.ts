@@ -3,6 +3,7 @@ import { contextBridge, ipcRenderer } from "electron";
 import { onChannel, registerDialogBridges } from "./dialog-preload";
 
 declare const __APP_VERSION__: string;
+declare const __APP_BUILD__: number;
 
 const isNonEmptyStr = (v: unknown): v is string => typeof v === "string" && v.length > 0;
 
@@ -10,6 +11,10 @@ contextBridge.exposeInMainWorld("lsmDesktop", {
   isDesktop: true as const,
   platform: process.platform,
   version: typeof __APP_VERSION__ === "string" ? __APP_VERSION__ : "0.1.0",
+  buildNumber:
+    typeof __APP_BUILD__ === "number" && Number.isInteger(__APP_BUILD__) && __APP_BUILD__ > 0
+      ? __APP_BUILD__
+      : 1,
   getInfo: (): Promise<LsmDesktopInfo> => ipcRenderer.invoke("desktop:get-info"),
   setUnreadCount: (count: number) =>
     ipcRenderer.send(
@@ -40,7 +45,12 @@ contextBridge.exposeInMainWorld("lsmDesktop", {
     force?: boolean;
   }): Promise<boolean> => ipcRenderer.invoke("desktop:notify-alert", p),
   openServerSettings: () => ipcRenderer.send("desktop:open-server-settings"),
-  checkForUpdates: (): Promise<unknown> => ipcRenderer.invoke("desktop:check-updates"),
+  checkForUpdates: (opts?: { silent?: boolean }): Promise<unknown> =>
+    ipcRenderer.invoke(
+      "desktop:check-updates",
+      opts ? { silent: Boolean(opts.silent) } : undefined,
+    ),
+  getUpdaterState: (): Promise<unknown> => ipcRenderer.invoke("desktop:updater-get-state"),
   openUpdater: () => ipcRenderer.send("desktop:open-updater"),
   clearCacheAndReload: (): Promise<unknown> => ipcRenderer.invoke("desktop:clear-cache-and-reload"),
   setCallActive: (active: boolean) => ipcRenderer.send("desktop:set-call-active", Boolean(active)),
@@ -58,6 +68,17 @@ contextBridge.exposeInMainWorld("lsmDesktop", {
     onChannel("desktop:screen-share-preset-selected", cb, isNonEmptyStr),
   onFormatAction: (cb: (action: string) => void) =>
     onChannel("desktop:format-action", cb, isNonEmptyStr),
+  getGlobalMicHotkey: (): Promise<{ hotkey: string | null }> =>
+    ipcRenderer.invoke("desktop:get-global-mic-hotkey"),
+  setGlobalMicHotkey: (
+    hotkey: string | null,
+  ): Promise<{ ok: boolean; hotkey: string | null; registered: boolean; error?: string }> =>
+    ipcRenderer.invoke("desktop:set-global-mic-hotkey", hotkey),
+  onToggleMic: (cb: () => void) => onChannel("desktop:toggle-mic", cb as () => void),
+  onUpdaterState: (cb: (state: Record<string, unknown>) => void) =>
+    onChannel("desktop:updater-state", cb, (v): v is Record<string, unknown> =>
+      Boolean(v && typeof v === "object" && "status" in v),
+    ),
 });
 
 // Explicitly register local dialog bridge when mainWindow falls back to `connect.html?mode=error`.

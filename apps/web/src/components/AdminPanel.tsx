@@ -41,14 +41,16 @@ import { api } from "../api";
 import { getAvatarGradient, getInitials } from "../lib/uiHelpers";
 import { AdminAiConfigTab } from "./AdminAiConfigTab";
 import { AdminOidcSyncButton } from "./AdminOidcSyncButton";
+import { AdminReleasesSummary } from "./AdminReleasesSummary";
 import { AUDIT_ACTION_OPTIONS, formatBytes, formatDateTime } from "./adminPanelUtils";
 import { AdminTableSkeleton } from "./Skeletons";
 import { Button, Modal } from "./ui/Primitives";
 
-type AdminTab = "users" | "quotas" | "audit" | "webhooks" | "ai" | "releases";
+export type AdminTab = "users" | "quotas" | "audit" | "webhooks" | "ai" | "releases";
 interface AdminPanelProps {
   token: string;
   currentUser: PublicUser;
+  initialTab?: AdminTab;
   onResetUserPassword?: (userId: string, newPassword: string) => Promise<void>;
   onUsersChanged?: () => void;
 }
@@ -64,10 +66,14 @@ const TH =
 export function AdminPanel({
   token,
   currentUser,
+  initialTab,
   onResetUserPassword,
   onUsersChanged,
 }: AdminPanelProps) {
-  const [activeTab, setActiveTab] = useState<AdminTab>("users");
+  const [activeTab, setActiveTab] = useState<AdminTab>(initialTab ?? "users");
+  useEffect(() => {
+    if (initialTab) setActiveTab(initialTab);
+  }, [initialTab]);
   const [overview, setOverview] = useState<AdminOverviewDTO | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -1274,6 +1280,7 @@ export function AdminPanel({
 
         {activeTab === "releases" && (
           <div className="space-y-4">
+            <AdminReleasesSummary releases={releases} onSelectPlatform={setReleasePlatform} />
             <form
               onSubmit={(e) => void handlePublishRelease(e)}
               className={`${CARD} p-4 space-y-3`}

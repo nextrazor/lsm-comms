@@ -98,15 +98,15 @@ async function runClientUpdates() {
       return json.release;
     };
     const [macRel] = await Promise.all([
-      upload(dmg, "macos-arm64", midVer),
-      upload(exe, "windows-x64", null),
-      upload(apk, "android-apk", baseVer),
+      upload(dmg, "desktop_mac_arm64", midVer),
+      upload(exe, "desktop_win_x64", null),
+      upload(apk, "android_arm64", baseVer),
     ]);
 
     assert(
       (
         await apiRaw(
-          `/api/v1/updates/check?platform=macos-arm64&channel=stable&currentVersion=${baseVer}`,
+          `/api/v1/updates/check?platform=desktop_mac_arm64&channel=stable&version=${baseVer}`,
         )
       ).data.mandatory === true,
       `${baseVer} should be mandatory`,
@@ -114,7 +114,7 @@ async function runClientUpdates() {
     assert(
       (
         await apiRaw(
-          `/api/v1/updates/check?platform=macos-arm64&channel=stable&currentVersion=${midVer}`,
+          `/api/v1/updates/check?platform=desktop_mac_arm64&channel=stable&version=${midVer}`,
         )
       ).data.mandatory === false,
       `${midVer} should be optional`,
@@ -122,7 +122,7 @@ async function runClientUpdates() {
     assert(
       (
         await apiRaw(
-          `/api/v1/updates/check?platform=macos-arm64&channel=stable&currentVersion=${nextVer}&currentBuild=2`,
+          `/api/v1/updates/check?platform=desktop_mac_arm64&channel=stable&version=${nextVer}&build=2`,
         )
       ).data.updateAvailable === false,
       "Build 2 should not update",
@@ -130,7 +130,7 @@ async function runClientUpdates() {
     assert(
       (
         await apiRaw(
-          `/api/v1/updates/check?platform=macos-arm64&channel=stable&currentVersion=${nextVer}&currentBuild=1`,
+          `/api/v1/updates/check?platform=desktop_mac_arm64&channel=stable&version=${nextVer}&build=1`,
         )
       ).data.updateAvailable === true,
       "Build 1 should update",
@@ -189,7 +189,7 @@ async function runClientUpdates() {
       await page.getByTestId("nav-tab-admin").click();
       await page.getByTestId("admin-tab-releases").click();
       await page.getByTestId("admin-release-file-input").setInputFiles(portExe.path);
-      await page.getByTestId("admin-release-platform").selectOption("windows-portable");
+      await page.getByTestId("admin-release-platform").selectOption("desktop_win_portable");
       await page.getByTestId("admin-release-version").fill(nextVer);
       await page.getByTestId("admin-release-build").fill("2");
       await page.getByTestId("admin-release-notes").fill("UI Portable E2E");
@@ -197,7 +197,7 @@ async function runClientUpdates() {
       await waitFor(async () => {
         const pRel = (
           await apiRaw("/api/v1/admin/releases", { token: adminToken })
-        ).data.releases.find((r) => r.platform === "windows-portable" && r.version === nextVer);
+        ).data.releases.find((r) => r.platform === "desktop_win_portable" && r.version === nextVer);
         if (pRel && !uploadedIds.includes(pRel.id)) uploadedIds.push(pRel.id);
         return Boolean(pRel);
       }, 15000);

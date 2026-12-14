@@ -266,6 +266,38 @@ class TestSttWorker(unittest.TestCase):
                 stdout.close()
                 stderr.close()
 
+    def test_decode_via_ffmpeg_uses_seekable_temp_file_for_raw_bytes(self) -> None:
+        captured: dict[str, Any] = {}
+
+        class _FakeProc:
+            returncode = 0
+            stdout = array.array("h", [1000, -1000, 2000, -2000]).tobytes()
+            stderr = b""
+
+        orig_run = self.worker.subprocess.run
+
+        def fake_run(cmd: list[str], **kw: Any) -> _FakeProc:
+            input_idx = cmd.index("-i") + 1
+            captured["input_path"] = cmd[input_idx]
+            captured["stdin_input"] = kw.get("input")
+            captured["existed_during_run"] = os.path.exists(cmd[input_idx])
+            with open(cmd[input_idx], "rb") as f:
+                captured["file_bytes"] = f.read()
+            return _FakeProc()
+
+        self.worker.subprocess.run = fake_run
+        try:
+            pcm = self.worker._decode_via_ffmpeg("pipe:0", 30, b"fake-m4a-payload")
+        finally:
+            self.worker.subprocess.run = orig_run
+
+        self.assertEqual(pcm.size, 4)
+        self.assertIsNone(captured["stdin_input"])
+        self.assertNotEqual(captured["input_path"], "pipe:0")
+        self.assertTrue(captured["existed_during_run"])
+        self.assertEqual(captured["file_bytes"], b"fake-m4a-payload")
+        self.assertFalse(os.path.exists(captured["input_path"]))
+
     def test_streaming_transcribe_file_windows_and_idle_exit(self) -> None:
         with tempfile.TemporaryDirectory(prefix="lsm-stt-stream-") as d:
             wav_path = os.path.join(d, "long.wav")
