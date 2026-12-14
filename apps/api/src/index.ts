@@ -31,6 +31,7 @@ import { registerNotificationRoutes } from "./routes/notifications.js";
 import { ensurePlushkinBotUser, registerPlushkinChatRoutes } from "./routes/plushkin-chat.js";
 import { registerProfileRoutes } from "./routes/profile.js";
 import { registerPushRoutes } from "./routes/push.js";
+import { registerReleaseChannelRoutes } from "./routes/release-channels.js";
 import { registerUpdateRoutes } from "./routes/updates.js";
 import {
   ensureAttachmentTranscriptColumns,
@@ -212,6 +213,7 @@ async function main(): Promise<void> {
     registerMediaLibraryRoutes,
     registerConversationRoutes,
     registerPlushkinChatRoutes,
+    registerReleaseChannelRoutes,
     registerDeviceRoutes,
     registerAttachmentRoutes,
     registerVoiceTranscriptionRoutes,

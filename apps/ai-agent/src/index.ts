@@ -2,6 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import {
   type AgentSessionRequestedWebhook,
   type AgentWebhookPayload,
+  runReleaseFeedSchema,
   scaleAgentPoolSchema,
   serverSttEngineSchema,
   ttsEngineSchema,
@@ -19,6 +20,7 @@ import {
 } from "./config-client.js";
 import { disposeRtcIfLoaded } from "./livekit-publisher.js";
 import { PlushkinPoolSupervisor } from "./pool-supervisor.js";
+import { PlushkinReleaseChannelsScheduler } from "./release-channels/index.js";
 import {
   type ServerSttResult,
   testServerStt,
@@ -102,6 +104,7 @@ const optStr = (v: unknown) => (typeof v === "string" && v ? v : undefined);
 async function main() {
   const app = Fastify({ logger: true, bodyLimit: 20 * 1024 * 1024 });
   const supervisor = new PlushkinPoolSupervisor();
+  const releaseChannels = new PlushkinReleaseChannelsScheduler();
   app.addContentTypeParser("application/json", { parseAs: "string" }, (_req, body, done) =>
     done(null, body),
   );
@@ -413,6 +416,19 @@ async function main() {
           }
         : reply.code(502).send(res);
     });
+
+    admin.post("/release-channels/run", async (req, reply) => {
+      const body = parseJsonBody(req, reply, true);
+      if (!body) return;
+      const feedId = typeof body.feedId === "string" ? body.feedId.trim() : "";
+      if (!feedId) return reply.code(400).send({ ok: false, error: "Missing feedId" });
+      const parsed = runReleaseFeedSchema.safeParse(body);
+      if (!parsed.success) {
+        return reply.code(400).send({ ok: false, error: "Invalid run payload" });
+      }
+      const res = await releaseChannels.runFeedById(feedId, parsed.data);
+      return reply.code(res.ok ? 200 : 502).send(res);
+    });
     done();
   });
 
@@ -460,10 +476,12 @@ async function main() {
   });
 
   await supervisor.start();
+  releaseChannels.start();
   let shuttingDown = false;
   const shutdown = () => {
     if (!shuttingDown) {
       shuttingDown = true;
+      releaseChannels.stop();
       void Promise.allSettled([supervisor.stopAndDrain(2_500), app.close().catch(() => {})])
         .then(() => disposeRtcIfLoaded())
         .finally(() => process.exit(0));

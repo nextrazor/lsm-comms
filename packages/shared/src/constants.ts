@@ -181,6 +181,7 @@ export const AI_USAGE_OPERATIONS = [
   "stt_realtime",
   "stt_postprocess",
   "tts_reply",
+  "release_digest",
   "other",
 ] as const;
 export const AI_USAGE_COST_SOURCES = ["provider", "estimated", "free"] as const;

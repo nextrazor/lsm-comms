@@ -5,6 +5,7 @@ import type {
   PlushkinResponseMode,
   PlushkinUserPreferencesDTO,
 } from "./plushkin.js";
+import { createReleaseChannelsApiMethods } from "./release-channels-api.js";
 import type * as T from "./types.js";
 
 export interface PlushkinApiTransport {
@@ -150,5 +151,6 @@ export function createPlushkinApiMethods(t: PlushkinApiTransport) {
         typeof body === "string" ? { action: body } : body,
         token,
       ),
+    ...createReleaseChannelsApiMethods(t),
   };
 }

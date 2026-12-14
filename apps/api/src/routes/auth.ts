@@ -23,6 +23,7 @@ import {
   handleOidcCallback,
   renderMobileOidcBounceHtml,
 } from "../services/oidc.js";
+import { autoSubscribeUserToReleaseChannels } from "../services/release-channels.js";
 import { publicUserSelectColumns, toPublicUser } from "../services/user-profile.js";
 
 const oidcExchangeSchema = z.object({
@@ -155,6 +156,9 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
     if (!created) throw new HttpError(409, "Пользователь с таким email уже существует");
 
     invalidateEmployeeDirectoryCache();
+    if (created.role === "admin" || created.role === "employee") {
+      void autoSubscribeUserToReleaseChannels(created.id);
+    }
     const pub = toPublicUser(created);
     setCachedPublicUser(created.id, pub);
     const token = await signUserToken({

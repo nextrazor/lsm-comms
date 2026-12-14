@@ -182,6 +182,11 @@ const signJwt = (payload: Record<string, unknown>, sub: string, exp: string) =>
 export const signUserToken = (user: { id: string; role: UserRole; displayName: string }) =>
   signJwt({ kind: "user", role: user.role, displayName: user.displayName }, user.id, "7d");
 
+export const signShortLivedUserToken = (
+  user: { id: string; role: UserRole; displayName: string },
+  ttl = "10m",
+) => signJwt({ kind: "user", role: user.role, displayName: user.displayName }, user.id, ttl);
+
 export const signGuestToken = (input: {
   identity: string;
   displayName: string;

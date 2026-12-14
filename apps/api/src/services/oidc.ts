@@ -28,6 +28,7 @@ import {
   sanitizeNextPath,
   shouldGrantAdminRole,
 } from "./oidc-helpers.js";
+import { autoSubscribeUserToReleaseChannels } from "./release-channels.js";
 import { toPublicUser } from "./user-profile.js";
 
 export {
@@ -266,6 +267,9 @@ async function provisionOidcUser(
 
   invalidateUserAuthCache(provisioned.id);
   invalidateEmployeeDirectoryCache();
+  if (provisioned.role === "admin" || provisioned.role === "employee") {
+    void autoSubscribeUserToReleaseChannels(provisioned.id);
+  }
   return provisioned;
 }
 

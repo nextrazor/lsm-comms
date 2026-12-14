@@ -6,6 +6,7 @@ import { env } from "../env.js";
 import { HttpError } from "../lib/http.js";
 import { invalidateEmployeeDirectoryCache, invalidateUserAuthCache } from "./auth.js";
 import { getOidcDiscovery, getOidcRuntimeConfig, mergeUserTags } from "./oidc.js";
+import { autoSubscribeUserToReleaseChannels } from "./release-channels.js";
 
 const OIDC_DIRECTORY_DISABLED_REASON = "Отключён в корпоративном каталоге SSO";
 
@@ -259,17 +260,23 @@ export async function syncKeycloakDirectory(
       invalidateUserAuthCache(existing.id);
       updated += 1;
     } else {
-      await db.insert(users).values({
-        email: item.email,
-        displayName: item.displayName,
-        fullName: item.fullName,
-        phone: item.phone,
-        jobTitle: item.jobTitle,
-        tags: item.tags,
-        role: isAdminEmail ? "admin" : "employee",
-        authProvider: "oidc",
-        oidcSubject: item.oidcSubject,
-      });
+      const [inserted] = await db
+        .insert(users)
+        .values({
+          email: item.email,
+          displayName: item.displayName,
+          fullName: item.fullName,
+          phone: item.phone,
+          jobTitle: item.jobTitle,
+          tags: item.tags,
+          role: isAdminEmail ? "admin" : "employee",
+          authProvider: "oidc",
+          oidcSubject: item.oidcSubject,
+        })
+        .returning({ id: users.id });
+      if (inserted) {
+        void autoSubscribeUserToReleaseChannels(inserted.id);
+      }
       created += 1;
     }
   }

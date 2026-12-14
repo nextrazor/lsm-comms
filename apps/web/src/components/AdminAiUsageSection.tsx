@@ -42,6 +42,7 @@ const OPERATION_LABELS: Record<AiUsageOperation, string> = {
   stt_realtime: "Распознавание речи (Live STT)",
   stt_postprocess: "Транскрибация записи (STT)",
   tts_reply: "Озвучка ответов (TTS)",
+  release_digest: "Автоканалы обновлений",
   other: "Прочие вызовы",
 };
 

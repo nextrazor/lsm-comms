@@ -14,3 +14,5 @@ export const userAiPreferences = pgTable("user_ai_preferences", {
   memoryNotes: jsonb("memory_notes").$type<string[]>().notNull().default([]),
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 });
+
+export * from "./schema-release-channels.js";

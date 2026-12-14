@@ -23,15 +23,20 @@ WORKDIR /app
 ENV NODE_ENV=production
 ENV NODE_OPTIONS="--max-old-space-size=512" MALLOC_ARENA_MAX=2
 
-# ffmpeg для аудио-конвертации + Python TTS (TeraTTSv2 ONNX, Silero v5, edge-tts, Piper ONNX) + Python Server STT (GigaAM v3/v2 ONNX int8 via onnx-asr)
+# ffmpeg для аудио-конвертации + Python TTS/STT + headless Chromium для реальных скриншотов автоканалов Плюшкина
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
+    chromium \
     espeak-ng \
     ffmpeg \
+    fonts-dejavu-core \
+    fonts-liberation \
+    git \
     python3 \
     python3-venv \
     wget \
   && rm -rf /var/lib/apt/lists/*
+ENV PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/usr/bin/chromium
 
 ARG ENABLE_SILERO_TORCH=true
 

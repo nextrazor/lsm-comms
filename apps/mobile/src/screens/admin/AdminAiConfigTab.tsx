@@ -30,11 +30,12 @@ import {
 } from "./AdminAiExtraSections";
 import { AdminAiLlmCard, AdminAiPoolCard, type AiDraft } from "./AdminAiSections";
 import { AdminAiUsageSection } from "./AdminAiUsageSection";
+import { AdminReleaseChannelsTab } from "./AdminReleaseChannelsTab";
 
 export function AdminAiConfigTab({ serverUrl, token }: { serverUrl: string; token: string }) {
   const { colors } = useAppTheme();
   const s = useStyles();
-  const [subTab, setSubTab] = useState<"config" | "usage" | "logs">("config");
+  const [subTab, setSubTab] = useState<"config" | "channels" | "usage" | "logs">("config");
   const [config, setConfig] = useState<AiAgentPublicConfigDTO | null>(null);
   const [oauthPresets, setOauthPresets] = useState<OAuthPresetDTO[]>([]);
   const [draft, setDraft] = useState<AiDraft>({});
@@ -162,6 +163,7 @@ export function AdminAiConfigTab({ serverUrl, token }: { serverUrl: string; toke
         onChange={setSubTab}
         options={[
           { id: "config", label: "Настройки" },
+          { id: "channels", label: "Автоканалы" },
           { id: "usage", label: "Использование" },
           { id: "logs", label: "Логи ИИ", badge: toolLogs.length },
         ]}
@@ -169,7 +171,9 @@ export function AdminAiConfigTab({ serverUrl, token }: { serverUrl: string; toke
       {notice ? <Text style={s.okTxt}>{notice}</Text> : null}
       <ErrorBanner message={error} onDismiss={() => setError(null)} />
 
-      {subTab === "usage" ? (
+      {subTab === "channels" ? (
+        <AdminReleaseChannelsTab serverUrl={serverUrl} token={token} />
+      ) : subTab === "usage" ? (
         <AdminAiUsageSection serverUrl={serverUrl} token={token} />
       ) : subTab === "logs" ? (
         <AdminAiToolLogsCard

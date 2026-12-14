@@ -10,6 +10,8 @@ export * from "./mic-hotkeys.js";
 export * from "./plushkin.js";
 export * from "./quick-reactions.js";
 export * from "./recurrence.js";
+export * from "./release-channels.js";
+export * from "./release-channels-api.js";
 export * from "./rich-render.js";
 export * from "./schemas.js";
 export * from "./semver.js";

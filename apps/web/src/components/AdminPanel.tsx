@@ -39,7 +39,7 @@ import {
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { getAvatarGradient, getInitials } from "../lib/uiHelpers";
-import { AdminAiConfigTab } from "./AdminAiConfigTab";
+import { AdminAiTabWrapper } from "./AdminAiTabWrapper";
 import { AdminOidcSyncButton } from "./AdminOidcSyncButton";
 import { AdminReleasesSummary } from "./AdminReleasesSummary";
 import { AUDIT_ACTION_OPTIONS, formatBytes, formatDateTime } from "./adminPanelUtils";
@@ -1604,7 +1604,7 @@ export function AdminPanel({
         )}
 
         {activeTab === "ai" && (
-          <AdminAiConfigTab token={token} onNotice={showNotice} onError={setError} />
+          <AdminAiTabWrapper token={token} onNotice={showNotice} onError={setError} />
         )}
       </div>
 
