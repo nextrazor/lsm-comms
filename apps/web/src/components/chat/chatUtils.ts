@@ -103,3 +103,24 @@ export function formatDiscussionCountLabel(count: number): string {
   if (mod10 >= 2 && mod10 <= 4 && (mod100 < 10 || mod100 >= 20)) return `${count} комментария`;
   return `${count} комментариев`;
 }
+
+export function sortPinnedMessages(list: ChatMessageDTO[]): ChatMessageDTO[] {
+  return [...list].sort(
+    (a, b) =>
+      Math.max(
+        b.pinnedAt ? Date.parse(b.pinnedAt) : 0,
+        b.personalPinnedAt ? Date.parse(b.personalPinnedAt) : 0,
+      ) -
+      Math.max(
+        a.pinnedAt ? Date.parse(a.pinnedAt) : 0,
+        a.personalPinnedAt ? Date.parse(a.personalPinnedAt) : 0,
+      ),
+  );
+}
+
+export function formatTypingUsers(names: string[]): string | null {
+  if (names.length === 0) return null;
+  if (names.length === 1) return `${names[0]} печатает...`;
+  if (names.length === 2) return `${names[0]}, ${names[1]} печатают...`;
+  return `${names[0]} и ещё ${names.length - 1} печатают...`;
+}

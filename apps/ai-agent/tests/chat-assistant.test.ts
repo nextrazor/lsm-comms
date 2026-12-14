@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import test from "node:test";
 import type { AgentChatMentionWebhook } from "@lsm/shared/agent";
+import { buildDefaultAiRuntimeConfig } from "@lsm/shared/agent";
 import { handleEnhancedChatMention } from "../src/chat-assistant.js";
 import { buildHeuristicRichAnswer } from "../src/chat-heuristics.js";
 import { handlePrivateMeetingAsk } from "../src/chat-private.js";
@@ -11,6 +12,8 @@ import {
   toOpenAiUserContent,
 } from "../src/llm/multimodal.js";
 import { readAnthropicSse, readGeminiSse, readOpenAiSse } from "../src/llm/streaming.js";
+import { runAgentTurnWithTools } from "../src/session-manager.js";
+import { buildCombinedMeetingTranscript } from "../src/stt/postprocess.js";
 
 function makePayload(
   overrides: Partial<AgentChatMentionWebhook> & { apiBaseUrl?: string } = {},
@@ -315,4 +318,134 @@ test("heuristics clean transcript suffix, handle multi-intent compare, and priva
   );
   const gemThinkRes = await readGeminiSse(gemThinkStream);
   assert.equal(gemThinkRes.content, "<thinking>Анализ</thinking>\nИтог");
+});
+
+test("SSE readers detect length truncation & trailing lines, and runAgentTurnWithTools auto-retries truncated replies", async () => {
+  // Trailing SSE line without final newline + finish_reason=length
+  const oaiTrunc = await readOpenAiSse(
+    new Response(
+      'data: {"choices":[{"delta":{"content":"Искать информац"},"finish_reason":"length"}]}',
+      { headers: { "content-type": "text/event-stream" } },
+    ),
+  );
+  assert.equal(oaiTrunc.content, "Искать информац");
+  assert.equal(oaiTrunc.finishReason, "length");
+  assert.equal(oaiTrunc.truncated, true);
+
+  const anthTrunc = await readAnthropicSse(
+    new Response(
+      'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Обрез"}}\n' +
+        'data: {"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":50}}',
+      { headers: { "content-type": "text/event-stream" } },
+    ),
+  );
+  assert.equal(anthTrunc.content, "Обрез");
+  assert.equal(anthTrunc.truncated, true);
+
+  const gemTrunc = await readGeminiSse(
+    new Response(
+      'data: {"candidates":[{"content":{"parts":[{"text":"Планировщ"}]},"finishReason":"MAX_TOKENS"}]}',
+      { headers: { "content-type": "text/event-stream" } },
+    ),
+  );
+  assert.equal(gemTrunc.content, "Планировщ");
+  assert.equal(gemTrunc.truncated, true);
+
+  const seenMaxTokens: number[] = [];
+  let prefetchResetCount = 0;
+  const turn = await runAgentTurnWithTools({
+    cfg: buildDefaultAiRuntimeConfig(),
+    systemPrompt: "Отвечай кратко.",
+    userPrompt: "Что ты умеешь?",
+    speakerTier: "internal",
+    apiBaseUrl: "http://127.0.0.1:4000/api/v1/connector",
+    bearerToken: "tok",
+    conversationId: "conv-1",
+    sessionId: "sess-1",
+    onToolCallsDetected: () => {
+      prefetchResetCount += 1;
+    },
+    completeFn: async (inp) => {
+      seenMaxTokens.push(inp.maxTokens ?? 0);
+      if (seenMaxTokens.length === 1) {
+        return {
+          content: "Я могу искать информац",
+          toolCalls: [],
+          providerUsed: "modelproxy",
+          modelUsed: "gpt-6.1-terra",
+          finishReason: "length",
+          truncated: true,
+        };
+      }
+      return {
+        content: "Я могу искать информацию, проверять расписание и помогать на встречах.",
+        toolCalls: [],
+        providerUsed: "modelproxy",
+        modelUsed: "gpt-6.1-terra",
+        finishReason: "stop",
+        truncated: false,
+      };
+    },
+  });
+  assert.ok((seenMaxTokens[0] ?? 0) >= 2400);
+  assert.ok((seenMaxTokens[1] ?? 0) >= 4800);
+  assert.equal(prefetchResetCount, 1);
+  assert.equal(
+    turn.spokenText,
+    "Я могу искать информацию, проверять расписание и помогать на встречах.",
+  );
+
+  // Combined post-meeting transcript interleaves participant utterances and AI agent answers chronologically
+  const combined = buildCombinedMeetingTranscript({
+    clientSegments: [
+      {
+        id: "u1",
+        meetingId: "m1",
+        conversationId: "c1",
+        speakerId: "user-1",
+        speakerIdentity: "user:user-1",
+        speakerName: "Роман",
+        text: "Плюшкин, что такое Lanit Smart Manufacturing?",
+        isFinal: true,
+        source: "server_stt",
+        language: "ru",
+        confidence: 0.95,
+        wakeWordDetected: true,
+        wakeCommand: "что такое Lanit Smart Manufacturing?",
+        startedAt: "2026-12-13T20:36:01.000Z",
+        endedAt: "2026-12-13T20:36:04.000Z",
+        createdAt: "2026-12-13T20:36:04.000Z",
+      },
+      {
+        id: "u2",
+        meetingId: "m1",
+        conversationId: "c1",
+        speakerId: "user-1",
+        speakerIdentity: "user:user-1",
+        speakerName: "Роман",
+        text: "Спасибо, зафиксируем это.",
+        isFinal: true,
+        source: "server_stt",
+        language: "ru",
+        confidence: 0.98,
+        wakeWordDetected: false,
+        wakeCommand: null,
+        startedAt: "2026-12-13T20:36:25.000Z",
+        endedAt: "2026-12-13T20:36:27.000Z",
+        createdAt: "2026-12-13T20:36:27.000Z",
+      },
+    ],
+    agentMessages: [
+      {
+        id: "a1",
+        senderName: "Плюшкин",
+        content: "Это российская цифровая платформа для планирования и управления производством.",
+        createdAt: "2026-12-13T20:36:11.000Z",
+      },
+    ],
+  });
+  const idxQ = combined.indexOf("Роман: Плюшкин, что такое");
+  const idxA = combined.indexOf("Плюшкин (ИИ-ассистент): Это российская цифровая платформа");
+  const idxThx = combined.indexOf("Роман: Спасибо, зафиксируем это.");
+  assert.ok(idxQ >= 0 && idxA > idxQ && idxThx > idxA);
 });

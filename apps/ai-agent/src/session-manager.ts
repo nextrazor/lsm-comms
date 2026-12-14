@@ -1408,14 +1408,16 @@ export async function runAgentTurnWithTools(input: {
     calendarBearerToken: input.requesterCtx?.calendarBearerToken,
   };
   const maxSteps = input.isChatMention ? 4 : 3;
+  const baseMaxTokens = input.maxTokens ?? 2400;
+  let retriedTruncated = false;
   for (let step = 0; step <= maxSteps; step++) {
     const isLast = step === maxSteps;
-    const comp = await complete({
+    let comp = await complete({
       config: cfg,
       messages,
       ...(isLast ? (webIngested ? { tools: [] } : {}) : { tools: webIngested ? [] : tools }),
-      maxTokens: input.maxTokens ?? 350,
-      timeoutMs: !isLast && input.isChatMention ? 22_000 : 16_000,
+      maxTokens: baseMaxTokens,
+      timeoutMs: !isLast && input.isChatMention ? 30_000 : 28_000,
       abortSignal: input.abortSignal,
       preferFastModel: true,
       speakerTier,
@@ -1423,6 +1425,22 @@ export async function runAgentTurnWithTools(input: {
       onSentenceDelta: input.onSentenceDelta,
       onToolCallsDetected: input.onToolCallsDetected,
     });
+    if ((isLast || !comp.toolCalls.length) && comp.truncated && !retriedTruncated) {
+      retriedTruncated = true;
+      input.onToolCallsDetected?.();
+      comp = await complete({
+        config: cfg,
+        messages,
+        tools: [],
+        maxTokens: Math.max(baseMaxTokens * 2, 4800),
+        timeoutMs: 32_000,
+        abortSignal: input.abortSignal,
+        preferFastModel: true,
+        speakerTier,
+        usageContext,
+        onSentenceDelta: input.onSentenceDelta,
+      });
+    }
     if (isLast || !comp.toolCalls.length) {
       const ans = comp.content || (isLast ? "Выполнил." : "Готово, сделал.");
       return {
@@ -1564,8 +1582,9 @@ async function handleDirectWakeCommand(
       .filter(Boolean)
       .join("\n");
     const systemPrompt = [
-      `Ты — ${cfg.agentName}, живой корпоративный ИИ-участник на встрече. Отвечай естественно и кратко (1-2 коротких предложения).`,
-      "Правила: не перечисляй функции без вопроса «что ты умеешь?»; без Markdown, эмодзи, скобок, URL или ID в речи; не повторяй фразу пользователя; на «повтори/договори/что хотел сказать» опирайся на свою перебитую/последнюю реплику.",
+      `Ты — ${cfg.agentName}, живой корпоративный ИИ-участник на встрече. Отвечай естественно, по делу и законченно (2–4 коротких предложения, всегда договаривай мысль до точки).`,
+      "Ограничения голосового формата: твой ответ озвучивается голосом в реальном времени, поэтому не пиши Markdown, эмодзи, скобки, URL или ID, не делай длинных списков вслух и держи внутренние рассуждения (reasoning) максимально компактными ради скорости. Если тема объёмная — дай законченную краткую выжимку голосом и предложи расписать подробности в чате.",
+      "Правила: не перечисляй функции без вопроса «что ты умеешь?»; не повторяй фразу пользователя; на «повтори/договори/что хотел сказать» опирайся на свою перебитую/последнюю реплику.",
       ...buildContextPrompts(cfg, speakerTier),
     ].join("\n");
     const recent = buildUnifiedDialogueContext(session, cfg.agentName);
@@ -1606,7 +1625,7 @@ async function handleDirectWakeCommand(
       bearerToken: session.bearerToken,
       conversationId: session.conversationId,
       sessionId: session.sessionId,
-      maxTokens: 350,
+      maxTokens: 2400,
       requesterCtx: {
         requesterUserId: utterance.speakerId,
         requesterIdentity: utterance.speakerIdentity,
@@ -1730,7 +1749,7 @@ async function runHeartbeatTick(
       session.recentAgentTurns.length
         ? `Твои реплики:\n${session.recentAgentTurns
             .slice(-3)
-            .map((t) => `- ${cfg.agentName} (${t.status}): ${t.spokenText.slice(0, 180)}`)
+            .map((t) => `- ${cfg.agentName} (${t.status}): ${t.spokenText.slice(0, 400)}`)
             .join("\n")}`
         : "",
       `Новые реплики за ${cfg.heartbeatIntervalSec}с (${newUtts.length}):\n${newLines}`,
@@ -1745,8 +1764,8 @@ async function runHeartbeatTick(
         { role: "user", content: userMsg },
       ],
       jsonMode: true,
-      maxTokens: 600,
-      timeoutMs: 16_000,
+      maxTokens: 3200,
+      timeoutMs: 26_000,
       abortSignal: ac.signal,
       preferFastModel: true,
       speakerTier: tier,
@@ -1850,7 +1869,7 @@ async function runHeartbeatTick(
         sessionId: session.sessionId,
         isHeartbeat: true,
         abortSignal: ac.signal,
-        maxTokens: 350,
+        maxTokens: 2400,
       });
       if (ac.signal.aborted || session.directTurnGen !== startGen || session.isProcessingDirect) {
         if (!turn.postedToChat && turn.chatText) await postChat(session, turn.chatText, "text");
@@ -2155,9 +2174,26 @@ export async function generateSessionCatchUp(
       })
     : session.transcriptBuffer;
   const src = filtered.length ? filtered : session.transcriptBuffer;
-  const recentLines = src
-    .slice(-60)
-    .map((u) => `[${u.startedAt.slice(11, 19)}] ${u.speakerName}: ${u.text}`)
+  const agentSrc = (
+    cutoff
+      ? session.recentAgentTurns.filter((a) => {
+          const ms = Date.parse(a.createdAt);
+          return Number.isFinite(ms) && ms >= cutoff;
+        })
+      : session.recentAgentTurns
+  ).slice(-20);
+  const recentLines = [
+    ...src.slice(-60).map((u) => ({
+      ts: Date.parse(u.startedAt || u.createdAt) || 0,
+      line: `[${(u.startedAt || u.createdAt).slice(11, 19)}] ${u.speakerName}: ${u.text}`,
+    })),
+    ...agentSrc.map((a) => ({
+      ts: Date.parse(a.createdAt) || 0,
+      line: `[${a.createdAt.slice(11, 19)}] ${cfg.agentName} (ИИ-ассистент): ${(a.chatText || a.spokenText).slice(0, 400)}`,
+    })),
+  ]
+    .sort((a, b) => a.ts - b.ts)
+    .map((e) => e.line)
     .join("\n");
   const fbKeyPoints = src.slice(-5).map((u) => `${u.speakerName}: ${u.text.trim().slice(0, 180)}`);
   const baseIns = session.insights;
@@ -2171,6 +2207,7 @@ export async function generateSessionCatchUp(
   }
   const prompt = [
     `Ты — ${cfg.agentName}. Подготовь приватный catch-up («Что я пропустил?») для участника${opts?.requesterName ? ` ${opts.requesterName}` : ""}. Не пиши в общий чат и вслух.`,
+    "Учитывай как реплики участников, так и ответы ИИ-ассистента из хронологии ниже.",
     formatGlossaryForPrompt(cfg.glossary),
     'Верни строго JSON: {"summary":"Краткая суть (2-4 предложения)","keyPoints":["ключевой тезис"],"decisions":["принятое решение"],"actionItems":[{"text":"задача","assigneeName":"Имя или null","dueDate":"срок или null"}]}',
   ]
@@ -2197,8 +2234,8 @@ export async function generateSessionCatchUp(
         { role: "user", content: userContent },
       ],
       jsonMode: true,
-      maxTokens: 700,
-      timeoutMs: 14_000,
+      maxTokens: 3200,
+      timeoutMs: 26_000,
       preferFastModel: true,
       usageContext: {
         operation: "catch_up",

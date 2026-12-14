@@ -1,0 +1,193 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  captureVisibleMessageAnchor,
+  observeNearBottomResize,
+  restoreVisibleMessageAnchor,
+  type ScrollAnchorContainer,
+  type ScrollAnchorElement,
+  shouldAutoScrollOnMessagesChange,
+} from "../src/components/chat/scrollAnchor.js";
+
+interface FakeItem {
+  id: string;
+  top: number;
+  bottom: number;
+}
+
+function createFakeContainer(opts: {
+  containerTop: number;
+  scrollTop: number;
+  scrollHeight: number;
+  items: FakeItem[];
+}): ScrollAnchorContainer & {
+  setContainerTop: (v: number) => void;
+  setItems: (next: FakeItem[]) => void;
+} {
+  let containerTop = opts.containerTop;
+  let items = opts.items;
+
+  const toElement = (item: FakeItem): ScrollAnchorElement => ({
+    getAttribute(name: string) {
+      return name === "data-message-id" ? item.id : null;
+    },
+    getBoundingClientRect() {
+      return { top: item.top, bottom: item.bottom };
+    },
+  });
+
+  return {
+    scrollTop: opts.scrollTop,
+    scrollHeight: opts.scrollHeight,
+    getBoundingClientRect() {
+      return { top: containerTop, bottom: containerTop + 600 };
+    },
+    querySelectorAll(selector: string) {
+      if (selector !== "[data-message-id]") return [];
+      return items.map(toElement);
+    },
+    querySelector(selector: string) {
+      const match = /^\[data-message-id="(.+)"\]$/.exec(selector);
+      const rawId = match?.[1];
+      if (!rawId) return null;
+      const targetId = rawId.replace(/\\"/g, '"').replace(/\\\\/g, "\\");
+      const found = items.find((item) => item.id === targetId);
+      return found ? toElement(found) : null;
+    },
+    setContainerTop(v: number) {
+      containerTop = v;
+    },
+    setItems(next: FakeItem[]) {
+      items = next;
+    },
+  };
+}
+
+test("captureVisibleMessageAnchor picks first visible message and restores scroll ignoring bottom height drift", () => {
+  const container = createFakeContainer({
+    containerTop: 100,
+    scrollTop: 1200,
+    scrollHeight: 5000,
+    items: [
+      { id: "m-above", top: 40, bottom: 95 },
+      { id: "m-visible-1", top: 112, bottom: 168 },
+      { id: "m-visible-2", top: 172, bottom: 230 },
+    ],
+  });
+
+  const anchor = captureVisibleMessageAnchor(container);
+  assert.equal(anchor.messageId, "m-visible-1");
+  assert.equal(anchor.offsetTop, 12);
+
+  // Simulate window shift: top content grew by +90px, bottom sentinel shrank scrollHeight by -600px
+  container.scrollHeight = 4490;
+  container.setItems([
+    { id: "m-visible-1", top: 202, bottom: 258 },
+    { id: "m-visible-2", top: 262, bottom: 320 },
+  ]);
+
+  const restored = restoreVisibleMessageAnchor(container, anchor);
+  assert.equal(restored, true);
+  // Must adjust strictly by the +90px top shift, NOT by the -510px net scrollHeight delta
+  assert.equal(container.scrollTop, 1290);
+});
+
+test("restoreVisibleMessageAnchor stays accurate when container top shifts (e.g. pinned bar appears)", () => {
+  const container = createFakeContainer({
+    containerTop: 100,
+    scrollTop: 800,
+    scrollHeight: 3000,
+    items: [{ id: "m-1", top: 120, bottom: 180 }],
+  });
+
+  const anchor = captureVisibleMessageAnchor(container);
+  // Pinned bar adds 52px above container; both container and item move down by 52px
+  container.setContainerTop(152);
+  container.setItems([{ id: "m-1", top: 172, bottom: 232 }]);
+
+  const restored = restoreVisibleMessageAnchor(container, anchor);
+  assert.equal(restored, true);
+  assert.equal(container.scrollTop, 800);
+});
+
+test("restoreVisibleMessageAnchor falls back to scrollHeight delta when anchor node is unmounted", () => {
+  const container = createFakeContainer({
+    containerTop: 0,
+    scrollTop: 300,
+    scrollHeight: 2000,
+    items: [{ id: "m-gone", top: 10, bottom: 60 }],
+  });
+
+  const anchor = captureVisibleMessageAnchor(container);
+  container.scrollHeight = 2450;
+  container.setItems([{ id: "m-other", top: 10, bottom: 60 }]);
+
+  const restored = restoreVisibleMessageAnchor(container, anchor);
+  assert.equal(restored, false);
+  assert.equal(container.scrollTop, 750);
+});
+
+test("shouldAutoScrollOnMessagesChange triggers only on appended tail messages", () => {
+  assert.equal(shouldAutoScrollOnMessagesChange(null, "m-1", 0, 1), true);
+  assert.equal(shouldAutoScrollOnMessagesChange("m-1", "m-2", 10, 11), true);
+  // Reaction / edit / poll update / refreshLatest with same tail message must NOT scroll
+  assert.equal(shouldAutoScrollOnMessagesChange("m-2", "m-2", 11, 11), false);
+  // Prepending older messages keeps the same tail message
+  assert.equal(shouldAutoScrollOnMessagesChange("m-2", "m-2", 11, 111), false);
+  // Deleting the tail message must NOT force auto-scroll
+  assert.equal(shouldAutoScrollOnMessagesChange("m-2", "m-1", 11, 10), false);
+  assert.equal(shouldAutoScrollOnMessagesChange("m-1", null, 1, 0), false);
+});
+
+test("observeNearBottomResize keeps bottom pinned on shrink/growth only when previously at bottom", () => {
+  const origRO = globalThis.ResizeObserver;
+  let callback: ResizeObserverCallback | null = null;
+  let disconnected = false;
+
+  class MockResizeObserver {
+    constructor(cb: ResizeObserverCallback) {
+      callback = cb;
+    }
+    observe() {
+      /* noop */
+    }
+    unobserve() {
+      /* noop */
+    }
+    disconnect() {
+      disconnected = true;
+    }
+  }
+
+  globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+  try {
+    const fakeEl = { clientHeight: 600, scrollHeight: 2000, scrollTop: 1400 };
+    let allowed = true;
+    const stop = observeNearBottomResize(fakeEl as unknown as HTMLElement, null, () => allowed);
+
+    assert.ok(callback !== null);
+
+    // Pinned bar or composer grows by 56px -> clientHeight shrinks to 544px
+    fakeEl.clientHeight = 544;
+    (callback as ResizeObserverCallback)([], {} as ResizeObserver);
+    assert.equal(fakeEl.scrollTop, 2000);
+
+    // User scrolls up by 120px (no longer at bottom)
+    fakeEl.scrollTop = 1336;
+    fakeEl.scrollHeight = 2080;
+    (callback as ResizeObserverCallback)([], {} as ResizeObserver);
+    assert.equal(fakeEl.scrollTop, 1336);
+
+    // Return to bottom, but gate denies sticking (e.g., pending jump)
+    fakeEl.scrollTop = 1536;
+    allowed = false;
+    fakeEl.clientHeight = 500;
+    (callback as ResizeObserverCallback)([], {} as ResizeObserver);
+    assert.equal(fakeEl.scrollTop, 1536);
+
+    stop();
+    assert.equal(disconnected, true);
+  } finally {
+    globalThis.ResizeObserver = origRO;
+  }
+});

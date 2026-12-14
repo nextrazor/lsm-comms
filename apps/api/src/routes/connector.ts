@@ -27,7 +27,7 @@ import {
   registerAgentSchema,
   upsertMeetingInsightsSchema,
 } from "@lsm/shared";
-import { and, asc, desc, eq, gt, gte, ilike, inArray, lt, ne, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, ilike, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { db } from "../db/index.js";
@@ -701,12 +701,32 @@ export async function registerConnectorRoutes(app: FastifyInstance): Promise<voi
         .where(eq(callSessions.id, meetingId))
         .limit(1);
       if (!meeting) throw new HttpError(404, "Meeting not found");
-      const rows = await db
-        .select()
-        .from(meetingTranscriptSegments)
-        .where(eq(meetingTranscriptSegments.callSessionId, meeting.id))
-        .orderBy(asc(meetingTranscriptSegments.createdAt))
-        .limit(2000);
+      const [rows, agentRows] = await Promise.all([
+        db
+          .select()
+          .from(meetingTranscriptSegments)
+          .where(eq(meetingTranscriptSegments.callSessionId, meeting.id))
+          .orderBy(asc(meetingTranscriptSegments.createdAt))
+          .limit(2000),
+        db
+          .select({
+            id: messages.id,
+            senderName: messages.senderName,
+            content: messages.content,
+            createdAt: messages.createdAt,
+          })
+          .from(messages)
+          .where(
+            and(
+              eq(messages.conversationId, meeting.conversationId),
+              eq(messages.senderRole, "ai_agent"),
+              eq(messages.type, "text"),
+              isNull(messages.deletedAt),
+            ),
+          )
+          .orderBy(asc(messages.createdAt))
+          .limit(500),
+      ]);
       return {
         meeting: {
           id: meeting.id,
@@ -717,6 +737,12 @@ export async function registerConnectorRoutes(app: FastifyInstance): Promise<voi
           createdAt: toIso(meeting.createdAt),
         },
         segments: rows.map((r) => toTranscriptDto(r, meeting.conversationId)),
+        agentMessages: agentRows.map((m) => ({
+          id: m.id,
+          senderName: m.senderName,
+          content: m.content,
+          createdAt: toIso(m.createdAt),
+        })),
       };
     },
   );
@@ -858,7 +884,7 @@ export async function registerConnectorRoutes(app: FastifyInstance): Promise<voi
       | {
           method: "post";
           suffix: string;
-          schema: z.ZodType<TBody, z.ZodTypeDef, unknown>;
+          schema: z.ZodType<TBody>;
           run: (m: RoomControlMeeting, a: RoomControlAuth, d: TBody) => Promise<RoomControlResult>;
         },
   ) => {

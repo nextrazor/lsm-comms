@@ -16,24 +16,38 @@ import { connectorFetch, stripJsonFence } from "../lib/http-client.js";
 import { runLlmCompletion } from "../llm/router.js";
 import { transcribeMediaFile } from "./transcriber.js";
 
+export interface MeetingAgentTranscriptMessage {
+  id: string;
+  senderName: string;
+  content: string;
+  createdAt: string;
+}
+
 interface GeneratedMeetingSummaryResult {
   markdown: string;
   insights: UpsertMeetingInsightsInput | null;
 }
 
-async function fetchExistingTranscript(
-  meetingId: string,
-): Promise<{ title: string; segments: TranscriptUtteranceDTO[] }> {
+async function fetchExistingTranscript(meetingId: string): Promise<{
+  title: string;
+  segments: TranscriptUtteranceDTO[];
+  agentMessages: MeetingAgentTranscriptMessage[];
+}> {
   try {
     const res = await connectorFetch(`/meetings/${meetingId}/transcript`, { timeoutMs: 10_000 });
-    if (!res.ok) return { title: "Встреча LSM.Comms", segments: [] };
+    if (!res.ok) return { title: "Встреча LSM.Comms", segments: [], agentMessages: [] };
     const data = (await res.json()) as {
       meeting?: { title?: string };
       segments?: TranscriptUtteranceDTO[];
+      agentMessages?: MeetingAgentTranscriptMessage[];
     };
-    return { title: data.meeting?.title || "Встреча LSM.Comms", segments: data.segments ?? [] };
+    return {
+      title: data.meeting?.title || "Встреча LSM.Comms",
+      segments: data.segments ?? [],
+      agentMessages: data.agentMessages ?? [],
+    };
   } catch {
-    return { title: "Встреча LSM.Comms", segments: [] };
+    return { title: "Встреча LSM.Comms", segments: [], agentMessages: [] };
   }
 }
 
@@ -152,30 +166,63 @@ function formatInsightsMd(
   return sec.join("\n");
 }
 
+export function buildCombinedMeetingTranscript(input: {
+  clientSegments: TranscriptUtteranceDTO[];
+  agentMessages?: MeetingAgentTranscriptMessage[];
+  recordingTranscript?: string | null;
+  glossary?: AiAgentRuntimeConfigDTO["glossary"];
+}): string {
+  const entries: Array<{ ts: number; line: string }> = [];
+  for (const s of input.clientSegments) {
+    const iso = s.startedAt || s.createdAt;
+    const text = applyGlossaryToTranscript(s.text, input.glossary).trim();
+    if (!text) continue;
+    entries.push({
+      ts: Date.parse(iso) || 0,
+      line: `[${iso.slice(11, 19)}] ${s.speakerName}: ${text}`,
+    });
+  }
+  for (const m of input.agentMessages ?? []) {
+    const text = m.content.trim().replace(/\s+/g, " ").slice(0, 1200);
+    if (!text) continue;
+    entries.push({
+      ts: Date.parse(m.createdAt) || 0,
+      line: `[${m.createdAt.slice(11, 19)}] ${m.senderName} (ИИ-ассистент): ${text}`,
+    });
+  }
+  entries.sort((a, b) => a.ts - b.ts);
+
+  const parts: string[] = [];
+  if (entries.length) {
+    parts.push(
+      "=== Ход обсуждения (участники и ИИ-ассистент) ===",
+      entries.map((e) => e.line).join("\n"),
+    );
+  }
+  if (input.recordingTranscript) {
+    parts.push(
+      "=== Транскрипт записи встречи (серверный локальный STT) ===",
+      applyGlossaryToTranscript(input.recordingTranscript, input.glossary),
+    );
+  }
+  return parts.join("\n\n").trim();
+}
+
 async function generateMeetingSummaryAndInsights(input: {
   cfg: AiAgentRuntimeConfigDTO;
   meetingId?: string;
   meetingTitle: string;
   clientSegments: TranscriptUtteranceDTO[];
+  agentMessages?: MeetingAgentTranscriptMessage[];
   recordingTranscript: string | null;
   recordingMeta?: { mode: string; durationSec: number | null; sttEngine: string };
 }): Promise<GeneratedMeetingSummaryResult> {
-  const clientLines = input.clientSegments.map(
-    (s) =>
-      `[${s.startedAt.slice(11, 19)}] ${s.speakerName}: ${applyGlossaryToTranscript(s.text, input.cfg.glossary)}`,
-  );
-  const parts: string[] = [];
-  if (clientLines.length)
-    parts.push(
-      "=== Реплики участников (клиентская локальная транскрибация) ===",
-      clientLines.join("\n"),
-    );
-  if (input.recordingTranscript)
-    parts.push(
-      "=== Транскрипт записи встречи (серверный локальный STT) ===",
-      applyGlossaryToTranscript(input.recordingTranscript, input.cfg.glossary),
-    );
-  const combined = parts.join("\n\n").trim();
+  const combined = buildCombinedMeetingTranscript({
+    clientSegments: input.clientSegments,
+    agentMessages: input.agentMessages,
+    recordingTranscript: input.recordingTranscript,
+    glossary: input.cfg.glossary,
+  });
 
   if (!combined) {
     return {
@@ -189,34 +236,51 @@ async function generateMeetingSummaryAndInsights(input: {
     };
   }
 
-  const comp = await runLlmCompletion({
+  const messages = [
+    {
+      role: "system" as const,
+      content: [
+        `Ты — корпоративный ИИ-ассистент ${input.cfg.agentName}. Сформируй итоговое саммари встречи на русском строго в JSON без markdown-обёртки:`,
+        '{"summary":"Краткое резюме (2-5 предложений)","decisions":["решение"],"actionItems":[{"text":"задача","assigneeName":"Имя или null","dueDate":"срок или null"}],"openQuestions":["вопрос"]}',
+        "Опирайся на факты из единого транскрипта, включая реплики участников И ответы/действия ИИ-ассистента.",
+        "Не заноси вопрос в openQuestions, если ассистент или участник уже дал на него полный ответ в ходе встречи.",
+        "Формулируй JSON компактно и полностью, не обрывая текст.",
+        formatGlossaryForPrompt(input.cfg.glossary),
+        input.cfg.systemPromptExtra || "",
+      ]
+        .filter(Boolean)
+        .join("\n"),
+    },
+    {
+      role: "user" as const,
+      content: `Сформируй структурированное итоговое саммари встречи «${input.meetingTitle}».\n\n${combined.slice(0, 28_000)}`,
+    },
+  ];
+  let comp = await runLlmCompletion({
     config: input.cfg,
     jsonMode: true,
-    maxTokens: 2000,
-    timeoutMs: 45_000,
+    maxTokens: 4096,
+    timeoutMs: 60_000,
     usageContext: { operation: "post_process", callSessionId: input.meetingId },
-    messages: [
-      {
-        role: "system",
-        content: [
-          `Ты — корпоративный ИИ-ассистент ${input.cfg.agentName}. Сформируй итоговое саммари встречи на русском строго в JSON без markdown-обёртки:`,
-          '{"summary":"Краткое резюме (2-4 предложения)","decisions":["решение"],"actionItems":[{"text":"задача","assigneeName":"Имя или null","dueDate":"срок или null"}],"openQuestions":["вопрос"]}',
-          "Опирайся строго на факты из транскрипта.",
-          formatGlossaryForPrompt(input.cfg.glossary),
-          input.cfg.systemPromptExtra || "",
-        ]
-          .filter(Boolean)
-          .join("\n"),
-      },
-      {
-        role: "user",
-        content: `Сформируй структурированное итоговое саммари встречи «${input.meetingTitle}».\n\n${combined.slice(0, 24_000)}`,
-      },
-    ],
+    messages,
   });
+  if (comp.truncated) {
+    comp = await runLlmCompletion({
+      config: input.cfg,
+      jsonMode: true,
+      maxTokens: 8192,
+      timeoutMs: 75_000,
+      usageContext: { operation: "post_process", callSessionId: input.meetingId },
+      messages,
+    });
+  }
+  const agentCount = input.agentMessages?.length ?? 0;
+  const statsLabel = agentCount
+    ? `${input.clientSegments.length} репликам участников и ${agentCount} ответам ИИ`
+    : `${input.clientSegments.length} репликам участников`;
   const footer = input.recordingMeta
-    ? `\n\n_Режим постобработки: запись ${input.recordingMeta.mode}, STT: ${input.recordingMeta.sttEngine}, клиентских реплик: ${input.clientSegments.length}, LLM: ${comp.providerUsed}/${comp.modelUsed}._`
-    : `\n\n_Саммари по ${input.clientSegments.length} репликам участников (LLM: ${comp.providerUsed}/${comp.modelUsed})._`;
+    ? `\n\n_Режим постобработки: запись ${input.recordingMeta.mode}, STT: ${input.recordingMeta.sttEngine}, реплик участников: ${input.clientSegments.length}${agentCount ? `, ответов ИИ: ${agentCount}` : ""}, LLM: ${comp.providerUsed}/${comp.modelUsed}._`
+    : `\n\n_Саммари по ${statsLabel} (LLM: ${comp.providerUsed}/${comp.modelUsed})._`;
 
   let parsed: UpsertMeetingInsightsInput | null = null;
   try {
@@ -274,6 +338,7 @@ export async function processRecordingReadyWebhook(
     meetingId: payload.meetingId,
     meetingTitle: existing.title,
     clientSegments: existing.segments,
+    agentMessages: existing.agentMessages,
     recordingTranscript,
     recordingMeta: { mode: payload.mode, durationSec: payload.durationSec, sttEngine },
   });
@@ -297,12 +362,13 @@ export async function processCallEndedSummaryIfApplicable(input: {
   if (input.recordingCount > 0 || (!input.wasActiveMode && cfg.postProcessOnlyIfRecorded))
     return false;
   const existing = await fetchExistingTranscript(input.meetingId);
-  if (!existing.segments.length) return false;
+  if (!existing.segments.length && !existing.agentMessages.length) return false;
   const { markdown, insights } = await generateMeetingSummaryAndInsights({
     cfg,
     meetingId: input.meetingId,
     meetingTitle: input.meetingTitle || existing.title,
     clientSegments: existing.segments,
+    agentMessages: existing.agentMessages,
     recordingTranscript: null,
   });
   await postSummaryToMeeting({

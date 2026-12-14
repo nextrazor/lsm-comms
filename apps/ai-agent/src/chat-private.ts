@@ -207,8 +207,8 @@ export async function handlePrivateMeetingAsk(input: {
         config: cfg,
         messages,
         tools: isLast || webIngested ? [] : tools,
-        maxTokens: mode === "fast" ? 1600 : 3200,
-        timeoutMs: 45_000,
+        maxTokens: mode === "fast" ? 2400 : 4096,
+        timeoutMs: 50_000,
         preferFastModel: mode === "fast",
         speakerTier: tier,
       });

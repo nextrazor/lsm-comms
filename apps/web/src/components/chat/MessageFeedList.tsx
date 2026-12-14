@@ -22,6 +22,11 @@ import { isSameCalendarDay } from "../../lib/uiHelpers";
 import { isSameMessageGroup } from "./chatUtils";
 import { MessageRow } from "./MessageRow";
 import { PlushkinAiProgressBubble } from "./PlushkinAiBlocks";
+import {
+  captureVisibleMessageAnchor,
+  restoreVisibleMessageAnchor,
+  type VisibleMessageAnchor,
+} from "./scrollAnchor";
 import { ConversationUploadRows } from "./UploadingMessageRow";
 
 const WINDOW_THRESHOLD = 120;
@@ -155,8 +160,7 @@ export function MessageFeedList({
   const topSentinelRef = useRef<HTMLDivElement>(null);
   const bottomSentinelRef = useRef<HTMLDivElement>(null);
   const scrollAnchorRef = useRef<{
-    prevScrollHeight: number;
-    prevScrollTop: number;
+    anchor: VisibleMessageAnchor;
     fromStart: number;
     fromEnd: number;
   } | null>(null);
@@ -190,6 +194,7 @@ export function MessageFeedList({
     const firstId = messages[0]?.id ?? null;
     if (prev.scopeKey !== scopeKey) {
       prevMetaRef.current = { scopeKey, len: messages.length, firstId };
+      scrollAnchorRef.current = null;
       setWindowState({
         scopeKey,
         start: Math.max(0, messages.length - WINDOW_INITIAL),
@@ -202,6 +207,7 @@ export function MessageFeedList({
     prevMetaRef.current = { scopeKey, len: messages.length, firstId };
 
     if (messages.length <= WINDOW_THRESHOLD) {
+      scrollAnchorRef.current = null;
       setWindowState((cur) =>
         cur.scopeKey === scopeKey && cur.start === 0 && cur.end === messages.length
           ? cur
@@ -225,7 +231,16 @@ export function MessageFeedList({
         return { scopeKey, start: shiftedStart, end: shiftedEnd };
       }
       if (delta > 0 && cur.end >= prev.len) {
-        return { scopeKey, start: Math.max(0, messages.length - WINDOW_MAX), end: messages.length };
+        const nextStart = Math.max(0, messages.length - WINDOW_MAX);
+        const nextEnd = messages.length;
+        if (nextStart !== cur.start && scrollContainerRef?.current) {
+          scrollAnchorRef.current = {
+            anchor: captureVisibleMessageAnchor(scrollContainerRef.current),
+            fromStart: cur.start,
+            fromEnd: cur.end,
+          };
+        }
+        return { scopeKey, start: nextStart, end: nextEnd };
       }
       if (delta < 0) {
         const clampedEnd = Math.min(messages.length, cur.end);
@@ -234,15 +249,15 @@ export function MessageFeedList({
       }
       return cur;
     });
-  }, [messages, scopeKey]);
+  }, [messages, scopeKey, scrollContainerRef]);
 
   useLayoutEffect(() => {
-    const anchor = scrollAnchorRef.current;
+    const saved = scrollAnchorRef.current;
     const container = scrollContainerRef?.current;
-    if (!anchor || !container) return;
-    if (anchor.fromStart === effStart && anchor.fromEnd === effEnd) return;
+    if (!saved || !container) return;
+    if (saved.fromStart === effStart && saved.fromEnd === effEnd) return;
     scrollAnchorRef.current = null;
-    container.scrollTop = anchor.prevScrollTop + (container.scrollHeight - anchor.prevScrollHeight);
+    restoreVisibleMessageAnchor(container, saved.anchor);
   }, [effStart, effEnd, scrollContainerRef]);
 
   useEffect(() => {
@@ -255,33 +270,33 @@ export function MessageFeedList({
         for (const entry of entries) {
           if (!entry.isIntersecting) continue;
           if (entry.target === topEl && effStart > 0) {
+            const nextStart = Math.max(0, effStart - WINDOW_STEP);
+            const nextEnd = Math.min(messages.length, nextStart + WINDOW_MAX);
+            if (nextStart === effStart && nextEnd === effEnd) continue;
             scrollAnchorRef.current = {
-              prevScrollHeight: root.scrollHeight,
-              prevScrollTop: root.scrollTop,
+              anchor: captureVisibleMessageAnchor(root),
               fromStart: effStart,
               fromEnd: effEnd,
             };
-            setWindowState((cur) => {
-              const nextStart = Math.max(0, effStart - WINDOW_STEP);
-              const nextEnd = Math.min(messages.length, nextStart + WINDOW_MAX);
-              return cur.start === nextStart && cur.end === nextEnd
+            setWindowState((cur) =>
+              cur.start === nextStart && cur.end === nextEnd
                 ? cur
-                : { scopeKey, start: nextStart, end: nextEnd };
-            });
+                : { scopeKey, start: nextStart, end: nextEnd },
+            );
           } else if (entry.target === bottomEl && effEnd < messages.length) {
+            const nextEnd = Math.min(messages.length, effEnd + WINDOW_STEP);
+            const nextStart = Math.max(0, nextEnd - WINDOW_MAX);
+            if (nextStart === effStart && nextEnd === effEnd) continue;
             scrollAnchorRef.current = {
-              prevScrollHeight: root.scrollHeight,
-              prevScrollTop: root.scrollTop,
+              anchor: captureVisibleMessageAnchor(root),
               fromStart: effStart,
               fromEnd: effEnd,
             };
-            setWindowState((cur) => {
-              const nextEnd = Math.min(messages.length, effEnd + WINDOW_STEP);
-              const nextStart = Math.max(0, nextEnd - WINDOW_MAX);
-              return cur.start === nextStart && cur.end === nextEnd
+            setWindowState((cur) =>
+              cur.start === nextStart && cur.end === nextEnd
                 ? cur
-                : { scopeKey, start: nextStart, end: nextEnd };
-            });
+                : { scopeKey, start: nextStart, end: nextEnd },
+            );
           }
         }
       },

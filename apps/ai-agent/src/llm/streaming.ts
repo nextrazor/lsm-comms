@@ -16,7 +16,13 @@ export async function readOpenAiSse(
   onSentenceDelta?: (s: string) => void,
   onRawDelta?: (delta: string) => void,
   onToolCallsDetected?: () => void,
-): Promise<{ content: string; rawTools: OpenAiRawToolAcc[]; usage?: OpenAiUsageShape }> {
+): Promise<{
+  content: string;
+  rawTools: OpenAiRawToolAcc[];
+  usage?: OpenAiUsageShape;
+  finishReason?: string;
+  truncated?: boolean;
+}> {
   const reader = res.body!.getReader();
   const decoder = new TextDecoder("utf-8", { fatal: false });
   let sseBuf = "";
@@ -25,6 +31,7 @@ export async function readOpenAiSse(
   let sentenceBuf = "";
   let emittedAny = false;
   let hasToolCalls = false;
+  let finishReason: string | undefined;
   let usage: OpenAiUsageShape | undefined;
   const tcMap = new Map<number, { id: string; name: string; args: string }>();
   const flush = (final: boolean) => {
@@ -45,90 +52,103 @@ export async function readOpenAiSse(
           .slice(emitList.reduce((a, p) => sentenceBuf.indexOf(p, a) + p.length, 0))
           .replace(/^\s+/, "");
   };
+  const processLine = (rawLine: string): "done" | "ok" => {
+    const line = rawLine.replace(/\r$/, "").trim();
+    if (!line.startsWith("data:")) return "ok";
+    const dataStr = line.slice(5).trim();
+    if (!dataStr) return "ok";
+    if (dataStr === "[DONE]") return "done";
+    let chunk: {
+      choices?: Array<{
+        finish_reason?: string | null;
+        delta?: {
+          content?: string | null;
+          reasoning_content?: string | null;
+          reasoning?: string | null;
+          tool_calls?: Array<{
+            index?: number;
+            id?: string;
+            function?: { name?: string; arguments?: string };
+          }>;
+        };
+      }>;
+      usage?: OpenAiUsageShape;
+    };
+    try {
+      chunk = JSON.parse(dataStr) as typeof chunk;
+    } catch {
+      return "ok";
+    }
+    if (chunk.usage) usage = chunk.usage;
+    const choice = chunk.choices?.[0];
+    if (choice?.finish_reason) finishReason = choice.finish_reason;
+    const delta = choice?.delta;
+    if (delta?.tool_calls?.length) {
+      if (!hasToolCalls) {
+        hasToolCalls = true;
+        if (emittedAny) onToolCallsDetected?.();
+      }
+      for (const tc of delta.tool_calls) {
+        const idx = tc.index ?? 0;
+        const cur = tcMap.get(idx) ?? { id: tc.id || `call_${idx}`, name: "", args: "" };
+        if (tc.id) cur.id = tc.id;
+        if (tc.function?.name) cur.name += tc.function.name;
+        if (tc.function?.arguments) cur.args += tc.function.arguments;
+        tcMap.set(idx, cur);
+      }
+    }
+    const reasonChunk =
+      typeof delta?.reasoning_content === "string" && delta.reasoning_content
+        ? delta.reasoning_content
+        : typeof delta?.reasoning === "string" && delta.reasoning
+          ? delta.reasoning
+          : "";
+    if (reasonChunk && !hasToolCalls) {
+      const prefix = inReasoning ? "" : "<thinking>";
+      inReasoning = true;
+      const wrapped = `${prefix}${reasonChunk}`;
+      fullContent += wrapped;
+      onRawDelta?.(wrapped);
+    }
+    if (typeof delta?.content === "string" && delta.content) {
+      const closeTag = inReasoning ? "</thinking>\n" : "";
+      inReasoning = false;
+      fullContent += `${closeTag}${delta.content}`;
+      if (!hasToolCalls) {
+        onRawDelta?.(`${closeTag}${delta.content}`);
+        if (onSentenceDelta) {
+          sentenceBuf += delta.content;
+          flush(false);
+        }
+      }
+    }
+    return "ok";
+  };
   try {
     for (let doneStream = false; !doneStream; ) {
       const { done, value } = await reader.read();
       if (done) break;
       sseBuf += decoder.decode(value, { stream: true });
       for (let nl = sseBuf.indexOf("\n"); nl !== -1; nl = sseBuf.indexOf("\n")) {
-        const line = sseBuf.slice(0, nl).replace(/\r$/, "").trim();
+        const line = sseBuf.slice(0, nl);
         sseBuf = sseBuf.slice(nl + 1);
-        if (!line.startsWith("data:")) continue;
-        const dataStr = line.slice(5).trim();
-        if (!dataStr) continue;
-        if (dataStr === "[DONE]") {
+        if (processLine(line) === "done") {
           doneStream = true;
           await reader.cancel().catch(() => {});
           break;
         }
-        let chunk: {
-          choices?: Array<{
-            delta?: {
-              content?: string | null;
-              reasoning_content?: string | null;
-              reasoning?: string | null;
-              tool_calls?: Array<{
-                index?: number;
-                id?: string;
-                function?: { name?: string; arguments?: string };
-              }>;
-            };
-          }>;
-          usage?: OpenAiUsageShape;
-        };
-        try {
-          chunk = JSON.parse(dataStr) as typeof chunk;
-        } catch {
-          continue;
-        }
-        if (chunk.usage) usage = chunk.usage;
-        const delta = chunk.choices?.[0]?.delta;
-        if (delta?.tool_calls?.length) {
-          if (!hasToolCalls) {
-            hasToolCalls = true;
-            if (emittedAny) onToolCallsDetected?.();
-          }
-          for (const tc of delta.tool_calls) {
-            const idx = tc.index ?? 0;
-            const cur = tcMap.get(idx) ?? { id: tc.id || `call_${idx}`, name: "", args: "" };
-            if (tc.id) cur.id = tc.id;
-            if (tc.function?.name) cur.name += tc.function.name;
-            if (tc.function?.arguments) cur.args += tc.function.arguments;
-            tcMap.set(idx, cur);
-          }
-        }
-        const reasonChunk =
-          typeof delta?.reasoning_content === "string" && delta.reasoning_content
-            ? delta.reasoning_content
-            : typeof delta?.reasoning === "string" && delta.reasoning
-              ? delta.reasoning
-              : "";
-        if (reasonChunk && !hasToolCalls) {
-          const prefix = inReasoning ? "" : "<thinking>";
-          inReasoning = true;
-          const wrapped = `${prefix}${reasonChunk}`;
-          fullContent += wrapped;
-          onRawDelta?.(wrapped);
-        }
-        if (typeof delta?.content === "string" && delta.content) {
-          const closeTag = inReasoning ? "</thinking>\n" : "";
-          inReasoning = false;
-          fullContent += `${closeTag}${delta.content}`;
-          if (!hasToolCalls) {
-            onRawDelta?.(`${closeTag}${delta.content}`);
-            if (onSentenceDelta) {
-              sentenceBuf += delta.content;
-              flush(false);
-            }
-          }
-        }
+      }
+    }
+    sseBuf += decoder.decode();
+    if (sseBuf.trim()) {
+      for (const tailLine of sseBuf.split("\n")) {
+        if (processLine(tailLine) === "done") break;
       }
     }
     if (inReasoning) {
       fullContent += "</thinking>\n";
       if (!hasToolCalls) onRawDelta?.("</thinking>\n");
     }
-    sseBuf += decoder.decode();
     if (!hasToolCalls) flush(true);
   } catch (err) {
     if (emittedAny) onToolCallsDetected?.();
@@ -143,6 +163,8 @@ export async function readOpenAiSse(
       .sort((a, b) => a[0] - b[0])
       .map(([, t]) => ({ id: t.id, function: { name: t.name, arguments: t.args } })),
     usage,
+    finishReason,
+    truncated: finishReason === "length",
   };
 }
 
@@ -153,6 +175,8 @@ export interface StreamedLlmResult {
   outTok?: number;
   cached?: number;
   total?: number;
+  finishReason?: string;
+  truncated?: boolean;
 }
 
 export async function readAnthropicSse(
@@ -167,7 +191,67 @@ export async function readAnthropicSse(
   let inTok: number | undefined;
   let outTok: number | undefined;
   let cached: number | undefined;
+  let finishReason: string | undefined;
   const toolBlocks = new Map<number, { id: string; name: string; jsonBuf: string }>();
+
+  const processLine = (rawLine: string) => {
+    const line = rawLine.replace(/\r$/, "").trim();
+    if (!line.startsWith("data:")) return;
+    const dataStr = line.slice(5).trim();
+    if (!dataStr || dataStr === "[DONE]") return;
+    let ev: {
+      type?: string;
+      index?: number;
+      message?: { usage?: { input_tokens?: number; cache_read_input_tokens?: number } };
+      usage?: { output_tokens?: number };
+      content_block?: { type?: string; id?: string; name?: string };
+      delta?: {
+        type?: string;
+        text?: string;
+        thinking?: string;
+        partial_json?: string;
+        stop_reason?: string | null;
+      };
+    };
+    try {
+      ev = JSON.parse(dataStr) as typeof ev;
+    } catch {
+      return;
+    }
+    if (ev.type === "message_start" && ev.message?.usage) {
+      inTok = ev.message.usage.input_tokens;
+      cached = ev.message.usage.cache_read_input_tokens;
+    } else if (ev.type === "message_delta") {
+      if (ev.usage?.output_tokens !== undefined) outTok = ev.usage.output_tokens;
+      if (ev.delta?.stop_reason) finishReason = ev.delta.stop_reason;
+    } else if (
+      ev.type === "content_block_start" &&
+      ev.content_block?.type === "tool_use" &&
+      ev.content_block.name
+    ) {
+      toolBlocks.set(ev.index ?? toolBlocks.size, {
+        id: ev.content_block.id || `tool_${toolBlocks.size}`,
+        name: ev.content_block.name,
+        jsonBuf: "",
+      });
+    } else if (ev.type === "content_block_delta") {
+      if (ev.delta?.type === "thinking_delta" && ev.delta.thinking) {
+        const prefix = inThinking ? "" : "<thinking>";
+        inThinking = true;
+        const wrapped = `${prefix}${ev.delta.thinking}`;
+        fullContent += wrapped;
+        onRawDelta?.(wrapped);
+      } else if (ev.delta?.type === "text_delta" && ev.delta.text) {
+        const closeTag = inThinking ? "</thinking>\n" : "";
+        inThinking = false;
+        fullContent += `${closeTag}${ev.delta.text}`;
+        onRawDelta?.(`${closeTag}${ev.delta.text}`);
+      } else if (ev.delta?.type === "input_json_delta" && ev.delta.partial_json) {
+        const tb = toolBlocks.get(ev.index ?? 0);
+        if (tb) tb.jsonBuf += ev.delta.partial_json;
+      }
+    }
+  };
 
   try {
     for (;;) {
@@ -175,57 +259,13 @@ export async function readAnthropicSse(
       if (done) break;
       sseBuf += decoder.decode(value, { stream: true });
       for (let nl = sseBuf.indexOf("\n"); nl !== -1; nl = sseBuf.indexOf("\n")) {
-        const line = sseBuf.slice(0, nl).replace(/\r$/, "").trim();
+        processLine(sseBuf.slice(0, nl));
         sseBuf = sseBuf.slice(nl + 1);
-        if (!line.startsWith("data:")) continue;
-        const dataStr = line.slice(5).trim();
-        if (!dataStr || dataStr === "[DONE]") continue;
-        let ev: {
-          type?: string;
-          index?: number;
-          message?: { usage?: { input_tokens?: number; cache_read_input_tokens?: number } };
-          usage?: { output_tokens?: number };
-          content_block?: { type?: string; id?: string; name?: string };
-          delta?: { type?: string; text?: string; thinking?: string; partial_json?: string };
-        };
-        try {
-          ev = JSON.parse(dataStr) as typeof ev;
-        } catch {
-          continue;
-        }
-        if (ev.type === "message_start" && ev.message?.usage) {
-          inTok = ev.message.usage.input_tokens;
-          cached = ev.message.usage.cache_read_input_tokens;
-        } else if (ev.type === "message_delta" && ev.usage?.output_tokens !== undefined) {
-          outTok = ev.usage.output_tokens;
-        } else if (
-          ev.type === "content_block_start" &&
-          ev.content_block?.type === "tool_use" &&
-          ev.content_block.name
-        ) {
-          toolBlocks.set(ev.index ?? toolBlocks.size, {
-            id: ev.content_block.id || `tool_${toolBlocks.size}`,
-            name: ev.content_block.name,
-            jsonBuf: "",
-          });
-        } else if (ev.type === "content_block_delta") {
-          if (ev.delta?.type === "thinking_delta" && ev.delta.thinking) {
-            const prefix = inThinking ? "" : "<thinking>";
-            inThinking = true;
-            const wrapped = `${prefix}${ev.delta.thinking}`;
-            fullContent += wrapped;
-            onRawDelta?.(wrapped);
-          } else if (ev.delta?.type === "text_delta" && ev.delta.text) {
-            const closeTag = inThinking ? "</thinking>\n" : "";
-            inThinking = false;
-            fullContent += `${closeTag}${ev.delta.text}`;
-            onRawDelta?.(`${closeTag}${ev.delta.text}`);
-          } else if (ev.delta?.type === "input_json_delta" && ev.delta.partial_json) {
-            const tb = toolBlocks.get(ev.index ?? 0);
-            if (tb) tb.jsonBuf += ev.delta.partial_json;
-          }
-        }
       }
+    }
+    sseBuf += decoder.decode();
+    if (sseBuf.trim()) {
+      for (const tailLine of sseBuf.split("\n")) processLine(tailLine);
     }
     if (inThinking) {
       fullContent += "</thinking>\n";
@@ -247,7 +287,15 @@ export async function readAnthropicSse(
       return { id: tb.id, name: tb.name, arguments: args };
     });
 
-  return { content: fullContent.trim(), toolCalls, inTok, outTok, cached };
+  return {
+    content: fullContent.trim(),
+    toolCalls,
+    inTok,
+    outTok,
+    cached,
+    finishReason,
+    truncated: finishReason === "max_tokens",
+  };
 }
 
 export async function readGeminiSse(
@@ -263,7 +311,69 @@ export async function readGeminiSse(
   let outTok: number | undefined;
   let cached: number | undefined;
   let total: number | undefined;
+  let finishReason: string | undefined;
   const toolCalls: LlmToolCall[] = [];
+
+  const processLine = (rawLine: string) => {
+    const line = rawLine.replace(/\r$/, "").trim();
+    if (!line.startsWith("data:")) return;
+    const dataStr = line.slice(5).trim();
+    if (!dataStr || dataStr === "[DONE]") return;
+    let chunk: {
+      candidates?: Array<{
+        finishReason?: string | null;
+        content?: {
+          parts?: Array<{
+            text?: string;
+            thought?: boolean;
+            functionCall?: { name?: string; args?: Record<string, unknown> };
+          }>;
+        };
+      }>;
+      usageMetadata?: {
+        promptTokenCount?: number;
+        candidatesTokenCount?: number;
+        totalTokenCount?: number;
+        cachedContentTokenCount?: number;
+      };
+    };
+    try {
+      chunk = JSON.parse(dataStr) as typeof chunk;
+    } catch {
+      return;
+    }
+    if (chunk.usageMetadata) {
+      inTok = chunk.usageMetadata.promptTokenCount;
+      outTok = chunk.usageMetadata.candidatesTokenCount;
+      cached = chunk.usageMetadata.cachedContentTokenCount;
+      total = chunk.usageMetadata.totalTokenCount;
+    }
+    const cand = chunk.candidates?.[0];
+    if (cand?.finishReason) finishReason = cand.finishReason;
+    for (const p of cand?.content?.parts ?? []) {
+      if (p.text) {
+        if (p.thought) {
+          const prefix = inThinking ? "" : "<thinking>";
+          inThinking = true;
+          const wrapped = `${prefix}${p.text}`;
+          fullContent += wrapped;
+          onRawDelta?.(wrapped);
+        } else {
+          const closeTag = inThinking ? "</thinking>\n" : "";
+          inThinking = false;
+          fullContent += `${closeTag}${p.text}`;
+          onRawDelta?.(`${closeTag}${p.text}`);
+        }
+      }
+      if (p.functionCall?.name) {
+        toolCalls.push({
+          id: `gem_${toolCalls.length}`,
+          name: p.functionCall.name,
+          arguments: p.functionCall.args ?? {},
+        });
+      }
+    }
+  };
 
   try {
     for (;;) {
@@ -271,63 +381,13 @@ export async function readGeminiSse(
       if (done) break;
       sseBuf += decoder.decode(value, { stream: true });
       for (let nl = sseBuf.indexOf("\n"); nl !== -1; nl = sseBuf.indexOf("\n")) {
-        const line = sseBuf.slice(0, nl).replace(/\r$/, "").trim();
+        processLine(sseBuf.slice(0, nl));
         sseBuf = sseBuf.slice(nl + 1);
-        if (!line.startsWith("data:")) continue;
-        const dataStr = line.slice(5).trim();
-        if (!dataStr || dataStr === "[DONE]") continue;
-        let chunk: {
-          candidates?: Array<{
-            content?: {
-              parts?: Array<{
-                text?: string;
-                thought?: boolean;
-                functionCall?: { name?: string; args?: Record<string, unknown> };
-              }>;
-            };
-          }>;
-          usageMetadata?: {
-            promptTokenCount?: number;
-            candidatesTokenCount?: number;
-            totalTokenCount?: number;
-            cachedContentTokenCount?: number;
-          };
-        };
-        try {
-          chunk = JSON.parse(dataStr) as typeof chunk;
-        } catch {
-          continue;
-        }
-        if (chunk.usageMetadata) {
-          inTok = chunk.usageMetadata.promptTokenCount;
-          outTok = chunk.usageMetadata.candidatesTokenCount;
-          cached = chunk.usageMetadata.cachedContentTokenCount;
-          total = chunk.usageMetadata.totalTokenCount;
-        }
-        for (const p of chunk.candidates?.[0]?.content?.parts ?? []) {
-          if (p.text) {
-            if (p.thought) {
-              const prefix = inThinking ? "" : "<thinking>";
-              inThinking = true;
-              const wrapped = `${prefix}${p.text}`;
-              fullContent += wrapped;
-              onRawDelta?.(wrapped);
-            } else {
-              const closeTag = inThinking ? "</thinking>\n" : "";
-              inThinking = false;
-              fullContent += `${closeTag}${p.text}`;
-              onRawDelta?.(`${closeTag}${p.text}`);
-            }
-          }
-          if (p.functionCall?.name) {
-            toolCalls.push({
-              id: `gem_${toolCalls.length}`,
-              name: p.functionCall.name,
-              arguments: p.functionCall.args ?? {},
-            });
-          }
-        }
       }
+    }
+    sseBuf += decoder.decode();
+    if (sseBuf.trim()) {
+      for (const tailLine of sseBuf.split("\n")) processLine(tailLine);
     }
     if (inThinking) {
       fullContent += "</thinking>\n";
@@ -337,5 +397,14 @@ export async function readGeminiSse(
     reader.releaseLock();
   }
 
-  return { content: fullContent.trim(), toolCalls, inTok, outTok, cached, total };
+  return {
+    content: fullContent.trim(),
+    toolCalls,
+    inTok,
+    outTok,
+    cached,
+    total,
+    finishReason,
+    truncated: finishReason === "MAX_TOKENS",
+  };
 }

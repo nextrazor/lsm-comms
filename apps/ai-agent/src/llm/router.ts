@@ -49,6 +49,8 @@ export interface LlmCompletionResult {
   providerUsed: string;
   modelUsed: string;
   usage?: LlmUsageMeta;
+  finishReason?: string;
+  truncated?: boolean;
 }
 
 const DEFAULT_TIMEOUT_MS = 16_000;
@@ -192,20 +194,29 @@ async function callOpenAiStyle(inp: ProviderCallInput): Promise<LlmCompletionRes
   let content = "";
   let rawTools: RawToolAcc[] = [];
   let usage: UsageShape | undefined;
+  let finishReason: string | undefined;
+  let truncated = false;
   if (isSse)
-    ({ content, rawTools, usage } = await readOpenAiSse(
-      res,
-      inp.onSentenceDelta,
-      inp.onRawDelta,
-      inp.onToolCallsDetected,
-    ));
+    ({
+      content,
+      rawTools,
+      usage,
+      finishReason,
+      truncated = false,
+    } = await readOpenAiSse(res, inp.onSentenceDelta, inp.onRawDelta, inp.onToolCallsDetected));
   else {
     const data = (await res.json()) as {
-      choices?: Array<{ message?: { content?: string | null; tool_calls?: RawToolAcc[] } }>;
+      choices?: Array<{
+        finish_reason?: string | null;
+        message?: { content?: string | null; tool_calls?: RawToolAcc[] };
+      }>;
       usage?: UsageShape;
     };
-    content = data.choices?.[0]?.message?.content?.trim() ?? "";
-    rawTools = data.choices?.[0]?.message?.tool_calls ?? [];
+    const ch = data.choices?.[0];
+    content = ch?.message?.content?.trim() ?? "";
+    rawTools = ch?.message?.tool_calls ?? [];
+    finishReason = ch?.finish_reason ?? undefined;
+    truncated = finishReason === "length";
     usage = data.usage;
   }
   const toolCalls: LlmToolCall[] = rawTools
@@ -230,6 +241,8 @@ async function callOpenAiStyle(inp: ProviderCallInput): Promise<LlmCompletionRes
     toolCalls,
     providerUsed: inp.providerLabel,
     modelUsed: inp.model,
+    finishReason,
+    truncated,
     usage: buildUsageMeta(inp, content, toolCalls, {
       inTok: usage?.prompt_tokens,
       outTok: usage?.completion_tokens,
@@ -338,6 +351,7 @@ async function callAnthropicStyle(inp: ProviderCallInput): Promise<LlmCompletion
     }
     return {
       data: (await res.json()) as {
+        stop_reason?: string | null;
         content?: Array<
           | { type: "text"; text?: string }
           | { type: "tool_use"; id?: string; name?: string; input?: Record<string, unknown> }
@@ -356,6 +370,8 @@ async function callAnthropicStyle(inp: ProviderCallInput): Promise<LlmCompletion
       toolCalls: st.toolCalls,
       providerUsed: inp.providerLabel,
       modelUsed: inp.model,
+      finishReason: st.finishReason,
+      truncated: Boolean(st.truncated),
       usage: buildUsageMeta(inp, st.content, st.toolCalls, st),
     };
   }
@@ -373,11 +389,14 @@ async function callAnthropicStyle(inp: ProviderCallInput): Promise<LlmCompletion
   let content = texts.join("\n").trim();
   if (resp.usedPrefill && content && !content.startsWith("{")) content = `{${content}`;
   if (wantJson) content = stripJsonFence(content);
+  const stopReason = resp.data.stop_reason ?? undefined;
   return {
     content,
     toolCalls,
     providerUsed: inp.providerLabel,
     modelUsed: inp.model,
+    finishReason: stopReason,
+    truncated: stopReason === "max_tokens",
     usage: buildUsageMeta(inp, content, toolCalls, {
       inTok: resp.data.usage?.input_tokens,
       outTok: resp.data.usage?.output_tokens,
@@ -469,12 +488,15 @@ async function callGeminiStyle(inp: ProviderCallInput): Promise<LlmCompletionRes
       toolCalls: st.toolCalls,
       providerUsed: inp.providerLabel,
       modelUsed: inp.model,
+      finishReason: st.finishReason,
+      truncated: Boolean(st.truncated),
       usage: buildUsageMeta(inp, st.content, st.toolCalls, st),
     };
   }
 
   const data = (await res.json()) as {
     candidates?: Array<{
+      finishReason?: string | null;
       content?: {
         parts?: Array<{
           text?: string;
@@ -491,6 +513,7 @@ async function callGeminiStyle(inp: ProviderCallInput): Promise<LlmCompletionRes
   };
   const texts: string[] = [];
   const toolCalls: LlmToolCall[] = [];
+  const gemFinish = data.candidates?.[0]?.finishReason ?? undefined;
   for (const p of data.candidates?.[0]?.content?.parts ?? []) {
     if (p.text) texts.push(p.text);
     if (p.functionCall?.name)
@@ -506,6 +529,8 @@ async function callGeminiStyle(inp: ProviderCallInput): Promise<LlmCompletionRes
     toolCalls,
     providerUsed: inp.providerLabel,
     modelUsed: inp.model,
+    finishReason: gemFinish,
+    truncated: gemFinish === "MAX_TOKENS",
     usage: buildUsageMeta(inp, content, toolCalls, {
       inTok: data.usageMetadata?.promptTokenCount,
       outTok: data.usageMetadata?.candidatesTokenCount,
@@ -1139,6 +1164,11 @@ export async function runLlmCompletion(input: {
           : tgt.kind === "gemini"
             ? await callGeminiStyle(callInp)
             : await callOpenAiStyle(callInp);
+      if (res.truncated) {
+        console.warn(
+          `[plushkin:llm] Truncated by token limit (provider=${res.providerUsed} model=${res.modelUsed} maxTokens=${input.maxTokens ?? "default"} reason=${res.finishReason ?? "length"} len=${res.content.length})`,
+        );
+      }
       reportLlmUsage({
         provider: res.providerUsed,
         model: res.modelUsed,

@@ -16,6 +16,7 @@ import { formatTimeHHMM } from "./chatUtils";
 import { MarkdownMessage } from "./MarkdownMessage";
 import { MessageComposer, type MessageComposerHandle } from "./MessageComposer";
 import { MessageFeedList } from "./MessageFeedList";
+import { captureVisibleMessageAnchor, restoreVisibleMessageAnchor } from "./scrollAnchor";
 import { useHasConversationUploads } from "./UploadingMessageRow";
 
 const AttachmentComposerModal = lazy(() =>
@@ -152,12 +153,11 @@ export function PostDiscussionDrawer({
 
   const handleLoadOlder = useCallback(async () => {
     const el = listRef.current;
-    const prevH = el?.scrollHeight ?? 0;
-    const prevT = el?.scrollTop ?? 0;
+    const anchor = el ? captureVisibleMessageAnchor(el) : null;
     const res = await loadOlder();
-    if (res?.messages.length && el)
+    if (res?.messages.length && el && anchor)
       requestAnimationFrame(() => {
-        el.scrollTop = prevT + (el.scrollHeight - prevH);
+        restoreVisibleMessageAnchor(el, anchor);
       });
   }, [loadOlder]);
 
@@ -448,7 +448,10 @@ export function PostDiscussionDrawer({
         )}
       </div>
 
-      <div ref={listRef} className="tg-chat-bg lsm-scroll flex-1 overflow-y-auto px-3 py-3">
+      <div
+        ref={listRef}
+        className="tg-chat-bg lsm-scroll flex-1 overflow-y-auto px-3 py-3 [overflow-anchor:none]"
+      >
         <MessageFeedList
           messages={comments}
           conversationId={conversationId}

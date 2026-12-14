@@ -58,12 +58,21 @@ import {
   formatMessagePreview,
   formatScheduledDateTime,
   formatTimeHHMM,
+  formatTypingUsers,
   mergeMessagesChronological,
+  sortPinnedMessages,
   withAuthToken,
 } from "./chat/chatUtils";
 import { MessageComposer, type MessageComposerHandle } from "./chat/MessageComposer";
 import { MessageFeedList } from "./chat/MessageFeedList";
 import { PlushkinWelcomeHero } from "./chat/PlushkinAiBlocks";
+import {
+  captureVisibleMessageAnchor,
+  observeNearBottomResize,
+  restoreVisibleMessageAnchor,
+  shouldAutoScrollOnMessagesChange,
+  type VisibleMessageAnchor,
+} from "./chat/scrollAnchor";
 import { ConversationUploadQueueBar, useHasConversationUploads } from "./chat/UploadingMessageRow";
 import { EmptyState } from "./EmptyState";
 import { ChatMessagesSkeleton } from "./Skeletons";
@@ -143,26 +152,6 @@ interface ChatPanelProps {
   }) => void;
 }
 
-const sortPinned = (list: ChatMessageDTO[]) =>
-  [...list].sort(
-    (a, b) =>
-      Math.max(
-        b.pinnedAt ? Date.parse(b.pinnedAt) : 0,
-        b.personalPinnedAt ? Date.parse(b.personalPinnedAt) : 0,
-      ) -
-      Math.max(
-        a.pinnedAt ? Date.parse(a.pinnedAt) : 0,
-        a.personalPinnedAt ? Date.parse(a.personalPinnedAt) : 0,
-      ),
-  );
-const formatTyping = (names: string[]) =>
-  names.length === 0
-    ? null
-    : names.length === 1
-      ? `${names[0]} печатает...`
-      : names.length === 2
-        ? `${names[0]}, ${names[1]} печатают...`
-        : `${names[0]} и ещё ${names.length - 1} печатают...`;
 function formatPresenceSubtitle(p: UserPresenceDTO | null | undefined, fallback?: string): string {
   if (!p) return fallback ?? "";
   if (p.status === "in_call") return "В звонке";
@@ -275,6 +264,7 @@ export function ChatPanel({
   const aiProgress = useConversationAiProgress(conversationId);
 
   const listRef = useRef<HTMLDivElement>(null);
+  const listContentRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<MessageComposerHandle>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const animatedIdsRef = useRef<Set<string>>(new Set());
@@ -288,9 +278,8 @@ export function ChatPanel({
   const initialScrollDoneRef = useRef(false);
   const isNearBottomRef = useRef(true);
   const pendingScrollRef = useRef<{
-    type: "prepend";
-    prevScrollHeight: number;
-    prevScrollTop: number;
+    anchor: VisibleMessageAnchor;
+    prevFirstId: string | null;
   } | null>(null);
   const pendingJumpIdRef = useRef<string | null>(null);
   const hasMoreNewerRef = useRef(hasMoreNewer);
@@ -313,7 +302,7 @@ export function ChatPanel({
   const loadPinned = useCallback(() => {
     api
       .listMessages(token, conversationId, { pinnedOnly: true, limit: 200 })
-      .then((res) => setPinnedState(sortPinned(res.messages)))
+      .then((res) => setPinnedState(sortPinnedMessages(res.messages)))
       .catch(() => {});
   }, [token, conversationId]);
   const loadScheduled = useCallback(() => {
@@ -379,14 +368,14 @@ export function ChatPanel({
       let refetch = false;
       setPinnedState((prev) => {
         if (prev.some((m) => m.id === p.messageId))
-          return sortPinned(
+          return sortPinnedMessages(
             prev
               .map((m) => (m.id === p.messageId ? patchPin(m) : m))
               .filter((m) => Boolean(m.pinnedAt || m.personalPinnedAt)),
           );
         if (p.pinnedAt !== null) {
           const hit = messagesRef.current.find((m) => m.id === p.messageId);
-          if (hit) return sortPinned([...prev, patchPin(hit)]);
+          if (hit) return sortPinnedMessages([...prev, patchPin(hit)]);
           refetch = true;
         }
         return prev;
@@ -652,17 +641,16 @@ export function ChatPanel({
     setShowScrollDown(false);
   }, []);
   const handleLoadOlder = useCallback(async () => {
-    if (activeQueryRef.current) return;
+    if (activeQueryRef.current || !hasMoreOlder || loadingOlder) return;
     const el = listRef.current;
     if (el)
       pendingScrollRef.current = {
-        type: "prepend",
-        prevScrollHeight: el.scrollHeight,
-        prevScrollTop: el.scrollTop,
+        anchor: captureVisibleMessageAnchor(el),
+        prevFirstId: messagesRef.current[0]?.id ?? null,
       };
     const res = await loadOlder();
     if (!res?.messages.length) pendingScrollRef.current = null;
-  }, [loadOlder]);
+  }, [hasMoreOlder, loadingOlder, loadOlder]);
   const handleLoadNewer = useCallback(async () => {
     if (
       !hasMoreNewerRef.current ||
@@ -707,13 +695,16 @@ export function ChatPanel({
 
   const lastLayoutMessagesRef = useRef(messages);
   useLayoutEffect(() => {
+    const prevMessages = lastLayoutMessagesRef.current;
     lastLayoutMessagesRef.current = messages;
     const el = listRef.current;
     if (pendingScrollRef.current && el) {
       const adj = pendingScrollRef.current;
-      pendingScrollRef.current = null;
-      el.scrollTop = adj.prevScrollTop + (el.scrollHeight - adj.prevScrollHeight);
-      return;
+      if ((messages[0]?.id ?? null) !== adj.prevFirstId) {
+        pendingScrollRef.current = null;
+        restoreVisibleMessageAnchor(el, adj.anchor);
+        return;
+      }
     }
     if (pendingJumpIdRef.current && el) {
       const target = el.querySelector<HTMLElement>(
@@ -742,8 +733,31 @@ export function ChatPanel({
         window.clearTimeout(t);
       };
     }
-    if (!hasMoreNewerRef.current && isNearBottomRef.current) scrollToBottom("smooth");
+    const prevLastId = prevMessages[prevMessages.length - 1]?.id ?? null;
+    const nextLastId = messages[messages.length - 1]?.id ?? null;
+    if (
+      !hasMoreNewerRef.current &&
+      isNearBottomRef.current &&
+      shouldAutoScrollOnMessagesChange(prevLastId, nextLastId, prevMessages.length, messages.length)
+    )
+      scrollToBottom("smooth");
   }, [messages, isLoaded, searchQuery, scrollToBottom, triggerHighlight]);
+
+  useEffect(() => {
+    const el = listRef.current;
+    if (!el) return;
+    return observeNearBottomResize(
+      el,
+      listContentRef.current,
+      () =>
+        initialScrollDoneRef.current &&
+        isNearBottomRef.current &&
+        !hasMoreNewerRef.current &&
+        !activeQueryRef.current &&
+        !pendingJumpIdRef.current &&
+        !pendingScrollRef.current,
+    );
+  }, []);
 
   const jumpToMessage = useCallback(
     async (id: string) => {
@@ -829,7 +843,7 @@ export function ChatPanel({
         )),
   );
   const activeEditingMsg = editingMsg?.conversationId === conversationId ? editingMsg : null;
-  const pinnedMessages = useMemo(() => sortPinned(pinnedState), [pinnedState]);
+  const pinnedMessages = useMemo(() => sortPinnedMessages(pinnedState), [pinnedState]);
   useEffect(() => {
     if (activePinnedIdx >= pinnedMessages.length) setActivePinnedIdx(0);
   }, [pinnedMessages.length, activePinnedIdx]);
@@ -1065,7 +1079,7 @@ export function ChatPanel({
           ),
         );
         setPinnedState((p) =>
-          sortPinned(
+          sortPinnedMessages(
             (p.some((m) => m.id === res.messageId)
               ? p.map((m) => (m.id === res.messageId ? patched : m))
               : [...p, patched]
@@ -1091,7 +1105,7 @@ export function ChatPanel({
     [propPeerLastReadAt, livePeerReadAt],
   );
   const typingText = useMemo(
-    () => formatTyping(Object.values(typingUsers).map((u) => u.displayName)),
+    () => formatTypingUsers(Object.values(typingUsers).map((u) => u.displayName)),
     [typingUsers],
   );
   const headerSubtitleText =
@@ -1403,9 +1417,12 @@ export function ChatPanel({
               ref={listRef}
               data-testid="chat-message-list"
               onScroll={handleScrollList}
-              className="tg-chat-bg lsm-scroll flex-1 overflow-y-auto px-3.5 pt-4 pb-8 sm:px-6"
+              className="tg-chat-bg lsm-scroll flex-1 overflow-y-auto px-3.5 pt-4 pb-8 [overflow-anchor:none] sm:px-6"
             >
-              <div className={inCall ? "w-full" : "mx-auto w-full max-w-[820px]"}>
+              <div
+                ref={listContentRef}
+                className={inCall ? "w-full" : "mx-auto w-full max-w-[820px]"}
+              >
                 <MessageFeedList
                   messages={messages}
                   conversationId={conversationId}
