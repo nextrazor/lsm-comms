@@ -106,7 +106,7 @@ interface ShellProps {
 export function MobileTopHeader(p: ShellProps) {
   const { user, effectiveNav, isExternalUser } = p;
   return (
-    <header className="flex md:hidden h-[52px] items-center justify-between gap-2 border-b border-white/[0.07] bg-[var(--lsm-surface)] px-3 pt-[env(safe-area-inset-top,0px)] shrink-0">
+    <header className="flex md:hidden min-h-[calc(52px+env(safe-area-inset-top,0px))] items-center justify-between gap-2 border-b border-white/[0.07] bg-[var(--lsm-surface)] px-3 pt-[env(safe-area-inset-top,0px)] shrink-0">
       <div className="flex min-w-0 items-center gap-2.5">
         <LsmLogoMark className="h-7 w-7" iconClassName="h-3.5 w-3.5" />
         <span className="truncate text-[15px] font-semibold tracking-tight text-white">
@@ -173,7 +173,7 @@ export function MobileTopHeader(p: ShellProps) {
             onClick={p.onOpenDownloadApps}
             title="Скачать десктопное и мобильное приложение"
             aria-label="Скачать приложение"
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 transition hover:bg-white/[0.06] hover:text-slate-100"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-slate-400 transition touch-manipulation hover:bg-white/[0.06] active:bg-white/[0.12] hover:text-slate-100 cursor-pointer"
           >
             <Download className="h-4 w-4" />
           </button>
@@ -284,6 +284,14 @@ export function MobileTopHeader(p: ShellProps) {
                 p.toggleTheme();
                 p.setRailProfileOpen(false);
               }}
+              onOpenDownloadApps={
+                !getDesktopBridge() && p.onOpenDownloadApps
+                  ? () => {
+                      p.setRailProfileOpen(false);
+                      p.onOpenDownloadApps?.();
+                    }
+                  : undefined
+              }
               onLogout={p.onLogout}
             />
           )}

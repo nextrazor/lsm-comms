@@ -53,6 +53,7 @@ import type { AdminTab } from "../AdminPanel";
 import { ChatPanel } from "../ChatPanel";
 import { ConversationPrimaryHeaderAction, openPlushkinBotDm } from "../chat/PlushkinThreadBar";
 import { DesktopUpdateBanner } from "../DesktopUpdateBanner";
+import { DownloadAppsModal } from "../DownloadAppsModal";
 import { EmptyState } from "../EmptyState";
 import type { SettingsHubSection } from "../ui/SettingsTabBar";
 import { type WorkspaceToastItem, WorkspaceToastStack } from "../WorkspaceToastStack";
@@ -76,9 +77,6 @@ import {
 } from "./WorkspaceShellNav";
 
 const AdminPanel = lazy(() => import("../AdminPanel").then((m) => ({ default: m.AdminPanel })));
-const DownloadAppsModal = lazy(() =>
-  import("../DownloadAppsModal").then((m) => ({ default: m.DownloadAppsModal })),
-);
 const CalendarPanel = lazy(() =>
   import("../CalendarPanel").then((m) => ({ default: m.CalendarPanel })),
 );
@@ -786,18 +784,16 @@ export function WorkspaceApp({
       )}
       {desktopUpdate.bannerProps && <DesktopUpdateBanner {...desktopUpdate.bannerProps} />}
       {downloadAppsOpen && (
-        <Suspense fallback={null}>
-          <DownloadAppsModal
-            open
-            onClose={() => setDownloadAppsOpen(false)}
-            token={token}
-            isAdmin={user.role === "admin"}
-            deferredInstallPrompt={deferredInstallPrompt}
-            onClearInstallPrompt={onClearInstallPrompt}
-            {...desktopUpdate.modalUpdateProps}
-            onOpenAdminReleases={() => handleSelectNavSection("admin", "releases")}
-          />
-        </Suspense>
+        <DownloadAppsModal
+          open
+          onClose={() => setDownloadAppsOpen(false)}
+          token={token}
+          isAdmin={user.role === "admin"}
+          deferredInstallPrompt={deferredInstallPrompt}
+          onClearInstallPrompt={onClearInstallPrompt}
+          {...desktopUpdate.modalUpdateProps}
+          onOpenAdminReleases={() => handleSelectNavSection("admin", "releases")}
+        />
       )}
     </>
   );
@@ -1083,7 +1079,12 @@ export function WorkspaceApp({
     onOpenExternalInvite: () => messenger.setExternalInviteOpen(true),
     isPlushkinActive: activeIsPlushkinBot,
     onOpenPlushkinChat: () => void handleOpenPlushkinChat(),
-    onOpenDownloadApps: () => setDownloadAppsOpen(true),
+    onOpenDownloadApps: () => {
+      setComposeMenuOpen(false);
+      setRailNotificationsOpen(false);
+      setRailProfileOpen(false);
+      setDownloadAppsOpen(true);
+    },
     ...desktopUpdate.navProps,
   };
 

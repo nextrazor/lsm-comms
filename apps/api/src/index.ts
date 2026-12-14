@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import dns from "node:dns";
 import { realpathSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -55,6 +56,8 @@ import {
 } from "./services/scheduler.js";
 import { backfillLegacyAvatarUrls } from "./services/user-profile.js";
 import { stopCallPushPulseTimers } from "./services/web-push.js";
+
+dns.setDefaultResultOrder("ipv4first");
 
 export function registerApiErrorHandler(app: FastifyInstance): void {
   app.setErrorHandler((err, _request, reply) => {

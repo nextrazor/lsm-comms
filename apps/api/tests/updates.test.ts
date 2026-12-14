@@ -517,3 +517,67 @@ test("publish-local-releases CLI: platform/version parsing, SHA-256 deduplicatio
   ]);
   assert.equal(result.published[0]?.publishedByName, "Auto-Deploy Worker");
 });
+
+test("HEAD /api/v1/updates/download/:id/:fileName issues S3 HEAD and returns release metadata headers", async (t) => {
+  const sha = "b".repeat(64);
+  mockDbSelectSequence(t, () => [
+    makeReleaseRow({
+      platform: "android_arm64",
+      fileName: "LSM.Comms-0.2.0-android-arm64.apk",
+      sizeBytes: 40_883_178,
+      sha256: sha,
+      contentType: "application/vnd.android.package-archive",
+    }),
+  ]);
+  const s3Methods: string[] = [];
+  const fetchMock = t.mock.method(
+    globalThis,
+    "fetch",
+    async (_input: string | URL | Request, init?: RequestInit) => {
+      s3Methods.push(init?.method ?? "GET");
+      return new Response(null, {
+        status: 200,
+        headers: {
+          "content-type": "application/vnd.android.package-archive",
+          "content-length": "40883178",
+          "accept-ranges": "bytes",
+        },
+      });
+    },
+  );
+  t.after(() => fetchMock.mock.restore());
+
+  const res = await app.inject({
+    method: "HEAD",
+    url: `/api/v1/updates/download/${RELEASE_ID}/LSM.Comms-0.2.0-android-arm64.apk`,
+  });
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(s3Methods, ["HEAD"]);
+  assert.equal(res.headers["x-checksum-sha256"], sha);
+  assert.equal(res.headers["content-length"], "40883178");
+  assert.match(
+    String(res.headers["content-disposition"]),
+    /^attachment; filename="LSM\.Comms-0\.2\.0-android-arm64\.apk"/,
+  );
+});
+
+test("GET /api/v1/updates/download/:id/:fileName maps transient S3 timeout errors to HTTP 503", async (t) => {
+  mockDbSelectSequence(t, () => [makeReleaseRow()]);
+  let attempts = 0;
+  const fetchMock = t.mock.method(globalThis, "fetch", async () => {
+    attempts += 1;
+    const cause = Object.assign(new Error("Connect Timeout Error"), {
+      code: "UND_ERR_CONNECT_TIMEOUT",
+    });
+    throw Object.assign(new TypeError("fetch failed"), { cause });
+  });
+  t.after(() => fetchMock.mock.restore());
+
+  const res = await app.inject({
+    method: "GET",
+    url: `/api/v1/updates/download/${RELEASE_ID}/LSM.Comms-Setup-0.2.0.exe`,
+  });
+  assert.equal(res.statusCode, 503);
+  assert.equal(attempts, 3);
+  assert.match(String((res.json() as { error?: string }).error), /временно недоступно/i);
+});

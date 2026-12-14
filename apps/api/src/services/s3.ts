@@ -301,6 +301,19 @@ export async function headObjectSizeFromS3(key: string): Promise<number | null> 
   }
 }
 
+async function headObjectFromS3(key: string) {
+  const res = await s3Fetch("HEAD", key);
+  if (!res.ok) await throwS3Error(res, "HEAD", key);
+  await res.body?.cancel().catch(() => {});
+  const lenRaw = res.headers.get("content-length");
+  const parsedLen = lenRaw !== null ? Number(lenRaw) : NaN;
+  return {
+    contentType: res.headers.get("content-type") ?? undefined,
+    contentLength: Number.isFinite(parsedLen) ? parsedLen : undefined,
+    acceptRanges: res.headers.get("accept-ranges") ?? undefined,
+  };
+}
+
 async function getObjectFromS3(input: { key: string; range?: string }) {
   const res = await s3Fetch(
     "GET",
@@ -383,7 +396,15 @@ export async function streamS3ToFastifyReply(input: {
   }
 
   try {
-    const obj = await getObjectFromS3({ key: input.key, range: rangeHeader });
+    const isHead = input.request.method === "HEAD";
+    const obj = isHead
+      ? {
+          ...(await headObjectFromS3(input.key)),
+          statusCode: 200,
+          contentRange: undefined,
+          body: null,
+        }
+      : await getObjectFromS3({ key: input.key, range: rangeHeader });
     const resolvedCt =
       (obj.contentType || input.fallbackContentType || "application/octet-stream")
         .split(";")[0]!
@@ -413,13 +434,22 @@ export async function streamS3ToFastifyReply(input: {
       input.reply.header("Content-Length", String(obj.contentLength));
     if (obj.contentRange) input.reply.header("Content-Range", obj.contentRange);
 
-    return input.reply.send(obj.body);
+    return input.reply.send(isHead ? Readable.from([]) : obj.body);
   } catch (err) {
     if (err instanceof S3HttpError) {
       if (err.statusCode === 404 || err.code === "NoSuchKey" || err.code === "NotFound")
         return input.reply.code(404).send({ error: "Файл не найден в хранилище" });
       if (err.statusCode === 416 || err.code === "InvalidRange")
         return input.reply.code(416).send({ error: "Некорректный Range-запрос" });
+    }
+    if (
+      isTransientS3Error(err) ||
+      (err instanceof S3HttpError && RETRYABLE_S3_STATUSES.has(err.statusCode))
+    ) {
+      input.request.log.warn({ err, key: input.key }, "Transient S3 error while streaming object");
+      return input.reply.code(503).send({
+        error: "Хранилище файлов временно недоступно. Попробуйте ещё раз через несколько секунд.",
+      });
     }
     throw err;
   }

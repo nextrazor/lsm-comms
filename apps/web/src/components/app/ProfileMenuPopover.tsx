@@ -1,5 +1,5 @@
 import type { PublicUser } from "@lsm/shared/client";
-import { BookUser, LogOut, Moon, Pencil, Sun } from "lucide-react";
+import { BookUser, Download, LogOut, Moon, Pencil, Sun } from "lucide-react";
 import { StatusEmojiBadge } from "../UserAvatar";
 
 export function ProfileMenuPopover({
@@ -11,6 +11,7 @@ export function ProfileMenuPopover({
   onOpenSettings,
   onOpenOwnProfile,
   onToggleTheme,
+  onOpenDownloadApps,
   onLogout,
 }: {
   user: PublicUser;
@@ -21,6 +22,7 @@ export function ProfileMenuPopover({
   onOpenSettings: () => void;
   onOpenOwnProfile: () => void;
   onToggleTheme: () => void;
+  onOpenDownloadApps?: () => void;
   onLogout: () => void;
 }) {
   return (
@@ -88,6 +90,17 @@ export function ProfileMenuPopover({
             <Moon className="h-3.5 w-3.5 text-fg-muted" />
           )}
           <span>{theme === "dark" ? "Светлая тема" : "Тёмная тема"}</span>
+        </button>
+      )}
+      {showThemeToggle && onOpenDownloadApps && (
+        <button
+          type="button"
+          data-testid="mobile-profile-download-app-btn"
+          onClick={onOpenDownloadApps}
+          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-fg hover:bg-surface-hover transition"
+        >
+          <Download className="h-3.5 w-3.5 text-fg-muted" />
+          <span>Скачать приложение</span>
         </button>
       )}
       <button

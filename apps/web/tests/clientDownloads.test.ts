@@ -12,6 +12,9 @@ import {
   mapDesktopBridgePlatform,
   parseDesktopUpdaterState,
   pickRecommendedReleases,
+  type ReleaseDownloadDeps,
+  type ReleaseDownloadResult,
+  startReleaseDownload,
 } from "../src/lib/clientDownloads.js";
 
 function makeRelease(
@@ -331,4 +334,73 @@ test("macOS install and unlock commands resolve URLs safely and include SHA-256 
   });
   assert.ok(cmdWithQuoteAndBadSha.includes("app'\\''test.dmg"));
   assert.equal(cmdWithQuoteAndBadSha.includes("shasum -a 256"), false);
+});
+
+test("startReleaseDownload navigates on 200 HEAD and returns actionable errors without navigating on failures", async () => {
+  const rel = makeRelease("android_arm64");
+  const navigated: string[] = [];
+  const headRequests: Array<{ url: string; method?: string; cache?: RequestCache }> = [];
+
+  const runDownload = (deps: ReleaseDownloadDeps): Promise<ReleaseDownloadResult> =>
+    startReleaseDownload(rel, deps);
+
+  const okRes = await runDownload({
+    fetchFn: async (input, init) => {
+      headRequests.push({ url: String(input), method: init?.method, cache: init?.cache });
+      return new Response(null, { status: 200 });
+    },
+    navigate: (url) => navigated.push(url),
+  });
+  assert.deepEqual(okRes, { ok: true });
+  assert.deepEqual(headRequests, [{ url: rel.downloadUrl, method: "HEAD", cache: "no-store" }]);
+  assert.deepEqual(navigated, [rel.downloadUrl]);
+
+  const err503 = await runDownload({
+    fetchFn: async () => new Response(null, { status: 503 }),
+    navigate: (url) => navigated.push(url),
+  });
+  assert.equal(err503.ok, false);
+  if (!err503.ok) {
+    assert.equal(err503.status, 503);
+    assert.match(err503.error, /503/);
+  }
+  assert.deepEqual(navigated, [rel.downloadUrl]);
+
+  const err404 = await runDownload({
+    fetchFn: async () => new Response(null, { status: 404 }),
+    navigate: (url) => navigated.push(url),
+  });
+  assert.equal(err404.ok, false);
+  if (!err404.ok) {
+    assert.equal(err404.status, 404);
+    assert.match(err404.error, /404/);
+  }
+  assert.deepEqual(navigated, [rel.downloadUrl]);
+
+  const errNet = await runDownload({
+    fetchFn: async () => {
+      throw new TypeError("Failed to fetch");
+    },
+    navigate: (url) => navigated.push(url),
+  });
+  assert.equal(errNet.ok, false);
+  if (!errNet.ok) {
+    assert.match(errNet.error, /сеть/i);
+  }
+  assert.deepEqual(navigated, [rel.downloadUrl]);
+
+  let emptyFetchCalled = false;
+  const errBlank = await startReleaseDownload(
+    { downloadUrl: "   ", fileName: rel.fileName },
+    {
+      fetchFn: async () => {
+        emptyFetchCalled = true;
+        return new Response(null, { status: 200 });
+      },
+      navigate: (url) => navigated.push(url),
+    },
+  );
+  assert.equal(emptyFetchCalled, false);
+  assert.equal(errBlank.ok, false);
+  assert.deepEqual(navigated, [rel.downloadUrl]);
 });

@@ -413,3 +413,57 @@ export function buildMacTerminalInstallCommand(
     `hdiutil detach "$DIR/mnt" -quiet 2>/dev/null || true; rm -rf "$DIR"`
   );
 }
+
+export type ReleaseDownloadResult = { ok: true } | { ok: false; status?: number; error: string };
+
+export interface ReleaseDownloadDeps {
+  fetchFn?: typeof fetch;
+  navigate?: (url: string) => void;
+  timeoutMs?: number;
+}
+
+/**
+ * Verifies release availability via preflight HEAD before navigating the browser
+ * so transient 5xx/404 responses surface an actionable UI error instead of failing silently.
+ */
+export async function startReleaseDownload(
+  release: Pick<ClientReleaseDTO, "downloadUrl" | "fileName">,
+  deps?: ReleaseDownloadDeps,
+): Promise<ReleaseDownloadResult> {
+  const url = release.downloadUrl.trim();
+  if (!url) {
+    return { ok: false, error: "Ссылка для скачивания недоступна" };
+  }
+
+  const fetchFn = deps?.fetchFn ?? globalThis.fetch.bind(globalThis);
+  const navigate = deps?.navigate ?? ((target) => window.location.assign(target));
+  const timeoutMs = deps?.timeoutMs ?? 12_000;
+  const controller = new AbortController();
+  const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const res = await fetchFn(url, {
+      method: "HEAD",
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      const error =
+        res.status === 404
+          ? "Файл сборки не найден на сервере (HTTP 404). Обновите список."
+          : res.status >= 500
+            ? `Сервер загрузки временно недоступен (HTTP ${res.status}). Попробуйте ещё раз.`
+            : `Не удалось начать загрузку (HTTP ${res.status}).`;
+      return { ok: false, status: res.status, error };
+    }
+    navigate(url);
+    return { ok: true };
+  } catch {
+    return {
+      ok: false,
+      error: "Не удалось связаться с сервером для скачивания. Проверьте сеть и попробуйте снова.",
+    };
+  } finally {
+    globalThis.clearTimeout(timer);
+  }
+}

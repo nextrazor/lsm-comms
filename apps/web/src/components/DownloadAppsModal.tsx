@@ -9,7 +9,14 @@ import {
   RefreshCw,
   Smartphone,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type MouseEvent as ReactMouseEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { api } from "../api";
 import {
   CLIENT_PLATFORM_INFO,
@@ -17,6 +24,7 @@ import {
   detectVisitorEnvironment,
   formatBytesMb,
   pickRecommendedReleases,
+  startReleaseDownload,
   type VisitorOs,
 } from "../lib/clientDownloads";
 import { type DesktopUpdaterStateSnapshot, getDesktopBridge } from "../lib/desktopBridge";
@@ -96,8 +104,15 @@ export function DownloadAppsModal({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [startedId, setStartedId] = useState<string | null>(null);
+  const [downloadError, setDownloadError] = useState<{
+    message: string;
+    release: ClientReleaseDTO;
+  } | null>(null);
   const [installingPwa, setInstallingPwa] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
+  const startedTimerRef = useRef<number | null>(null);
   const seqRef = useRef(0);
 
   const desktopBridge = getDesktopBridge();
@@ -144,11 +159,70 @@ export function DownloadAppsModal({
 
   useEffect(() => {
     return () => {
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      if (startedTimerRef.current !== null) window.clearTimeout(startedTimerRef.current);
     };
   }, []);
+
+  const handleDownloadRelease = async (rel: ClientReleaseDTO) => {
+    if (downloadingId !== null) return;
+    setDownloadError(null);
+    setDownloadingId(rel.id);
+    try {
+      const res = await startReleaseDownload(rel);
+      if (res.ok) {
+        setStartedId(rel.id);
+        if (startedTimerRef.current !== null) window.clearTimeout(startedTimerRef.current);
+        startedTimerRef.current = window.setTimeout(() => setStartedId(null), 3000);
+      } else {
+        setDownloadError({ message: res.error, release: rel });
+      }
+    } finally {
+      setDownloadingId(null);
+    }
+  };
+
+  const onReleaseLinkClick = (e: ReactMouseEvent<HTMLAnchorElement>, rel: ClientReleaseDTO) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+    e.preventDefault();
+    void handleDownloadRelease(rel);
+  };
+
+  const renderDownloadContent = (rel: ClientReleaseDTO, idleLabel: string, iconCls: string) =>
+    downloadingId === rel.id ? (
+      <>
+        <Loader2 className={`${iconCls} animate-spin`} />
+        <span>Подготовка…</span>
+      </>
+    ) : startedId === rel.id ? (
+      <>
+        <Check className={iconCls} />
+        <span>Загрузка началась</span>
+      </>
+    ) : (
+      <>
+        <Download className={iconCls} />
+        <span>{idleLabel}</span>
+      </>
+    );
+
+  const renderAlternativeRow = (rel: ClientReleaseDTO, prefix: string, idleLabel: string) => (
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-surface/70 px-3 py-2 text-xs">
+      <span className="text-fg-secondary">
+        {prefix}{" "}
+        <strong className="font-medium text-fg">{CLIENT_PLATFORM_INFO[rel.platform].label}</strong>{" "}
+        (v{rel.version} · {formatBytesMb(rel.sizeBytes)})
+      </span>
+      <a
+        href={rel.downloadUrl}
+        download={rel.fileName}
+        onClick={(e) => onReleaseLinkClick(e, rel)}
+        className="font-medium text-sky-400 hover:text-sky-300 hover:underline touch-manipulation"
+      >
+        {downloadingId === rel.id ? "Подготовка…" : startedId === rel.id ? "Загрузка…" : idleLabel}
+      </a>
+    </div>
+  );
 
   const handleCopySha = async (rel: ClientReleaseDTO) => {
     try {
@@ -242,10 +316,11 @@ export function DownloadAppsModal({
                 href={rel.downloadUrl}
                 download={rel.fileName}
                 data-testid={`download-release-link-${rel.platform}`}
-                className="inline-flex items-center gap-1 rounded-lg bg-accent px-2.5 py-1 text-[11px] font-medium text-white transition hover:bg-accent-hover"
+                onClick={(e) => onReleaseLinkClick(e, rel)}
+                aria-busy={downloadingId === rel.id}
+                className="inline-flex min-h-[32px] items-center gap-1 rounded-lg bg-accent px-2.5 py-1 text-[11px] font-medium text-white transition touch-manipulation hover:bg-accent-hover active:scale-[0.98]"
               >
-                <Download className="h-3 w-3" />
-                <span>Скачать</span>
+                {renderDownloadContent(rel, "Скачать", "h-3 w-3")}
               </a>
             </div>
           </div>
@@ -265,6 +340,8 @@ export function DownloadAppsModal({
       open={open}
       onClose={onClose}
       size="2xl"
+      zIndexClass="z-[100]"
+      className="max-h-[90dvh]"
       testId="download-apps-modal"
       closeTestId="download-apps-close-btn"
       icon={<Download className="h-4 w-4" />}
@@ -272,6 +349,29 @@ export function DownloadAppsModal({
       subtitle="Актуальные клиенты для компьютера и смартфона"
     >
       <div className="space-y-4">
+        {downloadError && (
+          <SectionCard className="flex flex-wrap items-center justify-between gap-2.5 border-rose-500/35 bg-rose-500/10">
+            <span className="text-xs text-rose-200">{downloadError.message}</span>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <Button
+                variant="secondary"
+                size="xs"
+                loading={downloadingId === downloadError.release.id}
+                onClick={() => void handleDownloadRelease(downloadError.release)}
+              >
+                Повторить
+              </Button>
+              <a
+                href={downloadError.release.downloadUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-xs font-medium text-sky-300 hover:underline"
+              >
+                Прямая ссылка
+              </a>
+            </div>
+          </SectionCard>
+        )}
         {desktopBridge && (
           <SectionCard className="border-sky-500/30 bg-sky-500/[0.06] space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -380,10 +480,15 @@ export function DownloadAppsModal({
                       href={recommended.primary.downloadUrl}
                       download={recommended.primary.fileName}
                       data-testid="download-primary-app-link"
-                      className="inline-flex items-center gap-2 rounded-xl bg-accent px-4 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-accent-hover"
+                      onClick={(e) => onReleaseLinkClick(e, recommended.primary!)}
+                      aria-busy={downloadingId === recommended.primary.id}
+                      className="inline-flex min-h-[38px] items-center gap-2 rounded-xl bg-accent px-4 py-2 text-xs font-semibold text-white shadow-sm transition touch-manipulation hover:bg-accent-hover active:scale-[0.98]"
                     >
-                      <Download className="h-3.5 w-3.5" />
-                      <span>Скачать для {OS_DISPLAY_NAME[env.os]}</span>
+                      {renderDownloadContent(
+                        recommended.primary,
+                        `Скачать для ${OS_DISPLAY_NAME[env.os]}`,
+                        "h-3.5 w-3.5",
+                      )}
                     </a>
                     <Button
                       variant="secondary"
@@ -402,25 +507,8 @@ export function DownloadAppsModal({
                   </div>
                 </div>
 
-                {recommended.secondary && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-surface/70 px-3 py-2 text-xs">
-                    <span className="text-fg-secondary">
-                      Альтернативная сборка:{" "}
-                      <strong className="font-medium text-fg">
-                        {CLIENT_PLATFORM_INFO[recommended.secondary.platform].label}
-                      </strong>{" "}
-                      (v{recommended.secondary.version} ·{" "}
-                      {formatBytesMb(recommended.secondary.sizeBytes)})
-                    </span>
-                    <a
-                      href={recommended.secondary.downloadUrl}
-                      download={recommended.secondary.fileName}
-                      className="font-medium text-sky-400 hover:text-sky-300 hover:underline"
-                    >
-                      Скачать
-                    </a>
-                  </div>
-                )}
+                {recommended.secondary &&
+                  renderAlternativeRow(recommended.secondary, "Альтернативная сборка:", "Скачать")}
 
                 {env.os === "macos" && <MacInstallGuide release={recommended.primary} />}
               </div>
@@ -433,23 +521,8 @@ export function DownloadAppsModal({
                     : ""}
                   .
                 </p>
-                {recommended.secondary && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-surface/70 px-3 py-2 text-xs">
-                    <span className="text-fg-secondary">
-                      Доступна альтернатива:{" "}
-                      <strong className="font-medium text-fg">
-                        {CLIENT_PLATFORM_INFO[recommended.secondary.platform].label}
-                      </strong>
-                    </span>
-                    <a
-                      href={recommended.secondary.downloadUrl}
-                      download={recommended.secondary.fileName}
-                      className="font-medium text-sky-400 hover:text-sky-300 hover:underline"
-                    >
-                      Скачать (v{recommended.secondary.version})
-                    </a>
-                  </div>
-                )}
+                {recommended.secondary &&
+                  renderAlternativeRow(recommended.secondary, "Доступна альтернатива:", "Скачать")}
                 {isAdmin && onOpenAdminReleases && (
                   <Button
                     variant="primary"
