@@ -32,7 +32,7 @@ import {
   type WindowBounds,
 } from "./config";
 import { createGlobalMicHotkeyController } from "./global-shortcut";
-import { createOidcNavigationGuard } from "./oidc-guard";
+import { attachOidcNavigationGuard } from "./oidc-guard";
 import { createDesktopUpdater, type UpdaterReleaseInfo, type UpdaterState } from "./updater";
 
 declare const __APP_VERSION__: string;
@@ -720,20 +720,8 @@ function createMainWindow(): void {
     if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
     return { action: "deny" };
   });
-  const oidcGuard = createOidcNavigationGuard(getActiveOrigin);
-  mainWindow.webContents.on("did-start-navigation", (details) => {
-    if (details.isMainFrame && !details.isSameDocument)
-      oidcGuard.handleNavigationStart(details.url);
-  });
-  mainWindow.webContents.on("will-redirect", (details) => {
-    if (!details.isMainFrame) return;
-    oidcGuard.handleWillRedirect(mainWindow?.webContents.getURL() || "", details.url);
-  });
-  mainWindow.webContents.on("will-navigate", (details) => {
-    if (!details.isMainFrame) return;
-    if (oidcGuard.isAllowedNavigation(mainWindow?.webContents.getURL() || "", details.url)) return;
-    details.preventDefault();
-    if (/^https?:\/\//i.test(details.url)) void shell.openExternal(details.url);
+  attachOidcNavigationGuard(mainWindow.webContents, getActiveOrigin, (url) => {
+    void shell.openExternal(url);
   });
   mainWindow.webContents.on("did-fail-load", (_e, code, desc, url, isMainFrame) => {
     if (isMainFrame && code !== -3 && !url.startsWith("file://"))

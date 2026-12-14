@@ -1,3 +1,5 @@
+import type { WebContents } from "electron";
+
 const OIDC_FLOW_TTL_MS = 10 * 60_000;
 
 export interface OidcNavigationGuard {
@@ -96,4 +98,27 @@ export function createOidcNavigationGuard(getActiveOrigin: () => string): OidcNa
       return false;
     },
   };
+}
+
+/** Attach main-frame OIDC IdP navigation and redirect guards to an Electron WebContents instance. */
+export function attachOidcNavigationGuard(
+  webContents: Pick<WebContents, "getURL" | "on">,
+  getActiveOrigin: () => string,
+  openExternal: (url: string) => void,
+): OidcNavigationGuard {
+  const guard = createOidcNavigationGuard(getActiveOrigin);
+  webContents.on("did-start-navigation", (details) => {
+    if (details.isMainFrame && !details.isSameDocument) guard.handleNavigationStart(details.url);
+  });
+  webContents.on("will-redirect", (details) => {
+    if (!details.isMainFrame) return;
+    guard.handleWillRedirect(webContents.getURL() || "", details.url);
+  });
+  webContents.on("will-navigate", (details) => {
+    if (!details.isMainFrame) return;
+    if (guard.isAllowedNavigation(webContents.getURL() || "", details.url)) return;
+    details.preventDefault();
+    if (/^https?:\/\//i.test(details.url)) openExternal(details.url);
+  });
+  return guard;
 }
