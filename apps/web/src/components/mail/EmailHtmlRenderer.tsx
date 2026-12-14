@@ -1,6 +1,7 @@
 import type { ExchangeMailAttachmentDTO, ExchangeMailInviteInfoDTO } from "@lsm/shared/client";
 import { ChevronDown, ChevronUp, Image as ImageIcon } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { adaptEmailDocumentForDarkMode } from "./emailDarkMode";
 import { buildIframeSrcDoc, sanitizeEmailHtml, splitPlainTextQuote } from "./emailSanitizer";
 import { EmailAttachmentsBar, MailInviteCard } from "./MailInviteCard";
 
@@ -160,6 +161,7 @@ export function EmailHtmlRenderer({
   const [imagesAllowed, setImagesAllowed] = useState(effectiveAutoImages);
   const [showQuoted, setShowQuoted] = useState(!collapseQuotedText);
   const [iframeHeight, setIframeHeight] = useState(140);
+  const [iframeReady, setIframeReady] = useState(true);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const roRef = useRef<ResizeObserver | null>(null);
 
@@ -261,7 +263,6 @@ export function EmailHtmlRenderer({
       if (!doc?.body) return;
       const m = Math.max(
         doc.body.scrollHeight,
-        doc.documentElement?.scrollHeight ?? 0,
         Math.ceil(doc.body.getBoundingClientRect().height),
         64,
       );
@@ -270,6 +271,20 @@ export function EmailHtmlRenderer({
       return;
     }
   }, []);
+
+  const syncIframeDocument = useCallback(() => {
+    try {
+      const doc = iframeRef.current?.contentDocument;
+      if (doc?.body && effectiveTheme === "dark") {
+        adaptEmailDocumentForDarkMode(doc);
+      }
+    } catch {
+      setIframeReady(true);
+      return;
+    }
+    measureIframe();
+    setIframeReady(true);
+  }, [effectiveTheme, measureIframe]);
 
   const attachRo = useCallback(() => {
     roRef.current?.disconnect();
@@ -295,8 +310,9 @@ export function EmailHtmlRenderer({
 
   useEffect(() => {
     if (viewMode !== "html" || !hasHtml || !srcDoc) return;
+    if (effectiveTheme === "dark") setIframeReady(false);
     const t = window.setTimeout(() => {
-      measureIframe();
+      syncIframeDocument();
       attachRo();
     }, 90);
     return () => {
@@ -304,7 +320,7 @@ export function EmailHtmlRenderer({
       roRef.current?.disconnect();
       roRef.current = null;
     };
-  }, [srcDoc, viewMode, hasHtml, measureIframe, attachRo]);
+  }, [srcDoc, viewMode, hasHtml, effectiveTheme, syncIframeDocument, attachRo]);
 
   const plainSplit = useMemo(
     () => splitPlainTextQuote(bodyText || bodyPreview || ""),
@@ -420,11 +436,11 @@ export function EmailHtmlRenderer({
             sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
             srcDoc={srcDoc}
             onLoad={() => {
-              measureIframe();
+              syncIframeDocument();
               attachRo();
             }}
-            style={{ height: `${iframeHeight}px` }}
-            className="block w-full border-0"
+            style={{ height: `${iframeHeight}px`, opacity: iframeReady ? 1 : 0 }}
+            className="block w-full border-0 transition-opacity duration-75"
           />
           {sanitized.hasQuotedBlock && (
             <div

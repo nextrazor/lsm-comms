@@ -75,17 +75,23 @@ function isOutlookQuoteContainer(el: Element): boolean {
   return false;
 }
 
-function normalizeDarkInlineStyle(style: string): string {
-  return style
-    .replace(
-      /(?:^|;)\s*color\s*:\s*(?:#(?:0{3,6}|1[0-9a-f]{2}|1[0-9a-f]{5}|2[0-9a-f]{2}|2[0-9a-f]{5}|3[0-9a-f]{2}|3[0-9a-f]{5})|black|rgb\(\s*[0-5]\d?\s*,\s*[0-5]\d?\s*,\s*[0-5]\d?\s*\))\s*(?:!important)?/gi,
-      "",
-    )
-    .replace(
-      /(?:^|;)\s*background(?:-color)?\s*:\s*(?:#(?:fff|ffffff|f8fafc|f1f5f9|fafafa|f5f5f5)|white|rgb\(\s*2[45]\d\s*,\s*2[45]\d\s*,\s*2[45]\d\s*\))\s*(?:!important)?/gi,
-      "",
-    )
-    .replace(/^;+|;+$/g, "");
+function parseTinyPx(raw: string | null): number | null {
+  if (!raw) return null;
+  const m = /^\s*(\d+(?:\.\d+)?)\s*(?:px)?\s*$/i.exec(raw);
+  return m ? Number(m[1]) : null;
+}
+
+function isTrackingPixelImg(el: Element): boolean {
+  const attrW = parseTinyPx(el.getAttribute("width"));
+  const attrH = parseTinyPx(el.getAttribute("height"));
+  if ((attrW !== null && attrW <= 2) || (attrH !== null && attrH <= 2)) return true;
+  const style = (el.getAttribute("style") || "").toLowerCase();
+  if (!style) return false;
+  if (/(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\b/.test(style)) return true;
+  const styleW = /(?:^|;)\s*width\s*:\s*(\d+(?:\.\d+)?)px\b/.exec(style);
+  const styleH = /(?:^|;)\s*height\s*:\s*(\d+(?:\.\d+)?)px\b/.exec(style);
+  if ((styleW && Number(styleW[1]) <= 2) || (styleH && Number(styleH[1]) <= 2)) return true;
+  return false;
 }
 
 export function sanitizeEmailHtml(
@@ -118,12 +124,6 @@ export function sanitizeEmailHtml(
       });
       s.textContent = css;
     });
-    if (adaptForDark && doc.body.hasAttribute("style")) {
-      doc.body.setAttribute(
-        "style",
-        normalizeDarkInlineStyle(doc.body.getAttribute("style") || ""),
-      );
-    }
     if (adaptForDark) {
       doc.body.removeAttribute("bgcolor");
       doc.body.removeAttribute("text");
@@ -201,13 +201,7 @@ export function sanitizeEmailHtml(
               blockedExternalImages += 1;
             });
           }
-          if (adaptForDark) nextStyle = normalizeDarkInlineStyle(nextStyle);
           if (nextStyle !== val) el.setAttribute("style", nextStyle);
-        }
-        if (adaptForDark && (name === "bgcolor" || name === "color")) {
-          if (/^(?:#(?:fff|ffffff|000|000000)|white|black)$/i.test(val.trim())) {
-            el.removeAttribute(attr.name);
-          }
         }
       }
       if (tag === "a" || tag === "area") {
@@ -218,6 +212,10 @@ export function sanitizeEmailHtml(
         const src = (el.getAttribute("src") || "").trim();
         if (src && !isSafeEmbeddedMedia(src) && (!allowExternalImages || !isExternalUrl(src))) {
           if (isExternalUrl(src)) blockedExternalImages += 1;
+          if (isTrackingPixelImg(el)) {
+            el.remove();
+            continue;
+          }
           const alt = (el.getAttribute("alt") || "Изображение скрыто").trim();
           const chip = doc.createElement("span");
           chip.className = "lsm-blocked-img";
@@ -259,9 +257,9 @@ export function buildIframeSrcDoc(
   const blockedIcoCss = `.lsm-blocked-ico{display:inline-block;width:13px;height:13px;flex-shrink:0;background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='${icoStroke}' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect width='18' height='18' x='3' y='3' rx='2' ry='2'/%3E%3Ccircle cx='9' cy='9' r='2'/%3E%3Cpath d='m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21'/%3E%3C/svg%3E") center/contain no-repeat}`;
   const themeCss =
     theme === "dark"
-      ? `html,body{background-color:#131720!important;color:#e5e9f0!important}a{color:#60a5fa!important}h1,h2,h3,h4,h5,h6{color:#f8fafc!important}th{background:rgba(255,255,255,.06)!important;color:#f1f5f9!important}td,th,table{border-color:rgba(255,255,255,.14)!important}blockquote{border-left:3px solid #3b82f6!important;margin:10px 0!important;padding:6px 12px!important;color:#94a3b8!important;background:rgba(255,255,255,.03)!important;border-radius:0 6px 6px 0}hr{border:none;border-top:1px solid rgba(255,255,255,.12)}pre,code{background:rgba(255,255,255,.06)!important;color:#e2e8f0!important}.lsm-blocked-img{color:#cbd5e1;border-color:rgba(148,163,184,.35);background:rgba(148,163,184,.1)}`
-      : `html,body{background-color:#ffffff;color:#1e293b}a{color:#2563eb}th{background:#f1f5f9;color:#0f172a}td,th,table{border-color:#cbd5e1}blockquote{border-left:3px solid #cbd5e1;margin:10px 0;padding:6px 12px;color:#475569;background:#f8fafc;border-radius:0 6px 6px 0}hr{border:none;border-top:1px solid #e2e8f0}pre,code{background:#f1f5f9;color:#0f172a}.lsm-blocked-img{color:#475569;border-color:#cbd5e1;background:#f8fafc}`;
-  return `<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"/><meta http-equiv="Content-Security-Policy" content="${csp}"/><meta name="viewport" content="width=device-width,initial-scale=1"/><style>*{box-sizing:border-box}html,body{margin:0;padding:0;height:auto;font-family:"Inter",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;font-size:14px;line-height:1.65;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;overflow-wrap:break-word;word-wrap:break-word;overflow-x:auto}body{padding:14px 18px;overflow-y:visible}p{margin:0 0 10px 0}p:last-child{margin-bottom:0}ul,ol{margin:6px 0 10px 0;padding-left:20px}li{margin:3px 0}img{max-width:100%;height:auto;border-radius:6px}.lsm-blocked-img{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border:1px dashed;border-radius:6px;font-size:12px;line-height:1.4;vertical-align:middle}${blockedIcoCss}table{max-width:100%;border-collapse:collapse;margin:8px 0}td,th{padding:6px 10px}pre{white-space:pre-wrap;padding:10px 12px;border-radius:8px;font-size:12.5px}</style></head><body>${sanitizedHtml}<style>.lsm-quoted-hidden{display:none!important}${themeCss}</style></body></html>`;
+      ? `html,body{background-color:#131720;color:#e5e9f0;color-scheme:dark}:where(a){color:#60a5fa}:where(h1,h2,h3,h4,h5,h6){color:#f8fafc}:where(blockquote){border-left:3px solid #3b82f6;margin:10px 0;padding:6px 12px;color:#94a3b8;background:rgba(255,255,255,.03);border-radius:0 6px 6px 0}:where(hr){border:none;border-top:1px solid rgba(255,255,255,.12)}:where(pre,code){background:rgba(255,255,255,.06);color:#e2e8f0}.lsm-blocked-img{color:#cbd5e1;border-color:rgba(148,163,184,.35);background:rgba(148,163,184,.12)}`
+      : `html,body{background-color:#ffffff;color:#1e293b;color-scheme:light}:where(a){color:#2563eb}:where(blockquote){border-left:3px solid #cbd5e1;margin:10px 0;padding:6px 12px;color:#475569;background:#f8fafc;border-radius:0 6px 6px 0}:where(hr){border:none;border-top:1px solid #e2e8f0}:where(pre,code){background:#f1f5f9;color:#0f172a}.lsm-blocked-img{color:#475569;border-color:#cbd5e1;background:#f8fafc}`;
+  return `<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8"/><meta http-equiv="Content-Security-Policy" content="${csp}"/><meta name="viewport" content="width=device-width,initial-scale=1"/><style>*{box-sizing:border-box}html,body{margin:0;padding:0;height:auto;font-family:"Inter",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;font-size:14px;line-height:1.6;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;overflow-wrap:break-word;word-wrap:break-word;overflow-x:auto}body{padding:14px 18px;overflow-y:visible}:where(p){margin:0 0 10px 0}:where(p:last-child){margin-bottom:0}:where(ul,ol){margin:6px 0 10px 0;padding-left:20px}:where(li){margin:3px 0}img{max-width:100%;height:auto}.lsm-blocked-img{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border:1px dashed;border-radius:6px;font-size:12px;line-height:1.4;vertical-align:middle}${blockedIcoCss}:where(table){max-width:100%;border-collapse:collapse}:where(pre){white-space:pre-wrap;padding:10px 12px;border-radius:8px;font-size:12.5px}</style></head><body>${sanitizedHtml}<style>.lsm-quoted-hidden{display:none!important}${themeCss}</style></body></html>`;
 }
 
 export function splitPlainTextQuote(text: string): { main: string; quoted: string | null } {
