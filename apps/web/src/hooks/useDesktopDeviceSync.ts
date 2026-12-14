@@ -6,6 +6,7 @@ import {
   useCallback,
   useEffect,
   useRef,
+  useState,
 } from "react";
 import { api } from "../api";
 import type { IncomingCallPayload } from "../components/IncomingCallModal";
@@ -19,6 +20,29 @@ import { acquireSharedSocket } from "../lib/sharedSocket";
 import type { ActiveCallState } from "./useMeetingsDomain";
 
 export const DESKTOP_DEVICE_TOKEN_KEY = "lsm_desktop_device_token";
+
+export function usePersistedBool(key: string, fallback: boolean): [boolean, () => void] {
+  const [value, setValue] = useState<boolean>(() => {
+    try {
+      const stored = localStorage.getItem(key);
+      return stored === null ? fallback : stored === "true";
+    } catch {
+      return fallback;
+    }
+  });
+  const toggle = useCallback(() => {
+    setValue((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(key, String(next));
+      } catch {
+        // Storage unavailable
+      }
+      return next;
+    });
+  }, [key]);
+  return [value, toggle];
+}
 
 function useWorkspacePushLinks(opts: {
   token: string | null;

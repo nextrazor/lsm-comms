@@ -10,6 +10,7 @@ import {
   type MeetingFormDraftInput,
   MeetingFormModal,
 } from "../components/meeting/MeetingFormModal";
+import { BackPriority, useBackHandler } from "../hooks/useBackHandler";
 import { formatShortDateTime, RADII, SPACING, useAppTheme } from "../theme";
 import type { CalendarEventDTO, JoinMeetingResponse, MeetingSummary, PublicUser } from "../types";
 import {
@@ -177,6 +178,17 @@ export function MeetingsScreen({
     onMeetingScheduled?.();
     onRefresh();
   };
+
+  useBackHandler(
+    () => {
+      setSearchQuery("");
+      return true;
+    },
+    {
+      enabled: !preJoinTarget && !activeDetailsMeeting && searchQuery.trim().length > 0,
+      priority: BackPriority.SCREEN_MODE,
+    },
+  );
 
   if (preJoinTarget) {
     return (

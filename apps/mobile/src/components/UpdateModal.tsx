@@ -130,7 +130,7 @@ export function UpdateModal({
       statusBarTranslucent
       animationType="fade"
       onRequestClose={() => {
-        if (!mandatory) onDismiss();
+        if (!mandatory && phase !== "downloading") onDismiss();
       }}
     >
       <View style={s.backdrop}>

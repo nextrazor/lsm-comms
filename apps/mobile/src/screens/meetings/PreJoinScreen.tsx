@@ -10,6 +10,7 @@ import { ActivityIndicator, Pressable, ScrollView, Text, View } from "react-nati
 import { SafeAreaView } from "react-native-safe-area-context";
 import { isLobbyWaitingResponse, mobileApi } from "../../api";
 import { MediaSettingsPanel } from "../../components/meeting/MediaSettingsModal";
+import { BackPriority, useBackHandler } from "../../hooks/useBackHandler";
 import { requestMeetingMediaPermissions } from "../../mediaPermissions";
 import {
   getDefaultOutgoingMicVolume,
@@ -204,6 +205,36 @@ export function PreJoinScreen({
       if (lobbyPollRef.current) clearInterval(lobbyPollRef.current);
     };
   }, [stopPreviewStream]);
+
+  useBackHandler(
+    () => {
+      if (waitingLobby) {
+        if (lobbyPollRef.current) {
+          clearInterval(lobbyPollRef.current);
+          lobbyPollRef.current = null;
+        }
+        setWaitingLobby(false);
+        setJoining(false);
+        releaseLockRef.current = false;
+        if (camOn) void startPreviewStream();
+        return true;
+      }
+      if (advancedOpen) {
+        setAdvancedOpen(false);
+        return true;
+      }
+      return false;
+    },
+    { enabled: waitingLobby || advancedOpen, priority: BackPriority.SCREEN_MODE },
+  );
+
+  useBackHandler(
+    () => {
+      onBack();
+      return true;
+    },
+    { priority: BackPriority.SCREEN },
+  );
 
   const handleJoin = async () => {
     if (scheduleAvail?.status === "ended" || scheduleAvail?.status === "too_early") return;

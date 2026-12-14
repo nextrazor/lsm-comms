@@ -13,6 +13,7 @@ import {
 } from "@lsm/shared/client";
 import { useEffect, useMemo, useState } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
+import { BackPriority, useBackHandler } from "../../hooks/useBackHandler";
 import { useCalendarDomain } from "../../hooks/useCalendarDomain";
 import { useAppTheme } from "../../theme";
 import { Btn, CalendarSkeleton, createThemedStyles, ErrorBanner, SegmentedTabs } from "../../ui";
@@ -96,6 +97,13 @@ export function CalendarScreen({
   });
 
   const { refresh } = domain;
+  useBackHandler(
+    () => {
+      domain.handleViewModeChange("agenda");
+      return true;
+    },
+    { enabled: domain.viewMode === "assistant", priority: BackPriority.SCREEN_MODE },
+  );
   useEffect(() => {
     if (refreshSignal !== undefined && refreshSignal > 0) {
       void refresh();

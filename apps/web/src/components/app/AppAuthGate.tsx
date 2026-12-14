@@ -159,6 +159,22 @@ export const LoadingScreen = ({ text }: { text: string }) => (
   </div>
 );
 
+export function LazySpin({
+  full = true,
+  tone = "text-sky-400",
+}: {
+  full?: boolean;
+  tone?: string;
+}) {
+  return (
+    <div
+      className={`${full ? "flex h-full flex-1 min-h-0 bg-canvas" : "flex flex-1 p-4"} items-center justify-center text-slate-400`}
+    >
+      <Loader2 className={`h-5 w-5 animate-spin ${tone}`} />
+    </div>
+  );
+}
+
 function PreJoinFallback() {
   return <LoadingScreen text="Загрузка экрана подключения..." />;
 }

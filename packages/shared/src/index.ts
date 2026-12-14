@@ -1,5 +1,6 @@
 export * from "./ai-pricing.js";
 export * from "./api-client.js";
+export * from "./back-navigation.js";
 export * from "./barge-in.js";
 export * from "./breakouts.js";
 export * from "./chat-utils.js";

@@ -1,6 +1,7 @@
 import { AndroidAudioTypePresets, AudioSession, useConnectionState } from "@livekit/react-native";
 import { memo, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
+import { BackPriority, useBackHandler } from "../../hooks/useBackHandler";
 import type { useMeetingSession } from "../../hooks/useMeetingSession";
 import { buildMeetingShareUrl } from "../../screens/meetingScheduleUi";
 import type { MobileSocket } from "../../socket";
@@ -93,6 +94,13 @@ export const MeetingRoomContent = memo(function MeetingRoomContent({
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
   const [viewMode, setViewMode] = useState<VideoViewMode>("speaker");
   const [screenFullscreen, setScreenFullscreen] = useState(false);
+  useBackHandler(
+    () => {
+      setScreenFullscreen(false);
+      return true;
+    },
+    { enabled: !minimized && screenFullscreen, priority: BackPriority.OVERLAY },
+  );
   const [speakerLabel, setSpeakerLabel] = useState("Динамик");
   const [noiseApplying, setNoiseApplying] = useState(false);
   const [videoApplying, setVideoApplying] = useState(false);

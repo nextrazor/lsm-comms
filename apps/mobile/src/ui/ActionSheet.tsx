@@ -2,6 +2,7 @@ import Ionicons from "@expo/vector-icons/Ionicons";
 import type { ReactNode } from "react";
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { BackPriority, useBackHandler } from "../hooks/useBackHandler";
 import { cardShadow, useAppTheme } from "../theme";
 import { createThemedStyles, type IoniconName } from "./styles";
 
@@ -43,6 +44,13 @@ export function ActionSheet({
   const { colors, isDark } = useAppTheme();
   const insets = useSafeAreaInsets();
   const styles = useStyles();
+  useBackHandler(
+    () => {
+      onClose();
+      return true;
+    },
+    { enabled: visible && !asModal, priority: BackPriority.OVERLAY },
+  );
   if (!visible) return null;
 
   const toneColor = (t?: ActionSheetItem["tone"]) =>

@@ -12,6 +12,7 @@ import {
 } from "@lsm/shared/client";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, FlatList, Pressable, Text, View } from "react-native";
+import { BackPriority, useBackHandler } from "../../hooks/useBackHandler";
 import type { MobileMailDensity } from "../../storage";
 import { TABULAR_NUMS, useAppTheme } from "../../theme";
 import {
@@ -144,6 +145,28 @@ export function MailMessageList({
     : (FOLDER_FALLBACK_TITLES[folder] ?? (resolveMailFolderName(folders, folder) || folder));
 
   const selectionMode = selectedKeys.size > 0;
+  useBackHandler(
+    () => {
+      if (selectionMode) {
+        setSelectedKeys(new Set());
+        return true;
+      }
+      if (search.trim().length > 0 || searchAllFolders) {
+        onChangeSearch("");
+        if (searchAllFolders) onToggleSearchAllFolders();
+        return true;
+      }
+      if (filter !== "all") {
+        onChangeFilter("all");
+        return true;
+      }
+      return false;
+    },
+    {
+      enabled: selectionMode || search.trim().length > 0 || searchAllFolders || filter !== "all",
+      priority: BackPriority.SCREEN_MODE,
+    },
+  );
   const toggleKey = (key: string) => {
     setSelectedKeys((cur) => {
       const next = new Set(cur);

@@ -1,6 +1,7 @@
 import type { ExchangeAccountDTO, MeetingModalDraft, PublicUser } from "@lsm/shared/client";
 import { useEffect, useState } from "react";
 import { View } from "react-native";
+import { BackPriority, useBackHandler } from "../../hooks/useBackHandler";
 import { useMailDomain } from "../../hooks/useMailDomain";
 import { createThemedStyles, EmptyState } from "../../ui";
 import { MailComposeModal } from "./MailComposeModal";
@@ -65,6 +66,17 @@ export function MailScreen({
   });
 
   const { refresh, openNewCompose } = domain;
+
+  useBackHandler(
+    () => {
+      domain.setFolder("inbox");
+      return true;
+    },
+    {
+      enabled: mailEnabled && !domain.selectedMessage && domain.folder !== "inbox",
+      priority: BackPriority.SCREEN,
+    },
+  );
 
   useEffect(() => {
     if (mailEnabled && refreshSignal !== undefined && refreshSignal > 0) {

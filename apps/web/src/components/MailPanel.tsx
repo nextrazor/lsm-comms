@@ -3,7 +3,6 @@ import {
   DEFAULT_EXCHANGE_MAIL_SETTINGS,
   type ExchangeAccountDTO,
   type ExchangeContactDTO,
-  type ExchangeEmailAddressDTO,
   type ExchangeMailAttachmentDTO,
   type ExchangeMailFilter,
   type ExchangeMailFolder,
@@ -23,6 +22,7 @@ import {
 import { Mail, Maximize2, PenSquare, RotateCcw, Server, X } from "lucide-react";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import type { MailUndoToast } from "../hooks/useMailDomain";
+import { useMailMobileBackNav } from "../hooks/useMobileBackNav";
 import { getOpenModalCount } from "../lib/useModalA11y";
 import { EmptyState } from "./EmptyState";
 import { MailComposeView } from "./mail/MailComposeView";
@@ -31,7 +31,11 @@ import type { QuickReplyTransferDraft } from "./mail/MailInlineQuickReply";
 import { MailMessageList } from "./mail/MailMessageList";
 import { MailShortcutsModal } from "./mail/MailShortcutsModal";
 import { MailThreadReader } from "./mail/MailThreadReader";
-import { groupMailMessagesIntoThreads } from "./mail/mailThreading";
+import {
+  extractRecentMailContacts,
+  groupMailMessagesIntoThreads,
+  needsBulkHardDeleteConfirm,
+} from "./mail/mailThreading";
 import { Modal } from "./ui/Primitives";
 
 const MailSettingsModal = lazy(() =>
@@ -282,18 +286,18 @@ export function MailPanel({
     return () => window.clearInterval(id);
   }, [undoToast?.id, undoToast?.expiresAt]);
 
-  const recentContacts = useMemo<ExchangeEmailAddressDTO[]>(() => {
-    const map = new Map<string, ExchangeEmailAddressDTO>();
-    for (const m of messages) {
-      if (m.fromEmail && !map.has(m.fromEmail.toLowerCase())) {
-        map.set(m.fromEmail.toLowerCase(), { name: m.fromName || m.fromEmail, email: m.fromEmail });
-      }
-      for (const r of [...m.toRecipients, ...m.ccRecipients]) {
-        if (r.email && !map.has(r.email.toLowerCase())) map.set(r.email.toLowerCase(), r);
-      }
-    }
-    return [...map.values()];
-  }, [messages]);
+  const recentContacts = useMemo(() => extractRecentMailContacts(messages), [messages]);
+  useMailMobileBackNav({
+    mobileFolderDrawerOpen,
+    setMobileFolderDrawerOpen,
+    shortcutsOpen,
+    setShortcutsOpen,
+    composeOpen,
+    composeMinimized,
+    onCloseCompose,
+    mobileDetailVisible,
+    setMobileDetailVisible,
+  });
 
   // Navigable items match the visual list (grouped threads or flat messages) so J/K never sticks
   const navigableMessages = useMemo(() => {
@@ -328,14 +332,9 @@ export function MailPanel({
     targetFolder?: ExchangeMailFolder,
     threadKeys?: string[],
   ) => {
-    if (action === "delete") {
-      const hasDeleted =
-        folder === "deleteditems" ||
-        messages.some((m) => ids.includes(m.id) && m.folder === "deleteditems");
-      if (hasDeleted) {
-        setPendingHardDelete({ kind: "bulk", ids, threadKeys });
-        return;
-      }
+    if (action === "delete" && needsBulkHardDeleteConfirm(folder, messages, ids)) {
+      setPendingHardDelete({ kind: "bulk", ids, threadKeys });
+      return;
     }
     await onBulkAction(ids, action, targetFolder, threadKeys);
   };

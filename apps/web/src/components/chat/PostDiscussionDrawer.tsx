@@ -9,6 +9,7 @@ import type {
 import { Eraser, Loader2, MessageSquare, Paperclip, X } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../api";
+import { useWebBackDismiss } from "../../hooks/useMobileBackNav";
 import type { PhotoUploadQuality } from "../../lib/imageUpload";
 import { toTombstoneMessage, useConversationMessages } from "../../lib/useConversationMessages";
 import { getOpenModalCount } from "../../lib/useModalA11y";
@@ -87,6 +88,7 @@ export function PostDiscussionDrawer({
   const composerRef = useRef<MessageComposerHandle>(null);
   const replyToRef = useRef(replyTo);
   replyToRef.current = replyTo;
+  useWebBackDismiss(open && Boolean(post), onClose);
 
   const scrollToBottom = useCallback((behavior: ScrollBehavior = "auto") => {
     const el = listRef.current;

@@ -16,7 +16,10 @@ import { ChatDetailFeed } from "../components/chat/ChatDetailFeed";
 import { ChatDetailModalsHost } from "../components/chat/ChatDetailModalsHost";
 import { ChatDetailSheets } from "../components/chat/ChatDetailSheets";
 import { useChatComposerState } from "../components/chat/useChatComposerState";
-import { useChatDetailUIState } from "../components/chat/useChatDetailUIState";
+import {
+  useChatDetailBackHandler,
+  useChatDetailUIState,
+} from "../components/chat/useChatDetailUIState";
 import { useChatFeedPagination } from "../components/chat/useChatFeedPagination";
 import { useChatMediaAndActions } from "../components/chat/useChatMediaAndActions";
 import { useChatRealtimeData } from "../components/chat/useChatRealtimeData";
@@ -239,6 +242,8 @@ export function ChatDetailScreen({
     [feed.messages, media.selectedIds],
   );
 
+  const { cancelSelect, closeSearch } = useChatDetailBackHandler(isThread, media, rt, onBack);
+
   return (
     <KeyboardAvoidView
       style={s.root}
@@ -270,10 +275,7 @@ export function ChatDetailScreen({
         searchIdx={rt.searchIdx}
         searching={rt.searching}
         error={error}
-        onCancelSelect={() => {
-          media.setMultiSelectMode(false);
-          media.setSelectedIds([]);
-        }}
+        onCancelSelect={cancelSelect}
         onForwardSelected={() => ui.setForwardMessages(selectedMessages)}
         onDeleteSelected={() =>
           void media.handleCleanMessages({ mode: "selected", messageIds: media.selectedIds })
@@ -299,10 +301,7 @@ export function ChatDetailScreen({
         onChangeSearchQuery={rt.setSearchQuery}
         onStepSearch={rt.stepSearch}
         onSelectSearchResult={rt.selectSearchResult}
-        onCloseSearch={() => {
-          rt.setSearchOpen(false);
-          rt.setSearchQuery("");
-        }}
+        onCloseSearch={closeSearch}
         onDismissError={() => setError(null)}
       />
 

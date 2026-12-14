@@ -10,6 +10,7 @@ import {
 import { useEffect, useMemo, useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, Text, View } from "react-native";
 import { MobileUserAvatar } from "../../components/MobileUserAvatar";
+import { BackPriority, useBackHandler } from "../../hooks/useBackHandler";
 import { TABULAR_NUMS, useAppTheme } from "../../theme";
 import { Badge, Btn, createThemedStyles } from "../../ui";
 import { EmailHtmlWebView } from "./EmailHtmlWebView";
@@ -83,6 +84,14 @@ export function MailThreadReader({
   const [showCollapsedMiddle, setShowCollapsedMiddle] = useState(false);
   const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
   const [cardMenuMsg, setCardMenuMsg] = useState<ExchangeMailMessageDTO | null>(null);
+
+  useBackHandler(
+    () => {
+      onBack();
+      return true;
+    },
+    { priority: BackPriority.SCREEN },
+  );
 
   useEffect(() => {
     const init: Record<string, boolean> = {};

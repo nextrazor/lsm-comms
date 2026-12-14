@@ -30,6 +30,7 @@ import {
 } from "../components/chat/ChatsListBlocks";
 import type { ComposeModalMode } from "../components/chat/ComposeChatModals";
 import { MobilePlushkinLauncherBtn } from "../components/MobilePlushkinExtras";
+import { BackPriority, useBackHandler } from "../hooks/useBackHandler";
 import { useAllPresences } from "../realtimeStores";
 import { useAppTheme } from "../theme";
 import {
@@ -215,6 +216,32 @@ export function ChatsScreen({
 
   const convById = useMemo(() => new Map(conversations.map((c) => [c.id, c])), [conversations]);
   const showArchive = Boolean(search.trim()) || archiveOpen;
+
+  useBackHandler(
+    () => {
+      if (reorderMode) {
+        setReorderMode(false);
+        return true;
+      }
+      if (search.trim().length > 0) {
+        setSearch("");
+        return true;
+      }
+      if (archiveOpen) {
+        setArchiveOpen(false);
+        return true;
+      }
+      if (activeFolderId !== null) {
+        setActiveFolderId(null);
+        return true;
+      }
+      return false;
+    },
+    {
+      enabled: reorderMode || search.trim().length > 0 || archiveOpen || activeFolderId !== null,
+      priority: BackPriority.SCREEN_MODE,
+    },
+  );
 
   const renderConv = (conv: ConversationSummaryDTO, pinnedIdx?: number, pinnedTotal?: number) => {
     const peerId = conv.peerUserId ?? conv.peerUser?.id;

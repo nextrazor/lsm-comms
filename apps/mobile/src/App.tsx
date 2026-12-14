@@ -1,5 +1,5 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
-import { isPlushkinBotConversation } from "@lsm/shared/client";
+import { isPlushkinBotConversation, popTabHistory, pushTabHistory } from "@lsm/shared/client";
 import { StatusBar } from "expo-status-bar";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
@@ -14,6 +14,7 @@ import { MobileTopHeader } from "./components/shell/MobileTopHeader";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { WorkspaceTabBody } from "./components/WorkspaceTabBody";
 import { useAppSocket } from "./hooks/useAppSocket";
+import { BackPriority, useBackHandler, useRootBackHandler } from "./hooks/useBackHandler";
 import { useWorkspaceAuth } from "./hooks/useWorkspaceAuth";
 import { useWorkspaceDomains } from "./hooks/useWorkspaceDomains";
 import { useNetworkConnected } from "./networkMonitor";
@@ -41,6 +42,9 @@ function AppContent() {
   const networkConnected = useNetworkConnected();
 
   const [activeTab, setActiveTab] = useState<MobileNavSection>("chats");
+  const activeTabRef = useRef<MobileNavSection>(activeTab);
+  activeTabRef.current = activeTab;
+  const tabHistoryRef = useRef<MobileNavSection[]>([]);
   const [selectedConversationId, setSelectedConversationId] = useState<string | null>(null);
   const [pendingJumpMessageId, setPendingJumpMessageId] = useState<string | null>(null);
   const [activeCall, setActiveCall] = useState<ActiveCallState | null>(null);
@@ -106,12 +110,20 @@ function AppContent() {
       if (userRoleRef.current === "admin") setAdminOpen(true);
       return;
     }
-    setActiveTab(userRoleRef.current === "guest" ? "chats" : nav);
+    const nextTab: MobileNavSection = userRoleRef.current === "guest" ? "chats" : nav;
+    tabHistoryRef.current = pushTabHistory(
+      tabHistoryRef.current,
+      activeTabRef.current,
+      nextTab,
+      "chats",
+    );
+    setActiveTab(nextTab);
   }, []);
 
   const openConversationFromOutside = useCallback((convId: string, jumpId?: string) => {
     setPendingJumpMessageId(jumpId ?? null);
     setSelectedConversationId(convId);
+    tabHistoryRef.current = [];
     setActiveTab("chats");
     if (activeCallRef.current) setIsCallMinimized(true);
   }, []);
@@ -159,6 +171,7 @@ function AppContent() {
     setSelectedConversationId(null);
     setPendingJumpMessageId(null);
     domain.clearDomainState();
+    tabHistoryRef.current = [];
     setActiveTab("chats");
     setActiveCall(null);
     setIsCallMinimized(false);
@@ -252,6 +265,18 @@ function AppContent() {
   }, [domain.conversations, domain.activeMeetingConversation, selectedConversationId]);
 
   const effectiveNav: MobileNavSection = auth.user?.role === "guest" ? "chats" : activeTab;
+  const isAuthenticated = Boolean(!auth.booting && auth.token && auth.user);
+  useRootBackHandler();
+  useBackHandler(
+    () => {
+      const popped = popTabHistory(tabHistoryRef.current, effectiveNav, "chats");
+      if (!popped) return false;
+      tabHistoryRef.current = popped.nextHistory;
+      setActiveTab(popped.nextTab);
+      return true;
+    },
+    { enabled: isAuthenticated && !selectedConversation, priority: BackPriority.TAB },
+  );
   const exchangeConnected = domain.exchangeAccount?.status === "connected";
   const openMailComposeFor = useCallback(
     (email?: string) => {

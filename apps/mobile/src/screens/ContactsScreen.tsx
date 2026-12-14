@@ -7,6 +7,7 @@ import {
 } from "../components/contacts/AdminContactModals";
 import { ContactRow } from "../components/contacts/ContactRow";
 import { MobileUserProfileModal } from "../components/MobileUserProfileModal";
+import { BackPriority, useBackHandler } from "../hooks/useBackHandler";
 import type { PublicUser } from "../types";
 import {
   ActionSheet,
@@ -163,6 +164,14 @@ export function ContactsScreen({
     setSearch("");
     setSelectedTag("__all__");
   }, []);
+
+  useBackHandler(
+    () => {
+      resetFilters();
+      return true;
+    },
+    { enabled: hasFilter, priority: BackPriority.SCREEN_MODE },
+  );
 
   const handleUserMutated = useCallback(
     (updated: PublicUser) => {

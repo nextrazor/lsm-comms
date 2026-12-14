@@ -8,6 +8,7 @@ import type {
 import { Modal } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { mobileApi } from "../api";
+import { BackScopeProvider, useBackScopeModalClose } from "../hooks/useBackHandler";
 import { AdminPanelScreen } from "../screens/admin/AdminPanelScreen";
 import { MeetingDetailsScreen } from "../screens/meetings/MeetingDetailsScreen";
 import { PreJoinScreen } from "../screens/meetings/PreJoinScreen";
@@ -123,6 +124,11 @@ export function AppOverlaysHost(p: AppOverlaysHostProps) {
   const isGuest = p.user.role === "guest";
   const isAdmin = p.user.role === "admin";
   const exchangeConnected = p.exchangeAccount?.status === "connected";
+  const settingsBack = useBackScopeModalClose(() =>
+    p.setSettingsSheet({ ...p.settingsSheet, open: false }),
+  );
+  const preJoinBack = useBackScopeModalClose(() => p.setPreJoinTarget(null));
+  const meetingDetailsBack = useBackScopeModalClose(() => p.setMeetingDetailsTarget(null));
 
   const availabilityRenderers = createMeetingAvailabilityRenderers({
     serverUrl: p.serverUrl,
@@ -279,31 +285,33 @@ export function AppOverlaysHost(p: AppOverlaysHostProps) {
       <Modal
         visible={p.settingsSheet.open}
         animationType="slide"
-        onRequestClose={() => p.setSettingsSheet({ ...p.settingsSheet, open: false })}
+        onRequestClose={settingsBack.handleRequestClose}
       >
-        <SafeAreaView style={{ flex: 1, backgroundColor: colors.bg }} edges={["top", "bottom"]}>
-          <SettingsHubScreen
-            serverUrl={p.serverUrl}
-            token={p.token}
-            user={p.user}
-            socketConnected={p.socketConnected}
-            initialTab={p.settingsSheet.tab}
-            updateCheck={p.updateCheck}
-            onUserUpdated={p.onUserUpdated}
-            onExchangeAccountUpdated={p.onExchangeAccountUpdated}
-            onChangeServerUrl={async (next) => {
-              const saved = await saveServerUrl(next);
-              await p.onChangeServerUrl(saved);
-            }}
-            onCheckForUpdates={p.onCheckForUpdates}
-            onOpenUpdateModal={() => p.setUpdateModalOpen(true)}
-            onClose={() => p.setSettingsSheet({ ...p.settingsSheet, open: false })}
-            onLogout={() => {
-              p.setSettingsSheet({ ...p.settingsSheet, open: false });
-              p.onLogout();
-            }}
-          />
-        </SafeAreaView>
+        <BackScopeProvider value={settingsBack.scopeId}>
+          <SafeAreaView style={{ flex: 1, backgroundColor: colors.bg }} edges={["top", "bottom"]}>
+            <SettingsHubScreen
+              serverUrl={p.serverUrl}
+              token={p.token}
+              user={p.user}
+              socketConnected={p.socketConnected}
+              initialTab={p.settingsSheet.tab}
+              updateCheck={p.updateCheck}
+              onUserUpdated={p.onUserUpdated}
+              onExchangeAccountUpdated={p.onExchangeAccountUpdated}
+              onChangeServerUrl={async (next) => {
+                const saved = await saveServerUrl(next);
+                await p.onChangeServerUrl(saved);
+              }}
+              onCheckForUpdates={p.onCheckForUpdates}
+              onOpenUpdateModal={() => p.setUpdateModalOpen(true)}
+              onClose={() => p.setSettingsSheet({ ...p.settingsSheet, open: false })}
+              onLogout={() => {
+                p.setSettingsSheet({ ...p.settingsSheet, open: false });
+                p.onLogout();
+              }}
+            />
+          </SafeAreaView>
+        </BackScopeProvider>
       </Modal>
 
       {isAdmin ? (
@@ -319,58 +327,62 @@ export function AppOverlaysHost(p: AppOverlaysHostProps) {
       <Modal
         visible={Boolean(p.preJoinTarget)}
         animationType="slide"
-        onRequestClose={() => p.setPreJoinTarget(null)}
+        onRequestClose={preJoinBack.handleRequestClose}
       >
-        {p.preJoinTarget ? (
-          <PreJoinScreen
-            serverUrl={p.serverUrl}
-            token={p.token}
-            meeting={p.preJoinTarget.meeting}
-            meetingId={p.preJoinTarget.meetingId}
-            inviteSlug={p.preJoinTarget.slug}
-            displayNameDefault={p.user.displayName}
-            allowMemeBackgrounds={!isGuest}
-            onBack={() => p.setPreJoinTarget(null)}
-            onJoinMeeting={async (meetingId, opts) => {
-              p.setPreJoinTarget(null);
-              await p.onJoinMeetingFromPreJoin(meetingId, opts);
-            }}
-            onJoinGuestSession={(session, opts) => {
-              p.setPreJoinTarget(null);
-              p.onJoinGuestSession(session, opts);
-            }}
-          />
-        ) : null}
+        <BackScopeProvider value={preJoinBack.scopeId}>
+          {p.preJoinTarget ? (
+            <PreJoinScreen
+              serverUrl={p.serverUrl}
+              token={p.token}
+              meeting={p.preJoinTarget.meeting}
+              meetingId={p.preJoinTarget.meetingId}
+              inviteSlug={p.preJoinTarget.slug}
+              displayNameDefault={p.user.displayName}
+              allowMemeBackgrounds={!isGuest}
+              onBack={() => p.setPreJoinTarget(null)}
+              onJoinMeeting={async (meetingId, opts) => {
+                p.setPreJoinTarget(null);
+                await p.onJoinMeetingFromPreJoin(meetingId, opts);
+              }}
+              onJoinGuestSession={(session, opts) => {
+                p.setPreJoinTarget(null);
+                p.onJoinGuestSession(session, opts);
+              }}
+            />
+          ) : null}
+        </BackScopeProvider>
       </Modal>
 
       <Modal
         visible={Boolean(p.meetingDetailsTarget)}
         animationType="slide"
-        onRequestClose={() => p.setMeetingDetailsTarget(null)}
+        onRequestClose={meetingDetailsBack.handleRequestClose}
       >
-        {p.meetingDetailsTarget ? (
-          <MeetingDetailsScreen
-            serverUrl={p.serverUrl}
-            token={p.token}
-            meeting={p.meetingDetailsTarget}
-            onBack={() => p.setMeetingDetailsTarget(null)}
-            onOpenPreJoin={(m) => {
-              p.setMeetingDetailsTarget(null);
-              p.setPreJoinTarget({ meeting: m, meetingId: m.id });
-            }}
-            onOpenMeetingChat={(m) => {
-              p.setMeetingDetailsTarget(null);
-              p.onOpenMeetingChat(m);
-            }}
-            onEditMeeting={(m) => {
-              p.setMeetingDetailsTarget(null);
-              p.setMeetingFormState({ open: true, meeting: m, draft: null });
-            }}
-            onMeetingChanged={() => {
-              void p.onRefreshWorkspace();
-            }}
-          />
-        ) : null}
+        <BackScopeProvider value={meetingDetailsBack.scopeId}>
+          {p.meetingDetailsTarget ? (
+            <MeetingDetailsScreen
+              serverUrl={p.serverUrl}
+              token={p.token}
+              meeting={p.meetingDetailsTarget}
+              onBack={() => p.setMeetingDetailsTarget(null)}
+              onOpenPreJoin={(m) => {
+                p.setMeetingDetailsTarget(null);
+                p.setPreJoinTarget({ meeting: m, meetingId: m.id });
+              }}
+              onOpenMeetingChat={(m) => {
+                p.setMeetingDetailsTarget(null);
+                p.onOpenMeetingChat(m);
+              }}
+              onEditMeeting={(m) => {
+                p.setMeetingDetailsTarget(null);
+                p.setMeetingFormState({ open: true, meeting: m, draft: null });
+              }}
+              onMeetingChanged={() => {
+                void p.onRefreshWorkspace();
+              }}
+            />
+          ) : null}
+        </BackScopeProvider>
       </Modal>
 
       <MeetingFormModal

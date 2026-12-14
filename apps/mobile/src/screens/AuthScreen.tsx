@@ -6,6 +6,7 @@ import { Platform, Pressable, ScrollView, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { mobileApi } from "../api";
 import { buildMobileOidcLoginUrl, extractOidcCallbackFromUrl } from "../deep-links";
+import { BackPriority, useBackHandler } from "../hooks/useBackHandler";
 import { DEFAULT_SERVER_URL, normalizeServerUrl, saveServerUrl } from "../storage";
 import { RADII, useAppTheme } from "../theme";
 import type { PublicUser } from "../types";
@@ -78,6 +79,23 @@ export function AuthScreen({
     setError(null);
     onClearExternalError?.();
   };
+
+  useBackHandler(
+    () => {
+      if (serverExpanded) {
+        setServerExpanded(false);
+        return true;
+      }
+      if (mode === "register") {
+        setMode("login");
+        setConfirmPassword("");
+        dismissAllErrors();
+        return true;
+      }
+      return false;
+    },
+    { enabled: serverExpanded || mode === "register", priority: BackPriority.SCREEN_MODE },
+  );
 
   const resolveNormalizedUrl = (): string | null => {
     try {

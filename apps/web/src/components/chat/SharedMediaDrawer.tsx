@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { api, type ConversationAttachmentItemDTO, type ConversationLinkItemDTO } from "../../api";
+import { BackPriority, useWebBackHandler } from "../../hooks/useMobileBackNav";
 import { isSafeHttpUrl } from "../../lib/uiHelpers";
 import { formatFileSize, withAuthToken } from "./chatUtils";
 
@@ -44,6 +45,13 @@ export function SharedMediaDrawer({
   onJumpToMessage,
 }: SharedMediaDrawerProps) {
   const [activeTab, setActiveTab] = useState<SharedMediaTab>("media");
+  useWebBackHandler(
+    () => {
+      onClose();
+      return true;
+    },
+    { enabled: open, priority: BackPriority.OVERLAY },
+  );
   const [mediaItems, setMediaItems] = useState<ConversationAttachmentItemDTO[]>([]);
   const [fileItems, setFileItems] = useState<ConversationAttachmentItemDTO[]>([]);
   const [linkItems, setLinkItems] = useState<ConversationLinkItemDTO[]>([]);

@@ -1,7 +1,7 @@
 import { AndroidAudioTypePresets, AudioSession, LiveKitRoom } from "@livekit/react-native";
 import type { RoomConnectOptions } from "livekit-client";
 import { useEffect, useMemo, useState } from "react";
-import { StyleSheet, Text, View } from "react-native";
+import { Alert, StyleSheet, Text, View } from "react-native";
 import {
   setMobileKeepScreenOn,
   startMobileCallForegroundService,
@@ -19,6 +19,7 @@ import { MeetingChatModal } from "../components/meeting/MeetingChatModal";
 import { MeetingRoomContent } from "../components/meeting/MeetingRoomContent";
 import { RecordingModal } from "../components/meeting/RecordingModal";
 import { PlushkinModal } from "../components/PlushkinModal";
+import { BackPriority, useBackHandler } from "../hooks/useBackHandler";
 import { type MeetingToastInput, useMeetingSession } from "../hooks/useMeetingSession";
 import { requestMeetingMediaPermissions } from "../mediaPermissions";
 import type { MobileSocket } from "../socket";
@@ -53,6 +54,7 @@ interface MeetingRoomScreenProps {
   callState: ActiveCallState;
   socket: MobileSocket | null;
   minimized: boolean;
+  canMinimize?: boolean;
   onMinimize: () => void;
   onExpand: () => void;
   onLeave: () => void;
@@ -69,6 +71,7 @@ export function MeetingRoomScreen(props: MeetingRoomScreenProps) {
     callState,
     socket,
     minimized,
+    canMinimize = true,
     onMinimize,
     onExpand,
   } = props;
@@ -108,6 +111,21 @@ export function MeetingRoomScreen(props: MeetingRoomScreenProps) {
     onCallEndedRemotely: props.onCallEndedRemotely,
     onShowToast: props.onShowToast,
   });
+
+  useBackHandler(
+    () => {
+      if (canMinimize) {
+        onMinimize();
+        return true;
+      }
+      Alert.alert("Покинуть встречу?", "Завершить текущий звонок?", [
+        { text: "Остаться", style: "cancel" },
+        { text: "Покинуть", style: "destructive", onPress: session.handlePressHangup },
+      ]);
+      return true;
+    },
+    { enabled: !minimized, priority: BackPriority.CALL },
+  );
 
   useEffect(() => {
     setMobileKeepScreenOn(true);

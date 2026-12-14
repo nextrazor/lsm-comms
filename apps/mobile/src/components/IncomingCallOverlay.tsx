@@ -242,7 +242,13 @@ export function IncomingCallOverlay({
   }
 
   return (
-    <Modal visible animationType="fade" transparent={false} statusBarTranslucent>
+    <Modal
+      visible
+      animationType="fade"
+      transparent={false}
+      statusBarTranslucent
+      onRequestClose={() => {}}
+    >
       <View
         style={[
           s.container,

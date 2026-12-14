@@ -3,6 +3,7 @@ import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, Text, View } from "react-native";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { mobileApi } from "../../api";
+import { BackPriority, useBackHandler } from "../../hooks/useBackHandler";
 import { cardShadow, formatShortDateTime, RADII, useAppTheme } from "../../theme";
 import type { PublicUser } from "../../types";
 import {
@@ -67,6 +68,14 @@ export function ExternalInviteScreen({
   useEffect(() => {
     void loadInvite();
   }, [loadInvite]);
+
+  useBackHandler(
+    () => {
+      onClose();
+      return true;
+    },
+    { priority: BackPriority.SCREEN },
+  );
 
   const confirmMismatch = confirmPassword.length > 0 && password !== confirmPassword;
 

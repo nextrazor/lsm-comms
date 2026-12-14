@@ -2,6 +2,7 @@ import Ionicons from "@expo/vector-icons/Ionicons";
 import { useState } from "react";
 import { FlatList, Modal, Pressable, Text, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { BackScopeProvider, useBackScopeModalClose } from "../../hooks/useBackHandler";
 import { ChatDetailScreen } from "../../screens/ChatDetailScreen";
 import type { MobileSocket } from "../../socket";
 import { formatShortTime, RADII, useAppTheme } from "../../theme";
@@ -50,6 +51,7 @@ export function MeetingChatModal({
 }) {
   const { colors } = useAppTheme();
   const s = useStyles();
+  const { scopeId, handleRequestClose } = useBackScopeModalClose(onClose);
   const [roomDraft, setRoomDraft] = useState("");
   const [sending, setSending] = useState(false);
 
@@ -66,88 +68,92 @@ export function MeetingChatModal({
   };
 
   return (
-    <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
-      <SafeAreaView style={s.root} edges={["top", "bottom"]}>
-        <View style={s.topBar}>
-          <Pressable onPress={onClose} style={s.closeBtn} hitSlop={8}>
-            <Ionicons name="close" size={22} color={colors.text} />
-          </Pressable>
-          <Text style={s.title} numberOfLines={1}>
-            Чат встречи
-          </Text>
-          {activeBreakoutRoomId ? (
-            <View style={{ flex: 1 }}>
-              <SegmentedTabs
-                value={chatModalTab}
-                onChange={onChangeChatModalTab}
-                options={[
-                  { id: "main", label: "Общий", badge: mainChatUnread || undefined },
-                  {
-                    id: "room",
-                    label: activeBreakoutRoomName || "Зал",
-                    badge: breakoutChatUnread || undefined,
-                  },
-                ]}
-              />
-            </View>
-          ) : null}
-        </View>
-
-        {activeBreakoutRoomId && chatModalTab === "room" ? (
-          <KeyboardAvoidView style={s.flex1}>
-            <FlatList
-              {...PERF_FLATLIST_PROPS}
-              data={breakoutMessages}
-              keyExtractor={(m) => m.id}
-              contentContainerStyle={s.roomList}
-              ListEmptyComponent={
-                <Text style={s.emptyText}>Эфемерный чат сессионного зала. Сообщений пока нет.</Text>
-              }
-              renderItem={({ item }) => (
-                <View style={s.msgCard}>
-                  <View style={s.msgHeader}>
-                    <Text style={s.msgAuthor}>{item.senderName}</Text>
-                    <Text style={s.msgTime}>{formatShortTime(item.sentAt)}</Text>
-                  </View>
-                  <Text style={s.msgBody}>{item.text}</Text>
-                </View>
-              )}
-            />
-            <View style={s.composer}>
-              <TextInput
-                value={roomDraft}
-                onChangeText={setRoomDraft}
-                placeholder="Сообщение участникам зала..."
-                placeholderTextColor={colors.textDim}
-                style={s.input}
-                returnKeyType="send"
-                submitBehavior="submit"
-                enablesReturnKeyAutomatically
-                onSubmitEditing={() => void sendRoom()}
-              />
-              <Pressable
-                onPress={() => void sendRoom()}
-                disabled={!roomDraft.trim() || sending}
-                style={[s.sendBtn, (!roomDraft.trim() || sending) && { opacity: 0.45 }]}
-              >
-                <Ionicons name="send" size={18} color="#ffffff" />
-              </Pressable>
-            </View>
-          </KeyboardAvoidView>
-        ) : (
-          <View style={s.flex1}>
-            <ChatDetailScreen
-              serverUrl={serverUrl}
-              token={token}
-              currentUserId={currentUserId}
-              currentUserRole={currentUserRole}
-              conversation={meetingConv}
-              socket={socket}
-              onBack={onClose}
-            />
+    <Modal visible={visible} animationType="slide" onRequestClose={handleRequestClose}>
+      <BackScopeProvider value={scopeId}>
+        <SafeAreaView style={s.root} edges={["top", "bottom"]}>
+          <View style={s.topBar}>
+            <Pressable onPress={onClose} style={s.closeBtn} hitSlop={8}>
+              <Ionicons name="close" size={22} color={colors.text} />
+            </Pressable>
+            <Text style={s.title} numberOfLines={1}>
+              Чат встречи
+            </Text>
+            {activeBreakoutRoomId ? (
+              <View style={{ flex: 1 }}>
+                <SegmentedTabs
+                  value={chatModalTab}
+                  onChange={onChangeChatModalTab}
+                  options={[
+                    { id: "main", label: "Общий", badge: mainChatUnread || undefined },
+                    {
+                      id: "room",
+                      label: activeBreakoutRoomName || "Зал",
+                      badge: breakoutChatUnread || undefined,
+                    },
+                  ]}
+                />
+              </View>
+            ) : null}
           </View>
-        )}
-      </SafeAreaView>
+
+          {activeBreakoutRoomId && chatModalTab === "room" ? (
+            <KeyboardAvoidView style={s.flex1}>
+              <FlatList
+                {...PERF_FLATLIST_PROPS}
+                data={breakoutMessages}
+                keyExtractor={(m) => m.id}
+                contentContainerStyle={s.roomList}
+                ListEmptyComponent={
+                  <Text style={s.emptyText}>
+                    Эфемерный чат сессионного зала. Сообщений пока нет.
+                  </Text>
+                }
+                renderItem={({ item }) => (
+                  <View style={s.msgCard}>
+                    <View style={s.msgHeader}>
+                      <Text style={s.msgAuthor}>{item.senderName}</Text>
+                      <Text style={s.msgTime}>{formatShortTime(item.sentAt)}</Text>
+                    </View>
+                    <Text style={s.msgBody}>{item.text}</Text>
+                  </View>
+                )}
+              />
+              <View style={s.composer}>
+                <TextInput
+                  value={roomDraft}
+                  onChangeText={setRoomDraft}
+                  placeholder="Сообщение участникам зала..."
+                  placeholderTextColor={colors.textDim}
+                  style={s.input}
+                  returnKeyType="send"
+                  submitBehavior="submit"
+                  enablesReturnKeyAutomatically
+                  onSubmitEditing={() => void sendRoom()}
+                />
+                <Pressable
+                  onPress={() => void sendRoom()}
+                  disabled={!roomDraft.trim() || sending}
+                  style={[s.sendBtn, (!roomDraft.trim() || sending) && { opacity: 0.45 }]}
+                >
+                  <Ionicons name="send" size={18} color="#ffffff" />
+                </Pressable>
+              </View>
+            </KeyboardAvoidView>
+          ) : (
+            <View style={s.flex1}>
+              <ChatDetailScreen
+                serverUrl={serverUrl}
+                token={token}
+                currentUserId={currentUserId}
+                currentUserRole={currentUserRole}
+                conversation={meetingConv}
+                socket={socket}
+                onBack={onClose}
+              />
+            </View>
+          )}
+        </SafeAreaView>
+      </BackScopeProvider>
     </Modal>
   );
 }

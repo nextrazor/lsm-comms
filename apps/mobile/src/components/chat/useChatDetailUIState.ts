@@ -7,6 +7,63 @@ import type {
 import { type Dispatch, type SetStateAction, useCallback, useState } from "react";
 import { mobileApi } from "../../api";
 import { isConversationMuted } from "../../chatUtils";
+import { BackPriority, useBackHandler } from "../../hooks/useBackHandler";
+
+export function useChatDetailBackHandler(
+  isThread: boolean,
+  media: {
+    recordingVoice: boolean;
+    multiSelectMode: boolean;
+    cancelVoiceRecording: () => Promise<void>;
+    setMultiSelectMode: (v: boolean) => void;
+    setSelectedIds: (v: string[]) => void;
+  },
+  rt: {
+    searchOpen: boolean;
+    setSearchOpen: (v: boolean) => void;
+    setSearchQuery: (v: string) => void;
+  },
+  onBack: () => void,
+): { cancelSelect: () => void; closeSearch: () => void } {
+  const cancelSelect = useCallback(() => {
+    media.setMultiSelectMode(false);
+    media.setSelectedIds([]);
+  }, [media]);
+  const closeSearch = useCallback(() => {
+    rt.setSearchOpen(false);
+    rt.setSearchQuery("");
+  }, [rt]);
+
+  useBackHandler(
+    () => {
+      if (media.recordingVoice) {
+        void media.cancelVoiceRecording();
+        return true;
+      }
+      if (rt.searchOpen) {
+        closeSearch();
+        return true;
+      }
+      if (media.multiSelectMode) {
+        cancelSelect();
+        return true;
+      }
+      return false;
+    },
+    {
+      enabled: media.recordingVoice || rt.searchOpen || media.multiSelectMode,
+      priority: BackPriority.SCREEN_MODE,
+    },
+  );
+  useBackHandler(
+    () => {
+      onBack();
+      return true;
+    },
+    { enabled: !isThread, priority: BackPriority.SCREEN },
+  );
+  return { cancelSelect, closeSearch };
+}
 
 export function useChatDetailUIState({
   serverUrl,

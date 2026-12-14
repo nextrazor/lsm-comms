@@ -39,12 +39,13 @@ import {
 } from "react";
 import { api } from "../../api";
 import { useCalendarDomain } from "../../hooks/useCalendarDomain";
-import { useWorkspaceNotificationSync } from "../../hooks/useDesktopDeviceSync";
+import { usePersistedBool, useWorkspaceNotificationSync } from "../../hooks/useDesktopDeviceSync";
 import { useDesktopUpdateNotice } from "../../hooks/useDesktopUpdateNotice";
 import type { useDirectCalls } from "../../hooks/useDirectCalls";
 import { useMailDomain } from "../../hooks/useMailDomain";
 import { type ActiveCallState, useMeetingsDomain } from "../../hooks/useMeetingsDomain";
 import { isConversationMuted, useMessengerDomain } from "../../hooks/useMessengerDomain";
+import { useWorkspaceMobileBackNav } from "../../hooks/useMobileBackNav";
 import { useWorkspaceSocket } from "../../hooks/useWorkspaceSocket";
 import { loadSavedCalendarViewMode } from "../../lib/calendarViewMode";
 import { getDesktopBridge } from "../../lib/desktopBridge";
@@ -60,6 +61,7 @@ import type { SettingsHubSection } from "../ui/SettingsTabBar";
 import { type WorkspaceToastItem, WorkspaceToastStack } from "../WorkspaceToastStack";
 import {
   GuestMeetingEntryView,
+  LazySpin,
   LobbyWaitingScreen,
   MessageNotificationToastCard,
   type NavSection,
@@ -143,23 +145,6 @@ export type BeforeInstallPromptEvent = Event & {
   prompt: () => Promise<void>;
   userChoice: Promise<{ outcome: "accepted" | "dismissed"; platform: string }>;
 };
-const readBool = (k: string, def: boolean) => {
-  try {
-    const v = localStorage.getItem(k);
-    return v === null ? def : v === "true";
-  } catch {
-    return def;
-  }
-};
-function LazySpin({ full = true, tone = "text-sky-400" }: { full?: boolean; tone?: string }) {
-  return (
-    <div
-      className={`${full ? "flex h-full flex-1 min-h-0 bg-canvas" : "flex flex-1 p-4"} items-center justify-center text-slate-400`}
-    >
-      <Loader2 className={`h-5 w-5 animate-spin ${tone}`} />
-    </div>
-  );
-}
 
 export interface WorkspaceAppProps {
   token: string;
@@ -229,18 +214,7 @@ export function WorkspaceApp({
   onLogoutTokenAndUser,
 }: WorkspaceAppProps) {
   const [activeNav, setActiveNav] = useState<NavSection>("chats");
-  const [navRailExpanded, setNavRailExpanded] = useState<boolean>(() => readBool(RAIL_KEY, false));
-  const toggleNavRailExpanded = useCallback(
-    () =>
-      setNavRailExpanded((p) => {
-        const n = !p;
-        try {
-          localStorage.setItem(RAIL_KEY, String(n));
-        } catch {}
-        return n;
-      }),
-    [],
-  );
+  const [navRailExpanded, toggleNavRailExpanded] = usePersistedBool(RAIL_KEY, false);
   const [sidebarSearch, setSidebarSearch] = useState("");
   const [socketConnected, setSocketConnected] = useState(false);
   const [profileSettingsOpen, setProfileSettingsOpen] = useState(false);
@@ -621,6 +595,38 @@ export function WorkspaceApp({
     dashTab,
   ]);
 
+  const mobileBack = useWorkspaceMobileBackNav({
+    activeNav,
+    effectiveNav,
+    setActiveNav,
+    mobileDetailOpen,
+    setMobileDetailOpen,
+    activeCall: Boolean(activeCall),
+    isCallMinimized,
+    setIsCallMinimized,
+    lobbyWaiting: Boolean(directCalls.lobbyWaiting),
+    setLobbyWaiting: directCalls.setLobbyWaiting,
+    preJoinOpen: Boolean(meetingsDom.preJoinMeeting),
+    setPreJoinMeeting: meetingsDom.setPreJoinMeeting,
+    setJoinError: meetingsDom.setJoinError,
+    guestSlugActive: Boolean(guestSlug && !guestWantsEmployeeLogin),
+    setGuestSlug,
+    popoverOpen: Boolean(
+      composeMenuOpen ||
+        railNotificationsOpen ||
+        railProfileOpen ||
+        openConvMenuId ||
+        chatHeaderMenuOpen,
+    ),
+    closePopovers: () => {
+      setComposeMenuOpen(false);
+      setRailNotificationsOpen(false);
+      setRailProfileOpen(false);
+      setOpenConvMenuId(null);
+      setChatHeaderMenuOpen(false);
+    },
+  });
+
   const logout = useCallback(() => {
     messenger.resetMessengerState();
     meetingsDom.resetMeetingsState();
@@ -629,6 +635,7 @@ export function WorkspaceApp({
     setSidebarSearch("");
     setNotificationModalOpen(false);
     setMobileDetailOpen(false);
+    mobileBack.resetTabHistory();
     setActiveNav("chats");
     setGlobalSearchOpen(false);
     setOpenConvMenuId(null);
@@ -636,7 +643,14 @@ export function WorkspaceApp({
     shownMissedCallToastIdsRef.current.clear();
     deletedMeetingToastIdsRef.current.clear();
     onLogoutTokenAndUser();
-  }, [messenger, meetingsDom, calendarDom, mailDom, onLogoutTokenAndUser]);
+  }, [
+    messenger,
+    meetingsDom,
+    calendarDom,
+    mailDom,
+    mobileBack.resetTabHistory,
+    onLogoutTokenAndUser,
+  ]);
 
   const handleSelectNavSection = (s: NavSection, adminTab?: AdminTab) => {
     if (s === "calendar" && effectiveNav !== "calendar")
@@ -645,6 +659,7 @@ export function WorkspaceApp({
       );
     setAdminInitialTab(s === "admin" ? adminTab : undefined);
     if (adminTab) setDownloadAppsOpen(false);
+    mobileBack.recordTabChange(s);
     setActiveNav(s);
     setMobileDetailOpen(false);
   };
@@ -813,16 +828,9 @@ export function WorkspaceApp({
           joinError={meetingsDom.joinError}
           joiningGuest={directCalls.joiningGuest}
           lobbyRejectedReason={directCalls.lobbyRejectedReason}
-          onClearPreJoin={() => {
-            meetingsDom.setPreJoinMeeting(null);
-            meetingsDom.setJoinError(null);
-          }}
+          onClearPreJoin={mobileBack.clearPreJoin}
           onEmployeeJoin={meetingsDom.handleEmployeePreJoinJoin}
-          onClearGuestSlug={() => {
-            window.history.replaceState(null, "", "/");
-            setGuestSlug(null);
-            meetingsDom.setJoinError(null);
-          }}
+          onClearGuestSlug={mobileBack.clearGuestSlug}
           onSwitchEmployeeLogin={() => {}}
           onGuestJoin={directCalls.handleGuestPreJoinJoin}
         />

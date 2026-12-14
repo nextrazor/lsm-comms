@@ -1,4 +1,35 @@
-import type { SendExchangeMailAttachmentInput } from "@lsm/shared/client";
+import type {
+  ExchangeEmailAddressDTO,
+  ExchangeMailFolder,
+  ExchangeMailMessageDTO,
+  SendExchangeMailAttachmentInput,
+} from "@lsm/shared/client";
+
+export function needsBulkHardDeleteConfirm(
+  folder: ExchangeMailFolder,
+  messages: ExchangeMailMessageDTO[],
+  ids: string[],
+): boolean {
+  return (
+    folder === "deleteditems" ||
+    messages.some((m) => ids.includes(m.id) && m.folder === "deleteditems")
+  );
+}
+
+export function extractRecentMailContacts(
+  messages: ExchangeMailMessageDTO[],
+): ExchangeEmailAddressDTO[] {
+  const map = new Map<string, ExchangeEmailAddressDTO>();
+  for (const m of messages) {
+    if (m.fromEmail && !map.has(m.fromEmail.toLowerCase())) {
+      map.set(m.fromEmail.toLowerCase(), { name: m.fromName || m.fromEmail, email: m.fromEmail });
+    }
+    for (const r of [...m.toRecipients, ...m.ccRecipients]) {
+      if (r.email && !map.has(r.email.toLowerCase())) map.set(r.email.toLowerCase(), r);
+    }
+  }
+  return [...map.values()];
+}
 
 export {
   formatAttachmentBytes,

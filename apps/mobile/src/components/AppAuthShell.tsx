@@ -117,6 +117,7 @@ export function AppAuthShell({
         callState={activeCall}
         socket={null}
         minimized={false}
+        canMinimize={false}
         onMinimize={() => {}}
         onExpand={() => {}}
         onLeave={() => onSetActiveCall(null)}

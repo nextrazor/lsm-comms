@@ -2,6 +2,7 @@ import { Ionicons } from "@expo/vector-icons";
 import type { ComponentProps, ComponentType, ReactNode } from "react";
 import { Modal, Pressable, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { BackScopeProvider, useBackScopeModalClose } from "../hooks/useBackHandler";
 import { formatShortDateTime, useAppTheme } from "../theme";
 import type { ChatMessageDTO } from "../types";
 import { createThemedStyles } from "../ui";
@@ -32,6 +33,7 @@ export function MobilePostDiscussionModal({
   const insets = useSafeAreaInsets();
   const { colors } = useAppTheme();
   const s = useStyles();
+  const { scopeId, handleRequestClose } = useBackScopeModalClose(onClose);
   const attCount = post?.attachments?.length ?? 0;
 
   return (
@@ -39,59 +41,61 @@ export function MobilePostDiscussionModal({
       visible={visible && Boolean(post)}
       animationType="slide"
       statusBarTranslucent
-      onRequestClose={onClose}
+      onRequestClose={handleRequestClose}
     >
-      <View
-        style={[
-          s.root,
-          {
-            paddingTop: insets.top,
-            paddingBottom: insets.bottom,
-          },
-        ]}
-      >
-        {post ? (
-          <>
-            <View style={s.header}>
-              <Pressable onPress={onClose} hitSlop={8} style={s.backBtn}>
-                <Ionicons name="arrow-back" size={22} color={colors.text} />
-              </Pressable>
-              <View style={s.headerMeta}>
-                <Text style={s.headerTitle}>Обсуждение публикации</Text>
-                <Text style={s.headerSub} numberOfLines={1}>
-                  {post.senderName} · {formatShortDateTime(post.createdAt)}
-                </Text>
+      <BackScopeProvider value={scopeId}>
+        <View
+          style={[
+            s.root,
+            {
+              paddingTop: insets.top,
+              paddingBottom: insets.bottom,
+            },
+          ]}
+        >
+          {post ? (
+            <>
+              <View style={s.header}>
+                <Pressable onPress={onClose} hitSlop={8} style={s.backBtn}>
+                  <Ionicons name="arrow-back" size={22} color={colors.text} />
+                </Pressable>
+                <View style={s.headerMeta}>
+                  <Text style={s.headerTitle}>Обсуждение публикации</Text>
+                  <Text style={s.headerSub} numberOfLines={1}>
+                    {post.senderName} · {formatShortDateTime(post.createdAt)}
+                  </Text>
+                </View>
               </View>
-            </View>
 
-            <View style={s.rootCard}>
-              <View style={s.rootTop}>
-                <Text style={s.rootAuthor} numberOfLines={1}>
-                  {post.senderName}
-                </Text>
-                {attCount > 0 ? (
-                  <View style={s.attBadge}>
-                    <Ionicons name="attach" size={12} color={colors.primary} />
-                    <Text style={s.attBadgeTxt}>Вложений: {attCount}</Text>
-                  </View>
+              <View style={s.rootCard}>
+                <View style={s.rootTop}>
+                  <Text style={s.rootAuthor} numberOfLines={1}>
+                    {post.senderName}
+                  </Text>
+                  {attCount > 0 ? (
+                    <View style={s.attBadge}>
+                      <Ionicons name="attach" size={12} color={colors.primary} />
+                      <Text style={s.attBadgeTxt}>Вложений: {attCount}</Text>
+                    </View>
+                  ) : null}
+                </View>
+                {post.content ? (
+                  <MarkdownTextCompat
+                    content={post.content}
+                    sources={post.aiMeta?.sources}
+                    currentUserName={currentUserName}
+                    persistSeed={post.id}
+                  />
+                ) : attCount > 0 ? (
+                  <Text style={s.emptyMediaTxt}>Публикация с медиавложениями ({attCount})</Text>
                 ) : null}
               </View>
-              {post.content ? (
-                <MarkdownTextCompat
-                  content={post.content}
-                  sources={post.aiMeta?.sources}
-                  currentUserName={currentUserName}
-                  persistSeed={post.id}
-                />
-              ) : attCount > 0 ? (
-                <Text style={s.emptyMediaTxt}>Публикация с медиавложениями ({attCount})</Text>
-              ) : null}
-            </View>
 
-            <View style={s.chatWrap}>{renderThreadDetail(post)}</View>
-          </>
-        ) : null}
-      </View>
+              <View style={s.chatWrap}>{renderThreadDetail(post)}</View>
+            </>
+          ) : null}
+        </View>
+      </BackScopeProvider>
     </Modal>
   );
 }

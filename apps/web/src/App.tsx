@@ -18,6 +18,7 @@ import { useWorkspaceToasts, WorkspaceToastStack } from "./components/WorkspaceT
 import { DESKTOP_DEVICE_TOKEN_KEY } from "./hooks/useDesktopDeviceSync";
 import { useDirectCalls } from "./hooks/useDirectCalls";
 import type { ActiveCallState } from "./hooks/useMeetingsDomain";
+import { BackPriority, useWebBackHandler, useWebMobileBackRoot } from "./hooks/useMobileBackNav";
 import { clearActiveCallRecovery } from "./lib/mediaPrefs";
 import { registerAppServiceWorker, unsubscribeCurrentDeviceFromPush } from "./lib/pushClient";
 import { useTheme } from "./lib/theme";
@@ -84,6 +85,7 @@ export function App() {
   const [activeBreakoutRoomName, setActiveBreakoutRoomName] = useState<string | null>(null);
 
   const clearPreJoinRef = useRef<(() => void) | null>(null);
+  useWebMobileBackRoot();
   const directCalls = useDirectCalls({
     token,
     user,
@@ -118,6 +120,38 @@ export function App() {
       window.removeEventListener("appinstalled", onInst);
     };
   }, []);
+
+  const isUnauthFlow = !token || !user;
+  useWebBackHandler(
+    () => {
+      if (directCalls.lobbyWaiting) {
+        directCalls.setLobbyWaiting(null);
+        return true;
+      }
+      if (guestSlug && !guestWantsEmployeeLogin) {
+        window.history.replaceState(null, "", "/");
+        setGuestSlug(null);
+        return true;
+      }
+      if (externalInviteToken) {
+        window.history.replaceState(null, "", "/");
+        setExternalInviteToken(null);
+        return true;
+      }
+      return false;
+    },
+    {
+      enabled:
+        isUnauthFlow &&
+        !activeCall &&
+        Boolean(
+          directCalls.lobbyWaiting ||
+            (guestSlug && !guestWantsEmployeeLogin) ||
+            externalInviteToken,
+        ),
+      priority: BackPriority.SCREEN,
+    },
+  );
 
   useEffect(() => {
     api

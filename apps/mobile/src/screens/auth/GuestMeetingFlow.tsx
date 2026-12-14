@@ -12,6 +12,7 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { io } from "socket.io-client";
 import { isLobbyWaitingResponse, mobileApi } from "../../api";
+import { BackPriority, useBackHandler } from "../../hooks/useBackHandler";
 import { bindMobileSocketEvents, type MobileSocket } from "../../socket";
 import { cardShadow, formatShortDateTime, RADII, useAppTheme } from "../../theme";
 import type { JoinMeetingResponse, MeetingSlugInfoDTO } from "../../types";
@@ -139,6 +140,26 @@ export function GuestMeetingFlow(props: GuestMeetingFlowProps) {
 
   const onJoinedRef = useRef(onJoinedAsGuest);
   onJoinedRef.current = onJoinedAsGuest;
+
+  useBackHandler(
+    () => {
+      setLobbyWait(null);
+      return true;
+    },
+    { enabled: Boolean(lobbyWait), priority: BackPriority.SCREEN_MODE },
+  );
+  useBackHandler(
+    () => {
+      onClose();
+      return true;
+    },
+    {
+      enabled:
+        !lobbyWait &&
+        (!renderPreJoin || busy || !meeting || Boolean(loadErr) || !meeting.allowExternalGuests),
+      priority: BackPriority.SCREEN,
+    },
+  );
 
   useEffect(() => {
     if (reloadTick < 0) return;

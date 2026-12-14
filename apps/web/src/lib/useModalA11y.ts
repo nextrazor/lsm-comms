@@ -1,4 +1,5 @@
 import { type RefObject, useEffect, useId, useRef } from "react";
+import { BackPriority, webBackManager } from "./mobileBackNav";
 
 const modalStack: string[] = [];
 const FOCUSABLE_SELECTOR = [
@@ -134,9 +135,18 @@ export function useModalA11y({
     };
 
     window.addEventListener("keydown", handleKeyDown);
+    const unregisterBack = webBackManager.register(
+      () => {
+        if (!isTopmostModal(modalId) || refs.current.disabled) return false;
+        refs.current.onClose();
+        return true;
+      },
+      { priority: BackPriority.MODAL },
+    );
     return () => {
       window.cancelAnimationFrame(rafId);
       window.removeEventListener("keydown", handleKeyDown);
+      unregisterBack();
       removeModalFromStack(modalId);
       if (refs.current.restoreFocus && prevActive?.isConnected) {
         const container = refs.current.containerRef?.current;

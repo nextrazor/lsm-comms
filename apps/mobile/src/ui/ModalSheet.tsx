@@ -12,6 +12,7 @@ import {
   type ViewStyle,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { BackScopeProvider, useBackScopeModalClose } from "../hooks/useBackHandler";
 import { cardShadow, useAppTheme } from "../theme";
 import { KeyboardAvoidView } from "./KeyboardAvoidView";
 import { createThemedStyles } from "./styles";
@@ -58,6 +59,7 @@ export function ModalSheet({
   const { colors, isDark } = useAppTheme();
   const insets = useSafeAreaInsets();
   const styles = useStyles();
+  const { scopeId, handleRequestClose } = useBackScopeModalClose(onClose);
   const [keyboardVisible, setKeyboardVisible] = useState(false);
   const bottomInset = keyboardVisible ? 8 : Math.max(insets.bottom, 12);
   const hasFooter = footer !== undefined && footer !== null && footer !== false;
@@ -127,26 +129,28 @@ export function ModalSheet({
       transparent
       statusBarTranslucent
       animationType="slide"
-      onRequestClose={onClose}
+      onRequestClose={handleRequestClose}
     >
-      <View style={styles.overlay}>
-        <Pressable
-          style={StyleSheet.absoluteFill}
-          onPress={dismissOnBackdrop ? onClose : undefined}
-        />
-        {keyboardAvoiding ? (
-          <KeyboardAvoidView
-            style={styles.kav}
-            pointerEvents="box-none"
-            onKeyboardVisibilityChange={setKeyboardVisible}
-          >
-            {sheet}
-          </KeyboardAvoidView>
-        ) : (
-          sheet
-        )}
-        {overlay}
-      </View>
+      <BackScopeProvider value={scopeId}>
+        <View style={styles.overlay}>
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={dismissOnBackdrop ? onClose : undefined}
+          />
+          {keyboardAvoiding ? (
+            <KeyboardAvoidView
+              style={styles.kav}
+              pointerEvents="box-none"
+              onKeyboardVisibilityChange={setKeyboardVisible}
+            >
+              {sheet}
+            </KeyboardAvoidView>
+          ) : (
+            sheet
+          )}
+          {overlay}
+        </View>
+      </BackScopeProvider>
     </Modal>
   );
 }

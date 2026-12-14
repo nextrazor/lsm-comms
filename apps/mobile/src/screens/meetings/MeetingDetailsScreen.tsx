@@ -12,6 +12,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Alert, Pressable, ScrollView, Share, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { mobileApi } from "../../api";
+import { BackPriority, useBackHandler } from "../../hooks/useBackHandler";
 import { formatShortDateTime, SPACING, useAppTheme } from "../../theme";
 import { Badge, Btn, copyText, createThemedStyles, ErrorBanner, SegmentedTabs } from "../../ui";
 import {
@@ -68,6 +69,14 @@ export function MeetingDetailsScreen({
   const sched = resolveMeetingCardSchedule(meeting);
   const canManage = Boolean(meeting.isOrganizer || meeting.canModerate);
   const shareUrl = buildMeetingShareUrl(serverUrl, meeting.inviteSlug);
+
+  useBackHandler(
+    () => {
+      onBack();
+      return true;
+    },
+    { priority: BackPriority.SCREEN },
+  );
 
   useEffect(() => {
     setMeeting(initialMeeting);
