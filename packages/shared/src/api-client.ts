@@ -420,7 +420,13 @@ export function createLsmApi(getBaseUrl: () => string) {
 
   return {
     // Auth & Users
-    getAuthProviders: () => t.get<{ local: boolean; oidc: boolean }>("/api/v1/auth/providers"),
+    getAuthProviders: () => t.get<T.AuthProvidersDTO>("/api/v1/auth/providers"),
+    exchangeOidcTicket: (ticket: string) =>
+      t.post<{ token: string; user: T.PublicUser }>("/api/v1/auth/oidc/exchange", { ticket }),
+    syncOidcDirectory: (token: string) =>
+      t.post<T.OidcDirectorySyncResultDTO>("/api/v1/admin/oidc/sync", undefined, token, {
+        timeoutMs: 60_000,
+      }),
     register: (body: { email: string; password: string; displayName: string }) =>
       t.post<{ token: string; user: T.PublicUser }>("/api/v1/auth/register", body),
     login: (body: { email: string; password: string }) =>

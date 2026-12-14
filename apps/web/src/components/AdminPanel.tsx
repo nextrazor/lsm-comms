@@ -40,6 +40,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { getAvatarGradient, getInitials } from "../lib/uiHelpers";
 import { AdminAiConfigTab } from "./AdminAiConfigTab";
+import { AdminOidcSyncButton } from "./AdminOidcSyncButton";
+import { AUDIT_ACTION_OPTIONS, formatBytes, formatDateTime } from "./adminPanelUtils";
 import { AdminTableSkeleton } from "./Skeletons";
 import { Button, Modal } from "./ui/Primitives";
 
@@ -51,29 +53,6 @@ interface AdminPanelProps {
   onUsersChanged?: () => void;
 }
 
-const AUDIT_ACTION_OPTIONS: Array<[string, string]> = [
-  ["all", "Все события"],
-  ["auth.register", "Регистрация"],
-  ["auth.login_success", "Успешный вход"],
-  ["auth.login_failed", "Неудачный вход"],
-  ["auth.login_blocked", "Вход заблокированного"],
-  ["admin.user_role_changed", "Смена роли"],
-  ["admin.user_blocked", "Блокировка пользователя"],
-  ["admin.user_unblocked", "Разблокировка пользователя"],
-  ["admin.user_password_reset", "Сброс пароля"],
-  ["admin.settings_updated", "Изменение квот/политик"],
-  ["admin.agent_created", "Регистрация ИИ-агента"],
-  ["admin.agent_updated", "Обновление ИИ-агента"],
-  ["admin.webhook_retried", "Повтор вебхука"],
-  ["admin.release_published", "Публикация релиза клиента"],
-  ["admin.release_updated", "Обновление релиза клиента"],
-  ["admin.release_deleted", "Удаление релиза клиента"],
-  ["meeting.ended", "Завершение встречи"],
-  ["meeting.recording_started", "Старт записи"],
-  ["meeting.recording_stopped", "Стоп записи"],
-  ["meeting.agent_invited", "Подключение ИИ-агента"],
-  ["meeting.agent_removed", "Отключение ИИ-агента"],
-];
 const INP =
   "rounded-lg border border-white/10 bg-surface-elevated px-2.5 py-1.5 text-xs text-white outline-none focus:border-violet-500/60";
 const SEL =
@@ -81,33 +60,6 @@ const SEL =
 const CARD = "rounded-xl border border-white/[0.06] bg-surface";
 const TH =
   "border-b border-white/[0.06] bg-surface-subtle text-[11px] uppercase tracking-wider text-slate-400";
-
-function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return "0 Б";
-  const units = ["Б", "КБ", "МБ", "ГБ", "ТБ"];
-  let v = bytes;
-  let idx = 0;
-  while (v >= 1024 && idx < units.length - 1) {
-    v /= 1024;
-    idx++;
-  }
-  return `${v >= 10 || idx === 0 ? Math.round(v) : v.toFixed(1)} ${units[idx]}`;
-}
-function formatDateTime(iso: string | null): string {
-  if (!iso) return "—";
-  try {
-    return new Date(iso).toLocaleString("ru-RU", {
-      day: "2-digit",
-      month: "2-digit",
-      year: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-    });
-  } catch {
-    return iso;
-  }
-}
 
 export function AdminPanel({
   token,
@@ -607,6 +559,16 @@ export function AdminPanel({
                 <option value="false">Активные</option>
                 <option value="true">Заблокированные</option>
               </select>
+              <AdminOidcSyncButton
+                token={token}
+                onSynced={(msg) => {
+                  setError(null);
+                  showNotice(msg);
+                  void loadActiveTab(true);
+                  onUsersChanged?.();
+                }}
+                onError={(msg) => setError(msg)}
+              />
             </div>
             {loading && usersList.length === 0 ? (
               <AdminTableSkeleton rows={5} />

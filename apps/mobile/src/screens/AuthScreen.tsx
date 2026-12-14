@@ -1,19 +1,26 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
-import { useEffect, useRef, useState } from "react";
+import * as Linking from "expo-linking";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { mobileApi } from "../api";
-import { DEFAULT_SERVER_URL, normalizeServerUrl } from "../storage";
+import { buildMobileOidcLoginUrl } from "../deep-links";
+import { DEFAULT_SERVER_URL, normalizeServerUrl, saveServerUrl } from "../storage";
 import { useAppTheme } from "../theme";
 import type { PublicUser } from "../types";
 import { Btn, createThemedStyles, ErrorBanner, FormField, SegmentedTabs } from "../ui";
 
 interface AuthScreenProps {
   initialServerUrl: string;
+  oidcExchanging?: boolean;
   onAuthenticated: (payload: { serverUrl: string; token: string; user: PublicUser }) => void;
 }
 
-export function AuthScreen({ initialServerUrl, onAuthenticated }: AuthScreenProps) {
+export function AuthScreen({
+  initialServerUrl,
+  oidcExchanging = false,
+  onAuthenticated,
+}: AuthScreenProps) {
   const insets = useSafeAreaInsets();
   const { colors } = useAppTheme();
   const s = useStyles();
@@ -36,6 +43,34 @@ export function AuthScreen({ initialServerUrl, onAuthenticated }: AuthScreenProp
   const [confirmPassword, setConfirmPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [oidcEnabled, setOidcEnabled] = useState(false);
+  const [localAuthEnabled, setLocalAuthEnabled] = useState(true);
+  const [oidcLabel, setOidcLabel] = useState("Корпоративный SSO");
+
+  const probeProviders = useCallback(async (rawUrl: string, showStatus: boolean) => {
+    if (showStatus) {
+      setError(null);
+      setServerStatus("Проверка сервера...");
+    }
+    try {
+      const normalized = normalizeServerUrl(rawUrl);
+      if (showStatus) setServerUrl(normalized);
+      const providers = await mobileApi.getAuthProviders(normalized);
+      setOidcEnabled(Boolean(providers.oidc));
+      setLocalAuthEnabled(providers.local !== false);
+      if (providers.oidcLabel) setOidcLabel(providers.oidcLabel);
+      if (showStatus) setServerStatus(`Сервер доступен (${normalized})`);
+    } catch (err) {
+      if (showStatus) {
+        setServerStatus(null);
+        setError(err instanceof Error ? err.message : "Сервер недоступен");
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    void probeProviders(initialServerUrl || DEFAULT_SERVER_URL, false);
+  }, [initialServerUrl, probeProviders]);
 
   const scrollToServerBox = () => {
     if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
@@ -45,17 +80,21 @@ export function AuthScreen({ initialServerUrl, onAuthenticated }: AuthScreenProp
     }, 140);
   };
 
-  const handleProbeServer = async () => {
+  const handleProbeServer = () => probeProviders(serverUrl, true);
+
+  const handleSsoLogin = async () => {
     setError(null);
-    setServerStatus("Проверка сервера...");
+    let normalizedUrl: string;
     try {
-      const normalized = normalizeServerUrl(serverUrl);
-      setServerUrl(normalized);
-      await mobileApi.getAuthProviders(normalized);
-      setServerStatus(`Сервер доступен (${normalized})`);
+      normalizedUrl = normalizeServerUrl(serverUrl);
     } catch (err) {
-      setServerStatus(null);
-      setError(err instanceof Error ? err.message : "Сервер недоступен");
+      return setError(err instanceof Error ? err.message : "Некорректный URL сервера");
+    }
+    try {
+      await saveServerUrl(normalizedUrl);
+      await Linking.openURL(buildMobileOidcLoginUrl(normalizedUrl));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Не удалось открыть страницу SSO");
     }
   };
 
@@ -115,18 +154,6 @@ export function AuthScreen({ initialServerUrl, onAuthenticated }: AuthScreenProp
             </View>
           </View>
 
-          <SegmentedTabs
-            value={mode}
-            onChange={(next) => {
-              setMode(next);
-              setError(null);
-            }}
-            options={[
-              { id: "login", label: "Вход", testID: "auth-tab-login" },
-              { id: "register", label: "Регистрация", testID: "auth-tab-register" },
-            ]}
-          />
-
           <ErrorBanner message={error} onDismiss={() => setError(null)} />
           {serverStatus ? (
             <View style={s.okBox}>
@@ -134,51 +161,88 @@ export function AuthScreen({ initialServerUrl, onAuthenticated }: AuthScreenProp
             </View>
           ) : null}
 
-          {mode === "register" ? (
-            <FormField
-              testID="auth-name-input"
-              placeholder="Имя и фамилия"
-              value={displayName}
-              onChangeText={setDisplayName}
-              autoCapitalize="words"
+          {oidcEnabled && !localAuthEnabled ? (
+            <Btn
+              testID="auth-oidc-btn"
+              label={oidcExchanging ? "Завершаем вход через SSO…" : `Войти через ${oidcLabel}`}
+              size="lg"
+              loading={oidcExchanging}
+              onPress={() => void handleSsoLogin()}
+              style={{ marginTop: 4 }}
             />
-          ) : null}
-          <FormField
-            testID="auth-email-input"
-            placeholder="Email (например: alice@lsm.local)"
-            value={email}
-            onChangeText={setEmail}
-            autoCapitalize="none"
-            autoCorrect={false}
-            keyboardType="email-address"
-          />
-          <FormField
-            testID="auth-password-input"
-            placeholder="Пароль"
-            value={password}
-            onChangeText={setPassword}
-            secureTextEntry
-            autoCapitalize="none"
-          />
-          {mode === "register" ? (
-            <FormField
-              testID="auth-confirm-password-input"
-              placeholder="Повторите пароль"
-              value={confirmPassword}
-              onChangeText={setConfirmPassword}
-              secureTextEntry
-              autoCapitalize="none"
-            />
-          ) : null}
+          ) : (
+            <>
+              <SegmentedTabs
+                value={mode}
+                onChange={(next) => {
+                  setMode(next);
+                  setError(null);
+                }}
+                options={[
+                  { id: "login", label: "Вход", testID: "auth-tab-login" },
+                  { id: "register", label: "Регистрация", testID: "auth-tab-register" },
+                ]}
+              />
 
-          <Btn
-            testID="auth-submit-btn"
-            label={mode === "login" ? "Войти" : "Создать аккаунт"}
-            size="lg"
-            loading={loading}
-            onPress={() => void handleSubmit()}
-            style={{ marginTop: 2 }}
-          />
+              {mode === "register" ? (
+                <FormField
+                  testID="auth-name-input"
+                  placeholder="Имя и фамилия"
+                  value={displayName}
+                  onChangeText={setDisplayName}
+                  autoCapitalize="words"
+                />
+              ) : null}
+              <FormField
+                testID="auth-email-input"
+                placeholder="Email (например: alice@lsm.local)"
+                value={email}
+                onChangeText={setEmail}
+                autoCapitalize="none"
+                autoCorrect={false}
+                keyboardType="email-address"
+              />
+              <FormField
+                testID="auth-password-input"
+                placeholder="Пароль"
+                value={password}
+                onChangeText={setPassword}
+                secureTextEntry
+                autoCapitalize="none"
+              />
+              {mode === "register" ? (
+                <FormField
+                  testID="auth-confirm-password-input"
+                  placeholder="Повторите пароль"
+                  value={confirmPassword}
+                  onChangeText={setConfirmPassword}
+                  secureTextEntry
+                  autoCapitalize="none"
+                />
+              ) : null}
+
+              <Btn
+                testID="auth-submit-btn"
+                label={mode === "login" ? "Войти" : "Создать аккаунт"}
+                size="lg"
+                loading={loading}
+                onPress={() => void handleSubmit()}
+                style={{ marginTop: 2 }}
+              />
+
+              {oidcEnabled ? (
+                <Btn
+                  testID="auth-oidc-btn"
+                  label={oidcExchanging ? "Завершаем вход через SSO…" : `Войти через ${oidcLabel}`}
+                  variant="secondary"
+                  size="md"
+                  loading={oidcExchanging}
+                  onPress={() => void handleSsoLogin()}
+                  style={{ marginTop: 4 }}
+                />
+              ) : null}
+            </>
+          )}
 
           <Pressable
             testID="auth-toggle-server-btn"

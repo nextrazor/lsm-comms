@@ -1,7 +1,6 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import * as Linking from "expo-linking";
 import * as Notifications from "expo-notifications";
-import * as SecureStore from "expo-secure-store";
 import { StatusBar } from "expo-status-bar";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -19,6 +18,7 @@ import { IncomingCallOverlay } from "./components/IncomingCallOverlay";
 import { NotificationsModal } from "./components/NotificationsModal";
 import { type InAppToastState, ToastBanner, type ToastKind } from "./components/ToastBanner";
 import { UpdateModal } from "./components/UpdateModal";
+import { extractMeetingSlugFromUrl, extractOidcCallbackFromUrl } from "./deep-links";
 import { useAppSocket } from "./hooks/useAppSocket";
 import { presenceStore, typingStore } from "./realtimeStores";
 import { AuthScreen } from "./screens/AuthScreen";
@@ -33,9 +33,11 @@ import {
   DEFAULT_SERVER_URL,
   getStoredServerUrl,
   getStoredToken,
+  getStoredUser,
   loadActiveCallRecovery,
   saveActiveCallRecovery,
   saveServerUrl,
+  saveStoredUser,
   saveToken,
 } from "./storage";
 import { ThemeProvider, useAppTheme } from "./theme";
@@ -85,60 +87,6 @@ const TAB_TITLES: Record<MainTab, string> = {
   meetings: "Встречи",
   settings: "Настройки",
 };
-const KEY_CACHED_USER = "lsm_comms_cached_user_v1";
-let memoryCachedUser: string | null = null;
-
-async function getStoredUser(): Promise<PublicUser | null> {
-  let raw: string | null = null;
-  try {
-    raw = await SecureStore.getItemAsync(KEY_CACHED_USER);
-  } catch {
-    raw = memoryCachedUser;
-  }
-  raw = raw || memoryCachedUser;
-  if (!raw) return null;
-  try {
-    const p = JSON.parse(raw) as Partial<PublicUser>;
-    return p && typeof p.id === "string" && typeof p.displayName === "string"
-      ? (p as PublicUser)
-      : null;
-  } catch {
-    return null;
-  }
-}
-
-async function saveStoredUser(user: PublicUser | null): Promise<void> {
-  memoryCachedUser = user ? JSON.stringify(user) : null;
-  try {
-    if (!user) await SecureStore.deleteItemAsync(KEY_CACHED_USER);
-    else await SecureStore.setItemAsync(KEY_CACHED_USER, memoryCachedUser!);
-  } catch {
-    /* ignore */
-  }
-}
-
-function extractMeetingSlugFromUrl(rawUrl: string): string | null {
-  try {
-    const parsed = Linking.parse(rawUrl);
-    const cleanPath = (parsed.path ?? "").replace(/^\/+/, "");
-    if (parsed.hostname === "m" && cleanPath) {
-      const slug = cleanPath.split("/")[0]?.trim();
-      return slug ? decodeURIComponent(slug) : null;
-    }
-    const m = cleanPath.match(/(?:^|\/)m\/([^/?#]+)/i);
-    if (m?.[1]) return decodeURIComponent(m[1].trim());
-  } catch {
-    const fb = rawUrl.match(/(?:^|\/|:\/\/)m\/([^/?#]+)/i);
-    if (fb?.[1]) {
-      try {
-        return decodeURIComponent(fb[1].trim());
-      } catch {
-        return fb[1].trim();
-      }
-    }
-  }
-  return null;
-}
 
 export default function App() {
   return (
@@ -179,6 +127,8 @@ function AppContent() {
   const [activeMeetingConversation, setActiveMeetingConversation] =
     useState<ConversationSummaryDTO | null>(null);
   const [pendingMeetingSlug, setPendingMeetingSlug] = useState<string | null>(null);
+  const [pendingOidcTicket, setPendingOidcTicket] = useState<string | null>(null);
+  const [oidcExchanging, setOidcExchanging] = useState(false);
   const [activeCall, setActiveCall] = useState<ActiveCallState | null>(null);
   const [isCallMinimized, setIsCallMinimized] = useState(false);
   const [incomingCall, setIncomingCall] = useState<IncomingCallPayload | null>(null);
@@ -434,6 +384,9 @@ function AppContent() {
       ]);
       setServerUrl(storedUrl);
       if (initialUrl) {
+        const oidcCb = extractOidcCallbackFromUrl(initialUrl);
+        if (oidcCb?.error) setGlobalError(oidcCb.error);
+        else if (oidcCb?.ticket) setPendingOidcTicket(oidcCb.ticket);
         const slug = extractMeetingSlugFromUrl(initialUrl);
         if (slug) {
           callRecoveryAttemptedRef.current = true;
@@ -473,11 +426,54 @@ function AppContent() {
   }, [bootstrapAuth]);
   useEffect(() => {
     const sub = Linking.addEventListener("url", ({ url }) => {
+      const oidcCb = extractOidcCallbackFromUrl(url);
+      if (oidcCb?.error) setGlobalError(oidcCb.error);
+      else if (oidcCb?.ticket) setPendingOidcTicket(oidcCb.ticket);
       const slug = extractMeetingSlugFromUrl(url);
       if (slug) setPendingMeetingSlug(slug);
     });
     return () => sub.remove();
   }, []);
+
+  const handleAuthenticated = useCallback(
+    async (payload: { serverUrl: string; token: string; user: PublicUser }) => {
+      await Promise.all([
+        saveServerUrl(payload.serverUrl),
+        saveToken(payload.token),
+        saveStoredUser(payload.user),
+      ]);
+      setServerUrl(payload.serverUrl);
+      setToken(payload.token);
+      setUser(payload.user);
+      setOfflineStartupPending(false);
+      setGlobalError(null);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!pendingOidcTicket) return;
+    const ticket = pendingOidcTicket;
+    setPendingOidcTicket(null);
+    let active = true;
+    setOidcExchanging(true);
+    void (async () => {
+      try {
+        const targetUrl = await getStoredServerUrl();
+        const res = await mobileApi.exchangeOidcTicket(targetUrl, ticket);
+        if (!active) return;
+        await handleAuthenticated({ serverUrl: targetUrl, token: res.token, user: res.user });
+      } catch (err) {
+        if (active)
+          setGlobalError(err instanceof Error ? err.message : "Ошибка завершения входа через SSO");
+      } finally {
+        if (active) setOidcExchanging(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [pendingOidcTicket, handleAuthenticated]);
 
   useEffect(() => {
     if (booting || !token || !user || !pendingMeetingSlug) return;
@@ -660,22 +656,6 @@ function AppContent() {
     setActiveMeetingConversation(null);
   };
 
-  const handleAuthenticated = async (payload: {
-    serverUrl: string;
-    token: string;
-    user: PublicUser;
-  }) => {
-    await Promise.all([
-      saveServerUrl(payload.serverUrl),
-      saveToken(payload.token),
-      saveStoredUser(payload.user),
-    ]);
-    setServerUrl(payload.serverUrl);
-    setToken(payload.token);
-    setUser(payload.user);
-    setOfflineStartupPending(false);
-    setGlobalError(null);
-  };
   const handleCreateDm = async (targetUserId: string) => {
     if (token)
       openCreatedConversation(
@@ -967,6 +947,7 @@ function AppContent() {
           )}
           <AuthScreen
             initialServerUrl={serverUrl}
+            oidcExchanging={oidcExchanging}
             onAuthenticated={(p) => {
               setGlobalError(null);
               void handleAuthenticated(p);

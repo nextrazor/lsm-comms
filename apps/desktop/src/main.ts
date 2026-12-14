@@ -29,6 +29,7 @@ import {
   validateBoundsForDisplays,
   type WindowBounds,
 } from "./config";
+import { createOidcNavigationGuard } from "./oidc-guard";
 import { createDesktopUpdater, type UpdaterReleaseInfo, type UpdaterState } from "./updater";
 
 declare const __APP_VERSION__: string;
@@ -733,17 +734,12 @@ function createMainWindow(): void {
     if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
     return { action: "deny" };
   });
+  const oidcGuard = createOidcNavigationGuard(getActiveOrigin);
+  mainWindow.webContents.on("will-redirect", (details) => {
+    oidcGuard.handleWillRedirect(mainWindow?.webContents.getURL() || "", details.url);
+  });
   mainWindow.webContents.on("will-navigate", (details) => {
-    let allowed = false;
-    try {
-      const p = new URL(details.url);
-      allowed =
-        p.origin === getActiveOrigin() ||
-        (p.protocol === "file:" && (mainWindow?.webContents.getURL() || "").startsWith("file://"));
-    } catch {
-      allowed = false;
-    }
-    if (allowed) return;
+    if (oidcGuard.isAllowedNavigation(mainWindow?.webContents.getURL() || "", details.url)) return;
     details.preventDefault();
     if (/^https?:\/\//i.test(details.url)) void shell.openExternal(details.url);
   });

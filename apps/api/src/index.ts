@@ -41,6 +41,8 @@ import {
   startExchangeBackgroundSync,
   stopExchangeBackgroundSync,
 } from "./services/exchange-sync.js";
+import { stopOidcTimers } from "./services/oidc.js";
+import { startOidcDirectorySync, stopOidcDirectorySync } from "./services/oidc-sync.js";
 import { stopRecordingFallbackTimers } from "./services/recording-control.js";
 import {
   startScheduledMessagesDispatcher,
@@ -217,6 +219,7 @@ async function main(): Promise<void> {
   startWebhookRetryDispatcher();
   startExchangeBackgroundSync();
   startBreakoutTimerReaper();
+  startOidcDirectorySync();
 
   try {
     await seedDefaultAgents();
@@ -244,6 +247,8 @@ async function main(): Promise<void> {
       stopScheduledMessagesDispatcher,
       stopWebhookRetryDispatcher,
       stopExchangeBackgroundSync,
+      stopOidcDirectorySync,
+      stopOidcTimers,
       stopCallTimers,
       stopExchangeRouteTimers,
       stopAttachmentRouteTimers,

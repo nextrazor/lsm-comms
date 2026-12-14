@@ -52,6 +52,9 @@ export function App() {
   const [initialSelectedConvId, setInitialSelectedConvId] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [oidcEnabled, setOidcEnabled] = useState(false);
+  const [localAuthEnabled, setLocalAuthEnabled] = useState(true);
+  const [oidcLabel, setOidcLabel] = useState("Корпоративный SSO");
+  const [oidcExchanging, setOidcExchanging] = useState(false);
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
   const { toasts: workspaceToasts, pushToast, dismissToast } = useWorkspaceToasts();
   const { theme, toggleTheme } = useTheme();
@@ -116,8 +119,57 @@ export function App() {
   useEffect(() => {
     api
       .getAuthProviders()
-      .then((r) => setOidcEnabled(r.oidc))
+      .then((r) => {
+        setOidcEnabled(r.oidc);
+        setLocalAuthEnabled(r.local);
+        if (r.oidcLabel) setOidcLabel(r.oidcLabel);
+      })
       .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    const hashRaw = window.location.hash.startsWith("#") ? window.location.hash.slice(1) : "";
+    const hashParams = new URLSearchParams(hashRaw);
+    const searchParams = new URLSearchParams(window.location.search);
+    const ticket = hashParams.get("oidc_ticket") || searchParams.get("oidc_ticket");
+    const oidcError = hashParams.get("oidc_error") || searchParams.get("oidc_error");
+    if (!ticket && !oidcError) return;
+
+    hashParams.delete("oidc_ticket");
+    hashParams.delete("oidc_error");
+    searchParams.delete("oidc_ticket");
+    searchParams.delete("oidc_error");
+    const cleanSearch = searchParams.toString();
+    const cleanHash = hashParams.toString();
+    const cleanUrl = `${window.location.pathname}${cleanSearch ? `?${cleanSearch}` : ""}${cleanHash ? `#${cleanHash}` : ""}`;
+    window.history.replaceState(null, "", cleanUrl || "/");
+
+    if (oidcError) {
+      setAuthError(oidcError);
+      return;
+    }
+    if (!ticket) return;
+    let active = true;
+    setOidcExchanging(true);
+    setAuthError(null);
+    api
+      .exchangeOidcTicket(ticket)
+      .then((res) => {
+        if (!active) return;
+        localStorage.setItem(TOKEN_KEY, res.token);
+        setToken(res.token);
+        setUser(res.user);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setAuthError(err instanceof Error ? err.message : "Ошибка завершения входа через SSO");
+      })
+      .finally(() => {
+        if (active) setOidcExchanging(false);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -409,6 +461,9 @@ export function App() {
   return (
     <EmployeeAuthScreen
       oidcEnabled={oidcEnabled}
+      localAuthEnabled={localAuthEnabled}
+      oidcLabel={oidcLabel}
+      oidcExchanging={oidcExchanging}
       authError={authError}
       onClearError={() => setAuthError(null)}
       onSubmit={async ({ mode, email, password, confirmPassword, displayName }) => {

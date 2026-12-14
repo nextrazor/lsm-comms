@@ -35,6 +35,7 @@ import { getSocketServer } from "../realtime/socket.js";
 import { retryWebhookDeliveryById } from "../services/ai-connector.js";
 import { recordAuditLog } from "../services/audit.js";
 import { invalidateEmployeeDirectoryCache, invalidateUserAuthCache } from "../services/auth.js";
+import { syncKeycloakDirectory } from "../services/oidc-sync.js";
 import {
   getAllUsersStorageUsage,
   getGlobalStorageUsage,
@@ -520,5 +521,21 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
       ipAddress: request.ip,
     });
     return { ok: result.ok, status: result.status, error: result.error };
+  });
+
+  app.post("/api/v1/admin/oidc/sync", async (request) => {
+    const auth = await requireAdmin(request);
+    const result = await syncKeycloakDirectory();
+    await recordAuditLog({
+      actorId: auth.sub,
+      actorName: auth.displayName,
+      actorRole: auth.role,
+      action: "admin.oidc_directory_synced",
+      targetType: "oidc_directory",
+      summary: `Синхронизация адресной книги SSO: обработано ${result.synced} (новых: ${result.created}, обновлено: ${result.updated}, отключено: ${result.deactivated})`,
+      metadata: { ...result },
+      ipAddress: request.ip,
+    });
+    return result;
   });
 }

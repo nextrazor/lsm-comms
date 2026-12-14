@@ -48,10 +48,26 @@ const envSchema = z.object({
     .enum(["true", "false"])
     .default("false")
     .transform((v) => v === "true"),
+  OIDC_LOCAL_AUTH_ENABLED: z
+    .enum(["true", "false"])
+    .default("true")
+    .transform((v) => v === "true"),
+  OIDC_PROVIDER_LABEL: z.string().default("Корпоративный SSO"),
   OIDC_ISSUER_URL: z.string().optional(),
   OIDC_CLIENT_ID: z.string().optional(),
   OIDC_CLIENT_SECRET: z.string().optional(),
   OIDC_REDIRECT_URI: z.string().optional(),
+  OIDC_SCOPES: z.string().default("openid profile email"),
+  OIDC_ADMIN_ROLES: z.string().default("admin,lsm-admin,comms-admin"),
+  OIDC_ADMIN_EMAILS: z.string().default(""),
+  OIDC_SYNC_ENABLED: z
+    .enum(["true", "false"])
+    .default("false")
+    .transform((v) => v === "true"),
+  OIDC_SYNC_INTERVAL_MIN: z.coerce.number().int().min(5).max(1440).default(30),
+  OIDC_SYNC_CLIENT_ID: z.string().optional(),
+  OIDC_SYNC_CLIENT_SECRET: z.string().optional(),
+  OIDC_SYNC_ADMIN_URL: z.string().optional(),
 
   MOCK_AI_AGENT_WEBHOOK_URL: z.string().url().optional(),
   MOCK_AI_AGENT_WEBHOOK_SECRET: z.string().min(16).optional(),

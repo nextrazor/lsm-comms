@@ -1,4 +1,4 @@
-import { normalizeServerUrl as sharedNormalizeUrl } from "@lsm/shared/client";
+import { type PublicUser, normalizeServerUrl as sharedNormalizeUrl } from "@lsm/shared/client";
 import * as SecureStore from "expo-secure-store";
 import {
   DEFAULT_MOBILE_VIDEO_STREAM_CONFIG,
@@ -10,6 +10,7 @@ export const DEFAULT_SERVER_URL = "https://comms.countryclub.dev";
 const K = {
   url: "lsm_comms_server_url",
   token: "lsm_comms_auth_token",
+  user: "lsm_comms_cached_user_v1",
   call: "lsm_comms_active_call_recovery_v1",
   ns: "lsm_comms_noise_suppression_mode_v1",
   video: "lsm_comms_video_stream_config_v1",
@@ -125,3 +126,19 @@ export async function getVideoStreamConfig(): Promise<MobileVideoStreamConfig> {
 }
 export const saveVideoStreamConfig = (config: MobileVideoStreamConfig) =>
   writeKey(K.video, JSON.stringify(sanitizeMobileVideoStreamConfig(config)));
+
+export async function getStoredUser(): Promise<PublicUser | null> {
+  const raw = await readKey(K.user);
+  if (!raw) return null;
+  try {
+    const p = JSON.parse(raw) as Partial<PublicUser>;
+    return p && typeof p.id === "string" && typeof p.displayName === "string"
+      ? (p as PublicUser)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export const saveStoredUser = (user: PublicUser | null): Promise<void> =>
+  writeKey(K.user, user ? JSON.stringify(user) : null);
