@@ -1,13 +1,15 @@
 import type { ChatMessageDTO } from "@lsm/shared";
 import { and, asc, eq, lte, sql } from "drizzle-orm";
 import { db } from "../db/index.js";
-import { messages, scheduledMessages, users } from "../db/schema.js";
+import { exchangeAccounts, messages, scheduledMessages, users } from "../db/schema.js";
 import { getSocketServer } from "../realtime/socket.js";
 import { hydrateMessages } from "../routes/conversations.js";
+import { dispatchDueScheduledMail } from "../routes/exchange-mail-scheduled.js";
 import {
   assertConversationAccess,
   markSenderReadAndNotifyNewMessage,
 } from "../routes/messenger.js";
+import { syncUserMailFromExchange } from "./exchange-mail-sync.js";
 import { scheduleLinkPreviewUnfurl } from "./link-preview.js";
 
 export async function dispatchScheduledMessageById(
@@ -178,13 +180,66 @@ async function pollDueScheduledMessages(): Promise<void> {
   }
 }
 
+let mailSyncInterval: ReturnType<typeof setInterval> | null = null;
+let mailSyncRunning = false;
+
+async function pollExchangeMailAccounts(): Promise<void> {
+  if (mailSyncRunning || schedulerStopped || process.env.NODE_ENV === "test") return;
+  mailSyncRunning = true;
+  try {
+    const accounts = await db
+      .select({ userId: exchangeAccounts.userId })
+      .from(exchangeAccounts)
+      .where(
+        and(eq(exchangeAccounts.status, "connected"), eq(exchangeAccounts.syncMailEnabled, true)),
+      )
+      .orderBy(sql`${exchangeAccounts.lastMailSyncAt} ASC NULLS FIRST`)
+      .limit(50);
+    const io = getSocketServer();
+    for (let i = 0; i < accounts.length; i += 3) {
+      await Promise.all(
+        accounts.slice(i, i + 3).map(async ({ userId }) => {
+          try {
+            const res = await syncUserMailFromExchange(userId);
+            if (res.newCount > 0 || res.changedCount > 0) {
+              io?.to(`user:${userId}`).emit("exchange:updated", { scope: "mail" });
+            }
+          } catch {
+            /* skip transient per-account sync errors */
+          }
+        }),
+      );
+    }
+  } catch {
+    /* ignore transient DB errors */
+  } finally {
+    mailSyncRunning = false;
+  }
+}
+
 export function startScheduledMessagesDispatcher(): void {
   schedulerStopped = false;
   void scheduleNextScheduledMessage();
+  if (!mailSyncInterval && process.env.NODE_ENV !== "test") {
+    const intervalMs = Math.max(
+      30_000,
+      Number(process.env.EXCHANGE_MAIL_SYNC_INTERVAL_MS) || 90_000,
+    );
+    mailSyncInterval = setInterval(() => {
+      void dispatchDueScheduledMail();
+      void pollExchangeMailAccounts();
+    }, intervalMs);
+    mailSyncInterval.unref?.();
+    void dispatchDueScheduledMail();
+  }
 }
 
 export function stopScheduledMessagesDispatcher(): void {
   schedulerStopped = true;
+  if (mailSyncInterval) {
+    clearInterval(mailSyncInterval);
+    mailSyncInterval = null;
+  }
   if (!schedulerTimer) return;
   clearTimeout(schedulerTimer);
   schedulerTimer = null;

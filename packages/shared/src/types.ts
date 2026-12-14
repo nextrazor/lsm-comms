@@ -47,9 +47,6 @@ export type ChatFolderConversationType = E<typeof C.CHAT_FOLDER_CONVERSATION_TYP
 export type ChatFolderIcon = E<typeof C.CHAT_FOLDER_ICONS>;
 export type ExchangeAuthType = E<typeof C.EXCHANGE_AUTH_TYPES>;
 export type ExchangeAccountStatus = E<typeof C.EXCHANGE_ACCOUNT_STATUSES>;
-export type ExchangeSystemMailFolder = E<typeof C.SYSTEM_MAIL_FOLDERS>;
-export type ExchangeMailFolder = string;
-export type ExchangeMailImportance = E<typeof C.EXCHANGE_MAIL_IMPORTANCES>;
 export type AvailabilityBusyType = E<typeof C.AVAILABILITY_BUSY_TYPES>;
 export type AvailabilitySource = E<typeof C.AVAILABILITY_SOURCES>;
 export type WebhookDeliveryStatus = E<typeof C.WEBHOOK_DELIVERY_STATUSES>;
@@ -1060,23 +1057,8 @@ export interface ClientToServerEvents {
 }
 
 // --- Exchange (EWS), Mail & Scheduling ---
-export type {
-  ConnectExchangeInput,
-  ExchangeAccountDTO,
-  ExchangeMailSettingsDTO,
-} from "./exchange-account-types.js";
-export interface SendExchangeMailInput {
-  to: string[];
-  cc: string[];
-  bcc: string[];
-  subject: string;
-  body: string;
-  isHtml: boolean;
-  importance: ExchangeMailImportance;
-  replyToMessageId?: string;
-  replyMode: "new" | "reply" | "reply_all" | "forward";
-  saveAsDraft?: boolean;
-}
+export type { ConnectExchangeInput, ExchangeAccountDTO } from "./exchange-account-types.js";
+export * from "./mail-types.js";
 export interface ExchangeCalendarAttendeeDTO {
   name: string;
   email: string;
@@ -1098,10 +1080,6 @@ export interface ExchangeExternalEventDTO {
   myResponseType: string | null;
   attendees: ExchangeCalendarAttendeeDTO[];
 }
-export interface ExchangeEmailAddressDTO {
-  name: string;
-  email: string;
-}
 export interface ExchangeContactDTO {
   email: string;
   displayName: string;
@@ -1110,46 +1088,6 @@ export interface ExchangeContactDTO {
   company: string | null;
   mailboxType: string | null;
   source: "exchange_gal" | "exchange_contacts" | "exchange_recent";
-}
-export interface ExchangeMailAttachmentDTO {
-  attachmentId: string;
-  name: string;
-  contentType: string;
-  size: number;
-  isInline: boolean;
-  contentId?: string | null;
-}
-export interface ExchangeMailFolderDTO {
-  id: string;
-  ewsFolderId: string | null;
-  name: string;
-  kind: "system" | "custom";
-  systemType: ExchangeSystemMailFolder | null;
-  unreadCount: number;
-  totalCount: number;
-}
-export interface ExchangeMailMessageDTO {
-  id: string;
-  folder: ExchangeMailFolder;
-  ewsItemId: string;
-  conversationId: string | null;
-  threadKey: string;
-  internetMessageId: string | null;
-  inReplyTo: string | null;
-  subject: string;
-  fromName: string | null;
-  fromEmail: string | null;
-  toRecipients: ExchangeEmailAddressDTO[];
-  ccRecipients: ExchangeEmailAddressDTO[];
-  bccRecipients: ExchangeEmailAddressDTO[];
-  bodyPreview: string | null;
-  bodyText: string | null;
-  bodyHtml: string | null;
-  importance: ExchangeMailImportance;
-  isRead: boolean;
-  hasAttachments: boolean;
-  attachments: ExchangeMailAttachmentDTO[];
-  receivedAt: string;
 }
 export interface CalendarFeedInfoDTO {
   token: string;

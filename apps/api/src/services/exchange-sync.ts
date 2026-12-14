@@ -1,19 +1,16 @@
 import {
-  computeMailThreadKey,
   DEFAULT_EXCHANGE_MAIL_SETTINGS,
   type ExchangeAccountDTO,
   type ExchangeNotifyMode,
   exchangeMailSettingsSchema,
 } from "@lsm/shared";
 import { decryptSecret, encryptSecret } from "@lsm/shared/crypto";
-import { and, eq, inArray, isNotNull, ne, or, sql } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { db } from "../db/index.js";
 import {
   callSessions,
   exchangeAccounts,
   exchangeExternalEvents,
-  exchangeMailFolders,
-  exchangeMailMessages,
   exchangeMeetingLinks,
   meetingParticipants,
   users,
@@ -31,12 +28,13 @@ import {
   ewsDeleteCalendarItem,
   ewsDeleteCalendarOccurrence,
   ewsFindCalendarEvents,
-  ewsFindMailMessages,
-  ewsListMailFolders,
   ewsUpdateCalendarItem,
   ewsUpdateCalendarOccurrence,
   stopEwsAgents,
 } from "./ews.js";
+import { syncUserMailFromExchange } from "./exchange-mail-sync.js";
+
+export { loadMoreUserMailFromExchange, syncUserMailFromExchange } from "./exchange-mail-sync.js";
 
 const getExchangeEncryptionKey = (): string => env.EXCHANGE_ENCRYPTION_KEY ?? env.JWT_SECRET;
 export const encryptExchangePassword = (password: string): string =>
@@ -331,7 +329,7 @@ export async function deleteMeetingFromExchangeForAllLinks(
   }
 }
 
-async function runExchangeSyncForUser<T>(
+export async function runExchangeSyncForUser<T>(
   userId: string,
   scope: "calendar" | "mail",
   fn: (
@@ -443,226 +441,6 @@ export async function syncUserCalendarFromExchange(
     return {
       result: { importedCount: filtered.length, skippedDuplicates },
       syncPatch: { lastCalendarSyncAt: new Date() },
-    };
-  });
-}
-
-const SYSTEM_FOLDER_DISPLAY_NAMES = new Set([
-  "inbox",
-  "входящие",
-  "sent items",
-  "отправленные",
-  "drafts",
-  "черновики",
-  "deleted items",
-  "удаленные",
-  "удалённые",
-  "junk email",
-  "junk e-mail",
-  "нежелательная почта",
-  "спам",
-  "archive",
-  "архив",
-  "outbox",
-  "исходящие",
-  "calendar",
-  "календарь",
-  "contacts",
-  "контакты",
-  "tasks",
-  "задачи",
-  "notes",
-  "заметки",
-  "journal",
-  "журнал",
-  "conversation history",
-  "conversation action settings",
-  "настройка быстрых действий",
-  "quick step settings",
-  "sync issues",
-  "rss feeds",
-  "rss subscriptions",
-  "yammer root",
-  "files",
-  "scheduled",
-]);
-
-export async function syncUserMailFromExchange(
-  userId: string,
-): Promise<{ inboxCount: number; sentCount: number }> {
-  return runExchangeSyncForUser(userId, "mail", async (_account, config) => {
-    const knownRows = await db
-      .select({ ewsItemId: exchangeMailMessages.ewsItemId })
-      .from(exchangeMailMessages)
-      .where(
-        and(
-          eq(exchangeMailMessages.userId, userId),
-          ne(exchangeMailMessages.folder, "drafts"),
-          or(isNotNull(exchangeMailMessages.bodyText), isNotNull(exchangeMailMessages.bodyHtml)),
-        ),
-      );
-    const findOpts = { skipHydrateIds: new Set(knownRows.map((r) => r.ewsItemId)) };
-    const [
-      inboxItems,
-      sentItems,
-      draftsItems,
-      archiveItems,
-      junkItems,
-      deletedItems,
-      remoteFolders,
-    ] = await Promise.all([
-      ewsFindMailMessages(config, "inbox", 50, null, findOpts),
-      ewsFindMailMessages(config, "sentitems", 40, null, findOpts),
-      ewsFindMailMessages(config, "drafts", 20, null, findOpts).catch(() => []),
-      ewsFindMailMessages(config, "archive", 30, null, findOpts).catch(() => []),
-      ewsFindMailMessages(config, "junkemail", 20, null, findOpts).catch(() => []),
-      ewsFindMailMessages(config, "deleteditems", 20, null, findOpts).catch(() => []),
-      ewsListMailFolders(config).catch(() => []),
-    ]);
-
-    const customFolderRows = await db
-      .select()
-      .from(exchangeMailFolders)
-      .where(and(eq(exchangeMailFolders.userId, userId), eq(exchangeMailFolders.kind, "custom")));
-    const existingByEwsId = new Map(
-      customFolderRows.filter((f) => f.ewsFolderId).map((f) => [f.ewsFolderId!, f]),
-    );
-    const syncedCustomFolders: Array<{ folderKey: string; ewsFolderId: string }> = [];
-    const foldersToUpsert = new Map<
-      string,
-      { folderKey: string; ewsFolderId: string; ewsChangeKey: string | null; name: string }
-    >();
-    const folderUpdates: Promise<unknown>[] = [];
-
-    for (const rf of remoteFolders) {
-      if (SYSTEM_FOLDER_DISPLAY_NAMES.has(rf.displayName.trim().toLowerCase())) continue;
-      const existing = existingByEwsId.get(rf.ewsFolderId);
-      if (existing) {
-        if (existing.name !== rf.displayName)
-          folderUpdates.push(
-            db
-              .update(exchangeMailFolders)
-              .set({ name: rf.displayName, ewsChangeKey: rf.ewsChangeKey, updatedAt: new Date() })
-              .where(eq(exchangeMailFolders.id, existing.id)),
-          );
-        syncedCustomFolders.push({ folderKey: existing.folderKey, ewsFolderId: rf.ewsFolderId });
-      } else {
-        const folderKey = `ews:${rf.ewsFolderId.slice(0, 120)}`;
-        if (!foldersToUpsert.has(folderKey)) {
-          foldersToUpsert.set(folderKey, {
-            folderKey,
-            ewsFolderId: rf.ewsFolderId,
-            ewsChangeKey: rf.ewsChangeKey,
-            name: rf.displayName,
-          });
-          syncedCustomFolders.push({ folderKey, ewsFolderId: rf.ewsFolderId });
-        }
-      }
-    }
-    if (folderUpdates.length > 0) await Promise.all(folderUpdates);
-    if (foldersToUpsert.size > 0) {
-      await db
-        .insert(exchangeMailFolders)
-        .values(
-          Array.from(foldersToUpsert.values()).map((f) => ({
-            userId,
-            folderKey: f.folderKey,
-            ewsFolderId: f.ewsFolderId,
-            ewsChangeKey: f.ewsChangeKey,
-            name: f.name,
-            kind: "custom" as const,
-            systemType: null,
-          })),
-        )
-        .onConflictDoUpdate({
-          target: [exchangeMailFolders.userId, exchangeMailFolders.folderKey],
-          set: {
-            name: sql`excluded.name`,
-            ewsChangeKey: sql`excluded.ews_change_key`,
-            updatedAt: new Date(),
-          },
-        });
-    }
-
-    const customNested = await Promise.all(
-      syncedCustomFolders
-        .slice(0, 15)
-        .map((cf) =>
-          ewsFindMailMessages(config, cf.folderKey, 30, cf.ewsFolderId, findOpts).catch(() => []),
-        ),
-    );
-    const seen = new Set<string>();
-    const allItems = [
-      ...inboxItems,
-      ...sentItems,
-      ...draftsItems,
-      ...archiveItems,
-      ...junkItems,
-      ...deletedItems,
-      ...customNested.flat(),
-    ].filter((it) => !seen.has(it.ewsItemId) && Boolean(seen.add(it.ewsItemId)));
-
-    const syncedAt = new Date();
-    for (let i = 0; i < allItems.length; i += 50) {
-      await db
-        .insert(exchangeMailMessages)
-        .values(
-          allItems.slice(i, i + 50).map((item) => ({
-            userId,
-            folder: item.folder,
-            ewsItemId: item.ewsItemId,
-            ewsChangeKey: item.ewsChangeKey,
-            conversationId: item.conversationId,
-            threadKey: computeMailThreadKey(item.conversationId, item.subject),
-            internetMessageId: item.internetMessageId,
-            inReplyTo: item.inReplyTo,
-            subject: item.subject,
-            fromName: item.fromName,
-            fromEmail: item.fromEmail,
-            toRecipients: item.toRecipients,
-            ccRecipients: item.ccRecipients,
-            bccRecipients: item.bccRecipients,
-            bodyPreview: item.bodyPreview,
-            bodyText: item.bodyText,
-            bodyHtml: item.bodyHtml,
-            importance: item.importance,
-            isRead: item.isRead,
-            hasAttachments: item.hasAttachments,
-            attachments: item.attachments,
-            receivedAt: new Date(item.receivedAt),
-            syncedAt,
-          })),
-        )
-        .onConflictDoUpdate({
-          target: [exchangeMailMessages.userId, exchangeMailMessages.ewsItemId],
-          set: {
-            folder: sql`excluded.folder`,
-            ewsChangeKey: sql`excluded.ews_change_key`,
-            threadKey: sql`excluded.thread_key`,
-            subject: sql`excluded.subject`,
-            importance: sql`excluded.importance`,
-            isRead: sql`excluded.is_read`,
-            hasAttachments: sql`excluded.has_attachments`,
-            receivedAt: sql`excluded.received_at`,
-            syncedAt: sql`excluded.synced_at`,
-            conversationId: sql`CASE WHEN excluded.conversation_id IS NOT NULL AND excluded.conversation_id <> '' THEN excluded.conversation_id ELSE ${exchangeMailMessages.conversationId} END`,
-            internetMessageId: sql`CASE WHEN excluded.internet_message_id IS NOT NULL AND excluded.internet_message_id <> '' THEN excluded.internet_message_id ELSE ${exchangeMailMessages.internetMessageId} END`,
-            inReplyTo: sql`CASE WHEN excluded.in_reply_to IS NOT NULL AND excluded.in_reply_to <> '' THEN excluded.in_reply_to ELSE ${exchangeMailMessages.inReplyTo} END`,
-            fromName: sql`CASE WHEN excluded.from_name IS NOT NULL AND excluded.from_name <> '' THEN excluded.from_name ELSE ${exchangeMailMessages.fromName} END`,
-            fromEmail: sql`CASE WHEN excluded.from_email IS NOT NULL AND excluded.from_email <> '' THEN excluded.from_email ELSE ${exchangeMailMessages.fromEmail} END`,
-            toRecipients: sql`CASE WHEN jsonb_array_length(excluded.to_recipients) > 0 THEN excluded.to_recipients ELSE ${exchangeMailMessages.toRecipients} END`,
-            ccRecipients: sql`CASE WHEN jsonb_array_length(excluded.cc_recipients) > 0 THEN excluded.cc_recipients ELSE ${exchangeMailMessages.ccRecipients} END`,
-            bccRecipients: sql`CASE WHEN jsonb_array_length(excluded.bcc_recipients) > 0 THEN excluded.bcc_recipients ELSE ${exchangeMailMessages.bccRecipients} END`,
-            bodyPreview: sql`CASE WHEN excluded.body_preview IS NOT NULL AND excluded.body_preview <> '' THEN excluded.body_preview ELSE ${exchangeMailMessages.bodyPreview} END`,
-            bodyText: sql`CASE WHEN excluded.body_text IS NOT NULL AND excluded.body_text <> '' THEN excluded.body_text ELSE ${exchangeMailMessages.bodyText} END`,
-            bodyHtml: sql`CASE WHEN excluded.body_html IS NOT NULL AND excluded.body_html <> '' THEN excluded.body_html ELSE ${exchangeMailMessages.bodyHtml} END`,
-            attachments: sql`CASE WHEN jsonb_array_length(excluded.attachments) > 0 THEN excluded.attachments ELSE ${exchangeMailMessages.attachments} END`,
-          },
-        });
-    }
-    return {
-      result: { inboxCount: inboxItems.length, sentCount: sentItems.length },
-      syncPatch: { lastMailSyncAt: new Date() },
     };
   });
 }

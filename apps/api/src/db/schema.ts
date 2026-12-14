@@ -29,11 +29,7 @@ import {
   EXCHANGE_ACCOUNT_STATUSES,
   EXCHANGE_AUTH_TYPES,
   type ExchangeCalendarAttendeeDTO,
-  type ExchangeEmailAddressDTO,
-  type ExchangeMailAttachmentDTO,
-  type ExchangeMailImportance,
   type ExchangeMailSettingsDTO,
-  type ExchangeSystemMailFolder,
   type GlossaryEntryDTO,
   type LinkPreviewDTO,
   LOBBY_STATUSES,
@@ -718,60 +714,6 @@ export const exchangeExternalEvents = pgTable(
   ],
 );
 
-export const exchangeMailFolders = pgTable(
-  "exchange_mail_folders",
-  {
-    id: pk(),
-    userId: uReq("user_id"),
-    folderKey: txtReq("folder_key"),
-    ewsFolderId: text("ews_folder_id"),
-    ewsChangeKey: text("ews_change_key"),
-    name: txtReq("name"),
-    kind: text("kind").$type<"system" | "custom">().notNull().default("custom"),
-    systemType: text("system_type").$type<ExchangeSystemMailFolder | null>(),
-    createdAt: tsNow("created_at"),
-    updatedAt: tsNow("updated_at"),
-  },
-  (t) => [uniqueIndex("exchange_mail_folders_unique").on(t.userId, t.folderKey)],
-);
-
-export const exchangeMailMessages = pgTable(
-  "exchange_mail_messages",
-  {
-    id: pk(),
-    userId: uReq("user_id"),
-    folder: txtReq("folder").default("inbox"),
-    ewsItemId: txtReq("ews_item_id"),
-    ewsChangeKey: text("ews_change_key"),
-    conversationId: text("conversation_id"),
-    threadKey: txtReq("thread_key").default(""),
-    internetMessageId: text("internet_message_id"),
-    inReplyTo: text("in_reply_to"),
-    subject: txtReq("subject"),
-    fromName: text("from_name"),
-    fromEmail: text("from_email"),
-    toRecipients: jsonb("to_recipients").$type<ExchangeEmailAddressDTO[]>().notNull().default([]),
-    ccRecipients: jsonb("cc_recipients").$type<ExchangeEmailAddressDTO[]>().notNull().default([]),
-    bccRecipients: jsonb("bcc_recipients").$type<ExchangeEmailAddressDTO[]>().notNull().default([]),
-    bodyPreview: text("body_preview"),
-    bodyText: text("body_text"),
-    bodyHtml: text("body_html"),
-    importance: text("importance").$type<ExchangeMailImportance>().notNull().default("normal"),
-    isRead: bool("is_read", false),
-    hasAttachments: bool("has_attachments", false),
-    attachments: jsonb("attachments").$type<ExchangeMailAttachmentDTO[]>().notNull().default([]),
-    receivedAt: ts("received_at").notNull(),
-    syncedAt: tsNow("synced_at"),
-  },
-  (t) => [
-    uniqueIndex("exchange_mail_messages_unique").on(t.userId, t.ewsItemId),
-    index("exchange_mail_user_folder_recv_idx").on(t.userId, t.folder, t.receivedAt),
-    index("exchange_mail_user_folder_read_idx").on(t.userId, t.folder, t.isRead),
-    index("exchange_mail_user_thread_idx").on(t.userId, t.threadKey),
-    index("exchange_mail_user_conv_idx").on(t.userId, t.conversationId),
-  ],
-);
-
 export const pushVapidKeys = pgTable("push_vapid_keys", {
   id: txtReq("id").primaryKey(),
   publicKey: txtReq("public_key"),
@@ -1153,4 +1095,5 @@ export const userNotifications = pgTable(
     index("user_notifications_unread_idx").on(t.userId).where(sql`${t.readAt} IS NULL`),
   ],
 );
+export * from "./schema-mail.js";
 export * from "./schema-plushkin.js";

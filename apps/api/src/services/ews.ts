@@ -7,9 +7,6 @@ import type {
   ExchangeCalendarAttendeeDTO,
   ExchangeContactDTO,
   ExchangeEmailAddressDTO,
-  ExchangeMailAttachmentDTO,
-  ExchangeMailFolder,
-  ExchangeMailImportance,
   MeetingRecurrenceRule,
   WorkingHoursDTO,
 } from "@lsm/shared";
@@ -49,46 +46,6 @@ export interface EwsCalendarEventItem {
   isCancelled: boolean;
   myResponseType: string | null;
   attendees: ExchangeCalendarAttendeeDTO[];
-}
-export interface EwsMailItem {
-  ewsItemId: string;
-  ewsChangeKey: string | null;
-  conversationId: string | null;
-  internetMessageId: string | null;
-  inReplyTo: string | null;
-  folder: ExchangeMailFolder;
-  subject: string;
-  fromName: string | null;
-  fromEmail: string | null;
-  toRecipients: ExchangeEmailAddressDTO[];
-  ccRecipients: ExchangeEmailAddressDTO[];
-  bccRecipients: ExchangeEmailAddressDTO[];
-  bodyPreview: string | null;
-  bodyText: string | null;
-  bodyHtml: string | null;
-  importance: ExchangeMailImportance;
-  isRead: boolean;
-  hasAttachments: boolean;
-  attachments: ExchangeMailAttachmentDTO[];
-  receivedAt: string;
-}
-export interface EwsMailFolderItem {
-  ewsFolderId: string;
-  ewsChangeKey: string | null;
-  displayName: string;
-  totalCount: number;
-  unreadCount: number;
-}
-export interface EwsSendMailInput {
-  to: string[];
-  cc: string[];
-  bcc?: string[];
-  subject: string;
-  body: string;
-  isHtml: boolean;
-  importance?: ExchangeMailImportance;
-  inReplyTo?: string | null;
-  saveAsDraft?: boolean;
 }
 export type EwsUpdateSendMode = "SendToNone" | "SendToChangedAndSaveCopy" | "SendToAllAndSaveCopy";
 export type EwsDeleteSendMode = "SendToNone" | "SendToAllAndSaveCopy";
@@ -490,7 +447,7 @@ export function stopEwsAgents(): void {
   ewsIdleAgentCount = 0;
 }
 
-async function callEwsSoap(
+export async function callEwsSoap(
   config: EwsConnectionConfig,
   actionName: string,
   bodyXml: string,
@@ -613,7 +570,7 @@ function safeFromCodePoint(code: number, fallback: string): string {
     return fallback;
   }
 }
-function safeIsoDate(raw: string | null | undefined, fallback?: Date): string {
+export function safeIsoDate(raw: string | null | undefined, fallback?: Date): string {
   const d = raw ? new Date(raw) : null;
   return (d && Number.isFinite(d.getTime()) ? d : (fallback ?? new Date())).toISOString();
 }
@@ -627,18 +584,22 @@ function unescapeXml(value: string): string {
     .replace(/&#([0-9]+);/g, (m, dec: string) => safeFromCodePoint(parseInt(dec, 10), m))
     .replace(/&amp;/g, "&");
 }
-const stripHtmlToText = (html: string) =>
-  html
-    .replace(/<style[\s\S]*?<\/style>/gi, " ")
-    .replace(/<script[\s\S]*?<\/script>/gi, " ")
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<\/(p|div|li|tr|h[1-6])>/gi, "\n")
-    .replace(/<[^>]+>/g, " ")
+export const stripHtmlToText = (html: string) =>
+  unescapeXml(
+    html
+      .replace(/<style[\s\S]*?<\/style>/gi, " ")
+      .replace(/<script[\s\S]*?<\/script>/gi, " ")
+      .replace(/<br\s*\/?>/gi, "\n")
+      .replace(/<\/(p|div|li|tr|h[1-6])>/gi, "\n")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/&nbsp;/gi, " "),
+  )
     .replace(/[ \t]+/g, " ")
+    .replace(/ ([.,;:!?])/g, "$1")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 
-function extractBlocks(xml: string, localName: string): string[] {
+export function extractBlocks(xml: string, localName: string): string[] {
   const re = new RegExp(
     `<(?:[a-zA-Z0-9_-]+:)?${localName}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/(?:[a-zA-Z0-9_-]+:)?${localName}>`,
     "g",
@@ -647,31 +608,31 @@ function extractBlocks(xml: string, localName: string): string[] {
   for (const m of xml.matchAll(re)) out.push(m[0]);
   return out;
 }
-function extractTagText(xml: string, localName: string): string | null {
+export function extractTagText(xml: string, localName: string): string | null {
   const m = new RegExp(
     `<(?:[a-zA-Z0-9_-]+:)?${localName}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/(?:[a-zA-Z0-9_-]+:)?${localName}>`,
   ).exec(xml);
   return m?.[1] !== undefined ? unescapeXml(m[1].trim()) : null;
 }
-function extractTagAttr(xml: string, localName: string, attrName: string): string | null {
+export function extractTagAttr(xml: string, localName: string, attrName: string): string | null {
   const tm = new RegExp(`<(?:[a-zA-Z0-9_-]+:)?${localName}\\s+([^>]+?)\\/?>`).exec(xml);
   const am = tm?.[1] ? new RegExp(`${attrName}="([^"]*)"`).exec(tm[1]) : null;
   return am?.[1] !== undefined ? unescapeXml(am[1]) : null;
 }
-function parseMailboxBlock(xml: string): ExchangeEmailAddressDTO | null {
+export function parseMailboxBlock(xml: string): ExchangeEmailAddressDTO | null {
   const email = extractTagText(xml, "EmailAddress");
   const name = extractTagText(xml, "Name");
   return !email && !name ? null : { name: name || email || "", email: email || "" };
 }
-const itemIdTag = (id: string, ck: string | null) =>
+export const itemIdTag = (id: string, ck: string | null) =>
   `<t:ItemId Id="${escapeXml(id)}"${ck ? ` ChangeKey="${escapeXml(ck)}"` : ""} />`;
 const setCalField = (uri: string, innerXml: string) =>
   `<t:SetItemField><t:FieldURI FieldURI="${uri}" /><t:CalendarItem>${innerXml}</t:CalendarItem></t:SetItemField>`;
-const buildFolderIdXml = (folderKey: string, ewsFolderId?: string | null) =>
+export const buildFolderIdXml = (folderKey: string, ewsFolderId?: string | null) =>
   DISTINGUISHED_MAIL_FOLDERS.has(folderKey)
     ? `<t:DistinguishedFolderId Id="${escapeXml(folderKey)}" />`
     : `<t:FolderId Id="${escapeXml(ewsFolderId || folderKey)}" />`;
-const mailboxListXml = (emails: string[]) =>
+export const mailboxListXml = (emails: string[]) =>
   emails
     .map((e) => `<t:Mailbox><t:EmailAddress>${escapeXml(e)}</t:EmailAddress></t:Mailbox>`)
     .join("");
@@ -889,264 +850,7 @@ export async function ewsFindCalendarEvents(
   return events;
 }
 
-export async function ewsFindMailMessages(
-  config: EwsConnectionConfig,
-  folder: ExchangeMailFolder,
-  limit = 40,
-  ewsFolderId?: string | null,
-  options?: { skipHydrateIds?: Set<string> },
-): Promise<EwsMailItem[]> {
-  const xml = await callEwsSoap(
-    config,
-    "FindItem",
-    `<m:FindItem Traversal="Shallow"><m:ItemShape><t:BaseShape>Default</t:BaseShape></m:ItemShape><m:IndexedPageItemView MaxEntriesReturned="${Math.min(100, Math.max(1, limit))}" Offset="0" BasePoint="Beginning" /><m:SortOrder><t:FieldOrder Order="Descending"><t:FieldURI FieldURI="item:DateTimeReceived" /></t:FieldOrder></m:SortOrder><m:ParentFolderIds>${buildFolderIdXml(folder, ewsFolderId)}</m:ParentFolderIds></m:FindItem>`,
-  );
-  const summaryItems = parseMailMessageBlocks(xml, folder);
-  if (summaryItems.length === 0) return [];
-  const skipIds = options?.skipHydrateIds;
-  const toHydrate = summaryItems.filter(
-    (s) => !skipIds?.has(s.ewsItemId) && !s.bodyText && !s.bodyHtml,
-  );
-  const hydratedById = new Map<string, EwsMailItem>();
-  for (let i = 0; i < toHydrate.length; i += 25) {
-    try {
-      for (const full of await ewsGetMailMessagesBatch(
-        config,
-        toHydrate.slice(i, i + 25).map((m) => m.ewsItemId),
-        folder,
-      )) {
-        hydratedById.set(full.ewsItemId, full);
-      }
-    } catch {
-      /* fallback to FindItem summary */
-    }
-  }
-  return summaryItems.map((s) => hydratedById.get(s.ewsItemId) ?? s);
-}
-
-export async function ewsGetMailMessagesBatch(
-  config: EwsConnectionConfig,
-  itemIds: string[],
-  folder: ExchangeMailFolder,
-): Promise<EwsMailItem[]> {
-  if (itemIds.length === 0) return [];
-  const xml = await callEwsSoap(
-    config,
-    "GetItem",
-    `<m:GetItem><m:ItemShape><t:BaseShape>AllProperties</t:BaseShape><t:BodyType>Best</t:BodyType></m:ItemShape><m:ItemIds>${itemIds.map((id) => `<t:ItemId Id="${escapeXml(id)}" />`).join("")}</m:ItemIds></m:GetItem>`,
-    { allowPartialErrors: true },
-  );
-  return parseMailMessageBlocks(xml, folder);
-}
-
-function parseMailMessageBlocks(xml: string, folder: ExchangeMailFolder): EwsMailItem[] {
-  const parseRecipients = (block: string, tag: string) => {
-    const rb = extractBlocks(block, tag)[0];
-    return rb
-      ? extractBlocks(rb, "Mailbox")
-          .map(parseMailboxBlock)
-          .filter((x): x is ExchangeEmailAddressDTO => Boolean(x))
-      : [];
-  };
-  return extractBlocks(xml, "Message").flatMap((b) => {
-    const ewsItemId = extractTagAttr(b, "ItemId", "Id");
-    if (!ewsItemId) return [];
-    const fromBlock = extractBlocks(b, "From")[0];
-    const from = fromBlock ? parseMailboxBlock(fromBlock) : null;
-    const attBlock = extractBlocks(b, "Attachments")[0];
-    const attachments: ExchangeMailAttachmentDTO[] = attBlock
-      ? extractBlocks(attBlock, "FileAttachment").flatMap((a) => {
-          const attachmentId = extractTagAttr(a, "AttachmentId", "Id");
-          const name = extractTagText(a, "Name");
-          if (!attachmentId && !name) return [];
-          return [
-            {
-              attachmentId: attachmentId || name || "attachment",
-              name: name || "file",
-              contentType: extractTagText(a, "ContentType") || "application/octet-stream",
-              size: Number(extractTagText(a, "Size") || 0) || 0,
-              isInline: extractTagText(a, "IsInline") === "true",
-              contentId: extractTagText(a, "ContentId"),
-            },
-          ];
-        })
-      : [];
-    const rawBody = extractTagText(b, "Body");
-    const bodyType = extractTagAttr(b, "Body", "BodyType");
-    const isHtml =
-      bodyType?.toLowerCase() === "html" ||
-      (!bodyType &&
-        Boolean(
-          rawBody &&
-            /<(?:html|body|div|p|table|br|span|a|img|h[1-6]|ul|ol|blockquote)\b/i.test(rawBody),
-        ));
-    const bodyText = rawBody ? (isHtml ? stripHtmlToText(rawBody) : rawBody) : null;
-    const imp = (extractTagText(b, "Importance") ?? "").toLowerCase();
-    const importance: ExchangeMailImportance =
-      imp === "high" ? "high" : imp === "low" ? "low" : "normal";
-    const recRaw =
-      extractTagText(b, "DateTimeReceived") ??
-      extractTagText(b, "DateTimeSent") ??
-      extractTagText(b, "DateTimeCreated");
-    return [
-      {
-        ewsItemId,
-        ewsChangeKey: extractTagAttr(b, "ItemId", "ChangeKey"),
-        conversationId: extractTagAttr(b, "ConversationId", "Id"),
-        internetMessageId: extractTagText(b, "InternetMessageId"),
-        inReplyTo: extractTagText(b, "InReplyTo"),
-        folder,
-        subject: extractTagText(b, "Subject") || "(Без темы)",
-        fromName: from?.name ?? null,
-        fromEmail: from?.email ?? null,
-        toRecipients: parseRecipients(b, "ToRecipients"),
-        ccRecipients: parseRecipients(b, "CcRecipients"),
-        bccRecipients: parseRecipients(b, "BccRecipients"),
-        bodyPreview: bodyText ? bodyText.slice(0, 240) : null,
-        bodyText,
-        bodyHtml: rawBody && isHtml ? rawBody : null,
-        importance,
-        isRead: extractTagText(b, "IsRead") === "true",
-        hasAttachments: extractTagText(b, "HasAttachments") === "true" || attachments.length > 0,
-        attachments,
-        receivedAt: safeIsoDate(recRaw),
-      },
-    ];
-  });
-}
-
-export async function ewsMarkMailRead(
-  config: EwsConnectionConfig,
-  itemId: string,
-  changeKey: string | null,
-  isRead: boolean,
-): Promise<{ changeKey: string | null }> {
-  const xml = await callEwsSoap(
-    config,
-    "UpdateItem",
-    `<m:UpdateItem ConflictResolution="AlwaysOverwrite" MessageDisposition="SaveOnly"><m:ItemChanges><t:ItemChange>${itemIdTag(itemId, changeKey)}<t:Updates><t:SetItemField><t:FieldURI FieldURI="message:IsRead" /><t:Message><t:IsRead>${isRead ? "true" : "false"}</t:IsRead></t:Message></t:SetItemField></t:Updates></t:ItemChange></m:ItemChanges></m:UpdateItem>`,
-  );
-  return { changeKey: extractTagAttr(xml, "ItemId", "ChangeKey") ?? changeKey };
-}
-
-export async function ewsSendMail(
-  config: EwsConnectionConfig,
-  input: EwsSendMailInput,
-): Promise<{ itemId: string | null }> {
-  const impMap: Record<ExchangeMailImportance, string> = {
-    low: "Low",
-    normal: "Normal",
-    high: "High",
-  };
-  const ccXml =
-    input.cc.length > 0 ? `<t:CcRecipients>${mailboxListXml(input.cc)}</t:CcRecipients>` : "";
-  const bccXml = input.bcc?.length
-    ? `<t:BccRecipients>${mailboxListXml(input.bcc)}</t:BccRecipients>`
-    : "";
-  const xml = await callEwsSoap(
-    config,
-    "CreateItem",
-    `<m:CreateItem MessageDisposition="${input.saveAsDraft ? "SaveOnly" : "SendAndSaveCopy"}"><m:SavedItemFolderId><t:DistinguishedFolderId Id="${input.saveAsDraft ? "drafts" : "sentitems"}" /></m:SavedItemFolderId><m:Items><t:Message><t:Subject>${escapeXml(input.subject)}</t:Subject><t:Body BodyType="${input.isHtml ? "HTML" : "Text"}">${escapeXml(input.body)}</t:Body>${input.importance ? `<t:Importance>${impMap[input.importance]}</t:Importance>` : ""}${input.inReplyTo ? `<t:InReplyTo>${escapeXml(input.inReplyTo)}</t:InReplyTo>` : ""}<t:ToRecipients>${mailboxListXml(input.to)}</t:ToRecipients>${ccXml}${bccXml}</t:Message></m:Items></m:CreateItem>`,
-  );
-  return { itemId: extractTagAttr(xml, "ItemId", "Id") };
-}
-
-export async function ewsMoveMailItem(
-  config: EwsConnectionConfig,
-  itemId: string,
-  changeKey: string | null,
-  targetFolderKey: string,
-  targetEwsFolderId?: string | null,
-): Promise<{ itemId: string; changeKey: string | null }> {
-  const xml = await callEwsSoap(
-    config,
-    "MoveItem",
-    `<m:MoveItem><m:ToFolderId>${buildFolderIdXml(targetFolderKey, targetEwsFolderId)}</m:ToFolderId><m:ItemIds>${itemIdTag(itemId, changeKey)}</m:ItemIds></m:MoveItem>`,
-  );
-  return {
-    itemId: extractTagAttr(xml, "ItemId", "Id") ?? itemId,
-    changeKey: extractTagAttr(xml, "ItemId", "ChangeKey") ?? changeKey,
-  };
-}
-
-export async function ewsDeleteMailItem(
-  config: EwsConnectionConfig,
-  itemId: string,
-  changeKey: string | null,
-  hardDelete = false,
-): Promise<void> {
-  await callEwsSoap(
-    config,
-    "DeleteItem",
-    `<m:DeleteItem DeleteType="${hardDelete ? "HardDelete" : "MoveToDeletedItems"}"><m:ItemIds>${itemIdTag(itemId, changeKey)}</m:ItemIds></m:DeleteItem>`,
-  );
-}
-
-export async function ewsListMailFolders(
-  config: EwsConnectionConfig,
-): Promise<EwsMailFolderItem[]> {
-  const xml = await callEwsSoap(
-    config,
-    "FindFolder",
-    `<m:FindFolder Traversal="Shallow"><m:FolderShape><t:BaseShape>Default</t:BaseShape></m:FolderShape><m:ParentFolderIds><t:DistinguishedFolderId Id="msgfolderroot" /></m:ParentFolderIds></m:FindFolder>`,
-  );
-  return extractBlocks(xml, "Folder").flatMap((b) => {
-    const ewsFolderId = extractTagAttr(b, "FolderId", "Id");
-    const displayName = extractTagText(b, "DisplayName");
-    const fc = extractTagText(b, "FolderClass");
-    if (!ewsFolderId || !displayName || (fc && !fc.toLowerCase().startsWith("ipf.note"))) return [];
-    return [
-      {
-        ewsFolderId,
-        ewsChangeKey: extractTagAttr(b, "FolderId", "ChangeKey"),
-        displayName,
-        totalCount: Number(extractTagText(b, "TotalCount") || 0) || 0,
-        unreadCount: Number(extractTagText(b, "UnreadCount") || 0) || 0,
-      },
-    ];
-  });
-}
-
-export async function ewsCreateMailFolder(
-  config: EwsConnectionConfig,
-  displayName: string,
-): Promise<{ ewsFolderId: string | null; ewsChangeKey: string | null }> {
-  const xml = await callEwsSoap(
-    config,
-    "CreateFolder",
-    `<m:CreateFolder><m:ParentFolderId><t:DistinguishedFolderId Id="msgfolderroot" /></m:ParentFolderId><m:Folders><t:Folder><t:DisplayName>${escapeXml(displayName)}</t:DisplayName></t:Folder></m:Folders></m:CreateFolder>`,
-  );
-  return {
-    ewsFolderId: extractTagAttr(xml, "FolderId", "Id"),
-    ewsChangeKey: extractTagAttr(xml, "FolderId", "ChangeKey"),
-  };
-}
-
-export async function ewsRenameMailFolder(
-  config: EwsConnectionConfig,
-  folderId: string,
-  changeKey: string | null,
-  displayName: string,
-): Promise<{ ewsChangeKey: string | null }> {
-  const ck = changeKey ? ` ChangeKey="${escapeXml(changeKey)}"` : "";
-  const xml = await callEwsSoap(
-    config,
-    "UpdateFolder",
-    `<m:UpdateFolder><m:FolderChanges><t:FolderChange><t:FolderId Id="${escapeXml(folderId)}"${ck} /><t:Updates><t:SetFolderField><t:FieldURI FieldURI="folder:DisplayName" /><t:Folder><t:DisplayName>${escapeXml(displayName)}</t:DisplayName></t:Folder></t:SetFolderField></t:Updates></t:FolderChange></m:FolderChanges></m:UpdateFolder>`,
-  );
-  return { ewsChangeKey: extractTagAttr(xml, "FolderId", "ChangeKey") ?? changeKey };
-}
-
-export async function ewsDeleteMailFolder(
-  config: EwsConnectionConfig,
-  folderId: string,
-): Promise<void> {
-  await callEwsSoap(
-    config,
-    "DeleteFolder",
-    `<m:DeleteFolder DeleteType="MoveToDeletedItems"><m:FolderIds><t:FolderId Id="${escapeXml(folderId)}" /></m:FolderIds></m:DeleteFolder>`,
-  );
-}
+export * from "./ews-mail.js";
 
 // EWS Scheduling Assistant (GetUserAvailability)
 const formatEwsUtcNoZ = (iso: string) => {

@@ -6,7 +6,6 @@ import {
 } from "@lsm/shared/client";
 import {
   Archive,
-  ArrowLeft,
   CalendarClock,
   ChevronDown,
   ChevronRight,
@@ -84,7 +83,6 @@ const ContactsPanel = lazy(() =>
   import("../ContactsPanel").then((m) => ({ default: m.ContactsPanel })),
 );
 const MailPanel = lazy(() => import("../MailPanel").then((m) => ({ default: m.MailPanel })));
-const MailSidebar = lazy(() => import("../MailPanel").then((m) => ({ default: m.MailSidebar })));
 const MeetingModal = lazy(() =>
   import("../MeetingModal").then((m) => ({ default: m.MeetingModal })),
 );
@@ -1065,14 +1063,15 @@ export function WorkspaceApp({
     effectiveNav === "contacts" ||
     effectiveNav === "calendar" ||
     effectiveNav === "admin" ||
-    (effectiveNav === "mail" && !mailDom.exchangeAccount) ||
+    effectiveNav === "mail" ||
     mobileDetailOpen;
   const showMobileBottomNav =
     !mobileDetailOpen ||
     effectiveNav === "contacts" ||
     effectiveNav === "calendar" ||
+    effectiveNav === "mail" ||
     effectiveNav === "admin";
-  const hideDesktopSidebar = effectiveNav === "mail" && !mailDom.exchangeAccount;
+  const hideDesktopSidebar = effectiveNav === "mail";
   const normSearch = sidebarSearch.trim().toLowerCase();
   const filteredMeetings = normSearch
     ? meetingsDom.meetings.filter(
@@ -1145,7 +1144,7 @@ export function WorkspaceApp({
           <aside
             className={`${showMobileMain ? "hidden md:flex" : "flex"} w-full md:w-[312px] lg:w-[336px] shrink-0 min-h-0 flex-col border-r border-white/[0.07] bg-[var(--lsm-surface)]`}
           >
-            {effectiveNav !== "calendar" && effectiveNav !== "mail" && (
+            {effectiveNav !== "calendar" && (
               <div className="hidden md:flex h-12 shrink-0 items-center justify-between px-3.5 pt-1">
                 <h2 className="text-[15px] font-semibold tracking-tight text-white">
                   {NAV_SECTION_TITLE[effectiveNav]}
@@ -1465,47 +1464,6 @@ export function WorkspaceApp({
               </Suspense>
             )}
 
-            {effectiveNav === "mail" && !isExternalUser && (
-              <Suspense fallback={<LazySpin full={false} />}>
-                <MailSidebar
-                  account={mailDom.exchangeAccount}
-                  folder={mailDom.mailFolder}
-                  folders={mailDom.mailFolders}
-                  onFolderChange={(f) => {
-                    mailDom.setMailFolder(f);
-                    mailDom.setSelectedMailMessage(null);
-                    mailDom.setSelectedMailThread([]);
-                  }}
-                  onCreateFolder={mailDom.handleCreateMailFolder}
-                  onRenameFolder={mailDom.handleRenameMailFolder}
-                  onDeleteFolder={mailDom.handleDeleteMailFolder}
-                  unreadInboxCount={mailDom.unreadInboxCount}
-                  searchQuery={mailDom.mailSearch}
-                  onSearchChange={mailDom.setMailSearch}
-                  messages={mailDom.mailMessages}
-                  selectedMessageId={mailDom.selectedMailMessage?.id ?? null}
-                  selectedThreadKey={mailDom.selectedMailMessage?.threadKey ?? null}
-                  loading={mailDom.mailLoading}
-                  syncing={mailDom.mailSyncing}
-                  mailSettings={mailDom.mailSettings}
-                  onToggleGroupByConversation={mailDom.handleToggleGroupByConversation}
-                  onSelectMessage={(m) => {
-                    setMobileDetailOpen(true);
-                    void mailDom.handleSelectMailMessage(m);
-                  }}
-                  onSyncMail={() => void mailDom.handleSyncExchangeMailNow()}
-                  onOpenCompose={() => {
-                    if (!isExternalUser && messenger.directoryUsers.length === 0)
-                      void messenger.loadDirectoryUsers(token);
-                    mailDom.setMailComposeInitial(null);
-                    mailDom.setMailComposeOpen(true);
-                  }}
-                  onOpenExchangeSettings={openExchangeSettings}
-                  onOpenMailSettings={() => mailDom.setMailSettingsOpen(true)}
-                />
-              </Suspense>
-            )}
-
             {effectiveNav === "admin" && user.role === "admin" && (
               <div className="flex-1 overflow-y-auto p-4 space-y-3 text-xs text-slate-300">
                 <div className="rounded-xl border border-violet-500/30 bg-violet-500/10 p-3.5 space-y-1.5">
@@ -1693,54 +1651,115 @@ export function WorkspaceApp({
               />
             </Suspense>
           ) : effectiveNav === "mail" && !isExternalUser ? (
-            <div className="flex flex-1 min-h-0 flex-col">
-              <div className="md:hidden shrink-0 flex items-center gap-2 border-b border-white/[0.06] bg-surface px-3 py-2">
-                <button
-                  type="button"
-                  data-testid="mobile-mail-back-btn"
-                  onClick={() => setMobileDetailOpen(false)}
-                  className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-sky-300 hover:bg-white/[0.06]"
-                >
-                  <ArrowLeft className="h-4 w-4" />К списку писем
-                </button>
-              </div>
-              <div className="flex flex-1 min-h-0 flex-col">
-                <Suspense fallback={<LazySpin />}>
-                  <MailPanel
-                    account={mailDom.exchangeAccount}
-                    selectedMessage={mailDom.selectedMailMessage}
-                    threadMessages={mailDom.selectedMailThread}
-                    threadLoading={mailDom.mailThreadLoading}
-                    folders={mailDom.mailFolders}
-                    contacts={messenger.directoryUsers}
-                    recentMessages={mailDom.mailMessages}
-                    mailSettings={mailDom.mailSettings}
-                    mailSettingsOpen={mailDom.mailSettingsOpen}
-                    mailSettingsSaving={mailDom.mailSettingsSaving}
-                    onCloseMailSettings={() => mailDom.setMailSettingsOpen(false)}
-                    onSaveMailSettings={mailDom.handleSaveMailSettings}
-                    composeOpen={mailDom.mailComposeOpen}
-                    composeInitial={mailDom.mailComposeInitial}
-                    sending={mailDom.mailSending}
-                    onCloseCompose={() => {
-                      mailDom.setMailComposeOpen(false);
-                      mailDom.setMailComposeInitial(null);
-                    }}
-                    onSendMail={mailDom.handleSendExchangeMail}
-                    onReply={mailDom.handleReplyToMail}
-                    onComposeToEmail={mailDom.handleComposeToEmail}
-                    onToggleRead={(m) => void mailDom.handleToggleMailRead(m)}
-                    onMoveMessage={mailDom.handleMoveMailMessage}
-                    onDeleteMessage={mailDom.handleDeleteMailMessage}
-                    onScheduleMeetingFromMail={mailDom.handleScheduleMeetingFromMail}
-                    onOpenExchangeSettings={openExchangeSettings}
-                    onOpenCompose={() => {
-                      mailDom.setMailComposeInitial(null);
-                      mailDom.setMailComposeOpen(true);
-                    }}
-                  />
-                </Suspense>
-              </div>
+            <div className="flex flex-1 min-w-0 min-h-0 flex-col overflow-hidden">
+              <Suspense fallback={<LazySpin />}>
+                <MailPanel
+                  account={mailDom.exchangeAccount}
+                  folder={mailDom.mailFolder}
+                  folders={mailDom.mailFolders}
+                  messages={mailDom.mailMessages}
+                  threadCounts={mailDom.mailThreadCounts}
+                  totalCount={mailDom.mailTotalCount}
+                  remoteTotalCount={mailDom.mailRemoteTotalCount}
+                  hasMore={mailDom.mailHasMore}
+                  hasMoreOnServer={mailDom.mailHasMoreOnServer}
+                  loading={mailDom.mailLoading}
+                  loadingMore={mailDom.mailLoadingMore}
+                  loadError={mailDom.mailLoadError}
+                  onRetryLoad={() =>
+                    void mailDom.refreshMail(
+                      token,
+                      mailDom.mailFolder,
+                      mailDom.mailSearch.trim() || undefined,
+                    )
+                  }
+                  searchingServer={mailDom.mailSearchingServer}
+                  syncing={mailDom.mailSyncing}
+                  unreadInboxCount={mailDom.unreadInboxCount}
+                  flaggedCount={mailDom.flaggedCount}
+                  searchQuery={mailDom.mailSearch}
+                  searchAllFolders={mailDom.mailSearchAllFolders}
+                  onSearchChange={mailDom.setMailSearch}
+                  onToggleSearchAllFolders={() => mailDom.setMailSearchAllFolders((v) => !v)}
+                  onSearchServer={mailDom.handleSearchServerMail}
+                  filter={mailDom.mailFilter}
+                  onFilterChange={mailDom.setMailFilter}
+                  sort={mailDom.mailSort}
+                  onSortChange={mailDom.setMailSort}
+                  selectedMessage={mailDom.selectedMailMessage}
+                  threadMessages={mailDom.selectedMailThread}
+                  threadLoading={mailDom.mailThreadLoading}
+                  contacts={messenger.directoryUsers}
+                  mailSettings={mailDom.mailSettings}
+                  mailSettingsOpen={mailDom.mailSettingsOpen}
+                  mailSettingsSaving={mailDom.mailSettingsSaving}
+                  onOpenMailSettings={() => mailDom.setMailSettingsOpen(true)}
+                  onCloseMailSettings={() => mailDom.setMailSettingsOpen(false)}
+                  onSaveMailSettings={mailDom.handleSaveMailSettings}
+                  onFolderChange={(f) => {
+                    mailDom.setMailFolder(f);
+                    if (f === "flagged" && mailDom.mailFilter === "flagged") {
+                      mailDom.setMailFilter("all");
+                    }
+                    mailDom.setSelectedMailMessage(null);
+                    mailDom.setSelectedMailThread([]);
+                  }}
+                  onCreateFolder={mailDom.handleCreateMailFolder}
+                  onRenameFolder={mailDom.handleRenameMailFolder}
+                  onDeleteFolder={mailDom.handleDeleteMailFolder}
+                  onToggleGroupByConversation={mailDom.handleToggleGroupByConversation}
+                  onSelectMessage={(m) => void mailDom.handleSelectMailMessage(m)}
+                  onLoadMore={mailDom.handleLoadMoreMail}
+                  onSyncMail={() => void mailDom.handleSyncExchangeMailNow()}
+                  composeOpen={mailDom.mailComposeOpen}
+                  composeInitial={mailDom.mailComposeInitial}
+                  sending={mailDom.mailSending}
+                  onOpenCompose={() => {
+                    if (!isExternalUser && messenger.directoryUsers.length === 0)
+                      void messenger.loadDirectoryUsers(token);
+                    mailDom.setMailComposeInitial(null);
+                    mailDom.setMailComposeOpen(true);
+                  }}
+                  onCloseCompose={() => {
+                    mailDom.setMailComposeOpen(false);
+                    mailDom.setMailComposeInitial(null);
+                  }}
+                  onSendMail={mailDom.handleSendExchangeMail}
+                  onQuickReply={mailDom.handleQuickReply}
+                  onReply={mailDom.handleReplyToMail}
+                  onOpenDraftInCompose={mailDom.handleOpenDraftInCompose}
+                  onComposeToEmail={mailDom.handleComposeToEmail}
+                  onToggleRead={(m) => void mailDom.handleToggleMailRead(m)}
+                  onMarkThreadRead={(m, isRead) => void mailDom.handleMarkThreadRead(m, isRead)}
+                  onToggleFlag={(m) => void mailDom.handleToggleMailFlag(m)}
+                  onToggleThreadFlag={(msgs, nextFlagged) =>
+                    void mailDom.handleToggleThreadFlag(msgs, nextFlagged)
+                  }
+                  onBulkAction={mailDom.handleBulkMailAction}
+                  onMoveMessages={mailDom.handleMoveMessages}
+                  onDeleteMessages={mailDom.handleDeleteMessages}
+                  onMarkFolderAllRead={mailDom.handleMarkFolderAllRead}
+                  onEmptyFolder={mailDom.handleEmptyFolder}
+                  onScheduleMeetingFromMail={mailDom.handleScheduleMeetingFromMail}
+                  onOpenExchangeSettings={openExchangeSettings}
+                  getAttachmentUrl={mailDom.getMailAttachmentUrl}
+                  onSearchGal={mailDom.handleSearchExchangeGal}
+                  onLoadOof={mailDom.handleLoadExchangeOof}
+                  onSaveOof={mailDom.handleSaveExchangeOof}
+                  onLoadInviteInfo={mailDom.handleLoadMailInviteInfo}
+                  onRsvpInvite={mailDom.handleRsvpMailInvite}
+                  onLoadHeaders={mailDom.handleLoadMailHeaders}
+                  onDownloadEml={mailDom.handleDownloadMailEml}
+                  onSetCategories={mailDom.handleSetMailCategories}
+                  scheduledMail={mailDom.scheduledMail}
+                  onCancelScheduledMail={mailDom.handleCancelScheduledMail}
+                  onTrustImageSender={mailDom.handleTrustImageSender}
+                  onDownloadAttachment={mailDom.handleDownloadMailAttachment}
+                  onFetchAttachmentBlobUrl={mailDom.handleFetchMailAttachmentBlobUrl}
+                  undoToast={mailDom.mailUndoToast}
+                  onDismissUndoToast={mailDom.dismissMailUndoToast}
+                />
+              </Suspense>
             </div>
           ) : effectiveNav === "admin" && user.role === "admin" ? (
             <div className="flex-1 min-h-0">

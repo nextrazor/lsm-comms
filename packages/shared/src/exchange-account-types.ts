@@ -1,17 +1,5 @@
+import type { ExchangeMailSettingsDTO } from "./mail-types.js";
 import type { ExchangeAccountStatus, ExchangeAuthType } from "./types.js";
-
-export interface ExchangeMailSettingsDTO {
-  groupByConversation: boolean;
-  defaultReplyAction: "reply" | "reply_all";
-  includeQuoteOnReply: boolean;
-  collapseQuotedText: boolean;
-  defaultComposeFormat: "html" | "text";
-  autoLoadExternalImages: boolean;
-  readerTheme: "light" | "dark";
-  markReadOnOpen: boolean;
-  signatureEnabled: boolean;
-  signatureText: string;
-}
 
 interface ExchangeAccountBase {
   ewsUrl: string;

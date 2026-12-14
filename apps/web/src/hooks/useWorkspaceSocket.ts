@@ -32,6 +32,7 @@ import {
   upsertConversationTyping,
   upsertPresence,
 } from "../lib/workspaceLiveStore";
+import type { RefreshMailFn } from "./useMailDomain";
 import type { ActiveCallState } from "./useMeetingsDomain";
 import { isConversationMuted, type MessageNotificationToast } from "./useMessengerDomain";
 
@@ -203,7 +204,7 @@ export function useWorkspaceSocket(opts: {
     includeInstant?: boolean,
   ) => Promise<void>;
   refreshExchangeAccount: (t: string) => Promise<void>;
-  refreshMail: (t: string, folder: ExchangeMailFolder, q?: string) => Promise<void>;
+  refreshMail: RefreshMailFn;
   onStartDirectCall: (convId: string) => Promise<void>;
   onJoinMeetingById: (meetingId: string) => Promise<void>;
   onOpenNotificationConversation: (convId: string) => void;
@@ -600,13 +601,10 @@ export function useWorkspaceSocket(opts: {
       void refreshExchangeAccount(token);
       if (p.scope === "calendar" || p.scope === "account") scheduleMeetCal();
       if (p.scope === "mail" || p.scope === "account") {
-        if (c().effectiveNavRef.current === "mail")
-          void refreshMail(
-            token,
-            c().mailRefreshArgsRef.current.folder,
-            c().mailRefreshArgsRef.current.search.trim() || undefined,
-          );
-        else
+        if (c().effectiveNavRef.current === "mail") {
+          const { folder: f, search: s } = c().mailRefreshArgsRef.current;
+          void refreshMail(token, f, s.trim() || undefined, undefined, undefined, undefined, true);
+        } else
           void api
             .listExchangeMail(token, { folder: "inbox" })
             .then((r) => {

@@ -1,12 +1,14 @@
 import {
   DEFAULT_EXCHANGE_MAIL_SETTINGS,
   type ExchangeAccountDTO,
+  type ExchangeMailFilter,
   type ExchangeMailFolder,
   type ExchangeMailFolderDTO,
   type ExchangeMailMessageDTO,
   type ExchangeMailSettingsDTO,
+  type ExchangeMailSort,
   type PublicUser,
-  type SendExchangeMailInput,
+  type SendExchangeMailAttachmentInput,
 } from "@lsm/shared/client";
 import {
   type Dispatch,
@@ -19,7 +21,19 @@ import {
 } from "react";
 import { api } from "../api";
 import type { MailComposeInitial } from "../components/MailPanel";
+import {
+  buildMeetingDraftFromMail,
+  buildReplyComposeInitial,
+  hydrateDraftComposeInitial,
+} from "./mailDomainHelpers";
 import type { MeetingModalDraft } from "./useCalendarDomain";
+import { useMailExtras } from "./useMailExtras";
+import { type MailUndoToast, useMailMutations } from "./useMailMutations";
+
+export type { RefreshMailFn } from "./useMailExtras";
+export type { MailUndoToast };
+
+const MAIL_PAGE_SIZE = 40;
 
 export function useMailDomain(opts: {
   token: string | null;
@@ -52,14 +66,23 @@ export function useMailDomain(opts: {
   const [exchangeAccount, setExchangeAccount] = useState<ExchangeAccountDTO | null>(null);
   const [exchangeModalOpen, setExchangeModalOpen] = useState(false);
   const [exchangeModalTab, setExchangeModalTab] = useState<"ews" | "ics">("ews");
-  const [exchangeSyncing, setExchangeSyncing] = useState(false);
   const [mailFolder, setMailFolder] = useState<ExchangeMailFolder>("inbox");
   const [mailFolders, setMailFolders] = useState<ExchangeMailFolderDTO[]>([]);
   const [mailSearch, setMailSearch] = useState("");
+  const [mailSearchAllFolders, setMailSearchAllFolders] = useState(false);
+  const [mailFilter, setMailFilter] = useState<ExchangeMailFilter>("all");
+  const [mailSort, setMailSort] = useState<ExchangeMailSort>("newest");
   const [mailMessages, setMailMessages] = useState<ExchangeMailMessageDTO[]>([]);
+  const [mailThreadCounts, setMailThreadCounts] = useState<Record<string, number>>({});
+  const [mailTotalCount, setMailTotalCount] = useState(0);
+  const [mailRemoteTotalCount, setMailRemoteTotalCount] = useState<number | null>(null);
+  const [mailHasMore, setMailHasMore] = useState(false);
+  const [mailHasMoreOnServer, setMailHasMoreOnServer] = useState(false);
+  const [mailLoadingMore, setMailLoadingMore] = useState(false);
   const [unreadInboxCount, setUnreadInboxCount] = useState(0);
+  const [flaggedCount, setFlaggedCount] = useState(0);
   const [mailLoading, setMailLoading] = useState(false);
-  const [mailSyncing, setMailSyncing] = useState(false);
+  const [mailLoadError, setMailLoadError] = useState<string | null>(null);
   const [selectedMailMessage, setSelectedMailMessage] = useState<ExchangeMailMessageDTO | null>(
     null,
   );
@@ -70,14 +93,48 @@ export function useMailDomain(opts: {
   const [mailComposeOpen, setMailComposeOpen] = useState(false);
   const [mailComposeInitial, setMailComposeInitial] = useState<MailComposeInitial | null>(null);
   const [mailSending, setMailSending] = useState(false);
+  const [mailUndoToast, setMailUndoToast] = useState<MailUndoToast | null>(null);
+  const [pendingSendToast, setPendingSendToast] = useState<MailUndoToast | null>(null);
 
   const mailSettings: ExchangeMailSettingsDTO =
     exchangeAccount?.mailSettings ?? DEFAULT_EXCHANGE_MAIL_SETTINGS;
   const mailSelectReqIdRef = useRef(0);
-  const mailRefreshArgsRef = useRef({ folder: mailFolder, search: mailSearch });
-  useEffect(() => {
-    mailRefreshArgsRef.current = { folder: mailFolder, search: mailSearch };
-  }, [mailFolder, mailSearch]);
+  const mailRefreshReqIdRef = useRef(0);
+  const mailLoadedCountRef = useRef(0);
+  mailLoadedCountRef.current = mailMessages.length;
+  const toastTimerRef = useRef<number | null>(null);
+  const mailRefreshArgsRef = useRef({
+    folder: mailFolder,
+    search: mailSearch,
+    searchAllFolders: mailSearchAllFolders,
+    filter: mailFilter,
+    sort: mailSort,
+  });
+  mailRefreshArgsRef.current = {
+    folder: mailFolder,
+    search: mailSearch,
+    searchAllFolders: mailSearchAllFolders,
+    filter: mailFilter,
+    sort: mailSort,
+  };
+
+  const showMailToast = useCallback(
+    (label: string, undo?: () => Promise<void>, durationMs = 6500) => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      const id = Date.now();
+      const effectiveMs = Math.max(2500, durationMs);
+      setMailUndoToast({
+        id,
+        label,
+        expiresAt: durationMs !== 6500 ? id + effectiveMs : undefined,
+        undo,
+      });
+      toastTimerRef.current = window.setTimeout(() => {
+        setMailUndoToast((cur) => (cur?.id === id ? null : cur));
+      }, effectiveMs + 300);
+    },
+    [],
+  );
 
   const refreshExchangeAccount = useCallback(
     async (authToken: string) => {
@@ -86,8 +143,11 @@ export function useMailDomain(opts: {
         setExchangeAccount(res.account);
         if (res.account?.status === "connected" && effectiveNavRef.current !== "mail") {
           void api
-            .listExchangeMail(authToken, { folder: "inbox" })
-            .then((r) => setUnreadInboxCount(r.unreadInboxCount))
+            .listExchangeMail(authToken, { folder: "inbox", limit: 10 })
+            .then((r) => {
+              setUnreadInboxCount(r.unreadInboxCount);
+              setFlaggedCount(r.flaggedCount);
+            })
             .catch(() => {});
         }
       } catch {
@@ -98,27 +158,115 @@ export function useMailDomain(opts: {
   );
 
   const refreshMail = useCallback(
-    async (authToken: string, folder: ExchangeMailFolder, q?: string) => {
+    async (
+      authToken: string,
+      folder: ExchangeMailFolder,
+      q?: string,
+      filterOverride?: ExchangeMailFilter,
+      sortOverride?: ExchangeMailSort,
+      searchAllOverride?: boolean,
+      preserveLoadedCount = false,
+    ) => {
+      const reqId = ++mailRefreshReqIdRef.current;
       setMailLoading(true);
+      setMailLoadError(null);
       try {
+        const effFilter = filterOverride ?? mailRefreshArgsRef.current.filter;
+        const effSort = sortOverride ?? mailRefreshArgsRef.current.sort;
+        const effSearchAll = searchAllOverride ?? mailRefreshArgsRef.current.searchAllFolders;
+        const effLimit = preserveLoadedCount
+          ? Math.min(200, Math.max(MAIL_PAGE_SIZE, mailLoadedCountRef.current))
+          : MAIL_PAGE_SIZE;
         const [res, foldersRes] = await Promise.all([
-          api.listExchangeMail(authToken, { folder, q }),
+          api.listExchangeMail(authToken, {
+            folder,
+            q,
+            searchAllFolders: effSearchAll,
+            filter: effFilter,
+            sort: effSort,
+            limit: effLimit,
+            offset: 0,
+          }),
           api.listExchangeMailFolders(authToken).catch(() => null),
         ]);
+        if (reqId !== mailRefreshReqIdRef.current) return;
         setMailMessages(res.messages);
+        setMailThreadCounts(res.threadCounts ?? {});
+        setMailTotalCount(res.totalCount);
+        setMailRemoteTotalCount(res.remoteTotalCount);
+        setMailHasMore(res.hasMore);
+        setMailHasMoreOnServer(res.hasMoreOnServer);
         setUnreadInboxCount(res.unreadInboxCount);
+        setFlaggedCount(res.flaggedCount);
         if (foldersRes) setMailFolders(foldersRes.folders);
         setSelectedMailMessage((prev) =>
           !prev ? null : (res.messages.find((m) => m.id === prev.id) ?? prev),
         );
-      } catch {
-        /* ignore */
+      } catch (err) {
+        if (reqId !== mailRefreshReqIdRef.current) return;
+        setMailLoadError(err instanceof Error ? err.message : "Не удалось загрузить письма");
       } finally {
-        setMailLoading(false);
+        if (reqId === mailRefreshReqIdRef.current) setMailLoading(false);
       }
     },
     [],
   );
+
+  const handleLoadMoreMail = useCallback(async () => {
+    if (!token || mailLoadingMore) return;
+    setMailLoadingMore(true);
+    try {
+      const { folder, search, searchAllFolders, filter, sort } = mailRefreshArgsRef.current;
+      const trimmed = search.trim() || undefined;
+      const pulledFromServer = !mailHasMore && mailHasMoreOnServer;
+      if (pulledFromServer) {
+        const serverRes = await api.loadMoreExchangeMail(token, { folder, limit: 50 });
+        setMailRemoteTotalCount(serverRes.remoteTotalCount);
+        setMailHasMoreOnServer(serverRes.hasMoreOnServer);
+      }
+      const reloadFromStart = pulledFromServer && sort === "oldest";
+      const nextRes = await api.listExchangeMail(token, {
+        folder,
+        q: trimmed,
+        searchAllFolders,
+        filter,
+        sort,
+        limit: reloadFromStart
+          ? Math.min(200, mailMessages.length + MAIL_PAGE_SIZE)
+          : MAIL_PAGE_SIZE,
+        offset: reloadFromStart ? 0 : mailMessages.length,
+      });
+      setMailMessages((prev) => {
+        if (reloadFromStart) return nextRes.messages;
+        const seen = new Set(prev.map((m) => m.id));
+        return [...prev, ...nextRes.messages.filter((m) => !seen.has(m.id))];
+      });
+      if (nextRes.threadCounts) {
+        setMailThreadCounts((prev) => ({ ...prev, ...nextRes.threadCounts }));
+      }
+      setMailTotalCount(nextRes.totalCount);
+      setMailRemoteTotalCount(nextRes.remoteTotalCount);
+      setMailHasMore(nextRes.hasMore);
+      setMailHasMoreOnServer(nextRes.hasMoreOnServer);
+      setUnreadInboxCount(nextRes.unreadInboxCount);
+      setFlaggedCount(nextRes.flaggedCount);
+      void api
+        .listExchangeMailFolders(token)
+        .then((fr) => setMailFolders(fr.folders))
+        .catch(() => {});
+    } catch (err) {
+      setWorkspaceError(err instanceof Error ? err.message : "Не удалось загрузить ещё письма");
+    } finally {
+      setMailLoadingMore(false);
+    }
+  }, [
+    token,
+    mailLoadingMore,
+    mailHasMore,
+    mailHasMoreOnServer,
+    mailMessages.length,
+    setWorkspaceError,
+  ]);
 
   const exchangeStatus = exchangeAccount?.status;
   useEffect(() => {
@@ -128,7 +276,14 @@ export function useMailDomain(opts: {
     const trimmed = mailSearch.trim();
     const timer = window.setTimeout(
       () => {
-        void refreshMail(token, mailFolder, trimmed || undefined);
+        void refreshMail(
+          token,
+          mailFolder,
+          trimmed || undefined,
+          mailFilter,
+          mailSort,
+          mailSearchAllFolders,
+        );
       },
       trimmed ? 200 : 0,
     );
@@ -141,56 +296,18 @@ export function useMailDomain(opts: {
     exchangeStatus,
     mailFolder,
     mailSearch,
+    mailSearchAllFolders,
+    mailFilter,
+    mailSort,
     refreshMail,
     directoryUsers.length,
     loadDirectoryUsers,
-  ]);
-
-  const handleSyncExchangeCalendarNow = useCallback(async () => {
-    if (!token || exchangeSyncing) return;
-    setExchangeSyncing(true);
-    setWorkspaceError(null);
-    try {
-      await api.syncExchangeCalendar(token);
-      await refreshExchangeAccount(token);
-      await refreshCalendarNow();
-    } catch (err) {
-      setWorkspaceError(
-        err instanceof Error ? err.message : "Ошибка синхронизации календаря Exchange",
-      );
-    } finally {
-      setExchangeSyncing(false);
-    }
-  }, [token, exchangeSyncing, refreshExchangeAccount, refreshCalendarNow, setWorkspaceError]);
-
-  const handleSyncExchangeMailNow = useCallback(async () => {
-    if (!token || mailSyncing) return;
-    setMailSyncing(true);
-    setWorkspaceError(null);
-    try {
-      await api.syncExchangeMail(token);
-      await refreshExchangeAccount(token);
-      await refreshMail(token, mailFolder, mailSearch.trim() || undefined);
-    } catch (err) {
-      setWorkspaceError(err instanceof Error ? err.message : "Ошибка синхронизации почты Exchange");
-    } finally {
-      setMailSyncing(false);
-    }
-  }, [
-    token,
-    mailSyncing,
-    refreshExchangeAccount,
-    refreshMail,
-    mailFolder,
-    mailSearch,
-    setWorkspaceError,
   ]);
 
   const handleSelectMailMessage = useCallback(
     async (msg: ExchangeMailMessageDTO) => {
       if (!token) return;
       const reqId = ++mailSelectReqIdRef.current;
-      setMailComposeOpen(false);
       setSelectedMailMessage(msg);
       setSelectedMailThread([msg]);
       setMailThreadLoading(true);
@@ -201,6 +318,7 @@ export function useMailDomain(opts: {
             .getExchangeMailThread(token, {
               threadKey: msg.threadKey,
               conversationId: msg.conversationId ?? undefined,
+              scopeFolder: mailRefreshArgsRef.current.folder,
             })
             .catch(() => null),
         ]);
@@ -213,20 +331,44 @@ export function useMailDomain(opts: {
         setSelectedMailMessage(latest);
         setSelectedMailThread(thread);
         setMailMessages((prev) => prev.map((m) => (m.id === msg.id ? latest : m)));
-        if (mailSettings.markReadOnOpen && !latest.isRead) {
-          const readRes = await api.markExchangeMailRead(token, msg.id, true);
-          if (reqId !== mailSelectReqIdRef.current) return;
-          latest = readRes.message;
-          thread = thread.map((m) => (m.id === msg.id ? readRes.message : m));
-          setSelectedMailMessage(latest);
-          setSelectedMailThread(thread);
-          setMailMessages((prev) => prev.map((m) => (m.id === msg.id ? readRes.message : m)));
-          if (latest.folder === "inbox") setUnreadInboxCount((c) => Math.max(0, c - 1));
-          setMailFolders((prev) =>
-            prev.map((f) =>
-              f.id === latest.folder ? { ...f, unreadCount: Math.max(0, f.unreadCount - 1) } : f,
-            ),
-          );
+
+        const unreadInThread = mailSettings.groupByConversation
+          ? thread.filter((m) => !m.isRead)
+          : !latest.isRead
+            ? [latest]
+            : [];
+        if (mailSettings.markReadOnOpen && unreadInThread.length > 0) {
+          if (mailSettings.groupByConversation && unreadInThread.length > 1) {
+            const tr = await api.markExchangeMailThreadRead(token, {
+              threadKey: latest.threadKey,
+              conversationId: latest.conversationId ?? undefined,
+              isRead: true,
+            });
+            if (reqId !== mailSelectReqIdRef.current) return;
+            const idSet = new Set(tr.updatedIds);
+            latest = { ...latest, isRead: true };
+            thread = thread.map((m) => (idSet.has(m.id) || !m.isRead ? { ...m, isRead: true } : m));
+            setSelectedMailMessage(latest);
+            setSelectedMailThread(thread);
+            setMailMessages((prev) =>
+              prev.map((m) => (idSet.has(m.id) ? { ...m, isRead: true } : m)),
+            );
+            setUnreadInboxCount(tr.unreadInboxCount);
+          } else {
+            const target = unreadInThread[0]!;
+            const readRes = await api.markExchangeMailRead(token, target.id, true);
+            if (reqId !== mailSelectReqIdRef.current) return;
+            if (target.id === latest.id) latest = readRes.message;
+            thread = thread.map((m) => (m.id === target.id ? readRes.message : m));
+            setSelectedMailMessage(latest);
+            setSelectedMailThread(thread);
+            setMailMessages((prev) => prev.map((m) => (m.id === target.id ? readRes.message : m)));
+            if (target.folder === "inbox") setUnreadInboxCount((c) => Math.max(0, c - 1));
+          }
+          void api
+            .listExchangeMailFolders(token)
+            .then((fr) => setMailFolders(fr.folders))
+            .catch(() => {});
         }
       } catch {
         /* keep preview */
@@ -234,105 +376,7 @@ export function useMailDomain(opts: {
         if (reqId === mailSelectReqIdRef.current) setMailThreadLoading(false);
       }
     },
-    [token, mailSettings.markReadOnOpen],
-  );
-
-  const handleToggleMailRead = useCallback(
-    async (msg: ExchangeMailMessageDTO) => {
-      if (!token) return;
-      try {
-        const nextRead = !msg.isRead;
-        const res = await api.markExchangeMailRead(token, msg.id, nextRead);
-        if (selectedMailMessage?.id === msg.id) setSelectedMailMessage(res.message);
-        setSelectedMailThread((prev) => prev.map((m) => (m.id === msg.id ? res.message : m)));
-        setMailMessages((prev) => prev.map((m) => (m.id === msg.id ? res.message : m)));
-        if (msg.folder === "inbox")
-          setUnreadInboxCount((c) => Math.max(0, c + (nextRead ? -1 : 1)));
-        setMailFolders((prev) =>
-          prev.map((f) =>
-            f.id === msg.folder
-              ? { ...f, unreadCount: Math.max(0, f.unreadCount + (nextRead ? -1 : 1)) }
-              : f,
-          ),
-        );
-      } catch (err) {
-        setWorkspaceError(err instanceof Error ? err.message : "Не удалось обновить статус письма");
-      }
-    },
-    [token, selectedMailMessage?.id, setWorkspaceError],
-  );
-
-  const handleCreateMailFolder = useCallback(
-    async (name: string) => {
-      if (!token) return;
-      const res = await api.createExchangeMailFolder(token, name);
-      setMailFolders((prev) => [...prev, res.folder]);
-    },
-    [token],
-  );
-
-  const handleRenameMailFolder = useCallback(
-    async (folderKey: string, name: string) => {
-      if (!token) return;
-      await api.renameExchangeMailFolder(token, folderKey, name);
-      setMailFolders((prev) => prev.map((f) => (f.id === folderKey ? { ...f, name } : f)));
-    },
-    [token],
-  );
-
-  const handleDeleteMailFolder = useCallback(
-    async (folderKey: string) => {
-      if (!token) return;
-      await api.deleteExchangeMailFolder(token, folderKey);
-      if (mailFolder === folderKey) {
-        setMailFolder("inbox");
-        setSelectedMailMessage(null);
-        setSelectedMailThread([]);
-      }
-      await refreshMail(
-        token,
-        mailFolder === folderKey ? "inbox" : mailFolder,
-        mailSearch.trim() || undefined,
-      );
-    },
-    [token, mailFolder, mailSearch, refreshMail],
-  );
-
-  const handleMoveMailMessage = useCallback(
-    async (msg: ExchangeMailMessageDTO, targetFolder: ExchangeMailFolder) => {
-      if (!token) return;
-      try {
-        await api.moveExchangeMailMessage(token, msg.id, targetFolder);
-        setSelectedMailThread((prev) =>
-          prev.map((m) => (m.id === msg.id ? { ...m, folder: targetFolder } : m)),
-        );
-        if (selectedMailMessage?.id === msg.id && mailFolder !== targetFolder) {
-          setSelectedMailMessage(null);
-          setSelectedMailThread([]);
-        }
-        await refreshMail(token, mailFolder, mailSearch.trim() || undefined);
-      } catch (err) {
-        setWorkspaceError(err instanceof Error ? err.message : "Не удалось переместить письмо");
-      }
-    },
-    [token, selectedMailMessage?.id, mailFolder, mailSearch, refreshMail, setWorkspaceError],
-  );
-
-  const handleDeleteMailMessage = useCallback(
-    async (msg: ExchangeMailMessageDTO) => {
-      if (!token) return;
-      try {
-        await api.deleteExchangeMailMessage(token, msg.id);
-        if (selectedMailMessage?.id === msg.id) {
-          setSelectedMailMessage(null);
-          setSelectedMailThread([]);
-        } else setSelectedMailThread((prev) => prev.filter((m) => m.id !== msg.id));
-        await refreshMail(token, mailFolder, mailSearch.trim() || undefined);
-      } catch (err) {
-        setWorkspaceError(err instanceof Error ? err.message : "Не удалось удалить письмо");
-      }
-    },
-    [token, selectedMailMessage?.id, mailFolder, mailSearch, refreshMail, setWorkspaceError],
+    [token, mailSettings.markReadOnOpen, mailSettings.groupByConversation],
   );
 
   const handleSaveMailSettings = useCallback(
@@ -349,107 +393,72 @@ export function useMailDomain(opts: {
     [token],
   );
 
-  const handleToggleGroupByConversation = useCallback(() => {
-    void handleSaveMailSettings({
-      ...mailSettings,
-      groupByConversation: !mailSettings.groupByConversation,
-    });
-  }, [handleSaveMailSettings, mailSettings]);
+  const mutations = useMailMutations({
+    token,
+    user,
+    exchangeAccount,
+    mailFolder,
+    mailFolders,
+    mailSearch,
+    mailSettings,
+    mailSending,
+    selectedMailMessage,
+    setMailFolders,
+    setMailMessages,
+    setSelectedMailMessage,
+    setSelectedMailThread,
+    setUnreadInboxCount,
+    setFlaggedCount,
+    setMailSending,
+    setMailComposeOpen,
+    setMailComposeInitial,
+    setWorkspaceError,
+    refreshMail,
+    showMailToast,
+    setPendingSendToast,
+  });
 
-  const handleSendExchangeMail = useCallback(
-    async (payload: SendExchangeMailInput) => {
-      if (!token || mailSending) return;
-      setMailSending(true);
-      try {
-        const res = await api.sendExchangeMail(token, payload);
-        await refreshMail(token, mailFolder, mailSearch.trim() || undefined);
-        if (
-          res.message &&
-          selectedMailMessage &&
-          res.message.threadKey === selectedMailMessage.threadKey
-        ) {
-          const threadRes = await api
-            .getExchangeMailThread(token, {
-              threadKey: selectedMailMessage.threadKey,
-              conversationId: selectedMailMessage.conversationId ?? undefined,
-            })
-            .catch(() => null);
-          if (threadRes) setSelectedMailThread(threadRes.messages);
-        }
-      } finally {
-        setMailSending(false);
-      }
-    },
-    [token, mailSending, refreshMail, mailFolder, mailSearch, selectedMailMessage],
-  );
+  const extras = useMailExtras({
+    token,
+    mailFolder,
+    mailSearch,
+    mailSettings,
+    mailRefreshArgsRef,
+    setMailFolder,
+    setMailFolders,
+    setMailMessages,
+    setSelectedMailMessage,
+    setSelectedMailThread,
+    setUnreadInboxCount,
+    setFlaggedCount,
+    setMailComposeInitial,
+    setMailComposeOpen,
+    setWorkspaceError,
+    refreshExchangeAccount,
+    refreshCalendarNow,
+    refreshMail,
+    handleSaveMailSettings,
+    showMailToast,
+  });
+
+  useEffect(() => {
+    if (token && effectiveNav === "mail" && exchangeStatus === "connected") {
+      void extras.refreshScheduledMail();
+    }
+  }, [token, effectiveNav, exchangeStatus, extras.refreshScheduledMail]);
 
   const handleReplyToMail = useCallback(
-    (msg: ExchangeMailMessageDTO, mode: "reply" | "reply_all" | "forward") => {
+    (
+      msg: ExchangeMailMessageDTO,
+      mode: "reply" | "reply_all" | "forward",
+      carryOver?: {
+        bodyText?: string;
+        attachments?: Array<SendExchangeMailAttachmentInput & { size: number }>;
+      },
+    ) => {
       if (token && !isExternalUser && directoryUsers.length === 0) void loadDirectoryUsers(token);
-      const myEmail = (exchangeAccount?.email || user?.email || "").toLowerCase();
-      const dedupe = (list: string[]) => {
-        const seen = new Set<string>();
-        const out: string[] = [];
-        for (const raw of list) {
-          const c = raw.trim();
-          if (c && !seen.has(c.toLowerCase())) {
-            seen.add(c.toLowerCase());
-            out.push(c);
-          }
-        }
-        return out;
-      };
-      let to: string[] = [];
-      let cc: string[] = [];
-      let subject = msg.subject;
-      if (mode === "forward") {
-        subject = /^(?:fwd|fw|пересл):/i.test(msg.subject) ? msg.subject : `Fwd: ${msg.subject}`;
-      } else {
-        subject = /^re:/i.test(msg.subject) ? msg.subject : `Re: ${msg.subject}`;
-        const sender = msg.fromEmail || "";
-        if (mode === "reply") {
-          to =
-            sender && sender.toLowerCase() !== myEmail
-              ? [sender]
-              : dedupe(msg.toRecipients.map((r) => r.email));
-        } else {
-          to = dedupe(
-            [...(sender ? [sender] : []), ...msg.toRecipients.map((r) => r.email)].filter(
-              (e) => e.toLowerCase() !== myEmail,
-            ),
-          );
-          const toLower = new Set(to.map((e) => e.toLowerCase()));
-          cc = dedupe(
-            msg.ccRecipients
-              .map((r) => r.email)
-              .filter((e) => e.toLowerCase() !== myEmail && !toLower.has(e.toLowerCase())),
-          );
-          if (to.length === 0 && sender) to = [sender];
-        }
-      }
-      const headerLabel = mode === "forward" ? "Пересылаемое сообщение" : "Исходное сообщение";
-      const quotedText = [
-        `--- ${headerLabel} ---`,
-        `От: ${msg.fromName ? `${msg.fromName} <${msg.fromEmail || ""}>` : msg.fromEmail || ""}`,
-        `Дата: ${new Date(msg.receivedAt).toLocaleString("ru-RU")}`,
-        `Тема: ${msg.subject}`,
-        ...(msg.toRecipients.length > 0
-          ? [`Кому: ${msg.toRecipients.map((r) => r.email).join(", ")}`]
-          : []),
-        "",
-        msg.bodyText || msg.bodyPreview || "",
-      ].join("\n");
-      setMailComposeInitial({
-        mode,
-        to,
-        cc,
-        bcc: [],
-        subject,
-        body: "",
-        quotedHtml: msg.bodyHtml,
-        quotedText,
-        replyToMessageId: msg.id,
-      });
+      const myEmail = exchangeAccount?.email || user?.email || "";
+      setMailComposeInitial(buildReplyComposeInitial(msg, mode, myEmail, carryOver));
       setMailComposeOpen(true);
     },
     [
@@ -460,6 +469,17 @@ export function useMailDomain(opts: {
       exchangeAccount?.email,
       user?.email,
     ],
+  );
+
+  const handleOpenDraftInCompose = useCallback(
+    (msg: ExchangeMailMessageDTO) => {
+      if (token && !isExternalUser && directoryUsers.length === 0) void loadDirectoryUsers(token);
+      void hydrateDraftComposeInitial(token, msg).then((init) => {
+        setMailComposeInitial(init);
+        setMailComposeOpen(true);
+      });
+    },
+    [token, isExternalUser, directoryUsers.length, loadDirectoryUsers],
   );
 
   const handleComposeToEmail = useCallback(
@@ -475,38 +495,27 @@ export function useMailDomain(opts: {
   const handleScheduleMeetingFromMail = useCallback(
     (msg: ExchangeMailMessageDTO) => {
       if (token && !isExternalUser && directoryUsers.length === 0) void loadDirectoryUsers(token);
-      const candidateEmails = new Set(
-        [
-          msg.fromEmail,
-          ...msg.toRecipients.map((r) => r.email),
-          ...msg.ccRecipients.map((r) => r.email),
-        ]
-          .filter((e): e is string => Boolean(e))
-          .map((e) => e.toLowerCase()),
-      );
-      const matchedIds = directoryUsers
-        .filter((u) => u.id !== user?.id && u.email && candidateEmails.has(u.email.toLowerCase()))
-        .map((u) => u.id);
-      openMeetingDraft({
-        title: msg.subject.replace(/^(re|fwd):\s*/i, "").slice(0, 120),
-        description: msg.bodyPreview ? `По письму: ${msg.bodyPreview}` : undefined,
-        participantIds: matchedIds,
-      });
+      openMeetingDraft(buildMeetingDraftFromMail(msg, directoryUsers, user?.id));
     },
     [token, isExternalUser, directoryUsers, loadDirectoryUsers, user?.id, openMeetingDraft],
   );
 
   const resetMailState = useCallback(() => {
+    mutations.cancelAllPendingSends();
     setExchangeAccount(null);
     setExchangeModalOpen(false);
     setMailMessages([]);
     setMailFolders([]);
+    setMailThreadCounts({});
     setSelectedMailMessage(null);
     setSelectedMailThread([]);
     setUnreadInboxCount(0);
+    setFlaggedCount(0);
+    setMailLoadError(null);
     setMailComposeOpen(false);
     setMailSettingsOpen(false);
-  }, []);
+    setMailUndoToast(null);
+  }, [mutations.cancelAllPendingSends]);
 
   return {
     exchangeAccount,
@@ -515,18 +524,30 @@ export function useMailDomain(opts: {
     setExchangeModalOpen,
     exchangeModalTab,
     setExchangeModalTab,
-    exchangeSyncing,
     mailFolder,
     setMailFolder,
     mailFolders,
     mailSearch,
     setMailSearch,
+    mailSearchAllFolders,
+    setMailSearchAllFolders,
+    mailFilter,
+    setMailFilter,
+    mailSort,
+    setMailSort,
     mailMessages,
     setMailMessages,
+    mailThreadCounts,
+    mailTotalCount,
+    mailRemoteTotalCount,
+    mailHasMore,
+    mailHasMoreOnServer,
+    mailLoadingMore,
     unreadInboxCount,
     setUnreadInboxCount,
+    flaggedCount,
     mailLoading,
-    mailSyncing,
+    mailLoadError,
     selectedMailMessage,
     setSelectedMailMessage,
     selectedMailThread,
@@ -541,24 +562,23 @@ export function useMailDomain(opts: {
     setMailComposeInitial,
     mailSending,
     mailSettings,
+    mailUndoToast: pendingSendToast ?? mailUndoToast,
+    dismissMailUndoToast: () => {
+      if (pendingSendToast) setPendingSendToast(null);
+      else setMailUndoToast(null);
+    },
     mailRefreshArgsRef,
     refreshExchangeAccount,
     refreshMail,
-    handleSyncExchangeCalendarNow,
-    handleSyncExchangeMailNow,
+    handleLoadMoreMail,
     handleSelectMailMessage,
-    handleToggleMailRead,
-    handleCreateMailFolder,
-    handleRenameMailFolder,
-    handleDeleteMailFolder,
-    handleMoveMailMessage,
-    handleDeleteMailMessage,
     handleSaveMailSettings,
-    handleToggleGroupByConversation,
-    handleSendExchangeMail,
     handleReplyToMail,
+    handleOpenDraftInCompose,
     handleComposeToEmail,
     handleScheduleMeetingFromMail,
     resetMailState,
+    ...mutations,
+    ...extras,
   };
 }

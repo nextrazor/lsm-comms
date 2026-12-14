@@ -75,6 +75,13 @@ const renderMail = (m) => {
     <t:ToRecipients>${mb(m.to || [])}</t:ToRecipients>
     ${m.cc?.length ? `<t:CcRecipients>${mb(m.cc)}</t:CcRecipients>` : ""}
     <t:IsRead>${m.isRead ? "true" : "false"}</t:IsRead>
+    <t:Flag><t:FlagStatus>${m.isFlagged ? "Flagged" : "NotFlagged"}</t:FlagStatus></t:Flag>
+    <t:InternetMessageHeaders>
+      <t:InternetMessageHeader HeaderName="Received">from mx.company.local (10.10.0.12) by exch.company.local via TLS1.3; ${esc(new Date(m.receivedAt).toUTCString())}</t:InternetMessageHeader>
+      <t:InternetMessageHeader HeaderName="Authentication-Results">exch.company.local; spf=pass smtp.mailfrom=${esc(m.fromEmail || "mail@company.local")}; dkim=pass header.d=company.local; dmarc=pass</t:InternetMessageHeader>
+      <t:InternetMessageHeader HeaderName="Return-Path">&lt;${esc(m.fromEmail || "mail@company.local")}&gt;</t:InternetMessageHeader>
+      <t:InternetMessageHeader HeaderName="X-Mailer">Microsoft Exchange Server 2019</t:InternetMessageHeader>
+    </t:InternetMessageHeaders>
   </t:Message>`;
 };
 
@@ -519,22 +526,113 @@ export async function startMockEwsServer(initialConfig = {}) {
       const dist = attr(raw, "DistinguishedFolderId", "Id");
       const fid = attr(raw, "FolderId", "Id");
       const folder = dist || (fid ? `ews:${fid}` : "inbox");
-      state.calls.push({ op: "FindMailItems", folder });
-      const itemsXml = state.mailItems
-        .filter((m) => m.folder === folder)
-        .map(renderMail)
+      const queryString = (tag(raw, "QueryString") || "").trim().toLowerCase();
+      const maxEntries = Math.max(
+        1,
+        Number(attr(raw, "IndexedPageItemView", "MaxEntriesReturned") || 50),
+      );
+      const offset = Math.max(0, Number(attr(raw, "IndexedPageItemView", "Offset") || 0));
+      state.calls.push({ op: "FindMailItems", folder, offset, maxEntries, queryString });
+      const matching = state.mailItems
+        .filter((m) => {
+          if (m.folder !== folder) return false;
+          if (!queryString) return true;
+          const hay = [
+            m.subject,
+            m.fromName,
+            m.fromEmail,
+            m.body,
+            ...(m.to || []).map((r) => `${r.name || ""} ${r.email || ""}`),
+            ...(m.cc || []).map((r) => `${r.name || ""} ${r.email || ""}`),
+            ...(m.attachments || []).map((a) => a.name || ""),
+          ]
+            .filter(Boolean)
+            .join(" ")
+            .toLowerCase();
+          return hay.includes(queryString);
+        })
+        .sort((a, b) => Date.parse(b.receivedAt) - Date.parse(a.receivedAt));
+      const slice = matching.slice(offset, offset + maxEntries);
+      const includesLast = offset + slice.length >= matching.length;
+      const itemsXml = slice.map(renderMail).join("");
+      return sendSoap(
+        `<m:FindItemResponse><m:ResponseMessages><m:FindItemResponseMessage ResponseClass="Success"><m:RootFolder IndexedPagingOffset="${offset + slice.length}" TotalItemsInView="${matching.length}" IncludesLastItemInRange="${includesLast ? "true" : "false"}"><t:Items>${itemsXml}</t:Items></m:RootFolder></m:FindItemResponseMessage></m:ResponseMessages></m:FindItemResponse>`,
+      );
+    }
+
+    if (raw.includes("GetAttachment") || soapAction.includes("GetAttachment")) {
+      const attId = attr(raw, "AttachmentId", "Id") || "";
+      state.calls.push({ op: "GetAttachment", attachmentId: attId });
+      let foundAtt = null;
+      for (const m of state.mailItems) {
+        const hit = (m.attachments || []).find((a) => a.id === attId);
+        if (hit) {
+          foundAtt = hit;
+          break;
+        }
+      }
+      const name = foundAtt?.name || "attachment.txt";
+      const contentType = foundAtt?.contentType || "application/octet-stream";
+      const contentBase64 =
+        foundAtt?.contentBase64 ||
+        Buffer.from(`LSM.Comms Exchange attachment preview: ${name}\n`, "utf8").toString("base64");
+      return sendSoap(
+        `<m:GetAttachmentResponse><m:ResponseMessages><m:GetAttachmentResponseMessage ResponseClass="Success"><m:Attachments><t:FileAttachment><t:AttachmentId Id="${esc(attId)}" /><t:Name>${esc(name)}</t:Name><t:ContentType>${esc(contentType)}</t:ContentType><t:Content>${contentBase64}</t:Content></t:FileAttachment></m:Attachments></m:GetAttachmentResponseMessage></m:ResponseMessages></m:GetAttachmentResponse>`,
+      );
+    }
+
+    if (raw.includes("CreateAttachment") || soapAction.includes("CreateAttachment")) {
+      const parentId = attr(raw, "ParentItemId", "Id") || "";
+      const fileBlocks = blocks(raw, "FileAttachment");
+      state.calls.push({ op: "CreateAttachment", parentId, count: fileBlocks.length });
+      const parent = state.mailItems.find((m) => m.id === parentId);
+      const outXml = fileBlocks
+        .map((fb, idx) => {
+          const attId = `ews-att-${++state.nextId}-${idx}`;
+          const name = tag(fb, "Name") || "file";
+          const contentType = tag(fb, "ContentType") || "application/octet-stream";
+          const contentBase64 = tag(fb, "Content") || "";
+          if (parent) {
+            parent.attachments = parent.attachments || [];
+            parent.attachments.push({
+              id: attId,
+              name,
+              contentType,
+              size: Buffer.byteLength(contentBase64, "base64"),
+              isInline: false,
+              contentBase64,
+            });
+          }
+          return `<t:FileAttachment><t:AttachmentId Id="${esc(attId)}" RootItemId="${esc(parentId)}" RootItemChangeKey="ck-att-${state.nextId}" /></t:FileAttachment>`;
+        })
         .join("");
       return sendSoap(
-        `<m:FindItemResponse><m:ResponseMessages><m:FindItemResponseMessage ResponseClass="Success"><m:RootFolder><t:Items>${itemsXml}</t:Items></m:RootFolder></m:FindItemResponseMessage></m:ResponseMessages></m:FindItemResponse>`,
+        `<m:CreateAttachmentResponse><m:ResponseMessages><m:CreateAttachmentResponseMessage ResponseClass="Success"><m:Attachments>${outXml}</m:Attachments></m:CreateAttachmentResponseMessage></m:ResponseMessages></m:CreateAttachmentResponse>`,
+      );
+    }
+
+    if (raw.includes("SendItem") || soapAction.includes("SendItem")) {
+      const id = attr(raw, "ItemId", "Id") || "";
+      state.calls.push({ op: "SendItem", id });
+      const mail = state.mailItems.find((m) => m.id === id);
+      if (mail) mail.folder = "sentitems";
+      return sendSoap(
+        `<m:SendItemResponse><m:ResponseMessages><m:SendItemResponseMessage ResponseClass="Success" /></m:ResponseMessages></m:SendItemResponse>`,
       );
     }
 
     if (raw.includes("GetItem") || soapAction.includes("GetItem")) {
-      const id = attr(raw, "ItemId", "Id");
-      state.calls.push({ op: "GetItem", itemId: id });
-      const found = state.mailItems.find((m) => m.id === id);
+      const ids = [...raw.matchAll(/<(?:[a-zA-Z0-9_-]+:)?ItemId\s+[^>]*Id="([^"]+)"/g)].map(
+        (m) => m[1],
+      );
+      state.calls.push({ op: "GetItem", itemId: ids[0] || null, itemIds: ids });
+      const itemsXml = ids
+        .map((id) => state.mailItems.find((m) => m.id === id))
+        .filter(Boolean)
+        .map(renderMail)
+        .join("");
       return sendSoap(
-        `<m:GetItemResponse><m:ResponseMessages><m:GetItemResponseMessage ResponseClass="Success"><m:Items>${found ? renderMail(found) : ""}</m:Items></m:GetItemResponseMessage></m:ResponseMessages></m:GetItemResponse>`,
+        `<m:GetItemResponse><m:ResponseMessages><m:GetItemResponseMessage ResponseClass="Success"><m:Items>${itemsXml}</m:Items></m:GetItemResponseMessage></m:ResponseMessages></m:GetItemResponse>`,
       );
     }
 
@@ -614,6 +712,16 @@ export async function startMockEwsServer(initialConfig = {}) {
           `<m:UpdateItemResponse><m:ResponseMessages><m:UpdateItemResponseMessage ResponseClass="Success"><m:Items><t:Message><t:ItemId Id="${esc(id || "")}" ChangeKey="ck-upd-${++state.nextId}" /></t:Message></m:Items></m:UpdateItemResponseMessage></m:ResponseMessages></m:UpdateItemResponse>`,
         );
       }
+      const flagStatus = tag(raw, "FlagStatus");
+      if (flagStatus !== null) {
+        const isFlagged = flagStatus.toLowerCase() === "flagged";
+        state.calls.push({ op: "SetMailFlag", id, isFlagged, body: raw });
+        const mail = state.mailItems.find((x) => x.id === id);
+        if (mail) mail.isFlagged = isFlagged;
+        return sendSoap(
+          `<m:UpdateItemResponse><m:ResponseMessages><m:UpdateItemResponseMessage ResponseClass="Success"><m:Items><t:Message><t:ItemId Id="${esc(id || "")}" ChangeKey="ck-upd-${++state.nextId}" /></t:Message></m:Items></m:UpdateItemResponseMessage></m:ResponseMessages></m:UpdateItemResponse>`,
+        );
+      }
       const isOcc = raw.includes("OccurrenceItemId");
       const recurringMasterId = attr(raw, "OccurrenceItemId", "RecurringMasterId");
       const instanceIndex = attr(raw, "OccurrenceItemId", "InstanceIndex");
@@ -665,6 +773,51 @@ export async function startMockEwsServer(initialConfig = {}) {
       if (!isOcc && id) state.calendarItems = state.calendarItems.filter((x) => x.id !== id);
       return sendSoap(
         `<m:DeleteItemResponse><m:ResponseMessages><m:DeleteItemResponseMessage ResponseClass="Success" /></m:ResponseMessages></m:DeleteItemResponse>`,
+      );
+    }
+
+    if (raw.includes("GetUserOofSettings")) {
+      state.calls.push({ op: "GetUserOofSettings" });
+      const oof = state.oof || {
+        state: "Disabled",
+        startTime: null,
+        endTime: null,
+        internalReply: "",
+        externalReply: "",
+      };
+      return sendSoap(
+        `<m:GetUserOofSettingsResponse><m:ResponseMessage ResponseClass="Success"><m:ResponseCode>NoError</m:ResponseCode></m:ResponseMessage><t:OofSettings><t:OofState>${esc(oof.state)}</t:OofState><t:ExternalAudience>All</t:ExternalAudience>${oof.startTime && oof.endTime ? `<t:Duration><t:StartTime>${esc(oof.startTime)}</t:StartTime><t:EndTime>${esc(oof.endTime)}</t:EndTime></t:Duration>` : ""}<t:InternalReply><t:Message>${esc(oof.internalReply)}</t:Message></t:InternalReply><t:ExternalReply><t:Message>${esc(oof.externalReply)}</t:Message></t:ExternalReply></t:OofSettings></m:GetUserOofSettingsResponse>`,
+      );
+    }
+
+    if (raw.includes("SetUserOofSettings")) {
+      state.calls.push({ op: "SetUserOofSettings", body: raw });
+      state.oof = {
+        state: tag(raw, "OofState") || "Disabled",
+        startTime: tag(raw, "StartTime") || null,
+        endTime: tag(raw, "EndTime") || null,
+        internalReply: tag(raw, "InternalReply") || "",
+        externalReply: tag(raw, "ExternalReply") || "",
+      };
+      return sendSoap(
+        `<m:SetUserOofSettingsResponse><m:ResponseMessage ResponseClass="Success"><m:ResponseCode>NoError</m:ResponseCode></m:ResponseMessage></m:SetUserOofSettingsResponse>`,
+      );
+    }
+
+    if (
+      raw.includes("AcceptItem") ||
+      raw.includes("TentativelyAcceptItem") ||
+      raw.includes("DeclineItem")
+    ) {
+      const refId = attr(raw, "ReferenceItemId", "Id") || "";
+      const kind = raw.includes("DeclineItem")
+        ? "decline"
+        : raw.includes("TentativelyAcceptItem")
+          ? "tentative"
+          : "accept";
+      state.calls.push({ op: "RespondMeetingInvite", itemId: refId, response: kind });
+      return sendSoap(
+        `<m:CreateItemResponse><m:ResponseMessages><m:CreateItemResponseMessage ResponseClass="Success"><m:Items /></m:CreateItemResponseMessage></m:ResponseMessages></m:CreateItemResponse>`,
       );
     }
 

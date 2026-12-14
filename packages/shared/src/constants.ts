@@ -260,10 +260,12 @@ export const DEFAULT_EXCHANGE_MAIL_SETTINGS: ExchangeMailSettingsDTO = {
   collapseQuotedText: true,
   defaultComposeFormat: "html",
   autoLoadExternalImages: false,
-  readerTheme: "light",
+  readerTheme: "auto",
   markReadOnOpen: true,
   signatureEnabled: false,
   signatureText: "",
+  signatureIsHtml: false,
+  undoSendSeconds: 0,
 };
 
 export function normalizeExchangeServerUrl(raw: string): string {

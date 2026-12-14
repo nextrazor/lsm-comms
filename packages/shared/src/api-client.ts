@@ -1,4 +1,5 @@
 import { ApiError, parseJsonBody, toApiError } from "./api-error.js";
+import { createMailApiMethods } from "./mail-api.js";
 import type { PlushkinResponseMode } from "./plushkin.js";
 import { createPlushkinApiMethods } from "./plushkin-api.js";
 import type * as T from "./types.js";
@@ -1281,64 +1282,7 @@ export function createLsmApi(getBaseUrl: () => string) {
         contacts: T.ExchangeContactDTO[];
         warning: string | null;
       }>(`/api/v1/exchange/contacts${qs({ q: query?.trim(), limit })}`, token),
-    updateExchangeMailSettings: (token: string, body: Partial<T.ExchangeMailSettingsDTO>) =>
-      t.patch<{ mailSettings: T.ExchangeMailSettingsDTO; account: T.ExchangeAccountDTO }>(
-        "/api/v1/exchange/mail/settings",
-        body,
-        token,
-      ),
-    listExchangeMailFolders: (token: string) =>
-      t.get<{ folders: T.ExchangeMailFolderDTO[] }>("/api/v1/exchange/mail/folders", token),
-    createExchangeMailFolder: (token: string, name: string) =>
-      t.post<{ folder: T.ExchangeMailFolderDTO }>("/api/v1/exchange/mail/folders", { name }, token),
-    renameExchangeMailFolder: (token: string, folderKey: string, name: string) =>
-      t.patch<{ folder: T.ExchangeMailFolderDTO }>(
-        `/api/v1/exchange/mail/folders/${encodeURIComponent(folderKey)}`,
-        { name },
-        token,
-      ),
-    deleteExchangeMailFolder: (token: string, folderKey: string) =>
-      t.del<{ ok: boolean }>(
-        `/api/v1/exchange/mail/folders/${encodeURIComponent(folderKey)}`,
-        token,
-      ),
-    listExchangeMail: (token: string, opts?: { folder?: T.ExchangeMailFolder; q?: string }) =>
-      t.get<{
-        folder: T.ExchangeMailFolder;
-        unreadInboxCount: number;
-        messages: T.ExchangeMailMessageDTO[];
-      }>(`/api/v1/exchange/mail${qs({ folder: opts?.folder, q: opts?.q?.trim() })}`, token),
-    getExchangeMailThread: (token: string, opts: { threadKey?: string; conversationId?: string }) =>
-      t.get<{ threadKey: string; messages: T.ExchangeMailMessageDTO[] }>(
-        `/api/v1/exchange/mail/thread${qs({ threadKey: opts.threadKey, conversationId: opts.conversationId })}`,
-        token,
-      ),
-    getExchangeMailMessage: (token: string, messageId: string) =>
-      t.get<{ message: T.ExchangeMailMessageDTO }>(`/api/v1/exchange/mail/${messageId}`, token),
-    markExchangeMailRead: (token: string, messageId: string, isRead: boolean) =>
-      t.patch<{ message: T.ExchangeMailMessageDTO }>(
-        `/api/v1/exchange/mail/${messageId}/read`,
-        { isRead },
-        token,
-      ),
-    moveExchangeMailMessage: (
-      token: string,
-      messageId: string,
-      targetFolder: T.ExchangeMailFolder,
-    ) =>
-      t.post<{ message: T.ExchangeMailMessageDTO }>(
-        `/api/v1/exchange/mail/${messageId}/move`,
-        { targetFolder },
-        token,
-      ),
-    deleteExchangeMailMessage: (token: string, messageId: string) =>
-      t.del<{ ok: boolean; hardDeleted: boolean }>(`/api/v1/exchange/mail/${messageId}`, token),
-    sendExchangeMail: (token: string, body: T.SendExchangeMailInput) =>
-      t.post<{ ok: boolean; message: T.ExchangeMailMessageDTO | null }>(
-        "/api/v1/exchange/mail/send",
-        body,
-        token,
-      ),
+    ...createMailApiMethods(t, qs),
 
     // Push, Device Tokens & Notifications
     getPushVapidConfig: () => t.get<T.PushPublicConfigDTO>("/api/v1/push/vapid-public-key"),

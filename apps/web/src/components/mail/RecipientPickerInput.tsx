@@ -1,6 +1,6 @@
-import type { ExchangeEmailAddressDTO, PublicUser } from "@lsm/shared/client";
-import { Check, Search, Tag, UserPlus, Users, X } from "lucide-react";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import type { ExchangeContactDTO, ExchangeEmailAddressDTO, PublicUser } from "@lsm/shared/client";
+import { Check, Loader2, Search, Tag, UserPlus, Users, X } from "lucide-react";
+import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { getAvatarGradient, getInitials, getTagBadgeClass } from "../../lib/uiHelpers";
 import { Modal } from "../ui/Primitives";
 
@@ -12,9 +12,11 @@ export interface RecipientPickerInputProps {
   onChange: (emails: string[]) => void;
   contacts: PublicUser[];
   recentContacts?: ExchangeEmailAddressDTO[];
+  onSearchGal?: (q: string) => Promise<ExchangeContactDTO[]>;
   placeholder?: string;
   testId?: string;
   pickerBtnTestId?: string;
+  headerExtra?: ReactNode;
   onOpenContactModal?: () => void;
 }
 
@@ -24,28 +26,78 @@ export function RecipientPickerInput({
   onChange,
   contacts,
   recentContacts = [],
+  onSearchGal,
   placeholder = "Введите имя, email или выберите из контактов...",
   testId,
   pickerBtnTestId,
+  headerExtra,
   onOpenContactModal,
 }: RecipientPickerInputProps) {
   const inputId = useId();
   const [inputVal, setInputVal] = useState("");
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [highlightIdx, setHighlightIdx] = useState(0);
+  const [galResults, setGalResults] = useState<ExchangeContactDTO[]>([]);
+  const [galLoading, setGalLoading] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
+  useEffect(() => {
+    const q = inputVal.trim();
+    if (!onSearchGal || !dropdownOpen || q.length < 2) {
+      setGalResults([]);
+      setGalLoading(false);
+      return;
+    }
+    let active = true;
+    setGalLoading(true);
+    const timer = window.setTimeout(() => {
+      void onSearchGal(q)
+        .then((list) => {
+          if (active) setGalResults(list);
+        })
+        .catch(() => {
+          if (active) setGalResults([]);
+        })
+        .finally(() => {
+          if (active) setGalLoading(false);
+        });
+    }, 250);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [inputVal, dropdownOpen, onSearchGal]);
+
   const contactByEmail = useMemo(() => {
-    const map = new Map<string, { name: string; email: string; tags?: string[] }>();
+    const map = new Map<
+      string,
+      { name: string; email: string; tags?: string[]; source?: "gal" | "local" }
+    >();
     for (const c of contacts)
       if (c.email)
-        map.set(c.email.toLowerCase(), { name: c.displayName, email: c.email, tags: c.tags });
+        map.set(c.email.toLowerCase(), {
+          name: c.displayName,
+          email: c.email,
+          tags: c.tags,
+          source: "local",
+        });
     for (const rc of recentContacts)
       if (rc.email && !map.has(rc.email.toLowerCase()))
-        map.set(rc.email.toLowerCase(), { name: rc.name || rc.email, email: rc.email });
+        map.set(rc.email.toLowerCase(), {
+          name: rc.name || rc.email,
+          email: rc.email,
+          source: "local",
+        });
+    for (const gc of galResults)
+      if (gc.email && !map.has(gc.email.toLowerCase()))
+        map.set(gc.email.toLowerCase(), {
+          name: gc.displayName || gc.email,
+          email: gc.email,
+          source: "gal",
+        });
     return map;
-  }, [contacts, recentContacts]);
+  }, [contacts, recentContacts, galResults]);
 
   const suggestions = useMemo(() => {
     const q = inputVal.trim().toLowerCase();
@@ -108,17 +160,20 @@ export function RecipientPickerInput({
         <label htmlFor={inputId} className="text-xs text-slate-400">
           {label}
         </label>
-        {onOpenContactModal && (
-          <button
-            type="button"
-            data-testid={pickerBtnTestId}
-            onClick={onOpenContactModal}
-            className="inline-flex items-center gap-1 rounded-md border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 text-[11px] font-medium text-sky-300 hover:bg-sky-500/20 transition"
-          >
-            <UserPlus className="h-3 w-3" />
-            Из контактов
-          </button>
-        )}
+        <div className="flex items-center gap-1.5">
+          {headerExtra}
+          {onOpenContactModal && (
+            <button
+              type="button"
+              data-testid={pickerBtnTestId}
+              onClick={onOpenContactModal}
+              className="inline-flex items-center gap-1 rounded-md border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 text-[11px] font-medium text-sky-300 hover:bg-sky-500/20 transition"
+            >
+              <UserPlus className="h-3 w-3" />
+              Из контактов
+            </button>
+          )}
+        </div>
       </div>
       <div
         role="combobox"
@@ -185,6 +240,10 @@ export function RecipientPickerInput({
             } else if (e.key === "ArrowUp" && suggestions.length) {
               e.preventDefault();
               setHighlightIdx((i) => (i - 1 + suggestions.length) % suggestions.length);
+            } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+              if (inputVal.trim() && EMAIL_RE.test(inputVal.trim())) {
+                addEmail(inputVal);
+              }
             } else if (e.key === "Enter" || e.key === "Tab") {
               if (dropdownOpen && suggestions[highlightIdx] && inputVal.trim()) {
                 e.preventDefault();
@@ -201,7 +260,7 @@ export function RecipientPickerInput({
           className="min-w-[160px] flex-1 bg-transparent py-0.5 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none"
         />
       </div>
-      {dropdownOpen && suggestions.length > 0 && (
+      {dropdownOpen && (suggestions.length > 0 || galLoading) && (
         <div
           id={`${inputId}-suggestions`}
           role="listbox"
@@ -228,12 +287,17 @@ export function RecipientPickerInput({
                 <div className="truncate font-medium">{item.name}</div>
                 <div className="truncate text-[11px] text-slate-400">{item.email}</div>
               </div>
+              {item.source === "gal" && (
+                <span className="shrink-0 rounded-full border border-sky-500/35 bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-sky-300">
+                  GAL
+                </span>
+              )}
               {item.tags && item.tags.length > 0 && (
                 <div className="hidden sm:flex items-center gap-1">
                   {item.tags.slice(0, 2).map((t) => (
                     <span
                       key={t}
-                      className={`rounded-full border px-1.5 py-0.2 text-[10px] ${getTagBadgeClass(t)}`}
+                      className={`rounded-full border px-1.5 py-0.5 text-[10px] leading-none ${getTagBadgeClass(t)}`}
                     >
                       #{t}
                     </span>
@@ -242,6 +306,12 @@ export function RecipientPickerInput({
               )}
             </button>
           ))}
+          {galLoading && (
+            <div className="flex items-center gap-2 px-2.5 py-1.5 text-[11px] text-slate-400">
+              <Loader2 className="h-3 w-3 animate-spin text-sky-400" />
+              <span>Поиск в каталоге Exchange (GAL)...</span>
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -458,7 +528,7 @@ export function ContactPickerModal({
                   <div className="flex items-center gap-1.5">
                     <span className="truncate text-xs font-medium text-white">{c.displayName}</span>
                     {isAlready && (
-                      <span className="rounded bg-white/10 px-1.5 py-0.2 text-[10px] text-slate-300">
+                      <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] leading-none text-slate-300">
                         уже добавлен
                       </span>
                     )}
@@ -470,7 +540,7 @@ export function ContactPickerModal({
                     {c.tags.slice(0, 2).map((t) => (
                       <span
                         key={t}
-                        className={`rounded-full border px-1.5 py-0.2 text-[10px] ${getTagBadgeClass(t)}`}
+                        className={`rounded-full border px-1.5 py-0.5 text-[10px] leading-none ${getTagBadgeClass(t)}`}
                       >
                         #{t}
                       </span>

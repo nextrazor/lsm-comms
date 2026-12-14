@@ -1,5 +1,5 @@
 import type { ExchangeEmailAddressDTO } from "@lsm/shared/client";
-import { Check, ChevronDown, ChevronUp, Copy, Mail, Users } from "lucide-react";
+import { Check, ChevronDown, ChevronUp, Copy, Mail } from "lucide-react";
 import { useState } from "react";
 
 export interface RecipientsViewerProps {
@@ -31,11 +31,11 @@ export function RecipientsViewer({
   const [expanded, setExpanded] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const total = toRecipients.length + ccRecipients.length + bccRecipients.length;
-  const preview = toRecipients
+  const previewNames = toRecipients
     .slice(0, 2)
     .map((r) => r.name || r.email)
     .join(", ");
-  const extra = Math.max(0, total - Math.min(2, toRecipients.length));
+  const extraCount = Math.max(0, total - Math.min(2, toRecipients.length));
 
   async function copyText(text: string, key: string) {
     try {
@@ -47,7 +47,7 @@ export function RecipientsViewer({
 
   const renderRow = (label: string, list: ExchangeEmailAddressDTO[], rowKey: string) =>
     list.length === 0 ? null : (
-      <div className="grid grid-cols-[90px_1fr] items-start gap-2 text-xs">
+      <div className="grid grid-cols-[84px_1fr] items-start gap-2 text-xs">
         <span className="pt-0.5 text-slate-400 font-medium">{label}</span>
         <div className="flex flex-wrap gap-1.5">
           {list.map((r, idx) => {
@@ -95,32 +95,22 @@ export function RecipientsViewer({
     );
 
   return (
-    <div className="mt-1">
-      <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
+    <div className="mt-0.5">
+      <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-400">
         {toRecipients.length > 0 && (
-          <span className="truncate max-w-[340px]">
-            Кому: <span className="text-slate-300">{preview}</span>
-            {extra > 0 && <span className="ml-1 text-sky-400 font-medium">+ ещё {extra}</span>}
-          </span>
-        )}
-        {ccRecipients.length > 0 && !expanded && (
-          <span className="rounded bg-white/[0.06] px-1.5 py-0.5 text-[10px] text-slate-300">
-            CC: {ccRecipients.length}
-          </span>
-        )}
-        {bccRecipients.length > 0 && !expanded && (
-          <span className="rounded bg-white/[0.06] px-1.5 py-0.5 text-[10px] text-slate-300">
-            BCC: {bccRecipients.length}
+          <span className="truncate max-w-full sm:max-w-[380px]">
+            Кому: <span className="text-slate-300">{previewNames}</span>
           </span>
         )}
         <button
           type="button"
           data-testid="mail-recipients-toggle-btn"
           onClick={() => setExpanded((e) => !e)}
-          className="inline-flex items-center gap-1 rounded-md border border-white/[0.08] bg-surface-elevated/80 px-2 py-0.5 text-[11px] font-medium text-sky-300 hover:bg-surface-elevated transition"
+          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-sky-400 hover:bg-white/[0.06] hover:text-sky-300 transition"
         >
-          <Users className="h-3 w-3" />
-          <span>Адресаты ({total})</span>
+          <span>
+            {extraCount > 0 ? `+ ещё ${extraCount}` : total > 0 ? "Подробнее" : "Сведения"}
+          </span>
           {expanded ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
         </button>
       </div>
@@ -131,7 +121,7 @@ export function RecipientsViewer({
         >
           <div className="flex items-center justify-between border-b border-white/[0.06] pb-2">
             <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
-              Сведения о письме и адресатах
+              Сведения о письме и адресатах ({total})
             </span>
             {total > 0 && (
               <button
@@ -159,7 +149,7 @@ export function RecipientsViewer({
               </button>
             )}
           </div>
-          <div className="grid grid-cols-[90px_1fr] items-start gap-2 text-xs">
+          <div className="grid grid-cols-[84px_1fr] items-start gap-2 text-xs">
             <span className="pt-0.5 text-slate-400 font-medium">От кого</span>
             <div className="flex flex-wrap items-center gap-1.5">
               <div className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-surface-elevated px-2 py-0.5 text-[11px] text-slate-200">
@@ -188,8 +178,8 @@ export function RecipientsViewer({
           </div>
           {renderRow("Кому", toRecipients, "to")}
           {renderRow("Копия (CC)", ccRecipients, "cc")}
-          {renderRow("Скрытая (BCC)", bccRecipients, "bcc")}
-          <div className="grid grid-cols-[90px_1fr] items-center gap-2 text-xs pt-1 border-t border-white/[0.05]">
+          {renderRow("Скрытая", bccRecipients, "bcc")}
+          <div className="grid grid-cols-[84px_1fr] items-center gap-2 text-xs pt-1 border-t border-white/[0.05]">
             <span className="text-slate-400 font-medium">Дата</span>
             <span className="text-slate-300">
               {new Date(receivedAt).toLocaleString("ru-RU", {
@@ -198,7 +188,6 @@ export function RecipientsViewer({
                 year: "numeric",
                 hour: "2-digit",
                 minute: "2-digit",
-                second: "2-digit",
               })}
               {folderLabel && (
                 <span className="ml-2 rounded bg-white/[0.06] px-1.5 py-0.5 text-[10px] text-slate-400">

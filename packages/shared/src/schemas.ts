@@ -1,5 +1,9 @@
 import { z } from "zod";
 import * as C from "./constants.js";
+import {
+  forwardExchangeMailAttachmentRefSchema,
+  sendExchangeMailAttachmentSchema,
+} from "./mail-schemas.js";
 import { plushkinResponseModeSchema } from "./plushkin.js";
 
 export * from "./constants.js";
@@ -377,10 +381,14 @@ export const exchangeMailSettingsSchema = z.object({
   collapseQuotedText: bool().default(true),
   defaultComposeFormat: z.enum(["html", "text"]).default("html"),
   autoLoadExternalImages: bool().default(false),
-  readerTheme: z.enum(["light", "dark"]).default("light"),
+  readerTheme: z.enum(["auto", "light", "dark"]).default("auto"),
   markReadOnOpen: bool().default(true),
   signatureEnabled: bool().default(false),
-  signatureText: z.string().max(2000).default(""),
+  signatureText: z.string().max(4000).default(""),
+  signatureIsHtml: bool().default(false),
+  undoSendSeconds: z.number().int().min(0).max(15).default(0),
+  trustedImageSenders: z.array(email()).max(200).optional(),
+  listDensity: z.enum(["comfortable", "compact"]).optional(),
 });
 export const createExchangeMailFolderSchema = z.object({
   name: str(1, 80, "Введите название папки"),
@@ -413,18 +421,24 @@ export const connectExchangeSchema = z
   })
   .transform((d) => ({ ...d, username: d.username || d.email }));
 export const sendExchangeMailSchema = z.object({
-  to: z.array(email()).min(1).max(50),
+  to: z.array(email()).max(50).default([]),
   cc: z.array(email()).max(50).default([]),
   bcc: z.array(email()).max(50).default([]),
-  subject: str(1, 300),
-  body: z.string().min(1).max(250_000),
+  subject: z.string().trim().max(300).default(""),
+  body: z.string().max(250_000).default(""),
   isHtml: bool().default(false),
   importance: exchangeMailImportanceSchema.default("normal"),
   replyToMessageId: uuidSchema.optional(),
   replyMode: z.enum(["new", "reply", "reply_all", "forward"]).default("new"),
   saveAsDraft: optBool(),
+  draftId: uuidSchema.optional(),
+  requestReadReceipt: optBool(),
+  scheduledAt: iso().optional(),
+  attachments: z.array(sendExchangeMailAttachmentSchema).max(20).optional(),
+  forwardAttachments: z.array(forwardExchangeMailAttachmentRefSchema).max(10).optional(),
 });
 export const markExchangeMailReadSchema = z.object({ isRead: bool() });
+export * from "./mail-schemas.js";
 
 // --- Scheduling Assistant & AI Meeting Draft ---
 const baseAvailabilityFields = {
