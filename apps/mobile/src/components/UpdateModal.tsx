@@ -1,8 +1,18 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { useEffect, useState } from "react";
-import { ActivityIndicator, AppState, Modal, ScrollView, Text, View } from "react-native";
+import {
+  ActivityIndicator,
+  AppState,
+  Modal,
+  Platform,
+  Pressable,
+  ScrollView,
+  Text,
+  View,
+} from "react-native";
+import { useAppTheme } from "../theme";
 import type { ClientReleaseDTO } from "../types";
-import { Btn, createThemedStyles, ErrorBanner } from "../ui";
+import { Badge, Btn, copyText, createThemedStyles, ErrorBanner } from "../ui";
 import {
   canInstallPackages,
   type DownloadProgress,
@@ -33,6 +43,7 @@ export function UpdateModal({
   mandatory,
   onDismiss,
 }: UpdateModalProps) {
+  const { colors } = useAppTheme();
   const s = useStyles();
   const [phase, setPhase] = useState<ModalPhase>("available");
   const [progress, setProgress] = useState<DownloadProgress>({
@@ -42,13 +53,16 @@ export function UpdateModal({
   });
   const [downloadedPath, setDownloadedPath] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [shaCopied, setShaCopied] = useState(false);
 
   const releaseId = release?.id ?? null;
+  const isIos = Platform.OS === "ios";
 
   useEffect(() => {
     if (!visible || !releaseId) return;
     setPhase("available");
     setErrorMsg(null);
+    setShaCopied(false);
     setProgress({ downloadedBytes: 0, totalBytes: release?.sizeBytes ?? 0, percent: 0 });
     setDownloadedPath(null);
   }, [visible, releaseId, release?.sizeBytes]);
@@ -56,16 +70,15 @@ export function UpdateModal({
   useEffect(() => {
     if (!visible || phase !== "permission_needed" || !downloadedPath) return;
     const sub = AppState.addEventListener("change", (next) => {
-      if (next === "active") {
-        void canInstallPackages().then((ok) => {
-          if (!ok) return;
-          setPhase("ready");
-          void installMobileApk(downloadedPath).catch((err) => {
-            setPhase("error");
-            setErrorMsg(err instanceof Error ? err.message : "Не удалось запустить установщик");
-          });
+      if (next !== "active") return;
+      void canInstallPackages().then((ok) => {
+        if (!ok) return;
+        setPhase("ready");
+        void installMobileApk(downloadedPath).catch((err) => {
+          setPhase("error");
+          setErrorMsg(err instanceof Error ? err.message : "Не удалось запустить установщик");
         });
-      }
+      });
     });
     return () => sub.remove();
   }, [visible, phase, downloadedPath]);
@@ -101,6 +114,15 @@ export function UpdateModal({
     }
   };
 
+  const handleCopySha = () => {
+    if (!release.sha256) return;
+    void copyText(release.sha256).then((ok) => {
+      if (!ok) return;
+      setShaCopied(true);
+      setTimeout(() => setShaCopied(false), 1800);
+    });
+  };
+
   return (
     <Modal
       visible={visible}
@@ -125,27 +147,52 @@ export function UpdateModal({
               </Text>
             </View>
           </View>
+
           <View style={s.badges}>
-            <View style={s.badge}>
-              <Text style={s.badgeText}>{formatMb(release.sizeBytes)}</Text>
-            </View>
-            {mandatory ? (
-              <View style={[s.badge, s.badgeWarn]}>
-                <Text style={[s.badgeText, s.badgeWarnText]}>Обязательное</Text>
-              </View>
-            ) : null}
+            <Badge label={formatMb(release.sizeBytes)} tone="neutral" />
+            {mandatory ? <Badge label="Обязательное" tone="warning" /> : null}
             {phase === "ready" || phase === "permission_needed" ? (
-              <View style={[s.badge, s.badgeOk]}>
-                <Text style={[s.badgeText, s.badgeOkText]}>SHA-256 подтверждён</Text>
-              </View>
+              <Badge label="SHA-256 подтверждён" tone="success" />
             ) : null}
           </View>
+
+          {release.sha256 ? (
+            <View style={s.shaBox}>
+              <View style={s.shaCol}>
+                <Text style={s.shaLabel}>SHA-256</Text>
+                <Text style={s.shaVal} numberOfLines={1} ellipsizeMode="middle">
+                  {release.sha256}
+                </Text>
+              </View>
+              <Pressable onPress={handleCopySha} style={s.copyBtn}>
+                <Ionicons
+                  name={shaCopied ? "checkmark" : "copy-outline"}
+                  size={14}
+                  color={shaCopied ? colors.success : colors.primary}
+                />
+                <Text style={[s.copyTxt, shaCopied && { color: colors.success }]}>
+                  {shaCopied ? "Скопировано" : "Копировать"}
+                </Text>
+              </Pressable>
+            </View>
+          ) : null}
+
           {release.releaseNotes ? (
             <ScrollView style={s.notesBox}>
               <Text style={s.notesText}>{release.releaseNotes}</Text>
             </ScrollView>
           ) : null}
-          {phase === "downloading" ? (
+
+          {isIos ? (
+            <View style={s.infoBox}>
+              <Text style={s.infoText}>
+                На iOS прямая установка APK не поддерживается системой. Обновите приложение через
+                App Store, TestFlight или корпоративный MDM до версии v{release.version}.
+              </Text>
+            </View>
+          ) : null}
+
+          {!isIos && phase === "downloading" ? (
             <View style={s.progressWrap}>
               <View style={s.progressHeader}>
                 <Text style={s.progressLabel}>Загрузка и проверка SHA-256...</Text>
@@ -159,7 +206,8 @@ export function UpdateModal({
               </View>
             </View>
           ) : null}
-          {phase === "permission_needed" ? (
+
+          {!isIos && phase === "permission_needed" ? (
             <View style={s.infoBox}>
               <Text style={s.infoText}>
                 Файл APK скачан и проверен по SHA-256. Разрешите «Установку неизвестных приложений»
@@ -168,49 +216,55 @@ export function UpdateModal({
               </Text>
             </View>
           ) : null}
+
           {phase === "error" ? <ErrorBanner message={errorMsg} /> : null}
+
           <View style={s.actions}>
             {!mandatory && phase !== "downloading" ? (
               <Btn
                 testID="update-later-btn"
-                label="Позже"
+                label={isIos ? "Понятно" : "Позже"}
                 variant="secondary"
                 onPress={onDismiss}
                 style={{ flex: 1 }}
               />
             ) : null}
-            {phase === "available" || phase === "error" ? (
+            {!isIos && (phase === "available" || phase === "error") ? (
               <Btn
                 testID="update-download-btn"
                 label={phase === "error" ? "Повторить загрузку" : "Скачать и установить"}
-                onPress={() => void handleDownloadAndInstall()}
+                onPress={() => {
+                  void handleDownloadAndInstall();
+                }}
                 style={{ flex: 1 }}
               />
             ) : null}
-            {phase === "downloading" ? (
+            {!isIos && phase === "downloading" ? (
               <View style={s.loadingBtn}>
                 <ActivityIndicator color="#fff" size="small" />
               </View>
             ) : null}
-            {phase === "permission_needed" ? (
+            {!isIos && phase === "permission_needed" ? (
               <Btn
                 testID="update-permission-btn"
                 label="Открыть настройки Android"
                 style={{ flex: 1 }}
-                onPress={() =>
+                onPress={() => {
                   void openInstallPermissionSettings().catch((e) =>
                     setErrorMsg(
                       e instanceof Error ? e.message : "Не удалось открыть настройки Android",
                     ),
-                  )
-                }
+                  );
+                }}
               />
             ) : null}
-            {phase === "ready" ? (
+            {!isIos && phase === "ready" ? (
               <Btn
                 testID="update-install-btn"
                 label="Установить обновление"
-                onPress={() => void handleInstallReady()}
+                onPress={() => {
+                  void handleInstallReady();
+                }}
                 style={s.successBtn}
               />
             ) : null}
@@ -248,42 +302,39 @@ const useStyles = createThemedStyles((colors) => ({
   title: { color: colors.text, fontSize: 17, fontWeight: "700" },
   subtitle: { color: colors.textMuted, fontSize: 12.5, marginTop: 2 },
   badges: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
-  badge: {
-    backgroundColor: colors.inputBg,
-    borderRadius: 8,
+  shaBox: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    backgroundColor: colors.surfaceAlt,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: colors.surfaceBorder,
+    padding: 8,
+  },
+  shaCol: { flex: 1, minWidth: 0 },
+  shaLabel: { color: colors.textDim, fontSize: 10, fontWeight: "700" },
+  shaVal: { color: colors.text, fontSize: 11.5, fontFamily: "monospace" },
+  copyBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
     paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderWidth: 1,
-    borderColor: colors.surfaceBorder,
+    paddingVertical: 5,
+    borderRadius: 8,
+    backgroundColor: colors.primarySurface,
   },
-  badgeText: { color: colors.text, fontSize: 11.5, fontWeight: "600" },
-  badgeWarn: { backgroundColor: colors.warnSurface, borderColor: colors.warn },
-  badgeWarnText: { color: colors.warnText },
-  badgeOk: { backgroundColor: colors.successSurface, borderColor: colors.success },
-  badgeOkText: { color: colors.successText },
-  notesBox: {
-    maxHeight: 130,
-    backgroundColor: colors.inputBg,
-    borderRadius: 11,
-    borderWidth: 1,
-    borderColor: colors.surfaceBorder,
-    padding: 10,
-  },
-  notesText: { color: colors.textMuted, fontSize: 12.5, lineHeight: 18 },
+  copyTxt: { color: colors.primary, fontSize: 11, fontWeight: "700" },
+  notesBox: { maxHeight: 130, backgroundColor: colors.inputBg, borderRadius: 12, padding: 10 },
+  notesText: { color: colors.text, fontSize: 13, lineHeight: 19 },
   progressWrap: { gap: 6 },
   progressHeader: { flexDirection: "row", justifyContent: "space-between", gap: 8 },
   progressLabel: { color: colors.textMuted, fontSize: 11.5 },
-  bar: { height: 7, borderRadius: 4, backgroundColor: colors.surfaceHover, overflow: "hidden" },
-  barFill: { height: "100%", backgroundColor: colors.primary },
-  infoBox: {
-    backgroundColor: colors.primarySurface,
-    borderRadius: 10,
-    padding: 10,
-    borderWidth: 1,
-    borderColor: colors.primary,
-  },
-  infoText: { color: colors.primaryText, fontSize: 12.5, lineHeight: 17 },
-  actions: { flexDirection: "row", gap: 8, marginTop: 2 },
+  bar: { height: 7, borderRadius: 4, backgroundColor: colors.inputBg, overflow: "hidden" },
+  barFill: { height: 7, backgroundColor: colors.primary, borderRadius: 4 },
+  infoBox: { backgroundColor: colors.infoSurface, borderRadius: 12, padding: 10 },
+  infoText: { color: colors.infoText, fontSize: 12.5, lineHeight: 18 },
+  actions: { flexDirection: "row", gap: 10, marginTop: 2 },
   loadingBtn: {
     flex: 1,
     height: 42,
@@ -291,7 +342,7 @@ const useStyles = createThemedStyles((colors) => ({
     backgroundColor: colors.primary,
     alignItems: "center",
     justifyContent: "center",
-    opacity: 0.75,
+    opacity: 0.7,
   },
   successBtn: { flex: 1, backgroundColor: colors.success },
 }));

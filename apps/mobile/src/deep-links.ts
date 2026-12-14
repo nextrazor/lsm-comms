@@ -5,6 +5,53 @@ export interface OidcCallbackLink {
   error?: string;
 }
 
+type WorkspaceDeepLinkSection =
+  | "chats"
+  | "contacts"
+  | "meetings"
+  | "calendar"
+  | "mail"
+  | "settings"
+  | "admin";
+
+export type WorkspaceDeepLink =
+  | { kind: "chat"; conversationId: string; messageId?: string }
+  | { kind: "section"; section: WorkspaceDeepLinkSection }
+  | {
+      kind: "call";
+      callId: string;
+      conversationId?: string;
+      action?: "accept" | "decline";
+    };
+
+const ALLOWED_SECTIONS = new Set<WorkspaceDeepLinkSection>([
+  "chats",
+  "contacts",
+  "meetings",
+  "calendar",
+  "mail",
+  "settings",
+  "admin",
+]);
+
+function firstParam(
+  params: Record<string, string | string[] | undefined> | null | undefined,
+  key: string,
+): string | undefined {
+  if (!params) return undefined;
+  const raw = params[key];
+  const val = Array.isArray(raw) ? raw[0] : raw;
+  return typeof val === "string" && val.trim() ? val.trim() : undefined;
+}
+
+function safeDecode(raw: string): string {
+  try {
+    return decodeURIComponent(raw.trim());
+  } catch {
+    return raw.trim();
+  }
+}
+
 export function buildMobileOidcLoginUrl(serverUrl: string): string {
   return `${serverUrl.replace(/\/+$/, "")}/api/v1/auth/oidc/login?client=mobile`;
 }
@@ -18,11 +65,8 @@ export function extractOidcCallbackFromUrl(rawUrl: string): OidcCallbackLink | n
       cleanPath === "oidc-callback" ||
       cleanPath.endsWith("/oidc-callback");
     if (!isCallback) return null;
-    const params = parsed.queryParams ?? {};
-    const rawTicket = Array.isArray(params.ticket) ? params.ticket[0] : params.ticket;
-    const rawError = Array.isArray(params.error) ? params.error[0] : params.error;
-    const ticket = typeof rawTicket === "string" && rawTicket.trim() ? rawTicket.trim() : undefined;
-    const error = typeof rawError === "string" && rawError.trim() ? rawError.trim() : undefined;
+    const ticket = firstParam(parsed.queryParams, "ticket");
+    const error = firstParam(parsed.queryParams, "error");
     return ticket || error ? { ticket, error } : null;
   } catch {
     return null;
@@ -35,19 +79,82 @@ export function extractMeetingSlugFromUrl(rawUrl: string): string | null {
     const cleanPath = (parsed.path ?? "").replace(/^\/+/, "");
     if (parsed.hostname === "m" && cleanPath) {
       const slug = cleanPath.split("/")[0]?.trim();
-      return slug ? decodeURIComponent(slug) : null;
+      return slug ? safeDecode(slug) : null;
     }
     const m = cleanPath.match(/(?:^|\/)m\/([^/?#]+)/i);
-    if (m?.[1]) return decodeURIComponent(m[1].trim());
+    if (m?.[1]) return safeDecode(m[1]);
   } catch {
     const fb = rawUrl.match(/(?:^|\/|:\/\/)m\/([^/?#]+)/i);
-    if (fb?.[1]) {
-      try {
-        return decodeURIComponent(fb[1].trim());
-      } catch {
-        return fb[1].trim();
-      }
+    if (fb?.[1]) return safeDecode(fb[1]);
+  }
+  return null;
+}
+
+export function extractChatInviteTokenFromUrl(rawUrl: string): string | null {
+  try {
+    const parsed = Linking.parse(rawUrl);
+    const cleanPath = (parsed.path ?? "").replace(/^\/+/, "");
+    if (parsed.hostname === "chat-invite" && cleanPath) {
+      const token = cleanPath.split("/")[0]?.trim();
+      return token ? safeDecode(token) : null;
     }
+    const m = cleanPath.match(/(?:^|\/)chat-invite\/([^/?#]+)/i);
+    if (m?.[1]) return safeDecode(m[1]);
+  } catch {
+    const fb = rawUrl.match(/(?:^|\/|:\/\/)chat-invite\/([^/?#]+)/i);
+    if (fb?.[1]) return safeDecode(fb[1]);
+  }
+  return null;
+}
+
+export function extractWorkspaceDeepLink(rawUrl: string): WorkspaceDeepLink | null {
+  if (!rawUrl.trim()) return null;
+  try {
+    const parsed = Linking.parse(rawUrl);
+    const params = parsed.queryParams;
+    const cleanPath = (parsed.path ?? "").replace(/^\/+/, "");
+
+    const openCall =
+      firstParam(params, "openCall") ??
+      (parsed.hostname === "openCall" && cleanPath
+        ? safeDecode(cleanPath.split("/")[0] ?? "")
+        : undefined);
+    if (openCall) {
+      const rawAction = firstParam(params, "callAction");
+      const action = rawAction === "accept" || rawAction === "decline" ? rawAction : undefined;
+      const conversationId = firstParam(params, "conv") ?? firstParam(params, "conversationId");
+      return {
+        kind: "call",
+        callId: safeDecode(openCall),
+        ...(conversationId ? { conversationId: safeDecode(conversationId) } : {}),
+        ...(action ? { action } : {}),
+      };
+    }
+
+    const openChat =
+      firstParam(params, "openChat") ??
+      (parsed.hostname === "openChat" && cleanPath
+        ? safeDecode(cleanPath.split("/")[0] ?? "")
+        : undefined);
+    if (openChat) {
+      const messageId = firstParam(params, "messageId");
+      return {
+        kind: "chat",
+        conversationId: safeDecode(openChat),
+        ...(messageId ? { messageId: safeDecode(messageId) } : {}),
+      };
+    }
+
+    const openSection =
+      firstParam(params, "openSection") ??
+      (parsed.hostname === "openSection" && cleanPath
+        ? safeDecode(cleanPath.split("/")[0] ?? "")
+        : undefined);
+    if (openSection && ALLOWED_SECTIONS.has(openSection as WorkspaceDeepLinkSection)) {
+      return { kind: "section", section: openSection as WorkspaceDeepLinkSection };
+    }
+  } catch {
+    return null;
   }
   return null;
 }

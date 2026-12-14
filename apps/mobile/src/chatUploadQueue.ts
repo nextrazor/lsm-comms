@@ -8,7 +8,7 @@ import {
 import { mobileApi } from "./api";
 import type { ChatMessageDTO } from "./types";
 
-export interface MobilePickedFileInput {
+interface MobilePickedFileInput {
   uri: string;
   name: string;
   size?: number | null;

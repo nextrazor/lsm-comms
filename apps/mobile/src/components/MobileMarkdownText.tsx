@@ -4,20 +4,38 @@ import {
   formatLatexToUnicode,
   type MarkdownBlockNode,
   type MarkdownInlineNode,
-  parseMessageMarkdown,
 } from "@lsm/shared/client";
 import { memo, type ReactNode, useMemo, useState } from "react";
-import { Alert, Image, Linking, Pressable, ScrollView, Text, View } from "react-native";
+import { Alert, ScrollView, Text, View } from "react-native";
 import { type ThemePalette, useAppTheme } from "../theme";
-import type { LinkPreviewDTO } from "../types";
+import { copyText } from "../ui";
 import { MobileCheckItem, MobileCodeBlockCard } from "./MobileCodeBlockCard";
-import { createMobileMarkdownStyles as createStyles } from "./mobileMarkdownStyles";
+import { MobileLinkPreviews } from "./MobileLinkPreviewList";
+import {
+  createMobileMarkdownStyles as createStyles,
+  hashMarkdownSeed,
+  makeMarkdownKeyCounter,
+  markdownBlockSig,
+  markdownInlineSig,
+  openMarkdownUrlSafe,
+  parseMarkdownCached,
+  plainInlineText,
+} from "./mobileMarkdownStyles";
 
-export type { MarkdownBlockNode };
+export { MobileLinkPreviews };
 
 interface InlineMarks {
   underline?: boolean;
   strike?: boolean;
+}
+
+interface InlineRenderOpts {
+  isOutgoing: boolean;
+  keyPrefix: string;
+  styles: ReturnType<typeof createStyles>;
+  marks: InlineMarks;
+  sources?: AiMessageSourceDTO[];
+  currentUserName?: string;
 }
 
 const decoLine = (
@@ -31,82 +49,40 @@ const decoLine = (
         ? "line-through"
         : undefined;
 
-function plainText(nodes: MarkdownInlineNode[]): string {
-  return nodes
-    .map((n) =>
-      n.type === "text"
-        ? n.text
-        : n.type === "code"
-          ? n.code
-          : n.type === "link"
-            ? n.children
-              ? plainText(n.children)
-              : n.label
-            : n.type === "date"
-              ? n.label
-              : n.type === "mention"
-                ? n.raw
-                : n.type === "citation"
-                  ? `[${n.index}]`
-                  : n.type === "math"
-                    ? formatLatexToUnicode(n.tex)
-                    : plainText(n.children),
-    )
-    .join("");
+function isSelfMention(target: string, currentUserName?: string): boolean {
+  if (!currentUserName) return false;
+  const full = currentUserName.trim().toLowerCase();
+  const norm = target.trim().toLowerCase();
+  if (!full || !norm) return false;
+  const first = full.split(/\s+/)[0] ?? "";
+  return norm === full || (Boolean(first) && norm === first);
 }
-
-const openUrlSafe = (url: string) => {
-  if (/^https?:\/\//i.test(url)) void Linking.openURL(url).catch(() => {});
-};
 
 function SpoilerInlineText({
   node,
-  isOutgoing,
-  keyPrefix,
-  styles,
-  inheritedMarks,
+  opts,
 }: {
   node: Extract<MarkdownInlineNode, { type: "spoiler" }>;
-  isOutgoing: boolean;
-  keyPrefix: string;
-  styles: ReturnType<typeof createStyles>;
-  inheritedMarks: InlineMarks;
+  opts: InlineRenderOpts;
 }) {
   const [revealed, setRevealed] = useState(false);
-  if (!revealed) {
-    return (
-      <Text
-        style={styles.spoilerMasked}
-        onPress={() => setRevealed(true)}
-        accessibilityRole="button"
-        accessibilityLabel="Показать скрытый текст"
-      >
-        {plainText(node.children) || "•••"}
-      </Text>
-    );
-  }
   return (
     <Text
-      style={styles.spoilerRevealed}
-      onPress={() => setRevealed(false)}
+      style={revealed ? opts.styles.spoilerRevealed : opts.styles.spoilerMasked}
+      onPress={() => setRevealed((r) => !r)}
       accessibilityRole="button"
-      accessibilityLabel="Скрыть спойлер"
+      accessibilityLabel={revealed ? "Скрыть спойлер" : "Показать скрытый текст"}
     >
-      {renderInlineNodes(node.children, isOutgoing, keyPrefix, styles, inheritedMarks)}
+      {revealed ? renderInlineNodes(node.children, opts) : plainInlineText(node.children) || "•••"}
     </Text>
   );
 }
 
-function renderInlineNodes(
-  nodes: MarkdownInlineNode[],
-  isOutgoing: boolean,
-  keyPrefix: string,
-  styles: ReturnType<typeof createStyles>,
-  marks: InlineMarks = {},
-  sources?: AiMessageSourceDTO[],
-): ReactNode[] {
-  return nodes.map((node, idx) => {
-    const key = `${keyPrefix}-${idx}`;
+function renderInlineNodes(nodes: MarkdownInlineNode[], opts: InlineRenderOpts): ReactNode[] {
+  const { styles, marks, sources, keyPrefix, currentUserName } = opts;
+  const nextKey = makeMarkdownKeyCounter(keyPrefix);
+  return nodes.map((node) => {
+    const key = nextKey(markdownInlineSig(node));
     switch (node.type) {
       case "text": {
         const deco = decoLine(marks);
@@ -128,59 +104,50 @@ function renderInlineNodes(
       case "bold":
         return (
           <Text key={key} style={styles.bold}>
-            {renderInlineNodes(node.children, isOutgoing, key, styles, marks)}
+            {renderInlineNodes(node.children, { ...opts, keyPrefix: key })}
           </Text>
         );
       case "italic":
         return (
           <Text key={key} style={styles.italic}>
-            {renderInlineNodes(node.children, isOutgoing, key, styles, marks)}
+            {renderInlineNodes(node.children, { ...opts, keyPrefix: key })}
           </Text>
         );
-      case "underline": {
-        const next = { ...marks, underline: true };
+      case "underline":
         return (
-          <Text key={key} style={{ textDecorationLine: decoLine(next) ?? "underline" }}>
-            {renderInlineNodes(node.children, isOutgoing, key, styles, next)}
+          <Text key={key}>
+            {renderInlineNodes(node.children, {
+              ...opts,
+              keyPrefix: key,
+              marks: { ...marks, underline: true },
+            })}
           </Text>
         );
-      }
-      case "strike": {
-        const next = { ...marks, strike: true };
+      case "strike":
         return (
-          <Text
-            key={key}
-            style={[styles.strikeOpacity, { textDecorationLine: decoLine(next) ?? "line-through" }]}
-          >
-            {renderInlineNodes(node.children, isOutgoing, key, styles, next)}
+          <Text key={key}>
+            {renderInlineNodes(node.children, {
+              ...opts,
+              keyPrefix: key,
+              marks: { ...marks, strike: true },
+            })}
           </Text>
         );
-      }
       case "spoiler":
-        return (
-          <SpoilerInlineText
-            key={key}
-            node={node}
-            isOutgoing={isOutgoing}
-            keyPrefix={key}
-            styles={styles}
-            inheritedMarks={marks}
-          />
-        );
-      case "link": {
-        const next = { ...marks, underline: true };
+        return <SpoilerInlineText key={key} node={node} opts={{ ...opts, keyPrefix: key }} />;
+      case "link":
         return (
           <Text
             key={key}
-            style={[styles.link, { textDecorationLine: decoLine(next) ?? "underline" }]}
-            onPress={() => openUrlSafe(node.url)}
+            style={styles.link}
+            onPress={() => openMarkdownUrlSafe(node.url)}
+            accessibilityRole="link"
           >
-            {node.children?.length
-              ? renderInlineNodes(node.children, isOutgoing, key, styles, next)
+            {node.children
+              ? renderInlineNodes(node.children, { ...opts, keyPrefix: key })
               : node.label}
           </Text>
         );
-      }
       case "date":
         return (
           <Text
@@ -191,21 +158,37 @@ function renderInlineNodes(
               Alert.alert(
                 node.label || info.short,
                 info.relative ? `${info.full}\n(${info.relative})` : info.full,
+                [
+                  { text: "Закрыть", style: "cancel" },
+                  {
+                    text: "Копировать",
+                    onPress: () => {
+                      void copyText(info.full);
+                    },
+                  },
+                ],
               );
             }}
           >
             {node.label}
           </Text>
         );
-      case "mention":
+      case "mention": {
+        const self = !node.isAi && !node.isAll && isSelfMention(node.target, currentUserName);
         return (
           <Text
             key={key}
-            style={[styles.mention, node.isAi && styles.mentionAi, node.isAll && styles.mentionAll]}
+            style={[
+              styles.mention,
+              node.isAi && styles.mentionAi,
+              node.isAll && styles.mentionAll,
+              self && styles.mentionSelf,
+            ]}
           >
             {node.raw}
           </Text>
         );
+      }
       case "citation": {
         const src = sources?.find((s) => s.index === node.index);
         return (
@@ -220,7 +203,7 @@ function renderInlineNodes(
                       [src.domain, src.snippet, src.url].filter(Boolean).join("\n\n"),
                       [
                         { text: "Закрыть", style: "cancel" },
-                        { text: "Открыть", onPress: () => openUrlSafe(src.url) },
+                        { text: "Открыть", onPress: () => openMarkdownUrlSafe(src.url) },
                       ],
                     )
                 : undefined
@@ -232,9 +215,10 @@ function renderInlineNodes(
       }
       case "math":
         return (
-          <Text key={key} style={[styles.inlineCode, { fontStyle: "italic" }]}>
-            {` ${formatLatexToUnicode(node.tex)} `}
-          </Text>
+          <Text
+            key={key}
+            style={[styles.inlineCode, { fontStyle: "italic" }]}
+          >{` ${formatLatexToUnicode(node.tex)} `}</Text>
         );
       default:
         return null;
@@ -244,16 +228,32 @@ function renderInlineNodes(
 
 function renderBlocks(
   blocks: MarkdownBlockNode[],
-  isOutgoing: boolean,
-  keyPrefix: string,
-  styles: ReturnType<typeof createStyles>,
-  colors: ThemePalette,
-  isDark: boolean,
-  sources?: AiMessageSourceDTO[],
+  opts: {
+    isOutgoing: boolean;
+    keyPrefix: string;
+    persistSeed: string;
+    styles: ReturnType<typeof createStyles>;
+    colors: ThemePalette;
+    isDark: boolean;
+    sources?: AiMessageSourceDTO[];
+    currentUserName?: string;
+  },
 ): ReactNode[] {
-  return blocks.map((b, idx) => {
-    const key = `${keyPrefix}-b-${idx}`;
-    if (b.type === "code_block")
+  const { isOutgoing, keyPrefix, persistSeed, styles, colors, isDark, sources, currentUserName } =
+    opts;
+  const inlineBase: InlineRenderOpts = {
+    isOutgoing,
+    keyPrefix,
+    styles,
+    marks: {},
+    sources,
+    currentUserName,
+  };
+  const nextBlockKey = makeMarkdownKeyCounter(keyPrefix);
+
+  return blocks.map((b) => {
+    const key = nextBlockKey(markdownBlockSig(b));
+    if (b.type === "code_block") {
       return (
         <MobileCodeBlockCard
           key={key}
@@ -264,7 +264,8 @@ function renderBlocks(
           isDark={isDark}
         />
       );
-    if (b.type === "math_block")
+    }
+    if (b.type === "math_block") {
       return (
         <View
           key={key}
@@ -283,40 +284,40 @@ function renderBlocks(
           </Text>
         </View>
       );
-    if (b.type === "heading")
+    }
+    if (b.type === "heading") {
       return (
         <Text key={key} selectable style={b.level <= 2 ? styles.headingLg : styles.headingSm}>
-          {renderInlineNodes(b.children, isOutgoing, key, styles, {}, sources)}
+          {renderInlineNodes(b.children, { ...inlineBase, keyPrefix: key })}
         </Text>
       );
+    }
     if (b.type === "hr") return <View key={key} style={styles.hr} />;
     if (b.type === "list") {
-      const seenItems = new Map<string, number>();
+      const nextItemKey = makeMarkdownKeyCounter(`${key}-i`);
       return (
         <View key={key} style={styles.listWrap}>
-          {b.items.map((it, itemIdx) => {
-            const label = plainText(it.children).slice(0, 24);
-            const count = (seenItems.get(label) ?? 0) + 1;
-            seenItems.set(label, count);
-            const itemKey = `${key}-i-${label}-${count}`;
+          {b.items.map((it, itemPos) => {
+            const label = plainInlineText(it.children).slice(0, 24);
+            const itemKey = nextItemKey(label);
             if (typeof it.checked === "boolean") {
               return (
                 <MobileCheckItem
                   key={itemKey}
                   initialChecked={it.checked}
-                  persistKey={`${itemKey}:${label}`}
+                  persistKey={`${persistSeed}:${itemKey}:${label}`}
                   styles={styles}
                   colors={colors}
                 >
-                  {renderInlineNodes(it.children, isOutgoing, itemKey, styles, {}, sources)}
+                  {renderInlineNodes(it.children, { ...inlineBase, keyPrefix: itemKey })}
                 </MobileCheckItem>
               );
             }
             return (
               <View key={itemKey} style={styles.listRow}>
-                <Text style={styles.listMarker}>{b.ordered ? `${itemIdx + 1}.` : "•"}</Text>
+                <Text style={styles.listMarker}>{b.ordered ? `${itemPos + 1}.` : "•"}</Text>
                 <Text selectable style={styles.listItemText}>
-                  {renderInlineNodes(it.children, isOutgoing, itemKey, styles, {}, sources)}
+                  {renderInlineNodes(it.children, { ...inlineBase, keyPrefix: itemKey })}
                 </Text>
               </View>
             );
@@ -325,43 +326,34 @@ function renderBlocks(
       );
     }
     if (b.type === "table") {
-      const seenHead = new Map<string, number>();
-      const seenRow = new Map<string, number>();
+      const nextHeadKey = makeMarkdownKeyCounter(`${key}-h`);
+      const nextRowKey = makeMarkdownKeyCounter(`${key}-r`);
       return (
         <ScrollView key={key} horizontal showsHorizontalScrollIndicator style={styles.tableWrap}>
           <View style={styles.tableInner}>
             <View style={styles.tableHeaderRow}>
               {b.headers.map((h) => {
-                const label = plainText(h).slice(0, 20);
-                const count = (seenHead.get(label) ?? 0) + 1;
-                seenHead.set(label, count);
-                const hk = `${key}-h-${label}-${count}`;
+                const hk = nextHeadKey(plainInlineText(h).slice(0, 20));
                 return (
                   <View key={hk} style={styles.tableCell}>
                     <Text selectable style={styles.tableHeaderText}>
-                      {renderInlineNodes(h, isOutgoing, hk, styles, {}, sources)}
+                      {renderInlineNodes(h, { ...inlineBase, keyPrefix: hk })}
                     </Text>
                   </View>
                 );
               })}
             </View>
             {b.rows.map((row) => {
-              const rowSig = row.map((c) => plainText(c).slice(0, 12)).join("|");
-              const rCount = (seenRow.get(rowSig) ?? 0) + 1;
-              seenRow.set(rowSig, rCount);
-              const rk = `${key}-r-${rowSig}-${rCount}`;
-              const seenCell = new Map<string, number>();
+              const rk = nextRowKey(row.map((c) => plainInlineText(c).slice(0, 12)).join("|"));
+              const nextCellKey = makeMarkdownKeyCounter(`${rk}-c`);
               return (
                 <View key={rk} style={styles.tableRow}>
                   {row.map((cell) => {
-                    const cSig = plainText(cell).slice(0, 16);
-                    const cCount = (seenCell.get(cSig) ?? 0) + 1;
-                    seenCell.set(cSig, cCount);
-                    const ck = `${rk}-c-${cSig}-${cCount}`;
+                    const ck = nextCellKey(plainInlineText(cell).slice(0, 16));
                     return (
                       <View key={ck} style={styles.tableCell}>
                         <Text selectable style={styles.tableCellText}>
-                          {renderInlineNodes(cell, isOutgoing, ck, styles, {}, sources)}
+                          {renderInlineNodes(cell, { ...inlineBase, keyPrefix: ck })}
                         </Text>
                       </View>
                     );
@@ -373,46 +365,33 @@ function renderBlocks(
         </ScrollView>
       );
     }
-    if (b.type === "blockquote")
+    if (b.type === "blockquote") {
       return (
         <View key={key} style={styles.blockquote}>
-          {renderBlocks(b.children, isOutgoing, key, styles, colors, isDark, sources)}
+          {renderBlocks(b.children, { ...opts, keyPrefix: key })}
         </View>
       );
+    }
     return (
       <Text key={key} selectable style={styles.paragraph}>
-        {renderInlineNodes(b.children, isOutgoing, key, styles, {}, sources)}
+        {renderInlineNodes(b.children, { ...inlineBase, keyPrefix: key })}
       </Text>
     );
   });
-}
-
-const MD_CACHE_MAX = 200;
-const mdCache = new Map<string, MarkdownBlockNode[]>();
-function parseMarkdownCached(content: string): MarkdownBlockNode[] {
-  const hit = mdCache.get(content);
-  if (hit !== undefined) {
-    mdCache.delete(content);
-    mdCache.set(content, hit);
-    return hit;
-  }
-  const parsed = parseMessageMarkdown(content);
-  if (mdCache.size >= MD_CACHE_MAX) {
-    const oldest = mdCache.keys().next().value;
-    if (oldest !== undefined) mdCache.delete(oldest);
-  }
-  mdCache.set(content, parsed);
-  return parsed;
 }
 
 export const MobileMarkdownText = memo(function MobileMarkdownText({
   content,
   sources,
   isOutgoing = false,
+  currentUserName,
+  persistSeed,
 }: {
   content: string;
   sources?: AiMessageSourceDTO[];
   isOutgoing?: boolean;
+  currentUserName?: string;
+  persistSeed?: string;
 }) {
   const { colors, isDark } = useAppTheme();
   const styles = useMemo(
@@ -420,6 +399,7 @@ export const MobileMarkdownText = memo(function MobileMarkdownText({
     [colors, isOutgoing, isDark],
   );
   const blocks = useMemo(() => parseMarkdownCached(content), [content]);
+  const seed = useMemo(() => persistSeed ?? hashMarkdownSeed(content), [persistSeed, content]);
   if (blocks.length === 0)
     return (
       <Text selectable style={styles.paragraph}>
@@ -428,68 +408,16 @@ export const MobileMarkdownText = memo(function MobileMarkdownText({
     );
   return (
     <View style={styles.blocksWrap}>
-      {renderBlocks(blocks, isOutgoing, "md", styles, colors, isDark, sources)}
-    </View>
-  );
-});
-
-export const MobileLinkPreviews = memo(function MobileLinkPreviews({
-  previews,
-  isOutgoing = false,
-}: {
-  previews?: LinkPreviewDTO[];
-  isOutgoing?: boolean;
-}) {
-  const { colors, isDark } = useAppTheme();
-  const styles = useMemo(
-    () => createStyles(colors, isOutgoing, isDark),
-    [colors, isOutgoing, isDark],
-  );
-  const safe = useMemo(() => {
-    const seen = new Map<string, number>();
-    return (previews ?? [])
-      .filter((p) => /^https?:\/\//i.test(p.url))
-      .slice(0, 3)
-      .map((p) => {
-        const count = (seen.get(p.url) ?? 0) + 1;
-        seen.set(p.url, count);
-        return { preview: p, key: count === 1 ? p.url : `${p.url}#${count}` };
-      });
-  }, [previews]);
-  if (safe.length === 0) return null;
-  return (
-    <View style={styles.previewsWrap}>
-      {safe.map(({ preview: p, key }) => (
-        <Pressable
-          key={key}
-          style={({ pressed }) => [styles.previewCard, pressed && { opacity: 0.72 }]}
-          onPress={() => openUrlSafe(p.url)}
-        >
-          <View style={styles.previewCol}>
-            {p.siteName ? (
-              <Text style={styles.previewSite} numberOfLines={1}>
-                {p.siteName}
-              </Text>
-            ) : null}
-            <Text style={styles.previewTitle} numberOfLines={2}>
-              {p.title || p.url}
-            </Text>
-            {p.description ? (
-              <Text style={styles.previewDesc} numberOfLines={2}>
-                {p.description}
-              </Text>
-            ) : null}
-          </View>
-          {p.imageUrl && /^https?:\/\//i.test(p.imageUrl) ? (
-            <Image
-              source={{ uri: p.imageUrl }}
-              style={styles.previewThumb}
-              resizeMode="cover"
-              resizeMethod="resize"
-            />
-          ) : null}
-        </Pressable>
-      ))}
+      {renderBlocks(blocks, {
+        isOutgoing,
+        keyPrefix: "md",
+        persistSeed: seed,
+        styles,
+        colors,
+        isDark,
+        sources,
+        currentUserName,
+      })}
     </View>
   );
 });

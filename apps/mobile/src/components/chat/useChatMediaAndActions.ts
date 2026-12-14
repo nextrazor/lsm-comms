@@ -1,0 +1,366 @@
+import type {
+  ChatMessageDTO,
+  CleanMessagesInput,
+  ConversationSummaryDTO,
+  PinScope,
+  UserRole,
+} from "@lsm/shared/client";
+import {
+  RecordingPresets,
+  requestRecordingPermissionsAsync,
+  setAudioModeAsync,
+  useAudioRecorder,
+} from "expo-audio";
+import {
+  type Dispatch,
+  type SetStateAction,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+import { mobileApi } from "../../api";
+import { type MobileQueuedUploadMessage, mobileChatUploadQueue } from "../../chatUploadQueue";
+import { downsampleWaveform } from "../../chatUtils";
+import {
+  captureCameraMedia,
+  pickDocumentFiles,
+  pickGalleryMedia,
+  type StagedMediaFile,
+} from "../../screens/chatDetailHelpers";
+import { pauseActiveMobileVoicePlayer } from "../MobileVoicePlayer";
+
+const VOICE_OPTIONS = {
+  ...RecordingPresets.HIGH_QUALITY,
+  numberOfChannels: 1,
+  bitRate: 64000,
+  isMeteringEnabled: true,
+};
+
+export function useChatMediaAndActions({
+  serverUrl,
+  token,
+  conversation,
+  currentUserId,
+  currentUserRole,
+  threadRootPost,
+  messages,
+  setMessages,
+  replyRef,
+  setSending,
+  handleSetReplyTo,
+  refreshPinned,
+  scheduleScrollEnd,
+  onError,
+}: {
+  serverUrl: string;
+  token: string;
+  conversation: ConversationSummaryDTO;
+  currentUserId: string;
+  currentUserRole?: UserRole;
+  threadRootPost?: ChatMessageDTO;
+  messages: ChatMessageDTO[];
+  setMessages: Dispatch<SetStateAction<ChatMessageDTO[]>>;
+  replyRef: { current: ChatMessageDTO | null };
+  setSending: Dispatch<SetStateAction<boolean>>;
+  handleSetReplyTo: (msg: ChatMessageDTO | null) => void;
+  refreshPinned: (convId?: string) => Promise<void>;
+  scheduleScrollEnd: (ms?: number, animated?: boolean) => void;
+  onError: (msg: string) => void;
+}) {
+  const [uploadJobs, setUploadJobs] = useState<MobileQueuedUploadMessage[]>(() =>
+    mobileChatUploadQueue.getSnapshot(),
+  );
+  const [compressImages, setCompressImages] = useState(true);
+  const [stagedFiles, setStagedFiles] = useState<StagedMediaFile[]>([]);
+  const [attachmentComposerOpen, setAttachmentComposerOpen] = useState(false);
+  const [recordingVoice, setRecordingVoice] = useState(false);
+  const [votingPollId, setVotingPollId] = useState<string | null>(null);
+  const [multiSelectMode, setMultiSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+
+  const recorder = useAudioRecorder(VOICE_OPTIONS);
+  const voiceSamplesRef = useRef<number[]>([]);
+  const voiceStartMsRef = useRef(0);
+
+  const resetScopeKey = `${conversation.id}:${threadRootPost?.id ?? ""}`;
+  useEffect(() => {
+    if (!resetScopeKey) return;
+    setSelectedIds([]);
+    setMultiSelectMode(false);
+  }, [resetScopeKey]);
+
+  useEffect(() => {
+    setUploadJobs(mobileChatUploadQueue.getSnapshot());
+    const unsubSnap = mobileChatUploadQueue.subscribe(() => {
+      setUploadJobs(mobileChatUploadQueue.getSnapshot());
+    });
+    const unsubCommit = mobileChatUploadQueue.subscribeCommitted((convId, msg) => {
+      if (
+        convId === conversation.id &&
+        (threadRootPost ? msg.threadRootId === threadRootPost.id : !msg.threadRootId)
+      ) {
+        setMessages((p) => (p.some((m) => m.id === msg.id) ? p : [...p, msg]));
+        scheduleScrollEnd(60);
+      }
+    });
+    return () => {
+      unsubSnap();
+      unsubCommit();
+    };
+  }, [conversation.id, scheduleScrollEnd, setMessages, threadRootPost]);
+
+  const stagePickedFiles = useCallback(
+    async (source: "gallery" | "camera" | "files") => {
+      try {
+        const picked =
+          source === "gallery"
+            ? await pickGalleryMedia(compressImages)
+            : source === "camera"
+              ? await captureCameraMedia(compressImages)
+              : await pickDocumentFiles();
+        if (picked.length === 0) return;
+        setStagedFiles((prev) => [...prev, ...picked].slice(0, 10));
+        setAttachmentComposerOpen(true);
+      } catch (e) {
+        onError(e instanceof Error ? e.message : "Не удалось выбрать вложение");
+      }
+    },
+    [compressImages, onError],
+  );
+
+  const sendStagedFiles = useCallback(
+    (caption: string) => {
+      if (stagedFiles.length === 0) return;
+      mobileChatUploadQueue.enqueue({
+        serverUrl,
+        token,
+        conversationId: conversation.id,
+        files: stagedFiles.map((f) => ({
+          uri: f.uri,
+          name: f.name,
+          size: f.sizeBytes ?? null,
+          mimeType: f.mimeType,
+        })),
+        caption: caption || undefined,
+        replyTo: replyRef.current
+          ? {
+              id: replyRef.current.id,
+              senderName: replyRef.current.senderName,
+              content: replyRef.current.content,
+              type: replyRef.current.type,
+            }
+          : undefined,
+        threadRootId: threadRootPost?.id,
+      });
+      setStagedFiles([]);
+      setAttachmentComposerOpen(false);
+      handleSetReplyTo(null);
+      scheduleScrollEnd(80);
+    },
+    [
+      conversation.id,
+      handleSetReplyTo,
+      replyRef,
+      scheduleScrollEnd,
+      serverUrl,
+      stagedFiles,
+      threadRootPost?.id,
+      token,
+    ],
+  );
+
+  const startVoiceRecording = useCallback(async () => {
+    pauseActiveMobileVoicePlayer();
+    try {
+      if (!(await requestRecordingPermissionsAsync()).granted) {
+        onError("Нет доступа к микрофону для записи голосового сообщения");
+        return;
+      }
+      await setAudioModeAsync({
+        allowsRecording: true,
+        playsInSilentMode: true,
+        shouldRouteThroughEarpiece: false,
+      });
+      await recorder.prepareToRecordAsync();
+      voiceSamplesRef.current = [];
+      voiceStartMsRef.current = Date.now();
+      recorder.record();
+      setRecordingVoice(true);
+    } catch (e) {
+      onError(e instanceof Error ? e.message : "Не удалось начать запись");
+      setRecordingVoice(false);
+    }
+  }, [onError, recorder]);
+
+  const cancelVoiceRecording = useCallback(async () => {
+    setRecordingVoice(false);
+    try {
+      await recorder.stop();
+      await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true }).catch(() => {});
+    } catch {
+      // Ignore cleanup errors
+    }
+  }, [recorder]);
+
+  const sendVoiceRecording = useCallback(async () => {
+    setRecordingVoice(false);
+    setSending(true);
+    try {
+      await recorder.stop();
+      const uri = recorder.uri;
+      await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true }).catch(() => {});
+      if (!uri) throw new Error("Не удалось сохранить запись");
+      const durationSec = Math.max(1, Math.round((Date.now() - voiceStartMsRef.current) / 1000));
+      const res = await mobileApi.uploadVoiceAttachment(
+        serverUrl,
+        token,
+        conversation.id,
+        { uri, name: `voice-${Date.now()}.m4a`, type: "audio/mp4" },
+        {
+          durationSec,
+          waveform: downsampleWaveform(voiceSamplesRef.current, 28),
+          replyToId: replyRef.current?.id,
+          threadRootId: threadRootPost?.id,
+        },
+      );
+      setMessages((p) => (p.some((m) => m.id === res.message.id) ? p : [...p, res.message]));
+      handleSetReplyTo(null);
+      scheduleScrollEnd(60);
+    } catch (e) {
+      onError(e instanceof Error ? e.message : "Не удалось отправить голосовое сообщение");
+    } finally {
+      setSending(false);
+    }
+  }, [
+    conversation.id,
+    handleSetReplyTo,
+    onError,
+    recorder,
+    replyRef,
+    scheduleScrollEnd,
+    serverUrl,
+    setMessages,
+    setSending,
+    threadRootPost?.id,
+    token,
+  ]);
+
+  const handleToggleReaction = useCallback(
+    async (msgId: string, emoji: string) => {
+      if (currentUserRole === "guest") return;
+      try {
+        const res = await mobileApi.toggleReaction(serverUrl, token, conversation.id, msgId, emoji);
+        const norm = res.reactions.map((r) => ({
+          ...r,
+          reactedByMe: Array.isArray(r.userIds) ? r.userIds.includes(currentUserId) : r.reactedByMe,
+        }));
+        setMessages((p) => p.map((m) => (m.id === msgId ? { ...m, reactions: norm } : m)));
+      } catch (e) {
+        onError(e instanceof Error ? e.message : "Не удалось поставить реакцию");
+      }
+    },
+    [conversation.id, currentUserId, currentUserRole, onError, serverUrl, setMessages, token],
+  );
+
+  const handleVotePoll = useCallback(
+    async (pollId: string, optionId: string, currentlyVoted: boolean, allowMulti: boolean) => {
+      if (votingPollId || currentUserRole === "guest") return;
+      setVotingPollId(pollId);
+      try {
+        const msg = messages.find((m) => m.poll?.id === pollId);
+        const curIds = msg?.poll?.options.filter((o) => o.votedByMe).map((o) => o.id) ?? [];
+        const nextIds = allowMulti
+          ? currentlyVoted
+            ? curIds.filter((id) => id !== optionId)
+            : [...curIds, optionId]
+          : currentlyVoted
+            ? []
+            : [optionId];
+        const res = await mobileApi.votePoll(serverUrl, token, pollId, nextIds, "replace");
+        if (res.poll) {
+          const updatedPoll = res.poll;
+          setMessages((p) =>
+            p.map((m) => (m.poll?.id === pollId ? { ...m, poll: updatedPoll } : m)),
+          );
+        }
+      } catch (e) {
+        onError(e instanceof Error ? e.message : "Не удалось проголосовать");
+      } finally {
+        setVotingPollId(null);
+      }
+    },
+    [currentUserRole, messages, onError, serverUrl, setMessages, token, votingPollId],
+  );
+
+  const handlePinMessage = useCallback(
+    async (msgId: string, scope: PinScope, unpin: boolean) => {
+      try {
+        await mobileApi.pinMessage(serverUrl, token, conversation.id, msgId, !unpin, scope);
+        await refreshPinned(conversation.id);
+      } catch (e) {
+        onError(e instanceof Error ? e.message : "Не удалось изменить закрепление");
+      }
+    },
+    [conversation.id, onError, refreshPinned, serverUrl, token],
+  );
+
+  const handleDeleteMessage = useCallback(
+    async (msgId: string) => {
+      try {
+        const res = await mobileApi.deleteMessage(serverUrl, token, conversation.id, msgId);
+        setMessages((p) =>
+          p.map((m) => (m.id === msgId ? { ...m, content: "", deletedAt: res.deletedAt } : m)),
+        );
+      } catch (e) {
+        onError(e instanceof Error ? e.message : "Не удалось удалить сообщение");
+      }
+    },
+    [conversation.id, onError, setMessages, serverUrl, token],
+  );
+
+  const handleCleanMessages = useCallback(
+    async (payload: Omit<CleanMessagesInput, "threadRootId">) => {
+      const res = await mobileApi.cleanConversationMessages(serverUrl, token, conversation.id, {
+        ...payload,
+        threadRootId: threadRootPost?.id ?? null,
+      });
+      const idSet = new Set(res.messageIds);
+      setMessages((p) =>
+        p.map((m) => (idSet.has(m.id) ? { ...m, content: "", deletedAt: res.deletedAt } : m)),
+      );
+      setSelectedIds([]);
+      setMultiSelectMode(false);
+    },
+    [conversation.id, serverUrl, setMessages, threadRootPost?.id, token],
+  );
+
+  return {
+    uploadJobs,
+    compressImages,
+    setCompressImages,
+    stagedFiles,
+    setStagedFiles,
+    attachmentComposerOpen,
+    setAttachmentComposerOpen,
+    recordingVoice,
+    recorder,
+    voiceStartMsRef,
+    voiceSamplesRef,
+    votingPollId,
+    multiSelectMode,
+    setMultiSelectMode,
+    selectedIds,
+    setSelectedIds,
+    stagePickedFiles,
+    sendStagedFiles,
+    startVoiceRecording,
+    cancelVoiceRecording,
+    sendVoiceRecording,
+    handleToggleReaction,
+    handleVotePoll,
+    handlePinMessage,
+    handleDeleteMessage,
+    handleCleanMessages,
+  };
+}

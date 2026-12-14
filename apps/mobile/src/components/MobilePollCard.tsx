@@ -8,6 +8,7 @@ import { createThemedStyles } from "../ui";
 interface MobilePollCardProps {
   poll: PollDTO;
   voting?: boolean;
+  canVote?: boolean;
   isOutgoing?: boolean;
   onVote: (optionId: string, currentlyVoted: boolean) => void;
 }
@@ -15,6 +16,7 @@ interface MobilePollCardProps {
 export const MobilePollCard = memo(function MobilePollCard({
   poll,
   voting = false,
+  canVote = true,
   isOutgoing = false,
   onVote,
 }: MobilePollCardProps) {
@@ -51,7 +53,7 @@ export const MobilePollCard = memo(function MobilePollCard({
           return (
             <Pressable
               key={opt.id}
-              disabled={isClosed || voting}
+              disabled={isClosed || voting || !canVote}
               onPress={() => onVote(opt.id, opt.votedByMe)}
               style={({ pressed }) => [
                 s.optBtn,

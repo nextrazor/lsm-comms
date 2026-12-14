@@ -5,6 +5,7 @@ import {
   formatFileSize as sharedFileSize,
 } from "@lsm/shared/client";
 import { File, Paths } from "expo-file-system";
+import { useCallback, useSyncExternalStore } from "react";
 import type { ConversationSummaryDTO, MessageType } from "./types";
 
 export { formatLastSeenLabel, parseMediaContent };
@@ -37,10 +38,43 @@ export function downsampleWaveform(samples: number[], targetBars = 28): number[]
 }
 
 // Persistent Drafts Store (expo-file-system JSON, avoids 2KB SecureStore limit)
-const draftMap = new Map<string, string>();
+export interface MobileDraftReplyPreview {
+  id: string;
+  senderName: string;
+  preview: string;
+}
+
+export interface MobileChatDraftData {
+  text: string;
+  replyTo: MobileDraftReplyPreview | null;
+}
+
+export interface SetChatDraftOptions {
+  isPlushkinBot?: boolean;
+}
+
+const EMPTY_DRAFT: MobileChatDraftData = { text: "", replyTo: null };
+const EMPTY_DRAFTS_SNAPSHOT: Record<string, string> = {};
+
+const draftMap = new Map<string, MobileChatDraftData>();
+let draftsTextSnapshot: Record<string, string> = EMPTY_DRAFTS_SNAPSHOT;
 const draftListeners = new Set<() => void>();
+const convDraftListeners = new Map<string, Set<() => void>>();
 let draftsHydrated = false;
 let draftFlushTimer: ReturnType<typeof setTimeout> | null = null;
+
+function rebuildDraftsTextSnapshot(): void {
+  const out: Record<string, string> = {};
+  let hasAny = false;
+  for (const [k, v] of draftMap.entries()) {
+    if (v.text.length > 0) {
+      out[k] = v.text;
+      hasAny = true;
+    }
+  }
+  draftsTextSnapshot = hasAny ? out : EMPTY_DRAFTS_SNAPSHOT;
+}
+
 const getDraftsFile = () => {
   try {
     return new File(Paths.document, "lsm_comms_chat_drafts_v1.json");
@@ -48,6 +82,18 @@ const getDraftsFile = () => {
     return null;
   }
 };
+
+function isValidDraftReply(raw: unknown): raw is MobileDraftReplyPreview {
+  if (!raw || typeof raw !== "object") return false;
+  const obj = raw as Record<string, unknown>;
+  return (
+    typeof obj.id === "string" &&
+    obj.id.length > 0 &&
+    typeof obj.senderName === "string" &&
+    typeof obj.preview === "string"
+  );
+}
+
 function hydrateDraftsSync(): void {
   if (draftsHydrated) return;
   draftsHydrated = true;
@@ -56,13 +102,43 @@ function hydrateDraftsSync(): void {
     if (!file?.exists) return;
     const parsed: unknown = JSON.parse(file.textSync() || "{}");
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      for (const [k, v] of Object.entries(parsed))
-        if (typeof v === "string" && v.length > 0) draftMap.set(k, v);
+      for (const [k, v] of Object.entries(parsed)) {
+        if (typeof v === "string" && v.length > 0) {
+          draftMap.set(k, { text: v, replyTo: null });
+        } else if (v && typeof v === "object") {
+          const obj = v as { text?: unknown; replyTo?: unknown };
+          const text = typeof obj.text === "string" ? obj.text : "";
+          const replyTo = isValidDraftReply(obj.replyTo)
+            ? {
+                id: obj.replyTo.id,
+                senderName: obj.replyTo.senderName,
+                preview: obj.replyTo.preview,
+              }
+            : null;
+          if (text.length > 0 || replyTo !== null) {
+            draftMap.set(k, { text, replyTo });
+          }
+        }
+      }
+      rebuildDraftsTextSnapshot();
     }
   } catch {
     /* fallback to in-memory drafts */
   }
 }
+
+function serializeDrafts(): Record<string, string | MobileChatDraftData> {
+  const out: Record<string, string | MobileChatDraftData> = {};
+  for (const [id, data] of draftMap.entries()) {
+    if (data.replyTo === null && data.text.length > 0) {
+      out[id] = data.text;
+    } else if (data.text.length > 0 || data.replyTo !== null) {
+      out[id] = data;
+    }
+  }
+  return out;
+}
+
 export function flushChatDrafts(): void {
   if (draftFlushTimer) {
     clearTimeout(draftFlushTimer);
@@ -76,26 +152,13 @@ export function flushChatDrafts(): void {
       return;
     }
     file.create({ intermediates: true, overwrite: true });
-    file.write(JSON.stringify(Object.fromEntries(draftMap.entries())));
+    file.write(JSON.stringify(serializeDrafts()));
   } catch {
     /* non-fatal */
   }
 }
-export function getChatDraft(conversationId: string): string {
-  hydrateDraftsSync();
-  return draftMap.get(conversationId) ?? "";
-}
-export function setChatDraft(conversationId: string, value: string): void {
-  hydrateDraftsSync();
-  const prev = draftMap.get(conversationId) ?? "";
-  if (value ? prev === value : !draftMap.has(conversationId)) return;
-  if (value) draftMap.set(conversationId, value);
-  else draftMap.delete(conversationId);
-  if (draftFlushTimer) clearTimeout(draftFlushTimer);
-  draftFlushTimer = setTimeout(() => {
-    draftFlushTimer = null;
-    flushChatDrafts();
-  }, 250);
+
+function notifyDraftListeners(conversationId: string): void {
   draftListeners.forEach((l) => {
     try {
       l();
@@ -103,15 +166,111 @@ export function setChatDraft(conversationId: string, value: string): void {
       /* ignore */
     }
   });
+  convDraftListeners.get(conversationId)?.forEach((l) => {
+    try {
+      l();
+    } catch {
+      /* ignore */
+    }
+  });
 }
+
+export function getChatDraftData(conversationId: string): MobileChatDraftData {
+  hydrateDraftsSync();
+  return draftMap.get(conversationId) ?? EMPTY_DRAFT;
+}
+
+export function setChatDraftData(
+  conversationId: string,
+  data: { text: string; replyTo?: MobileDraftReplyPreview | null },
+  opts?: SetChatDraftOptions,
+): void {
+  if (!conversationId) return;
+  hydrateDraftsSync();
+
+  const rawReply = data.replyTo
+    ? {
+        id: data.replyTo.id,
+        senderName: data.replyTo.senderName,
+        preview: data.replyTo.preview,
+      }
+    : null;
+  const skipBareSlash = Boolean(opts?.isPlushkinBot && data.text.trim() === "/" && !rawReply);
+  if (skipBareSlash) return;
+
+  const hasContent = data.text.length > 0 || rawReply !== null;
+  const prev = draftMap.get(conversationId);
+  const unchanged = hasContent
+    ? prev !== undefined &&
+      prev.text === data.text &&
+      (prev.replyTo?.id ?? null) === (rawReply?.id ?? null) &&
+      (prev.replyTo?.senderName ?? null) === (rawReply?.senderName ?? null) &&
+      (prev.replyTo?.preview ?? null) === (rawReply?.preview ?? null)
+    : prev === undefined;
+
+  if (unchanged) return;
+
+  if (hasContent) draftMap.set(conversationId, { text: data.text, replyTo: rawReply });
+  else draftMap.delete(conversationId);
+
+  rebuildDraftsTextSnapshot();
+
+  if (draftFlushTimer) clearTimeout(draftFlushTimer);
+  draftFlushTimer = setTimeout(() => {
+    draftFlushTimer = null;
+    flushChatDrafts();
+  }, 250);
+  (draftFlushTimer as unknown as { unref?: () => void }).unref?.();
+
+  notifyDraftListeners(conversationId);
+}
+
+export function getChatDraft(conversationId: string): string {
+  return getChatDraftData(conversationId).text;
+}
+
+export function setChatDraft(
+  conversationId: string,
+  value: string,
+  opts?: SetChatDraftOptions,
+): void {
+  hydrateDraftsSync();
+  const prevReply = draftMap.get(conversationId)?.replyTo ?? null;
+  setChatDraftData(conversationId, { text: value, replyTo: prevReply }, opts);
+}
+
 export function getChatDraftsSnapshot(): Record<string, string> {
   hydrateDraftsSync();
-  return Object.fromEntries(draftMap.entries());
+  return draftsTextSnapshot;
 }
+
 export function subscribeChatDrafts(listener: () => void): () => void {
   hydrateDraftsSync();
   draftListeners.add(listener);
   return () => {
     draftListeners.delete(listener);
   };
+}
+
+export function useConversationDraft(conversationId?: string | null): MobileChatDraftData {
+  return useSyncExternalStore(
+    useCallback(
+      (cb) => {
+        if (!conversationId) return () => {};
+        hydrateDraftsSync();
+        let set = convDraftListeners.get(conversationId);
+        if (!set) {
+          set = new Set();
+          convDraftListeners.set(conversationId, set);
+        }
+        set.add(cb);
+        return () => {
+          set!.delete(cb);
+          if (set!.size === 0) convDraftListeners.delete(conversationId);
+        };
+      },
+      [conversationId],
+    ),
+    () => (conversationId ? getChatDraftData(conversationId) : EMPTY_DRAFT),
+  );
 }

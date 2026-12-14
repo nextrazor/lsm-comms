@@ -1,39 +1,49 @@
-import Ionicons from "@expo/vector-icons/Ionicons";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { ActivityIndicator, Alert, FlatList, Pressable, Text, View } from "react-native";
-import { mobileApi } from "../api";
-import {
-  formatMobilePreview,
-  getChatDraftsSnapshot,
-  isConversationMuted,
-  subscribeChatDrafts,
-} from "../chatUtils";
-import { ConversationRow } from "../components/ConversationRow";
-import { MobilePlushkinLauncherBtn } from "../components/PlushkinAiBlocks";
-import { UserPickRow } from "../components/UserPickRow";
-import { formatShortDateTime, getAvatarColor, useAppTheme } from "../theme";
+import { Ionicons } from "@expo/vector-icons";
 import type {
   ChatFolderDTO,
   ConversationSummaryDTO,
   GlobalSearchMessageDTO,
   PublicUser,
+  UpdateConversationPreferencesInput,
   UserRole,
-} from "../types";
+} from "@lsm/shared/client";
 import {
-  ActionSheet,
-  type ActionSheetItem,
-  Btn,
-  ChipGroup,
+  type ComponentProps,
+  type ComponentType,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { FlatList, Pressable, RefreshControl, Text, View } from "react-native";
+import { mobileApi } from "../api";
+import { getChatDraftsSnapshot, isConversationMuted, subscribeChatDrafts } from "../chatUtils";
+import { ConversationRow } from "../components/ConversationRow";
+import { ChatFoldersBar } from "../components/chat/ChatFoldersBar";
+import {
+  buildConversationSheetItems,
+  ChatsArchiveAndSearchFooter,
+  ChatsModalsHost,
+  ChatsUndoToast,
+  groupAndFilterConversations,
+} from "../components/chat/ChatsListBlocks";
+import type { ComposeModalMode } from "../components/chat/ComposeChatModals";
+import { MobilePlushkinLauncherBtn } from "../components/MobilePlushkinExtras";
+import { useAllPresences } from "../realtimeStores";
+import { useAppTheme } from "../theme";
+import {
+  ChatListSkeleton,
   createThemedStyles,
   EmptyState,
   ErrorBanner,
-  FormField,
-  ModalSheet,
   PERF_FLATLIST_PROPS,
   SearchBar,
-  SegmentedTabs,
-  SwitchRow,
 } from "../ui";
+
+const PlushkinLauncherCompat: ComponentType<
+  ComponentProps<typeof MobilePlushkinLauncherBtn> & { canUseAi?: boolean }
+> = MobilePlushkinLauncherBtn;
 
 interface ChatsScreenProps {
   serverUrl: string;
@@ -42,968 +52,438 @@ interface ChatsScreenProps {
   folders: ChatFolderDTO[];
   users: PublicUser[];
   currentUserId: string;
-  currentUserRole?: UserRole;
+  currentUserName?: string;
+  currentUserRole: UserRole;
   refreshing: boolean;
   onRefresh: () => void;
-  onSelectConversation: (conv: ConversationSummaryDTO, targetMessageId?: string) => void;
-  onCreateDm: (targetUserId: string) => Promise<void>;
+  onSelectConversation: (conv: ConversationSummaryDTO, jumpMessageId?: string) => void;
+  onCreateDm: (userId: string) => Promise<void>;
   onCreateGroup: (title: string, memberIds: string[]) => Promise<void>;
-  onChannelJoinedOrCreated?: (conv: ConversationSummaryDTO, openImmediately?: boolean) => void;
-  onTogglePinConversation?: (conv: ConversationSummaryDTO) => Promise<void>;
-  onUpdatePreferences?: (
+  onChannelJoinedOrCreated: (conv: ConversationSummaryDTO) => void;
+  onTogglePinConversation: (conv: ConversationSummaryDTO) => Promise<void>;
+  onUpdatePreferences: (
     conversationId: string,
-    prefs: { mutedUntil?: string | null; isArchived?: boolean; markedUnread?: boolean },
+    prefs: UpdateConversationPreferencesInput,
   ) => Promise<void>;
-  onMarkConversationRead?: (conversationId: string) => Promise<void>;
-  onLeaveConversation?: (conversationId: string) => Promise<void>;
+  onMarkConversationRead: (conversationId: string) => Promise<void>;
+  onLeaveConversation: (conversationId: string) => Promise<void>;
+  onFoldersUpdated?: (folders: ChatFolderDTO[]) => void;
+  onOpenCommandPalette?: () => void;
+  onOpenExternalInvite?: () => void;
 }
-
-const CHAT_ROW_HEIGHT = 71;
-
-const sortConvs = (list: ConversationSummaryDTO[]) =>
-  [...list].sort((a, b) => {
-    if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
-    if (a.isPinned && b.isPinned && (a.pinOrder ?? Infinity) !== (b.pinOrder ?? Infinity))
-      return (a.pinOrder ?? Infinity) - (b.pinOrder ?? Infinity);
-    return (
-      Date.parse(b.lastMessage?.createdAt ?? b.createdAt) -
-      Date.parse(a.lastMessage?.createdAt ?? a.createdAt)
-    );
-  });
 
 export function ChatsScreen({
   serverUrl,
   token,
   conversations,
-  folders,
+  folders: propFolders,
   users,
   currentUserId,
+  currentUserName,
   currentUserRole,
   refreshing,
   onRefresh,
   onSelectConversation,
   onCreateDm,
-  onCreateGroup,
   onChannelJoinedOrCreated,
   onTogglePinConversation,
   onUpdatePreferences,
   onMarkConversationRead,
   onLeaveConversation,
+  onFoldersUpdated,
+  onOpenCommandPalette,
+  onOpenExternalInvite,
 }: ChatsScreenProps) {
   const { colors } = useAppTheme();
   const s = useStyles();
+  const isGuest = currentUserRole === "guest";
+  const allPresences = useAllPresences();
+  const drafts = useSyncExternalStore(subscribeChatDrafts, getChatDraftsSnapshot);
+
+  const [localFolders, setLocalFolders] = useState<ChatFolderDTO[]>(propFolders);
+  useEffect(() => {
+    setLocalFolders(propFolders);
+  }, [propFolders]);
+
+  const [activeFolderId, setActiveFolderId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
-  const [activeFolderId, setActiveFolderId] = useState("all");
-  const [archiveExpanded, setArchiveExpanded] = useState(false);
-  const [screenError, setScreenError] = useState<string | null>(null);
-  const [drafts, setDrafts] = useState<Record<string, string>>(() => getChatDraftsSnapshot());
-  useEffect(() => subscribeChatDrafts(() => setDrafts(getChatDraftsSnapshot())), []);
-
-  const [newChatOpen, setNewChatOpen] = useState(false);
-  const [newMode, setNewMode] = useState<"dm" | "group" | "channels">("dm");
-  const [groupTitle, setGroupTitle] = useState("");
-  const [selectedMemberIds, setSelectedMemberIds] = useState<string[]>([]);
-  const [creating, setCreating] = useState(false);
-  const [modalError, setModalError] = useState<string | null>(null);
-  const [discoverChannels, setDiscoverChannels] = useState<ConversationSummaryDTO[]>([]);
-  const [loadingChannels, setLoadingChannels] = useState(false);
-  const [joiningChannelId, setJoiningChannelId] = useState<string | null>(null);
-  const [createChannelOpen, setCreateChannelOpen] = useState(false);
-  const [channelTitle, setChannelTitle] = useState("");
-  const [channelDesc, setChannelDesc] = useState("");
-  const [channelPublic, setChannelPublic] = useState(true);
-  const [channelBroadcast, setChannelBroadcast] = useState(true);
-  const [channelComments, setChannelComments] = useState(false);
-
-  const [actionConv, setActionConv] = useState<ConversationSummaryDTO | null>(null);
-  const [actionBusy, setActionBusy] = useState(false);
-  const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
-  const [globalQuery, setGlobalQuery] = useState("");
-  const [globalHasAttachment, setGlobalHasAttachment] = useState(false);
-  const [globalResults, setGlobalResults] = useState<GlobalSearchMessageDTO[]>([]);
-  const [globalSearching, setGlobalSearching] = useState(false);
-  const [globalError, setGlobalError] = useState<string | null>(null);
-
-  const messengerConvs = useMemo(
-    () => conversations.filter((c) => c.type !== "meeting"),
-    [conversations],
+  const [globalMessages, setGlobalMessages] = useState<GlobalSearchMessageDTO[]>([]);
+  const [archiveOpen, setArchiveOpen] = useState(false);
+  const [reorderMode, setReorderMode] = useState(false);
+  const [localPinOrder, setLocalPinOrder] = useState<string[] | null>(null);
+  const [composeModal, setComposeModal] = useState<{ open: boolean; mode: ComposeModalMode }>({
+    open: false,
+    mode: "dm",
+  });
+  const [composeMenuOpen, setComposeMenuOpen] = useState(false);
+  const [folderModal, setFolderModal] = useState<{
+    open: boolean;
+    folder: ChatFolderDTO | null;
+  }>({ open: false, folder: null });
+  const [assignFoldersTarget, setAssignFoldersTarget] = useState<ConversationSummaryDTO | null>(
+    null,
   );
-  const activeFolder = useMemo(
-    () => folders.find((f) => f.id === activeFolderId) ?? null,
-    [folders, activeFolderId],
-  );
-
-  const matches = useCallback(
-    (c: ConversationSummaryDTO) => {
-      if (
-        activeFolder &&
-        c.type !== "meeting" &&
-        !activeFolder.includeTypes.includes(c.type) &&
-        !activeFolder.conversationIds.includes(c.id)
-      )
-        return false;
-      const q = search.trim().toLowerCase();
-      return (
-        !q ||
-        c.title.toLowerCase().includes(q) ||
-        (c.lastMessage?.content ?? "").toLowerCase().includes(q) ||
-        (drafts[c.id] ?? "").toLowerCase().includes(q)
-      );
-    },
-    [activeFolder, search, drafts],
-  );
-
-  const activeList = useMemo(
-    () => sortConvs(messengerConvs.filter((c) => !c.isArchived && matches(c))),
-    [messengerConvs, matches],
-  );
-  const archivedList = useMemo(
-    () => sortConvs(messengerConvs.filter((c) => Boolean(c.isArchived) && matches(c))),
-    [messengerConvs, matches],
-  );
-  const archivedUnread = useMemo(
-    () =>
-      archivedList.reduce(
-        (acc, c) => acc + (c.unreadCount > 0 ? c.unreadCount : c.markedUnread ? 1 : 0),
-        0,
-      ),
-    [archivedList],
-  );
-  const otherUsers = useMemo(
-    () => users.filter((u) => u.id !== currentUserId && u.role !== "ai_agent"),
-    [users, currentUserId],
-  );
+  const [externalInviteOpen, setExternalInviteOpen] = useState(false);
+  const [sheetTarget, setSheetTarget] = useState<ConversationSummaryDTO | null>(null);
+  const [undoToast, setUndoToast] = useState<{
+    label: string;
+    undo: () => Promise<void>;
+  } | null>(null);
+  const [err, setErr] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!newChatOpen || newMode !== "channels" || currentUserRole === "guest") return;
-    setLoadingChannels(true);
-    setModalError(null);
-    void mobileApi
-      .discoverChannels(serverUrl, token)
-      .then((r) => setDiscoverChannels(r.channels))
-      .catch((e) => setModalError(e instanceof Error ? e.message : "Не удалось загрузить каналы"))
-      .finally(() => setLoadingChannels(false));
-  }, [newChatOpen, newMode, serverUrl, token, currentUserRole]);
-
-  useEffect(() => {
-    if (!globalSearchOpen) {
-      setGlobalResults([]);
-      setGlobalSearching(false);
-      setGlobalError(null);
-      return;
-    }
-    const q = globalQuery.trim();
-    if (!q && !globalHasAttachment) {
-      setGlobalResults([]);
-      setGlobalSearching(false);
-      setGlobalError(null);
+    const q = search.trim();
+    if (q.length < 2) {
+      setGlobalMessages([]);
       return;
     }
     const ctrl = new AbortController();
-    setGlobalSearching(true);
-    setGlobalError(null);
-    const t = setTimeout(() => {
+    const timer = setTimeout(() => {
       void mobileApi
-        .searchGlobalMessages(serverUrl, token, {
-          q: q || undefined,
-          hasAttachment: globalHasAttachment || undefined,
-          limit: 40,
-          signal: ctrl.signal,
-        })
-        .then((r) => {
-          if (!ctrl.signal.aborted) setGlobalResults(r.messages);
-        })
-        .catch((e) => {
-          if (!ctrl.signal.aborted)
-            setGlobalError(e instanceof Error ? e.message : "Ошибка глобального поиска");
-        })
-        .finally(() => {
-          if (!ctrl.signal.aborted) setGlobalSearching(false);
+        .searchGlobalMessages(serverUrl, token, { q, limit: 20, signal: ctrl.signal })
+        .then((res) => setGlobalMessages(res.messages))
+        .catch(() => {
+          if (!ctrl.signal.aborted) setGlobalMessages([]);
         });
-    }, 300);
+    }, 260);
     return () => {
-      clearTimeout(t);
       ctrl.abort();
+      clearTimeout(timer);
     };
-  }, [globalSearchOpen, globalQuery, globalHasAttachment, serverUrl, token]);
+  }, [search, serverUrl, token]);
 
-  const resetNewModal = () => {
-    setNewChatOpen(false);
-    setGroupTitle("");
-    setSelectedMemberIds([]);
-    setCreateChannelOpen(false);
-    setChannelTitle("");
-    setChannelDesc("");
-    setChannelComments(false);
-    setModalError(null);
-  };
+  useEffect(() => {
+    if (!undoToast) return;
+    const t = setTimeout(() => setUndoToast(null), 4000);
+    return () => clearTimeout(t);
+  }, [undoToast]);
 
-  const withCreating = async (fn: () => Promise<void>, errMsg: string, mirrorScreen = false) => {
-    if (creating) return;
-    setCreating(true);
-    setModalError(null);
-    if (mirrorScreen) setScreenError(null);
-    try {
-      await fn();
-      resetNewModal();
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : errMsg;
-      setModalError(msg);
-      if (mirrorScreen) setScreenError(msg);
-    } finally {
-      setCreating(false);
-    }
-  };
+  const activeFolder = useMemo(
+    () => localFolders.find((f) => f.id === activeFolderId) ?? null,
+    [activeFolderId, localFolders],
+  );
 
-  const handleJoinChannel = async (ch: ConversationSummaryDTO) => {
-    if (ch.myRole !== null) {
-      resetNewModal();
-      return onSelectConversation(ch);
-    }
-    if (joiningChannelId) return;
-    setJoiningChannelId(ch.id);
-    setModalError(null);
-    try {
-      onChannelJoinedOrCreated?.(
-        (await mobileApi.joinPublicChannel(serverUrl, token, ch.id)).conversation,
-        true,
-      );
-      resetNewModal();
-    } catch (e) {
-      setModalError(e instanceof Error ? e.message : "Не удалось вступить в канал");
-    } finally {
-      setJoiningChannelId(null);
-    }
-  };
-
-  const runConvAction = useCallback(
-    async (fn: () => Promise<void>, fallbackErr: string) => {
-      if (actionBusy) return;
-      setActionBusy(true);
-      setScreenError(null);
-      try {
-        await fn();
-      } catch (e) {
-        setScreenError(e instanceof Error ? e.message : fallbackErr);
-      } finally {
-        setActionBusy(false);
-        setActionConv(null);
-      }
+  const handleFoldersChange = useCallback(
+    (next: ChatFolderDTO[], nextActiveId?: string | null) => {
+      setLocalFolders(next);
+      onFoldersUpdated?.(next);
+      if (nextActiveId !== undefined) setActiveFolderId(nextActiveId);
     },
-    [actionBusy],
+    [onFoldersUpdated],
   );
 
-  const actionItems = useMemo<ActionSheetItem[]>(() => {
-    if (!actionConv) return [];
-    const items: ActionSheetItem[] = [];
-    if (onTogglePinConversation) {
-      items.push({
-        key: "pin",
-        label: actionConv.isPinned ? "Открепить чат" : "Закрепить чат",
-        icon: "pin-outline",
-        onPress: () =>
-          void runConvAction(() => onTogglePinConversation(actionConv), "Не удалось закрепить чат"),
-      });
-    }
-    if (onUpdatePreferences) {
-      if (isConversationMuted(actionConv)) {
-        items.push({
-          key: "unmute",
-          label: "Включить уведомления",
-          icon: "notifications-outline",
-          onPress: () =>
-            void runConvAction(
-              () => onUpdatePreferences(actionConv.id, { mutedUntil: null }),
-              "Не удалось включить уведомления",
-            ),
-        });
-      } else {
-        items.push({
-          key: "mute8h",
-          label: "Отключить звук на 8 часов",
-          icon: "notifications-off-outline",
-          onPress: () =>
-            void runConvAction(
-              () =>
-                onUpdatePreferences(actionConv.id, {
-                  mutedUntil: new Date(Date.now() + 8 * 3600_000).toISOString(),
-                }),
-              "Не удалось отключить уведомления",
-            ),
-        });
-        items.push({
-          key: "muteInf",
-          label: "Отключить звук навсегда",
-          icon: "volume-mute-outline",
-          onPress: () =>
-            void runConvAction(
-              () => onUpdatePreferences(actionConv.id, { mutedUntil: "2099-01-01T00:00:00.000Z" }),
-              "Не удалось отключить уведомления",
-            ),
-        });
-      }
-      items.push({
-        key: "arch",
-        label: actionConv.isArchived ? "Убрать из архива" : "В архив",
-        icon: "archive-outline",
-        onPress: () =>
-          void runConvAction(
-            () => onUpdatePreferences(actionConv.id, { isArchived: !actionConv.isArchived }),
-            "Не удалось изменить архив",
-          ),
-      });
-      if (actionConv.unreadCount > 0 || actionConv.markedUnread) {
-        if (onMarkConversationRead)
-          items.push({
-            key: "read",
-            label: "Отметить прочитанным",
-            icon: "checkmark-done-outline",
-            onPress: () =>
-              void runConvAction(
-                () => onMarkConversationRead(actionConv.id),
-                "Не удалось отметить прочитанным",
-              ),
-          });
-      } else {
-        items.push({
-          key: "unread",
-          label: "Отметить непрочитанным",
-          icon: "mail-unread-outline",
-          onPress: () =>
-            void runConvAction(
-              () => onUpdatePreferences(actionConv.id, { markedUnread: true }),
-              "Не удалось отметить непрочитанным",
-            ),
-        });
-      }
-    }
-    if (
-      onLeaveConversation &&
-      (actionConv.type === "group" || actionConv.type === "channel") &&
-      actionConv.myRole !== null
-    ) {
-      const target = actionConv;
-      items.push({
-        key: "leave",
-        label: target.type === "channel" ? "Отписаться от канала" : "Покинуть группу",
-        icon: "exit-outline",
-        tone: "danger",
-        onPress: () =>
-          Alert.alert(
-            target.type === "channel" ? "Отписаться от канала?" : "Покинуть группу?",
-            `Вы уверены, что хотите выйти из «${target.title}»?`,
-            [
-              { text: "Отмена", style: "cancel" },
-              {
-                text: "Выйти",
-                style: "destructive",
-                onPress: () =>
-                  void runConvAction(
-                    () => onLeaveConversation(target.id),
-                    "Не удалось выйти из чата",
-                  ),
-              },
-            ],
-          ),
-      });
-    }
-    return items;
-  }, [
-    actionConv,
-    onTogglePinConversation,
-    onUpdatePreferences,
-    onMarkConversationRead,
-    onLeaveConversation,
-    runConvAction,
-  ]);
-
-  const folderOptions = useMemo(
-    () => [
-      { id: "all", label: "Все" },
-      ...folders.map((f) => {
-        const unread = messengerConvs
-          .filter(
-            (c) =>
-              !c.isArchived &&
-              (f.conversationIds.includes(c.id) ||
-                (c.type !== "meeting" && f.includeTypes.includes(c.type))),
-          )
-          .reduce((a, c) => a + (c.unreadCount || 0), 0);
-        return { id: f.id, label: `${f.name}${unread > 0 ? ` (${unread})` : ""}` };
+  const { pinnedConvs, archivedConvs, listItems } = useMemo(
+    () =>
+      groupAndFilterConversations({
+        conversations,
+        activeFolder,
+        search,
+        localPinOrder,
       }),
-    ],
-    [folders, messengerConvs],
+    [activeFolder, conversations, localPinOrder, search],
   );
 
-  const hasFilter = search.trim().length > 0 || activeFolderId !== "all";
-  const renderRow = useCallback(
-    (c: ConversationSummaryDTO) => (
+  const movePinned = async (index: number, delta: -1 | 1) => {
+    const nextIdx = index + delta;
+    if (nextIdx < 0 || nextIdx >= pinnedConvs.length) return;
+    const ids = pinnedConvs.map((c) => c.id);
+    const [moved] = ids.splice(index, 1);
+    if (!moved) return;
+    ids.splice(nextIdx, 0, moved);
+    setLocalPinOrder(ids);
+    try {
+      await mobileApi.reorderPinnedConversations(serverUrl, token, ids);
+      onRefresh();
+    } catch (e) {
+      setLocalPinOrder(null);
+      setErr(e instanceof Error ? e.message : "Не удалось изменить порядок");
+    }
+  };
+
+  const runSwipeWithUndo = async (
+    label: string,
+    exec: () => Promise<void>,
+    undo: () => Promise<void>,
+  ) => {
+    try {
+      await exec();
+      setUndoToast({ label, undo });
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Не удалось выполнить действие");
+    }
+  };
+
+  const convById = useMemo(() => new Map(conversations.map((c) => [c.id, c])), [conversations]);
+  const showArchive = Boolean(search.trim()) || archiveOpen;
+
+  const renderConv = (conv: ConversationSummaryDTO, pinnedIdx?: number, pinnedTotal?: number) => {
+    const peerId = conv.peerUserId ?? conv.peerUser?.id;
+    const muted = isConversationMuted(conv);
+    const hasUnread = conv.unreadCount > 0 || Boolean(conv.markedUnread);
+    return (
       <ConversationRow
-        key={c.id}
-        item={c}
+        key={conv.id}
         serverUrl={serverUrl}
+        item={conv}
         currentUserId={currentUserId}
-        draft={drafts[c.id]}
-        onPress={onSelectConversation}
-        onLongPress={setActionConv}
+        currentUserName={currentUserName}
+        presenceStatus={peerId ? allPresences[peerId]?.status : undefined}
+        draftText={drafts[conv.id]}
+        reorderMode={reorderMode}
+        canMoveUp={typeof pinnedIdx === "number" && pinnedIdx > 0}
+        canMoveDown={
+          typeof pinnedIdx === "number" &&
+          typeof pinnedTotal === "number" &&
+          pinnedIdx < pinnedTotal - 1
+        }
+        onPress={() => onSelectConversation(conv)}
+        onLongPress={() => setSheetTarget(conv)}
+        onTogglePin={() => {
+          void runSwipeWithUndo(
+            conv.isPinned ? "Чат откреплён" : "Чат закреплён",
+            () => onTogglePinConversation(conv),
+            () => onTogglePinConversation({ ...conv, isPinned: !conv.isPinned }),
+          );
+        }}
+        onToggleRead={() => {
+          void (hasUnread
+            ? onMarkConversationRead(conv.id)
+            : onUpdatePreferences(conv.id, { markedUnread: true }));
+        }}
+        onToggleMute={() => {
+          const prevMuted = conv.mutedUntil ?? null;
+          const nextMuted = muted ? null : "2099-12-31T23:59:59.000Z";
+          void runSwipeWithUndo(
+            muted ? "Уведомления включены" : "Уведомления отключены",
+            () => onUpdatePreferences(conv.id, { mutedUntil: nextMuted }),
+            () => onUpdatePreferences(conv.id, { mutedUntil: prevMuted }),
+          );
+        }}
+        onToggleArchive={() => {
+          const nextArch = !conv.isArchived;
+          void runSwipeWithUndo(
+            nextArch ? "Чат убран в архив" : "Чат возвращён из архива",
+            () => onUpdatePreferences(conv.id, { isArchived: nextArch }),
+            () => onUpdatePreferences(conv.id, { isArchived: !nextArch }),
+          );
+        }}
+        onMoveUp={() => {
+          if (typeof pinnedIdx === "number") void movePinned(pinnedIdx, -1);
+        }}
+        onMoveDown={() => {
+          if (typeof pinnedIdx === "number") void movePinned(pinnedIdx, 1);
+        }}
       />
-    ),
-    [serverUrl, currentUserId, drafts, onSelectConversation],
-  );
-  const renderFlatItem = useCallback(
-    ({ item }: { item: ConversationSummaryDTO }) => renderRow(item),
-    [renderRow],
-  );
-  const listHeader = useMemo(
+    );
+  };
+
+  const sheetItems = useMemo(
     () =>
-      archivedList.length > 0 ? (
-        <View style={s.archiveBox}>
-          <Pressable
-            style={({ pressed }) => [s.archiveHeader, pressed && { opacity: 0.72 }]}
-            onPress={() => setArchiveExpanded((p) => !p)}
-          >
-            <View style={s.archiveIcon}>
-              <Ionicons name="archive-outline" size={18} color={colors.textMuted} />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Text style={s.archiveTitle}>Архив ({archivedList.length})</Text>
-              <Text style={s.archiveSub} numberOfLines={1}>
-                {archivedList
-                  .map((a) => a.title)
-                  .slice(0, 3)
-                  .join(", ")}
-              </Text>
-            </View>
-            {archivedUnread > 0 ? (
-              <View style={s.unreadMuted}>
-                <Text style={s.unreadText}>{archivedUnread}</Text>
-              </View>
-            ) : null}
-            <Ionicons
-              name={archiveExpanded ? "chevron-up" : "chevron-down"}
-              size={18}
-              color={colors.textMuted}
-            />
-          </Pressable>
-          {archiveExpanded ? <View>{archivedList.map(renderRow)}</View> : null}
-        </View>
-      ) : null,
-    [archivedList, archivedUnread, archiveExpanded, renderRow, s, colors.textMuted],
-  );
-  const listEmpty = useMemo(
-    () =>
-      archivedList.length === 0 || hasFilter ? (
-        <EmptyState
-          icon={hasFilter ? "search-outline" : "chatbubbles-outline"}
-          title={hasFilter ? "Чаты не найдены" : "Чатов пока нет"}
-          subtitle={
-            hasFilter
-              ? "Попробуйте изменить запрос или сбросить фильтр по папке."
-              : "Начните личный диалог с коллегой, создайте рабочую группу или подключитесь к каналу."
-          }
-          actionLabel={hasFilter ? "Сбросить фильтры" : "Начать чат"}
-          onAction={() => {
-            if (hasFilter) {
-              setSearch("");
-              setActiveFolderId("all");
-            } else {
-              setModalError(null);
-              setNewChatOpen(true);
-            }
-          }}
-        />
-      ) : null,
-    [archivedList.length, hasFilter],
+      buildConversationSheetItems({
+        target: sheetTarget,
+        onTogglePinConversation,
+        onAssignFolders: setAssignFoldersTarget,
+        onMarkConversationRead,
+        onUpdatePreferences,
+        onLeaveConversation,
+      }),
+    [
+      onLeaveConversation,
+      onMarkConversationRead,
+      onTogglePinConversation,
+      onUpdatePreferences,
+      sheetTarget,
+    ],
   );
 
   return (
-    <View style={s.container}>
+    <View style={s.root}>
       <View style={s.topBar}>
-        <SearchBar
-          testID="chats-search-input"
-          value={search}
-          onChangeText={setSearch}
-          placeholder="Поиск чатов и сообщений..."
-          style={{ flex: 1 }}
-        />
-        <MobilePlushkinLauncherBtn
-          serverUrl={serverUrl}
-          token={token}
-          onOpened={(conv) => onSelectConversation(conv)}
-          onError={setScreenError}
-        />
+        <View style={s.searchWrap}>
+          <SearchBar value={search} onChangeText={setSearch} placeholder="Поиск чатов..." />
+        </View>
+        {!isGuest ? (
+          <PlushkinLauncherCompat
+            serverUrl={serverUrl}
+            token={token}
+            canUseAi
+            onOpened={(conv) => onSelectConversation(conv)}
+            onError={setErr}
+          />
+        ) : null}
+        {onOpenCommandPalette ? (
+          <Pressable onPress={onOpenCommandPalette} style={s.topIconBtn}>
+            <Ionicons name="terminal-outline" size={18} color={colors.text} />
+          </Pressable>
+        ) : null}
         <Pressable
-          hitSlop={8}
-          onPress={() => setGlobalSearchOpen(true)}
-          style={({ pressed }) => [s.iconBtn, pressed && { opacity: 0.72 }]}
+          accessibilityRole="button"
+          accessibilityLabel="Создать чат"
+          onPress={() => setComposeMenuOpen(true)}
+          style={[s.topIconBtn, { backgroundColor: colors.primary }]}
         >
-          <Ionicons name="search-circle-outline" size={22} color={colors.text} />
-        </Pressable>
-        <Pressable
-          testID="chats-new-btn"
-          hitSlop={8}
-          onPress={() => {
-            setModalError(null);
-            setNewChatOpen(true);
-          }}
-          style={({ pressed }) => [s.newBtn, pressed && { opacity: 0.72 }]}
-        >
-          <Ionicons name="create-outline" size={20} color="#fff" />
+          <Ionicons name="create-outline" size={19} color="#ffffff" />
         </Pressable>
       </View>
 
-      <ErrorBanner
-        message={screenError}
-        onDismiss={() => setScreenError(null)}
-        style={{ marginHorizontal: 12, marginTop: 8 }}
+      <ChatFoldersBar
+        folders={localFolders}
+        conversations={conversations}
+        activeFolderId={activeFolderId}
+        onSelectFolder={(fid) => {
+          setActiveFolderId(fid);
+          setReorderMode(false);
+        }}
+        onCreateFolder={() => setFolderModal({ open: true, folder: null })}
+        onEditFolder={(folder) => setFolderModal({ open: true, folder })}
       />
 
-      {folders.length > 0 ? (
-        <View style={s.foldersBar}>
-          <ChipGroup
-            scrollable
-            options={folderOptions}
-            value={activeFolderId}
-            onChange={setActiveFolderId}
-          />
-        </View>
-      ) : null}
-
-      {search.trim().length >= 2 ? (
-        <Pressable
-          style={({ pressed }) => [s.globalPrompt, pressed && { opacity: 0.72 }]}
-          onPress={() => {
-            setGlobalQuery(search.trim());
-            setGlobalSearchOpen(true);
-          }}
-        >
-          <Ionicons name="search" size={14} color={colors.primary} />
-          <Text style={s.globalPromptText} numberOfLines={1}>
-            Найти «{search.trim()}» во всех сообщениях →
-          </Text>
-        </Pressable>
-      ) : null}
+      {err ? <ErrorBanner message={err} onDismiss={() => setErr(null)} /> : null}
 
       <FlatList
         {...PERF_FLATLIST_PROPS}
-        data={activeList}
-        keyExtractor={(c) => c.id}
-        refreshing={refreshing}
-        onRefresh={onRefresh}
-        getItemLayout={(_d, index) => ({
-          length: CHAT_ROW_HEIGHT,
-          offset: CHAT_ROW_HEIGHT * index,
-          index,
-        })}
-        ListHeaderComponent={listHeader}
-        ListEmptyComponent={listEmpty}
-        renderItem={renderFlatItem}
-      />
-
-      {newChatOpen && (
-        <ModalSheet
-          visible
-          onClose={resetNewModal}
-          title="Новый чат"
-          maxHeight="88%"
-          contentStyle={{ gap: 10, paddingBottom: 18 }}
-        >
-          <ErrorBanner message={modalError} onDismiss={() => setModalError(null)} />
-          <SegmentedTabs
-            value={newMode}
-            onChange={(m) => {
-              setModalError(null);
-              setNewMode(m);
-            }}
-            options={[
-              { id: "dm", label: "Личный" },
-              { id: "group", label: "Группа" },
-              ...(currentUserRole !== "guest"
-                ? [{ id: "channels" as const, label: "Каналы" }]
-                : []),
-            ]}
-          />
-          {newMode === "channels" ? (
-            <View style={{ gap: 10 }}>
-              <Btn
-                label={createChannelOpen ? "Скрыть форму создания" : "Создать новый канал"}
-                icon={createChannelOpen ? "chevron-up" : "add-circle-outline"}
-                variant="secondary"
-                onPress={() => setCreateChannelOpen((p) => !p)}
+        data={listItems}
+        keyExtractor={(it) => it.id}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
+        ListEmptyComponent={
+          refreshing && conversations.length === 0 ? (
+            <ChatListSkeleton />
+          ) : archivedConvs.length === 0 && globalMessages.length === 0 ? (
+            activeFolder ? (
+              <EmptyState
+                icon="folder-open-outline"
+                title={`В папке «${activeFolder.name}» пока пусто`}
+                description="Добавьте нужные чаты или включите авто-фильтры по типу беседы."
+                actionLabel="Добавить чаты в папку"
+                onAction={() => setFolderModal({ open: true, folder: activeFolder })}
               />
-              {createChannelOpen ? (
-                <View style={{ gap: 8 }}>
-                  <FormField
-                    placeholder="Название канала"
-                    value={channelTitle}
-                    onChangeText={setChannelTitle}
-                  />
-                  <FormField
-                    placeholder="Описание (необязательно)"
-                    value={channelDesc}
-                    onChangeText={setChannelDesc}
-                  />
-                  <SwitchRow
-                    label="Публичный канал (в каталоге)"
-                    value={channelPublic}
-                    onValueChange={setChannelPublic}
-                  />
-                  <SwitchRow
-                    label="Только авторы публикуют посты"
-                    value={channelBroadcast}
-                    onValueChange={setChannelBroadcast}
-                  />
-                  <SwitchRow
-                    label="Обсуждения под постами"
-                    value={channelComments}
-                    onValueChange={setChannelComments}
-                  />
-                  <Btn
-                    label={creating ? "Создание..." : "Создать канал"}
-                    loading={creating}
-                    disabled={!channelTitle.trim()}
-                    onPress={() =>
-                      void withCreating(async () => {
-                        const res = await mobileApi.createChannel(serverUrl, token, {
-                          title: channelTitle.trim(),
-                          description: channelDesc.trim() || undefined,
-                          isPublic: channelPublic,
-                          isBroadcast: channelBroadcast,
-                          commentsEnabled: channelComments,
-                        });
-                        onChannelJoinedOrCreated?.(res.conversation, true);
-                      }, "Не удалось создать канал")
-                    }
-                  />
-                </View>
-              ) : loadingChannels ? (
-                <ActivityIndicator color={colors.primary} style={{ paddingVertical: 28 }} />
-              ) : (
-                <FlatList
-                  {...PERF_FLATLIST_PROPS}
-                  data={discoverChannels}
-                  keyExtractor={(c) => c.id}
-                  style={{ maxHeight: 300 }}
-                  ListEmptyComponent={
-                    <EmptyState icon="megaphone-outline" title="Публичных каналов пока нет" />
-                  }
-                  renderItem={({ item }) => {
-                    const joined = item.myRole !== null;
-                    return (
-                      <View style={s.pickRow}>
-                        <View style={[s.smAvatar, { backgroundColor: getAvatarColor(item.title) }]}>
-                          <Ionicons name="megaphone-outline" size={16} color="#fff" />
-                        </View>
-                        <View style={{ flex: 1, minWidth: 0 }}>
-                          <Text style={s.pickTitle} numberOfLines={1}>
-                            {item.title}
-                          </Text>
-                          <Text style={s.pickSub} numberOfLines={1}>
-                            {item.memberCount} участн.
-                            {item.description ? ` · ${item.description}` : ""}
-                          </Text>
-                        </View>
-                        <Btn
-                          label={
-                            joiningChannelId === item.id ? "..." : joined ? "Открыть" : "Вступить"
-                          }
-                          size="sm"
-                          variant={joined ? "secondary" : "primary"}
-                          disabled={joiningChannelId === item.id}
-                          onPress={() => void handleJoinChannel(item)}
-                        />
-                      </View>
-                    );
-                  }}
-                />
-              )}
+            ) : (
+              <EmptyState
+                icon="chatbubbles-outline"
+                title={search.trim() ? "Ничего не найдено" : "Пока нет чатов"}
+                description={
+                  search.trim()
+                    ? "Попробуйте другой запрос."
+                    : "Начните личный диалог, группу или канал."
+                }
+                actionLabel={search.trim() ? undefined : "Новый чат"}
+                onAction={
+                  search.trim() ? undefined : () => setComposeModal({ open: true, mode: "dm" })
+                }
+              />
+            )
+          ) : null
+        }
+        renderItem={({ item }) =>
+          item.kind === "section" ? (
+            <View style={s.sectionHdr}>
+              <Text style={s.sectionTitle}>
+                {item.title} ({item.count})
+              </Text>
+              {item.canReorder ? (
+                <Pressable onPress={() => setReorderMode((v) => !v)} style={s.reorderToggle}>
+                  <Text style={s.reorderToggleTxt}>{reorderMode ? "Готово" : "Порядок"}</Text>
+                </Pressable>
+              ) : null}
             </View>
           ) : (
-            <>
-              {newMode === "group" ? (
-                <FormField
-                  placeholder="Название группы"
-                  value={groupTitle}
-                  onChangeText={setGroupTitle}
-                />
-              ) : null}
-              <FlatList
-                {...PERF_FLATLIST_PROPS}
-                data={otherUsers}
-                keyExtractor={(u) => u.id}
-                style={{ maxHeight: 280 }}
-                renderItem={({ item }) => (
-                  <UserPickRow
-                    item={item}
-                    serverUrl={serverUrl}
-                    picked={selectedMemberIds.includes(item.id)}
-                    isGroup={newMode === "group"}
-                    creating={creating}
-                    onPress={() =>
-                      newMode === "dm"
-                        ? void withCreating(
-                            () => onCreateDm(item.id),
-                            "Не удалось открыть личный чат",
-                            true,
-                          )
-                        : setSelectedMemberIds((prev) =>
-                            prev.includes(item.id)
-                              ? prev.filter((x) => x !== item.id)
-                              : [...prev, item.id],
-                          )
-                    }
-                  />
-                )}
-              />
-              {newMode === "group" ? (
-                <Btn
-                  label={creating ? "Создание..." : "Создать группу"}
-                  loading={creating}
-                  disabled={!groupTitle.trim()}
-                  onPress={() =>
-                    void withCreating(
-                      () => onCreateGroup(groupTitle.trim(), selectedMemberIds),
-                      "Не удалось создать группу",
-                      true,
-                    )
-                  }
-                />
-              ) : null}
-            </>
-          )}
-        </ModalSheet>
-      )}
-
-      {Boolean(actionConv) && (
-        <ActionSheet
-          visible
-          asModal
-          title={actionConv?.title}
-          items={actionItems}
-          onClose={() => setActionConv(null)}
-        />
-      )}
-
-      {globalSearchOpen && (
-        <ModalSheet
-          visible
-          onClose={() => setGlobalSearchOpen(false)}
-          title="Поиск по всем сообщениям"
-          maxHeight="88%"
-          contentStyle={{ gap: 8, paddingBottom: 18 }}
-        >
-          <SearchBar
-            value={globalQuery}
-            onChangeText={setGlobalQuery}
-            placeholder="Текст сообщения или имя файла..."
-            autoFocus
+            renderConv(item.conv, item.pinnedIdx, item.pinnedTotal)
+          )
+        }
+        ListFooterComponent={
+          <ChatsArchiveAndSearchFooter
+            archivedConvs={archivedConvs}
+            showArchive={showArchive}
+            onToggleArchiveOpen={() => setArchiveOpen((v) => !v)}
+            renderConv={(c) => renderConv(c)}
+            searchQuery={search}
+            globalMessages={globalMessages}
+            onPressGlobalMessage={(m) => {
+              const parentConv = convById.get(m.conversationId);
+              if (parentConv) onSelectConversation(parentConv, m.id);
+            }}
           />
-          <View style={{ flexDirection: "row" }}>
-            <Pressable
-              onPress={() => setGlobalHasAttachment((p) => !p)}
-              style={[s.filterChip, globalHasAttachment && s.filterChipActive]}
-            >
-              <Text style={[s.filterChipText, globalHasAttachment && { color: "#fff" }]}>
-                Только с вложениями
-              </Text>
-            </Pressable>
-          </View>
-          <ErrorBanner message={globalError} onDismiss={() => setGlobalError(null)} />
-          {globalSearching ? (
-            <ActivityIndicator color={colors.primary} style={{ paddingVertical: 32 }} />
-          ) : (
-            <FlatList
-              {...PERF_FLATLIST_PROPS}
-              data={globalResults}
-              keyExtractor={(m) => m.id}
-              style={{ maxHeight: 380 }}
-              keyboardShouldPersistTaps="handled"
-              ListEmptyComponent={
-                <EmptyState
-                  icon="search-outline"
-                  title={
-                    globalQuery.trim() || globalHasAttachment
-                      ? "Совпадений не найдено"
-                      : "Введите запрос для поиска по перепискам"
-                  }
-                />
-              }
-              renderItem={({ item }) => (
-                <Pressable
-                  style={({ pressed }) => [s.globalRow, pressed && { opacity: 0.72 }]}
-                  onPress={() => {
-                    const conv = conversations.find((c) => c.id === item.conversationId);
-                    setGlobalSearchOpen(false);
-                    onSelectConversation(
-                      conv ?? {
-                        id: item.conversationId,
-                        type: item.conversationType,
-                        title: item.conversationTitle,
-                        description: null,
-                        avatarUrl: null,
-                        tags: [],
-                        isBroadcast: false,
-                        isPublic: false,
-                        isExternalAllowed: false,
-                        hasExternalParticipants: false,
-                        hasExternalMember: false,
-                        myRole: "member",
-                        memberCount: 2,
-                        unreadCount: 0,
-                        isPinned: false,
-                        pinOrder: null,
-                        peerUser: null,
-                        lastMessage: null,
-                        createdAt: item.createdAt,
-                      },
-                      item.id,
-                    );
-                  }}
-                >
-                  <View style={s.globalHeader}>
-                    <Text style={s.globalChat} numberOfLines={1}>
-                      {item.conversationTitle}
-                    </Text>
-                    <Text style={s.globalTime}>{formatShortDateTime(item.createdAt)}</Text>
-                  </View>
-                  <Text style={s.pickSub} numberOfLines={1}>
-                    {item.senderName}:{" "}
-                    {formatMobilePreview(item.type, item.content, item.deletedAt)}
-                  </Text>
-                </Pressable>
-              )}
-            />
-          )}
-        </ModalSheet>
-      )}
+        }
+      />
+
+      <ChatsUndoToast
+        toast={undoToast}
+        onUndo={() => {
+          const fn = undoToast?.undo;
+          setUndoToast(null);
+          if (fn) void fn();
+        }}
+      />
+
+      <ChatsModalsHost
+        serverUrl={serverUrl}
+        token={token}
+        users={users}
+        conversations={conversations}
+        folders={localFolders}
+        currentUserId={currentUserId}
+        currentUserRole={currentUserRole}
+        composeMenuOpen={composeMenuOpen}
+        onCloseComposeMenu={() => setComposeMenuOpen(false)}
+        composeModal={composeModal}
+        onOpenComposeModal={(mode) => setComposeModal({ open: true, mode })}
+        onCloseComposeModal={() => setComposeModal((p) => ({ ...p, open: false }))}
+        sheetTarget={sheetTarget}
+        sheetItems={sheetItems}
+        onCloseSheet={() => setSheetTarget(null)}
+        folderModal={folderModal}
+        onOpenFolderModal={(folder) => setFolderModal({ open: true, folder })}
+        onCloseFolderModal={() => setFolderModal({ open: false, folder: null })}
+        onFoldersChange={handleFoldersChange}
+        assignFoldersTarget={assignFoldersTarget}
+        onCloseAssignFolders={() => setAssignFoldersTarget(null)}
+        externalInviteOpen={externalInviteOpen}
+        onOpenExternalInvite={() =>
+          onOpenExternalInvite ? onOpenExternalInvite() : setExternalInviteOpen(true)
+        }
+        onCloseExternalInvite={() => setExternalInviteOpen(false)}
+        onCreateDm={onCreateDm}
+        onCreatedConversation={onChannelJoinedOrCreated}
+      />
     </View>
   );
 }
 
-const useStyles = createThemedStyles((colors) => ({
-  container: { flex: 1, backgroundColor: colors.bg },
+const useStyles = createThemedStyles((c) => ({
+  root: { flex: 1, backgroundColor: c.bg },
   topBar: {
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
     paddingHorizontal: 12,
-    paddingVertical: 10,
-    backgroundColor: colors.surface,
+    paddingVertical: 8,
+    backgroundColor: c.surface,
     borderBottomWidth: 1,
-    borderBottomColor: colors.surfaceBorder,
+    borderBottomColor: c.surfaceBorder,
   },
-  iconBtn: {
+  searchWrap: { flex: 1 },
+  topIconBtn: {
     width: 38,
     height: 38,
     borderRadius: 12,
-    backgroundColor: colors.surfaceAlt,
+    backgroundColor: c.surfaceAlt,
     alignItems: "center",
     justifyContent: "center",
   },
-  newBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 12,
-    backgroundColor: colors.primary,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  foldersBar: {
-    backgroundColor: colors.surface,
-    paddingHorizontal: 12,
-    paddingVertical: 7,
-    borderBottomWidth: 0.5,
-    borderBottomColor: colors.surfaceBorder,
-  },
-  globalPrompt: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    paddingHorizontal: 14,
-    paddingVertical: 9,
-    backgroundColor: colors.primarySurface,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.surfaceBorder,
-  },
-  globalPromptText: { color: colors.primaryText, fontSize: 13, fontWeight: "600", flex: 1 },
-  archiveBox: { borderBottomWidth: 1, borderBottomColor: colors.surfaceBorder },
-  archiveHeader: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 11,
-    backgroundColor: colors.surface,
-  },
-  archiveIcon: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
-    backgroundColor: colors.surfaceHover,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  archiveTitle: { color: colors.text, fontSize: 14.5, fontWeight: "700" },
-  archiveSub: { color: colors.textMuted, fontSize: 12, marginTop: 1 },
-  unreadMuted: {
-    minWidth: 20,
-    height: 20,
-    borderRadius: 10,
-    backgroundColor: colors.textDim,
-    paddingHorizontal: 6,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  unreadText: { color: "#fff", fontSize: 11, fontWeight: "700" },
-  pickRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 10,
-    paddingVertical: 9,
-    borderBottomWidth: 0.5,
-    borderBottomColor: colors.surfaceBorder,
-  },
-  smAvatar: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  smDot: {
-    position: "absolute",
-    right: 0,
-    bottom: 0,
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-    borderWidth: 1.5,
-    borderColor: colors.surface,
-  },
-  pickTitle: { color: colors.text, fontSize: 14, fontWeight: "600" },
-  pickSub: { color: colors.textMuted, fontSize: 12 },
-  filterChip: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 999,
-    backgroundColor: colors.inputBg,
-    borderWidth: 1,
-    borderColor: colors.surfaceBorder,
-  },
-  filterChipActive: { backgroundColor: colors.primary, borderColor: colors.primary },
-  filterChipText: { color: colors.textMuted, fontSize: 12, fontWeight: "600" },
-  globalRow: {
-    paddingVertical: 10,
-    borderBottomWidth: 0.5,
-    borderBottomColor: colors.surfaceBorder,
-    gap: 3,
-  },
-  globalHeader: {
+  sectionHdr: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    backgroundColor: c.surfaceSubtle,
   },
-  globalChat: { color: colors.text, fontSize: 13.5, fontWeight: "700", flex: 1 },
-  globalTime: { color: colors.textDim, fontSize: 11.5 },
+  sectionTitle: { fontSize: 12, fontWeight: "700", color: c.textMuted, textTransform: "uppercase" },
+  reorderToggle: {
+    paddingHorizontal: 10,
+    paddingVertical: 3,
+    borderRadius: 8,
+    backgroundColor: c.primarySurface,
+  },
+  reorderToggleTxt: { fontSize: 12, fontWeight: "700", color: c.primary },
 }));

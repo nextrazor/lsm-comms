@@ -10,9 +10,9 @@ import { useAppTheme } from "../theme";
 import {
   Btn,
   createThemedStyles,
+  DateTimeField,
   ErrorBanner,
   FormField,
-  formatLocalDateParts,
   type IoniconName,
   ModalSheet,
 } from "../ui";
@@ -64,27 +64,6 @@ const ITEMS: Item[] = [
   },
 ];
 
-function parseLocalDateParts(dateStr: string, timeStr: string): Date | null {
-  const dm = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr.trim());
-  const tm = /^(\d{2}):(\d{2})$/.exec(timeStr.trim());
-  if (!dm || !tm) return null;
-  const [y, mo, d, h, mi] = [
-    Number(dm[1]),
-    Number(dm[2]),
-    Number(dm[3]),
-    Number(tm[1]),
-    Number(tm[2]),
-  ];
-  if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59) return null;
-  const dt = new Date(y, mo - 1, d, h, mi, 0, 0);
-  return Number.isNaN(dt.getTime()) ||
-    dt.getFullYear() !== y ||
-    dt.getMonth() !== mo - 1 ||
-    dt.getDate() !== d
-    ? null
-    : dt;
-}
-
 interface MobileFormattingModalProps {
   visible: boolean;
   initialSubView?: "menu" | "link" | "date";
@@ -110,8 +89,7 @@ export function MobileFormattingModal({
   const [linkLabel, setLinkLabel] = useState("");
   const [linkUrl, setLinkUrl] = useState("");
   const [linkError, setLinkError] = useState<string | null>(null);
-  const [dateStr, setDateStr] = useState("");
-  const [timeStr, setTimeStr] = useState("");
+  const [selectedDate, setSelectedDate] = useState<Date>(() => new Date());
   const [dateLabel, setDateLabel] = useState("");
   const [dateError, setDateError] = useState<string | null>(null);
 
@@ -121,9 +99,7 @@ export function MobileFormattingModal({
     setLinkLabel(selectedText.trim());
     setLinkUrl("");
     setLinkError(null);
-    const parts = formatLocalDateParts(new Date());
-    setDateStr(parts.dateStr);
-    setTimeStr(parts.timeStr);
+    setSelectedDate(new Date());
     setDateLabel(selectedText.trim());
     setDateError(null);
   }, [visible, initialSubView, selectedText]);
@@ -131,16 +107,14 @@ export function MobileFormattingModal({
   const applyDatePreset = (offsetMs: number, fixedH?: number, fixedM?: number) => {
     const dt = new Date(Date.now() + offsetMs);
     if (fixedH !== undefined && fixedM !== undefined) dt.setHours(fixedH, fixedM, 0, 0);
-    const p = formatLocalDateParts(dt);
-    setDateStr(p.dateStr);
-    setTimeStr(p.timeStr);
+    setSelectedDate(dt);
     setDateError(null);
   };
 
-  const parsedDatePreview = useMemo(() => {
-    const dt = parseLocalDateParts(dateStr, timeStr);
-    return dt ? formatDateEntityDisplay(dt.toISOString()) : null;
-  }, [dateStr, timeStr]);
+  const parsedDatePreview = useMemo(
+    () => formatDateEntityDisplay(selectedDate.toISOString()),
+    [selectedDate],
+  );
 
   const handleLinkSubmit = () => {
     const safeUrl = normalizeSafeHttpUrlInput(linkUrl);
@@ -152,10 +126,8 @@ export function MobileFormattingModal({
   };
 
   const handleDateSubmit = () => {
-    const dt = parseLocalDateParts(dateStr, timeStr);
-    if (!dt) return setDateError("Укажите корректную дату (ГГГГ-ММ-ДД) и время (ЧЧ:ММ)");
     setDateError(null);
-    onInsertDate(dt.toISOString(), dateLabel.trim() || undefined);
+    onInsertDate(selectedDate.toISOString(), dateLabel.trim() || undefined);
     onClose();
   };
 
@@ -274,30 +246,15 @@ export function MobileFormattingModal({
               </Pressable>
             ))}
           </ScrollView>
-          <View style={s.dateRow}>
-            <FormField
-              label="Дата (ГГГГ-ММ-ДД)"
-              containerStyle={{ flex: 1 }}
-              value={dateStr}
-              onChangeText={(v) => {
-                setDateStr(v);
-                if (dateError) setDateError(null);
-              }}
-              placeholder="2026-12-20"
-              autoCapitalize="none"
-            />
-            <FormField
-              label="Время (ЧЧ:ММ)"
-              containerStyle={{ width: 112 }}
-              value={timeStr}
-              onChangeText={(v) => {
-                setTimeStr(v);
-                if (dateError) setDateError(null);
-              }}
-              placeholder="10:00"
-              autoCapitalize="none"
-            />
-          </View>
+          <DateTimeField
+            label="Дата и время"
+            mode="datetime"
+            value={selectedDate}
+            onChange={(dt) => {
+              setSelectedDate(dt);
+              if (dateError) setDateError(null);
+            }}
+          />
           <FormField
             label="Подпись (необязательно)"
             value={dateLabel}
@@ -361,7 +318,6 @@ const useStyles = createThemedStyles((colors) => ({
     paddingVertical: 6,
   },
   presetText: { color: colors.text, fontSize: 12.5, fontWeight: "500" },
-  dateRow: { flexDirection: "row", gap: 10 },
   previewBox: {
     flexDirection: "row",
     alignItems: "center",

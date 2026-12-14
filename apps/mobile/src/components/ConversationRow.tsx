@@ -1,240 +1,311 @@
-import Ionicons from "@expo/vector-icons/Ionicons";
-import { memo } from "react";
-import { Pressable, Text, View } from "react-native";
-import { formatMobilePreview, isConversationMuted } from "../chatUtils";
-import { usePresence, useTypingUsers } from "../realtimeStores";
-import { formatShortTime, useAppTheme } from "../theme";
-import type { ConversationSummaryDTO } from "../types";
-import { createThemedStyles } from "../ui";
-import { MobileUserAvatar } from "./MobileUserAvatar";
+import { Ionicons } from "@expo/vector-icons";
+import {
+  type ConversationSummaryDTO,
+  formatConversationLastMessagePreview,
+  formatSmartConversationTime,
+  isPlushkinBotConversation,
+  type PresenceStatus,
+} from "@lsm/shared/client";
+import { memo, useCallback, useMemo, useRef } from "react";
+import { Animated, PanResponder, Pressable, Text, View } from "react-native";
+import { isConversationMuted } from "../chatUtils";
+import { useTypingUsers } from "../realtimeStores";
+import { formatTypingSummary, getConversationDisplayTitle } from "../screens/chatDetailHelpers";
+import { TABULAR_NUMS, useAppTheme } from "../theme";
+import { createThemedStyles, hapticLight } from "../ui";
+import { ConversationRowAvatar, ConversationSwipeBackdrop } from "./chat/ConversationRowParts";
 
 export interface ConversationRowProps {
-  item: ConversationSummaryDTO;
   serverUrl: string;
+  item: ConversationSummaryDTO;
   currentUserId: string;
-  draft?: string;
-  onPress: (conv: ConversationSummaryDTO) => void;
-  onLongPress: (conv: ConversationSummaryDTO) => void;
+  currentUserName?: string;
+  presenceStatus?: PresenceStatus;
+  typingNames?: string[];
+  draftText?: string;
+  selected?: boolean;
+  reorderMode?: boolean;
+  canMoveUp?: boolean;
+  canMoveDown?: boolean;
+  onPress: () => void;
+  onLongPress: () => void;
+  onTogglePin: () => void;
+  onToggleRead: () => void;
+  onToggleMute: () => void;
+  onToggleArchive: () => void;
+  onMoveUp?: () => void;
+  onMoveDown?: () => void;
 }
 
+const SWIPE_SNAP = 112;
+
 export const ConversationRow = memo(function ConversationRow({
-  item,
   serverUrl,
+  item,
   currentUserId,
-  draft,
+  currentUserName,
+  presenceStatus,
+  typingNames,
+  draftText,
+  selected = false,
+  reorderMode = false,
+  canMoveUp = false,
+  canMoveDown = false,
   onPress,
   onLongPress,
+  onTogglePin,
+  onToggleRead,
+  onToggleMute,
+  onToggleArchive,
+  onMoveUp,
+  onMoveDown,
 }: ConversationRowProps) {
   const { colors } = useAppTheme();
   const s = useStyles();
-  const peerUid = item.type === "dm" ? (item.peerUserId ?? item.peerUser?.id ?? null) : null;
-  const peerPresence = usePresence(peerUid);
-  const typingMap = useTypingUsers(item.id);
-  const muted = isConversationMuted(item);
-  const draftText = (draft ?? "").replace(/\s+/g, " ").trim();
-  const typingNames = Object.entries(typingMap)
-    .filter(([uid]) => uid !== currentUserId)
-    .map(([, name]) => name);
-  const hasUnread = item.unreadCount > 0 || Boolean(item.markedUnread);
+  const panX = useRef(new Animated.Value(0)).current;
+  const openSideRef = useRef<"left" | "right" | null>(null);
+
+  const isPlushkin = isPlushkinBotConversation(item);
+  const isMuted = isConversationMuted(item);
+  const title = getConversationDisplayTitle(item);
+  const timestamp = formatSmartConversationTime(item.lastMessage?.createdAt ?? item.createdAt);
+  const liveTypingMap = useTypingUsers(item.id);
+  const resolvedTyping = useMemo(
+    () => typingNames ?? Object.values(liveTypingMap),
+    [liveTypingMap, typingNames],
+  );
+
+  const previewText = useMemo(() => {
+    if (resolvedTyping.length > 0) return formatTypingSummary(resolvedTyping);
+    if (draftText?.trim()) return `Черновик: ${draftText.trim()}`;
+    return formatConversationLastMessagePreview(item, currentUserId, currentUserName);
+  }, [currentUserId, currentUserName, draftText, item, resolvedTyping]);
+
+  const resetSwipe = useCallback(() => {
+    openSideRef.current = null;
+    Animated.spring(panX, { toValue: 0, useNativeDriver: true, speed: 20, bounciness: 0 }).start();
+  }, [panX]);
+
+  const panResponder = useMemo(
+    () =>
+      PanResponder.create({
+        onMoveShouldSetPanResponder: (_, g) =>
+          !reorderMode && Math.abs(g.dx) > 14 && Math.abs(g.dx) > Math.abs(g.dy) * 1.4,
+        onPanResponderMove: (_, g) => {
+          const base =
+            openSideRef.current === "right"
+              ? SWIPE_SNAP
+              : openSideRef.current === "left"
+                ? -SWIPE_SNAP
+                : 0;
+          const next = Math.max(-SWIPE_SNAP - 24, Math.min(SWIPE_SNAP + 24, base + g.dx));
+          panX.setValue(next);
+        },
+        onPanResponderRelease: (_, g) => {
+          const base =
+            openSideRef.current === "right"
+              ? SWIPE_SNAP
+              : openSideRef.current === "left"
+                ? -SWIPE_SNAP
+                : 0;
+          const total = base + g.dx;
+          if (total > 48) {
+            openSideRef.current = "right";
+            hapticLight();
+            Animated.spring(panX, { toValue: SWIPE_SNAP, useNativeDriver: true }).start();
+          } else if (total < -48) {
+            openSideRef.current = "left";
+            hapticLight();
+            Animated.spring(panX, { toValue: -SWIPE_SNAP, useNativeDriver: true }).start();
+          } else {
+            resetSwipe();
+          }
+        },
+      }),
+    [panX, reorderMode, resetSwipe],
+  );
+
+  const unreadBadgeCount = item.unreadCount;
+  const showDot = unreadBadgeCount === 0 && Boolean(item.markedUnread);
 
   return (
-    <Pressable
-      testID={`chat-row-${item.id}`}
-      style={({ pressed }) => [s.row, item.isPinned && s.rowPinned, pressed && { opacity: 0.72 }]}
-      onPress={() => onPress(item)}
-      onLongPress={() => onLongPress(item)}
-    >
-      <View style={s.avatarWrap}>
-        {item.type === "dm" && item.peerUser ? (
-          <MobileUserAvatar
-            serverUrl={serverUrl}
-            displayName={item.peerUser.displayName || item.title}
-            avatarUrl={item.peerUser.avatarUrl}
-            size={48}
-            fontSize={16}
-          />
-        ) : item.avatarUrl ? (
-          <MobileUserAvatar
-            serverUrl={serverUrl}
-            displayName={item.title}
-            avatarUrl={item.avatarUrl}
-            size={48}
-            fontSize={16}
-          />
-        ) : item.type === "channel" ? (
-          <View style={[s.avatar, { backgroundColor: colors.primary }]}>
-            <Ionicons name="megaphone" size={20} color="#fff" />
-          </View>
-        ) : item.type === "group" ? (
-          <View style={[s.avatar, { backgroundColor: colors.violet }]}>
-            <Ionicons name="people" size={20} color="#fff" />
-          </View>
-        ) : (
-          <MobileUserAvatar
-            serverUrl={serverUrl}
-            displayName={item.title}
-            size={48}
-            fontSize={16}
-          />
-        )}
-        {item.type === "dm" &&
-        (peerPresence?.status === "online" || peerPresence?.status === "in_call") ? (
-          <View style={[s.dot, peerPresence.status === "in_call" ? s.dotCall : s.dotOnline]} />
-        ) : null}
-      </View>
+    <View style={s.outer}>
+      <ConversationSwipeBackdrop
+        isPinned={item.isPinned}
+        hasUnread={unreadBadgeCount > 0 || showDot}
+        isMuted={isMuted}
+        isArchived={Boolean(item.isArchived)}
+        onPin={() => {
+          resetSwipe();
+          onTogglePin();
+        }}
+        onRead={() => {
+          resetSwipe();
+          onToggleRead();
+        }}
+        onMute={() => {
+          resetSwipe();
+          onToggleMute();
+        }}
+        onArchive={() => {
+          resetSwipe();
+          onToggleArchive();
+        }}
+      />
 
-      <View style={s.body}>
-        <View style={s.topRow}>
-          <View style={s.titleWrap}>
-            {item.type === "channel" ? (
-              <Ionicons
-                name="megaphone-outline"
-                size={13}
-                color={colors.primary}
-                style={{ marginRight: 4 }}
-              />
-            ) : null}
-            {item.type === "group" ? (
-              <Ionicons
-                name="people-outline"
-                size={13}
-                color={colors.textMuted}
-                style={{ marginRight: 4 }}
-              />
-            ) : null}
-            <Text style={s.title} numberOfLines={1}>
-              {item.title}
-              {item.type === "dm" && item.peerUser?.statusEmoji
-                ? ` ${item.peerUser.statusEmoji}`
-                : ""}
-            </Text>
-            {muted ? (
-              <Ionicons
-                name="volume-mute-outline"
-                size={13}
-                color={colors.textDim}
-                style={{ marginLeft: 5 }}
-              />
-            ) : null}
-            {(item.hasExternalMember ?? item.hasExternalParticipants) ? (
-              <View style={s.extBadge}>
-                <Text style={s.extText}>Внеш.</Text>
-              </View>
-            ) : null}
-          </View>
-          <View style={s.timeWrap}>
-            {item.isPinned ? (
-              <View style={s.pinBadge}>
-                <Ionicons name="pin" size={11} color={colors.primary} />
-              </View>
-            ) : null}
-            <Text style={s.time}>
-              {item.lastMessage ? formatShortTime(item.lastMessage.createdAt) : ""}
-            </Text>
-          </View>
-        </View>
+      <Animated.View
+        {...panResponder.panHandlers}
+        style={[s.rowCard, selected && s.rowCardSelected, { transform: [{ translateX: panX }] }]}
+      >
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => {
+            if (openSideRef.current) {
+              resetSwipe();
+              return;
+            }
+            onPress();
+          }}
+          onLongPress={onLongPress}
+          style={s.pressable}
+        >
+          <ConversationRowAvatar
+            serverUrl={serverUrl}
+            item={item}
+            title={title}
+            isPlushkin={isPlushkin}
+            presenceStatus={presenceStatus}
+          />
 
-        <View style={s.bottomRow}>
-          {typingNames.length > 0 ? (
-            <Text style={s.typing} numberOfLines={1}>
-              {item.type === "dm" ? "печатает..." : `${typingNames[0]} печатает...`}
-            </Text>
-          ) : draftText ? (
-            <Text style={s.preview} numberOfLines={1}>
-              <Text style={s.draftPrefix}>Черновик: </Text>
-              {draftText}
-            </Text>
-          ) : (
-            <Text style={s.preview} numberOfLines={1}>
-              {item.lastMessage
-                ? `${item.lastMessage.senderName}: ${formatMobilePreview(item.lastMessage.type, item.lastMessage.content)}`
-                : "Нет сообщений"}
-            </Text>
-          )}
-          {hasUnread ? (
-            <View style={[s.unreadBadge, muted && s.unreadMuted]}>
-              <Text style={s.unreadText}>
-                {item.unreadCount > 0 ? (item.unreadCount > 99 ? "99+" : item.unreadCount) : "•"}
+          <View style={s.center}>
+            <View style={s.topRow}>
+              <Text style={s.title} numberOfLines={1}>
+                {title}
+              </Text>
+              {isPlushkin ? (
+                <View style={[s.pill, { backgroundColor: colors.accentSoft }]}>
+                  <Text style={[s.pillTxt, { color: colors.accent }]}>AI</Text>
+                </View>
+              ) : null}
+              {item.type === "channel" ? (
+                <View style={[s.pill, { backgroundColor: colors.violetSurface }]}>
+                  <Text style={[s.pillTxt, { color: colors.violetText }]}>Канал</Text>
+                </View>
+              ) : null}
+              {item.type === "group" && item.memberCount ? (
+                <View style={s.membersChip}>
+                  <Ionicons name="people" size={11} color={colors.textMuted} />
+                  <Text style={s.membersTxt}>{item.memberCount}</Text>
+                </View>
+              ) : null}
+              {item.peerUser?.role === "guest" ? (
+                <View style={[s.pill, { backgroundColor: colors.warnSurface }]}>
+                  <Text style={[s.pillTxt, { color: colors.warnText }]}>Внешний</Text>
+                </View>
+              ) : null}
+              {isMuted ? <Ionicons name="volume-mute" size={13} color={colors.textMuted} /> : null}
+            </View>
+
+            <View style={s.bottomRow}>
+              <Text
+                style={[
+                  s.preview,
+                  resolvedTyping.length > 0 && { color: colors.primary, fontWeight: "600" },
+                  draftText?.trim() && resolvedTyping.length === 0 && { color: colors.danger },
+                ]}
+                numberOfLines={1}
+              >
+                {previewText}
               </Text>
             </View>
-          ) : null}
-        </View>
-      </View>
-    </Pressable>
+          </View>
+
+          <View style={s.right}>
+            <View style={s.timeRow}>
+              {item.isPinned ? <Ionicons name="pin" size={11} color={colors.textMuted} /> : null}
+              <Text style={[s.time, TABULAR_NUMS]}>{timestamp}</Text>
+            </View>
+
+            {reorderMode && item.isPinned ? (
+              <View style={s.reorderBtns}>
+                <Pressable
+                  disabled={!canMoveUp}
+                  onPress={onMoveUp}
+                  style={[s.reorderBtn, !canMoveUp && s.reorderDisabled]}
+                >
+                  <Ionicons name="chevron-up" size={15} color={colors.text} />
+                </Pressable>
+                <Pressable
+                  disabled={!canMoveDown}
+                  onPress={onMoveDown}
+                  style={[s.reorderBtn, !canMoveDown && s.reorderDisabled]}
+                >
+                  <Ionicons name="chevron-down" size={15} color={colors.text} />
+                </Pressable>
+              </View>
+            ) : unreadBadgeCount > 0 ? (
+              <View style={[s.unreadBadge, isMuted && s.unreadBadgeMuted]}>
+                <Text style={s.unreadTxt}>{unreadBadgeCount > 99 ? "99+" : unreadBadgeCount}</Text>
+              </View>
+            ) : showDot ? (
+              <View style={[s.unreadDot, isMuted && s.unreadBadgeMuted]} />
+            ) : null}
+          </View>
+        </Pressable>
+      </Animated.View>
+    </View>
   );
 });
 
-const useStyles = createThemedStyles((colors) => ({
-  row: {
+const useStyles = createThemedStyles((c) => ({
+  outer: { position: "relative", overflow: "hidden" },
+  rowCard: {
+    backgroundColor: c.bg,
+    borderBottomWidth: 1,
+    borderBottomColor: c.rowSeparator,
+  },
+  rowCardSelected: { backgroundColor: c.selectionBg },
+  pressable: {
     flexDirection: "row",
     alignItems: "center",
     gap: 12,
     paddingHorizontal: 14,
     paddingVertical: 11,
-    borderBottomWidth: 0.5,
-    borderBottomColor: colors.surfaceBorder,
   },
-  rowPinned: { backgroundColor: colors.surface },
-  avatarWrap: { position: "relative" },
-  avatar: {
-    width: 48,
-    height: 48,
-    borderRadius: 24,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  dot: {
-    position: "absolute",
-    right: 0,
-    bottom: 0,
-    width: 13,
-    height: 13,
-    borderRadius: 7,
-    borderWidth: 2,
-    borderColor: colors.bg,
-  },
-  dotOnline: { backgroundColor: colors.success },
-  dotCall: { backgroundColor: colors.primary },
-  body: { flex: 1, minWidth: 0, gap: 4 },
-  topRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
-  titleWrap: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center" },
-  title: { color: colors.text, fontSize: 15, fontWeight: "700", flexShrink: 1 },
-  extBadge: {
-    marginLeft: 6,
-    backgroundColor: colors.warnSurface,
-    paddingHorizontal: 5,
-    paddingVertical: 1,
-    borderRadius: 5,
-  },
-  extText: { color: colors.warnText, fontSize: 10, fontWeight: "700" },
-  timeWrap: { flexDirection: "row", alignItems: "center", gap: 4 },
-  pinBadge: {
-    width: 18,
-    height: 18,
-    borderRadius: 9,
-    backgroundColor: colors.primarySurface,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  time: { color: colors.textDim, fontSize: 11.5 },
-  bottomRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: 8,
-  },
-  preview: { flex: 1, color: colors.textMuted, fontSize: 13 },
-  typing: { flex: 1, color: colors.primaryText, fontSize: 13, fontStyle: "italic" },
-  draftPrefix: { color: colors.dangerText, fontWeight: "600" },
+  center: { flex: 1, minWidth: 0, gap: 4 },
+  topRow: { flexDirection: "row", alignItems: "center", gap: 5 },
+  title: { fontSize: 15, fontWeight: "700", color: c.text, flexShrink: 1 },
+  pill: { paddingHorizontal: 6, paddingVertical: 1, borderRadius: 6 },
+  pillTxt: { fontSize: 10, fontWeight: "700" },
+  membersChip: { flexDirection: "row", alignItems: "center", gap: 2 },
+  membersTxt: { fontSize: 11, color: c.textMuted, fontWeight: "600" },
+  bottomRow: { flexDirection: "row", alignItems: "center" },
+  preview: { fontSize: 13, color: c.textSecondary, flex: 1 },
+  right: { alignItems: "flex-end", gap: 6, minWidth: 46 },
+  timeRow: { flexDirection: "row", alignItems: "center", gap: 3 },
+  time: { fontSize: 11, color: c.textMuted },
   unreadBadge: {
     minWidth: 20,
     height: 20,
     borderRadius: 10,
-    backgroundColor: colors.primary,
     paddingHorizontal: 6,
+    backgroundColor: c.primary,
     alignItems: "center",
     justifyContent: "center",
   },
-  unreadMuted: { backgroundColor: colors.textDim },
-  unreadText: { color: "#fff", fontSize: 11, fontWeight: "700" },
+  unreadBadgeMuted: { backgroundColor: c.textDim },
+  unreadTxt: { fontSize: 11, fontWeight: "700", color: "#ffffff" },
+  unreadDot: { width: 10, height: 10, borderRadius: 5, backgroundColor: c.primary },
+  reorderBtns: { flexDirection: "row", gap: 4 },
+  reorderBtn: {
+    width: 26,
+    height: 26,
+    borderRadius: 8,
+    backgroundColor: c.surfaceAlt,
+    borderWidth: 1,
+    borderColor: c.surfaceBorder,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  reorderDisabled: { opacity: 0.35 },
 }));

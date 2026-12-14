@@ -1,0 +1,244 @@
+import { Ionicons } from "@expo/vector-icons";
+import type {
+  AiMessageFeedback,
+  ChatMessageDTO,
+  ConversationSummaryDTO,
+  PlushkinRefinementKind,
+  PlushkinResponseMode,
+  UserRole,
+} from "@lsm/shared/client";
+import type { RefObject } from "react";
+import {
+  ActivityIndicator,
+  FlatList,
+  type NativeScrollEvent,
+  type NativeSyntheticEvent,
+  Pressable,
+  Text,
+  View,
+} from "react-native";
+import { type MobileQueuedUploadMessage, mobileChatUploadQueue } from "../../chatUploadQueue";
+import { useAppTheme } from "../../theme";
+import {
+  ChatMessagesSkeleton,
+  createThemedStyles,
+  EmptyState,
+  formatMessageDateLabel,
+  getLocalDateKey,
+  PERF_FLATLIST_PROPS,
+} from "../../ui";
+import { MessageBubbleRow } from "../MessageBubbleRow";
+import { MobilePlushkinWelcome } from "../MobilePlushkinExtras";
+import { MobileUploadingMessageRow } from "./UploadingMessageRow";
+
+const GROUP_WINDOW_MS = 180_000;
+
+interface ChatDetailFeedProps {
+  listRef: RefObject<FlatList<ChatMessageDTO> | null>;
+  messages: ChatMessageDTO[];
+  loading: boolean;
+  loadingOlder: boolean;
+  loadingNewer: boolean;
+  isPlushkinBotChat: boolean;
+  isThread: boolean;
+  conversation: ConversationSummaryDTO;
+  serverUrl: string;
+  token: string;
+  currentUserId: string;
+  currentUserName?: string;
+  currentUserRole: UserRole;
+  multiSelectMode: boolean;
+  selectedIds: string[];
+  highlightedId: string | null;
+  latestAiId: string | null;
+  peerLastReadAt: string | null;
+  votingPollId: string | null;
+  allMessagesById: ReadonlyMap<string, ChatMessageDTO>;
+  uploadJobs: MobileQueuedUploadMessage[];
+  showScrollBottom: boolean;
+  unreadBelow: number;
+  onScroll: (e: NativeSyntheticEvent<NativeScrollEvent>) => void;
+  onJumpToLatest: () => void;
+  onToggleSelect: (id: string) => void;
+  onOpenMenu: (msg: ChatMessageDTO) => void;
+  onSwipeReply: (msg: ChatMessageDTO) => void;
+  onJumpToMessage: (id: string) => void;
+  onPressSender: (senderId: string) => void;
+  onOpenImage: (url: string, title: string) => void;
+  onToggleReaction: (msgId: string, emoji: string) => void;
+  onShowReactionUsers: (msg: ChatMessageDTO) => void;
+  onVotePoll: (pollId: string, optId: string, voted: boolean, multi: boolean) => void;
+  onOpenThread: (msg: ChatMessageDTO) => void;
+  onSendStarter: (prompt: string, mode?: PlushkinResponseMode) => void;
+  onSendAiFollowUp: (prompt: string) => void;
+  onRegenerateAi: (
+    msg: ChatMessageDTO,
+    opts?: { mode?: PlushkinResponseMode; refinement?: PlushkinRefinementKind },
+  ) => void;
+  onAiFeedback: (msg: ChatMessageDTO, fb: AiMessageFeedback | null) => void;
+  onSwitchAiVersion: (msg: ChatMessageDTO, idx: number) => void;
+}
+
+export function ChatDetailFeed(p: ChatDetailFeedProps) {
+  const { colors } = useAppTheme();
+  const s = useStyles();
+
+  return (
+    <View style={s.feedWrap}>
+      {p.loading ? (
+        <ChatMessagesSkeleton />
+      ) : (
+        <FlatList
+          {...PERF_FLATLIST_PROPS}
+          ref={p.listRef}
+          data={p.messages}
+          keyExtractor={(m) => m.id}
+          maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
+          onScroll={p.onScroll}
+          scrollEventThrottle={80}
+          onScrollToIndexFailed={(info) => {
+            p.listRef.current?.scrollToOffset({
+              offset: Math.max(0, info.averageItemLength * info.index),
+              animated: true,
+            });
+          }}
+          ListHeaderComponent={
+            p.loadingOlder ? (
+              <ActivityIndicator color={colors.primary} style={s.pageLoader} />
+            ) : null
+          }
+          ListEmptyComponent={
+            p.isPlushkinBotChat ? (
+              <MobilePlushkinWelcome onSelectStarter={p.onSendStarter} />
+            ) : (
+              <EmptyState
+                icon={p.isThread ? "chatbubbles-outline" : "mail-open-outline"}
+                title={p.isThread ? "Пока нет комментариев" : "Сообщений пока нет"}
+                description="Напишите первое сообщение или прикрепите файл."
+              />
+            )
+          }
+          ListFooterComponent={
+            <View>
+              {p.uploadJobs.map((job) => (
+                <MobileUploadingMessageRow
+                  key={job.id}
+                  job={job}
+                  onCancelJob={(id) => mobileChatUploadQueue.cancelJob(id)}
+                  onCancelFile={(jid, fid) => mobileChatUploadQueue.cancelFile(jid, fid)}
+                  onRetryJob={(id) => mobileChatUploadQueue.retryJob(id)}
+                />
+              ))}
+              {p.loadingNewer ? (
+                <ActivityIndicator color={colors.primary} style={s.pageLoader} />
+              ) : null}
+            </View>
+          }
+          renderItem={({ item, index }) => {
+            const prev = p.messages[index - 1];
+            const next = p.messages[index + 1];
+            const showDate =
+              !prev || getLocalDateKey(prev.createdAt) !== getLocalDateKey(item.createdAt);
+            const groupedPrev =
+              Boolean(prev) &&
+              !showDate &&
+              prev?.senderId === item.senderId &&
+              item.type !== "system" &&
+              prev?.type !== "system" &&
+              Date.parse(item.createdAt) - Date.parse(prev?.createdAt ?? "0") <= GROUP_WINDOW_MS;
+            const sameNext =
+              Boolean(next) &&
+              getLocalDateKey(next?.createdAt ?? "") === getLocalDateKey(item.createdAt) &&
+              next?.senderId === item.senderId &&
+              item.type !== "system" &&
+              next?.type !== "system" &&
+              Date.parse(next?.createdAt ?? "0") - Date.parse(item.createdAt) <= GROUP_WINDOW_MS;
+
+            return (
+              <MessageBubbleRow
+                item={item}
+                dateLabel={formatMessageDateLabel(item.createdAt)}
+                showDateSeparator={showDate}
+                isGroupedWithPrev={groupedPrev}
+                isSameNext={sameNext}
+                isGroupOrChannel={p.conversation.type !== "dm"}
+                serverUrl={p.serverUrl}
+                token={p.token}
+                currentUserId={p.currentUserId}
+                currentUserName={p.currentUserName}
+                currentUserRole={p.currentUserRole}
+                isChannelWithComments={
+                  !p.isThread &&
+                  p.conversation.type === "channel" &&
+                  Boolean(p.conversation.commentsEnabled)
+                }
+                multiSelectMode={p.multiSelectMode}
+                selected={p.selectedIds.includes(item.id)}
+                isHighlighted={p.highlightedId === item.id}
+                isLatestAi={item.id === p.latestAiId}
+                peerLastReadAt={p.peerLastReadAt}
+                votingPollId={p.votingPollId}
+                allMessagesById={p.allMessagesById}
+                onToggleSelect={p.onToggleSelect}
+                onOpenMenu={p.onOpenMenu}
+                onSwipeReply={p.onSwipeReply}
+                onJumpToMessage={p.onJumpToMessage}
+                onPressSender={p.onPressSender}
+                onOpenImage={p.onOpenImage}
+                onToggleReaction={(mid, emoji) => p.onToggleReaction(mid, emoji)}
+                onShowReactionUsers={p.onShowReactionUsers}
+                onVotePoll={p.onVotePoll}
+                onOpenThread={p.onOpenThread}
+                onSendAiFollowUp={p.onSendAiFollowUp}
+                onRegenerateAi={p.onRegenerateAi}
+                onAiFeedback={p.onAiFeedback}
+                onSwitchAiVersion={p.onSwitchAiVersion}
+              />
+            );
+          }}
+        />
+      )}
+
+      {p.showScrollBottom ? (
+        <Pressable onPress={p.onJumpToLatest} style={s.scrollFab}>
+          <Ionicons name="arrow-down" size={19} color="#ffffff" />
+          {p.unreadBelow > 0 ? (
+            <View style={s.fabBadge}>
+              <Text style={s.fabBadgeTxt}>{p.unreadBelow > 99 ? "99+" : p.unreadBelow}</Text>
+            </View>
+          ) : null}
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}
+
+const useStyles = createThemedStyles((c) => ({
+  feedWrap: { flex: 1 },
+  pageLoader: { paddingVertical: 12 },
+  scrollFab: {
+    position: "absolute",
+    right: 14,
+    bottom: 14,
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    backgroundColor: c.primary,
+    alignItems: "center",
+    justifyContent: "center",
+    elevation: 4,
+  },
+  fabBadge: {
+    position: "absolute",
+    top: -6,
+    right: -4,
+    minWidth: 20,
+    height: 20,
+    borderRadius: 10,
+    paddingHorizontal: 5,
+    backgroundColor: c.danger,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  fabBadgeTxt: { fontSize: 10, fontWeight: "800", color: "#ffffff" },
+}));

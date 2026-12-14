@@ -1,87 +1,139 @@
-import Ionicons from "@expo/vector-icons/Ionicons";
+import { Ionicons } from "@expo/vector-icons";
+import type { PublicUser } from "@lsm/shared/client";
 import { memo } from "react";
 import { Pressable, Text, View } from "react-native";
-import { usePresence } from "../realtimeStores";
 import { useAppTheme } from "../theme";
-import type { PublicUser } from "../types";
 import { createThemedStyles } from "../ui";
 import { MobileUserAvatar } from "./MobileUserAvatar";
 
-export const UserPickRow = memo(function UserPickRow({
-  item,
-  serverUrl,
-  picked,
-  isGroup,
-  creating,
-  onPress,
-}: {
-  item: PublicUser;
+export interface UserPickRowProps {
   serverUrl: string;
-  picked: boolean;
-  isGroup: boolean;
-  creating: boolean;
+  user: PublicUser;
+  selected?: boolean;
   onPress: () => void;
-}) {
+  showCheckbox?: boolean;
+}
+
+export const UserPickRow = memo(function UserPickRow({
+  serverUrl,
+  user,
+  selected = false,
+  onPress,
+  showCheckbox = false,
+}: UserPickRowProps) {
   const { colors } = useAppTheme();
   const s = useStyles();
-  const p = usePresence(item.id);
+  const isGuest = user.role === "guest";
+  const isBot = user.role === "ai_agent";
+
   return (
     <Pressable
-      style={({ pressed }) => [s.pickRow, pressed && { opacity: 0.72 }]}
-      disabled={creating}
+      accessibilityRole="button"
       onPress={onPress}
+      style={[s.row, selected && s.rowSelected]}
     >
-      <View style={{ position: "relative" }}>
-        <MobileUserAvatar
-          serverUrl={serverUrl}
-          displayName={item.displayName}
-          avatarUrl={item.avatarUrl}
-          size={38}
-          fontSize={13}
-        />
-        {p?.status === "online" || p?.status === "in_call" ? (
-          <View
-            style={[
-              s.smDot,
-              { backgroundColor: p.status === "in_call" ? colors.primary : colors.success },
-            ]}
-          />
-        ) : null}
+      <MobileUserAvatar
+        serverUrl={serverUrl}
+        displayName={user.displayName}
+        avatarUrl={user.avatarUrl}
+        isAi={isBot}
+        size={38}
+      />
+
+      <View style={s.info}>
+        <View style={s.nameRow}>
+          <Text style={s.name} numberOfLines={1}>
+            {user.displayName}
+          </Text>
+          {user.statusEmoji ? <Text style={s.emoji}>{user.statusEmoji}</Text> : null}
+          {isGuest ? (
+            <View style={s.guestPill}>
+              <Text style={s.guestPillText}>Внешний</Text>
+            </View>
+          ) : null}
+          {isBot ? (
+            <View style={s.aiPill}>
+              <Text style={s.aiPillText}>AI</Text>
+            </View>
+          ) : null}
+        </View>
+        <Text style={s.sub} numberOfLines={1}>
+          {user.statusText || user.email || ""}
+        </Text>
       </View>
-      <View style={{ flex: 1 }}>
-        <Text style={s.pickTitle}>{item.displayName}</Text>
-        <Text style={s.pickSub}>{item.email || "Сотрудник"}</Text>
-      </View>
-      {isGroup ? (
+
+      {showCheckbox ? (
         <Ionicons
-          name={picked ? "checkbox" : "square-outline"}
-          size={20}
-          color={picked ? colors.primary : colors.textDim}
+          name={selected ? "checkbox" : "square-outline"}
+          size={21}
+          color={selected ? colors.primary : colors.textMuted}
         />
-      ) : null}
+      ) : (
+        <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />
+      )}
     </Pressable>
   );
 });
 
-const useStyles = createThemedStyles((colors) => ({
-  pickRow: {
+const useStyles = createThemedStyles((c) => ({
+  row: {
     flexDirection: "row",
     alignItems: "center",
     gap: 10,
+    paddingHorizontal: 10,
     paddingVertical: 9,
-    borderBottomWidth: 0.5,
-    borderBottomColor: colors.surfaceBorder,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: c.surfaceBorder,
+    backgroundColor: c.surface,
   },
-  smDot: {
-    position: "absolute",
-    right: 0,
-    bottom: 0,
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-    borderWidth: 1.5,
-    borderColor: colors.surface,
+  rowSelected: {
+    borderColor: c.primary,
+    backgroundColor: c.primarySurface,
   },
-  pickTitle: { color: colors.text, fontSize: 14, fontWeight: "600" },
-  pickSub: { color: colors.textMuted, fontSize: 12 },
+  info: {
+    flex: 1,
+    minWidth: 0,
+  },
+  nameRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  name: {
+    fontSize: 15,
+    fontWeight: "600",
+    color: c.text,
+    flexShrink: 1,
+  },
+  emoji: {
+    fontSize: 14,
+  },
+  guestPill: {
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: 6,
+    backgroundColor: c.warnSurface,
+  },
+  guestPillText: {
+    fontSize: 10,
+    fontWeight: "700",
+    color: c.warnText,
+  },
+  aiPill: {
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: 6,
+    backgroundColor: c.accentSoft,
+  },
+  aiPillText: {
+    fontSize: 10,
+    fontWeight: "700",
+    color: c.accent,
+  },
+  sub: {
+    fontSize: 12,
+    color: c.textSecondary,
+    marginTop: 2,
+  },
 }));

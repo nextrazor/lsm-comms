@@ -1,9 +1,17 @@
 export * from "./api-client.js";
+export * from "./avatar-colors.js";
 export * from "./barge-in.js";
 export * from "./breakouts.js";
+export * from "./calendar-utils.js";
+export * from "./chat-format.js";
 export * from "./chat-utils.js";
 export * from "./code-highlight.js";
 export * from "./constants.js";
+export * from "./date-time.js";
+export * from "./email-html-blocks.js";
+export * from "./exchange-form.js";
+export { getExchangeMailAttachmentUrl, getExchangeMailEmlUrl } from "./mail-api.js";
+export * from "./mail-utils.js";
 export * from "./markdown.js";
 export * from "./meeting-schedule.js";
 export * from "./mic-hotkeys.js";

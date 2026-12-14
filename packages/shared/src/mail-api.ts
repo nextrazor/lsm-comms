@@ -7,6 +7,32 @@ export interface MailApiTransport {
   del: <R>(path: string, token?: string | null) => Promise<R>;
 }
 
+export function getExchangeMailAttachmentUrl(
+  messageId: string,
+  attachmentId: string,
+  token?: string | null,
+  download = false,
+  baseUrl = "",
+): string {
+  const base = baseUrl.replace(/\/+$/, "");
+  const path = `${base}/api/v1/exchange/mail/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`;
+  const params = new URLSearchParams();
+  if (token) params.set("token", token);
+  if (download) params.set("download", "1");
+  const query = params.toString();
+  return query ? `${path}?${query}` : path;
+}
+
+export function getExchangeMailEmlUrl(
+  messageId: string,
+  token?: string | null,
+  baseUrl = "",
+): string {
+  const base = baseUrl.replace(/\/+$/, "");
+  const path = `${base}/api/v1/exchange/mail/${encodeURIComponent(messageId)}/eml`;
+  return token ? `${path}?token=${encodeURIComponent(token)}` : path;
+}
+
 type QueryStringBuilder = (params: Record<string, string | number | boolean | undefined>) => string;
 
 export function createMailApiMethods(t: MailApiTransport, qs: QueryStringBuilder) {

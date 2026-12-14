@@ -1,5 +1,5 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import {
   ActivityIndicator,
   Pressable,
@@ -13,106 +13,268 @@ import {
   View,
   type ViewStyle,
 } from "react-native";
-import { useAppTheme } from "../theme";
-import { createThemedStyles, type IoniconName } from "./styles";
+import { cardShadow, type ThemePalette, useAppTheme } from "../theme";
+import { type IoniconName, useControlStyles } from "./styles";
 
-export function Btn({
-  label,
-  variant = "primary",
-  size = "md",
-  icon,
-  loading,
-  disabled,
-  onPress,
-  style,
-  textStyle,
-  testID,
-}: {
+export type BtnVariant = "primary" | "secondary" | "outline" | "danger" | "success" | "ghost";
+export type BtnSize = "xs" | "sm" | "md" | "lg";
+export type BadgeTone = "neutral" | "accent" | "success" | "warning" | "danger" | "violet" | "cyan";
+
+export interface TabOption<T extends string> {
+  id: T;
   label: string;
-  variant?: "primary" | "secondary" | "outline" | "danger" | "ghost";
-  size?: "sm" | "md" | "lg";
+  icon?: IoniconName;
+  badge?: number | string;
+  disabled?: boolean;
+  testID?: string;
+}
+
+const BTN_SIZE_META: Record<BtnSize, { iconSize: number; fontSize: number }> = {
+  xs: { iconSize: 13, fontSize: 11.5 },
+  sm: { iconSize: 15, fontSize: 12.5 },
+  md: { iconSize: 17, fontSize: 13.5 },
+  lg: { iconSize: 17, fontSize: 15 },
+};
+
+function resolveBtnColors(variant: BtnVariant, isDisabled: boolean, colors: ThemePalette) {
+  const solid = variant === "primary" || variant === "danger" || variant === "success";
+  const bg =
+    variant === "primary"
+      ? colors.accent
+      : variant === "danger"
+        ? colors.danger
+        : variant === "success"
+          ? colors.success
+          : variant === "secondary"
+            ? isDisabled
+              ? colors.surfaceSubtle
+              : colors.surfaceElevated
+            : "transparent";
+  const fg = solid
+    ? "#ffffff"
+    : isDisabled
+      ? colors.textDim
+      : variant === "ghost"
+        ? colors.textMuted
+        : colors.text;
+  const hasBorder = variant === "outline" || variant === "secondary";
+  const borderColor = isDisabled ? colors.border : colors.borderStrong;
+  return { solid, bg, fg, borderStyle: hasBorder ? { borderWidth: 1, borderColor } : undefined };
+}
+
+export function Btn(props: {
+  label: string;
+  variant?: BtnVariant;
+  size?: BtnSize;
   icon?: IoniconName;
   loading?: boolean;
   disabled?: boolean;
+  fullWidth?: boolean;
   onPress: () => void;
   style?: StyleProp<ViewStyle>;
   textStyle?: StyleProp<TextStyle>;
   testID?: string;
+  accessibilityLabel?: string;
 }) {
-  const { colors } = useAppTheme();
-  const s = useStyles();
-  const bg =
-    variant === "primary"
-      ? colors.primary
-      : variant === "danger"
-        ? colors.dangerSurface
-        : variant === "secondary"
-          ? colors.surfaceHover
-          : "transparent";
-  const fg =
-    variant === "primary" ? "#fff" : variant === "danger" ? colors.dangerText : colors.text;
-  const border =
-    variant === "outline"
-      ? { borderWidth: 1, borderColor: colors.surfaceBorderStrong }
-      : variant === "danger"
-        ? { borderWidth: 1, borderColor: colors.dangerBorder }
-        : undefined;
-  const pad = size === "sm" ? s.btnSm : size === "lg" ? s.btnLg : s.btnMd;
+  const { variant = "primary", size = "md", loading, disabled, fullWidth = false } = props;
+  const { colors, isDark } = useAppTheme();
+  const s = useControlStyles();
+  const isDisabled = Boolean(disabled || loading);
+  const { solid, bg, fg, borderStyle } = resolveBtnColors(variant, isDisabled, colors);
+  const padMap = { xs: s.btnXs, sm: s.btnSm, md: s.btnMd, lg: s.btnLg } as const;
+  const { iconSize, fontSize } = BTN_SIZE_META[size];
+
   return (
     <Pressable
-      testID={testID}
-      disabled={disabled || loading}
-      onPress={onPress}
+      testID={props.testID}
+      accessibilityRole="button"
+      accessibilityLabel={props.accessibilityLabel ?? props.label}
+      accessibilityState={{ disabled: isDisabled, busy: Boolean(loading) }}
+      disabled={isDisabled}
+      onPress={props.onPress}
       style={({ pressed }) => [
         s.btn,
-        pad,
+        padMap[size],
         { backgroundColor: bg },
-        border,
-        (disabled || loading) && s.disabled,
-        pressed && s.pressed,
-        style,
+        borderStyle,
+        fullWidth && s.btnFull,
+        isDisabled && solid && { opacity: isDark ? 0.5 : 0.55 },
+        pressed && !isDisabled && s.pressed,
+        props.style,
       ]}
     >
       {loading ? (
         <ActivityIndicator size="small" color={fg} />
-      ) : icon ? (
-        <Ionicons name={icon} size={size === "sm" ? 15 : 17} color={fg} />
+      ) : props.icon ? (
+        <Ionicons name={props.icon} size={iconSize} color={fg} />
       ) : null}
-      <Text
-        style={[s.btnText, size === "sm" && { fontSize: 12.5 }, { color: fg }, textStyle]}
-        numberOfLines={1}
-      >
-        {label}
+      <Text style={[s.btnText, { fontSize, color: fg }, props.textStyle]} numberOfLines={1}>
+        {props.label}
       </Text>
     </Pressable>
   );
 }
 
-export function FormField({
-  label,
-  hint,
-  error,
-  right,
-  containerStyle,
-  inputStyle,
-  ...rest
-}: TextInputProps & {
+function getBadgeToneColors(tone: BadgeTone, colors: ThemePalette) {
+  const map: Record<BadgeTone, { bg: string; bd: string; fg: string }> = {
+    neutral: { bg: colors.tint, bd: colors.border, fg: colors.textSecondary },
+    accent: { bg: colors.accentSoft, bd: colors.infoBorder, fg: colors.primaryText },
+    success: { bg: colors.successSurface, bd: colors.successBorder, fg: colors.successText },
+    warning: { bg: colors.warningSurface, bd: colors.warningBorder, fg: colors.warningText },
+    danger: { bg: colors.dangerSurface, bd: colors.dangerBorder, fg: colors.dangerText },
+    violet: { bg: colors.violetSurface, bd: colors.violetBorder, fg: colors.violetText },
+    cyan: { bg: colors.cyanSurface, bd: colors.cyanBorder, fg: colors.cyanText },
+  };
+  return map[tone];
+}
+
+export function Badge(props: {
+  tone?: BadgeTone;
   label?: string;
-  hint?: string;
-  error?: string | null;
+  children?: ReactNode;
+  icon?: IoniconName;
+  size?: "xs" | "sm";
+  style?: StyleProp<ViewStyle>;
+  textStyle?: StyleProp<TextStyle>;
+  testID?: string;
+}) {
+  const { tone = "neutral", size = "sm" } = props;
+  const { colors } = useAppTheme();
+  const s = useControlStyles();
+  const pal = getBadgeToneColors(tone, colors);
+
+  return (
+    <View
+      testID={props.testID}
+      style={[
+        s.badge,
+        size === "xs" && s.badgeXs,
+        { backgroundColor: pal.bg, borderColor: pal.bd },
+        props.style,
+      ]}
+    >
+      {props.icon ? (
+        <Ionicons name={props.icon} size={size === "xs" ? 10 : 12} color={pal.fg} />
+      ) : null}
+      {props.label ? (
+        <Text
+          style={[s.badgeText, size === "xs" && s.badgeTextXs, { color: pal.fg }, props.textStyle]}
+        >
+          {props.label}
+        </Text>
+      ) : (
+        props.children
+      )}
+    </View>
+  );
+}
+
+export function BadgePill(props: {
+  label: string;
+  tone?: BadgeTone | "primary";
+  icon?: IoniconName;
+  style?: StyleProp<ViewStyle>;
+  textStyle?: StyleProp<TextStyle>;
+  testID?: string;
+}) {
+  return <Badge {...props} tone={props.tone === "primary" ? "accent" : props.tone} size="xs" />;
+}
+
+export function Divider({ style }: { style?: StyleProp<ViewStyle> }) {
+  const s = useControlStyles();
+  return <View style={[s.divider, style]} />;
+}
+
+export function Card(props: {
+  children: ReactNode;
+  elevated?: boolean;
+  noPadding?: boolean;
+  style?: StyleProp<ViewStyle>;
+  testID?: string;
+}) {
+  const { isDark } = useAppTheme();
+  const s = useControlStyles();
+  return (
+    <View
+      testID={props.testID}
+      style={[
+        s.card,
+        props.elevated && s.cardElevated,
+        props.elevated && cardShadow(isDark),
+        props.noPadding && s.cardNoPad,
+        props.style,
+      ]}
+    >
+      {props.children}
+    </View>
+  );
+}
+
+export function SectionHeader(props: {
+  title: string;
+  subtitle?: string;
+  icon?: IoniconName;
   right?: ReactNode;
-  containerStyle?: StyleProp<ViewStyle>;
-  inputStyle?: StyleProp<TextStyle>;
+  style?: StyleProp<ViewStyle>;
 }) {
   const { colors } = useAppTheme();
-  const s = useStyles();
+  const s = useControlStyles();
+  return (
+    <View style={[s.secHeader, props.style]}>
+      <View style={s.secLeft}>
+        {props.icon ? <Ionicons name={props.icon} size={15} color={colors.accent} /> : null}
+        <View style={s.secText}>
+          <Text style={s.secTitle} numberOfLines={1}>
+            {props.title}
+          </Text>
+          {props.subtitle ? (
+            <Text style={s.secSub} numberOfLines={1}>
+              {props.subtitle}
+            </Text>
+          ) : null}
+        </View>
+      </View>
+      {props.right}
+    </View>
+  );
+}
+
+export function FormField(
+  props: TextInputProps & {
+    label?: string;
+    hint?: string;
+    error?: string | null;
+    right?: ReactNode;
+    containerStyle?: StyleProp<ViewStyle>;
+    inputStyle?: StyleProp<TextStyle>;
+  },
+) {
+  const { label, hint, error, right, containerStyle, inputStyle, onFocus, onBlur, ...rest } = props;
+  const { colors } = useAppTheme();
+  const s = useControlStyles();
+  const [focused, setFocused] = useState(false);
+
   return (
     <View style={[s.fieldWrap, containerStyle]}>
       {label ? <Text style={s.fieldLabel}>{label}</Text> : null}
-      <View style={[s.inputRow, error ? { borderColor: colors.danger } : null]}>
+      <View
+        style={[
+          s.inputRow,
+          focused && { borderColor: colors.accent },
+          error ? { borderColor: colors.danger } : null,
+        ]}
+      >
         <TextInput
           placeholderTextColor={colors.textDim}
           {...rest}
+          onFocus={(e) => {
+            setFocused(true);
+            onFocus?.(e);
+          }}
+          onBlur={(e) => {
+            setFocused(false);
+            onBlur?.(e);
+          }}
           style={[s.input, rest.multiline && s.inputMulti, inputStyle]}
         />
         {right}
@@ -126,15 +288,7 @@ export function FormField({
   );
 }
 
-export function SearchBar({
-  value,
-  onChangeText,
-  placeholder = "Поиск...",
-  onClear,
-  style,
-  testID,
-  autoFocus,
-}: {
+export function SearchBar(props: {
   value: string;
   onChangeText: (v: string) => void;
   placeholder?: string;
@@ -144,23 +298,23 @@ export function SearchBar({
   autoFocus?: boolean;
 }) {
   const { colors } = useAppTheme();
-  const s = useStyles();
+  const s = useControlStyles();
   return (
-    <View style={[s.searchRow, style]}>
+    <View style={[s.searchRow, props.style]}>
       <Ionicons name="search" size={16} color={colors.textDim} />
       <TextInput
-        testID={testID}
-        value={value}
-        onChangeText={onChangeText}
-        placeholder={placeholder}
+        testID={props.testID}
+        value={props.value}
+        onChangeText={props.onChangeText}
+        placeholder={props.placeholder ?? "Поиск..."}
         placeholderTextColor={colors.textDim}
         style={s.searchInput}
-        autoFocus={autoFocus}
+        autoFocus={props.autoFocus}
         autoCapitalize="none"
         autoCorrect={false}
       />
-      {value ? (
-        <Pressable onPress={onClear ?? (() => onChangeText(""))} hitSlop={8}>
+      {props.value ? (
+        <Pressable onPress={props.onClear ?? (() => props.onChangeText(""))} hitSlop={8}>
           <Ionicons name="close-circle" size={17} color={colors.textDim} />
         </Pressable>
       ) : null}
@@ -168,65 +322,61 @@ export function SearchBar({
   );
 }
 
-interface TabOption<T extends string> {
-  id: T;
-  label: string;
-  icon?: IoniconName;
-  badge?: number | string;
-  disabled?: boolean;
-  testID?: string;
-}
-
-export function SegmentedTabs<T extends string>({
-  options,
-  value,
-  onChange,
-  style,
-}: {
+export function SegmentedTabs<T extends string>(props: {
   options: readonly TabOption<T>[];
   value: T;
   onChange: (id: T) => void;
+  scrollable?: boolean;
   style?: StyleProp<ViewStyle>;
 }) {
-  const { colors } = useAppTheme();
-  const s = useStyles();
+  const { colors, isDark } = useAppTheme();
+  const s = useControlStyles();
+  const activeFg = isDark ? "#ffffff" : colors.text;
+  const isScrollable = props.scrollable ?? props.options.length >= 4;
+  const items = props.options.map((opt) => {
+    const active = opt.id === props.value;
+    return (
+      <Pressable
+        key={opt.id}
+        testID={opt.testID}
+        disabled={opt.disabled}
+        onPress={() => props.onChange(opt.id)}
+        style={({ pressed }) => [
+          s.segItem,
+          isScrollable && s.segItemScroll,
+          active && s.segActive,
+          opt.disabled && s.disabled,
+          pressed && s.pressed,
+        ]}
+      >
+        {opt.icon ? (
+          <Ionicons name={opt.icon} size={14} color={active ? activeFg : colors.textMuted} />
+        ) : null}
+        <Text style={[s.segText, active && { color: activeFg }]} numberOfLines={1}>
+          {opt.label}
+          {opt.badge !== undefined && opt.badge !== 0 ? ` (${opt.badge})` : ""}
+        </Text>
+      </Pressable>
+    );
+  });
   return (
-    <View style={[s.segWrap, style]}>
-      {options.map((opt) => {
-        const active = opt.id === value;
-        return (
-          <Pressable
-            key={opt.id}
-            testID={opt.testID}
-            disabled={opt.disabled}
-            onPress={() => onChange(opt.id)}
-            style={({ pressed }) => [s.segItem, active && s.segActive, pressed && s.pressed]}
-          >
-            {opt.icon ? (
-              <Ionicons
-                name={opt.icon}
-                size={14}
-                color={active ? colors.primaryText : colors.textMuted}
-              />
-            ) : null}
-            <Text style={[s.segText, active && s.segTextActive]} numberOfLines={1}>
-              {opt.label}
-              {opt.badge !== undefined && opt.badge !== 0 ? ` (${opt.badge})` : ""}
-            </Text>
-          </Pressable>
-        );
-      })}
+    <View style={[s.segWrap, props.style]}>
+      {isScrollable ? (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={s.segScrollContent}
+        >
+          {items}
+        </ScrollView>
+      ) : (
+        items
+      )}
     </View>
   );
 }
 
-export function ChipGroup<T extends string>({
-  options,
-  value,
-  onChange,
-  scrollable = false,
-  style,
-}: {
+export function ChipGroup<T extends string>(props: {
   options: readonly TabOption<T>[];
   value: T;
   onChange: (id: T) => void;
@@ -234,15 +384,15 @@ export function ChipGroup<T extends string>({
   style?: StyleProp<ViewStyle>;
 }) {
   const { colors } = useAppTheme();
-  const s = useStyles();
-  const items = options.map((opt) => {
-    const active = opt.id === value;
+  const s = useControlStyles();
+  const items = props.options.map((opt) => {
+    const active = opt.id === props.value;
     return (
       <Pressable
         key={opt.id}
         testID={opt.testID}
         disabled={opt.disabled}
-        onPress={() => onChange(opt.id)}
+        onPress={() => props.onChange(opt.id)}
         style={({ pressed }) => [
           s.chip,
           active && s.chipActive,
@@ -263,30 +413,21 @@ export function ChipGroup<T extends string>({
       </Pressable>
     );
   });
-  return scrollable ? (
+  return props.scrollable ? (
     <ScrollView
       horizontal
       showsHorizontalScrollIndicator={false}
-      style={style}
+      style={props.style}
       contentContainerStyle={s.chipRow}
     >
       {items}
     </ScrollView>
   ) : (
-    <View style={[s.chipWrap, style]}>{items}</View>
+    <View style={[s.chipWrap, props.style]}>{items}</View>
   );
 }
 
-export function SwitchRow({
-  label,
-  subtitle,
-  icon,
-  value,
-  onValueChange,
-  disabled,
-  testID,
-  style,
-}: {
+export function SwitchRow(props: {
   label: string;
   subtitle?: string;
   icon?: IoniconName;
@@ -297,62 +438,27 @@ export function SwitchRow({
   style?: StyleProp<ViewStyle>;
 }) {
   const { colors } = useAppTheme();
-  const s = useStyles();
+  const s = useControlStyles();
   return (
-    <View style={[s.switchRow, disabled && s.disabled, style]}>
-      {icon ? <Ionicons name={icon} size={18} color={colors.textMuted} /> : null}
+    <View style={[s.switchRow, props.disabled && s.disabled, props.style]}>
+      {props.icon ? <Ionicons name={props.icon} size={18} color={colors.textMuted} /> : null}
       <View style={s.switchText}>
-        <Text style={s.switchLabel}>{label}</Text>
-        {subtitle ? <Text style={s.switchSub}>{subtitle}</Text> : null}
+        <Text style={s.switchLabel}>{props.label}</Text>
+        {props.subtitle ? <Text style={s.switchSub}>{props.subtitle}</Text> : null}
       </View>
       <Switch
-        testID={testID}
-        value={value}
-        onValueChange={onValueChange}
-        disabled={disabled}
-        trackColor={{ false: colors.surfaceBorderStrong, true: colors.primary }}
-        thumbColor="#fff"
+        testID={props.testID}
+        value={props.value}
+        onValueChange={props.onValueChange}
+        disabled={props.disabled}
+        trackColor={{ false: colors.borderStrong, true: colors.accent }}
+        thumbColor="#ffffff"
       />
     </View>
   );
 }
 
-export function EmptyState({
-  icon,
-  title,
-  subtitle,
-  actionLabel,
-  onAction,
-  style,
-}: {
-  icon: IoniconName;
-  title: string;
-  subtitle?: string;
-  actionLabel?: string;
-  onAction?: () => void;
-  style?: StyleProp<ViewStyle>;
-}) {
-  const { colors } = useAppTheme();
-  const s = useStyles();
-  return (
-    <View style={[s.emptyWrap, style]}>
-      <Ionicons name={icon} size={36} color={colors.textDim} />
-      <Text style={s.emptyTitle}>{title}</Text>
-      {subtitle ? <Text style={s.emptySub}>{subtitle}</Text> : null}
-      {actionLabel && onAction ? (
-        <Btn label={actionLabel} variant="secondary" size="sm" onPress={onAction} />
-      ) : null}
-    </View>
-  );
-}
-
-export function ErrorBanner({
-  message,
-  tone = "error",
-  onDismiss,
-  onRetry,
-  style,
-}: {
+export function ErrorBanner(props: {
   message: string | null | undefined;
   tone?: "error" | "warn" | "info";
   onDismiss?: () => void;
@@ -360,146 +466,43 @@ export function ErrorBanner({
   style?: StyleProp<ViewStyle>;
 }) {
   const { colors } = useAppTheme();
-  const s = useStyles();
-  if (!message) return null;
-  const pal =
-    tone === "warn"
-      ? {
-          bg: colors.warnSurface,
-          bd: colors.warn,
-          fg: colors.warnText,
-          ic: "warning-outline" as const,
-        }
-      : tone === "info"
-        ? {
-            bg: colors.primarySurface,
-            bd: colors.primary,
-            fg: colors.primaryText,
-            ic: "information-circle-outline" as const,
-          }
-        : {
-            bg: colors.dangerSurface,
-            bd: colors.dangerBorder,
-            fg: colors.dangerText,
-            ic: "alert-circle-outline" as const,
-          };
+  const s = useControlStyles();
+  if (!props.message) return null;
+  const palMap = {
+    warn: {
+      bg: colors.warningSurface,
+      bd: colors.warningBorder,
+      fg: colors.warningText,
+      ic: "warning-outline" as const,
+    },
+    info: {
+      bg: colors.accentSoft,
+      bd: colors.infoBorder,
+      fg: colors.primaryText,
+      ic: "information-circle-outline" as const,
+    },
+    error: {
+      bg: colors.dangerSurface,
+      bd: colors.dangerBorder,
+      fg: colors.dangerText,
+      ic: "alert-circle-outline" as const,
+    },
+  };
+  const pal = palMap[props.tone ?? "error"];
   return (
-    <View style={[s.banner, { backgroundColor: pal.bg, borderColor: pal.bd }, style]}>
+    <View style={[s.banner, { backgroundColor: pal.bg, borderColor: pal.bd }, props.style]}>
       <Ionicons name={pal.ic} size={16} color={pal.fg} />
-      <Text style={[s.bannerText, { color: pal.fg }]}>{message}</Text>
-      {onRetry ? (
-        <Pressable onPress={onRetry} hitSlop={6}>
+      <Text style={[s.bannerText, { color: pal.fg }]}>{props.message}</Text>
+      {props.onRetry ? (
+        <Pressable onPress={props.onRetry} hitSlop={6}>
           <Text style={[s.bannerAction, { color: pal.fg }]}>Повтор</Text>
         </Pressable>
       ) : null}
-      {onDismiss ? (
-        <Pressable onPress={onDismiss} hitSlop={6}>
+      {props.onDismiss ? (
+        <Pressable onPress={props.onDismiss} hitSlop={6}>
           <Ionicons name="close" size={15} color={pal.fg} />
         </Pressable>
       ) : null}
     </View>
   );
 }
-
-const useStyles = createThemedStyles((colors) => ({
-  btn: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 6,
-    borderRadius: 11,
-  },
-  btnSm: { paddingHorizontal: 11, paddingVertical: 7 },
-  btnMd: { paddingHorizontal: 14, paddingVertical: 10 },
-  btnLg: { paddingHorizontal: 16, paddingVertical: 13 },
-  btnText: { fontSize: 14, fontWeight: "600" },
-  disabled: { opacity: 0.5 },
-  pressed: { opacity: 0.72 },
-  fieldWrap: { gap: 5 },
-  fieldLabel: { color: colors.textMuted, fontSize: 12, fontWeight: "600" },
-  inputRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: colors.inputBg,
-    borderWidth: 1,
-    borderColor: colors.surfaceBorder,
-    borderRadius: 11,
-    paddingHorizontal: 12,
-  },
-  input: { flex: 1, color: colors.text, fontSize: 14, paddingVertical: 10 },
-  inputMulti: { minHeight: 72, textAlignVertical: "top" },
-  fieldErr: { color: colors.dangerText, fontSize: 11.5 },
-  fieldHint: { color: colors.textDim, fontSize: 11.5 },
-  searchRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    backgroundColor: colors.inputBg,
-    borderRadius: 11,
-    borderWidth: 1,
-    borderColor: colors.surfaceBorder,
-    paddingHorizontal: 11,
-    height: 38,
-  },
-  searchInput: { flex: 1, color: colors.text, fontSize: 13.5, paddingVertical: 0 },
-  segWrap: {
-    flexDirection: "row",
-    backgroundColor: colors.inputBg,
-    borderRadius: 11,
-    padding: 3,
-    borderWidth: 1,
-    borderColor: colors.surfaceBorder,
-    gap: 3,
-  },
-  segItem: {
-    flex: 1,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 5,
-    paddingVertical: 7,
-    paddingHorizontal: 8,
-    borderRadius: 8,
-  },
-  segActive: {
-    backgroundColor: colors.primarySurface,
-    borderWidth: 1,
-    borderColor: colors.primary,
-  },
-  segText: { color: colors.textMuted, fontSize: 12.5, fontWeight: "600" },
-  segTextActive: { color: colors.primaryText },
-  chipRow: { flexDirection: "row", gap: 6, alignItems: "center" },
-  chipWrap: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
-  chip: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-    paddingHorizontal: 11,
-    paddingVertical: 6,
-    borderRadius: 999,
-    backgroundColor: colors.inputBg,
-    borderWidth: 1,
-    borderColor: colors.surfaceBorder,
-  },
-  chipActive: { backgroundColor: colors.primarySurface, borderColor: colors.primary },
-  chipText: { color: colors.textMuted, fontSize: 12, fontWeight: "600" },
-  chipTextActive: { color: colors.primaryText },
-  switchRow: { flexDirection: "row", alignItems: "center", gap: 10, paddingVertical: 6 },
-  switchText: { flex: 1, gap: 2 },
-  switchLabel: { color: colors.text, fontSize: 14, fontWeight: "500" },
-  switchSub: { color: colors.textMuted, fontSize: 12 },
-  emptyWrap: { alignItems: "center", justifyContent: "center", padding: 28, gap: 8 },
-  emptyTitle: { color: colors.text, fontSize: 15, fontWeight: "600", textAlign: "center" },
-  emptySub: { color: colors.textMuted, fontSize: 12.5, textAlign: "center", lineHeight: 17 },
-  banner: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    borderRadius: 11,
-    borderWidth: 1,
-  },
-  bannerText: { flex: 1, fontSize: 12.5, lineHeight: 17 },
-  bannerAction: { fontSize: 12.5, fontWeight: "700" },
-}));

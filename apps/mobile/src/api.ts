@@ -2,11 +2,28 @@ import {
   ApiError,
   buildAuthAssetUrl,
   createLsmApi,
+  getExchangeMailAttachmentUrl,
+  getExchangeMailEmlUrl,
+  isLobbyWaitingResponse,
   type LsmApi,
   resolveLivekitUrlForDevice,
 } from "@lsm/shared/client";
 
-export { ApiError, buildAuthAssetUrl, resolveLivekitUrlForDevice };
+export { ApiError, buildAuthAssetUrl, isLobbyWaitingResponse, resolveLivekitUrlForDevice };
+
+export function buildExchangeMailAttachmentUrl(
+  baseUrl: string,
+  messageId: string,
+  attachmentId: string,
+  token: string,
+  download = true,
+): string {
+  return getExchangeMailAttachmentUrl(messageId, attachmentId, token, download, baseUrl);
+}
+
+export function buildExchangeMailEmlUrl(baseUrl: string, messageId: string, token: string): string {
+  return getExchangeMailEmlUrl(messageId, token, baseUrl);
+}
 
 type MobileApi = {
   [K in keyof LsmApi]: LsmApi[K] extends (...args: infer A) => infer R

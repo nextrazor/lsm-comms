@@ -1,5 +1,6 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { File, Paths } from "expo-file-system";
+import * as Sharing from "expo-sharing";
 import { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -73,11 +74,17 @@ export function MobileImageLightbox({
       const cleanName = (fileName || "image.jpg").replace(/[^a-zA-Z0-9._-]+/g, "_");
       const target = new File(Paths.cache, `share-${Date.now()}-${cleanName}`);
       const downloaded = await File.downloadFileAsync(imageUrl, target, { idempotent: true });
-      await Share.share(
-        Platform.OS === "ios"
-          ? { url: downloaded.uri, message: fileName || undefined }
-          : { message: fileName ? `${fileName}: ${imageUrl}` : imageUrl, url: downloaded.uri },
-      );
+      if (await Sharing.isAvailableAsync()) {
+        await Sharing.shareAsync(downloaded.uri, {
+          dialogTitle: fileName || "Изображение",
+        });
+      } else {
+        await Share.share(
+          Platform.OS === "ios"
+            ? { url: downloaded.uri, message: fileName || undefined }
+            : { message: fileName ? `${fileName}: ${imageUrl}` : imageUrl, url: downloaded.uri },
+        );
+      }
     } catch {
       try {
         await Linking.openURL(imageUrl);

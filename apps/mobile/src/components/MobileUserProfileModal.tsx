@@ -1,17 +1,13 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
-import { Linking, Pressable, StyleSheet, Text, View } from "react-native";
+import { useState } from "react";
+import { StyleSheet, Text, View } from "react-native";
+import { formatLastSeenLabel } from "../chatUtils";
 import { usePresence } from "../realtimeStores";
 import { useAppTheme } from "../theme";
 import type { PublicUser } from "../types";
-import { Btn, createThemedStyles, type IoniconName, ModalSheet } from "../ui";
-import { MobileUserAvatar } from "./MobileUserAvatar";
-
-const ROLE_LABELS: Record<PublicUser["role"], string> = {
-  admin: "Администратор",
-  employee: "Сотрудник",
-  guest: "Внешний пользователь",
-  ai_agent: "ИИ-агент",
-};
+import { Btn, createThemedStyles, ModalSheet } from "../ui";
+import { EditUserTagsModal, ResetUserPasswordModal } from "./contacts/AdminContactModals";
+import { ProfileHeroCard, ProfileInfoRows } from "./contacts/ProfileHeroAndInfo";
 
 export interface MobileUserProfileModalProps {
   visible: boolean;
@@ -20,7 +16,16 @@ export interface MobileUserProfileModalProps {
   currentUserId: string;
   onClose: () => void;
   onStartDm?: (userId: string) => void;
-  onStartCall?: (userId: string) => void;
+  onStartCall?: (userId: string, withVideo?: boolean) => void;
+  token?: string;
+  currentUserRole?: PublicUser["role"];
+  isSelf?: boolean;
+  exchangeConnected?: boolean;
+  onSendEmail?: (email: string) => void;
+  onEditOwnProfile?: () => void;
+  onAdminUpdated?: (updated: PublicUser) => void;
+  onEditTags?: (user: PublicUser) => void;
+  onResetPassword?: (user: PublicUser) => void;
 }
 
 export function MobileUserProfileModal({
@@ -31,33 +36,114 @@ export function MobileUserProfileModal({
   onClose,
   onStartDm,
   onStartCall,
+  token,
+  currentUserRole,
+  isSelf: isSelfProp,
+  exchangeConnected,
+  onSendEmail,
+  onEditOwnProfile,
+  onAdminUpdated,
+  onEditTags,
+  onResetPassword,
 }: MobileUserProfileModalProps) {
   const { colors } = useAppTheme();
   const s = useStyles();
   const presence = usePresence(visible && user ? user.id : null);
+  const [copiedEmail, setCopiedEmail] = useState(false);
+  const [tagsOpen, setTagsOpen] = useState(false);
+  const [resetOpen, setResetOpen] = useState(false);
+
   if (!visible || !user) return null;
 
-  const isSelf = user.id === currentUserId;
+  const isSelf = isSelfProp ?? user.id === currentUserId;
+  const isAdmin = currentUserRole === "admin";
+  const status = presence?.status ?? undefined;
   const presenceLabel =
-    presence?.status === "in_call"
+    status === "in_call"
       ? "В звонке"
-      : presence?.status === "online"
+      : status === "online"
         ? "В сети"
-        : "Не в сети";
-  const rows: { icon: IoniconName; label: string; value?: string | null; onPress?: () => void }[] =
-    [
-      { icon: "person-outline", label: "ФИО", value: user.fullName },
-      { icon: "briefcase-outline", label: "Должность", value: user.jobTitle },
-      {
-        icon: "call-outline",
-        label: "Телефон",
-        value: user.phone,
-        onPress: user.phone ? () => void Linking.openURL(`tel:${user.phone}`) : undefined,
-      },
-      { icon: "mail-outline", label: "Email", value: user.email },
-      { icon: "location-outline", label: "Адрес", value: user.address },
-      { icon: "document-text-outline", label: "Описание", value: user.bio },
-    ];
+        : formatLastSeenLabel(status, presence?.lastSeenAt) || "Не в сети";
+  const presenceToneColor =
+    status === "in_call"
+      ? colors.warningText
+      : status === "online"
+        ? colors.successText
+        : colors.textMuted;
+  const userEmail = user.email;
+  const showEmailAction = Boolean(
+    !isSelf && onSendEmail && userEmail && (exchangeConnected === undefined || exchangeConnected),
+  );
+
+  const footerContent = isSelf ? (
+    onEditOwnProfile ? (
+      <Btn
+        label="Редактировать профиль"
+        icon="create-outline"
+        testID="user-profile-edit-btn"
+        onPress={() => {
+          onClose();
+          onEditOwnProfile();
+        }}
+        fullWidth
+      />
+    ) : undefined
+  ) : onStartDm || onStartCall || showEmailAction ? (
+    <View style={s.footerCol}>
+      <View style={s.actions}>
+        {onStartCall ? (
+          <>
+            <Btn
+              label="Аудио"
+              icon="call-outline"
+              variant="secondary"
+              size="sm"
+              onPress={() => {
+                onClose();
+                onStartCall(user.id, false);
+              }}
+              style={s.flex1}
+            />
+            <Btn
+              label="Видео"
+              icon="videocam-outline"
+              variant="secondary"
+              size="sm"
+              onPress={() => {
+                onClose();
+                onStartCall(user.id, true);
+              }}
+              style={s.flex1}
+            />
+          </>
+        ) : null}
+        {showEmailAction && userEmail && onSendEmail ? (
+          <Btn
+            label="Письмо"
+            icon="mail-outline"
+            variant="secondary"
+            size="sm"
+            onPress={() => {
+              onClose();
+              onSendEmail(userEmail);
+            }}
+            style={s.flex1}
+          />
+        ) : null}
+      </View>
+      {onStartDm ? (
+        <Btn
+          label="Написать в чат"
+          icon="chatbubble-ellipses"
+          onPress={() => {
+            onClose();
+            onStartDm(user.id);
+          }}
+          fullWidth
+        />
+      ) : null}
+    </View>
+  ) : undefined;
 
   return (
     <ModalSheet
@@ -65,153 +151,129 @@ export function MobileUserProfileModal({
       onClose={onClose}
       title="Профиль пользователя"
       scrollable
-      maxHeight="86%"
-      footer={
-        !isSelf && (onStartDm || onStartCall) ? (
-          <View style={s.actions}>
-            {onStartCall ? (
-              <Btn
-                label="Позвонить"
-                icon="call"
-                variant="secondary"
-                onPress={() => {
-                  onClose();
-                  onStartCall(user.id);
-                }}
-                style={{ flex: 1 }}
-              />
-            ) : null}
-            {onStartDm ? (
-              <Btn
-                label="Написать"
-                icon="chatbubble-ellipses"
-                onPress={() => {
-                  onClose();
-                  onStartDm(user.id);
-                }}
-                style={{ flex: 1 }}
-              />
-            ) : null}
-          </View>
-        ) : undefined
-      }
+      maxHeight="88%"
+      testID="user-profile-modal"
+      footer={footerContent}
     >
-      <View style={s.hero}>
-        <MobileUserAvatar
-          serverUrl={serverUrl}
-          displayName={user.displayName}
-          avatarUrl={user.avatarUrl}
-          size={76}
-          fontSize={24}
-        />
-        <View style={s.heroText}>
-          <View style={s.nameRow}>
-            <Text style={s.displayName} numberOfLines={2}>
-              {user.displayName}
-            </Text>
-            {user.statusEmoji ? <Text style={s.statusEmoji}>{user.statusEmoji}</Text> : null}
-          </View>
-          {user.fullName && user.fullName !== user.displayName ? (
-            <Text style={s.fullName}>{user.fullName}</Text>
-          ) : null}
-          <View style={s.badgeRow}>
-            <View style={s.rolePill}>
-              <Text style={s.rolePillText}>{ROLE_LABELS[user.role]}</Text>
-            </View>
-            <Text style={s.presence}>{presenceLabel}</Text>
-          </View>
-        </View>
-      </View>
+      <ProfileHeroCard
+        serverUrl={serverUrl}
+        user={user}
+        status={status ?? null}
+        presenceLabel={presenceLabel}
+        presenceToneColor={presenceToneColor}
+      />
 
-      {user.statusEmoji || user.statusText ? (
-        <View style={s.statusBanner}>
-          {user.statusEmoji ? <Text style={s.statusEmoji}>{user.statusEmoji}</Text> : null}
-          <Text style={s.statusBannerText}>{user.statusText || "Статус установлен"}</Text>
+      <ProfileInfoRows
+        user={user}
+        copiedEmail={copiedEmail}
+        onCopiedEmail={() => {
+          setCopiedEmail(true);
+          setTimeout(() => setCopiedEmail(false), 1800);
+        }}
+      />
+
+      {user.tags.length > 0 ? (
+        <View style={s.tagsSection}>
+          <View style={s.sectionHead}>
+            <Ionicons name="pricetag-outline" size={14} color={colors.textMuted} />
+            <Text style={s.tagsLabel}>Теги</Text>
+          </View>
+          <View style={s.tagsWrap}>
+            {user.tags.map((t) => (
+              <View key={t} style={s.tagPill}>
+                <Text style={s.tagText}>#{t}</Text>
+              </View>
+            ))}
+          </View>
         </View>
       ) : null}
 
-      {rows
-        .filter((r) => Boolean(r.value))
-        .map((r) =>
-          r.onPress ? (
-            <Pressable key={r.label} onPress={r.onPress} style={s.infoRow}>
-              <Ionicons name={r.icon} size={16} color={colors.primary} />
-              <View style={{ flex: 1, gap: 2 }}>
-                <Text style={s.infoLabel}>{r.label}</Text>
-                <Text style={[s.infoVal, { color: colors.primary }]}>{r.value}</Text>
-              </View>
-            </Pressable>
-          ) : (
-            <View key={r.label} style={s.infoRow}>
-              <Ionicons name={r.icon} size={16} color={colors.textMuted} />
-              <View style={{ flex: 1, gap: 2 }}>
-                <Text style={s.infoLabel}>{r.label}</Text>
-                <Text style={s.infoVal}>{r.value}</Text>
-              </View>
-            </View>
-          ),
-        )}
-
-      {user.tags.length > 0 ? (
-        <View style={s.tagsWrap}>
-          {user.tags.map((t) => (
-            <View key={t} style={s.tagPill}>
-              <Text style={s.tagText}>#{t}</Text>
-            </View>
-          ))}
+      {isAdmin && (onEditTags || onResetPassword || token) ? (
+        <View style={s.adminSection}>
+          <Text style={s.tagsLabel}>Администрирование</Text>
+          <View style={s.adminRow}>
+            <Btn
+              label="Теги"
+              icon="pricetags-outline"
+              variant="outline"
+              size="sm"
+              onPress={() => {
+                if (onEditTags) {
+                  onClose();
+                  onEditTags(user);
+                } else {
+                  setTagsOpen(true);
+                }
+              }}
+              style={s.flex1}
+            />
+            {user.authProvider === "local" ? (
+              <Btn
+                label="Сбросить пароль"
+                icon="key-outline"
+                variant="outline"
+                size="sm"
+                onPress={() => {
+                  if (onResetPassword) {
+                    onClose();
+                    onResetPassword(user);
+                  } else {
+                    setResetOpen(true);
+                  }
+                }}
+                style={s.flex1}
+              />
+            ) : null}
+          </View>
         </View>
+      ) : null}
+
+      {token && !onEditTags ? (
+        <EditUserTagsModal
+          visible={tagsOpen}
+          user={user}
+          serverUrl={serverUrl}
+          token={token}
+          onClose={() => setTagsOpen(false)}
+          onUpdated={onAdminUpdated}
+        />
+      ) : null}
+      {token && !onResetPassword ? (
+        <ResetUserPasswordModal
+          visible={resetOpen}
+          user={user}
+          serverUrl={serverUrl}
+          token={token}
+          onClose={() => setResetOpen(false)}
+          onUpdated={onAdminUpdated}
+        />
       ) : null}
     </ModalSheet>
   );
 }
 
 const useStyles = createThemedStyles((colors) => ({
-  hero: { flexDirection: "row", alignItems: "center", gap: 14, paddingBottom: 4 },
-  heroText: { flex: 1, minWidth: 0, gap: 4 },
-  nameRow: { flexDirection: "row", alignItems: "center", gap: 6 },
-  displayName: { color: colors.text, fontSize: 18, fontWeight: "700", flexShrink: 1 },
-  statusEmoji: { fontSize: 18 },
-  fullName: { color: colors.textMuted, fontSize: 13 },
-  badgeRow: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 2 },
-  rolePill: {
-    backgroundColor: colors.primarySurface,
-    borderRadius: 8,
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-  },
-  rolePillText: { color: colors.primaryText, fontSize: 11.5, fontWeight: "600" },
-  presence: { color: colors.textMuted, fontSize: 12 },
-  statusBanner: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    backgroundColor: colors.inputBg,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: colors.surfaceBorder,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-  },
-  statusBannerText: { color: colors.text, fontSize: 13.5, flex: 1 },
-  infoRow: {
-    flexDirection: "row",
-    alignItems: "flex-start",
-    gap: 10,
-    paddingVertical: 8,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.surfaceBorder,
-  },
-  infoLabel: { color: colors.textMuted, fontSize: 11.5 },
-  infoVal: { color: colors.text, fontSize: 14, lineHeight: 19 },
-  tagsWrap: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 4 },
+  flex1: { flex: 1 },
+  tagsSection: { gap: 8, paddingTop: 4 },
+  sectionHead: { flexDirection: "row", alignItems: "center", gap: 6 },
+  tagsLabel: { color: colors.textMuted, fontSize: 12, fontWeight: "600" },
+  tagsWrap: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
   tagPill: {
-    backgroundColor: colors.inputBg,
+    backgroundColor: colors.accentSoft,
     borderRadius: 8,
     borderWidth: 1,
-    borderColor: colors.surfaceBorder,
-    paddingHorizontal: 8,
+    borderColor: colors.infoBorder,
+    paddingHorizontal: 9,
     paddingVertical: 4,
   },
-  tagText: { color: colors.textMuted, fontSize: 12 },
-  actions: { flexDirection: "row", gap: 10 },
+  tagText: { color: colors.primaryText, fontSize: 12, fontWeight: "600" },
+  adminSection: {
+    gap: 8,
+    paddingTop: 8,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.border,
+  },
+  adminRow: { flexDirection: "row", gap: 8 },
+  footerCol: { gap: 8 },
+  actions: { flexDirection: "row", gap: 8 },
 }));

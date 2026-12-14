@@ -14,7 +14,7 @@ import {
   type ViewStyle,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useAppTheme } from "../theme";
+import { cardShadow, useAppTheme } from "../theme";
 import { createThemedStyles } from "./styles";
 
 interface ModalSheetProps {
@@ -56,16 +56,19 @@ export function ModalSheet({
   dismissOnBackdrop = true,
   overlay,
 }: ModalSheetProps) {
-  const { colors } = useAppTheme();
+  const { colors, isDark } = useAppTheme();
   const insets = useSafeAreaInsets();
   const styles = useStyles();
   const bottomInset = Math.max(insets.bottom, 12);
   const hasFooter = footer !== undefined && footer !== null && footer !== false;
+
   const sheet = (
     <View
       testID={testID}
+      accessibilityViewIsModal
       style={[
         styles.sheet,
+        cardShadow(isDark),
         { maxHeight },
         !hasFooter && { paddingBottom: bottomInset },
         sheetStyle,
@@ -90,6 +93,8 @@ export function ModalSheet({
           {headerRight}
           <Pressable
             testID={closeTestID}
+            accessibilityRole="button"
+            accessibilityLabel="Закрыть"
             onPress={onClose}
             hitSlop={8}
             style={({ pressed }) => [styles.closeBtn, pressed && { opacity: 0.7 }]}
@@ -115,6 +120,7 @@ export function ModalSheet({
       ) : null}
     </View>
   );
+
   return (
     <Modal
       visible={visible}
@@ -146,7 +152,7 @@ export function ModalSheet({
 }
 
 const useStyles = createThemedStyles((colors) => ({
-  overlay: { flex: 1, backgroundColor: colors.overlay, justifyContent: "flex-end" },
+  overlay: { flex: 1, backgroundColor: colors.scrim, justifyContent: "flex-end" },
   kav: { width: "100%", justifyContent: "flex-end" },
   sheet: {
     width: "100%",
@@ -154,7 +160,7 @@ const useStyles = createThemedStyles((colors) => ({
     borderTopLeftRadius: 20,
     borderTopRightRadius: 20,
     borderTopWidth: 1,
-    borderColor: colors.surfaceBorder,
+    borderColor: colors.borderStrong,
     overflow: "hidden",
   },
   grabber: {
@@ -162,7 +168,7 @@ const useStyles = createThemedStyles((colors) => ({
     width: 38,
     height: 4,
     borderRadius: 2,
-    backgroundColor: colors.surfaceBorderStrong,
+    backgroundColor: colors.borderStrong,
     marginTop: 8,
     marginBottom: 2,
   },
@@ -173,11 +179,12 @@ const useStyles = createThemedStyles((colors) => ({
     paddingHorizontal: 16,
     paddingVertical: 12,
     borderBottomWidth: 1,
-    borderBottomColor: colors.surfaceBorder,
+    borderBottomColor: colors.border,
+    backgroundColor: colors.surfaceSubtle,
   },
   titleWrap: { flex: 1, minWidth: 0, gap: 2 },
   title: { color: colors.text, fontSize: 16, fontWeight: "700" },
-  subtitle: { color: colors.textMuted, fontSize: 12 },
+  subtitle: { color: colors.textSecondary, fontSize: 12 },
   closeBtn: {
     width: 30,
     height: 30,
@@ -193,7 +200,7 @@ const useStyles = createThemedStyles((colors) => ({
     paddingHorizontal: 16,
     paddingVertical: 12,
     borderTopWidth: 1,
-    borderTopColor: colors.surfaceBorder,
-    backgroundColor: colors.surface,
+    borderTopColor: colors.border,
+    backgroundColor: colors.surfaceSubtle,
   },
 }));

@@ -2,7 +2,7 @@ import Ionicons from "@expo/vector-icons/Ionicons";
 import type { ReactNode } from "react";
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useAppTheme } from "../theme";
+import { cardShadow, useAppTheme } from "../theme";
 import { createThemedStyles, type IoniconName } from "./styles";
 
 export interface ActionSheetItem {
@@ -40,7 +40,7 @@ export function ActionSheet({
   asModal = false,
   testID,
 }: ActionSheetProps) {
-  const { colors } = useAppTheme();
+  const { colors, isDark } = useAppTheme();
   const insets = useSafeAreaInsets();
   const styles = useStyles();
   if (!visible) return null;
@@ -57,7 +57,9 @@ export function ActionSheet({
   const content = (
     <View testID={testID} style={asModal ? styles.modalRoot : styles.inTreeRoot}>
       <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
-      <View style={[styles.sheet, { paddingBottom: Math.max(insets.bottom, 16) }]}>
+      <View
+        style={[styles.sheet, cardShadow(isDark), { paddingBottom: Math.max(insets.bottom, 16) }]}
+      >
         <View style={styles.grabber} />
         {(title || subtitle) && (
           <View style={styles.titleBlock}>
@@ -127,18 +129,18 @@ export function ActionSheet({
 const useStyles = createThemedStyles((colors) => ({
   inTreeRoot: {
     ...StyleSheet.absoluteFill,
-    backgroundColor: colors.overlay,
+    backgroundColor: colors.scrim,
     justifyContent: "flex-end",
     zIndex: 1000,
     elevation: 24,
   },
-  modalRoot: { flex: 1, backgroundColor: colors.overlay, justifyContent: "flex-end" },
+  modalRoot: { flex: 1, backgroundColor: colors.scrim, justifyContent: "flex-end" },
   sheet: {
     backgroundColor: colors.surface,
     borderTopLeftRadius: 20,
     borderTopRightRadius: 20,
     borderTopWidth: 1,
-    borderColor: colors.surfaceBorder,
+    borderColor: colors.borderStrong,
     paddingBottom: 16,
     maxHeight: "82%",
   },
@@ -147,7 +149,7 @@ const useStyles = createThemedStyles((colors) => ({
     width: 38,
     height: 4,
     borderRadius: 2,
-    backgroundColor: colors.surfaceBorderStrong,
+    backgroundColor: colors.borderStrong,
     marginTop: 8,
     marginBottom: 6,
   },
@@ -155,7 +157,7 @@ const useStyles = createThemedStyles((colors) => ({
     paddingHorizontal: 18,
     paddingVertical: 8,
     borderBottomWidth: 1,
-    borderBottomColor: colors.surfaceBorder,
+    borderBottomColor: colors.border,
     gap: 2,
   },
   title: { color: colors.text, fontSize: 14, fontWeight: "700", textAlign: "center" },
@@ -168,7 +170,7 @@ const useStyles = createThemedStyles((colors) => ({
     paddingHorizontal: 18,
     paddingVertical: 13,
   },
-  rowSep: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.surfaceBorder },
+  rowSep: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
   rowText: { flex: 1, gap: 1 },
   rowLabel: { fontSize: 15, fontWeight: "500" },
   rowSub: { color: colors.textMuted, fontSize: 12 },
@@ -177,7 +179,9 @@ const useStyles = createThemedStyles((colors) => ({
     marginTop: 8,
     paddingVertical: 12,
     borderRadius: 12,
-    backgroundColor: colors.surfaceHover,
+    backgroundColor: colors.surfaceElevated,
+    borderWidth: 1,
+    borderColor: colors.border,
     alignItems: "center",
   },
   cancelText: { color: colors.text, fontSize: 15, fontWeight: "600" },

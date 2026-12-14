@@ -3,39 +3,53 @@ import {
   type ConversationAiProgressEventDTO,
   type ConversationSummaryDTO,
   PLUSHKIN_DM_STARTERS,
+  PLUSHKIN_MODE_CATALOG,
   type PlushkinResponseMode,
+  type UserRole,
 } from "@lsm/shared/client";
 import { useEffect, useState } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import { mobileApi } from "../api";
+import { useConversationAiProgress } from "../realtimeStores";
 import { useAppTheme } from "../theme";
-import { createThemedStyles } from "../ui";
 import { MobileMarkdownText } from "./MobileMarkdownText";
+import { MobilePlushkinSettingsControl } from "./MobilePlushkinSettingsModal";
+import { PLUSHKIN_MODE_STYLE, usePlushkinAiStyles } from "./plushkinAiStyles";
 
-const MODE_LABELS: Record<PlushkinResponseMode, string> = {
-  fast: "Быстрый",
-  thinking: "Думать",
-  deep_search: "DeepSearch",
+const TAG_PALETTE: Record<string, { bg: string; fg: string }> = {
+  Анализ: { bg: "rgba(139,92,246,0.16)", fg: "#8b5cf6" },
+  DeepSearch: { bg: "rgba(14,165,233,0.16)", fg: "#0ea5e9" },
+  Код: { bg: "rgba(16,185,129,0.16)", fg: "#10b981" },
+  Команды: { bg: "rgba(245,158,11,0.16)", fg: "#f59e0b" },
 };
 
 export function MobilePlushkinProgressCard({
   progress,
+  conversationId,
   onStop,
 }: {
-  progress: ConversationAiProgressEventDTO;
+  progress?: ConversationAiProgressEventDTO | null;
+  conversationId?: string | null;
   onStop?: () => void;
 }) {
+  const storeProgress = useConversationAiProgress(conversationId);
+  const active = progress ?? storeProgress;
   const { colors } = useAppTheme();
-  const s = useStyles();
+  const s = usePlushkinAiStyles();
   const [elapsedSec, setElapsedSec] = useState(0);
+  const [thinkOpen, setThinkOpen] = useState(true);
 
   useEffect(() => {
-    const startMs = Date.parse(progress.startedAt) || Date.now();
+    if (!active) return;
+    const startMs = Date.parse(active.startedAt) || Date.now();
     const tick = () => setElapsedSec(Math.max(0, (Date.now() - startMs) / 1000));
     tick();
     const timer = setInterval(tick, 250);
     return () => clearInterval(timer);
-  }, [progress.startedAt]);
+  }, [active]);
+
+  if (!active) return null;
+  const modeInfo = PLUSHKIN_MODE_STYLE[active.mode] ?? PLUSHKIN_MODE_STYLE.fast;
 
   return (
     <View style={s.progressCard}>
@@ -43,13 +57,13 @@ export function MobilePlushkinProgressCard({
         <View style={s.rowGap}>
           <ActivityIndicator size="small" color={colors.primary} />
           <Text style={s.progressLabel} numberOfLines={1}>
-            {progress.label}
+            {active.label}
           </Text>
         </View>
         <View style={s.rowGap}>
-          <View style={s.modeTag}>
-            <Text style={s.modeTagText}>
-              {MODE_LABELS[progress.mode] ?? "Быстрый"} · {elapsedSec.toFixed(1)}с
+          <View style={[s.modeTag, { backgroundColor: modeInfo.bg }]}>
+            <Text style={[s.modeTagText, { color: modeInfo.tint }]}>
+              {modeInfo.label} · {elapsedSec.toFixed(1)}с
             </Text>
           </View>
           {onStop ? (
@@ -61,37 +75,39 @@ export function MobilePlushkinProgressCard({
         </View>
       </View>
 
-      {progress.thinking?.trim() ? (
+      {active.thinking?.trim() ? (
         <View style={s.thinkBox}>
-          <Text style={s.thinkTitle}>Рассуждения</Text>
-          <Text style={s.thinkText}>{progress.thinking}</Text>
+          <Pressable onPress={() => setThinkOpen((v) => !v)} style={s.thinkHeadRow}>
+            <Text style={s.thinkTitle}>Рассуждения</Text>
+            <Ionicons
+              name={thinkOpen ? "chevron-up" : "chevron-down"}
+              size={13}
+              color={colors.primary}
+            />
+          </Pressable>
+          {thinkOpen ? <Text style={s.thinkText}>{active.thinking}</Text> : null}
         </View>
       ) : null}
 
-      {progress.steps && progress.steps.length > 0 ? (
+      {active.steps && active.steps.length > 0 ? (
         <View style={s.stepsWrap}>
-          {progress.steps.map((st) => (
+          {active.steps.map((st) => (
             <View
               key={`${st.provider}-${st.toolName}-${st.label}-${st.summary ?? ""}`}
               style={s.stepChip}
             >
-              <Ionicons
-                name={
-                  st.status === "ok"
-                    ? "checkmark-circle"
-                    : st.status === "error"
-                      ? "alert-circle"
-                      : "sync"
-                }
-                size={12}
-                color={
-                  st.status === "ok"
-                    ? colors.success
-                    : st.status === "error"
-                      ? colors.danger
-                      : colors.primary
-                }
-              />
+              {st.status === "running" ? (
+                <ActivityIndicator size="small" color={colors.primary} />
+              ) : (
+                <Ionicons
+                  name={st.status === "ok" ? "checkmark-circle" : "alert-circle"}
+                  size={12}
+                  color={st.status === "ok" ? colors.success : colors.danger}
+                />
+              )}
+              <View style={s.providerBadge}>
+                <Text style={s.providerBadgeText}>{st.provider.toUpperCase()}</Text>
+              </View>
               <Text style={s.stepChipText} numberOfLines={1}>
                 {st.label}
               </Text>
@@ -100,9 +116,10 @@ export function MobilePlushkinProgressCard({
         </View>
       ) : null}
 
-      {progress.partialContent ? (
+      {active.partialContent ? (
         <View style={s.partialWrap}>
-          <MobileMarkdownText content={progress.partialContent} />
+          <MobileMarkdownText content={active.partialContent} />
+          <View style={s.streamCursorBar} />
         </View>
       ) : null}
     </View>
@@ -114,7 +131,8 @@ export function MobilePlushkinWelcome({
 }: {
   onSelectStarter: (prompt: string, mode?: PlushkinResponseMode) => void;
 }) {
-  const s = useStyles();
+  const { colors } = useAppTheme();
+  const s = usePlushkinAiStyles();
   return (
     <View style={s.welcomeWrap}>
       <View style={s.welcomeIcon}>
@@ -125,19 +143,100 @@ export function MobilePlushkinWelcome({
         Пишите напрямую без @ — поддерживаются режимы Быстрый, Думать, DeepSearch, файлы и команды
         через /
       </Text>
-      <View style={s.starterList}>
-        {PLUSHKIN_DM_STARTERS.map((st) => (
-          <Pressable
-            key={st.id}
-            onPress={() => onSelectStarter(st.prompt, st.mode)}
-            style={({ pressed }) => [s.starterCard, pressed && { opacity: 0.75 }]}
-          >
-            <Text style={s.starterTitle}>{st.title}</Text>
-            <Text style={s.starterSub} numberOfLines={2}>
-              {st.subtitle}
-            </Text>
+      <View style={s.starterGrid}>
+        {PLUSHKIN_DM_STARTERS.map((st) => {
+          const tone = TAG_PALETTE[st.tag] ?? { bg: colors.primarySurface, fg: colors.primary };
+          return (
+            <Pressable
+              key={st.id}
+              onPress={() => onSelectStarter(st.prompt, st.mode)}
+              style={({ pressed }) => [s.starterCard, pressed && { opacity: 0.78 }]}
+            >
+              <View style={s.starterTopRow}>
+                <View style={[s.tagPill, { backgroundColor: tone.bg }]}>
+                  <Text style={[s.tagPillText, { color: tone.fg }]}>{st.tag}</Text>
+                </View>
+                <Ionicons name="arrow-forward" size={13} color={colors.textDim} />
+              </View>
+              <Text style={s.starterTitle} numberOfLines={2}>
+                {st.title}
+              </Text>
+              <Text style={s.starterSub} numberOfLines={3}>
+                {st.subtitle}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+    </View>
+  );
+}
+
+export function MobilePlushkinModeBar({
+  mode,
+  onChangeMode,
+  isDirectBotChat,
+  serverUrl,
+  token,
+  currentUserRole,
+  hasMessages,
+  resetting,
+  isCustomized,
+  onResetContext,
+  onOpenSlash,
+}: {
+  mode: PlushkinResponseMode;
+  onChangeMode: (next: PlushkinResponseMode) => void;
+  isDirectBotChat?: boolean;
+  serverUrl?: string;
+  token?: string;
+  currentUserRole?: UserRole;
+  hasMessages?: boolean;
+  resetting?: boolean;
+  isCustomized?: boolean;
+  onResetContext?: () => void;
+  onOpenSlash?: () => void;
+}) {
+  const { colors } = useAppTheme();
+  const s = usePlushkinAiStyles();
+  if (currentUserRole === "guest") return null;
+
+  return (
+    <View style={s.modeBar}>
+      <View style={s.rowGap}>
+        {PLUSHKIN_MODE_CATALOG.map((item) => {
+          const active = mode === item.id;
+          const tone = PLUSHKIN_MODE_STYLE[item.id];
+          return (
+            <Pressable
+              key={item.id}
+              onPress={() => onChangeMode(item.id)}
+              style={[s.modePill, active && { borderColor: tone.tint, backgroundColor: tone.bg }]}
+            >
+              <Ionicons name={tone.icon} size={11} color={active ? tone.tint : colors.textMuted} />
+              <Text style={[s.modePillText, active && { color: tone.tint }]}>
+                {item.shortLabel}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+      <View style={s.rowGap}>
+        {onOpenSlash ? (
+          <Pressable onPress={onOpenSlash} style={s.slashBtn}>
+            <Text style={s.slashTxt}>/</Text>
           </Pressable>
-        ))}
+        ) : null}
+        {isDirectBotChat && serverUrl && token ? (
+          <MobilePlushkinSettingsControl
+            serverUrl={serverUrl}
+            token={token}
+            hasMessages={hasMessages}
+            resetting={resetting}
+            isCustomized={isCustomized}
+            onResetContext={onResetContext}
+          />
+        ) : null}
       </View>
     </View>
   );
@@ -155,7 +254,7 @@ export function MobilePlushkinLauncherBtn({
   onError: (msg: string) => void;
 }) {
   const { colors } = useAppTheme();
-  const s = useStyles();
+  const s = usePlushkinAiStyles();
   const [opening, setOpening] = useState(false);
 
   const handlePress = async () => {
@@ -176,7 +275,9 @@ export function MobilePlushkinLauncherBtn({
       testID="chats-plushkin-btn"
       hitSlop={8}
       disabled={opening}
-      onPress={() => void handlePress()}
+      onPress={() => {
+        void handlePress();
+      }}
       accessibilityLabel="Открыть Плюшкина AI"
       style={({ pressed }) => [s.launcherBtn, pressed && { opacity: 0.72 }]}
     >
@@ -188,98 +289,3 @@ export function MobilePlushkinLauncherBtn({
     </Pressable>
   );
 }
-
-const useStyles = createThemedStyles((colors) => ({
-  rowGap: { flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1 },
-  progressCard: {
-    marginHorizontal: 12,
-    marginVertical: 6,
-    padding: 10,
-    borderRadius: 12,
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.primary,
-    gap: 8,
-  },
-  progressHeader: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: 8,
-    flexWrap: "wrap",
-  },
-  progressLabel: { color: colors.text, fontSize: 12, fontWeight: "600", flexShrink: 1 },
-  modeTag: {
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: 999,
-    backgroundColor: colors.primarySurface,
-  },
-  modeTagText: { color: colors.primary, fontSize: 10, fontWeight: "600" },
-  stopBtn: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 3,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 8,
-    backgroundColor: colors.dangerSurface,
-  },
-  stopText: { color: colors.danger, fontSize: 10.5, fontWeight: "700" },
-  thinkBox: {
-    padding: 8,
-    borderRadius: 8,
-    backgroundColor: colors.surfaceAlt,
-    borderWidth: 1,
-    borderColor: colors.surfaceBorder,
-    gap: 3,
-  },
-  thinkTitle: { color: colors.primary, fontSize: 10.5, fontWeight: "700" },
-  thinkText: { color: colors.textMuted, fontSize: 11.5, lineHeight: 16 },
-  stepsWrap: { flexDirection: "row", flexWrap: "wrap", gap: 5 },
-  stepChip: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-    paddingHorizontal: 7,
-    paddingVertical: 3,
-    borderRadius: 8,
-    backgroundColor: colors.chipBg,
-  },
-  stepChipText: { color: colors.textMuted, fontSize: 10.5 },
-  partialWrap: {
-    borderTopWidth: 1,
-    borderTopColor: colors.surfaceBorder,
-    paddingTop: 6,
-  },
-  welcomeWrap: { alignItems: "center", paddingHorizontal: 18, paddingVertical: 24, gap: 8 },
-  welcomeIcon: {
-    width: 48,
-    height: 48,
-    borderRadius: 16,
-    backgroundColor: colors.primary,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  welcomeTitle: { color: colors.text, fontSize: 18, fontWeight: "700" },
-  welcomeSub: { color: colors.textMuted, fontSize: 12.5, textAlign: "center", lineHeight: 18 },
-  starterList: { width: "100%", gap: 8, marginTop: 8 },
-  starterCard: {
-    padding: 12,
-    borderRadius: 12,
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.surfaceBorder,
-    gap: 3,
-  },
-  starterTitle: { color: colors.text, fontSize: 13.5, fontWeight: "700" },
-  starterSub: { color: colors.textMuted, fontSize: 12, lineHeight: 16 },
-  launcherBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 12,
-    backgroundColor: colors.primarySurface,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-}));

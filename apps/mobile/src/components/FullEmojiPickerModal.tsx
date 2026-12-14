@@ -1,4 +1,4 @@
-import Ionicons from "@expo/vector-icons/Ionicons";
+import { Ionicons } from "@expo/vector-icons";
 import {
   type EmojiCategoryId,
   type EmojiTuple,
@@ -6,35 +6,190 @@ import {
   searchFullEmojiCatalog,
 } from "@lsm/shared/emoji-catalog";
 import * as SecureStore from "expo-secure-store";
-import { useEffect, useMemo, useState } from "react";
-import { FlatList, Pressable, Text, useWindowDimensions, View } from "react-native";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { FlatList, Pressable, ScrollView, Text, View } from "react-native";
 import { useAppTheme } from "../theme";
-import { createThemedStyles, EmptyState, ModalSheet, PERF_FLATLIST_PROPS, SearchBar } from "../ui";
+import { createThemedStyles, ModalSheet, SearchBar } from "../ui";
 
-const RECENT_KEY = "lsm_recent_emojis_v1";
+const RECENT_KEY = "lsm_comms_recent_emojis_v1";
 const MAX_RECENT = 24;
-let recentCache: string[] = [];
 
-async function loadRecentMobileEmojis(): Promise<string[]> {
-  if (recentCache.length > 0) return recentCache;
+let recentCache: string[] | null = null;
+
+async function readRecentEmojis(): Promise<string[]> {
+  if (recentCache) return recentCache;
   try {
     const raw = await SecureStore.getItemAsync(RECENT_KEY);
-    const parsed: unknown = raw ? JSON.parse(raw) : null;
-    if (Array.isArray(parsed)) {
-      recentCache = parsed
-        .filter((x): x is string => typeof x === "string" && x.length > 0)
-        .slice(0, MAX_RECENT);
-      return recentCache;
+    if (raw) {
+      const parsed: unknown = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        recentCache = parsed.filter((x): x is string => typeof x === "string").slice(0, MAX_RECENT);
+        return recentCache;
+      }
     }
   } catch {
-    /* ignore */
+    // Ignore storage read errors
   }
-  return [];
+  recentCache = [];
+  return recentCache;
 }
 
-function recordRecentMobileEmoji(emoji: string): void {
-  recentCache = [emoji, ...recentCache.filter((e) => e !== emoji)].slice(0, MAX_RECENT);
-  void SecureStore.setItemAsync(RECENT_KEY, JSON.stringify(recentCache)).catch(() => {});
+async function saveRecentEmoji(emoji: string): Promise<string[]> {
+  const current = await readRecentEmojis();
+  const next = [emoji, ...current.filter((e) => e !== emoji)].slice(0, MAX_RECENT);
+  recentCache = next;
+  try {
+    await SecureStore.setItemAsync(RECENT_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage write errors
+  }
+  return next;
+}
+
+async function wipeRecentEmojis(): Promise<void> {
+  recentCache = [];
+  try {
+    await SecureStore.deleteItemAsync(RECENT_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+interface EmojiCatalogBodyProps {
+  onSelect: (emoji: string) => void;
+  onBackspace?: () => void;
+}
+
+export function EmojiCatalogBody({ onSelect, onBackspace }: EmojiCatalogBodyProps) {
+  const { colors } = useAppTheme();
+  const s = useStyles();
+  const [search, setSearch] = useState("");
+  const [recent, setRecent] = useState<string[]>(recentCache ?? []);
+  const [activeCat, setActiveCat] = useState<"recent" | EmojiCategoryId>(
+    (recentCache?.length ?? 0) > 0 ? "recent" : "smileys-emotion",
+  );
+
+  useEffect(() => {
+    let active = true;
+    void readRecentEmojis().then((loaded) => {
+      if (!active) return;
+      setRecent(loaded);
+      if (loaded.length > 0) setActiveCat("recent");
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const items = useMemo<readonly EmojiTuple[]>(() => {
+    const q = search.trim();
+    if (q) return searchFullEmojiCatalog(q, 180);
+    if (activeCat === "recent") {
+      return recent.map((e): EmojiTuple => [e, e, e]);
+    }
+    const found = FULL_EMOJI_CATEGORIES.find((c) => c.id === activeCat);
+    return found?.items ?? FULL_EMOJI_CATEGORIES[0]?.items ?? [];
+  }, [activeCat, recent, search]);
+
+  const handlePick = useCallback(
+    (emoji: string) => {
+      onSelect(emoji);
+      void saveRecentEmoji(emoji).then(setRecent);
+    },
+    [onSelect],
+  );
+
+  const handleClearRecent = () => {
+    void wipeRecentEmojis().then(() => {
+      setRecent([]);
+      if (activeCat === "recent") setActiveCat("smileys-emotion");
+    });
+  };
+
+  return (
+    <View style={s.body}>
+      <View style={s.searchRow}>
+        <View style={s.searchWrap}>
+          <SearchBar value={search} onChangeText={setSearch} placeholder="Поиск эмодзи..." />
+        </View>
+        {onBackspace ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Удалить символ"
+            onPress={onBackspace}
+            style={s.backspaceBtn}
+          >
+            <Ionicons name="backspace-outline" size={20} color={colors.textSecondary} />
+          </Pressable>
+        ) : null}
+      </View>
+
+      {!search.trim() ? (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={s.catsRow}
+        >
+          {recent.length > 0 ? (
+            <Pressable
+              onPress={() => setActiveCat("recent")}
+              style={[s.catPill, activeCat === "recent" && s.catPillActive]}
+            >
+              <Ionicons
+                name="time-outline"
+                size={15}
+                color={activeCat === "recent" ? "#ffffff" : colors.textSecondary}
+              />
+              <Text style={[s.catLabel, activeCat === "recent" && s.catLabelActive]}>Недавние</Text>
+            </Pressable>
+          ) : null}
+          {FULL_EMOJI_CATEGORIES.map((cat) => {
+            const active = activeCat === cat.id;
+            return (
+              <Pressable
+                key={cat.id}
+                onPress={() => setActiveCat(cat.id)}
+                style={[s.catPill, active && s.catPillActive]}
+              >
+                <Text style={s.catIcon}>{cat.icon}</Text>
+                <Text style={[s.catLabel, active && s.catLabelActive]}>{cat.label}</Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+      ) : null}
+
+      {activeCat === "recent" && !search.trim() && recent.length > 0 ? (
+        <View style={s.recentBar}>
+          <Text style={s.recentHint}>Недавние</Text>
+          <Pressable onPress={handleClearRecent}>
+            <Text style={s.clearRecentTxt}>Очистить</Text>
+          </Pressable>
+        </View>
+      ) : null}
+
+      <FlatList
+        data={items}
+        keyExtractor={(item, idx) => `${item[0]}-${idx}`}
+        numColumns={8}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator={false}
+        style={s.gridList}
+        contentContainerStyle={s.gridContent}
+        ListEmptyComponent={<Text style={s.emptyTxt}>Ничего не найдено</Text>}
+        renderItem={({ item }) => (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={item[1]}
+            onPress={() => handlePick(item[0])}
+            style={s.emojiCell}
+          >
+            <Text style={s.emojiChar}>{item[0]}</Text>
+          </Pressable>
+        )}
+      />
+    </View>
+  );
 }
 
 export interface FullEmojiPickerModalProps {
@@ -42,157 +197,67 @@ export interface FullEmojiPickerModalProps {
   onSelect: (emoji: string) => void;
   onClose: () => void;
 }
-type ActiveTab = "recent" | EmojiCategoryId;
-
-const DEFAULT_EMOJI_CATEGORY = FULL_EMOJI_CATEGORIES[0];
-const DEFAULT_EMOJI_TAB: ActiveTab = DEFAULT_EMOJI_CATEGORY?.id ?? "recent";
 
 export function FullEmojiPickerModal({ visible, onSelect, onClose }: FullEmojiPickerModalProps) {
-  const { colors } = useAppTheme();
-  const s = useStyles();
-  const { width: winW } = useWindowDimensions();
-  const cellH = Math.max(36, Math.floor((winW - 32) / 7));
-  const [recent, setRecent] = useState<string[]>(recentCache);
-  const [activeTab, setActiveTab] = useState<ActiveTab>(
-    recentCache.length > 0 ? "recent" : DEFAULT_EMOJI_TAB,
-  );
-  const [search, setSearch] = useState("");
-
-  useEffect(() => {
-    if (!visible) {
-      setSearch("");
-      return;
-    }
-    let mounted = true;
-    void loadRecentMobileEmojis().then((list) => {
-      if (!mounted) return;
-      setRecent(list);
-      if (list.length === 0) setActiveTab((prev) => (prev === "recent" ? DEFAULT_EMOJI_TAB : prev));
-    });
-    return () => {
-      mounted = false;
-    };
-  }, [visible]);
-
-  const trimmed = search.trim();
-  const items = useMemo<readonly EmojiTuple[]>(() => {
-    if (trimmed) return searchFullEmojiCatalog(trimmed, 200);
-    if (activeTab === "recent" && recent.length > 0)
-      return recent.map((emoji) => [emoji, emoji, ""] as const);
-    return (
-      (FULL_EMOJI_CATEGORIES.find((c) => c.id === activeTab) ?? DEFAULT_EMOJI_CATEGORY)?.items ?? []
-    );
-  }, [trimmed, activeTab, recent]);
-
-  const activeCategoryLabel = trimmed
-    ? `Результаты (${items.length})`
-    : activeTab === "recent" && recent.length > 0
-      ? "Недавние"
-      : (FULL_EMOJI_CATEGORIES.find((c) => c.id === activeTab)?.label ??
-        DEFAULT_EMOJI_CATEGORY?.label ??
-        "");
-
   return (
-    <ModalSheet
-      visible={visible}
-      onClose={onClose}
-      title="Все эмодзи"
-      maxHeight="78%"
-      contentStyle={s.body}
-    >
-      <SearchBar
-        value={search}
-        onChangeText={setSearch}
-        placeholder="Поиск эмодзи (улыбка, огонь, heart...)"
-      />
-      {!trimmed ? (
-        <View style={s.tabsRow}>
-          {recent.length > 0 ? (
-            <Pressable
-              onPress={() => setActiveTab("recent")}
-              style={[s.tabBtn, activeTab === "recent" && s.tabActive]}
-            >
-              <Ionicons
-                name="time-outline"
-                size={16}
-                color={activeTab === "recent" ? colors.primaryText : colors.textMuted}
-              />
-            </Pressable>
-          ) : null}
-          {FULL_EMOJI_CATEGORIES.map((cat) => (
-            <Pressable
-              key={cat.id}
-              onPress={() => setActiveTab(cat.id)}
-              style={[s.tabBtn, activeTab === cat.id && s.tabActive]}
-            >
-              <Text style={s.tabIcon}>{cat.icon}</Text>
-            </Pressable>
-          ))}
-        </View>
-      ) : null}
-      <Text style={s.secLabel}>{activeCategoryLabel}</Text>
-      <FlatList
-        {...PERF_FLATLIST_PROPS}
-        data={items as EmojiTuple[]}
-        keyExtractor={(it, idx) => `${it[0]}-${idx}`}
-        numColumns={7}
-        keyboardShouldPersistTaps="handled"
-        getItemLayout={(_d, index) => ({ length: cellH, offset: cellH * index, index })}
-        style={s.grid}
-        contentContainerStyle={s.gridContent}
-        ListEmptyComponent={<EmptyState icon="happy-outline" title="Эмодзи не найдены" />}
-        renderItem={({ item }) => (
-          <Pressable
-            onPress={() => {
-              recordRecentMobileEmoji(item[0]);
-              setRecent(recentCache);
-              onSelect(item[0]);
-            }}
-            style={({ pressed }) => [s.cell, pressed && s.cellPressed]}
-          >
-            <Text style={s.emoji}>{item[0]}</Text>
-          </Pressable>
-        )}
+    <ModalSheet visible={visible} onClose={onClose} title="Выбор реакции" maxHeight="82%">
+      <EmojiCatalogBody
+        onSelect={(emoji) => {
+          onSelect(emoji);
+          onClose();
+        }}
       />
     </ModalSheet>
   );
 }
 
-const useStyles = createThemedStyles((colors) => ({
-  body: { gap: 8, paddingBottom: 18 },
-  tabsRow: {
+const useStyles = createThemedStyles((c) => ({
+  body: { height: 390, gap: 8 },
+  searchRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+  searchWrap: { flex: 1 },
+  backspaceBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: c.surfaceAlt,
+    borderWidth: 1,
+    borderColor: c.surfaceBorder,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  catsRow: { gap: 6, paddingVertical: 2, alignItems: "center" },
+  catPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 14,
+    backgroundColor: c.surfaceAlt,
+    borderWidth: 1,
+    borderColor: c.surfaceBorder,
+  },
+  catPillActive: { backgroundColor: c.primary, borderColor: c.primary },
+  catIcon: { fontSize: 14 },
+  catLabel: { fontSize: 12, fontWeight: "600", color: c.textSecondary },
+  catLabelActive: { color: "#ffffff" },
+  recentBar: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    paddingVertical: 4,
-    borderBottomWidth: 1,
-    borderBottomColor: colors.surfaceBorder,
+    paddingHorizontal: 4,
   },
-  tabBtn: {
-    width: 32,
-    height: 32,
-    borderRadius: 8,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  tabActive: { backgroundColor: colors.primarySurface },
-  tabIcon: { fontSize: 16 },
-  secLabel: {
-    color: colors.textMuted,
-    fontSize: 11.5,
-    fontWeight: "700",
-    textTransform: "uppercase",
-    letterSpacing: 0.4,
-  },
-  grid: { maxHeight: 330 },
-  gridContent: { paddingBottom: 8 },
-  cell: {
-    flex: 1 / 7,
+  recentHint: { fontSize: 12, fontWeight: "600", color: c.textMuted },
+  clearRecentTxt: { fontSize: 12, fontWeight: "600", color: c.danger },
+  gridList: { flex: 1 },
+  gridContent: { paddingBottom: 12 },
+  emojiCell: {
+    flex: 1 / 8,
     aspectRatio: 1,
     alignItems: "center",
     justifyContent: "center",
-    borderRadius: 10,
+    borderRadius: 8,
   },
-  cellPressed: { backgroundColor: colors.primarySurface },
-  emoji: { fontSize: 24 },
+  emojiChar: { fontSize: 25 },
+  emptyTxt: { textAlign: "center", color: c.textMuted, paddingVertical: 32 },
 }));

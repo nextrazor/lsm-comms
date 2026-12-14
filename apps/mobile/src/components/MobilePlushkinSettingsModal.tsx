@@ -1,6 +1,6 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import type { PlushkinResponseStyle, PlushkinUserPreferencesDTO } from "@lsm/shared/client";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -26,10 +26,16 @@ export function MobilePlushkinSettingsControl({
   serverUrl,
   token,
   onResetContext,
+  hasMessages = true,
+  resetting = false,
+  isCustomized: isCustomizedProp,
 }: {
   serverUrl: string;
   token: string;
   onResetContext?: () => void;
+  hasMessages?: boolean;
+  resetting?: boolean;
+  isCustomized?: boolean;
 }) {
   const { colors } = useAppTheme();
   const s = useStyles();
@@ -44,52 +50,46 @@ export function MobilePlushkinSettingsControl({
     memoryNotes: [],
   });
 
-  const loadPrefs = () => {
-    setLoading(true);
-    setLoadError(null);
-    return mobileApi
-      .getPlushkinPreferences(serverUrl, token)
-      .then((res) => {
-        setPrefs(res.preferences);
-        setLoadError(null);
-      })
-      .catch((err: unknown) => {
-        setLoadError(
-          err instanceof Error ? err.message : "Не удалось загрузить сохранённые настройки",
-        );
-      })
-      .finally(() => setLoading(false));
-  };
+  const loadPrefs = useCallback(
+    (showSpinner: boolean) => {
+      if (showSpinner) setLoading(true);
+      setLoadError(null);
+      return mobileApi
+        .getPlushkinPreferences(serverUrl, token)
+        .then((res) => {
+          setPrefs(res.preferences);
+          setLoadError(null);
+        })
+        .catch((err: unknown) => {
+          if (showSpinner) {
+            setLoadError(
+              err instanceof Error ? err.message : "Не удалось загрузить сохранённые настройки",
+            );
+          }
+        })
+        .finally(() => {
+          if (showSpinner) setLoading(false);
+        });
+    },
+    [serverUrl, token],
+  );
+
+  useEffect(() => {
+    void loadPrefs(false);
+  }, [loadPrefs]);
 
   useEffect(() => {
     if (!open) return;
-    let alive = true;
-    setLoading(true);
-    setLoadError(null);
-    void mobileApi
-      .getPlushkinPreferences(serverUrl, token)
-      .then((res) => {
-        if (alive) {
-          setPrefs(res.preferences);
-          setLoadError(null);
-        }
-      })
-      .catch((err: unknown) => {
-        if (alive) {
-          setLoadError(
-            err instanceof Error ? err.message : "Не удалось загрузить сохранённые настройки",
-          );
-        }
-      })
-      .finally(() => {
-        if (alive) setLoading(false);
-      });
-    return () => {
-      alive = false;
-    };
-  }, [open, serverUrl, token]);
+    void loadPrefs(true);
+  }, [open, loadPrefs]);
 
   const memoryNotes = prefs.memoryNotes ?? [];
+  const computedCustomized =
+    prefs.responseStyle !== "balanced" ||
+    Boolean(prefs.customInstructions?.trim()) ||
+    memoryNotes.length > 0;
+  const isCustomized = isCustomizedProp ?? computedCustomized;
+
   const addMemory = () => {
     const clean = memoryDraft.trim().slice(0, 200);
     if (!clean || memoryNotes.includes(clean)) return;
@@ -116,10 +116,11 @@ export function MobilePlushkinSettingsControl({
       <Pressable
         testID="mobile-plushkin-prefs-btn"
         onPress={() => setOpen(true)}
-        style={s.triggerBtn}
+        style={[s.triggerBtn, isCustomized && s.triggerBtnCustom]}
       >
         <Ionicons name="options-outline" size={13} color={colors.primary} />
         <Text style={s.triggerTxt}>Стиль</Text>
+        {isCustomized ? <View style={s.customDot} /> : null}
       </Pressable>
 
       <Modal visible={open} transparent animationType="slide" onRequestClose={() => setOpen(false)}>
@@ -136,7 +137,7 @@ export function MobilePlushkinSettingsControl({
               {loadError ? (
                 <View style={s.errorBox}>
                   <Text style={s.errorTxt}>{loadError}</Text>
-                  <Pressable onPress={() => void loadPrefs()} style={s.retryBtn}>
+                  <Pressable onPress={() => void loadPrefs(true)} style={s.retryBtn}>
                     <Text style={s.retryTxt}>Повторить</Text>
                   </Pressable>
                 </View>
@@ -215,16 +216,23 @@ export function MobilePlushkinSettingsControl({
             </ScrollView>
 
             <View style={s.footer}>
-              {onResetContext ? (
+              {onResetContext && hasMessages ? (
                 <Pressable
+                  disabled={resetting}
                   onPress={() => {
                     setOpen(false);
                     onResetContext();
                   }}
-                  style={s.resetBtn}
+                  style={[s.resetBtn, resetting && { opacity: 0.55 }]}
                 >
-                  <Ionicons name="refresh" size={14} color={colors.textMuted} />
-                  <Text style={s.resetTxt}>Сбросить контекст чата</Text>
+                  {resetting ? (
+                    <ActivityIndicator size="small" color={colors.textMuted} />
+                  ) : (
+                    <Ionicons name="refresh" size={14} color={colors.textMuted} />
+                  )}
+                  <Text style={s.resetTxt}>
+                    {resetting ? "Сброс контекста..." : "Сбросить контекст чата"}
+                  </Text>
                 </Pressable>
               ) : (
                 <View />
@@ -260,20 +268,26 @@ const useStyles = createThemedStyles((colors) => ({
     paddingHorizontal: 8,
     paddingVertical: 5,
   },
+  triggerBtnCustom: {
+    borderWidth: 1.5,
+  },
   triggerTxt: { fontSize: 11, fontWeight: "600", color: colors.primary },
+  customDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: colors.success },
   backdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.55)", justifyContent: "flex-end" },
   sheet: {
-    maxHeight: "82%",
+    maxHeight: "86%",
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
     backgroundColor: colors.surface,
-    borderTopLeftRadius: 18,
-    borderTopRightRadius: 18,
+    borderWidth: 1,
+    borderColor: colors.surfaceBorder,
     padding: 16,
-    gap: 12,
+    gap: 10,
   },
   sheetHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
   sheetTitle: { fontSize: 16, fontWeight: "700", color: colors.text },
   iconBtn: { padding: 4 },
-  body: { maxHeight: 400 },
+  body: { maxHeight: 420 },
   label: {
     fontSize: 12,
     fontWeight: "600",
@@ -281,58 +295,61 @@ const useStyles = createThemedStyles((colors) => ({
     marginTop: 10,
     marginBottom: 6,
   },
-  styleGrid: { flexDirection: "row", gap: 6 },
+  styleGrid: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
   styleBtn: {
-    flex: 1,
-    alignItems: "center",
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: colors.surfaceBorder,
+    backgroundColor: colors.chipBg,
+    paddingHorizontal: 12,
     paddingVertical: 7,
-    borderRadius: 8,
-    backgroundColor: colors.surfaceAlt,
   },
-  styleBtnActive: { backgroundColor: colors.primary },
-  styleTxt: { fontSize: 11.5, fontWeight: "600", color: colors.textMuted },
-  styleTxtActive: { color: "#fff" },
+  styleBtnActive: { borderColor: colors.primary, backgroundColor: colors.primarySurface },
+  styleTxt: { fontSize: 12, fontWeight: "600", color: colors.textMuted },
+  styleTxtActive: { color: colors.primary },
   textArea: {
-    minHeight: 76,
+    minHeight: 82,
     borderRadius: 10,
     borderWidth: 1,
     borderColor: colors.surfaceBorder,
     backgroundColor: colors.inputBg,
-    color: colors.text,
     padding: 10,
     fontSize: 13,
+    color: colors.text,
     textAlignVertical: "top",
   },
+  memHeadRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
+  clearMemTxt: { fontSize: 11, color: colors.danger, fontWeight: "600" },
   memWrap: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: 8 },
   memPill: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 5,
-    borderRadius: 14,
-    backgroundColor: colors.surfaceAlt,
+    gap: 6,
+    maxWidth: "100%",
+    borderRadius: 99,
+    backgroundColor: colors.chipBg,
     borderWidth: 1,
     borderColor: colors.surfaceBorder,
     paddingHorizontal: 10,
     paddingVertical: 4,
-    maxWidth: "100%",
   },
-  memTxt: { fontSize: 11.5, color: colors.text, maxWidth: 230 },
-  memInputRow: { flexDirection: "row", gap: 6, alignItems: "center" },
+  memTxt: { fontSize: 11.5, color: colors.text, maxWidth: 240 },
+  memInputRow: { flexDirection: "row", gap: 6, marginTop: 4 },
   memInput: {
     flex: 1,
+    height: 38,
     borderRadius: 10,
     borderWidth: 1,
     borderColor: colors.surfaceBorder,
     backgroundColor: colors.inputBg,
-    color: colors.text,
     paddingHorizontal: 10,
-    paddingVertical: 7,
     fontSize: 12.5,
+    color: colors.text,
   },
   addBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 9,
+    width: 38,
+    height: 38,
+    borderRadius: 10,
     backgroundColor: colors.primary,
     alignItems: "center",
     justifyContent: "center",
@@ -341,31 +358,21 @@ const useStyles = createThemedStyles((colors) => ({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    paddingTop: 6,
+    paddingTop: 8,
+    borderTopWidth: 1,
+    borderTopColor: colors.surfaceBorder,
   },
-  resetBtn: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-    borderRadius: 9,
-    backgroundColor: colors.surfaceAlt,
-  },
+  resetBtn: { flexDirection: "row", alignItems: "center", gap: 5, paddingVertical: 6 },
   resetTxt: { fontSize: 12, color: colors.textMuted, fontWeight: "600" },
   saveBtn: {
     borderRadius: 10,
     backgroundColor: colors.primary,
-    paddingHorizontal: 18,
+    paddingHorizontal: 16,
     paddingVertical: 9,
+    minWidth: 100,
+    alignItems: "center",
   },
   saveTxt: { color: "#fff", fontSize: 13, fontWeight: "700" },
-  memHeadRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-  },
-  clearMemTxt: { fontSize: 11, fontWeight: "600", color: colors.danger, marginTop: 12 },
   errorBox: {
     flexDirection: "row",
     alignItems: "center",
@@ -373,18 +380,17 @@ const useStyles = createThemedStyles((colors) => ({
     gap: 8,
     borderRadius: 10,
     borderWidth: 1,
-    borderColor: colors.danger,
-    backgroundColor: colors.surface,
+    borderColor: colors.dangerBorder,
+    backgroundColor: colors.dangerSurface,
     paddingHorizontal: 10,
     paddingVertical: 8,
-    marginBottom: 4,
   },
-  errorTxt: { flex: 1, fontSize: 11.5, color: colors.danger },
+  errorTxt: { flex: 1, fontSize: 12, color: colors.dangerText },
   retryBtn: {
     paddingHorizontal: 8,
     paddingVertical: 4,
     borderRadius: 6,
-    backgroundColor: colors.primarySurface,
+    backgroundColor: colors.surface,
   },
-  retryTxt: { fontSize: 11, fontWeight: "600", color: colors.primary },
+  retryTxt: { fontSize: 11.5, fontWeight: "600", color: colors.danger },
 }));

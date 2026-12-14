@@ -1,7 +1,110 @@
-import { Platform, StyleSheet } from "react-native";
+import {
+  formatLatexToUnicode,
+  type MarkdownBlockNode,
+  type MarkdownInlineNode,
+  parseMessageMarkdown,
+} from "@lsm/shared/client";
+import { Linking, Platform, StyleSheet } from "react-native";
 import type { ThemePalette } from "../theme";
 
 const MONO_FONT = Platform.select({ ios: "Menlo", android: "monospace", default: "monospace" });
+
+export function plainInlineText(nodes: MarkdownInlineNode[]): string {
+  return nodes
+    .map((n) =>
+      n.type === "text"
+        ? n.text
+        : n.type === "code"
+          ? n.code
+          : n.type === "link"
+            ? n.children
+              ? plainInlineText(n.children)
+              : n.label
+            : n.type === "date"
+              ? n.label
+              : n.type === "mention"
+                ? n.raw
+                : n.type === "citation"
+                  ? `[${n.index}]`
+                  : n.type === "math"
+                    ? formatLatexToUnicode(n.tex)
+                    : plainInlineText(n.children),
+    )
+    .join("");
+}
+
+export function hashMarkdownSeed(input: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i += 1) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36);
+}
+
+export function openMarkdownUrlSafe(url: string): void {
+  if (/^https?:\/\//i.test(url)) void Linking.openURL(url).catch(() => {});
+}
+
+export function makeMarkdownKeyCounter(prefix: string): (sig: string) => string {
+  const seen = new Map<string, number>();
+  return (sig: string) => {
+    const count = (seen.get(sig) ?? 0) + 1;
+    seen.set(sig, count);
+    return `${prefix}-${sig}-${count}`;
+  };
+}
+
+export function markdownInlineSig(node: MarkdownInlineNode): string {
+  switch (node.type) {
+    case "text":
+      return `t:${node.text.slice(0, 12)}`;
+    case "code":
+      return `c:${node.code.slice(0, 12)}`;
+    case "link":
+      return `l:${node.url.slice(0, 16)}`;
+    case "date":
+      return `d:${node.iso}`;
+    case "mention":
+      return `m:${node.target}`;
+    case "citation":
+      return `cit:${node.index}`;
+    case "math":
+      return `math:${node.tex.slice(0, 12)}`;
+    default:
+      return `${node.type}:${plainInlineText(node.children).slice(0, 10)}`;
+  }
+}
+
+export function markdownBlockSig(b: MarkdownBlockNode): string {
+  if (b.type === "code_block") return `code:${b.language ?? ""}:${b.code.slice(0, 14)}`;
+  if (b.type === "math_block") return `math:${b.tex.slice(0, 14)}`;
+  if (b.type === "hr") return "hr";
+  if (b.type === "list") return `list:${b.ordered ? "o" : "u"}:${b.items.length}`;
+  if (b.type === "table") return `tbl:${b.headers.length}x${b.rows.length}`;
+  if (b.type === "blockquote") return `bq:${b.children.length}`;
+  if (b.type === "heading") return `h${b.level}:${plainInlineText(b.children).slice(0, 12)}`;
+  return `p:${plainInlineText(b.children).slice(0, 12)}`;
+}
+
+const MD_CACHE_MAX = 200;
+const mdCache = new Map<string, MarkdownBlockNode[]>();
+
+export function parseMarkdownCached(content: string): MarkdownBlockNode[] {
+  const hit = mdCache.get(content);
+  if (hit !== undefined) {
+    mdCache.delete(content);
+    mdCache.set(content, hit);
+    return hit;
+  }
+  const parsed = parseMessageMarkdown(content);
+  if (mdCache.size >= MD_CACHE_MAX) {
+    const oldest = mdCache.keys().next().value;
+    if (oldest !== undefined) mdCache.delete(oldest);
+  }
+  mdCache.set(content, parsed);
+  return parsed;
+}
 
 export const createMobileMarkdownStyles = (colors: ThemePalette, out: boolean, isDark: boolean) => {
   const mask = isDark ? (out ? "#334866" : "#333c4d") : out ? "#bfd4f8" : "#cbd5e1";
@@ -78,6 +181,11 @@ export const createMobileMarkdownStyles = (colors: ThemePalette, out: boolean, i
     mentionAll: {
       color: out ? (isDark ? "#fef3c7" : colors.warningText) : colors.warningText,
       backgroundColor: out && isDark ? "rgba(245,158,11,0.34)" : colors.warningSurface,
+    },
+    mentionSelf: {
+      color: out ? (isDark ? "#dcfce7" : colors.successText) : colors.successText,
+      fontWeight: "700",
+      backgroundColor: out && isDark ? "rgba(16,185,129,0.36)" : colors.successSurface,
     },
     blockquote: {
       borderLeftWidth: 3,

@@ -9,6 +9,7 @@ import {
 } from "@lsm/shared/client";
 import { useCallback, useEffect, useState } from "react";
 import { mobileApi } from "../api";
+import { aiProgressStore, useConversationAiProgress } from "../realtimeStores";
 import { bindMobileSocketEvents, type MobileSocket } from "../socket";
 
 export function useMobilePlushkinChat({
@@ -28,19 +29,23 @@ export function useMobilePlushkinChat({
 }) {
   const isPlushkinBotChat = isPlushkinBotConversation(conversation);
   const [aiMode, setAiMode] = useState<PlushkinResponseMode>("fast");
-  const [aiProgress, setAiProgress] = useState<ConversationAiProgressEventDTO | null>(null);
+  const [localProgress, setLocalProgress] = useState<ConversationAiProgressEventDTO | null>(null);
+  const [resettingContext, setResettingContext] = useState(false);
+  const storeProgress = useConversationAiProgress(conversation.id);
+  const aiProgress = storeProgress ?? localProgress;
 
   useEffect(() => {
-    setAiProgress(null);
+    setLocalProgress(null);
     if (!socket) return;
     return bindMobileSocketEvents(socket, {
       "conversation:ai_progress": (ev) => {
         if (ev.conversationId !== conversation.id) return;
+        aiProgressStore.upsert(ev);
         if (ev.stage === "done" || ev.stage === "error") {
-          setAiProgress(null);
+          setLocalProgress(null);
           return;
         }
-        setAiProgress((prev) => {
+        setLocalProgress((prev) => {
           if (
             prev &&
             prev.requestId === ev.requestId &&
@@ -55,7 +60,8 @@ export function useMobilePlushkinChat({
       },
       "message:new": (msg) => {
         if (msg.conversationId === conversation.id && msg.senderRole === "ai_agent") {
-          setAiProgress(null);
+          aiProgressStore.clearConversation(conversation.id);
+          setLocalProgress(null);
         }
       },
     });
@@ -97,22 +103,23 @@ export function useMobilePlushkinChat({
   );
 
   const handleResetContext = useCallback(async () => {
+    if (resettingContext) return;
+    setResettingContext(true);
     try {
       await mobileApi.resetPlushkinContext(serverUrl, token, conversation.id);
     } catch (e) {
       onError(e instanceof Error ? e.message : "Не удалось сбросить контекст");
+    } finally {
+      setResettingContext(false);
     }
-  }, [conversation.id, onError, serverUrl, token]);
+  }, [conversation.id, onError, resettingContext, serverUrl, token]);
 
   const handleStop = useCallback(async () => {
+    const requestId = aiProgress?.requestId;
     try {
-      await mobileApi.stopPlushkinGeneration(
-        serverUrl,
-        token,
-        conversation.id,
-        aiProgress?.requestId,
-      );
-      setAiProgress(null);
+      await mobileApi.stopPlushkinGeneration(serverUrl, token, conversation.id, requestId);
+      aiProgressStore.clearConversation(conversation.id);
+      setLocalProgress(null);
     } catch {
       /* ignore stop error */
     }
@@ -141,6 +148,7 @@ export function useMobilePlushkinChat({
     aiMode,
     setAiMode,
     aiProgress,
+    resettingContext,
     handleFeedback,
     handleRegenerate,
     handleResetContext,

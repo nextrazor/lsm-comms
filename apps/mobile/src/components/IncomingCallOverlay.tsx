@@ -1,91 +1,28 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
-import { type AudioPlayer, createAudioPlayer } from "expo-audio";
-import { File, Paths } from "expo-file-system";
-import { useCallback, useEffect, useRef } from "react";
-import { Animated, Easing, Modal, Pressable, Text, Vibration, View } from "react-native";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  ActivityIndicator,
+  Animated,
+  Easing,
+  Modal,
+  Pressable,
+  Text,
+  Vibration,
+  View,
+} from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { playToneProfile } from "../soundEffects";
 import { getAvatarColor, getInitials } from "../theme";
 import type { IncomingCallPayload } from "../types";
-import { createThemedStyles } from "../ui";
+import { createThemedStyles, type IoniconName } from "../ui";
 import { MobileUserAvatar } from "./MobileUserAvatar";
-
-const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-let cachedRingtoneBase64: string | null = null;
-
-function getRingtoneWavBase64(): string {
-  if (cachedRingtoneBase64) return cachedRingtoneBase64;
-  const sr = 8000;
-  const n = Math.round(sr * 2.4);
-  const dataBytes = n * 2;
-  const buf = new ArrayBuffer(44 + dataBytes);
-  const v = new DataView(buf);
-  const w = (off: number, s: string) => {
-    for (let i = 0; i < s.length; i++) v.setUint8(off + i, s.charCodeAt(i));
-  };
-  w(0, "RIFF");
-  v.setUint32(4, 36 + dataBytes, true);
-  w(8, "WAVE");
-  w(12, "fmt ");
-  v.setUint32(16, 16, true);
-  v.setUint16(20, 1, true);
-  v.setUint16(22, 1, true);
-  v.setUint32(24, sr, true);
-  v.setUint32(28, sr * 2, true);
-  v.setUint16(32, 2, true);
-  v.setUint16(34, 16, true);
-  w(36, "data");
-  v.setUint32(40, dataBytes, true);
-  const bursts: Array<[number, number]> = [
-    [0, 0.42],
-    [0.56, 0.98],
-  ];
-  for (let i = 0; i < n; i++) {
-    const t = i / sr;
-    let env = 0;
-    for (const [a, b] of bursts)
-      if (t >= a && t <= b) {
-        env = Math.min(1, (t - a) / 0.018, (b - t) / 0.018);
-        break;
-      }
-    const smp =
-      env > 0
-        ? (Math.sin(2 * Math.PI * 440 * t) + Math.sin(2 * Math.PI * 523.25 * t)) * 0.28 * env
-        : 0;
-    v.setInt16(44 + i * 2, Math.round(Math.max(-1, Math.min(1, smp)) * 32767), true);
-  }
-  const bytes = new Uint8Array(buf);
-  let out = "";
-  for (let i = 0; i < bytes.length; i += 3) {
-    const t = ((bytes[i] ?? 0) << 16) | ((bytes[i + 1] ?? 0) << 8) | (bytes[i + 2] ?? 0);
-    out +=
-      B64.charAt((t >> 18) & 63) +
-      B64.charAt((t >> 12) & 63) +
-      (i + 1 < bytes.length ? B64.charAt((t >> 6) & 63) : "=") +
-      (i + 2 < bytes.length ? B64.charAt(t & 63) : "=");
-  }
-  cachedRingtoneBase64 = out;
-  return out;
-}
-
-function ensureRingtoneFileUri(): string | null {
-  try {
-    const f = new File(Paths.cache, "lsm-ringtone.wav");
-    if (!f.exists || (f.size ?? 0) < 1000) {
-      f.create({ overwrite: true });
-      f.write(getRingtoneWavBase64(), { encoding: "base64" });
-    }
-    return f.uri;
-  } catch {
-    return null;
-  }
-}
 
 interface IncomingCallOverlayProps {
   serverUrl?: string;
   call: IncomingCallPayload | null;
   isCallWaiting?: boolean;
-  onAccept: (call: IncomingCallPayload) => void;
-  onDecline: (call: IncomingCallPayload) => void;
+  onAccept: (call: IncomingCallPayload) => void | Promise<void>;
+  onDecline: (call: IncomingCallPayload) => void | Promise<void>;
 }
 
 export function IncomingCallOverlay({
@@ -100,52 +37,37 @@ export function IncomingCallOverlay({
   const waitingMode = Boolean(isCallWaiting);
   const pulse1 = useRef(new Animated.Value(0)).current;
   const pulse2 = useRef(new Animated.Value(0)).current;
-  const playerRef = useRef<AudioPlayer | null>(null);
+  const ringTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const [busyAction, setBusyAction] = useState<"accept" | "decline" | null>(null);
 
   const stopRingtone = useCallback(() => {
     try {
       Vibration.cancel();
     } catch {
-      /* ignore */
+      // Simulator / unsupported hardware
     }
-    const p = playerRef.current;
-    if (p) {
-      playerRef.current = null;
-      try {
-        p.pause();
-        p.remove();
-      } catch {
-        /* ignore */
-      }
+    if (ringTimerRef.current) {
+      clearInterval(ringTimerRef.current);
+      ringTimerRef.current = null;
     }
   }, []);
 
   const callId = call?.callId ?? null;
 
   useEffect(() => {
-    if (!callId) {
-      stopRingtone();
-      return;
-    }
+    setBusyAction(null);
+    if (!callId) return stopRingtone;
     try {
-      Vibration.vibrate(waitingMode ? [0, 240, 1200, 240] : [0, 700, 500, 700], true);
+      Vibration.vibrate(waitingMode ? [0, 220, 1400, 220] : [0, 700, 500, 700], true);
     } catch {
-      /* ignore */
+      // Vibration optional
     }
-    if (!waitingMode) {
-      try {
-        const uri = ensureRingtoneFileUri();
-        if (uri) {
-          const p = createAudioPlayer(uri);
-          p.loop = true;
-          p.volume = 0.9;
-          p.play();
-          playerRef.current = p;
-        }
-      } catch {
-        /* fallback to vibration */
-      }
-    }
+    const profile = waitingMode ? "call_waiting" : "invite";
+    void playToneProfile(profile);
+    ringTimerRef.current = setInterval(
+      () => void playToneProfile(profile),
+      waitingMode ? 2800 : 2200,
+    );
     return stopRingtone;
   }, [callId, waitingMode, stopRingtone]);
 
@@ -157,7 +79,7 @@ export function IncomingCallOverlay({
     }
     pulse1.setValue(0);
     pulse2.setValue(0);
-    const mk = (v: Animated.Value) =>
+    const loopPulse = (v: Animated.Value) =>
       Animated.loop(
         Animated.timing(v, {
           toValue: 1,
@@ -166,8 +88,8 @@ export function IncomingCallOverlay({
           useNativeDriver: true,
         }),
       );
-    const l1 = mk(pulse1);
-    const l2 = mk(pulse2);
+    const l1 = loopPulse(pulse1);
+    const l2 = loopPulse(pulse2);
     l1.start();
     const t = setTimeout(() => l2.start(), 900);
     return () => {
@@ -180,23 +102,103 @@ export function IncomingCallOverlay({
   }, [call, waitingMode, pulse1, pulse2]);
 
   if (!call) return null;
+
+  const triggerAction = (kind: "accept" | "decline") => {
+    if (busyAction !== null) return;
+    setBusyAction(kind);
+    stopRingtone();
+    const res = kind === "accept" ? onAccept(call) : onDecline(call);
+    if (res && typeof (res as Promise<void>).finally === "function") {
+      void (res as Promise<void>).finally(() => setBusyAction(null));
+    }
+  };
+
   const avatarBg = getAvatarColor(call.callerName);
+  const avatarSize = waitingMode ? 44 : 88;
+  const avatarFont = waitingMode ? 16 : 30;
   const avatar =
     call.callerAvatarUrl && serverUrl ? (
       <MobileUserAvatar
         serverUrl={serverUrl}
         displayName={call.callerName}
         avatarUrl={call.callerAvatarUrl}
-        size={waitingMode ? 44 : 88}
-        fontSize={waitingMode ? 16 : 30}
+        size={avatarSize}
+        fontSize={avatarFont}
       />
     ) : (
-      <View style={[waitingMode ? s.wAvatar : s.avatar, { backgroundColor: avatarBg }]}>
-        <Text style={waitingMode ? s.wAvatarText : s.avatarText}>
-          {getInitials(call.callerName)}
-        </Text>
+      <View
+        style={[
+          s.avatarCircle,
+          {
+            width: avatarSize,
+            height: avatarSize,
+            borderRadius: avatarSize / 2,
+            backgroundColor: avatarBg,
+          },
+        ]}
+      >
+        <Text style={[s.avatarText, { fontSize: avatarFont }]}>{getInitials(call.callerName)}</Text>
       </View>
     );
+
+  const acceptIcon: IoniconName = waitingMode
+    ? "swap-horizontal"
+    : call.withVideo
+      ? "videocam"
+      : "call";
+  const renderBtnIcon = (kind: "accept" | "decline", size: number) =>
+    busyAction === kind ? (
+      <ActivityIndicator size="small" color="#ffffff" />
+    ) : (
+      <Ionicons
+        name={kind === "decline" ? "call" : acceptIcon}
+        size={size}
+        color="#fff"
+        style={kind === "decline" ? { transform: [{ rotate: "135deg" }] } : undefined}
+      />
+    );
+
+  const kindText =
+    call.callKind === "meeting"
+      ? "Приглашение в созвон"
+      : waitingMode
+        ? "Вторая линия · Входящий вызов"
+        : call.withVideo
+          ? "Входящий видеозвонок"
+          : "Входящий аудиозвонок";
+
+  const renderActions = (compact: boolean) => (
+    <View style={compact ? [s.row, { gap: 8 }] : s.actions}>
+      {(["decline", "accept"] as const).map((kind) => {
+        const label = kind === "decline" ? "Отклонить" : waitingMode ? "Переключиться" : "Принять";
+        const toneStyle = kind === "accept" ? s.acceptBtn : s.declineBtn;
+        return (
+          <Pressable
+            key={kind}
+            testID={kind === "decline" ? "incoming-call-decline-btn" : "incoming-call-accept-btn"}
+            disabled={busyAction !== null}
+            style={[
+              compact ? [s.wBtn, s.rowCenter, toneStyle] : s.actionWrap,
+              busyAction !== null && s.dimmed,
+            ]}
+            onPress={() => triggerAction(kind)}
+          >
+            {compact ? (
+              <>
+                {renderBtnIcon(kind, 16)}
+                <Text style={s.wBtnText}>{label}</Text>
+              </>
+            ) : (
+              <>
+                <View style={[s.circleBtn, s.rowCenter, toneStyle]}>{renderBtnIcon(kind, 28)}</View>
+                <Text style={s.actionLabel}>{label}</Text>
+              </>
+            )}
+          </Pressable>
+        );
+      })}
+    </View>
+  );
 
   if (waitingMode) {
     return (
@@ -207,15 +209,13 @@ export function IncomingCallOverlay({
         <View style={s.waitingCard}>
           <View style={s.waitingAccent} />
           <View style={s.waitingInner}>
-            <View style={s.waitingTop}>
+            <View style={[s.row, { gap: 10 }]}>
               {avatar}
-              <View style={{ flex: 1, minWidth: 0 }}>
-                <View style={s.wBadgeRow}>
+              <View style={s.flexMin}>
+                <View style={[s.row, { gap: 5 }]}>
                   <Ionicons name={call.withVideo ? "videocam" : "call"} size={12} color="#6ee7b7" />
                   <Text style={s.wBadgeText} numberOfLines={1}>
-                    {call.callKind === "meeting"
-                      ? "Входящее приглашение в созвон"
-                      : "Вторая линия · Входящий вызов"}
+                    {kindText}
                   </Text>
                 </View>
                 <Text style={s.wCaller} numberOfLines={1}>
@@ -226,45 +226,12 @@ export function IncomingCallOverlay({
                 </Text>
               </View>
             </View>
-            <View style={s.wActions}>
-              <Pressable
-                testID="incoming-call-decline-btn"
-                style={({ pressed }) => [s.wBtn, s.declineBtn, pressed && { opacity: 0.75 }]}
-                onPress={() => {
-                  stopRingtone();
-                  onDecline(call);
-                }}
-              >
-                <Ionicons
-                  name="call"
-                  size={16}
-                  color="#fff"
-                  style={{ transform: [{ rotate: "135deg" }] }}
-                />
-                <Text style={s.wBtnText}>Отклонить</Text>
-              </Pressable>
-              <Pressable
-                testID="incoming-call-accept-btn"
-                style={({ pressed }) => [s.wBtn, s.acceptBtn, pressed && { opacity: 0.75 }]}
-                onPress={() => {
-                  stopRingtone();
-                  onAccept(call);
-                }}
-              >
-                <Ionicons name="swap-horizontal" size={16} color="#fff" />
-                <Text style={s.wBtnText}>Переключиться</Text>
-              </Pressable>
-            </View>
+            {renderActions(true)}
           </View>
         </View>
       </View>
     );
   }
-
-  const ringStyle = (v: Animated.Value) => ({
-    transform: [{ scale: v.interpolate({ inputRange: [0, 1], outputRange: [1, 1.58] }) }],
-    opacity: v.interpolate({ inputRange: [0, 0.2, 1], outputRange: [0.5, 0.36, 0] }),
-  });
 
   return (
     <Modal visible animationType="fade" transparent={false} statusBarTranslucent>
@@ -278,80 +245,49 @@ export function IncomingCallOverlay({
         ]}
       >
         <View style={s.center}>
-          <View style={s.callBadge}>
+          <View style={[s.callBadge, s.row]}>
             <Ionicons name={call.withVideo ? "videocam" : "call"} size={13} color="#a7f3d0" />
             <Text style={s.callBadgeText}>
               {call.callKind === "meeting" ? "Приглашение в созвон" : "Входящий звонок"}
             </Text>
           </View>
           <View style={s.stage}>
-            <Animated.View
-              pointerEvents="none"
-              style={[
-                s.halo,
-                { borderColor: avatarBg, backgroundColor: `${avatarBg}24` },
-                ringStyle(pulse1),
-              ]}
-            />
-            <Animated.View
-              pointerEvents="none"
-              style={[
-                s.halo,
-                { borderColor: avatarBg, backgroundColor: `${avatarBg}1c` },
-                ringStyle(pulse2),
-              ]}
-            />
+            {[pulse1, pulse2].map((v, idx) => (
+              <Animated.View
+                key={idx === 0 ? "p1" : "p2"}
+                pointerEvents="none"
+                style={[
+                  s.halo,
+                  {
+                    borderColor: avatarBg,
+                    backgroundColor: `${avatarBg}${idx === 0 ? "24" : "1c"}`,
+                    transform: [
+                      { scale: v.interpolate({ inputRange: [0, 1], outputRange: [1, 1.58] }) },
+                    ],
+                    opacity: v.interpolate({
+                      inputRange: [0, 0.2, 1],
+                      outputRange: [0.5, 0.36, 0],
+                    }),
+                  },
+                ]}
+              />
+            ))}
             {avatar}
           </View>
           <Text style={s.caller}>{call.callerName}</Text>
           <Text style={s.kind}>
-            {call.callKind === "meeting"
-              ? "Приглашение в созвон"
-              : call.withVideo
-                ? "Входящий видеозвонок"
-                : "Входящий аудиозвонок"}{" "}
-            · {call.conversationTitle}
+            {kindText} · {call.conversationTitle}
           </Text>
         </View>
-        <View style={s.actions}>
-          <Pressable
-            testID="incoming-call-decline-btn"
-            style={({ pressed }) => [s.actionWrap, pressed && { opacity: 0.72 }]}
-            onPress={() => {
-              stopRingtone();
-              onDecline(call);
-            }}
-          >
-            <View style={[s.circleBtn, s.declineBtn]}>
-              <Ionicons
-                name="call"
-                size={28}
-                color="#fff"
-                style={{ transform: [{ rotate: "135deg" }] }}
-              />
-            </View>
-            <Text style={s.actionLabel}>Отклонить</Text>
-          </Pressable>
-          <Pressable
-            testID="incoming-call-accept-btn"
-            style={({ pressed }) => [s.actionWrap, pressed && { opacity: 0.72 }]}
-            onPress={() => {
-              stopRingtone();
-              onAccept(call);
-            }}
-          >
-            <View style={[s.circleBtn, s.acceptBtn]}>
-              <Ionicons name={call.withVideo ? "videocam" : "call"} size={28} color="#fff" />
-            </View>
-            <Text style={s.actionLabel}>Принять</Text>
-          </Pressable>
-        </View>
+        {renderActions(false)}
       </View>
     </Modal>
   );
 }
 
 const useStyles = createThemedStyles((colors) => ({
+  row: { flexDirection: "row", alignItems: "center" },
+  rowCenter: { flexDirection: "row", alignItems: "center", justifyContent: "center" },
   waitingWrap: { position: "absolute", left: 12, right: 12, zIndex: 999, elevation: 12 },
   waitingCard: {
     flexDirection: "row",
@@ -363,29 +299,14 @@ const useStyles = createThemedStyles((colors) => ({
   },
   waitingAccent: { width: 4, backgroundColor: colors.success },
   waitingInner: { flex: 1, padding: 12, gap: 10 },
-  waitingTop: { flexDirection: "row", alignItems: "center", gap: 10 },
-  wAvatar: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  wAvatarText: { color: "#fff", fontSize: 16, fontWeight: "700" },
-  wBadgeRow: { flexDirection: "row", alignItems: "center", gap: 5 },
+  flexMin: { flex: 1, minWidth: 0 },
+  dimmed: { opacity: 0.72 },
+  avatarCircle: { alignItems: "center", justifyContent: "center" },
+  avatarText: { color: "#fff", fontWeight: "700" },
   wBadgeText: { color: colors.successText, fontSize: 11, fontWeight: "700" },
   wCaller: { color: colors.text, fontSize: 15, fontWeight: "700" },
   wMeta: { color: colors.textMuted, fontSize: 12 },
-  wActions: { flexDirection: "row", gap: 8 },
-  wBtn: {
-    flex: 1,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 6,
-    borderRadius: 11,
-    paddingVertical: 9,
-  },
+  wBtn: { flex: 1, gap: 6, borderRadius: 11, paddingVertical: 9 },
   wBtnText: { color: "#fff", fontSize: 13, fontWeight: "700" },
   container: {
     flex: 1,
@@ -396,8 +317,6 @@ const useStyles = createThemedStyles((colors) => ({
   },
   center: { alignItems: "center", gap: 10, marginTop: 24 },
   callBadge: {
-    flexDirection: "row",
-    alignItems: "center",
     gap: 6,
     backgroundColor: colors.successSurface,
     paddingHorizontal: 12,
@@ -413,25 +332,11 @@ const useStyles = createThemedStyles((colors) => ({
     marginVertical: 14,
   },
   halo: { position: "absolute", width: 98, height: 98, borderRadius: 49, borderWidth: 2 },
-  avatar: {
-    width: 88,
-    height: 88,
-    borderRadius: 44,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  avatarText: { color: "#fff", fontSize: 30, fontWeight: "700" },
   caller: { color: colors.text, fontSize: 26, fontWeight: "800", textAlign: "center" },
   kind: { color: colors.textMuted, fontSize: 14, textAlign: "center" },
   actions: { flexDirection: "row", gap: 56, alignItems: "center" },
   actionWrap: { alignItems: "center", gap: 8 },
-  circleBtn: {
-    width: 70,
-    height: 70,
-    borderRadius: 35,
-    alignItems: "center",
-    justifyContent: "center",
-  },
+  circleBtn: { width: 70, height: 70, borderRadius: 35 },
   declineBtn: { backgroundColor: colors.danger },
   acceptBtn: { backgroundColor: colors.success },
   actionLabel: { color: colors.text, fontSize: 14, fontWeight: "600" },

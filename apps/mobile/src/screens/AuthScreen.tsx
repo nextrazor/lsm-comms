@@ -1,24 +1,41 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import * as Linking from "expo-linking";
+import * as WebBrowser from "expo-web-browser";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { mobileApi } from "../api";
-import { buildMobileOidcLoginUrl } from "../deep-links";
+import { buildMobileOidcLoginUrl, extractOidcCallbackFromUrl } from "../deep-links";
 import { DEFAULT_SERVER_URL, normalizeServerUrl, saveServerUrl } from "../storage";
-import { useAppTheme } from "../theme";
+import { RADII, useAppTheme } from "../theme";
 import type { PublicUser } from "../types";
-import { Btn, createThemedStyles, ErrorBanner, FormField, SegmentedTabs } from "../ui";
+import {
+  Btn,
+  createThemedStyles,
+  Divider,
+  ErrorBanner,
+  FormField,
+  LsmLogoMark,
+  SegmentedTabs,
+} from "../ui";
 
-interface AuthScreenProps {
+const OIDC_MOBILE_REDIRECT_URL = "lsmcomms://oidc-callback";
+
+export interface AuthScreenProps {
   initialServerUrl: string;
   oidcExchanging?: boolean;
+  externalError?: string | null;
+  onClearExternalError?: () => void;
+  onOidcCallbackUrl?: (url: string) => void;
   onAuthenticated: (payload: { serverUrl: string; token: string; user: PublicUser }) => void;
 }
 
 export function AuthScreen({
   initialServerUrl,
   oidcExchanging = false,
+  externalError = null,
+  onClearExternalError,
+  onOidcCallbackUrl,
   onAuthenticated,
 }: AuthScreenProps) {
   const insets = useSafeAreaInsets();
@@ -43,11 +60,32 @@ export function AuthScreen({
   const [confirmPassword, setConfirmPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [ssoOpening, setSsoOpening] = useState(false);
+  const [ssoExchangingLocal, setSsoExchangingLocal] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [oidcEnabled, setOidcEnabled] = useState(false);
   const [localAuthEnabled, setLocalAuthEnabled] = useState(true);
   const [oidcLabel, setOidcLabel] = useState("Корпоративный SSO");
-  const ssoBusy = oidcExchanging || ssoOpening;
+
+  const oidcOnly = oidcEnabled && !localAuthEnabled;
+  const oidcPending = oidcExchanging || ssoExchangingLocal;
+  const ssoBusy = oidcPending || ssoOpening;
+  const confirmMismatch =
+    mode === "register" && confirmPassword.length > 0 && password !== confirmPassword;
+  const displayedError = error ?? externalError ?? null;
+
+  const dismissAllErrors = () => {
+    setError(null);
+    onClearExternalError?.();
+  };
+
+  const resolveNormalizedUrl = (): string | null => {
+    try {
+      return normalizeServerUrl(serverUrl);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Некорректный URL сервера");
+      return null;
+    }
+  };
 
   const probeProviders = useCallback(async (rawUrl: string, showStatus: boolean) => {
     if (showStatus) {
@@ -82,20 +120,40 @@ export function AuthScreen({
     }, 140);
   };
 
-  const handleProbeServer = () => probeProviders(serverUrl, true);
+  const exchangeOidcTicketLocally = async (normalizedUrl: string, ticket: string) => {
+    setSsoExchangingLocal(true);
+    try {
+      const authRes = await mobileApi.exchangeOidcTicket(normalizedUrl, ticket);
+      onAuthenticated({ serverUrl: normalizedUrl, token: authRes.token, user: authRes.user });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Ошибка завершения входа через SSO");
+    } finally {
+      setSsoExchangingLocal(false);
+    }
+  };
 
   const handleSsoLogin = async () => {
-    setError(null);
-    let normalizedUrl: string;
-    try {
-      normalizedUrl = normalizeServerUrl(serverUrl);
-    } catch (err) {
-      return setError(err instanceof Error ? err.message : "Некорректный URL сервера");
-    }
+    dismissAllErrors();
+    const normalizedUrl = resolveNormalizedUrl();
+    if (!normalizedUrl) return;
     setSsoOpening(true);
+    const authUrl = buildMobileOidcLoginUrl(normalizedUrl);
     try {
       await saveServerUrl(normalizedUrl);
-      await Linking.openURL(buildMobileOidcLoginUrl(normalizedUrl));
+      try {
+        const result = await WebBrowser.openAuthSessionAsync(authUrl, OIDC_MOBILE_REDIRECT_URL);
+        if (result.type === "success" && result.url) {
+          const cb = extractOidcCallbackFromUrl(result.url);
+          if (cb?.error) setError(cb.error);
+          else if (cb?.ticket) {
+            if (onOidcCallbackUrl) onOidcCallbackUrl(result.url);
+            else if (Platform.OS !== "android")
+              await exchangeOidcTicketLocally(normalizedUrl, cb.ticket);
+          }
+        }
+      } catch {
+        await Linking.openURL(authUrl);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Не удалось открыть страницу SSO");
     } finally {
@@ -104,13 +162,9 @@ export function AuthScreen({
   };
 
   const handleSubmit = async () => {
-    setError(null);
-    let normalizedUrl: string;
-    try {
-      normalizedUrl = normalizeServerUrl(serverUrl);
-    } catch (err) {
-      return setError(err instanceof Error ? err.message : "Некорректный URL сервера");
-    }
+    dismissAllErrors();
+    const normalizedUrl = resolveNormalizedUrl();
+    if (!normalizedUrl) return;
     const cleanEmail = email.trim().toLowerCase();
     if (!cleanEmail || !password) return setError("Введите email и пароль");
     if (mode === "register") {
@@ -136,6 +190,12 @@ export function AuthScreen({
     }
   };
 
+  const ssoButtonLabel = oidcPending
+    ? "Завершаем вход через SSO…"
+    : ssoOpening
+      ? "Открываем браузер для SSO…"
+      : `Войти через ${oidcLabel}`;
+
   return (
     <KeyboardAvoidingView
       style={s.flex}
@@ -150,56 +210,55 @@ export function AuthScreen({
       >
         <View style={s.card}>
           <View style={s.brandRow}>
-            <View style={s.logoBox}>
-              <Ionicons name="videocam" size={24} color="#fff" />
-            </View>
-            <View>
+            <LsmLogoMark size={44} iconSize={24} testID="auth-logo-mark" />
+            <View style={s.brandText}>
               <Text style={s.title}>LSM.Comms</Text>
-              <Text style={s.subtitle}>Корпоративные ВКС, чаты и звонки</Text>
+              <Text style={s.subtitle}>Корпоративные коммуникации</Text>
             </View>
           </View>
 
-          <ErrorBanner message={error} onDismiss={() => setError(null)} />
+          <ErrorBanner message={displayedError} onDismiss={dismissAllErrors} />
+
           {serverStatus ? (
             <View style={s.okBox}>
               <Text style={s.okText}>{serverStatus}</Text>
             </View>
           ) : null}
 
-          {oidcEnabled && !localAuthEnabled ? (
-            <Btn
-              testID="auth-oidc-btn"
-              icon="shield-checkmark-outline"
-              label={
-                oidcExchanging
-                  ? "Завершаем вход через SSO…"
-                  : ssoOpening
-                    ? "Открываем браузер для SSO…"
-                    : `Войти через ${oidcLabel}`
-              }
-              size="lg"
-              loading={ssoBusy}
-              onPress={() => void handleSsoLogin()}
-              style={{ marginTop: 4 }}
-            />
+          {oidcOnly ? (
+            <View style={s.ssoOnlyBox}>
+              <Text style={s.ssoOnlyHint}>
+                Авторизация сотрудников выполняется через корпоративную учётную запись (SSO).
+              </Text>
+              <Btn
+                testID="auth-oidc-btn"
+                icon="shield-checkmark-outline"
+                label={ssoButtonLabel}
+                size="lg"
+                fullWidth
+                loading={ssoBusy}
+                onPress={() => void handleSsoLogin()}
+              />
+            </View>
           ) : (
             <>
               <SegmentedTabs
                 value={mode}
                 onChange={(next) => {
                   setMode(next);
-                  setError(null);
+                  setConfirmPassword("");
+                  dismissAllErrors();
                 }}
                 options={[
                   { id: "login", label: "Вход", testID: "auth-tab-login" },
                   { id: "register", label: "Регистрация", testID: "auth-tab-register" },
                 ]}
               />
-
               {mode === "register" ? (
                 <FormField
                   testID="auth-name-input"
-                  placeholder="Имя и фамилия"
+                  label="Имя и фамилия"
+                  placeholder="Иван Петров"
                   value={displayName}
                   onChangeText={setDisplayName}
                   autoCapitalize="words"
@@ -207,7 +266,8 @@ export function AuthScreen({
               ) : null}
               <FormField
                 testID="auth-email-input"
-                placeholder="Email (например: alice@lsm.local)"
+                label="Корпоративный email"
+                placeholder="name@company.ru"
                 value={email}
                 onChangeText={setEmail}
                 autoCapitalize="none"
@@ -216,7 +276,8 @@ export function AuthScreen({
               />
               <FormField
                 testID="auth-password-input"
-                placeholder="Пароль"
+                label="Пароль"
+                placeholder={mode === "register" ? "Минимум 8 символов" : "Введите пароль"}
                 value={password}
                 onChangeText={setPassword}
                 secureTextEntry
@@ -225,40 +286,38 @@ export function AuthScreen({
               {mode === "register" ? (
                 <FormField
                   testID="auth-confirm-password-input"
+                  label="Повторите пароль"
                   placeholder="Повторите пароль"
                   value={confirmPassword}
                   onChangeText={setConfirmPassword}
+                  error={confirmMismatch ? "Пароли не совпадают" : null}
                   secureTextEntry
                   autoCapitalize="none"
                 />
               ) : null}
-
               <Btn
                 testID="auth-submit-btn"
                 label={mode === "login" ? "Войти" : "Создать аккаунт"}
                 size="lg"
+                fullWidth
                 loading={loading}
                 onPress={() => void handleSubmit()}
                 style={{ marginTop: 2 }}
               />
-
               {oidcEnabled ? (
-                <Btn
-                  testID="auth-oidc-btn"
-                  icon="shield-checkmark-outline"
-                  label={
-                    oidcExchanging
-                      ? "Завершаем вход через SSO…"
-                      : ssoOpening
-                        ? "Открываем браузер для SSO…"
-                        : `Войти через ${oidcLabel}`
-                  }
-                  variant="secondary"
-                  size="md"
-                  loading={ssoBusy}
-                  onPress={() => void handleSsoLogin()}
-                  style={{ marginTop: 4 }}
-                />
+                <View style={s.ssoSection}>
+                  <Divider style={s.ssoDivider} />
+                  <Btn
+                    testID="auth-oidc-btn"
+                    icon="shield-checkmark-outline"
+                    label={ssoButtonLabel}
+                    variant="secondary"
+                    size="md"
+                    fullWidth
+                    loading={ssoBusy}
+                    onPress={() => void handleSsoLogin()}
+                  />
+                </View>
               ) : null}
             </>
           )}
@@ -290,6 +349,7 @@ export function AuthScreen({
             <View style={s.serverBox}>
               <FormField
                 testID="auth-server-url-input"
+                label="Адрес сервера"
                 placeholder="https://comms.countryclub.dev"
                 value={serverUrl}
                 onChangeText={setServerUrl}
@@ -304,15 +364,15 @@ export function AuthScreen({
                     label: "Эмулятор (10.0.2.2)",
                     onPress: () => setServerUrl("http://10.0.2.2:4000"),
                   },
-                  { label: "Проверить", onPress: () => void handleProbeServer() },
-                ].map((p) => (
+                  { label: "Проверить", onPress: () => void probeProviders(serverUrl, true) },
+                ].map((preset) => (
                   <Pressable
-                    key={p.label}
+                    key={preset.label}
                     hitSlop={8}
                     style={({ pressed }) => [s.presetChip, pressed && { opacity: 0.72 }]}
-                    onPress={p.onPress}
+                    onPress={preset.onPress}
                   >
-                    <Text style={s.presetText}>{p.label}</Text>
+                    <Text style={s.presetText}>{preset.label}</Text>
                   </Pressable>
                 ))}
               </View>
@@ -329,32 +389,29 @@ const useStyles = createThemedStyles((colors) => ({
   container: { flexGrow: 1, justifyContent: "center", paddingHorizontal: 18, paddingTop: 24 },
   card: {
     backgroundColor: colors.surface,
-    borderRadius: 20,
+    borderRadius: RADII.xxl,
     borderWidth: 1,
-    borderColor: colors.surfaceBorder,
+    borderColor: colors.border,
     padding: 20,
     gap: 12,
   },
   brandRow: { flexDirection: "row", alignItems: "center", gap: 12, marginBottom: 4 },
-  logoBox: {
-    width: 44,
-    height: 44,
-    borderRadius: 12,
-    backgroundColor: colors.primary,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  title: { color: colors.text, fontSize: 22, fontWeight: "800" },
-  subtitle: { color: colors.textMuted, fontSize: 13 },
+  brandText: { flex: 1, minWidth: 0 },
+  title: { color: colors.text, fontSize: 20, fontWeight: "700", letterSpacing: -0.3 },
+  subtitle: { color: colors.textMuted, fontSize: 12.5, marginTop: 1 },
   okBox: {
     backgroundColor: colors.successSurface,
-    borderRadius: 10,
+    borderRadius: RADII.md,
     paddingHorizontal: 12,
     paddingVertical: 8,
     borderWidth: 1,
-    borderColor: colors.success,
+    borderColor: colors.successBorder,
   },
   okText: { color: colors.successText, fontSize: 12.5 },
+  ssoOnlyBox: { gap: 12, paddingTop: 2 },
+  ssoOnlyHint: { color: colors.textSecondary, fontSize: 13, lineHeight: 19 },
+  ssoSection: { marginTop: 2, gap: 10 },
+  ssoDivider: { marginVertical: 2 },
   serverToggle: {
     flexDirection: "row",
     alignItems: "center",
@@ -365,10 +422,10 @@ const useStyles = createThemedStyles((colors) => ({
   serverToggleText: { color: colors.textMuted, fontSize: 12, maxWidth: "80%" },
   serverBox: {
     backgroundColor: colors.inputBg,
-    borderRadius: 12,
-    padding: 10,
+    borderRadius: RADII.lg,
+    padding: 12,
     borderWidth: 1,
-    borderColor: colors.surfaceBorder,
+    borderColor: colors.border,
     gap: 8,
   },
   presetRow: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
@@ -376,7 +433,7 @@ const useStyles = createThemedStyles((colors) => ({
     backgroundColor: colors.surfaceHover,
     paddingHorizontal: 10,
     paddingVertical: 6,
-    borderRadius: 8,
+    borderRadius: RADII.sm,
   },
   presetText: { color: colors.text, fontSize: 12, fontWeight: "500" },
 }));

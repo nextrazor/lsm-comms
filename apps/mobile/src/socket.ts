@@ -2,8 +2,17 @@ import type { ClientToServerEvents, ServerToClientEvents } from "@lsm/shared/cli
 import { io, type Socket, type SocketReservedEvents } from "socket.io-client";
 
 export type MobileSocket = Socket<ServerToClientEvents, ClientToServerEvents>;
+export type MobileJoinEvent = "conversation:join" | "meeting:join_host" | "call:join";
+export type MobileLeaveEvent = "conversation:leave" | "meeting:leave_host" | "call:leave";
 
 type MobileSocketListenEvents = ServerToClientEvents & SocketReservedEvents;
+
+interface RoomSubscription {
+  joinEvent: MobileJoinEvent;
+  leaveEvent: MobileLeaveEvent;
+  roomId: string;
+  count: number;
+}
 
 export function bindMobileSocketEvents(
   socket: MobileSocket,
@@ -26,39 +35,65 @@ export function bindMobileSocketEvents(
   };
 }
 
-const roomRefCounts = new WeakMap<MobileSocket, Map<string, number>>();
+const roomRefCounts = new WeakMap<MobileSocket, Map<string, RoomSubscription>>();
 
-function getRoomMap(socket: MobileSocket): Map<string, number> {
+function getRoomMap(socket: MobileSocket): Map<string, RoomSubscription> {
   let map = roomRefCounts.get(socket);
   if (!map) {
-    map = new Map<string, number>();
+    map = new Map<string, RoomSubscription>();
     roomRefCounts.set(socket, map);
   }
   return map;
+}
+
+function emitRoomEvent(
+  socket: MobileSocket,
+  event: MobileJoinEvent | MobileLeaveEvent,
+  roomId: string,
+): void {
+  (socket.emit as (ev: string, id: string) => void)(event, roomId);
+}
+
+export function retainMobileRoom(
+  socket: MobileSocket,
+  joinEvent: MobileJoinEvent,
+  leaveEvent: MobileLeaveEvent,
+  roomId: string,
+): () => void {
+  if (!roomId) return () => {};
+  const map = getRoomMap(socket);
+  const key = `${joinEvent}:${roomId}`;
+  const existing = map.get(key);
+  if (existing) {
+    existing.count += 1;
+  } else {
+    map.set(key, { joinEvent, leaveEvent, roomId, count: 1 });
+    if (socket.connected) {
+      emitRoomEvent(socket, joinEvent, roomId);
+    }
+  }
+
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const current = map.get(key);
+    if (!current) return;
+    current.count -= 1;
+    if (current.count <= 0) {
+      map.delete(key);
+      if (socket.connected) {
+        emitRoomEvent(socket, leaveEvent, roomId);
+      }
+    }
+  };
 }
 
 export function joinMobileConversationRoom(
   socket: MobileSocket,
   conversationId: string,
 ): () => void {
-  const map = getRoomMap(socket);
-  const prev = map.get(conversationId) ?? 0;
-  map.set(conversationId, prev + 1);
-  if (prev === 0 && socket.connected) {
-    socket.emit("conversation:join", conversationId);
-  }
-
-  return () => {
-    const current = map.get(conversationId) ?? 0;
-    if (current <= 1) {
-      map.delete(conversationId);
-      if (socket.connected) {
-        socket.emit("conversation:leave", conversationId);
-      }
-    } else {
-      map.set(conversationId, current - 1);
-    }
-  };
+  return retainMobileRoom(socket, "conversation:join", "conversation:leave", conversationId);
 }
 
 export interface ConnectMobileSocketOptions {
@@ -89,13 +124,13 @@ export function connectMobileSocket(
 
   let authErrorNotified = false;
 
-  // Re-join all active ref-counted conversation rooms on every reconnect
+  // Re-join all active ref-counted rooms on every reconnect
   socket.on("connect", () => {
     const map = roomRefCounts.get(socket);
     if (!map) return;
-    for (const [conversationId, count] of map.entries()) {
-      if (count > 0) {
-        socket.emit("conversation:join", conversationId);
+    for (const sub of map.values()) {
+      if (sub.count > 0) {
+        emitRoomEvent(socket, sub.joinEvent, sub.roomId);
       }
     }
   });

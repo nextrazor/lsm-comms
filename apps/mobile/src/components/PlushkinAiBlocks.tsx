@@ -2,29 +2,20 @@ import Ionicons from "@expo/vector-icons/Ionicons";
 import {
   type AiMessageFeedback,
   type AiMessageMetaDTO,
-  PLUSHKIN_MODE_CATALOG,
   type PlushkinRefinementKind,
   type PlushkinResponseMode,
   pluralRu,
+  sanitizeTextForSpeech,
 } from "@lsm/shared/client";
-import * as Speech from "expo-speech";
-import { useEffect, useState } from "react";
-import { Clipboard, Linking, Pressable, ScrollView, Text, View } from "react-native";
+import { useEffect, useRef, useState } from "react";
+import { ActivityIndicator, Alert, Linking, Pressable, ScrollView, Text, View } from "react-native";
+import { MobileAgentAudioPlayer } from "../agentAudio";
+import { mobileApi } from "../api";
 import { useAppTheme } from "../theme";
-import { createThemedStyles } from "../ui";
-import { MobilePlushkinSettingsControl } from "./MobilePlushkinSettingsModal";
+import { copyText } from "../ui";
+import { PLUSHKIN_MODE_STYLE, usePlushkinAiStyles } from "./plushkinAiStyles";
 
-export {
-  MobilePlushkinLauncherBtn,
-  MobilePlushkinProgressCard,
-  MobilePlushkinWelcome,
-} from "./MobilePlushkinExtras";
-
-const MODE_LABELS: Record<PlushkinResponseMode, string> = {
-  fast: "Быстрый",
-  thinking: "Думал",
-  deep_search: "DeepSearch",
-};
+export { MobilePlushkinProgressCard } from "./MobilePlushkinExtras";
 
 const REFINEMENTS: ReadonlyArray<{ id: PlushkinRefinementKind; label: string }> = [
   { id: "shorter", label: "Короче" },
@@ -39,20 +30,22 @@ const fmtMs = (ms?: number) =>
 
 export function MobilePlushkinAiHeader({ aiMeta }: { aiMeta?: AiMessageMetaDTO | null }) {
   const { colors } = useAppTheme();
-  const s = useStyles();
+  const s = usePlushkinAiStyles();
   const [expanded, setExpanded] = useState(false);
   if (!aiMeta) return null;
   const steps = aiMeta.steps ?? [];
   const hasTrace = Boolean(aiMeta.thinking?.trim() || steps.length > 0);
   const latency = fmtMs(aiMeta.latencyMs);
+  const tone = PLUSHKIN_MODE_STYLE[aiMeta.mode] ?? PLUSHKIN_MODE_STYLE.fast;
+  const modeLabel = aiMeta.mode === "thinking" ? "Думал" : tone.label;
 
   return (
     <View style={s.headerWrap}>
       <View style={s.rowWrap}>
-        <View style={s.modeBadge}>
-          <Ionicons name="sparkles" size={11} color={colors.primary} />
-          <Text style={s.modeBadgeText}>
-            {MODE_LABELS[aiMeta.mode] ?? "Быстрый"}
+        <View style={[s.modeBadge, { backgroundColor: tone.bg }]}>
+          <Ionicons name={tone.icon} size={11} color={tone.tint} />
+          <Text style={[s.modeBadgeText, { color: tone.tint }]}>
+            {modeLabel}
             {latency ? ` · ${latency}` : ""}
           </Text>
         </View>
@@ -95,11 +88,15 @@ export function MobilePlushkinAiHeader({ aiMeta }: { aiMeta?: AiMessageMetaDTO |
               key={`${st.provider}-${st.toolName}-${st.label}-${st.summary ?? ""}`}
               style={s.stepRow}
             >
-              <Ionicons
-                name={st.status === "ok" ? "checkmark-circle" : "alert-circle"}
-                size={13}
-                color={st.status === "ok" ? colors.success : colors.danger}
-              />
+              {st.status === "running" ? (
+                <ActivityIndicator size="small" color={colors.primary} />
+              ) : (
+                <Ionicons
+                  name={st.status === "ok" ? "checkmark-circle" : "alert-circle"}
+                  size={13}
+                  color={st.status === "ok" ? colors.success : colors.danger}
+                />
+              )}
               <View style={{ flex: 1 }}>
                 <Text style={s.stepText} numberOfLines={2}>
                   [{st.provider.toUpperCase()}] {st.label}
@@ -107,7 +104,11 @@ export function MobilePlushkinAiHeader({ aiMeta }: { aiMeta?: AiMessageMetaDTO |
                   {st.summary ? ` — ${st.summary}` : ""}
                 </Text>
                 {isSafeUrl(st.url) ? (
-                  <Pressable onPress={() => void Linking.openURL(st.url!).catch(() => {})}>
+                  <Pressable
+                    onPress={() => {
+                      if (st.url) void Linking.openURL(st.url).catch(() => {});
+                    }}
+                  >
                     <Text style={s.stepLink}>Открыть ссылку ↗</Text>
                   </Pressable>
                 ) : null}
@@ -125,6 +126,9 @@ export function MobilePlushkinAiFooter({
   aiMeta,
   canInteract,
   isLatestAi,
+  serverUrl,
+  token,
+  compact = false,
   onSendFollowUp,
   onRegenerate,
   onFeedback,
@@ -134,6 +138,9 @@ export function MobilePlushkinAiFooter({
   aiMeta?: AiMessageMetaDTO | null;
   canInteract: boolean;
   isLatestAi: boolean;
+  serverUrl?: string;
+  token?: string;
+  compact?: boolean;
   onSendFollowUp?: (prompt: string) => void;
   onRegenerate?: (opts?: {
     mode?: PlushkinResponseMode;
@@ -143,38 +150,66 @@ export function MobilePlushkinAiFooter({
   onSwitchVersion?: (versionIndex: number) => void;
 }) {
   const { colors } = useAppTheme();
-  const s = useStyles();
+  const s = usePlushkinAiStyles();
   const [copied, setCopied] = useState(false);
   const [speaking, setSpeaking] = useState(false);
+  const [synthesizing, setSynthesizing] = useState(false);
   const [refineOpen, setRefineOpen] = useState(false);
+  const playerRef = useRef<MobileAgentAudioPlayer | null>(null);
+  const abortRef = useRef(false);
 
   useEffect(
     () => () => {
-      if (speaking) void Speech.stop();
+      abortRef.current = true;
+      playerRef.current?.stop();
+      playerRef.current = null;
     },
-    [speaking],
+    [],
   );
 
-  const handleToggleSpeak = () => {
-    if (speaking) {
-      void Speech.stop();
+  const handleToggleSpeak = async () => {
+    if (speaking || synthesizing) {
+      abortRef.current = true;
+      setSynthesizing(false);
+      playerRef.current?.stop();
       setSpeaking(false);
       return;
     }
-    const clean = content
-      .replace(/```[\s\S]*?```/g, "блок кода")
-      .replace(/[#*_`>|[\]]/g, " ")
-      .replace(/\s+/g, " ")
-      .trim()
-      .slice(0, 2200);
+    const clean =
+      sanitizeTextForSpeech(content, 2200) ||
+      content
+        .replace(/```[\s\S]*?```/g, "блок кода")
+        .replace(/[#*_`>|[\]]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 2200);
     if (!clean) return;
-    setSpeaking(true);
-    Speech.speak(clean, {
-      language: "ru-RU",
-      onDone: () => setSpeaking(false),
-      onStopped: () => setSpeaking(false),
-      onError: () => setSpeaking(false),
-    });
+    abortRef.current = false;
+    if (!playerRef.current)
+      playerRef.current = new MobileAgentAudioPlayer((spk) => setSpeaking(spk));
+    const player = playerRef.current;
+
+    if (serverUrl && token) {
+      setSynthesizing(true);
+      try {
+        const res = await mobileApi.synthesizePlushkinTts(serverUrl, token, clean);
+        if (abortRef.current) return;
+        if (res.audioBase64) {
+          player.playSynthesizedAudio(
+            res.audioBase64,
+            res.mimeType || "audio/wav",
+            clean,
+            `dm-tts-${Date.now()}`,
+          );
+          return;
+        }
+      } catch {
+        if (abortRef.current) return;
+      } finally {
+        setSynthesizing(false);
+      }
+    }
+    player.playTextSpeech(clean, 2200);
   };
 
   const sources = (aiMeta?.sources ?? []).filter((src) => isSafeUrl(src.url));
@@ -182,18 +217,6 @@ export function MobilePlushkinAiFooter({
   const fb = aiMeta?.feedback ?? null;
   const versions = aiMeta?.versions ?? [];
   const activeVersion = aiMeta?.activeVersionIndex ?? Math.max(0, versions.length - 1);
-
-  const handleCopy = () => {
-    try {
-      if (typeof Clipboard?.setString === "function") {
-        Clipboard.setString(content);
-        setCopied(true);
-        setTimeout(() => setCopied(false), 1800);
-      }
-    } catch {
-      /* ignore */
-    }
-  };
 
   return (
     <View style={s.footerWrap}>
@@ -206,13 +229,43 @@ export function MobilePlushkinAiFooter({
           {sources.map((src) => (
             <Pressable
               key={`${src.index}-${src.url}`}
-              onPress={() => void Linking.openURL(src.url).catch(() => {})}
-              style={s.sourceChip}
+              onPress={() =>
+                Alert.alert(
+                  src.title || src.domain || `Источник [${src.index}]`,
+                  [src.domain, src.snippet, src.url].filter(Boolean).join("\n\n"),
+                  [
+                    { text: "Закрыть", style: "cancel" },
+                    {
+                      text: "Копировать URL",
+                      onPress: () => {
+                        void copyText(src.url);
+                      },
+                    },
+                    {
+                      text: "Открыть",
+                      onPress: () => {
+                        void Linking.openURL(src.url).catch(() => {});
+                      },
+                    },
+                  ],
+                )
+              }
+              style={s.sourceCard}
             >
-              <Text style={s.sourceIdx}>{src.index}</Text>
-              <Text style={s.sourceDomain} numberOfLines={1}>
-                {src.domain}
-              </Text>
+              <View style={s.sourceIdxBadge}>
+                <Text style={s.sourceIdxText}>{src.index}</Text>
+              </View>
+              <Ionicons name="globe-outline" size={11} color={colors.primary} />
+              <View style={s.sourceTextCol}>
+                <Text style={s.sourceDomain} numberOfLines={1}>
+                  {src.domain}
+                </Text>
+                {src.title ? (
+                  <Text style={s.sourceTitle} numberOfLines={1}>
+                    {src.title}
+                  </Text>
+                ) : null}
+              </View>
             </Pressable>
           ))}
         </ScrollView>
@@ -240,33 +293,55 @@ export function MobilePlushkinAiFooter({
             </Pressable>
           </View>
         ) : null}
-        <Pressable onPress={handleCopy} style={s.actBtn}>
+        <Pressable
+          onPress={() => {
+            void copyText(content).then((ok) => {
+              if (!ok) return;
+              setCopied(true);
+              setTimeout(() => setCopied(false), 1800);
+            });
+          }}
+          style={s.actBtn}
+        >
           <Ionicons
             name={copied ? "checkmark" : "copy-outline"}
             size={13}
             color={copied ? colors.success : colors.textMuted}
           />
-          <Text style={s.actText}>{copied ? "Скопировано" : "Копировать"}</Text>
+          {!compact ? <Text style={s.actText}>{copied ? "Скопировано" : "Копировать"}</Text> : null}
         </Pressable>
-        <Pressable onPress={handleToggleSpeak} style={s.actBtn}>
-          <Ionicons
-            name={speaking ? "volume-mute-outline" : "volume-medium-outline"}
-            size={13}
-            color={speaking ? colors.primary : colors.textMuted}
-          />
-          <Text style={[s.actText, speaking && { color: colors.primary }]}>
-            {speaking ? "Стоп" : "Озвучить"}
-          </Text>
+        <Pressable
+          onPress={() => {
+            void handleToggleSpeak();
+          }}
+          style={s.actBtn}
+        >
+          {synthesizing ? (
+            <ActivityIndicator size="small" color={colors.primary} />
+          ) : (
+            <Ionicons
+              name={speaking ? "volume-mute-outline" : "volume-medium-outline"}
+              size={13}
+              color={speaking ? colors.primary : colors.textMuted}
+            />
+          )}
+          {!compact ? (
+            <Text style={[s.actText, (speaking || synthesizing) && { color: colors.primary }]}>
+              {speaking ? "Стоп" : synthesizing ? "Синтез..." : "Озвучить"}
+            </Text>
+          ) : null}
         </Pressable>
         {canInteract && onRegenerate ? (
           <>
             <Pressable onPress={() => onRegenerate()} style={s.actBtn}>
               <Ionicons name="refresh" size={13} color={colors.textMuted} />
-              <Text style={s.actText}>Повторить</Text>
+              {!compact ? <Text style={s.actText}>Повторить</Text> : null}
             </Pressable>
             <Pressable onPress={() => setRefineOpen((p) => !p)} style={s.actBtn}>
               <Ionicons name="options-outline" size={13} color={colors.primary} />
-              <Text style={[s.actText, { color: colors.primary }]}>Уточнить</Text>
+              {!compact ? (
+                <Text style={[s.actText, { color: colors.primary }]}>Уточнить</Text>
+              ) : null}
             </Pressable>
           </>
         ) : null}
@@ -328,180 +403,3 @@ export function MobilePlushkinAiFooter({
     </View>
   );
 }
-
-export function MobilePlushkinModeBar({
-  mode,
-  onChangeMode,
-  isDirectBotChat,
-  serverUrl,
-  token,
-  onResetContext,
-  onOpenSlash,
-}: {
-  mode: PlushkinResponseMode;
-  onChangeMode: (next: PlushkinResponseMode) => void;
-  isDirectBotChat?: boolean;
-  serverUrl?: string;
-  token?: string;
-  onResetContext?: () => void;
-  onOpenSlash?: () => void;
-}) {
-  const { colors } = useAppTheme();
-  const s = useStyles();
-  return (
-    <View style={s.modeBar}>
-      <View style={s.rowGap}>
-        {PLUSHKIN_MODE_CATALOG.map((item) => {
-          const active = mode === item.id;
-          return (
-            <Pressable
-              key={item.id}
-              onPress={() => onChangeMode(item.id)}
-              style={[s.modePill, active && s.modePillActive]}
-            >
-              <Text style={[s.modePillText, active && s.modePillTextActive]}>
-                {item.shortLabel}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </View>
-      <View style={s.rowGap}>
-        {onOpenSlash ? (
-          <Pressable onPress={onOpenSlash} style={s.actBtn}>
-            <Text style={[s.actText, { color: colors.primary }]}>/</Text>
-          </Pressable>
-        ) : null}
-        {isDirectBotChat && serverUrl && token ? (
-          <MobilePlushkinSettingsControl
-            serverUrl={serverUrl}
-            token={token}
-            onResetContext={onResetContext}
-          />
-        ) : null}
-      </View>
-    </View>
-  );
-}
-
-const useStyles = createThemedStyles((colors) => ({
-  headerWrap: { marginBottom: 6, gap: 6 },
-  rowWrap: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 },
-  rowGap: { flexDirection: "row", alignItems: "center", gap: 6 },
-  modeBadge: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 999,
-    backgroundColor: colors.primarySurface,
-  },
-  modeBadgeText: { color: colors.primary, fontSize: 10.5, fontWeight: "600" },
-  cmdPill: {
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: 999,
-    backgroundColor: colors.chipBg,
-  },
-  cmdPillText: { color: colors.textMuted, fontSize: 10.5, fontWeight: "600" },
-  traceToggle: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 999,
-    backgroundColor: colors.chipBg,
-  },
-  traceToggleText: { color: colors.textMuted, fontSize: 10.5, fontWeight: "500" },
-  traceBox: {
-    backgroundColor: colors.surfaceAlt,
-    borderRadius: 8,
-    padding: 8,
-    gap: 5,
-    borderWidth: 1,
-    borderColor: colors.surfaceBorder,
-  },
-  traceText: { color: colors.textMuted, fontSize: 11.5, lineHeight: 16 },
-  stepRow: { flexDirection: "row", alignItems: "flex-start", gap: 6 },
-  stepText: { color: colors.textMuted, fontSize: 11 },
-  stepLink: { color: colors.primary, fontSize: 11, fontWeight: "600", marginTop: 2 },
-  footerWrap: {
-    marginTop: 8,
-    paddingTop: 8,
-    borderTopWidth: 1,
-    borderTopColor: colors.surfaceBorder,
-    gap: 6,
-  },
-  sourceChip: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 8,
-    backgroundColor: colors.surfaceAlt,
-    borderWidth: 1,
-    borderColor: colors.surfaceBorder,
-    maxWidth: 180,
-  },
-  sourceIdx: { color: colors.primary, fontSize: 10, fontWeight: "700" },
-  sourceDomain: { color: colors.text, fontSize: 11, fontWeight: "500", flexShrink: 1 },
-  actionsRow: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 },
-  verPager: {
-    flexDirection: "row",
-    alignItems: "center",
-    borderRadius: 8,
-    backgroundColor: colors.chipBg,
-    paddingHorizontal: 2,
-  },
-  verBtn: { padding: 4 },
-  verText: { color: colors.textMuted, fontSize: 10.5, fontWeight: "600", paddingHorizontal: 2 },
-  actBtn: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 8,
-    backgroundColor: colors.chipBg,
-  },
-  actText: { color: colors.textMuted, fontSize: 11, fontWeight: "500" },
-  fbRow: { flexDirection: "row", alignItems: "center", gap: 4, marginLeft: "auto" },
-  fbBtn: { padding: 5, borderRadius: 8, backgroundColor: colors.chipBg },
-  fbBtnActive: { backgroundColor: colors.successSurface },
-  fbBtnDown: { backgroundColor: colors.dangerSurface },
-  followList: { gap: 4 },
-  followChip: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 10,
-    backgroundColor: colors.surfaceAlt,
-    borderWidth: 1,
-    borderColor: colors.surfaceBorder,
-  },
-  followText: { color: colors.text, fontSize: 11.5, flexShrink: 1 },
-  modeBar: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderTopWidth: 1,
-    borderTopColor: colors.surfaceBorder,
-    backgroundColor: colors.surface,
-  },
-  modePill: {
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 999,
-    backgroundColor: colors.chipBg,
-  },
-  modePillActive: { backgroundColor: colors.primary },
-  modePillText: { color: colors.textMuted, fontSize: 11.5, fontWeight: "600" },
-  modePillTextActive: { color: "#ffffff" },
-}));

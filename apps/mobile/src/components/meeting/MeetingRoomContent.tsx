@@ -1,0 +1,390 @@
+import { AndroidAudioTypePresets, AudioSession, useConnectionState } from "@livekit/react-native";
+import { memo, useState } from "react";
+import { Pressable, StyleSheet, Text, View } from "react-native";
+import type { useMeetingSession } from "../../hooks/useMeetingSession";
+import { buildMeetingShareUrl } from "../../screens/meetingScheduleUi";
+import type { MobileSocket } from "../../socket";
+import {
+  type MobileNoiseSuppressionMode,
+  saveNoiseSuppressionMode,
+  saveVideoStreamConfig,
+} from "../../storage";
+import { RADII, useAppTheme } from "../../theme";
+import type { ActiveCallState } from "../../types";
+import { copyText } from "../../ui";
+import type { MobileVideoStreamConfig } from "../../videoPresets";
+import type { MobileVirtualBackgroundSelection } from "../../virtualBackgrounds";
+import { FullEmojiPickerModal } from "../FullEmojiPickerModal";
+import { MOBILE_AUDIO_VOL_DEFAULT } from "../MeetingSubModals";
+import { BreakoutOverlays } from "./BreakoutOverlays";
+import { CallReactionsLayer } from "./CallReactionsLayer";
+import { LobbyBanner } from "./LobbyBanner";
+import { MediaSettingsModal } from "./MediaSettingsModal";
+import { MeetingChrome } from "./MeetingChrome";
+import { MeetingMoreMenu } from "./MeetingMoreMenu";
+import { MinimizedCallOverlay } from "./MinimizedCallOverlay";
+import { ParticipantsModal } from "./ParticipantsModal";
+import { useMeetingRoomBridge } from "./useMeetingRoomBridge";
+import { VideoStage, type VideoViewMode } from "./VideoStage";
+
+function shortRouteLabel(deviceId: string): string {
+  const lower = deviceId.toLowerCase();
+  if (lower.includes("bluetooth")) return "BT";
+  if (lower.includes("headset")) return "Наушн.";
+  if (lower === "earpiece" || lower === "default") return "Телефон";
+  return "Динамик";
+}
+
+export const MeetingRoomContent = memo(function MeetingRoomContent({
+  serverUrl,
+  token,
+  currentUserId,
+  callState,
+  socket,
+  minimized,
+  onMinimize,
+  onExpand,
+  session,
+  desiredAudio,
+  desiredVideo,
+  onDesiredAudioChange,
+  onDesiredVideoChange,
+  noiseMode,
+  noiseStrength,
+  defaultMicVol,
+  videoStreamConfig,
+  allowMemeBackgrounds,
+  virtualBackground,
+  onChangeNoiseMode,
+  onChangeNoiseStrength,
+  onChangeDefaultMicVol,
+  onChangeVideoStreamConfig,
+  onChangeVirtualBackground,
+  initialFacing,
+}: {
+  serverUrl: string;
+  token: string;
+  currentUserId: string;
+  callState: ActiveCallState;
+  socket: MobileSocket | null;
+  minimized: boolean;
+  onMinimize: () => void;
+  onExpand: () => void;
+  session: ReturnType<typeof useMeetingSession>;
+  desiredAudio: boolean;
+  desiredVideo: boolean;
+  onDesiredAudioChange: (next: boolean) => void;
+  onDesiredVideoChange: (next: boolean) => void;
+  noiseMode: MobileNoiseSuppressionMode;
+  noiseStrength: number;
+  defaultMicVol: number;
+  videoStreamConfig: MobileVideoStreamConfig;
+  allowMemeBackgrounds: boolean;
+  virtualBackground: MobileVirtualBackgroundSelection;
+  onChangeNoiseMode: (m: MobileNoiseSuppressionMode) => void;
+  onChangeNoiseStrength: (v: number) => void;
+  onChangeDefaultMicVol: (v: number) => void;
+  onChangeVideoStreamConfig: (c: MobileVideoStreamConfig) => void;
+  onChangeVirtualBackground: (b: MobileVirtualBackgroundSelection) => void;
+  initialFacing: "user" | "environment";
+}) {
+  const { colors } = useAppTheme();
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
+  const [viewMode, setViewMode] = useState<VideoViewMode>("speaker");
+  const [screenFullscreen, setScreenFullscreen] = useState(false);
+  const [speakerLabel, setSpeakerLabel] = useState("Динамик");
+  const [noiseApplying, setNoiseApplying] = useState(false);
+  const [videoApplying, setVideoApplying] = useState(false);
+
+  const bridge = useMeetingRoomBridge({
+    currentUserId,
+    callState,
+    socket,
+    session,
+    desiredAudio,
+    desiredVideo,
+    onDesiredAudioChange,
+    onDesiredVideoChange,
+    noiseMode,
+    defaultMicVol,
+    videoStreamConfig,
+    initialFacing,
+  });
+  const connectionState = useConnectionState(bridge.room);
+
+  if (minimized) {
+    return (
+      <MinimizedCallOverlay
+        title={session.meetingTitle}
+        breakoutRoomName={session.activeBreakoutRoomName}
+        recordingActive={session.recordingActive}
+        startedAt={session.startedAtRef.current}
+        micEnabled={bridge.isMicrophoneEnabled}
+        camEnabled={bridge.isCameraEnabled}
+        videoSources={bridge.minimizedVideoSources}
+        onToggleMic={() => void bridge.toggleMic()}
+        onToggleCam={() => void bridge.toggleCam()}
+        onHangup={session.handlePressHangup}
+        onExpand={onExpand}
+      />
+    );
+  }
+
+  return (
+    <View style={[s.roomFill, { backgroundColor: colors.bg }]}>
+      <MeetingChrome
+        title={session.meetingTitle}
+        subtitle={session.activeBreakoutRoomName}
+        startedAt={session.startedAtRef.current}
+        connectionState={connectionState}
+        duplicateIdentity={session.duplicateIdentity}
+        errorBanner={session.lkErrorBanner}
+        recordingActive={session.recordingActive}
+        participantCount={bridge.participantsCount}
+        lobbyWaitingCount={session.lobbyRequests.length}
+        chatUnreadCount={session.mainChatUnread + session.breakoutChatUnread}
+        micEnabled={bridge.isMicrophoneEnabled}
+        camEnabled={bridge.isCameraEnabled}
+        speakerRouteLabel={speakerLabel}
+        hasAttentionDot={
+          bridge.handRaised || Boolean(session.activeAgent) || session.recordingActive
+        }
+        onMinimize={onMinimize}
+        onOpenParticipants={() => session.openOnlyModal("participants")}
+        onOpenChat={() => session.openOnlyModal("chat")}
+        onToggleMic={() => void bridge.toggleMic()}
+        onToggleCam={() => void bridge.toggleCam()}
+        onSelectAudioOutput={async (deviceId) => {
+          setSpeakerLabel(shortRouteLabel(deviceId));
+          await AudioSession.selectAudioOutput(deviceId).catch(() => {});
+        }}
+        onHangup={session.handlePressHangup}
+        onOpenMore={() => setMoreOpen(true)}
+        onTakeOverDuplicate={() => void session.triggerExternalReconnect(true)}
+        onManualRetry={() => void session.triggerExternalReconnect(true)}
+      />
+
+      {session.canModerateMeeting ? (
+        <LobbyBanner
+          requests={session.lobbyRequests}
+          busyId={session.lobbyBusyId}
+          onAdmit={(id) => void session.handleAdmitLobby(id)}
+          onReject={(id) => void session.handleRejectLobby(id)}
+          onOpenList={() => session.openOnlyModal("participants")}
+        />
+      ) : null}
+
+      <BreakoutOverlays
+        activeBreakoutRoomId={session.activeBreakoutRoomId}
+        activeBreakoutRoomName={session.activeBreakoutRoomName}
+        breakoutState={session.breakoutState}
+        canManageBreakouts={session.canManageBreakouts}
+        lastBroadcast={session.lastBreakoutBroadcast}
+        onDismissBroadcast={(id) => {
+          session.dismissedBroadcastIdRef.current = id;
+          session.setLastBreakoutBroadcast(null);
+        }}
+        incomingHelpAlert={session.incomingHelpAlert}
+        onJoinHelpRoom={(id, name) => void session.switchLiveKitRoom(id, name)}
+        onResolveHelp={(id) => void session.handleResolveHelpAlert(id)}
+        onHideHelp={session.handleHideHelpAlert}
+        onRequestHelp={() => void session.handleRequestBreakoutHelpFromRoom()}
+        onReturnMain={() => void session.switchLiveKitRoom(null, "Общий зал")}
+        switchingRoomLabel={session.switchingRoomLabel}
+        pendingInvite={session.pendingBreakoutInvite}
+        onAcceptInvite={() => {
+          if (session.pendingBreakoutInvite) {
+            void session.switchLiveKitRoom(
+              session.pendingBreakoutInvite.targetRoomId,
+              session.pendingBreakoutInvite.targetRoomName,
+            );
+          }
+        }}
+        onDeclineInvite={() => session.setPendingBreakoutInvite(null)}
+      />
+
+      <View style={s.stageArea}>
+        <VideoStage
+          serverUrl={serverUrl}
+          bundles={bridge.bundles}
+          screenShareTrackRef={bridge.screenRef}
+          screenShareOwnerName={
+            bridge.screenRef
+              ? bridge.screenRef.participant.name || bridge.screenRef.participant.identity
+              : undefined
+          }
+          screenShareVolume={
+            bridge.screenRef
+              ? (bridge.remoteScreenVolumes[bridge.screenRef.participant.identity] ??
+                MOBILE_AUDIO_VOL_DEFAULT)
+              : MOBILE_AUDIO_VOL_DEFAULT
+          }
+          onChangeScreenShareVolume={(v) => {
+            const ownerId = bridge.screenRef?.participant.identity;
+            if (ownerId) {
+              bridge.setRemoteScreenVolumes((prev) => ({ ...prev, [ownerId]: v }));
+            }
+          }}
+          screenFullscreen={screenFullscreen}
+          onToggleScreenFullscreen={() => setScreenFullscreen((v) => !v)}
+          viewMode={viewMode}
+          handRaisedMap={bridge.handMap}
+          recentReactions={session.recentReactions}
+          clownTargetIdentity={session.clownTarget?.identity ?? null}
+          remotePlayVolumes={bridge.remotePlayVolumes}
+          onChangeRemotePlayVolume={(id, v) =>
+            bridge.setRemotePlayVolumes((prev) => ({ ...prev, [id]: v }))
+          }
+          onFlipCamera={bridge.flipCamera}
+        />
+        <CallReactionsLayer reactions={session.floatingReactions} />
+        {session.lastSpeechBanner ? (
+          <Pressable onPress={() => session.openOnlyModal("plushkin")} style={s.speechBanner}>
+            <Text style={s.speechBannerName}>{session.lastSpeechBanner.agentName}</Text>
+            <Text style={s.speechBannerTxt} numberOfLines={2}>
+              {session.lastSpeechBanner.text}
+            </Text>
+          </Pressable>
+        ) : null}
+      </View>
+
+      <MeetingMoreMenu
+        visible={moreOpen}
+        onClose={() => setMoreOpen(false)}
+        handRaised={bridge.handRaised}
+        onToggleHand={bridge.toggleHand}
+        viewMode={viewMode}
+        onToggleViewMode={() => setViewMode((v) => (v === "grid" ? "speaker" : "grid"))}
+        showBreakouts={session.breakoutRoomsEnabled || session.canManageBreakouts}
+        onOpenBreakouts={() => session.openOnlyModal("breakouts")}
+        canRecord={session.canModerateMeeting}
+        recordingActive={session.recordingActive}
+        onOpenRecording={() => session.openOnlyModal("recording")}
+        canInvite={Boolean(
+          callState.session.meeting.allowExternalGuests || session.canModerateMeeting,
+        )}
+        onOpenInvite={() => session.openOnlyModal("invite")}
+        agentActive={Boolean(session.activeAgent)}
+        onOpenPlushkin={() => session.openOnlyModal("plushkin")}
+        onCopyInviteLink={() =>
+          void copyText(buildMeetingShareUrl(serverUrl, callState.session.meeting.inviteSlug))
+        }
+        onOpenMediaSettings={() => session.openOnlyModal("micSettings")}
+        canManageRoom={session.canModerateMeeting}
+        lobbyEnabled={session.lobbyEnabled}
+        lobbyToggleBusy={session.lobbyToggleBusy}
+        onToggleLobby={(val) => void session.handleToggleLobby(val)}
+        onSendReaction={bridge.sendReaction}
+        onOpenFullEmojiPicker={() => setEmojiPickerOpen(true)}
+      />
+
+      <FullEmojiPickerModal
+        visible={emojiPickerOpen}
+        onClose={() => setEmojiPickerOpen(false)}
+        onSelect={bridge.sendReaction}
+      />
+
+      <ParticipantsModal
+        visible={session.activeModal === "participants"}
+        onClose={() => session.openOnlyModal(null)}
+        serverUrl={serverUrl}
+        participants={bridge.listItems}
+        meetingParticipants={session.meetingParticipants}
+        canModerate={session.canModerateMeeting}
+        canInvite={Boolean(
+          callState.session.meeting.allowExternalGuests || session.canModerateMeeting,
+        )}
+        raisedHands={bridge.handMap}
+        remoteMicVolumes={bridge.remoteMicVolumes}
+        remotePlayVolumes={bridge.remotePlayVolumes}
+        onChangeRemotePlayVolume={(id, v) =>
+          bridge.setRemotePlayVolumes((prev) => ({ ...prev, [id]: v }))
+        }
+        onModerate={(body) => void session.handleModerate(body)}
+        onChangeRole={(uid, role) =>
+          void import("../../api")
+            .then(({ mobileApi }) =>
+              mobileApi
+                .updateMeetingParticipantRole(serverUrl, token, session.callSessionId, uid, role)
+                .then((r) => session.setMeetingParticipants(r.participants)),
+            )
+            .catch(() => {})
+        }
+        onOpenInvite={() => session.openOnlyModal("invite")}
+        lobbyRequests={session.lobbyRequests}
+        lobbyBusyId={session.lobbyBusyId}
+        onAdmitLobby={(id) => void session.handleAdmitLobby(id)}
+        onRejectLobby={(id) => void session.handleRejectLobby(id)}
+      />
+
+      <MediaSettingsModal
+        visible={session.activeModal === "micSettings"}
+        onClose={() => session.openOnlyModal(null)}
+        serverUrl={serverUrl}
+        noiseMode={noiseMode}
+        onChangeNoiseMode={(mode) => {
+          if (noiseApplying) return;
+          setNoiseApplying(true);
+          onChangeNoiseMode(mode);
+          void saveNoiseSuppressionMode(mode)
+            .then(() =>
+              AudioSession.configureAudio({
+                android: {
+                  preferredOutputList: ["speaker", "earpiece"],
+                  audioTypeOptions:
+                    mode === "off"
+                      ? AndroidAudioTypePresets.media
+                      : AndroidAudioTypePresets.communication,
+                },
+                ios: { defaultOutput: "speaker" },
+              }).catch(() => {}),
+            )
+            .finally(() => setNoiseApplying(false));
+        }}
+        noiseStrength={noiseStrength}
+        onChangeNoiseStrength={onChangeNoiseStrength}
+        defaultMicVolume={bridge.selfMicVol}
+        onChangeDefaultMicVolume={(v) => {
+          bridge.setSelfMicVol(v);
+          onChangeDefaultMicVol(v);
+        }}
+        videoConfig={videoStreamConfig}
+        applyingVideo={videoApplying}
+        onChangeVideoConfig={(cfg) => {
+          setVideoApplying(true);
+          onChangeVideoStreamConfig(cfg);
+          void saveVideoStreamConfig(cfg).finally(() => setVideoApplying(false));
+        }}
+        bgSelection={virtualBackground}
+        onChangeBgSelection={onChangeVirtualBackground}
+        allowMemeBackgrounds={allowMemeBackgrounds}
+        canManageRoom={session.canModerateMeeting}
+        lobbyEnabled={session.lobbyEnabled}
+        onToggleLobby={(val) => void session.handleToggleLobby(val)}
+        breakoutRoomsEnabled={session.breakoutRoomsEnabled}
+        onToggleBreakoutRooms={(val) => void session.handleToggleBreakoutRoomsEnabled(val)}
+        roomToggleBusy={session.lobbyToggleBusy || session.togglingBreakoutsEnabled}
+      />
+    </View>
+  );
+});
+
+const s = StyleSheet.create({
+  roomFill: { flex: 1 },
+  stageArea: { flex: 1, paddingBottom: 78, position: "relative" },
+  speechBanner: {
+    position: "absolute",
+    left: 14,
+    right: 14,
+    bottom: 86,
+    padding: 10,
+    borderRadius: RADII.lg,
+    backgroundColor: "rgba(15,23,42,0.88)",
+    borderWidth: 1,
+    borderColor: "rgba(139,92,246,0.5)",
+    gap: 2,
+  },
+  speechBannerName: { color: "#c4b5fd", fontSize: 11, fontWeight: "700" },
+  speechBannerTxt: { color: "#ffffff", fontSize: 12 },
+});

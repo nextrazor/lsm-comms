@@ -1,15 +1,26 @@
-import Ionicons from "@expo/vector-icons/Ionicons";
-import { memo, useCallback, useMemo, useState } from "react";
-import { FlatList, Pressable, Text, View } from "react-native";
-import { formatLastSeenLabel } from "../chatUtils";
-import { MobileUserAvatar } from "../components/MobileUserAvatar";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { FlatList, View } from "react-native";
+import { mobileApi } from "../api";
+import {
+  EditUserTagsModal,
+  ResetUserPasswordModal,
+} from "../components/contacts/AdminContactModals";
+import { ContactRow } from "../components/contacts/ContactRow";
 import { MobileUserProfileModal } from "../components/MobileUserProfileModal";
-import { usePresence } from "../realtimeStores";
-import { useAppTheme } from "../theme";
 import type { PublicUser } from "../types";
-import { ChipGroup, createThemedStyles, EmptyState, PERF_FLATLIST_PROPS, SearchBar } from "../ui";
+import {
+  ActionSheet,
+  type ActionSheetItem,
+  Btn,
+  ChipGroup,
+  ContactsListSkeleton,
+  createThemedStyles,
+  EmptyState,
+  PERF_FLATLIST_PROPS,
+  SearchBar,
+} from "../ui";
 
-interface ContactsScreenProps {
+export interface ContactsScreenProps {
   serverUrl: string;
   users: PublicUser[];
   currentUserId: string;
@@ -17,92 +28,14 @@ interface ContactsScreenProps {
   onRefresh: () => void;
   onStartDm: (userId: string) => void;
   onStartCall: (userId: string, withVideo: boolean) => void;
+  token?: string;
+  currentUserRole?: PublicUser["role"];
+  availableTags?: string[];
+  exchangeConnected?: boolean;
+  onSendEmail?: (email: string) => void;
+  onEditOwnProfile?: () => void;
+  onUserUpdated?: (user: PublicUser) => void;
 }
-
-const ContactRow = memo(function ContactRow({
-  item,
-  serverUrl,
-  onProfile,
-  onStartDm,
-  onStartCall,
-}: {
-  item: PublicUser;
-  serverUrl: string;
-  onProfile: (u: PublicUser) => void;
-  onStartDm: (uid: string) => void;
-  onStartCall: (uid: string, v: boolean) => void;
-}) {
-  const { colors } = useAppTheme();
-  const s = useStyles();
-  const pr = usePresence(item.id);
-  const isOnline = pr?.status === "online";
-  const isInCall = pr?.status === "in_call";
-  const presenceText = formatLastSeenLabel(pr?.status, pr?.lastSeenAt);
-  return (
-    <Pressable style={s.row} onPress={() => onProfile(item)}>
-      <View style={s.avatarWrap}>
-        <MobileUserAvatar
-          serverUrl={serverUrl}
-          displayName={item.displayName}
-          avatarUrl={item.avatarUrl}
-          size={44}
-          fontSize={15}
-        />
-        {isOnline || isInCall ? (
-          <View style={[s.presenceDot, isInCall ? s.dotCall : s.dotOnline]} />
-        ) : null}
-      </View>
-      <View style={{ flex: 1, minWidth: 0 }}>
-        <Text style={s.name} numberOfLines={1}>
-          {item.displayName}
-          {item.statusEmoji ? ` ${item.statusEmoji}` : ""}
-        </Text>
-        {item.jobTitle || item.statusText ? (
-          <Text style={[s.sub, { color: colors.text }]} numberOfLines={1}>
-            {[item.jobTitle, item.statusText].filter(Boolean).join(" · ")}
-          </Text>
-        ) : null}
-        <Text
-          style={[
-            s.sub,
-            isOnline && { color: colors.success },
-            isInCall && { color: colors.primary },
-          ]}
-          numberOfLines={1}
-        >
-          {presenceText
-            ? `${presenceText}${item.email ? ` · ${item.email}` : ""}`
-            : item.email || "Сотрудник"}
-        </Text>
-        {item.tags.length > 0 ? (
-          <View style={s.userTags}>
-            {item.tags.map((t) => (
-              <View key={t} style={s.badge}>
-                <Text style={s.badgeText}>{t}</Text>
-              </View>
-            ))}
-          </View>
-        ) : null}
-      </View>
-      <View style={s.actions}>
-        <Pressable
-          hitSlop={8}
-          style={({ pressed }) => [s.iconBtn, pressed && { opacity: 0.72 }]}
-          onPress={() => onStartDm(item.id)}
-        >
-          <Ionicons name="chatbubble-outline" size={18} color={colors.text} />
-        </Pressable>
-        <Pressable
-          hitSlop={8}
-          style={({ pressed }) => [s.iconBtn, pressed && { opacity: 0.72 }]}
-          onPress={() => onStartCall(item.id, true)}
-        >
-          <Ionicons name="videocam-outline" size={18} color={colors.primary} />
-        </Pressable>
-      </View>
-    </Pressable>
-  );
-});
 
 export function ContactsScreen({
   serverUrl,
@@ -112,77 +45,203 @@ export function ContactsScreen({
   onRefresh,
   onStartDm,
   onStartCall,
+  token,
+  currentUserRole,
+  availableTags = [],
+  exchangeConnected,
+  onSendEmail,
+  onEditOwnProfile,
+  onUserUpdated,
 }: ContactsScreenProps) {
   const s = useStyles();
   const [search, setSearch] = useState("");
   const [selectedTag, setSelectedTag] = useState<string>("__all__");
+  const [serverUsers, setServerUsers] = useState<PublicUser[] | null>(null);
+  const [serverTags, setServerTags] = useState<string[]>([]);
+  const [searching, setSearching] = useState(false);
   const [profileUser, setProfileUser] = useState<PublicUser | null>(null);
+  const [adminMenuUser, setAdminMenuUser] = useState<PublicUser | null>(null);
+  const [editingTagsUser, setEditingTagsUser] = useState<PublicUser | null>(null);
+  const [resetPwdUser, setResetPwdUser] = useState<PublicUser | null>(null);
+  const reqSeqRef = useRef(0);
 
-  const allTags = useMemo(() => {
-    const set = new Set<string>();
-    for (const u of users) for (const t of u.tags ?? []) set.add(t);
-    return Array.from(set).sort();
-  }, [users]);
+  const effectiveRole = useMemo(
+    () => currentUserRole ?? users.find((u) => u.id === currentUserId)?.role,
+    [currentUserRole, users, currentUserId],
+  );
+  const isAdmin = effectiveRole === "admin";
+  const showEmailBtn = Boolean(
+    onSendEmail && (exchangeConnected === undefined || exchangeConnected),
+  );
 
-  const filtered = useMemo(() => {
+  useEffect(() => {
+    setServerUsers(null);
+  }, []);
+
+  useEffect(() => {
+    if (!token) return;
+    const trimmedQ = search.trim();
+    const activeTag = selectedTag === "__all__" ? undefined : selectedTag;
+    if (!trimmedQ && !activeTag) {
+      setServerUsers(null);
+      setSearching(false);
+      return;
+    }
+    const seq = ++reqSeqRef.current;
+    setSearching(true);
+    const timer = setTimeout(() => {
+      void mobileApi
+        .listUsers(serverUrl, token, { q: trimmedQ || undefined, tag: activeTag })
+        .then((res) => {
+          if (reqSeqRef.current !== seq) return;
+          setServerUsers(res.users);
+          setServerTags(res.availableTags ?? []);
+        })
+        .catch(() => {
+          if (reqSeqRef.current === seq) setServerUsers(null);
+        })
+        .finally(() => {
+          if (reqSeqRef.current === seq) setSearching(false);
+        });
+    }, 200);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [search, selectedTag, serverUrl, token]);
+
+  const tagCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const u of users) {
+      if (u.role === "ai_agent") continue;
+      for (const t of u.tags ?? []) counts.set(t, (counts.get(t) ?? 0) + 1);
+    }
+    for (const t of [...availableTags, ...serverTags]) {
+      if (!counts.has(t)) counts.set(t, 0);
+    }
+    return counts;
+  }, [users, availableTags, serverTags]);
+
+  const allTags = useMemo(
+    () => Array.from(tagCounts.keys()).sort((a, b) => a.localeCompare(b, "ru")),
+    [tagCounts],
+  );
+
+  const tagOptions = useMemo(
+    () => [
+      { id: "__all__", label: `Все (${users.filter((u) => u.role !== "ai_agent").length})` },
+      ...allTags.map((t) => {
+        const cnt = tagCounts.get(t) ?? 0;
+        return { id: t, label: cnt > 0 ? `#${t} (${cnt})` : `#${t}` };
+      }),
+    ],
+    [allTags, tagCounts, users],
+  );
+
+  const displayedUsers = useMemo(() => {
+    if (token && serverUsers !== null) return serverUsers.filter((u) => u.role !== "ai_agent");
     const q = search.trim().toLowerCase();
     return users.filter((u) => {
-      if (u.id === currentUserId || u.role === "ai_agent") return false;
+      if (u.role === "ai_agent") return false;
       if (selectedTag !== "__all__" && !(u.tags ?? []).includes(selectedTag)) return false;
-      return (
-        !q ||
-        `${u.displayName} ${u.email ?? ""} ${(u.tags ?? []).join(" ")}`.toLowerCase().includes(q)
-      );
+      if (!q) return true;
+      return [
+        u.displayName,
+        u.fullName ?? "",
+        u.email ?? "",
+        u.jobTitle ?? "",
+        u.phone ?? "",
+        ...(u.tags ?? []),
+      ]
+        .join(" ")
+        .toLowerCase()
+        .includes(q);
     });
-  }, [users, currentUserId, search, selectedTag]);
+  }, [token, serverUsers, users, search, selectedTag]);
 
   const hasFilter = search.trim().length > 0 || selectedTag !== "__all__";
-  const tagOptions = useMemo(
-    () => [{ id: "__all__", label: "Все" }, ...allTags.map((t) => ({ id: t, label: t }))],
-    [allTags],
+  const resetFilters = useCallback(() => {
+    setSearch("");
+    setSelectedTag("__all__");
+  }, []);
+
+  const handleUserMutated = useCallback(
+    (updated: PublicUser) => {
+      setServerUsers((prev) =>
+        prev ? prev.map((u) => (u.id === updated.id ? updated : u)) : prev,
+      );
+      setProfileUser((prev) => (prev?.id === updated.id ? updated : prev));
+      onUserUpdated?.(updated);
+      onRefresh();
+    },
+    [onRefresh, onUserUpdated],
   );
-  const listEmpty = useMemo(
-    () => (
-      <View style={s.emptyOuter}>
-        <EmptyState
-          icon="people-outline"
-          title={hasFilter ? "Ничего не найдено" : "Нет других сотрудников"}
-          actionLabel={hasFilter ? "Сбросить поиск" : undefined}
-          onAction={
-            hasFilter
-              ? () => {
-                  setSearch("");
-                  setSelectedTag("__all__");
-                }
-              : undefined
-          }
-        />
-      </View>
-    ),
-    [hasFilter, s.emptyOuter],
-  );
+
+  const adminMenuItems = useMemo<ActionSheetItem[]>(() => {
+    if (!adminMenuUser) return [];
+    const items: ActionSheetItem[] = [
+      {
+        key: "edit-tags",
+        label: "Редактировать теги",
+        icon: "pricetags-outline",
+        onPress: () => setEditingTagsUser(adminMenuUser),
+      },
+    ];
+    if (adminMenuUser.authProvider === "local") {
+      items.push({
+        key: "reset-password",
+        label: "Сбросить пароль",
+        icon: "key-outline",
+        tone: "danger",
+        onPress: () => setResetPwdUser(adminMenuUser),
+      });
+    }
+    return items;
+  }, [adminMenuUser]);
+
   const renderContact = useCallback(
     ({ item }: { item: PublicUser }) => (
       <ContactRow
         item={item}
         serverUrl={serverUrl}
+        isSelf={item.id === currentUserId}
+        isAdmin={isAdmin}
+        showEmailBtn={showEmailBtn}
         onProfile={setProfileUser}
+        onSelectTag={(t) => setSelectedTag((prev) => (prev === t ? "__all__" : t))}
         onStartDm={onStartDm}
         onStartCall={onStartCall}
+        onSendEmail={onSendEmail}
+        onEditOwnProfile={onEditOwnProfile}
+        onAdminMenu={setAdminMenuUser}
       />
     ),
-    [serverUrl, onStartDm, onStartCall],
+    [
+      serverUrl,
+      currentUserId,
+      isAdmin,
+      showEmailBtn,
+      onStartDm,
+      onStartCall,
+      onSendEmail,
+      onEditOwnProfile,
+    ],
   );
 
   return (
     <View style={s.container}>
       <View style={s.searchWrap}>
-        <SearchBar
-          testID="contacts-search-input"
-          value={search}
-          onChangeText={setSearch}
-          placeholder="Поиск сотрудников по имени, email, тегу..."
-        />
+        <View style={s.searchRow}>
+          <SearchBar
+            testID="contacts-search-input"
+            value={search}
+            onChangeText={setSearch}
+            placeholder="Имя, ФИО, email, должность, телефон, тег..."
+            style={s.flex1}
+          />
+          {hasFilter ? (
+            <Btn label="Сброс" icon="close" variant="outline" size="sm" onPress={resetFilters} />
+          ) : null}
+        </View>
         {allTags.length > 0 ? (
           <ChipGroup
             scrollable
@@ -190,86 +249,97 @@ export function ContactsScreen({
             options={tagOptions}
             value={selectedTag}
             onChange={(id) =>
-              setSelectedTag((prev) => (prev === id && id !== "__all__" ? "__all__" : id))
+              setSelectedTag((p) => (p === id && id !== "__all__" ? "__all__" : id))
             }
           />
         ) : null}
       </View>
 
-      <FlatList
-        {...PERF_FLATLIST_PROPS}
-        data={filtered}
-        keyExtractor={(u) => u.id}
-        refreshing={refreshing}
-        onRefresh={onRefresh}
-        contentContainerStyle={filtered.length === 0 ? { flexGrow: 1 } : s.listContent}
-        ListEmptyComponent={listEmpty}
-        renderItem={renderContact}
-      />
-
-      {Boolean(profileUser) && (
-        <MobileUserProfileModal
-          visible
-          serverUrl={serverUrl}
-          user={profileUser}
-          currentUserId={currentUserId}
-          onClose={() => setProfileUser(null)}
-          onStartDm={onStartDm}
-          onStartCall={(uid) => onStartCall(uid, true)}
+      {searching && displayedUsers.length === 0 ? (
+        <ContactsListSkeleton style={s.skelPad} />
+      ) : (
+        <FlatList
+          {...PERF_FLATLIST_PROPS}
+          data={displayedUsers}
+          keyExtractor={(u) => u.id}
+          refreshing={refreshing}
+          onRefresh={onRefresh}
+          contentContainerStyle={displayedUsers.length === 0 ? s.emptyGrow : s.listContent}
+          ListEmptyComponent={
+            <View style={s.emptyOuter}>
+              <EmptyState
+                icon="people-outline"
+                title={hasFilter ? "Контакты не найдены" : "Список сотрудников пуст"}
+                description={
+                  hasFilter
+                    ? "Попробуйте изменить запрос или сбросить фильтр по тегу."
+                    : "Здесь появятся коллеги из вашего пространства."
+                }
+                actionLabel={hasFilter ? "Сбросить фильтры" : undefined}
+                onAction={hasFilter ? resetFilters : undefined}
+              />
+            </View>
+          }
+          renderItem={renderContact}
         />
       )}
+
+      <MobileUserProfileModal
+        visible={Boolean(profileUser)}
+        serverUrl={serverUrl}
+        user={profileUser}
+        currentUserId={currentUserId}
+        currentUserRole={effectiveRole}
+        token={token}
+        exchangeConnected={exchangeConnected}
+        onClose={() => setProfileUser(null)}
+        onStartDm={onStartDm}
+        onStartCall={(uid, withVideo) => onStartCall(uid, withVideo ?? true)}
+        onSendEmail={onSendEmail}
+        onEditOwnProfile={onEditOwnProfile}
+        onAdminUpdated={handleUserMutated}
+        onEditTags={isAdmin ? setEditingTagsUser : undefined}
+        onResetPassword={isAdmin ? setResetPwdUser : undefined}
+      />
+
+      <ActionSheet
+        visible={Boolean(adminMenuUser)}
+        onClose={() => setAdminMenuUser(null)}
+        title={adminMenuUser?.displayName}
+        subtitle="Управление контактом"
+        items={adminMenuItems}
+        asModal
+      />
+
+      <EditUserTagsModal
+        visible={Boolean(editingTagsUser)}
+        user={editingTagsUser}
+        serverUrl={serverUrl}
+        token={token}
+        onClose={() => setEditingTagsUser(null)}
+        onUpdated={handleUserMutated}
+      />
+
+      <ResetUserPasswordModal
+        visible={Boolean(resetPwdUser)}
+        user={resetPwdUser}
+        serverUrl={serverUrl}
+        token={token}
+        onClose={() => setResetPwdUser(null)}
+        onUpdated={handleUserMutated}
+      />
     </View>
   );
 }
 
 const useStyles = createThemedStyles((colors) => ({
   container: { flex: 1, backgroundColor: colors.bg },
-  searchWrap: { padding: 12, paddingBottom: 6, gap: 8 },
+  flex1: { flex: 1 },
+  searchWrap: { padding: 12, paddingBottom: 8, gap: 8 },
+  searchRow: { flexDirection: "row", alignItems: "center", gap: 8 },
   tagsBar: { maxHeight: 36 },
+  skelPad: { paddingHorizontal: 12 },
   listContent: { paddingHorizontal: 12, paddingBottom: 24, gap: 8 },
-  emptyOuter: { flex: 1, justifyContent: "center" },
-  row: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 12,
-    backgroundColor: colors.surface,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: colors.surfaceBorder,
-    padding: 12,
-  },
-  avatarWrap: { position: "relative" },
-  presenceDot: {
-    position: "absolute",
-    right: -1,
-    bottom: -1,
-    width: 12,
-    height: 12,
-    borderRadius: 6,
-    borderWidth: 2,
-    borderColor: colors.surface,
-  },
-  dotOnline: { backgroundColor: colors.success },
-  dotCall: { backgroundColor: colors.primary },
-  name: { color: colors.text, fontSize: 15, fontWeight: "700" },
-  sub: { color: colors.textMuted, fontSize: 12, marginTop: 1 },
-  userTags: { flexDirection: "row", flexWrap: "wrap", gap: 4, marginTop: 4 },
-  badge: {
-    backgroundColor: colors.primarySurface,
-    borderRadius: 6,
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-  },
-  badgeText: { color: colors.primaryText, fontSize: 10.5, fontWeight: "600" },
-  actions: { flexDirection: "row", gap: 6 },
-  iconBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 10,
-    backgroundColor: colors.inputBg,
-    borderWidth: 1,
-    borderColor: colors.surfaceBorder,
-    alignItems: "center",
-    justifyContent: "center",
-  },
+  emptyGrow: { flexGrow: 1 },
+  emptyOuter: { flex: 1, justifyContent: "center", paddingHorizontal: 16 },
 }));

@@ -1,61 +1,20 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
-import { type HighlightToken, tokenizeCodeBlock } from "@lsm/shared/client";
+import {
+  extensionForCodeLang,
+  type HighlightToken,
+  renderMermaidToSvg,
+  tokenizeCodeBlock,
+} from "@lsm/shared/client";
+import { File, Paths } from "expo-file-system";
 import * as SecureStore from "expo-secure-store";
+import * as Sharing from "expo-sharing";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import { Clipboard, Pressable, ScrollView, Share, Text, View } from "react-native";
+import { Modal, Pressable, ScrollView, Share, Text, View } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
+import { WebView } from "react-native-webview";
 import type { ThemePalette } from "../theme";
+import { copyText } from "../ui";
 import type { createMobileMarkdownStyles } from "./mobileMarkdownStyles";
-
-function parseDiagramPreview(
-  language: string | null,
-  code: string,
-): {
-  title: string;
-  edges: Array<{ id: string; from: string; to: string; label?: string }>;
-} | null {
-  const norm = (language ?? "").trim().toLowerCase();
-  if (norm === "mermaid") {
-    const edges: Array<{ id: string; from: string; to: string; label?: string }> = [];
-    const labels = new Map<string, string>();
-    const cleanNode = (raw: string) => {
-      const m = /^([A-Za-z0-9_-]+)(?:\[([^\]]+)\]|\(([^)]+)\)|\{([^}]+)\})?/.exec(raw.trim());
-      if (!m) return raw.trim().slice(0, 28);
-      const id = m[1]!;
-      const lbl = (m[2] ?? m[3] ?? m[4] ?? id).replace(/^["']|["']$/g, "").trim();
-      if (!labels.has(id) || lbl !== id) labels.set(id, lbl);
-      return labels.get(id) ?? id;
-    };
-    for (const rawLn of code.split(/\r?\n/)) {
-      const ln = rawLn.trim();
-      const fm = /^(.+?)\s*(?:--(?:>|[^>]*-->)|==>|-\.->)\s*(?:\|([^|]+)\|\s*)?(.+)$/.exec(ln);
-      if (fm) {
-        const from = cleanNode(fm[1]!);
-        const to = cleanNode(fm[3]!);
-        edges.push({ id: `e-${edges.length}-${from}-${to}`, from, to, label: fm[2]?.trim() });
-        continue;
-      }
-      const sm = /^([^:\->]+?)\s*--?>?>?\s*([^:]+?)\s*:\s*(.+)$/.exec(ln);
-      if (sm) {
-        const from = sm[1]!.trim();
-        const to = sm[2]!.trim();
-        edges.push({ id: `s-${edges.length}-${from}-${to}`, from, to, label: sm[3]!.trim() });
-      }
-    }
-    return edges.length > 0 ? { title: "Схема Mermaid", edges: edges.slice(0, 12) } : null;
-  }
-  if (norm === "svg" && code.includes("<svg")) {
-    const texts = Array.from(code.matchAll(/<text[^>]*>([^<]+)<\/text>/gi))
-      .map((m) => m[1]!.trim())
-      .filter((t) => t.length > 2);
-    return {
-      title: texts[0] ? `Векторный визуал: ${texts[0]}` : "Векторный SVG-визуал",
-      edges: texts
-        .slice(1, 5)
-        .map((t, i) => ({ id: `svg-${i}-${t.slice(0, 12)}`, from: `Слой ${i + 1}`, to: t })),
-    };
-  }
-  return null;
-}
 
 function sanitizeCheckKey(key: string): string {
   return `lsm_chk_${key.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 48)}`;
@@ -83,6 +42,45 @@ const TOKEN_COLOR_LIGHT: Record<HighlightToken["kind"], string> = {
 
 const persistedChecks = new Map<string, boolean>();
 
+function stripUnsafeMarkup(raw: string): string {
+  return raw
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "")
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "")
+    .replace(/javascript\s*:/gi, "blocked:")
+    .replace(/<iframe\b[^>]*>[\s\S]*?<\/iframe>/gi, "")
+    .replace(/<object\b[^>]*>[\s\S]*?<\/object>/gi, "");
+}
+
+function buildVisualPreview(
+  language: string | null,
+  code: string,
+  isDark: boolean,
+  colors: ThemePalette,
+): { title: string; html: string } | null {
+  const norm = (language ?? "").trim().toLowerCase();
+  const bg = colors.surface;
+  const fg = colors.text;
+  const csp =
+    "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data: https:;\" />";
+  const wrapHtml = (body: string, centered: boolean) =>
+    `<!doctype html><html><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=4"/>${csp}<style>html,body{margin:0;padding:8px;background:${bg};color:${fg};font-family:-apple-system,Roboto,sans-serif;font-size:13px;line-height:1.45;${centered ? "display:flex;align-items:center;justify-content:center;min-height:160px;" : ""}}svg{max-width:100%;height:auto;display:block;}</style></head><body>${body}</body></html>`;
+
+  if (norm === "mermaid") {
+    const svg = renderMermaidToSvg(code, isDark ? "dark" : "light");
+    if (!svg) return null;
+    return { title: "Схема Mermaid", html: wrapHtml(stripUnsafeMarkup(svg), true) };
+  }
+  if (norm === "svg" || (code.trim().startsWith("<svg") && code.includes("</svg>"))) {
+    const match = /<svg[\s\S]*<\/svg>/i.exec(code);
+    if (!match) return null;
+    return { title: "SVG превью", html: wrapHtml(stripUnsafeMarkup(match[0]), true) };
+  }
+  if (norm === "html" || norm === "htm") {
+    return { title: "HTML превью", html: wrapHtml(stripUnsafeMarkup(code), false) };
+  }
+  return null;
+}
+
 export function MobileCodeBlockCard({
   language,
   code,
@@ -97,11 +95,20 @@ export function MobileCodeBlockCard({
   isDark: boolean;
 }) {
   const [copied, setCopied] = useState(false);
-  const [wrapped, setWrapped] = useState(false);
-  const diagramPreview = useMemo(() => parseDiagramPreview(language, code), [language, code]);
-  const [previewMode, setPreviewMode] = useState(() => Boolean(diagramPreview));
+  const [wrapped, setWrapped] = useState(true);
+  const [fullscreen, setFullscreen] = useState(false);
+  const visual = useMemo(
+    () => buildVisualPreview(language, code, isDark, colors),
+    [language, code, isDark, colors],
+  );
+  const [previewMode, setPreviewMode] = useState(() => Boolean(visual));
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const palette = isDark ? TOKEN_COLOR_DARK : TOKEN_COLOR_LIGHT;
+
+  useEffect(() => {
+    setPreviewMode(Boolean(visual));
+  }, [visual]);
+
   const highlightedLines = useMemo(
     () =>
       tokenizeCodeBlock(code, language).map((rawTokens, i) => {
@@ -116,21 +123,48 @@ export function MobileCodeBlockCard({
       }),
     [code, language],
   );
+
   useEffect(
     () => () => {
       if (timerRef.current) clearTimeout(timerRef.current);
     },
     [],
   );
+
   const handleCopy = () => {
-    if (typeof Clipboard?.setString !== "function") return;
-    Clipboard.setString(code);
-    setCopied(true);
-    if (timerRef.current) clearTimeout(timerRef.current);
-    timerRef.current = setTimeout(() => setCopied(false), 1800);
+    void copyText(code).then((ok) => {
+      if (!ok) return;
+      setCopied(true);
+      if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = setTimeout(() => setCopied(false), 1800);
+    });
   };
-  const handleShare = () => {
-    void Share.share({ title: language || "code", message: code }).catch(() => {});
+
+  const handleSaveOrShareFile = async () => {
+    const ext = extensionForCodeLang(language);
+    const filename = `snippet-${Date.now()}.${ext}`;
+    let file: File | null = null;
+    try {
+      file = new File(Paths.cache, filename);
+      file.create({ overwrite: true });
+      file.write(code);
+      if (await Sharing.isAvailableAsync()) {
+        await Sharing.shareAsync(file.uri, {
+          dialogTitle: `Сохранить ${filename}`,
+          UTI: "public.plain-text",
+        });
+        return;
+      }
+    } catch {
+      // Fallback below
+    } finally {
+      try {
+        file?.delete();
+      } catch {
+        // Ignore cleanup failure
+      }
+    }
+    await Share.share({ title: filename, message: code }).catch(() => {});
   };
 
   const body = (
@@ -139,7 +173,7 @@ export function MobileCodeBlockCard({
         <View key={`ln-${row.lineNo}`} style={{ flexDirection: "row", gap: 8 }}>
           <Text
             style={{
-              width: 22,
+              width: 24,
               textAlign: "right",
               fontSize: 11,
               lineHeight: 18,
@@ -172,15 +206,19 @@ export function MobileCodeBlockCard({
   return (
     <View style={styles.codeBlock}>
       <View style={styles.codeHeader}>
-        <Text style={styles.codeLang}>
-          {language || "code"} · {highlightedLines.length} стр.
+        <Text style={styles.codeLang} numberOfLines={1}>
+          {visual ? visual.title : language || "код"}
         </Text>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-          {diagramPreview ? (
-            <Pressable hitSlop={8} onPress={() => setPreviewMode((p) => !p)} style={styles.copyBtn}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+          {visual ? (
+            <Pressable
+              onPress={() => setPreviewMode((p) => !p)}
+              style={({ pressed }) => [styles.copyBtn, pressed && { opacity: 0.7 }]}
+              accessibilityLabel={previewMode ? "Показать код" : "Показать превью"}
+            >
               <Ionicons
                 name={previewMode ? "code-slash-outline" : "eye-outline"}
-                size={12}
+                size={13}
                 color={colors.primary}
               />
               <Text style={[styles.copyText, { color: colors.primary }]}>
@@ -188,26 +226,44 @@ export function MobileCodeBlockCard({
               </Text>
             </Pressable>
           ) : null}
-          {!previewMode ? (
-            <Pressable hitSlop={8} onPress={() => setWrapped((w) => !w)}>
+          {visual && previewMode ? (
+            <Pressable
+              onPress={() => setFullscreen(true)}
+              style={({ pressed }) => [styles.copyBtn, pressed && { opacity: 0.7 }]}
+              accessibilityLabel="Открыть на весь экран"
+            >
+              <Ionicons name="expand-outline" size={13} color={colors.textMuted} />
+            </Pressable>
+          ) : (
+            <Pressable
+              onPress={() => setWrapped((w) => !w)}
+              style={({ pressed }) => [styles.copyBtn, pressed && { opacity: 0.7 }]}
+              accessibilityLabel={wrapped ? "Отключить перенос строк" : "Включить перенос строк"}
+            >
               <Ionicons
                 name="return-down-back-outline"
-                size={14}
+                size={13}
                 color={wrapped ? colors.primary : colors.textMuted}
               />
             </Pressable>
-          ) : null}
-          <Pressable hitSlop={8} onPress={handleShare}>
-            <Ionicons name="share-outline" size={14} color={colors.textMuted} />
+          )}
+          <Pressable
+            onPress={() => {
+              void handleSaveOrShareFile();
+            }}
+            style={({ pressed }) => [styles.copyBtn, pressed && { opacity: 0.7 }]}
+            accessibilityLabel="Экспортировать код файлом"
+          >
+            <Ionicons name="download-outline" size={13} color={colors.textMuted} />
           </Pressable>
           <Pressable
-            hitSlop={8}
-            style={({ pressed }) => [styles.copyBtn, pressed && { opacity: 0.72 }]}
             onPress={handleCopy}
+            style={({ pressed }) => [styles.copyBtn, pressed && { opacity: 0.7 }]}
+            accessibilityLabel="Копировать код"
           >
             <Ionicons
               name={copied ? "checkmark" : "copy-outline"}
-              size={12}
+              size={13}
               color={copied ? colors.success : colors.textMuted}
             />
             <Text style={[styles.copyText, copied && { color: colors.success }]}>
@@ -216,37 +272,20 @@ export function MobileCodeBlockCard({
           </Pressable>
         </View>
       </View>
-      {previewMode && diagramPreview ? (
-        <View style={{ padding: 12, gap: 8 }}>
-          <Text style={{ fontSize: 12, fontWeight: "700", color: colors.text }}>
-            {diagramPreview.title}
-          </Text>
-          {diagramPreview.edges.map((ed) => (
-            <View
-              key={ed.id}
-              style={{
-                flexDirection: "row",
-                flexWrap: "wrap",
-                alignItems: "center",
-                gap: 6,
-                borderRadius: 8,
-                borderWidth: 1,
-                borderColor: colors.surfaceBorder,
-                backgroundColor: colors.surface,
-                paddingHorizontal: 10,
-                paddingVertical: 7,
-              }}
-            >
-              <Text style={{ fontSize: 11.5, fontWeight: "600", color: colors.primary }}>
-                {ed.from}
-              </Text>
-              <Ionicons name="arrow-forward" size={12} color={colors.textMuted} />
-              {ed.label ? (
-                <Text style={{ fontSize: 10.5, color: colors.textMuted }}>({ed.label})</Text>
-              ) : null}
-              <Text style={{ fontSize: 11.5, fontWeight: "600", color: colors.text }}>{ed.to}</Text>
-            </View>
-          ))}
+
+      {visual && previewMode ? (
+        <View style={{ height: 220, backgroundColor: colors.surface }}>
+          <WebView
+            originWhitelist={["about:blank"]}
+            javaScriptEnabled={false}
+            domStorageEnabled={false}
+            allowFileAccess={false}
+            mixedContentMode="never"
+            nestedScrollEnabled
+            showsVerticalScrollIndicator={false}
+            source={{ html: visual.html }}
+            style={{ flex: 1, backgroundColor: colors.surface }}
+          />
         </View>
       ) : wrapped ? (
         body
@@ -255,6 +294,66 @@ export function MobileCodeBlockCard({
           {body}
         </ScrollView>
       )}
+
+      {visual ? (
+        <Modal
+          visible={fullscreen}
+          animationType="slide"
+          onRequestClose={() => setFullscreen(false)}
+        >
+          <SafeAreaView style={{ flex: 1, backgroundColor: colors.bg }}>
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                paddingHorizontal: 14,
+                paddingVertical: 10,
+                borderBottomWidth: 1,
+                borderBottomColor: colors.surfaceBorder,
+                backgroundColor: colors.surface,
+              }}
+            >
+              <Text style={{ color: colors.text, fontSize: 15, fontWeight: "700" }}>
+                {visual.title}
+              </Text>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+                <Pressable onPress={handleCopy} style={styles.copyBtn}>
+                  <Ionicons
+                    name={copied ? "checkmark" : "copy-outline"}
+                    size={18}
+                    color={copied ? colors.success : colors.text}
+                  />
+                </Pressable>
+                <Pressable
+                  onPress={() => {
+                    void handleSaveOrShareFile();
+                  }}
+                  style={styles.copyBtn}
+                >
+                  <Ionicons name="share-outline" size={18} color={colors.text} />
+                </Pressable>
+                <Pressable
+                  onPress={() => setFullscreen(false)}
+                  style={{ paddingHorizontal: 8, paddingVertical: 4 }}
+                >
+                  <Ionicons name="close" size={22} color={colors.text} />
+                </Pressable>
+              </View>
+            </View>
+            <WebView
+              originWhitelist={["about:blank"]}
+              javaScriptEnabled={false}
+              domStorageEnabled={false}
+              allowFileAccess={false}
+              mixedContentMode="never"
+              scalesPageToFit
+              source={{ html: visual.html }}
+              style={{ flex: 1, backgroundColor: colors.surface }}
+            />
+          </SafeAreaView>
+        </Modal>
+      ) : null}
     </View>
   );
 }
@@ -274,7 +373,7 @@ export function MobileCheckItem({
 }) {
   const [checked, setChecked] = useState(() =>
     persistKey && persistedChecks.has(persistKey)
-      ? persistedChecks.get(persistKey)!
+      ? (persistedChecks.get(persistKey) ?? initialChecked)
       : initialChecked,
   );
   useEffect(() => {

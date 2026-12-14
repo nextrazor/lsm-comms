@@ -20,11 +20,11 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { ActivityIndicator, Clipboard, Pressable, Text, View } from "react-native";
+import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import { mobileApi } from "../api";
 import { formatDurationClock } from "../chatUtils";
 import { useAppTheme } from "../theme";
-import { createThemedStyles } from "../ui";
+import { copyText, createThemedStyles } from "../ui";
 import { MobileVoiceTranscriptBox } from "./MobileVoiceTranscriptBox";
 
 const DEFAULT_WAVEFORM = [
@@ -296,12 +296,13 @@ export const MobileVoicePlayer = memo(function MobileVoicePlayer({
   };
 
   const handleCopyTranscript = () => {
-    if (!transcriptState.text || typeof Clipboard?.setString !== "function") return;
-    Clipboard.setString(transcriptState.text);
-    setCopiedTranscript(true);
-    setTimeout(() => {
-      if (mountedRef.current) setCopiedTranscript(false);
-    }, 1500);
+    if (!transcriptState.text) return;
+    void copyText(transcriptState.text).then(() => {
+      setCopiedTranscript(true);
+      setTimeout(() => {
+        if (mountedRef.current) setCopiedTranscript(false);
+      }, 1500);
+    });
   };
 
   const subscribe = useCallback(

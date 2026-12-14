@@ -1,19 +1,13 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import {
-  type AiMessageFeedback,
-  type AiMessageMetaDTO,
-  type ChatMessageDTO,
-  type ConversationAiProgressEventDTO,
   PLUSHKIN_MEETING_QUICK_PROMPTS,
   PLUSHKIN_MODE_CATALOG,
-  type PlushkinRefinementKind,
   type PlushkinResponseMode,
 } from "@lsm/shared/client";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
-  Clipboard,
   Pressable,
   ScrollView,
   Text,
@@ -21,8 +15,10 @@ import {
   View,
 } from "react-native";
 import { mobileApi } from "../api";
-import { bindMobileSocketEvents, connectMobileSocket, joinMobileConversationRoom } from "../socket";
-import { useAppTheme } from "../theme";
+import type { MobileSocket } from "../socket";
+import { formatShortTime, useAppTheme } from "../theme";
+import type { ChatMessageDTO } from "../types";
+import { copyText } from "../ui";
 import { MobileMarkdownText } from "./MobileMarkdownText";
 import { MobilePlushkinSlashMenu } from "./MobilePlushkinSlashMenu";
 import {
@@ -34,109 +30,77 @@ import {
   MobilePlushkinAiHeader,
   MobilePlushkinProgressCard,
 } from "./PlushkinAiBlocks";
+import {
+  cancelPendingPrivateQuestion,
+  getCachedPrivateEntries,
+  getPendingPrivatePrompt,
+  hasPlushkinMention,
+  type PrivateDialogueEntry,
+  stripPlushkinMention,
+  submitPrivateMeetingQuestion,
+  subscribePrivateDialogue,
+  useMeetingPublicDialogue,
+} from "./plushkinMeetingUtils";
 
 export { buildMeetingPlushkinProps };
-
-const PLUSHKIN_MENTION_RE = /(^|[^\p{L}\p{N}_])@(плюшкин|plushkin)(?=$|[^\p{L}\p{N}_])/iu;
-const isPlushkinMsg = (m: ChatMessageDTO) =>
-  !m.deletedAt &&
-  (m.senderRole === "ai_agent" || m.type === "ai_summary" || PLUSHKIN_MENTION_RE.test(m.content));
-
-interface PrivateEntry {
-  id: string;
-  prompt: string;
-  answer: string;
-  aiMeta?: AiMessageMetaDTO;
-  createdAt: string;
-}
 
 export function MobilePlushkinMeetingDialogue({
   serverUrl,
   token,
   meetingId,
   conversationId,
+  socket: existingSocket,
   canManageInsights,
+  hideComposer = false,
   onSendPublicUtterance,
   onRequestCatchUp,
+  onError,
 }: {
   serverUrl?: string;
   token?: string | null;
   meetingId?: string | null;
   conversationId?: string | null;
+  socket?: MobileSocket | null;
   canManageInsights: boolean;
+  hideComposer?: boolean;
   onSendPublicUtterance: (text: string) => Promise<void>;
   onRequestCatchUp?: () => void;
+  onError?: (msg: string) => void;
 }) {
   const { colors } = useAppTheme();
   const s = usePlushkinDialogueStyles();
+  const scrollRef = useRef<ScrollView | null>(null);
   const [mode, setMode] = useState<PlushkinResponseMode>("fast");
   const [privateMode, setPrivateMode] = useState(true);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
-  const [publicMsgs, setPublicMsgs] = useState<ChatMessageDTO[]>([]);
-  const [privateEntries, setPrivateEntries] = useState<PrivateEntry[]>([]);
-  const [aiProgress, setAiProgress] = useState<ConversationAiProgressEventDTO | null>(null);
+  const [sharingId, setSharingId] = useState<string | null>(null);
+  const [, setSyncTick] = useState(0);
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const privateSeqRef = useRef(0);
 
+  useEffect(() => {
+    if (!meetingId) return undefined;
+    return subscribePrivateDialogue(meetingId, () => setSyncTick((n) => n + 1));
+  }, [meetingId]);
+
+  const {
+    publicMsgs,
+    aiProgress,
+    handleFeedback,
+    handleRegenerate,
+    handleSwitchVersion,
+    handleStopPublic,
+  } = useMeetingPublicDialogue({ serverUrl, token, conversationId, existingSocket, mode, onError });
+
+  const privateEntries = getCachedPrivateEntries(meetingId);
+  const pendingPrivate = getPendingPrivatePrompt(meetingId);
   const canAskPrivate = Boolean(serverUrl && token && meetingId && canManageInsights);
   const canUseChat = Boolean(serverUrl && token && conversationId && canManageInsights);
-
-  const loadPublicDialogue = useCallback(async () => {
-    if (!serverUrl || !token || !conversationId) return;
-    try {
-      const res = await mobileApi.listMessages(serverUrl, token, conversationId, { limit: 40 });
-      setPublicMsgs(res.messages.filter(isPlushkinMsg));
-    } catch {
-      /* ignore transient fetch error */
-    }
-  }, [serverUrl, token, conversationId]);
-
-  useEffect(() => {
-    void loadPublicDialogue();
-  }, [loadPublicDialogue]);
-
-  // Real-time Socket.IO subscription for meeting chat messages and live AI streaming progress
-  useEffect(() => {
-    if (!serverUrl || !token || !conversationId) return;
-    const socket = connectMobileSocket(serverUrl, token);
-    const leave = joinMobileConversationRoom(socket, conversationId);
-    const unbind = bindMobileSocketEvents(socket, {
-      "message:new": (msg) => {
-        if (msg.conversationId !== conversationId || !isPlushkinMsg(msg)) return;
-        setPublicMsgs((prev) => (prev.some((x) => x.id === msg.id) ? prev : [...prev, msg]));
-        if (msg.senderRole === "ai_agent") setAiProgress(null);
-      },
-      "message:updated": (msg) => {
-        if (msg.conversationId !== conversationId) return;
-        setPublicMsgs((prev) => prev.map((x) => (x.id === msg.id ? msg : x)));
-      },
-      "conversation:ai_progress": (ev) => {
-        if (ev.conversationId !== conversationId) return;
-        if (ev.stage === "done" || ev.stage === "error") setAiProgress(null);
-        else
-          setAiProgress((prev) =>
-            prev &&
-            prev.requestId === ev.requestId &&
-            typeof prev.seq === "number" &&
-            typeof ev.seq === "number" &&
-            ev.seq < prev.seq
-              ? prev
-              : ev,
-          );
-      },
-    });
-    return () => {
-      unbind();
-      leave();
-      socket.disconnect();
-    };
-  }, [serverUrl, token, conversationId]);
 
   const timeline = useMemo(() => {
     const items: Array<
       | { kind: "public"; sortMs: number; msg: ChatMessageDTO }
-      | { kind: "private"; sortMs: number; entry: PrivateEntry }
+      | { kind: "private"; sortMs: number; entry: PrivateDialogueEntry }
     > = [
       ...publicMsgs
         .slice(-24)
@@ -151,6 +115,11 @@ export function MobilePlushkinMeetingDialogue({
     return items;
   }, [publicMsgs, privateEntries]);
 
+  useEffect(() => {
+    const id = setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 60);
+    return () => clearTimeout(id);
+  }, []);
+
   const latestAiId = useMemo(() => {
     for (let i = publicMsgs.length - 1; i >= 0; i -= 1) {
       const m = publicMsgs[i];
@@ -161,52 +130,37 @@ export function MobilePlushkinMeetingDialogue({
 
   const submit = async (raw: string, modeOverride?: PlushkinResponseMode) => {
     const text = raw.trim();
-    if (!text || busy) return;
+    if (!text || busy || pendingPrivate) return;
     const useMode = modeOverride ?? mode;
     setBusy(true);
     setInput("");
     try {
       if (privateMode && canAskPrivate && serverUrl && token && meetingId) {
-        const reqSeq = ++privateSeqRef.current;
-        const history = privateEntries.slice(-6).flatMap((e) => [
-          { role: "user" as const, content: e.prompt },
-          { role: "assistant" as const, content: e.answer },
-        ]);
-        const res = await mobileApi.askPlushkinPrivateInMeeting(
+        await submitPrivateMeetingQuestion({
           serverUrl,
           token,
           meetingId,
-          text,
-          useMode,
-          history,
-        );
-        if (privateSeqRef.current === reqSeq) {
-          setPrivateEntries((prev) => [
-            ...prev,
-            {
-              id: `p-${Date.now()}`,
-              prompt: text,
-              answer: res.answer,
-              aiMeta: res.aiMeta,
-              createdAt: res.createdAt,
-            },
-          ]);
-        }
+          prompt: text,
+          mode: useMode,
+        });
       } else if (canUseChat && serverUrl && token && conversationId) {
-        const mention = PLUSHKIN_MENTION_RE.test(text) ? text : `@Плюшкин ${text}`;
+        const mention = hasPlushkinMention(text) ? text : `@Плюшкин ${text}`;
         await mobileApi.sendMessage(serverUrl, token, conversationId, mention, { aiMode: useMode });
       } else {
         await onSendPublicUtterance(text);
       }
     } catch (err) {
-      Alert.alert("Ошибка", err instanceof Error ? err.message : "Не удалось спросить Плюшкина");
+      const msg = err instanceof Error ? err.message : "Не удалось спросить Плюшкина";
+      if (onError) onError(msg);
+      else Alert.alert("Ошибка", msg);
     } finally {
       setBusy(false);
     }
   };
 
-  const sharePrivateToChat = async (entry: PrivateEntry) => {
-    if (!canUseChat || !serverUrl || !token || !conversationId) return;
+  const sharePrivateToChat = async (entry: PrivateDialogueEntry) => {
+    if (!canUseChat || !serverUrl || !token || !conversationId || sharingId) return;
+    setSharingId(entry.id);
     try {
       await mobileApi.sendMessage(
         serverUrl,
@@ -215,73 +169,22 @@ export function MobilePlushkinMeetingDialogue({
         `**Из ответа Плюшкина («${entry.prompt.slice(0, 80)}»):**\n\n${entry.answer}`,
       );
     } catch (err) {
-      Alert.alert("Ошибка", err instanceof Error ? err.message : "Не удалось отправить в чат");
+      const msg = err instanceof Error ? err.message : "Не удалось отправить в чат";
+      if (onError) onError(msg);
+      else Alert.alert("Ошибка", msg);
+    } finally {
+      setSharingId(null);
     }
   };
 
-  const handleFeedback = async (msg: ChatMessageDTO, fb: AiMessageFeedback | null) => {
-    if (!serverUrl || !token || !conversationId) return;
-    try {
-      const res = await mobileApi.sendPlushkinFeedback(
-        serverUrl,
-        token,
-        conversationId,
-        msg.id,
-        fb,
-      );
-      setPublicMsgs((prev) => prev.map((x) => (x.id === res.message.id ? res.message : x)));
-    } catch {
-      /* ignore */
-    }
-  };
-
-  const handleRegenerate = async (
-    msg: ChatMessageDTO,
-    opts?: { mode?: PlushkinResponseMode; refinement?: PlushkinRefinementKind },
-  ) => {
-    if (!serverUrl || !token || !conversationId) return;
-    try {
-      await mobileApi.regeneratePlushkinMessage(serverUrl, token, conversationId, msg.id, {
-        mode: opts?.mode ?? mode,
-        refinement: opts?.refinement,
-      });
-    } catch (err) {
-      Alert.alert("Ошибка", err instanceof Error ? err.message : "Не удалось повторить ответ");
-    }
-  };
-
-  const handleSwitchVersion = async (msg: ChatMessageDTO, versionIndex: number) => {
-    if (!serverUrl || !token || !conversationId) return;
-    try {
-      const res = await mobileApi.switchPlushkinVersion(
-        serverUrl,
-        token,
-        conversationId,
-        msg.id,
-        versionIndex,
-      );
-      setPublicMsgs((prev) => prev.map((x) => (x.id === res.message.id ? res.message : x)));
-    } catch {
-      /* ignore */
-    }
-  };
-
-  const handleStopPublic = () => {
-    if (!serverUrl || !token || !conversationId) return;
-    void mobileApi
-      .stopPlushkinGeneration(serverUrl, token, conversationId, aiProgress?.requestId)
-      .catch(() => {});
-    setAiProgress(null);
-  };
-
-  const showSlash = /^\/[\p{L}\p{N}_-]*$/u.test(input.trim());
+  const showSlash = !hideComposer && /^\/[\p{L}\p{N}_-]*$/u.test(input.trim());
 
   return (
     <View style={s.root}>
       <View style={s.topBanner}>
         <View style={{ flex: 1 }}>
           <Text style={s.topBannerTitle}>Интерактивный диалог</Text>
-          <Text style={s.topBannerSub}>Транскрипт учтён · realtime-синхронизация</Text>
+          <Text style={s.topBannerSub}>Транскрипт учтён · приватные заметки сохраняются</Text>
         </View>
         {onRequestCatchUp ? (
           <Pressable style={s.catchBtn} onPress={onRequestCatchUp}>
@@ -292,11 +195,12 @@ export function MobilePlushkinMeetingDialogue({
       </View>
 
       <ScrollView
+        ref={scrollRef}
         style={{ flex: 1 }}
         contentContainerStyle={s.list}
         keyboardShouldPersistTaps="handled"
       >
-        {timeline.length === 0 && !busy && !aiProgress ? (
+        {timeline.length === 0 && !busy && !pendingPrivate && !aiProgress ? (
           <View style={s.empty}>
             <Ionicons name="sparkles" size={26} color={colors.primary} />
             <Text style={s.emptyTitle}>Интерактивный диалог по встрече</Text>
@@ -309,7 +213,9 @@ export function MobilePlushkinMeetingDialogue({
                 <Pressable
                   key={qp.id}
                   style={s.quickBtn}
-                  onPress={() => void submit(qp.prompt, qp.mode)}
+                  onPress={() => {
+                    void submit(qp.prompt, qp.mode);
+                  }}
                 >
                   <Text style={s.quickTxt}>{qp.label}</Text>
                 </Pressable>
@@ -321,31 +227,42 @@ export function MobilePlushkinMeetingDialogue({
             if (item.kind === "public") {
               const { msg } = item;
               const isAi = msg.senderRole === "ai_agent" || msg.type === "ai_summary";
-              const text = isAi
-                ? msg.content
-                : msg.content.replace(PLUSHKIN_MENTION_RE, "$1").trim() || msg.content;
+              const text = isAi ? msg.content : stripPlushkinMention(msg.content);
               return isAi ? (
                 <View key={msg.id} style={s.aiBubble}>
                   <View style={s.aiHead}>
                     <Ionicons name="sparkles" size={12} color={colors.primary} />
                     <Text style={s.aiAuthor}>Плюшкин</Text>
+                    <Text style={s.msgTime}>{formatShortTime(msg.createdAt)}</Text>
                   </View>
                   <MobilePlushkinAiHeader aiMeta={msg.aiMeta} />
                   <MobileMarkdownText content={text} sources={msg.aiMeta?.sources} />
                   <MobilePlushkinAiFooter
                     content={msg.content}
                     aiMeta={msg.aiMeta}
+                    serverUrl={serverUrl}
+                    token={token ?? undefined}
                     canInteract={canManageInsights}
                     isLatestAi={msg.id === latestAiId}
-                    onSendFollowUp={(fu) => void submit(fu)}
-                    onRegenerate={(opts) => void handleRegenerate(msg, opts)}
-                    onFeedback={(fb) => void handleFeedback(msg, fb)}
-                    onSwitchVersion={(idx) => void handleSwitchVersion(msg, idx)}
+                    onSendFollowUp={(fu) => {
+                      void submit(fu);
+                    }}
+                    onRegenerate={(opts) => {
+                      void handleRegenerate(msg, opts);
+                    }}
+                    onFeedback={(fb) => {
+                      void handleFeedback(msg, fb);
+                    }}
+                    onSwitchVersion={(idx) => {
+                      void handleSwitchVersion(msg, idx);
+                    }}
                   />
                 </View>
               ) : (
                 <View key={msg.id} style={s.userBubble}>
-                  <Text style={s.userMeta}>{msg.senderName} · в чат</Text>
+                  <Text style={s.userMeta}>
+                    {msg.senderName} · в чат · {formatShortTime(msg.createdAt)}
+                  </Text>
                   <Text style={s.userText}>{text}</Text>
                 </View>
               );
@@ -354,7 +271,7 @@ export function MobilePlushkinMeetingDialogue({
             return (
               <View key={e.id} style={s.pair}>
                 <View style={s.userBubble}>
-                  <Text style={s.userMeta}>Вы · только вам</Text>
+                  <Text style={s.userMeta}>Вы · только вам · {formatShortTime(e.createdAt)}</Text>
                   <Text style={s.userText}>{e.prompt}</Text>
                 </View>
                 <View style={[s.aiBubble, s.aiBubblePrivate]}>
@@ -365,6 +282,7 @@ export function MobilePlushkinMeetingDialogue({
                       <Ionicons name="lock-closed" size={10} color={colors.violetText} />
                       <Text style={s.privBadgeTxt}>Только вам</Text>
                     </View>
+                    <Text style={s.msgTime}>{formatShortTime(e.createdAt)}</Text>
                   </View>
                   <MobilePlushkinAiHeader aiMeta={e.aiMeta} />
                   <MobileMarkdownText content={e.answer} sources={e.aiMeta?.sources} />
@@ -372,11 +290,11 @@ export function MobilePlushkinMeetingDialogue({
                     <Pressable
                       style={s.copyBtn}
                       onPress={() => {
-                        if (typeof Clipboard?.setString === "function") {
-                          Clipboard.setString(e.answer);
+                        void copyText(e.answer).then((ok) => {
+                          if (!ok) return;
                           setCopiedId(e.id);
                           setTimeout(() => setCopiedId((c) => (c === e.id ? null : c)), 1600);
-                        }
+                        });
                       }}
                     >
                       <Ionicons
@@ -389,16 +307,38 @@ export function MobilePlushkinMeetingDialogue({
                       </Text>
                     </Pressable>
                     {canUseChat ? (
-                      <Pressable style={s.copyBtn} onPress={() => void sharePrivateToChat(e)}>
-                        <Ionicons name="share-social-outline" size={12} color={colors.violetText} />
-                        <Text style={[s.copyTxt, { color: colors.violetText }]}>В чат встречи</Text>
+                      <Pressable
+                        disabled={sharingId === e.id}
+                        style={s.copyBtn}
+                        onPress={() => {
+                          void sharePrivateToChat(e);
+                        }}
+                      >
+                        {sharingId === e.id ? (
+                          <ActivityIndicator size="small" color={colors.violetText} />
+                        ) : (
+                          <Ionicons
+                            name="share-social-outline"
+                            size={12}
+                            color={colors.violetText}
+                          />
+                        )}
+                        <Text style={[s.copyTxt, { color: colors.violetText }]}>
+                          {sharingId === e.id ? "Отправка..." : "В чат встречи"}
+                        </Text>
                       </Pressable>
                     ) : null}
                   </View>
                   {e.aiMeta?.followUps?.length ? (
                     <View style={s.followRow}>
                       {e.aiMeta.followUps.slice(0, 3).map((fu) => (
-                        <Pressable key={fu} style={s.followChip} onPress={() => void submit(fu)}>
+                        <Pressable
+                          key={fu}
+                          style={s.followChip}
+                          onPress={() => {
+                            void submit(fu);
+                          }}
+                        >
                           <Text style={s.followTxt} numberOfLines={1}>
                             {fu}
                           </Text>
@@ -411,17 +351,24 @@ export function MobilePlushkinMeetingDialogue({
             );
           })
         )}
+
+        {pendingPrivate?.prompt ? (
+          <View style={s.userBubble}>
+            <Text style={s.userMeta}>Вы · только вам</Text>
+            <Text style={s.userText}>{pendingPrivate.prompt}</Text>
+          </View>
+        ) : null}
         {aiProgress ? (
           <MobilePlushkinProgressCard progress={aiProgress} onStop={handleStopPublic} />
         ) : null}
-        {busy && !aiProgress ? (
+        {(busy || Boolean(pendingPrivate)) && !aiProgress ? (
           <View style={s.pendingBox}>
             <ActivityIndicator size="small" color={colors.primary} />
             <Text style={s.pendingTxt}>Плюшкин готовит ответ…</Text>
             <Pressable
               style={s.stopBtn}
               onPress={() => {
-                privateSeqRef.current += 1;
+                if (meetingId) cancelPendingPrivateQuestion(meetingId);
                 setBusy(false);
               }}
             >
@@ -443,61 +390,63 @@ export function MobilePlushkinMeetingDialogue({
         />
       ) : null}
 
-      <View style={s.footer}>
-        <View style={s.toolbar}>
+      {!hideComposer ? (
+        <View style={s.composer}>
           <View style={s.modeRow}>
             {PLUSHKIN_MODE_CATALOG.map((m) => (
               <Pressable
                 key={m.id}
                 onPress={() => setMode(m.id)}
-                style={[s.modeBtn, mode === m.id && s.modeBtnActive]}
+                style={[s.modePill, mode === m.id && s.modePillActive]}
               >
                 <Text style={[s.modeTxt, mode === m.id && s.modeTxtActive]}>{m.shortLabel}</Text>
               </Pressable>
             ))}
-          </View>
-          <View style={s.modeRow}>
-            <Pressable onPress={() => setInput("/")} style={s.scopeBtn}>
-              <Text style={[s.scopeTxt, { color: colors.primary }]}>/</Text>
-            </Pressable>
             {canAskPrivate ? (
               <Pressable
                 onPress={() => setPrivateMode((p) => !p)}
-                style={[s.scopeBtn, privateMode && s.scopeBtnPriv]}
+                style={[s.privPill, privateMode && s.privPillActive]}
               >
                 <Ionicons
-                  name={privateMode ? "lock-closed" : "people-outline"}
-                  size={12}
+                  name={privateMode ? "lock-closed" : "chatbubble-ellipses-outline"}
+                  size={11}
                   color={privateMode ? colors.violetText : colors.textMuted}
                 />
-                <Text style={[s.scopeTxt, privateMode && { color: colors.violetText }]}>
+                <Text style={[s.privTxt, privateMode && s.privTxtActive]}>
                   {privateMode ? "Приватно" : "В чат"}
                 </Text>
               </Pressable>
             ) : null}
           </View>
+          <View style={s.inputRow}>
+            <TextInput
+              value={input}
+              onChangeText={setInput}
+              placeholder={
+                privateMode && canAskPrivate
+                  ? "Спросить Плюшкина приватно или /команда..."
+                  : "Спросить Плюшкина (увидят все)..."
+              }
+              placeholderTextColor={colors.textDim}
+              multiline
+              maxLength={600}
+              style={s.input}
+            />
+            <Pressable
+              disabled={!input.trim() || busy || Boolean(pendingPrivate)}
+              onPress={() => {
+                void submit(input);
+              }}
+              style={[
+                s.sendBtn,
+                (!input.trim() || busy || Boolean(pendingPrivate)) && { opacity: 0.45 },
+              ]}
+            >
+              <Ionicons name="send" size={16} color="#fff" />
+            </Pressable>
+          </View>
         </View>
-        <View style={s.inputRow}>
-          <TextInput
-            value={input}
-            onChangeText={setInput}
-            placeholder={
-              privateMode && canAskPrivate ? "Приватный вопрос (только вам)..." : "Спросить (/...)"
-            }
-            placeholderTextColor={colors.textDim}
-            style={s.input}
-            onSubmitEditing={() => void submit(input)}
-            returnKeyType="send"
-          />
-          <Pressable
-            disabled={!input.trim() || busy}
-            onPress={() => void submit(input)}
-            style={[s.sendBtn, (!input.trim() || busy) && { opacity: 0.45 }]}
-          >
-            <Ionicons name="send" size={16} color="#fff" />
-          </Pressable>
-        </View>
-      </View>
+      ) : null}
     </View>
   );
 }

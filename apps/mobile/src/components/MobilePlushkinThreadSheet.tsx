@@ -1,20 +1,20 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { type ConversationSummaryDTO, isPlushkinBotConversation } from "@lsm/shared/client";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
   Modal,
   Pressable,
   ScrollView,
-  Share,
   Text,
   TextInput,
   View,
 } from "react-native";
 import { mobileApi } from "../api";
 import { useAppTheme } from "../theme";
-import { createThemedStyles } from "../ui";
+import { useThreadSheetStyles as useStyles } from "./plushkinAiStyles";
+import { shareThreadAsMarkdown } from "./plushkinMeetingUtils";
 
 export function MobilePlushkinThreadsControl({
   serverUrl,
@@ -22,45 +22,62 @@ export function MobilePlushkinThreadsControl({
   activeConversation,
   conversations,
   onSelectThread,
+  onThreadTitleSynced,
 }: {
   serverUrl: string;
   token: string;
   activeConversation: ConversationSummaryDTO;
   conversations: ConversationSummaryDTO[];
   onSelectThread: (conv: ConversationSummaryDTO) => void;
+  onThreadTitleSynced?: (conv: ConversationSummaryDTO) => void;
 }) {
   const { colors } = useAppTheme();
   const s = useStyles();
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [renameBusy, setRenameBusy] = useState(false);
   const [search, setSearch] = useState("");
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const [threads, setThreads] = useState<ConversationSummaryDTO[]>([]);
+  const activeConvRef = useRef(activeConversation);
+  activeConvRef.current = activeConversation;
+  const syncCallbackRef = useRef(onThreadTitleSynced);
+  syncCallbackRef.current = onThreadTitleSynced;
 
   const primaryIds = useMemo(
     () => new Set(conversations.filter(isPlushkinBotConversation).map((c) => c.id)),
     [conversations],
   );
 
-  useEffect(() => {
-    if (!open) return;
-    let alive = true;
-    setLoading(true);
-    void mobileApi
-      .listPlushkinThreads(serverUrl, token)
-      .then((res) => {
-        if (alive) setThreads(res.threads);
-      })
-      .catch(() => {})
-      .finally(() => {
-        if (alive) setLoading(false);
-      });
-    return () => {
-      alive = false;
-    };
-  }, [open, serverUrl, token]);
+  const fetchThreads = useCallback(
+    (showSpinner: boolean) => {
+      if (showSpinner) setLoading(true);
+      let alive = true;
+      void mobileApi
+        .listPlushkinThreads(serverUrl, token)
+        .then((res) => {
+          if (!alive) return;
+          setThreads(res.threads);
+          const cur = activeConvRef.current;
+          const match = res.threads.find((t) => t.id === cur.id);
+          if (match && match.title !== cur.title) syncCallbackRef.current?.(match);
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (alive && showSpinner) setLoading(false);
+        });
+      return () => {
+        alive = false;
+      };
+    },
+    [serverUrl, token],
+  );
+
+  useEffect(() => fetchThreads(false), [fetchThreads]);
+  useEffect(() => (open ? fetchThreads(true) : undefined), [open, fetchThreads]);
 
   const merged = useMemo(() => {
     const byId = new Map<string, ConversationSummaryDTO>();
@@ -97,15 +114,24 @@ export function MobilePlushkinThreadsControl({
   };
 
   const handleRename = async (id: string) => {
-    const next = renameDraft.trim();
-    setRenamingId(null);
-    if (!next) return;
+    const next = renameDraft.trim().slice(0, 80);
+    if (!next || renameBusy) {
+      if (!next) setRenamingId(null);
+      return;
+    }
+    setRenameBusy(true);
     try {
       const res = await mobileApi.renamePlushkinThread(serverUrl, token, id, next);
       setThreads((prev) => prev.map((t) => (t.id === id ? res.conversation : t)));
-      if (activeConversation.id === id) onSelectThread(res.conversation);
+      if (activeConversation.id === id) {
+        onSelectThread(res.conversation);
+        onThreadTitleSynced?.(res.conversation);
+      }
+      setRenamingId(null);
     } catch (err) {
       Alert.alert("Ошибка", err instanceof Error ? err.message : "Не удалось переименовать диалог");
+    } finally {
+      setRenameBusy(false);
     }
   };
 
@@ -117,42 +143,36 @@ export function MobilePlushkinThreadsControl({
         text: "Удалить",
         style: "destructive",
         onPress: () => {
-          void (async () => {
-            try {
-              await mobileApi.deletePlushkinThread(serverUrl, token, id);
+          void mobileApi
+            .deletePlushkinThread(serverUrl, token, id)
+            .then(() => {
               const rest = merged.filter((t) => t.id !== id);
               setThreads((prev) => prev.filter((t) => t.id !== id));
               if (activeConversation.id === id && rest[0]) onSelectThread(rest[0]);
-            } catch (err) {
+            })
+            .catch((err: unknown) =>
               Alert.alert(
                 "Ошибка",
                 err instanceof Error ? err.message : "Не удалось удалить диалог",
-              );
-            }
-          })();
+              ),
+            );
         },
       },
     ]);
   };
 
-  const handleExportMarkdown = async () => {
+  const handleExport = async () => {
+    if (exporting) return;
+    setExporting(true);
     try {
-      const res = await mobileApi.listMessages(serverUrl, token, activeConversation.id, {
-        limit: 100,
-      });
-      const body = res.messages
-        .filter((m) => !m.deletedAt)
-        .map((m) => `### ${m.senderRole === "ai_agent" ? "Плюшкин" : m.senderName}\n\n${m.content}`)
-        .join("\n\n---\n\n");
-      await Share.share({
-        title: activeConversation.title || "Диалог с Плюшкиным",
-        message: `# ${activeConversation.title || "Диалог с Плюшкиным"}\n\n${body}`,
-      });
+      await shareThreadAsMarkdown(serverUrl, token, activeConversation);
     } catch (err) {
       Alert.alert(
         "Ошибка",
         err instanceof Error ? err.message : "Не удалось экспортировать диалог",
       );
+    } finally {
+      setExporting(false);
     }
   };
 
@@ -174,13 +194,26 @@ export function MobilePlushkinThreadsControl({
               <Text style={s.sheetTitle}>История Плюшкина</Text>
               <View style={s.headerRight}>
                 <Pressable
-                  onPress={() => void handleExportMarkdown()}
+                  disabled={exporting}
+                  onPress={() => {
+                    void handleExport();
+                  }}
                   style={s.iconBtn}
                   accessibilityLabel="Экспортировать диалог в Markdown"
                 >
-                  <Ionicons name="share-outline" size={18} color={colors.primary} />
+                  {exporting ? (
+                    <ActivityIndicator size="small" color={colors.primary} />
+                  ) : (
+                    <Ionicons name="share-outline" size={18} color={colors.primary} />
+                  )}
                 </Pressable>
-                <Pressable disabled={creating} onPress={() => void handleCreate()} style={s.newBtn}>
+                <Pressable
+                  disabled={creating}
+                  onPress={() => {
+                    void handleCreate();
+                  }}
+                  style={s.newBtn}
+                >
                   <Ionicons name="add" size={14} color="#fff" />
                   <Text style={s.newBtnText}>Новый</Text>
                 </Pressable>
@@ -190,20 +223,37 @@ export function MobilePlushkinThreadsControl({
               </View>
             </View>
 
-            <TextInput
-              value={search}
-              onChangeText={setSearch}
-              placeholder="Поиск по диалогам..."
-              placeholderTextColor={colors.textDim}
-              style={s.searchInput}
-            />
+            <View style={s.searchBox}>
+              <Ionicons name="search-outline" size={15} color={colors.textDim} />
+              <TextInput
+                value={search}
+                onChangeText={setSearch}
+                placeholder="Поиск по диалогам..."
+                placeholderTextColor={colors.textDim}
+                style={s.searchInput}
+              />
+              {search.length > 0 ? (
+                <Pressable onPress={() => setSearch("")} hitSlop={8} accessibilityLabel="Очистить">
+                  <Ionicons name="close-circle" size={16} color={colors.textDim} />
+                </Pressable>
+              ) : null}
+            </View>
 
             {loading ? (
               <View style={s.center}>
                 <ActivityIndicator color={colors.primary} />
               </View>
+            ) : merged.length === 0 ? (
+              <View style={s.emptyBox}>
+                <Ionicons name="search-outline" size={24} color={colors.textDim} />
+                <Text style={s.emptyTxt}>
+                  {search.trim()
+                    ? `По запросу «${search.trim()}» ничего не найдено`
+                    : "Пока нет сохранённых диалогов"}
+                </Text>
+              </View>
             ) : (
-              <ScrollView style={s.list}>
+              <ScrollView style={s.list} keyboardShouldPersistTaps="handled">
                 {merged.map((t) => {
                   const active = t.id === activeConversation.id;
                   const title =
@@ -216,14 +266,32 @@ export function MobilePlushkinThreadsControl({
                           <TextInput
                             value={renameDraft}
                             onChangeText={setRenameDraft}
-                            onSubmitEditing={() => void handleRename(t.id)}
+                            maxLength={80}
+                            editable={!renameBusy}
+                            onSubmitEditing={() => {
+                              void handleRename(t.id);
+                            }}
                             autoFocus
                             style={s.renameInput}
                           />
-                          <Pressable onPress={() => void handleRename(t.id)} style={s.iconBtn}>
-                            <Ionicons name="checkmark" size={17} color={colors.success} />
+                          <Pressable
+                            disabled={renameBusy}
+                            onPress={() => {
+                              void handleRename(t.id);
+                            }}
+                            style={s.iconBtn}
+                          >
+                            {renameBusy ? (
+                              <ActivityIndicator size="small" color={colors.success} />
+                            ) : (
+                              <Ionicons name="checkmark" size={17} color={colors.success} />
+                            )}
                           </Pressable>
-                          <Pressable onPress={() => setRenamingId(null)} style={s.iconBtn}>
+                          <Pressable
+                            disabled={renameBusy}
+                            onPress={() => setRenamingId(null)}
+                            style={s.iconBtn}
+                          >
                             <Ionicons name="close" size={17} color={colors.textMuted} />
                           </Pressable>
                         </View>
@@ -277,71 +345,3 @@ export function MobilePlushkinThreadsControl({
     </>
   );
 }
-
-const useStyles = createThemedStyles((colors) => ({
-  triggerBtn: { padding: 7, borderRadius: 10, backgroundColor: colors.primarySurface },
-  backdrop: {
-    flex: 1,
-    backgroundColor: "rgba(0,0,0,0.55)",
-    justifyContent: "flex-end",
-  },
-  sheet: {
-    maxHeight: "75%",
-    backgroundColor: colors.surface,
-    borderTopLeftRadius: 18,
-    borderTopRightRadius: 18,
-    padding: 16,
-    gap: 10,
-  },
-  sheetHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-  sheetTitle: { fontSize: 16, fontWeight: "700", color: colors.text },
-  headerRight: { flexDirection: "row", alignItems: "center", gap: 8 },
-  newBtn: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-    backgroundColor: colors.primary,
-    borderRadius: 10,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-  },
-  newBtnText: { color: "#fff", fontSize: 12, fontWeight: "600" },
-  closeBtn: { padding: 4 },
-  searchInput: {
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: colors.surfaceBorder,
-    backgroundColor: colors.inputBg,
-    color: colors.text,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    fontSize: 13,
-  },
-  center: { paddingVertical: 28, alignItems: "center" },
-  list: { maxHeight: 380 },
-  row: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-    paddingVertical: 10,
-    paddingHorizontal: 10,
-    borderRadius: 10,
-    marginBottom: 4,
-  },
-  rowActive: { backgroundColor: colors.primarySurface },
-  rowMain: { flex: 1, minWidth: 0 },
-  rowTitle: { fontSize: 13.5, fontWeight: "600", color: colors.text },
-  rowSnippet: { fontSize: 11.5, color: colors.textMuted, marginTop: 2 },
-  iconBtn: { padding: 6 },
-  renameRow: { flex: 1, flexDirection: "row", alignItems: "center", gap: 6 },
-  renameInput: {
-    flex: 1,
-    borderWidth: 1,
-    borderColor: colors.primary,
-    borderRadius: 8,
-    paddingHorizontal: 8,
-    paddingVertical: 5,
-    color: colors.text,
-    fontSize: 13,
-  },
-}));

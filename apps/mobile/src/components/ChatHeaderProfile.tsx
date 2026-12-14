@@ -1,198 +1,244 @@
-import Ionicons from "@expo/vector-icons/Ionicons";
-import { isPlushkinBotConversation } from "@lsm/shared/client";
-import { memo, useMemo } from "react";
+import { Ionicons } from "@expo/vector-icons";
+import {
+  type ConversationSummaryDTO,
+  isPlushkinBotConversation,
+  type PresenceStatus,
+} from "@lsm/shared/client";
+import { memo } from "react";
 import { Pressable, Text, View } from "react-native";
-import { formatLastSeenLabel } from "../chatUtils";
-import { usePresence, useTypingUsers } from "../realtimeStores";
-import { getAvatarColor, getInitials, useAppTheme } from "../theme";
-import type { ConversationSummaryDTO } from "../types";
+import { formatLastSeenLabel, isConversationMuted } from "../chatUtils";
+import { formatTypingSummary, getConversationDisplayTitle } from "../screens/chatDetailHelpers";
+import { useAppTheme } from "../theme";
 import { createThemedStyles } from "../ui";
 import { MobileUserAvatar } from "./MobileUserAvatar";
 
+export interface ChatHeaderProfileProps {
+  serverUrl: string;
+  conversation: ConversationSummaryDTO;
+  presenceStatus?: PresenceStatus;
+  lastSeenAt?: string | null;
+  typingNames: string[];
+  isThread?: boolean;
+  onBack: () => void;
+  onPressProfile: () => void;
+  onAudioCall?: () => void;
+  onVideoCall?: () => void;
+  onOpenMenu: () => void;
+}
+
 export const ChatHeaderProfile = memo(function ChatHeaderProfile({
   serverUrl,
-  currentUserId,
   conversation,
-  onOpenInfo,
-}: {
-  serverUrl: string;
-  currentUserId: string;
-  conversation: ConversationSummaryDTO;
-  onOpenInfo: () => void;
-}) {
+  presenceStatus,
+  lastSeenAt,
+  typingNames,
+  isThread = false,
+  onBack,
+  onPressProfile,
+  onAudioCall,
+  onVideoCall,
+  onOpenMenu,
+}: ChatHeaderProfileProps) {
   const { colors } = useAppTheme();
   const s = useStyles();
-  const isPlushkinBot = isPlushkinBotConversation(conversation);
-  const peerUid = conversation.peerUserId ?? conversation.peerUser?.id ?? null;
-  const peerPresence = usePresence(conversation.type === "dm" && !isPlushkinBot ? peerUid : null);
-  const typingMap = useTypingUsers(conversation.id);
-  const typingNames = useMemo(
-    () =>
-      Object.entries(typingMap)
-        .filter(([uid]) => uid !== currentUserId)
-        .map(([, name]) => name),
-    [typingMap, currentUserId],
-  );
-  const headerSub = useMemo(() => {
-    if (typingNames.length > 0)
-      return {
-        text:
-          typingNames.length === 1
-            ? `${typingNames[0]} печатает...`
-            : `${typingNames[0]} и ещё ${typingNames.length - 1} печатают...`,
-        accent: true,
-      };
-    if (isPlushkinBot) {
-      return { text: "ИИ-ассистент · Всегда онлайн", accent: true };
+
+  const isPlushkin = isPlushkinBotConversation(conversation);
+  const isMuted = isConversationMuted(conversation);
+  const title = getConversationDisplayTitle(conversation);
+
+  const subtitle = (() => {
+    if (typingNames.length > 0) return formatTypingSummary(typingNames);
+    if (isPlushkin) return "Ваш ИИ-ассистент в сети";
+    if (conversation.type === "dm") {
+      const peer = conversation.peerUser;
+      const presenceLabel = formatLastSeenLabel(presenceStatus, lastSeenAt);
+      if (peer?.statusText) {
+        return `${peer.statusEmoji ? `${peer.statusEmoji} ` : ""}${peer.statusText}`;
+      }
+      return presenceLabel || (peer?.role === "guest" ? "Внешний собеседник" : "Личный чат");
+    }
+    if (conversation.type === "channel") {
+      const count = conversation.memberCount ?? 0;
+      return `${conversation.isPublic === false ? "Закрытый канал" : "Канал"} · ${count} уч.`;
+    }
+    return `Группа · ${conversation.memberCount ?? 0} уч.`;
+  })();
+
+  const renderAvatar = () => {
+    if (isPlushkin) {
+      return (
+        <View style={[s.avatarBox, { backgroundColor: colors.accentSoft }]}>
+          <Ionicons name="sparkles" size={18} color={colors.accent} />
+          <View
+            style={[s.onlineDot, { backgroundColor: colors.success, borderColor: colors.surface }]}
+          />
+        </View>
+      );
     }
     if (conversation.type === "dm") {
-      const l = formatLastSeenLabel(peerPresence?.status, peerPresence?.lastSeenAt);
-      if (l) {
-        return {
-          text: l,
-          accent: peerPresence?.status === "online" || peerPresence?.status === "in_call",
-        };
-      }
-      return {
-        text:
-          (conversation.hasExternalMember ?? conversation.hasExternalParticipants)
-            ? "Внешний собеседник"
-            : "Личный чат",
-        accent: false,
-      };
+      return (
+        <MobileUserAvatar
+          serverUrl={serverUrl}
+          displayName={title}
+          avatarUrl={conversation.peerUser?.avatarUrl}
+          presenceStatus={presenceStatus}
+          size={36}
+        />
+      );
     }
-    if (conversation.type === "meeting") return { text: "Чат встречи", accent: false };
-    if (conversation.type === "channel")
-      return {
-        text: `Канал · ${conversation.memberCount} участн.${conversation.hasExternalMember ? " · Внеш." : ""}`,
-        accent: false,
-      };
-    return { text: `${conversation.memberCount} участн.`, accent: false };
-  }, [
-    typingNames,
-    isPlushkinBot,
-    conversation.type,
-    conversation.memberCount,
-    conversation.hasExternalMember,
-    conversation.hasExternalParticipants,
-    peerPresence?.status,
-    peerPresence?.lastSeenAt,
-  ]);
+    const isChannel = conversation.type === "channel";
+    const bg = isChannel ? colors.violetSurface : colors.primarySurface;
+    const fg = isChannel ? colors.violet : colors.primary;
+    return (
+      <View style={[s.avatarBox, { backgroundColor: bg }]}>
+        {isChannel && conversation.isPublic === false ? (
+          <Text style={[s.hashGlyph, { color: fg }]}>#</Text>
+        ) : (
+          <Ionicons
+            name={isChannel ? "megaphone-outline" : "people-outline"}
+            size={18}
+            color={fg}
+          />
+        )}
+      </View>
+    );
+  };
+
+  const canCall =
+    !isThread &&
+    !isPlushkin &&
+    (conversation.type === "dm" || conversation.type === "group") &&
+    Boolean(onAudioCall && onVideoCall);
 
   return (
-    <Pressable
-      style={({ pressed }) => [s.hdrProfile, pressed && { opacity: 0.72 }]}
-      onPress={onOpenInfo}
-    >
-      <View style={{ position: "relative" }}>
-        {isPlushkinBot ? (
-          <View style={[s.avatar, { backgroundColor: colors.primary }]}>
-            <Ionicons name="sparkles" size={18} color="#fff" />
+    <View style={s.header}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Назад"
+        hitSlop={8}
+        onPress={onBack}
+        style={s.iconBtn}
+      >
+        <Ionicons name="arrow-back" size={22} color={colors.text} />
+      </Pressable>
+
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={conversation.type === "dm" ? "Открыть профиль" : "Информация о чате"}
+        onPress={onPressProfile}
+        style={s.profileBtn}
+      >
+        {renderAvatar()}
+        <View style={s.meta}>
+          <View style={s.titleRow}>
+            <Text style={s.title} numberOfLines={1}>
+              {isThread ? "Обсуждение" : title}
+            </Text>
+            {isPlushkin ? (
+              <View style={[s.badge, { backgroundColor: colors.accentSoft }]}>
+                <Text style={[s.badgeTxt, { color: colors.accent }]}>AI</Text>
+              </View>
+            ) : null}
+            {conversation.peerUser?.role === "guest" ? (
+              <View style={[s.badge, { backgroundColor: colors.warnSurface }]}>
+                <Text style={[s.badgeTxt, { color: colors.warnText }]}>Внешний</Text>
+              </View>
+            ) : null}
+            {isMuted ? <Ionicons name="volume-mute" size={13} color={colors.textMuted} /> : null}
           </View>
-        ) : conversation.type === "dm" && conversation.peerUser ? (
-          <MobileUserAvatar
-            serverUrl={serverUrl}
-            displayName={conversation.peerUser.displayName || conversation.title}
-            avatarUrl={conversation.peerUser.avatarUrl}
-            size={38}
-            fontSize={14}
-          />
-        ) : conversation.avatarUrl ? (
-          <MobileUserAvatar
-            serverUrl={serverUrl}
-            displayName={conversation.title}
-            avatarUrl={conversation.avatarUrl}
-            size={38}
-            fontSize={14}
-          />
-        ) : (
-          <View style={[s.avatar, { backgroundColor: getAvatarColor(conversation.title) }]}>
-            <Text style={s.avatarText}>{getInitials(conversation.title)}</Text>
-          </View>
-        )}
-        {isPlushkinBot ? (
-          <View style={[s.dot, { backgroundColor: colors.success }]} />
-        ) : conversation.type === "dm" &&
-          (peerPresence?.status === "online" || peerPresence?.status === "in_call") ? (
-          <View
-            style={[
-              s.dot,
-              {
-                backgroundColor:
-                  peerPresence.status === "in_call" ? colors.primary : colors.success,
-              },
-            ]}
-          />
-        ) : null}
-      </View>
-      <View style={{ flex: 1, minWidth: 0 }}>
-        <View style={s.titleRow}>
-          <Text style={s.title} numberOfLines={1}>
-            {conversation.title}
-            {conversation.type === "dm" && conversation.peerUser?.statusEmoji
-              ? ` ${conversation.peerUser.statusEmoji}`
-              : ""}
+          <Text
+            style={[s.subtitle, typingNames.length > 0 && { color: colors.primary }]}
+            numberOfLines={1}
+          >
+            {subtitle}
           </Text>
-          {isPlushkinBot ? (
-            <View style={s.aiBadge}>
-              <Text style={s.aiBadgeText}>AI</Text>
-            </View>
-          ) : null}
         </View>
-        <Text
-          style={[
-            s.sub,
-            headerSub.accent && {
-              color:
-                (isPlushkinBot || peerPresence?.status === "online") && !typingNames.length
-                  ? colors.success
-                  : colors.primary,
-              fontWeight: "600",
-            },
-          ]}
-          numberOfLines={1}
+      </Pressable>
+
+      <View style={s.actions}>
+        {canCall && onAudioCall ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Аудиозвонок"
+            hitSlop={6}
+            onPress={onAudioCall}
+            style={s.iconBtn}
+          >
+            <Ionicons name="call-outline" size={20} color={colors.text} />
+          </Pressable>
+        ) : null}
+        {canCall && onVideoCall ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Видеозвонок"
+            hitSlop={6}
+            onPress={onVideoCall}
+            style={s.iconBtn}
+          >
+            <Ionicons name="videocam-outline" size={21} color={colors.text} />
+          </Pressable>
+        ) : null}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Действия с чатом"
+          hitSlop={6}
+          onPress={onOpenMenu}
+          style={s.iconBtn}
         >
-          {headerSub.text}
-        </Text>
+          <Ionicons name="ellipsis-vertical" size={19} color={colors.text} />
+        </Pressable>
       </View>
-    </Pressable>
+    </View>
   );
 });
 
-const useStyles = createThemedStyles((colors) => ({
-  hdrProfile: {
-    flex: 1,
+const useStyles = createThemedStyles((c) => ({
+  header: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 10,
-    minWidth: 0,
+    paddingHorizontal: 8,
+    paddingVertical: 8,
+    backgroundColor: c.surface,
+    borderBottomWidth: 1,
+    borderBottomColor: c.surfaceBorder,
+    gap: 6,
   },
-  avatar: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
+  iconBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     alignItems: "center",
     justifyContent: "center",
   },
-  avatarText: { color: "#fff", fontSize: 14, fontWeight: "700" },
-  dot: {
+  profileBtn: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 9,
+    minWidth: 0,
+  },
+  avatarBox: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  onlineDot: {
     position: "absolute",
-    right: 0,
-    bottom: 0,
-    width: 11,
-    height: 11,
-    borderRadius: 6,
+    right: -1,
+    bottom: -1,
+    width: 10,
+    height: 10,
+    borderRadius: 5,
     borderWidth: 2,
-    borderColor: colors.surface,
   },
-  titleRow: { flexDirection: "row", alignItems: "center", gap: 6 },
-  title: { color: colors.text, fontSize: 15.5, fontWeight: "700", flexShrink: 1 },
-  aiBadge: {
-    paddingHorizontal: 5,
-    paddingVertical: 1,
-    borderRadius: 6,
-    backgroundColor: colors.primarySurface,
-  },
-  aiBadgeText: { color: colors.primary, fontSize: 10, fontWeight: "700" },
-  sub: { color: colors.textMuted, fontSize: 12, marginTop: 1 },
+  hashGlyph: { fontSize: 17, fontWeight: "800" },
+  meta: { flex: 1, minWidth: 0 },
+  titleRow: { flexDirection: "row", alignItems: "center", gap: 5 },
+  title: { fontSize: 16, fontWeight: "700", color: c.text, flexShrink: 1 },
+  badge: { paddingHorizontal: 5, paddingVertical: 1, borderRadius: 5 },
+  badgeTxt: { fontSize: 10, fontWeight: "700" },
+  subtitle: { fontSize: 12, color: c.textSecondary, marginTop: 1 },
+  actions: { flexDirection: "row", alignItems: "center" },
 }));
