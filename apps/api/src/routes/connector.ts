@@ -25,6 +25,7 @@ import {
   type MeetingOccurrenceOverrideDTO,
   normalizeTimezone,
   registerAgentSchema,
+  shouldAutoEndOnRoomFinished,
   upsertMeetingInsightsSchema,
 } from "@lsm/shared";
 import { and, asc, desc, eq, gt, gte, ilike, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
@@ -70,6 +71,7 @@ import {
   toTranscriptDto,
 } from "../lib/serializers.js";
 import {
+  clearCallPresence,
   getSocketServer,
   markUserInLivekitCall,
   unmarkUserInLivekitCall,
@@ -1542,14 +1544,22 @@ export async function registerConnectorRoutes(app: FastifyInstance): Promise<voi
             "Ignoring room_finished while breakout rooms active",
           );
         else if (direct || (bo.hadActiveSession && bo.closedSession && bo.mainRoomEmpty)) {
-          await endMeetingLifecycle({
-            session: target,
-            reason: "room_finished",
-            mode: "end",
-            actor: { id: null, name: "LiveKit", role: "system" },
-            auditAction: "meeting.ended",
-            auditSummary: `Комната встречи «${target.title}» завершена (room_finished)`,
-          });
+          if (!shouldAutoEndOnRoomFinished(target)) {
+            app.log.info(
+              { meetingId: target.id, roomName: event.room.name },
+              "Skipping room_finished auto-end for scheduled/recurring meeting",
+            );
+            clearCallPresence(target.id);
+          } else {
+            await endMeetingLifecycle({
+              session: target,
+              reason: "room_finished",
+              mode: "end",
+              actor: { id: null, name: "LiveKit", role: "system" },
+              auditAction: "meeting.ended",
+              auditSummary: `Комната встречи «${target.title}» завершена (room_finished)`,
+            });
+          }
         }
       }
     }

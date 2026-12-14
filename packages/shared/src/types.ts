@@ -191,6 +191,7 @@ export interface MeetingSlugInfoDTO {
   scheduledAt: string | null;
   durationMinutes: number;
   timezone: string;
+  recurrence?: MeetingRecurrenceRule | null;
 }
 export interface MeetingSummary extends MeetingSlugInfoDTO {
   conversationId: string;

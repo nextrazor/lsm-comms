@@ -34,6 +34,12 @@ import {
   type MobileVideoStreamConfig,
   resolveMobileVideoProfile,
 } from "../videoPresets";
+import {
+  getUpcomingEventView,
+  parseDateTimeIso,
+  resolveMeetingCardSchedule,
+  tryJoinMeetingWithScheduleCheck,
+} from "./meetingScheduleUi";
 
 interface MeetingsScreenProps {
   serverUrl: string;
@@ -83,34 +89,6 @@ const ACCESS_POLICIES: ReadonlyArray<{
 
 const getDefaultSlot = () =>
   new Date(Math.ceil((Date.now() + 300_000) / (30 * 60_000)) * (30 * 60_000));
-
-function parseDateTimeIso(dateStr: string, timeStr: string): string | null {
-  const dm = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr.trim());
-  const tm = /^(\d{2}):(\d{2})$/.exec(timeStr.trim());
-  if (!dm || !tm) return null;
-  const [y, mo, d, h, mi] = [
-    Number(dm[1]),
-    Number(dm[2]),
-    Number(dm[3]),
-    Number(tm[1]),
-    Number(tm[2]),
-  ];
-  if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59) return null;
-  const dt = new Date(y, mo - 1, d, h, mi, 0, 0);
-  return Number.isFinite(dt.getTime()) &&
-    dt.getFullYear() === y &&
-    dt.getMonth() === mo - 1 &&
-    dt.getDate() === d
-    ? dt.toISOString()
-    : null;
-}
-
-const calDuration = (ev: CalendarEventDTO) => {
-  const raw = ev.effectiveDurationMinutes ?? ev.durationMinutes ?? ev.meeting?.durationMinutes;
-  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) return Math.round(raw);
-  const diff = Date.parse(ev.endAt) - Date.parse(ev.startAt);
-  return Number.isFinite(diff) && diff > 0 ? Math.max(1, Math.round(diff / 60_000)) : 30;
-};
 
 export function MeetingsScreen({
   serverUrl,
@@ -515,26 +493,29 @@ export function MeetingsScreen({
         <View style={s.calSection}>
           <Text style={s.secTitle}>Ближайшие события календаря</Text>
           {upcomingEvents.map((ev, idx) => {
-            const status: string = ev.meeting?.status ?? ev.status ?? "active";
-            const meetingId = ev.meetingId ?? ev.meeting?.id ?? null;
-            const statusLabel =
-              status === "ended" ? " · Завершена" : status === "cancelled" ? " · Отменена" : "";
+            const view = getUpcomingEventView(ev, idx);
             return (
-              <View
-                key={ev.occurrenceId || ev.eventId || `${meetingId ?? "cal"}-${idx}`}
-                style={s.calRow}
-              >
+              <View key={view.key} style={s.calRow}>
                 <Ionicons name="calendar-outline" size={16} color={colors.primary} />
                 <View style={{ flex: 1 }}>
                   <Text style={s.calTitle} numberOfLines={1}>
-                    {ev.effectiveTitle || ev.title || ev.meeting?.title || "Встреча"}
+                    {view.title}
                   </Text>
                   <Text style={s.calTime}>
-                    {formatShortDateTime(ev.startAt)} · {calDuration(ev)} мин{statusLabel}
+                    {formatShortDateTime(ev.startAt)} · {view.durationMin} мин{view.statusLabel}
                   </Text>
                 </View>
-                {meetingId && status !== "ended" && status !== "cancelled" ? (
-                  <Btn label="Войти" size="sm" onPress={() => void handleJoin(meetingId)} />
+                {view.canJoin && view.meetingId ? (
+                  <Btn
+                    label="Войти"
+                    size="sm"
+                    onPress={() =>
+                      tryJoinMeetingWithScheduleCheck(
+                        ev.meeting,
+                        () => void handleJoin(view.meetingId!),
+                      )
+                    }
+                  />
                 ) : null}
               </View>
             );
@@ -557,7 +538,7 @@ export function MeetingsScreen({
 
   const renderMeeting = useCallback(
     ({ item }: { item: MeetingSummary }) => {
-      const isEnded = item.status === "ended";
+      const { isEnded, isTooEarly, statusText } = resolveMeetingCardSchedule(item);
       const busy = busyId === item.id;
       return (
         <View style={s.card}>
@@ -571,9 +552,9 @@ export function MeetingsScreen({
                 {item.scheduledAt ? ` · ${formatShortDateTime(item.scheduledAt)}` : ""}
               </Text>
             </View>
-            <View style={[s.statusPill, isEnded && s.statusEnded]}>
-              <Text style={[s.statusText, isEnded && s.statusTextEnded]}>
-                {isEnded ? "Завершена" : "Активна"}
+            <View style={[s.statusPill, (isEnded || isTooEarly) && s.statusEnded]}>
+              <Text style={[s.statusText, (isEnded || isTooEarly) && s.statusTextEnded]}>
+                {statusText}
               </Text>
             </View>
           </View>
@@ -581,11 +562,14 @@ export function MeetingsScreen({
             {!isEnded ? (
               <Btn
                 testID={`meeting-join-${item.id}`}
-                label={busy ? "Вход..." : "Войти"}
-                icon="videocam"
+                label={busy ? "Вход..." : isTooEarly ? "Ещё рано" : "Войти"}
+                icon={isTooEarly ? "time-outline" : "videocam"}
+                variant={isTooEarly ? "secondary" : "primary"}
                 size="sm"
                 loading={busy}
-                onPress={() => void handleJoin(item.id)}
+                onPress={() =>
+                  tryJoinMeetingWithScheduleCheck(item, () => void handleJoin(item.id))
+                }
                 style={{ flex: 1 }}
               />
             ) : null}

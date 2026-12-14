@@ -1,6 +1,8 @@
 import type {
+  CallStatus,
   ChatMessageDTO,
   JoinMeetingResponse,
+  MeetingRecurrenceRule,
   MeetingSummary,
   RecordingDTO,
 } from "@lsm/shared/client";
@@ -29,6 +31,11 @@ export interface PreJoinMeetingTarget {
   title: string;
   inviteSlug: string;
   lobbyEnabled: boolean;
+  status?: CallStatus;
+  scheduledAt?: string | null;
+  durationMinutes?: number;
+  timezone?: string;
+  recurrence?: MeetingRecurrenceRule | null;
 }
 
 export function useMeetingsDomain(opts: {
@@ -192,6 +199,11 @@ export function useMeetingsDomain(opts: {
         title: meeting.title,
         inviteSlug: meeting.inviteSlug,
         lobbyEnabled: meeting.lobbyEnabled,
+        status: meeting.status,
+        scheduledAt: meeting.scheduledAt,
+        durationMinutes: meeting.durationMinutes,
+        timezone: meeting.timezone,
+        recurrence: meeting.recurrence,
       });
     },
     [activeCall, setIsCallMinimized, setWorkspaceError],

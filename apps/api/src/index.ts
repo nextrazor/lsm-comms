@@ -41,6 +41,7 @@ import {
   startExchangeBackgroundSync,
   stopExchangeBackgroundSync,
 } from "./services/exchange-sync.js";
+import { recoverPrematurelyEndedScheduledMeetings } from "./services/meeting-join.js";
 import { stopOidcTimers } from "./services/oidc.js";
 import { startOidcDirectorySync, stopOidcDirectorySync } from "./services/oidc-sync.js";
 import { stopRecordingFallbackTimers } from "./services/recording-control.js";
@@ -235,6 +236,15 @@ async function main(): Promise<void> {
     await backfillLegacyAvatarUrls();
   } catch (err) {
     app.log.warn({ err }, "Skipping avatar URL backfill");
+  }
+
+  try {
+    const recovered = await recoverPrematurelyEndedScheduledMeetings();
+    if (recovered > 0) {
+      app.log.info({ recovered }, "Recovered prematurely ended scheduled meetings");
+    }
+  } catch (err) {
+    app.log.warn({ err }, "Skipping scheduled meetings recovery");
   }
 
   let shuttingDown = false;

@@ -248,6 +248,11 @@ export function GuestMeetingEntryView(props: {
           allowMemeBackgrounds={!isExternalUser}
           meetingTitle={preJoinMeeting.title}
           meetingSlug={preJoinMeeting.inviteSlug}
+          meetingStatus={preJoinMeeting.status}
+          scheduledAt={preJoinMeeting.scheduledAt}
+          durationMinutes={preJoinMeeting.durationMinutes}
+          timezone={preJoinMeeting.timezone}
+          recurrence={preJoinMeeting.recurrence}
           lobbyEnabled={preJoinMeeting.lobbyEnabled}
           initialDisplayName={user.displayName}
           error={joinError}
@@ -284,6 +289,11 @@ export function GuestMeetingEntryView(props: {
           allowMemeBackgrounds={!isExternalUser}
           meetingTitle={guestMeetingInfo.title}
           meetingSlug={guestMeetingInfo.inviteSlug}
+          meetingStatus={guestMeetingInfo.status}
+          scheduledAt={guestMeetingInfo.scheduledAt}
+          durationMinutes={guestMeetingInfo.durationMinutes}
+          timezone={guestMeetingInfo.timezone}
+          recurrence={guestMeetingInfo.recurrence}
           lobbyEnabled={guestMeetingInfo.lobbyEnabled}
           initialDisplayName={user.displayName}
           error={joinError}
@@ -351,6 +361,11 @@ export function GuestMeetingEntryView(props: {
           allowMemeBackgrounds={false}
           meetingTitle={guestMeetingInfo?.title ?? `Встреча ${guestSlug}`}
           meetingSlug={guestSlug}
+          meetingStatus={guestMeetingInfo?.status}
+          scheduledAt={guestMeetingInfo?.scheduledAt}
+          durationMinutes={guestMeetingInfo?.durationMinutes}
+          timezone={guestMeetingInfo?.timezone}
+          recurrence={guestMeetingInfo?.recurrence}
           lobbyEnabled={guestMeetingInfo?.lobbyEnabled}
           error={guestError || lobbyRejectedReason}
           joining={joiningGuest}

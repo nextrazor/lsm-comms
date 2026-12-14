@@ -2,6 +2,7 @@ import {
   ACCESS_POLICY_LABELS_RU,
   type ChatMessageDTO,
   formatRecurrenceSummary,
+  getMeetingJoinAvailability,
   type MeetingSummary,
   type PublicUser,
   type RecordingDTO,
@@ -71,6 +72,7 @@ export function MeetingDetailsPane(p: {
         (pt) => pt.userId === user.id && (pt.role === "organizer" || pt.role === "moderator"),
       ),
   );
+  const joinAvailability = getMeetingJoinAvailability(meeting);
   const tabCls = (active: boolean) =>
     `inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-medium transition ${active ? "bg-[var(--lsm-selection-bg)] text-[var(--lsm-selection-text)]" : "text-slate-400 hover:bg-white/[0.05] hover:text-slate-200"}`;
 
@@ -110,15 +112,22 @@ export function MeetingDetailsPane(p: {
             )}
           </div>
           <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              data-testid={`join-meeting-${meeting.id}`}
-              onClick={() => p.onOpenPreJoin(meeting)}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--lsm-accent)] px-3 text-xs font-medium text-white hover:bg-[var(--lsm-accent-hover)] transition"
-            >
-              <Video className="h-3.5 w-3.5" />
-              Войти в ВКС
-            </button>
+            {joinAvailability.status === "ended" ? (
+              <span className="inline-flex h-8 items-center rounded-lg border border-white/[0.08] bg-white/[0.04] px-3 text-xs font-medium text-slate-400">
+                Встреча завершена
+              </span>
+            ) : (
+              <button
+                type="button"
+                data-testid={`join-meeting-${meeting.id}`}
+                onClick={() => p.onOpenPreJoin(meeting)}
+                title={joinAvailability.message ?? undefined}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--lsm-accent)] px-3 text-xs font-medium text-white hover:bg-[var(--lsm-accent-hover)] transition"
+              >
+                <Video className="h-3.5 w-3.5" />
+                {joinAvailability.status === "too_early" ? "Проверить устройства" : "Войти в ВКС"}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => p.onCopyLink(meeting)}

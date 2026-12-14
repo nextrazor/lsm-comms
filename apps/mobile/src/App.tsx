@@ -1,4 +1,5 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
+import { getMeetingJoinAvailability } from "@lsm/shared/client";
 import * as Linking from "expo-linking";
 import * as Notifications from "expo-notifications";
 import { StatusBar } from "expo-status-bar";
@@ -489,8 +490,9 @@ function AppContent() {
     void (async () => {
       try {
         const info = await mobileApi.getMeetingBySlug(serverUrl, slug);
-        if (info.meeting.status === "ended") {
-          setGlobalError("Встреча уже завершена.");
+        const availability = getMeetingJoinAvailability(info.meeting);
+        if (availability.status !== "available") {
+          setGlobalError(availability.message);
           return;
         }
         const joined = await mobileApi.joinMeeting(serverUrl, token, info.meeting.id);

@@ -1,10 +1,15 @@
 import {
+  type CallStatus,
+  getMeetingJoinAvailability,
+  type MeetingRecurrenceRule,
+} from "@lsm/shared/client";
+import {
   createLocalAudioTrack,
   createLocalVideoTrack,
   type LocalAudioTrack,
   type LocalVideoTrack,
 } from "livekit-client";
-import { AlertTriangle, ArrowLeft, Check, Copy, Mic, Shield, Video } from "lucide-react";
+import { AlertTriangle, ArrowLeft, Check, Clock, Copy, Mic, Shield, Video } from "lucide-react";
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import {
   AUDIO_VOLUME_DEFAULT_PERCENT,
@@ -28,6 +33,11 @@ import { Button, Field, Input, Select } from "./ui/Primitives";
 export interface PreJoinScreenProps {
   meetingTitle: string;
   meetingSlug: string;
+  meetingStatus?: CallStatus;
+  scheduledAt?: string | null;
+  durationMinutes?: number;
+  timezone?: string;
+  recurrence?: MeetingRecurrenceRule | null;
   lobbyEnabled?: boolean;
   isGuest: boolean;
   allowMemeBackgrounds?: boolean;
@@ -42,6 +52,11 @@ export interface PreJoinScreenProps {
 export function PreJoinScreen({
   meetingTitle,
   meetingSlug,
+  meetingStatus,
+  scheduledAt = null,
+  durationMinutes,
+  timezone,
+  recurrence = null,
   lobbyEnabled = false,
   isGuest,
   allowMemeBackgrounds,
@@ -379,9 +394,27 @@ export function PreJoinScreen({
     };
   }, [releaseAllPreviewTracks]);
 
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const availability = getMeetingJoinAvailability(
+    {
+      status: meetingStatus,
+      scheduledAt,
+      durationMinutes,
+      timezone,
+      recurrence,
+    },
+    nowMs,
+  );
+
+  useEffect(() => {
+    if (availability.status !== "too_early") return;
+    const t = window.setInterval(() => setNowMs(Date.now()), 15_000);
+    return () => window.clearInterval(t);
+  }, [availability.status]);
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (submitting || joining) return;
+    if (submitting || joining || availability.status !== "available") return;
     const trimmed = displayName.trim();
     if (isGuest && !trimmed)
       return setLocalError("Введите ваше имя, чтобы подключиться к встрече.");
@@ -568,6 +601,24 @@ export function PreJoinScreen({
                   noiseWarning={noiseWarning}
                 />
               </div>
+              {availability.status === "too_early" && (
+                <div
+                  data-testid="prejoin-too-early"
+                  className="flex items-start gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-sm text-amber-200"
+                >
+                  <Clock className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                  <span>{availability.message}</span>
+                </div>
+              )}
+              {availability.status === "ended" && (
+                <div
+                  data-testid="prejoin-meeting-ended"
+                  className="flex items-start gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3.5 py-2.5 text-sm text-rose-300"
+                >
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                  <span>{availability.message}</span>
+                </div>
+              )}
               {displayError && (
                 <div className="flex items-start gap-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3.5 py-2.5 text-sm text-rose-300">
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
@@ -604,10 +655,17 @@ export function PreJoinScreen({
                 variant="primary"
                 size="lg"
                 loading={busy}
+                disabled={availability.status !== "available"}
                 data-testid="prejoin-join"
                 className="w-full h-11 text-sm font-semibold shadow-md shadow-accent/20"
               >
-                {busy ? "Подключение..." : "Подключиться к встрече"}
+                {busy
+                  ? "Подключение..."
+                  : availability.status === "too_early"
+                    ? "Встреча ещё не началась"
+                    : availability.status === "ended"
+                      ? "Встреча завершена"
+                      : "Подключиться к встрече"}
               </Button>
             </div>
           </form>

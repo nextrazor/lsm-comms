@@ -111,6 +111,11 @@ import {
   updateMeetingRecordingLayout,
 } from "../services/livekit.js";
 import {
+  assertMeetingJoinable,
+  loadPublicMeetingBySlug,
+  shouldReactivateRescheduledMeeting,
+} from "../services/meeting-join.js";
+import {
   buildCallSummariesBatch as buildMeetingSummariesBatch,
   buildMeetingSummary,
   canManageCallAgent,
@@ -953,6 +958,16 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
         if (!Number.isFinite(dt.getTime()))
           throw new HttpError(400, "Некорректная дата и время встречи");
         updates.scheduledAt = dt;
+        if (
+          shouldReactivateRescheduledMeeting(
+            meeting.status,
+            dt,
+            data.durationMinutes ?? meeting.durationMinutes ?? 60,
+          )
+        ) {
+          updates.status = "active";
+          updates.endedAt = null;
+        }
       }
     }
     if (data.durationMinutes !== undefined) updates.durationMinutes = data.durationMinutes;
@@ -1487,39 +1502,14 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
     return { meeting: await buildMeetingSummary(meeting, auth) };
   });
 
-  app.get<{ Params: { slug: string } }>("/api/v1/meetings/slug/:slug", async (request) => {
-    const [m] = await db
-      .select({
-        id: callSessions.id,
-        title: callSessions.title,
-        description: callSessions.description,
-        inviteSlug: callSessions.inviteSlug,
-        allowExternalGuests: callSessions.allowExternalGuests,
-        lobbyEnabled: callSessions.lobbyEnabled,
-        status: callSessions.status,
-        scheduledAt: callSessions.scheduledAt,
-        durationMinutes: callSessions.durationMinutes,
-        timezone: callSessions.timezone,
-      })
-      .from(callSessions)
-      .where(
-        and(eq(callSessions.inviteSlug, request.params.slug), eq(callSessions.kind, "meeting")),
-      )
-      .limit(1);
-    if (!m) throw new HttpError(404, "Встреча не найдена");
-    return {
-      meeting: {
-        ...m,
-        description: m.description ?? null,
-        scheduledAt: toIsoOrNull(m.scheduledAt),
-      },
-    };
-  });
+  app.get<{ Params: { slug: string } }>("/api/v1/meetings/slug/:slug", async (request) => ({
+    meeting: await loadPublicMeetingBySlug(request.params.slug),
+  }));
 
   app.post<{ Params: { id: string } }>("/api/v1/meetings/:id/join", async (request) => {
     const auth = await requireEmployee(request);
     const meeting = await findMeetingOrThrow(request.params.id);
-    if (meeting.status === "ended") throw new HttpError(409, "Встреча уже завершена");
+    await assertMeetingJoinable(meeting);
     await Promise.all([
       db
         .insert(conversationMembers)
@@ -1570,7 +1560,7 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
     const meeting = await findMeetingOrThrow(meetingId);
     if (meeting.conversationId !== auth.conversationId)
       throw new HttpError(403, "Нет доступа к этой встрече");
-    if (meeting.status === "ended") throw new HttpError(409, "Встреча уже завершена");
+    await assertMeetingJoinable(meeting);
     return issueGuestJoinSession(meeting, auth.displayName, auth.sub);
   });
 
@@ -1593,6 +1583,7 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
       if (meeting.status === "ended") throw new HttpError(409, "Встреча уже завершена");
       if (!meeting.allowExternalGuests)
         throw new HttpError(403, "Подключение внешних участников отключено организатором встречи");
+      await assertMeetingJoinable(meeting);
       if (!meeting.lobbyEnabled) return issueGuestJoinSession(meeting, displayName);
       const waitingToken = randomBytes(24).toString("hex");
       const [reqRow] = await db

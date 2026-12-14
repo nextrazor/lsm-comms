@@ -5,6 +5,7 @@ export * from "./chat-utils.js";
 export * from "./code-highlight.js";
 export * from "./constants.js";
 export * from "./markdown.js";
+export * from "./meeting-schedule.js";
 export * from "./plushkin.js";
 export * from "./quick-reactions.js";
 export * from "./recurrence.js";
