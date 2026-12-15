@@ -1,6 +1,7 @@
 import { and, eq, ne } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { callSessions, recordings } from "../db/schema.js";
+import { HttpError } from "../lib/http.js";
 import { getSocketServer } from "../realtime/socket.js";
 import { dispatchRecordingReadyWebhooks } from "./ai-connector.js";
 import { stopMeetingRecording } from "./livekit.js";
@@ -152,4 +153,25 @@ export async function stopAndFinalizeRecording(input: {
     await postSystemMessage(meeting.conversationId, input.immediateSystemMessage);
   if (updatedRec) void dispatchRecordingReadyWebhooks(meeting, updatedRec).catch(() => {});
   return { status: "completed", durationSec, sizeBytes, recording: updatedRec ?? null };
+}
+
+export async function triggerRecordingPostprocess(
+  meeting: typeof callSessions.$inferSelect,
+  recordingId: string,
+): Promise<{ ok: true; webhooksDispatched: number }> {
+  const [rec] = await db
+    .select()
+    .from(recordings)
+    .where(and(eq(recordings.id, recordingId), eq(recordings.callSessionId, meeting.id)))
+    .limit(1);
+  if (!rec) throw new HttpError(404, "Запись не найдена");
+  if (rec.status !== "completed")
+    throw new HttpError(409, "Транскрибация доступна только для завершённых записей");
+  const webhooksDispatched = await dispatchRecordingReadyWebhooks(meeting, rec, { force: true });
+  if (webhooksDispatched === 0)
+    throw new HttpError(
+      409,
+      "Нет активного ИИ-агента с правом чтения записей. Проверьте настройки Плюшкина в Админ-панели.",
+    );
+  return { ok: true, webhooksDispatched };
 }

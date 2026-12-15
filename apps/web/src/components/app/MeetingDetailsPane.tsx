@@ -15,13 +15,17 @@ import {
   Download,
   FileText,
   Film,
+  Loader2,
   Lock,
   MessageSquare,
   PhoneOff,
   Repeat,
   SlidersHorizontal,
+  Sparkles,
   Video,
 } from "lucide-react";
+import { useState } from "react";
+import { api } from "../../api";
 import { ChatPanel } from "../ChatPanel";
 
 const formatDuration = (sec: number | null) =>
@@ -63,6 +67,31 @@ export function MeetingDetailsPane(p: {
     callFullscreenOpen,
     usersById,
   } = p;
+  const [transcribingRecId, setTranscribingRecId] = useState<string | null>(null);
+  const [transcribeNotice, setTranscribeNotice] = useState<{
+    tone: "ok" | "err";
+    text: string;
+  } | null>(null);
+
+  const handleTranscribeRecording = async (recordingId: string) => {
+    setTranscribingRecId(recordingId);
+    setTranscribeNotice(null);
+    try {
+      await api.transcribeRecording(token, meeting.id, recordingId);
+      setTranscribeNotice({
+        tone: "ok",
+        text: "Запись отправлена Плюшкину на транскрибацию и нейро-саммари. Результат появится во вкладке «Транскрибация» и в чате встречи.",
+      });
+    } catch (err) {
+      setTranscribeNotice({
+        tone: "err",
+        text: err instanceof Error ? err.message : "Не удалось запустить транскрибацию записи",
+      });
+    } finally {
+      setTranscribingRecId(null);
+    }
+  };
+  const firstCompletedRec = recordings.find((r) => r.status === "completed") ?? null;
   const canModerate = Boolean(
     meeting.canModerate ||
       meeting.isOrganizer ||
@@ -239,6 +268,17 @@ export function MeetingDetailsPane(p: {
               Доступ: {ACCESS_POLICY_LABELS_RU[meeting.recordingAccess]}
             </span>
           </div>
+          {transcribeNotice && (
+            <div
+              className={`rounded-lg border px-3 py-2 text-xs ${
+                transcribeNotice.tone === "ok"
+                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-200"
+                  : "border-rose-500/30 bg-rose-500/10 text-rose-200"
+              }`}
+            >
+              {transcribeNotice.text}
+            </div>
+          )}
           {!meeting.canAccessRecordings || recordingsError ? (
             <div
               data-testid="recordings-access-denied"
@@ -308,14 +348,30 @@ export function MeetingDetailsPane(p: {
                         </span>
                       </div>
                       {rec.status === "completed" && (
-                        <a
-                          href={`${authStreamUrl}&download=1`}
-                          download
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-surface-elevated px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-surface-elevated"
-                        >
-                          <Download className="h-3.5 w-3.5" />
-                          Скачать
-                        </a>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            data-testid="recording-transcribe-btn"
+                            disabled={transcribingRecId === rec.id}
+                            onClick={() => void handleTranscribeRecording(rec.id)}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-violet-500/30 bg-violet-500/15 px-2.5 py-1 text-xs font-medium text-violet-200 hover:bg-violet-500/25 disabled:opacity-50"
+                          >
+                            {transcribingRecId === rec.id ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Sparkles className="h-3.5 w-3.5" />
+                            )}
+                            Транскрибировать и саммари
+                          </button>
+                          <a
+                            href={`${authStreamUrl}&download=1`}
+                            download
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-surface-elevated px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-surface-elevated"
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                            Скачать
+                          </a>
+                        </div>
                       )}
                     </div>
                     {rec.status === "completed" &&
@@ -372,9 +428,34 @@ export function MeetingDetailsPane(p: {
               </p>
             </div>
           ) : transcripts.length === 0 ? (
-            <div className="rounded-xl border border-white/[0.06] bg-surface/70 p-6 text-center text-sm text-slate-400">
-              Транскрибаций и итогов ИИ пока нет. Подключите ИИ-агента во время встречи, чтобы
-              получить расшифровку и резюме.
+            <div className="rounded-xl border border-white/[0.06] bg-surface/70 p-6 text-center text-sm text-slate-400 space-y-3">
+              <p>
+                Транскрибаций и нейро-саммари пока нет. Для новых записей (аудио и видео) Плюшкин
+                формирует расшифровку и итоги автоматически после завершения записи.
+              </p>
+              {firstCompletedRec && meeting.canAccessRecordings && (
+                <button
+                  type="button"
+                  data-testid="transcripts-run-postprocess-btn"
+                  disabled={transcribingRecId === firstCompletedRec.id}
+                  onClick={() => void handleTranscribeRecording(firstCompletedRec.id)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-violet-500/30 bg-violet-500/15 px-3 py-1.5 text-xs font-medium text-violet-200 hover:bg-violet-500/25 disabled:opacity-50"
+                >
+                  {transcribingRecId === firstCompletedRec.id ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="h-3.5 w-3.5" />
+                  )}
+                  Транскрибировать запись и сделать саммари
+                </button>
+              )}
+              {transcribeNotice && (
+                <p
+                  className={`text-xs ${transcribeNotice.tone === "ok" ? "text-emerald-300" : "text-rose-300"}`}
+                >
+                  {transcribeNotice.text}
+                </p>
+              )}
             </div>
           ) : (
             <div className="space-y-3">

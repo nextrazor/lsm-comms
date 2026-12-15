@@ -12,7 +12,7 @@ import {
   type UpsertMeetingInsightsInput,
 } from "@lsm/shared/agent";
 import { formatGlossaryForPrompt, getPlushkinConfig } from "../config-client.js";
-import { connectorFetch, stripJsonFence } from "../lib/http-client.js";
+import { connectorFetch, getApiBaseUrl, stripJsonFence } from "../lib/http-client.js";
 import { runLlmCompletion } from "../llm/router.js";
 import { transcribeMediaFile } from "./transcriber.js";
 
@@ -51,16 +51,34 @@ async function fetchExistingTranscript(meetingId: string): Promise<{
   }
 }
 
+export function resolveRecordingDownloadUrl(downloadUrl: string): string {
+  try {
+    const parsed = new URL(downloadUrl);
+    if (parsed.pathname.includes("/api/v1/connector/recordings/")) {
+      return `${getApiBaseUrl()}${parsed.pathname}${parsed.search}`;
+    }
+  } catch {
+    /* keep original URL */
+  }
+  return downloadUrl;
+}
+
 async function postSummaryToMeeting(input: {
   meetingId: string;
   content: string;
   transcriptText?: string;
+  insights?: UpsertMeetingInsightsInput | null;
   source: "recording_postprocess" | "transcript_summary";
 }): Promise<void> {
   const res = await connectorFetch(`/meetings/${input.meetingId}/summary`, {
     method: "POST",
-    body: { content: input.content, transcriptText: input.transcriptText, source: input.source },
-    timeoutMs: 15_000,
+    body: {
+      content: input.content,
+      transcriptText: input.transcriptText,
+      ...(input.insights ? { insights: input.insights } : {}),
+      source: input.source,
+    },
+    timeoutMs: 20_000,
   });
   if (!res.ok)
     throw new Error(
@@ -253,7 +271,7 @@ async function generateMeetingSummaryAndInsights(input: {
     },
     {
       role: "user" as const,
-      content: `Сформируй структурированное итоговое саммари встречи «${input.meetingTitle}».\n\n${combined.slice(0, 28_000)}`,
+      content: `Сформируй структурированное итоговое саммари встречи «${input.meetingTitle}».\n\n${combined.slice(0, 100_000)}`,
     },
   ];
   let comp = await runLlmCompletion({
@@ -318,7 +336,8 @@ export async function processRecordingReadyWebhook(
         ? "mp3"
         : "mp4";
     const mediaPath = path.join(tmpDir, `recording.${ext}`);
-    const dlRes = await fetch(payload.downloadUrl, { signal: AbortSignal.timeout(120_000) });
+    const downloadUrl = resolveRecordingDownloadUrl(payload.downloadUrl);
+    const dlRes = await fetch(downloadUrl, { signal: AbortSignal.timeout(300_000) });
     if (dlRes.ok && dlRes.body) {
       await pipeline(
         Readable.fromWeb(dlRes.body as unknown as import("node:stream/web").ReadableStream),
@@ -327,6 +346,10 @@ export async function processRecordingReadyWebhook(
       const stt = await transcribeMediaFile(cfg, mediaPath, tmpDir);
       recordingTranscript = stt.text;
       sttEngine = stt.engineUsed;
+    } else {
+      console.warn(
+        `[plushkin:postprocess] Recording download HTTP ${dlRes.status} for ${payload.recordingId}`,
+      );
     }
   } catch (err) {
     console.warn("[plushkin:postprocess] Recording download/STT error:", err);
@@ -346,6 +369,7 @@ export async function processRecordingReadyWebhook(
     meetingId: payload.meetingId,
     content: markdown,
     transcriptText: recordingTranscript ?? undefined,
+    insights,
     source: "recording_postprocess",
   });
   if (knownSessionId && insights) await pushInsightsBySessionId(knownSessionId, insights);
@@ -374,6 +398,7 @@ export async function processCallEndedSummaryIfApplicable(input: {
   await postSummaryToMeeting({
     meetingId: input.meetingId,
     content: markdown,
+    insights,
     source: "transcript_summary",
   });
   if (input.knownSessionId && insights)

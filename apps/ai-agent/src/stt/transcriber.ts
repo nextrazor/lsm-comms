@@ -12,6 +12,11 @@ import {
 } from "../lib/jsonl-worker.js";
 import { parseWavMonoPcm16 } from "../livekit-publisher.js";
 import { type AiUsageContext, reportSttUsage } from "../usage-tracker.js";
+import {
+  buildSilentWavBase64,
+  extractAudioSegmentsForStt,
+  joinSegmentTranscripts,
+} from "./media-chunks.js";
 
 const execFileAsync = promisify(execFile);
 const sttLimiter = new ConcurrencyLimiter(
@@ -148,26 +153,6 @@ function estimateAudioDurationMs(buf: Buffer, mime: string): number {
     200,
     Math.round((buf.length / (mime.toLowerCase().includes("wav") ? 32_000 : 8_000)) * 1000),
   );
-}
-
-function buildSilentWavBase64(sec = 0.5): string {
-  const sr = 16_000;
-  const dataSize = Math.floor(sr * sec) * 2;
-  const buf = Buffer.alloc(44 + dataSize);
-  buf.write("RIFF", 0);
-  buf.writeUInt32LE(36 + dataSize, 4);
-  buf.write("WAVE", 8);
-  buf.write("fmt ", 12);
-  buf.writeUInt32LE(16, 16);
-  buf.writeUInt16LE(1, 20);
-  buf.writeUInt16LE(1, 22);
-  buf.writeUInt32LE(sr, 24);
-  buf.writeUInt32LE(sr * 2, 28);
-  buf.writeUInt16LE(2, 32);
-  buf.writeUInt16LE(16, 34);
-  buf.write("data", 36);
-  buf.writeUInt32LE(dataSize, 40);
-  return buf.toString("base64");
 }
 
 async function transcribeOpenAi(
@@ -510,23 +495,10 @@ export async function transcribeAudioChunk(
   return result;
 }
 
-export async function transcribeMediaFile(
+async function transcribeSinglePreparedFile(
   cfg: AiAgentRuntimeConfigDTO,
-  mediaPath: string,
-  tmpDir: string,
+  prepPath: string,
 ): Promise<{ text: string | null; engineUsed: string }> {
-  if (cfg.serverSttEngine === "none") return { text: null, engineUsed: "disabled" };
-  const wavPath = path.join(tmpDir, "audio16k.wav");
-  let prepPath = mediaPath;
-  try {
-    await execFileAsync(
-      "ffmpeg",
-      ["-y", "-i", mediaPath, "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", wavPath],
-      { timeout: 120_000 },
-    );
-    prepPath = wavPath;
-  } catch {}
-
   if (wantEngine(cfg, "openai_compatible", Boolean(cfg.serverSttUrl))) {
     try {
       const ext = path.extname(prepPath).slice(1) || "wav";
@@ -572,6 +544,23 @@ export async function transcribeMediaFile(
     if (cpp.text) return { text: cpp.text, engineUsed: "whisper.cpp" };
   }
   return { text: null, engineUsed: "none_configured" };
+}
+
+export async function transcribeMediaFile(
+  cfg: AiAgentRuntimeConfigDTO,
+  mediaPath: string,
+  tmpDir: string,
+): Promise<{ text: string | null; engineUsed: string }> {
+  if (cfg.serverSttEngine === "none") return { text: null, engineUsed: "disabled" };
+  const chunks = await extractAudioSegmentsForStt(mediaPath, tmpDir);
+  const parts: Array<{ index: number; text: string }> = [];
+  let engineUsed = "none_configured";
+  for (let i = 0; i < chunks.length; i++) {
+    const res = await transcribeSinglePreparedFile(cfg, chunks[i]!);
+    if (res.engineUsed !== "none_configured") engineUsed = res.engineUsed;
+    if (res.text) parts.push({ index: i, text: res.text });
+  }
+  return { text: joinSegmentTranscripts(parts, chunks.length), engineUsed };
 }
 
 export async function testServerStt(cfg: AiAgentRuntimeConfigDTO): Promise<{

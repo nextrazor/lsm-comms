@@ -213,6 +213,7 @@ export async function dispatchCallEndedWebhooks(
 export async function dispatchRecordingReadyWebhooks(
   meeting: typeof callSessions.$inferSelect,
   rec: typeof recordings.$inferSelect,
+  opts: { force?: boolean } = {},
 ): Promise<number> {
   let sizeBytes = rec.sizeBytes ?? null;
   if (sizeBytes === null) {
@@ -222,7 +223,7 @@ export async function dispatchRecordingReadyWebhooks(
       invalidateGlobalStorageUsageCache();
     }
   }
-  const agents = (await getMeetingAgents(meeting.id)).filter((a) =>
+  const agents = (await db.select().from(aiAgents).where(eq(aiAgents.enabled, true))).filter((a) =>
     a.capabilities.includes("recording_read"),
   );
   await Promise.allSettled(
@@ -236,7 +237,9 @@ export async function dispatchRecordingReadyWebhooks(
         agentId: agent.id,
         callSessionId: meeting.id,
         pathSuffix: "/events",
-        dedupeKey: `recording.ready:${rec.id}:${agent.id}`,
+        dedupeKey: opts.force
+          ? `recording.ready:${rec.id}:${agent.id}:retry:${Date.now()}`
+          : `recording.ready:${rec.id}:${agent.id}`,
         payload: {
           event: "recording.ready",
           timestamp: new Date().toISOString(),

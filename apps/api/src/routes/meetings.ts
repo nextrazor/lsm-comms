@@ -282,7 +282,7 @@ const loadMeetingMembership = (meeting: { id: string; conversationId: string }, 
       .limit(1),
   ]);
 
-async function canUserAccessMeetingArtifact(
+export async function canUserAccessMeetingArtifact(
   viewer: UserTokenPayload,
   meeting: ArtifactAccessMeeting,
   kind: "recording" | "transcript",
@@ -428,7 +428,7 @@ export async function emitToEligibleMeetingTranscriptUsers<E extends keyof Serve
   if (rooms.length > 0) io.to(rooms).emit(event, ...args);
 }
 
-async function findMeetingOrThrow(
+export async function findMeetingOrThrow(
   rawId: string,
   onlyMeetingKind = true,
   notFoundMsg = "Встреча не найдена",

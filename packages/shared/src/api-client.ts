@@ -1070,6 +1070,12 @@ export function createLsmApi(getBaseUrl: () => string) {
       ),
     listRecordings: (token: string, meetingId: string) =>
       t.get<{ recordings: T.RecordingDTO[] }>(`/api/v1/meetings/${meetingId}/recordings`, token),
+    transcribeRecording: (token: string, meetingId: string, recordingId: string) =>
+      t.post<{ ok: boolean; webhooksDispatched: number }>(
+        `/api/v1/meetings/${meetingId}/recordings/${recordingId}/transcribe`,
+        {},
+        token,
+      ),
     moderateMeeting: (token: string, meetingId: string, body: T.ModerateMeetingInput) =>
       t.post<{ ok: boolean; mutedCount?: number; volumePercent?: number }>(
         `/api/v1/meetings/${meetingId}/moderate`,

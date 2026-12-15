@@ -21,7 +21,6 @@ import {
   connectorRoomSettingsSchema,
   connectorSpeechSchema,
   expandMeetingOccurrences,
-  type MeetingActionItemDTO,
   type MeetingOccurrenceOverrideDTO,
   normalizeTimezone,
   registerAgentSchema,
@@ -116,6 +115,10 @@ import {
   markSessionSpeechStarted,
 } from "../services/meeting-ops.js";
 import { verifyRequesterTierFromDb } from "../services/meeting-security.js";
+import {
+  saveRecordingPostprocessSummary,
+  upsertMeetingInsightsRecord,
+} from "../services/meeting-summary.js";
 import { invalidateGlobalStorageUsageCache } from "../services/quotas.js";
 import { cancelRecordingCompletionFallback } from "../services/recording-control.js";
 import { headObjectSizeFromS3, streamS3ToFastifyReply } from "../services/s3.js";
@@ -620,44 +623,7 @@ export async function registerConnectorRoutes(app: FastifyInstance): Promise<voi
         .where(eq(callSessions.id, session.callSessionId))
         .limit(1);
       if (!meeting) throw new HttpError(404, "Meeting not found");
-      const [existing] = await db
-        .select()
-        .from(meetingAiInsights)
-        .where(eq(meetingAiInsights.callSessionId, meeting.id))
-        .limit(1);
-      const prevById = new Map<string, MeetingActionItemDTO>(
-        (existing?.actionItems ?? []).map((i) => [i.id, i]),
-      );
-      const values = {
-        summary: data.summary.trim(),
-        decisions: data.decisions.map((d) => d.trim()).filter(Boolean),
-        actionItems: data.actionItems.map((item): MeetingActionItemDTO => {
-          const id = item.id?.trim() || `ai-${randomBytes(5).toString("hex")}`;
-          const prev = prevById.get(id);
-          return {
-            id,
-            text: item.text.trim(),
-            assigneeName:
-              item.assigneeName !== undefined ? item.assigneeName : (prev?.assigneeName ?? null),
-            dueDate: item.dueDate !== undefined ? item.dueDate : (prev?.dueDate ?? null),
-            status: item.status ?? prev?.status ?? "open",
-            jiraKey: item.jiraKey !== undefined ? item.jiraKey : (prev?.jiraKey ?? null),
-            jiraUrl: item.jiraUrl !== undefined ? item.jiraUrl : (prev?.jiraUrl ?? null),
-          };
-        }),
-        openQuestions: data.openQuestions.map((q) => q.trim()).filter(Boolean),
-        updatedAt: new Date(),
-      };
-      const [saved] = await db
-        .insert(meetingAiInsights)
-        .values({ callSessionId: meeting.id, ...values })
-        .onConflictDoUpdate({ target: meetingAiInsights.callSessionId, set: values })
-        .returning();
-      const insights = toInsightsDto(saved!);
-      await emitToEligibleMeetingTranscriptUsers(meeting, "meeting:agent_insights", {
-        meetingId: meeting.id,
-        insights,
-      });
+      const insights = await upsertMeetingInsightsRecord(meeting, data);
       return { ok: true, insights };
     },
   );
@@ -761,7 +727,8 @@ export async function registerConnectorRoutes(app: FastifyInstance): Promise<voi
       const data = parseBody(
         z.object({
           content: z.string().trim().min(1).max(16000),
-          transcriptText: z.string().max(100_000).optional(),
+          transcriptText: z.string().max(300_000).optional(),
+          insights: upsertMeetingInsightsSchema.optional(),
           source: z
             .enum(["recording_postprocess", "transcript_summary"])
             .default("recording_postprocess"),
@@ -775,33 +742,19 @@ export async function registerConnectorRoutes(app: FastifyInstance): Promise<voi
         .where(eq(callSessions.id, meetingId))
         .limit(1);
       if (!meeting) throw new HttpError(404, "Meeting not found");
-      if (data.transcriptText?.trim()) {
-        await db.insert(meetingTranscriptSegments).values({
-          callSessionId: meeting.id,
-          speakerUserId: null,
-          speakerIdentity: "server:whisper",
-          speakerName: "Транскрипт записи (локальный STT)",
-          text: data.transcriptText.trim().slice(0, 12000),
-          source: "server_whisper",
-          language: "ru",
-          isFinal: true,
-          wakeWordDetected: false,
-        });
-      }
-      const [inserted] = await db
-        .insert(messages)
-        .values({
-          conversationId: meeting.conversationId,
-          senderId: null,
-          senderName: agent.displayName,
-          senderRole: "ai_agent",
-          type: "ai_summary",
-          content: data.content,
-        })
-        .returning();
-      const dto = toSimpleMessageDto(inserted!);
-      await emitConnectorChatMessage(meeting.conversationId, dto);
-      return reply.code(201).send({ message: dto });
+      const result = await saveRecordingPostprocessSummary({
+        meeting,
+        agentDisplayName: agent.displayName,
+        content: data.content,
+        transcriptText: data.transcriptText,
+        insights: data.insights,
+      });
+      await emitConnectorChatMessage(meeting.conversationId, result.message);
+      return reply.code(201).send({
+        message: result.message,
+        insights: result.insights,
+        transcriptChunksSaved: result.transcriptChunksSaved,
+      });
     },
   );
 

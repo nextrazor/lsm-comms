@@ -9,12 +9,14 @@ import { eq, sql } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { db } from "../db/index.js";
 import { attachments, messages } from "../db/schema.js";
-import { assertUuid, HttpError, parseBody, requireAnyAuth } from "../lib/http.js";
+import { assertUuid, HttpError, parseBody, requireAnyAuth, requireEmployee } from "../lib/http.js";
 import { toAttachmentDto } from "../lib/serializers.js";
 import { getSocketServer } from "../realtime/socket.js";
+import { triggerRecordingPostprocess } from "../services/recording-control.js";
 import { readObjectBufferFromS3 } from "../services/s3.js";
 import { resolvePlushkinControl } from "./ai-config.js";
 import { hydrateMessages } from "./conversations.js";
+import { canUserAccessMeetingArtifact, findMeetingOrThrow } from "./meetings.js";
 import { assertConversationAccess } from "./messenger.js";
 
 export const MAX_VOICE_TRANSCRIPTION_BYTES = 15 * 1024 * 1024;
@@ -363,6 +365,21 @@ export async function registerVoiceTranscriptionRoutes(app: FastifyInstance): Pr
         }
         throw err;
       }
+    },
+  );
+
+  app.post<{ Params: { id: string; recordingId: string } }>(
+    "/api/v1/meetings/:id/recordings/:recordingId/transcribe",
+    async (request) => {
+      const auth = await requireEmployee(request);
+      const meeting = await findMeetingOrThrow(request.params.id, false);
+      if (!(await canUserAccessMeetingArtifact(auth, meeting, "recording")))
+        throw new HttpError(
+          403,
+          "Доступ к записям этой встречи ограничен настройками организатора",
+        );
+      const recordingId = assertUuid(request.params.recordingId, 404, "Запись не найдена");
+      return triggerRecordingPostprocess(meeting, recordingId);
     },
   );
 }

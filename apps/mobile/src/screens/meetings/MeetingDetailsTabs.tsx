@@ -87,8 +87,10 @@ export function MeetingDetailsRecordingsTab({
   loading,
   activeRecId,
   downloadKey,
+  transcribingRecId,
   onTogglePlay,
   onDownload,
+  onTranscribe,
 }: {
   serverUrl: string;
   token: string;
@@ -97,8 +99,10 @@ export function MeetingDetailsRecordingsTab({
   loading: boolean;
   activeRecId: string | null;
   downloadKey: string | null;
+  transcribingRecId: string | null;
   onTogglePlay: (recId: string) => void;
   onDownload: (rec: RecordingDTO, url: string, ext: string) => void;
+  onTranscribe: (recId: string) => void;
 }) {
   const { colors } = useAppTheme();
   const s = useStyles();
@@ -157,6 +161,15 @@ export function MeetingDetailsRecordingsTab({
                 disabled={rec.status !== "completed"}
                 loading={downloadKey === rec.id}
                 onPress={() => onDownload(rec, url, ext)}
+              />
+              <Btn
+                size="sm"
+                variant="secondary"
+                icon="sparkles-outline"
+                label="Транскрибировать"
+                disabled={rec.status !== "completed"}
+                loading={transcribingRecId === rec.id}
+                onPress={() => onTranscribe(rec.id)}
               />
             </View>
           </View>

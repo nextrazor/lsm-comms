@@ -62,6 +62,28 @@ export function MeetingDetailsScreen({
   const [recLoading, setRecLoading] = useState(false);
   const [activeRecId, setActiveRecId] = useState<string | null>(null);
   const [downloadKey, setDownloadKey] = useState<string | null>(null);
+  const [transcribingRecId, setTranscribingRecId] = useState<string | null>(null);
+
+  const handleTranscribeRecording = useCallback(
+    async (recordingId: string) => {
+      setTranscribingRecId(recordingId);
+      try {
+        await mobileApi.transcribeRecording(serverUrl, token, meeting.id, recordingId);
+        Alert.alert(
+          "Транскрибация запущена",
+          "Плюшкин обрабатывает запись. Расшифровка и нейро-саммари появятся во вкладке «Транскрипт» и в чате встречи.",
+        );
+      } catch (err) {
+        Alert.alert(
+          "Ошибка",
+          err instanceof Error ? err.message : "Не удалось запустить транскрибацию записи",
+        );
+      } finally {
+        setTranscribingRecId(null);
+      }
+    },
+    [meeting.id, serverUrl, token],
+  );
   const [transcripts, setTranscripts] = useState<ChatMessageDTO[]>([]);
   const [insightsData, setInsightsData] = useState<MeetingInsightsResponseDTO | null>(null);
   const [trLoading, setTrLoading] = useState(false);
@@ -369,6 +391,7 @@ export function MeetingDetailsScreen({
             loading={recLoading}
             activeRecId={activeRecId}
             downloadKey={downloadKey}
+            transcribingRecId={transcribingRecId}
             onTogglePlay={(id) => setActiveRecId((cur) => (cur === id ? null : id))}
             onDownload={(rec, url, ext) =>
               void downloadAndShare(
@@ -378,6 +401,7 @@ export function MeetingDetailsScreen({
                 "Не удалось скачать запись",
               )
             }
+            onTranscribe={(recId) => void handleTranscribeRecording(recId)}
           />
         ) : (
           <MeetingDetailsTranscriptTab

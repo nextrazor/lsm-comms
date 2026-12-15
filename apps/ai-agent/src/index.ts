@@ -102,7 +102,7 @@ const sendSttReply = (reply: FastifyReply, r: ServerSttResult) =>
 const optStr = (v: unknown) => (typeof v === "string" && v ? v : undefined);
 
 async function main() {
-  const app = Fastify({ logger: true, bodyLimit: 20 * 1024 * 1024 });
+  const app = Fastify({ logger: true, bodyLimit: 20 * 1024 * 1024, requestTimeout: 0 });
   const supervisor = new PlushkinPoolSupervisor();
   const releaseChannels = new PlushkinReleaseChannelsScheduler();
   app.addContentTypeParser("application/json", { parseAs: "string" }, (_req, body, done) =>
