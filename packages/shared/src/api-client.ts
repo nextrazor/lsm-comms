@@ -1097,6 +1097,7 @@ export function createLsmApi(getBaseUrl: () => string) {
         `/api/v1/meetings/${meetingId}/recording/start`,
         { ...(mode ? { mode } : {}), ...(layout ? { layout } : {}) },
         token,
+        { timeoutMs: 35_000 },
       ),
     updateRecordingLayout: (token: string, meetingId: string, layout: T.RecordingLayout) =>
       t.patch<{ ok: boolean; recordingId: string; layout: T.RecordingLayout }>(
@@ -1105,7 +1106,9 @@ export function createLsmApi(getBaseUrl: () => string) {
         token,
       ),
     stopRecording: (token: string, meetingId: string) =>
-      t.post<{ ok: boolean }>(`/api/v1/meetings/${meetingId}/recording/stop`, undefined, token),
+      t.post<{ ok: boolean }>(`/api/v1/meetings/${meetingId}/recording/stop`, undefined, token, {
+        timeoutMs: 35_000,
+      }),
     endMeeting: (token: string, meetingId: string) =>
       t.post<{ ok: boolean; status: "ended"; endedAt: string; webhooksDispatched: number }>(
         `/api/v1/meetings/${meetingId}/end`,

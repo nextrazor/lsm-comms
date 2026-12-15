@@ -119,7 +119,11 @@ export function MeetingDetailsRecordingsTab({
       {recordings.map((rec) => {
         const isPlaying = activeRecId === rec.id;
         const url = buildAuthAssetUrl(serverUrl, rec.streamUrl, token);
-        const ext = rec.mode === "audio_only" ? "m4a" : "mp4";
+        const ext = rec.s3Key.endsWith(".ogg")
+          ? "ogg"
+          : rec.mode === "audio_only" || rec.s3Key.endsWith(".mp3")
+            ? "mp3"
+            : "mp4";
         return (
           <View key={rec.id} style={s.recCard}>
             <View style={s.rowBetween}>

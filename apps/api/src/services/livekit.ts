@@ -13,6 +13,8 @@ import {
 } from "livekit-server-sdk";
 import { env } from "../env.js";
 
+export const EGRESS_CLIENT_REQUEST_TIMEOUT_SEC = 30;
+
 const roomService = new RoomServiceClient(
   env.LIVEKIT_HOST,
   env.LIVEKIT_API_KEY,
@@ -22,8 +24,17 @@ const egressClient = new EgressClient(
   env.LIVEKIT_HOST,
   env.LIVEKIT_API_KEY,
   env.LIVEKIT_API_SECRET,
+  { requestTimeout: EGRESS_CLIENT_REQUEST_TIMEOUT_SEC },
 );
 const webhookReceiver = new WebhookReceiver(env.LIVEKIT_API_KEY, env.LIVEKIT_API_SECRET);
+
+/** LiveKit EgressStatus: 4=FAILED, 5=ABORTED, 6=LIMIT_REACHED. */
+export function isLivekitEgressErrorStatus(
+  status: number | undefined,
+  error?: string | null,
+): boolean {
+  return Boolean(error) || status === 4 || status === 5 || status === 6;
+}
 
 export async function createLivekitParticipantToken(input: {
   roomName: string;

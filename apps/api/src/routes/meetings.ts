@@ -2162,6 +2162,10 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
         });
         return reply.code(201).send({ recording: rec });
       } catch (err) {
+        request.log.error(
+          { err, meetingId: meeting.id, roomName: meeting.livekitRoomName, mode, layout },
+          "Failed to start LiveKit Egress recording",
+        );
         throw new HttpError(
           502,
           "Не удалось запустить LiveKit Egress. Убедитесь, что профиль записи запущен (pnpm infra:up:recording).",

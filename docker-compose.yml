@@ -105,6 +105,7 @@ services:
       EGRESS_CONFIG_FILE: /etc/egress.yaml
     volumes:
       - ./infra/livekit/egress.yaml:/etc/egress.yaml:ro
+    shm_size: 512m
 
 volumes:
   postgres_data:

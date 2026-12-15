@@ -168,8 +168,9 @@ services:
       EGRESS_CONFIG_FILE: /etc/egress.yaml
     volumes:
       - ./infra/livekit/egress.prod.yaml:/etc/egress.yaml:ro
-    cpus: 2.5
-    mem_limit: 2560m
+    cpus: 4.0
+    mem_limit: 3072m
+    shm_size: 512m
     logging: *default-logging
 
   api:

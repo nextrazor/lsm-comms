@@ -97,7 +97,11 @@ import {
 } from "../services/breakout-rooms.js";
 import { clampCalendarRange } from "../services/calendar-expansion.js";
 import { finishRoomEndedLifecycle } from "../services/call-lifecycle-helpers.js";
-import { createLivekitParticipantToken, receiveLivekitWebhook } from "../services/livekit.js";
+import {
+  createLivekitParticipantToken,
+  isLivekitEgressErrorStatus,
+  receiveLivekitWebhook,
+} from "../services/livekit.js";
 import {
   controlRoomEndMeeting,
   controlRoomInviteColleague,
@@ -1465,10 +1469,7 @@ export async function registerConnectorRoutes(app: FastifyInstance): Promise<voi
     }
 
     if (event.event === "egress_ended" && event.egressInfo?.egressId) {
-      const hasError =
-        Boolean(event.egressInfo.error) ||
-        event.egressInfo.status === 4 ||
-        event.egressInfo.status === 5;
+      const hasError = isLivekitEgressErrorStatus(event.egressInfo.status, event.egressInfo.error);
       const nextStatus = hasError ? "failed" : "completed";
       const completedAt = new Date();
       const [existingRec] = await db
