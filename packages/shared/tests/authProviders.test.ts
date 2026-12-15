@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   deriveAuthScreenViewState,
+  isSessionExpiredHttpStatus,
   isSsoRequiredError,
+  resolveAuthSessionGate,
   shouldAutoProbeServerUrl,
   shouldAutoStartSso,
   tryNormalizeServerUrl,
@@ -187,4 +189,43 @@ test("shouldAutoStartSso triggers once per SSO-only server and respects safety g
   assert.equal(shouldAutoStartSso({ ...base, hasError: true }), false);
   assert.equal(shouldAutoStartSso({ ...base, serverExpanded: true }), false);
   assert.equal(shouldAutoStartSso({ ...base, suppressAutoSso: true }), false);
+  assert.equal(shouldAutoStartSso({ ...base, hasStoredToken: true }), false);
+});
+
+test("resolveAuthSessionGate never exposes login screen while a persisted token exists", () => {
+  assert.equal(
+    resolveAuthSessionGate({ token: "jwt-token", user: { id: "u1" }, offlinePending: false }),
+    "authenticated",
+  );
+  assert.equal(
+    resolveAuthSessionGate({ token: "jwt-token", user: { id: "u1" }, offlinePending: true }),
+    "authenticated",
+  );
+  // Post-meeting auto-update reload: token is in storage, /auth/me still in flight
+  assert.equal(
+    resolveAuthSessionGate({ token: "jwt-token", user: null, offlinePending: false }),
+    "verifying",
+  );
+  // Transient network/503 failure while verifying stored token: keep token, show retry
+  assert.equal(
+    resolveAuthSessionGate({ token: "jwt-token", user: null, offlinePending: true }),
+    "offline_retry",
+  );
+  assert.equal(
+    resolveAuthSessionGate({ token: null, user: null, offlinePending: false }),
+    "unauthenticated",
+  );
+  assert.equal(
+    resolveAuthSessionGate({ token: "   ", user: null, offlinePending: true }),
+    "unauthenticated",
+  );
+});
+
+test("isSessionExpiredHttpStatus treats only HTTP 401 as expired session", () => {
+  assert.equal(isSessionExpiredHttpStatus(401), true);
+  assert.equal(isSessionExpiredHttpStatus(403), false);
+  assert.equal(isSessionExpiredHttpStatus(500), false);
+  assert.equal(isSessionExpiredHttpStatus(502), false);
+  assert.equal(isSessionExpiredHttpStatus(503), false);
+  assert.equal(isSessionExpiredHttpStatus(undefined), false);
 });

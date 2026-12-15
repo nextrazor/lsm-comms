@@ -161,15 +161,34 @@ test("observeNearBottomResize keeps bottom pinned on shrink/growth only when pre
 
   globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
   try {
-    const fakeEl = { clientHeight: 600, scrollHeight: 2000, scrollTop: 1400 };
+    const listeners = new Map<string, Set<(e: unknown) => void>>();
+    const fakeEl = {
+      clientHeight: 600,
+      clientWidth: 400,
+      scrollHeight: 2000,
+      scrollTop: 1400,
+      getBoundingClientRect: () => ({ left: 100, top: 0, bottom: 600, right: 512 }),
+      addEventListener(type: string, fn: (e: unknown) => void) {
+        const set = listeners.get(type) ?? new Set();
+        set.add(fn);
+        listeners.set(type, set);
+      },
+      removeEventListener(type: string, fn: (e: unknown) => void) {
+        listeners.get(type)?.delete(fn);
+      },
+    };
     let allowed = true;
     let programmatic = false;
+    let userScrolledUpCalls = 0;
     const stop = observeNearBottomResize(
       fakeEl as unknown as HTMLElement,
       null,
       () => allowed,
       48,
       () => programmatic,
+      () => {
+        userScrolledUpCalls += 1;
+      },
     );
 
     assert.ok(callback !== null);
@@ -178,6 +197,20 @@ test("observeNearBottomResize keeps bottom pinned on shrink/growth only when pre
     fakeEl.clientHeight = 544;
     (callback as ResizeObserverCallback)([], {} as ResizeObserver);
     assert.equal(fakeEl.scrollTop, 2000);
+
+    // Clicking inside message content must NOT count as scrollbar drag
+    for (const fn of listeners.get("pointerdown") ?? []) fn({ clientX: 250 });
+    assert.equal(userScrolledUpCalls, 0);
+
+    // Clicking on the vertical scrollbar track (clientX >= rect.left + clientWidth = 500) must release stick
+    for (const fn of listeners.get("pointerdown") ?? []) fn({ clientX: 505 });
+    assert.equal(userScrolledUpCalls, 1);
+
+    // Wheel up releases stick; wheel down does not
+    for (const fn of listeners.get("wheel") ?? []) fn({ deltaY: 100 });
+    assert.equal(userScrolledUpCalls, 1);
+    for (const fn of listeners.get("wheel") ?? []) fn({ deltaY: -40 });
+    assert.equal(userScrolledUpCalls, 2);
 
     // User scrolls up by 120px (no longer at bottom)
     fakeEl.scrollTop = 1336;
@@ -201,6 +234,8 @@ test("observeNearBottomResize keeps bottom pinned on shrink/growth only when pre
 
     stop();
     assert.equal(disconnected, true);
+    assert.equal(listeners.get("wheel")?.size ?? 0, 0);
+    assert.equal(listeners.get("pointerdown")?.size ?? 0, 0);
   } finally {
     globalThis.ResizeObserver = origRO;
   }

@@ -29,10 +29,10 @@ import {
 } from "./scrollAnchor";
 import { ConversationUploadRows } from "./UploadingMessageRow";
 
-const WINDOW_THRESHOLD = 120;
-const WINDOW_INITIAL = 120;
-const WINDOW_STEP = 40;
-const WINDOW_MAX = 160;
+const WINDOW_THRESHOLD = 300;
+const WINDOW_INITIAL = 250;
+const WINDOW_STEP = 60;
+const WINDOW_MAX = 350;
 const ESTIMATED_ROW_HEIGHT = 72;
 
 export interface MessageFeedListProps {
@@ -400,7 +400,7 @@ export function MessageFeedList({
         <div
           ref={topSentinelRef}
           aria-hidden="true"
-          style={{ height: effStart * ESTIMATED_ROW_HEIGHT }}
+          style={{ height: effStart * ESTIMATED_ROW_HEIGHT, overflowAnchor: "none" }}
         />
       )}
 
@@ -475,7 +475,10 @@ export function MessageFeedList({
         <div
           ref={bottomSentinelRef}
           aria-hidden="true"
-          style={{ height: (messages.length - effEnd) * ESTIMATED_ROW_HEIGHT }}
+          style={{
+            height: (messages.length - effEnd) * ESTIMATED_ROW_HEIGHT,
+            overflowAnchor: "none",
+          }}
         />
       )}
 

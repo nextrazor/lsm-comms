@@ -41,7 +41,7 @@ import {
   startWebhookRetryDispatcher,
   stopWebhookRetryDispatcher,
 } from "./services/ai-connector.js";
-import { stopAuthCacheCleanup } from "./services/auth.js";
+import { AuthServiceUnavailableError, stopAuthCacheCleanup } from "./services/auth.js";
 import { startBreakoutTimerReaper, stopBreakoutTimerReaper } from "./services/breakout-rooms.js";
 import {
   startExchangeBackgroundSync,
@@ -69,6 +69,10 @@ export function registerApiErrorHandler(app: FastifyInstance): void {
         error: err.message,
         ...(err.details !== undefined ? { details: err.details } : {}),
       });
+    }
+    if (err instanceof AuthServiceUnavailableError) {
+      app.log.warn({ err }, "Transient auth backend unavailability");
+      return reply.code(err.statusCode).send({ error: err.message });
     }
     if (isFileTooLargeError(err))
       return reply.code(413).send({ error: "Размер файла превышает допустимый лимит" });

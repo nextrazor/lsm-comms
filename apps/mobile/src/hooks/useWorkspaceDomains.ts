@@ -2,6 +2,7 @@ import {
   type ExchangeAccountDTO,
   getMeetingJoinAvailability,
   isPlushkinBotConversation,
+  isSessionExpiredHttpStatus,
 } from "@lsm/shared/client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, mobileApi } from "../api";
@@ -132,7 +133,7 @@ export function useWorkspaceDomains(p: UseWorkspaceDomainsParams) {
         p.setOfflineStartupPending(false);
         return convR.conversations;
       } catch (err) {
-        if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+        if (err instanceof ApiError && isSessionExpiredHttpStatus(err.status)) {
           await p.signOutCleanly("Сессия истекла. Войдите снова.");
           return null;
         }

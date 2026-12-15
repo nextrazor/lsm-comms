@@ -184,10 +184,11 @@ function AppContent() {
     decline: domain.handleDeclineCallById,
   };
 
+  const { persistCallRecovery } = auth;
   useEffect(() => {
-    auth.persistCallRecovery(activeCall);
+    persistCallRecovery(activeCall);
     if (!activeCall) setIsCallMinimized(false);
-  }, [activeCall, auth]);
+  }, [activeCall, persistCallRecovery]);
 
   const scheduleLocalNotifRef = useRef(auth.scheduleLocalNotif);
   scheduleLocalNotifRef.current = auth.scheduleLocalNotif;

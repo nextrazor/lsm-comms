@@ -1,7 +1,7 @@
 {
   "name": "lsm-comms",
   "private": true,
-  "version": "0.2.4",
+  "version": "0.2.5",
   "description": "LSM.Comms — FOSS corporate VCS, messenger, calling, and AI connector platform",
   "packageManager": "pnpm@11.20.0",
   "scripts": {

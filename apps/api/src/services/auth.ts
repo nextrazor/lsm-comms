@@ -266,47 +266,81 @@ export async function verifyRecordingDownloadToken(
   }
 }
 
-export async function verifyAuthToken(token: string): Promise<AnyAuthToken | null> {
-  const now = Date.now();
-  const cached = verifiedJwtCache.get(token);
-  if (cached) {
-    if (cached.expMs > now) return cached.payload;
-    verifiedJwtCache.delete(token);
+export class AuthServiceUnavailableError extends Error {
+  readonly statusCode = 503;
+
+  constructor(cause?: unknown) {
+    super("Сервис авторизации временно недоступен");
+    this.name = "AuthServiceUnavailableError";
+    if (cause !== undefined) this.cause = cause;
   }
-  try {
-    const { payload } = await jwtVerify(token, jwtKey);
-    if (!payload.sub || typeof payload.kind !== "string") return null;
-    let authToken: AnyAuthToken | null = null;
-    if (payload.kind === "user") {
-      const live = await resolveUserAuthState(payload.sub);
-      if (!live || live.isBlocked) return null;
-      authToken = {
-        kind: "user",
-        sub: payload.sub,
-        role: live.role,
-        displayName: live.displayName,
-      };
-    } else if (payload.kind === "guest") {
-      authToken = {
-        kind: "guest",
-        sub: payload.sub,
-        displayName: String(payload.displayName ?? "Guest"),
-        meetingId: String(payload.meetingId ?? ""),
-        conversationId: String(payload.conversationId ?? ""),
-      };
-    } else if (payload.kind === "connector") {
-      authToken = {
-        kind: "connector",
-        sub: payload.sub,
-        sessionId: String(payload.sessionId ?? ""),
-        agentId: String(payload.agentId ?? ""),
-        agentName: String(payload.agentName ?? "AI Agent"),
-        conversationId: String(payload.conversationId ?? ""),
-        capabilities: (payload.capabilities as AgentCapability[]) ?? [],
-        scope: payload.scope === "chat_mention" ? "chat_mention" : "meeting",
-      };
+}
+
+export interface VerifyAuthTokenOptions {
+  resolveUserState?: (
+    userId: string,
+  ) => Promise<Pick<CachedUserAuthState, "role" | "displayName" | "isBlocked"> | null>;
+}
+
+export async function verifyAuthToken(
+  token: string,
+  opts?: VerifyAuthTokenOptions,
+): Promise<AnyAuthToken | null> {
+  const now = Date.now();
+  const useCache = !opts?.resolveUserState;
+  if (useCache) {
+    const cached = verifiedJwtCache.get(token);
+    if (cached) {
+      if (cached.expMs > now) return cached.payload;
+      verifiedJwtCache.delete(token);
     }
-    if (!authToken) return null;
+  }
+  let payload: Record<string, unknown>;
+  try {
+    ({ payload } = await jwtVerify(token, jwtKey));
+  } catch {
+    return null;
+  }
+  if (typeof payload.sub !== "string" || !payload.sub || typeof payload.kind !== "string") {
+    return null;
+  }
+  let authToken: AnyAuthToken | null = null;
+  if (payload.kind === "user") {
+    let live: Pick<CachedUserAuthState, "role" | "displayName" | "isBlocked"> | null;
+    try {
+      live = await (opts?.resolveUserState ?? resolveUserAuthState)(payload.sub);
+    } catch (err) {
+      throw new AuthServiceUnavailableError(err);
+    }
+    if (!live || live.isBlocked) return null;
+    authToken = {
+      kind: "user",
+      sub: payload.sub,
+      role: live.role,
+      displayName: live.displayName,
+    };
+  } else if (payload.kind === "guest") {
+    authToken = {
+      kind: "guest",
+      sub: payload.sub,
+      displayName: String(payload.displayName ?? "Guest"),
+      meetingId: String(payload.meetingId ?? ""),
+      conversationId: String(payload.conversationId ?? ""),
+    };
+  } else if (payload.kind === "connector") {
+    authToken = {
+      kind: "connector",
+      sub: payload.sub,
+      sessionId: String(payload.sessionId ?? ""),
+      agentId: String(payload.agentId ?? ""),
+      agentName: String(payload.agentName ?? "AI Agent"),
+      conversationId: String(payload.conversationId ?? ""),
+      capabilities: (payload.capabilities as AgentCapability[]) ?? [],
+      scope: payload.scope === "chat_mention" ? "chat_mention" : "meeting",
+    };
+  }
+  if (!authToken) return null;
+  if (useCache) {
     const jwtExpMs = typeof payload.exp === "number" ? payload.exp * 1000 : Infinity;
     const expMs = Math.min(now + JWT_CACHE_TTL_MS, jwtExpMs);
     if (expMs > now) {
@@ -315,10 +349,8 @@ export async function verifyAuthToken(token: string): Promise<AnyAuthToken | nul
       if (verifiedJwtCache.size > JWT_CACHE_MAX_SIZE)
         pruneMap(verifiedJwtCache, JWT_CACHE_MAX_SIZE, now, (v) => v.expMs);
     }
-    return authToken;
-  } catch {
-    return null;
   }
+  return authToken;
 }
 
 export function extractBearerToken(authHeader: string | undefined): string | null {

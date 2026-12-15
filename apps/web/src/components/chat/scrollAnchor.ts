@@ -92,6 +92,40 @@ export function shouldAutoScrollOnMessagesChange(
   return nextLastId !== prevLastId && nextLen >= prevLen;
 }
 
+export function hasAppendedTailMessage(
+  prevMessages: ReadonlyArray<{ id: string }>,
+  nextMessages: ReadonlyArray<{ id: string }>,
+): boolean {
+  return shouldAutoScrollOnMessagesChange(
+    prevMessages[prevMessages.length - 1]?.id ?? null,
+    nextMessages[nextMessages.length - 1]?.id ?? null,
+    prevMessages.length,
+    nextMessages.length,
+  );
+}
+
+export function scheduleInitialBottomScroll(
+  onScroll: () => void,
+  shouldContinue: () => boolean,
+): void {
+  onScroll();
+  requestAnimationFrame(() => {
+    if (shouldContinue()) onScroll();
+  });
+  window.setTimeout(() => {
+    if (shouldContinue()) onScroll();
+  }, 180);
+}
+
+export function getScrollToBottomBehavior(
+  container: { scrollHeight: number; scrollTop: number; clientHeight: number } | null,
+): ScrollBehavior {
+  if (!container) return "smooth";
+  return container.scrollHeight - container.scrollTop - container.clientHeight > 1500
+    ? "auto"
+    : "smooth";
+}
+
 export function observeNearBottomResize(
   container: HTMLElement,
   content: HTMLElement | null,
@@ -120,11 +154,20 @@ export function observeNearBottomResize(
         if (e.deltaY < 0) onUserScrollUp();
       }
     : null;
+  const onPointerDown = onUserScrollUp
+    ? (e: PointerEvent) => {
+        // Clicking/dragging the vertical scrollbar track should release bottom-stick immediately
+        const rect = container.getBoundingClientRect();
+        if (e.clientX >= rect.left + container.clientWidth) onUserScrollUp();
+      }
+    : null;
   if (onWheel) container.addEventListener("wheel", onWheel, { passive: true });
+  if (onPointerDown) container.addEventListener("pointerdown", onPointerDown, { passive: true });
   if (onUserScrollUp) container.addEventListener("touchstart", onUserScrollUp, { passive: true });
   return () => {
     observer.disconnect();
     if (onWheel) container.removeEventListener("wheel", onWheel);
+    if (onPointerDown) container.removeEventListener("pointerdown", onPointerDown);
     if (onUserScrollUp) container.removeEventListener("touchstart", onUserScrollUp);
   };
 }

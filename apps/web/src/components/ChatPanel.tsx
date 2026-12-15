@@ -67,13 +67,7 @@ import {
 import { MessageComposer, type MessageComposerHandle } from "./chat/MessageComposer";
 import { MessageFeedList } from "./chat/MessageFeedList";
 import { PlushkinWelcomeHero } from "./chat/PlushkinAiBlocks";
-import {
-  captureVisibleMessageAnchor,
-  observeNearBottomResize,
-  restoreVisibleMessageAnchor,
-  shouldAutoScrollOnMessagesChange,
-  type VisibleMessageAnchor,
-} from "./chat/scrollAnchor";
+import * as scrollAnchor from "./chat/scrollAnchor";
 import { ConversationUploadQueueBar, useHasConversationUploads } from "./chat/UploadingMessageRow";
 import { EmptyState } from "./EmptyState";
 import { ChatMessagesSkeleton } from "./Skeletons";
@@ -266,9 +260,10 @@ export function ChatPanel({
   const activeQueryRef = useRef("");
   const initialScrollDoneRef = useRef(false);
   const isNearBottomRef = useRef(true);
-  const programmaticScrollUntilRef = useRef(0);
+  const stickToBottomUntilRef = useRef(0);
+  const userScrolledUpRef = useRef(false);
   const pendingScrollRef = useRef<{
-    anchor: VisibleMessageAnchor;
+    anchor: scrollAnchor.VisibleMessageAnchor;
     prevFirstId: string | null;
   } | null>(null);
   const pendingJumpIdRef = useRef<string | null>(null);
@@ -456,6 +451,8 @@ export function ChatPanel({
     animatedIdsRef.current.clear();
     initialScrollDoneRef.current = false;
     isNearBottomRef.current = true;
+    stickToBottomUntilRef.current = 0;
+    userScrolledUpRef.current = false;
     pendingScrollRef.current = null;
     pendingJumpIdRef.current = null;
     setShowScrollDown(false);
@@ -622,10 +619,13 @@ export function ChatPanel({
       highlightTimerRef.current = null;
     }, 2000);
   }, []);
-  const scrollToBottom = useCallback((behavior: ScrollBehavior = "auto") => {
+  const scrollToBottom = useCallback((behavior: ScrollBehavior = "auto", stickMs?: number) => {
     const el = listRef.current;
     if (!el) return;
-    programmaticScrollUntilRef.current = behavior === "smooth" ? Date.now() + 450 : 0;
+    userScrolledUpRef.current = false;
+    const dur = stickMs ?? (behavior === "smooth" ? 450 : 0);
+    if (dur > 0)
+      stickToBottomUntilRef.current = Math.max(stickToBottomUntilRef.current, Date.now() + dur);
     if (behavior === "smooth") el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
     else el.scrollTop = el.scrollHeight;
     isNearBottomRef.current = true;
@@ -636,7 +636,7 @@ export function ChatPanel({
     const el = listRef.current;
     if (el)
       pendingScrollRef.current = {
-        anchor: captureVisibleMessageAnchor(el),
+        anchor: scrollAnchor.captureVisibleMessageAnchor(el),
         prevFirstId: messagesRef.current[0]?.id ?? null,
       };
     const res = await loadOlder();
@@ -693,7 +693,7 @@ export function ChatPanel({
       const adj = pendingScrollRef.current;
       if ((messages[0]?.id ?? null) !== adj.prevFirstId) {
         pendingScrollRef.current = null;
-        restoreVisibleMessageAnchor(el, adj.anchor);
+        scrollAnchor.restoreVisibleMessageAnchor(el, adj.anchor);
         return;
       }
     }
@@ -714,22 +714,16 @@ export function ChatPanel({
     if (searchQuery.trim() || !isLoaded) return;
     if (!initialScrollDoneRef.current) {
       initialScrollDoneRef.current = true;
-      scrollToBottom("auto");
-      const raf = requestAnimationFrame(() => scrollToBottom("auto"));
-      const t = window.setTimeout(() => {
-        if (isNearBottomRef.current && !pendingJumpIdRef.current) scrollToBottom("auto");
-      }, 150);
-      return () => {
-        cancelAnimationFrame(raf);
-        window.clearTimeout(t);
-      };
+      scrollAnchor.scheduleInitialBottomScroll(
+        () => scrollToBottom("auto", 1800),
+        () => !userScrolledUpRef.current && !pendingJumpIdRef.current,
+      );
+      return;
     }
-    const prevLastId = prevMessages[prevMessages.length - 1]?.id ?? null;
-    const nextLastId = messages[messages.length - 1]?.id ?? null;
     if (
       !hasMoreNewerRef.current &&
       isNearBottomRef.current &&
-      shouldAutoScrollOnMessagesChange(prevLastId, nextLastId, prevMessages.length, messages.length)
+      scrollAnchor.hasAppendedTailMessage(prevMessages, messages)
     )
       scrollToBottom("smooth");
   }, [messages, isLoaded, searchQuery, scrollToBottom, triggerHighlight]);
@@ -737,7 +731,7 @@ export function ChatPanel({
   useEffect(() => {
     const el = listRef.current;
     if (!el) return;
-    return observeNearBottomResize(
+    return scrollAnchor.observeNearBottomResize(
       el,
       listContentRef.current,
       () =>
@@ -748,9 +742,10 @@ export function ChatPanel({
         !pendingJumpIdRef.current &&
         !pendingScrollRef.current,
       48,
-      () => Date.now() < programmaticScrollUntilRef.current,
+      () => !userScrolledUpRef.current && Date.now() < stickToBottomUntilRef.current,
       () => {
-        programmaticScrollUntilRef.current = 0;
+        userScrolledUpRef.current = true;
+        stickToBottomUntilRef.current = 0;
       },
     );
   }, []);
@@ -1194,14 +1189,14 @@ export function ChatPanel({
       const el = listRef.current;
       if (!el) return;
       const distBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-      const inSmoothBottom = Date.now() < programmaticScrollUntilRef.current;
-      const nearBottom = (distBottom <= 140 || inSmoothBottom) && !hasMoreNewerRef.current;
+      const sticking = !userScrolledUpRef.current && Date.now() < stickToBottomUntilRef.current;
+      const nearBottom = (distBottom <= 140 || sticking) && !hasMoreNewerRef.current;
       isNearBottomRef.current = nearBottom;
-      if (distBottom <= 4) programmaticScrollUntilRef.current = 0;
-      const shouldShow = distBottom > 240 || hasMoreNewerRef.current;
+      if (distBottom <= 24) userScrolledUpRef.current = false;
+      const shouldShow = (!sticking && distBottom > 240) || hasMoreNewerRef.current;
       setShowScrollDown((prev) => (prev === shouldShow ? prev : shouldShow));
       if (nearBottom && unreadBelowRef.current > 0) setUnreadBelow(0);
-      if (el.scrollTop < 120) void handleLoadOlder();
+      if (el.scrollTop < 120 && initialScrollDoneRef.current && !sticking) void handleLoadOlder();
       if (distBottom < 120) void handleLoadNewer();
     });
   }, [handleLoadOlder, handleLoadNewer]);
@@ -1415,7 +1410,7 @@ export function ChatPanel({
               ref={listRef}
               data-testid="chat-message-list"
               onScroll={handleScrollList}
-              className="tg-chat-bg lsm-scroll flex-1 overflow-y-auto px-3.5 pt-4 pb-8 [overflow-anchor:none] sm:px-6"
+              className="tg-chat-bg lsm-scroll flex-1 overflow-y-auto px-3.5 pt-4 pb-8 sm:px-6"
             >
               <div
                 ref={listContentRef}
@@ -1542,7 +1537,7 @@ export function ChatPanel({
                 onClick={() => {
                   setUnreadBelow(0);
                   if (hasMoreNewerRef.current) void reloadLatest();
-                  else scrollToBottom("smooth");
+                  else scrollToBottom(scrollAnchor.getScrollToBottomBehavior(listRef.current), 600);
                 }}
                 title="Прокрутить вниз"
                 aria-label="Прокрутить вниз"

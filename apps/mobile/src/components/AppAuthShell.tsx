@@ -1,4 +1,5 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
+import { resolveAuthSessionGate } from "@lsm/shared/client";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import { AuthScreen } from "../screens/AuthScreen";
 import { ExternalInviteScreen } from "../screens/auth/ExternalInviteScreen";
@@ -67,6 +68,12 @@ export function AppAuthShell({
   const { colors } = useAppTheme();
   const s = useStyles();
 
+  const sessionGate = resolveAuthSessionGate({
+    token,
+    user,
+    offlinePending: offlineStartupPending,
+  });
+
   if (booting) {
     return (
       <View style={s.center}>
@@ -76,7 +83,16 @@ export function AppAuthShell({
     );
   }
 
-  if (token && !user && offlineStartupPending) {
+  if (sessionGate === "verifying") {
+    return (
+      <View style={s.center}>
+        <ActivityIndicator color={colors.primary} size="large" />
+        <Text style={s.bootTxt}>Восстановление сессии...</Text>
+      </View>
+    );
+  }
+
+  if (sessionGate === "offline_retry") {
     return (
       <View style={s.offlineCenter}>
         <Ionicons name="cloud-offline-outline" size={44} color={colors.warning} />

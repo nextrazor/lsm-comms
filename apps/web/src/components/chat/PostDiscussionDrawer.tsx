@@ -450,10 +450,7 @@ export function PostDiscussionDrawer({
         )}
       </div>
 
-      <div
-        ref={listRef}
-        className="tg-chat-bg lsm-scroll flex-1 overflow-y-auto px-3 py-3 [overflow-anchor:none]"
-      >
+      <div ref={listRef} className="tg-chat-bg lsm-scroll flex-1 overflow-y-auto px-3 py-3">
         <MessageFeedList
           messages={comments}
           conversationId={conversationId}

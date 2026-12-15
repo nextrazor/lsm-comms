@@ -159,6 +159,48 @@ export const LoadingScreen = ({ text }: { text: string }) => (
   </div>
 );
 
+export function SessionRestoreErrorScreen(props: {
+  error: string;
+  retrying: boolean;
+  onRetry: () => void;
+  onSignOut: () => void;
+}) {
+  return (
+    <div
+      data-testid="session-restore-error"
+      className="flex min-h-screen items-center justify-center bg-canvas p-5 text-slate-100"
+    >
+      <div className="w-full max-w-[400px] space-y-4 rounded-xl border border-white/[0.08] bg-surface p-7 text-center shadow-xl">
+        <h1 className="text-base font-semibold text-white">Нет связи с сервером</h1>
+        <p className="text-xs leading-relaxed text-slate-300">
+          Не удалось проверить сохранённую сессию. Авторизация сохранена — повторите подключение.
+        </p>
+        <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+          {props.error}
+        </p>
+        <button
+          type="button"
+          data-testid="session-restore-retry-btn"
+          disabled={props.retrying}
+          onClick={props.onRetry}
+          className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-[var(--lsm-accent)] px-4 text-sm font-medium text-white hover:bg-[var(--lsm-accent-hover)] disabled:opacity-60 transition cursor-pointer"
+        >
+          {props.retrying && <Loader2 className="h-4 w-4 animate-spin" />}
+          Повторить
+        </button>
+        <button
+          type="button"
+          data-testid="session-restore-signout-btn"
+          onClick={props.onSignOut}
+          className="w-full rounded-lg py-1.5 text-xs text-slate-400 hover:text-slate-200 transition cursor-pointer"
+        >
+          Войти в другой аккаунт
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function LazySpin({
   full = true,
   tone = "text-sky-400",

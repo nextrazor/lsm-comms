@@ -1,12 +1,6 @@
-import {
-  type AuthProvidersProbeStatus,
-  DEFAULT_OIDC_LABEL,
-  isSsoRequiredError,
-  type PublicUser,
-} from "@lsm/shared/client";
 import { Loader2 } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
-import { ApiError, api } from "./api";
+import { api } from "./api";
 import {
   EmployeeAuthScreen,
   type ExternalInviteInfo,
@@ -17,15 +11,16 @@ import {
   LoadingScreen,
   LobbyWaitingScreen,
   type PublicMeetingInfo,
+  SessionRestoreErrorScreen,
 } from "./components/app/AppAuthGate";
 import type { BeforeInstallPromptEvent } from "./components/app/WorkspaceApp";
 import { useWorkspaceToasts, WorkspaceToastStack } from "./components/WorkspaceToastStack";
-import { DESKTOP_DEVICE_TOKEN_KEY } from "./hooks/useDesktopDeviceSync";
 import { useDirectCalls } from "./hooks/useDirectCalls";
 import type { ActiveCallState } from "./hooks/useMeetingsDomain";
 import { BackPriority, useWebBackHandler, useWebMobileBackRoot } from "./hooks/useMobileBackNav";
+import { useWebAuthSession } from "./hooks/useWebAuthSession";
 import { clearActiveCallRecovery } from "./lib/mediaPrefs";
-import { registerAppServiceWorker, unsubscribeCurrentDeviceFromPush } from "./lib/pushClient";
+import { registerAppServiceWorker } from "./lib/pushClient";
 import { useTheme } from "./lib/theme";
 import { useVisualViewportSync } from "./lib/visualViewportSync";
 
@@ -43,7 +38,6 @@ const IncomingCallModal = lazy(() =>
 );
 const WorkspaceApp = lazy(loadWorkspaceApp);
 
-const TOKEN_KEY = "lsm_comms_token";
 const SOUND_KEY = "lsm_comms_sound_enabled";
 
 export function App() {
@@ -52,21 +46,10 @@ export function App() {
   const [externalInviteToken, setExternalInviteToken] = useState<string | null>(() =>
     getExternalInviteTokenFromUrl(),
   );
-  const [token, setToken] = useState<string | null>(() => {
-    const saved = localStorage.getItem(TOKEN_KEY);
-    if (saved) preloadWorkspace();
-    return saved;
-  });
-  const [user, setUser] = useState<PublicUser | null>(null);
+  const auth = useWebAuthSession({ onPreloadWorkspace: preloadWorkspace });
+  const { token, user, setUser, sessionGate } = auth;
+
   const [initialSelectedConvId, setInitialSelectedConvId] = useState<string | null>(null);
-  const [authError, setAuthError] = useState<string | null>(null);
-  const [authErrorStatus, setAuthErrorStatus] = useState<number | undefined>(undefined);
-  const [providersStatus, setProvidersStatus] = useState<AuthProvidersProbeStatus>("loading");
-  const [oidcEnabled, setOidcEnabled] = useState(false);
-  const [localAuthEnabled, setLocalAuthEnabled] = useState(true);
-  const [oidcLabel, setOidcLabel] = useState(DEFAULT_OIDC_LABEL);
-  const [oidcExchanging, setOidcExchanging] = useState(false);
-  const [suppressAutoSso, setSuppressAutoSso] = useState(false);
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
   const { toasts: workspaceToasts, pushToast, dismissToast } = useWorkspaceToasts();
   const { theme, toggleTheme } = useTheme();
@@ -129,7 +112,7 @@ export function App() {
     };
   }, []);
 
-  const isUnauthFlow = !token || !user;
+  const isUnauthFlow = sessionGate === "unauthenticated";
   useWebBackHandler(
     () => {
       if (directCalls.lobbyWaiting) {
@@ -160,77 +143,6 @@ export function App() {
       priority: BackPriority.SCREEN,
     },
   );
-
-  const probeAuthProviders = useCallback(async () => {
-    setProvidersStatus("loading");
-    try {
-      const r = await api.getAuthProviders({ timeoutMs: 8_000 });
-      setOidcEnabled(r.oidc);
-      setLocalAuthEnabled(r.local);
-      setOidcLabel(r.oidcLabel?.trim() || DEFAULT_OIDC_LABEL);
-      setProvidersStatus("ok");
-    } catch {
-      setProvidersStatus("error");
-    }
-  }, []);
-
-  useEffect(() => {
-    void probeAuthProviders();
-  }, [probeAuthProviders]);
-
-  useEffect(() => {
-    const onOnline = () => {
-      if (providersStatus !== "ok") void probeAuthProviders();
-    };
-    window.addEventListener("online", onOnline);
-    return () => window.removeEventListener("online", onOnline);
-  }, [probeAuthProviders, providersStatus]);
-
-  useEffect(() => {
-    const hashRaw = window.location.hash.startsWith("#") ? window.location.hash.slice(1) : "";
-    const hashParams = new URLSearchParams(hashRaw);
-    const searchParams = new URLSearchParams(window.location.search);
-    const ticket = hashParams.get("oidc_ticket") || searchParams.get("oidc_ticket");
-    const oidcError = hashParams.get("oidc_error") || searchParams.get("oidc_error");
-    if (!ticket && !oidcError) return;
-
-    hashParams.delete("oidc_ticket");
-    hashParams.delete("oidc_error");
-    searchParams.delete("oidc_ticket");
-    searchParams.delete("oidc_error");
-    const cleanSearch = searchParams.toString();
-    const cleanHash = hashParams.toString();
-    const cleanUrl = `${window.location.pathname}${cleanSearch ? `?${cleanSearch}` : ""}${cleanHash ? `#${cleanHash}` : ""}`;
-    window.history.replaceState(null, "", cleanUrl || "/");
-
-    if (oidcError) {
-      setAuthError(oidcError);
-      return;
-    }
-    if (!ticket) return;
-    let active = true;
-    setOidcExchanging(true);
-    setAuthError(null);
-    api
-      .exchangeOidcTicket(ticket)
-      .then((res) => {
-        if (!active) return;
-        localStorage.setItem(TOKEN_KEY, res.token);
-        setSuppressAutoSso(false);
-        setToken(res.token);
-        setUser(res.user);
-      })
-      .catch((err) => {
-        if (!active) return;
-        setAuthError(err instanceof Error ? err.message : "Ошибка завершения входа через SSO");
-      })
-      .finally(() => {
-        if (active) setOidcExchanging(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
 
   useEffect(() => {
     if (!externalInviteToken || user) {
@@ -282,53 +194,17 @@ export function App() {
     };
   }, [guestSlug]);
 
-  useEffect(() => {
-    if (!token) {
-      setUser(null);
-      return;
-    }
-    preloadWorkspace();
-    let active = true;
-    api
-      .me(token)
-      .then((r) => active && setUser(r.user))
-      .catch((err) => {
-        if (active && err instanceof ApiError && err.status === 401) {
-          localStorage.removeItem(TOKEN_KEY);
-          setToken(null);
-        }
-      });
-    return () => {
-      active = false;
-    };
-  }, [token]);
-
   const handleLogoutTokenAndUser = useCallback(() => {
-    if (token) {
-      void unsubscribeCurrentDeviceFromPush(token).catch(() => {});
-      try {
-        const dt = localStorage.getItem(DESKTOP_DEVICE_TOKEN_KEY);
-        if (dt) {
-          localStorage.removeItem(DESKTOP_DEVICE_TOKEN_KEY);
-          void api.deleteDeviceToken(token, { token: dt }).catch(() => {});
-        }
-      } catch {
-        /* ignore storage errors */
-      }
-    }
-    localStorage.removeItem(TOKEN_KEY);
-    setToken(null);
-    setUser(null);
-    setSuppressAutoSso(true);
+    auth.logoutSession();
     setInitialSelectedConvId(null);
     directCalls.resetDirectCallsState();
     setWorkspaceError(null);
-  }, [token, directCalls]);
+  }, [auth.logoutSession, directCalls]);
 
   const consumeInitialSelectedConvId = useCallback(() => setInitialSelectedConvId(null), []);
   const clearInstallPrompt = useCallback(() => setDeferredInstallPrompt(null), []);
 
-  if (user && token) {
+  if (sessionGate === "authenticated" && user && token) {
     return (
       <Suspense fallback={<LoadingScreen text="Загрузка рабочего пространства..." />}>
         <WorkspaceApp
@@ -365,6 +241,21 @@ export function App() {
           onLogoutTokenAndUser={handleLogoutTokenAndUser}
         />
       </Suspense>
+    );
+  }
+
+  if (sessionGate === "verifying") {
+    return <LoadingScreen text="Восстановление сессии..." />;
+  }
+
+  if (sessionGate === "offline_retry") {
+    return (
+      <SessionRestoreErrorScreen
+        error={auth.sessionVerifyError ?? "Сервер временно недоступен"}
+        retrying={auth.sessionRetrying}
+        onRetry={auth.retrySessionVerify}
+        onSignOut={handleLogoutTokenAndUser}
+      />
     );
   }
 
@@ -514,12 +405,10 @@ export function App() {
               email: email.trim(),
               password,
             });
-            localStorage.setItem(TOKEN_KEY, res.token);
             window.history.replaceState(null, "", "/");
             setExternalInviteToken(null);
             setInitialSelectedConvId(res.conversation.id);
-            setToken(res.token);
-            setUser(res.user);
+            auth.commitAuthenticatedSession(res.token, res.user);
           } catch (err) {
             setInviteError(err instanceof Error ? err.message : "Не удалось принять приглашение");
           } finally {
@@ -532,44 +421,17 @@ export function App() {
 
   return (
     <EmployeeAuthScreen
-      providersStatus={providersStatus}
-      oidcEnabled={oidcEnabled}
-      localAuthEnabled={localAuthEnabled}
-      oidcLabel={oidcLabel}
-      oidcExchanging={oidcExchanging}
-      suppressAutoSso={suppressAutoSso}
-      authError={authError}
-      authErrorStatus={authErrorStatus}
-      onClearError={() => {
-        setAuthError(null);
-        setAuthErrorStatus(undefined);
-      }}
-      onSubmit={async ({ mode, email, password, confirmPassword, displayName }) => {
-        setAuthError(null);
-        setAuthErrorStatus(undefined);
-        if (mode === "register" && password !== confirmPassword) {
-          setAuthError("Пароли не совпадают");
-          return;
-        }
-        try {
-          const res =
-            mode === "register"
-              ? await api.register({ email, password, displayName })
-              : await api.login({ email, password });
-          localStorage.setItem(TOKEN_KEY, res.token);
-          setSuppressAutoSso(false);
-          setToken(res.token);
-          setUser(res.user);
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : "Ошибка авторизации";
-          const status = err instanceof ApiError ? err.status : undefined;
-          setAuthError(msg);
-          setAuthErrorStatus(status);
-          if (isSsoRequiredError({ status, message: msg }) || providersStatus !== "ok") {
-            void probeAuthProviders();
-          }
-        }
-      }}
+      providersStatus={auth.providersStatus}
+      oidcEnabled={auth.oidcEnabled}
+      localAuthEnabled={auth.localAuthEnabled}
+      oidcLabel={auth.oidcLabel}
+      oidcExchanging={auth.oidcExchanging}
+      suppressAutoSso={auth.suppressAutoSso}
+      hasStoredToken={Boolean(token)}
+      authError={auth.authError}
+      authErrorStatus={auth.authErrorStatus}
+      onClearError={auth.clearAuthError}
+      onSubmit={auth.submitLocalAuth}
     />
   );
 }

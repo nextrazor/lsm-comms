@@ -29,6 +29,32 @@ export interface AutoSsoCheckInput {
   hasError: boolean;
   serverExpanded: boolean;
   suppressAutoSso: boolean;
+  hasStoredToken?: boolean;
+}
+
+export type AuthSessionGate = "authenticated" | "verifying" | "offline_retry" | "unauthenticated";
+
+export interface AuthSessionGateInput {
+  token: string | null;
+  user: unknown;
+  offlinePending?: boolean;
+}
+
+/**
+ * Resolves the top-level authentication gate across Web, Desktop, and Mobile so a client with
+ * a persisted token never mounts the login screen (or triggers auto-SSO) while `/auth/me` is
+ * still in flight or transiently unreachable.
+ */
+export function resolveAuthSessionGate(input: AuthSessionGateInput): AuthSessionGate {
+  const hasToken = Boolean(input.token && input.token.trim().length > 0);
+  if (hasToken && input.user) return "authenticated";
+  if (hasToken) return input.offlinePending ? "offline_retry" : "verifying";
+  return "unauthenticated";
+}
+
+/** Only HTTP 401 confirms an invalid/expired bearer token; 403/5xx must not wipe a stored session. */
+export function isSessionExpiredHttpStatus(status: number | undefined): boolean {
+  return status === 401;
 }
 
 const EXPLICIT_SCHEME_RE = /^[a-z][a-z0-9+.-]*:\/\//i;
@@ -142,6 +168,7 @@ export function deriveAuthScreenViewState(input: AuthScreenViewInput): AuthScree
 /** Guards automatic SSO launch so it runs once per SSO-only server without trapping the user. */
 export function shouldAutoStartSso(input: AutoSsoCheckInput): boolean {
   if (!input.oidcOnly || !input.probedServerUrl) return false;
+  if (input.hasStoredToken) return false;
   if (input.lastAutoTriggeredUrl === input.probedServerUrl) return false;
   if (input.ssoBusy || input.hasError || input.serverExpanded || input.suppressAutoSso) {
     return false;

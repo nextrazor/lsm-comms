@@ -53,6 +53,7 @@ export function EmployeeAuthScreen(props: {
   oidcLabel?: string;
   oidcExchanging?: boolean;
   suppressAutoSso?: boolean;
+  hasStoredToken?: boolean;
   authError: string | null;
   authErrorStatus?: number;
   onClearError: () => void;
@@ -71,6 +72,7 @@ export function EmployeeAuthScreen(props: {
     oidcLabel = DEFAULT_OIDC_LABEL,
     oidcExchanging = false,
     suppressAutoSso = false,
+    hasStoredToken = false,
     authError,
     authErrorStatus,
     onClearError,
@@ -121,6 +123,7 @@ export function EmployeeAuthScreen(props: {
         hasError: Boolean(authError),
         serverExpanded: false,
         suppressAutoSso,
+        hasStoredToken,
       })
     ) {
       return;
@@ -135,6 +138,7 @@ export function EmployeeAuthScreen(props: {
     ssoBusy,
     authError,
     suppressAutoSso,
+    hasStoredToken,
     startSsoLogin,
   ]);
 

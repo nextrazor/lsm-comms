@@ -1,4 +1,4 @@
-import { getMeetingJoinAvailability } from "@lsm/shared/client";
+import { getMeetingJoinAvailability, isSessionExpiredHttpStatus } from "@lsm/shared/client";
 import * as Linking from "expo-linking";
 import * as Notifications from "expo-notifications";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -89,8 +89,13 @@ export function useWorkspaceAuth(p: {
   const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
 
   const mountedRef = useRef(true);
+  const initialUrlHandledRef = useRef(false);
   const callRecoveryAttemptedRef = useRef(false);
   const deepLinkJoinInFlightRef = useRef<string | null>(null);
+  const serverUrlRef = useRef(serverUrl);
+  serverUrlRef.current = serverUrl;
+  const tokenRef = useRef(token);
+  tokenRef.current = token;
   const pRef = useRef(p);
   pRef.current = p;
 
@@ -107,7 +112,7 @@ export function useWorkspaceAuth(p: {
       nextServerUrl?: string;
       suppressAutoSso?: boolean;
     }) => {
-      await pRef.current.onCleanupOnSignOut(serverUrl, token);
+      await pRef.current.onCleanupOnSignOut(serverUrlRef.current, tokenRef.current);
       await Promise.all([saveToken(null), saveStoredUser(null), clearActiveCallRecovery()]);
       callRecoveryAttemptedRef.current = false;
       if (opts?.nextServerUrl !== undefined) {
@@ -121,7 +126,7 @@ export function useWorkspaceAuth(p: {
       setOfflineStartupPending(false);
       if (opts?.nextServerUrl === undefined) setGlobalError(opts?.reasonMessage ?? null);
     },
-    [serverUrl, token],
+    [],
   );
 
   const signOutCleanly = useCallback(
@@ -172,8 +177,11 @@ export function useWorkspaceAuth(p: {
         getStoredServerUrl(),
         getStoredToken(),
         getStoredUser(),
-        Linking.getInitialURL().catch(() => null),
+        initialUrlHandledRef.current
+          ? Promise.resolve(null)
+          : Linking.getInitialURL().catch(() => null),
       ]);
+      initialUrlHandledRef.current = true;
       setServerUrl(storedUrl);
       if (initialUrl && applyIncomingUrl(initialUrl, true)) return;
       if (!storedToken) {
@@ -190,7 +198,7 @@ export function useWorkspaceAuth(p: {
         setOfflineStartupPending(false);
         setGlobalError(null);
       } catch (err) {
-        if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+        if (err instanceof ApiError && isSessionExpiredHttpStatus(err.status)) {
           await resetSessionState({ reasonMessage: "Сессия истекла. Войдите снова." });
         } else {
           setToken(storedToken);

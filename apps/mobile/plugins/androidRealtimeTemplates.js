@@ -259,7 +259,7 @@ class LsmRealtimeService : Service() {
         }
         activeConn = conn
         val code = conn.responseCode
-        if (code == 401 || code == 403) {
+        if (code == 401) {
           getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit().putBoolean(KEY_ENABLED, false).remove(KEY_AUTH_TOKEN).apply()
           stopSelfSafely()
