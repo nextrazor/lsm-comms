@@ -1,7 +1,12 @@
-import { AndroidAudioTypePresets, AudioSession, LiveKitRoom } from "@livekit/react-native";
+import { AudioSession, LiveKitRoom } from "@livekit/react-native";
 import type { RoomConnectOptions } from "livekit-client";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, StyleSheet, Text, View } from "react-native";
+import {
+  AUDIO_RECOVERY_RETRY_DELAYS_MS,
+  buildMobileAudioSessionConfig,
+  resolveEffectiveAudioRoute,
+} from "../audioRouting";
 import {
   setMobileKeepScreenOn,
   startMobileCallForegroundService,
@@ -31,6 +36,7 @@ import {
   getNoiseSuppressionMode,
   getNoiseSuppressionStrength,
   getVideoStreamConfig,
+  type MobileAudioOutputPreference,
   type MobileNoiseSuppressionMode,
   saveDefaultOutgoingMicVolume,
   saveNoiseSuppressionStrength,
@@ -93,6 +99,62 @@ export function MeetingRoomScreen(props: MeetingRoomScreenProps) {
   const [virtualBackground, setVirtualBackground] = useState<MobileVirtualBackgroundSelection>(
     DEFAULT_MOBILE_VIRTUAL_BACKGROUND,
   );
+  const [audioOutputPref, setAudioOutputPref] = useState<MobileAudioOutputPreference>("auto");
+  const audioOutputPrefRef = useRef<MobileAudioOutputPreference>("auto");
+  audioOutputPrefRef.current = audioOutputPref;
+  const [manualAudioRoute, setManualAudioRoute] = useState<string | null>(null);
+  const manualAudioRouteRef = useRef<string | null>(null);
+  manualAudioRouteRef.current = manualAudioRoute;
+  const [activeAudioRoute, setActiveAudioRoute] = useState<string>("speaker");
+  const audioRecoveryTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+
+  const clearAudioRecoveryTimers = useCallback(() => {
+    for (const t of audioRecoveryTimersRef.current) clearTimeout(t);
+    audioRecoveryTimersRef.current = [];
+  }, []);
+
+  const syncActiveAudioRoute = useCallback(async (applySelection = false) => {
+    try {
+      const outputs = await AudioSession.getAudioOutputs();
+      const target = resolveEffectiveAudioRoute({
+        availableOutputs: outputs,
+        manualRoute: manualAudioRouteRef.current,
+        pref: audioOutputPrefRef.current,
+      });
+      setActiveAudioRoute(target);
+      if (applySelection && outputs.includes(target)) {
+        await AudioSession.selectAudioOutput(target).catch(() => {});
+      }
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  const handleSelectAudioRoute = useCallback(async (deviceId: string) => {
+    manualAudioRouteRef.current = deviceId;
+    setManualAudioRoute(deviceId);
+    setActiveAudioRoute(deviceId);
+    await AudioSession.selectAudioOutput(deviceId).catch(() => {});
+  }, []);
+
+  const recoverAudioSessionAfterInterruption = useCallback(async () => {
+    clearAudioRecoveryTimers();
+    const cfg = buildMobileAudioSessionConfig(audioOutputPrefRef.current);
+    // Restart AudioSwitch so Android actually reclaims audio focus & Bluetooth SCO
+    // after a cellular phone call interruption (startAudioSession alone is a no-op if already started).
+    await AudioSession.stopAudioSession().catch(() => {});
+    await AudioSession.configureAudio(cfg)
+      .then(() => AudioSession.startAudioSession())
+      .catch(() => {});
+    await syncActiveAudioRoute(true);
+    for (const delayMs of AUDIO_RECOVERY_RETRY_DELAYS_MS) {
+      const id = setTimeout(() => {
+        void syncActiveAudioRoute(true);
+      }, delayMs);
+      audioRecoveryTimersRef.current.push(id);
+    }
+  }, [clearAudioRecoveryTimers, syncActiveAudioRoute]);
+
   const [desiredAudio, setDesiredAudio] = useState(
     preJoinPrefs?.initialAudio ?? callState.initialAudio,
   );
@@ -174,28 +236,28 @@ export function MeetingRoomScreen(props: MeetingRoomScreenProps) {
         setDefaultMicVol(savedMicVol);
         setVideoStreamConfig(savedVideo);
         setVirtualBackground(savedBg);
+        setAudioOutputPref(audioOut);
+        audioOutputPrefRef.current = audioOut;
       }
-      await AudioSession.configureAudio({
-        android: {
-          preferredOutputList:
-            audioOut === "earpiece" ? ["earpiece", "speaker"] : ["speaker", "earpiece"],
-          audioTypeOptions:
-            savedNoise === "off"
-              ? AndroidAudioTypePresets.media
-              : AndroidAudioTypePresets.communication,
-        },
-        ios: { defaultOutput: audioOut === "earpiece" ? "earpiece" : "speaker" },
-      })
+      await AudioSession.configureAudio(buildMobileAudioSessionConfig(audioOut))
         .then(() => AudioSession.startAudioSession())
         .catch(() => {});
-      if (active) setPermissionsReady(true);
+      if (active) {
+        await syncActiveAudioRoute(true);
+        const btSettleTimer = setTimeout(() => {
+          void syncActiveAudioRoute(true);
+        }, 650);
+        audioRecoveryTimersRef.current.push(btSettleTimer);
+        setPermissionsReady(true);
+      }
     })();
     return () => {
       active = false;
+      clearAudioRecoveryTimers();
       cleanupTimers();
       void AudioSession.stopAudioSession().catch(() => {});
     };
-  }, [allowMemeBackgrounds, cleanupTimers]);
+  }, [allowMemeBackgrounds, cleanupTimers, clearAudioRecoveryTimers, syncActiveAudioRoute]);
 
   const roomOptions = useMemo(
     () => buildLiveKitRoomOptions(noiseMode, videoStreamConfig),
@@ -272,6 +334,10 @@ export function MeetingRoomScreen(props: MeetingRoomScreenProps) {
           videoStreamConfig={videoStreamConfig}
           allowMemeBackgrounds={allowMemeBackgrounds}
           virtualBackground={virtualBackground}
+          audioOutputPref={audioOutputPref}
+          activeAudioRoute={activeAudioRoute}
+          onSelectAudioRoute={handleSelectAudioRoute}
+          onRecoverAudioSession={recoverAudioSessionAfterInterruption}
           initialFacing={preJoinPrefs?.cameraFacing ?? "user"}
           onChangeNoiseMode={setNoiseMode}
           onChangeNoiseStrength={(v) => {

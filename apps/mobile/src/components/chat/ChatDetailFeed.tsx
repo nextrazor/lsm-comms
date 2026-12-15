@@ -7,7 +7,7 @@ import type {
   PlushkinResponseMode,
   UserRole,
 } from "@lsm/shared/client";
-import type { RefObject } from "react";
+import { type RefObject, useMemo } from "react";
 import {
   ActivityIndicator,
   FlatList,
@@ -82,20 +82,35 @@ interface ChatDetailFeedProps {
 export function ChatDetailFeed(p: ChatDetailFeedProps) {
   const { colors } = useAppTheme();
   const s = useStyles();
+  const invertedMessages = useMemo(() => [...p.messages].reverse(), [p.messages]);
+  const isEmpty = p.messages.length === 0 && p.uploadJobs.length === 0;
 
   return (
     <View style={s.feedWrap}>
       {p.loading ? (
         <ChatMessagesSkeleton />
+      ) : isEmpty ? (
+        <View style={s.emptyWrap}>
+          {p.isPlushkinBotChat ? (
+            <MobilePlushkinWelcome onSelectStarter={p.onSendStarter} />
+          ) : (
+            <EmptyState
+              icon={p.isThread ? "chatbubbles-outline" : "mail-open-outline"}
+              title={p.isThread ? "Пока нет комментариев" : "Сообщений пока нет"}
+              description="Напишите первое сообщение или прикрепите файл."
+            />
+          )}
+        </View>
       ) : (
         <FlatList
           {...PERF_FLATLIST_PROPS}
           ref={p.listRef}
-          data={p.messages}
+          inverted
+          data={invertedMessages}
           keyExtractor={(m) => m.id}
           maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
           onScroll={p.onScroll}
-          scrollEventThrottle={80}
+          scrollEventThrottle={60}
           onScrollToIndexFailed={(info) => {
             p.listRef.current?.scrollToOffset({
               offset: Math.max(0, info.averageItemLength * info.index),
@@ -103,22 +118,6 @@ export function ChatDetailFeed(p: ChatDetailFeedProps) {
             });
           }}
           ListHeaderComponent={
-            p.loadingOlder ? (
-              <ActivityIndicator color={colors.primary} style={s.pageLoader} />
-            ) : null
-          }
-          ListEmptyComponent={
-            p.isPlushkinBotChat ? (
-              <MobilePlushkinWelcome onSelectStarter={p.onSendStarter} />
-            ) : (
-              <EmptyState
-                icon={p.isThread ? "chatbubbles-outline" : "mail-open-outline"}
-                title={p.isThread ? "Пока нет комментариев" : "Сообщений пока нет"}
-                description="Напишите первое сообщение или прикрепите файл."
-              />
-            )
-          }
-          ListFooterComponent={
             <View>
               {p.uploadJobs.map((job) => (
                 <MobileUploadingMessageRow
@@ -134,9 +133,15 @@ export function ChatDetailFeed(p: ChatDetailFeedProps) {
               ) : null}
             </View>
           }
+          ListFooterComponent={
+            p.loadingOlder ? (
+              <ActivityIndicator color={colors.primary} style={s.pageLoader} />
+            ) : null
+          }
           renderItem={({ item, index }) => {
-            const prev = p.messages[index - 1];
-            const next = p.messages[index + 1];
+            // In an inverted list, index + 1 is chronologically earlier (above) and index - 1 is later (below)
+            const prev = invertedMessages[index + 1];
+            const next = invertedMessages[index - 1];
             const showDate =
               !prev || getLocalDateKey(prev.createdAt) !== getLocalDateKey(item.createdAt);
             const groupedPrev =
@@ -200,7 +205,12 @@ export function ChatDetailFeed(p: ChatDetailFeedProps) {
       )}
 
       {p.showScrollBottom ? (
-        <Pressable onPress={p.onJumpToLatest} style={s.scrollFab}>
+        <Pressable
+          onPress={p.onJumpToLatest}
+          accessibilityRole="button"
+          accessibilityLabel="Прокрутить вниз"
+          style={s.scrollFab}
+        >
           <Ionicons name="arrow-down" size={19} color="#ffffff" />
           {p.unreadBelow > 0 ? (
             <View style={s.fabBadge}>
@@ -215,18 +225,24 @@ export function ChatDetailFeed(p: ChatDetailFeedProps) {
 
 const useStyles = createThemedStyles((c) => ({
   feedWrap: { flex: 1 },
+  emptyWrap: { flex: 1, justifyContent: "center" },
   pageLoader: { paddingVertical: 12 },
   scrollFab: {
     position: "absolute",
     right: 14,
     bottom: 14,
+    zIndex: 20,
     width: 42,
     height: 42,
     borderRadius: 21,
     backgroundColor: c.primary,
     alignItems: "center",
     justifyContent: "center",
-    elevation: 4,
+    elevation: 6,
+    shadowColor: "#000000",
+    shadowOpacity: 0.25,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 3 },
   },
   fabBadge: {
     position: "absolute",

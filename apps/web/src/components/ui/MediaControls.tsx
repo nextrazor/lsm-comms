@@ -24,6 +24,7 @@ import {
 } from "../../lib/mediaStudio";
 
 export {
+  MediaDeviceSelect,
   OutgoingMicVolumeSlider,
   OutgoingScreenVolumeSlider,
   SpeakerOutputControl,
@@ -51,9 +52,9 @@ export const MicLevelMeter = memo(function MicLevelMeter({
   return (
     <div
       data-testid={testId}
-      className={`flex items-center gap-3 rounded-xl border border-line bg-canvas/75 ${compact ? "px-3 py-2" : "px-3.5 py-2.5"}`}
+      className={`flex flex-wrap sm:flex-nowrap items-center gap-x-3 gap-y-1.5 rounded-xl border border-line bg-canvas/75 ${compact ? "px-3 py-2" : "px-3.5 py-2.5"}`}
     >
-      <div className="flex items-center gap-2 shrink-0">
+      <div className={`flex items-center gap-2 ${permissionError ? "min-w-0 flex-1" : "shrink-0"}`}>
         {enabled && !permissionError ? (
           <Mic
             className={`h-3.5 w-3.5 shrink-0 ${hasSignal ? "text-emerald-400" : "text-fg-muted"}`}
@@ -62,23 +63,25 @@ export const MicLevelMeter = memo(function MicLevelMeter({
           <MicOff className="h-3.5 w-3.5 shrink-0 text-fg-muted" />
         )}
         <span
-          className={`text-xs whitespace-nowrap ${permissionError ? "text-amber-300" : enabled ? "text-fg-secondary" : "text-fg-muted"}`}
+          className={`text-xs ${permissionError ? "text-amber-300 leading-snug" : enabled ? "whitespace-nowrap text-fg-secondary" : "whitespace-nowrap text-fg-muted"}`}
         >
           {permissionError ?? (enabled ? "Уровень сигнала" : "Микрофон выключен")}
         </span>
       </div>
-      <div className="flex flex-1 items-center gap-1 h-1.5 min-w-0" aria-hidden="true">
-        {METER_SEGMENTS.map((idx) => {
-          const lit = idx < activeCount;
-          const isClip = idx >= 10;
-          return (
-            <span
-              key={idx}
-              className={`h-full flex-1 rounded-full ${lit ? (isClip ? "bg-amber-400" : "bg-emerald-400") : "bg-fg-dim/25"}`}
-            />
-          );
-        })}
-      </div>
+      {!permissionError && (
+        <div className="flex flex-1 items-center gap-1 h-1.5 min-w-[72px]" aria-hidden="true">
+          {METER_SEGMENTS.map((idx) => {
+            const lit = idx < activeCount;
+            const isClip = idx >= 10;
+            return (
+              <span
+                key={idx}
+                className={`h-full flex-1 rounded-full ${lit ? (isClip ? "bg-amber-400" : "bg-emerald-400") : "bg-fg-dim/25"}`}
+              />
+            );
+          })}
+        </div>
+      )}
       {enabled && !permissionError && (
         <span
           className={`shrink-0 text-[11px] ${hasSignal ? "font-medium text-emerald-400" : "text-fg-muted"}`}
@@ -164,7 +167,7 @@ export function BackgroundEffectPicker({
         setUploadError(null);
         onChange(next);
       }}
-      className={`flex-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition ${active ? "border-accent/55 bg-accent-soft text-accent font-semibold" : "border-line bg-surface-elevated text-fg-secondary hover:bg-surface-hover hover:text-fg"}`}
+      className={`min-w-0 flex-1 truncate rounded-lg border px-1.5 sm:px-2.5 py-1.5 text-[11px] sm:text-xs font-medium whitespace-nowrap transition ${active ? "border-accent/55 bg-accent-soft text-accent font-semibold" : "border-line bg-surface-elevated text-fg-secondary hover:bg-surface-hover hover:text-fg"}`}
     >
       {label}
     </button>
@@ -179,12 +182,12 @@ export function BackgroundEffectPicker({
   });
   return (
     <div className="space-y-2.5">
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="flex items-center gap-1.5 text-xs font-medium text-fg-secondary">
-          <Sparkles className="h-3.5 w-3.5 text-sky-400" />
+          <Sparkles className="h-3.5 w-3.5 text-sky-400 shrink-0" />
           Фон и размытие
         </span>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
           {effectBusy && (
             <span className="inline-flex items-center gap-1.5 text-xs text-sky-300">
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -250,7 +253,7 @@ export function BackgroundEffectPicker({
 
       {showPresets && galleryOpen && (
         <>
-          <div className="flex items-center justify-between gap-2 pt-0.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
             {allowMemeBackgrounds ? (
               <div
                 role="tablist"
@@ -434,7 +437,7 @@ export function NoiseSuppressionControl({
             type="button"
             data-testid={`${testIdPrefix}-${m.id}`}
             onClick={() => onChange({ ...active, mode: m.id })}
-            className={`rounded-lg border px-2 py-1.5 text-xs font-medium transition ${active.mode === m.id ? "border-accent/60 bg-accent-soft text-fg font-semibold" : "border-line bg-surface-elevated text-fg-secondary hover:bg-surface-hover"}`}
+            className={`min-w-0 truncate rounded-lg border px-1.5 sm:px-2 py-1.5 text-[11px] sm:text-xs font-medium transition ${active.mode === m.id ? "border-accent/60 bg-accent-soft text-fg font-semibold" : "border-line bg-surface-elevated text-fg-secondary hover:bg-surface-hover"}`}
           >
             {m.label}
           </button>

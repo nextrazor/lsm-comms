@@ -199,6 +199,9 @@ export function AudioVideoSettingsTab({
             }}
             options={ROUTE_OPTIONS.map((r) => ({ id: r.id, label: r.label }))}
           />
+          <Text style={s.routeHint}>
+            Bluetooth и проводные наушники определяются и подключаются автоматически в любом режиме.
+          </Text>
         </View>
         <Btn
           testID="settings-av-test-sound"
@@ -254,4 +257,5 @@ const useStyles = createThemedStyles((colors) => ({
   },
   stepBtnTxt: { color: colors.text, fontSize: 11.5, fontWeight: "600" },
   routeBlock: { gap: 6, marginTop: 4 },
+  routeHint: { color: colors.textMuted, fontSize: 11.5, lineHeight: 16 },
 }));

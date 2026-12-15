@@ -1,19 +1,22 @@
 import { Check, Mic, RefreshCw, SlidersHorizontal, Video } from "lucide-react";
 import { useEffect, useState } from "react";
 import {
+  isMobileAudioEnvironment,
   loadSavedMediaConfig,
   type PreJoinMediaConfig,
   saveMediaConfig,
   useMediaDevicesList,
 } from "../lib/mediaStudio";
+import { buildDeviceConfigPatch } from "./meeting/useMeetingAudioDevices";
 import {
   BackgroundEffectPicker,
+  MediaDeviceSelect,
   NoiseSuppressionControl,
   OutgoingMicVolumeSlider,
   SpeakerOutputControl,
 } from "./ui/MediaControls";
 import { MicHotkeySettings } from "./ui/MicHotkeySettings";
-import { Button, Field, Modal, SectionCard, Select } from "./ui/Primitives";
+import { Button, Field, Modal, SectionCard } from "./ui/Primitives";
 import { type SettingsHubSection, SettingsTabBar } from "./ui/SettingsTabBar";
 
 export interface AudioVideoSettingsModalProps {
@@ -37,12 +40,15 @@ export function AudioVideoSettingsModal({
     audioInputs,
     videoInputs,
     audioOutputs,
+    autoHeadsetInput,
+    autoHeadsetOutput,
     supportsSelectAudioOutput,
     needsAudioPermission,
     permissionError,
     refresh: refreshDevices,
     requestAudioPermission,
   } = useMediaDevicesList();
+  const isMobileEnv = isMobileAudioEnvironment();
 
   useEffect(() => {
     if (open) void refreshDevices();
@@ -61,7 +67,7 @@ export function AudioVideoSettingsModal({
       open={open}
       onClose={onClose}
       size="xl"
-      className="max-h-[min(92vh,840px)]"
+      className="sm:max-h-[min(calc(var(--lsm-vh,100dvh)-2rem),840px)]"
       testId="audio-video-settings-modal"
       ariaLabel="Настройки аудио и видео"
       title="Настройки"
@@ -69,7 +75,7 @@ export function AudioVideoSettingsModal({
       icon={<SlidersHorizontal className="h-4 w-4" />}
       bodyClassName="!p-0 flex flex-1 min-h-0 flex-col overflow-hidden"
       footer={
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="inline-flex items-center gap-1.5 text-xs text-fg-muted">
             {savedPing ? (
               <>
@@ -91,7 +97,7 @@ export function AudioVideoSettingsModal({
         onSelect={onSwitchSettingsTab}
         showExchange={showExchangeTab}
       />
-      <div className="lsm-scroll flex-1 min-h-0 overflow-y-auto px-5 pt-3 pb-4 space-y-3">
+      <div className="lsm-scroll flex-1 min-h-0 overflow-y-auto px-3.5 sm:px-5 pt-3 pb-4 space-y-3">
         <SectionCard className="space-y-3 p-3.5">
           <div className="flex items-center justify-between gap-2">
             <div className="text-[11px] font-semibold uppercase tracking-wider text-fg-secondary">
@@ -132,19 +138,17 @@ export function AudioVideoSettingsModal({
               }
               htmlFor="settings-camera-select"
             >
-              <Select
+              <MediaDeviceSelect
                 id="settings-camera-select"
-                data-testid="settings-camera-select"
+                testId="settings-camera-select"
                 value={config.videoInputDeviceId}
-                onChange={(e) => updateConfig({ ...config, videoInputDeviceId: e.target.value })}
-              >
-                <option value="">По умолчанию</option>
-                {videoInputs.map((d, i) => (
-                  <option key={d.deviceId || `cam-${i}`} value={d.deviceId}>
-                    {d.label || `Камера ${i + 1}`}
-                  </option>
-                ))}
-              </Select>
+                savedLabel={config.videoInputDeviceLabel}
+                devices={videoInputs}
+                fallbackPrefix="Камера"
+                onChange={(id) =>
+                  updateConfig(buildDeviceConfigPatch(config, "videoinput", id, videoInputs))
+                }
+              />
             </Field>
             <Field
               label={
@@ -155,28 +159,31 @@ export function AudioVideoSettingsModal({
               }
               htmlFor="settings-mic-select"
             >
-              <Select
+              <MediaDeviceSelect
                 id="settings-mic-select"
-                data-testid="settings-mic-select"
+                testId="settings-mic-select"
                 value={config.audioInputDeviceId}
-                onChange={(e) => updateConfig({ ...config, audioInputDeviceId: e.target.value })}
-              >
-                <option value="">По умолчанию</option>
-                {audioInputs.map((d, i) => (
-                  <option key={d.deviceId || `mic-${i}`} value={d.deviceId}>
-                    {d.label || `Микрофон ${i + 1}`}
-                  </option>
-                ))}
-              </Select>
+                savedLabel={config.audioInputDeviceLabel}
+                autoDetectedLabel={isMobileEnv ? autoHeadsetInput?.label : undefined}
+                devices={audioInputs}
+                fallbackPrefix="Микрофон"
+                onChange={(id) =>
+                  updateConfig(buildDeviceConfigPatch(config, "audioinput", id, audioInputs))
+                }
+              />
             </Field>
           </div>
           <SpeakerOutputControl
             audioOutputDeviceId={config.audioOutputDeviceId}
+            audioOutputDeviceLabel={config.audioOutputDeviceLabel}
+            autoHeadsetOutputLabel={isMobileEnv ? autoHeadsetOutput?.label : undefined}
             audioOutputs={audioOutputs}
             supportsSelectAudioOutput={supportsSelectAudioOutput}
             needsAudioPermission={needsAudioPermission}
             permissionError={permissionError}
-            onChangeDevice={(id) => updateConfig({ ...config, audioOutputDeviceId: id })}
+            onChangeDevice={(id) =>
+              updateConfig(buildDeviceConfigPatch(config, "audiooutput", id, audioOutputs))
+            }
             onRefreshDevices={refreshDevices}
             onRequestAudioPermission={requestAudioPermission}
             selectId="settings-speaker-select"

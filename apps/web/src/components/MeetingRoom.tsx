@@ -76,6 +76,7 @@ import {
   sanitizeNoiseSuppressionConfig,
   sanitizeVideoStreamConfig,
   saveMediaConfig,
+  updateActiveCallRecoveryMediaConfig,
   type VideoStreamConfig,
 } from "../lib/mediaPrefs";
 import { useBackgroundEffectManager } from "../lib/mediaStudio";
@@ -136,6 +137,7 @@ import {
 import { ParticipantsPanel } from "./meeting/ParticipantsPanel";
 import { useBreakoutSession } from "./meeting/useBreakoutSession";
 import { useLocalMicNoiseEffect } from "./meeting/useLocalMicNoiseEffect";
+import { useMeetingAudioDevices } from "./meeting/useMeetingAudioDevices";
 import { isEditableElement, useMicHotkeys } from "./meeting/useMicHotkeys";
 import { usePlushkinSession } from "./meeting/usePlushkinSession";
 import { VideoStage } from "./meeting/VideoStage";
@@ -534,12 +536,25 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
   );
 
   const micStreamTrack = processedMicTrack ?? microphoneTrack?.track?.mediaStreamTrack ?? null;
+  const syncDesiredMediaTracksRef = useRef<
+    ((reason: "device-change" | "foreground") => Promise<void>) | null
+  >(null);
+  const audioDevices = useMeetingAudioDevices({
+    room,
+    mediaConfigRef,
+    setMediaConfig: state.setMediaConfig,
+    leavingRef: stateLeavingRef,
+    desiredMicRef,
+    micRecoveryNeededRef,
+    syncDesiredMediaTracksRef,
+    applyExternalSinkId: state.applyExternalSinkId,
+    pushToast: statePushToast,
+  });
   const clearStaleDevice = useCallback(
     (kind: "audio" | "video") => {
-      const cur = mediaConfigRef.current;
       const key = kind === "audio" ? "audioInputDeviceId" : "videoInputDeviceId";
-      if (!cur[key]) return;
-      const next = { ...cur, [key]: "" };
+      if (!mediaConfigRef.current[key]) return;
+      const next = { ...mediaConfigRef.current, [key]: "" };
       mediaConfigRef.current = next;
       saveMediaConfig(next);
       state.setMediaConfig(next);
@@ -568,8 +583,9 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
       stateSuppressMediaErrRef.current = true;
       try {
         const cfg = mediaConfigRef.current;
-        if (cfg.audioOutputDeviceId)
-          void room.switchActiveDevice("audiooutput", cfg.audioOutputDeviceId).catch(() => {});
+        const targets = await audioDevices.resolveAudioTargets();
+        if (targets.outputDeviceId || cfg.audioOutputDeviceId)
+          void audioDevices.applyResolvedOutput(targets.outputDeviceId);
         void room.startAudio().catch(() => {});
         if (desiredMicRef.current && !micBusyRef.current) {
           const micPub = room.localParticipant.getTrackPublication(Track.Source.Microphone);
@@ -587,7 +603,7 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
             setMicBusy(true);
             try {
               const res = await enableMicrophoneResilient(room, {
-                deviceId: cfg.audioInputDeviceId || undefined,
+                deviceId: targets.inputDeviceId || undefined,
                 noiseSuppression: cfg.noiseSuppression ?? DEFAULT_NOISE_SUPPRESSION,
                 forceRecreate:
                   reason !== "initial" &&
@@ -640,6 +656,7 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
       }
     },
     [
+      audioDevices,
       clearStaleDevice,
       room,
       stateLeavingRef,
@@ -650,6 +667,7 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
       stateDesiredCamRef,
     ],
   );
+  syncDesiredMediaTracksRef.current = syncDesiredMediaTracks;
 
   useEffect(() => {
     if (connectionState !== ConnectionState.Connected) return;
@@ -679,11 +697,14 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
       }
       if (pub.source === Track.Source.Microphone) {
         const mst = pub.track?.mediaStreamTrack;
+        // Hardware/OS mute (mst.muted === true, e.g. cellular phone call interruption)
+        // must NOT turn off desiredMicRef; mark for recovery instead.
         if (
           room.state === ConnectionState.Connected &&
           document.visibilityState === "visible" &&
           !mediaSyncInFlightRef.current &&
-          mst?.readyState === "live"
+          mst?.readyState === "live" &&
+          !mst.muted
         )
           desiredMicRef.current = false;
         else if (desiredMicRef.current) micRecoveryNeededRef.current = true;
@@ -767,33 +788,6 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
       micStreamTrack.removeEventListener("unmute", clearT);
     };
   }, [micStreamTrack, room, state.leavingRef, state.switchingRoomRef, syncDesiredMediaTracks]);
-
-  useEffect(() => {
-    if (typeof navigator === "undefined" || !navigator.mediaDevices?.addEventListener) return;
-    let devTimer: number | null = null;
-    const onDev = () => {
-      if (
-        state.leavingRef.current ||
-        !desiredMicRef.current ||
-        room.state !== ConnectionState.Connected
-      )
-        return;
-      if (devTimer !== null) window.clearTimeout(devTimer);
-      devTimer = window.setTimeout(() => {
-        devTimer = null;
-        const pub = room.localParticipant.getTrackPublication(Track.Source.Microphone);
-        if (!isLocalAudioTrackHealthy(pub) || pub?.track?.mediaStreamTrack?.muted) {
-          micRecoveryNeededRef.current = true;
-          if (document.visibilityState === "visible") void syncDesiredMediaTracks("device-change");
-        }
-      }, 650);
-    };
-    navigator.mediaDevices.addEventListener("devicechange", onDev);
-    return () => {
-      if (devTimer !== null) window.clearTimeout(devTimer);
-      navigator.mediaDevices.removeEventListener("devicechange", onDev);
-    };
-  }, [room, state.leavingRef, syncDesiredMediaTracks]);
 
   const localCamVideoTrack =
     isCameraEnabled && cameraTrack?.track ? (cameraTrack.track as LocalVideoTrack) : undefined;
@@ -1289,7 +1283,9 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
 
   const handleModalConfigChange = useCallback(
     (next: PreJoinMediaConfig) => {
+      updateActiveCallRecoveryMediaConfig(next);
       if (next.audioInputDeviceId !== state.mediaConfig.audioInputDeviceId) {
+        audioDevices.noteManualInputSelection(next.audioInputDeviceId || "");
         void room
           .switchActiveDevice("audioinput", next.audioInputDeviceId || "default")
           .catch(async (err) => {
@@ -1321,13 +1317,11 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
           }).catch((e) => state.setActionError(formatMediaError("camera", e)));
       }
       if (next.audioOutputDeviceId !== state.mediaConfig.audioOutputDeviceId)
-        void room
-          .switchActiveDevice("audiooutput", next.audioOutputDeviceId || "default")
-          .catch(() => {});
+        void audioDevices.applyResolvedOutput(next.audioOutputDeviceId || "");
       setEffectWarning(null);
       state.setMediaConfig(next);
     },
-    [isCameraEnabled, room, state],
+    [audioDevices, isCameraEnabled, room, state],
   );
 
   const runMediaToggle = useCallback(
@@ -1377,8 +1371,9 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
           micRecoveryNeededRef.current = false;
           setMicRecoveryPrompt(false);
           if (next) {
+            const targets = await audioDevices.resolveAudioTargets();
             const res = await enableMicrophoneResilient(room, {
-              deviceId: mediaConfigRef.current.audioInputDeviceId || undefined,
+              deviceId: targets.inputDeviceId || undefined,
               noiseSuppression:
                 mediaConfigRef.current.noiseSuppression ?? DEFAULT_NOISE_SUPPRESSION,
               forceRecreate: Boolean(pub && !isLocalAudioTrackHealthy(pub)),
@@ -1387,7 +1382,7 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
           } else await disableMicrophoneResilient(room);
         },
       }),
-    [clearStaleDevice, isMicrophoneEnabled, room, runMediaToggle],
+    [audioDevices, clearStaleDevice, isMicrophoneEnabled, room, runMediaToggle],
   );
 
   const handleRestartMic = useCallback(
@@ -1401,18 +1396,20 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
         onError: () => setMicRecoveryPrompt(true),
         fn: async () => {
           desiredMicRef.current = true;
+          const targets = await audioDevices.resolveAudioTargets();
           const res = await enableMicrophoneResilient(room, {
-            deviceId: mediaConfigRef.current.audioInputDeviceId || undefined,
+            deviceId: targets.inputDeviceId || undefined,
             noiseSuppression: mediaConfigRef.current.noiseSuppression ?? DEFAULT_NOISE_SUPPRESSION,
             forceRecreate: true,
           });
+          if (targets.outputDeviceId) void audioDevices.applyResolvedOutput(targets.outputDeviceId);
           micRecoveryNeededRef.current = false;
           setMicRecoveryPrompt(false);
           if (res.clearedStaleDeviceId) clearStaleDevice("audio");
           state.pushToast({ message: "Микрофон перезапущен", tone: "success" }, 2800);
         },
       }),
-    [clearStaleDevice, room, runMediaToggle, state],
+    [audioDevices, clearStaleDevice, room, runMediaToggle, state],
   );
 
   const toggleCamera = useCallback(
@@ -3370,12 +3367,14 @@ function useMeetingRoomOuter(props: MeetingRoomProps) {
     remoteMicVolumes,
   ]);
   useEffect(() => () => volumeManagerRef.current?.dispose(), []);
-  useEffect(() => {
-    sessionDelegatesRef.current.audioPlayerRef.current?.setSinkId(
-      mediaConfig.audioOutputDeviceId || "",
-    );
-    volumeManagerRef.current?.setSinkId(mediaConfig.audioOutputDeviceId || "");
-  }, [mediaConfig.audioOutputDeviceId]);
+  const applyExternalSinkId = useCallback((deviceId: string) => {
+    sessionDelegatesRef.current.audioPlayerRef.current?.setSinkId(deviceId || "");
+    volumeManagerRef.current?.setSinkId(deviceId || "");
+  }, []);
+  useEffect(
+    () => applyExternalSinkId(mediaConfig.audioOutputDeviceId || ""),
+    [applyExternalSinkId, mediaConfig.audioOutputDeviceId],
+  );
 
   const runOuterAction = useCallback(
     async (
@@ -3544,6 +3543,7 @@ function useMeetingRoomOuter(props: MeetingRoomProps) {
     userToken,
     mediaConfig,
     setMediaConfig,
+    applyExternalSinkId,
     desiredCamRef,
     rightPanel,
     setRightPanel,

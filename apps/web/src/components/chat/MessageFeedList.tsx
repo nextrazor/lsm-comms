@@ -42,6 +42,7 @@ export interface MessageFeedListProps {
   uploadHidden?: boolean;
   onUploadCountChange?: (count: number) => void;
   scrollContainerRef?: RefObject<HTMLDivElement | null>;
+  scrollToTailNonce?: number;
   token: string;
   currentUserId?: string;
   currentUserName?: string;
@@ -98,6 +99,7 @@ export function MessageFeedList({
   uploadHidden = false,
   onUploadCountChange,
   scrollContainerRef,
+  scrollToTailNonce = 0,
   token,
   currentUserId,
   currentUserName,
@@ -282,6 +284,17 @@ export function MessageFeedList({
       return cur;
     });
   }, [messages, scopeKey, scrollContainerRef]);
+
+  useEffect(() => {
+    if (scrollToTailNonce <= 0) return;
+    scrollAnchorRef.current = null;
+    setWindowState({
+      scopeKey,
+      start: Math.max(0, messages.length - WINDOW_INITIAL),
+      end: messages.length,
+      pinnedToTail: true,
+    });
+  }, [scrollToTailNonce, scopeKey, messages.length]);
 
   useLayoutEffect(() => {
     const saved = scrollAnchorRef.current;

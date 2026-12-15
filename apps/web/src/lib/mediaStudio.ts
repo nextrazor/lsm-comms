@@ -6,7 +6,9 @@ import type { LocalVideoTrack } from "livekit-client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   DEVICE_CHANGE_RETRY_DELAYS_MS,
+  findPreferredHeadsetDevice,
   formatAudioPermissionError,
+  isMobileAudioEnvironment,
   partitionMediaDevices,
   requestAudioDevicePermission,
 } from "./mediaDevices";
@@ -47,6 +49,7 @@ export {
   getVirtualBackgroundsByPack,
   getVirtualBackgroundsForAudience,
   isMemeVirtualBackground,
+  isMobileAudioEnvironment,
   loadSavedMediaConfig,
   type NoiseSuppressionConfig,
   type NoiseSuppressionMode,
@@ -68,6 +71,8 @@ export interface MediaDevicesState {
   audioInputs: MediaDeviceInfo[];
   videoInputs: MediaDeviceInfo[];
   audioOutputs: MediaDeviceInfo[];
+  autoHeadsetInput: MediaDeviceInfo | null;
+  autoHeadsetOutput: MediaDeviceInfo | null;
   supportsSinkId: boolean;
   supportsSelectAudioOutput: boolean;
   needsAudioPermission: boolean;
@@ -190,10 +195,15 @@ export function useMediaDevicesList(): MediaDevicesState {
     };
   }, [refresh]);
 
+  const autoHeadsetInput = findPreferredHeadsetDevice(audioInputs);
+  const autoHeadsetOutput = findPreferredHeadsetDevice(audioOutputs);
+
   return {
     audioInputs,
     videoInputs,
     audioOutputs,
+    autoHeadsetInput,
+    autoHeadsetOutput,
     supportsSinkId,
     supportsSelectAudioOutput,
     needsAudioPermission,

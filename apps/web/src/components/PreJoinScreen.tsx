@@ -21,14 +21,17 @@ import {
   sanitizeBackgroundEffectForAudience,
   saveMediaConfig,
   useBackgroundEffectManager,
-  useMediaDevicesList,
 } from "../lib/mediaStudio";
 import { buildAudioCaptureOptions, NoiseSuppressionManager } from "../lib/noiseSuppression";
 import { buildCameraCaptureOptions, resolveVideoStreamProfile } from "../lib/videoStreaming";
+import {
+  buildDeviceConfigPatch,
+  useResolvedPreJoinAudioDevices,
+} from "./meeting/useMeetingAudioDevices";
 import { PreJoinAdvancedMediaCard } from "./PreJoinAdvancedMediaCard";
 import { PreJoinPreviewPane } from "./PreJoinPreviewPane";
-import { SpeakerOutputControl } from "./ui/MediaControls";
-import { Button, Field, Input, Select } from "./ui/Primitives";
+import { MediaDeviceSelect, SpeakerOutputControl } from "./ui/MediaControls";
+import { Button, Field, Input } from "./ui/Primitives";
 
 export interface PreJoinScreenProps {
   meetingTitle: string;
@@ -105,16 +108,15 @@ export function PreJoinScreen({
   noiseSuppressionRef.current = config.noiseSuppression;
 
   const bgManager = useBackgroundEffectManager();
+  const devState = useResolvedPreJoinAudioDevices(config, setConfig);
   const {
     audioInputs,
     videoInputs,
     audioOutputs,
-    supportsSelectAudioOutput,
-    needsAudioPermission,
-    permissionError,
     refresh: refreshDevices,
-    requestAudioPermission,
-  } = useMediaDevicesList();
+    isMobileEnv,
+    effectiveMicId: effectivePreJoinMicId,
+  } = devState;
   useEffect(() => {
     saveMediaConfig(config);
   }, [config]);
@@ -257,11 +259,10 @@ export function PreJoinScreen({
         let track: LocalAudioTrack;
         try {
           track = await createLocalAudioTrack(
-            buildAudioCaptureOptions(nsCfg, config.audioInputDeviceId || undefined),
+            buildAudioCaptureOptions(nsCfg, effectivePreJoinMicId || undefined),
           );
         } catch (err) {
-          if (config.audioInputDeviceId && err instanceof Error && err.name !== "NotAllowedError") {
-            setConfig((p) => ({ ...p, audioInputDeviceId: "" }));
+          if (effectivePreJoinMicId && err instanceof Error && err.name !== "NotAllowedError") {
             track = await createLocalAudioTrack(buildAudioCaptureOptions(nsCfg));
           } else throw err;
         }
@@ -292,7 +293,7 @@ export function PreJoinScreen({
     };
   }, [
     config.audioEnabled,
-    config.audioInputDeviceId,
+    effectivePreJoinMicId,
     releasedForJoin,
     refreshDevices,
     stopAudioPreview,
@@ -446,9 +447,9 @@ export function PreJoinScreen({
   return (
     <div
       data-testid="prejoin-screen"
-      className="min-h-screen w-full bg-canvas text-fg flex items-center justify-center px-3 py-4 sm:px-5 sm:py-5"
+      className="min-h-[var(--lsm-vh,100dvh)] w-full bg-canvas text-fg flex items-center justify-center px-2.5 py-3 pb-[max(1rem,env(safe-area-inset-bottom))] sm:px-5 sm:py-5"
     >
-      <div className="w-full max-w-5xl rounded-2xl border border-line-strong bg-surface p-5 md:p-6 shadow-2xl flex flex-col lg:max-h-[min(calc(100vh-32px),820px)] lg:overflow-hidden">
+      <div className="w-full max-w-5xl rounded-2xl border border-line-strong bg-surface p-3.5 sm:p-5 md:p-6 shadow-2xl flex flex-col lg:max-h-[min(calc(100vh-32px),820px)] lg:overflow-hidden">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-line pb-3.5 shrink-0">
           <div className="flex items-center gap-3">
             {onBack && (
@@ -546,21 +547,17 @@ export function PreJoinScreen({
                   }
                   htmlFor="prejoin-camera-select"
                 >
-                  <Select
+                  <MediaDeviceSelect
                     id="prejoin-camera-select"
-                    data-testid="prejoin-camera-select"
+                    testId="prejoin-camera-select"
                     value={config.videoInputDeviceId}
-                    onChange={(e) =>
-                      setConfig((p) => ({ ...p, videoInputDeviceId: e.target.value }))
+                    savedLabel={config.videoInputDeviceLabel}
+                    devices={videoInputs}
+                    fallbackPrefix="Камера"
+                    onChange={(id) =>
+                      setConfig((p) => buildDeviceConfigPatch(p, "videoinput", id, videoInputs))
                     }
-                  >
-                    <option value="">По умолчанию</option>
-                    {videoInputs.map((d, i) => (
-                      <option key={d.deviceId || `cam-${i}`} value={d.deviceId}>
-                        {d.label || `Камера ${i + 1}`}
-                      </option>
-                    ))}
-                  </Select>
+                  />
                 </Field>
                 <Field
                   label={
@@ -571,31 +568,34 @@ export function PreJoinScreen({
                   }
                   htmlFor="prejoin-mic-select"
                 >
-                  <Select
+                  <MediaDeviceSelect
                     id="prejoin-mic-select"
-                    data-testid="prejoin-mic-select"
+                    testId="prejoin-mic-select"
                     value={config.audioInputDeviceId}
-                    onChange={(e) =>
-                      setConfig((p) => ({ ...p, audioInputDeviceId: e.target.value }))
+                    savedLabel={config.audioInputDeviceLabel}
+                    autoDetectedLabel={isMobileEnv ? devState.autoHeadsetInput?.label : undefined}
+                    devices={audioInputs}
+                    fallbackPrefix="Микрофон"
+                    onChange={(id) =>
+                      setConfig((p) => buildDeviceConfigPatch(p, "audioinput", id, audioInputs))
                     }
-                  >
-                    <option value="">По умолчанию</option>
-                    {audioInputs.map((d, i) => (
-                      <option key={d.deviceId || `mic-${i}`} value={d.deviceId}>
-                        {d.label || `Микрофон ${i + 1}`}
-                      </option>
-                    ))}
-                  </Select>
+                  />
                 </Field>
                 <SpeakerOutputControl
                   audioOutputDeviceId={config.audioOutputDeviceId}
+                  audioOutputDeviceLabel={config.audioOutputDeviceLabel}
+                  autoHeadsetOutputLabel={
+                    isMobileEnv ? devState.autoHeadsetOutput?.label : undefined
+                  }
                   audioOutputs={audioOutputs}
-                  supportsSelectAudioOutput={supportsSelectAudioOutput}
-                  needsAudioPermission={needsAudioPermission}
-                  permissionError={permissionError}
-                  onChangeDevice={(id) => setConfig((p) => ({ ...p, audioOutputDeviceId: id }))}
+                  supportsSelectAudioOutput={devState.supportsSelectAudioOutput}
+                  needsAudioPermission={devState.needsAudioPermission}
+                  permissionError={devState.permissionError}
+                  onChangeDevice={(id) =>
+                    setConfig((p) => buildDeviceConfigPatch(p, "audiooutput", id, audioOutputs))
+                  }
                   onRefreshDevices={refreshDevices}
-                  onRequestAudioPermission={requestAudioPermission}
+                  onRequestAudioPermission={devState.requestAudioPermission}
                   selectId="prejoin-speaker-select"
                   selectTestId="prejoin-speaker-select"
                   testButtonTestId="prejoin-test-speaker"

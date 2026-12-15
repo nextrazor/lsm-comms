@@ -337,6 +337,7 @@ const useStyles = createThemedStyles((colors) => ({
   muted: { color: colors.textMuted, fontSize: 12 },
   verRow: {
     flexDirection: "row",
+    flexWrap: "wrap",
     alignItems: "center",
     justifyContent: "space-between",
     gap: 8,

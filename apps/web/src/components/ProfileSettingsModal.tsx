@@ -228,7 +228,7 @@ export function ProfileSettingsModal({
       onClose={onClose}
       disabled={saving || uploadingAvatar || deletingAvatar}
       size="xl"
-      className="max-h-[min(92vh,840px)]"
+      className="sm:max-h-[min(calc(var(--lsm-vh,100dvh)-2rem),840px)]"
       testId="profile-settings-modal"
       ariaLabel="Настройки профиля"
       title="Настройки"
@@ -236,11 +236,11 @@ export function ProfileSettingsModal({
       icon={<UserIcon className="h-4 w-4" />}
       bodyClassName="!p-0 flex flex-1 min-h-0 flex-col overflow-hidden"
       footer={
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3">
           <span className="text-[11px] text-fg-muted">
             {isDirty ? "Есть несохранённые изменения" : "Все изменения сохранены"}
           </span>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 ml-auto">
             <Button variant="secondary" size="md" onClick={onClose}>
               Закрыть
             </Button>
@@ -269,7 +269,7 @@ export function ProfileSettingsModal({
       <form
         id="profile-settings-form"
         onSubmit={handleSubmit}
-        className="lsm-scroll flex-1 min-h-0 overflow-y-auto px-5 pt-2.5 pb-3 space-y-2"
+        className="lsm-scroll flex-1 min-h-0 overflow-y-auto px-3.5 sm:px-5 pt-2.5 pb-3 space-y-2"
       >
         <SectionCard className="flex flex-col sm:flex-row items-center gap-3 p-2.5">
           <button
@@ -405,7 +405,7 @@ export function ProfileSettingsModal({
           {emojiPickerOpen && (
             <div
               data-testid="profile-emoji-grid"
-              className="grid grid-cols-8 gap-1 rounded-xl border border-line-strong bg-surface-elevated p-2"
+              className="grid grid-cols-6 sm:grid-cols-8 gap-1 rounded-xl border border-line-strong bg-surface-elevated p-2"
             >
               {USER_STATUS_EMOJIS.map((emoji) => (
                 <button

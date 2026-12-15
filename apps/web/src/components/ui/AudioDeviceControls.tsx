@@ -17,8 +17,58 @@ import {
 } from "../../lib/participantAudioVolume";
 import { Select, VolumeSlider } from "./Primitives";
 
+export function MediaDeviceSelect({
+  id,
+  testId,
+  ariaLabel,
+  value,
+  savedLabel,
+  devices,
+  fallbackPrefix,
+  autoDetectedLabel,
+  className = "",
+  onChange,
+}: {
+  id?: string;
+  testId?: string;
+  ariaLabel?: string;
+  value: string;
+  savedLabel?: string;
+  devices: readonly MediaDeviceInfo[];
+  fallbackPrefix: string;
+  autoDetectedLabel?: string;
+  className?: string;
+  onChange: (deviceId: string) => void;
+}) {
+  const missingSelected = Boolean(value) && !devices.some((d) => d.deviceId === value);
+  return (
+    <Select
+      id={id}
+      data-testid={testId}
+      aria-label={ariaLabel}
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      className={className}
+    >
+      <option value="">{autoDetectedLabel ? `Авто (${autoDetectedLabel})` : "По умолчанию"}</option>
+      {missingSelected && (
+        <option value={value}>
+          {savedLabel?.trim() || `${fallbackPrefix} (выбрано)`} — ожидание…
+        </option>
+      )}
+      {devices.map((d, i) => (
+        <option key={d.deviceId || `${fallbackPrefix}-${i}`} value={d.deviceId}>
+          {d.label || `${fallbackPrefix} ${i + 1}`}
+        </option>
+      ))}
+    </Select>
+  );
+}
+
 export function SpeakerOutputControl({
   audioOutputDeviceId,
+  audioOutputDeviceLabel,
+  autoHeadsetOutputLabel,
   audioOutputs,
   supportsSelectAudioOutput,
   needsAudioPermission = false,
@@ -31,6 +81,8 @@ export function SpeakerOutputControl({
   testButtonTestId = "test-speaker-btn",
 }: {
   audioOutputDeviceId: string;
+  audioOutputDeviceLabel?: string;
+  autoHeadsetOutputLabel?: string;
   audioOutputs: MediaDeviceInfo[];
   supportsSelectAudioOutput: boolean;
   needsAudioPermission?: boolean;
@@ -83,22 +135,19 @@ export function SpeakerOutputControl({
         <Volume2 className="h-3.5 w-3.5" />
         Динамики
       </label>
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-2 min-w-0">
         {audioOutputs.length > 0 ? (
-          <Select
+          <MediaDeviceSelect
             id={selectId}
-            data-testid={selectTestId}
+            testId={selectTestId}
             value={audioOutputDeviceId}
-            onChange={(e) => onChangeDevice(e.target.value)}
+            savedLabel={audioOutputDeviceLabel}
+            autoDetectedLabel={autoHeadsetOutputLabel}
+            devices={audioOutputs}
+            fallbackPrefix="Динамики"
+            onChange={onChangeDevice}
             className="flex-1 min-w-0"
-          >
-            <option value="">По умолчанию</option>
-            {audioOutputs.map((dev, i) => (
-              <option key={dev.deviceId || `spk-${i}`} value={dev.deviceId}>
-                {dev.label || `Динамики ${i + 1}`}
-              </option>
-            ))}
-          </Select>
+          />
         ) : supportsSelectAudioOutput ? (
           <button
             type="button"

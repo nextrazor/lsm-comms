@@ -36,7 +36,9 @@ export function MeetingChrome({
   chatUnreadCount,
   micEnabled,
   camEnabled,
+  activeAudioRoute,
   speakerRouteLabel,
+  speakerRouteIcon = "volume-high-outline",
   hasAttentionDot,
   onMinimize,
   onOpenParticipants,
@@ -61,7 +63,9 @@ export function MeetingChrome({
   chatUnreadCount: number;
   micEnabled: boolean;
   camEnabled: boolean;
+  activeAudioRoute?: string;
   speakerRouteLabel: string;
+  speakerRouteIcon?: IoniconName;
   hasAttentionDot: boolean;
   onMinimize: () => void;
   onOpenParticipants: () => void;
@@ -201,7 +205,7 @@ export function MeetingChrome({
           style={s.dockBtn}
           accessibilityLabel="Выбор аудиовыхода"
         >
-          <Ionicons name="volume-high-outline" size={22} color={colors.text} />
+          <Ionicons name={speakerRouteIcon} size={22} color={colors.text} />
           <Text style={s.dockLabel} numberOfLines={1}>
             {speakerRouteLabel}
           </Text>
@@ -237,13 +241,17 @@ export function MeetingChrome({
       <ActionSheet
         visible={routeSheetOpen}
         onClose={() => setRouteSheetOpen(false)}
-        title="Выбор динамика"
+        asModal
+        title="Выбор вывода звука"
         items={routes.map((deviceId) => {
           const meta = formatAudioDeviceLabel(deviceId);
+          const isActive = activeAudioRoute?.toLowerCase() === deviceId.toLowerCase();
           return {
             key: deviceId,
             label: meta.label,
+            subtitle: isActive ? "Активно" : undefined,
             icon: meta.icon,
+            tone: isActive ? "primary" : "default",
             onPress: () => {
               void onSelectAudioOutput(deviceId);
             },

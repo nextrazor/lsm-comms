@@ -21,16 +21,16 @@ export function SettingsTabBar({
   return (
     <div
       data-testid="settings-hub-tabs"
-      className="border-b border-line bg-surface-subtle/50 px-5 py-2 shrink-0"
+      className="border-b border-line bg-surface-subtle/50 px-3 sm:px-5 py-2 shrink-0 overflow-x-auto lsm-scroll"
     >
-      <div className="lsm-segment-track flex items-center gap-1 rounded-xl p-1">
+      <div className="lsm-segment-track flex w-max min-w-full sm:w-full items-center gap-1 rounded-xl p-1">
         {items.map(({ id, label, Icon }) => (
           <button
             key={id}
             type="button"
             data-testid={`settings-hub-tab-${id}`}
             onClick={() => onSelect(id)}
-            className={`flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${active === id ? "lsm-segment-active" : "text-fg-muted hover:text-fg"}`}
+            className={`flex shrink-0 sm:flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-[11px] sm:text-xs font-semibold transition ${active === id ? "lsm-segment-active" : "text-fg-muted hover:text-fg"}`}
           >
             <Icon className="h-3.5 w-3.5 shrink-0" />
             <span>{label}</span>

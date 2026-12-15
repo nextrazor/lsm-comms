@@ -71,6 +71,7 @@ export function MessageAttachmentsBlock({
                 controls
                 preload="metadata"
                 data-testid="chat-video-player"
+                onLoadedMetadata={onMediaLoad}
                 className="max-h-64 w-full rounded-xl bg-black"
               />
               <div className="flex items-center justify-between gap-2 text-xs text-slate-300">

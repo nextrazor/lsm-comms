@@ -8,6 +8,7 @@ import {
 } from "react-native";
 import { mobileApi } from "../../api";
 import { mergeFetched } from "../../screens/chatDetailHelpers";
+import { computeInvertedFeedScrollMetrics, toInvertedIndex } from "./chatScrollMath";
 
 const MAX_ANCHORED_MESSAGES = 250;
 
@@ -75,11 +76,11 @@ export function useChatFeedPagination({
     return id;
   }, []);
 
-  const scheduleScrollEnd = useCallback((ms = 80, animated = true) => {
+  const scheduleScrollEnd = useCallback((ms = 40, animated = true) => {
     if (scrollEndTimerRef.current) clearTimeout(scrollEndTimerRef.current);
     scrollEndTimerRef.current = setTimeout(() => {
       scrollEndTimerRef.current = null;
-      listRef.current?.scrollToEnd({ animated });
+      listRef.current?.scrollToOffset({ offset: 0, animated });
     }, ms);
   }, []);
 
@@ -104,11 +105,16 @@ export function useChatFeedPagination({
 
   const scrollToIndex = useCallback(
     (idx: number, totalLen: number) => {
-      if (idx < 0 || idx >= totalLen) return;
+      const invertedIdx = toInvertedIndex(idx, totalLen);
+      if (invertedIdx < 0) return;
       suppressAutoScrollRef.current = true;
       scheduleTimer(() => {
         try {
-          listRef.current?.scrollToIndex({ index: idx, animated: true, viewPosition: 0.4 });
+          listRef.current?.scrollToIndex({
+            index: invertedIdx,
+            animated: true,
+            viewPosition: 0.5,
+          });
         } catch {
           // Layout race handled via onScrollToIndexFailed
         }
@@ -162,7 +168,7 @@ export function useChatFeedPagination({
             .then(() => onConversationReadRef.current?.())
             .catch(() => {});
         }
-        if (!initialJumpMessageId) scheduleScrollEnd(80, false);
+        if (!initialJumpMessageId) scheduleScrollEnd(0, false);
       } catch (e) {
         if (!ctrl.signal.aborted) {
           onExternalErrorRef.current(
@@ -324,7 +330,7 @@ export function useChatFeedPagination({
     if (!hasMoreNewer) {
       nearBottomRef.current = true;
       setMessages((p) => applyAnchoredWindow(p));
-      listRef.current?.scrollToEnd({ animated: true });
+      listRef.current?.scrollToOffset({ offset: 0, animated: true });
       if (!threadId && appStateRef.current === "active") {
         void mobileApi.markConversationRead(serverUrl, token, convId).catch(() => {});
       }
@@ -341,7 +347,7 @@ export function useChatFeedPagination({
       setHasMoreNewer(false);
       setNewerCursor(null);
       nearBottomRef.current = true;
-      scheduleScrollEnd(60, true);
+      scheduleScrollEnd(40, false);
     } catch {
       // Non-fatal
     }
@@ -358,31 +364,31 @@ export function useChatFeedPagination({
   const handleFeedScroll = useCallback(
     (e: NativeSyntheticEvent<NativeScrollEvent>) => {
       const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
-      const distBottom = contentSize.height - (contentOffset.y + layoutMeasurement.height);
-      const near = distBottom < 90 && !hasNewerRef.current;
-      nearBottomRef.current = near;
-      setShowScrollBottom(!near || hasNewerRef.current);
-      if (near && unreadBelow > 0) {
+      const metrics = computeInvertedFeedScrollMetrics({
+        contentOffsetY: contentOffset.y,
+        contentHeight: contentSize.height,
+        viewportHeight: layoutMeasurement.height,
+        hasMoreNewer: hasNewerRef.current,
+        hasMoreOlder,
+        loadingOlder,
+        loadingNewer,
+        suppressAutoScroll: suppressAutoScrollRef.current,
+      });
+      nearBottomRef.current = metrics.nearBottom;
+      setShowScrollBottom((prev) =>
+        prev === metrics.showScrollBottom ? prev : metrics.showScrollBottom,
+      );
+      if (metrics.nearBottom && unreadBelow > 0) {
         setUnreadBelow(0);
         if (!threadRootPost) {
           void mobileApi.markConversationRead(serverUrl, token, conversation.id).catch(() => {});
         }
       }
-      if (
-        contentOffset.y < 140 &&
-        hasMoreOlder &&
-        !loadingOlder &&
-        !suppressAutoScrollRef.current
-      ) {
-        void loadOlder();
-      }
-      if (distBottom < 140 && hasMoreNewer && !loadingNewer && !suppressAutoScrollRef.current) {
-        void loadNewer();
-      }
+      if (metrics.shouldLoadOlder) void loadOlder();
+      if (metrics.shouldLoadNewer) void loadNewer();
     },
     [
       conversation.id,
-      hasMoreNewer,
       hasMoreOlder,
       loadNewer,
       loadOlder,

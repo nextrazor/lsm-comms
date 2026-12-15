@@ -145,6 +145,7 @@ const useStyles = createThemedStyles((colors) => ({
   container: { gap: 10 },
   headerRow: {
     flexDirection: "row",
+    flexWrap: "wrap",
     alignItems: "center",
     justifyContent: "space-between",
     gap: 8,

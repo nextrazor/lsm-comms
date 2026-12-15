@@ -147,7 +147,7 @@ const isDeviceConstraintOrTransientError = (err: unknown) =>
     "TrackStartError",
   ].includes(errName(err));
 const isTransientHardwareBusyError = (err: unknown) =>
-  ["NotReadableError", "AbortError", "TrackStartError"].includes(errName(err));
+  ["NotReadableError", "AbortError", "TrackStartError", "TimeoutError"].includes(errName(err));
 
 function isTrackHealthy(pub: LocalTrackPublication | undefined): boolean {
   const mst = pub?.track?.mediaStreamTrack;
@@ -207,6 +207,7 @@ function isPubBroken(
 
 export interface ResilientMediaResult {
   clearedStaleDeviceId: boolean;
+  usedFallbackDevice: boolean;
   recreated: boolean;
 }
 
@@ -215,17 +216,21 @@ async function recoverTrack<TTrack extends { stop: () => void }>(
   source: Track.Source,
   isHealthy: (p: LocalTrackPublication | undefined) => boolean,
   forceRecreate: boolean | undefined,
-  staleDeviceId: string | undefined,
+  preferredDeviceId: string | undefined,
   enableWithDevice: (deviceId: string | undefined, label?: string) => Promise<unknown>,
   retryBusy: boolean,
+  preserveDevicePreference: boolean,
   createFreshTrack: () => Promise<TTrack>,
   publishFreshTrack: (track: TTrack) => Promise<unknown>,
 ): Promise<ResilientMediaResult> {
   let clearedStaleDeviceId = false;
+  let usedFallbackDevice = false;
   let recreated = false;
   const existingPub = room.localParticipant.getTrackPublication(source);
   const existingHealthy = isHealthy(existingPub);
-  if (existingHealthy && !forceRecreate) return { clearedStaleDeviceId: false, recreated: false };
+  if (existingHealthy && !forceRecreate) {
+    return { clearedStaleDeviceId: false, usedFallbackDevice: false, recreated: false };
+  }
   if (isPubBroken(existingPub, forceRecreate, existingHealthy)) {
     recreated = true;
     await cleanupBrokenPublication(room, existingPub, 4_000);
@@ -234,12 +239,32 @@ async function recoverTrack<TTrack extends { stop: () => void }>(
   let lastErr: unknown = null;
   let succeeded = false;
   try {
-    await enableWithDevice(staleDeviceId || undefined);
+    await enableWithDevice(preferredDeviceId || undefined);
     succeeded = true;
   } catch (err) {
     lastErr = err;
-    if (staleDeviceId && isDeviceConstraintOrTransientError(err)) {
-      clearedStaleDeviceId = true;
+    // Retry the preferred device first on transient hardware-busy errors (e.g. phone call
+    // interruption releasing Bluetooth SCO or microphone hardware) before falling back.
+    if (retryBusy && isTransientHardwareBusyError(err)) {
+      await sleep(450);
+      await cleanupBrokenPublication(
+        room,
+        room.localParticipant.getTrackPublication(source),
+        3_000,
+      );
+      try {
+        await enableWithDevice(preferredDeviceId || undefined, "retry-preferred");
+        succeeded = true;
+        lastErr = null;
+      } catch (re) {
+        lastErr = re;
+      }
+    }
+    if (!succeeded && preferredDeviceId && isDeviceConstraintOrTransientError(lastErr)) {
+      usedFallbackDevice = true;
+      if (!preserveDevicePreference && !isTransientHardwareBusyError(lastErr)) {
+        clearedStaleDeviceId = true;
+      }
       await cleanupBrokenPublication(
         room,
         room.localParticipant.getTrackPublication(source),
@@ -254,14 +279,14 @@ async function recoverTrack<TTrack extends { stop: () => void }>(
       }
     }
     if (retryBusy && !succeeded && isTransientHardwareBusyError(lastErr)) {
-      await sleep(400);
+      await sleep(450);
       await cleanupBrokenPublication(
         room,
         room.localParticipant.getTrackPublication(source),
         3_000,
       );
       try {
-        await enableWithDevice(clearedStaleDeviceId ? undefined : staleDeviceId || undefined);
+        await enableWithDevice(undefined, "retry-fallback");
         succeeded = true;
         lastErr = null;
       } catch (re) {
@@ -276,7 +301,12 @@ async function recoverTrack<TTrack extends { stop: () => void }>(
     recreated = true;
     await cleanupBrokenPublication(room, postPub, 4_000);
     const freshTrack = await createFreshTrack();
-    if (staleDeviceId) clearedStaleDeviceId = true;
+    if (preferredDeviceId) {
+      usedFallbackDevice = true;
+      if (!preserveDevicePreference && !isTransientHardwareBusyError(lastErr)) {
+        clearedStaleDeviceId = true;
+      }
+    }
     try {
       await publishFreshTrack(freshTrack);
     } catch (pubErr) {
@@ -288,7 +318,7 @@ async function recoverTrack<TTrack extends { stop: () => void }>(
       throw pubErr;
     }
   }
-  return { clearedStaleDeviceId, recreated };
+  return { clearedStaleDeviceId, usedFallbackDevice, recreated };
 }
 
 export async function enableMicrophoneResilient(
@@ -297,6 +327,7 @@ export async function enableMicrophoneResilient(
     deviceId?: string;
     noiseSuppression?: NoiseSuppressionConfig;
     forceRecreate?: boolean;
+    preserveDevicePreference?: boolean;
     timeoutMs?: number;
   } = {},
 ): Promise<ResilientMediaResult> {
@@ -322,6 +353,7 @@ export async function enableMicrophoneResilient(
         "mic-enable",
       ),
     true,
+    opts.preserveDevicePreference ?? true,
     () =>
       withTimeout(createLocalAudioTrack(buildCaptureOpts(undefined)), timeoutMs, "mic-recreate"),
     (t) =>
@@ -374,6 +406,7 @@ export async function enableCameraResilient(
         timeoutMs,
         label,
       ),
+    false,
     false,
     () =>
       withTimeout(

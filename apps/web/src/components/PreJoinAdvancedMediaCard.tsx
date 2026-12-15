@@ -45,14 +45,15 @@ export function PreJoinAdvancedMediaCard({
         onClick={() => setOpen((v) => !v)}
         className="flex w-full items-center justify-between gap-2 px-3 py-2.5 text-left hover:bg-tint transition cursor-pointer"
       >
-        <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-medium text-fg">
+        <span className="inline-flex min-w-0 items-center gap-1.5 text-xs font-medium text-fg">
           <SlidersHorizontal className="h-3.5 w-3.5 text-accent shrink-0" />
-          <span>Звук и качество видео</span>
+          <span className="truncate">Звук и качество видео</span>
         </span>
-        <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-[11px] text-fg-muted">
-          <span className="tabular-nums">
+        <span className="inline-flex shrink-0 items-center gap-1.5 text-[11px] text-fg-muted">
+          <span className="hidden sm:inline tabular-nums">
             {nsShort} · {camProf.height}p
           </span>
+          <span className="sm:hidden tabular-nums">{camProf.height}p</span>
           <ChevronDown
             className={`h-3.5 w-3.5 shrink-0 transition-transform ${open ? "rotate-180" : ""}`}
           />

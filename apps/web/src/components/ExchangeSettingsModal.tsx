@@ -259,7 +259,7 @@ export function ExchangeSettingsModal({
       ariaLabel="Интеграция с Outlook и Exchange"
       disabled={saving || testing}
       size="xl"
-      className="max-h-[min(92vh,840px)]"
+      className="sm:max-h-[min(calc(var(--lsm-vh,100dvh)-2rem),840px)]"
       bodyClassName="!p-0 flex flex-1 min-h-0 flex-col overflow-hidden"
       icon={<Server className="h-4 w-4" />}
       title="Настройки"
@@ -321,7 +321,7 @@ export function ExchangeSettingsModal({
       }
     >
       <SettingsTabBar active="exchange" onSelect={onSwitchSettingsTab} />
-      <div className="flex items-center gap-5 border-b border-line bg-surface px-5 pt-1 shrink-0">
+      <div className="flex items-center gap-4 sm:gap-5 border-b border-line bg-surface px-3.5 sm:px-5 pt-1 shrink-0 overflow-x-auto lsm-scroll">
         {(
           [
             ["ews", "On-Premise Exchange (EWS)", Mail],
@@ -333,7 +333,7 @@ export function ExchangeSettingsModal({
             type="button"
             data-testid={`exchange-tab-${id}`}
             onClick={() => setTab(id)}
-            className={`relative inline-flex items-center gap-1.5 py-2 text-xs font-medium transition border-b-2 -mb-px ${tab === id ? "border-accent text-fg font-semibold" : "border-transparent text-fg-muted hover:text-fg"}`}
+            className={`relative inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap py-2 text-xs font-medium transition border-b-2 -mb-px ${tab === id ? "border-accent text-fg font-semibold" : "border-transparent text-fg-muted hover:text-fg"}`}
           >
             <Icon className={`h-3.5 w-3.5 ${tab === id ? "text-accent" : "text-fg-muted"}`} />
             {lbl}
@@ -343,7 +343,7 @@ export function ExchangeSettingsModal({
           </button>
         ))}
       </div>
-      <div className="lsm-scroll flex-1 overflow-y-auto px-5 pt-3 pb-4 space-y-2.5">
+      <div className="lsm-scroll flex-1 overflow-y-auto px-3.5 sm:px-5 pt-3 pb-4 space-y-2.5">
         {errorMessage && (
           <div
             ref={alertRef}

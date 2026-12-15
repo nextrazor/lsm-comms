@@ -14,7 +14,188 @@ export type AudioPermissionResult =
   | { ok: true }
   | { ok: false; reason: "denied" | "not-found" | "insecure" | "unavailable" | "error" };
 
-export const DEVICE_CHANGE_RETRY_DELAYS_MS = [700, 1800] as const;
+export const DEVICE_CHANGE_RETRY_DELAYS_MS = [700, 1800, 3200] as const;
+
+export interface ResolvedAudioDevice {
+  /** Concrete deviceId to pass to WebRTC/LiveKit ("" means system default). */
+  deviceId: string;
+  /** Human-readable label of the resolved device (or remembered label if temporarily missing). */
+  label: string;
+  source: "exact" | "label" | "auto-headset" | "default" | "missing-fallback";
+  /** True when the preferred device matched by normalized label under a rotated deviceId. */
+  reboundDeviceId: boolean;
+}
+
+const VIRTUAL_DEVICE_IDS = new Set(["", "default", "communications"]);
+
+const DEFAULT_LABEL_PREFIX_RE =
+  /^(?:default|communications|по умолчанию|устройство связи|связь)\s*[-—:]\s*/i;
+
+const BLUETOOTH_HEADSET_RE =
+  /(?:\b(?:bluetooth|airpods\d*|galaxy\s*buds\d*|freebuds\d*|earbuds\d*|buds\d*|hands[- ]?free|handsfree|hfp|a2dp|bt|wh-\d+|wf-\d+|jabra|soundcore|beats|bose|sennheiser|jbl|marshall|shokz|aftershokz|sony\s+(?:wh|wf|wi|linkbuds))\b|головной\s+телефон)/i;
+
+const WIRED_HEADSET_RE =
+  /(?:\b(?:wired\s*(?:headset|headphone|earphone)|usb\s*(?:headset|headphone|audio)|headset\s+earpiece)\b|проводн\S*\s+(?:гарнитур|наушник))/i;
+
+const GENERIC_HEADSET_RE = /(?:headset|headphone|earphone|наушник|гарнитур)/i;
+
+const BUILTIN_PHONE_OR_SPEAKER_RE =
+  /(?:\b(?:speakerphone|built-?in|internal|phone\s+speaker|mic\s+array)\b|встроенн\S*|динамик\s+телефона)/i;
+
+function isVirtualDefaultDeviceId(deviceId: string | null | undefined): boolean {
+  return VIRTUAL_DEVICE_IDS.has((deviceId ?? "").trim().toLowerCase());
+}
+
+export function normalizeDeviceLabel(label: string | null | undefined): string {
+  if (!label) return "";
+  return label.trim().replace(DEFAULT_LABEL_PREFIX_RE, "").replace(/\s+/g, " ").toLowerCase();
+}
+
+export function getHeadsetPriorityScore(label: string | null | undefined): number {
+  const normalized = normalizeDeviceLabel(label);
+  if (!normalized) return 0;
+  if (BLUETOOTH_HEADSET_RE.test(normalized)) return 3;
+  if (WIRED_HEADSET_RE.test(normalized)) return 2;
+  if (GENERIC_HEADSET_RE.test(normalized)) return 1;
+  if (BUILTIN_PHONE_OR_SPEAKER_RE.test(normalized)) return 0;
+  return 0;
+}
+
+export function isHeadsetDevice(
+  device: Pick<MediaDeviceInfo, "deviceId" | "label"> | null | undefined,
+): boolean {
+  if (!device) return false;
+  return getHeadsetPriorityScore(device.label) > 0;
+}
+
+export function isMobileAudioEnvironment(
+  nav: Pick<Navigator, "userAgent"> | undefined = typeof navigator !== "undefined"
+    ? navigator
+    : undefined,
+  win: { matchMedia?: (query: string) => { matches: boolean } } | undefined = typeof window !==
+  "undefined"
+    ? window
+    : undefined,
+): boolean {
+  const ua = nav?.userAgent ?? "";
+  if (/android|iphone|ipad|ipod|mobile|iemobile|opera mini/i.test(ua)) return true;
+  try {
+    if (win?.matchMedia?.("(pointer: coarse)").matches) return true;
+  } catch {
+    /* ignore */
+  }
+  return false;
+}
+
+export function findPreferredHeadsetDevice(
+  devices: readonly MediaDeviceInfo[],
+): MediaDeviceInfo | null {
+  let best: MediaDeviceInfo | null = null;
+  let bestScore = 0;
+
+  for (const dev of devices) {
+    if (isVirtualDefaultDeviceId(dev.deviceId)) continue;
+    const score = getHeadsetPriorityScore(dev.label);
+    if (score > bestScore) {
+      bestScore = score;
+      best = dev;
+    }
+  }
+  return best;
+}
+
+export function detectNewlyConnectedHeadset(
+  prevDevices: readonly MediaDeviceInfo[],
+  nextDevices: readonly MediaDeviceInfo[],
+): MediaDeviceInfo | null {
+  const prevIds = new Set<string>();
+  const prevLabels = new Set<string>();
+  for (const dev of prevDevices) {
+    if (!isVirtualDefaultDeviceId(dev.deviceId)) prevIds.add(dev.deviceId);
+    const norm = normalizeDeviceLabel(dev.label);
+    if (norm) prevLabels.add(norm);
+  }
+
+  let best: MediaDeviceInfo | null = null;
+  let bestScore = 0;
+  for (const dev of nextDevices) {
+    if (isVirtualDefaultDeviceId(dev.deviceId)) continue;
+    const score = getHeadsetPriorityScore(dev.label);
+    if (score <= 0) continue;
+    const norm = normalizeDeviceLabel(dev.label);
+    if (prevIds.has(dev.deviceId) || (norm && prevLabels.has(norm))) continue;
+    if (score > bestScore) {
+      bestScore = score;
+      best = dev;
+    }
+  }
+  return best;
+}
+
+export function resolveAudioDeviceSelection(params: {
+  devices: readonly MediaDeviceInfo[];
+  preferredDeviceId: string;
+  preferredDeviceLabel?: string;
+  autoPreferHeadset: boolean;
+}): ResolvedAudioDevice {
+  const { devices, preferredDeviceId, preferredDeviceLabel = "", autoPreferHeadset } = params;
+  const trimmedId = preferredDeviceId.trim();
+  const trimmedLabel = preferredDeviceLabel.trim();
+
+  if (trimmedId) {
+    const exact = devices.find((d) => d.deviceId === trimmedId);
+    if (exact) {
+      return {
+        deviceId: exact.deviceId,
+        label: exact.label?.trim() || trimmedLabel,
+        source: "exact",
+        reboundDeviceId: false,
+      };
+    }
+
+    const wantedNorm = normalizeDeviceLabel(trimmedLabel);
+    if (wantedNorm) {
+      const byLabel = devices.find(
+        (d) =>
+          !isVirtualDefaultDeviceId(d.deviceId) && normalizeDeviceLabel(d.label) === wantedNorm,
+      );
+      if (byLabel) {
+        return {
+          deviceId: byLabel.deviceId,
+          label: byLabel.label?.trim() || trimmedLabel,
+          source: "label",
+          reboundDeviceId: byLabel.deviceId !== trimmedId,
+        };
+      }
+    }
+
+    return {
+      deviceId: "",
+      label: trimmedLabel,
+      source: "missing-fallback",
+      reboundDeviceId: false,
+    };
+  }
+
+  if (autoPreferHeadset) {
+    const headset = findPreferredHeadsetDevice(devices);
+    if (headset) {
+      return {
+        deviceId: headset.deviceId,
+        label: headset.label?.trim() || "",
+        source: "auto-headset",
+        reboundDeviceId: false,
+      };
+    }
+  }
+
+  return {
+    deviceId: "",
+    label: "",
+    source: "default",
+    reboundDeviceId: false,
+  };
+}
 
 export function partitionMediaDevices(
   rawList: readonly MediaDeviceInfo[],
@@ -112,7 +293,7 @@ export function formatAudioPermissionError(
     case "denied":
       return "Доступ к микрофону запрещён. Разрешите его в настройках сайта в браузере и обновите список.";
     case "not-found":
-      return "Аудиоустройство ввода не найдено. Проверьте подключение гарнитуры в Windows.";
+      return "Аудиоустройство ввода не найдено. Проверьте подключение микрофона или гарнитуры.";
     case "unavailable":
       return "Браузер не поддерживает выбор аудиоустройств на этой странице.";
     default:

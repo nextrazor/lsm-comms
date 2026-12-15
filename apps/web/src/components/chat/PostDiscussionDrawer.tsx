@@ -6,19 +6,24 @@ import type {
   PublicUser,
   ReplyPreviewDTO,
 } from "@lsm/shared/client";
-import { Eraser, Loader2, MessageSquare, Paperclip, X } from "lucide-react";
+import { Loader2, MessageSquare } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../api";
 import { useWebBackDismiss } from "../../hooks/useMobileBackNav";
 import type { PhotoUploadQuality } from "../../lib/imageUpload";
 import { toTombstoneMessage, useConversationMessages } from "../../lib/useConversationMessages";
 import { getOpenModalCount } from "../../lib/useModalA11y";
-import { formatTimeHHMM } from "./chatUtils";
-import { MarkdownMessage } from "./MarkdownMessage";
 import { MessageComposer, type MessageComposerHandle } from "./MessageComposer";
 import { MessageFeedList } from "./MessageFeedList";
-import { captureVisibleMessageAnchor, restoreVisibleMessageAnchor } from "./scrollAnchor";
+import { PostDiscussionHeader } from "./PostDiscussionHeader";
+import { ScrollToBottomButton } from "./ScrollToBottomButton";
+import {
+  captureVisibleMessageAnchor,
+  restoreVisibleMessageAnchor,
+  scheduleInitialBottomScroll,
+} from "./scrollAnchor";
 import { useHasConversationUploads } from "./UploadingMessageRow";
+import { useChatBottomScroll } from "./useChatBottomScroll";
 
 const AttachmentComposerModal = lazy(() =>
   import("../AttachmentComposerModal").then((m) => ({ default: m.AttachmentComposerModal })),
@@ -42,15 +47,6 @@ export interface PostDiscussionDrawerProps {
   onOpenUserProfile?: (userId: string) => void;
   onOpenLightbox: (att: AttachmentDTO) => void;
   onForwardMessage?: (msg: ChatMessageDTO) => void;
-}
-
-function formatCommentHeaderLabel(count: number): string {
-  if (count <= 0) return "Обсуждение";
-  const m100 = count % 100;
-  const m10 = count % 10;
-  if (m10 === 1 && m100 !== 11) return `${count} комментарий`;
-  if (m10 >= 2 && m10 <= 4 && (m100 < 10 || m100 >= 20)) return `${count} комментария`;
-  return `${count} комментариев`;
 }
 
 export function PostDiscussionDrawer({
@@ -85,17 +81,22 @@ export function PostDiscussionDrawer({
   const [captionSeed, setCaptionSeed] = useState("");
 
   const listRef = useRef<HTMLDivElement>(null);
+  const listContentRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<MessageComposerHandle>(null);
   const replyToRef = useRef(replyTo);
   replyToRef.current = replyTo;
   useWebBackDismiss(open && Boolean(post), onClose);
 
-  const scrollToBottom = useCallback((behavior: ScrollBehavior = "auto") => {
-    const el = listRef.current;
-    if (!el) return;
-    if (behavior === "smooth") el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-    else el.scrollTop = el.scrollHeight;
-  }, []);
+  const {
+    showScrollDown,
+    scrollToTailNonce,
+    isNearBottomRef,
+    userScrolledUpRef,
+    resetScrollState,
+    scrollToBottom,
+    jumpToBottom,
+    syncScrollMetrics,
+  } = useChatBottomScroll({ listRef, listContentRef, enabled: open });
 
   const {
     messages: comments,
@@ -118,7 +119,9 @@ export function PostDiscussionDrawer({
     enabled: open && Boolean(post?.id),
     currentUserId,
     currentUserName,
-    onNewMessage: () => requestAnimationFrame(() => scrollToBottom("smooth")),
+    onNewMessage: () => {
+      if (isNearBottomRef.current) requestAnimationFrame(() => scrollToBottom("smooth"));
+    },
     onDeletedIds: (ids) => {
       const set = new Set(ids);
       setEditingMessage((p) => (p && set.has(p.id) ? null : p));
@@ -135,10 +138,15 @@ export function PostDiscussionDrawer({
     setOpenPickerId(null);
     setConfirmClean(false);
     setPendingFiles([]);
-  }, [post, setRootPost]);
+    resetScrollState();
+  }, [post, setRootPost, resetScrollState]);
   useEffect(() => {
-    if (!loading && open && post?.id) requestAnimationFrame(() => scrollToBottom("auto"));
-  }, [loading, open, post?.id, scrollToBottom]);
+    if (loading || !open || !post?.id) return;
+    return scheduleInitialBottomScroll(
+      () => scrollToBottom("auto", 2000),
+      () => !userScrolledUpRef.current,
+    );
+  }, [loading, open, post?.id, scrollToBottom, userScrolledUpRef]);
 
   useEffect(() => {
     if (!open) return;
@@ -349,158 +357,106 @@ export function PostDiscussionDrawer({
       data-testid="post-discussion-drawer"
       className="fixed inset-x-0 top-0 z-40 flex h-[var(--lsm-vh,100dvh)] w-full flex-col border-l border-line bg-canvas sm:static sm:z-auto sm:h-full sm:w-[390px] sm:shrink-0 lg:w-[430px]"
     >
-      <div className="flex h-[54px] shrink-0 items-center justify-between gap-2 border-b border-line bg-surface px-3.5">
-        <div className="flex min-w-0 items-center gap-2">
-          <MessageSquare className="h-4 w-4 shrink-0 text-accent" />
-          <h4 className="truncate text-sm font-semibold text-fg">
-            {formatCommentHeaderLabel(
-              activeCommentsCount > 0 ? activeCommentsCount : (displayPost.commentCount ?? 0),
-            )}
-          </h4>
-        </div>
-        <div className="flex shrink-0 items-center gap-1.5">
-          {canModerate &&
-            activeCommentsCount > 0 &&
-            (confirmClean ? (
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  data-testid="clean-discussion-confirm-btn"
-                  disabled={cleaning}
-                  onClick={async () => {
-                    if (!post?.id || cleaning) return;
-                    setCleaning(true);
-                    setError(null);
-                    try {
-                      const res = await api.cleanConversationMessages(token, conversationId, {
-                        mode: "all",
-                        threadRootId: post.id,
-                      });
-                      const set = new Set(res.messageIds);
-                      setComments((p) =>
-                        p.map((m) => (set.has(m.id) ? toTombstoneMessage(m, res.deletedAt) : m)),
-                      );
-                      setConfirmClean(false);
-                    } catch (err) {
-                      setError(
-                        err instanceof Error ? err.message : "Не удалось очистить обсуждение",
-                      );
-                    } finally {
-                      setCleaning(false);
-                    }
-                  }}
-                  className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-red-500 disabled:opacity-50"
-                >
-                  {cleaning && <Loader2 className="h-3 w-3 animate-spin" />}Очистить
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmClean(false)}
-                  className="rounded-lg px-2 py-1 text-[11px] text-fg-muted hover:bg-tint-strong"
-                >
-                  Отмена
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                data-testid="clean-discussion-btn"
-                onClick={() => setConfirmClean(true)}
-                title="Очистить обсуждение"
-                aria-label="Очистить обсуждение"
-                className="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs text-fg-muted transition hover:bg-red-500/15 hover:text-red-300"
-              >
-                <Eraser className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Очистить</span>
-              </button>
-            ))}
-          <button
-            type="button"
-            data-testid="post-discussion-close-btn"
-            onClick={onClose}
-            aria-label="Закрыть обсуждение"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-fg-muted transition hover:bg-tint-strong hover:text-fg"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-      </div>
-
-      <div className="shrink-0 border-b border-line bg-surface-subtle px-4 py-3">
-        <div className="mb-1 flex items-center justify-between gap-2 text-xs">
-          <span className="truncate font-semibold text-accent">{displayPost.senderName}</span>
-          <span className="shrink-0 text-[10px] text-fg-muted">
-            {formatTimeHHMM(displayPost.createdAt)}
-          </span>
-        </div>
-        {displayPost.deletedAt ? (
-          <div className="text-xs italic text-fg-muted">Пост удалён</div>
-        ) : (
-          <div className="lsm-scroll max-h-36 overflow-y-auto text-xs text-fg-secondary">
-            {displayPost.content && (
-              <MarkdownMessage content={displayPost.content} currentUserName={currentUserName} />
-            )}
-            {(displayPost.attachments?.length ?? 0) > 0 && (
-              <div className="mt-1.5 flex items-center gap-1 text-[11px] text-fg-muted">
-                <Paperclip className="h-3 w-3" />
-                <span>Вложений: {displayPost.attachments?.length}</span>
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-
-      <div ref={listRef} className="tg-chat-bg lsm-scroll flex-1 overflow-y-auto px-3 py-3">
-        <MessageFeedList
-          messages={comments}
-          conversationId={conversationId}
-          threadRootId={post.id}
-          scrollContainerRef={listRef}
-          token={token}
-          currentUserId={currentUserId}
-          currentUserName={currentUserName}
-          usersById={usersById}
-          isEmployee={isEmployee}
-          canPost={effectiveCanPost}
-          canModerate={canModerate}
-          highlightedId={highlightedId}
-          openPickerMessageId={openPickerId}
-          hasMoreOlder={hasMoreOlder}
-          loadingOlder={loadingOlder}
-          loadOlderLabel="Загрузить ранние комментарии"
-          onLoadOlder={handleLoadOlderClick}
-          error={error}
-          onClearError={handleClearError}
-          onReply={handleReplyComment}
-          onToggleReactionPicker={handleTogglePicker}
-          onToggleReaction={handleToggleReaction}
-          onOpenPinDialog={noop}
-          onEdit={handleEditComment}
-          onDelete={handleDeleteComment}
-          onForward={handleForwardComment}
-          onJumpToMessage={handleJumpComment}
-          onOpenLightbox={onOpenLightbox}
-          onVotePoll={noop}
-          onMediaLoad={noop}
-          onOpenUserProfile={onOpenUserProfile}
-          emptyOrLoading={
-            loading ? (
-              <div className="flex items-center justify-center py-10 text-xs text-fg-muted">
-                <Loader2 className="mr-2 h-4 w-4 animate-spin text-sky-400" />
-                Загрузка комментариев...
-              </div>
-            ) : comments.length === 0 && !hasThreadUploads ? (
-              <div className="flex flex-col items-center justify-center py-12 text-center text-xs text-fg-muted">
-                <MessageSquare className="mb-2 h-6 w-6 text-fg-dim" />
-                <div>Комментариев пока нет</div>
-                {effectiveCanPost && (
-                  <div className="mt-1 text-[11px] text-fg-dim">
-                    Напишите первый комментарий к этому посту
-                  </div>
-                )}
-              </div>
-            ) : null
+      <PostDiscussionHeader
+        displayPost={displayPost}
+        activeCommentsCount={activeCommentsCount}
+        currentUserName={currentUserName}
+        canModerate={canModerate}
+        confirmClean={confirmClean}
+        cleaning={cleaning}
+        onRequestClean={() => setConfirmClean(true)}
+        onCancelClean={() => setConfirmClean(false)}
+        onConfirmClean={async () => {
+          if (!post?.id || cleaning) return;
+          setCleaning(true);
+          setError(null);
+          try {
+            const res = await api.cleanConversationMessages(token, conversationId, {
+              mode: "all",
+              threadRootId: post.id,
+            });
+            const set = new Set(res.messageIds);
+            setComments((p) =>
+              p.map((m) => (set.has(m.id) ? toTombstoneMessage(m, res.deletedAt) : m)),
+            );
+            setConfirmClean(false);
+          } catch (err) {
+            setError(err instanceof Error ? err.message : "Не удалось очистить обсуждение");
+          } finally {
+            setCleaning(false);
           }
+        }}
+        onClose={onClose}
+      />
+
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+        <div
+          ref={listRef}
+          onScroll={syncScrollMetrics}
+          className="tg-chat-bg lsm-scroll flex-1 overflow-y-auto px-3 py-3 [overflow-anchor:none]"
+        >
+          <div ref={listContentRef}>
+            <MessageFeedList
+              messages={comments}
+              conversationId={conversationId}
+              threadRootId={post.id}
+              scrollContainerRef={listRef}
+              scrollToTailNonce={scrollToTailNonce}
+              token={token}
+              currentUserId={currentUserId}
+              currentUserName={currentUserName}
+              usersById={usersById}
+              isEmployee={isEmployee}
+              canPost={effectiveCanPost}
+              canModerate={canModerate}
+              highlightedId={highlightedId}
+              openPickerMessageId={openPickerId}
+              hasMoreOlder={hasMoreOlder}
+              loadingOlder={loadingOlder}
+              loadOlderLabel="Загрузить ранние комментарии"
+              onLoadOlder={handleLoadOlderClick}
+              error={error}
+              onClearError={handleClearError}
+              onReply={handleReplyComment}
+              onToggleReactionPicker={handleTogglePicker}
+              onToggleReaction={handleToggleReaction}
+              onOpenPinDialog={noop}
+              onEdit={handleEditComment}
+              onDelete={handleDeleteComment}
+              onForward={handleForwardComment}
+              onJumpToMessage={handleJumpComment}
+              onOpenLightbox={onOpenLightbox}
+              onVotePoll={noop}
+              onMediaLoad={() => {
+                if (isNearBottomRef.current) scrollToBottom("auto");
+                else syncScrollMetrics();
+              }}
+              onOpenUserProfile={onOpenUserProfile}
+              emptyOrLoading={
+                loading ? (
+                  <div className="flex items-center justify-center py-10 text-xs text-fg-muted">
+                    <Loader2 className="mr-2 h-4 w-4 animate-spin text-sky-400" />
+                    Загрузка комментариев...
+                  </div>
+                ) : comments.length === 0 && !hasThreadUploads ? (
+                  <div className="flex flex-col items-center justify-center py-12 text-center text-xs text-fg-muted">
+                    <MessageSquare className="mb-2 h-6 w-6 text-fg-dim" />
+                    <div>Комментариев пока нет</div>
+                    {effectiveCanPost && (
+                      <div className="mt-1 text-[11px] text-fg-dim">
+                        Напишите первый комментарий к этому посту
+                      </div>
+                    )}
+                  </div>
+                ) : null
+              }
+            />
+          </div>
+        </div>
+        <ScrollToBottomButton
+          visible={showScrollDown}
+          testId="discussion-scroll-to-bottom-btn"
+          onClick={jumpToBottom}
         />
       </div>
 

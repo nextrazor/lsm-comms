@@ -4,21 +4,24 @@ import { useEffect, useRef, useState } from "react";
 import {
   DEFAULT_CAMERA_STREAM_CONFIG,
   DEFAULT_SCREEN_STREAM_CONFIG,
+  isMobileAudioEnvironment,
   type PreJoinMediaConfig,
   saveMediaConfig,
   useMediaDevicesList,
   type VideoStreamConfig,
 } from "../lib/mediaStudio";
 import { useLiveVideoStreamStats, type VideoStreamTarget } from "../lib/videoStreaming";
+import { buildDeviceConfigPatch } from "./meeting/useMeetingAudioDevices";
 import {
   BackgroundEffectPicker,
+  MediaDeviceSelect,
   MicLevelMeter,
   NoiseSuppressionControl,
   OutgoingMicVolumeSlider,
   SpeakerOutputControl,
 } from "./ui/MediaControls";
 import { MicHotkeySettings } from "./ui/MicHotkeySettings";
-import { Button, Field, Modal, SectionCard, Select } from "./ui/Primitives";
+import { Button, Field, Modal, SectionCard } from "./ui/Primitives";
 import { VideoStreamSettingsPanel } from "./VideoStreamSettingsPanel";
 
 export interface MediaEffectsModalProps {
@@ -107,12 +110,15 @@ export function MediaEffectsModal({
     audioInputs,
     videoInputs,
     audioOutputs,
+    autoHeadsetInput,
+    autoHeadsetOutput,
     supportsSelectAudioOutput,
     needsAudioPermission,
     permissionError,
     refresh: refreshDevices,
     requestAudioPermission,
   } = useMediaDevicesList();
+  const isMobileEnv = isMobileAudioEnvironment();
   const activeStreamTrack = streamTarget === "screen" ? screenVideoTrack : cameraVideoTrack;
   const activeStreamLive = streamTarget === "screen" ? screenShareEnabled : cameraEnabled;
   const liveVideoStats = useLiveVideoStreamStats(
@@ -147,11 +153,11 @@ export function MediaEffectsModal({
       subtitle={subtitle}
       icon={<SlidersHorizontal className="h-4 w-4" />}
       size="3xl"
-      className="!max-w-4xl max-h-[min(94vh,860px)]"
+      className="!max-w-4xl sm:max-h-[min(calc(var(--lsm-vh,100dvh)-2rem),860px)]"
       testId="media-effects-modal"
       bodyClassName="!p-0 flex flex-1 min-h-0 flex-col overflow-hidden"
       footer={
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3">
           <span className="text-[11px] text-fg-muted">Изменения применяются сразу</span>
           <Button variant="primary" size="md" onClick={onClose}>
             Готово
@@ -160,7 +166,7 @@ export function MediaEffectsModal({
       }
     >
       {hasMeetingControls && (
-        <div className="flex justify-center border-b border-line bg-surface-subtle/60 px-4 py-2 shrink-0">
+        <div className="flex justify-center border-b border-line bg-surface-subtle/60 px-3 sm:px-4 py-2 shrink-0 overflow-x-auto lsm-scroll">
           <div
             role="tablist"
             aria-label="Разделы настроек звонка"
@@ -172,7 +178,7 @@ export function MediaEffectsModal({
               aria-selected={activeTab === "devices"}
               data-testid="media-modal-tab-devices"
               onClick={() => setActiveTab("devices")}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition cursor-pointer ${activeTab === "devices" ? "lsm-segment-active font-semibold" : "text-fg-muted hover:text-fg"}`}
+              className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-medium transition cursor-pointer ${activeTab === "devices" ? "lsm-segment-active font-semibold" : "text-fg-muted hover:text-fg"}`}
             >
               <Video className="h-3.5 w-3.5" />
               <span>Устройства и видео</span>
@@ -183,7 +189,7 @@ export function MediaEffectsModal({
               aria-selected={activeTab === "meeting"}
               data-testid="media-modal-tab-meeting"
               onClick={() => setActiveTab("meeting")}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition cursor-pointer ${activeTab === "meeting" ? "lsm-segment-active font-semibold" : "text-fg-muted hover:text-fg"}`}
+              className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 sm:px-3 py-1.5 text-[11px] sm:text-xs font-medium transition cursor-pointer ${activeTab === "meeting" ? "lsm-segment-active font-semibold" : "text-fg-muted hover:text-fg"}`}
             >
               <Shield className="h-3.5 w-3.5" />
               <span>Управление встречей</span>
@@ -197,7 +203,7 @@ export function MediaEffectsModal({
         </div>
       )}
 
-      <div className="lsm-scroll flex-1 min-h-0 overflow-y-auto p-4">
+      <div className="lsm-scroll flex-1 min-h-0 overflow-y-auto p-3 sm:p-4">
         {activeTab === "devices" || !hasMeetingControls ? (
           <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-12 items-start">
             <div className="space-y-3 lg:col-span-6">
@@ -231,19 +237,18 @@ export function MediaEffectsModal({
                   }
                   htmlFor="modal-mic-select"
                 >
-                  <Select
+                  <MediaDeviceSelect
                     id="modal-mic-select"
-                    data-testid="modal-mic-select"
+                    testId="modal-mic-select"
                     value={config.audioInputDeviceId}
-                    onChange={(e) => commit({ ...config, audioInputDeviceId: e.target.value })}
-                  >
-                    <option value="">По умолчанию</option>
-                    {audioInputs.map((d, i) => (
-                      <option key={d.deviceId || `mic-${i}`} value={d.deviceId}>
-                        {d.label || `Микрофон ${i + 1}`}
-                      </option>
-                    ))}
-                  </Select>
+                    savedLabel={config.audioInputDeviceLabel}
+                    autoDetectedLabel={isMobileEnv ? autoHeadsetInput?.label : undefined}
+                    devices={audioInputs}
+                    fallbackPrefix="Микрофон"
+                    onChange={(id) =>
+                      commit(buildDeviceConfigPatch(config, "audioinput", id, audioInputs))
+                    }
+                  />
                 </Field>
                 <MicLevelMeter
                   track={open ? micStreamTrack : null}
@@ -272,11 +277,15 @@ export function MediaEffectsModal({
                 <div className="border-t border-line pt-2.5">
                   <SpeakerOutputControl
                     audioOutputDeviceId={config.audioOutputDeviceId}
+                    audioOutputDeviceLabel={config.audioOutputDeviceLabel}
+                    autoHeadsetOutputLabel={isMobileEnv ? autoHeadsetOutput?.label : undefined}
                     audioOutputs={audioOutputs}
                     supportsSelectAudioOutput={supportsSelectAudioOutput}
                     needsAudioPermission={needsAudioPermission}
                     permissionError={permissionError}
-                    onChangeDevice={(id) => commit({ ...config, audioOutputDeviceId: id })}
+                    onChangeDevice={(id) =>
+                      commit(buildDeviceConfigPatch(config, "audiooutput", id, audioOutputs))
+                    }
                     onRefreshDevices={refreshDevices}
                     onRequestAudioPermission={requestAudioPermission}
                     selectId="modal-speaker-select"
@@ -296,7 +305,7 @@ export function MediaEffectsModal({
               <SectionCard className="space-y-2.5 p-3.5">
                 <div
                   data-testid="modal-video-stream-section"
-                  className="flex items-center justify-between gap-2"
+                  className="flex flex-wrap items-center justify-between gap-2"
                 >
                   <span className="text-xs font-semibold uppercase tracking-wider text-fg-secondary">
                     Видео и качество потока
@@ -330,19 +339,17 @@ export function MediaEffectsModal({
                   }
                   htmlFor="modal-camera-select"
                 >
-                  <Select
+                  <MediaDeviceSelect
                     id="modal-camera-select"
-                    data-testid="modal-camera-select"
+                    testId="modal-camera-select"
                     value={config.videoInputDeviceId}
-                    onChange={(e) => commit({ ...config, videoInputDeviceId: e.target.value })}
-                  >
-                    <option value="">По умолчанию</option>
-                    {videoInputs.map((d, i) => (
-                      <option key={d.deviceId || `cam-${i}`} value={d.deviceId}>
-                        {d.label || `Камера ${i + 1}`}
-                      </option>
-                    ))}
-                  </Select>
+                    savedLabel={config.videoInputDeviceLabel}
+                    devices={videoInputs}
+                    fallbackPrefix="Камера"
+                    onChange={(id) =>
+                      commit(buildDeviceConfigPatch(config, "videoinput", id, videoInputs))
+                    }
+                  />
                 </Field>
                 <VideoStreamSettingsPanel
                   target={streamTarget}

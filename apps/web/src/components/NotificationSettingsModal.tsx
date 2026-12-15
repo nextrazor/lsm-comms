@@ -249,7 +249,7 @@ export function NotificationSettingsModal({
       open={open}
       onClose={onClose}
       size="xl"
-      className="max-h-[min(92vh,800px)]"
+      className="sm:max-h-[min(calc(var(--lsm-vh,100dvh)-2rem),800px)]"
       testId="notification-settings-modal"
       ariaLabel="Уведомления и устройства"
       title="Настройки"
@@ -273,7 +273,7 @@ export function NotificationSettingsModal({
         onSelect={onSwitchSettingsTab}
         showExchange={showExchangeTab}
       />
-      <div className="lsm-scroll flex-1 min-h-0 space-y-3.5 overflow-y-auto p-5">
+      <div className="lsm-scroll flex-1 min-h-0 space-y-3.5 overflow-y-auto p-3.5 sm:p-5">
         {error && (
           <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
             {error}
@@ -286,8 +286,8 @@ export function NotificationSettingsModal({
           </div>
         )}
 
-        <SectionCard className="flex items-center justify-between gap-3 bg-surface-elevated p-4">
-          <div className="flex items-center gap-3">
+        <SectionCard className="flex flex-wrap items-center justify-between gap-3 bg-surface-elevated p-3.5 sm:p-4">
+          <div className="flex min-w-0 flex-1 items-center gap-3">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-tint text-accent">
               {soundEnabled ? (
                 <Volume2 className="h-4 w-4" />
@@ -348,15 +348,15 @@ export function NotificationSettingsModal({
           />
         ) : (
           <>
-            <SectionCard className="space-y-2.5 bg-surface-elevated p-4">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex min-w-0 items-center gap-3">
+            <SectionCard className="space-y-2.5 bg-surface-elevated p-3.5 sm:p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex min-w-0 flex-1 items-center gap-3">
                   <div
                     className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ${currentSub ? "bg-emerald-500/15 text-emerald-400" : "bg-tint text-fg-muted"}`}
                   >
                     {currentSub ? <Bell className="h-4 w-4" /> : <BellOff className="h-4 w-4" />}
                   </div>
-                  <div className="flex min-w-0 items-center gap-2">
+                  <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                     <span className="truncate text-xs font-semibold text-fg">
                       Фоновые Push-уведомления (Web Push)
                     </span>
@@ -513,9 +513,9 @@ export function NotificationSettingsModal({
               )}
             </SectionCard>
 
-            <SectionCard className="space-y-2.5 bg-surface-elevated p-4">
-              <div className="flex items-center justify-between gap-3">
-                <div className="flex items-center gap-3">
+            <SectionCard className="space-y-2.5 bg-surface-elevated p-3.5 sm:p-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex min-w-0 flex-1 items-center gap-3">
                   <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-tint text-accent">
                     <Smartphone className="h-4 w-4" />
                   </div>

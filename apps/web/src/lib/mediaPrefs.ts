@@ -85,8 +85,11 @@ export interface PreJoinMediaConfig {
   audioEnabled: boolean;
   videoEnabled: boolean;
   audioInputDeviceId: string;
+  audioInputDeviceLabel?: string;
   videoInputDeviceId: string;
+  videoInputDeviceLabel?: string;
   audioOutputDeviceId: string;
+  audioOutputDeviceLabel?: string;
   backgroundEffect: BackgroundEffectConfig;
   noiseSuppression: NoiseSuppressionConfig;
   micVolumePercent?: number;
@@ -129,8 +132,11 @@ export const DEFAULT_MEDIA_CONFIG: PreJoinMediaConfig = {
   audioEnabled: true,
   videoEnabled: true,
   audioInputDeviceId: "",
+  audioInputDeviceLabel: "",
   videoInputDeviceId: "",
+  videoInputDeviceLabel: "",
   audioOutputDeviceId: "",
+  audioOutputDeviceLabel: "",
   backgroundEffect: { ...DEFAULT_BACKGROUND_EFFECT },
   noiseSuppression: { ...DEFAULT_NOISE_SUPPRESSION },
   micVolumePercent: AUDIO_VOLUME_DEFAULT_PERCENT,
@@ -190,14 +196,32 @@ function defaultMediaSnapshot(): PreJoinMediaConfig {
 }
 
 function normalizeMediaConfig(raw: Partial<PreJoinMediaConfig>): PreJoinMediaConfig {
+  const audioInputDeviceId =
+    typeof raw.audioInputDeviceId === "string" ? raw.audioInputDeviceId : "";
+  const videoInputDeviceId =
+    typeof raw.videoInputDeviceId === "string" ? raw.videoInputDeviceId : "";
+  const audioOutputDeviceId =
+    typeof raw.audioOutputDeviceId === "string" ? raw.audioOutputDeviceId : "";
   return {
     audioEnabled:
       typeof raw.audioEnabled === "boolean" ? raw.audioEnabled : DEFAULT_MEDIA_CONFIG.audioEnabled,
     videoEnabled:
       typeof raw.videoEnabled === "boolean" ? raw.videoEnabled : DEFAULT_MEDIA_CONFIG.videoEnabled,
-    audioInputDeviceId: typeof raw.audioInputDeviceId === "string" ? raw.audioInputDeviceId : "",
-    videoInputDeviceId: typeof raw.videoInputDeviceId === "string" ? raw.videoInputDeviceId : "",
-    audioOutputDeviceId: typeof raw.audioOutputDeviceId === "string" ? raw.audioOutputDeviceId : "",
+    audioInputDeviceId,
+    audioInputDeviceLabel:
+      audioInputDeviceId && typeof raw.audioInputDeviceLabel === "string"
+        ? raw.audioInputDeviceLabel.trim()
+        : "",
+    videoInputDeviceId,
+    videoInputDeviceLabel:
+      videoInputDeviceId && typeof raw.videoInputDeviceLabel === "string"
+        ? raw.videoInputDeviceLabel.trim()
+        : "",
+    audioOutputDeviceId,
+    audioOutputDeviceLabel:
+      audioOutputDeviceId && typeof raw.audioOutputDeviceLabel === "string"
+        ? raw.audioOutputDeviceLabel.trim()
+        : "",
     backgroundEffect: sanitizeBackgroundEffect(raw.backgroundEffect, true),
     noiseSuppression: sanitizeNoiseSuppressionConfig(raw.noiseSuppression),
     micVolumePercent: clampAudioVolumePercent(raw.micVolumePercent, AUDIO_VOLUME_DEFAULT_PERCENT),
@@ -337,4 +361,38 @@ export function clearActiveCallRecovery(): void {
   } catch {
     /* ignore */
   }
+}
+
+export function updateActiveCallRecoveryMediaConfig(mediaConfig: PreJoinMediaConfig): void {
+  const existing = loadActiveCallRecovery();
+  if (!existing) return;
+  saveActiveCallRecovery({
+    kind: existing.kind,
+    callId: existing.callId,
+    meetingId: existing.meetingId,
+    guestChatToken: existing.guestChatToken,
+    mediaConfig: normalizeMediaConfig(mediaConfig),
+  });
+}
+
+export function mergeRecoveredCallMediaConfig(
+  recovered: PreJoinMediaConfig,
+  saved: PreJoinMediaConfig = loadSavedMediaConfig(),
+): PreJoinMediaConfig {
+  return normalizeMediaConfig({
+    ...saved,
+    ...recovered,
+    audioInputDeviceId: saved.audioInputDeviceId || recovered.audioInputDeviceId,
+    audioInputDeviceLabel: saved.audioInputDeviceId
+      ? saved.audioInputDeviceLabel
+      : recovered.audioInputDeviceLabel,
+    audioOutputDeviceId: saved.audioOutputDeviceId || recovered.audioOutputDeviceId,
+    audioOutputDeviceLabel: saved.audioOutputDeviceId
+      ? saved.audioOutputDeviceLabel
+      : recovered.audioOutputDeviceLabel,
+    videoInputDeviceId: saved.videoInputDeviceId || recovered.videoInputDeviceId,
+    videoInputDeviceLabel: saved.videoInputDeviceId
+      ? saved.videoInputDeviceLabel
+      : recovered.videoInputDeviceLabel,
+  });
 }

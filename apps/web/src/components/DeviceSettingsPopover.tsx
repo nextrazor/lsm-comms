@@ -17,6 +17,7 @@ import {
   DEFAULT_CAMERA_STREAM_CONFIG,
   DEFAULT_SCREEN_STREAM_CONFIG,
   getVirtualBackgroundsByPack,
+  isMobileAudioEnvironment,
   type PreJoinMediaConfig,
   pickBrowserAudioOutput,
   playSpeakerTestTone,
@@ -25,12 +26,13 @@ import {
   type VideoStreamConfig,
 } from "../lib/mediaStudio";
 import { useLiveVideoStreamStats } from "../lib/videoStreaming";
+import { buildDeviceConfigPatch } from "./meeting/useMeetingAudioDevices";
 import {
   BackgroundEffectPicker,
+  MediaDeviceSelect,
   NoiseSuppressionControl,
   OutgoingScreenVolumeSlider,
 } from "./ui/MediaControls";
-import { Select } from "./ui/Primitives";
 import { VideoStreamSettingsPanel } from "./VideoStreamSettingsPanel";
 
 const MIC_BAR_SLOTS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] as const;
@@ -131,12 +133,15 @@ export function DeviceSettingsPopover({
     audioInputs,
     videoInputs,
     audioOutputs,
+    autoHeadsetInput,
+    autoHeadsetOutput,
     supportsSelectAudioOutput,
     needsAudioPermission,
     permissionError,
     refresh: refreshDevices,
     requestAudioPermission,
   } = useMediaDevicesList();
+  const isMobileEnv = isMobileAudioEnvironment();
   const activeTrack =
     kind === "screen" ? screenVideoTrack : kind === "camera" ? cameraVideoTrack : null;
   const isLive = kind === "screen" ? screenShareEnabled : kind === "camera" ? cameraEnabled : false;
@@ -184,9 +189,9 @@ export function DeviceSettingsPopover({
       data-testid={meta.testId}
       role="dialog"
       aria-label={meta.title}
-      className={`animate-lsm-popover absolute bottom-full z-50 mb-3 ${kind === "mic" ? "left-1/2 -translate-x-1/2 w-[292px]" : "left-1/2 -translate-x-1/2 w-[412px]"} max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-white/20 bg-surface-elevated text-fg ring-1 ring-black/45 shadow-[0_24px_64px_rgba(0,0,0,0.92)]`}
+      className={`animate-lsm-popover fixed inset-x-3 bottom-[calc(5.25rem+env(safe-area-inset-bottom,0px))] z-50 mx-auto flex max-h-[min(calc(var(--lsm-vh,100dvh)-6.25rem),680px)] w-[min(360px,calc(100vw-1.5rem))] flex-col lg:absolute lg:inset-x-auto lg:bottom-full lg:left-1/2 lg:mx-0 lg:mb-3 lg:-translate-x-1/2 ${kind === "mic" ? "lg:w-[300px]" : "lg:w-[412px]"} lg:max-w-[calc(100vw-2rem)] overflow-hidden rounded-2xl border border-white/20 bg-surface-elevated text-fg ring-1 ring-black/45 shadow-[0_24px_64px_rgba(0,0,0,0.92)]`}
     >
-      <div className="flex items-center justify-between border-b border-line px-3 py-2">
+      <div className="flex shrink-0 items-center justify-between border-b border-line px-3 py-2">
         <div className="flex items-center gap-2 text-xs font-semibold text-fg">
           <meta.Icon className={`h-3.5 w-3.5 ${meta.iconCls}`} />
           <span>{meta.title}</span>
@@ -201,7 +206,7 @@ export function DeviceSettingsPopover({
         </button>
       </div>
 
-      <div className="lsm-scroll max-h-[min(78vh,620px)] overflow-y-auto px-3 py-2">
+      <div className="lsm-scroll min-h-0 flex-1 overflow-y-auto px-3 py-2">
         {kind === "mic" ? (
           <div className="divide-y divide-line">
             <div className="space-y-2 pb-2.5">
@@ -230,20 +235,19 @@ export function DeviceSettingsPopover({
                   </button>
                 )}
               </div>
-              <Select
+              <MediaDeviceSelect
                 id="popover-mic-select"
-                data-testid="mic-device-list"
+                testId="mic-device-list"
                 value={config.audioInputDeviceId}
-                onChange={(e) => commit({ ...config, audioInputDeviceId: e.target.value })}
+                savedLabel={config.audioInputDeviceLabel}
+                autoDetectedLabel={isMobileEnv ? autoHeadsetInput?.label : undefined}
+                devices={audioInputs}
+                fallbackPrefix="Микрофон"
+                onChange={(id) =>
+                  commit(buildDeviceConfigPatch(config, "audioinput", id, audioInputs))
+                }
                 className="!py-1.5 !text-xs"
-              >
-                <option value="">По умолчанию</option>
-                {audioInputs.map((d, i) => (
-                  <option key={d.deviceId || `mic-${i}`} value={d.deviceId}>
-                    {d.label || `Микрофон ${i + 1}`}
-                  </option>
-                ))}
-              </Select>
+              />
               {(() => {
                 const activeCount = micEnabled
                   ? Math.round(Math.min(1, micLevel.level * 1.45) * MIC_BAR_SLOTS.length)
@@ -319,19 +323,18 @@ export function DeviceSettingsPopover({
                 </button>
               </div>
               {audioOutputs.length > 0 ? (
-                <Select
-                  aria-label="Динамики"
+                <MediaDeviceSelect
+                  ariaLabel="Динамики"
                   value={config.audioOutputDeviceId}
-                  onChange={(e) => commit({ ...config, audioOutputDeviceId: e.target.value })}
+                  savedLabel={config.audioOutputDeviceLabel}
+                  autoDetectedLabel={isMobileEnv ? autoHeadsetOutput?.label : undefined}
+                  devices={audioOutputs}
+                  fallbackPrefix="Динамики"
+                  onChange={(id) =>
+                    commit(buildDeviceConfigPatch(config, "audiooutput", id, audioOutputs))
+                  }
                   className="!py-1.5 !text-xs"
-                >
-                  <option value="">По умолчанию</option>
-                  {audioOutputs.map((d, i) => (
-                    <option key={d.deviceId || `spk-${i}`} value={d.deviceId}>
-                      {d.label || `Динамики ${i + 1}`}
-                    </option>
-                  ))}
-                </Select>
+                />
               ) : supportsSelectAudioOutput ? (
                 <button
                   type="button"
@@ -339,7 +342,11 @@ export function DeviceSettingsPopover({
                     const picked = await pickBrowserAudioOutput();
                     if (!picked) return;
                     setCustomOutputLabel(picked.label);
-                    commit({ ...config, audioOutputDeviceId: picked.deviceId });
+                    commit({
+                      ...config,
+                      audioOutputDeviceId: picked.deviceId,
+                      audioOutputDeviceLabel: picked.label,
+                    });
                     void refreshDevices();
                   }}
                   className="flex w-full items-center justify-between rounded-xl border border-line bg-surface px-3 py-2 text-xs text-fg-secondary hover:bg-tint-strong"
@@ -379,7 +386,9 @@ export function DeviceSettingsPopover({
                 defaultLabel="По умолчанию (системная)"
                 prefix="Камера"
                 testId="camera-device-list"
-                onSelect={(id) => commit({ ...config, videoInputDeviceId: id })}
+                onSelect={(id) =>
+                  commit(buildDeviceConfigPatch(config, "videoinput", id, videoInputs))
+                }
               />
             </div>
             <VideoStreamSettingsPanel
@@ -485,7 +494,7 @@ export function DeviceSettingsPopover({
         )}
       </div>
 
-      <div className="border-t border-line p-1.5">
+      <div className="shrink-0 border-t border-line p-1.5">
         <button
           type="button"
           data-testid={meta.fullTestId}

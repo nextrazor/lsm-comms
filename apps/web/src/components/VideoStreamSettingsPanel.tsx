@@ -203,7 +203,7 @@ export function VideoStreamSettingsPanel({
                     className={`h-3 w-3 shrink-0 ${selected ? "text-accent" : "text-fg-muted"}`}
                   />
                 )}
-                <span className="text-[11px] font-semibold leading-tight">
+                <span className="truncate text-[11px] font-semibold leading-tight">
                   {preset.id === "cinema_fhd"
                     ? "Максимум"
                     : preset.id === "active"
@@ -214,7 +214,7 @@ export function VideoStreamSettingsPanel({
                 </span>
               </div>
               <span
-                className={`mt-1 whitespace-nowrap font-mono ${isCompact ? "text-[10px]" : "text-[9.5px]"} leading-none ${selected ? "text-fg font-semibold" : "text-fg-secondary"}`}
+                className={`mt-1 max-w-full truncate whitespace-nowrap font-mono ${isCompact ? "text-[9.5px] sm:text-[10px]" : "text-[9.5px]"} leading-none ${selected ? "text-fg font-semibold" : "text-fg-secondary"}`}
               >
                 {preset.badge}
               </span>
@@ -298,8 +298,8 @@ export function VideoStreamSettingsPanel({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-2">
-            <div className="space-y-1">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div className="min-w-0 space-y-1">
               <label
                 htmlFor={`${testIdPrefix}-resolution`}
                 className="block text-[10px] font-medium uppercase tracking-wider text-fg-muted"
@@ -322,7 +322,7 @@ export function VideoStreamSettingsPanel({
                 ))}
               </select>
             </div>
-            <div className="space-y-1">
+            <div className="min-w-0 space-y-1">
               <label
                 htmlFor={`${testIdPrefix}-fps`}
                 className="block text-[10px] font-medium uppercase tracking-wider text-fg-muted"

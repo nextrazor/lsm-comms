@@ -130,7 +130,7 @@ export function Modal({
       role="dialog"
       aria-modal="true"
       aria-label={ariaLabel ?? (typeof title === "string" ? title : undefined)}
-      className={`fixed inset-x-0 top-0 h-[var(--lsm-vh,100dvh)] ${zIndexClass} flex items-center justify-center bg-scrim p-4 backdrop-blur-sm animate-lsm-fade-in ${cinemaDark ? "lsm-cinema-dark" : ""}`}
+      className={`fixed inset-x-0 top-0 h-[var(--lsm-vh,100dvh)] ${zIndexClass} flex items-center justify-center bg-scrim p-2 sm:p-4 backdrop-blur-sm animate-lsm-fade-in ${cinemaDark ? "lsm-cinema-dark" : ""}`}
       onClick={(e) => {
         if (e.target === e.currentTarget && !disabled) onClose();
       }}
@@ -143,10 +143,10 @@ export function Modal({
     >
       <div
         ref={dialogRef}
-        className={`animate-lsm-pop flex max-h-[90vh] w-full flex-col overflow-hidden rounded-2xl border border-line-strong bg-surface text-fg shadow-2xl ${MODAL_SIZES[size]} ${className}`}
+        className={`animate-lsm-pop flex max-h-[calc(var(--lsm-vh,100dvh)-1rem)] sm:max-h-[min(calc(var(--lsm-vh,100dvh)-2rem),90vh)] w-full flex-col overflow-hidden rounded-2xl border border-line-strong bg-surface text-fg shadow-2xl ${MODAL_SIZES[size]} ${className}`}
       >
         {(title || headerExtra) && (
-          <div className="flex items-center justify-between gap-3 border-b border-line bg-surface-subtle/60 px-5 py-3.5 shrink-0">
+          <div className="flex items-center justify-between gap-2 sm:gap-3 border-b border-line bg-surface-subtle/60 px-3.5 sm:px-5 py-3 sm:py-3.5 shrink-0">
             <div className="flex min-w-0 items-center gap-3">
               {icon && (
                 <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-line bg-accent-soft text-accent">
@@ -195,7 +195,7 @@ export function Modal({
           )}
         </div>
         {footer && (
-          <div className="border-t border-line bg-surface-subtle/60 px-5 py-3.5 shrink-0">
+          <div className="border-t border-line bg-surface-subtle/60 px-3.5 sm:px-5 py-3 sm:py-3.5 shrink-0">
             {footer}
           </div>
         )}
@@ -271,7 +271,13 @@ export function Select({
   ref,
   ...rest
 }: SelectHTMLAttributes<HTMLSelectElement> & { ref?: Ref<HTMLSelectElement> }) {
-  return <select ref={ref} className={`${CONTROL_CLS} h-9 ${className}`} {...rest} />;
+  return (
+    <select
+      ref={ref}
+      className={`${CONTROL_CLS} h-9 min-w-0 max-w-full truncate ${className}`}
+      {...rest}
+    />
+  );
 }
 
 export function Field({

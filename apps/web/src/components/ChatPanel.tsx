@@ -18,7 +18,6 @@ import {
 } from "@lsm/shared/client";
 import {
   CalendarClock,
-  ChevronDown,
   Clock,
   Download,
   Eraser,
@@ -67,8 +66,10 @@ import {
 import { MessageComposer, type MessageComposerHandle } from "./chat/MessageComposer";
 import { MessageFeedList } from "./chat/MessageFeedList";
 import { PlushkinWelcomeHero } from "./chat/PlushkinAiBlocks";
+import { ScrollToBottomButton } from "./chat/ScrollToBottomButton";
 import * as scrollAnchor from "./chat/scrollAnchor";
 import { ConversationUploadQueueBar, useHasConversationUploads } from "./chat/UploadingMessageRow";
+import { useChatBottomScroll } from "./chat/useChatBottomScroll";
 import { EmptyState } from "./EmptyState";
 import { ChatMessagesSkeleton } from "./Skeletons";
 import { Button, Modal } from "./ui/Primitives";
@@ -211,7 +212,6 @@ export function ChatPanel({
   const [pinnedListOpen, setPinnedListOpen] = useState(false);
   const [pinnedFilter, setPinnedFilter] = useState<"all" | "global" | "self">("all");
   const [activePinnedIdx, setActivePinnedIdx] = useState(0);
-  const [showScrollDown, setShowScrollDown] = useState(false);
   const [scheduledMsgs, setScheduledMsgs] = useState<ScheduledMessageDTO[]>([]);
   const [schedulePreview, setSchedulePreview] = useState<string | null>(null);
   const [scheduling, setScheduling] = useState(false);
@@ -259,9 +259,6 @@ export function ChatPanel({
   const lastFetchedQueryRef = useRef("");
   const activeQueryRef = useRef("");
   const initialScrollDoneRef = useRef(false);
-  const isNearBottomRef = useRef(true);
-  const stickToBottomUntilRef = useRef(0);
-  const userScrolledUpRef = useRef(false);
   const pendingScrollRef = useRef<{
     anchor: scrollAnchor.VisibleMessageAnchor;
     prevFirstId: string | null;
@@ -279,6 +276,28 @@ export function ChatPanel({
   isEmployeeRef.current = isEmployee;
   const myIdRef = useRef(currentUserId);
   myIdRef.current = currentUserId;
+
+  const {
+    showScrollDown,
+    setShowScrollDown,
+    scrollToTailNonce,
+    bumpScrollToTail,
+    isNearBottomRef,
+    userScrolledUpRef,
+    resetScrollState,
+    scrollToBottom,
+    jumpToBottom,
+    syncScrollMetrics,
+  } = useChatBottomScroll({
+    listRef,
+    listContentRef,
+    hasMoreNewerRef,
+    canStickExtra: () =>
+      !activeQueryRef.current && !pendingJumpIdRef.current && !pendingScrollRef.current,
+    onNearBottom: () => {
+      if (unreadBelowRef.current > 0) setUnreadBelow(0);
+    },
+  });
   const recEventRef = useRef(onRecordingEvent);
   recEventRef.current = onRecordingEvent;
   const agentEventRef = useRef(onAgentStatusEvent);
@@ -450,12 +469,9 @@ export function ChatPanel({
     setUnreadBelow(0);
     animatedIdsRef.current.clear();
     initialScrollDoneRef.current = false;
-    isNearBottomRef.current = true;
-    stickToBottomUntilRef.current = 0;
-    userScrolledUpRef.current = false;
+    resetScrollState();
     pendingScrollRef.current = null;
     pendingJumpIdRef.current = null;
-    setShowScrollDown(false);
     setLightboxAtt(null);
     setReplyTo(loadChatDraft(conversationId).replyTo);
     setEditingMsg(null);
@@ -484,7 +500,7 @@ export function ChatPanel({
     activeQueryRef.current = "";
     loadPinned();
     loadScheduled();
-  }, [conversationId, loadPinned, loadScheduled]);
+  }, [conversationId, loadPinned, loadScheduled, resetScrollState]);
 
   const prevReadConvIdRef = useRef(conversationId);
   useEffect(() => {
@@ -619,18 +635,6 @@ export function ChatPanel({
       highlightTimerRef.current = null;
     }, 2000);
   }, []);
-  const scrollToBottom = useCallback((behavior: ScrollBehavior = "auto", stickMs?: number) => {
-    const el = listRef.current;
-    if (!el) return;
-    userScrolledUpRef.current = false;
-    const dur = stickMs ?? (behavior === "smooth" ? 450 : 0);
-    if (dur > 0)
-      stickToBottomUntilRef.current = Math.max(stickToBottomUntilRef.current, Date.now() + dur);
-    if (behavior === "smooth") el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-    else el.scrollTop = el.scrollHeight;
-    isNearBottomRef.current = true;
-    setShowScrollDown(false);
-  }, []);
   const handleLoadOlder = useCallback(async () => {
     if (activeQueryRef.current || !hasMoreOlder || loadingOlder) return;
     const el = listRef.current;
@@ -668,7 +672,7 @@ export function ChatPanel({
       loadingNewerRef.current = false;
       setLoadingNewer(false);
     }
-  }, [token, conversationId, setMessages]);
+  }, [token, conversationId, setMessages, setShowScrollDown]);
   const reloadLatest = useCallback(async () => {
     try {
       const res = await api.listMessages(token, conversationId, { limit: 100 });
@@ -713,12 +717,12 @@ export function ChatPanel({
     }
     if (searchQuery.trim() || !isLoaded) return;
     if (!initialScrollDoneRef.current) {
+      if (!el || el.clientHeight === 0) return;
       initialScrollDoneRef.current = true;
-      scrollAnchor.scheduleInitialBottomScroll(
-        () => scrollToBottom("auto", 1800),
+      return scrollAnchor.scheduleInitialBottomScroll(
+        () => scrollToBottom("auto", 2400),
         () => !userScrolledUpRef.current && !pendingJumpIdRef.current,
       );
-      return;
     }
     if (
       !hasMoreNewerRef.current &&
@@ -726,29 +730,15 @@ export function ChatPanel({
       scrollAnchor.hasAppendedTailMessage(prevMessages, messages)
     )
       scrollToBottom("smooth");
-  }, [messages, isLoaded, searchQuery, scrollToBottom, triggerHighlight]);
-
-  useEffect(() => {
-    const el = listRef.current;
-    if (!el) return;
-    return scrollAnchor.observeNearBottomResize(
-      el,
-      listContentRef.current,
-      () =>
-        initialScrollDoneRef.current &&
-        isNearBottomRef.current &&
-        !hasMoreNewerRef.current &&
-        !activeQueryRef.current &&
-        !pendingJumpIdRef.current &&
-        !pendingScrollRef.current,
-      48,
-      () => !userScrolledUpRef.current && Date.now() < stickToBottomUntilRef.current,
-      () => {
-        userScrolledUpRef.current = true;
-        stickToBottomUntilRef.current = 0;
-      },
-    );
-  }, []);
+  }, [
+    messages,
+    isLoaded,
+    searchQuery,
+    scrollToBottom,
+    triggerHighlight,
+    isNearBottomRef,
+    userScrolledUpRef,
+  ]);
 
   const jumpToMessage = useCallback(
     async (id: string) => {
@@ -792,6 +782,8 @@ export function ChatPanel({
       setLoadedKey,
       setError,
       triggerHighlight,
+      isNearBottomRef,
+      setShowScrollDown,
     ],
   );
 
@@ -873,7 +865,7 @@ export function ChatPanel({
         setMessages((p) => (p.some((m) => m.id === msg.id) ? p : [...p, msg]));
       }
     },
-    [reloadLatest, setMessages],
+    [reloadLatest, setMessages, isNearBottomRef],
   );
   const runSendAction = useCallback(
     async (fn: () => Promise<void>, fallbackErr: string): Promise<boolean> => {
@@ -1181,25 +1173,19 @@ export function ChatPanel({
   const handleMediaLoad = useCallback(() => {
     if (!activeQueryRef.current && !hasMoreNewerRef.current && isNearBottomRef.current)
       scrollToBottom("auto");
-  }, [scrollToBottom]);
+    else syncScrollMetrics();
+  }, [scrollToBottom, syncScrollMetrics, isNearBottomRef]);
   const handleScrollList = useCallback(() => {
     if (scrollRafRef.current !== null) return;
     scrollRafRef.current = requestAnimationFrame(() => {
       scrollRafRef.current = null;
-      const el = listRef.current;
-      if (!el) return;
-      const distBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-      const sticking = !userScrolledUpRef.current && Date.now() < stickToBottomUntilRef.current;
-      const nearBottom = (distBottom <= 140 || sticking) && !hasMoreNewerRef.current;
-      isNearBottomRef.current = nearBottom;
-      if (distBottom <= 24) userScrolledUpRef.current = false;
-      const shouldShow = (!sticking && distBottom > 240) || hasMoreNewerRef.current;
-      setShowScrollDown((prev) => (prev === shouldShow ? prev : shouldShow));
-      if (nearBottom && unreadBelowRef.current > 0) setUnreadBelow(0);
-      if (el.scrollTop < 120 && initialScrollDoneRef.current && !sticking) void handleLoadOlder();
-      if (distBottom < 120) void handleLoadNewer();
+      const res = syncScrollMetrics();
+      if (!res) return;
+      if (res.el.scrollTop < 120 && initialScrollDoneRef.current && !res.sticking)
+        void handleLoadOlder();
+      if (res.distBottom < 120) void handleLoadNewer();
     });
-  }, [handleLoadOlder, handleLoadNewer]);
+  }, [syncScrollMetrics, handleLoadOlder, handleLoadNewer]);
 
   return (
     <section
@@ -1410,7 +1396,7 @@ export function ChatPanel({
               ref={listRef}
               data-testid="chat-message-list"
               onScroll={handleScrollList}
-              className="tg-chat-bg lsm-scroll flex-1 overflow-y-auto px-3.5 pt-4 pb-8 sm:px-6"
+              className="tg-chat-bg lsm-scroll flex-1 overflow-y-auto px-3.5 pt-4 pb-8 [overflow-anchor:none] sm:px-6"
             >
               <div
                 ref={listContentRef}
@@ -1421,6 +1407,7 @@ export function ChatPanel({
                   conversationId={conversationId}
                   uploadHidden={Boolean(searchQuery.trim())}
                   scrollContainerRef={listRef}
+                  scrollToTailNonce={scrollToTailNonce}
                   token={token}
                   currentUserId={currentUserId}
                   currentUserName={currentUserName}
@@ -1530,27 +1517,17 @@ export function ChatPanel({
                 )}
               </div>
             </div>
-            {showScrollDown && (
-              <button
-                type="button"
-                data-testid="chat-scroll-to-bottom-btn"
-                onClick={() => {
-                  setUnreadBelow(0);
-                  if (hasMoreNewerRef.current) void reloadLatest();
-                  else scrollToBottom(scrollAnchor.getScrollToBottomBehavior(listRef.current), 600);
-                }}
-                title="Прокрутить вниз"
-                aria-label="Прокрутить вниз"
-                className="absolute bottom-4 right-4 z-10 inline-flex h-10 w-10 items-center justify-center rounded-full border border-line bg-surface/95 text-fg shadow-lg backdrop-blur-sm hover:bg-surface-elevated transition-all"
-              >
-                {unreadBelow > 0 && (
-                  <span className="absolute -right-1 -top-2 inline-flex min-w-[20px] items-center justify-center rounded-full bg-accent px-1.5 py-0.5 text-[10px] font-bold leading-none text-white shadow">
-                    {unreadBelow > 99 ? "99+" : unreadBelow}
-                  </span>
-                )}
-                <ChevronDown className="h-5 w-5" />
-              </button>
-            )}
+            <ScrollToBottomButton
+              visible={showScrollDown}
+              unreadCount={unreadBelow}
+              onClick={() => {
+                setUnreadBelow(0);
+                if (hasMoreNewerRef.current) {
+                  bumpScrollToTail();
+                  void reloadLatest();
+                } else jumpToBottom();
+              }}
+            />
           </div>
 
           <ConversationUploadQueueBar currentConversationId={conversationId} />

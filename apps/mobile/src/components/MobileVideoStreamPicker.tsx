@@ -224,7 +224,13 @@ export function MobileVideoStreamPicker({
 
 const useStyles = createThemedStyles((colors) => ({
   root: { gap: 10 },
-  header: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
+  header: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+  },
   titleRow: { flexDirection: "row", alignItems: "center", gap: 6 },
   title: { color: colors.text, fontSize: 13, fontWeight: "700" },
   summaryBadge: { color: colors.primary, fontSize: 11.5, fontWeight: "600" },
@@ -246,6 +252,7 @@ const useStyles = createThemedStyles((colors) => ({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
+    gap: 8,
     paddingVertical: 9,
     paddingHorizontal: 11,
     borderRadius: 10,
@@ -253,7 +260,7 @@ const useStyles = createThemedStyles((colors) => ({
     borderWidth: 1,
     borderColor: colors.surfaceBorder,
   },
-  advText: { color: colors.textMuted, fontSize: 12, fontWeight: "600" },
+  advText: { flex: 1, color: colors.textMuted, fontSize: 12, fontWeight: "600" },
   advSection: { gap: 10, paddingTop: 4, borderTopWidth: 1, borderColor: colors.surfaceBorder },
   sec: { gap: 5 },
   secTitle: { color: colors.textMuted, fontSize: 11, fontWeight: "600" },

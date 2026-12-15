@@ -15,6 +15,7 @@ import {
   clearActiveCallRecovery,
   loadActiveCallRecovery,
   loadSavedMediaConfig,
+  mergeRecoveredCallMediaConfig,
   type PreJoinMediaConfig,
   saveActiveCallRecovery,
   saveMediaConfig,
@@ -120,7 +121,11 @@ export function useDirectCalls(opts: {
       void api
         .rejoinMeetingAsGuest(saved.guestChatToken, saved.meetingId, { timeoutMs: 10_000 })
         .then((session) => {
-          if (!activeCallRef.current) setActiveCall({ session, mediaConfig: saved.mediaConfig });
+          if (!activeCallRef.current)
+            setActiveCall({
+              session,
+              mediaConfig: mergeRecoveredCallMediaConfig(saved.mediaConfig),
+            });
         })
         .catch(() => clearActiveCallRecovery());
       return;
@@ -135,7 +140,7 @@ export function useDirectCalls(opts: {
           if (!activeCallRef.current)
             setActiveCall({
               session: res.session,
-              mediaConfig: saved.mediaConfig,
+              mediaConfig: mergeRecoveredCallMediaConfig(saved.mediaConfig),
               directCallId: callId,
               directCallRinging: res.status === "ringing",
             });
@@ -145,7 +150,11 @@ export function useDirectCalls(opts: {
       void api
         .joinMeeting(token, saved.meetingId, { timeoutMs: 10_000 })
         .then((session) => {
-          if (!activeCallRef.current) setActiveCall({ session, mediaConfig: saved.mediaConfig });
+          if (!activeCallRef.current)
+            setActiveCall({
+              session,
+              mediaConfig: mergeRecoveredCallMediaConfig(saved.mediaConfig),
+            });
         })
         .catch(() => clearActiveCallRecovery());
     }
