@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   captureVisibleMessageAnchor,
+  computeScrollBottomMetrics,
   observeNearBottomResize,
   restoreVisibleMessageAnchor,
   type ScrollAnchorContainer,
@@ -236,7 +238,142 @@ test("observeNearBottomResize keeps bottom pinned on shrink/growth only when pre
     assert.equal(disconnected, true);
     assert.equal(listeners.get("wheel")?.size ?? 0, 0);
     assert.equal(listeners.get("pointerdown")?.size ?? 0, 0);
+    assert.equal(listeners.get("touchstart")?.size ?? 0, 0);
+    assert.equal(listeners.get("touchmove")?.size ?? 0, 0);
   } finally {
     globalThis.ResizeObserver = origRO;
   }
+});
+
+test("computeScrollBottomMetrics keeps button visible whenever away from bottom even during initial stick", () => {
+  const atBottom = computeScrollBottomMetrics(
+    { scrollHeight: 3000, scrollTop: 2400, clientHeight: 600 },
+    { hasMoreNewer: false, sticking: true, smoothScrolling: false },
+  );
+  assert.equal(atBottom.distBottom, 0);
+  assert.equal(atBottom.nearBottom, true);
+  assert.equal(atBottom.showScrollDown, false);
+
+  // If layout drifted mid-conversation during initial stick window, button must still be shown
+  const midChat = computeScrollBottomMetrics(
+    { scrollHeight: 3000, scrollTop: 1500, clientHeight: 600 },
+    { hasMoreNewer: false, sticking: true, smoothScrolling: false },
+  );
+  assert.equal(midChat.distBottom, 900);
+  assert.equal(midChat.showScrollDown, true);
+
+  // Active smooth scroll animation suppresses button flicker until animation settles
+  const duringSmooth = computeScrollBottomMetrics(
+    { scrollHeight: 3000, scrollTop: 1500, clientHeight: 600 },
+    { hasMoreNewer: false, sticking: true, smoothScrolling: true },
+  );
+  assert.equal(duringSmooth.showScrollDown, false);
+
+  // Detached history slice (hasMoreNewer) always shows scroll-to-bottom button
+  const detached = computeScrollBottomMetrics(
+    { scrollHeight: 3000, scrollTop: 2400, clientHeight: 600 },
+    { hasMoreNewer: true, sticking: false, smoothScrolling: false },
+  );
+  assert.equal(detached.nearBottom, false);
+  assert.equal(detached.showScrollDown, true);
+});
+
+test("observeNearBottomResize re-sticks when unhidden, notifies metrics on growth, and ignores simple taps", () => {
+  const origRO = globalThis.ResizeObserver;
+  let callback: ResizeObserverCallback | null = null;
+
+  class MockResizeObserver {
+    constructor(cb: ResizeObserverCallback) {
+      callback = cb;
+    }
+    observe() {
+      /* noop */
+    }
+    unobserve() {
+      /* noop */
+    }
+    disconnect() {
+      /* noop */
+    }
+  }
+
+  globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+  try {
+    const listeners = new Map<string, Set<(e: unknown) => void>>();
+    const fakeEl = {
+      clientHeight: 0,
+      clientWidth: 400,
+      scrollHeight: 0,
+      scrollTop: 0,
+      getBoundingClientRect: () => ({ left: 0, top: 0, bottom: 600, right: 400 }),
+      addEventListener(type: string, fn: (e: unknown) => void) {
+        const set = listeners.get(type) ?? new Set();
+        set.add(fn);
+        listeners.set(type, set);
+      },
+      removeEventListener(type: string, fn: (e: unknown) => void) {
+        listeners.get(type)?.delete(fn);
+      },
+    };
+    let canStick = true;
+    let userScrollUpCount = 0;
+    let metricsCalls = 0;
+    const stop = observeNearBottomResize(
+      fakeEl as unknown as HTMLElement,
+      null,
+      () => canStick,
+      120,
+      () => false,
+      () => {
+        userScrollUpCount += 1;
+      },
+      () => {
+        metricsCalls += 1;
+      },
+    );
+
+    assert.ok(callback !== null);
+
+    // Container becomes visible (0 -> 600): must immediately stick to bottom
+    fakeEl.clientHeight = 600;
+    fakeEl.scrollHeight = 2600;
+    (callback as ResizeObserverCallback)([], {} as ResizeObserver);
+    assert.equal(fakeEl.scrollTop, 2600);
+    assert.equal(metricsCalls, 1);
+
+    // Simple tap (touchstart without upward swipe) must NOT trigger onUserScrollUp
+    for (const fn of listeners.get("touchstart") ?? []) fn({ touches: [{ clientY: 300 }] });
+    for (const fn of listeners.get("touchmove") ?? []) fn({ touches: [{ clientY: 296 }] });
+    assert.equal(userScrollUpCount, 0);
+
+    // Finger dragging downward (clientY increases > 8px) scrolls up -> must trigger onUserScrollUp
+    for (const fn of listeners.get("touchmove") ?? []) fn({ touches: [{ clientY: 325 }] });
+    assert.equal(userScrollUpCount, 1);
+
+    // Content grows while user is away from bottom -> must still invoke onMetricsChange so button updates
+    canStick = false;
+    fakeEl.scrollTop = 1000;
+    fakeEl.scrollHeight = 3200;
+    (callback as ResizeObserverCallback)([], {} as ResizeObserver);
+    assert.equal(fakeEl.scrollTop, 1000);
+    assert.equal(metricsCalls, 2);
+
+    stop();
+  } finally {
+    globalThis.ResizeObserver = origRO;
+  }
+});
+
+test("chat message rows must not use content-visibility:auto (prevents scrollHeight collapse oscillation)", () => {
+  const css = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
+  assert.doesNotMatch(
+    css,
+    /\.lsm-message-row[^{]*\{[^}]*content-visibility\s*:\s*auto/i,
+    "content-visibility:auto on .lsm-message-row collapses tall media rows off-screen and bounces scrollTop up",
+  );
+  assert.doesNotMatch(
+    css,
+    /\.lsm-message-row[^{]*\{[^}]*contain-intrinsic-size/i,
+    "contain-intrinsic-size on .lsm-message-row causes scrollHeight oscillation on tall messages",
+  );
 });

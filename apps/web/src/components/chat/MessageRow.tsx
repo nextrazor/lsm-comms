@@ -726,7 +726,7 @@ export const MessageRow = memo(function MessageRow({
       </button>
     ) : null;
 
-  const rowClass = `lsm-message-row group relative flex items-start ${isOutgoing ? "justify-end" : "justify-start"} ${spacingClass} ${selectionMode && !isDeleted ? "cursor-pointer rounded-xl px-1 py-0.5 hover:bg-white/[0.03]" : ""} ${isSelected ? "bg-accent-soft" : ""} ${isReactionPickerOpen ? "z-30 [content-visibility:visible]" : ""} ${enterCls}`;
+  const rowClass = `lsm-message-row group relative flex items-start ${isOutgoing ? "justify-end" : "justify-start"} ${spacingClass} ${selectionMode && !isDeleted ? "cursor-pointer rounded-xl px-1 py-0.5 hover:bg-white/[0.03]" : ""} ${isSelected ? "bg-accent-soft" : ""} ${isReactionPickerOpen ? "z-30" : ""} ${enterCls}`;
 
   const rowInner = isOutgoing ? (
     <>
