@@ -421,7 +421,8 @@ export function createLsmApi(getBaseUrl: () => string) {
 
   return {
     // Auth & Users
-    getAuthProviders: () => t.get<T.AuthProvidersDTO>("/api/v1/auth/providers"),
+    getAuthProviders: (opts?: { signal?: AbortSignal; timeoutMs?: number }) =>
+      t.get<T.AuthProvidersDTO>("/api/v1/auth/providers", undefined, opts),
     exchangeOidcTicket: (ticket: string) =>
       t.post<{ token: string; user: T.PublicUser }>("/api/v1/auth/oidc/exchange", { ticket }),
     syncOidcDirectory: (token: string) =>

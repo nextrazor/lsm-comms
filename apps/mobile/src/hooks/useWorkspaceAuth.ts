@@ -78,6 +78,7 @@ export function useWorkspaceAuth(p: {
   const [pendingChatInviteToken, setPendingChatInviteToken] = useState<string | null>(null);
   const [pendingOidcTicket, setPendingOidcTicket] = useState<string | null>(null);
   const [oidcExchanging, setOidcExchanging] = useState(false);
+  const [suppressAutoSso, setSuppressAutoSso] = useState(false);
   const [pendingOpenCall, setPendingOpenCall] = useState<{
     callId: string;
     action?: "accept" | "decline";
@@ -101,11 +102,20 @@ export function useWorkspaceAuth(p: {
   }, []);
 
   const resetSessionState = useCallback(
-    async (opts?: { reasonMessage?: string; nextServerUrl?: string }) => {
+    async (opts?: {
+      reasonMessage?: string;
+      nextServerUrl?: string;
+      suppressAutoSso?: boolean;
+    }) => {
       await pRef.current.onCleanupOnSignOut(serverUrl, token);
       await Promise.all([saveToken(null), saveStoredUser(null), clearActiveCallRecovery()]);
       callRecoveryAttemptedRef.current = false;
-      if (opts?.nextServerUrl !== undefined) setServerUrl(opts.nextServerUrl);
+      if (opts?.nextServerUrl !== undefined) {
+        setServerUrl(opts.nextServerUrl);
+        setSuppressAutoSso(false);
+      } else {
+        setSuppressAutoSso(Boolean(opts?.suppressAutoSso));
+      }
       setToken(null);
       setUser(null);
       setOfflineStartupPending(false);
@@ -115,7 +125,8 @@ export function useWorkspaceAuth(p: {
   );
 
   const signOutCleanly = useCallback(
-    (reasonMessage?: string) => resetSessionState({ reasonMessage }),
+    (reasonMessage?: string) =>
+      resetSessionState({ reasonMessage, suppressAutoSso: reasonMessage === undefined }),
     [resetSessionState],
   );
 
@@ -294,6 +305,7 @@ export function useWorkspaceAuth(p: {
       setUser(payload.user);
       setOfflineStartupPending(false);
       setGlobalError(null);
+      setSuppressAutoSso(false);
     },
     [],
   );
@@ -523,6 +535,8 @@ export function useWorkspaceAuth(p: {
     pendingChatInviteToken,
     setPendingChatInviteToken,
     oidcExchanging,
+    suppressAutoSso,
+    applyIncomingUrl,
     updateCheck,
     updateModalOpen,
     setUpdateModalOpen,

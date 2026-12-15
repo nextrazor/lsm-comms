@@ -1,6 +1,14 @@
+import {
+  type AuthProvidersProbeStatus,
+  DEFAULT_OIDC_LABEL,
+  deriveAuthScreenViewState,
+  shouldAutoStartSso,
+} from "@lsm/shared/client";
 import { Loader2, Shield } from "lucide-react";
-import { useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LsmLogoMark } from "../LsmLogoMark";
+
+const AUTO_SSO_SESSION_KEY = "lsm_comms_auto_sso_origin";
 
 function buildWebOidcLoginUrl(): string {
   const isDesktop =
@@ -18,12 +26,35 @@ function buildWebOidcLoginUrl(): string {
   return qs ? `/api/v1/auth/oidc/login?${qs}` : "/api/v1/auth/oidc/login";
 }
 
+function readAutoSsoOrigin(): string | null {
+  try {
+    return typeof sessionStorage !== "undefined"
+      ? sessionStorage.getItem(AUTO_SSO_SESSION_KEY)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeAutoSsoOrigin(origin: string): void {
+  try {
+    if (typeof sessionStorage !== "undefined") {
+      sessionStorage.setItem(AUTO_SSO_SESSION_KEY, origin);
+    }
+  } catch {
+    /* ignore storage limits */
+  }
+}
+
 export function EmployeeAuthScreen(props: {
+  providersStatus?: AuthProvidersProbeStatus;
   oidcEnabled: boolean;
   localAuthEnabled?: boolean;
   oidcLabel?: string;
   oidcExchanging?: boolean;
+  suppressAutoSso?: boolean;
   authError: string | null;
+  authErrorStatus?: number;
   onClearError: () => void;
   onSubmit: (payload: {
     mode: "login" | "register";
@@ -34,11 +65,14 @@ export function EmployeeAuthScreen(props: {
   }) => Promise<void>;
 }) {
   const {
+    providersStatus = "ok",
     oidcEnabled,
     localAuthEnabled = true,
-    oidcLabel = "Корпоративный SSO",
+    oidcLabel = DEFAULT_OIDC_LABEL,
     oidcExchanging = false,
+    suppressAutoSso = false,
     authError,
+    authErrorStatus,
     onClearError,
     onSubmit,
   } = props;
@@ -48,17 +82,65 @@ export function EmployeeAuthScreen(props: {
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [redirectingSso, setRedirectingSso] = useState(false);
+  const autoTriggeredOriginRef = useRef<string | null>(readAutoSsoOrigin());
   const inpCls =
     "h-10 w-full rounded-lg border border-white/[0.12] bg-[var(--lsm-bg)] px-3 text-sm text-slate-100 placeholder-slate-400 focus:border-[var(--lsm-accent)] focus:outline-none transition";
 
-  const ssoOnly = oidcEnabled && !localAuthEnabled;
+  const currentOrigin =
+    typeof window !== "undefined" && window.location?.origin
+      ? window.location.origin
+      : "http://localhost";
+  const viewState = useMemo(
+    () =>
+      deriveAuthScreenViewState({
+        probeStatus: providersStatus,
+        probedServerUrl: providersStatus === "ok" ? currentOrigin : null,
+        currentServerUrl: currentOrigin,
+        oidcEnabled,
+        localAuthEnabled,
+        errorMessage: authError,
+        errorStatus: authErrorStatus,
+      }),
+    [providersStatus, currentOrigin, oidcEnabled, localAuthEnabled, authError, authErrorStatus],
+  );
   const ssoBusy = oidcExchanging || redirectingSso;
 
-  const startSsoLogin = () => {
+  const startSsoLogin = useCallback(() => {
     onClearError();
     setRedirectingSso(true);
     window.location.href = buildWebOidcLoginUrl();
-  };
+  }, [onClearError]);
+
+  useEffect(() => {
+    if (
+      !shouldAutoStartSso({
+        oidcOnly: viewState.oidcOnly,
+        probedServerUrl: providersStatus === "ok" ? currentOrigin : null,
+        lastAutoTriggeredUrl: autoTriggeredOriginRef.current,
+        ssoBusy,
+        hasError: Boolean(authError),
+        serverExpanded: false,
+        suppressAutoSso,
+      })
+    ) {
+      return;
+    }
+    autoTriggeredOriginRef.current = currentOrigin;
+    writeAutoSsoOrigin(currentOrigin);
+    startSsoLogin();
+  }, [
+    viewState.oidcOnly,
+    providersStatus,
+    currentOrigin,
+    ssoBusy,
+    authError,
+    suppressAutoSso,
+    startSsoLogin,
+  ]);
+
+  const effectiveOidcLabel = viewState.providersMatchedCurrentServer
+    ? oidcLabel
+    : DEFAULT_OIDC_LABEL;
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-[var(--lsm-bg)] p-5">
@@ -78,10 +160,11 @@ export function EmployeeAuthScreen(props: {
             {authError}
           </div>
         )}
-        {ssoOnly ? (
+        {viewState.oidcOnly ? (
           <div className="space-y-4">
             <p className="text-xs leading-relaxed text-slate-300">
-              Авторизация сотрудников выполняется через корпоративную учётную запись (SSO).
+              Авторизация сотрудников выполняется через корпоративную учётную запись (SSO). Если
+              страница входа не открылась автоматически, нажмите кнопку ниже.
             </p>
             <button
               type="button"
@@ -96,7 +179,11 @@ export function EmployeeAuthScreen(props: {
                 <Shield className="h-4 w-4 shrink-0" />
               )}
               <span>
-                {oidcExchanging ? "Завершаем вход через SSO…" : `Войти через ${oidcLabel}`}
+                {oidcExchanging
+                  ? "Завершаем вход через SSO…"
+                  : redirectingSso
+                    ? "Переходим на страницу SSO…"
+                    : `Войти через ${effectiveOidcLabel}`}
               </span>
             </button>
           </div>
@@ -205,7 +292,7 @@ export function EmployeeAuthScreen(props: {
                 {mode === "register" ? "Создать аккаунт" : "Войти"}
               </button>
             </form>
-            {oidcEnabled && (
+            {viewState.showSsoButton && (
               <div className="mt-5 border-t border-white/[0.08] pt-4">
                 <button
                   type="button"
@@ -220,7 +307,11 @@ export function EmployeeAuthScreen(props: {
                     <Shield className="h-3.5 w-3.5 shrink-0 text-slate-400" />
                   )}
                   <span>
-                    {oidcExchanging ? "Завершаем вход через SSO…" : `Войти через ${oidcLabel}`}
+                    {oidcExchanging
+                      ? "Завершаем вход через SSO…"
+                      : redirectingSso
+                        ? "Переходим на страницу SSO…"
+                        : `Войти через ${effectiveOidcLabel}`}
                   </span>
                 </button>
               </div>

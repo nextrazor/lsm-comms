@@ -17,6 +17,8 @@ export function AppAuthShell({
   offlineRetryBusy,
   serverUrl,
   oidcExchanging,
+  suppressAutoSso,
+  networkConnected,
   globalError,
   activeCall,
   pendingChatInviteToken,
@@ -25,6 +27,7 @@ export function AppAuthShell({
   onSignOut,
   onClearGlobalError,
   onSetGlobalError,
+  onOidcCallbackUrl,
   onAuthenticated,
   onClearChatInvite,
   onClearMeetingSlug,
@@ -39,6 +42,8 @@ export function AppAuthShell({
   offlineRetryBusy: boolean;
   serverUrl: string;
   oidcExchanging: boolean;
+  suppressAutoSso?: boolean;
+  networkConnected?: boolean;
   globalError: string | null;
   activeCall: ActiveCallState | null;
   pendingChatInviteToken: string | null;
@@ -47,6 +52,7 @@ export function AppAuthShell({
   onSignOut: () => void;
   onClearGlobalError: () => void;
   onSetGlobalError: (msg: string | null) => void;
+  onOidcCallbackUrl?: (url: string) => void;
   onAuthenticated: (payload: {
     serverUrl: string;
     token: string;
@@ -195,8 +201,11 @@ export function AppAuthShell({
     <AuthScreen
       initialServerUrl={serverUrl}
       oidcExchanging={oidcExchanging}
+      suppressAutoSso={suppressAutoSso}
+      networkConnected={networkConnected}
       externalError={globalError}
       onClearExternalError={onClearGlobalError}
+      onOidcCallbackUrl={onOidcCallbackUrl}
       onAuthenticated={(payload) => {
         onClearGlobalError();
         void onAuthenticated(payload);

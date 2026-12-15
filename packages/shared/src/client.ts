@@ -1,4 +1,5 @@
 export * from "./api-client.js";
+export * from "./auth-providers.js";
 export * from "./avatar-colors.js";
 export * from "./back-navigation.js";
 export * from "./barge-in.js";

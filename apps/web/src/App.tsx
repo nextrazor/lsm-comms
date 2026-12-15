@@ -1,4 +1,9 @@
-import type { PublicUser } from "@lsm/shared/client";
+import {
+  type AuthProvidersProbeStatus,
+  DEFAULT_OIDC_LABEL,
+  isSsoRequiredError,
+  type PublicUser,
+} from "@lsm/shared/client";
 import { Loader2 } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, api } from "./api";
@@ -55,10 +60,13 @@ export function App() {
   const [user, setUser] = useState<PublicUser | null>(null);
   const [initialSelectedConvId, setInitialSelectedConvId] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [authErrorStatus, setAuthErrorStatus] = useState<number | undefined>(undefined);
+  const [providersStatus, setProvidersStatus] = useState<AuthProvidersProbeStatus>("loading");
   const [oidcEnabled, setOidcEnabled] = useState(false);
   const [localAuthEnabled, setLocalAuthEnabled] = useState(true);
-  const [oidcLabel, setOidcLabel] = useState("Корпоративный SSO");
+  const [oidcLabel, setOidcLabel] = useState(DEFAULT_OIDC_LABEL);
   const [oidcExchanging, setOidcExchanging] = useState(false);
+  const [suppressAutoSso, setSuppressAutoSso] = useState(false);
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
   const { toasts: workspaceToasts, pushToast, dismissToast } = useWorkspaceToasts();
   const { theme, toggleTheme } = useTheme();
@@ -153,16 +161,30 @@ export function App() {
     },
   );
 
-  useEffect(() => {
-    api
-      .getAuthProviders()
-      .then((r) => {
-        setOidcEnabled(r.oidc);
-        setLocalAuthEnabled(r.local);
-        if (r.oidcLabel) setOidcLabel(r.oidcLabel);
-      })
-      .catch(() => {});
+  const probeAuthProviders = useCallback(async () => {
+    setProvidersStatus("loading");
+    try {
+      const r = await api.getAuthProviders({ timeoutMs: 8_000 });
+      setOidcEnabled(r.oidc);
+      setLocalAuthEnabled(r.local);
+      setOidcLabel(r.oidcLabel?.trim() || DEFAULT_OIDC_LABEL);
+      setProvidersStatus("ok");
+    } catch {
+      setProvidersStatus("error");
+    }
   }, []);
+
+  useEffect(() => {
+    void probeAuthProviders();
+  }, [probeAuthProviders]);
+
+  useEffect(() => {
+    const onOnline = () => {
+      if (providersStatus !== "ok") void probeAuthProviders();
+    };
+    window.addEventListener("online", onOnline);
+    return () => window.removeEventListener("online", onOnline);
+  }, [probeAuthProviders, providersStatus]);
 
   useEffect(() => {
     const hashRaw = window.location.hash.startsWith("#") ? window.location.hash.slice(1) : "";
@@ -194,6 +216,7 @@ export function App() {
       .then((res) => {
         if (!active) return;
         localStorage.setItem(TOKEN_KEY, res.token);
+        setSuppressAutoSso(false);
         setToken(res.token);
         setUser(res.user);
       })
@@ -296,6 +319,7 @@ export function App() {
     localStorage.removeItem(TOKEN_KEY);
     setToken(null);
     setUser(null);
+    setSuppressAutoSso(true);
     setInitialSelectedConvId(null);
     directCalls.resetDirectCallsState();
     setWorkspaceError(null);
@@ -508,14 +532,21 @@ export function App() {
 
   return (
     <EmployeeAuthScreen
+      providersStatus={providersStatus}
       oidcEnabled={oidcEnabled}
       localAuthEnabled={localAuthEnabled}
       oidcLabel={oidcLabel}
       oidcExchanging={oidcExchanging}
+      suppressAutoSso={suppressAutoSso}
       authError={authError}
-      onClearError={() => setAuthError(null)}
+      authErrorStatus={authErrorStatus}
+      onClearError={() => {
+        setAuthError(null);
+        setAuthErrorStatus(undefined);
+      }}
       onSubmit={async ({ mode, email, password, confirmPassword, displayName }) => {
         setAuthError(null);
+        setAuthErrorStatus(undefined);
         if (mode === "register" && password !== confirmPassword) {
           setAuthError("Пароли не совпадают");
           return;
@@ -526,10 +557,17 @@ export function App() {
               ? await api.register({ email, password, displayName })
               : await api.login({ email, password });
           localStorage.setItem(TOKEN_KEY, res.token);
+          setSuppressAutoSso(false);
           setToken(res.token);
           setUser(res.user);
         } catch (err) {
-          setAuthError(err instanceof Error ? err.message : "Ошибка авторизации");
+          const msg = err instanceof Error ? err.message : "Ошибка авторизации";
+          const status = err instanceof ApiError ? err.status : undefined;
+          setAuthError(msg);
+          setAuthErrorStatus(status);
+          if (isSsoRequiredError({ status, message: msg }) || providersStatus !== "ok") {
+            void probeAuthProviders();
+          }
         }
       }}
     />

@@ -299,6 +299,8 @@ function AppContent() {
           offlineRetryBusy={auth.offlineRetryBusy}
           serverUrl={auth.serverUrl}
           oidcExchanging={auth.oidcExchanging}
+          suppressAutoSso={auth.suppressAutoSso}
+          networkConnected={networkConnected}
           globalError={auth.globalError}
           activeCall={activeCall}
           pendingChatInviteToken={auth.pendingChatInviteToken}
@@ -307,6 +309,7 @@ function AppContent() {
           onSignOut={() => void auth.signOutCleanly()}
           onClearGlobalError={() => auth.setGlobalError(null)}
           onSetGlobalError={auth.setGlobalError}
+          onOidcCallbackUrl={auth.applyIncomingUrl}
           onAuthenticated={auth.handleAuthenticated}
           onClearChatInvite={() => auth.setPendingChatInviteToken(null)}
           onClearMeetingSlug={() => auth.setPendingMeetingSlug(null)}

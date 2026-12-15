@@ -1,12 +1,15 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
+import { isSsoRequiredError } from "@lsm/shared/client";
 import * as Linking from "expo-linking";
 import * as WebBrowser from "expo-web-browser";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Platform, Pressable, ScrollView, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { mobileApi } from "../api";
+import { ApiError, mobileApi } from "../api";
+import { openMobileSsoSession } from "../authSsoFlow";
 import { buildMobileOidcLoginUrl, extractOidcCallbackFromUrl } from "../deep-links";
 import { BackPriority, useBackHandler } from "../hooks/useBackHandler";
+import { useMobileAuthProviders } from "../hooks/useMobileAuthProviders";
 import { DEFAULT_SERVER_URL, normalizeServerUrl, saveServerUrl } from "../storage";
 import { RADII, useAppTheme } from "../theme";
 import type { PublicUser } from "../types";
@@ -21,11 +24,11 @@ import {
   SegmentedTabs,
 } from "../ui";
 
-const OIDC_MOBILE_REDIRECT_URL = "lsmcomms://oidc-callback";
-
 export interface AuthScreenProps {
   initialServerUrl: string;
   oidcExchanging?: boolean;
+  suppressAutoSso?: boolean;
+  networkConnected?: boolean;
   externalError?: string | null;
   onClearExternalError?: () => void;
   onOidcCallbackUrl?: (url: string) => void;
@@ -35,6 +38,8 @@ export interface AuthScreenProps {
 export function AuthScreen({
   initialServerUrl,
   oidcExchanging = false,
+  suppressAutoSso = false,
+  networkConnected = true,
   externalError = null,
   onClearExternalError,
   onOidcCallbackUrl,
@@ -45,6 +50,7 @@ export function AuthScreen({
   const s = useStyles();
   const scrollRef = useRef<ScrollView>(null);
   const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const ssoOpeningRef = useRef(false);
   useEffect(
     () => () => {
       if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
@@ -64,21 +70,19 @@ export function AuthScreen({
   const [ssoOpening, setSsoOpening] = useState(false);
   const [ssoExchangingLocal, setSsoExchangingLocal] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [oidcEnabled, setOidcEnabled] = useState(false);
-  const [localAuthEnabled, setLocalAuthEnabled] = useState(true);
-  const [oidcLabel, setOidcLabel] = useState("Корпоративный SSO");
+  const [errorStatus, setErrorStatus] = useState<number | undefined>(undefined);
 
-  const oidcOnly = oidcEnabled && !localAuthEnabled;
   const oidcPending = oidcExchanging || ssoExchangingLocal;
   const ssoBusy = oidcPending || ssoOpening;
   const confirmMismatch =
     mode === "register" && confirmPassword.length > 0 && password !== confirmPassword;
   const displayedError = error ?? externalError ?? null;
 
-  const dismissAllErrors = () => {
+  const dismissAllErrors = useCallback(() => {
     setError(null);
+    setErrorStatus(undefined);
     onClearExternalError?.();
-  };
+  }, [onClearExternalError]);
 
   useBackHandler(
     () => {
@@ -97,39 +101,89 @@ export function AuthScreen({
     { enabled: serverExpanded || mode === "register", priority: BackPriority.SCREEN_MODE },
   );
 
-  const resolveNormalizedUrl = (): string | null => {
+  const resolveNormalizedUrl = useCallback((): string | null => {
     try {
       return normalizeServerUrl(serverUrl);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Некорректный URL сервера");
+      setErrorStatus(undefined);
       return null;
     }
-  };
+  }, [serverUrl]);
 
-  const probeProviders = useCallback(async (rawUrl: string, showStatus: boolean) => {
-    if (showStatus) {
-      setError(null);
-      setServerStatus("Проверка сервера...");
-    }
-    try {
-      const normalized = normalizeServerUrl(rawUrl);
-      if (showStatus) setServerUrl(normalized);
-      const providers = await mobileApi.getAuthProviders(normalized);
-      setOidcEnabled(Boolean(providers.oidc));
-      setLocalAuthEnabled(providers.local !== false);
-      if (providers.oidcLabel) setOidcLabel(providers.oidcLabel);
-      if (showStatus) setServerStatus(`Сервер доступен (${normalized})`);
-    } catch (err) {
-      if (showStatus) {
-        setServerStatus(null);
-        setError(err instanceof Error ? err.message : "Сервер недоступен");
+  const exchangeOidcTicketLocally = useCallback(
+    async (normalizedUrl: string, ticket: string) => {
+      setSsoExchangingLocal(true);
+      try {
+        const authRes = await mobileApi.exchangeOidcTicket(normalizedUrl, ticket);
+        onAuthenticated({ serverUrl: normalizedUrl, token: authRes.token, user: authRes.user });
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Ошибка завершения входа через SSO");
+        setErrorStatus(err instanceof ApiError ? err.status : undefined);
+      } finally {
+        setSsoExchangingLocal(false);
       }
-    }
-  }, []);
+    },
+    [onAuthenticated],
+  );
 
-  useEffect(() => {
-    void probeProviders(initialServerUrl || DEFAULT_SERVER_URL, false);
-  }, [initialServerUrl, probeProviders]);
+  const handleSsoLogin = useCallback(async () => {
+    if (ssoOpeningRef.current) return;
+    dismissAllErrors();
+    const normalizedUrl = resolveNormalizedUrl();
+    if (!normalizedUrl) return;
+    ssoOpeningRef.current = true;
+    setSsoOpening(true);
+    const authUrl = buildMobileOidcLoginUrl(normalizedUrl);
+    try {
+      const outcome = await openMobileSsoSession({
+        normalizedServerUrl: normalizedUrl,
+        authUrl,
+        platformOs: Platform.OS,
+        saveServerUrl,
+        openAuthSession: (targetAuthUrl, redirectUrl) =>
+          WebBrowser.openAuthSessionAsync(targetAuthUrl, redirectUrl),
+        openExternalUrl: (targetAuthUrl) => Linking.openURL(targetAuthUrl),
+      });
+      if (outcome.kind === "callback") {
+        const cb = extractOidcCallbackFromUrl(outcome.url);
+        if (cb?.error) {
+          setError(cb.error);
+          setErrorStatus(undefined);
+        } else if (cb?.ticket) {
+          if (onOidcCallbackUrl) onOidcCallbackUrl(outcome.url);
+          else if (Platform.OS !== "android")
+            await exchangeOidcTicketLocally(normalizedUrl, cb.ticket);
+        }
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Не удалось открыть страницу SSO");
+      setErrorStatus(undefined);
+    } finally {
+      ssoOpeningRef.current = false;
+      setSsoOpening(false);
+    }
+  }, [dismissAllErrors, exchangeOidcTicketLocally, onOidcCallbackUrl, resolveNormalizedUrl]);
+
+  const { viewState, effectiveOidcLabel, probeProviders, probeOnBlur } = useMobileAuthProviders({
+    initialServerUrl,
+    serverUrl,
+    setServerUrl,
+    setServerStatus,
+    setServerExpanded,
+    setError,
+    setErrorStatus,
+    dismissAllErrors,
+    displayedError,
+    errorStatus,
+    ssoBusy,
+    serverExpanded,
+    suppressAutoSso,
+    networkConnected,
+    onAutoStartSso: () => {
+      void handleSsoLogin();
+    },
+  });
 
   const scrollToServerBox = () => {
     if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
@@ -137,47 +191,6 @@ export function AuthScreen({
       scrollTimerRef.current = null;
       scrollRef.current?.scrollToEnd({ animated: true });
     }, 140);
-  };
-
-  const exchangeOidcTicketLocally = async (normalizedUrl: string, ticket: string) => {
-    setSsoExchangingLocal(true);
-    try {
-      const authRes = await mobileApi.exchangeOidcTicket(normalizedUrl, ticket);
-      onAuthenticated({ serverUrl: normalizedUrl, token: authRes.token, user: authRes.user });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Ошибка завершения входа через SSO");
-    } finally {
-      setSsoExchangingLocal(false);
-    }
-  };
-
-  const handleSsoLogin = async () => {
-    dismissAllErrors();
-    const normalizedUrl = resolveNormalizedUrl();
-    if (!normalizedUrl) return;
-    setSsoOpening(true);
-    const authUrl = buildMobileOidcLoginUrl(normalizedUrl);
-    try {
-      await saveServerUrl(normalizedUrl);
-      try {
-        const result = await WebBrowser.openAuthSessionAsync(authUrl, OIDC_MOBILE_REDIRECT_URL);
-        if (result.type === "success" && result.url) {
-          const cb = extractOidcCallbackFromUrl(result.url);
-          if (cb?.error) setError(cb.error);
-          else if (cb?.ticket) {
-            if (onOidcCallbackUrl) onOidcCallbackUrl(result.url);
-            else if (Platform.OS !== "android")
-              await exchangeOidcTicketLocally(normalizedUrl, cb.ticket);
-          }
-        }
-      } catch {
-        await Linking.openURL(authUrl);
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Не удалось открыть страницу SSO");
-    } finally {
-      setSsoOpening(false);
-    }
   };
 
   const handleSubmit = async () => {
@@ -203,7 +216,16 @@ export function AuthScreen({
             });
       onAuthenticated({ serverUrl: normalizedUrl, token: res.token, user: res.user });
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Ошибка авторизации");
+      const msg = err instanceof Error ? err.message : "Ошибка авторизации";
+      const status = err instanceof ApiError ? err.status : undefined;
+      setError(msg);
+      setErrorStatus(status);
+      if (
+        isSsoRequiredError({ status, message: msg }) ||
+        !viewState.providersMatchedCurrentServer
+      ) {
+        void probeProviders(normalizedUrl, { showStatus: false, persistOnSuccess: true });
+      }
     } finally {
       setLoading(false);
     }
@@ -213,7 +235,13 @@ export function AuthScreen({
     ? "Завершаем вход через SSO…"
     : ssoOpening
       ? "Открываем браузер для SSO…"
-      : `Войти через ${oidcLabel}`;
+      : `Войти через ${effectiveOidcLabel}`;
+
+  const handleSelectServerPreset = (targetUrl: string) => {
+    setServerUrl(targetUrl);
+    setServerStatus(null);
+    void probeProviders(targetUrl, { showStatus: false });
+  };
 
   return (
     <KeyboardAvoidView style={s.flex}>
@@ -240,10 +268,11 @@ export function AuthScreen({
             </View>
           ) : null}
 
-          {oidcOnly ? (
+          {viewState.oidcOnly ? (
             <View style={s.ssoOnlyBox}>
               <Text style={s.ssoOnlyHint}>
-                Авторизация сотрудников выполняется через корпоративную учётную запись (SSO).
+                Авторизация сотрудников выполняется через корпоративную учётную запись (SSO). Если
+                страница входа не открылась автоматически, нажмите кнопку ниже.
               </Text>
               <Btn
                 testID="auth-oidc-btn"
@@ -323,7 +352,7 @@ export function AuthScreen({
                 onPress={() => void handleSubmit()}
                 style={{ marginTop: 2 }}
               />
-              {oidcEnabled ? (
+              {viewState.showSsoButton ? (
                 <View style={s.ssoSection}>
                   <Divider style={s.ssoDivider} />
                   <Btn
@@ -371,21 +400,31 @@ export function AuthScreen({
                 label="Адрес сервера"
                 placeholder="https://comms.countryclub.dev"
                 value={serverUrl}
-                onChangeText={setServerUrl}
+                onChangeText={(nextUrl) => {
+                  setServerUrl(nextUrl);
+                  setServerStatus(null);
+                }}
                 onFocus={scrollToServerBox}
+                onBlur={probeOnBlur}
                 autoCapitalize="none"
                 autoCorrect={false}
                 returnKeyType="done"
-                onSubmitEditing={() => void probeProviders(serverUrl, true)}
+                onSubmitEditing={() =>
+                  void probeProviders(serverUrl, { showStatus: true, persistOnSuccess: true })
+                }
               />
               <View style={s.presetRow}>
                 {[
-                  { label: "Пилот", onPress: () => setServerUrl(DEFAULT_SERVER_URL) },
+                  { label: "Пилот", onPress: () => handleSelectServerPreset(DEFAULT_SERVER_URL) },
                   {
                     label: "Эмулятор (10.0.2.2)",
-                    onPress: () => setServerUrl("http://10.0.2.2:4000"),
+                    onPress: () => handleSelectServerPreset("http://10.0.2.2:4000"),
                   },
-                  { label: "Проверить", onPress: () => void probeProviders(serverUrl, true) },
+                  {
+                    label: "Проверить",
+                    onPress: () =>
+                      void probeProviders(serverUrl, { showStatus: true, persistOnSuccess: true }),
+                  },
                 ].map((preset) => (
                   <Pressable
                     key={preset.label}
