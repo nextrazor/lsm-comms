@@ -195,9 +195,9 @@ async function pollExchangeMailAccounts(): Promise<void> {
       )
       .orderBy(sql`${exchangeAccounts.lastMailSyncAt} ASC NULLS FIRST`)
       .limit(50);
-    for (let i = 0; i < accounts.length; i += 3) {
+    for (let i = 0; i < accounts.length; i += 2) {
       await Promise.all(
-        accounts.slice(i, i + 3).map(async ({ userId }) => {
+        accounts.slice(i, i + 2).map(async ({ userId }) => {
           try {
             await syncUserMailFromExchange(userId);
           } catch {

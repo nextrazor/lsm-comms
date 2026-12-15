@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import test from "node:test";
 import {
+  createPinnedDnsLookup,
   fetchPinnedUrlOnce,
   isMetadataOrLinkLocalIp,
   isMetadataOrLinkLocalIpv4,
@@ -185,4 +186,74 @@ test("pinnedOutboundRequest and fetchPinnedUrlOnce handle redirects, content-typ
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
+});
+
+test("validateOutboundUrl deduplicates concurrent DNS lookups, caches results, and re-checks network policy", async () => {
+  let lookupCalls = 0;
+  const host = "ews-cache-test.example.invalid";
+  const lookupImpl = async () => {
+    lookupCalls += 1;
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    return [{ address: "10.20.30.40", family: 4 }];
+  };
+
+  const concurrent = await Promise.all(
+    Array.from({ length: 10 }, () =>
+      validateOutboundUrl(`https://${host}/EWS/Exchange.asmx`, {
+        requireHttps: true,
+        allowPrivateNetwork: true,
+        lookupImpl,
+      }),
+    ),
+  );
+  assert.equal(lookupCalls, 1);
+  for (const res of concurrent) {
+    assert.equal(res.ok, true);
+    if (res.ok) {
+      assert.equal(res.resolvedIp, "10.20.30.40");
+      assert.equal(res.resolvedFamily, 4);
+    }
+  }
+
+  // Cached private IP must still be blocked when allowPrivateNetwork is false
+  const blockedPublicCheck = await validateOutboundUrl(`https://${host}/EWS/Exchange.asmx`, {
+    requireHttps: true,
+    allowPrivateNetwork: false,
+    lookupImpl,
+  });
+  assert.equal(lookupCalls, 1);
+  assert.equal(blockedPublicCheck.ok, false);
+});
+
+test("createPinnedDnsLookup returns pinned IP for matching host and rejects mismatched host", async () => {
+  const lookup = createPinnedDnsLookup("mail.example.invalid", "198.51.100.10", 4);
+
+  const single = await new Promise<{ address: string; family: number | undefined }>(
+    (resolve, reject) => {
+      lookup("mail.example.invalid", {}, (err, address, family) => {
+        if (err) reject(err);
+        else resolve({ address: String(address), family });
+      });
+    },
+  );
+  assert.deepEqual(single, { address: "198.51.100.10", family: 4 });
+
+  const all = await new Promise<Array<{ address: string; family: number }>>((resolve, reject) => {
+    lookup("mail.example.invalid", { all: true }, (err, addresses) => {
+      if (err) reject(err);
+      else resolve(addresses as Array<{ address: string; family: number }>);
+    });
+  });
+  assert.deepEqual(all, [{ address: "198.51.100.10", family: 4 }]);
+
+  await assert.rejects(
+    () =>
+      new Promise<void>((resolve, reject) => {
+        lookup("other.example.invalid", {}, (err) => {
+          if (err) reject(err);
+          else resolve();
+        });
+      }),
+    /Unexpected DNS lookup/,
+  );
 });

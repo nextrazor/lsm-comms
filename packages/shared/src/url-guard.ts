@@ -113,13 +113,53 @@ export function isMetadataOrLinkLocalIp(ip: string): boolean {
 const isBlockedIp = (ip: string, allowPrivate: boolean) =>
   allowPrivate ? isMetadataOrLinkLocalIp(ip) : isPrivateOrReservedIp(ip);
 
+const DNS_CACHE_TTL_MS = 30_000;
+const DNS_CACHE_MAX_ENTRIES = 256;
+const dnsCache = new Map<string, { records: LookupAddress[]; expiresAt: number }>();
+const inFlightDnsLookups = new Map<string, Promise<LookupAddress[]>>();
+
+function resolveHostRecords(
+  host: string,
+  lookupImpl?: (hostname: string) => Promise<LookupAddress[]>,
+): Promise<LookupAddress[]> {
+  const now = Date.now();
+  const cached = dnsCache.get(host);
+  if (cached && cached.expiresAt > now) return Promise.resolve(cached.records);
+  if (cached) dnsCache.delete(host);
+
+  const pending = inFlightDnsLookups.get(host);
+  if (pending !== undefined) return pending;
+
+  const task = (lookupImpl ? lookupImpl(host) : dns.lookup(host, { all: true, verbatim: true }))
+    .then((records) => {
+      if (records.length > 0) {
+        if (dnsCache.size >= DNS_CACHE_MAX_ENTRIES) {
+          const oldestKey = dnsCache.keys().next().value;
+          if (oldestKey !== undefined) dnsCache.delete(oldestKey);
+        }
+        dnsCache.set(host, { records, expiresAt: Date.now() + DNS_CACHE_TTL_MS });
+      }
+      return records;
+    })
+    .finally(() => {
+      inFlightDnsLookups.delete(host);
+    });
+  inFlightDnsLookups.set(host, task);
+  return task;
+}
+
 export type OutboundUrlValidationResult =
   | { ok: true; url: URL; resolvedIp?: string; resolvedFamily?: 4 | 6 }
   | { ok: false; error: string };
 
 export async function validateOutboundUrl(
   rawUrl: string,
-  options: { requireHttps: boolean; allowPrivateNetwork: boolean; rejectSingleLabelHost?: boolean },
+  options: {
+    requireHttps: boolean;
+    allowPrivateNetwork: boolean;
+    rejectSingleLabelHost?: boolean;
+    lookupImpl?: (hostname: string) => Promise<LookupAddress[]>;
+  },
 ): Promise<OutboundUrlValidationResult> {
   let parsed: URL;
   try {
@@ -151,7 +191,7 @@ export async function validateOutboundUrl(
   )
     return { ok: false, error: "Локальные и внутренние адреса не допускаются" };
   try {
-    const records = await dns.lookup(host, { all: true, verbatim: true });
+    const records = await resolveHostRecords(host, options.lookupImpl);
     if (records.length === 0) return { ok: false, error: "Не удалось разрешить DNS-имя хоста" };
     if (records.some((r) => isBlockedIp(r.address, options.allowPrivateNetwork)))
       return { ok: false, error: "Адрес назначения указывает на запрещённую сеть" };
@@ -226,6 +266,34 @@ type LowLevelPinnedResult =
 const REDIRECT_CODES = new Set([301, 302, 303, 307, 308]);
 const DEFAULT_UA = "Mozilla/5.0 (compatible; LSM-Comms-Plushkin/1.0)";
 
+export function createPinnedDnsLookup(
+  hostname: string,
+  resolvedIp: string,
+  resolvedFamily?: 4 | 6,
+  enforceLookupHostMatch = true,
+): net.LookupFunction {
+  const targetHost = stripIp(hostname).toLowerCase().replace(/\.+$/, "");
+  const fam: 4 | 6 = resolvedFamily ?? (net.isIP(resolvedIp) === 6 ? 6 : 4);
+  return (reqHost, optsOrCb, maybeCb) => {
+    const hasOpts = typeof optsOrCb === "object" && optsOrCb !== null;
+    const opts = hasOpts ? optsOrCb : {};
+    const cb = (hasOpts ? maybeCb : optsOrCb) as (
+      err: NodeJS.ErrnoException | null,
+      addr: string | LookupAddress[],
+      f?: number,
+    ) => void;
+    if (
+      enforceLookupHostMatch &&
+      stripIp(reqHost).toLowerCase().replace(/\.+$/, "") !== targetHost
+    ) {
+      const err = new Error(`Unexpected DNS lookup for ${reqHost}`);
+      return "all" in opts && opts.all ? cb(err, []) : cb(err, "", 4);
+    }
+    if ("all" in opts && opts.all) cb(null, [{ address: resolvedIp, family: fam }]);
+    else cb(null, resolvedIp, fam);
+  };
+}
+
 function executeLowLevelPinnedRequest(p: {
   url: URL;
   resolvedIp?: string;
@@ -244,35 +312,19 @@ function executeLowLevelPinnedRequest(p: {
 }): Promise<LowLevelPinnedResult> {
   const isHttps = p.url.protocol === "https:";
   const hostname = stripIp(p.url.hostname);
-  const targetHost = hostname.toLowerCase().replace(/\.+$/, "");
   const headers: Record<string, string> = { ...p.headers };
   if (!Object.keys(headers).some((k) => k.toLowerCase() === "host")) headers.host = p.url.host;
   if (!Object.keys(headers).some((k) => k.toLowerCase() === "accept-encoding"))
     headers["accept-encoding"] = "identity";
 
-  let lookup: net.LookupFunction | undefined;
-  if (p.resolvedIp) {
-    const ip = p.resolvedIp;
-    const fam: 4 | 6 = p.resolvedFamily ?? (net.isIP(ip) === 6 ? 6 : 4);
-    lookup = (reqHost, optsOrCb, maybeCb) => {
-      const hasOpts = typeof optsOrCb === "object" && optsOrCb !== null;
-      const opts = hasOpts ? optsOrCb : {};
-      const cb = (hasOpts ? maybeCb : optsOrCb) as (
-        err: NodeJS.ErrnoException | null,
-        addr: string | LookupAddress[],
-        f?: number,
-      ) => void;
-      if (
-        (p.enforceLookupHostMatch ?? true) &&
-        stripIp(reqHost).toLowerCase().replace(/\.+$/, "") !== targetHost
-      ) {
-        const err = new Error(`Unexpected DNS lookup for ${reqHost}`);
-        return "all" in opts && opts.all ? cb(err, []) : cb(err, "", 4);
-      }
-      if ("all" in opts && opts.all) cb(null, [{ address: ip, family: fam }]);
-      else cb(null, ip, fam);
-    };
-  }
+  const lookup = p.resolvedIp
+    ? createPinnedDnsLookup(
+        hostname,
+        p.resolvedIp,
+        p.resolvedFamily,
+        p.enforceLookupHostMatch ?? true,
+      )
+    : undefined;
 
   return new Promise<LowLevelPinnedResult>((resolve) => {
     let settled = false;

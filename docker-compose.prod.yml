@@ -193,6 +193,7 @@ services:
     environment:
       NODE_ENV: production
       PORT: 4000
+      UV_THREADPOOL_SIZE: ${UV_THREADPOOL_SIZE:-16}
       DATABASE_URL: postgresql://${POSTGRES_USER:-lsm}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-lsm_comms}
       REDIS_URL: redis://redis:6379
       S3_ENDPOINT: ${S3_ENDPOINT:-http://seaweedfs:8333}

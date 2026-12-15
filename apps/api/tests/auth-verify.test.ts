@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import Fastify from "fastify";
+import { isTransientDbConnectionError } from "../src/db/index.js";
 import { registerApiErrorHandler } from "../src/index.js";
 import {
   AuthServiceUnavailableError,
@@ -89,6 +90,53 @@ test("registerApiErrorHandler maps AuthServiceUnavailableError to HTTP 503 (neve
 
   const res = await app.inject({ method: "GET", url: "/test-auth-503" });
   assert.equal(res.statusCode, 503);
+  assert.equal(res.headers["retry-after"], "2");
   assert.deepEqual(res.json(), { error: "Сервис авторизации временно недоступен" });
+  await app.close();
+});
+
+test("isTransientDbConnectionError classifies pool timeouts and PG connection errors cleanly", () => {
+  const drizzleTimeout = new Error("Failed query: select 1", {
+    cause: new Error("timeout exceeded when trying to connect"),
+  });
+  const terminatedTimeout = new Error("Failed query: select 1", {
+    cause: new Error("Connection terminated due to connection timeout", {
+      cause: new Error("Connection terminated unexpectedly"),
+    }),
+  });
+  const pgTooMany = Object.assign(new Error("sorry, too many clients"), { code: "53300" });
+  const sqlConstraint = Object.assign(new Error("duplicate key value violates unique constraint"), {
+    code: "23505",
+  });
+
+  assert.equal(isTransientDbConnectionError(drizzleTimeout), true);
+  assert.equal(isTransientDbConnectionError(terminatedTimeout), true);
+  assert.equal(isTransientDbConnectionError(pgTooMany), true);
+  assert.equal(isTransientDbConnectionError(sqlConstraint), false);
+  assert.equal(isTransientDbConnectionError(new Error("Unexpected bug")), false);
+});
+
+test("registerApiErrorHandler maps transient PG connect timeout to HTTP 503 instead of 500", async () => {
+  const app = Fastify({ logger: false });
+  registerApiErrorHandler(app);
+  app.get("/test-db-timeout", async () => {
+    throw new Error("Failed query: select id from users", {
+      cause: new Error("timeout exceeded when trying to connect"),
+    });
+  });
+  app.get("/test-real-500", async () => {
+    throw new Error("Unexpected programming failure");
+  });
+
+  const dbRes = await app.inject({ method: "GET", url: "/test-db-timeout" });
+  assert.equal(dbRes.statusCode, 503);
+  assert.equal(dbRes.headers["retry-after"], "2");
+  assert.deepEqual(dbRes.json(), {
+    error: "Сервер временно перегружен, повторите попытку через пару секунд",
+  });
+
+  const real500 = await app.inject({ method: "GET", url: "/test-real-500" });
+  assert.equal(real500.statusCode, 500);
+  assert.deepEqual(real500.json(), { error: "Internal server error" });
   await app.close();
 });

@@ -20,6 +20,7 @@ RUN rm -rf /app/apps/api/tests /app/packages/shared/tests
 FROM base AS runner
 ENV NODE_ENV=production
 ENV NODE_OPTIONS="--max-old-space-size=512"
+ENV UV_THREADPOOL_SIZE=16
 WORKDIR /app
 COPY --from=runtime-prep /app/package.json /app/pnpm-lock.yaml /app/pnpm-workspace.yaml /app/tsconfig.base.json ./
 COPY --from=runtime-prep /app/node_modules ./node_modules

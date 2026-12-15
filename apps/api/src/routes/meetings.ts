@@ -97,6 +97,7 @@ import {
 import { ensureMeetingJoinMembershipAndAcceptInvites } from "../services/call-lifecycle-helpers.js";
 import {
   pushMeetingToExchangeForUser,
+  pushMeetingToExchangeWithGrace,
   pushOccurrenceCancelToExchange,
   pushOccurrenceUpdateToExchange,
   resolveAntiSpamUpdateMode,
@@ -915,9 +916,9 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
     emitMeetingEventToUsers([auth.sub, ...invitedIds], "meeting:updated", meeting.id);
     await notifyInvitedMeetingUsers(meeting, auth, invitedIds, data.ringParticipants === true);
     if (scheduledAt && data.syncToExchange !== false)
-      await pushMeetingToExchangeForUser(auth.sub, meeting.id, {
+      await pushMeetingToExchangeWithGrace(auth.sub, meeting.id, {
         force: data.syncToExchange === true,
-      }).catch(() => {});
+      });
     return reply.code(201).send({ meeting: await buildMeetingSummary(meeting, auth) });
   });
 

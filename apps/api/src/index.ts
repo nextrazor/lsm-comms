@@ -8,7 +8,7 @@ import cors from "@fastify/cors";
 import multipart from "@fastify/multipart";
 import { eq } from "drizzle-orm";
 import Fastify, { type FastifyInstance } from "fastify";
-import { db, pool } from "./db/index.js";
+import { db, isTransientDbConnectionError, pool } from "./db/index.js";
 import { aiAgents } from "./db/schema.js";
 import { env } from "./env.js";
 import { HttpError, isFileTooLargeError } from "./lib/http.js";
@@ -71,8 +71,27 @@ export function registerApiErrorHandler(app: FastifyInstance): void {
       });
     }
     if (err instanceof AuthServiceUnavailableError) {
-      app.log.warn({ err }, "Transient auth backend unavailability");
-      return reply.code(err.statusCode).send({ error: err.message });
+      app.log.warn(
+        {
+          err,
+          pool: { total: pool.totalCount, idle: pool.idleCount, waiting: pool.waitingCount },
+        },
+        "Transient auth backend unavailability",
+      );
+      return reply.code(err.statusCode).header("Retry-After", "2").send({ error: err.message });
+    }
+    if (isTransientDbConnectionError(err)) {
+      app.log.warn(
+        {
+          err,
+          pool: { total: pool.totalCount, idle: pool.idleCount, waiting: pool.waitingCount },
+        },
+        "Transient database connection error",
+      );
+      return reply
+        .code(503)
+        .header("Retry-After", "2")
+        .send({ error: "Сервер временно перегружен, повторите попытку через пару секунд" });
     }
     if (isFileTooLargeError(err))
       return reply.code(413).send({ error: "Размер файла превышает допустимый лимит" });

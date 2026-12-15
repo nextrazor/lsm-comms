@@ -14,7 +14,7 @@ import {
   ewsFindMailMessagesPage,
   ewsListMailFolders,
 } from "./ews-mail.js";
-import { runExchangeSyncForUser } from "./exchange-sync.js";
+import { runExchangeSyncForUser, runWithConcurrency } from "./exchange-sync.js";
 import { sendNewMailPush } from "./web-push.js";
 
 const SYSTEM_FOLDER_DISPLAY_NAMES = new Set([
@@ -210,37 +210,46 @@ export async function syncUserMailFromExchange(
       includesLastItemInRange: true,
       nextOffset: 0,
     };
-    const [inboxPage, sentPage, draftsPage, archivePage, junkPage, deletedPage, remoteFolders] =
-      await Promise.all([
-        ewsFindMailMessagesPage(config, "inbox", { limit: 50, offset: 0, skipHydrateIds }),
-        ewsFindMailMessagesPage(config, "sentitems", { limit: 40, offset: 0, skipHydrateIds }),
-        ewsFindMailMessagesPage(config, "drafts", { limit: 20, offset: 0, skipHydrateIds }).catch(
-          () => emptyPage,
-        ),
-        ewsFindMailMessagesPage(config, "archive", { limit: 30, offset: 0, skipHydrateIds }).catch(
-          () => emptyPage,
-        ),
-        ewsFindMailMessagesPage(config, "junkemail", {
-          limit: 20,
-          offset: 0,
-          skipHydrateIds,
-        }).catch(() => emptyPage),
-        ewsFindMailMessagesPage(config, "deleteditems", {
-          limit: 20,
-          offset: 0,
-          skipHydrateIds,
-        }).catch(() => emptyPage),
-        ewsListMailFolders(config).catch(() => null),
-      ]);
+    const systemPages = new Map<ExchangeSystemMailFolder, EwsFindMailPageResult>();
+    const systemSpecs: Array<[ExchangeSystemMailFolder, number, boolean]> = [
+      ["inbox", 50, false],
+      ["sentitems", 40, false],
+      ["drafts", 20, true],
+      ["archive", 30, true],
+      ["junkemail", 20, true],
+      ["deleteditems", 20, true],
+    ];
+    const remoteFoldersBox: {
+      list: Awaited<ReturnType<typeof ewsListMailFolders>> | null;
+    } = { list: null };
+    await runWithConcurrency(
+      [
+        ...systemSpecs.map(([folder, limit, swallow]) => async () => {
+          const req = ewsFindMailMessagesPage(config, folder, { limit, offset: 0, skipHydrateIds });
+          systemPages.set(folder, swallow ? await req.catch(() => emptyPage) : await req);
+        }),
+        async () => {
+          remoteFoldersBox.list = await ewsListMailFolders(config).catch(() => null);
+        },
+      ],
+      3,
+      (run) => run(),
+    );
+    const inboxPage = systemPages.get("inbox") ?? emptyPage;
+    const sentPage = systemPages.get("sentitems") ?? emptyPage;
+    const draftsPage = systemPages.get("drafts") ?? emptyPage;
+    const archivePage = systemPages.get("archive") ?? emptyPage;
+    const junkPage = systemPages.get("junkemail") ?? emptyPage;
+    const deletedPage = systemPages.get("deleteditems") ?? emptyPage;
+    const resolvedRemoteFolders = remoteFoldersBox.list;
 
-    await Promise.all([
-      upsertFolderRemoteTotal(userId, "inbox", inboxPage.totalItemsInView),
-      upsertFolderRemoteTotal(userId, "sentitems", sentPage.totalItemsInView),
-      upsertFolderRemoteTotal(userId, "drafts", draftsPage.totalItemsInView),
-      upsertFolderRemoteTotal(userId, "archive", archivePage.totalItemsInView),
-      upsertFolderRemoteTotal(userId, "junkemail", junkPage.totalItemsInView),
-      upsertFolderRemoteTotal(userId, "deleteditems", deletedPage.totalItemsInView),
-    ]);
+    for (const [folderKey] of systemSpecs) {
+      await upsertFolderRemoteTotal(
+        userId,
+        folderKey,
+        systemPages.get(folderKey)?.totalItemsInView ?? null,
+      );
+    }
 
     const customFolderRows = await db
       .select()
@@ -260,11 +269,11 @@ export async function syncUserMailFromExchange(
         remoteTotalCount: number;
       }
     >();
-    const folderUpdates: Promise<unknown>[] = [];
+    const folderUpdates: Array<() => Promise<unknown>> = [];
 
     let deletedOrphanCount = 0;
-    if (remoteFolders !== null) {
-      const remoteEwsIds = new Set(remoteFolders.map((rf) => rf.ewsFolderId));
+    if (resolvedRemoteFolders !== null) {
+      const remoteEwsIds = new Set(resolvedRemoteFolders.map((rf) => rf.ewsFolderId));
       const deletedCustom = customFolderRows.filter(
         (f) => f.ewsFolderId && !remoteEwsIds.has(f.ewsFolderId),
       );
@@ -291,12 +300,12 @@ export async function syncUserMailFromExchange(
       }
     }
 
-    for (const rf of remoteFolders ?? []) {
+    for (const rf of resolvedRemoteFolders ?? []) {
       if (SYSTEM_FOLDER_DISPLAY_NAMES.has(rf.displayName.trim().toLowerCase())) continue;
       const existing = existingByEwsId.get(rf.ewsFolderId);
       if (existing) {
         if (existing.name !== rf.displayName || existing.remoteTotalCount !== rf.totalCount) {
-          folderUpdates.push(
+          folderUpdates.push(() =>
             db
               .update(exchangeMailFolders)
               .set({
@@ -323,7 +332,7 @@ export async function syncUserMailFromExchange(
         }
       }
     }
-    if (folderUpdates.length > 0) await Promise.all(folderUpdates);
+    for (const runUpdate of folderUpdates) await runUpdate();
     if (foldersToUpsert.size > 0) {
       await db
         .insert(exchangeMailFolders)
@@ -350,20 +359,19 @@ export async function syncUserMailFromExchange(
         });
     }
 
-    const customPages = await Promise.all(
-      syncedCustomFolders.slice(0, 30).map(async (cf) => {
-        const page = await ewsFindMailMessagesPage(config, cf.folderKey, {
-          limit: 30,
-          offset: 0,
-          ewsFolderId: cf.ewsFolderId,
-          skipHydrateIds,
-        }).catch(() => emptyPage);
-        if (page.totalItemsInView !== null) {
-          await upsertFolderRemoteTotal(userId, cf.folderKey, page.totalItemsInView);
-        }
-        return { folder: cf.folderKey as ExchangeMailFolder, page };
-      }),
-    );
+    const customPages: Array<{ folder: ExchangeMailFolder; page: EwsFindMailPageResult }> = [];
+    await runWithConcurrency(syncedCustomFolders.slice(0, 30), 3, async (cf) => {
+      const page = await ewsFindMailMessagesPage(config, cf.folderKey, {
+        limit: 30,
+        offset: 0,
+        ewsFolderId: cf.ewsFolderId,
+        skipHydrateIds,
+      }).catch(() => emptyPage);
+      if (page.totalItemsInView !== null) {
+        await upsertFolderRemoteTotal(userId, cf.folderKey, page.totalItemsInView);
+      }
+      customPages.push({ folder: cf.folderKey as ExchangeMailFolder, page });
+    });
 
     const allFetchedItems = [
       ...inboxPage.items,
@@ -428,53 +436,34 @@ export async function syncUserMailFromExchange(
       { folder: "deleteditems", page: deletedPage },
       ...customPages,
     ];
-    await Promise.all(
-      folderPages.map(async ({ folder: f, page }) => {
-        if (page.totalItemsInView === null && page.items.length === 0) return;
-        const returnedIds = page.items.map((it) => it.ewsItemId);
-        const oldestReturned =
-          page.items.length > 0
-            ? new Date(
-                Math.min(
-                  ...page.items.map((it) => Date.parse(it.receivedAt)).filter(Number.isFinite),
-                ),
-              )
-            : null;
-        if (page.includesLastItemInRange) {
-          if (returnedIds.length === 0) {
-            await db
-              .delete(exchangeMailMessages)
-              .where(
-                and(
-                  eq(exchangeMailMessages.userId, userId),
-                  eq(exchangeMailMessages.folder, f),
-                  sql`${exchangeMailMessages.ewsItemId} NOT LIKE 'local-%'`,
-                ),
-              );
-          } else {
-            await db.delete(exchangeMailMessages).where(
+    for (const { folder: f, page } of folderPages) {
+      if (page.totalItemsInView === null && page.items.length === 0) continue;
+      const returnedIds = page.items.map((it) => it.ewsItemId);
+      const oldestReturned =
+        page.items.length > 0
+          ? new Date(
+              Math.min(
+                ...page.items.map((it) => Date.parse(it.receivedAt)).filter(Number.isFinite),
+              ),
+            )
+          : null;
+      if (page.includesLastItemInRange) {
+        if (returnedIds.length === 0) {
+          await db
+            .delete(exchangeMailMessages)
+            .where(
               and(
                 eq(exchangeMailMessages.userId, userId),
                 eq(exchangeMailMessages.folder, f),
                 sql`${exchangeMailMessages.ewsItemId} NOT LIKE 'local-%'`,
-                sql`${exchangeMailMessages.ewsItemId} NOT IN (${sql.join(
-                  returnedIds.map((id) => sql`${id}`),
-                  sql`, `,
-                )})`,
               ),
             );
-          }
-        } else if (
-          oldestReturned &&
-          !Number.isNaN(oldestReturned.getTime()) &&
-          returnedIds.length > 0
-        ) {
+        } else {
           await db.delete(exchangeMailMessages).where(
             and(
               eq(exchangeMailMessages.userId, userId),
               eq(exchangeMailMessages.folder, f),
               sql`${exchangeMailMessages.ewsItemId} NOT LIKE 'local-%'`,
-              sql`${exchangeMailMessages.receivedAt} >= ${oldestReturned}`,
               sql`${exchangeMailMessages.ewsItemId} NOT IN (${sql.join(
                 returnedIds.map((id) => sql`${id}`),
                 sql`, `,
@@ -482,8 +471,25 @@ export async function syncUserMailFromExchange(
             ),
           );
         }
-      }),
-    );
+      } else if (
+        oldestReturned &&
+        !Number.isNaN(oldestReturned.getTime()) &&
+        returnedIds.length > 0
+      ) {
+        await db.delete(exchangeMailMessages).where(
+          and(
+            eq(exchangeMailMessages.userId, userId),
+            eq(exchangeMailMessages.folder, f),
+            sql`${exchangeMailMessages.ewsItemId} NOT LIKE 'local-%'`,
+            sql`${exchangeMailMessages.receivedAt} >= ${oldestReturned}`,
+            sql`${exchangeMailMessages.ewsItemId} NOT IN (${sql.join(
+              returnedIds.map((id) => sql`${id}`),
+              sql`, `,
+            )})`,
+          ),
+        );
+      }
+    }
 
     const changedCount = newCount + statusDiffCount + deletedOrphanCount;
     let newMail: ExchangeNewMailNoticeDTO | undefined;

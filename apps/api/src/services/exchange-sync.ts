@@ -20,6 +20,7 @@ import { env } from "../env.js";
 import { toIso, toIsoOrNull } from "../lib/serializers.js";
 import { getSocketServer } from "../realtime/socket.js";
 import {
+  type EwsCalendarEventItem,
   type EwsCalendarItemInput,
   type EwsConnectionConfig,
   type EwsDeleteSendMode,
@@ -242,6 +243,24 @@ export async function pushMeetingToExchangeForUser(
   }
 }
 
+export async function pushMeetingToExchangeWithGrace(
+  userId: string,
+  meetingId: string,
+  options?: { force?: boolean; sendMode?: EwsUpdateSendMode; maxWaitMs?: number },
+): Promise<void> {
+  const pushTask = pushMeetingToExchangeForUser(userId, meetingId, options).catch(() => undefined);
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  await Promise.race([
+    pushTask,
+    new Promise<void>((r) => {
+      timer = setTimeout(r, options?.maxWaitMs ?? 2_000);
+      timer.unref?.();
+    }),
+  ]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
 export async function pushOccurrenceUpdateToExchange(
   userId: string,
   meeting: typeof callSessions.$inferSelect,
@@ -422,37 +441,67 @@ export async function syncUserCalendarFromExchange(
       }
       filtered.push(ev);
     }
-    await db.transaction(async (tx) => {
-      await tx.delete(exchangeExternalEvents).where(eq(exchangeExternalEvents.userId, userId));
-      if (filtered.length > 0) {
-        await tx
-          .insert(exchangeExternalEvents)
-          .values(
-            filtered.map((ev) => ({
-              userId,
-              ewsItemId: ev.ewsItemId,
-              ewsChangeKey: ev.ewsChangeKey,
-              subject: ev.subject,
-              bodyPreview: ev.bodyPreview,
-              location: ev.location,
-              organizerName: ev.organizerName,
-              organizerEmail: ev.organizerEmail,
-              startAt: new Date(ev.startAt),
-              endAt: new Date(ev.endAt),
-              isAllDay: ev.isAllDay,
-              isRecurring: ev.isRecurring,
-              isCancelled: ev.isCancelled,
-              myResponseType: ev.myResponseType,
-              attendees: ev.attendees,
-              syncedAt: new Date(),
-            })),
-          )
-          .onConflictDoNothing();
-      }
-    });
+    const existingRows = await db
+      .select()
+      .from(exchangeExternalEvents)
+      .where(eq(exchangeExternalEvents.userId, userId));
+    const sigOf = (ev: typeof exchangeExternalEvents.$inferSelect | EwsCalendarEventItem) =>
+      JSON.stringify([
+        ev.ewsItemId,
+        ev.ewsChangeKey ?? "",
+        ev.subject,
+        ev.bodyPreview ?? "",
+        ev.location ?? "",
+        ev.organizerName ?? "",
+        ev.organizerEmail ?? "",
+        new Date(ev.startAt).getTime(),
+        new Date(ev.endAt).getTime(),
+        ev.isAllDay,
+        ev.isRecurring,
+        ev.isCancelled,
+        ev.myResponseType ?? "",
+        ev.attendees ?? [],
+      ]);
+    const prevById = new Map(existingRows.map((r) => [r.ewsItemId, sigOf(r)]));
+    const nextById = new Map(filtered.map((ev) => [ev.ewsItemId, sigOf(ev)]));
+    const calendarChanged =
+      prevById.size !== nextById.size ||
+      Array.from(nextById.entries()).some(([id, sig]) => prevById.get(id) !== sig);
+
+    if (calendarChanged) {
+      await db.transaction(async (tx) => {
+        await tx.delete(exchangeExternalEvents).where(eq(exchangeExternalEvents.userId, userId));
+        if (filtered.length > 0) {
+          await tx
+            .insert(exchangeExternalEvents)
+            .values(
+              filtered.map((ev) => ({
+                userId,
+                ewsItemId: ev.ewsItemId,
+                ewsChangeKey: ev.ewsChangeKey,
+                subject: ev.subject,
+                bodyPreview: ev.bodyPreview,
+                location: ev.location,
+                organizerName: ev.organizerName,
+                organizerEmail: ev.organizerEmail,
+                startAt: new Date(ev.startAt),
+                endAt: new Date(ev.endAt),
+                isAllDay: ev.isAllDay,
+                isRecurring: ev.isRecurring,
+                isCancelled: ev.isCancelled,
+                myResponseType: ev.myResponseType,
+                attendees: ev.attendees,
+                syncedAt: new Date(),
+              })),
+            )
+            .onConflictDoNothing();
+        }
+      });
+    }
     return {
       result: { importedCount: filtered.length, skippedDuplicates },
       syncPatch: { lastCalendarSyncAt: new Date() },
+      emitUpdated: calendarChanged,
     };
   });
 }
@@ -463,7 +512,7 @@ const BG_SYNC_BASE_RETRY_MS = 180_000;
 const BG_SYNC_MAX_RETRY_MS = 60 * 60_000;
 const bgSyncRetryState = new Map<string, { failures: number; nextRetryAt: number }>();
 
-async function runWithConcurrency<T>(
+export async function runWithConcurrency<T>(
   items: T[],
   concurrency: number,
   worker: (item: T) => Promise<void>,
@@ -507,7 +556,7 @@ export function startExchangeBackgroundSync(): void {
           ? now >= retry.nextRetryAt
           : now - acc.updatedAt.getTime() >= BG_SYNC_BASE_RETRY_MS;
       });
-      await runWithConcurrency(eligible, 3, async (acc) => {
+      await runWithConcurrency(eligible, 2, async (acc) => {
         let hadError = false;
         if (acc.syncCalendarEnabled)
           try {
