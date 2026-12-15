@@ -32,7 +32,7 @@ export function ComposerMentionDropdown({
         <button
           key={item.id}
           type="button"
-          data-testid={`mention-option-${item.id}`}
+          data-testid={`mention-option-${item.insertName}`}
           onMouseEnter={() => onHover(idx)}
           onMouseDown={(e) => {
             e.preventDefault();

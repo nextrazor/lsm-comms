@@ -518,7 +518,7 @@ async function runPwaPush() {
     await page.getByTestId("notification-settings-modal").waitFor({ timeout: 10000 });
     await page.getByTestId(`push-device-${subId}`).waitFor({ timeout: 10000 });
     await report.screenshot(page, "02-mobile-push-modal.png");
-    await page.locator('[aria-label="Закрыть настройки уведомлений"]').click();
+    await page.getByTestId("notification-settings-modal").locator('[aria-label="Закрыть"]').click();
 
     await page.getByTestId(`conv-item-${dmId}`).click();
     await page.getByTestId("mobile-chat-back-btn").waitFor({ timeout: 10000 });

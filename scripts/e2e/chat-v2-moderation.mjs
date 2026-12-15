@@ -147,7 +147,7 @@ async function runChatV2() {
     await alicePage.locator(CHAT_INPUT).fill(editMsg);
     await alicePage.locator(CHAT_INPUT).press("Enter");
     const editRow = alicePage
-      .locator('[data-testid="chat-message-list"] > div', { hasText: editMsg })
+      .locator('[data-testid="chat-message-list"] [data-message-id]', { hasText: editMsg })
       .first();
     await editRow.hover();
     await editRow.getByTestId("edit-message-btn").click();
@@ -159,7 +159,7 @@ async function runChatV2() {
     await alicePage.locator(CHAT_INPUT).fill(delMsg);
     await alicePage.locator(CHAT_INPUT).press("Enter");
     const delRow = alicePage
-      .locator('[data-testid="chat-message-list"] > div', { hasText: delMsg })
+      .locator('[data-testid="chat-message-list"] [data-message-id]', { hasText: delMsg })
       .first();
     await delRow.hover();
     await delRow.getByTestId("delete-message-btn").click();
@@ -193,7 +193,7 @@ async function runChatV2() {
     await alicePage.getByText("spec-v2-attachment.txt").waitFor({ timeout: 15000 });
 
     const fwdRow = alicePage
-      .locator('[data-testid="chat-message-list"] > div', { hasText: anchorText })
+      .locator('[data-testid="chat-message-list"] [data-message-id]', { hasText: anchorText })
       .first();
     await fwdRow.hover();
     await fwdRow.getByTestId("forward-message-btn").click();
@@ -223,7 +223,7 @@ async function runChatV2() {
       .click();
     await Promise.all([
       alicePage.getByTestId("chat-scroll-to-bottom-btn").waitFor(),
-      alicePage.locator(".ring-2.ring-sky-400").first().waitFor(),
+      alicePage.locator(".ring-2.ring-accent, .ring-2.ring-sky-400").first().waitFor(),
     ]);
     await report.screenshot(alicePage, "07-jump-around-highlight.png");
 

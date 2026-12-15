@@ -238,6 +238,7 @@ export function usePlushkinSession({
       .catch(() => {});
 
     const reload = () => {
+      if (!isEmployee) return;
       api
         .getMeetingTranscript(session.chatToken, session.meeting.id)
         .then((res) => {
@@ -250,19 +251,7 @@ export function usePlushkinSession({
           }));
         })
         .catch(() => {});
-      if (isEmployee && isDrawerOpenRef.current) {
-        api
-          .getMeetingInsights(session.chatToken, session.meeting.id)
-          .then((res) => {
-            if (!active) return;
-            liveStore.updateWith((prev) => ({
-              ...prev,
-              meetingInsights: res?.insights ?? prev.meetingInsights,
-              speakerTalkTime: Array.isArray(res?.talkTime) ? res.talkTime : [],
-            }));
-          })
-          .catch(() => {});
-      }
+      if (isDrawerOpenRef.current) void refreshInsights();
     };
     reload();
     return {
@@ -282,7 +271,14 @@ export function usePlushkinSession({
         audioPlayerRef.current = null;
       },
     };
-  }, [isEmployee, isDrawerOpenRef, liveStore, session.chatToken, session.meeting.id]);
+  }, [
+    isEmployee,
+    isDrawerOpenRef,
+    liveStore,
+    refreshInsights,
+    session.chatToken,
+    session.meeting.id,
+  ]);
 
   const isPlushkinActiveVoice =
     activeBreakoutRoomId === null && activeAgent?.mode === "active_voice";

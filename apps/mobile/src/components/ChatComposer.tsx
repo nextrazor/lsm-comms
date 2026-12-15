@@ -304,15 +304,25 @@ export const ChatComposer = memo(function ChatComposer(p: ChatComposerProps) {
             {hasSendableText ? (
               <View style={s.sendGroup}>
                 {canScheduleHere && p.text.trim() ? (
-                  <Pressable hitSlop={6} onPress={p.onOpenSchedule} style={s.iconBtn}>
+                  <Pressable
+                    key="schedule-msg-btn"
+                    hitSlop={6}
+                    onPress={p.onOpenSchedule}
+                    style={s.iconBtn}
+                    accessibilityRole="button"
+                    accessibilityLabel="Отложить сообщение"
+                  >
                     <Ionicons name="time-outline" size={20} color={colors.primary} />
                   </Pressable>
                 ) : null}
                 <Pressable
+                  key="send-msg-btn"
                   disabled={p.sending || !p.text.trim()}
                   onPress={p.onSend}
                   onLongPress={canScheduleHere && p.text.trim() ? p.onOpenSchedule : undefined}
                   style={[s.sendBtn, (!p.text.trim() || p.sending) && s.sendBtnDisabled]}
+                  accessibilityRole="button"
+                  accessibilityLabel="Отправить сообщение"
                 >
                   {p.sending ? (
                     <ActivityIndicator size="small" color="#fff" />
@@ -327,10 +337,26 @@ export const ChatComposer = memo(function ChatComposer(p: ChatComposerProps) {
               </View>
             ) : (
               <View style={s.sendGroup}>
-                <Pressable hitSlop={6} onPress={p.onPickImage} style={s.iconBtn}>
+                <Pressable
+                  key="pick-image-btn"
+                  disabled={false}
+                  hitSlop={6}
+                  onPress={p.onPickImage}
+                  style={s.iconBtn}
+                  accessibilityRole="button"
+                  accessibilityLabel="Прикрепить фото"
+                >
                   <Ionicons name="image-outline" size={21} color={colors.textSecondary} />
                 </Pressable>
-                <Pressable hitSlop={6} onPress={p.onStartVoice} style={s.iconBtn}>
+                <Pressable
+                  key="voice-mic-btn"
+                  disabled={false}
+                  hitSlop={6}
+                  onPress={p.onStartVoice}
+                  style={s.iconBtn}
+                  accessibilityRole="button"
+                  accessibilityLabel="Записать голосовое сообщение"
+                >
                   <Ionicons name="mic-outline" size={22} color={colors.primary} />
                 </Pressable>
               </View>

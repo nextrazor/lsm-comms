@@ -668,8 +668,12 @@ async function runScheduling(shared) {
       await page.getByTestId("meeting-modal-title").fill("Координация E2E");
       await page.getByTestId("meeting-modal-date").fill(targetDate);
       await page.getByTestId("meeting-modal-time").fill("11:00");
+      const participantSearch = page.getByTestId("meeting-modal-participants-search");
+      await participantSearch.fill("Боб");
       await page.getByTestId(`meeting-modal-participant-${bob.user.id}`).click();
+      await participantSearch.fill("Кэрол");
       await page.getByTestId(`meeting-modal-participant-${carol.user.id}`).click();
+      await participantSearch.fill("");
       await page.getByTestId("meeting-modal-exchange-contact-input").fill("Соколов");
       await page
         .getByTestId("exchange-contact-option-d.sokolov@company.local")

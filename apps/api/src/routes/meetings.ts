@@ -2619,7 +2619,7 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
   );
 
   app.get<{ Params: { id: string } }>("/api/v1/meetings/:id/transcript", async (request) => {
-    const { meeting } = await authorizeTranscript(request, request.params.id);
+    const { meeting } = await authorizeTranscript(request, request.params.id, true);
     const [segRows, toolRows] = await Promise.all([
       db
         .select()

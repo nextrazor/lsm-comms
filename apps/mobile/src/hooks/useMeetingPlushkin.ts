@@ -93,6 +93,7 @@ export function useMeetingPlushkin({
   }, []);
 
   const refreshTranscript = useCallback(() => {
+    if (currentUserRole === "guest") return;
     void mobileApi
       .getMeetingTranscript(serverUrl, token, callSessionId)
       .then((res) => {
@@ -103,7 +104,7 @@ export function useMeetingPlushkin({
       .catch(() => {
         // Transient error ignored
       });
-  }, [callSessionId, serverUrl, token]);
+  }, [callSessionId, currentUserRole, serverUrl, token]);
 
   const refreshInsights = useCallback(() => {
     if (currentUserRole === "guest") return;

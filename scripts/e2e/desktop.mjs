@@ -40,9 +40,11 @@ async function runDesktop() {
   report.data.checks.artifacts = "passed";
 
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "lsm-desktop-e2e-"));
+  const cleanEnv = { ...process.env };
+  delete cleanEnv.ELECTRON_RUN_AS_NODE;
   const app = await electron.launch({
     executablePath: appBin,
-    env: { ...process.env, LSM_TEST_USER_DATA_DIR: userDataDir, LSM_DESKTOP_SERVER_URL: serverUrl },
+    env: { ...cleanEnv, LSM_TEST_USER_DATA_DIR: userDataDir, LSM_DESKTOP_SERVER_URL: serverUrl },
   });
 
   try {
@@ -69,7 +71,8 @@ async function runDesktop() {
         serverUrl: info?.serverUrl || d.serverUrl,
         hasNotifApi:
           Boolean(notifSettings?.deviceId) &&
-          typeof osPerms?.notifications === "string" &&
+          typeof osPerms?.notificationsSupported === "boolean" &&
+          typeof osPerms?.microphone === "string" &&
           typeof d.sendTestNotification === "function",
       };
     });

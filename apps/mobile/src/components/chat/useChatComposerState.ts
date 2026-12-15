@@ -4,6 +4,7 @@ import {
   type ChatMessageDTO,
   type ConversationSummaryDTO,
   clearTextFormatting,
+  createSingleFlightGuard,
   detectMentionOrSlashTrigger,
   isPlushkinBotConversation,
   type MediaLibraryItemDTO,
@@ -99,6 +100,7 @@ export function useChatComposerState({
   >(undefined);
 
   const inputRef = useRef<TextInput>(null);
+  const sendGuardRef = useRef(createSingleFlightGuard());
   const typingEmitLastRef = useRef(0);
   const typingStopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const textRef = useRef(text);
@@ -308,42 +310,45 @@ export function useChatComposerState({
   const sendTextMessage = useCallback(
     async (rawContent?: string, modeOverride?: PlushkinResponseMode) => {
       const content = (rawContent ?? textRef.current).trim();
-      if (!content || sending) return;
-      setSending(true);
-      try {
-        if (editingMessage) {
-          const res = await mobileApi.editMessage(
-            serverUrl,
-            token,
-            conversation.id,
-            editingMessage.id,
-            content,
-          );
-          setMessages((p) => p.map((m) => (m.id === editingMessage.id ? res.message : m)));
-          setEditingMessage(null);
-        } else {
-          const useAi =
-            currentUserRole !== "guest" && (isPlushkinBotChat || hasAiMentionTrigger(content));
-          const res = await mobileApi.sendMessage(serverUrl, token, conversation.id, {
-            content,
-            replyToId: replyRef.current?.id,
-            threadRootId: threadRootPost?.id,
-            ...(useAi ? { aiMode: modeOverride ?? aiMode } : {}),
-          });
-          setMessages((p) => (p.some((m) => m.id === res.message.id) ? p : [...p, res.message]));
-          scheduleScrollEnd(60);
+      if (!content || sending || sendGuardRef.current.active) return;
+      await sendGuardRef.current.run(async () => {
+        setSending(true);
+        try {
+          if (editingMessage) {
+            const res = await mobileApi.editMessage(
+              serverUrl,
+              token,
+              conversation.id,
+              editingMessage.id,
+              content,
+            );
+            setMessages((p) => p.map((m) => (m.id === editingMessage.id ? res.message : m)));
+            setEditingMessage(null);
+          } else {
+            const useAi =
+              currentUserRole !== "guest" && (isPlushkinBotChat || hasAiMentionTrigger(content));
+            const res = await mobileApi.sendMessage(serverUrl, token, conversation.id, {
+              content,
+              replyToId: replyRef.current?.id,
+              threadRootId: threadRootPost?.id,
+              ...(useAi ? { aiMode: modeOverride ?? aiMode } : {}),
+            });
+            setMessages((p) => (p.some((m) => m.id === res.message.id) ? p : [...p, res.message]));
+            scheduleScrollEnd(60);
+          }
+          if (rawContent === undefined) {
+            textRef.current = "";
+            setText("");
+            setReplyTo(null);
+            syncDraft("", null);
+          }
+          if (socket?.connected) socket.emit("typing:stop", { conversationId: conversation.id });
+        } catch (e) {
+          onError(e instanceof Error ? e.message : "Не удалось отправить сообщение");
+        } finally {
+          setSending(false);
         }
-        if (rawContent === undefined) {
-          setText("");
-          setReplyTo(null);
-          syncDraft("", null);
-        }
-        if (socket?.connected) socket.emit("typing:stop", { conversationId: conversation.id });
-      } catch (e) {
-        onError(e instanceof Error ? e.message : "Не удалось отправить сообщение");
-      } finally {
-        setSending(false);
-      }
+      });
     },
     [
       aiMode,

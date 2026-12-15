@@ -1,10 +1,11 @@
-import type {
-  ChatMessageDTO,
-  ConversationMemberDTO,
-  MediaLibraryItemDTO,
-  PlushkinResponseMode,
-  PlushkinSlashCommandDef,
-  ReplyPreviewDTO,
+import {
+  type ChatMessageDTO,
+  type ConversationMemberDTO,
+  createSingleFlightGuard,
+  type MediaLibraryItemDTO,
+  type PlushkinResponseMode,
+  type PlushkinSlashCommandDef,
+  type ReplyPreviewDTO,
 } from "@lsm/shared/client";
 import {
   CalendarClock,
@@ -191,6 +192,7 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
     });
 
     const textInputRef = useRef<HTMLTextAreaElement>(null);
+    const submitGuardRef = useRef(createSingleFlightGuard());
     const fileInputRef = useRef<HTMLInputElement>(null);
     const mediaPickerWrapRef = useRef<HTMLDivElement>(null);
     const typingIdleTimerRef = useRef<number | null>(null);
@@ -472,21 +474,23 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
     async function handleSubmitForm(e?: FormEvent) {
       e?.preventDefault();
       const trimmed = text.trim();
-      if (!canPost || !trimmed || sending || uploading) return;
-      emitTypingStop();
-      if (editingMessage) {
-        if (await onSaveEdit(editingMessage.id, trimmed)) {
-          const draft = loadChatDraft(effectiveDraftKey);
-          setText(draft.text);
-          setCursorPos(draft.text.length);
+      if (!canPost || !trimmed || sending || uploading || submitGuardRef.current.active) return;
+      await submitGuardRef.current.run(async () => {
+        emitTypingStop();
+        if (editingMessage) {
+          if (await onSaveEdit(editingMessage.id, trimmed)) {
+            const draft = loadChatDraft(effectiveDraftKey);
+            setText(draft.text);
+            setCursorPos(draft.text.length);
+          }
+          return;
         }
-        return;
-      }
-      if (await onSendMessage(trimmed)) {
-        setText("");
-        setCursorPos(0);
-        saveChatDraft(effectiveDraftKey, { text: "", replyTo: null });
-      }
+        if (await onSendMessage(trimmed)) {
+          setText("");
+          setCursorPos(0);
+          saveChatDraft(effectiveDraftKey, { text: "", replyTo: null });
+        }
+      });
     }
 
     const hasPlushkinMention = /(^|[^\p{L}\p{N}_])@(плюшкин|plushkin)(?=$|[^\p{L}\p{N}_])/iu.test(

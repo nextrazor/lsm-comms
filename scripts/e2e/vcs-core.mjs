@@ -60,7 +60,10 @@ async function runVerify() {
     await pageHost.getByTestId("meeting-modal-lobby").check();
     await pageHost.getByTestId("meeting-modal-submit").click();
     await pageHost.waitForSelector(`text=${meetingTitle}`, { timeout: 8_000 });
-    await pageHost.locator("div.cursor-pointer", { hasText: meetingTitle }).first().click();
+    await pageHost
+      .locator("button.cursor-pointer, div.cursor-pointer", { hasText: meetingTitle })
+      .first()
+      .click();
 
     const slug = await pageHost.evaluate(async (title) => {
       const r = await fetch("/api/v1/meetings", {
@@ -232,6 +235,7 @@ async function runVerify() {
     const gCard = hostAside
       .locator("[data-message-id]", { hasText: "Вижу экран и слышу отлично!" })
       .first();
+    await gCard.hover();
     await gCard.getByTestId("reply-message-btn").click();
     await hostAside
       .getByPlaceholder("Написать в чат...")
@@ -264,6 +268,7 @@ async function runVerify() {
     });
     report.data.checks.chatS3ImageAndLightbox = { pass: true };
 
+    await gCard.hover();
     await gCard.getByTestId("react-picker-btn").click();
     await gCard.getByTestId("react-emoji-👍").click();
     await pageGuest.waitForSelector('[data-testid="reaction-pill"]:has-text("👍")', {
@@ -271,6 +276,7 @@ async function runVerify() {
     });
     report.data.checks.chatReactions = { pass: true };
 
+    await gCard.hover();
     await gCard.getByTestId("pin-message-btn").click();
     await pageHost.waitForSelector('[data-testid="pin-scope-dialog"]', { timeout: 5_000 });
     await pageHost.getByTestId("pin-for-all-btn").click();
@@ -675,7 +681,13 @@ async function runCallInvitesPresence() {
     await sA.page.getByTestId("toggle-plushkin-btn").click();
     await sA.page.getByTestId("switch-mode-post-btn").click();
     await waitFor(
-      () => mockAgent.state.webhookEvents.some((e) => e.body?.event === "agent.invited"),
+      () =>
+        mockAgent.state.webhookEvents.some(
+          (e) =>
+            e.body?.event === "agent.session.requested" ||
+            e.body?.event === "agent.mode_changed" ||
+            e.body?.event === "agent.invited",
+        ),
       8_000,
     );
 
@@ -977,13 +989,20 @@ async function runClownMask() {
     await adminSess.page.getByTestId("meeting-modal-title").fill(meetingTitle);
     await adminSess.page.getByTestId("meeting-modal-submit").click();
     await adminSess.page.waitForSelector(`text=${meetingTitle}`, { timeout: 8_000 });
-    const card = adminSess.page.locator("div.cursor-pointer", { hasText: meetingTitle }).first();
-    const slug = (await card.locator("text=/Код: [a-z0-9-]+/").textContent())?.match(
-      /Код:\s*([a-z0-9-]+)/,
-    )?.[1];
+    await adminSess.page
+      .locator("button.cursor-pointer, div.cursor-pointer", { hasText: meetingTitle })
+      .first()
+      .click();
+    const slug = await adminSess.page.evaluate(async (title) => {
+      const r = await fetch("/api/v1/meetings", {
+        headers: { authorization: `Bearer ${localStorage.getItem("lsm_comms_token")}` },
+      });
+      const d = r.ok ? await r.json() : {};
+      return d.meetings?.find((m) => m.title === title)?.inviteSlug ?? null;
+    }, meetingTitle);
     assert(slug, "Could not extract slug");
 
-    await card.getByRole("button", { name: "Войти в ВКС" }).click();
+    await adminSess.page.getByRole("button", { name: "Войти в ВКС" }).click();
     await joinViaPreJoin(adminSess.page);
     await waitForParticipantCount(adminSess.page, 1);
 

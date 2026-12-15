@@ -22,6 +22,7 @@ import {
 } from "@lsm/shared/agent";
 import { handleEnhancedChatMention } from "./chat-assistant.js";
 import { formatGlossaryForPrompt, getApiBaseUrl, getPlushkinConfig } from "./config-client.js";
+import { resolveHeartbeatSpeakerContext, resolveSpeakerTier } from "./heartbeat-speaker.js";
 import {
   connectorFetch,
   postConnectorQuiet,
@@ -195,16 +196,6 @@ function pruneFollowUpSpeakers(s: PlushkinSession, now = Date.now()): void {
     if (k === undefined) break;
     s.followUpSpeakers.delete(k);
   }
-}
-
-function resolveSpeakerTier(
-  u: TranscriptUtteranceDTO,
-  webhookTier?: SpeakerPrivilegeTier,
-): SpeakerPrivilegeTier {
-  if (webhookTier) return webhookTier;
-  if (u.speakerTier) return u.speakerTier;
-  if (u.speakerIdentity?.startsWith("guest:")) return "external";
-  return u.speakerId || u.speakerIdentity?.startsWith("user:") ? "internal" : "external";
 }
 
 function pruneStaleSpeakers(s: PlushkinSession, now = Date.now()): void {
@@ -1698,23 +1689,7 @@ async function runHeartbeatTick(
   session.heartbeatAbortController = ac;
   try {
     const cfg = await getPlushkinConfig();
-    const verified = [...newUtts]
-      .reverse()
-      .find(
-        (u) =>
-          resolveSpeakerTier(u) !== "external" &&
-          Boolean(u.speakerId || u.speakerIdentity?.startsWith("user:")),
-      );
-    const tier: SpeakerPrivilegeTier = verified ? resolveSpeakerTier(verified) : "external";
-    const reqCtx: Partial<CommsSessionContext> = verified
-      ? {
-          requesterUserId: verified.speakerId,
-          requesterIdentity: verified.speakerIdentity,
-          requesterName: verified.speakerName,
-          requesterTier: tier,
-          transcriptBuffer: session.transcriptBuffer,
-        }
-      : { requesterTier: "external", transcriptBuffer: session.transcriptBuffer };
+    const { tier, reqCtx } = resolveHeartbeatSpeakerContext(newUtts, session.transcriptBuffer);
     const newLines = compactUtterancesForPrompt(newUtts, {
       maxItems: 25,
       maxChars: 3_500,

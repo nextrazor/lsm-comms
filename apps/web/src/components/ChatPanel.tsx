@@ -2155,7 +2155,9 @@ export function ChatPanel({
                 );
                 setSchedulePreview(null);
                 setReplyTo(null);
-                composerRef.current?.clearAfterSend();
+                if (composerRef.current?.getText().trim() === trimmed) {
+                  composerRef.current.clearAfterSend();
+                }
               } catch (err) {
                 setError(err instanceof Error ? err.message : "Не удалось отложить сообщение");
               } finally {

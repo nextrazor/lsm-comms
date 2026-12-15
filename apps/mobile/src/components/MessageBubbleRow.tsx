@@ -4,6 +4,7 @@ import {
   buildAuthAssetUrl,
   type ChatMessageDTO,
   getSenderNameHexColor,
+  isRedundantAttachmentCaption,
   type PlushkinRefinementKind,
   type PlushkinResponseMode,
   type UserRole,
@@ -390,7 +391,13 @@ export const MessageBubbleRow = memo(function MessageBubbleRow({
                 />
               ) : null}
 
-              {item.content && (!item.poll || item.content.trim() !== item.poll.question.trim()) ? (
+              {item.content &&
+              !isRedundantAttachmentCaption({
+                type: item.type,
+                content: item.content,
+                attachments,
+              }) &&
+              (!item.poll || item.content.trim() !== item.poll.question.trim()) ? (
                 <MarkdownTextCompat
                   content={item.content}
                   sources={item.aiMeta?.sources}

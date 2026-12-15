@@ -1,4 +1,5 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
+import { useEffect, useRef } from "react";
 import { Pressable, Text, View } from "react-native";
 import { RADII, type ThemeMode, useAppTheme } from "../../theme";
 import type { PublicUser } from "../../types";
@@ -47,6 +48,24 @@ export function ProfileMenuSheet({
   const { colors, mode, setMode } = useAppTheme();
   const s = useStyles();
   const isGuest = user.role === "guest";
+  const pendingActionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(
+    () => () => {
+      if (pendingActionTimerRef.current) clearTimeout(pendingActionTimerRef.current);
+    },
+    [],
+  );
+
+  // Let the bottom sheet Modal finish sliding down before opening the next Modal on Fabric.
+  const runAfterClose = (action: () => void) => {
+    if (pendingActionTimerRef.current) clearTimeout(pendingActionTimerRef.current);
+    onClose();
+    pendingActionTimerRef.current = setTimeout(() => {
+      pendingActionTimerRef.current = null;
+      action();
+    }, 240);
+  };
 
   const roleBadge =
     user.role === "admin" ? (
@@ -65,8 +84,7 @@ export function ProfileMenuSheet({
       testID={opts?.testID}
       onPress={() => {
         hapticLight();
-        onClose();
-        onPress();
+        runAfterClose(onPress);
       }}
       style={({ pressed }) => [s.menuRow, pressed && { backgroundColor: colors.surfaceHover }]}
     >

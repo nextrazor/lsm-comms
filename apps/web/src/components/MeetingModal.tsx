@@ -37,7 +37,15 @@ import {
   Video,
   X,
 } from "lucide-react";
-import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type FormEvent,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { api } from "../api";
 import {
   COMMON_TIMEZONES,
@@ -47,6 +55,7 @@ import {
   getBrowserTimezone,
   getDayWindowInTimezone,
   getIsoDowFromDateStr,
+  getNextHalfHour,
   parseDateInTimezone,
   toLocalDateKey,
   toLocalTimeInput,
@@ -75,15 +84,6 @@ const ACCESS_POLICY_OPTIONS: Array<{ value: MeetingAccessPolicy; label: string; 
   },
 ];
 type UiRecurrencePreset = "none" | "daily" | "weekdays" | "weekly" | "biweekly" | "monthly";
-
-function getNextHalfHour(base?: Date | null): Date {
-  if (base) return new Date(base.getTime());
-  const d = new Date();
-  d.setSeconds(0, 0);
-  if (d.getMinutes() < 30) d.setMinutes(30);
-  else d.setHours(d.getHours() + 1, 0);
-  return d;
-}
 
 export interface MeetingModalSubmitPayload
   extends Omit<CreateMeetingInput, "breakoutRoomsEnabled"> {
@@ -207,7 +207,7 @@ export function MeetingModal({
   const [notifyAttendees, setNotifyAttendees] = useState<ExchangeNotifyMode>("auto");
   const [formError, setFormError] = useState<string | null>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return;
     setActiveTab("details");
     setFormError(null);
@@ -1242,11 +1242,11 @@ export function MeetingModal({
                                       setAllowExternalGuests(e.target.checked);
                                       if (!e.target.checked) setLobbyEnabled(false);
                                     }}
-                                    className="peer sr-only"
+                                    className="peer absolute inset-0 z-10 m-0 h-full w-full cursor-pointer opacity-0"
                                   />
                                   <span
                                     aria-hidden="true"
-                                    className={`inline-flex h-5 w-9 items-center rounded-full p-0.5 transition-colors peer-focus-visible:ring-2 peer-focus-visible:ring-accent ${allowExternalGuests ? "bg-accent justify-end" : "border border-line-strong bg-tint-strong justify-start"}`}
+                                    className={`pointer-events-none inline-flex h-5 w-9 items-center rounded-full p-0.5 transition-colors peer-focus-visible:ring-2 peer-focus-visible:ring-accent ${allowExternalGuests ? "bg-accent justify-end" : "border border-line-strong bg-tint-strong justify-start"}`}
                                   >
                                     <span
                                       className={`h-4 w-4 rounded-full shadow-xs ${allowExternalGuests ? "bg-white" : "bg-white dark:bg-slate-400"}`}
@@ -1272,11 +1272,11 @@ export function MeetingModal({
                                       data-testid="meeting-modal-lobby"
                                       checked={lobbyEnabled}
                                       onChange={(e) => setLobbyEnabled(e.target.checked)}
-                                      className="peer sr-only"
+                                      className="peer absolute inset-0 z-10 m-0 h-full w-full cursor-pointer opacity-0"
                                     />
                                     <span
                                       aria-hidden="true"
-                                      className={`inline-flex h-5 w-9 items-center rounded-full p-0.5 transition-colors peer-focus-visible:ring-2 peer-focus-visible:ring-amber-400 ${lobbyEnabled ? "bg-amber-500 justify-end" : "border border-line-strong bg-tint-strong justify-start"}`}
+                                      className={`pointer-events-none inline-flex h-5 w-9 items-center rounded-full p-0.5 transition-colors peer-focus-visible:ring-2 peer-focus-visible:ring-amber-400 ${lobbyEnabled ? "bg-amber-500 justify-end" : "border border-line-strong bg-tint-strong justify-start"}`}
                                     >
                                       <span
                                         className={`h-4 w-4 rounded-full shadow-xs ${lobbyEnabled ? "bg-white" : "bg-white dark:bg-slate-400"}`}
@@ -1514,11 +1514,11 @@ export function MeetingModal({
                                     data-testid="meeting-modal-breakout-enabled"
                                     checked={breakoutRoomsEnabled}
                                     onChange={(e) => setBreakoutRoomsEnabled(e.target.checked)}
-                                    className="peer sr-only"
+                                    className="peer absolute inset-0 z-10 m-0 h-full w-full cursor-pointer opacity-0"
                                   />
                                   <span
                                     aria-hidden="true"
-                                    className={`inline-flex h-5 w-9 items-center rounded-full p-0.5 transition-colors peer-focus-visible:ring-2 peer-focus-visible:ring-accent ${breakoutRoomsEnabled ? "bg-accent justify-end" : "border border-line-strong bg-tint-strong justify-start"}`}
+                                    className={`pointer-events-none inline-flex h-5 w-9 items-center rounded-full p-0.5 transition-colors peer-focus-visible:ring-2 peer-focus-visible:ring-accent ${breakoutRoomsEnabled ? "bg-accent justify-end" : "border border-line-strong bg-tint-strong justify-start"}`}
                                   >
                                     <span
                                       className={`h-4 w-4 rounded-full shadow-xs ${breakoutRoomsEnabled ? "bg-white" : "bg-white dark:bg-slate-400"}`}

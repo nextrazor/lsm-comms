@@ -73,6 +73,8 @@ export function useChatMediaAndActions({
   );
   const [compressImages, setCompressImages] = useState(true);
   const [stagedFiles, setStagedFiles] = useState<StagedMediaFile[]>([]);
+  const stagedFilesRef = useRef<StagedMediaFile[]>(stagedFiles);
+  stagedFilesRef.current = stagedFiles;
   const [attachmentComposerOpen, setAttachmentComposerOpen] = useState(false);
   const [recordingVoice, setRecordingVoice] = useState(false);
   const [votingPollId, setVotingPollId] = useState<string | null>(null);
@@ -131,12 +133,14 @@ export function useChatMediaAndActions({
 
   const sendStagedFiles = useCallback(
     (caption: string) => {
-      if (stagedFiles.length === 0) return;
+      const filesToSend = stagedFilesRef.current;
+      if (filesToSend.length === 0) return;
+      stagedFilesRef.current = [];
       mobileChatUploadQueue.enqueue({
         serverUrl,
         token,
         conversationId: conversation.id,
-        files: stagedFiles.map((f) => ({
+        files: filesToSend.map((f) => ({
           uri: f.uri,
           name: f.name,
           size: f.sizeBytes ?? null,
@@ -164,7 +168,6 @@ export function useChatMediaAndActions({
       replyRef,
       scheduleScrollEnd,
       serverUrl,
-      stagedFiles,
       threadRootPost?.id,
       token,
     ],

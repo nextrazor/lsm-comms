@@ -563,11 +563,11 @@ export function ExchangeSettingsModal({
                     data-testid="exchange-allow-self-signed"
                     checked={allowSelfSignedTls}
                     onChange={(e) => setAllowSelfSignedTls(e.target.checked)}
-                    className="peer sr-only"
+                    className="peer absolute inset-0 z-10 m-0 h-full w-full cursor-pointer opacity-0"
                   />
                   <span
                     aria-hidden="true"
-                    className={`inline-flex h-5 w-9 items-center rounded-full p-0.5 transition-colors peer-focus-visible:ring-2 peer-focus-visible:ring-accent ${allowSelfSignedTls ? "bg-accent justify-end" : "border border-line-strong bg-tint-strong justify-start"}`}
+                    className={`pointer-events-none inline-flex h-5 w-9 items-center rounded-full p-0.5 transition-colors peer-focus-visible:ring-2 peer-focus-visible:ring-accent ${allowSelfSignedTls ? "bg-accent justify-end" : "border border-line-strong bg-tint-strong justify-start"}`}
                   >
                     <span
                       className={`h-4 w-4 rounded-full shadow-xs ${allowSelfSignedTls ? "bg-white" : "bg-white dark:bg-slate-400"}`}

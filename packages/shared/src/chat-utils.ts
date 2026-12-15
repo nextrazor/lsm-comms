@@ -52,6 +52,25 @@ export function formatMessagePreview(
   return clean;
 }
 
+export function isRedundantAttachmentCaption(msg: {
+  type: string;
+  content: string;
+  attachments?: Array<{ fileName: string; kind: string }>;
+}): boolean {
+  const attachments = msg.attachments ?? [];
+  const trimmed = msg.content.trim();
+  if (!trimmed || attachments.length === 0) return false;
+  if (msg.type === "media" || msg.type === "file") {
+    return (
+      attachments.some((a) => a.fileName === trimmed) || trimmed === `Файлы (${attachments.length})`
+    );
+  }
+  if (msg.type === "voice") {
+    return attachments.some((a) => a.kind === "audio") && trimmed === "Голосовое сообщение";
+  }
+  return false;
+}
+
 export function formatLastSeenLabel(
   status: PresenceStatus | undefined,
   lastSeenAt: string | null | undefined,
@@ -140,4 +159,29 @@ export function classifyDisconnectReason(
     };
   }
   return { fatal: false, duplicateIdentity: false, userInitiated: false, message: null };
+}
+
+/** Prevents duplicate async submissions from rapid double triggers before state updates commit. */
+export interface SingleFlightGuard {
+  readonly active: boolean;
+  run<T>(task: () => Promise<T>): Promise<T | undefined>;
+}
+
+/** Creates a synchronous single-flight execution guard for composer/submit handlers. */
+export function createSingleFlightGuard(): SingleFlightGuard {
+  let inFlight = false;
+  return {
+    get active() {
+      return inFlight;
+    },
+    async run<T>(task: () => Promise<T>): Promise<T | undefined> {
+      if (inFlight) return undefined;
+      inFlight = true;
+      try {
+        return await task();
+      } finally {
+        inFlight = false;
+      }
+    },
+  };
 }

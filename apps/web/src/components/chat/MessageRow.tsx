@@ -3,6 +3,7 @@ import {
   type AttachmentDTO,
   type ChatMessageDTO,
   type ConversationType,
+  isRedundantAttachmentCaption,
   type PlushkinRefinementKind,
   type PlushkinResponseMode,
   QUICK_CHAT_REACTIONS,
@@ -217,14 +218,11 @@ export const MessageRow = memo(function MessageRow({
   const isPoll = !isDeleted && msg.type === "poll" && Boolean(msg.poll);
   const mediaPayload = isSticker || isGif ? parseMediaContent(msg.content) : null;
   const isFramelessSticker = isSticker && Boolean(mediaPayload);
-  const isRedundantAttachmentName =
-    ((msg.type === "media" || msg.type === "file") &&
-      attachments.length > 0 &&
-      (attachments.some((a) => a.fileName === msg.content.trim()) ||
-        msg.content.trim() === `Файлы (${attachments.length})`)) ||
-    (msg.type === "voice" &&
-      attachments.some((a) => a.kind === "audio") &&
-      msg.content.trim() === "Голосовое сообщение");
+  const isRedundantAttachmentName = isRedundantAttachmentCaption({
+    type: msg.type,
+    content: msg.content,
+    attachments,
+  });
   const isPinnedAnywhere = !isDeleted && Boolean(msg.pinnedAt || msg.personalPinnedAt);
   const timeLabel = formatTimeHHMM(msg.createdAt);
   const spacingClass = isSamePrev ? "mt-0.5" : "mt-6";

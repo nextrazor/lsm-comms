@@ -1,5 +1,6 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
-import { useState } from "react";
+import { createSingleFlightGuard } from "@lsm/shared/client";
+import { useRef, useState } from "react";
 import { FlatList, Modal, Pressable, Text, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { BackScopeProvider, useBackScopeModalClose } from "../../hooks/useBackHandler";
@@ -54,17 +55,20 @@ export function MeetingChatModal({
   const { scopeId, handleRequestClose } = useBackScopeModalClose(onClose);
   const [roomDraft, setRoomDraft] = useState("");
   const [sending, setSending] = useState(false);
+  const sendGuardRef = useRef(createSingleFlightGuard());
 
   const sendRoom = async () => {
     const clean = roomDraft.trim();
-    if (!clean || sending) return;
-    setSending(true);
-    try {
-      await onSendBreakoutChat(clean);
-      setRoomDraft("");
-    } finally {
-      setSending(false);
-    }
+    if (!clean || sending || sendGuardRef.current.active) return;
+    await sendGuardRef.current.run(async () => {
+      setSending(true);
+      try {
+        await onSendBreakoutChat(clean);
+        setRoomDraft("");
+      } finally {
+        setSending(false);
+      }
+    });
   };
 
   return (

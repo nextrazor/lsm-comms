@@ -737,10 +737,8 @@ async function runContactsChat() {
 
     await adminPage.getByTestId("nav-tab-contacts").click();
     await adminPage
-      .locator('[data-testid="contacts-panel"] div', { hasText: emp.email })
-      .first()
+      .getByTestId(`contact-card-${emp.user.id}`)
       .getByTestId("edit-contact-tags-btn")
-      .first()
       .click();
     for (const tag of ["DevOps", "Backend"]) {
       await adminPage.getByTestId("contact-tag-input").fill(tag);
@@ -750,7 +748,10 @@ async function runContactsChat() {
     await adminPage.getByTestId("contacts-tag-filter-DevOps").click();
     await report.screenshot(adminPage, "e2e-contacts-book.png");
 
-    await adminPage.getByTestId("contact-dm-btn").first().click();
+    await adminPage
+      .getByTestId(`contact-card-${emp.user.id}`)
+      .getByTestId("contact-dm-btn")
+      .click();
     const input = adminPage.locator('textarea[placeholder="Написать в чат..."]');
     await input.fill("Привет из адресной книги!");
     await input.press("Enter");

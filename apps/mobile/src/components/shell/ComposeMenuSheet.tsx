@@ -1,4 +1,5 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
+import { useEffect, useRef } from "react";
 import { Pressable, Text, View } from "react-native";
 import { RADII, useAppTheme } from "../../theme";
 import {
@@ -31,6 +32,24 @@ export function ComposeMenuSheet({
 }) {
   const { colors } = useAppTheme();
   const s = useStyles();
+  const pendingActionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(
+    () => () => {
+      if (pendingActionTimerRef.current) clearTimeout(pendingActionTimerRef.current);
+    },
+    [],
+  );
+
+  // Let the bottom sheet Modal finish sliding down before opening the next Modal on Fabric.
+  const runAfterClose = (action: () => void) => {
+    if (pendingActionTimerRef.current) clearTimeout(pendingActionTimerRef.current);
+    onClose();
+    pendingActionTimerRef.current = setTimeout(() => {
+      pendingActionTimerRef.current = null;
+      action();
+    }, 240);
+  };
 
   const item = (
     icon: IoniconName,
@@ -43,8 +62,7 @@ export function ComposeMenuSheet({
       testID={opts?.testID}
       onPress={() => {
         hapticLight();
-        onClose();
-        onPress();
+        runAfterClose(onPress);
       }}
       style={({ pressed }) => [s.row, pressed && { backgroundColor: colors.surfaceHover }]}
     >

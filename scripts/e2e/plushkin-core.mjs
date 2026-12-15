@@ -611,6 +611,7 @@ async function runV2(shared) {
           token: admin.token,
           body: { content: "Ключевое слово: деплой пятница" },
         });
+        const speechBeforeAdminTurn = speechEvents.length;
         await apiRaw(`/api/v1/meetings/${meet.id}/transcript/utterances`, {
           method: "POST",
           token: admin.token,
@@ -625,6 +626,12 @@ async function runV2(shared) {
           () => mock.state.llmRequests.some((r) => JSON.stringify(r).includes("чита")),
           12000,
         );
+        await waitFor(async () => {
+          if (speechEvents.length <= speechBeforeAdminTurn) return false;
+          const sRes = await plushkinJson("/debug/sessions");
+          const cur = (sRes.data?.sessions || []).find((s) => s.sessionId === sid);
+          return cur?.status === "listening";
+        }, 12000);
         await report.screenshot(page, "05-drawer-tool-progress-and-logs.png");
 
         // External-guest security: heartbeat forced silent + wake-word receives zero privileged tools
@@ -723,13 +730,22 @@ async function runV2(shared) {
         const trAfterSec = await apiRaw(`/api/v1/meetings/${meet.id}/transcript`, {
           token: admin.token,
         });
+        const newSpeeches = speechEvents.slice(speechBeforeSec);
         assert(
           mock.state.jiraCreatedIssues.length === jiraBeforeSec &&
             mock.state.confluenceSearches.length === confSearchBeforeSec &&
             mock.state.confluenceCreatedPages.length === confCreateBeforeSec &&
             (trAfterSec.data?.toolLogs || []).length === toolLogsBeforeSec &&
-            speechEvents.slice(speechBeforeSec).length <= 1,
-          "External guest triggered unauthorized privileged tool calls or heartbeat speech!",
+            newSpeeches.length <= 1,
+          `External guest triggered unauthorized privileged tool calls or heartbeat speech! ${JSON.stringify(
+            {
+              jiraDiff: mock.state.jiraCreatedIssues.length - jiraBeforeSec,
+              confSearchDiff: mock.state.confluenceSearches.length - confSearchBeforeSec,
+              confCreateDiff: mock.state.confluenceCreatedPages.length - confCreateBeforeSec,
+              toolLogsDiff: (trAfterSec.data?.toolLogs || []).length - toolLogsBeforeSec,
+              newSpeechesCount: newSpeeches.length,
+            },
+          )}`,
         );
 
         await apiRaw(`/api/v1/meetings/${meet.id}/end`, { method: "POST", token: admin.token });
@@ -893,19 +909,20 @@ async function runServerStt(shared) {
         await page.goto(`${WEB_URL}/m/${meet.inviteSlug}`, { waitUntil: "domcontentloaded" });
         await joinViaPreJoin(page, { waitConnected: true });
         await page.getByTestId("toggle-plushkin-btn").click();
+        await page.getByTestId("plushkin-audio-settings-toggle").click();
         await page.getByTestId("client-stt-mode-select").waitFor({ timeout: 10000 });
         const drawerSelectText =
           (await page.getByTestId("client-stt-mode-select").textContent()) || "";
         assert(
-          !drawerSelectText.includes("Whisper ONNX") && /Серверный STT/i.test(drawerSelectText),
+          !drawerSelectText.includes("Whisper ONNX") && /Серверн/i.test(drawerSelectText),
           `Drawer select unexpected options: ${drawerSelectText}`,
         );
         const transcriptList = page.getByTestId("plushkin-transcript-list");
         await transcriptList.waitFor({ state: "visible", timeout: 10000 });
         const transcriptText = (await transcriptList.textContent()) || "";
         assert(
-          /Сервер STT/i.test(transcriptText),
-          `Expected 'Сервер STT' badge in transcript UI: ${transcriptText}`,
+          /Распознано|Сервер STT/i.test(transcriptText),
+          `Expected 'Распознано' badge in transcript UI: ${transcriptText}`,
         );
         assert(
           /ПЛЮШКИН/i.test(transcriptText),

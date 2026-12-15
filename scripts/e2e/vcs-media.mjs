@@ -1036,6 +1036,7 @@ async function runMinimizedCall() {
       extraStorage: { lsm_comms_media_prefs: mediaPrefs(true) },
     });
     await mp.getByTestId("mobile-nav-meetings").click();
+    await mp.getByText(meetingTitle).first().click();
     await mp
       .getByRole("button", { name: /Войти в ВКС/i })
       .first()
@@ -1068,6 +1069,7 @@ async function runMinimizedCall() {
       Math.abs(ma.x - mb.x) > 80 && Math.abs(ma.y - mb.y) > 120,
       "Mobile PiP drag delta too small",
     );
+    await mp.getByTestId("mobile-meeting-back-btn").click();
     await mp.getByTestId("mobile-nav-chats").click();
     await report.screenshot(mp, "03-mobile-minimized-bar-and-pip.png");
     const pipBtn = mp.getByTestId("floating-call-native-pip-btn");

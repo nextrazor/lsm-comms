@@ -83,7 +83,7 @@ export async function startMockPlushkinServer(initialOpts = {}) {
       return resJson(res, 200, { text: state.sttNextText });
     }
 
-    if (url.pathname === "/webhook") {
+    if (url.pathname === "/webhook" || url.pathname.startsWith("/webhook/")) {
       state.webhookEvents.push({ url: req.url, body: json || { raw } });
       return resJson(res, 200, { ok: true, accepted: true });
     }

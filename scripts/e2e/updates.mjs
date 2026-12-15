@@ -245,9 +245,11 @@ async function runClientUpdates() {
       );
       if (desktopBin && fs.existsSync(desktopBin)) {
         const ud = fs.mkdtempSync(path.join(os.tmpdir(), "lsm-el-upd-"));
+        const cleanEnv = { ...process.env };
+        delete cleanEnv.ELECTRON_RUN_AS_NODE;
         const app = await electron.launch({
           executablePath: desktopBin,
-          env: { ...process.env, LSM_TEST_USER_DATA_DIR: ud, LSM_DESKTOP_SERVER_URL: API_URL },
+          env: { ...cleanEnv, LSM_TEST_USER_DATA_DIR: ud, LSM_DESKTOP_SERVER_URL: API_URL },
         });
         try {
           const win = await app.firstWindow();

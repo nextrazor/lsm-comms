@@ -256,7 +256,7 @@ async function runPinsAttachments() {
     await alicePage.getByTestId(`conv-item-${dmId}`).click();
     const pinMsg = async (marker, btn) => {
       const box = alicePage
-        .locator('[data-testid="chat-message-list"] > div', { hasText: marker })
+        .locator('[data-testid="chat-message-list"] [data-message-id]', { hasText: marker })
         .first();
       await box.hover();
       await box.getByTestId("pin-message-btn").click();
@@ -594,6 +594,9 @@ async function runVoiceScheduled() {
       await alicePage.getByTestId("schedule-open-btn").click();
       if (txt.endsWith("#1")) await report.screenshot(alicePage, "schedule-message-modal.png");
       await alicePage.getByTestId("schedule-confirm-btn").click();
+      await alicePage
+        .getByTestId("schedule-message-modal")
+        .waitFor({ state: "detached", timeout: 10000 });
     }
     await waitFor(
       async () =>
@@ -625,7 +628,10 @@ async function runVoiceScheduled() {
     const autoRes = await apiRaw(`/api/v1/conversations/${dmId}/scheduled-messages`, {
       method: "POST",
       token: alice.token,
-      body: { content: "Автодоставка E2E", scheduledAt: new Date(Date.now() + 3500).toISOString() },
+      body: {
+        content: "Автодоставка E2E",
+        scheduledFor: new Date(Date.now() + 3500).toISOString(),
+      },
     });
     assert(autoRes.status === 201, `Schedule API failed: ${autoRes.text}`);
     await bobPage

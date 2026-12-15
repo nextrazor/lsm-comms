@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   classifyDisconnectReason,
+  createSingleFlightGuard,
   formatFileSize,
   formatLastSeenLabel,
   formatMessagePreview,
+  isRedundantAttachmentCaption,
   LIVEKIT_DISCONNECT_REASON,
   parseMediaContent,
 } from "../src/chat-utils.js";
@@ -97,4 +99,98 @@ test("classifyDisconnectReason distinguishes intentional leave, fatal reasons, d
   });
   assert.equal(clientFatal.fatal, true);
   assert.equal(clientFatal.userInitiated, true);
+});
+
+test("isRedundantAttachmentCaption matches fallback filenames/batch/voice labels and preserves real captions", () => {
+  assert.equal(
+    isRedundantAttachmentCaption({
+      type: "media",
+      content: "peer-photo.png",
+      attachments: [{ fileName: "peer-photo.png", kind: "image" }],
+    }),
+    true,
+  );
+  assert.equal(
+    isRedundantAttachmentCaption({
+      type: "file",
+      content: "Файлы (2)",
+      attachments: [
+        { fileName: "a.txt", kind: "file" },
+        { fileName: "b.txt", kind: "file" },
+      ],
+    }),
+    true,
+  );
+  assert.equal(
+    isRedundantAttachmentCaption({
+      type: "voice",
+      content: "Голосовое сообщение",
+      attachments: [{ fileName: "voice.m4a", kind: "audio" }],
+    }),
+    true,
+  );
+  assert.equal(
+    isRedundantAttachmentCaption({
+      type: "media",
+      content: "Фото-отчёт от Пира",
+      attachments: [{ fileName: "peer-photo.png", kind: "image" }],
+    }),
+    false,
+  );
+  assert.equal(
+    isRedundantAttachmentCaption({
+      type: "text",
+      content: "peer-photo.png",
+      attachments: [],
+    }),
+    false,
+  );
+});
+
+test("createSingleFlightGuard blocks concurrent duplicate runs and resets on resolve and reject", async () => {
+  const guard = createSingleFlightGuard();
+  assert.equal(guard.active, false);
+
+  let releaseFirst: (val: string) => void = () => {};
+  const firstPending = new Promise<string>((resolve) => {
+    releaseFirst = resolve;
+  });
+
+  let invocations = 0;
+  const p1 = guard.run(async () => {
+    invocations += 1;
+    return await firstPending;
+  });
+  assert.equal(guard.active, true);
+
+  const p2 = guard.run(async () => {
+    invocations += 1;
+    return "duplicate";
+  });
+
+  assert.equal(await p2, undefined);
+  assert.equal(invocations, 1);
+  assert.equal(guard.active, true);
+
+  releaseFirst("ok");
+  assert.equal(await p1, "ok");
+  assert.equal(guard.active, false);
+
+  await assert.rejects(
+    () =>
+      guard.run(async () => {
+        invocations += 1;
+        throw new Error("boom");
+      }),
+    /boom/,
+  );
+  assert.equal(guard.active, false);
+
+  const p3 = await guard.run(async () => {
+    invocations += 1;
+    return "recovered";
+  });
+  assert.equal(p3, "recovered");
+  assert.equal(invocations, 3);
+  assert.equal(guard.active, false);
 });
