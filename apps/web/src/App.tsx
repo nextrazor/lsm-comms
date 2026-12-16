@@ -7,6 +7,7 @@ import {
   ExternalInviteScreen,
   GuestMeetingEntryView,
   getExternalInviteTokenFromUrl,
+  getGroupInviteCodeFromUrl,
   getGuestSlugFromUrl,
   LoadingScreen,
   LobbyWaitingScreen,
@@ -50,6 +51,9 @@ export function App() {
   const { token, user, setUser, sessionGate } = auth;
 
   const [initialSelectedConvId, setInitialSelectedConvId] = useState<string | null>(null);
+  const [groupInviteCode, setGroupInviteCode] = useState<string | null>(() =>
+    getGroupInviteCodeFromUrl(),
+  );
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
   const { toasts: workspaceToasts, pushToast, dismissToast } = useWorkspaceToasts();
   const { theme, toggleTheme } = useTheme();
@@ -202,6 +206,10 @@ export function App() {
   }, [auth.logoutSession, directCalls]);
 
   const consumeInitialSelectedConvId = useCallback(() => setInitialSelectedConvId(null), []);
+  const consumeGroupInviteCode = useCallback(() => {
+    setGroupInviteCode(null);
+    if (getGroupInviteCodeFromUrl()) window.history.replaceState(null, "", "/");
+  }, []);
   const clearInstallPrompt = useCallback(() => setDeferredInstallPrompt(null), []);
 
   if (sessionGate === "authenticated" && user && token) {
@@ -219,6 +227,8 @@ export function App() {
           guestWantsEmployeeLogin={guestWantsEmployeeLogin}
           initialSelectedConvId={initialSelectedConvId}
           onConsumeInitialSelectedConvId={consumeInitialSelectedConvId}
+          initialGroupInviteCode={groupInviteCode}
+          onConsumeGroupInviteCode={consumeGroupInviteCode}
           activeCall={activeCall}
           setActiveCall={setActiveCall}
           isCallMinimized={isCallMinimized}

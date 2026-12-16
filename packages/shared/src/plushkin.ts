@@ -386,6 +386,7 @@ export function isPlushkinBotConversation(conv: {
   title?: string | null;
 }): boolean {
   if (conv.type !== "dm") return false;
+  if (conv.peerUser?.email && /@bots\.lsm\.local$/i.test(conv.peerUser.email)) return false;
   if (conv.peerUser?.role === "ai_agent") return true;
   if (conv.peerUser?.email?.toLowerCase() === PLUSHKIN_BOT_EMAIL) return true;
   return false;
@@ -584,6 +585,8 @@ export const connectorChatMentionReplySchema = z.object({
   conversationId: z.string().uuid(),
   content: z.string().trim().min(1).max(16_000),
   replyToId: z.string().uuid().nullable().optional(),
+  threadRootId: z.string().uuid().nullable().optional(),
+  topicId: z.string().uuid().nullable().optional(),
   replaceMessageId: z.string().uuid().nullable().optional(),
   type: z.enum(["text", "ai_summary"]).default("text"),
   senderName: z.string().trim().min(1).max(80).optional(),

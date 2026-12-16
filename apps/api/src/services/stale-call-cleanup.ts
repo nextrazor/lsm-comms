@@ -2,14 +2,19 @@ import type { CallInviteDTO } from "@lsm/shared";
 import { and, eq, inArray, lt } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { callInvites, callSessions, conversationMembers, users } from "../db/schema.js";
+import { fireAndForget } from "../lib/async-helpers.js";
 import { toIso, toIsoOrNull } from "../lib/serializers.js";
 import { clearCallPresence, getSocketServer } from "../realtime/socket.js";
+import { reapAbandonedGroupVideoChats, syncGroupVideoChatOnCallEnded } from "./group-video-chat.js";
 import {
   createAndEmitUserNotification,
   createAndEmitUserNotificationsBatch,
   postSystemMessage,
 } from "./system-message.js";
 import { sendCallMissedPush } from "./web-push.js";
+
+/** Group video chats nobody attended for this long are ended by the stale reaper. */
+export const ABANDONED_VIDEO_CHAT_MS = 3 * 60_000;
 
 export async function reapStaleCallsAndInvites(
   cutoff: Date,
@@ -43,11 +48,16 @@ export async function reapStaleCallsAndInvites(
       .returning(),
   ]);
 
+  await reapAbandonedGroupVideoChats(new Date(now.getTime() - ABANDONED_VIDEO_CHAT_MS)).catch(
+    (err: unknown) => console.warn("[stale-reaper] abandoned video chat reap failed", err),
+  );
+
   const io = getSocketServer();
   for (const r of expiredCalls) {
     hooks.clearMissedTimer(r.id);
     hooks.deleteCallWithVideo(r.id);
     clearCallPresence(r.id);
+    await syncGroupVideoChatOnCallEnded(r.id, { postLog: false }).catch(() => {});
     try {
       const [callerRow, members] = await Promise.all([
         r.createdById
@@ -93,12 +103,17 @@ export async function reapStaleCallsAndInvites(
             },
           })),
         );
-        void sendCallMissedPush({
-          recipientUserIds: missedRecipients,
-          callId: r.id,
-          conversationId: r.conversationId,
-          callerName,
-        });
+        fireAndForget(
+          sendCallMissedPush({
+            recipientUserIds: missedRecipients,
+            callId: r.id,
+            conversationId: r.conversationId,
+            callerName,
+          }),
+          undefined,
+          "sendCallMissedPush",
+          { callId: r.id },
+        );
       }
     } catch {
       /* ignore transient stale reaper error */
@@ -180,15 +195,20 @@ export async function reapStaleCallsAndInvites(
           conversationId: call.conversationId,
         },
       });
-      void sendCallMissedPush({
-        recipientUserIds: [inv.inviteeId],
-        callId: call.id,
-        conversationId: call.conversationId,
-        callerName: inviterName,
-        callKind: call.kind,
-        conversationTitle: call.title,
-        pulseKey: `invite:${inv.id}`,
-      });
+      fireAndForget(
+        sendCallMissedPush({
+          recipientUserIds: [inv.inviteeId],
+          callId: call.id,
+          conversationId: call.conversationId,
+          callerName: inviterName,
+          callKind: call.kind,
+          conversationTitle: call.title,
+          pulseKey: `invite:${inv.id}`,
+        }),
+        undefined,
+        "sendCallMissedPush",
+        { callId: call.id },
+      );
     } catch {
       /* ignore transient stale reaper error */
     }

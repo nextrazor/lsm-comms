@@ -6,6 +6,7 @@ import {
 } from "./mail-schemas.js";
 import { plushkinResponseModeSchema } from "./plushkin.js";
 
+export * from "./chat-telegram-schemas.js";
 export * from "./constants.js";
 export { connectorChatMentionReplySchema } from "./plushkin.js";
 export * from "./types.js";
@@ -201,12 +202,14 @@ export const sendMessageSchema = z.object({
   type: clientMessageTypeSchema.default("text"),
   replyToId: uuidSchema.optional(),
   threadRootId: uuidSchema.optional(),
+  topicId: uuidSchema.optional(),
   aiMode: plushkinResponseModeSchema.optional(),
 });
 export const createScheduledMessageSchema = z.object({
   content: str(1, 8000),
   type: clientMessageTypeSchema.default("text"),
   replyToId: uuidSchema.optional(),
+  topicId: uuidSchema.optional(),
   scheduledFor: iso(),
 });
 export const updateScheduledMessageSchema = z
@@ -222,6 +225,7 @@ export const cleanMessagesSchema = z
     targetUserId: uuidSchema.optional(),
     count: intRange(1, 200).optional(),
     threadRootId: uuidSchema.nullable().optional(),
+    topicId: uuidSchema.nullable().optional(),
   })
   .refine(
     (d) =>
@@ -240,6 +244,7 @@ export const createPollSchema = z.object({
   options: z.array(str(1, 140)).min(2).max(10),
   allowMultiple: bool().default(false),
   isAnonymous: bool().default(false),
+  topicId: uuidSchema.optional(),
 });
 export const votePollSchema = z.object({
   optionIds: z.array(uuidSchema).max(10),
@@ -282,6 +287,8 @@ export const createGroupSchema = z.object({
   tags: z.array(str(1, 32)).max(20).optional(),
   memberIds: z.array(uuidSchema).default([]),
   isExternalAllowed: bool().default(false),
+  isPublic: bool().default(false),
+  topicsEnabled: bool().default(false),
 });
 export const createChannelSchema = z.object({
   title: str(1, 100),
@@ -317,6 +324,7 @@ export const updateConversationSchema = z
     isBroadcast: optBool(),
     isPublic: optBool(),
     commentsEnabled: optBool(),
+    topicsEnabled: optBool(),
   })
   .refine(
     (d) =>
@@ -325,7 +333,8 @@ export const updateConversationSchema = z
       d.tags !== undefined ||
       d.isBroadcast !== undefined ||
       d.isPublic !== undefined ||
-      d.commentsEnabled !== undefined,
+      d.commentsEnabled !== undefined ||
+      d.topicsEnabled !== undefined,
     { message: "At least one field must be provided" },
   );
 export const updateConversationPreferencesSchema = z
@@ -490,24 +499,6 @@ export const aiMeetingDraftRequestSchema = z.object({
   history: z.array(aiMeetingDraftHistoryItemSchema).max(20).optional(),
 });
 
-// --- Web Push ---
-const pushPreferencesFields = {
-  deviceLabel: str(1, 120),
-  notifyMessages: bool(),
-  notifyCalls: bool(),
-  notifyMail: bool(),
-  privacyHideContent: bool(),
-};
-export const updatePushPreferencesSchema = z.object(pushPreferencesFields).partial();
-export const upsertPushSubscriptionSchema = updatePushPreferencesSchema.extend({
-  endpoint: z.string().url().max(2048),
-  keys: z.object({ p256dh: z.string().min(16).max(512), auth: z.string().min(8).max(256) }),
-});
-export const deletePushSubscriptionSchema = z.object({
-  endpoint: z.string().url().max(2048).optional(),
-  id: uuidSchema.optional(),
-});
-
 // --- Admin, Device Tokens & Releases ---
 export const devicePlatformSchema = z.enum(C.DEVICE_PLATFORMS);
 export const clientReleasePlatformSchema = z.enum(C.CLIENT_RELEASE_PLATFORMS);
@@ -538,8 +529,11 @@ export const adminUpdateAgentSchema = z.object({
 export {
   clientPresenceStateSchema,
   deleteDeviceTokenSchema,
+  deletePushSubscriptionSchema,
   registerDeviceTokenSchema,
   updateDeviceTokenSchema,
+  updatePushPreferencesSchema,
+  upsertPushSubscriptionSchema,
 } from "./notification-schemas.js";
 export const semverStringSchema = z
   .string()

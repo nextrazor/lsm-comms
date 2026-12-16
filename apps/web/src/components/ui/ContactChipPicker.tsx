@@ -33,7 +33,7 @@ export function SelectedUsersPicker({
   selectedIds,
   onChange,
   excludeIds = [],
-  placeholder = "Поиск сотрудника по имени, email или #тегу...",
+  placeholder = "Поиск сотрудника по имени, email или #тегу…",
   emptyText = "Сотрудники не найдены",
   maxHeightClass = "max-h-48",
   itemTestIdPrefix,
@@ -155,7 +155,7 @@ export function ExchangeContactChipInput({
   selectedEmails,
   onAddEmail,
   onSelectRegisteredUser,
-  placeholder = "Поиск по книге контактов Exchange или email...",
+  placeholder = "Поиск по книге контактов Exchange или email…",
   buttonLabel = "Добавить",
   dropdownDirection = "down",
   inputTestId = "exchange-contact-input",
@@ -339,7 +339,7 @@ export function ExchangeContactChipInput({
           {loading && filteredContacts.length === 0 ? (
             <div className="flex items-center justify-center gap-2 py-4 text-[11px] text-fg-muted">
               <Loader2 className="h-3.5 w-3.5 animate-spin text-cyan-400" />
-              Поиск в адресной книге Exchange...
+              Поиск в адресной книге Exchange…
             </div>
           ) : filteredContacts.length === 0 ? (
             <div className="px-2 py-3 text-center text-[11px] text-fg-dim">

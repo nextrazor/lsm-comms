@@ -14,6 +14,7 @@ import {
 } from "react-native";
 import { type MobileQueuedUploadMessage, mobileChatUploadQueue } from "../chatUploadQueue";
 import { formatDurationClock, formatMobilePreview } from "../chatUtils";
+import { resolveComposerReadOnlyMessage } from "../lib/mobileChatTelegramHelpers";
 import { extractReplyDeletedAt } from "../screens/chatDetailHelpers";
 import { useAppTheme } from "../theme";
 import type { ChatMessageDTO, ConversationSummaryDTO } from "../types";
@@ -43,6 +44,7 @@ export interface ChatComposerProps {
   scheduledCount?: number;
   isChatMuted: boolean;
   chatMuteBanner: string | null;
+  isTopicClosed?: boolean;
   isThreadCommentsBlocked: boolean;
   myRole: ConversationSummaryDTO["myRole"];
   editingMessage: ChatMessageDTO | null;
@@ -182,13 +184,13 @@ export const ChatComposer = memo(function ChatComposer(p: ChatComposerProps) {
         <View style={s.readOnlyBanner}>
           <Ionicons name="lock-closed-outline" size={16} color={colors.textMuted} />
           <Text style={s.readOnlyText}>
-            {p.isChatMuted
-              ? p.chatMuteBanner || "Вам временно ограничена отправка сообщений"
-              : p.isThreadCommentsBlocked
-                ? "Комментарии под этим постом отключены"
-                : p.myRole === "readonly"
-                  ? "У вас режим только чтения в этом чате"
-                  : "Публиковать сообщения могут только администраторы канала"}
+            {resolveComposerReadOnlyMessage({
+              isChatMuted: p.isChatMuted,
+              chatMuteBanner: p.chatMuteBanner,
+              isThreadCommentsBlocked: p.isThreadCommentsBlocked,
+              myRole: p.myRole,
+              isTopicClosed: p.isTopicClosed,
+            })}
           </Text>
         </View>
       ) : p.recordingVoice ? (

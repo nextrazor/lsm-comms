@@ -4,7 +4,7 @@ import { db } from "../db/index.js";
 import { messages } from "../db/schema.js";
 import { env } from "../env.js";
 import { getSocketServer } from "../realtime/socket.js";
-import { hydrateMessages } from "../routes/conversations.js";
+import { hydrateMessages } from "./message-hydration.js";
 import { pinnedOutboundRequest, validateOutboundUrl } from "./url-guard.js";
 
 const LINK_PREVIEW_TIMEOUT_MS = 3_000;

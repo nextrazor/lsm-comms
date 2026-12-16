@@ -71,6 +71,7 @@ interface ChatsScreenProps {
   onFoldersUpdated?: (folders: ChatFolderDTO[]) => void;
   onOpenCommandPalette?: () => void;
   onOpenExternalInvite?: () => void;
+  onGroupVideoChat?: (conversationId: string, mode: "start" | "join") => void;
 }
 
 export function ChatsScreen({
@@ -94,6 +95,7 @@ export function ChatsScreen({
   onFoldersUpdated,
   onOpenCommandPalette,
   onOpenExternalInvite,
+  onGroupVideoChat,
 }: ChatsScreenProps) {
   const { colors } = useAppTheme();
   const s = useStyles();
@@ -313,8 +315,16 @@ export function ChatsScreen({
         onMarkConversationRead,
         onUpdatePreferences,
         onLeaveConversation,
+        onGroupVideoChat:
+          !isGuest && onGroupVideoChat
+            ? (conv, mode) => onGroupVideoChat(conv.id, mode)
+            : undefined,
+        onOpenTopics: (conv) => onSelectConversation(conv),
       }),
     [
+      isGuest,
+      onGroupVideoChat,
+      onSelectConversation,
       onLeaveConversation,
       onMarkConversationRead,
       onTogglePinConversation,

@@ -31,15 +31,34 @@ html[data-theme="light"] .lsm-cinema-dark {
   --lsm-accent: #3b82f6;
   --lsm-accent-hover: #2563eb;
   --lsm-accent-soft: rgba(59, 130, 246, 0.14);
+  /* Solid button fills with white text — WCAG AA (>= 4.5:1); mirrors CHAT_THEME_TOKENS. */
+  --lsm-accent-fill: #2f6fde;
+  --lsm-live-fill: #047857;
   --lsm-selection-bg: #1c2433;
   --lsm-selection-text: #f1f5f9;
-  --lsm-bubble-out: #1d355b;
+  --lsm-bubble-out: #24497d;
   --lsm-bubble-out-border: rgba(96, 165, 250, 0.36);
-  --lsm-bubble-out-text: #f3f6fb;
-  --lsm-bubble-in: #161b25;
+  --lsm-bubble-out-text: #f3f7fd;
+  --lsm-bubble-out-meta: rgba(243, 247, 253, 0.76);
+  --lsm-reaction-active-out-bg: rgba(255, 255, 255, 0.22);
+  --lsm-reaction-active-out-border: rgba(255, 255, 255, 0.45);
+  --lsm-reaction-active-out-fg: #ffffff;
+  --lsm-bubble-in: #1a1f2a;
   --lsm-bubble-in-border: rgba(255, 255, 255, 0.09);
-  --lsm-bubble-ai: #161a22;
-  --lsm-chat-bg: #0c0e13;
+  --lsm-bubble-in-meta: rgba(184, 195, 214, 0.7);
+  --lsm-bubble-ai: #1b1f2b;
+  --lsm-bubble-shadow: 0 1px 1px rgba(0, 0, 0, 0.28), 0 1px 3px rgba(0, 0, 0, 0.16);
+  --lsm-tick-read: #7cc0ff;
+  --lsm-bubble-in-ring: rgba(255, 255, 255, 0.045);
+  --lsm-live: #34d399;
+  /* Chat SSOT tokens below mirror CHAT_THEME_TOKENS.dark 1:1 (guarded by chatTelegramUx tests). */
+  --lsm-danger: #f43f5e;
+  --lsm-bot-badge-bg: rgba(59, 130, 246, 0.16);
+  --lsm-bot-badge-text: #93c5fd;
+  --lsm-chat-bg: #0d1016;
+  --lsm-chat-tint-a: rgba(59, 130, 246, 0.075);
+  --lsm-chat-tint-b: rgba(99, 102, 241, 0.055);
+  --lsm-chat-pattern: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='320' height='320' viewBox='0 0 320 320'%3E%3Cg fill='none' stroke='%23ffffff' stroke-opacity='0.022' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cg transform='translate(34 30) rotate(-8) scale(1.0)'%3E%3Cpath d='M-11-9h22a5 5 0 0 1 5 5v8a5 5 0 0 1-5 5H-1l-6 5v-5h-4a5 5 0 0 1-5-5v-8a5 5 0 0 1 5-5z'/%3E%3C/g%3E%3Cg transform='translate(112 18) rotate(14) scale(0.9)'%3E%3Cpath d='M0-7l2.2 4.6 5 .7-3.6 3.5.9 5L0 4.4-4.5 6.8l.9-5L-7.2-1.7l5-.7z'/%3E%3C/g%3E%3Cg transform='translate(196 44) rotate(-12) scale(1.0)'%3E%3Crect x='-9' y='-6' width='13' height='11' rx='3'/%3E%3Cpath d='M4-2l6-3.5v10L4 1'/%3E%3C/g%3E%3Cg transform='translate(262 22) rotate(0) scale(1)'%3E%3Ccircle r='1.6'/%3E%3C/g%3E%3Cg transform='translate(292 70) rotate(18) scale(0.9)'%3E%3Cpath d='M-12 0c3-5 6-5 9 0s6 5 9 0 6-5 9 0'/%3E%3C/g%3E%3Cg transform='translate(70 92) rotate(10) scale(1.0)'%3E%3Crect x='-3' y='-9' width='6' height='11' rx='3'/%3E%3Cpath d='M-6.5-1a6.5 6.5 0 0 0 13 0M0 5.5V9'/%3E%3C/g%3E%3Cg transform='translate(148 74) rotate(0) scale(0.8)'%3E%3Ccircle r='6'/%3E%3C/g%3E%3Cg transform='translate(232 110) rotate(-16) scale(0.95)'%3E%3Cpath d='M0 6s-7-4.2-7-9a3.8 3.8 0 0 1 7-2 3.8 3.8 0 0 1 7 2c0 4.8-7 9-7 9z'/%3E%3C/g%3E%3Cg transform='translate(18 128) rotate(0) scale(1)'%3E%3Ccircle r='1.6'/%3E%3C/g%3E%3Cg transform='translate(120 140) rotate(22) scale(1.1)'%3E%3Cpath d='M-10 2l20-9-7 20-4-8z'/%3E%3C/g%3E%3Cg transform='translate(184 166) rotate(12) scale(0.9)'%3E%3Cpath d='M0-6v12M-6 0h12'/%3E%3C/g%3E%3Cg transform='translate(286 160) rotate(-6) scale(1.0)'%3E%3Cpath d='M-7-8c2 0 3 4 1.5 5.2-1 .8-.5 2.3 1.5 4.3s3.5 2.5 4.3 1.5C1.5 1.5 5.5 2.5 5.5 4.5c0 2.5-3 4-6 2.5C-4 5-6 3-7.8-1-9.2-4-8.6-8-7-8z'/%3E%3C/g%3E%3Cg transform='translate(44 186) rotate(-20) scale(1.0)'%3E%3Cpath d='M-12 0c3-5 6-5 9 0s6 5 9 0 6-5 9 0'/%3E%3C/g%3E%3Cg transform='translate(96 206) rotate(0) scale(1)'%3E%3Ccircle r='1.6'/%3E%3C/g%3E%3Cg transform='translate(214 222) rotate(12) scale(0.9)'%3E%3Cpath d='M-11-9h22a5 5 0 0 1 5 5v8a5 5 0 0 1-5 5H-1l-6 5v-5h-4a5 5 0 0 1-5-5v-8a5 5 0 0 1 5-5z'/%3E%3C/g%3E%3Cg transform='translate(22 256) rotate(-18) scale(0.85)'%3E%3Cpath d='M0-7l2.2 4.6 5 .7-3.6 3.5.9 5L0 4.4-4.5 6.8l.9-5L-7.2-1.7l5-.7z'/%3E%3C/g%3E%3Cg transform='translate(140 240) rotate(8) scale(1.0)'%3E%3Cpath d='M-5 -2a3 3 0 1 0 6 0 3 3 0 1 0-6 0M3 4l4 4'/%3E%3C/g%3E%3Cg transform='translate(300 246) rotate(0) scale(0.7)'%3E%3Ccircle r='6'/%3E%3C/g%3E%3Cg transform='translate(84 284) rotate(16) scale(0.9)'%3E%3Crect x='-9' y='-6' width='13' height='11' rx='3'/%3E%3Cpath d='M4-2l6-3.5v10L4 1'/%3E%3C/g%3E%3Cg transform='translate(176 298) rotate(10) scale(0.85)'%3E%3Cpath d='M0 6s-7-4.2-7-9a3.8 3.8 0 0 1 7-2 3.8 3.8 0 0 1 7 2c0 4.8-7 9-7 9z'/%3E%3C/g%3E%3Cg transform='translate(250 288) rotate(0) scale(1)'%3E%3Ccircle r='1.6'/%3E%3C/g%3E%3Cg transform='translate(304 306) rotate(-14) scale(0.8)'%3E%3Cpath d='M0-6v12M-6 0h12'/%3E%3C/g%3E%3Cg transform='translate(258 8) rotate(-20) scale(0.75)'%3E%3Crect x='-3' y='-9' width='6' height='11' rx='3'/%3E%3Cpath d='M-6.5-1a6.5 6.5 0 0 0 13 0M0 5.5V9'/%3E%3C/g%3E%3Cg transform='translate(8 314) rotate(-30) scale(0.8)'%3E%3Cpath d='M-10 2l20-9-7 20-4-8z'/%3E%3C/g%3E%3C/g%3E%3C/svg%3E");
   --lsm-glass: rgba(17, 20, 26, 0.9);
   --lsm-shimmer-base: rgba(148, 163, 184, 0.1);
   --lsm-shimmer-highlight: rgba(226, 232, 240, 0.18);
@@ -65,15 +84,34 @@ html[data-theme="light"] {
   --lsm-accent: #2563eb;
   --lsm-accent-hover: #1d4ed8;
   --lsm-accent-soft: rgba(37, 99, 235, 0.1);
+  --lsm-accent-fill: #2563eb;
+  --lsm-live-fill: #047857;
   --lsm-selection-bg: #ebf2fe;
   --lsm-selection-text: #0f172a;
-  --lsm-bubble-out: #dceafe;
-  --lsm-bubble-out-border: rgba(37, 99, 235, 0.3);
+  --lsm-bubble-out: #d6e8ff;
+  --lsm-bubble-out-border: transparent;
   --lsm-bubble-out-text: #0f172a;
+  --lsm-bubble-out-meta: rgba(15, 23, 42, 0.62);
+  --lsm-reaction-active-out-bg: rgba(29, 78, 216, 0.16);
+  --lsm-reaction-active-out-border: rgba(29, 78, 216, 0.45);
+  --lsm-reaction-active-out-fg: #1d4ed8;
   --lsm-bubble-in: #ffffff;
-  --lsm-bubble-in-border: rgba(15, 23, 42, 0.13);
-  --lsm-bubble-ai: #f4f6fa;
-  --lsm-chat-bg: #eef1f6;
+  --lsm-bubble-in-border: rgba(15, 23, 42, 0.08);
+  --lsm-bubble-in-meta: #6b7a90;
+  --lsm-bubble-ai: #ffffff;
+  --lsm-bubble-shadow: 0 1px 1px rgba(15, 35, 75, 0.08), 0 1px 3px rgba(15, 35, 75, 0.1);
+  --lsm-tick-read: #1d6ff2;
+  --lsm-bubble-in-ring: rgba(15, 23, 42, 0.06);
+  --lsm-live: #059669;
+  /* Chat SSOT tokens mirror CHAT_THEME_TOKENS.light; danger #dc2626 keeps WCAG AA on white. */
+  --lsm-danger: #dc2626;
+  --lsm-bot-badge-bg: rgba(37, 99, 235, 0.12);
+  --lsm-bot-badge-text: #1d4ed8;
+  /* Cool-blue canvas so white incoming / blue outgoing bubbles both pop. */
+  --lsm-chat-bg: #e8eff7;
+  --lsm-chat-tint-a: rgba(16, 185, 129, 0.055);
+  --lsm-chat-tint-b: rgba(59, 130, 246, 0.055);
+  --lsm-chat-pattern: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='320' height='320' viewBox='0 0 320 320'%3E%3Cg fill='none' stroke='%231e3a8a' stroke-opacity='0.036' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cg transform='translate(34 30) rotate(-8) scale(1.0)'%3E%3Cpath d='M-11-9h22a5 5 0 0 1 5 5v8a5 5 0 0 1-5 5H-1l-6 5v-5h-4a5 5 0 0 1-5-5v-8a5 5 0 0 1 5-5z'/%3E%3C/g%3E%3Cg transform='translate(112 18) rotate(14) scale(0.9)'%3E%3Cpath d='M0-7l2.2 4.6 5 .7-3.6 3.5.9 5L0 4.4-4.5 6.8l.9-5L-7.2-1.7l5-.7z'/%3E%3C/g%3E%3Cg transform='translate(196 44) rotate(-12) scale(1.0)'%3E%3Crect x='-9' y='-6' width='13' height='11' rx='3'/%3E%3Cpath d='M4-2l6-3.5v10L4 1'/%3E%3C/g%3E%3Cg transform='translate(262 22) rotate(0) scale(1)'%3E%3Ccircle r='1.6'/%3E%3C/g%3E%3Cg transform='translate(292 70) rotate(18) scale(0.9)'%3E%3Cpath d='M-12 0c3-5 6-5 9 0s6 5 9 0 6-5 9 0'/%3E%3C/g%3E%3Cg transform='translate(70 92) rotate(10) scale(1.0)'%3E%3Crect x='-3' y='-9' width='6' height='11' rx='3'/%3E%3Cpath d='M-6.5-1a6.5 6.5 0 0 0 13 0M0 5.5V9'/%3E%3C/g%3E%3Cg transform='translate(148 74) rotate(0) scale(0.8)'%3E%3Ccircle r='6'/%3E%3C/g%3E%3Cg transform='translate(232 110) rotate(-16) scale(0.95)'%3E%3Cpath d='M0 6s-7-4.2-7-9a3.8 3.8 0 0 1 7-2 3.8 3.8 0 0 1 7 2c0 4.8-7 9-7 9z'/%3E%3C/g%3E%3Cg transform='translate(18 128) rotate(0) scale(1)'%3E%3Ccircle r='1.6'/%3E%3C/g%3E%3Cg transform='translate(120 140) rotate(22) scale(1.1)'%3E%3Cpath d='M-10 2l20-9-7 20-4-8z'/%3E%3C/g%3E%3Cg transform='translate(184 166) rotate(12) scale(0.9)'%3E%3Cpath d='M0-6v12M-6 0h12'/%3E%3C/g%3E%3Cg transform='translate(286 160) rotate(-6) scale(1.0)'%3E%3Cpath d='M-7-8c2 0 3 4 1.5 5.2-1 .8-.5 2.3 1.5 4.3s3.5 2.5 4.3 1.5C1.5 1.5 5.5 2.5 5.5 4.5c0 2.5-3 4-6 2.5C-4 5-6 3-7.8-1-9.2-4-8.6-8-7-8z'/%3E%3C/g%3E%3Cg transform='translate(44 186) rotate(-20) scale(1.0)'%3E%3Cpath d='M-12 0c3-5 6-5 9 0s6 5 9 0 6-5 9 0'/%3E%3C/g%3E%3Cg transform='translate(96 206) rotate(0) scale(1)'%3E%3Ccircle r='1.6'/%3E%3C/g%3E%3Cg transform='translate(214 222) rotate(12) scale(0.9)'%3E%3Cpath d='M-11-9h22a5 5 0 0 1 5 5v8a5 5 0 0 1-5 5H-1l-6 5v-5h-4a5 5 0 0 1-5-5v-8a5 5 0 0 1 5-5z'/%3E%3C/g%3E%3Cg transform='translate(22 256) rotate(-18) scale(0.85)'%3E%3Cpath d='M0-7l2.2 4.6 5 .7-3.6 3.5.9 5L0 4.4-4.5 6.8l.9-5L-7.2-1.7l5-.7z'/%3E%3C/g%3E%3Cg transform='translate(140 240) rotate(8) scale(1.0)'%3E%3Cpath d='M-5 -2a3 3 0 1 0 6 0 3 3 0 1 0-6 0M3 4l4 4'/%3E%3C/g%3E%3Cg transform='translate(300 246) rotate(0) scale(0.7)'%3E%3Ccircle r='6'/%3E%3C/g%3E%3Cg transform='translate(84 284) rotate(16) scale(0.9)'%3E%3Crect x='-9' y='-6' width='13' height='11' rx='3'/%3E%3Cpath d='M4-2l6-3.5v10L4 1'/%3E%3C/g%3E%3Cg transform='translate(176 298) rotate(10) scale(0.85)'%3E%3Cpath d='M0 6s-7-4.2-7-9a3.8 3.8 0 0 1 7-2 3.8 3.8 0 0 1 7 2c0 4.8-7 9-7 9z'/%3E%3C/g%3E%3Cg transform='translate(250 288) rotate(0) scale(1)'%3E%3Ccircle r='1.6'/%3E%3C/g%3E%3Cg transform='translate(304 306) rotate(-14) scale(0.8)'%3E%3Cpath d='M0-6v12M-6 0h12'/%3E%3C/g%3E%3Cg transform='translate(258 8) rotate(-20) scale(0.75)'%3E%3Crect x='-3' y='-9' width='6' height='11' rx='3'/%3E%3Cpath d='M-6.5-1a6.5 6.5 0 0 0 13 0M0 5.5V9'/%3E%3C/g%3E%3Cg transform='translate(8 314) rotate(-30) scale(0.8)'%3E%3Cpath d='M-10 2l20-9-7 20-4-8z'/%3E%3C/g%3E%3C/g%3E%3C/svg%3E");
   --lsm-glass: rgba(255, 255, 255, 0.92);
   --lsm-shimmer-base: rgba(15, 23, 42, 0.06);
   --lsm-shimmer-highlight: rgba(15, 23, 42, 0.12);
@@ -110,6 +148,9 @@ html[data-theme="light"] .lsm-slot-chip {
   --color-accent: var(--lsm-accent);
   --color-accent-hover: var(--lsm-accent-hover);
   --color-accent-soft: var(--lsm-accent-soft);
+  --color-accent-fill: var(--lsm-accent-fill);
+  --color-live-fill: var(--lsm-live-fill);
+  --color-danger: var(--lsm-danger);
   --color-selection: var(--lsm-selection-bg);
   --color-selection-fg: var(--lsm-selection-text);
 }
@@ -237,35 +278,475 @@ html[data-lsm-vh-active="true"] .h-\[100dvh\] {
   border-radius: 0;
   background-color: #000;
 }
+/* --- Chat canvas: depth tint + ultra-subtle communication wallpaper (theme vars above) --- */
 .tg-chat-bg {
   background-color: var(--lsm-chat-bg);
-  background-image: none;
+  background-image:
+    var(--lsm-chat-pattern),
+    radial-gradient(1100px 620px at 12% -8%, var(--lsm-chat-tint-a), transparent 62%),
+    radial-gradient(900px 560px at 108% 108%, var(--lsm-chat-tint-b), transparent 60%);
+  background-size:
+    320px 320px,
+    100% 100%,
+    100% 100%;
+  background-repeat: repeat, no-repeat, no-repeat;
 }
-.lsm-bubble-out {
-  background-color: var(--lsm-bubble-out);
-  border: 1px solid var(--lsm-bubble-out-border);
-  color: var(--lsm-bubble-out-text);
-}
-html[data-theme="light"] .lsm-bubble-out {
-  box-shadow: 0 1px 2px rgba(37, 99, 235, 0.09);
+
+/* --- Message bubbles: borderless, softly elevated, Telegram-style asymmetric stacked corners.
+   Layered so Tailwind utilities (ring-2 highlight etc.) can still override. --- */
+@layer components {
+  .lsm-bubble-out,
+  .lsm-bubble-in,
+  .lsm-bubble-ai {
+    --lsm-r: 18px;
+    --lsm-r-tight: 5px;
+    --lsm-r-tail: 5px;
+    border-radius: var(--lsm-r);
+    box-shadow: var(--lsm-bubble-shadow);
+  }
+  .lsm-bubble-out {
+    background-color: var(--lsm-bubble-out);
+    color: var(--lsm-bubble-out-text);
+    --lsm-meta: var(--lsm-bubble-out-meta);
+  }
+  .lsm-bubble-in {
+    background-color: var(--lsm-bubble-in);
+    color: var(--lsm-text);
+    --lsm-meta: var(--lsm-bubble-in-meta);
+    box-shadow:
+      var(--lsm-bubble-shadow),
+      inset 0 0 0 0.5px var(--lsm-bubble-in-ring);
+  }
+  .lsm-bubble-ai {
+    background-color: var(--lsm-bubble-ai);
+    color: var(--lsm-text);
+    --lsm-meta: var(--lsm-bubble-in-meta);
+    box-shadow:
+      var(--lsm-bubble-shadow),
+      inset 0 0 0 1px rgba(129, 140, 248, 0.16);
+  }
+
+  /* Outgoing stacks hug the right edge; incoming/AI stacks hug the left edge. */
+  .lsm-bubble-out.lsm-bubble-first {
+    border-bottom-right-radius: var(--lsm-r-tight);
+  }
+  .lsm-bubble-out.lsm-bubble-mid {
+    border-top-right-radius: var(--lsm-r-tight);
+    border-bottom-right-radius: var(--lsm-r-tight);
+  }
+  .lsm-bubble-out:is(.lsm-bubble-last, .lsm-bubble-single) {
+    border-bottom-right-radius: var(--lsm-r-tail);
+  }
+  .lsm-bubble-out.lsm-bubble-last {
+    border-top-right-radius: var(--lsm-r-tight);
+  }
+  :is(.lsm-bubble-in, .lsm-bubble-ai).lsm-bubble-first {
+    border-bottom-left-radius: var(--lsm-r-tight);
+  }
+  :is(.lsm-bubble-in, .lsm-bubble-ai).lsm-bubble-mid {
+    border-top-left-radius: var(--lsm-r-tight);
+    border-bottom-left-radius: var(--lsm-r-tight);
+  }
+  :is(.lsm-bubble-in, .lsm-bubble-ai):is(.lsm-bubble-last, .lsm-bubble-single) {
+    border-bottom-left-radius: var(--lsm-r-tail);
+  }
+  :is(.lsm-bubble-in, .lsm-bubble-ai).lsm-bubble-last {
+    border-top-left-radius: var(--lsm-r-tight);
+  }
+
+  /* No ::after tail sliver: it rendered as a 1-2px seam on dark/light crops. The tight
+     bottom-outer corner on last/single bubbles carries the "tail" (matches native mobile). */
+
+  /* Daylight theme: crisp 1px edge so blue outgoing bubbles separate from the warm canvas. */
+  html[data-theme="light"] .lsm-bubble-out {
+    box-shadow:
+      var(--lsm-bubble-shadow),
+      inset 0 0 0 1px var(--lsm-bubble-out-border);
+  }
 }
 html[data-theme="light"] .lsm-bubble-out code:not(pre code) {
   background-color: rgba(255, 255, 255, 0.82);
   border-color: rgba(37, 99, 235, 0.24);
   color: #0f172a;
 }
-.lsm-bubble-in {
-  background-color: var(--lsm-bubble-in);
-  border: 1px solid var(--lsm-bubble-in-border);
+.lsm-bubble-link {
+  color: var(--lsm-tick-read);
+}
+.lsm-reaction-active-out {
+  background-color: var(--lsm-reaction-active-out-bg);
+  border-color: var(--lsm-reaction-active-out-border);
+  color: var(--lsm-reaction-active-out-fg);
+}
+
+/* Inline metadata: time / "изменено" / ticks tucked bottom-right, sharing the last text line when it fits. */
+.lsm-msg-text-with-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  column-gap: 0.5rem;
+}
+.lsm-msg-text-with-meta > :first-child {
+  min-width: 0;
+  flex: 0 1 auto;
+}
+.lsm-msg-meta {
+  margin-left: auto;
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.2rem;
+  transform: translateY(2px);
+  font-size: 11px;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--lsm-meta, var(--lsm-text-dim));
+  user-select: none;
+}
+.lsm-tick-read {
+  color: var(--lsm-tick-read);
+}
+
+/* Stack rhythm: tight inside a sender group, breathing room when the sender changes. */
+.lsm-msg-row-grouped {
+  margin-top: 0.1875rem;
+}
+.lsm-msg-row-group-start {
+  margin-top: 0.875rem;
+}
+.lsm-message-row {
+  /* Vertical scroll stays native; horizontal swipe-to-reply is handled in JS without fighting it. */
+  touch-action: pan-y;
+  transition: transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+@media (hover: none) {
+  /* Long-press opens our menu; suppress the iOS callout / accidental text selection on bubbles. */
+  :is(.lsm-bubble-out, .lsm-bubble-in, .lsm-bubble-ai) {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+}
+
+/* Swipe-to-reply indicator revealed at the trailing edge while the row is dragged left. */
+.lsm-swipe-reply-indicator {
+  position: absolute;
+  top: 50%;
+  right: 0.5rem;
+  display: flex;
+  height: 2rem;
+  width: 2rem;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  background-color: var(--lsm-glass);
+  color: var(--lsm-accent);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
+  pointer-events: none;
+  /* Driven by --lsm-swipe-offset / --lsm-swipe-progress painted on the row during the drag. */
+  opacity: var(--lsm-swipe-progress, 0);
+  transform: translate(calc(var(--lsm-swipe-offset, 0px) * -1), -50%)
+    scale(calc(0.6 + var(--lsm-swipe-progress, 0) * 0.4));
+}
+
+/* Hover action strip (pointer devices): calm glass pill that fades in after a short dwell. */
+.lsm-hover-actions {
+  gap: 1px;
+  padding: 2px;
+  border-radius: 9999px;
+  background-color: var(--lsm-glass);
+  border: 1px solid var(--lsm-border);
+  box-shadow: 0 4px 14px -4px rgba(0, 0, 0, 0.35);
+  transition: opacity 0.14s ease;
+}
+/* Blur only while visible: zero idle compositor cost for hundreds of hidden strips in the feed. */
+.group:hover .lsm-hover-actions,
+.group:focus-within .lsm-hover-actions {
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+.group:hover .lsm-hover-actions {
+  transition-delay: 0.12s;
+}
+.lsm-hover-action {
+  display: inline-flex;
+  height: 1.625rem;
+  width: 1.625rem;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  color: var(--lsm-text-muted);
+  transition:
+    background-color 0.12s ease,
+    color 0.12s ease;
+}
+.lsm-hover-action:hover,
+.lsm-hover-action:focus-visible {
+  background-color: var(--lsm-tint-strong);
   color: var(--lsm-text);
+  outline: none;
 }
-html[data-theme="light"] .lsm-bubble-in {
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+.lsm-hover-action-danger,
+.lsm-hover-action-danger:hover {
+  color: var(--lsm-danger);
 }
-.lsm-bubble-ai {
-  background-color: var(--lsm-bubble-ai);
+
+/* --- Context menus (message + conversation), glass surface with spring-in --- */
+.lsm-context-menu {
+  border-radius: 14px;
+  background-color: var(--lsm-glass);
   border: 1px solid var(--lsm-border-strong);
   color: var(--lsm-text);
+  box-shadow:
+    0 18px 40px -12px rgba(0, 0, 0, 0.55),
+    0 2px 6px rgba(0, 0, 0, 0.22);
+  backdrop-filter: blur(18px) saturate(1.4);
+  -webkit-backdrop-filter: blur(18px) saturate(1.4);
+}
+html[data-theme="light"] .lsm-context-menu {
+  border-color: rgba(15, 23, 42, 0.08);
+  box-shadow:
+    0 16px 36px -12px rgba(15, 35, 75, 0.28),
+    0 2px 6px rgba(15, 35, 75, 0.08);
+}
+.lsm-context-menu-item {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 0.75rem;
+  border-radius: 9px;
+  padding: 0.5rem 0.625rem;
+  text-align: left;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.2;
+  color: var(--lsm-text);
+  transition: background-color 0.1s ease;
+}
+.lsm-context-menu-touch .lsm-context-menu-item {
+  min-height: 44px;
+}
+@media (hover: none) {
+  .lsm-context-menu-item {
+    min-height: 44px;
+  }
+}
+.lsm-context-menu-item > svg,
+.lsm-context-menu-item > span:first-child {
+  color: var(--lsm-text-muted);
+}
+.lsm-context-menu-item:disabled {
+  opacity: 0.5;
+}
+.lsm-context-menu-item:enabled:hover,
+.lsm-context-menu-item:enabled:focus-visible {
+  background-color: var(--lsm-tint-strong);
+  outline: none;
+}
+.lsm-context-menu-item-danger,
+.lsm-context-menu-item-danger > span:first-child {
+  color: var(--lsm-danger);
+}
+.lsm-context-menu-item-danger:enabled:hover {
+  background-color: color-mix(in srgb, var(--lsm-danger) 12%, transparent);
+}
+/* Touch message menu (Telegram iOS / native parity): icons sit on the trailing edge. */
+.lsm-msg-menu-touch .lsm-context-menu-item > span:first-child {
+  order: 2;
+}
+/* Poll options inside outgoing bubbles: soft fills, no second box inside the bubble. */
+.lsm-poll-option-out {
+  border-color: rgba(255, 255, 255, 0.08);
+  background-color: rgba(0, 0, 0, 0.15);
+}
+.lsm-poll-option-out:enabled:hover {
+  background-color: rgba(0, 0, 0, 0.25);
+}
+html[data-theme="light"] .lsm-poll-option-out:not(.lsm-cinema-dark *) {
+  border-color: transparent;
+  background-color: rgba(255, 255, 255, 0.62);
+}
+html[data-theme="light"] .lsm-poll-option-out:enabled:hover:not(.lsm-cinema-dark *) {
+  background-color: rgba(255, 255, 255, 0.86);
+}
+/* Long-press (touch) menu: dimmed backdrop + compact preview of the pressed message. */
+.lsm-context-menu-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 119;
+  background-color: rgba(0, 0, 0, 0.52);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+.lsm-context-menu-preview {
+  margin: 0.25rem 0.25rem 0;
+  border-radius: 10px;
+  background-color: var(--lsm-tint);
+  padding: 0.5rem 0.625rem;
+  font-size: 12.5px;
+  line-height: 1.35;
+  color: var(--lsm-text-secondary);
+}
+/* Clamp lives on an inner span with zero vertical padding so a 4th line never peeks through the
+   container's bottom padding. */
+.lsm-context-menu-preview-text {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  padding-block: 0;
+}
+.lsm-context-menu-preview b {
+  color: var(--lsm-text);
+  font-weight: 600;
+}
+.lsm-context-menu-separator {
+  margin: 0.25rem 0.5rem;
+  border: 0;
+  height: 1px;
+  background-color: var(--lsm-border);
+}
+.lsm-context-menu-reactions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.125rem;
+  padding: 0.375rem 0.375rem 0.3125rem;
+  border-bottom: 1px solid var(--lsm-border);
+}
+.lsm-context-menu-reaction {
+  display: inline-flex;
+  height: 2rem;
+  width: 2rem;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  font-size: 1.25rem;
+  line-height: 1;
+  transition:
+    transform 0.14s cubic-bezier(0.34, 1.56, 0.64, 1),
+    background-color 0.12s ease;
+}
+.lsm-context-menu-touch .lsm-context-menu-reaction {
+  height: 2.5rem;
+  width: 2.5rem;
+  font-size: 1.375rem;
+}
+.lsm-context-menu-reaction:hover,
+.lsm-context-menu-reaction:focus-visible {
+  transform: scale(1.18);
+  background-color: var(--lsm-tint-strong);
+  outline: none;
+}
+.lsm-context-menu-reaction-more {
+  color: var(--lsm-text-muted);
+  background-color: var(--lsm-tint);
+}
+.lsm-context-menu-reaction-more:hover {
+  transform: none;
+}
+.lsm-context-menu-reaction-more.is-active {
+  color: var(--lsm-accent);
+  background-color: var(--lsm-accent-soft);
+}
+
+/* --- Sidebar chips + folder tabs + chat header typography --- */
+.lsm-chip-bot {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 4px;
+  padding: 0 0.3rem;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  line-height: 1rem;
+  color: var(--lsm-bot-badge-text);
+  background-color: var(--lsm-bot-badge-bg);
+}
+.lsm-chip-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
+  border-radius: 9999px;
+  padding: 0.0625rem 0.375rem;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--lsm-live);
+  background-color: rgba(16, 185, 129, 0.14);
+}
+.lsm-live-dot {
+  height: 0.4rem;
+  width: 0.4rem;
+  border-radius: 9999px;
+  background-color: currentColor;
+  animation: lsm-live-pulse 1.6s ease-in-out infinite;
+}
+.lsm-info-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  border-radius: 9999px;
+  border: 1px solid var(--lsm-border);
+  background-color: var(--lsm-surface);
+  padding: 0.125rem 0.5rem;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--lsm-text-secondary);
+}
+.lsm-folder-tabs {
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity;
+  scrollbar-width: none;
+  touch-action: pan-x;
+  -webkit-overflow-scrolling: touch;
+}
+.lsm-folder-tabs::-webkit-scrollbar {
+  display: none;
+}
+.lsm-folder-tab {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.375rem;
+  height: 1.75rem;
+  border-radius: 9999px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--lsm-text-dim);
+  scroll-snap-align: start;
+  transition:
+    background-color 0.14s ease,
+    color 0.14s ease;
+}
+.lsm-folder-tab:hover {
+  color: var(--lsm-text);
+  background-color: var(--lsm-tint);
+}
+.lsm-folder-tab.is-active {
+  color: var(--lsm-accent);
+  background-color: var(--lsm-accent-soft);
+  font-weight: 600;
+}
+/* Opaque header: no backdrop-filter compositing over the scrolling feed; z-index keeps dropdowns on top. */
+.lsm-chat-header {
+  position: relative;
+  z-index: 35;
+  background-color: var(--lsm-surface);
+}
+.lsm-chat-header-title {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+  color: var(--lsm-text);
+}
+.lsm-chat-header-subtitle {
+  margin-top: 1px;
+  font-size: 12px;
+  line-height: 1.2;
 }
 .lsm-segment-track {
   background-color: var(--lsm-bg);
@@ -284,28 +765,6 @@ html[data-theme="light"] .lsm-segment-active:not(.lsm-cinema-dark):not(.lsm-cine
   box-shadow:
     0 1px 2px rgba(15, 23, 42, 0.08),
     0 0 0 1px rgba(15, 23, 42, 0.06);
-}
-.lsm-call-btn {
-  border: 1px solid #10b981;
-  background-color: #059669;
-  color: #ffffff;
-  box-shadow: 0 1px 2px rgba(5, 150, 105, 0.25);
-}
-.lsm-call-btn:hover {
-  border-color: #34d399;
-  background-color: #047857;
-  color: #ffffff;
-}
-html[data-theme="light"] .lsm-call-btn:not(.lsm-cinema-dark):not(.lsm-cinema-dark *) {
-  border-color: #059669;
-  background-color: #059669;
-  color: #ffffff;
-  box-shadow: 0 1px 2px rgba(5, 150, 105, 0.25);
-}
-html[data-theme="light"] .lsm-call-btn:hover:not(.lsm-cinema-dark):not(.lsm-cinema-dark *) {
-  border-color: #047857;
-  background-color: #047857;
-  color: #ffffff;
 }
 
 .lsm-scroll {
@@ -489,6 +948,8 @@ html[data-theme="light"]
   :is(
     .bg-accent,
     .bg-accent\/90,
+    .bg-accent-fill,
+    .bg-live-fill,
     .bg-\[var\(--lsm-accent\)\],
     .bg-blue-600,
     .bg-sky-500,
@@ -518,6 +979,8 @@ html[data-theme="light"]
   :is(
     .bg-accent,
     .bg-accent\/90,
+    .bg-accent-fill,
+    .bg-live-fill,
     .bg-\[var\(--lsm-accent\)\],
     .bg-blue-600,
     .bg-sky-500,
@@ -545,6 +1008,8 @@ html[data-theme="light"]
   :is(
     .bg-accent,
     .bg-accent\/90,
+    .bg-accent-fill,
+    .bg-live-fill,
     .bg-\[var\(--lsm-accent\)\],
     .bg-blue-600,
     .bg-sky-500,
@@ -782,6 +1247,34 @@ html[data-theme="light"]
 }
 .animate-lsm-msg-in {
   animation: lsm-msg-in 0.18s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+@keyframes lsm-ctx-menu-in {
+  0% {
+    transform: scale(0.9);
+    opacity: 0;
+  }
+  60% {
+    transform: scale(1.012);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+.animate-lsm-ctx-menu-in {
+  animation: lsm-ctx-menu-in 0.2s cubic-bezier(0.2, 0.9, 0.3, 1.15) both;
+}
+@keyframes lsm-live-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.8);
+  }
 }
 @keyframes lsm-shimmer {
   0% {

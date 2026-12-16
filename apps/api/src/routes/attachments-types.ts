@@ -1,3 +1,4 @@
+import path from "node:path";
 import type { AttachmentKind } from "@lsm/shared";
 import { z } from "zod";
 import { uuidSchema } from "../lib/http.js";
@@ -7,7 +8,55 @@ export const commitStagedSchema = z.object({
   caption: z.string().max(8000).optional(),
   replyToId: uuidSchema.optional().nullable(),
   threadRootId: uuidSchema.optional().nullable(),
+  topicId: uuidSchema.optional().nullable(),
 });
+
+const SAFE_IMAGES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif", "image/avif"]);
+const SAFE_AUDIO = new Set([
+  "audio/webm",
+  "audio/ogg",
+  "audio/mp4",
+  "audio/mpeg",
+  "audio/wav",
+  "audio/aac",
+  "audio/x-m4a",
+  "audio/mp3",
+]);
+
+export const sanitizeDisplayName = (raw: string): string =>
+  path
+    .basename(raw || "file")
+    .replace(/[\x00-\x1F\x7F]/g, "")
+    .trim() || "file";
+
+export const detectKind = (mimeType: string, isVoice = false): AttachmentKind => {
+  const norm = mimeType.split(";")[0]!.trim().toLowerCase();
+  return isVoice || SAFE_AUDIO.has(norm)
+    ? "audio"
+    : SAFE_IMAGES.has(norm)
+      ? "image"
+      : norm === "video/mp4" || norm === "video/webm" || norm === "video/quicktime"
+        ? "video"
+        : "file";
+};
+
+export function parseWaveform(raw?: string): number[] | null {
+  if (!raw) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return null;
+    const out = parsed
+      .slice(0, 64)
+      .map((v) =>
+        typeof v === "number" && Number.isFinite(v)
+          ? Math.max(4, Math.min(100, Math.round(v)))
+          : 15,
+      );
+    return out.length > 0 ? out : null;
+  } catch {
+    return null;
+  }
+}
 
 export interface StagedRecord {
   id: string;

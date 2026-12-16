@@ -71,6 +71,7 @@ export function useChatDetailUIState({
   conversation,
   members,
   fetchedUsers,
+  topicId,
   setMessages,
   refreshScheduled,
   onConversationUpdated,
@@ -81,6 +82,7 @@ export function useChatDetailUIState({
   conversation: ConversationSummaryDTO;
   members: ConversationMemberDTO[];
   fetchedUsers: PublicUser[];
+  topicId?: string;
   setMessages: Dispatch<SetStateAction<ChatMessageDTO[]>>;
   refreshScheduled: (convId?: string) => Promise<void>;
   onConversationUpdated?: (conv: ConversationSummaryDTO) => void;
@@ -166,14 +168,17 @@ export function useChatDetailUIState({
     }) => {
       setPollSubmitting(true);
       try {
-        const res = await mobileApi.createPoll(serverUrl, token, conversation.id, payload);
+        const res = await mobileApi.createPoll(serverUrl, token, conversation.id, {
+          ...payload,
+          ...(topicId ? { topicId } : {}),
+        });
         setMessages((p) => (p.some((m) => m.id === res.message.id) ? p : [...p, res.message]));
         setPollModalOpen(false);
       } finally {
         setPollSubmitting(false);
       }
     },
-    [conversation.id, serverUrl, setMessages, token],
+    [conversation.id, serverUrl, setMessages, token, topicId],
   );
 
   const handleSendScheduledNow = useCallback(

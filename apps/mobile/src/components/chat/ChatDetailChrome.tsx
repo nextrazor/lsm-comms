@@ -5,11 +5,13 @@ import type {
   ConversationAiProgressEventDTO,
   ConversationMemberDTO,
   ConversationSummaryDTO,
+  ConversationTopicDTO,
   PlushkinResponseMode,
   PlushkinSlashCommandDef,
   PresenceStatus,
   UserRole,
 } from "@lsm/shared/client";
+import type { ReactNode } from "react";
 import { Alert, Pressable, Text, View } from "react-native";
 import { hasAiMentionTrigger } from "../../screens/chatDetailHelpers";
 import { useAppTheme } from "../../theme";
@@ -27,10 +29,12 @@ interface ChatDetailTopChromeProps {
   token: string;
   conversation: ConversationSummaryDTO;
   conversations: ConversationSummaryDTO[];
+  activeTopic?: Pick<ConversationTopicDTO, "title" | "iconEmoji" | "isClosed"> | null;
   isThread: boolean;
   hideThreadRootCard: boolean;
   isPlushkinBotChat: boolean;
-  isAdmin: boolean;
+  canModerate: boolean;
+  canDeleteSelected: boolean;
   isGuest: boolean;
   multiSelectMode: boolean;
   selectedCount: number;
@@ -63,6 +67,7 @@ interface ChatDetailTopChromeProps {
   onSelectSearchResult: (id: string, idx: number) => void;
   onCloseSearch: () => void;
   onDismissError: () => void;
+  videoChatBanner?: ReactNode;
 }
 
 export function ChatDetailTopChrome(p: ChatDetailTopChromeProps) {
@@ -84,9 +89,9 @@ export function ChatDetailTopChrome(p: ChatDetailTopChromeProps) {
           >
             <Ionicons name="arrow-redo-outline" size={20} color={colors.primary} />
           </Pressable>
-          {p.isAdmin || p.conversation.type === "dm" || p.isPlushkinBotChat ? (
+          {p.canModerate || p.canDeleteSelected ? (
             <Pressable
-              disabled={p.selectedCount === 0}
+              disabled={!p.canDeleteSelected}
               onPress={() =>
                 Alert.alert("Удалить выбранные?", `Будет удалено: ${p.selectedCount}`, [
                   { text: "Отмена", style: "cancel" },
@@ -104,6 +109,10 @@ export function ChatDetailTopChrome(p: ChatDetailTopChromeProps) {
           <ChatHeaderProfile
             serverUrl={p.serverUrl}
             conversation={p.conversation}
+            topicTitle={
+              p.activeTopic ? `${p.activeTopic.iconEmoji} ${p.activeTopic.title}` : undefined
+            }
+            topicClosed={Boolean(p.activeTopic?.isClosed)}
             presenceStatus={p.peerPresenceStatus}
             lastSeenAt={p.peerLastSeenAt}
             typingNames={p.typingNames}
@@ -128,6 +137,8 @@ export function ChatDetailTopChrome(p: ChatDetailTopChromeProps) {
           ) : null}
         </View>
       ) : null}
+
+      {p.videoChatBanner}
 
       {!p.isThread && p.pinnedMessages.length > 0 ? (
         <PinnedBanner

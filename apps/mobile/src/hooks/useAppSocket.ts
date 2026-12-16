@@ -1,10 +1,17 @@
+import { adjustConversationTopicCount, patchConversationList } from "@lsm/shared/client";
 import * as Notifications from "expo-notifications";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AppState } from "react-native";
 import { ApiError, mobileApi } from "../api";
 import { attachMobileAppStateRecovery } from "../callResilience";
+import { isUnreadOutsideOpenTopic } from "../lib/mobileChatTelegramHelpers";
 import { cancelNativeCallNotification } from "../nativeNotifications";
-import { aiProgressStore, presenceStore, typingStore } from "../realtimeStores";
+import {
+  aiProgressStore,
+  openForumTopicStore,
+  presenceStore,
+  typingStore,
+} from "../realtimeStores";
 import {
   bindMobileSocketEvents,
   connectMobileSocket,
@@ -266,6 +273,31 @@ export function useAppSocket(p: UseAppSocketParams) {
       },
       disconnect: () => setSocketConnected(false),
       "conversation:updated": refreshConversationsDebounced,
+      "group_video_chat:updated": (ev) =>
+        pRef.current.setConversations((prev) =>
+          patchConversationList(prev, ev.conversationId, { activeVideoChat: ev.videoChat }),
+        ),
+      "conversation:bots_updated": (ev) =>
+        pRef.current.setConversations((prev) =>
+          patchConversationList(prev, ev.conversationId, { botCount: ev.botCount }),
+        ),
+      "topic:created": (ev) =>
+        pRef.current.setConversations((prev) =>
+          adjustConversationTopicCount(prev, ev.conversationId, 1),
+        ),
+      "topic:deleted": (ev) =>
+        pRef.current.setConversations((prev) =>
+          adjustConversationTopicCount(prev, ev.conversationId, -1),
+        ),
+      "conversation:join_request": (ev) => {
+        if (ev.pendingCount <= 0) return;
+        const conv = pRef.current.conversations.find((c) => c.id === ev.conversationId);
+        pRef.current.showToastRef.current({
+          title: "Заявка на вступление",
+          body: `${conv?.title ?? "Группа"}: ожидают ${ev.pendingCount}`,
+          kind: "info",
+        });
+      },
       "conversation:members_updated": (payload) => {
         refreshConversationsDebounced();
         if (payload?.conversationId) {
@@ -361,6 +393,14 @@ export function useAppSocket(p: UseAppSocketParams) {
       },
       "message:new": (msg) => {
         if (msg.senderId) typingStore.deleteEntry(msg.conversationId, msg.senderId);
+        const meId = pRef.current.userRef.current?.id ?? currentUserId;
+        if (isUnreadOutsideOpenTopic(msg, openForumTopicStore.get(), meId)) {
+          pRef.current.setConversations((prev) =>
+            prev.map((c) =>
+              c.id === msg.conversationId ? { ...c, unreadCount: c.unreadCount + 1 } : c,
+            ),
+          );
+        }
       },
       "conversation:read": (payload) => {
         const meId = pRef.current.userRef.current?.id ?? currentUserId;

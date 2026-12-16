@@ -86,6 +86,8 @@ describe("guardrails.mjs — architectural & security gates", () => {
       "apps/web/src/ok.ts",
       'import { version } from "@lsm/shared";\nexport { version };\n',
     );
+    repo.writeFile("apps/api/src/services/ok.ts", "export const ok = 1;\n");
+    repo.writeFile("apps/api/src/routes/ok.ts", 'import "../services/ok";\n');
     repo.writeFile(".env.example", "DATABASE_URL=postgres://localhost/lsm\n");
 
     const res = repo.run();
@@ -188,6 +190,7 @@ describe("guardrails.mjs — architectural & security gates", () => {
       "apps/api/src/bad.ts",
       'import electron from "electron";\nexport { electron };\n',
     );
+    repo.writeFile("apps/api/src/services/bad.ts", 'import "../routes/ok";\n');
 
     const res = repo.run();
     assert.equal(res.status, 1);
@@ -195,6 +198,7 @@ describe("guardrails.mjs — architectural & security gates", () => {
     assert.match(res.stderr, /apps\/web\/src\/bad\.ts:1 \[module-boundaries\]/);
     assert.match(res.stderr, /apps\/mobile\/src\/bad\.ts:1 \[module-boundaries\]/);
     assert.match(res.stderr, /apps\/api\/src\/bad\.ts:1 \[module-boundaries\]/);
+    assert.match(res.stderr, /apps\/api\/src\/services\/bad\.ts:1 \[module-boundaries\]/);
   });
 
   it("catches duplicate DTO and auth token contract redeclarations", () => {

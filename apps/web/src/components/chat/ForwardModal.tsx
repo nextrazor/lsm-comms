@@ -134,7 +134,7 @@ export function ForwardModal({
         <Input
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder="Найти чат, группу или канал..."
+          placeholder="Найти чат, группу или канал…"
           className="pl-8 text-xs"
         />
       </div>
@@ -142,7 +142,7 @@ export function ForwardModal({
         {loadingConvs ? (
           <div className="flex items-center justify-center py-8 text-xs text-fg-muted">
             <Loader2 className="mr-2 h-4 w-4 animate-spin text-accent" />
-            Загрузка чатов...
+            Загрузка чатов…
           </div>
         ) : targetConversations.length === 0 ? (
           <div className="py-8 text-center text-xs text-fg-dim">Подходящие чаты не найдены</div>

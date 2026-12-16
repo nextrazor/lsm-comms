@@ -1,19 +1,15 @@
 import {
   type ConversationSummaryDTO,
+  formatGroupHeaderSubtitle,
   formatRecurrenceSummary,
-  isPlushkinBotConversation,
+  isPlushkinDm,
   type PublicUser,
 } from "@lsm/shared/client";
 import {
-  Archive,
   CalendarClock,
-  ChevronDown,
-  ChevronRight,
-  Folder,
   Loader2,
   Lock,
   MessageSquare,
-  Pencil,
   Pin,
   Plus,
   Repeat,
@@ -21,10 +17,8 @@ import {
   Shield,
   Sparkles,
   Tag,
-  TextSearch,
   Users,
   Video,
-  X,
 } from "lucide-react";
 import {
   type Dispatch,
@@ -48,8 +42,10 @@ import { isConversationMuted, useMessengerDomain } from "../../hooks/useMessenge
 import { useWorkspaceMobileBackNav } from "../../hooks/useMobileBackNav";
 import { useWorkspaceSocket } from "../../hooks/useWorkspaceSocket";
 import { loadSavedCalendarViewMode } from "../../lib/calendarViewMode";
+import { shouldCollapseChatListForTopics } from "../../lib/chatTelegramHelpers";
 import { getDesktopBridge } from "../../lib/desktopBridge";
 import { clearActiveCallRecovery } from "../../lib/mediaPrefs";
+import { countUnreadChats } from "../../lib/uiHelpers";
 import { getOpenModalCount } from "../../lib/useModalA11y";
 import type { AdminTab } from "../AdminPanel";
 import { ChatPanel } from "../ChatPanel";
@@ -68,16 +64,13 @@ import {
   type PublicMeetingInfo,
 } from "./AppAuthGate";
 import { ChatFoldersBar } from "./ChatFoldersBar";
+import { ChatSidebarHeader } from "./ChatSidebarHeader";
+import { ChatSidebarArchiveSection, ChatSidebarEmptyState } from "./ChatSidebarSections";
 import { ConversationHeaderMenu } from "./ConversationHeaderMenu";
 import { ConversationListItem } from "./ConversationListItem";
 import { MeetingDetailsPane } from "./MeetingDetailsPane";
-import {
-  ComposeMenuPopover,
-  DesktopNavRail,
-  MobileBottomNav,
-  MobileTopHeader,
-  NAV_SECTION_TITLE,
-} from "./WorkspaceShellNav";
+import { DesktopNavRail, MobileBottomNav, MobileTopHeader } from "./WorkspaceShellNav";
+import { useWorkspaceTelegram, WorkspaceTelegramModals } from "./WorkspaceTelegramModals";
 
 const AdminPanel = lazy(() => import("../AdminPanel").then((m) => ({ default: m.AdminPanel })));
 const CalendarPanel = lazy(() =>
@@ -96,9 +89,6 @@ const MeetingModal = lazy(() =>
 const MeetingRoom = lazy(() => import("../MeetingRoom").then((m) => ({ default: m.MeetingRoom })));
 const AiMeetingModal = lazy(() =>
   import("../AiMeetingModal").then((m) => ({ default: m.AiMeetingModal })),
-);
-const ConversationInfoModal = lazy(() =>
-  import("../ConversationInfoModal").then((m) => ({ default: m.ConversationInfoModal })),
 );
 const UserProfileModal = lazy(() =>
   import("../UserProfileModal").then((m) => ({ default: m.UserProfileModal })),
@@ -158,6 +148,8 @@ export interface WorkspaceAppProps {
   guestWantsEmployeeLogin: boolean;
   initialSelectedConvId: string | null;
   onConsumeInitialSelectedConvId: () => void;
+  initialGroupInviteCode: string | null;
+  onConsumeGroupInviteCode: () => void;
   activeCall: ActiveCallState | null;
   setActiveCall: Dispatch<SetStateAction<ActiveCallState | null>>;
   isCallMinimized: boolean;
@@ -192,6 +184,8 @@ export function WorkspaceApp({
   guestWantsEmployeeLogin,
   initialSelectedConvId,
   onConsumeInitialSelectedConvId,
+  initialGroupInviteCode,
+  onConsumeGroupInviteCode,
   activeCall,
   setActiveCall,
   isCallMinimized,
@@ -215,6 +209,8 @@ export function WorkspaceApp({
 }: WorkspaceAppProps) {
   const [activeNav, setActiveNav] = useState<NavSection>("chats");
   const [navRailExpanded, toggleNavRailExpanded] = usePersistedBool(RAIL_KEY, false);
+  const [chatListExpandedOverride, setChatListExpandedOverride] = useState(false);
+  const sidebarSearchInputRef = useRef<HTMLInputElement>(null);
   const [sidebarSearch, setSidebarSearch] = useState("");
   const [socketConnected, setSocketConnected] = useState(false);
   const [profileSettingsOpen, setProfileSettingsOpen] = useState(false);
@@ -516,6 +512,13 @@ export function WorkspaceApp({
   const selectedConvObj =
     messenger.selectedConversation ??
     (activePlushkinThread?.id === messenger.selectedConversationId ? activePlushkinThread : null);
+  const resetCompactConvId = selectedConvObj?.id ?? null;
+  const resetCompactTopicsEnabled = Boolean(selectedConvObj?.topicsEnabled);
+  useEffect(() => {
+    void resetCompactConvId;
+    void resetCompactTopicsEnabled;
+    setChatListExpandedOverride(false);
+  }, [resetCompactConvId, resetCompactTopicsEnabled]);
   const selectedMeetingObj = meetingsDom.selectedMeeting;
   const dashTab = meetingsDom.dashboardTab;
   useEffect(() => {
@@ -633,6 +636,7 @@ export function WorkspaceApp({
     calendarDom.resetCalendarState();
     mailDom.resetMailState();
     setSidebarSearch("");
+    setChatListExpandedOverride(false);
     setNotificationModalOpen(false);
     setMobileDetailOpen(false);
     mobileBack.resetTabHistory();
@@ -708,6 +712,16 @@ export function WorkspaceApp({
     },
     [messenger.handleToggleArchiveConversation],
   );
+  const tg = useWorkspaceTelegram({
+    token,
+    userId: user.id,
+    messenger,
+    directCalls,
+    activeCall,
+    setIsCallMinimized,
+    onSelectConv: handleSelectConv,
+    isExternalUser,
+  });
   const handleConvDragStart = useCallback(
     (id: string, isPinned: boolean, isArchived: boolean, e: React.DragEvent<HTMLElement>) => {
       if (!isPinned || isArchived) return;
@@ -891,7 +905,7 @@ export function WorkspaceApp({
         ? "Личный чат 1-на-1 • Внешний собеседник"
         : "Личный чат 1-на-1"
       : activeConversation.type === "group"
-        ? `Группа • ${activeConversation.memberCount} уч.`
+        ? formatGroupHeaderSubtitle(activeConversation.memberCount, activeConversation.botCount)
         : activeConversation.isBroadcast
           ? "Канал объявлений (только чтение для подписчиков)"
           : "Тематический канал"
@@ -937,6 +951,10 @@ export function WorkspaceApp({
     mailDom.setExchangeModalTab("ews");
     mailDom.setExchangeModalOpen(true);
   };
+  const openFolderModal = (folder: (typeof messenger.chatFolders)[number] | null) => {
+    messenger.setEditingFolder(folder);
+    messenger.setFolderModalOpen(true);
+  };
   const canSendMail =
     !isExternalUser &&
     Boolean(mailDom.exchangeAccount && mailDom.exchangeAccount.status !== "disconnected");
@@ -957,9 +975,7 @@ export function WorkspaceApp({
     });
   };
 
-  const activeIsPlushkinBot = Boolean(
-    activeConversation && isPlushkinBotConversation(activeConversation),
-  );
+  const activeIsPlushkinBot = Boolean(activeConversation && isPlushkinDm(activeConversation));
 
   const conversationHeaderActions = activeConversation ? (
     <ConversationPrimaryHeaderAction
@@ -967,7 +983,9 @@ export function WorkspaceApp({
       token={token}
       conversations={messenger.conversations}
       startingCall={directCalls.startingCall}
+      canUseGroupVideoChat={!isExternalUser}
       onStartDirectCall={(id) => void directCalls.handleStartDirectCall(id)}
+      onStartGroupVideoChat={(id, withVideo) => tg.openGroupVideoChat(id, withVideo)}
       onOpenThread={(c) => {
         setActivePlushkinThread(c);
         messenger.setSelectedConversationId(c.id);
@@ -1094,6 +1112,17 @@ export function WorkspaceApp({
     effectiveNav === "mail" ||
     effectiveNav === "admin";
   const hideDesktopSidebar = effectiveNav === "mail";
+  const isForumGroupOpen =
+    isDesktopViewport &&
+    effectiveNav === "chats" &&
+    activeConversation?.type === "group" &&
+    Boolean(activeConversation.topicsEnabled);
+  const isChatListCompact = shouldCollapseChatListForTopics({
+    isDesktopViewport,
+    effectiveNav,
+    activeConversation,
+    expandedOverride: chatListExpandedOverride,
+  });
   const normSearch = sidebarSearch.trim().toLowerCase();
   const filteredMeetings = normSearch
     ? meetingsDom.meetings.filter(
@@ -1115,9 +1144,8 @@ export function WorkspaceApp({
       currentUserName={user.displayName}
       pinnedIndex={pinnedIndex}
       pinnedCount={messenger.pinnedInView.length}
-      isSelected={
-        activeConversation?.id === c.id || (activeIsPlushkinBot && isPlushkinBotConversation(c))
-      }
+      isSelected={activeConversation?.id === c.id || (activeIsPlushkinBot && isPlushkinDm(c))}
+      compact={isChatListCompact}
       pinReorderMode={messenger.pinReorderMode}
       isDragging={messenger.draggingPinnedId === c.id}
       isDragTarget={
@@ -1142,6 +1170,8 @@ export function WorkspaceApp({
       onDragLeave={handleConvDragLeave}
       onDrop={handleConvDrop}
       onDragEnd={handleConvDragEnd}
+      onContextMenuConversation={tg.onContextMenuConversation}
+      onOpenGroupVideoChat={tg.videoChatEntry}
     />
   );
 
@@ -1164,234 +1194,122 @@ export function WorkspaceApp({
 
         {!hideDesktopSidebar && (
           <aside
-            className={`${showMobileMain ? "hidden md:flex" : "flex"} w-full md:w-[312px] lg:w-[336px] shrink-0 min-h-0 flex-col border-r border-white/[0.07] bg-[var(--lsm-surface)]`}
+            data-testid="chat-sidebar"
+            data-compact={isChatListCompact ? "true" : "false"}
+            className={`${showMobileMain ? "hidden md:flex" : "flex"} ${isChatListCompact ? "w-full md:w-[72px] lg:w-[72px]" : "w-full md:w-[312px] lg:w-[336px]"} shrink-0 min-h-0 flex-col border-r border-line bg-[var(--lsm-surface)] transition-[width] duration-200 ease-out`}
           >
-            {effectiveNav !== "calendar" && (
-              <div className="hidden md:flex h-12 shrink-0 items-center justify-between px-3.5 pt-1">
-                <h2 className="text-[15px] font-semibold tracking-tight text-white">
-                  {NAV_SECTION_TITLE[effectiveNav]}
-                </h2>
-                {effectiveNav === "chats" && !isExternalUser && isDesktopViewport && (
-                  <ComposeMenuPopover
-                    open={composeMenuOpen}
-                    onToggle={() => setComposeMenuOpen((v) => !v)}
-                    onNewDm={() => {
-                      setComposeMenuOpen(false);
-                      void messenger.handleOpenNewDm();
-                    }}
-                    onNewGroup={() => {
-                      setComposeMenuOpen(false);
-                      void messenger.handleOpenNewGroupOrChannel("group");
-                    }}
-                    onNewChannel={() => {
-                      setComposeMenuOpen(false);
-                      void messenger.handleOpenNewGroupOrChannel("channel");
-                    }}
-                    onDiscover={() => {
-                      setComposeMenuOpen(false);
-                      void messenger.handleOpenDiscoverChannels();
-                    }}
-                    onExternalInvite={() => {
-                      setComposeMenuOpen(false);
-                      messenger.setExternalInviteOpen(true);
-                    }}
-                    onOpenPlushkin={() => {
-                      setComposeMenuOpen(false);
-                      void handleOpenPlushkinChat();
-                    }}
-                  />
-                )}
-              </div>
-            )}
-
-            {(effectiveNav === "chats" || effectiveNav === "meetings") && (
-              <div className="px-3 pt-2.5 md:pt-0 pb-2">
-                <div className="flex items-center gap-1.5">
-                  <div className="flex h-8 flex-1 min-w-0 items-center gap-1.5 rounded-lg border border-line-strong bg-surface px-2.5 focus-within:border-accent transition">
-                    <Search className="h-3.5 w-3.5 shrink-0 text-fg-muted" />
-                    <input
-                      type="text"
-                      value={sidebarSearch}
-                      onChange={(e) => setSidebarSearch(e.target.value)}
-                      placeholder={
-                        effectiveNav === "meetings" ? "Поиск встреч..." : "Фильтр чатов..."
-                      }
-                      className="h-full w-full min-w-0 flex-1 bg-transparent text-xs text-fg placeholder:text-fg-muted outline-none"
-                    />
-                    {sidebarSearch ? (
-                      <button
-                        type="button"
-                        onClick={() => setSidebarSearch("")}
-                        aria-label="Очистить поиск"
-                        className="flex h-4 w-4 shrink-0 items-center justify-center rounded text-fg-muted hover:bg-tint-strong hover:text-fg"
-                      >
-                        <X className="h-3 w-3" />
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        data-testid="open-command-palette-btn"
-                        onClick={() => setCommandPaletteOpen(true)}
-                        title="Командная палитра (⌘K / Ctrl+K)"
-                        aria-label="Открыть командную палитру"
-                        className="hidden md:inline-flex shrink-0 h-5 items-center rounded border border-line bg-tint px-1.5 font-mono text-[10px] font-medium text-fg-muted transition hover:bg-tint-strong hover:text-fg cursor-pointer"
-                      >
-                        ⌘K
-                      </button>
-                    )}
-                  </div>
-                  {effectiveNav === "chats" && (
-                    <button
-                      type="button"
-                      data-testid="global-search-btn"
-                      onClick={() => {
-                        setGlobalSearchInitialQuery("");
-                        setGlobalSearchOpen(true);
-                      }}
-                      title="Поиск по всем сообщениям"
-                      aria-label="Поиск по всем сообщениям"
-                      className="hidden md:flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-line-strong bg-surface-elevated text-fg-muted transition hover:bg-surface-hover hover:text-fg"
-                    >
-                      <TextSearch className="h-3.5 w-3.5" />
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
+            <ChatSidebarHeader
+              effectiveNav={effectiveNav}
+              isExternalUser={isExternalUser}
+              isDesktopViewport={isDesktopViewport}
+              compact={isChatListCompact}
+              canCollapseToAvatars={isForumGroupOpen}
+              composeMenuOpen={composeMenuOpen}
+              setComposeMenuOpen={setComposeMenuOpen}
+              sidebarSearch={sidebarSearch}
+              setSidebarSearch={setSidebarSearch}
+              searchInputRef={sidebarSearchInputRef}
+              hasNoFolders={messenger.chatFolders.length === 0}
+              onExpandChatList={() => setChatListExpandedOverride(true)}
+              onCollapseChatList={() => setChatListExpandedOverride(false)}
+              onCompactSearch={() => {
+                setChatListExpandedOverride(true);
+                window.requestAnimationFrame(() => sidebarSearchInputRef.current?.focus());
+              }}
+              onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+              onOpenGlobalSearch={() => {
+                setGlobalSearchInitialQuery("");
+                setGlobalSearchOpen(true);
+              }}
+              onOpenNewFolder={() => openFolderModal(null)}
+              onNewDm={() => void messenger.handleOpenNewDm()}
+              onNewGroup={() => void messenger.handleOpenNewGroupOrChannel("group")}
+              onNewChannel={() => void messenger.handleOpenNewGroupOrChannel("channel")}
+              onDiscover={() => void messenger.handleOpenDiscoverChannels()}
+              onExternalInvite={() => messenger.setExternalInviteOpen(true)}
+              onOpenPlushkin={() => void handleOpenPlushkinChat()}
+            />
 
             {effectiveNav === "chats" && (
               <>
-                <ChatFoldersBar
-                  activeFolderId={messenger.activeFolderId}
-                  totalConversations={messenger.messengerConversations.length}
-                  chatFolders={messenger.chatFolders}
-                  folderCounts={messenger.folderCounts}
-                  folderUnreadCounts={messenger.folderUnreadCounts}
-                  onSelectFolder={messenger.setActiveFolderId}
-                  onEditFolder={(f) => {
-                    messenger.setEditingFolder(f);
-                    messenger.setFolderModalOpen(true);
-                  }}
-                  onCreateFolder={() => {
-                    messenger.setEditingFolder(null);
-                    messenger.setFolderModalOpen(true);
-                  }}
-                />
+                {!isChatListCompact && (
+                  <ChatFoldersBar
+                    activeFolderId={messenger.activeFolderId}
+                    allUnreadChats={countUnreadChats(messenger.messengerConversations)}
+                    chatFolders={messenger.chatFolders}
+                    folderUnreadCounts={messenger.folderUnreadCounts}
+                    onSelectFolder={messenger.setActiveFolderId}
+                    onEditFolder={(f) => openFolderModal(f)}
+                    onCreateFolder={() => openFolderModal(null)}
+                  />
+                )}
 
-                <div className="lsm-scroll flex-1 overflow-y-auto p-1.5 space-y-0.5">
+                <div
+                  className={`lsm-scroll flex-1 overflow-y-auto ${isChatListCompact ? "px-1 py-1.5 space-y-1" : "p-1.5 space-y-0.5"}`}
+                >
                   {messenger.filteredMessengerConversations.length === 0 ? (
-                    <EmptyState
-                      compact
-                      tone="sky"
-                      icon={
-                        normSearch ? (
-                          <Search className="h-5 w-5" />
-                        ) : messenger.activeFolder ? (
-                          <Folder className="h-5 w-5" />
-                        ) : (
-                          <MessageSquare className="h-5 w-5" />
-                        )
-                      }
-                      title={
-                        normSearch
-                          ? "Ничего не найдено"
-                          : messenger.activeFolder
-                            ? `Папка «${messenger.activeFolder.name}» пуста`
-                            : "Нет чатов и каналов"
-                      }
-                      description={
-                        normSearch
-                          ? "Попробуйте другой запрос или откройте глобальный поиск сообщений."
-                          : messenger.activeFolder
-                            ? "Добавьте нужные диалоги или каналы в эту папку."
-                            : isExternalUser
-                              ? "У вас пока нет доступных чатов."
-                              : "Начните диалог с коллегой, создайте группу или откройте «Каталог»."
-                      }
-                      primaryAction={
-                        normSearch
-                          ? { label: "Сбросить поиск", onClick: () => setSidebarSearch("") }
-                          : messenger.activeFolder
-                            ? {
-                                label: "Добавить чаты в папку",
-                                icon: <Pencil className="h-3.5 w-3.5" />,
-                                onClick: () => {
-                                  messenger.setEditingFolder(messenger.activeFolder);
-                                  messenger.setFolderModalOpen(true);
-                                },
-                              }
-                            : !isExternalUser
-                              ? {
-                                  label: "Новый диалог",
-                                  icon: <Plus className="h-3.5 w-3.5" />,
-                                  onClick: () => void messenger.handleOpenNewDm(),
-                                }
-                              : undefined
-                      }
+                    <ChatSidebarEmptyState
+                      compact={isChatListCompact}
+                      normSearch={normSearch}
+                      activeFolder={messenger.activeFolder}
+                      isExternalUser={isExternalUser}
+                      onClearSearch={() => setSidebarSearch("")}
+                      onExpandChatList={() => setChatListExpandedOverride(true)}
+                      onEditActiveFolder={(f) => openFolderModal(f)}
+                      onOpenNewDm={() => void messenger.handleOpenNewDm()}
                     />
                   ) : (
                     <>
                       {messenger.pinnedInView.length > 0 && (
-                        <div className="space-y-0.5">
-                          <div className="flex items-center justify-between px-2.5 pt-1 pb-0.5">
-                            <span className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                              <Pin className="h-2.5 w-2.5 text-sky-400" />
-                              Закреплённые ({messenger.pinnedInView.length})
-                            </span>
-                            {messenger.pinnedInView.length >= 2 && (
-                              <button
-                                type="button"
-                                data-testid="toggle-pin-reorder-btn"
-                                onClick={() => messenger.setPinReorderMode((v) => !v)}
-                                className={`rounded-full px-2 py-0.5 text-[10px] font-medium transition ${messenger.pinReorderMode ? "bg-accent text-white" : "text-sky-400 hover:bg-sky-500/15"}`}
-                              >
-                                {messenger.pinReorderMode ? "Готово" : "Порядок"}
-                              </button>
-                            )}
-                          </div>
-                          <ul className="space-y-0.5">
+                        <div className={isChatListCompact ? "space-y-1" : "space-y-0.5"}>
+                          {!isChatListCompact && (
+                            <div className="flex items-center justify-between px-2.5 pt-1 pb-0.5">
+                              <span className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                                <Pin className="h-2.5 w-2.5 text-sky-400" />
+                                Закреплённые ({messenger.pinnedInView.length})
+                              </span>
+                              {messenger.pinnedInView.length >= 2 && (
+                                <button
+                                  type="button"
+                                  data-testid="toggle-pin-reorder-btn"
+                                  onClick={() => messenger.setPinReorderMode((v) => !v)}
+                                  className={`rounded-full px-2 py-0.5 text-[10px] font-medium transition ${messenger.pinReorderMode ? "bg-accent text-white" : "text-sky-400 hover:bg-sky-500/15"}`}
+                                >
+                                  {messenger.pinReorderMode ? "Готово" : "Порядок"}
+                                </button>
+                              )}
+                            </div>
+                          )}
+                          <ul className={isChatListCompact ? "space-y-1" : "space-y-0.5"}>
                             {messenger.pinnedInView.map((c, idx) => renderConvItem(c, idx))}
                           </ul>
                           {(messenger.unpinnedInView.length > 0 ||
                             messenger.archivedInView.length > 0) && (
-                            <div className="my-1.5 border-t border-white/[0.06]" />
+                            <div
+                              className={
+                                isChatListCompact
+                                  ? "mx-2 my-1.5 border-t border-line"
+                                  : "my-1.5 border-t border-white/[0.06]"
+                              }
+                            />
                           )}
                         </div>
                       )}
                       {messenger.unpinnedInView.length > 0 && (
-                        <ul className="space-y-0.5">
+                        <ul className={isChatListCompact ? "space-y-1" : "space-y-0.5"}>
                           {messenger.unpinnedInView.map((c) => renderConvItem(c, -1))}
                         </ul>
                       )}
                       {messenger.archivedInView.length > 0 && (
-                        <div className="mt-2 pt-1.5 border-t border-white/[0.06]">
-                          <button
-                            type="button"
-                            data-testid="archive-section-toggle"
-                            onClick={() => messenger.setArchiveExpanded((p) => !p)}
-                            className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-400 transition hover:bg-white/[0.05] hover:text-slate-200"
-                          >
-                            <span className="inline-flex items-center gap-1.5">
-                              {isArchiveOpen ? (
-                                <ChevronDown className="h-3.5 w-3.5" />
-                              ) : (
-                                <ChevronRight className="h-3.5 w-3.5" />
-                              )}
-                              <Archive className="h-3.5 w-3.5 text-slate-400" />
-                              <span>Архив ({messenger.archivedInView.length})</span>
-                            </span>
-                            {archiveUnreadCount > 0 && (
-                              <span className="rounded-full bg-slate-600/80 px-1.5 py-0.5 text-[10px] font-bold text-slate-100 tabular-nums">
-                                {archiveUnreadCount > 99 ? "99+" : archiveUnreadCount}
-                              </span>
-                            )}
-                          </button>
-                          {isArchiveOpen && (
-                            <ul className="mt-0.5 space-y-0.5">
-                              {messenger.archivedInView.map((c) => renderConvItem(c, -1))}
-                            </ul>
-                          )}
-                        </div>
+                        <ChatSidebarArchiveSection
+                          compact={isChatListCompact}
+                          isArchiveOpen={isArchiveOpen}
+                          archivedCount={messenger.archivedInView.length}
+                          archiveUnreadCount={archiveUnreadCount}
+                          onToggleArchive={() => messenger.setArchiveExpanded((p) => !p)}
+                        >
+                          {messenger.archivedInView.map((c) => renderConvItem(c, -1))}
+                        </ChatSidebarArchiveSection>
                       )}
                     </>
                   )}
@@ -1908,6 +1826,7 @@ export function WorkspaceApp({
                 headerEndActions={conversationHeaderEndActions}
                 externalPanelCommand={chatPanelCmd}
                 onMobileBack={() => setMobileDetailOpen(false)}
+                telegram={tg.chatPanelTelegram(activeConversation, canManageMembers)}
               />
             </div>
           ) : (
@@ -2154,24 +2073,15 @@ export function WorkspaceApp({
         </>
       )}
 
-      {messenger.conversationInfoOpen &&
-        activeConversation &&
-        (activeConversation.type === "group" || activeConversation.type === "channel") && (
-          <Suspense fallback={null}>
-            <ConversationInfoModal
-              open={messenger.conversationInfoOpen}
-              token={token}
-              conversation={activeConversation}
-              canManage={canManageMembers}
-              onClose={() => messenger.setConversationInfoOpen(false)}
-              onUpdated={(u) =>
-                messenger.setConversations((p) => p.map((c) => (c.id === u.id ? u : c)))
-              }
-              onOpenMembers={() => messenger.setMembersModalOpen(true)}
-              onLeaveConversation={messenger.handleLeaveConversation}
-            />
-          </Suspense>
-        )}
+      <WorkspaceTelegramModals
+        tg={tg}
+        token={token}
+        messenger={messenger}
+        activeConversation={activeConversation}
+        canManage={canManageMembers}
+        groupInviteCode={initialGroupInviteCode}
+        onConsumeGroupInviteCode={onConsumeGroupInviteCode}
+      />
       {activeConversation && messenger.membersModalOpen && (
         <Suspense fallback={null}>
           <MembersModal

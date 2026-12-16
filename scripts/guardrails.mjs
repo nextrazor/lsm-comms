@@ -584,6 +584,12 @@ function checkImportBoundary(relPath, specifier) {
     ) {
       return `apps/api/src must not import from client apps ("${specifier}").`;
     }
+    if (
+      relPath.startsWith("apps/api/src/services/") &&
+      matchesAppPath(specifier, resolved, "apps/api/src/routes")
+    ) {
+      return `apps/api/src/services must not import from apps/api/src/routes ("${specifier}"); move shared domain logic into services/.`;
+    }
   }
 
   return null;

@@ -11,3 +11,7 @@ export function hapticSelection(): void {
 export function hapticSuccess(): void {
   void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
 }
+
+export function hapticMedium(): void {
+  void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+}

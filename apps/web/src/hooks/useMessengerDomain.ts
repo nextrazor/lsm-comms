@@ -23,7 +23,7 @@ import { api } from "../api";
 import type { WorkspaceToastItem } from "../components/WorkspaceToastStack";
 import { getDesktopBridge } from "../lib/desktopBridge";
 import { acquireSharedSocket, retainSharedRoom } from "../lib/sharedSocket";
-import { doesConversationMatchFolder } from "../lib/uiHelpers";
+import { countUnreadChats, doesConversationMatchFolder } from "../lib/uiHelpers";
 import { clearWorkspaceLiveStore, setAllPresences } from "../lib/workspaceLiveStore";
 import {
   formatLastMessageSnippet,
@@ -162,18 +162,13 @@ export function useMessengerDomain(opts: {
       setActiveFolderId("all");
   }, [activeFolderId, chatFolders]);
 
-  const { folderCounts, folderUnreadCounts } = useMemo(() => {
-    const counts = new Map<string, number>();
+  const folderUnreadCounts = useMemo(() => {
     const unread = new Map<string, number>();
     for (const f of chatFolders) {
       const matched = messengerConversations.filter((c) => doesConversationMatchFolder(c, f));
-      counts.set(f.id, matched.length);
-      unread.set(
-        f.id,
-        matched.reduce((acc, c) => acc + (c.unreadCount || 0), 0),
-      );
+      unread.set(f.id, countUnreadChats(matched));
     }
-    return { folderCounts: counts, folderUnreadCounts: unread };
+    return unread;
   }, [chatFolders, messengerConversations]);
 
   const totalUnreadMessages = useMemo(
@@ -439,12 +434,16 @@ export function useMessengerDomain(opts: {
         return;
       const conv = conversationsRef.current.find((c) => c.id === selectedConversationId);
       if (!conv || (!conv.unreadCount && !conv.markedUnread)) return;
-      setConversations((prev) =>
-        prev.map((c) =>
-          c.id === selectedConversationId ? { ...c, unreadCount: 0, markedUnread: false } : c,
-        ),
-      );
-      void api.markConversationRead(token, selectedConversationId).catch(() => {});
+      // Forum groups are read per topic (useChatTelegramState): an explicit mark is cleared via
+      // preferences so `POST /read` never wipes per-topic unread counters.
+      const forum = Boolean(conv.topicsEnabled);
+      if (forum && !conv.markedUnread) return;
+      const patch = forum ? { markedUnread: false } : { unreadCount: 0, markedUnread: false };
+      setConversations((p) => p.map((c) => (c.id === conv.id ? { ...c, ...patch } : c)));
+      const req = forum
+        ? api.updateConversationPreferences(token, conv.id, { markedUnread: false })
+        : api.markConversationRead(token, conv.id);
+      void req.catch(() => {});
     };
     markNow();
     const onVis = () => {
@@ -559,6 +558,7 @@ export function useMessengerDomain(opts: {
       isBroadcast?: boolean;
       isPublic?: boolean;
       commentsEnabled?: boolean;
+      topicsEnabled?: boolean;
     }) => {
       if (!token || !newGroupOrChannelMode || modalBusy) return;
       setModalBusy(true);
@@ -571,6 +571,8 @@ export function useMessengerDomain(opts: {
                 description: data.description,
                 tags: data.tags,
                 memberIds: data.memberIds,
+                isPublic: data.isPublic,
+                topicsEnabled: data.topicsEnabled,
               })
             : await api.createChannel(token, {
                 title: data.title,
@@ -1230,7 +1232,6 @@ export function useMessengerDomain(opts: {
     pendingNotifyByConvRef,
     messengerConversations,
     activeFolder,
-    folderCounts,
     folderUnreadCounts,
     totalUnreadMessages,
     filteredMessengerConversations,

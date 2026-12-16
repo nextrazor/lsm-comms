@@ -9,12 +9,21 @@ import {
   users,
 } from "../db/schema.js";
 import { env } from "../env.js";
+import { fireAndForget } from "../lib/async-helpers.js";
 import {
   getActiveCallParticipantIds,
   getSocketServer,
   unmarkUserInLivekitCall,
 } from "../realtime/socket.js";
 import type { UserTokenPayload } from "./auth.js";
+import {
+  clearRecentVideoChatParticipant,
+  emitGroupVideoChatUpdated,
+  getLiveVideoChatParticipantIds,
+  hasActiveGroupVideoChat,
+  syncGroupVideoChatOnCallEnded,
+  videoChatEndedMessage,
+} from "./group-video-chat.js";
 import {
   createLivekitParticipantToken,
   listLivekitParticipants,
@@ -123,9 +132,14 @@ export async function acceptPendingCallInvitesForUser(
   for (const dto of await hydrateCallInvites(acceptedRows)) {
     clearInviteMissedTimer(dto.id);
     emitCallInviteUpdated(call, dto);
-    void sendCallEndedPush([userId], call.id, call.conversationId, {
-      pulseKey: invitePulseKey(dto.id),
-    });
+    fireAndForget(
+      sendCallEndedPush([userId], call.id, call.conversationId, {
+        pulseKey: invitePulseKey(dto.id),
+      }),
+      undefined,
+      "sendCallEndedPush",
+      { callId: call.id },
+    );
   }
   getSocketServer()?.to(`user:${userId}`).emit("call:answered_elsewhere", { callId: call.id });
   return acceptedRows.length;
@@ -169,7 +183,7 @@ function scheduleGroupRingTimeout(
   );
   const timer = setTimeout(() => {
     groupRingStopTimers.delete(call.id);
-    void (async () => {
+    const task = (async () => {
       const [latest] = await db
         .select({ status: callSessions.status })
         .from(callSessions)
@@ -194,8 +208,9 @@ function scheduleGroupRingTimeout(
         "call:answered_elsewhere",
         { callId: call.id },
       );
-      void sendCallEndedPush(unanswered, call.id, call.conversationId);
-    })().catch(() => {});
+      await sendCallEndedPush(unanswered, call.id, call.conversationId);
+    })();
+    fireAndForget(task, undefined, "groupRingTimeout", { callId: call.id });
   }, remainingMs);
   timer.unref?.();
   groupRingStopTimers.set(call.id, timer);
@@ -247,13 +262,23 @@ export async function transitionRingingDirectCallToActive(
 
   if (isConversationMemberFlag) {
     if (memberIds.length > 2) {
-      void sendCallEndedPush([auth.sub], activeCall.id, activeCall.conversationId, {
-        stopPulse: false,
-      });
+      fireAndForget(
+        sendCallEndedPush([auth.sub], activeCall.id, activeCall.conversationId, {
+          stopPulse: false,
+        }),
+        undefined,
+        "sendCallEndedPush",
+        { callId: activeCall.id },
+      );
       scheduleGroupRingTimeout(activeCall);
     } else {
       const targets = memberIds.filter((u) => u !== activeCall.createdById);
-      void sendCallEndedPush(targets, activeCall.id, activeCall.conversationId);
+      fireAndForget(
+        sendCallEndedPush(targets, activeCall.id, activeCall.conversationId),
+        undefined,
+        "sendCallEndedPush",
+        { callId: activeCall.id },
+      );
     }
   }
   return activeCall;
@@ -264,11 +289,18 @@ export async function leaveOrEndDirectCall(
   userId: string,
 ): Promise<{ ok: true; leftOnly: boolean }> {
   if (call.status === "ended") return { ok: true, leftOnly: false };
+  const isGroupVideoChat = await hasActiveGroupVideoChat(call.id);
   const memberIds = await getMemberUserIds(call.conversationId);
-  if (memberIds.length > 2 && call.status === "active") {
-    const [lkParticipants, socketParticipantIds] = await Promise.all([
+  if (isGroupVideoChat) clearRecentVideoChatParticipant(call.id, userId);
+  // Group video chats stay alive while anyone else is still inside, even in a 2-member group.
+  if ((isGroupVideoChat || memberIds.length > 2) && call.status === "active") {
+    const [lkParticipants, liveParticipantIds] = await Promise.all([
       listLivekitParticipants(call.livekitRoomName),
-      Promise.resolve(getActiveCallParticipantIds(call.id)),
+      Promise.resolve(
+        isGroupVideoChat
+          ? getLiveVideoChatParticipantIds(call.id)
+          : getActiveCallParticipantIds(call.id),
+      ),
     ]);
     const hasOtherHumanInLk = lkParticipants.some(
       (p) =>
@@ -276,10 +308,14 @@ export async function leaveOrEndDirectCall(
         !p.identity.startsWith("agent:") &&
         !p.identity.startsWith("ai:"),
     );
-    const hasOtherSocket = Array.from(socketParticipantIds).some((uid) => uid !== userId);
-    if (hasOtherHumanInLk || hasOtherSocket) {
+    const hasOtherLive = Array.from(liveParticipantIds).some((uid) => uid !== userId);
+    if (hasOtherHumanInLk || hasOtherLive) {
       await removeLivekitParticipant(call.livekitRoomName, `user:${userId}`).catch(() => {});
       unmarkUserInLivekitCall(userId, call.id, call.livekitRoomName);
+      if (isGroupVideoChat)
+        fireAndForget(emitGroupVideoChatUpdated(call.conversationId), undefined, "videoChatLeave", {
+          callId: call.id,
+        });
       return { ok: true, leftOnly: true };
     }
   }
@@ -292,13 +328,17 @@ export async function leaveOrEndDirectCall(
     mode: "end",
     systemMessage: wasRinging
       ? "Отмененный звонок"
-      : `Звонок завершен (${formatCallDuration(call.createdAt)})`,
+      : isGroupVideoChat
+        ? videoChatEndedMessage(call.createdAt)
+        : `Звонок завершен (${formatCallDuration(call.createdAt)})`,
     systemMessageType: "call_log",
     emitCallEndedToMembers: memberIds,
+    skipOfflineCallEndedPush: isGroupVideoChat,
     directCallReason: wasRinging ? "cancelled" : "ended",
     deleteRoom: true,
     asyncTeardown: true,
   });
+  if (isGroupVideoChat) await syncGroupVideoChatOnCallEnded(call.id, { postLog: false });
   return { ok: true, leftOnly: false };
 }
 
@@ -308,6 +348,7 @@ export async function finishRoomEndedLifecycle(
   clearGroupRingStopTimer(target.id);
   const isDirect = target.kind === "direct_call";
   const memberIds = isDirect ? await getMemberUserIds(target.conversationId) : undefined;
+  const isGroupVideoChat = isDirect && (await hasActiveGroupVideoChat(target.id));
   await endMeetingLifecycle({
     session: target,
     reason: "room_finished",
@@ -315,6 +356,7 @@ export async function finishRoomEndedLifecycle(
     ...(isDirect
       ? {
           emitCallEndedToMembers: memberIds,
+          skipOfflineCallEndedPush: isGroupVideoChat,
           directCallReason: target.status === "ringing" ? "cancelled" : "ended",
         }
       : {}),
@@ -322,4 +364,6 @@ export async function finishRoomEndedLifecycle(
     auditAction: "meeting.ended",
     auditSummary: `Комната встречи «${target.title}» завершена (room_finished)`,
   });
+  // LiveKit room teardown posts no call log of its own, so the video chat posts its summary.
+  await syncGroupVideoChatOnCallEnded(target.id, { postLog: true });
 }

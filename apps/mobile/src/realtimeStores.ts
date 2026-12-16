@@ -1,4 +1,5 @@
 import { useCallback, useSyncExternalStore } from "react";
+import type { OpenForumTopic } from "./lib/mobileChatTelegramHelpers";
 import type { ConversationAiProgressEventDTO, UserPresenceDTO } from "./types";
 
 const EMPTY_TYPING: Record<string, string> = {};
@@ -216,6 +217,21 @@ export const aiProgressStore = {
   },
   get: (conversationId?: string | null): ConversationAiProgressEventDTO | null =>
     aiStore.get(conversationId),
+};
+
+let openForumTopicState: OpenForumTopic | null = null;
+
+/** Tracks the currently open forum conversation/topic so socket handlers keep unread counts in sync. */
+export const openForumTopicStore = {
+  get: (): OpenForumTopic | null => openForumTopicState,
+  set: (next: OpenForumTopic | null) => {
+    openForumTopicState = next;
+  },
+  clear: (conversationId?: string) => {
+    if (!conversationId || openForumTopicState?.conversationId === conversationId) {
+      openForumTopicState = null;
+    }
+  },
 };
 
 export function usePresence(userId?: string | null): UserPresenceDTO | undefined {

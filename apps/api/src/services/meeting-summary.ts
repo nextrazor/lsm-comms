@@ -13,7 +13,7 @@ import {
   messages,
 } from "../db/schema.js";
 import { toInsightsDto, toSimpleMessageDto } from "../lib/serializers.js";
-import { emitToEligibleMeetingTranscriptUsers } from "../routes/meetings.js";
+import { emitToEligibleMeetingTranscriptUsers } from "./meeting-transcript-events.js";
 
 export function splitTranscriptIntoChunks(
   rawText: string,

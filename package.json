@@ -1,7 +1,7 @@
 {
   "name": "lsm-comms",
   "private": true,
-  "version": "0.2.6",
+  "version": "0.2.7",
   "description": "LSM.Comms — FOSS corporate VCS, messenger, calling, and AI connector platform",
   "packageManager": "pnpm@11.20.0",
   "scripts": {
@@ -59,6 +59,7 @@
     "test:e2e:ai-agent": "node scripts/e2e.mjs plushkin-core --case agent",
     "test:e2e:noise-suppression": "node scripts/e2e.mjs vcs-media --case noise-suppression",
     "test:e2e:chat-v2": "node scripts/e2e.mjs chat-v2-moderation --case chat-v2",
+    "test:e2e:chat-telegram": "node scripts/e2e.mjs chat-telegram",
     "test:e2e:plushkin-v2": "node scripts/e2e.mjs plushkin-core --case v2",
     "test:e2e:ux-perf": "node scripts/e2e.mjs ux-profile-audit --case ux-perf",
     "test:e2e:mail": "node scripts/e2e.mjs calendar-exchange --case mail",

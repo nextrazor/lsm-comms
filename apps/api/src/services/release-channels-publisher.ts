@@ -18,10 +18,10 @@ import {
 import { HttpError, sanitizeS3FileName } from "../lib/http.js";
 import { toIso, toIsoOrNull } from "../lib/serializers.js";
 import { getSocketServer } from "../realtime/socket.js";
-import { hydrateMessages } from "../routes/conversations.js";
-import { markSenderReadAndNotifyNewMessage } from "../routes/messenger.js";
-import { ensurePlushkinBotUser } from "../routes/plushkin-chat.js";
 import { hashPassword, signShortLivedUserToken } from "./auth.js";
+import { markSenderReadAndNotifyNewMessage } from "./message-events.js";
+import { hydrateMessages } from "./message-hydration.js";
+import { ensurePlushkinBotUser } from "./plushkin-bot.js";
 import { invalidateGlobalStorageUsageCache } from "./quotas.js";
 import { uploadObjectToS3 } from "./s3.js";
 

@@ -4,11 +4,18 @@ import type {
   UserNotificationItem,
   UserNotificationType,
 } from "@lsm/shared";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { db } from "../db/index.js";
-import { conversationMembers, messages, userNotifications } from "../db/schema.js";
+import {
+  conversationMembers,
+  conversations,
+  conversationTopics,
+  messages,
+  userNotifications,
+} from "../db/schema.js";
 import { toIso, toIsoOrNull, toSimpleMessageDto } from "../lib/serializers.js";
 import { type AppSocketServer, getSocketServer } from "../realtime/socket.js";
+import { touchTopicLastMessage } from "./chat-topics.js";
 
 /**
  * Persists a system or call_log message in a conversation and broadcasts `message:new` via Socket.IO.
@@ -18,24 +25,52 @@ export async function postSystemMessage(
   content: string,
   options?: {
     senderName?: string;
+    senderRole?: typeof messages.$inferInsert.senderRole;
     type?: Extract<MessageType, "system" | "call_log">;
+    topicId?: string | null;
     emitSocket?: boolean;
     notifyMembers?: boolean;
   },
 ): Promise<ChatMessageDTO> {
-  const [inserted] = await db
-    .insert(messages)
-    .values({
-      conversationId,
-      senderId: null,
-      senderName: options?.senderName ?? "LSM.Comms",
-      senderRole: "admin",
-      type: options?.type ?? "system",
-      content,
-    })
-    .returning();
+  const inserted = await db.transaction(async (tx) => {
+    let topicId: string | null = options?.topicId ?? null;
+    const [conv] = await tx
+      .select({ topicsEnabled: conversations.topicsEnabled })
+      .from(conversations)
+      .where(eq(conversations.id, conversationId))
+      .limit(1);
+    if (!conv?.topicsEnabled) {
+      topicId = null;
+    } else if (!topicId) {
+      const [general] = await tx
+        .select({ id: conversationTopics.id })
+        .from(conversationTopics)
+        .where(
+          and(
+            eq(conversationTopics.conversationId, conversationId),
+            eq(conversationTopics.isGeneral, true),
+          ),
+        )
+        .limit(1);
+      topicId = general?.id ?? null;
+    }
+    const [row] = await tx
+      .insert(messages)
+      .values({
+        conversationId,
+        senderId: null,
+        senderName: options?.senderName ?? "LSM.Comms",
+        senderRole: options?.senderRole ?? "admin",
+        type: options?.type ?? "system",
+        content,
+        topicId,
+      })
+      .returning();
+    if (topicId) await touchTopicLastMessage(topicId, row!.createdAt, row!.id, tx);
+    return row!;
+  });
 
-  const dto = toSimpleMessageDto(inserted!);
+  const dto = toSimpleMessageDto(inserted);
   if (options?.emitSocket !== false) {
     const io = getSocketServer();
     io?.to(`conversation:${conversationId}`).emit("message:new", dto);

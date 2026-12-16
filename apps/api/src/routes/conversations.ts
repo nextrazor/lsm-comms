@@ -1,5 +1,4 @@
 import {
-  type AttachmentDTO,
   type ChatMessageDTO,
   cleanMessagesSchema,
   createPollSchema,
@@ -7,16 +6,12 @@ import {
   editMessageSchema,
   extractUrlsFromText,
   forwardMessagesSchema,
-  type MemberRole,
   type PinScope,
-  type PollDTO,
   pinMessageSchema,
-  type ReactionSummaryDTO,
-  type ReplyPreviewDTO,
   sendMessageSchema,
-  type ThreadCommentAuthorDTO,
   toggleReactionSchema,
   updateScheduledMessageSchema,
+  uuidSchema,
   votePollSchema,
 } from "@lsm/shared";
 import {
@@ -24,27 +19,23 @@ import {
   asc,
   desc,
   eq,
-  gt,
   ilike,
   inArray,
   isNotNull,
   isNull,
   lt,
   ne,
-  notInArray,
   or,
   sql,
 } from "drizzle-orm";
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import { db, pool } from "../db/index.js";
+import { db } from "../db/index.js";
 import {
   aiAgentSessions,
   aiAgents,
   attachments,
-  callSessions,
   conversationMembers,
   conversations,
-  meetingParticipants,
   messages,
   personalMessagePins,
   pollOptions,
@@ -54,6 +45,8 @@ import {
   scheduledMessages,
   users,
 } from "../db/schema.js";
+import { conversationTopics } from "../db/schema-chat-telegram.js";
+import { fireAndForget } from "../lib/async-helpers.js";
 import {
   assertUuid,
   escapeLikePattern,
@@ -73,619 +66,53 @@ import {
   type UserTokenPayload,
   verifyAuthToken,
 } from "../services/auth.js";
+import { dispatchConnectedChatBots } from "../services/chat-bot-dispatch.js";
+import { canPlushkinReplyInConversation } from "../services/chat-bot-registry.js";
 import {
-  extractPreviewCandidateUrls,
-  scheduleLinkPreviewUnfurl,
-} from "../services/link-preview.js";
-import { invalidateGlobalStorageUsageCache } from "../services/quotas.js";
-import { deleteObjectFromS3 } from "../services/s3.js";
-import { dispatchScheduledMessageById, nudgeScheduler } from "../services/scheduler.js";
-import { ensureSignedAvatarUrl } from "../services/user-profile.js";
-import { canAuthAccessMeetingTranscriptByConversation } from "./meetings.js";
+  assertTopicWritable,
+  canModerateTopics,
+  touchTopicLastMessage,
+} from "../services/chat-topics.js";
 import {
   assertConversationAccess,
   assertConversationsAccessBatch,
   evaluateConversationAccess,
-  markSenderReadAndNotifyNewMessage,
-} from "./messenger.js";
+} from "../services/conversation-access.js";
 import {
-  dispatchPlushkinChatTurn,
-  isPlushkinDmConversation,
-  PLUSHKIN_MENTION_RE,
-} from "./plushkin-chat.js";
+  buildCursorFilter,
+  buildPollsMap,
+  buildReactionsSummary,
+  emitThreadSummaryUpdate,
+  exactIsoSql,
+  findProtectedTargets,
+  isActorOwnerOrAdmin,
+  type ParsedCursor,
+  parseCursor,
+  parseFutureScheduleDate,
+  softDeleteMessages,
+  stripMessageViewerState,
+  stripPollViewerState,
+  validateMessageParentReferences,
+} from "../services/conversation-messages.js";
+import {
+  extractPreviewCandidateUrls,
+  scheduleLinkPreviewUnfurl,
+} from "../services/link-preview.js";
+import { markSenderReadAndNotifyNewMessage } from "../services/message-events.js";
+import { hydrateMessages } from "../services/message-hydration.js";
+import { isPlushkinDmConversation } from "../services/plushkin-bot.js";
+import { invalidateGlobalStorageUsageCache } from "../services/quotas.js";
+import { dispatchScheduledMessageById, nudgeScheduler } from "../services/scheduler.js";
+import { canAuthAccessMeetingTranscriptByConversation } from "./meetings.js";
+import { dispatchPlushkinChatTurn, PLUSHKIN_MENTION_RE } from "./plushkin-chat.js";
 
 const requireAuthedUser = (request: FastifyRequest, msg: string) =>
   requireUser(request).catch((e) => {
     if (e instanceof HttpError && e.message === "Invalid user token") throw new HttpError(403, msg);
     throw e;
   });
-const getMeetingForConv = (conversationId: string) =>
-  db
-    .select({ id: callSessions.id, createdById: callSessions.createdById })
-    .from(callSessions)
-    .where(and(eq(callSessions.conversationId, conversationId), eq(callSessions.kind, "meeting")))
-    .limit(1)
-    .then((r) => r[0] ?? null);
 const shouldHideAiSummary = async (auth: AnyAuthToken, conv: { id: string; type: string }) =>
   conv.type === "meeting" && !(await canAuthAccessMeetingTranscriptByConversation(auth, conv.id));
-
-function parseFutureScheduleDate(raw: string): Date {
-  const dt = new Date(raw);
-  if (Number.isNaN(dt.getTime()) || dt.getTime() < Date.now() + 1_000)
-    throw new HttpError(400, "Время отправки должно быть в будущем");
-  return dt;
-}
-
-async function isActorOwnerOrAdmin(
-  auth: UserTokenPayload,
-  conv: typeof conversations.$inferSelect,
-  memberRole: MemberRole | null,
-): Promise<boolean> {
-  if (auth.role === "admin" || memberRole === "owner" || memberRole === "admin") return true;
-  if (conv.type !== "meeting") return false;
-  const m = await getMeetingForConv(conv.id);
-  if (!m) return false;
-  if (m.createdById === auth.sub) return true;
-  const [p] = await db
-    .select({ role: meetingParticipants.role })
-    .from(meetingParticipants)
-    .where(
-      and(eq(meetingParticipants.callSessionId, m.id), eq(meetingParticipants.userId, auth.sub)),
-    )
-    .limit(1);
-  return p?.role === "organizer";
-}
-
-async function findProtectedTargets(
-  conv: typeof conversations.$inferSelect,
-  userIds: string[],
-): Promise<Set<string>> {
-  const uniq = Array.from(new Set(userIds));
-  if (uniq.length === 0) return new Set();
-  const [uRows, mRows, mtg] = await Promise.all([
-    db.select({ id: users.id, role: users.role }).from(users).where(inArray(users.id, uniq)),
-    db
-      .select({ userId: conversationMembers.userId, role: conversationMembers.role })
-      .from(conversationMembers)
-      .where(
-        and(
-          eq(conversationMembers.conversationId, conv.id),
-          inArray(conversationMembers.userId, uniq),
-        ),
-      ),
-    conv.type === "meeting" ? getMeetingForConv(conv.id) : Promise.resolve(null),
-  ]);
-  const out = new Set<string>();
-  uRows.forEach((u) => {
-    if (u.role === "admin") out.add(u.id);
-  });
-  mRows.forEach((m) => {
-    if (["owner", "admin", "moderator"].includes(m.role)) out.add(m.userId);
-  });
-  if (mtg) {
-    if (mtg.createdById && uniq.includes(mtg.createdById)) out.add(mtg.createdById);
-    (
-      await db
-        .select({ userId: meetingParticipants.userId, role: meetingParticipants.role })
-        .from(meetingParticipants)
-        .where(
-          and(
-            eq(meetingParticipants.callSessionId, mtg.id),
-            inArray(meetingParticipants.userId, uniq),
-          ),
-        )
-    ).forEach((p) => {
-      if (p.role === "organizer" || p.role === "moderator") out.add(p.userId);
-    });
-  }
-  return out;
-}
-
-type ReactionRow = { messageId: string; userId: string; emoji: string; displayName: string | null };
-function aggregateReactions(
-  rows: ReactionRow[],
-  currentUserId: string | null,
-): ReactionSummaryDTO[] {
-  const byEmoji = new Map<string, { userIds: string[]; users: string[] }>();
-  for (const r of rows) {
-    const e = byEmoji.get(r.emoji) ?? { userIds: [], users: [] };
-    e.userIds.push(r.userId);
-    e.users.push(r.displayName ?? "Пользователь");
-    byEmoji.set(r.emoji, e);
-  }
-  return Array.from(byEmoji.entries())
-    .map(([emoji, e]) => ({
-      emoji,
-      count: e.userIds.length,
-      reactedByMe: currentUserId ? e.userIds.includes(currentUserId) : false,
-      users: e.users,
-      userIds: e.userIds,
-    }))
-    .sort((a, b) => b.count - a.count);
-}
-async function buildReactionsSummary(
-  messageId: string,
-  currentUserId: string | null,
-): Promise<ReactionSummaryDTO[]> {
-  return aggregateReactions(
-    await db
-      .select({
-        messageId: reactions.messageId,
-        userId: reactions.userId,
-        emoji: reactions.emoji,
-        displayName: users.displayName,
-      })
-      .from(reactions)
-      .leftJoin(users, eq(reactions.userId, users.id))
-      .where(eq(reactions.messageId, messageId))
-      .orderBy(asc(reactions.createdAt)),
-    currentUserId,
-  );
-}
-
-const ISO_TS_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
-const exactIsoSql = (col: typeof messages.createdAt) =>
-  sql<string>`to_char(${col} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
-interface ParsedCursor {
-  ts: Date;
-  tsIso: string;
-  id: string | null;
-}
-function parseCursor(raw: string | undefined): ParsedCursor | null {
-  const t = raw?.trim();
-  if (!t) return null;
-  const idx = t.indexOf("|");
-  const tsPart = idx > 0 ? t.slice(0, idx) : t;
-  const idPart = idx > 0 ? t.slice(idx + 1) : "";
-  const ts = new Date(tsPart);
-  return Number.isNaN(ts.getTime())
-    ? null
-    : {
-        ts,
-        tsIso: ISO_TS_RE.test(tsPart) ? tsPart : ts.toISOString(),
-        id: idPart && isValidUuid(idPart) ? idPart : null,
-      };
-}
-function buildCursorFilter(p: {
-  conversationId: string;
-  cursor: ParsedCursor;
-  direction: "before" | "after";
-  resolveIdTimestamp?: boolean;
-}) {
-  const tsExpr =
-    p.cursor.id && (p.resolveIdTimestamp ?? true)
-      ? sql`COALESCE((SELECT m_ref.created_at FROM messages m_ref WHERE m_ref.id = ${p.cursor.id} AND m_ref.conversation_id = ${p.conversationId}), ${p.cursor.tsIso}::timestamptz)`
-      : sql`${p.cursor.tsIso}::timestamptz`;
-  const cmpTs =
-    p.direction === "before" ? lt(messages.createdAt, tsExpr) : gt(messages.createdAt, tsExpr);
-  if (!p.cursor.id) return cmpTs;
-  const cmpId =
-    p.direction === "before" ? lt(messages.id, p.cursor.id) : gt(messages.id, p.cursor.id);
-  return and(ne(messages.id, p.cursor.id), or(cmpTs, and(eq(messages.createdAt, tsExpr), cmpId))!)!;
-}
-
-async function buildPollsMap(
-  rawIds: string[],
-  currentUserId: string | null,
-): Promise<Map<string, PollDTO>> {
-  const pollIds = Array.from(new Set(rawIds.filter(isValidUuid)));
-  if (pollIds.length === 0) return new Map();
-  const [pollRows, optRows, voteRows] = await Promise.all([
-    db.select().from(polls).where(inArray(polls.id, pollIds)),
-    db
-      .select()
-      .from(pollOptions)
-      .where(inArray(pollOptions.pollId, pollIds))
-      .orderBy(asc(pollOptions.position)),
-    db.select().from(pollVotes).where(inArray(pollVotes.pollId, pollIds)),
-  ]);
-  const optsByPoll = new Map<string, Array<typeof pollOptions.$inferSelect>>();
-  const votersByOpt = new Map<string, string[]>();
-  const countByPoll = new Map<string, number>();
-  optRows.forEach((o) => {
-    (optsByPoll.get(o.pollId) ?? optsByPoll.set(o.pollId, []).get(o.pollId)!).push(o);
-  });
-  voteRows.forEach((v) => {
-    (votersByOpt.get(v.optionId) ?? votersByOpt.set(v.optionId, []).get(v.optionId)!).push(
-      v.userId,
-    );
-    countByPoll.set(v.pollId, (countByPoll.get(v.pollId) ?? 0) + 1);
-  });
-  return new Map(
-    pollRows.map((p) => [
-      p.id,
-      {
-        id: p.id,
-        question: p.question,
-        allowMultiple: p.allowMultiple,
-        isAnonymous: p.isAnonymous,
-        totalVotes: countByPoll.get(p.id) ?? 0,
-        closedAt: toIsoOrNull(p.closedAt),
-        options: (optsByPoll.get(p.id) ?? []).map((o) => {
-          const voterIds = votersByOpt.get(o.id) ?? [];
-          return {
-            id: o.id,
-            text: o.text,
-            voteCount: voterIds.length,
-            ...(p.isAnonymous ? {} : { voterIds }),
-            votedByMe: currentUserId ? voterIds.includes(currentUserId) : false,
-          };
-        }),
-      },
-    ]),
-  );
-}
-
-const stripPollViewerState = (poll: PollDTO): PollDTO => ({
-  ...poll,
-  options: poll.options.map((o) => ({ ...o, votedByMe: false })),
-});
-const stripMessageViewerState = (dto: ChatMessageDTO): ChatMessageDTO => ({
-  ...dto,
-  personalPinnedAt: null,
-  reactions: (dto.reactions ?? []).map((r) => ({ ...r, reactedByMe: false })),
-  poll: dto.poll ? stripPollViewerState(dto.poll) : null,
-});
-
-interface ThreadSummaryData {
-  commentCount: number;
-  lastCommentAt: string | null;
-  recentCommentAuthors: ThreadCommentAuthorDTO[];
-}
-async function buildThreadSummariesMap(rootIds: string[]): Promise<Map<string, ThreadSummaryData>> {
-  const uniq = Array.from(new Set(rootIds));
-  if (uniq.length === 0) return new Map();
-  const [aggRows, authorRes] = await Promise.all([
-    db
-      .select({
-        threadRootId: messages.threadRootId,
-        commentCount: sql<number>`count(*)::int`,
-        lastCommentAt: sql<Date | string>`max(${messages.createdAt})`,
-      })
-      .from(messages)
-      .where(and(inArray(messages.threadRootId, uniq), isNull(messages.deletedAt)))
-      .groupBy(messages.threadRootId),
-    pool.query<{
-      threadRootId: string;
-      senderId: string | null;
-      senderName: string;
-      senderAvatarUrl: string | null;
-    }>(
-      `WITH author_latest AS (SELECT DISTINCT ON (m.thread_root_id, COALESCE(m.sender_id::text, 'name:' || m.sender_name)) m.thread_root_id AS "threadRootId", m.sender_id AS "senderId", m.sender_name AS "senderName", m.created_at AS "createdAt" FROM messages m WHERE m.thread_root_id = ANY($1::uuid[]) AND m.deleted_at IS NULL ORDER BY m.thread_root_id, COALESCE(m.sender_id::text, 'name:' || m.sender_name), m.created_at DESC, m.id DESC),
-       ranked AS (SELECT "threadRootId", "senderId", "senderName", "createdAt", ROW_NUMBER() OVER (PARTITION BY "threadRootId" ORDER BY "createdAt" DESC) AS rn FROM author_latest)
-       SELECT r."threadRootId", r."senderId", r."senderName", u.avatar_url AS "senderAvatarUrl" FROM ranked r LEFT JOIN users u ON u.id = r."senderId" WHERE r.rn <= 3 ORDER BY r."threadRootId", r."createdAt" DESC`,
-      [uniq],
-    ),
-  ]);
-  const authorsByRoot = new Map<string, ThreadCommentAuthorDTO[]>();
-  authorRes.rows.forEach((r) => {
-    (
-      authorsByRoot.get(r.threadRootId) ??
-      authorsByRoot.set(r.threadRootId, []).get(r.threadRootId)!
-    ).push({
-      senderId: r.senderId,
-      senderName: r.senderName,
-      senderAvatarUrl: r.senderId
-        ? ensureSignedAvatarUrl("user", r.senderId, r.senderAvatarUrl)
-        : null,
-    });
-  });
-  const map = new Map<string, ThreadSummaryData>();
-  aggRows.forEach((r) => {
-    if (r.threadRootId)
-      map.set(r.threadRootId, {
-        commentCount: Number(r.commentCount ?? 0),
-        lastCommentAt: toIsoOrNull(r.lastCommentAt),
-        recentCommentAuthors: authorsByRoot.get(r.threadRootId) ?? [],
-      });
-  });
-  return map;
-}
-
-export async function emitThreadSummaryUpdate(
-  conversationId: string,
-  rootMessageId: string,
-): Promise<void> {
-  const io = getSocketServer();
-  if (!io) return;
-  const s = (await buildThreadSummariesMap([rootMessageId])).get(rootMessageId);
-  io.to(`conversation:${conversationId}`).emit("thread:updated", {
-    conversationId,
-    rootMessageId,
-    commentCount: s?.commentCount ?? 0,
-    lastCommentAt: s?.lastCommentAt ?? null,
-    recentCommentAuthors: s?.recentCommentAuthors ?? [],
-  });
-}
-
-export async function validateMessageParentReferences(p: {
-  conversationId: string;
-  threadRootId?: string | null;
-  replyToId?: string | null;
-}): Promise<
-  | { ok: true; threadRootId: string | null; replyToId: string | null }
-  | { ok: false; status: 400 | 404; error: string }
-> {
-  const rawRoot = p.threadRootId?.trim() || null;
-  if (rawRoot) {
-    if (!isValidUuid(rawRoot))
-      return { ok: false, status: 400, error: "Некорректный threadRootId" };
-    if (
-      !(
-        await db
-          .select({ id: messages.id })
-          .from(messages)
-          .where(
-            and(
-              eq(messages.id, rawRoot),
-              eq(messages.conversationId, p.conversationId),
-              isNull(messages.threadRootId),
-              isNull(messages.deletedAt),
-              notInArray(messages.type, ["system", "call_log"]),
-            ),
-          )
-          .limit(1)
-      )[0]
-    ) {
-      return { ok: false, status: 404, error: "Пост для обсуждения не найден или удалён" };
-    }
-  }
-  let validReplyToId: string | null = null;
-  const rawReply = p.replyToId?.trim() || null;
-  if (rawReply && isValidUuid(rawReply)) {
-    const [parent] = await db
-      .select({ id: messages.id })
-      .from(messages)
-      .where(
-        and(
-          eq(messages.id, rawReply),
-          eq(messages.conversationId, p.conversationId),
-          rawRoot
-            ? or(eq(messages.id, rawRoot), eq(messages.threadRootId, rawRoot))!
-            : isNull(messages.threadRootId),
-        ),
-      )
-      .limit(1);
-    if (parent) validReplyToId = parent.id;
-  }
-  return { ok: true, threadRootId: rawRoot, replyToId: validReplyToId };
-}
-
-async function softDeleteMessages(p: {
-  conversationId: string;
-  messageIds: string[];
-  deletedById: string;
-}) {
-  const uniq = Array.from(new Set(p.messageIds));
-  const now = new Date();
-  if (uniq.length === 0)
-    return { deletedIds: [] as string[], affectedThreadRootIds: [] as string[], deletedAt: now };
-  const txRes = await db.transaction(async (tx) => {
-    const updated = await tx
-      .update(messages)
-      .set({
-        content: "",
-        deletedAt: now,
-        deletedById: p.deletedById,
-        pinnedAt: null,
-        linkPreviews: [],
-      })
-      .where(
-        and(
-          eq(messages.conversationId, p.conversationId),
-          inArray(messages.id, uniq),
-          isNull(messages.deletedAt),
-        ),
-      )
-      .returning({ id: messages.id, threadRootId: messages.threadRootId });
-    if (updated.length === 0)
-      return {
-        deletedIds: [] as string[],
-        affectedThreadRootIds: [] as string[],
-        attRows: [] as Array<{ s3Key: string }>,
-      };
-    const deletedIds = updated.map((r) => r.id);
-    const affectedThreadRootIds = Array.from(
-      new Set(updated.map((r) => r.threadRootId).filter((id): id is string => Boolean(id))),
-    );
-    const attRows = await tx
-      .select({ s3Key: attachments.s3Key })
-      .from(attachments)
-      .where(
-        and(
-          eq(attachments.conversationId, p.conversationId),
-          inArray(attachments.messageId, deletedIds),
-        ),
-      );
-    await tx
-      .delete(personalMessagePins)
-      .where(
-        and(
-          eq(personalMessagePins.conversationId, p.conversationId),
-          inArray(personalMessagePins.messageId, deletedIds),
-        ),
-      );
-    if (attRows.length > 0)
-      await tx
-        .delete(attachments)
-        .where(
-          and(
-            eq(attachments.conversationId, p.conversationId),
-            inArray(attachments.messageId, deletedIds),
-          ),
-        );
-    return { deletedIds, affectedThreadRootIds, attRows };
-  });
-  if (txRes.attRows.length > 0) invalidateGlobalStorageUsageCache();
-  const keys = Array.from(new Set(txRes.attRows.map((a) => a.s3Key)));
-  if (keys.length > 0) {
-    const used = new Set(
-      (
-        await db
-          .select({ s3Key: attachments.s3Key })
-          .from(attachments)
-          .where(inArray(attachments.s3Key, keys))
-      ).map((r) => r.s3Key),
-    );
-    const orphans = keys.filter((k) => !used.has(k));
-    if (orphans.length > 0) await Promise.allSettled(orphans.map((k) => deleteObjectFromS3(k)));
-  }
-  return {
-    deletedIds: txRes.deletedIds,
-    affectedThreadRootIds: txRes.affectedThreadRootIds,
-    deletedAt: now,
-  };
-}
-
-export async function hydrateMessages(
-  rows: Array<typeof messages.$inferSelect>,
-  currentUserId: string | null,
-  options?: { hideAiSummary?: boolean; includeThreadSummaries?: boolean },
-): Promise<ChatMessageDTO[]> {
-  if (rows.length === 0) return [];
-  const msgIds = rows.map((r) => r.id);
-  const rootIds =
-    options?.includeThreadSummaries === false
-      ? []
-      : Array.from(new Set(rows.filter((r) => r.threadRootId === null).map((r) => r.id)));
-  const senderIds = Array.from(
-    new Set(rows.map((r) => r.senderId).filter((id): id is string => Boolean(id))),
-  );
-  const replyIds = Array.from(
-    new Set(rows.map((r) => r.replyToId).filter((id): id is string => Boolean(id))),
-  );
-  const pollIds = Array.from(
-    new Set(rows.filter((r) => !r.deletedAt && Boolean(r.pollId)).map((r) => r.pollId!)),
-  );
-  const [attRows, reactRows, parentRows, pinRows, pollsById, senderRows, threadSummaries] =
-    await Promise.all([
-      db
-        .select()
-        .from(attachments)
-        .where(inArray(attachments.messageId, msgIds))
-        .orderBy(asc(attachments.createdAt)),
-      db
-        .select({
-          messageId: reactions.messageId,
-          userId: reactions.userId,
-          emoji: reactions.emoji,
-          displayName: users.displayName,
-        })
-        .from(reactions)
-        .leftJoin(users, eq(reactions.userId, users.id))
-        .where(inArray(reactions.messageId, msgIds))
-        .orderBy(asc(reactions.createdAt)),
-      replyIds.length > 0
-        ? db
-            .select({
-              id: messages.id,
-              senderName: messages.senderName,
-              content: messages.content,
-              type: messages.type,
-              deletedAt: messages.deletedAt,
-            })
-            .from(messages)
-            .where(inArray(messages.id, replyIds))
-        : Promise.resolve([]),
-      currentUserId
-        ? db
-            .select({
-              messageId: personalMessagePins.messageId,
-              pinnedAt: personalMessagePins.pinnedAt,
-            })
-            .from(personalMessagePins)
-            .where(
-              and(
-                eq(personalMessagePins.userId, currentUserId),
-                inArray(personalMessagePins.messageId, msgIds),
-              ),
-            )
-        : Promise.resolve([]),
-      buildPollsMap(pollIds, currentUserId),
-      senderIds.length > 0
-        ? db
-            .select({
-              id: users.id,
-              avatarUrl: users.avatarUrl,
-              statusEmoji: users.statusEmoji,
-              statusText: users.statusText,
-            })
-            .from(users)
-            .where(inArray(users.id, senderIds))
-        : Promise.resolve([]),
-      rootIds.length > 0 ? buildThreadSummariesMap(rootIds) : Promise.resolve(new Map()),
-    ]);
-  const senderById = new Map(senderRows.map((u) => [u.id, u]));
-  const personalPins = new Map(pinRows.map((p) => [p.messageId, toIso(p.pinnedAt)]));
-  const attsByMsg = new Map<string, AttachmentDTO[]>();
-  const reactionsByMsg = new Map<string, ReactionRow[]>();
-  const replyById = new Map<string, ReplyPreviewDTO>();
-  attRows.forEach((a) => {
-    (attsByMsg.get(a.messageId) ?? attsByMsg.set(a.messageId, []).get(a.messageId)!).push(
-      toAttachmentDto(a),
-    );
-  });
-  reactRows.forEach((r) => {
-    (reactionsByMsg.get(r.messageId) ?? reactionsByMsg.set(r.messageId, []).get(r.messageId)!).push(
-      r,
-    );
-  });
-  parentRows.forEach((p) => {
-    if (!(options?.hideAiSummary && p.type === "ai_summary"))
-      replyById.set(p.id, {
-        id: p.id,
-        senderName: p.senderName,
-        content: p.deletedAt ? "" : p.content,
-        type: p.type,
-      });
-  });
-  return rows.map((r) => {
-    const del = Boolean(r.deletedAt);
-    const sp = r.senderId ? senderById.get(r.senderId) : undefined;
-    const ts = r.threadRootId === null ? threadSummaries.get(r.id) : undefined;
-    const rx = reactionsByMsg.get(r.id);
-    return {
-      id: r.id,
-      conversationId: r.conversationId,
-      senderId: r.senderId,
-      senderName: r.senderName,
-      senderRole: r.senderRole,
-      senderAvatarUrl: sp ? ensureSignedAvatarUrl("user", sp.id, sp.avatarUrl) : null,
-      senderStatusEmoji: sp?.statusEmoji ?? null,
-      senderStatusText: sp?.statusText ?? null,
-      type: r.type,
-      content: del ? "" : r.content,
-      replyToId: r.replyToId,
-      threadRootId: r.threadRootId ?? null,
-      ...(r.threadRootId === null
-        ? {
-            commentCount: ts?.commentCount ?? 0,
-            lastCommentAt: ts?.lastCommentAt ?? null,
-            recentCommentAuthors: ts?.recentCommentAuthors ?? [],
-          }
-        : {}),
-      pinnedAt: toIsoOrNull(r.pinnedAt),
-      personalPinnedAt: personalPins.get(r.id) ?? null,
-      createdAt: toIso(r.createdAt),
-      editedAt: toIsoOrNull(r.editedAt),
-      deletedAt: toIsoOrNull(r.deletedAt),
-      forwardedFrom:
-        !del && (r.forwardedFromSenderName || r.forwardedFromMessageId || r.forwardedFromChatTitle)
-          ? {
-              messageId: r.forwardedFromMessageId ?? null,
-              senderName: r.forwardedFromSenderName ?? "Пользователь",
-              chatTitle: r.forwardedFromChatTitle ?? null,
-            }
-          : null,
-      linkPreviews: del ? [] : Array.isArray(r.linkPreviews) ? r.linkPreviews : [],
-      poll: !del && r.pollId ? (pollsById.get(r.pollId) ?? null) : null,
-      attachments: del ? [] : (attsByMsg.get(r.id) ?? []),
-      reactions: rx ? aggregateReactions(rx, currentUserId) : [],
-      replyTo: r.replyToId ? (replyById.get(r.replyToId) ?? null) : null,
-      aiMeta: del ? null : (r.aiMeta ?? null),
-    };
-  });
-}
 
 async function emitConvUpdatedForMembers(conversationId: string): Promise<void> {
   const io = getSocketServer();
@@ -731,6 +158,7 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
       after?: string;
       limit?: string;
       threadRootId?: string;
+      topicId?: string;
     };
   }>("/api/v1/conversations/:id/messages", async (request) => {
     const auth = await requireAnyAuth(request);
@@ -738,10 +166,33 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
     if (!access.ok) throw new HttpError(access.status, access.error);
     const q = request.query.q?.trim();
     const rootRaw = request.query.threadRootId?.trim() || null;
+    const topicRaw = request.query.topicId?.trim() || null;
     const uid = auth.kind === "user" ? auth.sub : null;
     const conds = [eq(messages.conversationId, request.params.id)];
     const hideAiSummary = await shouldHideAiSummary(auth, access.conversation);
     if (hideAiSummary) conds.push(ne(messages.type, "ai_summary"));
+    if (topicRaw && !rootRaw) {
+      const topicId = assertUuid(topicRaw, 400, "Некорректный topicId");
+      const [topic] = await db
+        .select({ id: conversationTopics.id, isGeneral: conversationTopics.isGeneral })
+        .from(conversationTopics)
+        .where(
+          and(
+            eq(conversationTopics.id, topicId),
+            eq(conversationTopics.conversationId, request.params.id),
+          ),
+        )
+        .limit(1);
+      if (!topic) throw new HttpError(404, "Тема не найдена");
+      conds.push(
+        topic.isGeneral
+          ? or(
+              eq(messages.topicId, topicId),
+              and(isNull(messages.topicId), isNull(messages.threadRootId)),
+            )!
+          : eq(messages.topicId, topicId),
+      );
+    }
     const includeThreadSummaries =
       access.conversation.type === "channel" && access.conversation.commentsEnabled;
     let hydratedRootMessage: ChatMessageDTO | null = null;
@@ -856,27 +307,51 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
         replyToId: data.replyToId ?? null,
       });
       if (!refs.ok) throw new HttpError(refs.status, refs.error);
+      const resolvedTopicId = refs.threadRootId
+        ? refs.threadRootTopicId
+        : await assertTopicWritable(request.params.id, data.topicId, {
+            canModerate: canModerateTopics(auth, readAccess.memberRole),
+          });
       const senderId = auth.kind === "user" ? auth.sub : null;
-      const [inserted] = await db
-        .insert(messages)
-        .values({
-          conversationId: request.params.id,
-          senderId,
-          senderName: auth.displayName,
-          senderRole: auth.kind === "user" ? auth.role : "guest",
-          type: data.type,
-          content: data.content,
-          replyToId: refs.replyToId,
-          threadRootId: refs.threadRootId,
-        })
-        .returning();
-      const [dto] = await hydrateMessages([inserted!], senderId, { includeThreadSummaries: false });
+      const inserted = await db.transaction(async (tx) => {
+        const [row] = await tx
+          .insert(messages)
+          .values({
+            conversationId: request.params.id,
+            senderId,
+            senderName: auth.displayName,
+            senderRole: auth.kind === "user" ? auth.role : "guest",
+            type: data.type,
+            content: data.content,
+            replyToId: refs.replyToId,
+            threadRootId: refs.threadRootId,
+            topicId: resolvedTopicId,
+          })
+          .returning();
+        if (resolvedTopicId && !refs.threadRootId)
+          await touchTopicLastMessage(resolvedTopicId, row!.createdAt, row!.id, tx);
+        return row!;
+      });
+      const logMeta = { conversationId: request.params.id };
+      const [dto] = await hydrateMessages([inserted], senderId, { includeThreadSummaries: false });
       getSocketServer()?.to(`conversation:${request.params.id}`).emit("message:new", dto!);
-      if (refs.threadRootId) void emitThreadSummaryUpdate(request.params.id, refs.threadRootId);
-      else void markSenderReadAndNotifyNewMessage(request.params.id, dto!);
+      if (refs.threadRootId)
+        fireAndForget(
+          emitThreadSummaryUpdate(request.params.id, refs.threadRootId),
+          app.log,
+          "emitThreadSummaryUpdate",
+          logMeta,
+        );
+      else
+        fireAndForget(
+          markSenderReadAndNotifyNewMessage(request.params.id, dto!),
+          app.log,
+          "markSenderReadAndNotifyNewMessage",
+          logMeta,
+        );
       if (data.type === "text")
         scheduleLinkPreviewUnfurl({
-          messageId: inserted!.id,
+          messageId: inserted.id,
           conversationId: request.params.id,
           content: data.content,
         });
@@ -888,17 +363,40 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
         data.type === "text"
       ) {
         const directBot = await isPlushkinDmConversation(access.conversation);
-        if (directBot || PLUSHKIN_MENTION_RE.test(data.content)) {
-          void dispatchPlushkinChatTurn({
-            auth,
-            conversation: access.conversation,
-            message: inserted!,
-            aiMode: data.aiMode,
-            isDirectBotChat: directBot,
-          }).catch((err) =>
-            app.log.warn({ err, conversationId: request.params.id }, "Failed chat.mention webhook"),
+        const handledPlushkin = directBot || PLUSHKIN_MENTION_RE.test(data.content);
+        if (
+          handledPlushkin &&
+          (directBot || (await canPlushkinReplyInConversation(access.conversation.id)))
+        ) {
+          fireAndForget(
+            dispatchPlushkinChatTurn({
+              auth,
+              conversation: access.conversation,
+              message: inserted,
+              aiMode: data.aiMode,
+              isDirectBotChat: directBot,
+            }),
+            app.log,
+            "chat.mention webhook",
+            logMeta,
           );
         }
+        fireAndForget(
+          dispatchConnectedChatBots({
+            auth,
+            conversation: access.conversation,
+            message: inserted,
+            aiMode: data.aiMode,
+            skipPlushkin: handledPlushkin,
+            dispatchBuiltinAi: dispatchPlushkinChatTurn,
+          }).then((res) => {
+            if (res.failed.length > 0)
+              app.log.warn({ failed: res.failed, ...logMeta }, "Chat bot dispatch partial failure");
+          }),
+          app.log,
+          "connected chat bot dispatch",
+          logMeta,
+        );
       }
       return reply.code(201).send({ message: dto });
     },
@@ -932,6 +430,11 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
         existing.threadRootId ? "comment" : "post",
       );
       if (!writeAccess.ok) throw new HttpError(writeAccess.status, writeAccess.error);
+      if (!existing.threadRootId) {
+        await assertTopicWritable(request.params.id, existing.topicId, {
+          canModerate: canModerateTopics(auth, readAccess.memberRole),
+        });
+      }
       const includeThreadSummaries =
         readAccess.conversation.type === "channel" && readAccess.conversation.commentsEnabled;
       if (existing.content === data.content)
@@ -962,7 +465,8 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
       getSocketServer()
         ?.to(`conversation:${request.params.id}`)
         .emit("message:updated", userDto ? stripMessageViewerState(userDto) : userDto!);
-      if (!updated.threadRootId) void emitConvUpdatedForMembers(request.params.id);
+      if (!updated.threadRootId)
+        fireAndForget(emitConvUpdatedForMembers(request.params.id), app.log, "emitConvUpdated");
       if (urlsChanged && nextUrls.length > 0)
         scheduleLinkPreviewUnfurl({
           messageId: updated.id,
@@ -1032,8 +536,12 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
           threadRootId: existing.threadRootId ?? null,
         });
       if (existing.threadRootId)
-        void emitThreadSummaryUpdate(request.params.id, existing.threadRootId);
-      else void emitConvUpdatedForMembers(request.params.id);
+        fireAndForget(
+          emitThreadSummaryUpdate(request.params.id, existing.threadRootId),
+          app.log,
+          "emitThreadSummaryUpdate",
+        );
+      else fireAndForget(emitConvUpdatedForMembers(request.params.id), app.log, "emitConvUpdated");
       return { ok: true, messageId: existing.id, deletedAt };
     },
   );
@@ -1081,75 +589,112 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
           .select({ id: messages.id, senderId: messages.senderId })
           .from(messages)
           .where(extra ? and(...baseConds, extra) : and(...baseConds));
-      const targetRows =
-        data.mode === "selected"
-          ? await qBase(inArray(messages.id, Array.from(new Set(data.messageIds ?? []))))
-          : data.mode === "by_user"
-            ? await qBase(eq(messages.senderId, data.targetUserId!))
-                .orderBy(desc(messages.createdAt), desc(messages.id))
-                .limit(500)
-            : data.mode === "last_n"
-              ? await qBase()
-                  .orderBy(desc(messages.createdAt), desc(messages.id))
-                  .limit(Math.min(Math.max(1, data.count ?? 1), 200))
-              : await qBase();
-      if (!ownerOrAdmin && (data.mode === "selected" || data.mode === "last_n")) {
-        const others = Array.from(
-          new Set(
-            targetRows
-              .map((r) => r.senderId)
-              .filter((s): s is string => Boolean(s) && s !== auth.sub),
-          ),
-        );
-        if (others.length > 0 && (await findProtectedTargets(access.conversation, others)).size > 0)
-          throw new HttpError(
-            403,
-            "Модератор не может удалять сообщения владельца, администратора или другого модератора",
-          );
-      }
-      const targetIds = targetRows.map((r) => r.id);
-      if (targetIds.length === 0)
-        return { ok: true, deletedCount: 0, messageIds: [], deletedAt: new Date().toISOString() };
-      const result = await softDeleteMessages({
-        conversationId: request.params.id,
-        messageIds: targetIds,
-        deletedById: auth.sub,
-      });
-      const deletedAt = result.deletedAt.toISOString();
-      if (result.deletedIds.length > 0) {
-        getSocketServer()
-          ?.to(`conversation:${request.params.id}`)
-          .emit("message:bulk_deleted", {
+      const CLEAN_BATCH_SIZE = 500;
+      let deletedIds: string[] = [];
+      const affectedThreadRoots = new Set<string>();
+      let deletedAt = new Date().toISOString();
+      if (data.mode === "all") {
+        for (;;) {
+          const batch = await qBase().limit(CLEAN_BATCH_SIZE);
+          if (batch.length === 0) break;
+          const res = await softDeleteMessages({
             conversationId: request.params.id,
-            messageIds: result.deletedIds,
-            deletedAt,
-            threadRootId: data.threadRootId ?? null,
+            messageIds: batch.map((r) => r.id),
+            deletedById: auth.sub,
           });
-        result.affectedThreadRootIds.forEach(
-          (rootId) => void emitThreadSummaryUpdate(request.params.id, rootId),
-        );
-        void emitConvUpdatedForMembers(request.params.id);
-        void recordAuditLog({
+          deletedAt = res.deletedAt.toISOString();
+          if (res.deletedIds.length === 0) break;
+          deletedIds.push(...res.deletedIds);
+          for (const rootId of res.affectedThreadRootIds) affectedThreadRoots.add(rootId);
+          getSocketServer()
+            ?.to(`conversation:${request.params.id}`)
+            .emit("message:bulk_deleted", {
+              conversationId: request.params.id,
+              messageIds: res.deletedIds,
+              deletedAt,
+              threadRootId: data.threadRootId ?? null,
+            });
+          if (batch.length < CLEAN_BATCH_SIZE) break;
+        }
+      } else {
+        const targetRows =
+          data.mode === "selected"
+            ? await qBase(inArray(messages.id, Array.from(new Set(data.messageIds ?? []))))
+            : data.mode === "by_user"
+              ? await qBase(eq(messages.senderId, data.targetUserId!))
+                  .orderBy(desc(messages.createdAt), desc(messages.id))
+                  .limit(500)
+              : await qBase()
+                  .orderBy(desc(messages.createdAt), desc(messages.id))
+                  .limit(Math.min(Math.max(1, data.count ?? 1), 200));
+        if (!ownerOrAdmin && (data.mode === "selected" || data.mode === "last_n")) {
+          const others = Array.from(
+            new Set(
+              targetRows
+                .map((r) => r.senderId)
+                .filter((s): s is string => Boolean(s) && s !== auth.sub),
+            ),
+          );
+          if (
+            others.length > 0 &&
+            (await findProtectedTargets(access.conversation, others)).size > 0
+          )
+            throw new HttpError(
+              403,
+              "Модератор не может удалять сообщения владельца, администратора или другого модератора",
+            );
+        }
+        const targetIds = targetRows.map((r) => r.id);
+        if (targetIds.length === 0) return { ok: true, deletedCount: 0, messageIds: [], deletedAt };
+        const result = await softDeleteMessages({
+          conversationId: request.params.id,
+          messageIds: targetIds,
+          deletedById: auth.sub,
+        });
+        deletedAt = result.deletedAt.toISOString();
+        deletedIds = result.deletedIds;
+        for (const rootId of result.affectedThreadRootIds) affectedThreadRoots.add(rootId);
+        if (deletedIds.length > 0) {
+          getSocketServer()
+            ?.to(`conversation:${request.params.id}`)
+            .emit("message:bulk_deleted", {
+              conversationId: request.params.id,
+              messageIds: deletedIds,
+              deletedAt,
+              threadRootId: data.threadRootId ?? null,
+            });
+        }
+      }
+      if (deletedIds.length > 0) {
+        for (const rootId of affectedThreadRoots)
+          fireAndForget(
+            emitThreadSummaryUpdate(request.params.id, rootId),
+            app.log,
+            "emitThreadSummaryUpdate",
+          );
+        fireAndForget(emitConvUpdatedForMembers(request.params.id), app.log, "emitConvUpdated");
+        const auditTask = recordAuditLog({
           actorId: auth.sub,
           actorName: auth.displayName,
           actorRole: auth.role,
           action: "conversation.messages_cleaned",
           targetType: "conversation",
           targetId: request.params.id,
-          summary: `Очищено сообщений (${result.deletedIds.length}) в чате`,
+          summary: `Очищено сообщений (${deletedIds.length}) в чате`,
           metadata: {
             mode: data.mode,
-            deletedCount: result.deletedIds.length,
+            deletedCount: deletedIds.length,
             targetUserId: data.targetUserId ?? null,
             threadRootId: data.threadRootId ?? null,
           },
           ipAddress: request.ip,
         });
+        fireAndForget(auditTask, app.log, "recordAuditLog");
       }
       return {
         ok: true,
-        deletedCount: result.deletedIds.length,
-        messageIds: result.deletedIds,
+        deletedCount: deletedIds.length,
+        messageIds: deletedIds,
         deletedAt,
       };
     },
@@ -1180,6 +725,31 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
             403,
             "Внешним пользователям запрещено пересылать сообщения во внутренние чаты",
           );
+      }
+      // Forwarded posts land in each target's General topic; skip closed targets unless all are closed.
+      const writableTargetIds: string[] = [];
+      const targetTopicIds = new Map<string, string | null>();
+      let closedErr: HttpError | null = null;
+      for (const tid of targetIds) {
+        const ta = targetAccessMap.get(tid)!;
+        try {
+          targetTopicIds.set(
+            tid,
+            await assertTopicWritable(tid, null, {
+              canModerate: ta.ok && canModerateTopics(auth, ta.memberRole),
+            }),
+          );
+          writableTargetIds.push(tid);
+        } catch (err) {
+          if (err instanceof HttpError && err.statusCode === 403) {
+            closedErr = err;
+            continue;
+          }
+          throw err;
+        }
+      }
+      if (writableTargetIds.length === 0) {
+        throw closedErr ?? new HttpError(403, "Тема закрыта для новых сообщений");
       }
       const hideAiSummary = await shouldHideAiSummary(auth, srcAccess.conversation);
       const srcMsgs = await db
@@ -1217,7 +787,7 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
         src: typeof messages.$inferSelect;
         nextType: typeof messages.$inferSelect.type;
       }> = [];
-      for (const targetId of targetIds)
+      for (const targetId of writableTargetIds)
         for (const src of srcMsgs)
           pendingMsgs.push({
             targetId,
@@ -1235,6 +805,7 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
               senderId: auth.sub,
               senderName: auth.displayName,
               senderRole: auth.role,
+              topicId: targetTopicIds.get(targetId) ?? null,
               type: nextType,
               content: src.content,
               forwardedFromMessageId: src.forwardedFromMessageId ?? src.id,
@@ -1270,6 +841,16 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
           }
         });
         if (attValues.length > 0) await tx.insert(attachments).values(attValues);
+        for (const pair of out) {
+          if (pair.message.topicId) {
+            await touchTopicLastMessage(
+              pair.message.topicId,
+              pair.message.createdAt,
+              pair.message.id,
+              tx,
+            );
+          }
+        }
         return out;
       });
       if (createdPairs.some((p) => attsByMsg.size > 0 && p.message.type !== "text"))
@@ -1283,7 +864,12 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
       createdPairs.forEach((p, i) => {
         const dto = hydratedAll[i]!;
         io?.to(`conversation:${p.targetId}`).emit("message:new", dto);
-        void markSenderReadAndNotifyNewMessage(p.targetId, dto);
+        fireAndForget(
+          markSenderReadAndNotifyNewMessage(p.targetId, dto),
+          app.log,
+          "markSenderReadAndNotifyNewMessage",
+          { conversationId: p.targetId },
+        );
       });
       return reply.code(201).send({ messages: hydratedAll });
     },
@@ -1315,11 +901,46 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
         id: anchor.message.id,
       };
       const half = 20;
+      // Scope by topic ONLY while forum mode is enabled; topic-less anchors fall into General.
+      const anchorTopic = !access.conversation.topicsEnabled
+        ? undefined
+        : anchor.message.topicId
+          ? (
+              await db
+                .select({ id: conversationTopics.id, isGeneral: conversationTopics.isGeneral })
+                .from(conversationTopics)
+                .where(eq(conversationTopics.id, anchor.message.topicId))
+                .limit(1)
+            )[0]
+          : !anchor.message.threadRootId
+            ? (
+                await db
+                  .select({ id: conversationTopics.id, isGeneral: conversationTopics.isGeneral })
+                  .from(conversationTopics)
+                  .where(
+                    and(
+                      eq(conversationTopics.conversationId, request.params.id),
+                      eq(conversationTopics.isGeneral, true),
+                    ),
+                  )
+                  .limit(1)
+              )[0]
+            : undefined;
+      const scopeTopicId = access.conversation.topicsEnabled
+        ? (anchor.message.topicId ?? anchorTopic?.id ?? null)
+        : null;
       const base = [
         eq(messages.conversationId, request.params.id),
         anchor.message.threadRootId
           ? eq(messages.threadRootId, anchor.message.threadRootId)
           : isNull(messages.threadRootId),
+        ...(scopeTopicId
+          ? [
+              anchorTopic?.isGeneral
+                ? or(eq(messages.topicId, scopeTopicId), isNull(messages.topicId))!
+                : eq(messages.topicId, scopeTopicId),
+            ]
+          : []),
         ...(hideAiSummary ? [ne(messages.type, "ai_summary")] : []),
       ];
       const [olderRaw, newerRaw] = await Promise.all([
@@ -1584,6 +1205,7 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
       const auth = token ? await verifyAuthToken(token) : null;
       let senderId: string | null = null;
       let senderName = "Плюшкин (ИИ)";
+      let canModerate = false;
       let senderRole: UserTokenPayload["role"] | "ai_agent" = "ai_agent";
       if (auth) {
         if (auth.kind === "user") {
@@ -1594,6 +1216,7 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
           senderId = auth.sub;
           senderName = auth.displayName;
           senderRole = auth.role;
+          canModerate = canModerateTopics(auth, access.memberRole);
         } else if (auth.kind === "connector") {
           const reqTier = request.headers["x-lsm-requester-tier"];
           if ((Array.isArray(reqTier) ? reqTier[0] : reqTier) === "external")
@@ -1651,6 +1274,7 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
         senderName = agent.displayName;
       }
       const data = parseBody(createPollSchema, request.body ?? {});
+      const resolvedTopicId = await assertTopicWritable(convId, data.topicId, { canModerate });
       const inserted = await db.transaction(async (tx) => {
         const [cp] = await tx
           .insert(polls)
@@ -1665,24 +1289,30 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
         await tx
           .insert(pollOptions)
           .values(data.options.map((text, idx) => ({ pollId: cp!.id, position: idx, text })));
-        return (
-          await tx
-            .insert(messages)
-            .values({
-              conversationId: convId,
-              senderId,
-              senderName,
-              senderRole,
-              type: "poll",
-              content: data.question,
-              pollId: cp!.id,
-            })
-            .returning()
-        )[0]!;
+        const [msg] = await tx
+          .insert(messages)
+          .values({
+            conversationId: convId,
+            senderId,
+            senderName,
+            senderRole,
+            type: "poll",
+            content: data.question,
+            pollId: cp!.id,
+            topicId: resolvedTopicId,
+          })
+          .returning();
+        if (resolvedTopicId)
+          await touchTopicLastMessage(resolvedTopicId, msg!.createdAt, msg!.id, tx);
+        return msg!;
       });
       const [dto] = await hydrateMessages([inserted], senderId, { includeThreadSummaries: false });
       getSocketServer()?.to(`conversation:${convId}`).emit("message:new", dto!);
-      void markSenderReadAndNotifyNewMessage(convId, dto!);
+      fireAndForget(
+        markSenderReadAndNotifyNewMessage(convId, dto!),
+        app.log,
+        "markSenderReadAndNotifyNewMessage",
+      );
       return reply.code(201).send({ message: dto, poll: dto!.poll ?? null });
     },
   );
@@ -1834,7 +1464,13 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
       }
       if (!access.ok) throw new HttpError(access.status, access.error);
       const [msg] = await db
-        .select({ id: messages.id, pinnedAt: messages.pinnedAt, deletedAt: messages.deletedAt })
+        .select({
+          id: messages.id,
+          pinnedAt: messages.pinnedAt,
+          deletedAt: messages.deletedAt,
+          topicId: messages.topicId,
+          threadRootId: messages.threadRootId,
+        })
         .from(messages)
         .where(
           and(
@@ -1894,6 +1530,11 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
           personalPinnedAt,
         };
       }
+      if (!msg.threadRootId) {
+        await assertTopicWritable(request.params.id, msg.topicId, {
+          canModerate: canModerateTopics(auth, access.memberRole),
+        });
+      }
       const nextPinnedAt = (data.pinned !== undefined ? data.pinned : msg.pinnedAt === null)
         ? new Date()
         : null;
@@ -1921,25 +1562,46 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
     },
   );
 
-  app.get<{ Params: { id: string } }>(
+  app.get<{ Params: { id: string }; Querystring: { topicId?: string } }>(
     "/api/v1/conversations/:id/scheduled-messages",
     async (request) => {
       const auth = await requireAnyAuth(request);
       if (auth.kind !== "user") return { scheduledMessages: [] };
       const access = await assertConversationAccess(auth, request.params.id, "read");
       if (!access.ok) throw new HttpError(access.status, access.error);
+      const parsedTopic = uuidSchema
+        .optional()
+        .safeParse(request.query.topicId === undefined ? undefined : request.query.topicId.trim());
+      if (!parsedTopic.success) throw new HttpError(400, "Некорректный topicId");
+      const topicId = parsedTopic.data;
+      const conds = [
+        eq(scheduledMessages.conversationId, request.params.id),
+        eq(scheduledMessages.senderId, auth.sub),
+        eq(scheduledMessages.status, "pending"),
+      ];
+      if (access.conversation.topicsEnabled && topicId) {
+        const [topic] = await db
+          .select({ isGeneral: conversationTopics.isGeneral })
+          .from(conversationTopics)
+          .where(
+            and(
+              eq(conversationTopics.id, topicId),
+              eq(conversationTopics.conversationId, request.params.id),
+            ),
+          )
+          .limit(1);
+        conds.push(
+          topic?.isGeneral
+            ? or(eq(scheduledMessages.topicId, topicId), isNull(scheduledMessages.topicId))!
+            : eq(scheduledMessages.topicId, topicId),
+        );
+      }
       return {
         scheduledMessages: (
           await db
             .select()
             .from(scheduledMessages)
-            .where(
-              and(
-                eq(scheduledMessages.conversationId, request.params.id),
-                eq(scheduledMessages.senderId, auth.sub),
-                eq(scheduledMessages.status, "pending"),
-              ),
-            )
+            .where(and(...conds))
             .orderBy(asc(scheduledMessages.scheduledFor))
             .limit(100)
         ).map(toScheduledMessageDto),
@@ -1958,6 +1620,9 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
       if (!access.ok) throw new HttpError(access.status, access.error);
       const data = parseBody(createScheduledMessageSchema, request.body);
       const scheduledFor = parseFutureScheduleDate(data.scheduledFor);
+      const resolvedTopicId = await assertTopicWritable(request.params.id, data.topicId, {
+        canModerate: canModerateTopics(auth, access.memberRole),
+      });
       const parent = data.replyToId
         ? (
             await db
@@ -1982,6 +1647,7 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
           type: data.type,
           content: data.content,
           replyToId: parent?.id ?? null,
+          topicId: resolvedTopicId,
           scheduledFor,
           status: "pending",
         })

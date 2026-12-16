@@ -1,12 +1,15 @@
-import type {
-  CalendarEventDTO,
-  ConversationMemberDTO,
-  ConversationSummaryDTO,
-  ExchangeMailFolder,
-  MeetingSummary,
-  PublicUser,
-  ServerToClientEvents,
-  UserNotificationItem,
+import {
+  adjustConversationTopicCount,
+  type CalendarEventDTO,
+  type ConversationListPatch,
+  type ConversationMemberDTO,
+  type ConversationSummaryDTO,
+  type ExchangeMailFolder,
+  type MeetingSummary,
+  type PublicUser,
+  patchConversationList,
+  type ServerToClientEvents,
+  type UserNotificationItem,
 } from "@lsm/shared/client";
 import {
   type Dispatch,
@@ -20,6 +23,7 @@ import { api } from "../api";
 import type { IncomingCallPayload } from "../components/IncomingCallModal";
 import type { WorkspaceToastItem } from "../components/WorkspaceToastStack";
 import type { CalendarScope, CalendarViewMode } from "../lib/calendarViewMode";
+import { applyViewedMessageNotify, JOIN_REQUEST_EVENT } from "../lib/chatTelegramHelpers";
 import { getDesktopBridge } from "../lib/desktopBridge";
 import { clearActiveCallRecovery } from "../lib/mediaPrefs";
 import { getCachedBrowserPushEndpoint } from "../lib/pushClient";
@@ -259,6 +263,29 @@ export function useWorkspaceSocket(opts: {
       );
       c().setViewingProfileUser((prev) => (prev && prev.id === u.id ? u : prev));
     };
+    // Video chat / bots / topic counters are patched locally from socket payloads (no refetch).
+    const patchConv = (id: string, patch: ConversationListPatch) =>
+      active && c().setConversations((prev) => patchConversationList(prev, id, patch));
+    const onGroupVideoChat: ServerToClientEvents["group_video_chat:updated"] = (p) =>
+      patchConv(p.conversationId, { activeVideoChat: p.videoChat });
+    const onBotsUpdated: ServerToClientEvents["conversation:bots_updated"] = (p) =>
+      patchConv(p.conversationId, { botCount: p.botCount });
+    const bumpTopics = (p: { conversationId: string }, delta: number) =>
+      active &&
+      c().setConversations((prev) => adjustConversationTopicCount(prev, p.conversationId, delta));
+    const onJoinRequest: ServerToClientEvents["conversation:join_request"] = (p) => {
+      if (!active) return;
+      window.dispatchEvent(new CustomEvent(JOIN_REQUEST_EVENT, { detail: p }));
+      if (p.pendingCount <= 0) return;
+      const conv = c().conversationsRef.current.find((cv) => cv.id === p.conversationId);
+      pushToast({
+        id: `join-request-${p.conversationId}`,
+        tone: "info",
+        title: "Заявки на вступление",
+        message: `${conv?.title ?? "Группа"}: ожидают одобрения — ${p.pendingCount}`,
+        onClick: () => c().onOpenNotificationConversation(p.conversationId),
+      });
+    };
     const onTyping: ServerToClientEvents["conversation:typing"] = (p) => {
       if (!active || !p?.conversationId || p.userId === userId) return;
       upsertConversationTyping(p.conversationId, p.userId, p.displayName, p.isTyping, 6500);
@@ -387,24 +414,10 @@ export function useWorkspaceSocket(opts: {
       if (viewing) {
         trackNotifiedMsg(p.messageId);
         c().setConversations((prev) =>
-          prev.map((cv) =>
-            cv.id === p.conversationId
-              ? {
-                  ...cv,
-                  unreadCount: 0,
-                  markedUnread: false,
-                  lastMessage: {
-                    id: p.messageId,
-                    senderName: p.senderName,
-                    content: p.preview,
-                    type: cv.lastMessage?.id === p.messageId ? cv.lastMessage.type : "text",
-                    createdAt: p.createdAt,
-                  },
-                }
-              : cv,
-          ),
+          prev.map((cv) => (cv.id === p.conversationId ? applyViewedMessageNotify(cv, p) : cv)),
         );
-        void api.markConversationRead(token, p.conversationId).catch(() => {});
+        if (!c().conversationsRef.current.find((cv) => cv.id === p.conversationId)?.topicsEnabled)
+          void api.markConversationRead(token, p.conversationId).catch(() => {});
         return;
       }
       if (p.messageId && c().countedNotifyMsgIdsRef.current.has(p.messageId)) return;
@@ -664,6 +677,11 @@ export function useWorkspaceSocket(opts: {
       ["presence:update", onPresenceUpdate],
       ["user:profile_updated", onProfileUpdated],
       ["conversation:typing", onTyping],
+      ["group_video_chat:updated", onGroupVideoChat],
+      ["conversation:bots_updated", onBotsUpdated],
+      ["topic:created", (p: { conversationId: string }) => bumpTopics(p, 1)],
+      ["topic:deleted", (p: { conversationId: string }) => bumpTopics(p, -1)],
+      ["conversation:join_request", onJoinRequest],
       ["conversation:read", onRead],
       ["call:incoming", onCallIncoming],
       ["call:answered_elsewhere", onCallAnsweredElsewhere],

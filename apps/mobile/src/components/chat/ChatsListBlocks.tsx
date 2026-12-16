@@ -1,15 +1,17 @@
 import { Ionicons } from "@expo/vector-icons";
-import type {
-  ChatFolderDTO,
-  ConversationSummaryDTO,
-  GlobalSearchMessageDTO,
-  PublicUser,
-  UpdateConversationPreferencesInput,
-  UserRole,
+import {
+  type ChatFolderDTO,
+  type ConversationSummaryDTO,
+  formatTopicsCountLabel,
+  type GlobalSearchMessageDTO,
+  type PublicUser,
+  type UpdateConversationPreferencesInput,
+  type UserRole,
 } from "@lsm/shared/client";
 import type { ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import { formatMobilePreview, isConversationMuted } from "../../chatUtils";
+import { getConversationRowBadges } from "../../lib/mobileChatTelegramHelpers";
 import {
   doesConversationMatchFolder,
   sortConversationsForList,
@@ -104,12 +106,37 @@ export function buildConversationSheetItems(params: {
     prefs: UpdateConversationPreferencesInput,
   ) => Promise<void>;
   onLeaveConversation: (conversationId: string) => Promise<void>;
+  onGroupVideoChat?: (conv: ConversationSummaryDTO, mode: "start" | "join") => void;
+  onOpenTopics?: (conv: ConversationSummaryDTO) => void;
 }): ActionSheetItem[] {
   const { target } = params;
   if (!target) return [];
   const muted = isConversationMuted(target);
   const hasUnread = target.unreadCount > 0 || Boolean(target.markedUnread);
+  const badges = getConversationRowBadges(target);
   const items: ActionSheetItem[] = [
+    ...(target.type === "group" && params.onGroupVideoChat
+      ? [
+          {
+            label: badges.liveCount !== null ? "Присоединиться к видеочату" : "Начать видеочат",
+            icon: "videocam-outline" as const,
+            tone: "accent" as const,
+            onPress: () =>
+              params.onGroupVideoChat?.(target, badges.liveCount !== null ? "join" : "start"),
+          },
+        ]
+      : []),
+    ...(target.type === "group" && target.topicsEnabled && params.onOpenTopics
+      ? [
+          {
+            label: target.topicCount
+              ? `Темы · ${formatTopicsCountLabel(target.topicCount)}`
+              : "Темы",
+            icon: "albums-outline" as const,
+            onPress: () => params.onOpenTopics?.(target),
+          },
+        ]
+      : []),
     {
       label: target.isPinned ? "Открепить" : "Закрепить сверху",
       icon: target.isPinned ? "pin-outline" : "pin",

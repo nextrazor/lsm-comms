@@ -3,9 +3,6 @@ import {
   acceptExternalInviteSchema,
   addMembersSchema,
   adminResetPasswordSchema,
-  type ChatMessageDTO,
-  type ConversationMemberDTO,
-  type ConversationSummaryDTO,
   type ConversationType,
   conversationTypeSchema,
   createChannelSchema,
@@ -13,9 +10,7 @@ import {
   createExternalInviteSchema,
   createGroupSchema,
   type ExternalInviteDTO,
-  type MemberRole,
   muteConversationMemberSchema,
-  type PublicUser,
   pinConversationSchema,
   reorderPinnedConversationsSchema,
   updateConversationPreferencesSchema,
@@ -23,7 +18,7 @@ import {
   updateMemberRoleSchema,
   updateUserTagsSchema,
 } from "@lsm/shared";
-import { and, asc, desc, eq, gt, inArray, isNull, ne, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { db, pool } from "../db/index.js";
 import {
@@ -32,10 +27,11 @@ import {
   conversationRestrictions,
   conversations,
   externalChatInvites,
-  meetingParticipants,
   messages,
   users,
 } from "../db/schema.js";
+import { chatBots, conversationBots, conversationVideoChats } from "../db/schema-chat-telegram.js";
+import { fireAndForget } from "../lib/async-helpers.js";
 import {
   assertUuid,
   HttpError,
@@ -57,20 +53,42 @@ import {
   onEmployeeDirectoryInvalidate,
   signUserToken,
 } from "../services/auth.js";
-import { dispatchMeetingCallInvites, isMeetingCurrentlyLive } from "../services/meeting-ops.js";
-import { createAndEmitUserNotificationsBatch } from "../services/system-message.js";
+import { invalidateBotFreeConversationCache } from "../services/chat-bot-registry.js";
+import { BANNED_FROM_ROOM } from "../services/chat-invites.js";
+import { enableTopicsWithBackfill, ensureGeneralTopic } from "../services/chat-topics.js";
 import {
-  ensureSignedAvatarUrl,
-  publicUserSelectColumns,
-  toPublicUser,
-} from "../services/user-profile.js";
-import { sendNewMessagePush } from "../services/web-push.js";
+  activeMuteDate,
+  assertConversationAccess,
+  type ConversationAccessMode,
+} from "../services/conversation-access.js";
+import { buildConversationSummariesBatch, getSummary } from "../services/conversation-summary.js";
+import {
+  clearRecentVideoChatParticipant,
+  emitGroupVideoChatUpdated,
+  hasActiveGroupVideoChat,
+} from "../services/group-video-chat.js";
+import { removeLivekitParticipant } from "../services/livekit.js";
+import { dispatchMeetingCallInvites, isMeetingCurrentlyLive } from "../services/meeting-ops.js";
+import { emitConvUpdated, notifyConversationMembers } from "../services/message-events.js";
+import { chatRateLimits } from "../services/rate-limit.js";
+import {
+  createAndEmitUserNotificationsBatch,
+  postSystemMessage,
+} from "../services/system-message.js";
+import { publicUserSelectColumns, toPublicUser } from "../services/user-profile.js";
 import { registerAvatarRoutes } from "./avatar-factory.js";
 import {
-  formatMsgPreview,
-  NON_SECONDARY_PLUSHKIN_DM_SQL,
-  resolveSummaryTitle,
-} from "./plushkin-multimodal.js";
+  banConversationMember,
+  batchUpdatePinOrders,
+  clearConversationBans,
+  createRoomWithMembers,
+  listMembersDto,
+  listPinnedMemberships,
+  normalizeTags,
+  restrictionToMemberCols,
+  syncRestriction,
+} from "./messenger-helpers.js";
+import { NON_SECONDARY_PLUSHKIN_DM_SQL } from "./plushkin-multimodal.js";
 
 const EMP_PRESENCE_CACHE_TTL_MS = 3_000;
 const GUEST_VIS_CACHE_MAX = 2_000;
@@ -81,286 +99,6 @@ onEmployeeDirectoryInvalidate(() => {
   guestPresenceVisCache.clear();
 });
 
-const activeMuteDate = (d: Date | null | undefined, nowMs = Date.now()) =>
-  d && d.getTime() > nowMs ? d : null;
-const restrictionToMemberCols = (
-  r: typeof conversationRestrictions.$inferSelect | undefined,
-  nowMs = Date.now(),
-) => {
-  const chatMutedUntil = activeMuteDate(r?.chatMutedUntil, nowMs);
-  return {
-    role: (r?.restrictedRole === "readonly" ? "readonly" : "member") as MemberRole,
-    chatMutedUntil,
-    chatMutedById: chatMutedUntil ? (r?.updatedById ?? null) : null,
-  };
-};
-
-async function syncRestriction(p: {
-  conversationId: string;
-  userId: string;
-  restrictedRole: MemberRole | null;
-  chatMutedUntil: Date | null;
-  updatedById: string | null;
-}): Promise<void> {
-  const mute = activeMuteDate(p.chatMutedUntil);
-  const role: MemberRole = p.restrictedRole === "readonly" ? "readonly" : "member";
-  if (!mute && role !== "readonly") {
-    await db
-      .delete(conversationRestrictions)
-      .where(
-        and(
-          eq(conversationRestrictions.conversationId, p.conversationId),
-          eq(conversationRestrictions.userId, p.userId),
-        ),
-      );
-    return;
-  }
-  const vals = {
-    restrictedRole: role,
-    chatMutedUntil: mute,
-    updatedById: p.updatedById,
-    updatedAt: new Date(),
-  };
-  await db
-    .insert(conversationRestrictions)
-    .values({ conversationId: p.conversationId, userId: p.userId, ...vals })
-    .onConflictDoUpdate({
-      target: [conversationRestrictions.conversationId, conversationRestrictions.userId],
-      set: vals,
-    });
-}
-
-function normalizeTags(raw?: string[]): string[] {
-  if (!Array.isArray(raw)) return [];
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const item of raw) {
-    const clean = item.trim().replace(/^#+/, "").trim().slice(0, 32).trim();
-    const k = clean.toLowerCase();
-    if (!clean || seen.has(k)) continue;
-    seen.add(k);
-    out.push(clean);
-    if (out.length >= 20) break;
-  }
-  return out;
-}
-
-export type ConversationAccessMode = "read" | "post" | "comment" | "react" | "moderate" | "manage";
-export interface ConversationAccessContext {
-  conversation: typeof conversations.$inferSelect;
-  memberRole: MemberRole | null;
-  memberChatMutedUntil: Date | null;
-  isMember: boolean;
-  mtgCreatedById: string | null;
-  hasParticipant: boolean;
-  participantRole: string | null;
-}
-export type ConversationAccessResult =
-  | {
-      ok: true;
-      conversation: typeof conversations.$inferSelect;
-      memberRole: MemberRole | null;
-      context: ConversationAccessContext;
-    }
-  | { ok: false; status: 403 | 404; error: string };
-
-const formatMuteErr = (d: Date) =>
-  d.getUTCFullYear() >= 2090
-    ? "Вам запрещено отправлять сообщения в этом чате бессрочно"
-    : `Вам запрещено отправлять сообщения в этом чате до ${d.toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" })}`;
-const defaultRoomTitle = (t: ConversationType) =>
-  t === "channel" ? "Канал" : t === "group" ? "Группа" : "Встреча";
-
-export function evaluateConversationAccess(
-  auth: AnyAuthToken,
-  ctx: ConversationAccessContext,
-  mode: ConversationAccessMode,
-): ConversationAccessResult {
-  const { conversation: conv } = ctx;
-  if (auth.kind === "connector") {
-    if (
-      (conv.type !== "meeting" && conv.type !== "dm" && conv.type !== "group") ||
-      auth.conversationId !== conv.id
-    )
-      return { ok: false, status: 403, error: "Нет доступа к этому чату" };
-    if (mode !== "read" && mode !== "post")
-      return { ok: false, status: 403, error: "Недостаточно прав для этого действия" };
-    if (mode === "read" && !auth.capabilities.includes("chat_read"))
-      return { ok: false, status: 403, error: "У коннектора нет права chat_read" };
-    if (mode === "post" && !auth.capabilities.includes("chat_write"))
-      return { ok: false, status: 403, error: "У коннектора нет права chat_write" };
-    return { ok: true, conversation: conv, memberRole: null, context: ctx };
-  }
-  if (conv.type === "meeting") {
-    if (auth.kind === "guest") {
-      if (auth.conversationId !== conv.id)
-        return { ok: false, status: 403, error: "Нет доступа к этому чату" };
-      if (mode !== "read" && mode !== "post")
-        return { ok: false, status: 403, error: "Недостаточно прав для этого действия" };
-      return { ok: true, conversation: conv, memberRole: null, context: ctx };
-    }
-    const isOrg =
-      auth.role === "admin" ||
-      ctx.mtgCreatedById === auth.sub ||
-      ctx.participantRole === "organizer" ||
-      ctx.memberRole === "owner" ||
-      ctx.memberRole === "admin";
-    const isMod = !isOrg && (ctx.participantRole === "moderator" || ctx.memberRole === "moderator");
-    if (!ctx.isMember && !ctx.hasParticipant && !isOrg)
-      return { ok: false, status: 403, error: "Нет доступа к чату этой встречи" };
-    if (mode === "comment")
-      return { ok: false, status: 403, error: "Обсуждения под постами в этом канале отключены" };
-    if ((mode === "post" || mode === "react") && !isOrg) {
-      if (ctx.memberRole === "readonly")
-        return { ok: false, status: 403, error: "У вас режим только для чтения в этом чате" };
-      const mute = activeMuteDate(ctx.memberChatMutedUntil);
-      if (mute) return { ok: false, status: 403, error: formatMuteErr(mute) };
-    }
-    if (mode === "moderate" && !isOrg && !isMod)
-      return { ok: false, status: 403, error: "Недостаточно прав для модерации этого чата" };
-    if (mode === "manage" && !isOrg)
-      return { ok: false, status: 403, error: "Недостаточно прав для управления этим чатом" };
-    return { ok: true, conversation: conv, memberRole: ctx.memberRole, context: ctx };
-  }
-  if (auth.kind !== "user" || !ctx.isMember || !ctx.memberRole)
-    return { ok: false, status: 403, error: "Нет доступа к этому чату" };
-  if (mode === "post" || mode === "react" || mode === "comment") {
-    if (mode === "comment" && (conv.type !== "channel" || !conv.commentsEnabled))
-      return { ok: false, status: 403, error: "Обсуждения под постами в этом канале отключены" };
-    if (ctx.memberRole === "readonly")
-      return { ok: false, status: 403, error: "У вас режим только для чтения в этом чате" };
-    const mute = activeMuteDate(ctx.memberChatMutedUntil);
-    if (mute) return { ok: false, status: 403, error: formatMuteErr(mute) };
-    if (
-      mode === "post" &&
-      conv.type === "channel" &&
-      conv.isBroadcast &&
-      ctx.memberRole !== "owner" &&
-      ctx.memberRole !== "admin" &&
-      auth.role !== "admin"
-    ) {
-      return {
-        ok: false,
-        status: 403,
-        error: "В этом канале публиковать сообщения могут только администраторы",
-      };
-    }
-  }
-  if (
-    mode === "moderate" &&
-    !["owner", "admin", "moderator"].includes(ctx.memberRole) &&
-    auth.role !== "admin"
-  )
-    return { ok: false, status: 403, error: "Недостаточно прав для модерации этого чата" };
-  if (
-    mode === "manage" &&
-    ctx.memberRole !== "owner" &&
-    ctx.memberRole !== "admin" &&
-    auth.role !== "admin"
-  )
-    return { ok: false, status: 403, error: "Недостаточно прав для управления этим чатом" };
-  return { ok: true, conversation: conv, memberRole: ctx.memberRole, context: ctx };
-}
-
-export async function assertConversationsAccessBatch(
-  auth: AnyAuthToken,
-  conversationIds: string[],
-  mode: ConversationAccessMode,
-): Promise<Map<string, ConversationAccessResult>> {
-  const uniq = Array.from(new Set(conversationIds));
-  const map = new Map<string, ConversationAccessResult>();
-  const validIds = uniq.filter((id) => {
-    const ok = isValidUuid(id);
-    if (!ok) map.set(id, { ok: false, status: 404, error: "Чат не найден" });
-    return ok;
-  });
-  if (validIds.length === 0) return map;
-  const whereIds =
-    validIds.length === 1
-      ? eq(conversations.id, validIds[0]!)
-      : inArray(conversations.id, validIds);
-  if (auth.kind !== "user") {
-    for (const conv of await db.select().from(conversations).where(whereIds)) {
-      map.set(
-        conv.id,
-        evaluateConversationAccess(
-          auth,
-          {
-            conversation: conv,
-            memberRole: null,
-            memberChatMutedUntil: null,
-            isMember: false,
-            mtgCreatedById: null,
-            hasParticipant: false,
-            participantRole: null,
-          },
-          mode,
-        ),
-      );
-    }
-  } else {
-    const rows = await db
-      .select({
-        conversation: conversations,
-        memberId: conversationMembers.id,
-        memberRole: conversationMembers.role,
-        memberChatMutedUntil: conversationMembers.chatMutedUntil,
-        mtgCreatedById: callSessions.createdById,
-        participantId: meetingParticipants.id,
-        participantRole: meetingParticipants.role,
-      })
-      .from(conversations)
-      .leftJoin(
-        conversationMembers,
-        and(
-          eq(conversationMembers.conversationId, conversations.id),
-          eq(conversationMembers.userId, auth.sub),
-        ),
-      )
-      .leftJoin(
-        callSessions,
-        and(eq(callSessions.conversationId, conversations.id), eq(callSessions.kind, "meeting")),
-      )
-      .leftJoin(
-        meetingParticipants,
-        and(
-          eq(meetingParticipants.callSessionId, callSessions.id),
-          eq(meetingParticipants.userId, auth.sub),
-        ),
-      )
-      .where(whereIds);
-    for (const r of rows) {
-      if (map.has(r.conversation.id)) continue;
-      map.set(
-        r.conversation.id,
-        evaluateConversationAccess(
-          auth,
-          {
-            conversation: r.conversation,
-            memberRole: r.memberRole ?? null,
-            memberChatMutedUntil: r.memberChatMutedUntil ?? null,
-            isMember: r.memberId !== null,
-            mtgCreatedById: r.mtgCreatedById ?? null,
-            hasParticipant: r.participantId !== null,
-            participantRole: r.participantRole ?? null,
-          },
-          mode,
-        ),
-      );
-    }
-  }
-  for (const id of validIds)
-    if (!map.has(id)) map.set(id, { ok: false, status: 404, error: "Чат не найден" });
-  return map;
-}
-
-export const assertConversationAccess = async (
-  auth: AnyAuthToken,
-  conversationId: string,
-  mode: ConversationAccessMode,
-): Promise<ConversationAccessResult> =>
-  (await assertConversationsAccessBatch(auth, [conversationId], mode)).get(conversationId)!;
-
 async function assertConversationAccessOrThrow(
   auth: AnyAuthToken,
   conversationId: string,
@@ -369,383 +107,6 @@ async function assertConversationAccessOrThrow(
   const access = await assertConversationAccess(auth, conversationId, mode);
   if (!access.ok) throw new HttpError(access.status, access.error);
   return access;
-}
-
-async function buildConversationSummariesBatch(
-  conversationIds: string[],
-  currentUserId: string,
-): Promise<ConversationSummaryDTO[]> {
-  const orderedIds = Array.from(new Set(conversationIds));
-  if (orderedIds.length === 0) return [];
-  const [convRows, memberAggRows, myMemberRows, dmPeerRows, latestRes, unreadRes] =
-    await Promise.all([
-      db.select().from(conversations).where(inArray(conversations.id, orderedIds)),
-      db
-        .select({
-          conversationId: conversationMembers.conversationId,
-          memberCount: sql<number>`count(*)::int`,
-          hasExternalMember: sql<boolean>`coalesce(bool_or(${users.role} = 'guest'), false)`,
-        })
-        .from(conversationMembers)
-        .innerJoin(users, eq(conversationMembers.userId, users.id))
-        .where(inArray(conversationMembers.conversationId, orderedIds))
-        .groupBy(conversationMembers.conversationId),
-      db
-        .select({
-          conversationId: conversationMembers.conversationId,
-          role: conversationMembers.role,
-          isPinned: conversationMembers.isPinned,
-          pinOrder: conversationMembers.pinOrder,
-          mutedUntil: conversationMembers.mutedUntil,
-          chatMutedUntil: conversationMembers.chatMutedUntil,
-          isArchived: conversationMembers.isArchived,
-          markedUnread: conversationMembers.markedUnread,
-        })
-        .from(conversationMembers)
-        .where(
-          and(
-            inArray(conversationMembers.conversationId, orderedIds),
-            eq(conversationMembers.userId, currentUserId),
-          ),
-        ),
-      db
-        .select({
-          conversationId: conversationMembers.conversationId,
-          userId: conversationMembers.userId,
-          lastReadAt: conversationMembers.lastReadAt,
-          ...publicUserSelectColumns,
-          userRole: users.role,
-        })
-        .from(conversationMembers)
-        .innerJoin(conversations, eq(conversationMembers.conversationId, conversations.id))
-        .innerJoin(users, eq(conversationMembers.userId, users.id))
-        .where(
-          and(
-            inArray(conversationMembers.conversationId, orderedIds),
-            eq(conversations.type, "dm"),
-            ne(conversationMembers.userId, currentUserId),
-          ),
-        )
-        .orderBy(asc(conversationMembers.joinedAt)),
-      pool.query<{
-        conversationId: string;
-        id: string;
-        senderName: string;
-        content: string;
-        type: ChatMessageDTO["type"];
-        createdAt: Date | string;
-      }>(
-        `SELECT DISTINCT ON (m.conversation_id) m.conversation_id AS "conversationId", m.id, m.sender_name AS "senderName", m.content, m.type, m.created_at AS "createdAt"
-       FROM messages m WHERE m.conversation_id = ANY($1::uuid[]) AND m.deleted_at IS NULL AND m.thread_root_id IS NULL ORDER BY m.conversation_id, m.created_at DESC, m.id DESC`,
-        [orderedIds],
-      ),
-      pool.query<{ conversationId: string; unreadCount: number }>(
-        `SELECT m.conversation_id AS "conversationId", COUNT(*)::int AS "unreadCount" FROM conversation_members cm INNER JOIN messages m ON m.conversation_id = cm.conversation_id
-        AND m.deleted_at IS NULL AND m.thread_root_id IS NULL AND m.created_at > cm.last_read_at AND (m.sender_id IS NULL OR m.sender_id <> $2::uuid)
-       WHERE cm.user_id = $2::uuid AND cm.conversation_id = ANY($1::uuid[]) GROUP BY m.conversation_id`,
-        [orderedIds, currentUserId],
-      ),
-    ]);
-  const convById = new Map(convRows.map((c) => [c.id, c]));
-  const aggById = new Map(memberAggRows.map((a) => [a.conversationId, a]));
-  const myById = new Map(myMemberRows.map((m) => [m.conversationId, m]));
-  const peerById = new Map<string, PublicUser>();
-  const peerReadById = new Map<string, string | null>();
-  for (const r of dmPeerRows) {
-    if (peerById.has(r.conversationId)) continue;
-    peerById.set(
-      r.conversationId,
-      toPublicUser({
-        ...r,
-        id: r.userId,
-        role: r.userRole,
-        avatarUrl: ensureSignedAvatarUrl("user", r.userId, r.avatarUrl),
-      }),
-    );
-    peerReadById.set(r.conversationId, toIsoOrNull(r.lastReadAt));
-  }
-  const latestById = new Map(latestRes.rows.map((r) => [r.conversationId, r]));
-  const unreadById = new Map(
-    unreadRes.rows.map((r) => [r.conversationId, Number(r.unreadCount ?? 0)]),
-  );
-  const nowMs = Date.now();
-  return orderedIds.flatMap((cid) => {
-    const c = convById.get(cid);
-    if (!c) return [];
-    const agg = aggById.get(cid);
-    const my = myById.get(cid) ?? null;
-    const peer = c.type === "dm" ? (peerById.get(cid) ?? null) : null;
-    const latest = latestById.get(cid) ?? null;
-    return [
-      {
-        id: c.id,
-        type: c.type,
-        title: resolveSummaryTitle(c.type, c.title, peer, defaultRoomTitle(c.type)),
-        description: c.description,
-        avatarUrl: ensureSignedAvatarUrl("conversation", c.id, c.avatarUrl),
-        tags: Array.isArray(c.tags) ? c.tags : [],
-        isBroadcast: c.isBroadcast,
-        isPublic: c.isPublic,
-        commentsEnabled: c.commentsEnabled,
-        isExternalAllowed: c.isExternalAllowed,
-        hasExternalMember: Boolean(agg?.hasExternalMember),
-        myRole: my?.role ?? null,
-        myChatMutedUntil: toIsoOrNull(activeMuteDate(my?.chatMutedUntil, nowMs)),
-        memberCount: Number(agg?.memberCount ?? 0),
-        isPinned: Boolean(my?.isPinned),
-        pinOrder: my?.isPinned ? (my.pinOrder ?? 0) : null,
-        unreadCount: my ? (unreadById.get(cid) ?? 0) : 0,
-        mutedUntil: toIsoOrNull(my?.mutedUntil),
-        isArchived: Boolean(my?.isArchived),
-        markedUnread: Boolean(my?.markedUnread),
-        peerLastReadAt: c.type === "dm" ? (peerReadById.get(cid) ?? null) : null,
-        peerUserId: c.type === "dm" ? (peer?.id ?? null) : null,
-        peerUser: peer,
-        lastMessage: latest
-          ? {
-              id: latest.id,
-              senderName: latest.senderName,
-              content: latest.content,
-              type: latest.type,
-              createdAt: toIso(latest.createdAt),
-            }
-          : null,
-        createdAt: toIso(c.createdAt),
-      },
-    ];
-  });
-}
-
-export const getSummary = (cid: string, uid: string) =>
-  buildConversationSummariesBatch([cid], uid).then((r) => r[0]!);
-
-type ConvUpdatedHint = {
-  conversationId: string;
-  reason?: "message" | "read" | "pin" | "members" | "created" | "updated";
-  lastMessage?: ConversationSummaryDTO["lastMessage"];
-  senderId?: string | null;
-  unreadCount?: number;
-  isPinned?: boolean;
-  pinOrder?: number | null;
-};
-const emitConvUpdated = (
-  io: NonNullable<ReturnType<typeof getSocketServer>>,
-  uid: string,
-  p: ConvUpdatedHint,
-) => io.to(`user:${uid}`).emit("conversation:updated", p);
-const emitMembersEvt = (
-  io: NonNullable<ReturnType<typeof getSocketServer>>,
-  room: string,
-  p: {
-    conversationId: string;
-    action?: "added" | "removed" | "role_changed" | "joined" | "mute_changed";
-    userIds?: string[];
-  },
-) =>
-  (io.to(room) as unknown as { emit: (e: string, d: typeof p) => void }).emit(
-    "conversation:members_updated",
-    p,
-  );
-
-export async function markSenderReadAndNotifyNewMessage(
-  conversationId: string,
-  message: ChatMessageDTO,
-): Promise<void> {
-  if (message.senderId) {
-    await db
-      .update(conversationMembers)
-      .set({ lastReadAt: new Date(message.createdAt), markedUnread: false })
-      .where(
-        and(
-          eq(conversationMembers.conversationId, conversationId),
-          eq(conversationMembers.userId, message.senderId),
-        ),
-      );
-  }
-  const io = getSocketServer();
-  const [conv] = await db
-    .select({ id: conversations.id, type: conversations.type, title: conversations.title })
-    .from(conversations)
-    .where(eq(conversations.id, conversationId))
-    .limit(1);
-  if (!conv) return;
-  const memberRows = await db
-    .select({ userId: conversationMembers.userId, mutedUntil: conversationMembers.mutedUntil })
-    .from(conversationMembers)
-    .where(eq(conversationMembers.conversationId, conversationId));
-  const preview = formatMsgPreview(message);
-  const conversationTitle =
-    conv.type === "dm" ? message.senderName : conv.title || defaultRoomTitle(conv.type);
-  const lastMessage: ConversationSummaryDTO["lastMessage"] = {
-    id: message.id,
-    senderName: message.senderName,
-    content: message.content,
-    type: message.type,
-    createdAt: message.createdAt,
-  };
-  const nowMs = Date.now();
-  const pushRecipients: string[] = [];
-  for (const row of memberRows) {
-    if (io)
-      emitConvUpdated(io, row.userId, {
-        conversationId,
-        reason: "message",
-        lastMessage,
-        senderId: message.senderId,
-      });
-    if (
-      conv.type !== "meeting" &&
-      row.userId !== message.senderId &&
-      !activeMuteDate(row.mutedUntil, nowMs)
-    ) {
-      pushRecipients.push(row.userId);
-      io?.to(`user:${row.userId}`).emit("conversation:message_notify", {
-        conversationId,
-        conversationTitle,
-        conversationType: conv.type,
-        messageId: message.id,
-        senderId: message.senderId,
-        senderName: message.senderName,
-        preview,
-        createdAt: message.createdAt,
-      });
-    }
-  }
-  if (pushRecipients.length > 0)
-    void sendNewMessagePush({
-      recipientUserIds: pushRecipients,
-      conversationId,
-      conversationTitle,
-      senderName: message.senderName,
-      messageType: message.type,
-      content: preview,
-    });
-}
-
-export async function notifyConversationMembers(
-  conversationId: string,
-  options?: {
-    membersUpdated?: boolean;
-    action?: "added" | "removed" | "role_changed" | "joined" | "mute_changed";
-    userIds?: string[];
-    extraUserIds?: string[];
-  },
-): Promise<void> {
-  const io = getSocketServer();
-  if (!io) return;
-  const rows = await db
-    .select({ userId: conversationMembers.userId })
-    .from(conversationMembers)
-    .where(eq(conversationMembers.conversationId, conversationId));
-  const targets = new Set([...rows.map((r) => r.userId), ...(options?.extraUserIds ?? [])]);
-  const upd: ConvUpdatedHint = {
-    conversationId,
-    ...(options?.membersUpdated ? { reason: "members" } : {}),
-  };
-  const mem = options?.membersUpdated
-    ? {
-        conversationId,
-        ...(options.action ? { action: options.action } : {}),
-        ...(options.userIds ? { userIds: options.userIds } : {}),
-      }
-    : null;
-  for (const uid of targets) {
-    emitConvUpdated(io, uid, upd);
-    if (mem) emitMembersEvt(io, `user:${uid}`, mem);
-  }
-  if (mem) emitMembersEvt(io, `conversation:${conversationId}`, mem);
-}
-
-async function listMembersDto(conversationId: string): Promise<ConversationMemberDTO[]> {
-  const rows = await db
-    .select({
-      userId: conversationMembers.userId,
-      role: conversationMembers.role,
-      chatMutedUntil: conversationMembers.chatMutedUntil,
-      joinedAt: conversationMembers.joinedAt,
-      displayName: users.displayName,
-      fullName: users.fullName,
-      email: users.email,
-      avatarUrl: users.avatarUrl,
-      jobTitle: users.jobTitle,
-      statusText: users.statusText,
-      statusEmoji: users.statusEmoji,
-      userRole: users.role,
-    })
-    .from(conversationMembers)
-    .innerJoin(users, eq(conversationMembers.userId, users.id))
-    .where(eq(conversationMembers.conversationId, conversationId))
-    .orderBy(asc(conversationMembers.joinedAt));
-  const nowMs = Date.now();
-  return rows.map((r) => ({
-    userId: r.userId,
-    displayName: r.displayName,
-    fullName: r.fullName ?? null,
-    email: r.email,
-    avatarUrl: ensureSignedAvatarUrl("user", r.userId, r.avatarUrl),
-    jobTitle: r.jobTitle ?? null,
-    statusText: r.statusText ?? null,
-    statusEmoji: r.statusEmoji ?? null,
-    role: r.role,
-    userRole: r.userRole,
-    isExternal: r.userRole === "guest",
-    chatMutedUntil: toIsoOrNull(activeMuteDate(r.chatMutedUntil, nowMs)),
-    joinedAt: toIso(r.joinedAt),
-  }));
-}
-
-const listPinnedMemberships = (userId: string) =>
-  db
-    .select({
-      id: conversationMembers.id,
-      conversationId: conversationMembers.conversationId,
-      pinOrder: conversationMembers.pinOrder,
-    })
-    .from(conversationMembers)
-    .where(and(eq(conversationMembers.userId, userId), eq(conversationMembers.isPinned, true)))
-    .orderBy(asc(conversationMembers.pinOrder), asc(conversationMembers.joinedAt));
-
-async function batchUpdatePinOrders(
-  updates: Array<{ id: string; pinOrder: number }>,
-): Promise<void> {
-  if (updates.length > 0) {
-    await pool.query(
-      `UPDATE conversation_members AS cm SET pin_order = v.pin_order FROM UNNEST($1::uuid[], $2::int[]) AS v(id, pin_order) WHERE cm.id = v.id`,
-      [updates.map((u) => u.id), updates.map((u) => u.pinOrder)],
-    );
-  }
-}
-
-async function createRoomWithMembers(p: {
-  ownerId: string;
-  values: typeof conversations.$inferInsert;
-  rawMemberIds: string[];
-  allowGuests: boolean;
-}) {
-  const uniq = Array.from(new Set(p.rawMemberIds.filter((id) => id !== p.ownerId)));
-  const memberIds =
-    uniq.length > 0
-      ? (
-          await db
-            .select({ id: users.id, role: users.role })
-            .from(users)
-            .where(inArray(users.id, uniq))
-        )
-          .filter((u) => p.allowGuests || u.role !== "guest")
-          .map((u) => u.id)
-      : [];
-  return db.transaction(async (tx) => {
-    const [conv] = await tx.insert(conversations).values(p.values).returning();
-    await tx.insert(conversationMembers).values([
-      { conversationId: conv!.id, userId: p.ownerId, role: "owner" as const },
-      ...memberIds.map((userId) => ({
-        conversationId: conv!.id,
-        userId,
-        role: "member" as const,
-      })),
-    ]);
-    return conv!;
-  });
 }
 
 async function loadEmployeePresenceDirectory(now: number) {
@@ -998,20 +359,42 @@ export async function registerMessengerRoutes(app: FastifyInstance): Promise<voi
     return { conversations: summaries };
   });
 
-  app.get("/api/v1/conversations/discover", async (request) => {
-    const auth = await requireEmployee(request, "Каталог каналов недоступен внешним пользователям");
-    const chans = await db
-      .select({ id: conversations.id })
-      .from(conversations)
-      .where(and(eq(conversations.type, "channel"), eq(conversations.isPublic, true)))
-      .orderBy(desc(conversations.createdAt));
-    return {
-      channels: await buildConversationSummariesBatch(
-        chans.map((r) => r.id),
-        auth.sub,
-      ),
-    };
-  });
+  app.get<{ Querystring: { q?: string; limit?: string; offset?: string } }>(
+    "/api/v1/conversations/discover",
+    async (request) => {
+      const auth = await requireEmployee(
+        request,
+        "Каталог каналов недоступен внешним пользователям",
+      );
+      const limit = Math.min(100, Math.max(1, Number(request.query.limit) || 50));
+      const offset = Math.min(10_000, Math.max(0, Number(request.query.offset) || 0));
+      const needle = request.query.q?.trim().toLowerCase().slice(0, 100) || "";
+      const chans = await db
+        .select({ id: conversations.id })
+        .from(conversations)
+        .where(
+          and(
+            inArray(conversations.type, ["channel", "group"]),
+            eq(conversations.isPublic, true),
+            needle
+              ? sql`(strpos(lower(coalesce(${conversations.title}, '')), ${needle}) > 0 OR strpos(lower(coalesce(${conversations.description}, '')), ${needle}) > 0)`
+              : undefined,
+          ),
+        )
+        .orderBy(desc(conversations.createdAt), desc(conversations.id))
+        .limit(limit + 1)
+        .offset(offset);
+      const page = chans.slice(0, limit);
+      return {
+        channels: await buildConversationSummariesBatch(
+          page.map((r) => r.id),
+          auth.sub,
+        ),
+        hasMore: chans.length > limit,
+        nextOffset: chans.length > limit ? offset + limit : null,
+      };
+    },
+  );
 
   app.post("/api/v1/conversations/dm", async (request, reply) => {
     const auth = await requireEmployee(
@@ -1270,10 +653,13 @@ export async function registerMessengerRoutes(app: FastifyInstance): Promise<voi
         title: data.title,
         description: data.description || null,
         tags: normalizeTags(data.tags),
+        isPublic: data.isPublic,
+        topicsEnabled: data.topicsEnabled,
         isExternalAllowed: data.isExternalAllowed,
         createdById: auth.sub,
       },
     });
+    if (data.topicsEnabled) await ensureGeneralTopic(conv.id, auth.sub);
     await notifyConversationMembers(conv.id);
     return reply.code(201).send({ conversation: await getSummary(conv.id, auth.sub) });
   });
@@ -1312,27 +698,38 @@ export async function registerMessengerRoutes(app: FastifyInstance): Promise<voi
       .where(eq(conversations.id, assertUuid(request.params.id, 404, "Канал не найден")))
       .limit(1);
     if (!conv) throw new HttpError(404, "Канал не найден");
-    if (conv.type !== "channel" || !conv.isPublic)
+    if ((conv.type !== "channel" && conv.type !== "group") || !conv.isPublic)
       throw new HttpError(403, "К этому чату нельзя присоединиться самостоятельно");
-    const [r] = await db
-      .select()
-      .from(conversationRestrictions)
-      .where(
-        and(
-          eq(conversationRestrictions.conversationId, conv.id),
-          eq(conversationRestrictions.userId, auth.sub),
-        ),
-      )
-      .limit(1);
-    await db
-      .insert(conversationMembers)
-      .values({ conversationId: conv.id, userId: auth.sub, ...restrictionToMemberCols(r) })
-      .onConflictDoNothing();
-    await notifyConversationMembers(conv.id, {
-      membersUpdated: true,
-      action: "joined",
-      userIds: [auth.sub],
+    chatRateLimits.inviteJoin.consumeOrThrow(auth.sub, "Слишком много попыток вступления");
+    const inserted = await db.transaction(async (tx) => {
+      const [r] = await tx
+        .select()
+        .from(conversationRestrictions)
+        .where(
+          and(
+            eq(conversationRestrictions.conversationId, conv.id),
+            eq(conversationRestrictions.userId, auth.sub),
+          ),
+        )
+        .for("update")
+        .limit(1);
+      if (r?.bannedAt) throw new HttpError(403, BANNED_FROM_ROOM);
+      return tx
+        .insert(conversationMembers)
+        .values({ conversationId: conv.id, userId: auth.sub, ...restrictionToMemberCols(r) })
+        .onConflictDoNothing()
+        .returning({ id: conversationMembers.id });
     });
+    // Idempotent: an existing member gets the summary without a duplicate event / system post.
+    if (inserted.length > 0) {
+      if (conv.type === "group")
+        await postSystemMessage(conv.id, `${auth.displayName} присоединился к группе`);
+      await notifyConversationMembers(conv.id, {
+        membersUpdated: true,
+        action: "joined",
+        userIds: [auth.sub],
+      });
+    }
     return { conversation: await getSummary(conv.id, auth.sub) };
   });
 
@@ -1361,6 +758,7 @@ export async function registerMessengerRoutes(app: FastifyInstance): Promise<voi
     if (!access.conversation.isExternalAllowed && validUsers.some((u) => u.role === "guest"))
       throw new HttpError(403, "В этот чат нельзя добавлять внешних пользователей");
     const validIds = validUsers.map((u) => u.id);
+    await clearConversationBans(access.conversation.id, validIds, auth.sub);
     const nowMs = Date.now();
     const restrByUid = new Map(
       (
@@ -1407,8 +805,10 @@ export async function registerMessengerRoutes(app: FastifyInstance): Promise<voi
         )
         .orderBy(desc(callSessions.createdAt))
         .limit(1);
+      // Drop-in group video chats never ring new members: the live banner invites them instead.
       if (
         activeCall &&
+        !(await hasActiveGroupVideoChat(activeCall.id)) &&
         ((activeCall.status === "ringing" &&
           Date.now() - activeCall.createdAt.getTime() < 90_000) ||
           (await isMeetingCurrentlyLive(activeCall.id, activeCall.livekitRoomName)))
@@ -1646,11 +1046,76 @@ export async function registerMessengerRoutes(app: FastifyInstance): Promise<voi
           updatedById: target.chatMutedById ?? auth.sub,
         });
       }
-      await db.delete(conversationMembers).where(eq(conversationMembers.id, target.id));
+      if (!isSelf) await banConversationMember(access.conversation.id, targetUid, auth.sub);
+      const unlinkedBots = await db.transaction(async (tx) => {
+        await tx.delete(conversationMembers).where(eq(conversationMembers.id, target.id));
+        // Removing a bot account from members also revokes its webhook/Bot-API link.
+        const botRows = await tx
+          .select({ id: chatBots.id })
+          .from(chatBots)
+          .where(eq(chatBots.userId, targetUid));
+        if (botRows.length === 0) return 0;
+        const removed = await tx
+          .delete(conversationBots)
+          .where(
+            and(
+              eq(conversationBots.conversationId, access.conversation.id),
+              inArray(
+                conversationBots.botId,
+                botRows.map((b) => b.id),
+              ),
+            ),
+          )
+          .returning({ id: conversationBots.id });
+        return removed.length;
+      });
       invalidateEmployeeDirectoryCache();
+      invalidateBotFreeConversationCache(access.conversation.id);
+      if (unlinkedBots > 0) {
+        const [botCount] = await db
+          .select({ n: sql<number>`count(*)::int` })
+          .from(conversationBots)
+          .where(eq(conversationBots.conversationId, access.conversation.id));
+        getSocketServer()
+          ?.to(`conversation:${access.conversation.id}`)
+          .emit("conversation:bots_updated", {
+            conversationId: access.conversation.id,
+            botCount: botCount?.n ?? 0,
+          });
+      }
       getSocketServer()
         ?.in(`user:${targetUid}`)
         .socketsLeave(`conversation:${access.conversation.id}`);
+      const [activeVideo] = await db
+        .select({
+          callSessionId: conversationVideoChats.callSessionId,
+          livekitRoomName: callSessions.livekitRoomName,
+        })
+        .from(conversationVideoChats)
+        .innerJoin(callSessions, eq(callSessions.id, conversationVideoChats.callSessionId))
+        .where(
+          and(
+            eq(conversationVideoChats.conversationId, access.conversation.id),
+            eq(conversationVideoChats.status, "active"),
+            inArray(callSessions.status, ["ringing", "active"]),
+          ),
+        )
+        .limit(1);
+      if (activeVideo) {
+        clearRecentVideoChatParticipant(activeVideo.callSessionId, targetUid);
+        fireAndForget(
+          removeLivekitParticipant(activeVideo.livekitRoomName, `user:${targetUid}`),
+          app.log,
+          "removeLivekitParticipant",
+          { conversationId: access.conversation.id, targetUid },
+        );
+        fireAndForget(
+          emitGroupVideoChatUpdated(access.conversation.id),
+          app.log,
+          "emitGroupVideoChatUpdated",
+          { conversationId: access.conversation.id },
+        );
+      }
       await notifyConversationMembers(access.conversation.id, {
         membersUpdated: true,
         action: "removed",
@@ -1747,6 +1212,14 @@ export async function registerMessengerRoutes(app: FastifyInstance): Promise<voi
           eq(conversationMembers.userId, auth.sub),
         ),
       );
+    // Forum "mark as read" clears every topic persistently (topic markers drive forum unread).
+    if (access.conversation.type === "group" && access.conversation.topicsEnabled) {
+      await db.execute(sql`
+        INSERT INTO conversation_topic_reads (topic_id, user_id, last_read_at)
+        SELECT t.id, ${auth.sub}::uuid, ${now} FROM conversation_topics t
+        WHERE t.conversation_id = ${access.conversation.id}
+        ON CONFLICT (topic_id, user_id) DO UPDATE SET last_read_at = EXCLUDED.last_read_at`);
+    }
     const io = getSocketServer();
     if (io) {
       emitConvUpdated(io, auth.sub, {
@@ -1783,13 +1256,26 @@ export async function registerMessengerRoutes(app: FastifyInstance): Promise<voi
               ? { commentsEnabled: data.commentsEnabled }
               : {}),
           }
-        : {}),
+        : access.conversation.type === "group"
+          ? {
+              ...(data.isPublic !== undefined ? { isPublic: data.isPublic } : {}),
+              ...(data.topicsEnabled !== undefined ? { topicsEnabled: data.topicsEnabled } : {}),
+            }
+          : {}),
     };
     if (Object.keys(updates).length > 0) {
       await db
         .update(conversations)
         .set(updates)
         .where(eq(conversations.id, access.conversation.id));
+      // Legacy root messages move into General only on the false → true flip (bounded batches).
+      if (
+        access.conversation.type === "group" &&
+        data.topicsEnabled === true &&
+        !access.conversation.topicsEnabled
+      ) {
+        await enableTopicsWithBackfill(access.conversation.id, auth.sub);
+      }
       await notifyConversationMembers(access.conversation.id);
     }
     return { conversation: await getSummary(access.conversation.id, auth.sub) };
@@ -1869,7 +1355,7 @@ export async function registerMessengerRoutes(app: FastifyInstance): Promise<voi
       const meta = row?.meta as { type?: string; isPublic?: boolean } | undefined;
       if (
         !(
-          meta?.type === "channel" &&
+          (meta?.type === "channel" || meta?.type === "group") &&
           meta.isPublic &&
           auth.kind === "user" &&
           auth.role !== "guest"

@@ -58,12 +58,12 @@ import {
   jsonb,
   pgEnum,
   pgTable,
-  primaryKey,
   text,
   timestamp,
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
+import { conversationTopics } from "./schema-chat-telegram.js";
 import { pushPrefColumns } from "./schema-columns.js";
 
 const pk = () => uuid("id").defaultRandom().primaryKey();
@@ -176,6 +176,7 @@ export const conversations = pgTable(
     isBroadcast: bool("is_broadcast", false),
     isPublic: bool("is_public", false),
     commentsEnabled: bool("comments_enabled", false),
+    topicsEnabled: bool("topics_enabled", false),
     isExternalAllowed: bool("is_external_allowed", false),
     createdById: uRef("created_by_id", "set null"),
     createdAt: tsNow("created_at"),
@@ -255,6 +256,7 @@ export const messages = pgTable(
     content: txtReq("content"),
     replyToId: uuid("reply_to_id"),
     threadRootId: uuid("thread_root_id"),
+    topicId: uuid("topic_id").references(() => conversationTopics.id, { onDelete: "set null" }),
     pinnedAt: ts("pinned_at"),
     editedAt: ts("edited_at"),
     deletedAt: ts("deleted_at"),
@@ -269,12 +271,22 @@ export const messages = pgTable(
   },
   (t) => [
     index("messages_conv_created_id_idx").on(t.conversationId, t.createdAt, t.id),
+    index("messages_conv_topic_idx").on(t.conversationId, t.topicId, t.createdAt),
     index("messages_conv_thread_created_idx").on(
       t.conversationId,
       t.threadRootId,
       t.createdAt,
       t.id,
     ),
+    index("messages_thread_root_live_idx")
+      .on(t.threadRootId, t.createdAt, t.id)
+      .where(sql`${t.threadRootId} IS NOT NULL AND ${t.deletedAt} IS NULL`),
+    index("messages_conv_legacy_general_idx")
+      .on(t.conversationId, t.createdAt)
+      .where(sql`${t.topicId} IS NULL AND ${t.deletedAt} IS NULL AND ${t.threadRootId} IS NULL`),
+    index("messages_conv_root_live_idx")
+      .on(t.conversationId, t.createdAt, t.id)
+      .where(sql`${t.deletedAt} IS NULL AND ${t.threadRootId} IS NULL`),
     index("messages_sender_idx").on(t.senderId),
     index("messages_conv_type_idx").on(t.conversationId, t.type),
     index("messages_conv_pinned_idx").on(t.conversationId, t.pinnedAt),
@@ -568,6 +580,7 @@ export const scheduledMessages = pgTable(
     type: messageTypeEnum("type").notNull().default("text"),
     content: txtReq("content"),
     replyToId: uuid("reply_to_id"),
+    topicId: uuid("topic_id").references(() => conversationTopics.id, { onDelete: "set null" }),
     scheduledFor: ts("scheduled_for").notNull(),
     status: scheduledMessageStatusEnum("status").notNull().default("pending"),
     sentMessageId: uuid("sent_message_id").references(() => messages.id, { onDelete: "set null" }),
@@ -1061,19 +1074,6 @@ export const breakoutHelpRequests = pgTable(
     resolvedAt: ts("resolved_at"),
   },
   (t) => [index("breakout_help_session_status_idx").on(t.breakoutSessionId, t.status)],
-);
-
-export const conversationRestrictions = pgTable(
-  "conversation_restrictions",
-  {
-    conversationId: convReq(),
-    userId: uReq("user_id"),
-    restrictedRole: txtReq("restricted_role").default("member"),
-    chatMutedUntil: ts("chat_muted_until"),
-    updatedById: uuid("updated_by_id"),
-    updatedAt: tsNow("updated_at"),
-  },
-  (t) => [primaryKey({ columns: [t.conversationId, t.userId] })],
 );
 
 export const userNotifications = pgTable(

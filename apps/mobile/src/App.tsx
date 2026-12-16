@@ -1,5 +1,5 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
-import { isPlushkinBotConversation, popTabHistory, pushTabHistory } from "@lsm/shared/client";
+import { isPlushkinDm, popTabHistory, pushTabHistory } from "@lsm/shared/client";
 import { StatusBar } from "expo-status-bar";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
@@ -12,13 +12,13 @@ import type { MeetingFormDraftInput } from "./components/meeting/MeetingFormModa
 import { MobileBottomNav, type MobileNavSection } from "./components/shell/MobileBottomNav";
 import { MobileTopHeader } from "./components/shell/MobileTopHeader";
 import { UpdateBanner } from "./components/UpdateBanner";
+import { WorkspaceChatOverlay } from "./components/WorkspaceChatOverlay";
 import { WorkspaceTabBody } from "./components/WorkspaceTabBody";
 import { useAppSocket } from "./hooks/useAppSocket";
 import { BackPriority, useBackHandler, useRootBackHandler } from "./hooks/useBackHandler";
 import { useWorkspaceAuth } from "./hooks/useWorkspaceAuth";
 import { useWorkspaceDomains } from "./hooks/useWorkspaceDomains";
 import { useNetworkConnected } from "./networkMonitor";
-import { ChatDetailScreen } from "./screens/ChatDetailScreen";
 import { MeetingRoomScreen } from "./screens/MeetingRoomScreen";
 import type { SettingsTabKey } from "./screens/settings/SettingsHubScreen";
 import { clearActiveCallRecovery, saveStoredUser } from "./storage";
@@ -278,7 +278,6 @@ function AppContent() {
     },
     { enabled: isAuthenticated && !selectedConversation, priority: BackPriority.TAB },
   );
-  const exchangeConnected = domain.exchangeAccount?.status === "connected";
   const openMailComposeFor = useCallback(
     (email?: string) => {
       if (email) setMailComposeEmail(email);
@@ -354,43 +353,13 @@ function AppContent() {
             />
           ) : null}
 
-          {selectedConversation ? (
-            <ChatDetailScreen
-              serverUrl={auth.serverUrl}
-              token={auth.token}
-              currentUserId={auth.user.id}
-              currentUserName={auth.user.displayName}
-              currentUserRole={auth.user.role}
-              conversation={selectedConversation}
-              conversations={domain.conversations}
-              folders={domain.folders}
-              users={domain.users}
-              socket={socketInstance}
-              initialJumpMessageId={pendingJumpMessageId}
-              exchangeConnected={exchangeConnected}
-              onJumpHandled={() => setPendingJumpMessageId(null)}
-              onConversationUpdated={(upd) =>
-                domain.setConversations((prev) =>
-                  prev.map((c) => (c.id === upd.id ? { ...c, ...upd } : c)),
-                )
-              }
-              onFoldersUpdated={domain.setFolders}
-              onLeftConversation={(cid) => {
-                domain.setConversations((prev) => prev.filter((c) => c.id !== cid));
-                selectConversationId(null, null);
-                domain.setActiveMeetingConversation(null);
-              }}
-              onSelectConversation={(conv) => openConversationFromOutside(conv.id)}
-              onBack={() => {
-                selectConversationId(null, null);
-                domain.setActiveMeetingConversation(null);
-              }}
-              onStartDirectCall={(cid, v) => void domain.handleStartDirectCall(cid, v)}
-              onStartCallWithUser={(uid, v) => void domain.handleStartCallWithUser(uid, v)}
-              onSendEmail={openMailComposeFor}
-            />
-          ) : (
-            <View style={s.flex1}>
+          {/* Chat overlay is positioned against this box, so it stays below banners / call bar. */}
+          <View style={s.flex1}>
+            <View
+              style={s.flex1}
+              importantForAccessibility={selectedConversation ? "no-hide-descendants" : "auto"}
+              accessibilityElementsHidden={Boolean(selectedConversation)}
+            >
               <MobileTopHeader
                 serverUrl={auth.serverUrl}
                 user={auth.user}
@@ -399,7 +368,7 @@ function AppContent() {
                 unreadNotificationsCount={domain.unreadNotificationsCount}
                 soundEnabled={domain.soundEnabled}
                 isPlushkinActive={Boolean(
-                  selectedConversation && isPlushkinBotConversation(selectedConversation),
+                  selectedConversation && isPlushkinDm(selectedConversation),
                 )}
                 updateAvailable={Boolean(auth.updateCheck?.updateAvailable)}
                 onOpenSearch={() => setCommandPaletteOpen(true)}
@@ -446,7 +415,23 @@ function AppContent() {
                 onSelectNav={navigateTab}
               />
             </View>
-          )}
+
+            <WorkspaceChatOverlay
+              serverUrl={auth.serverUrl}
+              token={auth.token}
+              user={auth.user}
+              domain={domain}
+              conversation={selectedConversation}
+              socket={socketInstance}
+              activeCall={activeCall}
+              pendingJumpMessageId={pendingJumpMessageId}
+              onJumpHandled={() => setPendingJumpMessageId(null)}
+              onClose={() => selectConversationId(null, null)}
+              onOpenConversation={openConversationFromOutside}
+              onSendEmail={openMailComposeFor}
+              onOpenGroupInvite={auth.setPendingGroupInviteCode}
+            />
+          </View>
 
           {activeCall ? (
             <MeetingRoomScreen
@@ -516,6 +501,9 @@ function AppContent() {
             setMeetingFormState={setMeetingFormState}
             aiMeetingOpen={aiMeetingOpen}
             setAiMeetingOpen={setAiMeetingOpen}
+            groupInviteCode={auth.pendingGroupInviteCode}
+            onCloseGroupInvite={() => auth.setPendingGroupInviteCode(null)}
+            onShowToast={(title, body) => pushToast({ title, body, kind: "info" })}
             onToggleSound={domain.toggleSoundEnabled}
             onToggleTheme={toggleTheme}
             onNavigateTab={navigateTab}

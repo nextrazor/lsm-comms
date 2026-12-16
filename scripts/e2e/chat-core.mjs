@@ -139,12 +139,16 @@ async function runMessenger() {
     const chanTitle = `Новости E2E ${Date.now() % 10000}`;
     await alicePage.getByTestId("conv-title-input").fill(chanTitle);
     await alicePage.getByTestId("conv-create-submit").click();
+    await alicePage
+      .getByTestId("chat-header-info-btn")
+      .getByText(chanTitle)
+      .waitFor({ timeout: 10000 });
     const chanPost = `Анонс в канале ${Date.now()}`;
     await sendText(alicePage, chanPost);
 
     await bobPage.locator('[data-testid="open-compose-menu-btn"]:visible').click();
     await bobPage.locator('[data-testid="open-discover-channels-btn"]:visible').click();
-    await bobPage.getByPlaceholder("Поиск каналов...").fill(chanTitle);
+    await bobPage.getByPlaceholder(/Поиск (?:групп и )?каналов/i).fill(chanTitle);
     await bobPage.getByTestId("join-channel-btn").first().click();
     await bobPage.getByTestId("chat-readonly-notice").waitFor({ timeout: 10000 });
     const bobConvs = (await apiRaw("/api/v1/conversations", { token: bob.token })).data
@@ -365,14 +369,14 @@ async function runFolders() {
     ]);
     const alice = await registerUserViaUi(alicePage, {
       displayName: "Алиса Папки",
-      waitSelector: '[data-testid="folder-tab-all"]',
+      waitSelector: '[data-testid="open-new-folder-btn"]',
     });
     const bob = await registerUserViaUi(bobPage, {
       displayName: "Боб Папки",
-      waitSelector: '[data-testid="folder-tab-all"]',
+      waitSelector: '[data-testid="open-new-folder-btn"]',
     });
     await loginWithToken(alice2Page, alice.token, {
-      waitSelector: '[data-testid="folder-tab-all"]',
+      waitSelector: '[data-testid="open-new-folder-btn"]',
     });
 
     assert(
@@ -408,7 +412,7 @@ async function runFolders() {
       })
     ).data.conversation.id;
     await alicePage.reload({ waitUntil: "domcontentloaded" });
-    await alicePage.getByTestId("folder-tab-all").waitFor({ timeout: 10000 });
+    await alicePage.getByTestId("open-new-folder-btn").waitFor({ timeout: 10000 });
 
     await alicePage.getByTestId("open-new-folder-btn").click();
     await alicePage.getByTestId("folder-name-input").fill("Проекты");

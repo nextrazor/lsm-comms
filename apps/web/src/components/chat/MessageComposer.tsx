@@ -1,5 +1,6 @@
 import {
   type ChatMessageDTO,
+  type ComposerBotCommand,
   type ConversationMemberDTO,
   createSingleFlightGuard,
   type MediaLibraryItemDTO,
@@ -40,6 +41,7 @@ import {
 import { flushChatDraft, loadChatDraft, saveChatDraft } from "../../lib/chatDrafts";
 import { handleComposerTextareaKeyDown, useTextareaEnterSubmit } from "../../lib/mobileInput";
 import { acquireSharedSocket } from "../../lib/sharedSocket";
+import { useBotCommandAutocomplete } from "./BotCommandAutocomplete";
 import {
   filterSlashCommands,
   PlushkinModeBar,
@@ -105,6 +107,7 @@ export interface MessageComposerProps {
     title: string,
     file: File,
   ) => Promise<MediaLibraryItemDTO>;
+  botCommands?: ComposerBotCommand[];
 }
 
 export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposerProps>(
@@ -147,6 +150,7 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
       onComposerError,
       loadMediaLibrary,
       onUploadMediaLibraryItem,
+      botCommands,
     },
     ref,
   ) {
@@ -538,7 +542,18 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
       focusWithSelection(next.length);
     }
 
+    const botAc = useBotCommandAutocomplete({
+      botCommands,
+      text,
+      cursorPos,
+      enabled: !editingMessage && !isPlushkinBotChat && !showSlashDropdown && !showMentionDropdown,
+      setText,
+      setCursorPos,
+      textareaRef: textInputRef,
+    });
+
     function handleEnterAction() {
+      if (botAc.pickActive()) return;
       if (showSlashDropdown) {
         const picked =
           slashSuggestions[slashIndex % slashSuggestions.length] ?? slashSuggestions[0];
@@ -557,7 +572,7 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
     useTextareaEnterSubmit(textInputRef, handleEnterAction, canPost && !isRecordingVoice);
 
     function handleTextareaKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
-      if (handleFormattingKeyDown(e)) return;
+      if (handleFormattingKeyDown(e) || botAc.handleKeyDown(e)) return;
       handleComposerTextareaKeyDown(e, {
         showSlashDropdown,
         slashCount: slashSuggestions.length,
@@ -714,7 +729,7 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
             <div className="flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-2">
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                <span>Загрузка файла...</span>
+                <span>Загрузка файла…</span>
               </span>
               <span className="font-mono text-[11px] font-semibold tabular-nums">
                 {uploadProgress}%
@@ -755,7 +770,8 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
                 }}
                 className="hidden"
               />
-              <div className="flex min-w-0 flex-1 items-center gap-1 rounded-2xl border border-line-strong bg-surface-elevated px-2 py-1 shadow-xs transition focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/15">
+              <div className="relative flex min-w-0 flex-1 items-center gap-1 rounded-2xl border border-line-strong bg-surface-elevated px-2 py-1 shadow-xs transition focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/15">
+                {botAc.dropdown}
                 {!isPlushkinBotChat && (
                   <button
                     type="button"
@@ -854,11 +870,12 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
                   onPaste={handleComposerPaste}
                   placeholder={
                     isPlushkinBotChat
-                      ? "Спросите Плюшкина или введите / для команд..."
+                      ? "Спросите Плюшкина или введите / для команд…"
                       : "Написать в чат..."
                   }
                   className="min-h-[36px] max-h-32 w-full min-w-0 flex-1 resize-none bg-transparent px-1.5 py-2 text-sm leading-5 text-fg placeholder:text-fg-muted focus:outline-none"
                 />
+                {botAc.triggerButton}
                 {allowSchedule && isEmployee && !editingMessage && scheduledCount > 0 && (
                   <button
                     type="button"
@@ -882,7 +899,7 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
                       disabled={uploading || sending || scheduling}
                       onClick={() => onOpenScheduleModal(text.trim())}
                       title="Отложить отправку"
-                      className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-accent transition-colors hover:bg-accent-soft disabled:opacity-40"
+                      className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors disabled:opacity-40 ${scheduledCount > 0 ? "text-accent hover:bg-accent-soft" : "text-fg-muted hover:bg-tint-strong hover:text-fg"}`}
                     >
                       <Clock className="h-4 w-4" />
                     </button>

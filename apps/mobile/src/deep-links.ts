@@ -107,6 +107,13 @@ export function extractChatInviteTokenFromUrl(rawUrl: string): string | null {
   return null;
 }
 
+/**
+ * Group/channel invite codes: `/join/:code` (share links), `/group-invite/:code` (server path) and
+ * custom scheme `lsm://join/:code`. Single SSOT regex lives in `@lsm/shared/client`. Guest
+ * `chat-invite` tokens stay in `extractChatInviteTokenFromUrl` (external-guest registration flow).
+ */
+export { extractGroupInviteCodeFromUrl } from "@lsm/shared/client";
+
 export function extractWorkspaceDeepLink(rawUrl: string): WorkspaceDeepLink | null {
   if (!rawUrl.trim()) return null;
   try {

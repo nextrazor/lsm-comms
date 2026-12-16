@@ -82,6 +82,8 @@ test("validateOutboundUrl enforces scheme, metadata hosts, private network polic
       "https://intranet/path",
       { requireHttps: false, allowPrivateNetwork: false, rejectSingleLabelHost: true },
     ],
+    ["https://user:pass@example.com/hook", { requireHttps: true, allowPrivateNetwork: false }],
+    ["https://token@example.com/hook", { requireHttps: true, allowPrivateNetwork: false }],
   ];
   for (const [u, opts] of blocked) assert.equal((await validateOutboundUrl(u, opts)).ok, false, u);
 
@@ -114,6 +116,21 @@ test("pinnedOutboundRequest and fetchPinnedUrlOnce handle redirects, content-typ
     } else if (req.url === "/redirect-ok") {
       res.writeHead(302, { location: "/ok" });
       res.end();
+    } else if (req.url === "/redirect-cross-origin") {
+      res.writeHead(302, {
+        location: `http://other.example.invalid:${(server.address() as { port: number }).port}/echo-headers`,
+      });
+      res.end();
+    } else if (req.url === "/echo-headers") {
+      let body = "";
+      req.on("data", (c) => {
+        body += String(c);
+      });
+      req.on("end", () => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ method: req.method, headers: req.headers, body }));
+      });
+      return;
     } else if (req.url === "/redirect-metadata") {
       res.writeHead(302, { location: "http://169.254.169.254/latest/meta-data" });
       res.end();
@@ -157,6 +174,40 @@ test("pinnedOutboundRequest and fetchPinnedUrlOnce handle redirects, content-typ
       maxBytes: 4096,
     });
     assert.equal(blockedRedirect.ok, false);
+
+    const strippedRedirect = await pinnedOutboundRequest(`${baseUrl}/redirect-cross-origin`, {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer secret",
+        Cookie: "sid=1",
+        "X-Lsm-Bot-Signature": "sig",
+        "Content-Type": "application/json",
+        "X-Keep": "ok",
+      },
+      body: '{"secret":1}',
+      requireHttps: false,
+      allowPrivateNetwork: true,
+      timeoutMs: 3000,
+      maxRedirects: 2,
+      maxBytes: 4096,
+      allowedContentTypes: ["application/json"],
+      lookupImpl: async () => [{ address: "127.0.0.1", family: 4 }],
+    });
+    assert.equal(strippedRedirect.ok, true, strippedRedirect.ok ? "" : strippedRedirect.error);
+    if (strippedRedirect.ok) {
+      const echoed = JSON.parse(strippedRedirect.bodyText) as {
+        method: string;
+        headers: Record<string, string>;
+        body: string;
+      };
+      assert.equal(echoed.method, "GET");
+      assert.equal(echoed.body, "");
+      assert.equal(echoed.headers.authorization, undefined);
+      assert.equal(echoed.headers.cookie, undefined);
+      assert.equal(echoed.headers["x-lsm-bot-signature"], undefined);
+      assert.equal(echoed.headers["content-type"], undefined);
+      assert.equal(echoed.headers["x-keep"], "ok");
+    }
 
     assert.equal(
       (

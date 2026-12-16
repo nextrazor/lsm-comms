@@ -1,5 +1,5 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
-import { type ConversationSummaryDTO, isPlushkinBotConversation } from "@lsm/shared/client";
+import { type ConversationSummaryDTO, isPlushkinDm } from "@lsm/shared/client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -48,7 +48,7 @@ export function MobilePlushkinThreadsControl({
   syncCallbackRef.current = onThreadTitleSynced;
 
   const primaryIds = useMemo(
-    () => new Set(conversations.filter(isPlushkinBotConversation).map((c) => c.id)),
+    () => new Set(conversations.filter(isPlushkinDm).map((c) => c.id)),
     [conversations],
   );
 

@@ -37,6 +37,7 @@ export function toSimpleMessageDto(row: typeof messages.$inferSelect): ChatMessa
     type: row.type,
     content: row.content,
     replyToId: row.replyToId,
+    topicId: row.topicId ?? null,
     pinnedAt: toIsoOrNull(row.pinnedAt),
     createdAt: toIso(row.createdAt),
   };

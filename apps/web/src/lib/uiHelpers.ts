@@ -66,3 +66,8 @@ export function addBoundedSetEntry<T>(set: Set<T>, value: T, maxSize = 500): boo
   }
   return true;
 }
+
+/** Folder tab badges count unread CHATS (Telegram-style), not messages or total chats. */
+export const countUnreadChats = (convs: readonly ConversationSummaryDTO[]): number =>
+  convs.filter((c) => !c.isArchived && ((c.unreadCount || 0) > 0 || Boolean(c.markedUnread)))
+    .length;

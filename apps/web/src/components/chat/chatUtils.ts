@@ -4,7 +4,6 @@ import {
   stripMarkdownForPreview,
   type UserPresenceDTO,
 } from "@lsm/shared/client";
-import { isSameCalendarDay } from "../../lib/uiHelpers";
 
 export function withAuthToken(url: string, token: string, download = false): string {
   return `${url}${url.includes("?") ? "&" : "?"}token=${encodeURIComponent(token)}${download ? "&download=1" : ""}`;
@@ -62,30 +61,6 @@ export const formatScheduledDateTime = (iso: string): string =>
     minute: "2-digit",
   });
 
-export function isSameMessageGroup(
-  a: ChatMessageDTO | undefined,
-  b: ChatMessageDTO | undefined,
-): boolean {
-  if (
-    !a ||
-    !b ||
-    a.type === "system" ||
-    a.type === "call_log" ||
-    b.type === "system" ||
-    b.type === "call_log"
-  )
-    return false;
-  const aIsAi = a.senderRole === "ai_agent" || a.type === "ai_summary";
-  const bIsAi = b.senderRole === "ai_agent" || b.type === "ai_summary";
-  if (aIsAi !== bIsAi) return false;
-  if (!(a.senderId && b.senderId ? a.senderId === b.senderId : a.senderName === b.senderName))
-    return false;
-  return (
-    isSameCalendarDay(a.createdAt, b.createdAt) &&
-    Math.abs(new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()) <= 180_000
-  );
-}
-
 export function mergeMessagesChronological(
   existing: ChatMessageDTO[],
   incoming: ChatMessageDTO[],
@@ -125,9 +100,9 @@ export function sortPinnedMessages(list: ChatMessageDTO[]): ChatMessageDTO[] {
 
 export function formatTypingUsers(names: string[]): string | null {
   if (names.length === 0) return null;
-  if (names.length === 1) return `${names[0]} печатает...`;
-  if (names.length === 2) return `${names[0]}, ${names[1]} печатают...`;
-  return `${names[0]} и ещё ${names.length - 1} печатают...`;
+  if (names.length === 1) return `${names[0]} печатает…`;
+  if (names.length === 2) return `${names[0]}, ${names[1]} печатают…`;
+  return `${names[0]} и ещё ${names.length - 1} печатают…`;
 }
 
 export function formatPresenceSubtitle(

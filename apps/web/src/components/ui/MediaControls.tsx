@@ -191,7 +191,7 @@ export function BackgroundEffectPicker({
           {effectBusy && (
             <span className="inline-flex items-center gap-1.5 text-xs text-sky-300">
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              Применяется...
+              Применяется…
             </span>
           )}
           {showPresets && (

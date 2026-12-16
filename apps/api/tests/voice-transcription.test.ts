@@ -47,6 +47,7 @@ function makeMessage(overrides: Partial<MessageRow> = {}): MessageRow {
     content: "Голосовое сообщение",
     replyToId: null,
     threadRootId: null,
+    topicId: null,
     pinnedAt: null,
     editedAt: null,
     deletedAt: null,

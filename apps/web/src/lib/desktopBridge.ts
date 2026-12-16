@@ -123,6 +123,7 @@ export interface LsmDesktopBridge {
   setScreenSharePreset?: (presetId: string) => void;
   dismissIncomingCall?: () => void;
   onOpenConversation?: (cb: (conversationId: string) => void) => () => void;
+  onOpenInviteCode?: (cb: (code: string) => void) => () => void;
   onOpenSection?: (cb: (section: string) => void) => () => void;
   onOpenNotification?: (cb: (payload: Record<string, unknown>) => void) => () => void;
   onIncomingCallAction?: (

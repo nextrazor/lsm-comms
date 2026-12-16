@@ -911,13 +911,20 @@ async function runCallInvitesPresence() {
     const gCallP = sA.page.waitForResponse(
       (r) =>
         r.request().method() === "POST" &&
-        new URL(r.url()).pathname === `/api/v1/conversations/${grpId}/call`,
+        new URL(r.url()).pathname === `/api/v1/conversations/${grpId}/video-chat/start`,
       { timeout: 10_000 },
     );
     await sA.page.getByTestId("direct-call-btn").click();
-    const grpCallId = (await (await gCallP).json()).call.callId;
-    await sB.page.waitForSelector('[data-testid="incoming-call-modal"]', { timeout: 10_000 });
-    await sB.page.getByTestId("accept-call-btn").click();
+    const gStartJson = await (await gCallP).json();
+    assert(gStartJson?.videoChat?.withVideo === false, "Group audio call must start audio-only");
+    await sleep(400);
+    assert(
+      (await sB.page.locator('[data-testid="incoming-call-modal"]').count()) === 0,
+      "Drop-in group audio chat must not ring existing members",
+    );
+    await sB.page.getByTestId("nav-tab-chats").click();
+    await sB.page.getByText(`Группа Созвон ${ts}`).first().click();
+    await sB.page.getByTestId("group-video-chat-join-btn").click();
     await waitForParticipantCount(sA.page, 2);
 
     assert(
@@ -930,9 +937,15 @@ async function runCallInvitesPresence() {
       ).ok,
       "Add group member failed",
     );
-    await sC.page.waitForSelector('[data-testid="incoming-call-modal"]', { timeout: 10_000 });
-    await sC.page.getByTestId("decline-call-btn").click();
-    await apiJson(`/api/v1/calls/${grpCallId}/end`, { method: "POST", token: alice.token });
+    await sleep(400);
+    assert(
+      (await sC.page.locator('[data-testid="incoming-call-modal"]').count()) === 0,
+      "Newly added group member must not be rung by an active drop-in group video chat",
+    );
+    await apiJson(`/api/v1/conversations/${grpId}/video-chat/end`, {
+      method: "POST",
+      token: alice.token,
+    });
 
     await sC.page.locator('[data-testid="nav-notifications-btn"]:visible').first().click();
     await sC.page.waitForSelector('[data-testid="notification-center-popover"]', {

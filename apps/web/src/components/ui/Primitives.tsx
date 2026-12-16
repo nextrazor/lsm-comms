@@ -104,6 +104,7 @@ export function Modal({
 }: ModalProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
   const [hasMoreBelow, setHasMoreBelow] = useState(false);
   useModalA11y({ open, onClose, containerRef: dialogRef, initialFocusRef, disabled });
 
@@ -115,20 +116,33 @@ export function Modal({
 
   useEffect(() => {
     if (!open) return;
-    const el = bodyRef.current;
-    if (!el) return;
+    const body = bodyRef.current;
+    const content = contentRef.current;
+    if (!body) return;
     syncScrollFade();
     const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(syncScrollFade) : null;
-    ro?.observe(el);
-    return () => ro?.disconnect();
+    ro?.observe(body);
+    if (content) ro?.observe(content);
+    const mo =
+      typeof MutationObserver !== "undefined" ? new MutationObserver(syncScrollFade) : null;
+    mo?.observe(body, { childList: true, subtree: true });
+    return () => {
+      ro?.disconnect();
+      mo?.disconnect();
+    };
   }, [open, syncScrollFade]);
 
   if (!open) return null;
+  const isFlexContainer = /\b(?:overflow-hidden|flex-col)\b/.test(bodyClassName);
+  const innerBodyClass = isFlexContainer
+    ? `flex-1 min-h-0 ${bodyClassName}`
+    : `${/\bflex\b/.test(bodyClassName) ? "min-h-full " : ""}${bodyClassName.replace(/\b(?:overflow-y-auto|lsm-scroll|flex-1|min-h-0)\b/g, "").trim()}`;
   return (
     <div
       data-testid={testId}
       role="dialog"
       aria-modal="true"
+      tabIndex={-1}
       aria-label={ariaLabel ?? (typeof title === "string" ? title : undefined)}
       className={`fixed inset-x-0 top-0 h-[var(--lsm-vh,100dvh)] ${zIndexClass} flex items-center justify-center bg-scrim p-2 sm:p-4 backdrop-blur-sm animate-lsm-fade-in ${cinemaDark ? "lsm-cinema-dark" : ""}`}
       onClick={(e) => {
@@ -143,7 +157,8 @@ export function Modal({
     >
       <div
         ref={dialogRef}
-        className={`animate-lsm-pop flex max-h-[calc(var(--lsm-vh,100dvh)-1rem)] sm:max-h-[min(calc(var(--lsm-vh,100dvh)-2rem),90vh)] w-full flex-col overflow-hidden rounded-2xl border border-line-strong bg-surface text-fg shadow-2xl ${MODAL_SIZES[size]} ${className}`}
+        tabIndex={-1}
+        className={`animate-lsm-pop flex max-h-[calc(var(--lsm-vh,100dvh)-1rem)] sm:max-h-[min(calc(var(--lsm-vh,100dvh)-2rem),90vh)] w-full flex-col overflow-hidden rounded-2xl border border-line-strong bg-surface text-fg shadow-2xl focus:outline-none ${MODAL_SIZES[size]} ${className}`}
       >
         {(title || headerExtra) && (
           <div className="flex items-center justify-between gap-2 sm:gap-3 border-b border-line bg-surface-subtle/60 px-3.5 sm:px-5 py-3 sm:py-3.5 shrink-0">
@@ -183,9 +198,15 @@ export function Modal({
           <div
             ref={bodyRef}
             onScroll={syncScrollFade}
-            className={`flex-1 min-h-0 ${bodyClassName}`}
+            className={
+              isFlexContainer
+                ? "flex-1 min-h-0 flex flex-col overflow-hidden"
+                : "flex-1 min-h-0 overflow-y-auto lsm-scroll"
+            }
           >
-            {children}
+            <div ref={contentRef} className={innerBodyClass}>
+              {children}
+            </div>
           </div>
           {hasMoreBelow && (
             <div
@@ -208,8 +229,14 @@ const BTN_VARIANTS = {
   primary: "bg-accent hover:bg-accent-hover text-white border-transparent shadow-sm",
   secondary: "bg-surface-elevated hover:bg-surface-hover text-fg border-line-strong",
   ghost: "bg-transparent hover:bg-surface-hover text-fg-muted hover:text-fg border-transparent",
+  ghostDanger: "bg-transparent hover:bg-danger/10 text-danger border-transparent",
   danger: "bg-rose-600 hover:bg-rose-500 text-white border-transparent",
   success: "bg-emerald-600 hover:bg-emerald-500 text-white border-transparent",
+  /** WCAG AA solid fills (CHAT_THEME_TOKENS.accentFill / liveFill) for chat CTAs on dark surfaces. */
+  fill: "bg-accent-fill hover:bg-accent-hover text-white border-transparent shadow-sm",
+  live: "bg-live-fill hover:bg-emerald-600 text-white border-transparent shadow-sm",
+  /** Secondary pill CTA (e.g. "Подключить") that fills with the accent on hover. */
+  soft: "bg-accent-soft hover:bg-accent text-accent hover:text-white border-accent/40",
 } as const;
 const BTN_SIZES = {
   xs: "px-2 py-1 text-[11px] rounded-lg gap-1",

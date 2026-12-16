@@ -1,4 +1,4 @@
-import type { PublicUser } from "@lsm/shared/client";
+import { type PublicUser, parseGroupInvitePath } from "@lsm/shared/client";
 import { Link2, Loader2, Lock, Video, X } from "lucide-react";
 import { type FormEvent, lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import type { api } from "../../api";
@@ -21,6 +21,11 @@ export type NavSection = "chats" | "contacts" | "meetings" | "calendar" | "mail"
 
 export function getGuestSlugFromUrl(): string | null {
   return window.location.pathname.match(/^\/m\/([a-z0-9-]+)$/i)?.[1] ?? null;
+}
+
+/** `/join/:code` or `/group-invite/:code` → group/channel invite code (Telegram-style links). */
+export function getGroupInviteCodeFromUrl(): string | null {
+  return parseGroupInvitePath(window.location.pathname);
 }
 
 export function getExternalInviteTokenFromUrl(): string | null {

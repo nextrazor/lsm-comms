@@ -1,0 +1,389 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  type ActiveGroupVideoChatDTO,
+  CHAT_QUICK_REACTIONS,
+  type ChatMessageDTO,
+  type ConversationSummaryDTO,
+  type ConversationTopicDTO,
+  canPinForAllInConversation,
+  getTopicPermissions,
+  MESSAGE_ACTION_LABELS,
+  MESSAGE_ACTION_ORDER,
+  type MessageActionContext,
+  shouldCommitSwipeReply,
+} from "@lsm/shared/client";
+import {
+  buildComposerDraftKey,
+  buildEndVideoChatConfirm,
+  buildMessageMenuActions,
+  buildTopicMenuActions,
+  clampSwipeBackOffset,
+  computeChipScrollX,
+  DOUBLE_TAP_REACTION,
+  formatLiveBadge,
+  getBubbleCornerRadii,
+  getConversationRowBadges,
+  isDoubleTap,
+  isSwipeBackIntent,
+  resolveComposerReadOnlyMessage,
+  resolveTopicSwitchForJump,
+  resolveVideoChatJoinWithVideo,
+  SWIPE_BACK_EDGE_WIDTH,
+  SWIPE_REPLY_ICON_RANGE,
+  shouldCompleteSwipeBack,
+  shouldWaitForTopicsBeforeJump,
+  totalTopicUnread,
+} from "../src/lib/mobileChatTelegramHelpers.ts";
+
+const T0 = Date.parse("2026-03-10T12:00:00.000Z");
+const iso = (offsetMs: number) => new Date(T0 + offsetMs).toISOString();
+
+function msg(over: Partial<ChatMessageDTO> & { id: string }): ChatMessageDTO {
+  return {
+    conversationId: "c1",
+    senderId: "u1",
+    senderName: "Анна",
+    senderRole: "employee",
+    type: "text",
+    content: "привет",
+    replyToId: null,
+    pinnedAt: null,
+    createdAt: iso(0),
+    ...over,
+  };
+}
+
+function topic(over: Partial<ConversationTopicDTO> & { id: string }): ConversationTopicDTO {
+  return {
+    conversationId: "c1",
+    title: "Тема",
+    iconEmoji: "💬",
+    iconColor: "#3b82f6",
+    isGeneral: false,
+    isPinned: false,
+    isClosed: false,
+    createdById: null,
+    unreadCount: 0,
+    messageCount: 0,
+    lastMessage: null,
+    lastMessageAt: null,
+    createdAt: iso(-86_400_000),
+    updatedAt: iso(-86_400_000),
+    ...over,
+  };
+}
+
+function conv(over: Partial<ConversationSummaryDTO> = {}): ConversationSummaryDTO {
+  return {
+    id: "c1",
+    type: "group",
+    title: "Команда",
+    isPublic: false,
+    ...over,
+  } as ConversationSummaryDTO;
+}
+
+test("swipe-back: restricted to left edge (x0 <= 44pt) so inner horizontal scrollers are never hijacked", () => {
+  assert.equal(SWIPE_BACK_EDGE_WIDTH, 44);
+  assert.equal(isSwipeBackIntent(20, 4, 0), true, "edge origin x0=0");
+  assert.equal(isSwipeBackIntent(20, 4, 44), true, "inclusive edge boundary x0=44");
+  assert.equal(
+    isSwipeBackIntent(20, 4, 45),
+    false,
+    "past left edge: code blocks, tables & sliders keep horizontal scroll",
+  );
+  assert.equal(isSwipeBackIntent(60, 0, 180), false, "mid-screen drag rejected");
+  assert.equal(isSwipeBackIntent(20, 4, -1), false, "negative x0 rejected");
+  assert.equal(isSwipeBackIntent(12, 0, 10), false, "below minimum horizontal activation");
+  assert.equal(isSwipeBackIntent(20, 15, 10), false, "diagonal scroll rejected");
+  assert.equal(isSwipeBackIntent(-24, 0, 10), false, "left swipe belongs to swipe-to-reply");
+
+  assert.equal(clampSwipeBackOffset(-20, 400), 0);
+  assert.equal(clampSwipeBackOffset(520, 400), 400);
+  assert.equal(clampSwipeBackOffset(150, 400), 150);
+
+  assert.equal(shouldCompleteSwipeBack(130, 10, 0.1, 400), true, "past 28% of the width");
+  assert.equal(shouldCompleteSwipeBack(60, 5, 0.1, 400), false, "short and slow");
+  assert.equal(shouldCompleteSwipeBack(60, 5, 0.8, 400), true, "short but fast fling");
+  assert.equal(shouldCompleteSwipeBack(200, 220, 0.9, 400), false, "diagonal drag is a scroll");
+  assert.equal(shouldCompleteSwipeBack(-100, 0, 1, 400), false, "left swipe never goes back");
+});
+
+test("bubble corners sculpt grouped stacks and add a tail on the last bubble", () => {
+  assert.deepEqual(
+    getBubbleCornerRadii({ isMine: false, isFirstInGroup: true, isLastInGroup: true }),
+    {
+      borderTopLeftRadius: 18,
+      borderTopRightRadius: 18,
+      borderBottomLeftRadius: 4,
+      borderBottomRightRadius: 18,
+    },
+  );
+  const incomingMiddle = getBubbleCornerRadii({
+    isMine: false,
+    isFirstInGroup: false,
+    isLastInGroup: false,
+  });
+  assert.equal(incomingMiddle.borderTopLeftRadius, 6);
+  assert.equal(incomingMiddle.borderBottomLeftRadius, 6);
+  assert.equal(incomingMiddle.borderTopRightRadius, 18);
+
+  const outgoingFirst = getBubbleCornerRadii({
+    isMine: true,
+    isFirstInGroup: true,
+    isLastInGroup: false,
+  });
+  assert.equal(outgoingFirst.borderTopRightRadius, 18);
+  assert.equal(outgoingFirst.borderBottomRightRadius, 6);
+  const outgoingLast = getBubbleCornerRadii({
+    isMine: true,
+    isFirstInGroup: false,
+    isLastInGroup: true,
+  });
+  assert.equal(outgoingLast.borderTopRightRadius, 6);
+  assert.equal(outgoingLast.borderBottomRightRadius, 4);
+  assert.equal(outgoingLast.borderBottomLeftRadius, 18);
+});
+
+test("double-tap detection uses a 300ms window and first shared quick reaction", () => {
+  assert.equal(DOUBLE_TAP_REACTION, CHAT_QUICK_REACTIONS[0]);
+  assert.equal(isDoubleTap(0, 1000), false, "no previous tap");
+  assert.equal(isDoubleTap(1000, 1250), true);
+  assert.equal(isDoubleTap(1000, 1301), false);
+});
+
+test("swipe-to-reply icon interpolation range aligns with shared commit threshold", () => {
+  const [iconFull, iconHidden] = SWIPE_REPLY_ICON_RANGE;
+  assert.equal(iconHidden, 0);
+  assert.equal(shouldCommitSwipeReply(iconFull), true, "icon is fully visible at commit");
+  assert.equal(shouldCommitSwipeReply(iconFull + 1), false, "icon range matches the threshold");
+});
+
+test("message context menu follows shared MESSAGE_ACTION_ORDER and RU labels", () => {
+  const ctx: MessageActionContext = {
+    currentUserId: "me",
+    canPost: true,
+    canModerate: false,
+    isEmployee: true,
+    conversationType: "group",
+  };
+  const own = msg({ id: "m1", senderId: "me" });
+  const keys = (m: ChatMessageDTO, c: MessageActionContext) =>
+    buildMessageMenuActions(m, c).map((a) => a.key);
+  assert.deepEqual(
+    keys(own, ctx),
+    MESSAGE_ACTION_ORDER.filter((k) => k !== "discuss"),
+  );
+
+  const foreign = buildMessageMenuActions(msg({ id: "m2", senderId: "x", pinnedAt: iso(0) }), ctx);
+  assert.deepEqual(
+    foreign.map((a) => a.key),
+    ["reply", "pin", "copy", "forward", "select"],
+  );
+  assert.equal(foreign.find((a) => a.key === "pin")?.label, MESSAGE_ACTION_LABELS.unpin);
+
+  const moderated = buildMessageMenuActions(msg({ id: "m3", senderId: "x" }), {
+    ...ctx,
+    canModerate: true,
+  });
+  assert.equal(moderated.at(-1)?.key, "delete");
+  assert.equal(moderated.at(-1)?.destructive, true);
+
+  const guest = { ...ctx, isEmployee: false, canPost: false };
+  assert.deepEqual(keys(own, guest), ["copy", "delete"], "guests: no pin/forward/select/edit");
+  assert.deepEqual(keys(msg({ id: "m4", deletedAt: iso(1) }), ctx), []);
+  assert.deepEqual(keys(msg({ id: "m5", type: "system" }), ctx), [], "system rows have no menu");
+});
+
+test("closed-topic composer banner copy distinguishes closed topics from channels and mute", () => {
+  assert.equal(
+    resolveComposerReadOnlyMessage({
+      isChatMuted: false,
+      chatMuteBanner: null,
+      isThreadCommentsBlocked: false,
+      myRole: "member",
+      isTopicClosed: true,
+    }),
+    "Тема закрыта для новых сообщений",
+  );
+  assert.equal(
+    resolveComposerReadOnlyMessage({
+      isChatMuted: false,
+      chatMuteBanner: null,
+      isThreadCommentsBlocked: false,
+      myRole: "member",
+      isTopicClosed: false,
+    }),
+    "Публиковать сообщения могут только администраторы канала",
+  );
+  assert.equal(
+    resolveComposerReadOnlyMessage({
+      isChatMuted: false,
+      chatMuteBanner: null,
+      isThreadCommentsBlocked: false,
+      myRole: "readonly",
+      isTopicClosed: true,
+    }),
+    "У вас режим только чтения в этом чате",
+  );
+  assert.equal(
+    resolveComposerReadOnlyMessage({
+      isChatMuted: true,
+      chatMuteBanner: "Мут до 18:00",
+      isThreadCommentsBlocked: false,
+      myRole: "member",
+      isTopicClosed: true,
+    }),
+    "Мут до 18:00",
+  );
+  assert.equal(
+    resolveComposerReadOnlyMessage({
+      isChatMuted: false,
+      chatMuteBanner: null,
+      isThreadCommentsBlocked: true,
+      myRole: "member",
+      isTopicClosed: false,
+    }),
+    "Комментарии под этим постом отключены",
+  );
+});
+
+test("topic-scoped composer draft keys isolate drafts per topic and thread", () => {
+  assert.equal(buildComposerDraftKey("c1"), "c1");
+  assert.equal(buildComposerDraftKey("c1", { topicId: "t-dev" }), "c1:topic:t-dev");
+  assert.equal(buildComposerDraftKey("c1", { topicId: "t-gen" }), "c1:topic:t-gen");
+  assert.equal(
+    buildComposerDraftKey("c1", { threadRootId: "m-root", topicId: "t-dev" }),
+    "c1:m-root",
+    "thread root takes precedence over topic",
+  );
+});
+
+test("topics: menu actions, unread sum, jump switching, and initial-jump topicsLoaded guard", () => {
+  const moderator = getTopicPermissions({ memberRole: "moderator", canPost: true });
+  const platformAdmin = getTopicPermissions({
+    memberRole: "member",
+    userRole: "admin",
+    canPost: true,
+  });
+  assert.deepEqual(buildTopicMenuActions({ isGeneral: true }, moderator, true), ["edit", "close"]);
+  assert.deepEqual(buildTopicMenuActions({ isGeneral: false }, platformAdmin, true), [
+    "edit",
+    "pin",
+    "close",
+    "delete",
+  ]);
+  assert.equal(
+    totalTopicUnread([topic({ id: "a", unreadCount: 3 }), topic({ id: "b", unreadCount: -1 })]),
+    3,
+  );
+
+  const forum = conv({ topicsEnabled: true });
+  const plain = conv({ topicsEnabled: false });
+  const topics = [
+    { id: "g", isGeneral: true },
+    { id: "dev", isGeneral: false },
+  ];
+  assert.equal(resolveTopicSwitchForJump(forum, { topicId: "dev" }, topics, "g"), "dev");
+  assert.equal(resolveTopicSwitchForJump(forum, { topicId: "dev" }, topics, "dev"), null);
+  assert.equal(resolveTopicSwitchForJump(forum, { topicId: null }, topics, "dev"), "g");
+  assert.equal(resolveTopicSwitchForJump(forum, { topicId: null }, topics, null), "g");
+  assert.equal(resolveTopicSwitchForJump(plain, { topicId: "dev" }, topics, null), null);
+
+  assert.equal(
+    shouldWaitForTopicsBeforeJump({
+      topicsEnabled: true,
+      isThread: false,
+      activeTopicId: null,
+      topicsLoaded: false,
+    }),
+    true,
+    "waits until topicsLoaded so General can resolve",
+  );
+  assert.equal(
+    shouldWaitForTopicsBeforeJump({
+      topicsEnabled: true,
+      isThread: false,
+      activeTopicId: null,
+      topicsLoaded: true,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldWaitForTopicsBeforeJump({
+      topicsEnabled: true,
+      isThread: false,
+      activeTopicId: "dev",
+      topicsLoaded: false,
+    }),
+    false,
+    "already inside a topic",
+  );
+  assert.equal(
+    shouldWaitForTopicsBeforeJump({
+      topicsEnabled: false,
+      isThread: false,
+      activeTopicId: null,
+      topicsLoaded: false,
+    }),
+    false,
+    "non-forum group never waits",
+  );
+});
+
+test("canPinForAll parity: group members pin when topic writable, channels require moderator/admin", () => {
+  assert.equal(canPinForAllInConversation("dm", "member", "employee", true), true);
+  assert.equal(canPinForAllInConversation("group", "member", "employee", true), true);
+  assert.equal(canPinForAllInConversation("group", "member", "employee", false), false);
+  assert.equal(canPinForAllInConversation("group", "moderator", "employee", false), true);
+  assert.equal(canPinForAllInConversation("channel", "member", "employee", true), false);
+  assert.equal(canPinForAllInConversation("channel", "admin", "employee", true), true);
+  assert.equal(canPinForAllInConversation("channel", "member", "admin", false), true);
+});
+
+test("live video chat confirm alert and join camera default", () => {
+  let ended = 0;
+  const confirm = buildEndVideoChatConfirm(() => {
+    ended += 1;
+  });
+  assert.equal(confirm.title, "Завершить видеочат для всех?");
+  assert.deepEqual(
+    confirm.buttons.map((b) => [b.text, b.style]),
+    [
+      ["Отмена", "cancel"],
+      ["Завершить", "destructive"],
+    ],
+  );
+  assert.equal(confirm.buttons[0]?.onPress, undefined, "cancel never ends the chat");
+  confirm.buttons[1]?.onPress?.();
+  assert.equal(ended, 1);
+
+  assert.equal(resolveVideoChatJoinWithVideo({ withVideo: false }), false);
+  assert.equal(resolveVideoChatJoinWithVideo({ withVideo: true }), true);
+  assert.equal(resolveVideoChatJoinWithVideo(null), true);
+});
+
+test("conversation row badges and folder chip scroll offset", () => {
+  assert.deepEqual(getConversationRowBadges(conv()), { liveCount: null, isBotDm: false });
+  const active = { status: "active", participantCount: 5 } as ActiveGroupVideoChatDTO;
+  assert.deepEqual(
+    getConversationRowBadges(conv({ isPublic: true, botCount: 2, activeVideoChat: active })),
+    { liveCount: 5, isBotDm: false },
+  );
+  const peerBot = { role: "ai_agent", email: "bot.helper@bots.lsm.local" };
+  assert.equal(
+    getConversationRowBadges(
+      conv({ type: "dm", peerUser: peerBot } as Partial<ConversationSummaryDTO>),
+    ).isBotDm,
+    true,
+  );
+  assert.equal(getConversationRowBadges(conv({ type: "dm" })).isBotDm, false);
+  const ended = { status: "ended", participantCount: 2 } as ActiveGroupVideoChatDTO;
+  assert.equal(getConversationRowBadges(conv({ activeVideoChat: ended })).liveCount, null);
+
+  assert.equal(formatLiveBadge(3), "В эфире · 3");
+  assert.equal(formatLiveBadge(-2), "В эфире · 0");
+  assert.equal(computeChipScrollX(300, 80, 360), 160);
+  assert.equal(computeChipScrollX(10, 60, 360), 0);
+});

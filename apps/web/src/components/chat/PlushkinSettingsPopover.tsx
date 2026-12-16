@@ -156,7 +156,7 @@ export function PlushkinSettingsPopover({
               maxLength={1500}
               value={prefs.customInstructions}
               onChange={(e) => setPrefs((p) => ({ ...p, customInstructions: e.target.value }))}
-              placeholder="Например: отвечай на русском, приводи примеры на TypeScript и чек-листы проверок..."
+              placeholder="Например: отвечай на русском, приводи примеры на TypeScript и чек-листы проверок…"
               className="w-full resize-none rounded-xl border border-line bg-surface px-2.5 py-2 text-xs text-fg placeholder:text-fg-dim focus:border-accent/60 focus:outline-none"
             />
           </div>
@@ -216,7 +216,7 @@ export function PlushkinSettingsPopover({
                     addMemoryNote();
                   }
                 }}
-                placeholder="Запомнить факт (стек, роль, часовой пояс)..."
+                placeholder="Запомнить факт (стек, роль, часовой пояс)…"
                 className="h-7 min-w-0 flex-1 rounded-lg border border-line bg-surface px-2 text-[11px] text-fg placeholder:text-fg-dim focus:border-accent/60 focus:outline-none"
               />
               <button

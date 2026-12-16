@@ -154,7 +154,7 @@ export function SpeakerOutputControl({
             onClick={() => void handlePick()}
             className="flex-1 min-w-0 truncate rounded-lg border border-line bg-surface-elevated px-3 py-2 text-left text-xs text-fg-secondary hover:bg-surface-hover transition"
           >
-            {customLabel ? `Выход (браузер): ${customLabel}` : "Выбрать устройство вывода..."}
+            {customLabel ? `Выход (браузер): ${customLabel}` : "Выбрать устройство вывода…"}
           </button>
         ) : needsAudioPermission && onRequestAudioPermission ? (
           <button
@@ -179,7 +179,7 @@ export function SpeakerOutputControl({
           className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-line-strong bg-surface-elevated px-2.5 text-xs font-medium text-fg-secondary hover:bg-surface-hover hover:text-fg disabled:opacity-60 transition"
         >
           <Volume2 className="h-3.5 w-3.5 text-accent" />
-          <span>{testing ? "Звук..." : "Тест"}</span>
+          <span>{testing ? "Звук…" : "Тест"}</span>
         </button>
       </div>
       {supportsSelectAudioOutput && audioOutputs.length > 0 && (
@@ -188,7 +188,7 @@ export function SpeakerOutputControl({
           onClick={() => void handlePick()}
           className="w-full rounded-lg border border-line bg-surface-elevated px-3 py-1.5 text-left text-xs text-fg-secondary hover:bg-surface-hover transition"
         >
-          {customLabel ? `Выход (браузер): ${customLabel}` : "Выбрать устройство вывода..."}
+          {customLabel ? `Выход (браузер): ${customLabel}` : "Выбрать устройство вывода…"}
         </button>
       )}
       {permissionError && <p className="text-[11px] text-amber-300">{permissionError}</p>}

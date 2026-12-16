@@ -33,6 +33,7 @@ import {
   validateBoundsForDisplays,
   type WindowBounds,
 } from "./config";
+import { attachDesktopContextMenu } from "./context-menu";
 import { createGlobalMicHotkeyController } from "./global-shortcut";
 import { createDesktopNotificationController } from "./notifications";
 import { attachOidcNavigationGuard } from "./oidc-guard";
@@ -688,6 +689,7 @@ function createMainWindow(): void {
     if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
     return { action: "deny" };
   });
+  attachDesktopContextMenu(mainWindow.webContents);
   attachOidcNavigationGuard(mainWindow.webContents, getActiveOrigin, (url) => {
     void shell.openExternal(url);
   });

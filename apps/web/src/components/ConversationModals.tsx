@@ -30,7 +30,13 @@ import {
 } from "lucide-react";
 import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { getAvatarGradient, getInitials, getTagBadgeClass } from "../lib/uiHelpers";
+import {
+  defaultGroupCreateOptions,
+  GroupCreateOptions,
+  toGroupCreatePayload,
+} from "./chat/GroupCreateOptions";
 import { SelectedUsersPicker } from "./ui/ContactChipPicker";
+import { InlineConfirm } from "./ui/InlineConfirm";
 import { Button, Field, Input, Modal, Textarea } from "./ui/Primitives";
 
 function formatMuteBadgeLabel(chatMutedUntil?: string | null): string | null {
@@ -310,6 +316,7 @@ export interface NewGroupOrChannelModalProps {
     isBroadcast?: boolean;
     isPublic?: boolean;
     commentsEnabled?: boolean;
+    topicsEnabled?: boolean;
   }) => Promise<void> | void;
 }
 
@@ -330,9 +337,7 @@ export function NewGroupOrChannelModal({
   const [avatarPreviewUrl, setAvatarPreviewUrl] = useState<string | null>(null);
   const avatarInputRef = useRef<HTMLInputElement>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [isBroadcast, setIsBroadcast] = useState(true);
-  const [isPublic, setIsPublic] = useState(true);
-  const [commentsEnabled, setCommentsEnabled] = useState(false);
+  const [opts, setOpts] = useState(() => defaultGroupCreateOptions(mode));
 
   useEffect(
     () => () => {
@@ -349,11 +354,9 @@ export function NewGroupOrChannelModal({
       setAvatarFile(null);
       setAvatarPreviewUrl(null);
       setSelectedIds([]);
-      setIsBroadcast(true);
-      setIsPublic(true);
-      setCommentsEnabled(false);
+      setOpts(defaultGroupCreateOptions(mode));
     }
-  }, [open]);
+  }, [open, mode]);
 
   const appendTag = (raw: string) => {
     const clean = raw.trim().replace(/^#+/, "").trim().slice(0, 32);
@@ -380,7 +383,7 @@ export function NewGroupOrChannelModal({
       tags: finalTags,
       avatarFile,
       memberIds: selectedIds,
-      ...(mode === "channel" ? { isBroadcast, isPublic, commentsEnabled } : {}),
+      ...toGroupCreatePayload(mode, opts),
     });
   };
 
@@ -504,47 +507,11 @@ export function NewGroupOrChannelModal({
             />
           </div>
         </Field>
-        {isChannel && (
-          <div className="space-y-2 rounded-xl border border-line bg-canvas/70 p-3">
-            {[
-              {
-                testId: "channel-broadcast-checkbox",
-                checked: isBroadcast,
-                onChange: setIsBroadcast,
-                title: "Режим трансляции (только администраторы пишут)",
-                hint: "Подписчики смогут читать посты и оставлять реакции",
-              },
-              {
-                testId: "channel-public-checkbox",
-                checked: isPublic,
-                onChange: setIsPublic,
-                title: "Публичный канал",
-                hint: "Отображается в каталоге каналов для всех сотрудников",
-              },
-              {
-                testId: "channel-comments-checkbox",
-                checked: commentsEnabled,
-                onChange: setCommentsEnabled,
-                title: "Включить чаты-обсуждения под постами",
-                hint: "Подписчики смогут оставлять комментарии к каждому посту канала",
-              },
-            ].map((opt) => (
-              <label key={opt.testId} className="flex cursor-pointer items-start gap-2.5">
-                <input
-                  type="checkbox"
-                  data-testid={opt.testId}
-                  checked={opt.checked}
-                  onChange={(e) => opt.onChange(e.target.checked)}
-                  className="mt-0.5 rounded border-line-strong bg-surface text-accent focus:ring-accent"
-                />
-                <div>
-                  <div className="text-xs font-medium text-fg">{opt.title}</div>
-                  <div className="text-[11px] text-fg-muted">{opt.hint}</div>
-                </div>
-              </label>
-            ))}
-          </div>
-        )}
+        <GroupCreateOptions
+          mode={mode}
+          value={opts}
+          onChange={(patch) => setOpts((p) => ({ ...p, ...patch }))}
+        />
         <Field label={`Участники (${selectedIds.length})`}>
           <SelectedUsersPicker
             users={users}
@@ -610,8 +577,8 @@ export function DiscoverChannelsModal({
       open={open}
       onClose={onClose}
       testId="discover-channels-modal"
-      title="Каталог каналов"
-      subtitle="Публичные корпоративные каналы, к которым можно присоединиться"
+      title="Публичные группы и каналы"
+      subtitle="Открытые корпоративные группы и каналы, к которым можно присоединиться"
       icon={<Globe className="h-4 w-4" />}
       size="lg"
     >
@@ -621,13 +588,15 @@ export function DiscoverChannelsModal({
           <Input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Поиск каналов..."
+            placeholder="Поиск групп и каналов..."
             className="pl-9"
           />
         </div>
         <div className="lsm-scroll max-h-80 space-y-2 overflow-y-auto pr-1">
           {filtered.length === 0 ? (
-            <div className="py-8 text-center text-sm text-fg-dim">Публичные каналы не найдены</div>
+            <div className="py-8 text-center text-sm text-fg-dim">
+              Публичные группы и каналы не найдены
+            </div>
           ) : (
             filtered.map((ch) => (
               <div
@@ -636,12 +605,17 @@ export function DiscoverChannelsModal({
               >
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5">
-                    {ch.isPublic ? (
+                    {ch.type === "group" ? (
+                      <Users className="h-3.5 w-3.5 shrink-0 text-accent" />
+                    ) : ch.isPublic ? (
                       <Hash className="h-3.5 w-3.5 shrink-0 text-accent" />
                     ) : (
                       <Lock className="h-3.5 w-3.5 shrink-0 text-fg-muted" />
                     )}
                     <span className="truncate text-sm font-semibold text-fg">{ch.title}</span>
+                    <span data-testid="discover-kind-badge" className="lsm-info-badge shrink-0">
+                      {ch.type === "group" ? "Группа" : "Канал"}
+                    </span>
                   </div>
                   {ch.description && (
                     <p className="mt-0.5 line-clamp-2 text-xs text-fg-muted">{ch.description}</p>
@@ -725,6 +699,7 @@ export function MembersModal({
   const [memberSearch, setMemberSearch] = useState("");
   const [adding, setAdding] = useState(false);
   const [busyUserId, setBusyUserId] = useState<string | null>(null);
+  const [confirmRemoveUserId, setConfirmRemoveUserId] = useState<string | null>(null);
   const [openMuteMenuUserId, setOpenMuteMenuUserId] = useState<string | null>(null);
   const [leaving, setLeaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -735,6 +710,7 @@ export function MembersModal({
       setMemberSearch("");
       setAdding(false);
       setBusyUserId(null);
+      setConfirmRemoveUserId(null);
       setOpenMuteMenuUserId(null);
       setLeaving(false);
       setError(null);
@@ -984,26 +960,38 @@ export function MembersModal({
                             </option>
                           ))}
                         </select>
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() =>
-                            void runMemberAction(
-                              member.userId,
-                              () => onRemoveMember(member.userId),
-                              "Не удалось удалить участника",
-                            )
-                          }
-                          title="Удалить участника"
-                          aria-label={`Удалить ${member.displayName}`}
-                          className="rounded-lg p-1.5 text-fg-muted transition hover:bg-red-950/40 hover:text-red-400 disabled:opacity-50"
-                        >
-                          {isBusy ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <Trash2 className="h-3.5 w-3.5" />
-                          )}
-                        </button>
+                        {confirmRemoveUserId === member.userId ? (
+                          <InlineConfirm
+                            testId="member-remove-confirm"
+                            prompt="Удалить? Вход по ссылке будет заблокирован до разблокировки"
+                            confirmLabel="Удалить"
+                            busy={isBusy}
+                            onCancel={() => setConfirmRemoveUserId(null)}
+                            onConfirm={() => {
+                              setConfirmRemoveUserId(null);
+                              void runMemberAction(
+                                member.userId,
+                                () => onRemoveMember(member.userId),
+                                "Не удалось удалить участника",
+                              );
+                            }}
+                          />
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => setConfirmRemoveUserId(member.userId)}
+                            title="Удалить участника (заблокирует возврат по ссылке до разблокировки)"
+                            aria-label={`Удалить ${member.displayName}`}
+                            className="rounded-lg p-1.5 text-fg-muted transition hover:bg-danger/10 hover:text-danger disabled:opacity-50"
+                          >
+                            {isBusy ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Trash2 className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                        )}
                       </>
                     ) : (
                       <span

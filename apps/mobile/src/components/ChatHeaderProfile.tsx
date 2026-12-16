@@ -1,8 +1,11 @@
 import { Ionicons } from "@expo/vector-icons";
 import {
   type ConversationSummaryDTO,
-  isPlushkinBotConversation,
+  formatGroupHeaderSubtitle,
+  formatGroupPrivacyLabel,
+  isPlushkinDm,
   type PresenceStatus,
+  pluralRu,
 } from "@lsm/shared/client";
 import { memo } from "react";
 import { Pressable, Text, View } from "react-native";
@@ -15,6 +18,9 @@ import { MobileUserAvatar } from "./MobileUserAvatar";
 export interface ChatHeaderProfileProps {
   serverUrl: string;
   conversation: ConversationSummaryDTO;
+  /** Formatted `${iconEmoji} ${title}` when viewing a topic inside a forum group. */
+  topicTitle?: string;
+  topicClosed?: boolean;
   presenceStatus?: PresenceStatus;
   lastSeenAt?: string | null;
   typingNames: string[];
@@ -26,9 +32,15 @@ export interface ChatHeaderProfileProps {
   onOpenMenu: () => void;
 }
 
+function formatSubscribersCount(count: number): string {
+  return `${count} ${pluralRu(count, "подписчик", "подписчика", "подписчиков")}`;
+}
+
 export const ChatHeaderProfile = memo(function ChatHeaderProfile({
   serverUrl,
   conversation,
+  topicTitle,
+  topicClosed = false,
   presenceStatus,
   lastSeenAt,
   typingNames,
@@ -42,12 +54,13 @@ export const ChatHeaderProfile = memo(function ChatHeaderProfile({
   const { colors } = useAppTheme();
   const s = useStyles();
 
-  const isPlushkin = isPlushkinBotConversation(conversation);
+  const isPlushkin = isPlushkinDm(conversation);
   const isMuted = isConversationMuted(conversation);
   const title = getConversationDisplayTitle(conversation);
 
   const subtitle = (() => {
     if (typingNames.length > 0) return formatTypingSummary(typingNames);
+    if (!isThread && topicTitle) return title;
     if (isPlushkin) return "Ваш ИИ-ассистент в сети";
     if (conversation.type === "dm") {
       const peer = conversation.peerUser;
@@ -58,10 +71,9 @@ export const ChatHeaderProfile = memo(function ChatHeaderProfile({
       return presenceLabel || (peer?.role === "guest" ? "Внешний собеседник" : "Личный чат");
     }
     if (conversation.type === "channel") {
-      const count = conversation.memberCount ?? 0;
-      return `${conversation.isPublic === false ? "Закрытый канал" : "Канал"} · ${count} уч.`;
+      return `${formatGroupPrivacyLabel("channel", conversation.isPublic !== false)} · ${formatSubscribersCount(conversation.memberCount ?? 0)}`;
     }
-    return `Группа · ${conversation.memberCount ?? 0} уч.`;
+    return formatGroupHeaderSubtitle(conversation.memberCount ?? 0, conversation.botCount ?? 0);
   })();
 
   const renderAvatar = () => {
@@ -132,8 +144,11 @@ export const ChatHeaderProfile = memo(function ChatHeaderProfile({
         <View style={s.meta}>
           <View style={s.titleRow}>
             <Text style={s.title} numberOfLines={1}>
-              {isThread ? "Обсуждение" : title}
+              {isThread ? "Обсуждение" : (topicTitle ?? title)}
             </Text>
+            {!isThread && topicTitle && topicClosed ? (
+              <Ionicons name="lock-closed" size={12} color={colors.textMuted} />
+            ) : null}
             {isPlushkin ? (
               <View style={[s.badge, { backgroundColor: colors.accentSoft }]}>
                 <Text style={[s.badgeTxt, { color: colors.accent }]}>AI</Text>
@@ -159,7 +174,7 @@ export const ChatHeaderProfile = memo(function ChatHeaderProfile({
         {canCall && onAudioCall ? (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Аудиозвонок"
+            accessibilityLabel={conversation.type === "group" ? "Голосовой чат" : "Аудиозвонок"}
             hitSlop={6}
             onPress={onAudioCall}
             style={s.iconBtn}
@@ -170,7 +185,7 @@ export const ChatHeaderProfile = memo(function ChatHeaderProfile({
         {canCall && onVideoCall ? (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Видеозвонок"
+            accessibilityLabel={conversation.type === "group" ? "Видеочат" : "Видеозвонок"}
             hitSlop={6}
             onPress={onVideoCall}
             style={s.iconBtn}

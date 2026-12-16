@@ -1,9 +1,5 @@
 import { Ionicons } from "@expo/vector-icons";
-import {
-  type ChatMessageDTO,
-  type ConversationSummaryDTO,
-  isPlushkinBotConversation,
-} from "@lsm/shared/client";
+import { type ChatMessageDTO, type ConversationSummaryDTO, isPlushkinDm } from "@lsm/shared/client";
 import { useEffect, useMemo, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { mobileApi } from "../api";
@@ -141,7 +137,7 @@ export function MobileForwardModal({
           {filteredConversations.map((conv) => {
             const active = selectedIds.includes(conv.id);
             const title = getConversationDisplayTitle(conv);
-            const isPlushkin = isPlushkinBotConversation(conv);
+            const isPlushkin = isPlushkinDm(conv);
             return (
               <Pressable
                 key={conv.id}

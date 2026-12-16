@@ -20,8 +20,8 @@ import {
 import { env } from "../env.js";
 import { HttpError } from "../lib/http.js";
 import { toIso, toIsoOrNull } from "../lib/serializers.js";
-import { notifyConversationMembers } from "../routes/messenger.js";
-import { ensurePlushkinBotUser } from "../routes/plushkin-chat.js";
+import { notifyConversationMembers } from "./message-events.js";
+import { ensurePlushkinBotUser } from "./plushkin-bot.js";
 import { toReleaseRunDto } from "./release-channels-publisher.js";
 
 export {

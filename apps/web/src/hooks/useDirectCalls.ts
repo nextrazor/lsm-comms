@@ -321,6 +321,61 @@ export function useDirectCalls(opts: {
     [token, startingCall, activeCall, setActiveCall, setWorkspaceError],
   );
 
+  /** Group video chats are drop-in rooms: they open `MeetingRoom` directly and never ring members. */
+  const runGroupVideoChat = useCallback(
+    async (conversationId: string, mode: "start" | "join", withVideo: boolean) => {
+      if (!token || startingCall) return;
+      if (activeCallRef.current) {
+        setWorkspaceError("Сначала завершите текущий созвон, чтобы подключиться к видеочату.");
+        return;
+      }
+      setStartingCall(true);
+      setWorkspaceError(null);
+      try {
+        const res =
+          mode === "start"
+            ? await api.startGroupVideoChat(token, conversationId, { withVideo })
+            : await api.joinGroupVideoChat(token, conversationId);
+        // Starting or joining honours the running chat's mode: never force camera on in audio-only.
+        const videoEnabled = withVideo && res.videoChat.withVideo;
+        setActiveCall({
+          session: res.session,
+          mediaConfig: { ...loadSavedMediaConfig(), videoEnabled },
+          directCallId: res.videoChat.callSessionId,
+          directCallRinging: false,
+        });
+      } catch (err) {
+        const fallback =
+          mode === "start" ? "Не удалось начать видеочат" : "Не удалось подключиться к видеочату";
+        setWorkspaceError(err instanceof Error ? err.message : fallback);
+      } finally {
+        setStartingCall(false);
+      }
+    },
+    [token, startingCall, setActiveCall, setWorkspaceError],
+  );
+  const handleStartGroupVideoChat = useCallback(
+    (conversationId: string, withVideo = true) =>
+      runGroupVideoChat(conversationId, "start", withVideo),
+    [runGroupVideoChat],
+  );
+  const handleJoinGroupVideoChat = useCallback(
+    (conversationId: string, withVideo = true) =>
+      runGroupVideoChat(conversationId, "join", withVideo),
+    [runGroupVideoChat],
+  );
+  const handleEndGroupVideoChat = useCallback(
+    async (conversationId: string) => {
+      if (!token) return;
+      try {
+        await api.endGroupVideoChat(token, conversationId);
+      } catch (err) {
+        setWorkspaceError(err instanceof Error ? err.message : "Не удалось завершить видеочат");
+      }
+    },
+    [token, setWorkspaceError],
+  );
+
   const handleLeaveActiveCallForSwitch = useCallback(async () => {
     const prev = activeCallRef.current;
     if (!prev) return;
@@ -427,6 +482,9 @@ export function useDirectCalls(opts: {
     isCallMinimizedRef,
     handleGuestPreJoinJoin,
     handleStartDirectCall,
+    handleStartGroupVideoChat,
+    handleJoinGroupVideoChat,
+    handleEndGroupVideoChat,
     handleAcceptCallById,
     handleDeclineCallById,
     handleAcceptIncomingCall,

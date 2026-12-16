@@ -69,6 +69,7 @@ export function ComposeChatModals({
     isBroadcast: false,
     commentsEnabled: true,
   });
+  const [groupOpts, setGroupOpts] = useState({ isPublic: false, topicsEnabled: false });
   const [avatarFile, setAvatarFile] = useState<StagedMediaFile | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -83,6 +84,7 @@ export function ComposeChatModals({
     setCustomTag("");
     setSelectedMembers([]);
     setChannelOpts({ isPublic: true, isBroadcast: false, commentsEnabled: true });
+    setGroupOpts({ isPublic: false, topicsEnabled: false });
     setAvatarFile(null);
     setErr(null);
   }, [initialMode, visible]);
@@ -141,7 +143,8 @@ export function ComposeChatModals({
         description: description.trim() || undefined,
         tags: tags.length > 0 ? tags : undefined,
         memberIds: selectedMembers,
-        isPublic: channelOpts.isPublic,
+        isPublic: mode === "group" ? groupOpts.isPublic : channelOpts.isPublic,
+        topicsEnabled: mode === "group" ? groupOpts.topicsEnabled : undefined,
         isBroadcast: channelOpts.isBroadcast,
         commentsEnabled: channelOpts.commentsEnabled,
         avatarFile,
@@ -352,6 +355,23 @@ export function ComposeChatModals({
               }}
             />
           </View>
+
+          {mode === "group" ? (
+            <View style={s.switchesWrap}>
+              <SwitchRow
+                label="Приватная группа"
+                subtitle="Вступление только по ссылке-приглашению"
+                value={!groupOpts.isPublic}
+                onValueChange={(priv) => setGroupOpts((p) => ({ ...p, isPublic: !priv }))}
+              />
+              <SwitchRow
+                label="Темы (форум)"
+                subtitle="Разделить группу на темы, как в Telegram"
+                value={groupOpts.topicsEnabled}
+                onValueChange={(v) => setGroupOpts((p) => ({ ...p, topicsEnabled: v }))}
+              />
+            </View>
+          ) : null}
 
           {mode === "channel" ? (
             <View style={s.switchesWrap}>

@@ -5,6 +5,7 @@ import {
   parseMessageMarkdown,
 } from "@lsm/shared/client";
 import { Linking, Platform, StyleSheet } from "react-native";
+import { routeInAppLink } from "../lib/inAppLinks";
 import type { ThemePalette } from "../theme";
 
 const MONO_FONT = Platform.select({ ios: "Menlo", android: "monospace", default: "monospace" });
@@ -43,7 +44,9 @@ export function hashMarkdownSeed(input: string): string {
 }
 
 export function openMarkdownUrlSafe(url: string): void {
-  if (/^https?:\/\//i.test(url)) void Linking.openURL(url).catch(() => {});
+  if (routeInAppLink(url)) return;
+  if (!/^https?:\/\//i.test(url)) return;
+  void Linking.openURL(url).catch(() => {});
 }
 
 export function makeMarkdownKeyCounter(prefix: string): (sig: string) => string {

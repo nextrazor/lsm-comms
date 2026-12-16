@@ -159,7 +159,7 @@ export function SharedMediaDrawer({
         {loading ? (
           <div className="flex h-40 items-center justify-center gap-2 text-xs text-fg-muted">
             <Loader2 className="h-4 w-4 animate-spin text-accent" />
-            <span>Загрузка...</span>
+            <span>Загрузка…</span>
           </div>
         ) : activeTab === "media" ? (
           mediaItems.length === 0 ? (

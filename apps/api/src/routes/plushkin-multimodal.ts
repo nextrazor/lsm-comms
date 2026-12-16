@@ -1,7 +1,6 @@
 import {
   type AgentChatMentionAttachmentDTO,
   type AiMessageMetaDTO,
-  type ChatMessageDTO,
   type PlushkinUserPreferencesDTO,
   parsePlushkinDirective,
   plushkinPrivateAskSchema,
@@ -24,10 +23,11 @@ import { env } from "../env.js";
 import { assertUuid, HttpError, parseBody, requireEmployee, requireUser } from "../lib/http.js";
 import { getSocketServer } from "../realtime/socket.js";
 import { signConnectorToken } from "../services/auth.js";
+import { assertConversationAccess } from "../services/conversation-access.js";
+import { getSummary } from "../services/conversation-summary.js";
+import { ensurePlushkinBotUser } from "../services/plushkin-bot.js";
 import { readObjectBufferFromS3 } from "../services/s3.js";
 import { canAuthAccessMeetingTranscriptByConversation } from "./meetings.js";
-import { assertConversationAccess, getSummary } from "./messenger.js";
-import { ensurePlushkinBotUser } from "./plushkin-chat.js";
 import { loadMeetingTranscriptContext } from "./plushkin-chat-extras.js";
 import { extractDocxText, extractPdfText } from "./plushkin-doc-parser.js";
 
@@ -410,31 +410,3 @@ export function registerPlushkinThreadAndPrivateRoutes(app: FastifyInstance): vo
 }
 
 export const NON_SECONDARY_PLUSHKIN_DM_SQL = sql`(${conversations.dmKey} IS NULL OR ${conversations.dmKey} NOT LIKE 'plushkin:%')`;
-
-export function formatMsgPreview(msg: ChatMessageDTO): string {
-  if (msg.type === "sticker") return "Стикер";
-  if (msg.type === "gif") return "GIF";
-  if (msg.type === "voice") return "Голосовое сообщение";
-  if (msg.type === "poll")
-    return (
-      msg.poll?.question
-        ? `Опрос: ${msg.poll.question}`
-        : msg.content?.trim()
-          ? `Опрос: ${msg.content.trim()}`
-          : "Опрос"
-    ).slice(0, 140);
-  if (msg.type === "media" || msg.type === "file")
-    return msg.content?.trim() ? msg.content.slice(0, 120) : "Файл";
-  return (msg.content || "").slice(0, 140);
-}
-
-export function resolveSummaryTitle(
-  type: "dm" | "group" | "channel" | "meeting",
-  rawTitle: string | null,
-  peer: { role: string; displayName: string } | null,
-  fallback: string,
-): string {
-  if (type !== "dm") return rawTitle || fallback;
-  if (peer?.role === "ai_agent") return rawTitle || peer.displayName;
-  return peer?.displayName || rawTitle || "Личный чат";
-}

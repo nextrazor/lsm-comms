@@ -3,7 +3,7 @@ import {
   type ChatMessageDTO,
   type ConversationAiProgressEventDTO,
   type ConversationSummaryDTO,
-  isPlushkinBotConversation,
+  isPlushkinDm,
   type PlushkinRefinementKind,
   type PlushkinResponseMode,
 } from "@lsm/shared/client";
@@ -27,7 +27,7 @@ export function useMobilePlushkinChat({
   onPatchMessage: (updated: ChatMessageDTO) => void;
   onError: (msg: string) => void;
 }) {
-  const isPlushkinBotChat = isPlushkinBotConversation(conversation);
+  const isPlushkinBotChat = isPlushkinDm(conversation);
   const [aiMode, setAiMode] = useState<PlushkinResponseMode>("fast");
   const [localProgress, setLocalProgress] = useState<ConversationAiProgressEventDTO | null>(null);
   const [resettingContext, setResettingContext] = useState(false);

@@ -18,6 +18,7 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { interceptInviteLinkClick } from "../../lib/inviteLinkIntercept";
 import { isSafeHttpUrl } from "../../lib/uiHelpers";
 import { useDismissible } from "../ui/Primitives";
 import {
@@ -233,7 +234,10 @@ function renderInlineNodes(
             href={node.url}
             target="_blank"
             rel="noopener noreferrer"
-            onClick={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              interceptInviteLinkClick(e, node.url);
+            }}
             className={`break-words underline underline-offset-2 transition-colors ${
               opts.isOutgoing
                 ? "text-sky-100 decoration-sky-200/60 hover:text-white"
@@ -522,7 +526,7 @@ export const MarkdownMessage = memo(function MarkdownMessage({
   }, [content]);
 
   return (
-    <div className={`min-w-0 max-w-full space-y-1.5 ${className}`}>
+    <div data-message-text="" className={`min-w-0 max-w-full space-y-1.5 ${className}`}>
       {blocks.length > 0 ? (
         <div className="min-w-0 max-w-full space-y-1">
           {renderBlockNodes(blocks, { isOutgoing, currentUserName, sources, persistSeed }, "md")}
@@ -543,6 +547,7 @@ export const MarkdownMessage = memo(function MarkdownMessage({
                 href={preview.url}
                 target="_blank"
                 rel="noopener noreferrer"
+                onClick={(e) => interceptInviteLinkClick(e, preview.url)}
                 data-testid="link-preview-card"
                 className={`block overflow-hidden rounded-xl border border-l-2 p-2.5 transition-colors ${
                   isOutgoing

@@ -95,9 +95,7 @@ export function useModalA11y({
       const container = refs.current.containerRef?.current;
       if (!container || (document.activeElement && container.contains(document.activeElement)))
         return;
-      const focusables = getFocusableElements(container);
-      if (focusables.length > 0) focusables[0]!.focus({ preventScroll: true });
-      else focusContainer(container);
+      focusContainer(container);
     });
 
     const handleKeyDown = (event: KeyboardEvent) => {

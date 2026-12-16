@@ -1,3 +1,4 @@
+import type { ActiveGroupVideoChatDTO, ChatTelegramServerEvents } from "./chat-telegram-types.js";
 import type * as C from "./constants.js";
 import type {
   ClientPresenceStateInput,
@@ -13,6 +14,8 @@ import type {
   PlushkinResponseMode,
   PlushkinResponseStyle,
 } from "./plushkin.js";
+
+export * from "./chat-telegram-types.js";
 
 type E<T extends readonly unknown[]> = T[number];
 
@@ -556,6 +559,7 @@ export interface ChatMessageDTO {
   content: string;
   replyToId: string | null;
   threadRootId?: string | null;
+  topicId?: string | null;
   commentCount?: number;
   lastCommentAt?: string | null;
   recentCommentAuthors?: ThreadCommentAuthorDTO[];
@@ -614,6 +618,10 @@ export interface ConversationSummaryDTO {
   isBroadcast: boolean;
   isPublic: boolean;
   commentsEnabled?: boolean;
+  topicsEnabled?: boolean;
+  activeVideoChat?: ActiveGroupVideoChatDTO | null;
+  botCount?: number;
+  topicCount?: number;
   isExternalAllowed: boolean;
   hasExternalMember: boolean;
   hasExternalParticipants?: boolean;
@@ -707,6 +715,7 @@ export interface UpdateConversationInput {
   isBroadcast?: boolean;
   isPublic?: boolean;
   commentsEnabled?: boolean;
+  topicsEnabled?: boolean;
 }
 export interface UpdateConversationPreferencesInput {
   mutedUntil?: string | null;
@@ -760,6 +769,7 @@ export interface UploadMessageAttachmentsOptions {
   caption?: string;
   replyToId?: string;
   threadRootId?: string;
+  topicId?: string;
   isVoice?: boolean;
   durationSec?: number;
   waveform?: number[];
@@ -879,6 +889,8 @@ export interface AgentChatMentionWebhook extends AgentWebhookEnvelope<"chat.ment
   messageId: string;
   requestId?: string;
   replaceMessageId?: string | null;
+  threadRootId?: string | null;
+  topicId?: string | null;
   mode?: PlushkinResponseMode;
   refinement?: PlushkinRefinementKind;
   isDirectBotChat?: boolean;
@@ -907,7 +919,7 @@ export type AgentWebhookPayload =
   | AgentChatMentionWebhook;
 
 // --- Realtime Socket.IO Events ---
-export interface ServerToClientEvents {
+export interface ServerToClientEvents extends ChatTelegramServerEvents {
   "message:new": (message: ChatMessageDTO) => void;
   "message:updated": (message: ChatMessageDTO) => void;
   "message:deleted": (payload: {

@@ -167,6 +167,9 @@ export async function validateOutboundUrl(
   } catch {
     return { ok: false, error: "Некорректный URL" };
   }
+  if (parsed.username || parsed.password) {
+    return { ok: false, error: "URL не должен содержать учётные данные" };
+  }
   if (options.requireHttps && parsed.protocol !== "https:")
     return { ok: false, error: "Разрешены только HTTPS URL" };
   if (parsed.protocol !== "https:" && parsed.protocol !== "http:")
@@ -225,6 +228,7 @@ export async function validatePublicWebUrl(
 export interface PinnedOutboundRequestOptions {
   method?: string;
   headers?: Record<string, string>;
+  body?: string | Buffer;
   requireHttps: boolean;
   allowPrivateNetwork: boolean;
   timeoutMs: number;
@@ -232,6 +236,7 @@ export interface PinnedOutboundRequestOptions {
   maxBytes: number;
   allowedContentTypes?: string[];
   stopAtHeadClose?: boolean;
+  lookupImpl?: (hostname: string) => Promise<LookupAddress[]>;
 }
 export type PinnedOutboundRequestResult =
   | {
@@ -300,6 +305,7 @@ function executeLowLevelPinnedRequest(p: {
   resolvedFamily?: 4 | 6;
   method: string;
   headers?: Record<string, string>;
+  body?: string | Buffer;
   timeoutMs: number;
   maxBytes: number;
   allowedContentTypes?: string[];
@@ -316,6 +322,12 @@ function executeLowLevelPinnedRequest(p: {
   if (!Object.keys(headers).some((k) => k.toLowerCase() === "host")) headers.host = p.url.host;
   if (!Object.keys(headers).some((k) => k.toLowerCase() === "accept-encoding"))
     headers["accept-encoding"] = "identity";
+  if (
+    p.body !== undefined &&
+    !Object.keys(headers).some((k) => k.toLowerCase() === "content-length")
+  ) {
+    headers["content-length"] = String(Buffer.byteLength(p.body));
+  }
 
   const lookup = p.resolvedIp
     ? createPinnedDnsLookup(
@@ -429,8 +441,30 @@ function executeLowLevelPinnedRequest(p: {
         if (!settled) fail(p.closedMessage ?? "Connection closed before response ended");
       });
     }
+    if (p.body !== undefined) req.write(p.body);
     req.end();
   });
+}
+
+const POST_TO_GET_STRIP_HEADERS = new Set(["content-type", "content-length"]);
+const CROSS_ORIGIN_STRIP_HEADERS = new Set([
+  "authorization",
+  "cookie",
+  "proxy-authorization",
+  "x-api-key",
+  "x-lsm-bot-signature",
+  "x-lsm-bot-timestamp",
+]);
+
+function stripHeadersCaseInsensitive(
+  source: Record<string, string>,
+  toRemove: ReadonlySet<string>,
+): Record<string, string> {
+  const next: Record<string, string> = {};
+  for (const [key, value] of Object.entries(source)) {
+    if (!toRemove.has(key.toLowerCase())) next[key] = value;
+  }
+  return next;
 }
 
 export async function pinnedOutboundRequest(
@@ -440,12 +474,15 @@ export async function pinnedOutboundRequest(
   const deadline = Date.now() + Math.max(1, options.timeoutMs);
   let url = rawUrl;
   let method = (options.method ?? "GET").toUpperCase();
+  let headers: Record<string, string> = options.headers ? { ...options.headers } : {};
+  let body = options.body;
   for (let hop = 0; hop <= options.maxRedirects; hop += 1) {
     const remaining = deadline - Date.now();
     if (remaining <= 0) return { ok: false, error: "Request timeout" };
     const check = await validateOutboundUrl(url, {
       requireHttps: options.requireHttps,
       allowPrivateNetwork: options.allowPrivateNetwork,
+      lookupImpl: options.lookupImpl,
     });
     if (!check.ok) return { ok: false, error: check.error };
     const r = await executeLowLevelPinnedRequest({
@@ -453,7 +490,8 @@ export async function pinnedOutboundRequest(
       resolvedIp: check.resolvedIp,
       resolvedFamily: check.resolvedFamily,
       method,
-      headers: options.headers,
+      headers,
+      body,
       timeoutMs: remaining,
       maxBytes: options.maxBytes,
       allowedContentTypes: options.allowedContentTypes,
@@ -468,13 +506,21 @@ export async function pinnedOutboundRequest(
         };
       if (hop >= options.maxRedirects)
         return { ok: false, status: r.status, error: "Too many redirects" };
+      let nextParsed: URL;
       try {
-        url = new URL(r.location, check.url).toString();
+        nextParsed = new URL(r.location, check.url);
+        url = nextParsed.toString();
       } catch {
         return { ok: false, status: r.status, error: "Invalid redirect Location URL" };
       }
-      if (method === "POST" && (r.status === 301 || r.status === 302 || r.status === 303))
+      if (method === "POST" && (r.status === 301 || r.status === 302 || r.status === 303)) {
         method = "GET";
+        body = undefined;
+        headers = stripHeadersCaseInsensitive(headers, POST_TO_GET_STRIP_HEADERS);
+      }
+      if (nextParsed.origin !== check.url.origin) {
+        headers = stripHeadersCaseInsensitive(headers, CROSS_ORIGIN_STRIP_HEADERS);
+      }
       continue;
     }
     if (r.kind === "http_error") return { ok: false, status: r.status, error: `HTTP ${r.status}` };

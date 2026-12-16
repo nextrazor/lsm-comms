@@ -1,18 +1,21 @@
 import { Ionicons } from "@expo/vector-icons";
 import {
+  CHAT_LONG_PRESS_MS,
   type ConversationSummaryDTO,
   formatConversationLastMessagePreview,
   formatSmartConversationTime,
-  isPlushkinBotConversation,
+  formatUnreadBadge,
+  isPlushkinDm,
   type PresenceStatus,
 } from "@lsm/shared/client";
 import { memo, useCallback, useMemo, useRef } from "react";
 import { Animated, PanResponder, Pressable, Text, View } from "react-native";
 import { isConversationMuted } from "../chatUtils";
+import { getConversationRowBadges } from "../lib/mobileChatTelegramHelpers";
 import { useTypingUsers } from "../realtimeStores";
 import { formatTypingSummary, getConversationDisplayTitle } from "../screens/chatDetailHelpers";
 import { TABULAR_NUMS, useAppTheme } from "../theme";
-import { createThemedStyles, hapticLight } from "../ui";
+import { createThemedStyles, hapticLight, hapticMedium } from "../ui";
 import { ConversationRowAvatar, ConversationSwipeBackdrop } from "./chat/ConversationRowParts";
 
 export interface ConversationRowProps {
@@ -65,7 +68,7 @@ export const ConversationRow = memo(function ConversationRow({
   const panX = useRef(new Animated.Value(0)).current;
   const openSideRef = useRef<"left" | "right" | null>(null);
 
-  const isPlushkin = isPlushkinBotConversation(item);
+  const isPlushkin = isPlushkinDm(item);
   const isMuted = isConversationMuted(item);
   const title = getConversationDisplayTitle(item);
   const timestamp = formatSmartConversationTime(item.lastMessage?.createdAt ?? item.createdAt);
@@ -125,6 +128,7 @@ export const ConversationRow = memo(function ConversationRow({
     [panX, reorderMode, resetSwipe],
   );
 
+  const badges = getConversationRowBadges(item);
   const unreadBadgeCount = item.unreadCount;
   const showDot = unreadBadgeCount === 0 && Boolean(item.markedUnread);
 
@@ -166,7 +170,11 @@ export const ConversationRow = memo(function ConversationRow({
             }
             onPress();
           }}
-          onLongPress={onLongPress}
+          delayLongPress={CHAT_LONG_PRESS_MS}
+          onLongPress={() => {
+            hapticMedium();
+            onLongPress();
+          }}
           style={s.pressable}
         >
           <ConversationRowAvatar
@@ -175,6 +183,7 @@ export const ConversationRow = memo(function ConversationRow({
             title={title}
             isPlushkin={isPlushkin}
             presenceStatus={presenceStatus}
+            liveCount={badges.liveCount}
           />
 
           <View style={s.center}>
@@ -187,15 +196,14 @@ export const ConversationRow = memo(function ConversationRow({
                   <Text style={[s.pillTxt, { color: colors.accent }]}>AI</Text>
                 </View>
               ) : null}
+              {badges.isBotDm ? (
+                <View style={[s.pill, { backgroundColor: colors.botBadgeBg }]}>
+                  <Text style={[s.pillTxt, { color: colors.botBadgeText }]}>бот</Text>
+                </View>
+              ) : null}
               {item.type === "channel" ? (
                 <View style={[s.pill, { backgroundColor: colors.violetSurface }]}>
                   <Text style={[s.pillTxt, { color: colors.violetText }]}>Канал</Text>
-                </View>
-              ) : null}
-              {item.type === "group" && item.memberCount ? (
-                <View style={s.membersChip}>
-                  <Ionicons name="people" size={11} color={colors.textMuted} />
-                  <Text style={s.membersTxt}>{item.memberCount}</Text>
                 </View>
               ) : null}
               {item.peerUser?.role === "guest" ? (
@@ -245,7 +253,7 @@ export const ConversationRow = memo(function ConversationRow({
               </View>
             ) : unreadBadgeCount > 0 ? (
               <View style={[s.unreadBadge, isMuted && s.unreadBadgeMuted]}>
-                <Text style={s.unreadTxt}>{unreadBadgeCount > 99 ? "99+" : unreadBadgeCount}</Text>
+                <Text style={s.unreadTxt}>{formatUnreadBadge(unreadBadgeCount)}</Text>
               </View>
             ) : showDot ? (
               <View style={[s.unreadDot, isMuted && s.unreadBadgeMuted]} />
@@ -277,8 +285,6 @@ const useStyles = createThemedStyles((c) => ({
   title: { fontSize: 15, fontWeight: "700", color: c.text, flexShrink: 1 },
   pill: { paddingHorizontal: 6, paddingVertical: 1, borderRadius: 6 },
   pillTxt: { fontSize: 10, fontWeight: "700" },
-  membersChip: { flexDirection: "row", alignItems: "center", gap: 2 },
-  membersTxt: { fontSize: 11, color: c.textMuted, fontWeight: "600" },
   bottomRow: { flexDirection: "row", alignItems: "center" },
   preview: { fontSize: 13, color: c.textSecondary, flex: 1 },
   right: { alignItems: "flex-end", gap: 6, minWidth: 46 },
@@ -289,13 +295,13 @@ const useStyles = createThemedStyles((c) => ({
     height: 20,
     borderRadius: 10,
     paddingHorizontal: 6,
-    backgroundColor: c.primary,
+    backgroundColor: c.accentFill,
     alignItems: "center",
     justifyContent: "center",
   },
   unreadBadgeMuted: { backgroundColor: c.textDim },
   unreadTxt: { fontSize: 11, fontWeight: "700", color: "#ffffff" },
-  unreadDot: { width: 10, height: 10, borderRadius: 5, backgroundColor: c.primary },
+  unreadDot: { width: 10, height: 10, borderRadius: 5, backgroundColor: c.accentFill },
   reorderBtns: { flexDirection: "row", gap: 4 },
   reorderBtn: {
     width: 26,

@@ -1,9 +1,11 @@
-import type {
-  ChatMessageDTO,
-  CleanMessagesInput,
-  ConversationSummaryDTO,
-  PinScope,
-  UserRole,
+import {
+  type ChatMessageDTO,
+  type CleanMessagesInput,
+  type ConversationSummaryDTO,
+  type ConversationTopicDTO,
+  messageBelongsToTopic,
+  type PinScope,
+  type UserRole,
 } from "@lsm/shared/client";
 import {
   RecordingPresets,
@@ -22,6 +24,7 @@ import {
 import { mobileApi } from "../../api";
 import { type MobileQueuedUploadMessage, mobileChatUploadQueue } from "../../chatUploadQueue";
 import { downsampleWaveform } from "../../chatUtils";
+import type { BulkDeleteMode } from "../../lib/mobileChatTelegramHelpers";
 import {
   captureCameraMedia,
   pickDocumentFiles,
@@ -44,6 +47,7 @@ export function useChatMediaAndActions({
   currentUserId,
   currentUserRole,
   threadRootPost,
+  activeTopic = null,
   messages,
   setMessages,
   replyRef,
@@ -59,6 +63,7 @@ export function useChatMediaAndActions({
   currentUserId: string;
   currentUserRole?: UserRole;
   threadRootPost?: ChatMessageDTO;
+  activeTopic?: Pick<ConversationTopicDTO, "id" | "isGeneral"> | null;
   messages: ChatMessageDTO[];
   setMessages: Dispatch<SetStateAction<ChatMessageDTO[]>>;
   replyRef: { current: ChatMessageDTO | null };
@@ -100,7 +105,8 @@ export function useChatMediaAndActions({
     const unsubCommit = mobileChatUploadQueue.subscribeCommitted((convId, msg) => {
       if (
         convId === conversation.id &&
-        (threadRootPost ? msg.threadRootId === threadRootPost.id : !msg.threadRootId)
+        (threadRootPost ? msg.threadRootId === threadRootPost.id : !msg.threadRootId) &&
+        messageBelongsToTopic(msg, activeTopic)
       ) {
         setMessages((p) => (p.some((m) => m.id === msg.id) ? p : [...p, msg]));
         scheduleScrollEnd(60);
@@ -110,7 +116,7 @@ export function useChatMediaAndActions({
       unsubSnap();
       unsubCommit();
     };
-  }, [conversation.id, scheduleScrollEnd, setMessages, threadRootPost]);
+  }, [activeTopic, conversation.id, scheduleScrollEnd, setMessages, threadRootPost]);
 
   const stagePickedFiles = useCallback(
     async (source: "gallery" | "camera" | "files") => {
@@ -156,6 +162,7 @@ export function useChatMediaAndActions({
             }
           : undefined,
         threadRootId: threadRootPost?.id,
+        topicId: activeTopic?.id,
       });
       setStagedFiles([]);
       setAttachmentComposerOpen(false);
@@ -163,6 +170,7 @@ export function useChatMediaAndActions({
       scheduleScrollEnd(80);
     },
     [
+      activeTopic?.id,
       conversation.id,
       handleSetReplyTo,
       replyRef,
@@ -225,6 +233,7 @@ export function useChatMediaAndActions({
           waveform: downsampleWaveform(voiceSamplesRef.current, 28),
           replyToId: replyRef.current?.id,
           threadRootId: threadRootPost?.id,
+          ...(threadRootPost?.id ? {} : activeTopic?.id ? { topicId: activeTopic.id } : {}),
         },
       );
       setMessages((p) => (p.some((m) => m.id === res.message.id) ? p : [...p, res.message]));
@@ -236,6 +245,7 @@ export function useChatMediaAndActions({
       setSending(false);
     }
   }, [
+    activeTopic?.id,
     conversation.id,
     handleSetReplyTo,
     onError,
@@ -338,6 +348,30 @@ export function useChatMediaAndActions({
     [conversation.id, serverUrl, setMessages, threadRootPost?.id, token],
   );
 
+  /** Multi-select delete (Web parity): moderators batch-clean, members delete own one-by-one. */
+  const handleDeleteSelected = useCallback(
+    async (mode: BulkDeleteMode, messageIds: string[]) => {
+      if (messageIds.length === 0) return;
+      try {
+        if (mode === "clean") {
+          await handleCleanMessages({ mode: "selected", messageIds });
+          return;
+        }
+        const results = await Promise.all(
+          messageIds.map((id) => mobileApi.deleteMessage(serverUrl, token, conversation.id, id)),
+        );
+        const deletedAt = results[0]?.deletedAt ?? new Date().toISOString();
+        const idSet = new Set(messageIds);
+        setMessages((p) => p.map((m) => (idSet.has(m.id) ? { ...m, content: "", deletedAt } : m)));
+        setSelectedIds([]);
+        setMultiSelectMode(false);
+      } catch (e) {
+        onError(e instanceof Error ? e.message : "Не удалось удалить сообщения");
+      }
+    },
+    [conversation.id, handleCleanMessages, onError, serverUrl, setMessages, token],
+  );
+
   return {
     uploadJobs,
     compressImages,
@@ -365,5 +399,6 @@ export function useChatMediaAndActions({
     handlePinMessage,
     handleDeleteMessage,
     handleCleanMessages,
+    handleDeleteSelected,
   };
 }

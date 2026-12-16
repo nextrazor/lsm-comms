@@ -1,20 +1,27 @@
 import {
   type AiMessageFeedback,
   type AttachmentDTO,
+  buildMessageScopeKey,
   type ChatMessageDTO,
   type CleanMessagesInput,
   type ConversationMemberDTO,
   type ConversationSummaryDTO,
-  isPlushkinBotConversation,
+  canPinForAllInConversation,
+  canUserBulkDeleteMessages,
+  getTopicPermissions,
+  isPlushkinDm,
+  isTopicWritableForUser,
   type MediaLibraryItemDTO,
   type PinScope,
   type PlushkinRefinementKind,
   type PlushkinResponseMode,
   type PublicUser,
   type ReplyPreviewDTO,
+  resolveJumpTopicId,
   type ScheduledMessageDTO,
   type ServerToClientEvents,
   type UserPresenceDTO,
+  type UserRole,
 } from "@lsm/shared/client";
 import {
   CalendarClock,
@@ -24,13 +31,9 @@ import {
   List,
   Loader2,
   MessageCircle,
-  Pin,
-  PinOff,
   Search,
   Send,
   Trash2,
-  User,
-  Users,
   X,
 } from "lucide-react";
 import {
@@ -46,27 +49,36 @@ import {
   useState,
 } from "react";
 import { api } from "../api";
+import { type ChatPanelTelegramProps, useChatTelegramState } from "../hooks/useChatTelegramState";
+import { useSwipeBackGesture } from "../hooks/useSwipeBackGesture";
 import { loadChatDraft } from "../lib/chatDrafts";
 import type { PhotoUploadQuality } from "../lib/imageUpload";
 import { addBoundedSetEntry } from "../lib/uiHelpers";
 import { toTombstoneMessage, useConversationMessages } from "../lib/useConversationMessages";
 import { getOpenModalCount } from "../lib/useModalA11y";
-import { useConversationAiProgress, useUserPresence } from "../lib/workspaceLiveStore";
+import {
+  upsertConversationTyping,
+  useConversationAiProgress,
+  useUserPresence,
+} from "../lib/workspaceLiveStore";
 import { ChatHeaderBar } from "./chat/ChatHeaderBar";
+import { ChatPinnedModals } from "./chat/ChatPinnedModals";
 import {
   formatMessagePreview,
   formatPresenceSubtitle,
   formatScheduledDateTime,
-  formatTimeHHMM,
-  formatTypingUsers,
   mergeMessagesChronological,
   sortPinnedMessages,
   withAuthToken,
 } from "./chat/chatUtils";
+import { GroupTopicsPane } from "./chat/GroupTopicsPane";
+import { GroupVideoChatBanner } from "./chat/GroupVideoChatBanner";
 import { MessageComposer, type MessageComposerHandle } from "./chat/MessageComposer";
+import { MessageContextMenu, type MessageContextMenuTarget } from "./chat/MessageContextMenu";
 import { MessageFeedList } from "./chat/MessageFeedList";
 import { PlushkinWelcomeHero } from "./chat/PlushkinAiBlocks";
 import { ScrollToBottomButton } from "./chat/ScrollToBottomButton";
+import { SelectionActionBar } from "./chat/SelectionActionBar";
 import * as scrollAnchor from "./chat/scrollAnchor";
 import { ConversationUploadQueueBar, useHasConversationUploads } from "./chat/UploadingMessageRow";
 import { useChatBottomScroll } from "./chat/useChatBottomScroll";
@@ -109,7 +121,7 @@ interface ChatPanelProps {
   isEmployee?: boolean;
   currentUserId?: string;
   currentUserName?: string;
-  currentUserRole?: string;
+  currentUserRole?: UserRole;
   canPost?: boolean;
   canComment?: boolean;
   canModerate?: boolean;
@@ -130,6 +142,8 @@ interface ChatPanelProps {
   headerEndActions?: ReactNode;
   externalPanelCommand?: { kind: "media" | "clean"; seq: number } | null;
   onMobileBack?: () => void;
+  /** Forum topics, bots and live video chat of a group/channel (absent for meeting chats). */
+  telegram?: ChatPanelTelegramProps;
   onRecordingEvent?: (payload: {
     meetingId: string;
     recordingId: string | null;
@@ -183,6 +197,7 @@ export function ChatPanel({
   headerEndActions,
   externalPanelCommand,
   onMobileBack,
+  telegram,
   onRecordingEvent,
   onAgentStatusEvent,
 }: ChatPanelProps) {
@@ -201,6 +216,7 @@ export function ChatPanel({
   const [deleting, setDeleting] = useState(false);
   const [forwardTargets, setForwardTargets] = useState<ChatMessageDTO[]>([]);
   const [openPickerId, setOpenPickerId] = useState<string | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<MessageContextMenuTarget | null>(null);
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const [lightboxAtt, setLightboxAtt] = useState<AttachmentDTO | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -210,7 +226,6 @@ export function ChatPanel({
   const [captionSeed, setCaptionSeed] = useState("");
   const [pinDialogMsg, setPinDialogMsg] = useState<ChatMessageDTO | null>(null);
   const [pinnedListOpen, setPinnedListOpen] = useState(false);
-  const [pinnedFilter, setPinnedFilter] = useState<"all" | "global" | "self">("all");
   const [activePinnedIdx, setActivePinnedIdx] = useState(0);
   const [scheduledMsgs, setScheduledMsgs] = useState<ScheduledMessageDTO[]>([]);
   const [schedulePreview, setSchedulePreview] = useState<string | null>(null);
@@ -234,19 +249,32 @@ export function ChatPanel({
   const [cleaning, setCleaning] = useState(false);
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [typingUsers, setTypingUsers] = useState<
-    Record<string, { displayName: string; expiresAt: number }>
-  >({});
   const [livePeerReadAt, setLivePeerReadAt] = useState<string | null>(propPeerLastReadAt ?? null);
   const hasConversationUploads = useHasConversationUploads(conversationId);
   const livePeerPresence = useUserPresence(peerUser?.id);
   const effectivePeerPresence = livePeerPresence ?? peerPresence;
-  const isPlushkinBotChat = isPlushkinBotConversation({ type: conversationType, peerUser });
+  const isPlushkinBotChat = isPlushkinDm({ type: conversationType, peerUser });
   const [aiMode, setAiMode] = useState<PlushkinResponseMode>("fast");
   const [resettingContext, setResettingContext] = useState(false);
   const aiProgress = useConversationAiProgress(conversationId);
 
+  const tg = useChatTelegramState({
+    token,
+    conversationId,
+    conversationType,
+    telegram,
+    currentUserId,
+    isGuest: !isEmployee,
+    peerUser,
+    inCall,
+    onMobileBack,
+  });
+  const topicScopeRef = useRef(tg.topicScope);
+  topicScopeRef.current = tg.topicScope;
   const listRef = useRef<HTMLDivElement>(null);
+  const sectionRef = useRef<HTMLElement>(null);
+  // Selection mode owns horizontal gestures: an edge swipe must not leave the chat mid-selection.
+  useSwipeBackGesture(sectionRef, inCall || selectionMode ? undefined : tg.onBack);
   const listContentRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<MessageComposerHandle>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -264,6 +292,7 @@ export function ChatPanel({
     prevFirstId: string | null;
   } | null>(null);
   const pendingJumpIdRef = useRef<string | null>(null);
+  const jumpLockUntilRef = useRef(0);
   const hasMoreNewerRef = useRef(hasMoreNewer);
   hasMoreNewerRef.current = hasMoreNewer;
   const loadingNewerRef = useRef(loadingNewer);
@@ -305,17 +334,25 @@ export function ChatPanel({
 
   const loadPinned = useCallback(() => {
     api
-      .listMessages(token, conversationId, { pinnedOnly: true, limit: 200 })
+      .listMessages(token, conversationId, {
+        pinnedOnly: true,
+        limit: 200,
+        ...tg.topicScope,
+      })
       .then((res) => setPinnedState(sortPinnedMessages(res.messages)))
       .catch(() => {});
-  }, [token, conversationId]);
+  }, [token, conversationId, tg.topicScope]);
   const loadScheduled = useCallback(() => {
-    if (isEmployeeRef.current)
-      api
-        .listScheduledMessages(token, conversationId)
-        .then((res) => setScheduledMsgs(res.scheduledMessages))
-        .catch(() => {});
-  }, [token, conversationId]);
+    if (!isEmployeeRef.current) return;
+    if (tg.topicsEnabled && !tg.feedTopic?.id) {
+      setScheduledMsgs([]);
+      return;
+    }
+    api
+      .listScheduledMessages(token, conversationId, tg.feedTopic?.id)
+      .then((res) => setScheduledMsgs(res.scheduledMessages))
+      .catch(() => {});
+  }, [token, conversationId, tg.topicsEnabled, tg.feedTopic?.id]);
   const applyDeletedLocally = useCallback((ids: string[], _deletedAt: string) => {
     if (!ids.length) return;
     const set = new Set(ids);
@@ -327,6 +364,8 @@ export function ChatPanel({
   const feed = useConversationMessages({
     conversationId,
     token,
+    topic: tg.feedTopic,
+    enabled: tg.feedEnabled,
     currentUserId,
     currentUserName,
     hasMoreNewerRef,
@@ -389,18 +428,7 @@ export function ChatPanel({
     onExtraSocketSetup: (socket, _refresh) => {
       const onTyping: ServerToClientEvents["conversation:typing"] = (p) => {
         if (p.conversationId !== conversationId || p.userId === myIdRef.current) return;
-        setTypingUsers((prev) => {
-          if (!p.isTyping) {
-            if (!(p.userId in prev)) return prev;
-            const n = { ...prev };
-            delete n[p.userId];
-            return n;
-          }
-          return {
-            ...prev,
-            [p.userId]: { displayName: p.displayName, expiresAt: Date.now() + 4500 },
-          };
-        });
+        upsertConversationTyping(p.conversationId, p.userId, p.displayName, p.isTyping);
       };
       const onRead: ServerToClientEvents["conversation:read"] = (p) => {
         if (p.conversationId !== conversationId || p.userId === myIdRef.current) return;
@@ -451,7 +479,7 @@ export function ChatPanel({
   } = feed;
   const messagesRef = useRef(messages);
   messagesRef.current = messages;
-  const scopeKey = `${conversationId}:`;
+  const scopeKey = buildMessageScopeKey(conversationId, null, tg.feedTopic?.id);
   const isLoaded = loadedKey === scopeKey;
   const patchAllLists = useCallback(
     (fn: (m: ChatMessageDTO) => ChatMessageDTO) => {
@@ -461,6 +489,7 @@ export function ChatPanel({
     [setMessages],
   );
 
+  const composerDraftKey = tg.draftKey;
   useEffect(() => {
     setPinnedState([]);
     setHasMoreNewer(false);
@@ -472,8 +501,9 @@ export function ChatPanel({
     resetScrollState();
     pendingScrollRef.current = null;
     pendingJumpIdRef.current = null;
+    jumpLockUntilRef.current = 0;
     setLightboxAtt(null);
-    setReplyTo(loadChatDraft(conversationId).replyTo);
+    setReplyTo(loadChatDraft(composerDraftKey).replyTo);
     setEditingMsg(null);
     setDeleteTarget(null);
     setForwardTargets([]);
@@ -481,7 +511,6 @@ export function ChatPanel({
     setPendingFiles([]);
     setPinDialogMsg(null);
     setPinnedListOpen(false);
-    setPinnedFilter("all");
     setActivePinnedIdx(0);
     setScheduledMsgs([]);
     setSchedulePreview(null);
@@ -495,12 +524,11 @@ export function ChatPanel({
     setSearchOpen(false);
     setSearchQuery("");
     setSearching(false);
-    setTypingUsers({});
     lastFetchedQueryRef.current = "";
     activeQueryRef.current = "";
     loadPinned();
     loadScheduled();
-  }, [conversationId, loadPinned, loadScheduled, resetScrollState]);
+  }, [composerDraftKey, loadPinned, loadScheduled, resetScrollState]);
 
   const prevReadConvIdRef = useRef(conversationId);
   useEffect(() => {
@@ -509,31 +537,13 @@ export function ChatPanel({
   }, [conversationId, propPeerLastReadAt]);
 
   useEffect(() => {
-    if (!canPost) {
-      setIsDragging(false);
-      setPendingFiles([]);
-      setEditingMsg(null);
-      dragDepthRef.current = 0;
-    }
-  }, [canPost]);
-
-  const hasTypers = Object.keys(typingUsers).length > 0;
-  useEffect(() => {
-    if (!hasTypers) return;
-    const t = window.setInterval(() => {
-      const now = Date.now();
-      setTypingUsers((prev) => {
-        const next: typeof prev = {};
-        let changed = false;
-        for (const [id, v] of Object.entries(prev)) {
-          if (v.expiresAt > now) next[id] = v;
-          else changed = true;
-        }
-        return changed ? next : prev;
-      });
-    }, 1000);
-    return () => window.clearInterval(t);
-  }, [hasTypers]);
+    setSelectedIds((prev) => {
+      if (prev.length === 0) return prev;
+      const liveIds = new Set(messages.filter((m) => !m.deletedAt).map((m) => m.id));
+      const next = prev.filter((id) => liveIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [messages]);
 
   useEffect(
     () => () => {
@@ -553,7 +563,10 @@ export function ChatPanel({
     const timer = window.setTimeout(() => {
       setSearching(true);
       api
-        .listMessages(token, conversationId, trimmed ? { q: trimmed } : { limit: 100 })
+        .listMessages(token, conversationId, {
+          ...topicScopeRef.current,
+          ...(trimmed ? { q: trimmed } : { limit: 100 }),
+        })
         .then((res) => {
           if (!active) return;
           lastFetchedQueryRef.current = trimmed;
@@ -597,20 +610,6 @@ export function ChatPanel({
     window.addEventListener("lsm:focus-chat-search", onFocus);
     return () => window.removeEventListener("lsm:focus-chat-search", onFocus);
   }, []);
-  useEffect(() => {
-    if (!openPickerId) return;
-    const onDown = (e: MouseEvent) => {
-      const t = e.target as HTMLElement | null;
-      if (
-        t &&
-        !t.closest('[data-testid="reaction-picker-popover"]') &&
-        !t.closest('[data-testid="react-picker-btn"]')
-      )
-        setOpenPickerId(null);
-    };
-    document.addEventListener("mousedown", onDown);
-    return () => document.removeEventListener("mousedown", onDown);
-  }, [openPickerId]);
   useEffect(() => {
     if (!openPickerId && !mediaDrawerOpen && !searchOpen && !editingMsg && !replyTo) return;
     const onKey = (e: KeyboardEvent) => {
@@ -658,13 +657,15 @@ export function ChatPanel({
     setLoadingNewer(true);
     try {
       const res = await api.listMessages(token, conversationId, {
+        ...topicScopeRef.current,
         after: newerCursorRef.current,
         limit: 100,
       });
       const still = Boolean(res.hasMore);
+      hasMoreNewerRef.current = still;
       setHasMoreNewer(still);
       setNewerCursor(res.nextCursor ?? null);
-      if (!still) setShowScrollDown(false);
+      if (!still && isNearBottomRef.current) setShowScrollDown(false);
       if (res.messages.length) setMessages((p) => mergeMessagesChronological(p, res.messages));
     } catch {
       /* ignore */
@@ -672,10 +673,13 @@ export function ChatPanel({
       loadingNewerRef.current = false;
       setLoadingNewer(false);
     }
-  }, [token, conversationId, setMessages, setShowScrollDown]);
+  }, [token, conversationId, isNearBottomRef, setMessages, setShowScrollDown]);
   const reloadLatest = useCallback(async () => {
     try {
-      const res = await api.listMessages(token, conversationId, { limit: 100 });
+      const res = await api.listMessages(token, conversationId, {
+        ...topicScopeRef.current,
+        limit: 100,
+      });
       setMessages(res.messages);
       setHasMoreOlder(Boolean(res.hasMore));
       setOlderCursor(res.nextCursor ?? null);
@@ -708,9 +712,10 @@ export function ChatPanel({
       if (target) {
         const id = pendingJumpIdRef.current;
         pendingJumpIdRef.current = null;
+        jumpLockUntilRef.current = Date.now() + 700;
         initialScrollDoneRef.current = true;
         isNearBottomRef.current = false;
-        target.scrollIntoView({ behavior: "smooth", block: "center" });
+        target.scrollIntoView({ behavior: "auto", block: "center" });
         triggerHighlight(id);
         return;
       }
@@ -740,9 +745,21 @@ export function ChatPanel({
     userScrolledUpRef,
   ]);
 
+  const pendingTopicJumpRef = useRef<string | null>(null);
+  useEffect(() => {
+    void conversationId;
+    pendingTopicJumpRef.current = null;
+  }, [conversationId]);
+  // Bumped per jump and per conversation/topic switch: late `listMessagesAround` replies are dropped.
+  const jumpReqSeqRef = useRef(0);
+  useEffect(() => {
+    void scopeKey;
+    jumpReqSeqRef.current += 1;
+  }, [scopeKey]);
   const jumpToMessage = useCallback(
     async (id: string) => {
       if (!id) return;
+      const seq = ++jumpReqSeqRef.current;
       if (!activeQueryRef.current) {
         const el = listRef.current?.querySelector<HTMLElement>(`[data-message-id="${id}"]`);
         if (el) {
@@ -758,6 +775,28 @@ export function ChatPanel({
         setSearchQuery("");
         pendingJumpIdRef.current = id;
         const res = await api.listMessagesAround(token, conversationId, id);
+        if (seq !== jumpReqSeqRef.current) return;
+        // Forum groups: the anchor may live in another topic — switch there, then re-jump.
+        const anchor = res.messages.find((m) => m.id === id);
+        const anchorTopicId = anchor
+          ? resolveJumpTopicId(
+              { type: conversationType ?? "group", topicsEnabled: tg.topicsEnabled },
+              anchor,
+              tg.paneProps.topics,
+            )
+          : null;
+        if (
+          anchorTopicId &&
+          anchorTopicId !== tg.feedTopic?.id &&
+          tg.selectTopicById(anchorTopicId)
+        ) {
+          pendingJumpIdRef.current = null;
+          pendingTopicJumpRef.current = id;
+          return;
+        }
+        resetScrollState();
+        hasMoreNewerRef.current = res.hasMoreNewer;
+        jumpLockUntilRef.current = Date.now() + 700;
         initialScrollDoneRef.current = true;
         isNearBottomRef.current = !res.hasMoreNewer;
         setMessages(res.messages);
@@ -768,6 +807,7 @@ export function ChatPanel({
         setShowScrollDown(res.hasMoreNewer);
         setLoadedKey(scopeKey);
       } catch (err) {
+        if (seq !== jumpReqSeqRef.current) return;
         pendingJumpIdRef.current = null;
         setError(err instanceof Error ? err.message : "Сообщение не найдено");
       }
@@ -775,7 +815,13 @@ export function ChatPanel({
     [
       token,
       conversationId,
+      conversationType,
       scopeKey,
+      tg.topicsEnabled,
+      tg.paneProps.topics,
+      tg.feedTopic?.id,
+      tg.selectTopicById,
+      resetScrollState,
       setMessages,
       setHasMoreOlder,
       setOlderCursor,
@@ -788,11 +834,27 @@ export function ChatPanel({
   );
 
   useEffect(() => {
-    if (initialJumpMessageId && isLoaded) {
-      onJumpHandled?.();
-      void jumpToMessage(initialJumpMessageId);
-    }
-  }, [initialJumpMessageId, isLoaded, jumpToMessage, onJumpHandled]);
+    const id = pendingTopicJumpRef.current;
+    if (!id || !isLoaded) return;
+    pendingTopicJumpRef.current = null;
+    void jumpToMessage(id);
+  }, [isLoaded, jumpToMessage]);
+
+  useEffect(() => {
+    if (!initialJumpMessageId) return;
+    const ready = tg.topicsEnabled ? isLoaded || (tg.showMobileList && tg.topicsLoaded) : isLoaded;
+    if (!ready) return;
+    onJumpHandled?.();
+    void jumpToMessage(initialJumpMessageId);
+  }, [
+    initialJumpMessageId,
+    isLoaded,
+    tg.topicsEnabled,
+    tg.showMobileList,
+    tg.topicsLoaded,
+    jumpToMessage,
+    onJumpHandled,
+  ]);
 
   const myMember = useMemo(
     () => (currentUserId && members ? members.find((m) => m.userId === currentUserId) : undefined),
@@ -825,6 +887,32 @@ export function ChatPanel({
             (m.role === "owner" || m.role === "admin" || m.role === "moderator"),
         )),
   );
+  // Shared topic matrix (delete: owner/admin; pin/close: moderators; edit: moderators + author).
+  const baseTopicPerms = getTopicPermissions({
+    memberRole: myRole,
+    userRole: currentUserRole,
+    canPost,
+  });
+  const topicPerms = {
+    ...baseTopicPerms,
+    canModerate: baseTopicPerms.canModerate || canModerate,
+    canPostClosed: baseTopicPerms.canPostClosed || canModerate,
+  };
+  const effectiveCanPost = isTopicWritableForUser(tg.activeTopic, topicPerms, canPost);
+  const canPinForAll = canPinForAllInConversation(
+    conversationType ?? "group",
+    myRole,
+    currentUserRole,
+    effectiveCanPost,
+  );
+  useEffect(() => {
+    if (!effectiveCanPost) {
+      setIsDragging(false);
+      setPendingFiles([]);
+      setEditingMsg(null);
+      dragDepthRef.current = 0;
+    }
+  }, [effectiveCanPost]);
   const activeEditingMsg = editingMsg?.conversationId === conversationId ? editingMsg : null;
   const pinnedMessages = useMemo(() => sortPinnedMessages(pinnedState), [pinnedState]);
   useEffect(() => {
@@ -832,15 +920,6 @@ export function ChatPanel({
   }, [pinnedMessages.length, activePinnedIdx]);
   const activePinned =
     pinnedMessages.length > 0 ? pinnedMessages[activePinnedIdx % pinnedMessages.length]! : null;
-  const filteredPinned = useMemo(
-    () =>
-      pinnedFilter === "global"
-        ? pinnedMessages.filter((m) => Boolean(m.pinnedAt))
-        : pinnedFilter === "self"
-          ? pinnedMessages.filter((m) => Boolean(m.personalPinnedAt))
-          : pinnedMessages,
-    [pinnedMessages, pinnedFilter],
-  );
 
   const cleanableAuthors = useMemo(() => {
     const map = new Map<string, { userId: string; displayName: string }>();
@@ -869,7 +948,7 @@ export function ChatPanel({
   );
   const runSendAction = useCallback(
     async (fn: () => Promise<void>, fallbackErr: string): Promise<boolean> => {
-      if (!canPost || sending || uploading) return false;
+      if (!effectiveCanPost || sending || uploading) return false;
       setSending(true);
       setError(null);
       try {
@@ -882,7 +961,7 @@ export function ChatPanel({
         setSending(false);
       }
     },
-    [canPost, sending, uploading, setError],
+    [effectiveCanPost, sending, uploading, setError],
   );
 
   const handleSendMessage = useCallback(
@@ -896,6 +975,7 @@ export function ChatPanel({
           (
             await api.sendMessage(token, conversationId, text, {
               replyToId: replyToRef.current?.id,
+              ...topicScopeRef.current,
               ...(shouldAttachMode ? { aiMode: useAiMode } : {}),
             })
           ).message,
@@ -916,7 +996,7 @@ export function ChatPanel({
       msg: ChatMessageDTO,
       opts?: { mode?: PlushkinResponseMode; refinement?: PlushkinRefinementKind },
     ) => {
-      if (!canPost || !isEmployee) return;
+      if (!effectiveCanPost || !isEmployee) return;
       try {
         await api.regeneratePlushkinMessage(token, conversationId, msg.id, {
           mode: opts?.mode ?? aiMode,
@@ -926,7 +1006,7 @@ export function ChatPanel({
         setError(err instanceof Error ? err.message : "Не удалось повторить ответ Плюшкина");
       }
     },
-    [aiMode, canPost, conversationId, isEmployee, setError, token],
+    [aiMode, conversationId, effectiveCanPost, isEmployee, setError, token],
   );
   const handleAiFeedback = useCallback(
     async (msg: ChatMessageDTO, feedback: AiMessageFeedback | null) => {
@@ -940,7 +1020,7 @@ export function ChatPanel({
     [conversationId, patchAllLists, setError, token],
   );
   const handleResetPlushkinContext = useCallback(async () => {
-    if (!canPost || !isEmployee || resettingContext) return;
+    if (!effectiveCanPost || !isEmployee || resettingContext) return;
     setResettingContext(true);
     try {
       const res = await api.resetPlushkinContext(token, conversationId);
@@ -950,7 +1030,15 @@ export function ChatPanel({
     } finally {
       setResettingContext(false);
     }
-  }, [appendOwnMessage, canPost, conversationId, isEmployee, resettingContext, setError, token]);
+  }, [
+    appendOwnMessage,
+    conversationId,
+    effectiveCanPost,
+    isEmployee,
+    resettingContext,
+    setError,
+    token,
+  ]);
   const handleStopAi = useCallback(async () => {
     if (!isEmployee) return;
     try {
@@ -994,6 +1082,7 @@ export function ChatPanel({
   );
   const handleSendVoice = useCallback(
     async (file: File, durationSec: number, waveform: number[]) => {
+      if (!effectiveCanPost) return;
       setUploading(true);
       setUploadProgress(0);
       setError(null);
@@ -1005,6 +1094,7 @@ export function ChatPanel({
               durationSec,
               waveform,
               replyToId: replyToRef.current?.id,
+              ...topicScopeRef.current,
               onProgress: setUploadProgress,
             })
           ).message,
@@ -1017,7 +1107,7 @@ export function ChatPanel({
         setUploadProgress(0);
       }
     },
-    [token, conversationId, appendOwnMessage, setError],
+    [effectiveCanPost, token, conversationId, appendOwnMessage, setError],
   );
 
   const handleCleanMessages = useCallback(
@@ -1087,14 +1177,46 @@ export function ChatPanel({
             : livePeerReadAt,
     [propPeerLastReadAt, livePeerReadAt],
   );
-  const typingText = useMemo(
-    () => formatTypingUsers(Object.values(typingUsers).map((u) => u.displayName)),
-    [typingUsers],
-  );
-  const headerSubtitleText =
-    typingText ||
-    (effectivePeerPresence ? formatPresenceSubtitle(effectivePeerPresence, subtitle) : subtitle);
+  const headerSubtitleText = effectivePeerPresence
+    ? formatPresenceSubtitle(effectivePeerPresence, subtitle)
+    : subtitle;
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const selectedMessages = useMemo(
+    () => messages.filter((m) => !m.deletedAt && selectedSet.has(m.id)),
+    [messages, selectedSet],
+  );
+  const canBulkDelete = canUserBulkDeleteMessages(selectedMessages, currentUserId, canModerate);
+  // Non-moderators may bulk-delete only their own messages (per-message DELETE, no clean API).
+  const handleDeleteOwnSelected = useCallback(async () => {
+    if (cleaning || !canBulkDelete) return;
+    setCleaning(true);
+    setError(null);
+    try {
+      const results = await Promise.all(
+        selectedMessages.map((m) => api.deleteMessage(token, conversationId, m.id)),
+      );
+      const ids = selectedMessages.map((m) => m.id);
+      const deletedAt = results[0]?.deletedAt ?? new Date().toISOString();
+      const set = new Set(ids);
+      setMessages((p) => p.map((m) => (set.has(m.id) ? toTombstoneMessage(m, deletedAt) : m)));
+      applyDeletedLocally(ids, deletedAt);
+      setSelectionMode(false);
+      setSelectedIds([]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Не удалось удалить сообщения");
+    } finally {
+      setCleaning(false);
+    }
+  }, [
+    canBulkDelete,
+    applyDeletedLocally,
+    cleaning,
+    conversationId,
+    selectedMessages,
+    setError,
+    setMessages,
+    token,
+  ]);
   const loadMediaLibrary = useCallback(() => api.listMediaLibrary(token), [token]);
   const uploadMediaItem = useCallback(
     async (kind: "sticker" | "gif", t: string, f: File) =>
@@ -1117,12 +1239,12 @@ export function ChatPanel({
   }, [handleLoadOlder]);
   const handleReplyMsg = useCallback(
     (m: ChatMessageDTO) => {
-      if (!canPost) return;
+      if (!effectiveCanPost) return;
       setEditingMsg(null);
       setReplyTo({ id: m.id, senderName: m.senderName, content: m.content, type: m.type });
       composerRef.current?.focus();
     },
-    [canPost],
+    [effectiveCanPost],
   );
   const handleToggleReactionPicker = useCallback(
     (id: string) => setOpenPickerId((p) => (p === id ? null : id)),
@@ -1144,12 +1266,12 @@ export function ChatPanel({
   );
   const handleEditMsg = useCallback(
     (m: ChatMessageDTO) => {
-      if (!canPost || m.type !== "text" || m.deletedAt) return;
+      if (!effectiveCanPost || m.type !== "text" || m.deletedAt) return;
       setReplyTo(null);
       setEditingMsg(m);
       composerRef.current?.focus();
     },
-    [canPost],
+    [effectiveCanPost],
   );
   const handleForwardMsg = useCallback((m: ChatMessageDTO) => setForwardTargets([m]), []);
   const handleJumpMsg = useCallback(
@@ -1181,38 +1303,41 @@ export function ChatPanel({
       scrollRafRef.current = null;
       const res = syncScrollMetrics();
       if (!res) return;
-      if (res.el.scrollTop < 120 && initialScrollDoneRef.current && !res.sticking)
-        void handleLoadOlder();
-      if (res.distBottom < 120) void handleLoadNewer();
+      if (Date.now() >= jumpLockUntilRef.current) {
+        if (res.el.scrollTop < 120 && initialScrollDoneRef.current && !res.sticking)
+          void handleLoadOlder();
+        if (res.distBottom < 120) void handleLoadNewer();
+      }
     });
   }, [syncScrollMetrics, handleLoadOlder, handleLoadNewer]);
 
   return (
     <section
+      ref={sectionRef}
       aria-label="Окно чата"
-      className={`relative flex h-full flex-col border-l border-line bg-canvas transition-colors ${canPost && isDragging ? "ring-2 ring-inset ring-sky-500/80" : ""}`}
+      className={`relative flex h-full flex-col border-l border-line bg-canvas transition-colors ${effectiveCanPost && isDragging ? "ring-2 ring-inset ring-sky-500/80" : ""}`}
       onDragEnter={(e: DragEvent<HTMLElement>) => {
-        if (!canPost) return;
+        if (!effectiveCanPost) return;
         e.preventDefault();
         e.stopPropagation();
         dragDepthRef.current++;
         if (e.dataTransfer.types.includes("Files")) setIsDragging(true);
       }}
       onDragOver={(e: DragEvent<HTMLElement>) => {
-        if (canPost) {
+        if (effectiveCanPost) {
           e.preventDefault();
           e.stopPropagation();
         }
       }}
       onDragLeave={(e: DragEvent<HTMLElement>) => {
-        if (!canPost) return;
+        if (!effectiveCanPost) return;
         e.preventDefault();
         e.stopPropagation();
         dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
         if (dragDepthRef.current === 0) setIsDragging(false);
       }}
       onDrop={(e: DragEvent<HTMLElement>) => {
-        if (!canPost) return;
+        if (!effectiveCanPost) return;
         e.preventDefault();
         e.stopPropagation();
         dragDepthRef.current = 0;
@@ -1224,7 +1349,7 @@ export function ChatPanel({
         }
       }}
     >
-      {canPost && isDragging && (
+      {effectiveCanPost && isDragging && (
         <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center bg-canvas/80 backdrop-blur-xs">
           <div className="rounded-2xl border border-dashed border-sky-400/70 bg-surface/95 px-6 py-4 text-sm font-medium text-sky-200 shadow-2xl">
             Отпустите файл для отправки в чат
@@ -1234,9 +1359,10 @@ export function ChatPanel({
 
       {!hideHeader ? (
         <ChatHeaderBar
-          title={title}
+          {...tg.headerProps}
+          conversationId={conversationId}
+          title={tg.decorateTitle(title)}
           headerSubtitleText={headerSubtitleText}
-          typingText={typingText}
           conversationType={conversationType}
           isBroadcast={isBroadcast}
           inCall={inCall}
@@ -1250,7 +1376,7 @@ export function ChatPanel({
           effectivePeerPresence={effectivePeerPresence}
           headerActions={headerActions}
           headerEndActions={headerEndActions}
-          onMobileBack={onMobileBack}
+          onMobileBack={tg.onBack}
           onOpenConversationInfo={onOpenConversationInfo}
           onOpenUserProfile={onOpenUserProfile}
           onOpenClean={() => {
@@ -1295,7 +1421,7 @@ export function ChatPanel({
               data-testid="chat-search-input"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Поиск по сообщениям..."
+              placeholder="Поиск по сообщениям…"
               className="w-full rounded-full border border-line bg-surface-elevated py-1.5 pl-8.5 pr-8 text-xs text-fg placeholder:text-fg-muted focus:border-accent focus:outline-none"
             />
             {searching && (
@@ -1318,7 +1444,18 @@ export function ChatPanel({
         </div>
       )}
 
+      {tg.bannerProps && <GroupVideoChatBanner {...tg.bannerProps} />}
+
       <div className="flex min-h-0 flex-1 overflow-hidden">
+        {tg.showPane && (
+          <GroupTopicsPane
+            variant="pane"
+            title={title}
+            {...tg.paneProps}
+            perms={topicPerms}
+            currentUserId={currentUserId}
+          />
+        )}
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
           {activePinned && (
             <div
@@ -1405,6 +1542,7 @@ export function ChatPanel({
                 <MessageFeedList
                   messages={messages}
                   conversationId={conversationId}
+                  topicId={tg.feedTopic?.id}
                   uploadHidden={Boolean(searchQuery.trim())}
                   scrollContainerRef={listRef}
                   scrollToTailNonce={scrollToTailNonce}
@@ -1413,7 +1551,7 @@ export function ChatPanel({
                   currentUserName={currentUserName}
                   usersById={usersById}
                   isEmployee={isEmployee}
-                  canPost={canPost}
+                  canPost={effectiveCanPost}
                   canModerate={canModerate}
                   conversationType={conversationType}
                   commentsEnabled={commentsEnabled}
@@ -1451,6 +1589,7 @@ export function ChatPanel({
                   onRegenerateAi={handleRegenerateAi}
                   onAiFeedback={handleAiFeedback}
                   onSwitchAiVersion={handleSwitchAiVersion}
+                  onOpenContextMenu={setCtxMenu}
                   emptyOrLoading={
                     !isLoaded && !error ? (
                       <ChatMessagesSkeleton />
@@ -1481,7 +1620,7 @@ export function ChatPanel({
                             description={
                               searchQuery.trim()
                                 ? "Попробуйте изменить или сбросить поисковый запрос."
-                                : canPost
+                                : effectiveCanPost
                                   ? "Напишите первое сообщение в этом чате."
                                   : "История сообщений пока пуста."
                             }
@@ -1507,7 +1646,7 @@ export function ChatPanel({
                       {loadingNewer ? (
                         <>
                           <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          <span>Загрузка...</span>
+                          <span>Загрузка…</span>
                         </>
                       ) : (
                         <span>Загрузить более новые сообщения</span>
@@ -1531,95 +1670,87 @@ export function ChatPanel({
           </div>
 
           <ConversationUploadQueueBar currentConversationId={conversationId} />
-          {selectionMode && canModerate && (
-            <div
-              data-testid="selection-clean-bar"
-              className="flex flex-wrap items-center justify-between gap-2 border-t border-line bg-surface-elevated px-4 py-2.5 text-xs"
-            >
-              <span className="font-medium text-fg">
-                Выбрано сообщений: <strong className="text-accent">{selectedIds.length}</strong>
-              </span>
-              <div className="flex items-center gap-2">
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  data-testid="clean-selected-cancel-btn"
-                  disabled={cleaning}
-                  onClick={() => {
-                    setSelectionMode(false);
-                    setSelectedIds([]);
-                  }}
-                >
-                  Отмена
-                </Button>
-                <Button
-                  variant="danger"
-                  size="sm"
-                  data-testid="clean-selected-submit-btn"
-                  loading={cleaning}
-                  disabled={selectedIds.length === 0}
-                  onClick={() =>
-                    void handleCleanMessages({ mode: "selected", messageIds: selectedIds })
-                  }
-                >
-                  Удалить выбранные ({selectedIds.length})
-                </Button>
-              </div>
-            </div>
-          )}
-
-          <MessageComposer
-            ref={composerRef}
-            conversationId={conversationId}
-            token={token}
-            isEmployee={isEmployee}
-            canPost={canPost}
-            inCall={inCall}
-            isPlushkinBotChat={isPlushkinBotChat}
-            hasMessages={messages.length > 0}
-            aiMode={aiMode}
-            onChangeAiMode={setAiMode}
-            onResetPlushkinContext={() => void handleResetPlushkinContext()}
-            resettingContext={resettingContext}
-            readOnlyReason={readOnlyReason}
-            members={members}
-            replyTo={replyTo}
-            editingMessage={activeEditingMsg}
-            sending={sending}
-            uploading={uploading}
-            uploadProgress={uploadProgress}
-            scheduling={scheduling}
-            scheduledCount={scheduledMsgs.length}
-            onCancelReply={() => setReplyTo(null)}
-            onCancelEdit={() => setEditingMsg(null)}
-            onSendMessage={handleSendMessage}
-            onSaveEdit={handleSaveEdit}
-            onSelectMediaItem={handleSelectMedia}
-            onSendVoice={handleSendVoice}
-            onQueueFiles={(f, txt) => {
-              if (canPost && f.length) {
-                setCaptionSeed(txt);
-                setPendingFiles((p) => [...p, ...f].slice(0, 10));
+          {selectionMode ? (
+            <SelectionActionBar
+              count={selectedMessages.length}
+              canDelete={canBulkDelete}
+              busy={cleaning}
+              onCancel={() => {
+                setSelectionMode(false);
+                setSelectedIds([]);
+              }}
+              onForward={() => {
+                setForwardTargets(selectedMessages);
+                setSelectionMode(false);
+                setSelectedIds([]);
+              }}
+              onDelete={() =>
+                void (canModerate
+                  ? handleCleanMessages({
+                      mode: "selected",
+                      messageIds: selectedMessages.map((m) => m.id),
+                    })
+                  : handleDeleteOwnSelected())
               }
-            }}
-            onOpenScheduleModal={(txt) => setSchedulePreview(txt)}
-            onOpenScheduledDrawer={() => setScheduledOpen(true)}
-            onOpenPollModal={() => setPollOpen(true)}
-            onRequestEditLastOwn={() => {
-              if (!canPost || !currentUserId) return;
-              for (let i = messagesRef.current.length - 1; i >= 0; i--) {
-                const m = messagesRef.current[i]!;
-                if (!m.deletedAt && m.type === "text" && m.senderId === currentUserId) {
-                  setReplyTo(null);
-                  setEditingMsg(m);
-                  return;
+            />
+          ) : (
+            <MessageComposer
+              ref={composerRef}
+              conversationId={conversationId}
+              draftKey={composerDraftKey}
+              botCommands={tg.botCommands}
+              token={token}
+              isEmployee={isEmployee}
+              canPost={effectiveCanPost}
+              inCall={inCall}
+              isPlushkinBotChat={isPlushkinBotChat}
+              hasMessages={messages.length > 0}
+              aiMode={aiMode}
+              onChangeAiMode={setAiMode}
+              onResetPlushkinContext={() => void handleResetPlushkinContext()}
+              resettingContext={resettingContext}
+              readOnlyReason={
+                tg.activeTopic?.isClosed ? "Тема закрыта для новых сообщений" : readOnlyReason
+              }
+              members={members}
+              replyTo={replyTo}
+              editingMessage={activeEditingMsg}
+              sending={sending}
+              uploading={uploading}
+              uploadProgress={uploadProgress}
+              scheduling={scheduling}
+              scheduledCount={scheduledMsgs.length}
+              onCancelReply={() => setReplyTo(null)}
+              onCancelEdit={() => setEditingMsg(null)}
+              onSendMessage={handleSendMessage}
+              onSaveEdit={handleSaveEdit}
+              onSelectMediaItem={handleSelectMedia}
+              onSendVoice={handleSendVoice}
+              onQueueFiles={(f, txt) => {
+                if (effectiveCanPost && f.length) {
+                  setCaptionSeed(txt);
+                  setPendingFiles((p) => [...p, ...f].slice(0, 10));
                 }
-              }
-            }}
-            onComposerError={setError}
-            loadMediaLibrary={loadMediaLibrary}
-            onUploadMediaLibraryItem={isEmployee ? uploadMediaItem : undefined}
-          />
+              }}
+              onOpenScheduleModal={(txt) => setSchedulePreview(txt)}
+              onOpenScheduledDrawer={() => setScheduledOpen(true)}
+              onOpenPollModal={() => setPollOpen(true)}
+              onRequestEditLastOwn={() => {
+                if (!effectiveCanPost || !currentUserId) return;
+                for (let i = messagesRef.current.length - 1; i >= 0; i--) {
+                  const m = messagesRef.current[i]!;
+                  if (!m.deletedAt && m.type === "text" && m.senderId === currentUserId) {
+                    setReplyTo(null);
+                    setEditingMsg(m);
+                    return;
+                  }
+                }
+              }}
+              onComposerError={setError}
+              loadMediaLibrary={loadMediaLibrary}
+              onUploadMediaLibraryItem={isEmployee ? uploadMediaItem : undefined}
+            />
+          )}
         </div>
 
         {mediaDrawerOpen && (
@@ -1825,7 +1956,7 @@ export function ChatPanel({
               caption: string;
               photoQuality: PhotoUploadQuality;
             }) => {
-              if (!canPost || !pendingFiles.length) return;
+              if (!effectiveCanPost || !pendingFiles.length) return;
               const rp = replyTo
                 ? {
                     id: replyTo.id,
@@ -1852,7 +1983,8 @@ export function ChatPanel({
             onClose={() => setPollOpen(false)}
             onCreatePoll={async (body) => {
               setError(null);
-              await appendOwnMessage((await api.createPoll(token, conversationId, body)).message);
+              const poll = { ...body, ...topicScopeRef.current };
+              await appendOwnMessage((await api.createPoll(token, conversationId, poll)).message);
             }}
           />
         </Suspense>
@@ -1925,181 +2057,17 @@ export function ChatPanel({
         </div>
       </Modal>
 
-      <Modal
-        open={Boolean(pinDialogMsg)}
-        onClose={() => setPinDialogMsg(null)}
-        size="sm"
-        testId="pin-scope-dialog"
-        title="Закрепление сообщения"
-        icon={<Pin className="h-4 w-4" />}
-        bodyClassName="space-y-3 p-4"
-      >
-        {pinDialogMsg && (
-          <>
-            <div className="rounded-xl border border-line bg-canvas px-3 py-2 text-xs">
-              <div className="font-medium text-sky-300">{pinDialogMsg.senderName}</div>
-              <div className="mt-0.5 line-clamp-2 text-fg-secondary">
-                {formatMessagePreview(pinDialogMsg.type, pinDialogMsg.content)}
-              </div>
-            </div>
-            {(["all", "self"] as PinScope[])
-              .filter((s) => s === "self" || canPost)
-              .map((scope) => {
-                const isPinned =
-                  scope === "all"
-                    ? Boolean(pinDialogMsg.pinnedAt)
-                    : Boolean(pinDialogMsg.personalPinnedAt);
-                const Icon = isPinned ? PinOff : scope === "all" ? Users : User;
-                return (
-                  <button
-                    key={scope}
-                    type="button"
-                    data-testid={
-                      scope === "all"
-                        ? isPinned
-                          ? "unpin-for-all-btn"
-                          : "pin-for-all-btn"
-                        : isPinned
-                          ? "unpin-for-self-btn"
-                          : "pin-for-self-btn"
-                    }
-                    onClick={() => void handleTogglePin(pinDialogMsg, !isPinned, scope)}
-                    className={`flex w-full items-center gap-3 rounded-xl border px-3.5 py-2.5 text-left transition-colors ${isPinned ? (scope === "all" ? "border-red-500/30 bg-red-500/10 text-red-200 hover:bg-red-500/20" : "border-amber-500/35 bg-amber-500/10 text-amber-100 hover:bg-amber-500/20") : scope === "all" ? "border-sky-500/30 bg-sky-500/10 text-sky-100 hover:bg-sky-500/20" : "border-line bg-tint text-fg hover:bg-tint-strong"}`}
-                  >
-                    <Icon className="h-4 w-4 shrink-0" />
-                    <div className="min-w-0 flex-1">
-                      <div className="text-xs font-semibold">
-                        {scope === "all"
-                          ? isPinned
-                            ? "Открепить для всех"
-                            : "Закрепить для всех"
-                          : isPinned
-                            ? "Открепить только у себя"
-                            : "Закрепить только для себя"}
-                      </div>
-                      <div className="text-[11px] text-fg-muted">
-                        {scope === "all"
-                          ? isPinned
-                            ? "Уберёт закрепление у всех участников чата"
-                            : "Будет видно всем участникам этого чата"
-                          : isPinned
-                            ? "Уберёт сообщение из ваших личных закреплений"
-                            : "Личная закладка — видна только вам"}
-                      </div>
-                    </div>
-                  </button>
-                );
-              })}
-          </>
-        )}
-      </Modal>
-
-      <Modal
-        open={pinnedListOpen}
-        onClose={() => setPinnedListOpen(false)}
-        testId="pinned-messages-drawer"
-        title={`Закреплённые сообщения (${pinnedMessages.length})`}
-        icon={<Pin className="h-4 w-4" />}
-        bodyClassName="flex flex-col min-h-0 overflow-hidden"
-      >
-        <div className="flex items-center gap-1.5 border-b border-line px-4 py-2 shrink-0">
-          {(
-            [
-              { id: "all", label: `Все (${pinnedMessages.length})` },
-              {
-                id: "global",
-                label: `Для всех (${pinnedMessages.filter((m) => Boolean(m.pinnedAt)).length})`,
-              },
-              {
-                id: "self",
-                label: `Для меня (${pinnedMessages.filter((m) => Boolean(m.personalPinnedAt)).length})`,
-              },
-            ] as const
-          ).map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              data-testid={`pinned-filter-${tab.id}`}
-              onClick={() => setPinnedFilter(tab.id)}
-              className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition ${pinnedFilter === tab.id ? "bg-sky-500/20 text-sky-300" : "bg-tint text-fg-muted hover:bg-tint-strong hover:text-fg"}`}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
-        <div className="lsm-scroll flex-1 space-y-2 overflow-y-auto p-3">
-          {filteredPinned.length === 0 ? (
-            <div className="py-8 text-center text-xs text-fg-muted">
-              В этой категории нет закреплённых сообщений.
-            </div>
-          ) : (
-            filteredPinned.map((pm) => (
-              <div
-                key={pm.id}
-                data-testid="pinned-drawer-item"
-                className="rounded-xl border border-line bg-canvas p-3 hover:border-line-strong"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setPinnedListOpen(false);
-                      void jumpToMessage(pm.id);
-                    }}
-                    className="min-w-0 flex-1 text-left"
-                  >
-                    <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                      <span className="font-semibold text-sky-300">{pm.senderName}</span>
-                      <span className="text-[10px] text-fg-dim">
-                        {formatTimeHHMM(pm.createdAt)}
-                      </span>
-                      {pm.pinnedAt && (
-                        <span className="rounded-full bg-sky-500/20 px-1.5 py-0.25 text-[10px] font-medium text-sky-300">
-                          Для всех
-                        </span>
-                      )}
-                      {pm.personalPinnedAt && (
-                        <span className="rounded-full bg-amber-500/20 px-1.5 py-0.25 text-[10px] font-medium text-amber-300">
-                          Для меня
-                        </span>
-                      )}
-                    </div>
-                    <div className="mt-1 line-clamp-3 whitespace-pre-wrap break-words text-xs text-fg-secondary">
-                      {formatMessagePreview(pm.type, pm.content)}
-                    </div>
-                  </button>
-                  {isEmployee && (
-                    <div className="flex shrink-0 flex-col gap-1">
-                      {pm.pinnedAt && canPost && (
-                        <button
-                          type="button"
-                          onClick={() => void handleTogglePin(pm, false, "all")}
-                          title="Открепить для всех"
-                          className="inline-flex items-center gap-1 rounded-lg border border-line bg-tint px-2 py-1 text-[10px] text-fg-secondary hover:bg-red-500/20 hover:text-red-200"
-                        >
-                          <PinOff className="h-3 w-3" />
-                          Все
-                        </button>
-                      )}
-                      {pm.personalPinnedAt && (
-                        <button
-                          type="button"
-                          onClick={() => void handleTogglePin(pm, false, "self")}
-                          title="Открепить у себя"
-                          className="inline-flex items-center gap-1 rounded-lg border border-amber-500/25 bg-amber-500/10 px-2 py-1 text-[10px] text-amber-200 hover:bg-amber-500/20"
-                        >
-                          <PinOff className="h-3 w-3" />
-                          Себя
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-              </div>
-            ))
-          )}
-        </div>
-      </Modal>
+      <ChatPinnedModals
+        pinDialogMsg={pinDialogMsg}
+        onClosePinDialog={() => setPinDialogMsg(null)}
+        pinnedListOpen={pinnedListOpen}
+        onClosePinnedList={() => setPinnedListOpen(false)}
+        pinnedMessages={pinnedMessages}
+        canPinForAll={canPinForAll}
+        isEmployee={isEmployee}
+        onTogglePin={handleTogglePin}
+        onJumpToMessage={handleJumpMsg}
+      />
 
       {schedulePreview?.trim() && (
         <Suspense fallback={null}>
@@ -2111,7 +2079,7 @@ export function ChatPanel({
             }}
             onConfirm={async (iso) => {
               const trimmed = schedulePreview?.trim();
-              if (!trimmed || !canPost || !isEmployee || scheduling) return;
+              if (!trimmed || !effectiveCanPost || !isEmployee || scheduling) return;
               setScheduling(true);
               setError(null);
               try {
@@ -2119,6 +2087,7 @@ export function ChatPanel({
                   content: trimmed,
                   scheduledFor: iso,
                   replyToId: replyTo?.id,
+                  ...topicScopeRef.current,
                 });
                 setScheduledMsgs((p) =>
                   [...p, res.scheduledMessage].sort(
@@ -2172,7 +2141,12 @@ export function ChatPanel({
                       try {
                         const res = await api.sendScheduledMessageNow(token, conversationId, sm.id);
                         setScheduledMsgs((p) => p.filter((i) => i.id !== sm.id));
-                        await appendOwnMessage(res.message);
+                        if (
+                          !tg.topicsEnabled ||
+                          (res.message.topicId ?? tg.generalTopicId) === tg.feedTopic?.id
+                        ) {
+                          await appendOwnMessage(res.message);
+                        }
                       } catch (err) {
                         setError(
                           err instanceof Error
@@ -2245,6 +2219,43 @@ export function ChatPanel({
           />
         )}
       </Modal>
+      {tg.showMobileList && (
+        <GroupTopicsPane
+          variant="screen"
+          title={title}
+          {...tg.paneProps}
+          perms={topicPerms}
+          currentUserId={currentUserId}
+          onBack={onMobileBack}
+        />
+      )}
+      {ctxMenu && (
+        <MessageContextMenu
+          target={ctxMenu}
+          ctx={{
+            currentUserId,
+            canPost: effectiveCanPost,
+            canModerate,
+            isEmployee,
+            conversationType,
+            commentsEnabled,
+          }}
+          onClose={() => setCtxMenu(null)}
+          onReact={(m, emoji) => void handleToggleReaction(m.id, emoji)}
+          handlers={{
+            reply: handleReplyMsg,
+            forward: handleForwardMsg,
+            pin: setPinDialogMsg,
+            edit: handleEditMsg,
+            delete: setDeleteTarget,
+            discuss: handleOpenDiscussion,
+            select: (m) => {
+              setSelectionMode(true);
+              setSelectedIds((p) => (p.includes(m.id) ? p : [...p, m.id]));
+            },
+          }}
+        />
+      )}
     </section>
   );
 }

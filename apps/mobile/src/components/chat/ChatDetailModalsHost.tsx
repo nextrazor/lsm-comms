@@ -4,33 +4,25 @@ import type {
   CleanMessagesInput,
   ConversationMemberDTO,
   ConversationSummaryDTO,
-  MediaLibraryItemDTO,
-  MediaLibraryKind,
   PinScope,
   PublicUser,
   ScheduledMessageDTO,
-  TextFormatAction,
   UserRole,
 } from "@lsm/shared/client";
 import type { ReactNode } from "react";
-import type { StagedMediaFile } from "../../screens/chatDetailHelpers";
 import type { MobileSocket } from "../../socket";
 import { FullEmojiPickerModal } from "../FullEmojiPickerModal";
 import { MobileChatInfoModal } from "../MobileChatInfoModal";
-import { MobileFormattingModal } from "../MobileFormattingModal";
 import { MobileForwardModal } from "../MobileForwardModal";
 import { MobileImageLightbox } from "../MobileImageLightbox";
 import { MobilePollCreatorModal } from "../MobilePollCreatorModal";
 import { MobilePostDiscussionModal } from "../MobilePostDiscussionModal";
 import { MobileUserProfileModal } from "../MobileUserProfileModal";
 import { AssignFoldersModal } from "./AssignFoldersModal";
-import { AttachmentComposerModal } from "./AttachmentComposerModal";
 import { ChatFolderModal } from "./ChatFolderModal";
 import { CleanMessagesModal } from "./CleanMessagesModal";
-import { EmojiStickerGifSheet } from "./EmojiStickerGifSheet";
 import { PinnedMessagesModal, PinScopeModal } from "./PinnedBannerAndModal";
 import { ScheduledMessagesDrawer } from "./ScheduledMessagesDrawer";
-import { ScheduleMessageModal } from "./ScheduleMessageModal";
 import { SharedMediaSheet } from "./SharedMediaSheet";
 
 interface ChatDetailModalsHostProps {
@@ -49,22 +41,14 @@ interface ChatDetailModalsHostProps {
   scheduledMessages: ScheduledMessageDTO[];
   canPinForAll: boolean;
   isThread: boolean;
-  text: string;
-  selectedText: string;
-  compressImages: boolean;
-  stagedFiles: StagedMediaFile[];
   profileUser: PublicUser | null;
   chatInfoTab: "info" | "media" | null;
   pinsModalOpen: boolean;
   pinScopeTarget: ChatMessageDTO | null;
   sharedMediaOpen: boolean;
   cleanOpen: boolean;
-  emojiSheetOpen: boolean;
   reactionPickerTarget: ChatMessageDTO | null;
-  attachmentModalOpen: boolean;
-  scheduleModalOpen: boolean;
   scheduledDrawerOpen: boolean;
-  formatModalSubView: "menu" | "link" | "date" | null;
   pollModalOpen: boolean;
   pollSubmitting: boolean;
   forwardMessages: ChatMessageDTO[];
@@ -97,26 +81,11 @@ interface ChatDetailModalsHostProps {
   onCloseClean: () => void;
   onEnterSelection: () => void;
   onClean: (payload: Omit<CleanMessagesInput, "threadRootId">) => Promise<void>;
-  onCloseEmojiSheet: () => void;
-  onInsertEmoji: (emoji: string) => void;
-  onBackspaceEmoji: () => void;
-  onSelectMedia: (kind: MediaLibraryKind, item: MediaLibraryItemDTO) => void;
   onCloseReactionPicker: () => void;
   onPickReaction: (msgId: string, emoji: string) => void;
-  onChangeCompress: (v: boolean) => void;
-  onRemoveStagedFile: (id: string) => void;
-  onAddMoreStaged: (src: "gallery" | "camera" | "files") => void;
-  onSendStaged: (caption: string) => void;
-  onCloseAttachmentModal: () => void;
-  onCloseScheduleModal: () => void;
-  onConfirmSchedule: (date: Date) => Promise<void>;
   onCloseScheduledDrawer: () => void;
   onSendScheduledNow: (id: string) => void;
   onDeleteScheduled: (id: string) => void;
-  onCloseFormatModal: () => void;
-  onApplyFormat: (action: Exclude<TextFormatAction, "link" | "date">) => void;
-  onInsertLink: (url: string, label?: string) => void;
-  onInsertDate: (iso: string, label?: string) => void;
   onClosePollModal: () => void;
   onSubmitPoll: (payload: {
     question: string;
@@ -132,6 +101,8 @@ interface ChatDetailModalsHostProps {
   onOpenCreateFolder: () => void;
   onCloseCreateFolder: () => void;
   renderThreadDetail: (post: ChatMessageDTO) => ReactNode;
+  discussionSwipeBackEnabled?: boolean;
+  onOpenBots?: () => void;
 }
 
 export function ChatDetailModalsHost(p: ChatDetailModalsHostProps) {
@@ -174,8 +145,10 @@ export function ChatDetailModalsHost(p: ChatDetailModalsHostProps) {
         visible={Boolean(p.chatInfoTab)}
         serverUrl={p.serverUrl}
         token={p.token}
+        socket={p.socket}
         conversation={p.conversation}
         currentUserId={p.currentUserId}
+        currentUserRole={p.currentUserRole}
         members={p.members}
         allUsers={p.allUsers}
         initialTab={p.chatInfoTab ?? "info"}
@@ -191,6 +164,7 @@ export function ChatDetailModalsHost(p: ChatDetailModalsHostProps) {
         }}
         onOpenFolders={p.onOpenFolders}
         onOpenSearch={p.onOpenSearch}
+        onOpenBots={p.onOpenBots}
       />
 
       <PinnedMessagesModal
@@ -233,42 +207,12 @@ export function ChatDetailModalsHost(p: ChatDetailModalsHostProps) {
         onClean={p.onClean}
       />
 
-      <EmojiStickerGifSheet
-        visible={p.emojiSheetOpen}
-        serverUrl={p.serverUrl}
-        token={p.token}
-        currentUserRole={p.currentUserRole}
-        onClose={p.onCloseEmojiSheet}
-        onSelectEmoji={p.onInsertEmoji}
-        onBackspaceEmoji={p.onBackspaceEmoji}
-        onSelectMedia={p.onSelectMedia}
-      />
-
       <FullEmojiPickerModal
         visible={Boolean(p.reactionPickerTarget)}
         onClose={p.onCloseReactionPicker}
         onSelect={(emoji) => {
           if (p.reactionPickerTarget) p.onPickReaction(p.reactionPickerTarget.id, emoji);
         }}
-      />
-
-      <AttachmentComposerModal
-        visible={p.attachmentModalOpen}
-        files={p.stagedFiles}
-        initialCaption={p.text}
-        compressImages={p.compressImages}
-        onChangeCompressImages={p.onChangeCompress}
-        onRemoveFile={p.onRemoveStagedFile}
-        onAddMore={p.onAddMoreStaged}
-        onSend={p.onSendStaged}
-        onClose={p.onCloseAttachmentModal}
-      />
-
-      <ScheduleMessageModal
-        visible={p.scheduleModalOpen}
-        messagePreview={p.text}
-        onClose={p.onCloseScheduleModal}
-        onConfirm={p.onConfirmSchedule}
       />
 
       <ScheduledMessagesDrawer
@@ -278,16 +222,6 @@ export function ChatDetailModalsHost(p: ChatDetailModalsHostProps) {
         onClose={p.onCloseScheduledDrawer}
         onSendNow={p.onSendScheduledNow}
         onDelete={p.onDeleteScheduled}
-      />
-
-      <MobileFormattingModal
-        visible={Boolean(p.formatModalSubView)}
-        initialSubView={p.formatModalSubView ?? "menu"}
-        selectedText={p.selectedText}
-        onClose={p.onCloseFormatModal}
-        onApplyAction={p.onApplyFormat}
-        onInsertLink={p.onInsertLink}
-        onInsertDate={p.onInsertDate}
       />
 
       <MobilePollCreatorModal
@@ -321,6 +255,7 @@ export function ChatDetailModalsHost(p: ChatDetailModalsHostProps) {
         currentUserName={p.currentUserName}
         onClose={p.onCloseDiscussion}
         renderThreadDetail={p.renderThreadDetail}
+        swipeBackEnabled={p.discussionSwipeBackEnabled}
       />
 
       <AssignFoldersModal

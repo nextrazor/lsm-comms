@@ -32,3 +32,20 @@ export const clientPresenceStateSchema = z.object({
   deviceToken: z.string().trim().max(512).nullable().optional(),
   clientType: z.enum(["web", "pwa", "desktop", "mobile"]).optional(),
 });
+
+const pushPreferencesFields = {
+  deviceLabel: z.string().trim().min(1).max(120),
+  notifyMessages: z.boolean(),
+  notifyCalls: z.boolean(),
+  notifyMail: z.boolean(),
+  privacyHideContent: z.boolean(),
+};
+export const updatePushPreferencesSchema = z.object(pushPreferencesFields).partial();
+export const upsertPushSubscriptionSchema = updatePushPreferencesSchema.extend({
+  endpoint: z.string().url().max(2048),
+  keys: z.object({ p256dh: z.string().min(16).max(512), auth: z.string().min(8).max(256) }),
+});
+export const deletePushSubscriptionSchema = z.object({
+  endpoint: z.string().url().max(2048).optional(),
+  id: z.string().uuid().optional(),
+});

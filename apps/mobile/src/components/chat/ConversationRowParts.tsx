@@ -1,5 +1,9 @@
 import { Ionicons } from "@expo/vector-icons";
-import type { ConversationSummaryDTO, PresenceStatus } from "@lsm/shared/client";
+import {
+  type ConversationSummaryDTO,
+  formatUnreadBadge,
+  type PresenceStatus,
+} from "@lsm/shared/client";
 import { memo } from "react";
 import { Pressable, Text, View } from "react-native";
 import { useAppTheme } from "../../theme";
@@ -12,12 +16,14 @@ export const ConversationRowAvatar = memo(function ConversationRowAvatar({
   title,
   isPlushkin,
   presenceStatus,
+  liveCount = null,
 }: {
   serverUrl: string;
   item: ConversationSummaryDTO;
   title: string;
   isPlushkin: boolean;
   presenceStatus?: PresenceStatus;
+  liveCount?: number | null;
 }) {
   const { colors } = useAppTheme();
   const s = useStyles();
@@ -53,6 +59,21 @@ export const ConversationRowAvatar = memo(function ConversationRowAvatar({
       ) : (
         <Ionicons name={isChannel ? "megaphone-outline" : "people-outline"} size={21} color={fg} />
       )}
+      {liveCount !== null ? (
+        <View
+          accessibilityLabel={`Видеочат в эфире, участников: ${liveCount}`}
+          style={[s.liveBadge, { backgroundColor: colors.liveFill, borderColor: colors.bg }]}
+        >
+          <Ionicons
+            name={item.activeVideoChat?.withVideo === false ? "mic" : "videocam"}
+            size={9}
+            color="#ffffff"
+          />
+          {liveCount > 0 ? (
+            <Text style={s.liveBadgeTxt}>{formatUnreadBadge(liveCount)}</Text>
+          ) : null}
+        </View>
+      ) : null}
     </View>
   );
 });
@@ -129,6 +150,21 @@ const useStyles = createThemedStyles(() => ({
     borderRadius: 6,
     borderWidth: 2,
   },
+  liveBadge: {
+    position: "absolute",
+    right: -3,
+    bottom: -3,
+    minWidth: 18,
+    height: 18,
+    borderRadius: 9,
+    paddingHorizontal: 4,
+    borderWidth: 2,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 2,
+  },
+  liveBadgeTxt: { fontSize: 9, fontWeight: "700", color: "#ffffff" },
   hashGlyph: { fontSize: 20, fontWeight: "800" },
   backdrop: {
     position: "absolute",

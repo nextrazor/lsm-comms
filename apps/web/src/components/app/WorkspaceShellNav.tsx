@@ -31,8 +31,6 @@ import type { NavSection } from "./AppAuthGate";
 import { ComposeMenuPopover } from "./ComposeMenuPopover";
 import { ProfileMenuPopover } from "./ProfileMenuPopover";
 
-export { ComposeMenuPopover };
-
 export const NAV_SECTION_TITLE: Record<NavSection, string> = {
   chats: "Чаты",
   contacts: "Контакты",

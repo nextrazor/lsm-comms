@@ -2,7 +2,7 @@ import {
   type ChatFolderDTO,
   type ChatMessageDTO,
   type ConversationSummaryDTO,
-  isPlushkinBotConversation,
+  isPlushkinDm,
   type PollDTO,
 } from "@lsm/shared/client";
 import { File, Paths } from "expo-file-system";
@@ -97,12 +97,22 @@ export function extractReplyDeletedAt(
   return null;
 }
 
+/** Own message counts as read once the peer's read marker reaches its timestamp (DM ticks). */
+export function isMessageReadByPeer(
+  msg: Pick<ChatMessageDTO, "senderId" | "createdAt">,
+  currentUserId: string,
+  peerLastReadAt: string | null,
+): boolean {
+  if (msg.senderId !== currentUserId || !peerLastReadAt) return false;
+  return Date.parse(peerLastReadAt) >= Date.parse(msg.createdAt);
+}
+
 export function hasAiMentionTrigger(content: string): boolean {
   return /(?:^|\s)@(?:плюшкин|plushkin)\b/i.test(content);
 }
 
 export function getConversationDisplayTitle(conv: ConversationSummaryDTO): string {
-  if (isPlushkinBotConversation(conv)) return "Плюшкин — ИИ-ассистент";
+  if (isPlushkinDm(conv)) return "Плюшкин — ИИ-ассистент";
   return conv.title?.trim() || conv.peerUser?.displayName || "Беседа";
 }
 
@@ -212,6 +222,7 @@ export async function createGroupOrChannelWithAvatar(params: {
   tags?: string[];
   memberIds: string[];
   isPublic?: boolean;
+  topicsEnabled?: boolean;
   isBroadcast?: boolean;
   commentsEnabled?: boolean;
   avatarFile?: StagedMediaFile | null;
@@ -224,6 +235,8 @@ export async function createGroupOrChannelWithAvatar(params: {
           description: params.description,
           tags: params.tags,
           memberIds: params.memberIds,
+          isPublic: params.isPublic ?? false,
+          topicsEnabled: params.topicsEnabled ?? false,
         })
       : await mobileApi.createChannel(serverUrl, token, {
           title: params.title,

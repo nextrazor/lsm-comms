@@ -1,7 +1,8 @@
 import { Ionicons } from "@expo/vector-icons";
 import type { ChatFolderDTO, ConversationSummaryDTO } from "@lsm/shared/client";
-import { type ComponentProps, memo, useMemo } from "react";
+import { type ComponentProps, memo, useEffect, useMemo, useRef } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
+import { computeChipScrollX } from "../../lib/mobileChatTelegramHelpers";
 import { doesConversationMatchFolder } from "../../screens/chatDetailHelpers";
 import { useAppTheme } from "../../theme";
 import { createThemedStyles } from "../../ui";
@@ -48,6 +49,18 @@ export const ChatFoldersBar = memo(function ChatFoldersBar({
 }: ChatFoldersBarProps) {
   const { colors } = useAppTheme();
   const s = useStyles();
+  const scrollRef = useRef<ScrollView>(null);
+  const viewportW = useRef(0);
+  const chipLayouts = useRef(new Map<string, { x: number; width: number }>());
+
+  useEffect(() => {
+    const chip = chipLayouts.current.get(activeFolderId ?? "__all__");
+    if (!chip) return;
+    scrollRef.current?.scrollTo({
+      x: computeChipScrollX(chip.x, chip.width, viewportW.current),
+      animated: true,
+    });
+  }, [activeFolderId]);
 
   const stats = useMemo(() => {
     const activeConvs = conversations.filter((c) => !c.isArchived);
@@ -70,6 +83,10 @@ export const ChatFoldersBar = memo(function ChatFoldersBar({
   return (
     <View style={s.wrap}>
       <ScrollView
+        ref={scrollRef}
+        onLayout={(e) => {
+          viewportW.current = e.nativeEvent.layout.width;
+        }}
         horizontal
         showsHorizontalScrollIndicator={false}
         contentContainerStyle={s.scrollContent}
@@ -78,6 +95,7 @@ export const ChatFoldersBar = memo(function ChatFoldersBar({
           accessibilityRole="button"
           accessibilityLabel="Все чаты"
           onPress={() => onSelectFolder(null)}
+          onLayout={(e) => chipLayouts.current.set("__all__", e.nativeEvent.layout)}
           style={[s.tab, activeFolderId === null && s.tabActive]}
         >
           <Ionicons
@@ -103,7 +121,11 @@ export const ChatFoldersBar = memo(function ChatFoldersBar({
           const isActive = activeFolderId === folder.id;
           const info = stats.byFolder.get(folder.id) ?? { count: 0, unread: 0 };
           return (
-            <View key={folder.id} style={[s.tab, isActive && s.tabActive]}>
+            <View
+              key={folder.id}
+              onLayout={(e) => chipLayouts.current.set(folder.id, e.nativeEvent.layout)}
+              style={[s.tab, isActive && s.tabActive]}
+            >
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={`Папка ${folder.name}`}

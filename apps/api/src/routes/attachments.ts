@@ -6,11 +6,11 @@ import path from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { MultipartFile } from "@fastify/multipart";
-import type { AttachmentKind } from "@lsm/shared";
 import { eq } from "drizzle-orm";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { db } from "../db/index.js";
-import { attachments, messages } from "../db/schema.js";
+import { attachments } from "../db/schema.js";
+import { fireAndForget } from "../lib/async-helpers.js";
 import {
   assertUuid,
   HttpError,
@@ -19,13 +19,15 @@ import {
   requireAnyAuth,
   sanitizeS3FileName,
 } from "../lib/http.js";
-import { toAttachmentDto } from "../lib/serializers.js";
-import { getSocketServer } from "../realtime/socket.js";
 import type { AnyAuthToken } from "../services/auth.js";
-import { scheduleLinkPreviewUnfurl } from "../services/link-preview.js";
+import { assertTopicWritable, canModerateTopics } from "../services/chat-topics.js";
 import {
-  adjustGlobalStorageUsageCache,
-  assertUploadQuotaInTx,
+  assertConversationAccess,
+  type ConversationAccessContext,
+  evaluateConversationAccess,
+} from "../services/conversation-access.js";
+import { validateMessageParentReferences } from "../services/conversation-messages.js";
+import {
   checkAttachmentUploadQuota,
   getGlobalStorageUsage,
   getSystemSettings,
@@ -36,25 +38,16 @@ import {
   streamS3ToFastifyReply,
   uploadStreamToS3,
 } from "../services/s3.js";
+import { publishAttachmentMessage } from "./attachments-publish.js";
 import {
   commitStagedSchema,
+  detectKind,
   type PendingSlot,
-  type PreparedFile,
+  parseWaveform,
   type StagedRecord,
   type StreamedTempFile,
+  sanitizeDisplayName,
 } from "./attachments-types.js";
-import {
-  emitThreadSummaryUpdate,
-  hydrateMessages,
-  validateMessageParentReferences,
-} from "./conversations.js";
-import {
-  assertConversationAccess,
-  type ConversationAccessContext,
-  evaluateConversationAccess,
-  markSenderReadAndNotifyNewMessage,
-} from "./messenger.js";
-import { maybeDispatchPlushkinForAttachmentMessage } from "./plushkin-chat-extras.js";
 
 const STAGED_TTL_MS = 30 * 60 * 1000;
 const PENDING_TTL_MS = 5 * 60 * 1000;
@@ -64,17 +57,6 @@ const MAX_GUEST_IP = 10;
 const MAX_GUEST_CONV_BYTES = 50 * 1024 * 1024;
 const MAX_GUEST_GLOBAL_BYTES = 200 * 1024 * 1024;
 const GB = 1024 ** 3;
-const SAFE_IMAGES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif", "image/avif"]);
-const SAFE_AUDIO = new Set([
-  "audio/webm",
-  "audio/ogg",
-  "audio/mp4",
-  "audio/mpeg",
-  "audio/wav",
-  "audio/aac",
-  "audio/x-m4a",
-  "audio/mp3",
-]);
 const stagedAttachments = new Map<string, StagedRecord>();
 const pendingStageSlots = new Map<string, PendingSlot>();
 const claimingStagedIds = new Set<string>();
@@ -153,7 +135,12 @@ function pruneStaged(now = Date.now()): void {
     }
   for (const [id, slot] of pendingStageSlots)
     if (now - slot.reservedAtMs > PENDING_TTL_MS) pendingStageSlots.delete(id);
-  if (expired.length > 0) void Promise.allSettled(expired.map((r) => deleteObjectFromS3(r.s3Key)));
+  if (expired.length > 0)
+    fireAndForget(
+      Promise.allSettled(expired.map((r) => deleteObjectFromS3(r.s3Key))),
+      undefined,
+      "pruneStagedS3",
+    );
 }
 export function stopAttachmentRouteTimers(): void {
   if (stagedCleanupTimer) {
@@ -164,38 +151,6 @@ export function stopAttachmentRouteTimers(): void {
 
 const getOwnerKey = (auth: { kind: string; sub?: string; displayName: string }) =>
   `${auth.kind === "user" ? "user" : "guest"}:${auth.sub ?? auth.displayName}`;
-const sanitizeDisplayName = (raw: string) =>
-  path
-    .basename(raw || "file")
-    .replace(/[\x00-\x1F\x7F]/g, "")
-    .trim() || "file";
-const detectKind = (mimeType: string, isVoice = false): AttachmentKind => {
-  const norm = mimeType.split(";")[0]!.trim().toLowerCase();
-  return isVoice || SAFE_AUDIO.has(norm)
-    ? "audio"
-    : SAFE_IMAGES.has(norm)
-      ? "image"
-      : norm === "video/mp4" || norm === "video/webm" || norm === "video/quicktime"
-        ? "video"
-        : "file";
-};
-function parseWaveform(raw?: string): number[] | null {
-  if (!raw) return null;
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return null;
-    const out = parsed
-      .slice(0, 64)
-      .map((v) =>
-        typeof v === "number" && Number.isFinite(v)
-          ? Math.max(4, Math.min(100, Math.round(v)))
-          : 15,
-      );
-    return out.length > 0 ? out : null;
-  } catch {
-    return null;
-  }
-}
 
 function getStagedStats(p: {
   ownerKey: string;
@@ -322,85 +277,13 @@ async function requireUploadBaseAccess(
   return read.context;
 }
 
-async function publishAttachmentMessage(p: {
-  auth: Exclude<AnyAuthToken, { kind: "connector" }>;
-  conversationId: string;
-  files: PreparedFile[];
-  totalBytes: number;
-  caption?: string;
-  isVoice?: boolean;
-  replyToId: string | null;
-  threadRootId: string | null;
-}) {
-  const senderId = p.auth.kind === "user" ? p.auth.sub : null;
-  const hasMedia = p.files.some((f) => f.kind === "image" || f.kind === "video");
-  const fallback = p.isVoice
-    ? "Голосовое сообщение"
-    : p.files.length === 1
-      ? p.files[0]!.displayFileName
-      : `Файлы (${p.files.length})`;
-  const txResult = await db.transaction(async (tx) => {
-    await assertUploadQuotaInTx(tx, { userId: senderId, batchBytes: p.totalBytes });
-    const [msg] = await tx
-      .insert(messages)
-      .values({
-        conversationId: p.conversationId,
-        senderId,
-        senderName: p.auth.displayName,
-        senderRole: p.auth.kind === "user" ? p.auth.role : "guest",
-        type: p.isVoice ? "voice" : hasMedia ? "media" : "file",
-        content: p.caption?.trim() || fallback,
-        replyToId: p.replyToId,
-        threadRootId: p.threadRootId,
-      })
-      .returning();
-    const atts = await tx
-      .insert(attachments)
-      .values(
-        p.files.map((f) => ({
-          messageId: msg!.id,
-          conversationId: p.conversationId,
-          s3Key: f.s3Key,
-          fileName: f.displayFileName,
-          mimeType: f.mimeType,
-          sizeBytes: f.sizeBytes,
-          kind: f.kind,
-          durationSec: f.durationSec ?? null,
-          waveform: f.waveform ?? null,
-        })),
-      )
-      .returning();
-    return { msg: msg!, atts };
-  });
-  adjustGlobalStorageUsageCache(p.totalBytes, 0);
-  const [dto] = await hydrateMessages([txResult.msg], senderId, { includeThreadSummaries: false });
-  const attDtos = txResult.atts.map(toAttachmentDto);
-  getSocketServer()?.to(`conversation:${p.conversationId}`).emit("message:new", dto!);
-  if (p.threadRootId) void emitThreadSummaryUpdate(p.conversationId, p.threadRootId);
-  else void markSenderReadAndNotifyNewMessage(p.conversationId, dto!);
-  if (p.caption?.trim() && !p.isVoice)
-    scheduleLinkPreviewUnfurl({
-      messageId: txResult.msg.id,
-      conversationId: p.conversationId,
-      content: txResult.msg.content,
-    });
-  if (!p.threadRootId)
-    void maybeDispatchPlushkinForAttachmentMessage({
-      auth: p.auth,
-      conversationId: p.conversationId,
-      message: txResult.msg,
-      isVoice: Boolean(p.isVoice),
-    });
-  return { message: dto, attachment: attDtos[0], attachments: attDtos };
-}
-
 export async function registerAttachmentRoutes(app: FastifyInstance): Promise<void> {
   if (!stagedCleanupTimer) {
     stagedCleanupTimer = setInterval(() => pruneStaged(), 5 * 60 * 1000);
     stagedCleanupTimer.unref();
   }
 
-  app.post<{ Params: { id: string }; Querystring: { threadRootId?: string } }>(
+  app.post<{ Params: { id: string }; Querystring: { threadRootId?: string; topicId?: string } }>(
     "/api/v1/conversations/:id/attachments",
     async (request, reply) => {
       const auth = await requireUploadActor(request);
@@ -475,6 +358,12 @@ export async function registerAttachmentRoutes(app: FastifyInstance): Promise<vo
           replyToId: fields.replyToId,
         });
         if (!refs.ok) throw new HttpError(refs.status, refs.error);
+        const topicIdInput = fields.topicId?.trim() || request.query?.topicId?.trim() || null;
+        const resolvedTopicId = refs.threadRootId
+          ? refs.threadRootTopicId
+          : await assertTopicWritable(request.params.id, topicIdInput, {
+              canModerate: canModerateTopics(auth, baseAccess.memberRole),
+            });
         const isVoice = fields.isVoice === "true" || fields.isVoice === "1";
         const parsedDur = fields.durationSec?.trim()
           ? Math.max(0, Math.min(3600, Math.round(Number(fields.durationSec))))
@@ -518,6 +407,7 @@ export async function registerAttachmentRoutes(app: FastifyInstance): Promise<vo
               isVoice,
               replyToId: refs.replyToId,
               threadRootId: refs.threadRootId,
+              topicId: resolvedTopicId,
             }),
           );
         } catch (err) {
@@ -684,7 +574,7 @@ export async function registerAttachmentRoutes(app: FastifyInstance): Promise<vo
           contentType: mimeType,
         });
         if (request.raw.aborted || (request.raw.destroyed && !request.raw.complete)) {
-          void deleteObjectFromS3(s3Key).catch(() => {});
+          fireAndForget(deleteObjectFromS3(s3Key), undefined, "deleteObjectFromS3");
           throw new HttpError(499, "Загрузка файла отменена");
         }
         const stagedId = randomUUID();
@@ -713,7 +603,7 @@ export async function registerAttachmentRoutes(app: FastifyInstance): Promise<vo
           return { ok: true as const };
         });
         if (!committed.ok) {
-          void deleteObjectFromS3(s3Key).catch(() => {});
+          fireAndForget(deleteObjectFromS3(s3Key), undefined, "deleteObjectFromS3");
           throw new HttpError(committed.status, committed.error);
         }
         return reply.code(201).send({
@@ -820,6 +710,11 @@ export async function registerAttachmentRoutes(app: FastifyInstance): Promise<vo
           replyToId: data.replyToId ?? null,
         });
         if (!refs.ok) throw new HttpError(refs.status, refs.error);
+        const resolvedTopicId = refs.threadRootId
+          ? refs.threadRootTopicId
+          : await assertTopicWritable(request.params.id, data.topicId ?? null, {
+              canModerate: canModerateTopics(auth, readAccess.memberRole),
+            });
         records.forEach((r) => {
           stagedAttachments.delete(r.id);
         });
@@ -833,6 +728,7 @@ export async function registerAttachmentRoutes(app: FastifyInstance): Promise<vo
               caption: data.caption,
               replyToId: refs.replyToId,
               threadRootId: refs.threadRootId,
+              topicId: resolvedTopicId,
             }),
           );
         } catch (err) {

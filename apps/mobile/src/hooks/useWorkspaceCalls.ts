@@ -173,6 +173,28 @@ export function useCallActions(p: {
     [guardBusyCall, p],
   );
 
+  const handleGroupVideoChat = useCallback(
+    async (cid: string, mode: "start" | "join", withVideo = true) => {
+      if (!p.token || guardBusyCall()) return;
+      try {
+        const res =
+          mode === "start"
+            ? await mobileApi.startGroupVideoChat(p.serverUrl, p.token, cid, { withVideo })
+            : await mobileApi.joinGroupVideoChat(p.serverUrl, p.token, cid);
+        p.setActiveCall({
+          session: res.session,
+          directCallId: res.videoChat.callSessionId,
+          directCallRinging: false,
+          initialAudio: true,
+          initialVideo: withVideo && res.videoChat.withVideo,
+        });
+      } catch (err) {
+        p.setGlobalError(err instanceof Error ? err.message : "Не удалось открыть видеочат");
+      }
+    },
+    [guardBusyCall, p],
+  );
+
   const handleLeaveCall = useCallback(async () => {
     const cur = activeCallRef.current;
     p.setActiveCall(null);
@@ -239,6 +261,7 @@ export function useCallActions(p: {
     handleStartCallWithUser,
     handleStartInstantMeeting,
     handleJoinMeetingImmediate,
+    handleGroupVideoChat,
     handleLeaveCall,
     handleAcceptIncoming,
     handleAcceptCallById,

@@ -8,6 +8,7 @@ import {
   MoreHorizontal,
   Pin,
   PinOff,
+  Search,
   Users,
 } from "lucide-react";
 
@@ -54,6 +55,18 @@ export function ConversationHeaderMenu({
       </button>
       {open && (
         <div className="animate-lsm-popover absolute right-0 top-full z-40 mt-1.5 w-52 rounded-xl border border-line-strong bg-surface p-1 text-xs text-fg shadow-xl">
+          <button
+            type="button"
+            data-testid="conv-header-search-btn"
+            onClick={() => {
+              onToggleOpen();
+              window.dispatchEvent(new CustomEvent("lsm:focus-chat-search"));
+            }}
+            className="flex sm:hidden w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-surface-hover transition"
+          >
+            <Search className="h-3.5 w-3.5 text-fg-muted" />
+            <span>Поиск по чату</span>
+          </button>
           {onOpenSharedMedia && (
             <button
               type="button"

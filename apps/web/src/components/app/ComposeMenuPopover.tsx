@@ -4,6 +4,7 @@ export function ComposeMenuPopover({
   open,
   onToggle,
   size = "desktop",
+  align = "right",
   onNewDm,
   onNewGroup,
   onNewChannel,
@@ -14,6 +15,7 @@ export function ComposeMenuPopover({
   open: boolean;
   onToggle: () => void;
   size?: "desktop" | "mobile";
+  align?: "right" | "left";
   onNewDm: () => void;
   onNewGroup: () => void;
   onNewChannel: () => void;
@@ -23,6 +25,7 @@ export function ComposeMenuPopover({
 }) {
   const itemCls =
     "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left hover:bg-tint transition";
+  const popoverAlignCls = align === "left" ? "left-0 top-full" : "right-0 top-full";
   return (
     <div className="relative" data-ui-popover-root>
       <button
@@ -37,7 +40,7 @@ export function ComposeMenuPopover({
       </button>
       {open && (
         <div
-          className={`animate-lsm-popover absolute right-0 top-full ${size === "mobile" ? "z-50" : "z-40"} mt-1.5 w-56 rounded-xl border border-line-strong bg-surface p-1 text-xs text-fg shadow-xl`}
+          className={`animate-lsm-popover absolute ${popoverAlignCls} ${size === "mobile" ? "z-50" : "z-40"} mt-1.5 w-56 rounded-xl border border-line-strong bg-surface p-1 text-xs text-fg shadow-xl`}
         >
           {onOpenPlushkin && (
             <>

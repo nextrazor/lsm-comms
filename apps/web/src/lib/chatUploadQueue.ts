@@ -31,6 +31,7 @@ export interface QueuedUploadMessage {
   caption?: string;
   replyTo?: QueuedUploadReplyPreview | null;
   threadRootId?: string;
+  topicId?: string;
   photoQuality: PhotoUploadQuality;
   createdAt: string;
   status: UploadJobStatus;
@@ -44,6 +45,7 @@ export interface EnqueueUploadInput {
   caption?: string;
   replyTo?: QueuedUploadReplyPreview | null;
   threadRootId?: string;
+  topicId?: string;
   photoQuality: PhotoUploadQuality;
 }
 export interface ChatUploadQueueDeps {
@@ -58,7 +60,13 @@ export interface ChatUploadQueueDeps {
   commitStaged: (
     token: string,
     conversationId: string,
-    body: { stagedIds: string[]; caption?: string; replyToId?: string; threadRootId?: string },
+    body: {
+      stagedIds: string[];
+      caption?: string;
+      replyToId?: string;
+      threadRootId?: string;
+      topicId?: string;
+    },
     signal?: AbortSignal,
   ) => Promise<{ message: ChatMessageDTO }>;
   createPreviewUrl: (file: File) => string | null;
@@ -168,6 +176,7 @@ export class ChatUploadQueueManager {
       caption: input.caption?.trim() || undefined,
       replyTo: input.replyTo ?? null,
       ...(input.threadRootId ? { threadRootId: input.threadRootId } : {}),
+      ...(input.topicId ? { topicId: input.topicId } : {}),
       photoQuality: input.photoQuality,
       createdAt: new Date().toISOString(),
       status: "queued",
@@ -319,6 +328,7 @@ export class ChatUploadQueueManager {
           caption: job.caption,
           replyToId: job.replyTo?.id,
           threadRootId: job.threadRootId,
+          topicId: job.topicId,
         },
         commitCtrl.signal,
       );

@@ -35,7 +35,7 @@ export function DiscoverChannelsView({
       const res = await mobileApi.discoverChannels(serverUrl, token);
       setChannels(res.channels);
     } catch (e) {
-      onError(e instanceof Error ? e.message : "Не удалось загрузить каналы");
+      onError(e instanceof Error ? e.message : "Не удалось загрузить каналы и группы");
     } finally {
       setLoading(false);
     }
@@ -63,7 +63,7 @@ export function DiscoverChannelsView({
       const res = await mobileApi.joinPublicChannel(serverUrl, token, channelId);
       onJoined(res.conversation);
     } catch (e) {
-      onError(e instanceof Error ? e.message : "Не удалось подписаться на канал");
+      onError(e instanceof Error ? e.message : "Не удалось вступить в чат");
     } finally {
       setJoiningId(null);
     }
@@ -74,7 +74,7 @@ export function DiscoverChannelsView({
       <SearchBar
         value={search}
         onChangeText={onChangeSearch}
-        placeholder="Поиск каналов по названию или тегу..."
+        placeholder="Поиск каналов и групп по названию или тегу..."
       />
       <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={s.listContent}>
         {loading ? (
@@ -82,7 +82,7 @@ export function DiscoverChannelsView({
         ) : filtered.length === 0 ? (
           <EmptyState
             icon="megaphone-outline"
-            title="Публичных каналов не найдено"
+            title="Публичных каналов и групп не найдено"
             description="Попробуйте изменить поисковый запрос или создайте свой канал."
           />
         ) : (
@@ -90,11 +90,15 @@ export function DiscoverChannelsView({
             <View key={ch.id} style={s.channelCard}>
               <View style={s.channelCardMain}>
                 <View style={s.channelIcon}>
-                  <Ionicons name="megaphone-outline" size={18} color={colors.primary} />
+                  <Ionicons
+                    name={ch.type === "group" ? "people-outline" : "megaphone-outline"}
+                    size={18}
+                    color={colors.primary}
+                  />
                 </View>
                 <View style={s.channelInfo}>
                   <Text style={s.channelTitle} numberOfLines={1}>
-                    {ch.title || "Канал"}
+                    {ch.title || (ch.type === "group" ? "Группа" : "Канал")}
                   </Text>
                   {ch.description ? (
                     <Text style={s.channelDesc} numberOfLines={2}>
@@ -108,7 +112,7 @@ export function DiscoverChannelsView({
                 </View>
               </View>
               <Btn
-                label="Подписаться"
+                label={ch.type === "group" ? "Вступить" : "Подписаться"}
                 variant="primary"
                 size="sm"
                 loading={joiningId === ch.id}

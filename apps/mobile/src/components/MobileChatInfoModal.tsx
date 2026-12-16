@@ -1,14 +1,25 @@
 import { Ionicons } from "@expo/vector-icons";
-import type { ConversationMemberDTO, ConversationSummaryDTO, PublicUser } from "@lsm/shared/client";
+import {
+  type ConversationMemberDTO,
+  type ConversationSummaryDTO,
+  formatBotCountLabel,
+  formatGroupPrivacyLabel,
+  formatParticipantsCount,
+  type PublicUser,
+  type UserRole,
+} from "@lsm/shared/client";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Alert, Pressable, ScrollView, Text, View } from "react-native";
 import { mobileApi } from "../api";
 import { isConversationMuted } from "../chatUtils";
 import { getConversationDisplayTitle, pickGalleryMedia } from "../screens/chatDetailHelpers";
+import type { MobileSocket } from "../socket";
 import { useAppTheme } from "../theme";
 import { Btn, createThemedStyles, ErrorBanner, ModalSheet, SegmentedTabs } from "../ui";
 import { ChatInfoEditForm } from "./chat/ChatInfoEditForm";
 import { ChatInfoMembersSection } from "./chat/ChatInfoMembersSection";
+import { MobileChatBansSection } from "./chat/MobileChatBansSection";
+import { MobileInviteLinksSection } from "./chat/MobileInviteLinksSection";
 import { SharedMediaContent } from "./chat/SharedMediaSheet";
 import { MobileUserAvatar } from "./MobileUserAvatar";
 
@@ -18,8 +29,10 @@ interface MobileChatInfoModalProps {
   visible: boolean;
   serverUrl: string;
   token: string;
+  socket?: MobileSocket | null;
   conversation: ConversationSummaryDTO;
   currentUserId: string;
+  currentUserRole?: UserRole;
   members: ConversationMemberDTO[];
   allUsers: PublicUser[];
   initialTab?: "info" | "media";
@@ -32,14 +45,18 @@ interface MobileChatInfoModalProps {
   onOpenUserProfile: (userId: string) => void;
   onOpenFolders: () => void;
   onOpenSearch: () => void;
+  /** Bot management for groups AND channels (hidden for DMs / guests). */
+  onOpenBots?: () => void;
 }
 
 export function MobileChatInfoModal({
   visible,
   serverUrl,
   token,
+  socket = null,
   conversation,
   currentUserId,
+  currentUserRole,
   members,
   allUsers,
   initialTab = "info",
@@ -52,6 +69,7 @@ export function MobileChatInfoModal({
   onOpenUserProfile,
   onOpenFolders,
   onOpenSearch,
+  onOpenBots,
 }: MobileChatInfoModalProps) {
   const { colors } = useAppTheme();
   const s = useStyles();
@@ -59,6 +77,7 @@ export function MobileChatInfoModal({
   const [tab, setTab] = useState<"info" | "media">(initialTab);
   const [editing, setEditing] = useState(false);
   const [savedBanner, setSavedBanner] = useState(false);
+  const [bansRefreshKey, setBansRefreshKey] = useState(0);
   const [err, setErr] = useState<string | null>(null);
 
   useEffect(() => {
@@ -73,8 +92,14 @@ export function MobileChatInfoModal({
     () => members.find((m) => m.userId === currentUserId) ?? null,
     [currentUserId, members],
   );
-  const isAdmin = myMember?.role === "owner" || myMember?.role === "admin";
-  const canEdit = conversation.type !== "dm" && isAdmin;
+  const effectiveMyRole = myMember?.role ?? conversation.myRole;
+  const canManage =
+    effectiveMyRole === "owner" || effectiveMyRole === "admin" || currentUserRole === "admin";
+  const canEdit = conversation.type !== "dm" && canManage;
+  const handleRefreshMembersAndBans = useCallback(async () => {
+    await onRefreshMembers();
+    setBansRefreshKey((n) => n + 1);
+  }, [onRefreshMembers]);
   const isMuted = isConversationMuted(conversation);
   const displayTitle = getConversationDisplayTitle(conversation);
 
@@ -248,7 +273,7 @@ export function MobileChatInfoModal({
               <Text style={s.chatSub}>
                 {conversation.type === "dm"
                   ? conversation.peerUser?.email || "Личный чат"
-                  : `${conversation.type === "channel" ? "Канал" : "Группа"} · ${members.length || conversation.memberCount || 0} уч.`}
+                  : `${formatGroupPrivacyLabel(conversation.type === "channel" ? "channel" : "group", conversation.isPublic !== false)} · ${formatParticipantsCount(members.length || conversation.memberCount || 0)}`}
               </Text>
               {conversation.description && !editing ? (
                 <Text style={s.chatDesc}>{conversation.description}</Text>
@@ -322,6 +347,21 @@ export function MobileChatInfoModal({
               <Ionicons name="folder-outline" size={19} color={colors.primary} />
               <Text style={s.actionTxt}>Папки</Text>
             </Pressable>
+            {onOpenBots && conversation.type !== "dm" ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  onClose();
+                  onOpenBots();
+                }}
+                style={s.actionTile}
+              >
+                <Ionicons name="hardware-chip-outline" size={19} color={colors.primary} />
+                <Text style={s.actionTxt}>
+                  {conversation.botCount ? formatBotCountLabel(conversation.botCount) : "Боты"}
+                </Text>
+              </Pressable>
+            ) : null}
             <Pressable
               onPress={() => {
                 onClose();
@@ -335,15 +375,39 @@ export function MobileChatInfoModal({
           </View>
 
           {conversation.type !== "dm" ? (
+            <MobileInviteLinksSection
+              serverUrl={serverUrl}
+              token={token}
+              socket={socket}
+              conversation={conversation}
+              canManage={canManage}
+              onUpdatedConversation={onUpdatedConversation}
+              onMembersChanged={onRefreshMembers}
+              onError={setErr}
+            />
+          ) : null}
+
+          {conversation.type !== "dm" && canManage ? (
+            <MobileChatBansSection
+              serverUrl={serverUrl}
+              token={token}
+              conversationId={conversation.id}
+              canManage={canManage}
+              refreshKey={bansRefreshKey}
+              onError={setErr}
+            />
+          ) : null}
+
+          {conversation.type !== "dm" ? (
             <ChatInfoMembersSection
               serverUrl={serverUrl}
               token={token}
               conversationId={conversation.id}
               currentUserId={currentUserId}
-              canManageMembers={isAdmin}
+              canManageMembers={canManage}
               members={members}
               allUsers={allUsers}
-              onRefreshMembers={onRefreshMembers}
+              onRefreshMembers={handleRefreshMembersAndBans}
               onOpenUserProfile={onOpenUserProfile}
               onError={setErr}
             />

@@ -8,6 +8,7 @@ const SUITE_IDS = [
   "mobile-pwa",
   "chat-core",
   "chat-v2-moderation",
+  "chat-telegram",
   "calendar-exchange",
   "plushkin-core",
   "ux-profile-audit",
@@ -70,7 +71,7 @@ function parseArgs(argv) {
 }
 
 function printList(suites) {
-  console.log("Available E2E Suites (12):\n");
+  console.log(`Available E2E Suites (${suites.size}):\n`);
   for (const [id, suite] of suites) {
     console.log(`  ${id} — ${suite.description}`);
     for (const [cid, c] of Object.entries(suite.cases)) {

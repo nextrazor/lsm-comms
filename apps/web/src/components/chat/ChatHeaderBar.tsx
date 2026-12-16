@@ -1,17 +1,33 @@
 import {
-  isPlushkinBotConversation,
+  type ActiveGroupVideoChatDTO,
+  formatBotCountLabel,
+  isBotApiUser,
+  isPlushkinDm,
   type PublicUser,
   type UserPresenceDTO,
 } from "@lsm/shared/client";
-import { ArrowLeft, Hash, Megaphone, Search, Sparkles, Users, X } from "lucide-react";
-import type { ReactNode } from "react";
+import {
+  ArrowLeft,
+  Hash,
+  Megaphone,
+  MessagesSquare,
+  Search,
+  Sparkles,
+  Users,
+  Video,
+  X,
+} from "lucide-react";
+import { type ReactNode, useMemo } from "react";
 import { getAvatarGradient, getInitials } from "../../lib/uiHelpers";
+import { useConversationTyping } from "../../lib/workspaceLiveStore";
 import { StatusEmojiBadge, UserAvatar } from "../UserAvatar";
+import { formatTypingUsers } from "./chatUtils";
 
 export interface ChatHeaderBarProps {
+  conversationId?: string;
   title: string;
   headerSubtitleText: string;
-  typingText: string | null;
+  typingText?: string | null;
   conversationType?: "dm" | "group" | "channel" | "meeting";
   isBroadcast: boolean;
   inCall: boolean;
@@ -32,13 +48,21 @@ export interface ChatHeaderBarProps {
   onToggleMediaDrawer: () => void;
   onToggleSearch: () => void;
   onClosePanel?: () => void;
+  activeVideoChat?: ActiveGroupVideoChatDTO | null;
+  onOpenVideoChat?: () => void;
+  onToggleTopics?: () => void;
+  topicsOpen?: boolean;
+  botCount?: number;
 }
+
+const ICON_BTN_BASE = "h-8 w-8 items-center justify-center rounded-full transition-colors";
+const ICON_BTN = `inline-flex ${ICON_BTN_BASE}`;
 
 export function ChatHeaderBar(p: ChatHeaderBarProps) {
   const {
+    conversationId,
     title,
     headerSubtitleText,
-    typingText,
     conversationType,
     isBroadcast,
     inCall,
@@ -48,10 +72,24 @@ export function ChatHeaderBar(p: ChatHeaderBarProps) {
     effectivePeerPresence,
   } = p;
 
-  const isPlushkinBot = isPlushkinBotConversation({ type: conversationType, peerUser });
+  const liveTypers = useConversationTyping(conversationId);
+  const typingText = useMemo(
+    () => p.typingText ?? formatTypingUsers(liveTypers.map((u) => u.userName)),
+    [p.typingText, liveTypers],
+  );
+  const resolvedSubtitle = typingText || headerSubtitleText;
+
+  const isPlushkinBot = isPlushkinDm({ type: conversationType, peerUser });
+  const liveVideo = p.activeVideoChat?.status === "active" ? p.activeVideoChat : null;
+  // Group subtitles already carry the bot count ("5 участников · 2 бота"); channels get it appended.
+  const botLabel = (p.botCount ?? 0) > 0 ? formatBotCountLabel(p.botCount ?? 0) : null;
+  const groupSubtitle =
+    !typingText && botLabel && !resolvedSubtitle.includes(botLabel)
+      ? `${resolvedSubtitle} · ${botLabel}`
+      : resolvedSubtitle;
 
   return (
-    <div className="flex h-[54px] shrink-0 items-center justify-between gap-2 border-b border-line bg-surface px-2.5 sm:px-4">
+    <div className="lsm-chat-header flex h-[54px] shrink-0 items-center justify-between gap-2 border-b border-line px-2 sm:px-4">
       <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-2.5">
         {p.onMobileBack && !inCall && (
           <button
@@ -59,7 +97,7 @@ export function ChatHeaderBar(p: ChatHeaderBarProps) {
             data-testid="mobile-chat-back-btn"
             onClick={p.onMobileBack}
             aria-label="Назад к списку чатов"
-            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-fg-secondary hover:bg-tint-strong hover:text-fg transition md:hidden"
+            className={`${ICON_BTN} shrink-0 text-fg-secondary hover:bg-tint-strong hover:text-fg md:hidden`}
           >
             <ArrowLeft className="h-4.5 w-4.5" />
           </button>
@@ -84,11 +122,11 @@ export function ChatHeaderBar(p: ChatHeaderBarProps) {
                   loading="lazy"
                   decoding="async"
                   data-testid="chat-header-conv-avatar"
-                  className="h-8 w-8 rounded-full object-cover ring-1 ring-line-strong"
+                  className="h-9 w-9 rounded-full object-cover"
                 />
               ) : (
                 <div
-                  className={`flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br text-[11px] font-semibold text-white ${getAvatarGradient(title)}`}
+                  className={`flex h-9 w-9 items-center justify-center rounded-full bg-gradient-to-br text-[11px] font-semibold text-white ${getAvatarGradient(title)}`}
                 >
                   {conversationType === "channel" ? (
                     isBroadcast ? (
@@ -103,12 +141,12 @@ export function ChatHeaderBar(p: ChatHeaderBarProps) {
               )}
             </div>
             <div className="min-w-0 flex-1">
-              <h3 className="truncate text-sm font-semibold leading-tight text-fg">{title}</h3>
+              <h3 className="lsm-chat-header-title truncate">{title}</h3>
               <p
                 data-testid="chat-header-subtitle"
-                className={`mt-0.5 truncate text-[11px] leading-tight ${typingText ? "font-medium text-accent" : "text-fg-secondary"}`}
+                className={`lsm-chat-header-subtitle truncate ${typingText ? "font-medium text-accent" : "text-fg-muted"}`}
               >
-                {headerSubtitleText}
+                {groupSubtitle}
               </p>
             </div>
           </button>
@@ -170,12 +208,12 @@ export function ChatHeaderBar(p: ChatHeaderBarProps) {
                     type="button"
                     data-testid="chat-header-peer-name-btn"
                     onClick={() => p.onOpenUserProfile?.(peerUser.id)}
-                    className="truncate text-left text-sm font-semibold leading-tight text-fg hover:underline"
+                    className="lsm-chat-header-title truncate text-left hover:underline"
                   >
                     {title}
                   </button>
                 ) : (
-                  <h3 className="truncate text-sm font-semibold leading-tight text-fg">{title}</h3>
+                  <h3 className="lsm-chat-header-title truncate">{title}</h3>
                 )}
                 {isPlushkinBot && (
                   <span
@@ -183,6 +221,11 @@ export function ChatHeaderBar(p: ChatHeaderBarProps) {
                     className="shrink-0 rounded-md border border-accent/35 bg-accent-soft px-1.5 py-0.25 text-[10px] font-semibold text-accent"
                   >
                     AI
+                  </span>
+                )}
+                {conversationType === "dm" && isBotApiUser(peerUser) && (
+                  <span data-testid="chat-header-bot-badge" className="lsm-chip-bot shrink-0">
+                    бот
                   </span>
                 )}
                 {conversationType === "dm" && !isPlushkinBot && peerUser?.statusEmoji && (
@@ -196,7 +239,7 @@ export function ChatHeaderBar(p: ChatHeaderBarProps) {
               </div>
               <p
                 data-testid="chat-header-subtitle"
-                className={`mt-0.5 truncate text-[11px] leading-tight ${typingText || effectivePeerPresence?.status === "in_call" ? "font-medium text-accent" : isPlushkinBot || effectivePeerPresence?.status === "online" ? "text-emerald-600 dark:text-emerald-400" : "text-fg-muted"}`}
+                className={`lsm-chat-header-subtitle truncate ${typingText || effectivePeerPresence?.status === "in_call" ? "font-medium text-accent" : isPlushkinBot || effectivePeerPresence?.status === "online" ? "text-emerald-600 dark:text-emerald-400" : "text-fg-muted"}`}
               >
                 {typingText
                   ? typingText
@@ -217,13 +260,56 @@ export function ChatHeaderBar(p: ChatHeaderBarProps) {
         {p.headerActions && !inCall && (
           <span aria-hidden="true" className="hidden sm:block mx-1 h-4 w-px bg-line-strong" />
         )}
+        {liveVideo && p.onOpenVideoChat ? (
+          <button
+            type="button"
+            data-testid="chat-header-live-video-btn"
+            onClick={p.onOpenVideoChat}
+            title="Открыть видеочат"
+            aria-label="Открыть видеочат"
+            className={`relative ${ICON_BTN} bg-emerald-500/15 text-emerald-500 hover:bg-emerald-500/25`}
+          >
+            <Video className="h-4 w-4" />
+            <span
+              aria-hidden="true"
+              className="lsm-live-dot absolute right-1.5 top-1.5 h-1.5 w-1.5"
+            />
+          </button>
+        ) : (
+          p.onOpenVideoChat &&
+          !inCall && (
+            <button
+              type="button"
+              data-testid="chat-header-video-btn"
+              onClick={p.onOpenVideoChat}
+              title="Начать видеочат"
+              aria-label="Начать видеочат"
+              className={`${ICON_BTN} text-fg-muted hover:bg-tint-strong hover:text-fg`}
+            >
+              <Video className="h-4 w-4" />
+            </button>
+          )
+        )}
+        {p.onToggleTopics && (
+          <button
+            type="button"
+            data-testid="chat-header-topics-btn"
+            onClick={p.onToggleTopics}
+            aria-pressed={Boolean(p.topicsOpen)}
+            title="Темы"
+            aria-label="Темы"
+            className={`${ICON_BTN} ${p.topicsOpen ? "bg-accent-soft text-accent" : "text-fg-muted hover:bg-tint-strong hover:text-fg"}`}
+          >
+            <MessagesSquare className="h-4 w-4" />
+          </button>
+        )}
         <button
           type="button"
           data-testid="chat-search-toggle"
           onClick={p.onToggleSearch}
           title={searchOpen ? "Скрыть поиск" : "Поиск по сообщениям"}
           aria-label={searchOpen ? "Скрыть поиск" : "Поиск по сообщениям"}
-          className={`inline-flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${searchOpen ? "bg-accent-soft text-accent" : "text-fg-muted hover:bg-tint-strong hover:text-fg"}`}
+          className={`${!inCall && p.headerEndActions ? `hidden sm:inline-flex ${ICON_BTN_BASE}` : ICON_BTN} ${searchOpen ? "bg-accent-soft text-accent" : "text-fg-muted hover:bg-tint-strong hover:text-fg"}`}
         >
           <Search className="h-4 w-4" />
         </button>
@@ -235,7 +321,7 @@ export function ChatHeaderBar(p: ChatHeaderBarProps) {
             onClick={p.onClosePanel}
             title="Закрыть чат"
             aria-label="Закрыть чат"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-fg-muted hover:bg-tint-strong hover:text-fg transition-colors"
+            className={`${ICON_BTN} text-fg-muted hover:bg-tint-strong hover:text-fg`}
           >
             <X className="h-4 w-4" />
           </button>

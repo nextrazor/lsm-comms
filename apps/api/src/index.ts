@@ -19,16 +19,22 @@ import { registerAttachmentRoutes, stopAttachmentRouteTimers } from "./routes/at
 import { registerAuthRoutes } from "./routes/auth.js";
 import { registerBreakoutRoutes } from "./routes/breakouts.js";
 import { registerCallRoutes, stopCallTimers } from "./routes/calls.js";
+import { registerChatBanRoutes } from "./routes/chat-bans.js";
+import { registerChatBotRoutes } from "./routes/chat-bots.js";
+import { registerChatInviteRoutes } from "./routes/chat-invites.js";
+import { registerChatTopicsRoutes } from "./routes/chat-topics.js";
 import { registerConnectorRoutes } from "./routes/connector.js";
 import { registerConversationRoutes } from "./routes/conversations.js";
 import { registerDeviceRoutes } from "./routes/devices.js";
 import { registerExchangeRoutes, stopExchangeRouteTimers } from "./routes/exchange.js";
+import { dispatchDueScheduledMail } from "./routes/exchange-mail-scheduled.js";
 import { registerFolderRoutes } from "./routes/folders.js";
+import { registerGroupVideoChatRoutes } from "./routes/group-video-chat.js";
 import { registerMediaLibraryRoutes } from "./routes/media-library.js";
 import { registerMeetingRoutes } from "./routes/meetings.js";
 import { registerMessengerRoutes } from "./routes/messenger.js";
 import { registerNotificationRoutes } from "./routes/notifications.js";
-import { ensurePlushkinBotUser, registerPlushkinChatRoutes } from "./routes/plushkin-chat.js";
+import { registerPlushkinChatRoutes } from "./routes/plushkin-chat.js";
 import { registerProfileRoutes } from "./routes/profile.js";
 import { registerPushRoutes } from "./routes/push.js";
 import { registerReleaseChannelRoutes } from "./routes/release-channels.js";
@@ -43,6 +49,7 @@ import {
 } from "./services/ai-connector.js";
 import { AuthServiceUnavailableError, stopAuthCacheCleanup } from "./services/auth.js";
 import { startBreakoutTimerReaper, stopBreakoutTimerReaper } from "./services/breakout-rooms.js";
+import { ensureBuiltInChatBots } from "./services/chat-bot-dispatch.js";
 import {
   startExchangeBackgroundSync,
   stopExchangeBackgroundSync,
@@ -50,6 +57,7 @@ import {
 import { recoverPrematurelyEndedScheduledMeetings } from "./services/meeting-join.js";
 import { stopOidcTimers } from "./services/oidc.js";
 import { startOidcDirectorySync, stopOidcDirectorySync } from "./services/oidc-sync.js";
+import { ensurePlushkinBotUser } from "./services/plushkin-bot.js";
 import { stopDeviceStreamTimers } from "./services/realtime-stream.js";
 import { stopRecordingFallbackTimers } from "./services/recording-control.js";
 import {
@@ -181,6 +189,11 @@ async function seedDefaultAgents(): Promise<void> {
 }
 
 async function main(): Promise<void> {
+  let fatalLog: ((reason: unknown) => void) | null = null;
+  process.on("unhandledRejection", (reason) => {
+    if (fatalLog) fatalLog(reason);
+    else console.error("[FATAL unhandledRejection]", reason);
+  });
   const app = Fastify({
     disableRequestLogging: true,
     logger: {
@@ -233,8 +246,13 @@ async function main(): Promise<void> {
     registerMessengerRoutes,
     registerFolderRoutes,
     registerCallRoutes,
+    registerGroupVideoChatRoutes,
     registerMediaLibraryRoutes,
     registerConversationRoutes,
+    registerChatTopicsRoutes,
+    registerChatInviteRoutes,
+    registerChatBanRoutes,
+    registerChatBotRoutes,
     registerPlushkinChatRoutes,
     registerReleaseChannelRoutes,
     registerDeviceRoutes,
@@ -249,8 +267,9 @@ async function main(): Promise<void> {
     await register(app);
   }
 
+  fatalLog = (reason) => app.log.error({ err: reason }, "[FATAL unhandledRejection]");
   const io = attachSocketServer(app.server);
-  startScheduledMessagesDispatcher();
+  startScheduledMessagesDispatcher({ dispatchDueScheduledMail });
   startWebhookRetryDispatcher();
   startExchangeBackgroundSync();
   startBreakoutTimerReaper();
@@ -265,6 +284,7 @@ async function main(): Promise<void> {
   try {
     await seedDefaultAgents();
     await ensurePlushkinBotUser();
+    await ensureBuiltInChatBots();
   } catch (err) {
     app.log.warn(
       { err },

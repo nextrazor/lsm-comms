@@ -1,4 +1,8 @@
-import type { ChatMessageDTO, ConversationSummaryDTO } from "@lsm/shared/client";
+import type {
+  ChatMessageDTO,
+  ConversationSummaryDTO,
+  ConversationTopicDTO,
+} from "@lsm/shared/client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AppState,
@@ -7,6 +11,10 @@ import {
   type NativeSyntheticEvent,
 } from "react-native";
 import { mobileApi } from "../../api";
+import {
+  resolveTopicSwitchForJump,
+  shouldWaitForTopicsBeforeJump,
+} from "../../lib/mobileChatTelegramHelpers";
 import { mergeFetched } from "../../screens/chatDetailHelpers";
 import { computeInvertedFeedScrollMetrics, toInvertedIndex } from "./chatScrollMath";
 
@@ -17,19 +25,33 @@ export function useChatFeedPagination({
   token,
   conversation,
   threadRootPost,
+  topicId,
+  enabled = true,
   initialJumpMessageId,
   onJumpHandled,
   onConversationRead,
   onExternalError,
+  topics,
+  topicsLoaded = true,
+  onSelectTopic,
 }: {
   serverUrl: string;
   token: string;
   conversation: ConversationSummaryDTO;
   threadRootPost?: ChatMessageDTO;
+  /** Forum topic scope; General uses its own id. */
+  topicId?: string;
+  /** False while the Topics list is shown instead of a feed. */
+  enabled?: boolean;
   initialJumpMessageId?: string | null;
   onJumpHandled?: () => void;
   onConversationRead?: () => void;
   onExternalError: (msg: string) => void;
+  /** Forum topics; a jump target living in another topic switches the feed there first. */
+  topics?: readonly Pick<ConversationTopicDTO, "id" | "isGeneral">[];
+  /** True once `topics` have loaded so General (`topicId === null`) can be resolved before jumping. */
+  topicsLoaded?: boolean;
+  onSelectTopic?: (topicId: string) => void;
 }) {
   const [messages, setMessages] = useState<ChatMessageDTO[]>([]);
   const [loading, setLoading] = useState(true);
@@ -141,8 +163,12 @@ export function useChatFeedPagination({
     const ctrl = new AbortController();
     abortRef.current = ctrl;
 
-    setLoading(true);
     setMessages([]);
+    if (!enabled) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
     setHasMoreOlder(false);
     setHasMoreNewer(false);
     setOlderCursor(null);
@@ -156,13 +182,14 @@ export function useChatFeedPagination({
         const res = await mobileApi.listMessages(serverUrl, token, convId, {
           limit: 60,
           threadRootId: threadId,
+          topicId,
           signal: ctrl.signal,
         });
         if (ctrl.signal.aborted || loadSeqRef.current !== seq) return;
         setMessages(res.messages);
         setHasMoreOlder(Boolean(res.hasMore));
         setOlderCursor(res.nextCursor ?? null);
-        if (!threadId && appStateRef.current === "active") {
+        if (!threadId && !topicId && appStateRef.current === "active") {
           void mobileApi
             .markConversationRead(serverUrl, token, convId)
             .then(() => onConversationReadRef.current?.())
@@ -183,12 +210,23 @@ export function useChatFeedPagination({
     return () => ctrl.abort();
   }, [
     conversation.id,
+    enabled,
     initialJumpMessageId,
     scheduleScrollEnd,
     serverUrl,
     threadRootPost?.id,
     token,
+    topicId,
   ]);
+
+  const topicsRef = useRef(topics);
+  topicsRef.current = topics;
+  const onSelectTopicRef = useRef(onSelectTopic);
+  onSelectTopicRef.current = onSelectTopic;
+  /** Jump deferred until the switched-to topic feed has finished its initial load. */
+  const pendingJumpRef = useRef<{ messageId: string; topicId: string; armed: boolean } | null>(
+    null,
+  );
 
   const jumpToMessage = useCallback(
     async (targetId: string) => {
@@ -209,6 +247,20 @@ export function useChatFeedPagination({
           signal: ctrl.signal,
         });
         if (ctrl.signal.aborted || loadSeqRef.current !== seq) return;
+        const anchor = res.messages.find((m) => m.id === res.anchorMessageId);
+        const switchTo = anchor
+          ? resolveTopicSwitchForJump(
+              conversation,
+              anchor,
+              topicsRef.current ?? [],
+              topicId ?? null,
+            )
+          : null;
+        if (switchTo && onSelectTopicRef.current) {
+          pendingJumpRef.current = { messageId: targetId, topicId: switchTo, armed: false };
+          onSelectTopicRef.current(switchTo);
+          return;
+        }
         suppressAutoScrollRef.current = true;
         nearBottomRef.current = !res.hasMoreNewer;
         setShowScrollBottom(res.hasMoreNewer);
@@ -230,14 +282,33 @@ export function useChatFeedPagination({
         }
       }
     },
-    [conversation.id, scrollToIndex, serverUrl, token, triggerHighlight],
+    [conversation, scrollToIndex, serverUrl, token, topicId, triggerHighlight],
   );
 
   useEffect(() => {
-    if (!initialJumpMessageId || loading) return;
+    const pending = pendingJumpRef.current;
+    if (!pending || pending.topicId !== topicId) return;
+    if (loading) {
+      pending.armed = true;
+      return;
+    }
+    if (!pending.armed) return;
+    pendingJumpRef.current = null;
+    void jumpToMessage(pending.messageId);
+  }, [jumpToMessage, loading, topicId]);
+
+  const waitingForTopics = shouldWaitForTopicsBeforeJump({
+    topicsEnabled: conversation.topicsEnabled,
+    isThread: Boolean(threadRootPost),
+    activeTopicId: topicId,
+    topicsLoaded,
+  });
+
+  useEffect(() => {
+    if (!initialJumpMessageId || loading || waitingForTopics) return;
     onJumpHandledRef.current?.();
     void jumpToMessage(initialJumpMessageId);
-  }, [initialJumpMessageId, jumpToMessage, loading]);
+  }, [initialJumpMessageId, jumpToMessage, loading, waitingForTopics]);
 
   const loadOlder = useCallback(async () => {
     const convId = conversation.id;
@@ -250,6 +321,7 @@ export function useChatFeedPagination({
         before: olderCursor,
         limit: 80,
         threadRootId: threadId,
+        topicId,
       });
       if (activeConvRef.current !== convId || activeThreadRef.current !== threadId) return;
       setHasMoreOlder(Boolean(res.hasMore));
@@ -279,6 +351,7 @@ export function useChatFeedPagination({
     serverUrl,
     threadRootPost?.id,
     token,
+    topicId,
   ]);
 
   const loadNewer = useCallback(async () => {
@@ -292,12 +365,13 @@ export function useChatFeedPagination({
         after: newerCursor,
         limit: 80,
         threadRootId: threadId,
+        topicId,
       });
       if (activeConvRef.current !== convId || activeThreadRef.current !== threadId) return;
       setHasMoreNewer(Boolean(res.hasMore));
       setNewerCursor(res.nextCursor ?? null);
       if (res.messages.length > 0) setMessages((p) => mergeFetched(res.messages, p));
-      if (!threadId && !res.hasMore && appStateRef.current === "active") {
+      if (!threadId && !topicId && !res.hasMore && appStateRef.current === "active") {
         setUnreadBelow(0);
         void mobileApi.markConversationRead(serverUrl, token, convId).catch(() => {});
       }
@@ -320,6 +394,7 @@ export function useChatFeedPagination({
     serverUrl,
     threadRootPost?.id,
     token,
+    topicId,
   ]);
 
   const jumpToLatest = useCallback(async () => {
@@ -331,7 +406,7 @@ export function useChatFeedPagination({
       nearBottomRef.current = true;
       setMessages((p) => applyAnchoredWindow(p));
       listRef.current?.scrollToOffset({ offset: 0, animated: true });
-      if (!threadId && appStateRef.current === "active") {
+      if (!threadId && !topicId && appStateRef.current === "active") {
         void mobileApi.markConversationRead(serverUrl, token, convId).catch(() => {});
       }
       return;
@@ -340,6 +415,7 @@ export function useChatFeedPagination({
       const res = await mobileApi.listMessages(serverUrl, token, convId, {
         limit: 60,
         threadRootId: threadId,
+        topicId,
       });
       setMessages(res.messages);
       setHasMoreOlder(Boolean(res.hasMore));
@@ -359,6 +435,7 @@ export function useChatFeedPagination({
     serverUrl,
     threadRootPost?.id,
     token,
+    topicId,
   ]);
 
   const handleFeedScroll = useCallback(
@@ -380,7 +457,7 @@ export function useChatFeedPagination({
       );
       if (metrics.nearBottom && unreadBelow > 0) {
         setUnreadBelow(0);
-        if (!threadRootPost) {
+        if (!threadRootPost && !topicId) {
           void mobileApi.markConversationRead(serverUrl, token, conversation.id).catch(() => {});
         }
       }
@@ -397,6 +474,7 @@ export function useChatFeedPagination({
       serverUrl,
       threadRootPost,
       token,
+      topicId,
       unreadBelow,
     ],
   );

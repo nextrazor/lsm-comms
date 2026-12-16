@@ -18,8 +18,8 @@ import {
 } from "../db/schema.js";
 import { env } from "../env.js";
 import { isValidUuid } from "../lib/http.js";
-import { assertConversationAccess } from "../routes/messenger.js";
 import { type AnyAuthToken, verifyAuthToken } from "../services/auth.js";
+import { assertConversationAccess } from "../services/conversation-access.js";
 import { getCallModerationRights } from "../services/meeting-security.js";
 import { clearSocketPresenceState, setSocketPresenceState } from "./client-focus.js";
 import {

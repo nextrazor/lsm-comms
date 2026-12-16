@@ -2,15 +2,15 @@ import type { ChatMessageDTO } from "@lsm/shared";
 import { and, asc, eq, lte, sql } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { exchangeAccounts, messages, scheduledMessages, users } from "../db/schema.js";
+import { fireAndForget } from "../lib/async-helpers.js";
+import { HttpError } from "../lib/http.js";
 import { getSocketServer } from "../realtime/socket.js";
-import { hydrateMessages } from "../routes/conversations.js";
-import { dispatchDueScheduledMail } from "../routes/exchange-mail-scheduled.js";
-import {
-  assertConversationAccess,
-  markSenderReadAndNotifyNewMessage,
-} from "../routes/messenger.js";
+import { assertTopicWritable, canModerateTopics, touchTopicLastMessage } from "./chat-topics.js";
+import { assertConversationAccess } from "./conversation-access.js";
 import { syncUserMailFromExchange } from "./exchange-mail-sync.js";
 import { scheduleLinkPreviewUnfurl } from "./link-preview.js";
+import { markSenderReadAndNotifyNewMessage } from "./message-events.js";
+import { hydrateMessages } from "./message-hydration.js";
 
 export async function dispatchScheduledMessageById(
   scheduledId: string,
@@ -54,12 +54,26 @@ export async function dispatchScheduledMessageById(
     return null;
   }
 
-  const access = await assertConversationAccess(
-    { kind: "user", sub: sender.id, role: sender.role, displayName: sender.displayName },
-    candidate.conversationId,
-    "post",
-  );
+  const senderAuth = {
+    kind: "user" as const,
+    sub: sender.id,
+    role: sender.role,
+    displayName: sender.displayName,
+  };
+  const access = await assertConversationAccess(senderAuth, candidate.conversationId, "post");
   if (!access.ok) return cancelPending();
+  let topicId: string | null;
+  try {
+    // A topic deleted (404) or closed (403) since scheduling cancels the post instead of
+    // inserting an invisible or forbidden message.
+    topicId = await assertTopicWritable(candidate.conversationId, candidate.topicId, {
+      canModerate: canModerateTopics(senderAuth, access.memberRole),
+    });
+  } catch (err) {
+    if (err instanceof HttpError && (err.statusCode === 403 || err.statusCode === 404))
+      return cancelPending();
+    throw err;
+  }
 
   const now = new Date();
   const txResult = await db.transaction(async (tx) => {
@@ -79,12 +93,15 @@ export async function dispatchScheduledMessageById(
         type: claimed.type,
         content: claimed.content,
         replyToId: claimed.replyToId,
+        topicId,
       })
       .returning();
     await tx
       .update(scheduledMessages)
       .set({ sentMessageId: inserted!.id })
       .where(eq(scheduledMessages.id, claimed.id));
+    if (inserted!.topicId)
+      await touchTopicLastMessage(inserted!.topicId, inserted!.createdAt, inserted!.id, tx);
     return { claimed, inserted: inserted! };
   });
   if (!txResult) return null;
@@ -98,7 +115,12 @@ export async function dispatchScheduledMessageById(
   io?.to(`user:${claimed.senderId}`).emit("scheduled:updated", {
     conversationId: claimed.conversationId,
   });
-  void markSenderReadAndNotifyNewMessage(claimed.conversationId, dto!);
+  fireAndForget(
+    markSenderReadAndNotifyNewMessage(claimed.conversationId, dto!),
+    undefined,
+    "markSenderReadAndNotifyNewMessage",
+    { scheduledId },
+  );
   if (claimed.type === "text") {
     scheduleLinkPreviewUnfurl({
       messageId: inserted.id,
@@ -126,7 +148,7 @@ function armSchedulerAt(dueMs: number): void {
   schedulerTimer = setTimeout(() => {
     schedulerTimer = null;
     schedulerDueMs = null;
-    void pollDueScheduledMessages();
+    fireAndForget(pollDueScheduledMessages(), undefined, "pollDueScheduledMessages");
   }, delayMs);
   schedulerTimer.unref?.();
 }
@@ -134,7 +156,7 @@ function armSchedulerAt(dueMs: number): void {
 export function nudgeScheduler(dueAt?: Date | null): void {
   if (schedulerStopped) return;
   if (dueAt) armSchedulerAt(dueAt.getTime());
-  else void scheduleNextScheduledMessage();
+  else fireAndForget(scheduleNextScheduledMessage(), undefined, "scheduleNextScheduledMessage");
 }
 
 async function scheduleNextScheduledMessage(): Promise<void> {
@@ -213,20 +235,25 @@ async function pollExchangeMailAccounts(): Promise<void> {
   }
 }
 
-export function startScheduledMessagesDispatcher(): void {
+/** Injected by `index.ts` so this service never imports route modules. */
+export interface ScheduledDispatcherDeps {
+  dispatchDueScheduledMail: () => Promise<void>;
+}
+
+export function startScheduledMessagesDispatcher(deps: ScheduledDispatcherDeps): void {
   schedulerStopped = false;
-  void scheduleNextScheduledMessage();
+  fireAndForget(scheduleNextScheduledMessage(), undefined, "scheduleNextScheduledMessage");
   if (!mailSyncInterval && process.env.NODE_ENV !== "test") {
     const intervalMs = Math.max(
       30_000,
       Number(process.env.EXCHANGE_MAIL_SYNC_INTERVAL_MS) || 90_000,
     );
     mailSyncInterval = setInterval(() => {
-      void dispatchDueScheduledMail();
-      void pollExchangeMailAccounts();
+      fireAndForget(deps.dispatchDueScheduledMail(), undefined, "dispatchDueScheduledMail");
+      fireAndForget(pollExchangeMailAccounts(), undefined, "pollExchangeMailAccounts");
     }, intervalMs);
     mailSyncInterval.unref?.();
-    void dispatchDueScheduledMail();
+    fireAndForget(deps.dispatchDueScheduledMail(), undefined, "dispatchDueScheduledMail");
   }
 }
 

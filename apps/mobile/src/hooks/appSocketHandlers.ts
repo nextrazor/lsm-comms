@@ -1,6 +1,7 @@
 import { AppState } from "react-native";
 import { mobileApi } from "../api";
 import { isConversationMuted } from "../chatUtils";
+import { nextNotifyUnreadCount } from "../lib/mobileChatTelegramHelpers";
 import { cancelNativeCallNotification } from "../nativeNotifications";
 import { typingStore } from "../realtimeStores";
 import { playToneProfile } from "../soundEffects";
@@ -125,7 +126,10 @@ export function handleMessageNotifyEvent(
         if (c.id !== payload.conversationId) return c;
         return {
           ...c,
-          unreadCount: isViewingNow ? 0 : c.unreadCount + 1,
+          unreadCount: nextNotifyUnreadCount(c.unreadCount, {
+            isViewingNow,
+            topicsEnabled: Boolean(c.topicsEnabled),
+          }),
           lastMessage: {
             id: payload.messageId,
             senderName: payload.senderName,
@@ -138,14 +142,16 @@ export function handleMessageNotifyEvent(
     );
   }
 
+  const targetConv = s.conversations.find((c) => c.id === payload.conversationId);
   if (isViewingNow) {
-    void mobileApi
-      .markConversationRead(s.serverUrl, s.token, payload.conversationId)
-      .catch(() => {});
+    if (!targetConv?.topicsEnabled) {
+      void mobileApi
+        .markConversationRead(s.serverUrl, s.token, payload.conversationId)
+        .catch(() => {});
+    }
     return;
   }
 
-  const targetConv = s.conversations.find((c) => c.id === payload.conversationId);
   if (targetConv && isConversationMuted(targetConv)) return;
 
   const senderUser = payload.senderId ? s.users.find((u) => u.id === payload.senderId) : undefined;

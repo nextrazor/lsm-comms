@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { type DirectCallDTO, inviteToCallSchema, startDirectCallSchema } from "@lsm/shared";
-import { and, desc, eq, gte, inArray, ne } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, ne, sql } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { db } from "../db/index.js";
 import {
@@ -11,6 +11,7 @@ import {
   meetingParticipants,
   users,
 } from "../db/schema.js";
+import { conversationVideoChats } from "../db/schema-chat-telegram.js";
 import {
   assertUuid,
   extractCookieToken,
@@ -32,6 +33,8 @@ import {
   stopCallLifecycleHelpers,
   transitionRingingDirectCallToActive,
 } from "../services/call-lifecycle-helpers.js";
+import { assertConversationAccess } from "../services/conversation-access.js";
+import { hasActiveGroupVideoChat } from "../services/group-video-chat.js";
 import {
   callWithVideoMap,
   cancelAllRingingInvitesForCall,
@@ -114,6 +117,17 @@ async function resolveCallForUser(rawCallId: string, auth: UserTokenPayload, kin
   return { call, access };
 }
 
+async function assertGroupVideoChatJoinAllowed(
+  call: typeof callSessions.$inferSelect,
+  auth: UserTokenPayload,
+): Promise<void> {
+  if (!(await hasActiveGroupVideoChat(call.id))) return;
+  if (auth.role === "guest")
+    throw new HttpError(403, "Внешние гости не могут присоединяться к групповому видеочату");
+  const postAccess = await assertConversationAccess(auth, call.conversationId, "post");
+  if (!postAccess.ok) throw new HttpError(postAccess.status, postAccess.error);
+}
+
 async function handleMissedCallTimeout(
   callId: string,
   conversationId: string,
@@ -178,25 +192,87 @@ export async function registerCallRoutes(app: FastifyInstance): Promise<void> {
     if (!conv) throw new HttpError(404, "Чат не найден");
     if (conv.type !== "dm" && conv.type !== "group")
       throw new HttpError(400, "Прямые звонки доступны только в личных и групповых чатах");
-    if (!(await isConversationMember(conv.id, auth.sub)))
-      throw new HttpError(403, "Вы не являетесь участником этого чата");
+    const postAccess = await assertConversationAccess(auth, conv.id, "post");
+    if (!postAccess.ok) throw new HttpError(postAccess.status, postAccess.error);
 
     const { withVideo } = parseBody(startDirectCallSchema, request.body ?? {});
     const chatToken = getToken(request.headers);
-    const [existingCall] = await db
-      .select()
-      .from(callSessions)
-      .where(
-        and(
-          eq(callSessions.conversationId, conv.id),
-          eq(callSessions.kind, "direct_call"),
-          inArray(callSessions.status, ["ringing", "active"]),
-        ),
-      )
-      .orderBy(desc(callSessions.createdAt))
-      .limit(1);
+    const conversationTitle =
+      conv.title?.trim() || (conv.type === "dm" ? auth.displayName : "Групповой звонок");
+    const inviteSlug = randomBytes(5).toString("hex");
 
-    if (existingCall) {
+    const createNewCall = async (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]) => {
+      const [row] = await tx
+        .insert(callSessions)
+        .values({
+          kind: "direct_call",
+          conversationId: conv.id,
+          title: conversationTitle,
+          inviteSlug,
+          livekitRoomName: `lsm-call-${inviteSlug}`,
+          status: "ringing",
+          lobbyEnabled: false,
+          allowExternalGuests: false,
+          createdById: auth.sub,
+        })
+        .returning();
+      await tx
+        .insert(meetingParticipants)
+        .values({
+          callSessionId: row!.id,
+          userId: auth.sub,
+          role: "organizer",
+          rsvpStatus: "accepted",
+        })
+        .onConflictDoNothing();
+      return row!;
+    };
+
+    const callOutcome = await db.transaction(async (tx) => {
+      if (conv.type === "group") {
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`video-chat:${conv.id}`}))`);
+        const [activeVideo] = await tx
+          .select({ id: conversationVideoChats.id })
+          .from(conversationVideoChats)
+          .innerJoin(callSessions, eq(callSessions.id, conversationVideoChats.callSessionId))
+          .where(
+            and(
+              eq(conversationVideoChats.conversationId, conv.id),
+              eq(conversationVideoChats.status, "active"),
+              inArray(callSessions.status, ["ringing", "active"]),
+            ),
+          )
+          .limit(1);
+        if (activeVideo) {
+          if (auth.role === "guest")
+            throw new HttpError(
+              403,
+              "Внешние гости не могут присоединяться к групповому видеочату",
+            );
+          throw new HttpError(
+            409,
+            "В группе уже идёт видеочат — присоединитесь через баннер видеочата",
+          );
+        }
+      }
+      const [existingCall] = await tx
+        .select()
+        .from(callSessions)
+        .where(
+          and(
+            eq(callSessions.conversationId, conv.id),
+            eq(callSessions.kind, "direct_call"),
+            inArray(callSessions.status, ["ringing", "active"]),
+          ),
+        )
+        .orderBy(desc(callSessions.createdAt))
+        .limit(1);
+      if (existingCall) return { existingCall, created: null };
+      return { existingCall: null, created: await createNewCall(tx) };
+    });
+
+    if (callOutcome.existingCall) {
+      const existingCall = callOutcome.existingCall;
       let effectiveCall = existingCall;
       if (existingCall.status === "ringing" && existingCall.createdById !== auth.sub) {
         const memberIds = await getMemberUserIds(conv.id);
@@ -246,35 +322,7 @@ export async function registerCallRoutes(app: FastifyInstance): Promise<void> {
       return reply.code(201).send({ call, session });
     }
 
-    const conversationTitle =
-      conv.title?.trim() || (conv.type === "dm" ? auth.displayName : "Групповой звонок");
-    const inviteSlug = randomBytes(5).toString("hex");
-    const created = await db.transaction(async (tx) => {
-      const [row] = await tx
-        .insert(callSessions)
-        .values({
-          kind: "direct_call",
-          conversationId: conv.id,
-          title: conversationTitle,
-          inviteSlug,
-          livekitRoomName: `lsm-call-${inviteSlug}`,
-          status: "ringing",
-          lobbyEnabled: false,
-          allowExternalGuests: false,
-          createdById: auth.sub,
-        })
-        .returning();
-      await tx
-        .insert(meetingParticipants)
-        .values({
-          callSessionId: row!.id,
-          userId: auth.sub,
-          role: "organizer",
-          rsvpStatus: "accepted",
-        })
-        .onConflictDoNothing();
-      return row!;
-    });
+    const created = callOutcome.created!;
 
     setCallWithVideo(created.id, withVideo);
     nudgeStaleCallReaper(created.createdAt);
@@ -330,6 +378,7 @@ export async function registerCallRoutes(app: FastifyInstance): Promise<void> {
     const auth = await requireUser(request);
     const { call, access } = await resolveCallForUser(request.params.callId, auth);
     if (call.status === "ended") throw new HttpError(409, "Звонок уже завершен");
+    await assertGroupVideoChatJoinAllowed(call, auth);
 
     let activeCall = call;
     if (call.status === "ringing") {
@@ -393,6 +442,7 @@ export async function registerCallRoutes(app: FastifyInstance): Promise<void> {
     const auth = await requireUser(request);
     const { call } = await resolveCallForUser(request.params.callId, auth, "direct_call");
     if (call.status === "ended") throw new HttpError(409, "Звонок уже завершен");
+    await assertGroupVideoChatJoinAllowed(call, auth);
     return {
       session: await buildParticipantJoinResponse(call, auth, getToken(request.headers)),
       status: call.status,
@@ -481,6 +531,8 @@ export async function registerCallRoutes(app: FastifyInstance): Promise<void> {
       const data = parseBody(inviteToCallSchema, request.body ?? {});
       const { call } = await resolveCallForUser(request.params.callId, auth);
       if (call.status === "ended") throw new HttpError(409, "Созвон уже завершен");
+      if (await hasActiveGroupVideoChat(call.id))
+        throw new HttpError(400, "В видеочат группы участники присоединяются самостоятельно");
       const requestedIds = Array.from(new Set(data.userIds.filter((u) => u !== auth.sub)));
       if (requestedIds.length === 0) throw new HttpError(400, "Выберите хотя бы одного коллегу");
       const targetUsers = await db

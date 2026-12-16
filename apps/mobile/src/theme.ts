@@ -1,3 +1,4 @@
+import { CHAT_THEME_TOKENS } from "@lsm/shared/client";
 import * as SecureStore from "expo-secure-store";
 import {
   createContext,
@@ -49,10 +50,13 @@ export function cardShadow(isDark: boolean): ViewStyle {
   };
 }
 
+const CHAT_DARK = CHAT_THEME_TOKENS.dark;
+const CHAT_LIGHT = CHAT_THEME_TOKENS.light;
+
 const DARK_COLORS = {
   bg: "#0b0d11",
   rail: "#090b0f",
-  chatBg: "#0c0e13",
+  chatBg: CHAT_DARK.chatBg,
   surface: "#11141a",
   surfaceSubtle: "#14171f",
   surfaceElevated: "#171b23",
@@ -71,12 +75,12 @@ const DARK_COLORS = {
   accentSoft: "rgba(59, 130, 246, 0.14)",
   selectionBg: "#1c2433",
   selectionText: "#f1f5f9",
-  outgoingBubble: "#1d355b",
-  outgoingBubbleBorder: "rgba(96, 165, 250, 0.36)",
-  outgoingText: "#f3f6fb",
-  outgoingTextMuted: "rgba(243, 246, 251, 0.72)",
-  incomingBubble: "#161b25",
-  incomingBubbleBorder: "rgba(255, 255, 255, 0.09)",
+  outgoingBubble: CHAT_DARK.bubbleOut,
+  outgoingBubbleBorder: CHAT_DARK.bubbleOutBorder,
+  outgoingText: CHAT_DARK.bubbleOutText,
+  outgoingTextMuted: CHAT_DARK.bubbleOutMeta,
+  incomingBubble: CHAT_DARK.bubbleIn,
+  incomingBubbleBorder: CHAT_DARK.bubbleInBorder,
   aiBubble: "#161a22",
   glass: "rgba(17, 20, 26, 0.9)",
   violet: "#a78bfa",
@@ -96,7 +100,7 @@ const DARK_COLORS = {
   warningBannerBg: "#78350f",
   warningBannerText: "#fef3c7",
   rose: "#e11d48",
-  danger: "#e11d48",
+  danger: CHAT_DARK.danger,
   dangerText: "#fda4af",
   dangerSurface: "rgba(225, 29, 72, 0.14)",
   dangerBorder: "rgba(225, 29, 72, 0.35)",
@@ -132,6 +136,12 @@ const DARK_COLORS = {
   cinemaSurface: "#12151c",
   cinemaBorder: "rgba(255, 255, 255, 0.08)",
   inputBg: "#14171f",
+  botBadgeBg: CHAT_DARK.botBadgeBg,
+  botBadgeText: CHAT_DARK.botBadgeText,
+  liveGreen: "#22c55e",
+  /** AA-contrast fills behind white text (FABs, unread badges, live/join buttons). */
+  accentFill: CHAT_DARK.accentFill,
+  liveFill: CHAT_DARK.liveFill,
 } as const;
 
 export type ThemePalette = {
@@ -141,7 +151,7 @@ export type ThemePalette = {
 const LIGHT_COLORS: ThemePalette = {
   bg: "#f5f6f8",
   rail: "#eff1f5",
-  chatBg: "#eef1f6",
+  chatBg: CHAT_LIGHT.chatBg,
   surface: "#ffffff",
   surfaceSubtle: "#f8f9fb",
   surfaceElevated: "#f3f5f8",
@@ -160,12 +170,12 @@ const LIGHT_COLORS: ThemePalette = {
   accentSoft: "rgba(37, 99, 235, 0.1)",
   selectionBg: "#ebf2fe",
   selectionText: "#0f172a",
-  outgoingBubble: "#dceafe",
-  outgoingBubbleBorder: "rgba(37, 99, 235, 0.3)",
-  outgoingText: "#0f172a",
-  outgoingTextMuted: "#334155",
-  incomingBubble: "#ffffff",
-  incomingBubbleBorder: "rgba(15, 23, 42, 0.13)",
+  outgoingBubble: CHAT_LIGHT.bubbleOut,
+  outgoingBubbleBorder: CHAT_LIGHT.bubbleOutBorder,
+  outgoingText: CHAT_LIGHT.bubbleOutText,
+  outgoingTextMuted: CHAT_LIGHT.bubbleOutMeta,
+  incomingBubble: CHAT_LIGHT.bubbleIn,
+  incomingBubbleBorder: CHAT_LIGHT.bubbleInBorder,
   aiBubble: "#f4f6fa",
   glass: "rgba(255, 255, 255, 0.92)",
   violet: "#4338ca",
@@ -185,7 +195,7 @@ const LIGHT_COLORS: ThemePalette = {
   warningBannerBg: "#fef3c7",
   warningBannerText: "#92400e",
   rose: "#e11d48",
-  danger: "#e11d48",
+  danger: CHAT_LIGHT.danger,
   dangerText: "#be123c",
   dangerSurface: "rgba(225, 29, 72, 0.09)",
   dangerBorder: "rgba(225, 29, 72, 0.25)",
@@ -221,9 +231,14 @@ const LIGHT_COLORS: ThemePalette = {
   cinemaSurface: "#12151c",
   cinemaBorder: "rgba(255, 255, 255, 0.08)",
   inputBg: "#f8f9fb",
+  botBadgeBg: CHAT_LIGHT.botBadgeBg,
+  botBadgeText: CHAT_LIGHT.botBadgeText,
+  liveGreen: "#16a34a",
+  accentFill: CHAT_LIGHT.accentFill,
+  liveFill: CHAT_LIGHT.liveFill,
 };
 
-function getPalette(mode: ResolvedThemeMode): ThemePalette {
+export function getThemePalette(mode: ResolvedThemeMode): ThemePalette {
   return mode === "light" ? LIGHT_COLORS : DARK_COLORS;
 }
 
@@ -311,7 +326,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     () => ({
       mode,
       resolvedMode,
-      colors: getPalette(resolvedMode),
+      colors: getThemePalette(resolvedMode),
       isDark: resolvedMode === "dark",
       setMode,
       toggleTheme,

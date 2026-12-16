@@ -12,12 +12,12 @@ import { attachments, messages } from "../db/schema.js";
 import { assertUuid, HttpError, parseBody, requireAnyAuth, requireEmployee } from "../lib/http.js";
 import { toAttachmentDto } from "../lib/serializers.js";
 import { getSocketServer } from "../realtime/socket.js";
+import { assertConversationAccess } from "../services/conversation-access.js";
+import { hydrateMessages } from "../services/message-hydration.js";
 import { triggerRecordingPostprocess } from "../services/recording-control.js";
 import { readObjectBufferFromS3 } from "../services/s3.js";
 import { resolvePlushkinControl } from "./ai-config.js";
-import { hydrateMessages } from "./conversations.js";
 import { canUserAccessMeetingArtifact, findMeetingOrThrow } from "./meetings.js";
-import { assertConversationAccess } from "./messenger.js";
 
 export const MAX_VOICE_TRANSCRIPTION_BYTES = 15 * 1024 * 1024;
 const STT_TIMEOUT_MS = 125_000;

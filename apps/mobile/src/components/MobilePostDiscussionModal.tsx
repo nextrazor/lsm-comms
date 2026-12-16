@@ -7,6 +7,7 @@ import { formatShortDateTime, useAppTheme } from "../theme";
 import type { ChatMessageDTO } from "../types";
 import { createThemedStyles } from "../ui";
 import { MobileMarkdownText } from "./MobileMarkdownText";
+import { SwipeBackContainer } from "./SwipeBackContainer";
 
 const MarkdownTextCompat: ComponentType<
   ComponentProps<typeof MobileMarkdownText> & {
@@ -21,6 +22,8 @@ interface MobilePostDiscussionModalProps {
   currentUserName?: string;
   onClose: () => void;
   renderThreadDetail: (post: ChatMessageDTO) => ReactNode;
+  /** Left-edge swipe returns to the parent chat; off while the thread is in selection mode. */
+  swipeBackEnabled?: boolean;
 }
 
 export function MobilePostDiscussionModal({
@@ -29,6 +32,7 @@ export function MobilePostDiscussionModal({
   currentUserName,
   onClose,
   renderThreadDetail,
+  swipeBackEnabled = true,
 }: MobilePostDiscussionModalProps) {
   const insets = useSafeAreaInsets();
   const { colors } = useAppTheme();
@@ -40,61 +44,64 @@ export function MobilePostDiscussionModal({
     <Modal
       visible={visible && Boolean(post)}
       animationType="slide"
+      transparent
       statusBarTranslucent
       onRequestClose={handleRequestClose}
     >
       <BackScopeProvider value={scopeId}>
-        <View
-          style={[
-            s.root,
-            {
-              paddingTop: insets.top,
-              paddingBottom: insets.bottom,
-            },
-          ]}
-        >
-          {post ? (
-            <>
-              <View style={s.header}>
-                <Pressable onPress={onClose} hitSlop={8} style={s.backBtn}>
-                  <Ionicons name="arrow-back" size={22} color={colors.text} />
-                </Pressable>
-                <View style={s.headerMeta}>
-                  <Text style={s.headerTitle}>Обсуждение публикации</Text>
-                  <Text style={s.headerSub} numberOfLines={1}>
-                    {post.senderName} · {formatShortDateTime(post.createdAt)}
-                  </Text>
+        <SwipeBackContainer enabled={swipeBackEnabled} onBack={onClose}>
+          <View
+            style={[
+              s.root,
+              {
+                paddingTop: insets.top,
+                paddingBottom: insets.bottom,
+              },
+            ]}
+          >
+            {post ? (
+              <>
+                <View style={s.header}>
+                  <Pressable onPress={onClose} hitSlop={8} style={s.backBtn}>
+                    <Ionicons name="arrow-back" size={22} color={colors.text} />
+                  </Pressable>
+                  <View style={s.headerMeta}>
+                    <Text style={s.headerTitle}>Обсуждение публикации</Text>
+                    <Text style={s.headerSub} numberOfLines={1}>
+                      {post.senderName} · {formatShortDateTime(post.createdAt)}
+                    </Text>
+                  </View>
                 </View>
-              </View>
 
-              <View style={s.rootCard}>
-                <View style={s.rootTop}>
-                  <Text style={s.rootAuthor} numberOfLines={1}>
-                    {post.senderName}
-                  </Text>
-                  {attCount > 0 ? (
-                    <View style={s.attBadge}>
-                      <Ionicons name="attach" size={12} color={colors.primary} />
-                      <Text style={s.attBadgeTxt}>Вложений: {attCount}</Text>
-                    </View>
+                <View style={s.rootCard}>
+                  <View style={s.rootTop}>
+                    <Text style={s.rootAuthor} numberOfLines={1}>
+                      {post.senderName}
+                    </Text>
+                    {attCount > 0 ? (
+                      <View style={s.attBadge}>
+                        <Ionicons name="attach" size={12} color={colors.primary} />
+                        <Text style={s.attBadgeTxt}>Вложений: {attCount}</Text>
+                      </View>
+                    ) : null}
+                  </View>
+                  {post.content ? (
+                    <MarkdownTextCompat
+                      content={post.content}
+                      sources={post.aiMeta?.sources}
+                      currentUserName={currentUserName}
+                      persistSeed={post.id}
+                    />
+                  ) : attCount > 0 ? (
+                    <Text style={s.emptyMediaTxt}>Публикация с медиавложениями ({attCount})</Text>
                   ) : null}
                 </View>
-                {post.content ? (
-                  <MarkdownTextCompat
-                    content={post.content}
-                    sources={post.aiMeta?.sources}
-                    currentUserName={currentUserName}
-                    persistSeed={post.id}
-                  />
-                ) : attCount > 0 ? (
-                  <Text style={s.emptyMediaTxt}>Публикация с медиавложениями ({attCount})</Text>
-                ) : null}
-              </View>
 
-              <View style={s.chatWrap}>{renderThreadDetail(post)}</View>
-            </>
-          ) : null}
-        </View>
+                <View style={s.chatWrap}>{renderThreadDetail(post)}</View>
+              </>
+            ) : null}
+          </View>
+        </SwipeBackContainer>
       </BackScopeProvider>
     </Modal>
   );

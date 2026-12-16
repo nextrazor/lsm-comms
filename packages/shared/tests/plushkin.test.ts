@@ -153,6 +153,13 @@ test("buildRefinementPrompt and isPlushkinBotConversation behave consistently", 
     }),
     false,
   );
+  assert.equal(
+    isPlushkinBotConversation({
+      type: "dm",
+      peerUser: { role: "ai_agent", email: "bot.helper@bots.lsm.local" },
+    }),
+    false,
+  );
 
   assert.equal(
     stripMarkdownForPreview("## Сравнительный анализ\n- [ ] Проверить **LiveKit**"),

@@ -1,4 +1,5 @@
 import { ApiError, parseJsonBody, toApiError } from "./api-error.js";
+import { createChatTelegramApiMethods } from "./chat-telegram-api.js";
 import { createMailApiMethods } from "./mail-api.js";
 import { createNotificationsApiMethods } from "./notifications-api.js";
 import type { PlushkinResponseMode } from "./plushkin.js";
@@ -300,6 +301,7 @@ function buildAttachmentForm(
   if (options?.caption?.trim()) form.append("caption", options.caption.trim());
   if (options?.replyToId) form.append("replyToId", options.replyToId);
   if (options?.threadRootId) form.append("threadRootId", options.threadRootId);
+  if (options?.topicId) form.append("topicId", options.topicId);
   if (options?.isVoice) form.append("isVoice", "true");
   if (options?.durationSec !== undefined && Number.isFinite(options.durationSec))
     form.append("durationSec", String(Math.max(0, Math.round(options.durationSec))));
@@ -509,6 +511,8 @@ export function createLsmApi(getBaseUrl: () => string) {
         tags?: string[];
         memberIds?: string[];
         isExternalAllowed?: boolean;
+        isPublic?: boolean;
+        topicsEnabled?: boolean;
       },
     ) =>
       t.post<{ conversation: T.ConversationSummaryDTO }>(
@@ -678,6 +682,7 @@ export function createLsmApi(getBaseUrl: () => string) {
             after?: string;
             limit?: number;
             threadRootId?: string;
+            topicId?: string;
             signal?: AbortSignal;
           },
     ) => {
@@ -688,7 +693,7 @@ export function createLsmApi(getBaseUrl: () => string) {
         nextCursor?: string | null;
         rootMessage?: T.ChatMessageDTO | null;
       }>(
-        `/api/v1/conversations/${conversationId}/messages${qs({ q: opts?.q?.trim(), pinnedOnly: opts?.pinnedOnly ? true : undefined, before: opts?.before, after: opts?.after, limit: opts?.limit, threadRootId: opts?.threadRootId })}`,
+        `/api/v1/conversations/${conversationId}/messages${qs({ q: opts?.q?.trim(), pinnedOnly: opts?.pinnedOnly ? true : undefined, before: opts?.before, after: opts?.after, limit: opts?.limit, threadRootId: opts?.threadRootId, topicId: opts?.topicId })}`,
         token,
         { signal: opts?.signal },
       );
@@ -744,12 +749,14 @@ export function createLsmApi(getBaseUrl: () => string) {
             type?: T.MessageType;
             replyToId?: string;
             threadRootId?: string;
+            topicId?: string;
             aiMode?: PlushkinResponseMode;
           },
       options?: {
         type?: T.MessageType;
         replyToId?: string;
         threadRootId?: string;
+        topicId?: string;
         aiMode?: PlushkinResponseMode;
       },
     ) => {
@@ -760,6 +767,7 @@ export function createLsmApi(getBaseUrl: () => string) {
               ...(options?.type ? { type: options.type } : {}),
               ...(options?.replyToId ? { replyToId: options.replyToId } : {}),
               ...(options?.threadRootId ? { threadRootId: options.threadRootId } : {}),
+              ...(options?.topicId ? { topicId: options.topicId } : {}),
               ...(options?.aiMode ? { aiMode: options.aiMode } : {}),
             }
           : { type: "text" as const, ...contentOrBody };
@@ -823,7 +831,13 @@ export function createLsmApi(getBaseUrl: () => string) {
     commitStagedAttachments: (
       token: string,
       conversationId: string,
-      body: { stagedIds: string[]; caption?: string; replyToId?: string; threadRootId?: string },
+      body: {
+        stagedIds: string[];
+        caption?: string;
+        replyToId?: string;
+        threadRootId?: string;
+        topicId?: string;
+      },
       signal?: AbortSignal,
     ) =>
       t.post<{
@@ -865,6 +879,7 @@ export function createLsmApi(getBaseUrl: () => string) {
       body: Omit<T.CreatePollInput, "allowMultiple" | "isAnonymous"> & {
         allowMultiple?: boolean;
         isAnonymous?: boolean;
+        topicId?: string;
       },
     ) =>
       t.post<{ message: T.ChatMessageDTO; poll: T.PollDTO | null }>(
@@ -887,15 +902,21 @@ export function createLsmApi(getBaseUrl: () => string) {
           : bodyOrOptionIds,
         token,
       ),
-    listScheduledMessages: (token: string, conversationId: string) =>
+    listScheduledMessages: (token: string, conversationId: string, topicId?: string) =>
       t.get<{ scheduledMessages: T.ScheduledMessageDTO[] }>(
-        `/api/v1/conversations/${conversationId}/scheduled-messages`,
+        `/api/v1/conversations/${conversationId}/scheduled-messages${topicId ? `?topicId=${encodeURIComponent(topicId)}` : ""}`,
         token,
       ),
     createScheduledMessage: (
       token: string,
       conversationId: string,
-      body: { content: string; scheduledFor: string; type?: T.MessageType; replyToId?: string },
+      body: {
+        content: string;
+        scheduledFor: string;
+        type?: T.MessageType;
+        replyToId?: string;
+        topicId?: string;
+      },
     ) =>
       t.post<{ scheduledMessage: T.ScheduledMessageDTO }>(
         `/api/v1/conversations/${conversationId}/scheduled-messages`,
@@ -1591,6 +1612,7 @@ export function createLsmApi(getBaseUrl: () => string) {
         token,
       ),
     ...createPlushkinApiMethods(t),
+    ...createChatTelegramApiMethods(t),
   };
 }
 

@@ -1,10 +1,13 @@
-import type {
-  ChatMessageDTO,
-  MediaLibraryItemDTO,
-  PollDTO,
-  ReactionSummaryDTO,
-  ReplyPreviewDTO,
-  ServerToClientEvents,
+import {
+  buildMessageScopeKey,
+  type ChatMessageDTO,
+  type FeedTopic,
+  type MediaLibraryItemDTO,
+  messageBelongsToTopic,
+  type PollDTO,
+  type ReactionSummaryDTO,
+  type ReplyPreviewDTO,
+  type ServerToClientEvents,
 } from "@lsm/shared/client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api";
@@ -60,6 +63,8 @@ export interface UseConversationMessagesOptions {
   conversationId: string;
   token: string;
   threadRootId?: string;
+  /** Forum topic scope: list/send/realtime are filtered to this topic (General includes untagged). */
+  topic?: FeedTopic | null;
   enabled?: boolean;
   currentUserId?: string;
   currentUserName?: string;
@@ -82,6 +87,7 @@ export function useConversationMessages({
   conversationId,
   token,
   threadRootId,
+  topic,
   enabled = true,
   currentUserId,
   currentUserName,
@@ -105,6 +111,8 @@ export function useConversationMessages({
   const [olderCursor, setOlderCursor] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const topicId = topic?.id;
+  const topicIsGeneral = topic?.isGeneral ?? false;
   const myIdRef = useRef(currentUserId);
   myIdRef.current = currentUserId;
   const myNameRef = useRef(currentUserName);
@@ -138,6 +146,7 @@ export function useConversationMessages({
     try {
       const res = await api.listMessages(token, conversationId, {
         threadRootId,
+        topicId,
         before: olderCursor,
         limit: 100,
       });
@@ -151,12 +160,13 @@ export function useConversationMessages({
     } finally {
       setLoadingOlder(false);
     }
-  }, [hasMoreOlder, olderCursor, loadingOlder, token, conversationId, threadRootId]);
+  }, [hasMoreOlder, olderCursor, loadingOlder, token, conversationId, threadRootId, topicId]);
 
   useEffect(() => {
     if (!enabled) return;
     let active = true;
-    const scopeKey = `${conversationId}:${threadRootId ?? ""}`;
+    const scopeKey = buildMessageScopeKey(conversationId, threadRootId, topicId);
+    const feedTopic = topicId ? { id: topicId, isGeneral: topicIsGeneral } : null;
     setMessages([]);
     setLoadedKey(null);
     setLoading(true);
@@ -164,7 +174,7 @@ export function useConversationMessages({
     setOlderCursor(null);
     setError(null);
     api
-      .listMessages(token, conversationId, { threadRootId, limit: 100 })
+      .listMessages(token, conversationId, { threadRootId, topicId, limit: 100 })
       .then((res) => {
         if (!active) return;
         if (res.rootMessage) setRootMessage(res.rootMessage);
@@ -194,7 +204,7 @@ export function useConversationMessages({
       if (now - lastRefreshAt < 1500) return;
       lastRefreshAt = now;
       api
-        .listMessages(token, conversationId, { threadRootId, limit: 50 })
+        .listMessages(token, conversationId, { threadRootId, topicId, limit: 50 })
         .then((res) => {
           if (active && !hasMoreNewerRef?.current)
             setMessages((prev) => mergeMessagesChronological(prev, res.messages));
@@ -221,6 +231,7 @@ export function useConversationMessages({
         !active ||
         msg.conversationId !== conversationId ||
         !matchesScope(msg.threadRootId) ||
+        !messageBelongsToTopic(msg, feedTopic) ||
         cbRef.current.isSearchActive?.()
       )
         return;
@@ -239,7 +250,7 @@ export function useConversationMessages({
         return;
       }
       cbRef.current.onUpdatedMessage?.(norm);
-      if (matchesScope(updated.threadRootId)) {
+      if (matchesScope(updated.threadRootId) && messageBelongsToTopic(updated, feedTopic)) {
         setMessages((prev) =>
           prev.map((m) =>
             m.id === norm.id
@@ -332,19 +343,20 @@ export function useConversationMessages({
       releaseRoom();
       release();
     };
-  }, [enabled, conversationId, threadRootId, token, hasMoreNewerRef]);
+  }, [enabled, conversationId, threadRootId, topicId, topicIsGeneral, token, hasMoreNewerRef]);
 
   useEffect(() => {
     if (!enabled) return;
     return chatUploadQueue.subscribeCommitted((targetId, msg) => {
       if (
         targetId !== conversationId ||
-        (threadRootId ? msg.threadRootId !== threadRootId : Boolean(msg.threadRootId))
+        (threadRootId ? msg.threadRootId !== threadRootId : Boolean(msg.threadRootId)) ||
+        !messageBelongsToTopic(msg, topicId ? { id: topicId, isGeneral: topicIsGeneral } : null)
       )
         return;
       setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
     });
-  }, [enabled, conversationId, threadRootId]);
+  }, [enabled, conversationId, threadRootId, topicId, topicIsGeneral]);
 
   const sendMedia = useCallback(
     (kind: "sticker" | "gif", item: MediaLibraryItemDTO, replyTo?: ReplyPreviewDTO | null) =>
@@ -353,8 +365,9 @@ export function useConversationMessages({
         content: JSON.stringify({ url: item.url, title: item.title }),
         replyToId: replyTo?.id,
         threadRootId,
+        topicId,
       }),
-    [token, conversationId, threadRootId],
+    [token, conversationId, threadRootId, topicId],
   );
   const enqueueFiles = useCallback(
     (
@@ -370,9 +383,10 @@ export function useConversationMessages({
         caption,
         replyTo,
         threadRootId,
+        topicId,
         photoQuality: quality,
       }),
-    [token, conversationId, threadRootId],
+    [token, conversationId, threadRootId, topicId],
   );
   const toggleReaction = useCallback(
     (msg: ChatMessageDTO, emoji: string) =>

@@ -2,21 +2,19 @@ import { randomBytes } from "node:crypto";
 import {
   type AgentChatMentionRecentMessageDTO,
   type AiMessageMetaDTO,
-  buildRefinementPrompt,
   type ConversationAiProgressEventDTO,
   connectorChatMentionProgressSchema,
   connectorChatMentionReplySchema,
-  PLUSHKIN_BOT_EMAIL,
   PLUSHKIN_CONTEXT_RESET_MARKER,
   type PlushkinRefinementKind,
   type PlushkinResponseMode,
   parsePlushkinDirective,
   plushkinFeedbackSchema,
-  plushkinRegenerateSchema,
   type SpeakerPrivilegeTier,
+  uuidSchema,
 } from "@lsm/shared";
-import { and, desc, eq, isNull } from "drizzle-orm";
-import type { FastifyInstance } from "fastify";
+import { and, eq, isNull } from "drizzle-orm";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 import { db } from "../db/index.js";
 import {
   aiAgents,
@@ -24,15 +22,14 @@ import {
   conversationMembers,
   conversations,
   messages,
-  users,
 } from "../db/schema.js";
 import { env } from "../env.js";
+import { fireAndForget } from "../lib/async-helpers.js";
 import {
   assertUuid,
   HttpError,
   parseBody,
   requireEmployee,
-  requireUser,
   resolveAgentSecretAuth,
 } from "../lib/http.js";
 import { toIso } from "../lib/serializers.js";
@@ -40,26 +37,40 @@ import { getSocketServer } from "../realtime/socket.js";
 import { enqueueAndDispatchAgentWebhook } from "../services/ai-connector.js";
 import {
   extractBearerToken,
-  hashPassword,
   signConnectorToken,
   type UserTokenPayload,
   verifyAuthToken,
 } from "../services/auth.js";
-import { resolveSpeakerTierForMeeting } from "../services/meeting-security.js";
-import { toPublicUser } from "../services/user-profile.js";
-import { hydrateMessages } from "./conversations.js";
-import { canAuthAccessMeetingTranscriptByConversation } from "./meetings.js";
+import { canPlushkinReplyInConversation } from "../services/chat-bot-registry.js";
 import {
-  assertConversationAccess,
-  getSummary,
+  assertTopicWritable,
+  canModerateTopics,
+  touchTopicLastMessage,
+} from "../services/chat-topics.js";
+import { assertConversationAccess } from "../services/conversation-access.js";
+import { emitThreadSummaryUpdate } from "../services/conversation-messages.js";
+import { getSummary } from "../services/conversation-summary.js";
+import { resolveSpeakerTierForMeeting } from "../services/meeting-security.js";
+import {
   markSenderReadAndNotifyNewMessage,
   notifyConversationMembers,
-} from "./messenger.js";
+} from "../services/message-events.js";
+import { hydrateMessages } from "../services/message-hydration.js";
 import {
   applyVersionedReplyUpdate,
+  ensurePlushkinBotUser,
+  getPlushkinUserId,
+  isPlushkinDmConversation,
+  isPlushkinOwnedMessage,
+} from "../services/plushkin-bot.js";
+import { postSystemMessage } from "../services/system-message.js";
+import { toPublicUser } from "../services/user-profile.js";
+import { canAuthAccessMeetingTranscriptByConversation } from "./meetings.js";
+import {
   clearActivePlushkinRequest,
   loadMeetingTranscriptContext,
   loadMessageAttachmentsForAi,
+  loadRecentMessagesForPlushkin,
   maybeAutoTitlePlushkinThread,
   registerPlushkinExtraRoutes,
   trackActivePlushkinRequest,
@@ -67,75 +78,6 @@ import {
 import { maybeRememberFromPrompt } from "./plushkin-multimodal.js";
 
 export const PLUSHKIN_MENTION_RE = /(^|[^\p{L}\p{N}_])@(плюшкин|plushkin)(?=$|[^\p{L}\p{N}_])/iu;
-
-let cachedBotUserId: string | null = null;
-
-export async function ensurePlushkinBotUser(): Promise<typeof users.$inferSelect> {
-  const [existing] = await db
-    .select()
-    .from(users)
-    .where(eq(users.email, PLUSHKIN_BOT_EMAIL))
-    .limit(1);
-  if (existing) {
-    cachedBotUserId = existing.id;
-    return existing;
-  }
-  const passwordHash = await hashPassword(randomBytes(24).toString("hex"));
-  const [inserted] = await db
-    .insert(users)
-    .values({
-      email: PLUSHKIN_BOT_EMAIL,
-      passwordHash,
-      displayName: "Плюшкин",
-      fullName: "Плюшкин — ИИ-ассистент",
-      jobTitle: "ИИ-ассистент · Поиск · Код · Встречи",
-      bio: "Личный и командный ИИ-ассистент LSM.Comms: быстрые ответы, глубокий анализ, веб-поиск, Jira, Confluence, календарь и сводки встреч.",
-      statusEmoji: "✨",
-      statusText: "Готов помочь · /help",
-      role: "ai_agent",
-      authProvider: "local",
-    })
-    .onConflictDoNothing({ target: users.email })
-    .returning();
-  if (inserted) {
-    cachedBotUserId = inserted.id;
-    return inserted;
-  }
-  const [winner] = await db
-    .select()
-    .from(users)
-    .where(eq(users.email, PLUSHKIN_BOT_EMAIL))
-    .limit(1);
-  cachedBotUserId = winner!.id;
-  return winner!;
-}
-
-export async function isPlushkinDmConversation(conv: {
-  id: string;
-  type: string;
-  dmKey?: string | null;
-}): Promise<boolean> {
-  if (conv.type !== "dm") return false;
-  if (!cachedBotUserId) {
-    const bot = await ensurePlushkinBotUser().catch(() => null);
-    if (!bot) return false;
-  }
-  if (conv.dmKey && cachedBotUserId && conv.dmKey.split(":").includes(cachedBotUserId)) {
-    return true;
-  }
-  if (!cachedBotUserId) return false;
-  const [member] = await db
-    .select({ id: conversationMembers.id })
-    .from(conversationMembers)
-    .where(
-      and(
-        eq(conversationMembers.conversationId, conv.id),
-        eq(conversationMembers.userId, cachedBotUserId),
-      ),
-    )
-    .limit(1);
-  return Boolean(member);
-}
 
 export function emitConversationAiProgressInternal(payload: ConversationAiProgressEventDTO): void {
   getSocketServer()
@@ -163,6 +105,15 @@ export async function dispatchPlushkinChatTurn(p: {
   if (!agent) return null;
 
   const isDirectBotChat = p.isDirectBotChat ?? (await isPlushkinDmConversation(conversation));
+  if (!(await canPlushkinReplyInConversation(conversation.id))) return null;
+  if (conversation.topicsEnabled && !message.threadRootId) {
+    try {
+      await assertTopicWritable(conversation.id, message.topicId, { canModerate: false });
+    } catch (err) {
+      if (err instanceof HttpError && err.statusCode === 403) return null;
+      throw err;
+    }
+  }
   const rawText = p.overridePrompt ?? message.content;
   const strippedMention = rawText
     .replace(/(^|[^\p{L}\p{N}_])@(плюшкин|plushkin)(?=$|[^\p{L}\p{N}_])/giu, "$1")
@@ -176,7 +127,12 @@ export async function dispatchPlushkinChatTurn(p: {
   const nowIso = new Date().toISOString();
 
   if (isDirectBotChat && !p.replaceMessageId) {
-    void maybeAutoTitlePlushkinThread(conversation, prompt, auth.sub).catch(() => {});
+    fireAndForget(
+      maybeAutoTitlePlushkinThread(conversation, prompt, auth.sub),
+      undefined,
+      "maybeAutoTitlePlushkinThread",
+      { conversationId: conversation.id },
+    );
   }
 
   trackActivePlushkinRequest({
@@ -222,19 +178,7 @@ export async function dispatchPlushkinChatTurn(p: {
   const msgAttachments = await loadMessageAttachmentsForAi(message.id);
   const userPrefs = auth.role !== "guest" ? await maybeRememberFromPrompt(auth.sub, prompt) : null;
 
-  const recentDesc = await db
-    .select({
-      id: messages.id,
-      senderName: messages.senderName,
-      senderRole: messages.senderRole,
-      type: messages.type,
-      content: messages.content,
-      createdAt: messages.createdAt,
-    })
-    .from(messages)
-    .where(and(eq(messages.conversationId, conversation.id), isNull(messages.deletedAt)))
-    .orderBy(desc(messages.createdAt), desc(messages.id))
-    .limit(24);
+  const recentDesc = await loadRecentMessagesForPlushkin(conversation, message.topicId);
 
   const recentChrono = recentDesc.reverse();
   let resetIdx = -1;
@@ -283,6 +227,8 @@ export async function dispatchPlushkinChatTurn(p: {
       messageId: message.id,
       requestId,
       replaceMessageId: p.replaceMessageId ?? null,
+      topicId: message.topicId ?? null,
+      threadRootId: message.threadRootId ?? null,
       mode,
       refinement: p.refinement,
       isDirectBotChat,
@@ -313,6 +259,28 @@ export async function dispatchPlushkinChatTurn(p: {
     },
   });
   return requestId;
+}
+
+async function requireConnectorChatWrite(
+  request: FastifyRequest,
+  conversationId: string,
+): Promise<void> {
+  const bearer = extractBearerToken(request.headers.authorization);
+  if (bearer) {
+    const auth = await verifyAuthToken(bearer);
+    if (
+      auth?.kind !== "connector" ||
+      auth.conversationId !== conversationId ||
+      !auth.capabilities.includes("chat_write")
+    ) {
+      throw new HttpError(403, "Forbidden for this conversation");
+    }
+    return;
+  }
+  const agent = await resolveAgentSecretAuth(request);
+  if (!agent?.capabilities.includes("chat_write")) {
+    throw new HttpError(401, "Unauthorized connector");
+  }
 }
 
 export async function registerPlushkinChatRoutes(app: FastifyInstance): Promise<void> {
@@ -362,28 +330,29 @@ export async function registerPlushkinChatRoutes(app: FastifyInstance): Promise<
     });
   });
 
-  app.post<{ Params: { id: string } }>(
+  app.post<{ Params: { id: string }; Body?: { topicId?: string | null } }>(
     "/api/v1/plushkin/chat/:id/reset",
     async (request, reply) => {
       const auth = await requireEmployee(request, "Сброс контекста доступен только сотрудникам");
       const convId = assertUuid(request.params.id, 404, "Чат не найден");
       const access = await assertConversationAccess(auth, convId, "post");
       if (!access.ok) throw new HttpError(access.status, access.error);
-      const [inserted] = await db
-        .insert(messages)
-        .values({
-          conversationId: convId,
-          senderId: null,
-          senderName: "Плюшкин",
-          senderRole: "ai_agent",
-          type: "system",
-          content: PLUSHKIN_CONTEXT_RESET_MARKER,
-        })
-        .returning();
-      const [dto] = await hydrateMessages([inserted!], auth.sub, { includeThreadSummaries: false });
-      const io = getSocketServer();
-      io?.to(`conversation:${convId}`).emit("message:new", dto!);
-      io?.to(`conversation:${convId}`).emit("conversation:updated", { conversationId: convId });
+      const rawTopicId =
+        request.body && typeof request.body === "object" && "topicId" in request.body
+          ? (request.body as { topicId?: unknown }).topicId
+          : undefined;
+      const parsedTopic = uuidSchema.nullable().optional().safeParse(rawTopicId);
+      if (!parsedTopic.success) throw new HttpError(400, "Некорректный topicId");
+      const resolvedTopicId = await assertTopicWritable(convId, parsedTopic.data, {
+        canModerate: canModerateTopics(auth, access.memberRole),
+      });
+      const dto = await postSystemMessage(convId, PLUSHKIN_CONTEXT_RESET_MARKER, {
+        senderName: "Плюшкин",
+        senderRole: "ai_agent",
+        type: "system",
+        topicId: resolvedTopicId,
+        notifyMembers: true,
+      });
       return reply.code(201).send({ ok: true, message: dto });
     },
   );
@@ -391,10 +360,10 @@ export async function registerPlushkinChatRoutes(app: FastifyInstance): Promise<
   app.post<{ Params: { id: string; messageId: string } }>(
     "/api/v1/conversations/:id/messages/:messageId/ai-feedback",
     async (request) => {
-      const auth = await requireUser(request);
+      const auth = await requireEmployee(request, "Оценка ответов ИИ доступна только сотрудникам");
       const convId = assertUuid(request.params.id, 404, "Чат не найден");
       const msgId = assertUuid(request.params.messageId, 404, "Сообщение не найдено");
-      const access = await assertConversationAccess(auth, convId, "read");
+      const access = await assertConversationAccess(auth, convId, "react");
       if (!access.ok) throw new HttpError(access.status, access.error);
       const data = parseBody(plushkinFeedbackSchema, request.body ?? {});
       const [existing] = await db
@@ -403,7 +372,7 @@ export async function registerPlushkinChatRoutes(app: FastifyInstance): Promise<
         .where(and(eq(messages.id, msgId), eq(messages.conversationId, convId)))
         .limit(1);
       if (!existing || existing.deletedAt) throw new HttpError(404, "Сообщение не найдено");
-      if (existing.senderRole !== "ai_agent" && existing.type !== "ai_summary") {
+      if (!isPlushkinOwnedMessage(existing, await getPlushkinUserId())) {
         throw new HttpError(400, "Оценка доступна только для ответов ИИ-ассистента");
       }
       const nextMeta: AiMessageMetaDTO = {
@@ -422,73 +391,9 @@ export async function registerPlushkinChatRoutes(app: FastifyInstance): Promise<
     },
   );
 
-  app.post<{ Params: { id: string; messageId: string } }>(
-    "/api/v1/conversations/:id/messages/:messageId/ai-regenerate",
-    async (request) => {
-      const auth = await requireEmployee(
-        request,
-        "Перегенерация ответа Плюшкина доступна только сотрудникам",
-      );
-      const convId = assertUuid(request.params.id, 404, "Чат не найден");
-      const msgId = assertUuid(request.params.messageId, 404, "Сообщение не найдено");
-      const access = await assertConversationAccess(auth, convId, "post");
-      if (!access.ok) throw new HttpError(access.status, access.error);
-      const data = parseBody(plushkinRegenerateSchema, request.body ?? {});
-      const [aiMsg] = await db
-        .select()
-        .from(messages)
-        .where(and(eq(messages.id, msgId), eq(messages.conversationId, convId)))
-        .limit(1);
-      if (!aiMsg || aiMsg.deletedAt) throw new HttpError(404, "Сообщение не найдено");
-      if (aiMsg.senderRole !== "ai_agent" && aiMsg.type !== "ai_summary") {
-        throw new HttpError(400, "Перегенерация доступна только для ответов Плюшкина");
-      }
-      let sourceMsg = aiMsg;
-      const sourceId = aiMsg.aiMeta?.promptMessageId ?? aiMsg.replyToId;
-      if (sourceId) {
-        const [found] = await db
-          .select()
-          .from(messages)
-          .where(and(eq(messages.id, sourceId), eq(messages.conversationId, convId)))
-          .limit(1);
-        if (found) sourceMsg = found;
-      }
-      const basePrompt = aiMsg.aiMeta?.promptText || sourceMsg.content || aiMsg.content;
-      const refined = data.refinement
-        ? buildRefinementPrompt(data.refinement, basePrompt)
-        : { prompt: basePrompt, mode: data.mode ?? aiMsg.aiMeta?.mode ?? "fast" };
-      const requestId = await dispatchPlushkinChatTurn({
-        auth,
-        conversation: access.conversation,
-        message: sourceMsg,
-        aiMode: data.mode ?? refined.mode,
-        refinement: data.refinement,
-        overridePrompt: refined.prompt,
-        replaceMessageId: aiMsg.id,
-      });
-      if (!requestId) throw new HttpError(503, "ИИ-агент Плюшкин недоступен");
-      return { ok: true, requestId };
-    },
-  );
-
   app.post("/api/v1/connector/chat-mention/progress", async (request) => {
     const data = parseBody(connectorChatMentionProgressSchema, request.body ?? {});
-    const bearer = extractBearerToken(request.headers.authorization);
-    if (bearer) {
-      const auth = await verifyAuthToken(bearer);
-      if (
-        auth?.kind !== "connector" ||
-        auth.conversationId !== data.conversationId ||
-        !auth.capabilities.includes("chat_write")
-      ) {
-        throw new HttpError(403, "Forbidden for this conversation");
-      }
-    } else {
-      const agent = await resolveAgentSecretAuth(request);
-      if (!agent?.capabilities.includes("chat_write")) {
-        throw new HttpError(401, "Unauthorized connector");
-      }
-    }
+    await requireConnectorChatWrite(request, data.conversationId);
     const nowIso = new Date().toISOString();
     emitConversationAiProgressInternal({
       conversationId: data.conversationId,
@@ -508,22 +413,7 @@ export async function registerPlushkinChatRoutes(app: FastifyInstance): Promise<
 
   app.post("/api/v1/connector/chat-mention/reply", async (request, reply) => {
     const data = parseBody(connectorChatMentionReplySchema, request.body ?? {});
-    const bearer = extractBearerToken(request.headers.authorization);
-    if (bearer) {
-      const auth = await verifyAuthToken(bearer);
-      if (
-        auth?.kind !== "connector" ||
-        auth.conversationId !== data.conversationId ||
-        !auth.capabilities.includes("chat_write")
-      ) {
-        throw new HttpError(403, "Forbidden for this conversation");
-      }
-    } else {
-      const agent = await resolveAgentSecretAuth(request);
-      if (!agent?.capabilities.includes("chat_write")) {
-        throw new HttpError(401, "Unauthorized connector");
-      }
-    }
+    await requireConnectorChatWrite(request, data.conversationId);
     const [conv] = await db
       .select({ id: conversations.id })
       .from(conversations)
@@ -532,6 +422,78 @@ export async function registerPlushkinChatRoutes(app: FastifyInstance): Promise<
     if (!conv) throw new HttpError(404, "Чат не найден");
     clearActivePlushkinRequest(conv.id, data.requestId);
     const nowIso = new Date().toISOString();
+    const emitDone = (requestId: string, label: string) =>
+      emitConversationAiProgressInternal({
+        conversationId: conv.id,
+        requestId,
+        stage: "done",
+        mode: data.aiMeta?.mode ?? "fast",
+        label,
+        startedAt: nowIso,
+        updatedAt: nowIso,
+      });
+
+    if (!(await canPlushkinReplyInConversation(conv.id))) {
+      emitDone(data.requestId || `reply-skipped-${conv.id}`, "Ответ отменён");
+      return reply.code(200).send({ ok: true, skipped: true });
+    }
+
+    let threadRootId: string | null = null;
+    let threadRootTopicId: string | null = null;
+    if (data.threadRootId) {
+      const [root] = await db
+        .select({ id: messages.id, topicId: messages.topicId })
+        .from(messages)
+        .where(
+          and(
+            eq(messages.id, data.threadRootId),
+            eq(messages.conversationId, conv.id),
+            isNull(messages.threadRootId),
+          ),
+        )
+        .limit(1);
+      threadRootId = root?.id ?? null;
+      threadRootTopicId = root?.topicId ?? null;
+    }
+    const replaceMeta = data.replaceMessageId
+      ? (
+          await db
+            .select({ topicId: messages.topicId, threadRootId: messages.threadRootId })
+            .from(messages)
+            .where(
+              and(
+                eq(messages.id, data.replaceMessageId),
+                eq(messages.conversationId, conv.id),
+                isNull(messages.deletedAt),
+              ),
+            )
+            .limit(1)
+        )[0]
+      : undefined;
+    // Plushkin respects closed topics (canModerate: false); a deleted topic falls back to General.
+    let topicId: string | null;
+    if (threadRootId) {
+      topicId = threadRootTopicId;
+    } else if (replaceMeta?.threadRootId) {
+      topicId = replaceMeta.topicId;
+    } else {
+      const targetTopicId = data.topicId ?? replaceMeta?.topicId ?? null;
+      try {
+        topicId = await assertTopicWritable(conv.id, targetTopicId, {
+          canModerate: false,
+        }).catch((err: unknown) => {
+          if (err instanceof HttpError && err.statusCode === 404)
+            return assertTopicWritable(conv.id, null, { canModerate: false });
+          throw err;
+        });
+      } catch (err) {
+        if (err instanceof HttpError && err.statusCode === 403) {
+          emitDone(data.requestId || `reply-skipped-${conv.id}`, "Тема закрыта");
+          return reply.code(200).send({ ok: true, skipped: true });
+        }
+        throw err;
+      }
+    }
 
     if (data.replaceMessageId) {
       const updated = await applyVersionedReplyUpdate({
@@ -543,15 +505,7 @@ export async function registerPlushkinChatRoutes(app: FastifyInstance): Promise<
       if (updated) {
         const [dto] = await hydrateMessages([updated], null, { includeThreadSummaries: false });
         getSocketServer()?.to(`conversation:${conv.id}`).emit("message:updated", dto!);
-        emitConversationAiProgressInternal({
-          conversationId: conv.id,
-          requestId: data.requestId || `reply-${updated.id}`,
-          stage: "done",
-          mode: data.aiMeta?.mode ?? "fast",
-          label: "Ответ обновлён",
-          startedAt: nowIso,
-          updatedAt: nowIso,
-        });
+        emitDone(data.requestId || `reply-${updated.id}`, "Ответ обновлён");
         return reply.code(200).send({ ok: true, message: dto });
       }
     }
@@ -565,31 +519,41 @@ export async function registerPlushkinChatRoutes(app: FastifyInstance): Promise<
         .limit(1);
       if (ref) validReplyToId = ref.id;
     }
-    const [inserted] = await db
-      .insert(messages)
-      .values({
-        conversationId: conv.id,
-        senderId: null,
-        senderName: data.senderName || "Плюшкин",
-        senderRole: "ai_agent",
-        type: data.type,
-        content: data.content,
-        aiMeta: data.aiMeta ?? null,
-        replyToId: validReplyToId,
-      })
-      .returning();
-    const [dto] = await hydrateMessages([inserted!], null, { includeThreadSummaries: false });
-    getSocketServer()?.to(`conversation:${conv.id}`).emit("message:new", dto!);
-    emitConversationAiProgressInternal({
-      conversationId: conv.id,
-      requestId: data.requestId || `reply-${inserted!.id}`,
-      stage: "done",
-      mode: data.aiMeta?.mode ?? "fast",
-      label: "Ответ готов",
-      startedAt: nowIso,
-      updatedAt: nowIso,
+    const inserted = await db.transaction(async (tx) => {
+      const [row] = await tx
+        .insert(messages)
+        .values({
+          conversationId: conv.id,
+          senderId: null,
+          senderName: data.senderName || "Плюшкин",
+          senderRole: "ai_agent",
+          type: data.type,
+          content: data.content,
+          aiMeta: data.aiMeta ?? null,
+          replyToId: validReplyToId,
+          threadRootId,
+          topicId,
+        })
+        .returning();
+      if (topicId && !threadRootId)
+        await touchTopicLastMessage(topicId, row!.createdAt, row!.id, tx);
+      return row!;
     });
-    void markSenderReadAndNotifyNewMessage(conv.id, dto!);
+    const [dto] = await hydrateMessages([inserted], null, { includeThreadSummaries: false });
+    getSocketServer()?.to(`conversation:${conv.id}`).emit("message:new", dto!);
+    emitDone(data.requestId || `reply-${inserted.id}`, "Ответ готов");
+    if (threadRootId)
+      fireAndForget(
+        emitThreadSummaryUpdate(conv.id, threadRootId),
+        app.log,
+        "emitThreadSummaryUpdate",
+      );
+    else
+      fireAndForget(
+        markSenderReadAndNotifyNewMessage(conv.id, dto!),
+        app.log,
+        "markSenderReadAndNotifyNewMessage",
+      );
     return reply.code(201).send({ ok: true, message: dto });
   });
 }

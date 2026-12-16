@@ -1,3 +1,4 @@
+import { StyleSheet } from "react-native";
 import { createThemedStyles } from "../../ui";
 
 export const useMessageBubbleStyles = createThemedStyles((c) => ({
@@ -44,17 +45,35 @@ export const useMessageBubbleStyles = createThemedStyles((c) => ({
     alignItems: "center",
     justifyContent: "center",
   },
+  swipeIconWrap: {
+    position: "absolute",
+    top: 0,
+    bottom: 0,
+    width: 34,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  swipeIconLeft: { left: 8 },
+  swipeIconRight: { right: 8 },
+  swipeIconCircle: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: c.primarySurface,
+    borderWidth: 1,
+    borderColor: c.infoBorder,
+  },
   bubble: {
     maxWidth: "79%",
-    borderRadius: 16,
-    borderWidth: 1,
+    borderRadius: 18,
+    borderWidth: StyleSheet.hairlineWidth,
     paddingHorizontal: 11,
     paddingVertical: 8,
     gap: 5,
   },
   stickerBubble: { paddingHorizontal: 2, paddingVertical: 2, borderWidth: 0 },
-  bubbleInRadius: { borderBottomLeftRadius: 5 },
-  bubbleOutRadius: { borderBottomRightRadius: 5 },
   senderHeader: { flexDirection: "row", alignItems: "center", gap: 6 },
   senderName: { fontSize: 13, fontWeight: "700", flexShrink: 1 },
   rolePill: { paddingHorizontal: 5, paddingVertical: 1, borderRadius: 5 },
@@ -106,8 +125,15 @@ export const useMessageBubbleStyles = createThemedStyles((c) => ({
   reactionChipMine: { backgroundColor: c.primarySurface, borderColor: c.primary },
   reactionEmoji: { fontSize: 13 },
   reactionCount: { fontSize: 11, fontWeight: "700", color: c.textSecondary },
-  metaRow: { flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: 4 },
-  metaTxt: { fontSize: 11, color: c.textMuted },
+  metaRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    alignSelf: "flex-end",
+    justifyContent: "flex-end",
+    gap: 3,
+    marginTop: -2,
+  },
+  metaTxt: { fontSize: 10.5, color: c.textMuted },
   ownText: { color: c.outgoingText },
   ownMuted: { color: c.outgoingTextMuted },
   threadBtn: {

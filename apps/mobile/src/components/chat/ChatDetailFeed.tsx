@@ -1,16 +1,19 @@
 import { Ionicons } from "@expo/vector-icons";
-import type {
-  AiMessageFeedback,
-  ChatMessageDTO,
-  ConversationSummaryDTO,
-  PlushkinRefinementKind,
-  PlushkinResponseMode,
-  UserRole,
+import {
+  type AiMessageFeedback,
+  type ChatMessageDTO,
+  type ConversationSummaryDTO,
+  computeMessageGrouping,
+  isSameCalendarDay,
+  type PlushkinRefinementKind,
+  type PlushkinResponseMode,
+  type UserRole,
 } from "@lsm/shared/client";
-import { type RefObject, useMemo } from "react";
+import { memo, type RefObject, useCallback, useMemo, useRef } from "react";
 import {
   ActivityIndicator,
   FlatList,
+  type ListRenderItemInfo,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
   Pressable,
@@ -18,20 +21,18 @@ import {
   View,
 } from "react-native";
 import { type MobileQueuedUploadMessage, mobileChatUploadQueue } from "../../chatUploadQueue";
+import { extractReplyDeletedAt, isMessageReadByPeer } from "../../screens/chatDetailHelpers";
 import { useAppTheme } from "../../theme";
 import {
   ChatMessagesSkeleton,
   createThemedStyles,
   EmptyState,
   formatMessageDateLabel,
-  getLocalDateKey,
   PERF_FLATLIST_PROPS,
 } from "../../ui";
 import { MessageBubbleRow } from "../MessageBubbleRow";
 import { MobilePlushkinWelcome } from "../MobilePlushkinExtras";
 import { MobileUploadingMessageRow } from "./UploadingMessageRow";
-
-const GROUP_WINDOW_MS = 180_000;
 
 interface ChatDetailFeedProps {
   listRef: RefObject<FlatList<ChatMessageDTO> | null>;
@@ -61,7 +62,7 @@ interface ChatDetailFeedProps {
   onJumpToLatest: () => void;
   onToggleSelect: (id: string) => void;
   onOpenMenu: (msg: ChatMessageDTO) => void;
-  onSwipeReply: (msg: ChatMessageDTO) => void;
+  onSwipeReply?: (msg: ChatMessageDTO) => void;
   onJumpToMessage: (id: string) => void;
   onPressSender: (senderId: string) => void;
   onOpenImage: (url: string, title: string) => void;
@@ -79,11 +80,161 @@ interface ChatDetailFeedProps {
   onSwitchAiVersion: (msg: ChatMessageDTO, idx: number) => void;
 }
 
-export function ChatDetailFeed(p: ChatDetailFeedProps) {
+type BubbleHandlers = Pick<
+  ChatDetailFeedProps,
+  | "onToggleSelect"
+  | "onOpenMenu"
+  | "onJumpToMessage"
+  | "onPressSender"
+  | "onOpenImage"
+  | "onToggleReaction"
+  | "onShowReactionUsers"
+  | "onVotePoll"
+  | "onOpenThread"
+  | "onSendAiFollowUp"
+  | "onRegenerateAi"
+  | "onAiFeedback"
+  | "onSwitchAiVersion"
+> & {
+  onSwipeReply: (msg: ChatMessageDTO) => void;
+};
+
+const keyExtractor = (m: ChatMessageDTO) => m.id;
+
+/**
+ * The parent screen re-creates its inline callbacks on every message/typing/read-receipt render.
+ * Bubbles get identity-stable forwarders to the latest props so `memo(MessageBubbleRow)` holds.
+ */
+function useStableBubbleHandlers(p: ChatDetailFeedProps): BubbleHandlers {
+  const latest = useRef(p);
+  latest.current = p;
+  return useMemo<BubbleHandlers>(
+    () => ({
+      onToggleSelect: (id) => latest.current.onToggleSelect(id),
+      onOpenMenu: (msg) => latest.current.onOpenMenu(msg),
+      onSwipeReply: (msg) => latest.current.onSwipeReply?.(msg),
+      onJumpToMessage: (id) => latest.current.onJumpToMessage(id),
+      onPressSender: (senderId) => latest.current.onPressSender(senderId),
+      onOpenImage: (url, title) => latest.current.onOpenImage(url, title),
+      onToggleReaction: (msgId, emoji) => latest.current.onToggleReaction(msgId, emoji),
+      onShowReactionUsers: (msg) => latest.current.onShowReactionUsers(msg),
+      onVotePoll: (pollId, optId, voted, multi) =>
+        latest.current.onVotePoll(pollId, optId, voted, multi),
+      onOpenThread: (msg) => latest.current.onOpenThread(msg),
+      onSendAiFollowUp: (prompt) => latest.current.onSendAiFollowUp(prompt),
+      onRegenerateAi: (msg, opts) => latest.current.onRegenerateAi(msg, opts),
+      onAiFeedback: (msg, fb) => latest.current.onAiFeedback(msg, fb),
+      onSwitchAiVersion: (msg, idx) => latest.current.onSwitchAiVersion(msg, idx),
+    }),
+    [],
+  );
+}
+
+export const ChatDetailFeed = memo(function ChatDetailFeed(p: ChatDetailFeedProps) {
   const { colors } = useAppTheme();
   const s = useStyles();
+  const h = useStableBubbleHandlers(p);
   const invertedMessages = useMemo(() => [...p.messages].reverse(), [p.messages]);
+  // Shared SSOT grouping runs over the chronological list; the inverted FlatList reads it back.
+  const grouping = useMemo(() => computeMessageGrouping(p.messages), [p.messages]);
+  const selectedSet = useMemo(() => new Set(p.selectedIds), [p.selectedIds]);
   const isEmpty = p.messages.length === 0 && p.uploadJobs.length === 0;
+  const swipeReplyHandler = p.onSwipeReply ? h.onSwipeReply : undefined;
+  const isGroupOrChannel = p.conversation.type !== "dm";
+  const isChannelWithComments =
+    !p.isThread && p.conversation.type === "channel" && Boolean(p.conversation.commentsEnabled);
+
+  const handleScrollToIndexFailed = useCallback(
+    (info: { index: number; averageItemLength: number }) => {
+      p.listRef.current?.scrollToOffset({
+        offset: Math.max(0, info.averageItemLength * info.index),
+        animated: true,
+      });
+    },
+    [p.listRef],
+  );
+
+  const listHeader = useMemo(
+    () => (
+      <View>
+        {p.uploadJobs.map((job) => (
+          <MobileUploadingMessageRow
+            key={job.id}
+            job={job}
+            onCancelJob={(id) => mobileChatUploadQueue.cancelJob(id)}
+            onCancelFile={(jid, fid) => mobileChatUploadQueue.cancelFile(jid, fid)}
+            onRetryJob={(id) => mobileChatUploadQueue.retryJob(id)}
+          />
+        ))}
+        {p.loadingNewer ? <ActivityIndicator color={colors.primary} style={s.pageLoader} /> : null}
+      </View>
+    ),
+    [colors.primary, p.loadingNewer, p.uploadJobs, s.pageLoader],
+  );
+
+  const listFooter = useMemo(
+    () =>
+      p.loadingOlder ? <ActivityIndicator color={colors.primary} style={s.pageLoader} /> : null,
+    [colors.primary, p.loadingOlder, s.pageLoader],
+  );
+
+  const renderItem = useCallback(
+    ({ item, index }: ListRenderItemInfo<ChatMessageDTO>) => {
+      // In an inverted list, index + 1 is chronologically earlier (above) and index - 1 is later (below)
+      const prev = invertedMessages[index + 1];
+      const position = grouping[p.messages.length - 1 - index];
+      const showDateSeparator = !prev || !isSameCalendarDay(prev.createdAt, item.createdAt);
+
+      return (
+        <MessageBubbleRow
+          item={item}
+          dateLabel={showDateSeparator ? formatMessageDateLabel(item.createdAt) : ""}
+          showDateSeparator={showDateSeparator}
+          isGroupedWithPrev={position?.isGroupedWithPrev ?? false}
+          isSameNext={position ? !position.isLastInGroup : false}
+          isGroupOrChannel={isGroupOrChannel}
+          isPlushkinBotChat={p.isPlushkinBotChat}
+          serverUrl={p.serverUrl}
+          token={p.token}
+          currentUserId={p.currentUserId}
+          currentUserName={p.currentUserName}
+          currentUserRole={p.currentUserRole}
+          isChannelWithComments={isChannelWithComments}
+          multiSelectMode={p.multiSelectMode}
+          selected={selectedSet.has(item.id)}
+          isHighlighted={p.highlightedId === item.id}
+          isLatestAi={item.id === p.latestAiId}
+          isReadByPeer={isMessageReadByPeer(item, p.currentUserId, p.peerLastReadAt)}
+          voting={Boolean(item.poll) && p.votingPollId === item.poll?.id}
+          replyDeletedAt={extractReplyDeletedAt(item.replyTo, p.allMessagesById)}
+          {...h}
+          onSwipeReply={swipeReplyHandler}
+        />
+      );
+    },
+    [
+      grouping,
+      h,
+      invertedMessages,
+      isChannelWithComments,
+      isGroupOrChannel,
+      p.allMessagesById,
+      p.currentUserId,
+      p.currentUserName,
+      p.currentUserRole,
+      p.highlightedId,
+      p.isPlushkinBotChat,
+      p.latestAiId,
+      p.messages.length,
+      p.multiSelectMode,
+      p.peerLastReadAt,
+      p.serverUrl,
+      p.token,
+      p.votingPollId,
+      selectedSet,
+      swipeReplyHandler,
+    ],
+  );
 
   return (
     <View style={s.feedWrap}>
@@ -107,100 +258,14 @@ export function ChatDetailFeed(p: ChatDetailFeedProps) {
           ref={p.listRef}
           inverted
           data={invertedMessages}
-          keyExtractor={(m) => m.id}
+          keyExtractor={keyExtractor}
           maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
           onScroll={p.onScroll}
           scrollEventThrottle={60}
-          onScrollToIndexFailed={(info) => {
-            p.listRef.current?.scrollToOffset({
-              offset: Math.max(0, info.averageItemLength * info.index),
-              animated: true,
-            });
-          }}
-          ListHeaderComponent={
-            <View>
-              {p.uploadJobs.map((job) => (
-                <MobileUploadingMessageRow
-                  key={job.id}
-                  job={job}
-                  onCancelJob={(id) => mobileChatUploadQueue.cancelJob(id)}
-                  onCancelFile={(jid, fid) => mobileChatUploadQueue.cancelFile(jid, fid)}
-                  onRetryJob={(id) => mobileChatUploadQueue.retryJob(id)}
-                />
-              ))}
-              {p.loadingNewer ? (
-                <ActivityIndicator color={colors.primary} style={s.pageLoader} />
-              ) : null}
-            </View>
-          }
-          ListFooterComponent={
-            p.loadingOlder ? (
-              <ActivityIndicator color={colors.primary} style={s.pageLoader} />
-            ) : null
-          }
-          renderItem={({ item, index }) => {
-            // In an inverted list, index + 1 is chronologically earlier (above) and index - 1 is later (below)
-            const prev = invertedMessages[index + 1];
-            const next = invertedMessages[index - 1];
-            const showDate =
-              !prev || getLocalDateKey(prev.createdAt) !== getLocalDateKey(item.createdAt);
-            const groupedPrev =
-              Boolean(prev) &&
-              !showDate &&
-              prev?.senderId === item.senderId &&
-              item.type !== "system" &&
-              prev?.type !== "system" &&
-              Date.parse(item.createdAt) - Date.parse(prev?.createdAt ?? "0") <= GROUP_WINDOW_MS;
-            const sameNext =
-              Boolean(next) &&
-              getLocalDateKey(next?.createdAt ?? "") === getLocalDateKey(item.createdAt) &&
-              next?.senderId === item.senderId &&
-              item.type !== "system" &&
-              next?.type !== "system" &&
-              Date.parse(next?.createdAt ?? "0") - Date.parse(item.createdAt) <= GROUP_WINDOW_MS;
-
-            return (
-              <MessageBubbleRow
-                item={item}
-                dateLabel={formatMessageDateLabel(item.createdAt)}
-                showDateSeparator={showDate}
-                isGroupedWithPrev={groupedPrev}
-                isSameNext={sameNext}
-                isGroupOrChannel={p.conversation.type !== "dm"}
-                serverUrl={p.serverUrl}
-                token={p.token}
-                currentUserId={p.currentUserId}
-                currentUserName={p.currentUserName}
-                currentUserRole={p.currentUserRole}
-                isChannelWithComments={
-                  !p.isThread &&
-                  p.conversation.type === "channel" &&
-                  Boolean(p.conversation.commentsEnabled)
-                }
-                multiSelectMode={p.multiSelectMode}
-                selected={p.selectedIds.includes(item.id)}
-                isHighlighted={p.highlightedId === item.id}
-                isLatestAi={item.id === p.latestAiId}
-                peerLastReadAt={p.peerLastReadAt}
-                votingPollId={p.votingPollId}
-                allMessagesById={p.allMessagesById}
-                onToggleSelect={p.onToggleSelect}
-                onOpenMenu={p.onOpenMenu}
-                onSwipeReply={p.onSwipeReply}
-                onJumpToMessage={p.onJumpToMessage}
-                onPressSender={p.onPressSender}
-                onOpenImage={p.onOpenImage}
-                onToggleReaction={(mid, emoji) => p.onToggleReaction(mid, emoji)}
-                onShowReactionUsers={p.onShowReactionUsers}
-                onVotePoll={p.onVotePoll}
-                onOpenThread={p.onOpenThread}
-                onSendAiFollowUp={p.onSendAiFollowUp}
-                onRegenerateAi={p.onRegenerateAi}
-                onAiFeedback={p.onAiFeedback}
-                onSwitchAiVersion={p.onSwitchAiVersion}
-              />
-            );
-          }}
+          onScrollToIndexFailed={handleScrollToIndexFailed}
+          ListHeaderComponent={listHeader}
+          ListFooterComponent={listFooter}
+          renderItem={renderItem}
         />
       )}
 
@@ -221,7 +286,7 @@ export function ChatDetailFeed(p: ChatDetailFeedProps) {
       ) : null}
     </View>
   );
-}
+});
 
 const useStyles = createThemedStyles((c) => ({
   feedWrap: { flex: 1 },

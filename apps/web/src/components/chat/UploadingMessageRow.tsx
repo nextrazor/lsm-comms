@@ -29,7 +29,7 @@ function fileStatusLabel(file: QueuedUploadFile): string {
   return file.status === "queued"
     ? "В очереди"
     : file.status === "preparing"
-      ? "Подготовка..."
+      ? "Подготовка…"
       : file.status === "uploading"
         ? `${file.progress}%`
         : file.status === "uploaded"
@@ -56,7 +56,7 @@ function UploadingMessageRow({
     : isQueued
       ? "В очереди отправки"
       : job.status === "committing"
-        ? "Завершение отправки..."
+        ? "Завершение отправки…"
         : `Отправка · ${overallProgress}%`;
 
   return (

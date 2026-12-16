@@ -20,7 +20,9 @@ import {
 import { type ChangeEvent, type FormEvent, useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { getAvatarGradient, getTagBadgeClass } from "../lib/uiHelpers";
+import { GroupTopicsSetting } from "./chat/GroupTopicsSetting";
 import { Button, Field, Input, Modal, Textarea } from "./ui/Primitives";
+import { SwitchField } from "./ui/Switch";
 
 const PRESET_TAGS = [
   "Разработка",
@@ -50,6 +52,8 @@ export interface ConversationInfoModalProps {
   onUpdated: (conversation: ConversationSummaryDTO) => void;
   onOpenMembers?: () => void;
   onLeaveConversation?: () => Promise<void>;
+  /** Group/channel shortcuts (invites & privacy, bots, video chat) rendered in view mode. */
+  extraActions?: React.ReactNode;
 }
 
 export function ConversationInfoModal({
@@ -61,6 +65,7 @@ export function ConversationInfoModal({
   onUpdated,
   onOpenMembers,
   onLeaveConversation,
+  extraActions,
 }: ConversationInfoModalProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const prevOpenIdRef = useRef<string | null>(null);
@@ -308,7 +313,7 @@ export function ConversationInfoModal({
               data-testid="conv-info-description-input"
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder="О чём этот чат или канал, правила, полезные ссылки..."
+              placeholder="О чём этот чат или канал, правила, полезные ссылки…"
               className="resize-none"
             />
           </Field>
@@ -355,7 +360,7 @@ export function ConversationInfoModal({
                     }
                   }
                 }}
-                placeholder="Добавить тег (например: DevOps)..."
+                placeholder="Добавить тег (например: DevOps)…"
                 className="flex-1 text-xs"
               />
               <Button
@@ -409,21 +414,17 @@ export function ConversationInfoModal({
                   testId: "edit-channel-comments-checkbox",
                 },
               ].map((opt) => (
-                <label
-                  key={opt.label}
-                  className="flex items-center justify-between gap-3 cursor-pointer"
-                >
-                  <span className="text-fg-secondary">{opt.label}</span>
-                  <input
-                    type="checkbox"
-                    data-testid={opt.testId}
-                    checked={opt.checked}
-                    onChange={(e) => opt.onChange(e.target.checked)}
-                    className="h-4 w-4 accent-sky-500"
-                  />
-                </label>
+                <SwitchField key={opt.label} {...opt} />
               ))}
             </div>
+          )}
+          {!isChannel && (
+            <GroupTopicsSetting
+              token={token}
+              conversation={conversation}
+              canManage={canManage}
+              onUpdated={onUpdated}
+            />
           )}
 
           {error && (
@@ -460,7 +461,7 @@ export function ConversationInfoModal({
         </form>
       ) : (
         <div>
-          <div className="border-b border-line bg-gradient-to-br from-sky-500/15 via-indigo-500/10 to-transparent px-5 py-5">
+          <div className="border-b border-line bg-surface-elevated px-5 py-5">
             <div className="flex items-center gap-4">
               <div className="relative shrink-0">
                 {hasAvatarImg ? (
@@ -469,17 +470,17 @@ export function ConversationInfoModal({
                     alt={conversation.title}
                     onError={() => setAvatarFailed(true)}
                     data-testid="conv-info-view-avatar"
-                    className="h-20 w-20 rounded-full object-cover shadow-lg ring-1 ring-white/15"
+                    className="h-20 w-20 rounded-full object-cover shadow-sm"
                   />
                 ) : (
-                  avatarFallback("h-20 w-20 shadow-lg", "h-8 w-8")
+                  avatarFallback("h-20 w-20 shadow-sm", "h-8 w-8")
                 )}
                 {canManage && (
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
                     title="Загрузить аватарку"
-                    className="absolute -bottom-1 -right-1 flex h-7 w-7 items-center justify-center rounded-full border border-white/20 bg-accent text-white shadow-md hover:brightness-110 transition"
+                    className="absolute -bottom-0.5 -right-0.5 flex h-7 w-7 items-center justify-center rounded-full border-2 border-surface-elevated bg-accent text-white transition hover:bg-accent-hover"
                   >
                     {uploadingAvatar ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -492,33 +493,25 @@ export function ConversationInfoModal({
               <div className="min-w-0 flex-1">
                 <h3
                   data-testid="conv-info-view-title"
-                  className="truncate text-lg font-semibold text-fg"
+                  className="truncate text-lg font-semibold tracking-[-0.01em] text-fg"
                 >
                   {conversation.title}
                 </h3>
-                <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-fg-secondary">
-                  <span>
-                    {isChannel ? "Канал" : "Группа"} · {conversation.memberCount} уч.
+                <div className="mt-0.5 text-[13px] text-fg-muted">
+                  {conversation.memberCount} {isChannel ? "подписчиков" : "участников"}
+                </div>
+                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                  <span data-testid="conv-info-privacy-badge" className="lsm-info-badge">
+                    {conversation.isPublic ? (
+                      <Globe className="h-3 w-3" />
+                    ) : (
+                      <Lock className="h-3 w-3" />
+                    )}
+                    {`${conversation.isPublic ? "Публичн" : "Приватн"}${isChannel ? "ый канал" : "ая группа"}`}
                   </span>
-                  {isChannel && (
-                    <span className="inline-flex items-center gap-1 rounded bg-tint px-1.5 py-0.5 text-[10px]">
-                      {conversation.isPublic ? (
-                        <>
-                          <Globe className="h-2.5 w-2.5 text-sky-400" />
-                          Публичный
-                        </>
-                      ) : (
-                        <>
-                          <Lock className="h-2.5 w-2.5 text-amber-400" />
-                          Приватный
-                        </>
-                      )}
-                    </span>
-                  )}
                   {isChannel && conversation.commentsEnabled && (
-                    <span className="inline-flex items-center gap-1 rounded bg-tint px-1.5 py-0.5 text-[10px]">
-                      <MessageSquare className="h-2.5 w-2.5 text-emerald-400" />
-                      Комментарии
+                    <span className="lsm-info-badge">
+                      <MessageSquare className="h-3 w-3" /> Комментарии
                     </span>
                   )}
                 </div>
@@ -556,6 +549,7 @@ export function ConversationInfoModal({
                 )}
               </div>
             </div>
+            {extraActions}
             {savedNotice && (
               <div
                 data-testid="conv-info-saved-notice"

@@ -3,39 +3,20 @@ import {
   type AttachmentDTO,
   type ChatMessageDTO,
   type ConversationType,
+  getAutomatedSenderBadge,
+  getBubbleStackPosition,
+  isPlushkinAiMessage,
   isRedundantAttachmentCaption,
   type PlushkinRefinementKind,
   type PlushkinResponseMode,
-  QUICK_CHAT_REACTIONS,
 } from "@lsm/shared/client";
-import {
-  Ban,
-  Check,
-  CheckCheck,
-  ChevronRight,
-  Forward,
-  MessageSquare,
-  Pencil,
-  Phone,
-  Pin,
-  PinOff,
-  Plus,
-  Reply,
-  Smile,
-  Sparkles,
-  Trash2,
-} from "lucide-react";
-import { Fragment, lazy, memo, Suspense, useEffect, useRef, useState } from "react";
-import { recordRecentEmoji } from "../../lib/emojiStorage";
-import {
-  formatDateSeparator,
-  getAvatarGradient,
-  getInitials,
-  getSenderNameColor,
-} from "../../lib/uiHelpers";
+import { Ban, Bot, Check, CheckCheck, Forward, Phone, Pin, Reply, Sparkles } from "lucide-react";
+import { Fragment, type MouseEvent, memo } from "react";
+import { useMessageTouchGestures } from "../../hooks/useMessageTouchGestures";
+import { botAvatarStyle } from "../../lib/botAvatarTint";
+import { formatDateSeparator, getSenderNameColor } from "../../lib/uiHelpers";
 import { StatusEmojiBadge, UserAvatar } from "../UserAvatar";
 import {
-  formatDiscussionCountLabel,
   formatMessagePreview,
   formatTimeHHMM,
   parseMediaContent,
@@ -43,12 +24,17 @@ import {
 } from "./chatUtils";
 import { MarkdownMessage } from "./MarkdownMessage";
 import { MessageAttachmentsBlock } from "./MessageAttachmentsBlock";
+import type { MessageContextMenuTarget } from "./MessageContextMenu";
+import { MessageDiscussionFooter } from "./MessageDiscussionFooter";
+import { MessageHoverActions } from "./MessageHoverActions";
+import { MessageReactionPicker } from "./MessageReactionPicker";
 import { PlushkinAiFooterActions, PlushkinAiHeaderMeta } from "./PlushkinAiBlocks";
 import { PollCard } from "./PollCard";
 
-const FullEmojiPicker = lazy(() =>
-  import("../FullEmojiPicker").then((m) => ({ default: m.FullEmojiPicker })),
-);
+/** Native browser menu stays available for links, form fields and media controls. */
+const NATIVE_MENU_SELECTOR = "a[href], input, textarea, [contenteditable='true']";
+// Message text stays natively selectable: double-click there selects a word, never replies.
+const NO_DBLCLICK_REPLY_SELECTOR = `${NATIVE_MENU_SELECTOR}, [data-message-text], video, audio, button, img, pre, code, [role='slider']`;
 
 export interface MessageRowProps {
   msg: ChatMessageDTO;
@@ -99,6 +85,8 @@ export interface MessageRowProps {
   ) => void;
   onAiFeedback?: (msg: ChatMessageDTO, feedback: AiMessageFeedback | null) => void;
   onSwitchAiVersion?: (msg: ChatMessageDTO, versionIndex: number) => void;
+  /** Opt-in Telegram UX: right-click / long-press menu, double-click reply and swipe-to-reply. */
+  onOpenContextMenu?: (target: MessageContextMenuTarget) => void;
 }
 
 export const MessageRow = memo(function MessageRow({
@@ -143,13 +131,41 @@ export const MessageRow = memo(function MessageRow({
   onRegenerateAi,
   onAiFeedback,
   onSwitchAiVersion,
+  onOpenContextMenu,
 }: MessageRowProps) {
-  const [showFullEmojiPicker, setShowFullEmojiPicker] = useState(false);
-  const [fullPickerPlacement, setFullPickerPlacement] = useState<"top" | "bottom">("top");
-  const reactionPopoverRef = useRef<HTMLDivElement | null>(null);
-  useEffect(() => {
-    if (!isReactionPickerOpen) setShowFullEmojiPicker(false);
-  }, [isReactionPickerOpen]);
+  const isServiceRow = msg.type === "system" || msg.type === "call_log";
+  const canContext =
+    Boolean(onOpenContextMenu) && !selectionMode && !msg.deletedAt && !isServiceRow;
+  const touch = useMessageTouchGestures({
+    enabled: canContext,
+    onLongPress: (point) => onOpenContextMenu?.({ msg, point, source: "touch" }),
+    onSwipeReply: canPost ? () => onReply(msg) : undefined,
+  });
+  const handleContextMenu = (e: MouseEvent<HTMLElement>) => {
+    if (touch.isContextMenuSuppressed()) {
+      e.preventDefault();
+      return;
+    }
+    if (!canContext || (e.target as HTMLElement).closest(NATIVE_MENU_SELECTOR)) return;
+    e.preventDefault();
+    const sel = window.getSelection();
+    const selected =
+      sel && !sel.isCollapsed && e.currentTarget.contains(sel.anchorNode)
+        ? sel.toString().trim()
+        : "";
+    const rect = e.currentTarget.getBoundingClientRect();
+    const viaKeyboard = e.clientX === 0 && e.clientY === 0;
+    const point = viaKeyboard
+      ? { x: rect.left + rect.width / 2, y: rect.top + 12 }
+      : { x: e.clientX, y: e.clientY };
+    onOpenContextMenu?.({ msg, point, selectedText: selected || undefined });
+  };
+  const handleDoubleClick = (e: MouseEvent<HTMLElement>) => {
+    if (!canContext || !canPost || (e.target as HTMLElement).closest(NO_DBLCLICK_REPLY_SELECTOR))
+      return;
+    if (window.getSelection()?.toString().trim()) return;
+    onReply(msg);
+  };
 
   const dateLabel = showDateSeparator ? formatDateSeparator(msg.createdAt) : "";
   const datePill =
@@ -162,7 +178,7 @@ export const MessageRow = memo(function MessageRow({
     ) : null;
   const enterCls = animateEntrance ? "animate-lsm-msg-in" : "";
 
-  if (msg.type === "system" || msg.type === "call_log") {
+  if (isServiceRow) {
     return (
       <Fragment>
         {datePill}
@@ -171,17 +187,17 @@ export const MessageRow = memo(function MessageRow({
           className={`lsm-message-row my-2 flex justify-center ${enterCls}`}
         >
           {msg.type === "system" ? (
-            <div className="rounded-full bg-surface/80 px-3.5 py-1 text-center text-xs text-slate-300 shadow-xs backdrop-blur-xs">
+            <div className="rounded-full bg-surface/80 px-3.5 py-1 text-center text-xs text-fg-muted shadow-xs backdrop-blur-xs">
               {msg.content}
             </div>
           ) : (
             <div
               data-testid="chat-call-log"
-              className="inline-flex items-center gap-2 rounded-full bg-surface/80 px-3.5 py-1 text-xs text-slate-300 shadow-xs backdrop-blur-xs"
+              className="inline-flex items-center gap-2 rounded-full bg-surface/80 px-3.5 py-1 text-xs text-fg-muted shadow-xs backdrop-blur-xs"
             >
-              <Phone className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+              <Phone className="h-3.5 w-3.5 shrink-0 text-emerald-500 dark:text-emerald-400" />
               <span>{msg.content}</span>
-              <span className="text-[11px] text-slate-400">{formatTimeHHMM(msg.createdAt)}</span>
+              <span className="text-[11px] text-fg-dim">{formatTimeHHMM(msg.createdAt)}</span>
             </div>
           )}
         </div>
@@ -189,7 +205,9 @@ export const MessageRow = memo(function MessageRow({
     );
   }
 
-  const isAi = msg.senderRole === "ai_agent" || msg.type === "ai_summary";
+  // Plushkin only (AI meta / summaries); Bot API bots render like humans with a "бот" badge.
+  const isAi = isPlushkinAiMessage(msg) || (isPlushkinBotChat && msg.senderRole === "ai_agent");
+  const isBot = !isAi && msg.senderRole === "ai_agent";
   const isGuest = msg.senderRole === "guest";
   const isOwnById = Boolean(currentUserId && msg.senderId && msg.senderId === currentUserId);
   const isOutgoing =
@@ -225,12 +243,9 @@ export const MessageRow = memo(function MessageRow({
   });
   const isPinnedAnywhere = !isDeleted && Boolean(msg.pinnedAt || msg.personalPinnedAt);
   const timeLabel = formatTimeHHMM(msg.createdAt);
-  const spacingClass = isSamePrev ? "mt-0.5" : "mt-6";
-  const bubbleSurfaceClass = isAi
-    ? `lsm-bubble-ai rounded-2xl ${!isSameNext ? "rounded-bl-xs" : ""}`
-    : isOutgoing
-      ? `lsm-bubble-out rounded-2xl ${!isSameNext ? "rounded-br-xs" : ""}`
-      : `lsm-bubble-in rounded-2xl ${!isSameNext ? "rounded-bl-xs" : ""}`;
+  const spacingClass = isSamePrev ? "lsm-msg-row-grouped" : "lsm-msg-row-group-start";
+  const bubbleSurfaceClass = `${isAi ? "lsm-bubble-ai" : isOutgoing ? "lsm-bubble-out" : "lsm-bubble-in"} lsm-bubble-${getBubbleStackPosition(isSamePrev, isSameNext)}`;
+  const automatedBadge = isAi ? "AI" : getAutomatedSenderBadge(msg);
   const effectiveSenderAvatar =
     senderAvatarUrl !== undefined ? senderAvatarUrl : (msg.senderAvatarUrl ?? null);
   const effectiveSenderEmoji =
@@ -240,142 +255,32 @@ export const MessageRow = memo(function MessageRow({
   const canOpenProfile = Boolean(!isAi && msg.senderId && onOpenUserProfile);
 
   const quickActionsPill = hasQuickActions ? (
-    <div className="lsm-floating-surface hidden sm:inline-flex absolute -top-[21px] right-2 z-20 items-center gap-0.5 rounded-full border border-line-strong bg-surface/95 px-1.5 py-0.5 shadow-lg backdrop-blur-sm opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-150">
-      {canPost && (
-        <button
-          type="button"
-          data-testid="reply-message-btn"
-          onClick={() => onReply(msg)}
-          title="Ответить"
-          className="rounded-full p-1 text-slate-300 transition-colors hover:bg-white/10 hover:text-white"
-        >
-          <Reply className="h-3.5 w-3.5" />
-        </button>
-      )}
-      {isEmployee && (
-        <button
-          type="button"
-          data-testid="react-picker-btn"
-          onClick={() => onToggleReactionPicker(msg.id)}
-          title="Добавить реакцию"
-          className="rounded-full p-1 text-slate-300 transition-colors hover:bg-white/10 hover:text-white"
-        >
-          <Smile className="h-3.5 w-3.5" />
-        </button>
-      )}
-      {isEmployee && (
-        <button
-          type="button"
-          data-testid="pin-message-btn"
-          onClick={() => onOpenPinDialog(msg)}
-          title={isPinnedAnywhere ? "Управление закреплением" : "Закрепить сообщение"}
-          className={`rounded-full p-1 transition-colors hover:bg-white/10 ${msg.pinnedAt ? "text-sky-400 hover:text-sky-300" : msg.personalPinnedAt ? "text-amber-400 hover:text-amber-300" : "text-slate-300 hover:text-white"}`}
-        >
-          {isPinnedAnywhere ? <PinOff className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />}
-        </button>
-      )}
-      {canForward && (
-        <button
-          type="button"
-          data-testid="forward-message-btn"
-          onClick={() => onForward(msg)}
-          title="Переслать"
-          className="rounded-full p-1 text-slate-300 transition-colors hover:bg-white/10 hover:text-white"
-        >
-          <Forward className="h-3.5 w-3.5" />
-        </button>
-      )}
-      {canEdit && (
-        <button
-          type="button"
-          data-testid="edit-message-btn"
-          onClick={() => onEdit(msg)}
-          title={isPlushkinBotChat ? "Изменить и переспросить Плюшкина" : "Редактировать"}
-          className="rounded-full p-1 text-slate-300 transition-colors hover:bg-white/10 hover:text-white"
-        >
-          <Pencil className="h-3.5 w-3.5" />
-        </button>
-      )}
-      {canDelete && (
-        <>
-          <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-line-strong" />
-          <button
-            type="button"
-            data-testid="delete-message-btn"
-            onClick={() => onDelete(msg)}
-            title="Удалить сообщение"
-            className="rounded-full p-1 !text-rose-500 transition-colors hover:bg-rose-500/15 hover:!text-rose-400"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-          </button>
-        </>
-      )}
-    </div>
-  ) : null;
-
-  const fullPickerNode = showFullEmojiPicker ? (
-    <Suspense fallback={null}>
-      <FullEmojiPicker
-        compact
-        onSelect={(emoji) => {
-          setShowFullEmojiPicker(false);
-          onToggleReaction(msg.id, emoji);
-        }}
-        onClose={() => setShowFullEmojiPicker(false)}
-      />
-    </Suspense>
+    <MessageHoverActions
+      msg={msg}
+      isEmployee={isEmployee}
+      canPost={canPost}
+      canForward={canForward}
+      canEdit={canEdit}
+      canDelete={canDelete}
+      isPinnedAnywhere={isPinnedAnywhere}
+      isPlushkinBotChat={isPlushkinBotChat}
+      onReply={onReply}
+      onToggleReactionPicker={onToggleReactionPicker}
+      onOpenPinDialog={onOpenPinDialog}
+      onForward={onForward}
+      onEdit={onEdit}
+      onDelete={onDelete}
+    />
   ) : null;
 
   const reactionPickerPopover =
     isReactionPickerOpen && isEmployee && !isDeleted ? (
-      <div
-        ref={reactionPopoverRef}
-        data-testid="reaction-picker-popover"
-        className={`absolute bottom-full mb-1.5 z-30 flex flex-col ${isOutgoing ? "right-0 items-end" : "left-0 items-start"}`}
-      >
-        {fullPickerPlacement === "top" && fullPickerNode && (
-          <div className="mb-1.5 animate-lsm-pop">{fullPickerNode}</div>
-        )}
-        <div className="lsm-floating-surface animate-lsm-pop inline-flex items-center gap-0.5 rounded-full border border-white/10 bg-surface/95 px-1.5 py-1 shadow-xl backdrop-blur-md">
-          {QUICK_CHAT_REACTIONS.map((emoji) => (
-            <button
-              key={emoji}
-              type="button"
-              data-testid={`react-emoji-${emoji}`}
-              onClick={() => {
-                recordRecentEmoji(emoji);
-                onToggleReaction(msg.id, emoji);
-              }}
-              className="rounded-full p-1 text-base leading-none transition-transform hover:scale-115 hover:bg-white/10"
-            >
-              {emoji}
-            </button>
-          ))}
-          <button
-            type="button"
-            data-testid="react-more-emoji-btn"
-            title="Все эмодзи"
-            aria-label="Выбрать любую реакцию из полного набора эмодзи"
-            aria-expanded={showFullEmojiPicker}
-            onClick={() =>
-              setShowFullEmojiPicker((prev) => {
-                const next = !prev;
-                if (next && reactionPopoverRef.current)
-                  setFullPickerPlacement(
-                    reactionPopoverRef.current.getBoundingClientRect().top < 360 ? "bottom" : "top",
-                  );
-                return next;
-              })
-            }
-            className={`ml-0.5 flex h-7 w-7 items-center justify-center rounded-full border border-white/10 transition-colors ${showFullEmojiPicker ? "bg-sky-500/25 text-sky-200 border-sky-400/50" : "bg-white/5 text-slate-300 hover:bg-white/15 hover:text-white"}`}
-          >
-            <Plus className="h-3.5 w-3.5" />
-          </button>
-        </div>
-        {fullPickerPlacement === "bottom" && fullPickerNode && (
-          <div className="absolute top-full mt-1.5 z-40 animate-lsm-pop">{fullPickerNode}</div>
-        )}
-      </div>
+      <MessageReactionPicker
+        messageId={msg.id}
+        isOutgoing={isOutgoing}
+        onToggleReaction={onToggleReaction}
+        onDismiss={() => onToggleReactionPicker(msg.id)}
+      />
     ) : null;
 
   const reactionPills =
@@ -391,7 +296,7 @@ export const MessageRow = memo(function MessageRow({
             title={r.users.join(", ")}
             disabled={!isEmployee}
             onClick={() => onToggleReaction(msg.id, r.emoji)}
-            className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs transition-colors disabled:cursor-default ${r.reactedByMe ? "border-accent/55 bg-accent-soft text-accent font-semibold" : "border-line-strong bg-tint text-fg-secondary hover:bg-tint-strong"}`}
+            className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs transition-colors disabled:cursor-default ${r.reactedByMe ? (isOutgoing ? "lsm-reaction-active-out font-semibold" : "border-accent/55 bg-accent-soft text-accent font-semibold") : "border-line-strong bg-tint text-fg-secondary hover:bg-tint-strong"}`}
           >
             <span>{r.emoji}</span>
             <span className="text-[11px] font-medium tabular-nums">{r.count}</span>
@@ -405,70 +310,25 @@ export const MessageRow = memo(function MessageRow({
       <span title="Прочитано">
         <CheckCheck
           data-testid="read-receipt-double"
-          className="h-3.5 w-3.5 text-accent"
+          className="lsm-tick-read h-3.5 w-3.5"
           aria-label="Прочитано"
         />
       </span>
     ) : (
       <span title="Отправлено">
-        <Check
-          data-testid="read-receipt-single"
-          className="h-3.5 w-3.5 text-fg-muted"
-          aria-label="Отправлено"
-        />
+        <Check data-testid="read-receipt-single" className="h-3.5 w-3.5" aria-label="Отправлено" />
       </span>
     )
   ) : null;
 
   const discussionFooter = showDiscussionFooter ? (
-    <button
-      type="button"
-      data-testid="post-discussion-btn"
-      onClick={(e) => {
-        e.stopPropagation();
-        onOpenDiscussion?.(msg);
-      }}
-      className={`mt-2 flex w-full items-center justify-between gap-2 border-t pt-2 text-left text-xs font-medium transition-colors ${isOutgoing ? "border-white/15 text-sky-100 hover:text-white" : "border-line text-accent hover:opacity-85"}`}
-    >
-      <span className="flex min-w-0 items-center gap-2">
-        {recentAuthors.length > 0 ? (
-          <span className="flex -space-x-1.5 overflow-hidden">
-            {(() => {
-              const seen = new Map<string, number>();
-              return recentAuthors.slice(0, 3).map((author) => {
-                const baseKey = author.senderId ?? author.senderName;
-                const count = seen.get(baseKey) ?? 0;
-                seen.set(baseKey, count + 1);
-                const authorKey = count === 0 ? baseKey : `${baseKey}#${count}`;
-                return (
-                  <span
-                    key={authorKey}
-                    title={author.senderName}
-                    className={`inline-flex h-5 w-5 items-center justify-center rounded-full border border-line bg-gradient-to-br text-[9px] font-semibold text-white ${getAvatarGradient(author.senderName)}`}
-                  >
-                    {author.senderAvatarUrl ? (
-                      <img
-                        src={resolveMediaSrc(author.senderAvatarUrl, token)}
-                        alt={author.senderName}
-                        loading="lazy"
-                        decoding="async"
-                        className="h-full w-full rounded-full object-cover"
-                      />
-                    ) : (
-                      getInitials(author.senderName)
-                    )}
-                  </span>
-                );
-              });
-            })()}
-          </span>
-        ) : (
-          <MessageSquare className="h-3.5 w-3.5 shrink-0" />
-        )}
-        <span className="truncate">{formatDiscussionCountLabel(commentCount)}</span>
-      </span>
-      <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-75" />
-    </button>
+    <MessageDiscussionFooter
+      token={token}
+      isOutgoing={isOutgoing}
+      commentCount={commentCount}
+      recentAuthors={recentAuthors}
+      onOpen={() => onOpenDiscussion?.(msg)}
+    />
   ) : null;
 
   const senderHeader =
@@ -494,7 +354,7 @@ export const MessageRow = memo(function MessageRow({
             {msg.senderName}
           </span>
         )}
-        {!isFramelessSticker && !isAi && effectiveSenderEmoji && (
+        {!isFramelessSticker && !isAi && !automatedBadge && effectiveSenderEmoji && (
           <StatusEmojiBadge
             emoji={effectiveSenderEmoji}
             statusText={effectiveSenderStatusText}
@@ -502,9 +362,9 @@ export const MessageRow = memo(function MessageRow({
             testId="message-sender-status-emoji"
           />
         )}
-        {isAi && (
-          <span className="rounded bg-indigo-500/25 px-1.5 py-0.25 text-[10px] text-indigo-200">
-            AI
+        {automatedBadge && (
+          <span data-testid="message-sender-bot-badge" className="lsm-chip-bot">
+            {automatedBadge}
           </span>
         )}
         {isGuest && (
@@ -520,8 +380,8 @@ export const MessageRow = memo(function MessageRow({
       data-testid="forwarded-from-header"
       className={
         isFramelessSticker
-          ? "mb-1 inline-flex items-center gap-1 rounded-full bg-black/40 px-2 py-0.5 text-[11px] text-sky-200"
-          : `mb-1.5 flex items-center gap-1.5 text-[11px] font-medium ${isOutgoing ? "text-sky-200/90" : "text-sky-300/90"}`
+          ? "mb-1 inline-flex items-center gap-1 rounded-full bg-black/60 px-2 py-0.5 text-[11px] text-slate-100"
+          : "mb-1.5 flex items-center gap-1.5 text-[11px] font-medium text-sky-700 dark:text-sky-200"
       }
     >
       <Forward className="h-3 w-3 shrink-0" />
@@ -539,10 +399,14 @@ export const MessageRow = memo(function MessageRow({
       onClick={() => onJumpToMessage(msg.replyTo!.id)}
       className={
         isFramelessSticker
-          ? "mb-1.5 block max-w-[240px] rounded-lg border-l-2 border-accent bg-surface/90 px-2.5 py-1.5 text-left text-xs shadow-sm transition-colors hover:bg-surface-hover"
-          : `mb-2 block w-full rounded-lg border-l-2 border-accent px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-surface-hover ${isOutgoing ? "bg-surface/90 dark:bg-surface/65 border border-line/60 border-l-2 border-l-accent" : "bg-tint-strong"}`
+          ? "relative mb-1.5 block max-w-[240px] overflow-hidden rounded-lg bg-surface/90 py-1.5 pl-3 pr-2.5 text-left text-xs shadow-sm transition-colors hover:bg-surface-hover"
+          : `relative mb-2 block w-full overflow-hidden rounded-lg py-1.5 pl-3 pr-2.5 text-left text-xs transition-colors hover:bg-surface-hover ${isOutgoing ? "border border-line/60 bg-surface/90 dark:bg-surface/65" : "bg-tint-strong"}`
       }
     >
+      <span
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-y-0 left-0 w-[3px] bg-accent"
+      />
       <div className={`truncate font-semibold ${getSenderNameColor(msg.replyTo.senderName)}`}>
         {msg.replyTo.senderName}
       </div>
@@ -565,7 +429,7 @@ export const MessageRow = memo(function MessageRow({
       {msg.personalPinnedAt && (
         <span title="Закреплено для меня">
           <Pin
-            className={`h-2.5 w-2.5 ${isFramelessSticker ? "text-amber-300" : "text-amber-500"}`}
+            className={`h-2.5 w-2.5 ${isFramelessSticker ? "text-amber-300" : "text-amber-700 dark:text-amber-400"}`}
             aria-label="Закреплено для меня"
           />
         </span>
@@ -573,24 +437,51 @@ export const MessageRow = memo(function MessageRow({
     </>
   );
 
+  const showText =
+    !isSticker &&
+    !isGif &&
+    !isPoll &&
+    !isRedundantAttachmentName &&
+    Boolean(msg.content || (msg.linkPreviews && msg.linkPreviews.length > 0));
+  // Telegram-style: short text shares its last line with the timestamp instead of wasting a row.
+  const inlineMeta = showText && !isAi && reactions.length === 0;
+  const metaNode = (
+    <span className="lsm-msg-meta">
+      {pinBadges}
+      {msg.editedAt && (
+        <span data-testid="message-edited-badge" title="Сообщение изменено">
+          изменено
+        </span>
+      )}
+      <span>{timeLabel}</span>
+      {readTick}
+    </span>
+  );
+  const textNode = showText ? (
+    <MarkdownMessage
+      content={msg.content}
+      linkPreviews={msg.linkPreviews}
+      sources={msg.aiMeta?.sources}
+      isOutgoing={isOutgoing}
+      currentUserName={currentUserName}
+      className={attachments.length > 0 ? "mt-2" : ""}
+    />
+  ) : null;
+
   let bubbleContent: React.ReactNode;
   if (isDeleted) {
     bubbleContent = (
       <div
         data-testid="deleted-message-placeholder"
-        className={`relative min-w-[120px] max-w-full px-3 py-2 text-xs shadow-xs ${bubbleSurfaceClass} ${isHighlighted ? "ring-2 ring-sky-400" : ""}`}
+        className={`relative min-w-[120px] max-w-full px-3 py-1.5 text-xs ${bubbleSurfaceClass} ${isHighlighted ? "ring-2 ring-accent" : ""}`}
       >
         {senderHeader}
-        <div
-          className={`flex items-center gap-1.5 italic ${isOutgoing ? "text-sky-100/75" : "text-slate-400"}`}
-        >
-          <Ban className="h-3.5 w-3.5 shrink-0 opacity-80" />
-          <span>Сообщение удалено</span>
-        </div>
-        <div
-          className={`mt-1 flex items-center justify-end gap-1 text-[10px] leading-none ${isOutgoing ? "text-sky-200/70" : "text-slate-500"}`}
-        >
-          <span>{timeLabel}</span>
+        <div className="lsm-msg-text-with-meta">
+          <span className="flex items-center gap-1.5 italic opacity-70">
+            <Ban className="h-3.5 w-3.5 shrink-0" />
+            <span>Сообщение удалено</span>
+          </span>
+          <span className="lsm-msg-meta">{timeLabel}</span>
         </div>
       </div>
     );
@@ -626,7 +517,7 @@ export const MessageRow = memo(function MessageRow({
   } else {
     bubbleContent = (
       <div
-        className={`relative min-w-[88px] max-w-full px-3.5 py-2.5 text-sm leading-[1.48] shadow-xs transition-shadow ${bubbleSurfaceClass} ${isHighlighted ? "ring-2 ring-accent" : "group-hover:shadow-sm"}`}
+        className={`relative min-w-[72px] max-w-full px-3 pt-1.5 pb-1.5 text-sm leading-[1.45] ${bubbleSurfaceClass} ${isHighlighted ? "ring-2 ring-accent" : ""}`}
       >
         {quickActionsPill}
         {senderHeader}
@@ -666,20 +557,14 @@ export const MessageRow = memo(function MessageRow({
           onMediaLoad={onMediaLoad}
         />
         {isAi && <PlushkinAiHeaderMeta aiMeta={msg.aiMeta} />}
-        {!isSticker &&
-          !isGif &&
-          !isPoll &&
-          !isRedundantAttachmentName &&
-          (msg.content || (msg.linkPreviews && msg.linkPreviews.length > 0)) && (
-            <MarkdownMessage
-              content={msg.content}
-              linkPreviews={msg.linkPreviews}
-              sources={msg.aiMeta?.sources}
-              isOutgoing={isOutgoing}
-              currentUserName={currentUserName}
-              className={attachments.length > 0 ? "mt-2" : ""}
-            />
-          )}
+        {inlineMeta ? (
+          <div className="lsm-msg-text-with-meta">
+            {textNode}
+            {metaNode}
+          </div>
+        ) : (
+          textNode
+        )}
         {isAi && !isDeleted && (
           <PlushkinAiFooterActions
             content={msg.content}
@@ -694,16 +579,7 @@ export const MessageRow = memo(function MessageRow({
           />
         )}
         {reactionPills}
-        <div className="mt-1.5 flex items-center justify-end gap-1 text-[10.5px] leading-none tabular-nums text-fg/75 dark:text-fg-secondary">
-          {pinBadges}
-          {msg.editedAt && (
-            <span data-testid="message-edited-badge" className="opacity-85">
-              изменено
-            </span>
-          )}
-          <span>{timeLabel}</span>
-          {readTick}
-        </div>
+        {!inlineMeta && <div className="mt-1 flex justify-end">{metaNode}</div>}
         {discussionFooter}
       </div>
     );
@@ -720,13 +596,21 @@ export const MessageRow = memo(function MessageRow({
           e.stopPropagation();
           onToggleSelect?.(msg.id);
         }}
-        className={`mr-2 mt-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition-colors ${isSelected ? "border-accent bg-accent text-white" : "border-white/25 bg-black/20 text-transparent hover:border-accent"}`}
+        className={`mr-2 mt-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition-colors ${isSelected ? "border-accent bg-accent text-white" : "border-line-strong bg-surface/60 text-transparent hover:border-accent"}`}
       >
         <Check className="h-3 w-3" />
       </button>
     ) : null;
 
-  const rowClass = `lsm-message-row group relative flex items-start ${isOutgoing ? "justify-end" : "justify-start"} ${spacingClass} ${selectionMode && !isDeleted ? "cursor-pointer rounded-xl px-1 py-0.5 hover:bg-white/[0.03]" : ""} ${isSelected ? "bg-accent-soft" : ""} ${isReactionPickerOpen ? "z-30" : ""} ${enterCls}`;
+  // Position/opacity come from CSS vars painted by useMessageTouchGestures (no per-frame renders).
+  const swipeIndicator =
+    canContext && canPost ? (
+      <span aria-hidden="true" className="lsm-swipe-reply-indicator">
+        <Reply className="h-4 w-4" />
+      </span>
+    ) : null;
+
+  const rowClass = `lsm-message-row group relative flex items-start ${isOutgoing ? "justify-end" : "justify-start"} ${spacingClass} ${selectionMode && !isDeleted ? "cursor-pointer rounded-xl px-1 py-0.5 hover:bg-tint" : ""} ${isSelected ? "bg-accent-soft" : ""} ${isReactionPickerOpen ? "z-30" : ""} ${enterCls}`;
 
   const rowInner = isOutgoing ? (
     <>
@@ -749,7 +633,32 @@ export const MessageRow = memo(function MessageRow({
         }`}
       >
         {!isSameNext ? (
-          canOpenProfile ? (
+          isBot ? (
+            canOpenProfile ? (
+              <button
+                type="button"
+                onClick={() => onOpenUserProfile?.(msg.senderId!)}
+                title={`Открыть профиль: ${msg.senderName}`}
+                className="shrink-0 rounded-full focus:outline-none focus:ring-2 focus:ring-sky-400/60"
+              >
+                <span
+                  data-testid="message-sender-avatar"
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full"
+                  style={botAvatarStyle(msg.senderName)}
+                >
+                  <Bot className="h-4 w-4" />
+                </span>
+              </button>
+            ) : (
+              <span
+                data-testid="message-sender-avatar"
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full"
+                style={botAvatarStyle(msg.senderName)}
+              >
+                <Bot className="h-4 w-4" />
+              </span>
+            )
+          ) : canOpenProfile ? (
             <button
               type="button"
               onClick={() => onOpenUserProfile?.(msg.senderId!)}
@@ -806,13 +715,18 @@ export const MessageRow = memo(function MessageRow({
           {rowInner}
         </div>
       ) : (
-        <div
+        <article
           data-message-id={msg.id}
           data-bubble-side={isOutgoing ? "outgoing" : "incoming"}
+          aria-label={`Сообщение от ${msg.senderName}`}
           className={rowClass}
+          onContextMenu={handleContextMenu}
+          onDoubleClick={handleDoubleClick}
+          {...touch.handlers}
         >
           {rowInner}
-        </div>
+          {swipeIndicator}
+        </article>
       )}
     </Fragment>
   );

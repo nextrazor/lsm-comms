@@ -1,12 +1,17 @@
 import {
+  applyBotCommandInsert,
   applyDateFormat,
   applyLinkFormat,
   type ChatMessageDTO,
+  type ComposerBotCommand,
   type ConversationSummaryDTO,
   clearTextFormatting,
   createSingleFlightGuard,
   detectMentionOrSlashTrigger,
-  isPlushkinBotConversation,
+  extractSlashQuery,
+  type FlattenedBotCommandItem,
+  filterComposerBotCommands,
+  isPlushkinDm,
   type MediaLibraryItemDTO,
   type MediaLibraryKind,
   type PlushkinResponseMode,
@@ -34,6 +39,7 @@ import {
   getChatDraftData,
   setChatDraftData,
 } from "../../chatUtils";
+import { buildComposerDraftKey } from "../../lib/mobileChatTelegramHelpers";
 import { hasAiMentionTrigger } from "../../screens/chatDetailHelpers";
 import type { MobileSocket } from "../../socket";
 
@@ -63,6 +69,8 @@ export function useChatComposerState({
   socket,
   currentUserRole,
   threadRootPost,
+  topicId,
+  botCommands,
   aiMode,
   setMessages,
   refreshScheduled,
@@ -75,14 +83,21 @@ export function useChatComposerState({
   socket: MobileSocket | null;
   currentUserRole?: UserRole;
   threadRootPost?: ChatMessageDTO;
+  /** Active forum topic; messages, media and scheduled posts are scoped to it. */
+  topicId?: string;
+  /** Group/channel bots or the bot DM peer powering the `/command` autocomplete. */
+  botCommands: readonly ComposerBotCommand[];
   aiMode: PlushkinResponseMode;
   setMessages: Dispatch<SetStateAction<ChatMessageDTO[]>>;
   refreshScheduled: (convId?: string) => Promise<void>;
   scheduleScrollEnd: (ms?: number, animated?: boolean) => void;
   onError: (msg: string) => void;
 }) {
-  const isPlushkinBotChat = isPlushkinBotConversation(conversation);
-  const draftKey = threadRootPost ? `${conversation.id}:${threadRootPost.id}` : conversation.id;
+  const isPlushkinBotChat = isPlushkinDm(conversation);
+  const draftKey = buildComposerDraftKey(conversation.id, {
+    threadRootId: threadRootPost?.id,
+    topicId,
+  });
   const initialDraft = getChatDraftData(draftKey);
 
   const [text, setText] = useState(initialDraft.text);
@@ -284,6 +299,22 @@ export function useChatComposerState({
     [applyFormatResult, autocompleteTrigger, text],
   );
 
+  const botCommandItems = useMemo(() => {
+    if (isPlushkinBotChat || botCommands.length === 0) return [];
+    const query = extractSlashQuery(text, Math.max(selection.start, selection.end));
+    return query === null ? [] : filterComposerBotCommands(botCommands, query);
+  }, [botCommands, isPlushkinBotChat, selection.end, selection.start, text]);
+
+  const handleSelectBotCommand = useCallback(
+    (item: FlattenedBotCommandItem) => {
+      const next = applyBotCommandInsert(text, item);
+      const pos = item.insertText.length;
+      applyFormatResult({ text: next, selectionStart: pos, selectionEnd: pos });
+      inputRef.current?.focus();
+    },
+    [applyFormatResult, text],
+  );
+
   const handleSelectSlash = useCallback(
     (cmd: PlushkinSlashCommandDef) => {
       if (!autocompleteTrigger) return;
@@ -331,6 +362,7 @@ export function useChatComposerState({
               content,
               replyToId: replyRef.current?.id,
               threadRootId: threadRootPost?.id,
+              topicId,
               ...(useAi ? { aiMode: modeOverride ?? aiMode } : {}),
             });
             setMessages((p) => (p.some((m) => m.id === res.message.id) ? p : [...p, res.message]));
@@ -365,6 +397,7 @@ export function useChatComposerState({
       syncDraft,
       threadRootPost?.id,
       token,
+      topicId,
     ],
   );
 
@@ -376,6 +409,7 @@ export function useChatComposerState({
           content: JSON.stringify({ url: item.url, title: item.title }),
           replyToId: replyRef.current?.id,
           threadRootId: threadRootPost?.id,
+          topicId,
         });
         setMessages((p) => (p.some((m) => m.id === res.message.id) ? p : [...p, res.message]));
         handleSetReplyTo(null);
@@ -393,6 +427,7 @@ export function useChatComposerState({
       setMessages,
       threadRootPost?.id,
       token,
+      topicId,
     ],
   );
 
@@ -404,13 +439,14 @@ export function useChatComposerState({
         content,
         scheduledFor: scheduledFor.toISOString(),
         replyToId: replyRef.current?.id,
+        topicId,
       });
       setText("");
       handleSetReplyTo(null);
       syncDraft("", null);
       await refreshScheduled(conversation.id);
     },
-    [conversation.id, handleSetReplyTo, refreshScheduled, serverUrl, syncDraft, token],
+    [conversation.id, handleSetReplyTo, refreshScheduled, serverUrl, syncDraft, token, topicId],
   );
 
   return {
@@ -437,6 +473,8 @@ export function useChatComposerState({
     handleBackspaceEmoji,
     handleSelectMention,
     handleSelectSlash,
+    botCommandItems,
+    handleSelectBotCommand,
     handleOpenSlashButton,
     sendTextMessage,
     sendMediaItem,

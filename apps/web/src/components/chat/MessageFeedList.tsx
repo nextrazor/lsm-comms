@@ -1,15 +1,18 @@
-import type {
-  AiMessageFeedback,
-  AttachmentDTO,
-  ChatMessageDTO,
-  ConversationAiProgressEventDTO,
-  ConversationType,
-  PlushkinRefinementKind,
-  PlushkinResponseMode,
-  PublicUser,
+import {
+  type AiMessageFeedback,
+  type AttachmentDTO,
+  type ChatMessageDTO,
+  type ConversationAiProgressEventDTO,
+  type ConversationType,
+  computeMessageGrouping,
+  isPlushkinAiMessage,
+  type PlushkinRefinementKind,
+  type PlushkinResponseMode,
+  type PublicUser,
 } from "@lsm/shared/client";
 import { Loader2, X } from "lucide-react";
 import {
+  memo,
   type ReactNode,
   type RefObject,
   useEffect,
@@ -19,8 +22,7 @@ import {
   useState,
 } from "react";
 import { isSameCalendarDay } from "../../lib/uiHelpers";
-import { isSameMessageGroup } from "./chatUtils";
-import { MessageRow } from "./MessageRow";
+import { MessageRow, type MessageRowProps } from "./MessageRow";
 import { PlushkinAiProgressBubble } from "./PlushkinAiBlocks";
 import {
   captureVisibleMessageAnchor,
@@ -39,6 +41,7 @@ export interface MessageFeedListProps {
   messages: ChatMessageDTO[];
   conversationId: string;
   threadRootId?: string;
+  topicId?: string;
   uploadHidden?: boolean;
   onUploadCountChange?: (count: number) => void;
   scrollContainerRef?: RefObject<HTMLDivElement | null>;
@@ -90,12 +93,14 @@ export interface MessageFeedListProps {
   onAiFeedback?: (msg: ChatMessageDTO, feedback: AiMessageFeedback | null) => void;
   onSwitchAiVersion?: (msg: ChatMessageDTO, versionIndex: number) => void;
   emptyOrLoading?: ReactNode;
+  onOpenContextMenu?: MessageRowProps["onOpenContextMenu"];
 }
 
-export function MessageFeedList({
+export const MessageFeedList = memo(function MessageFeedList({
   messages,
   conversationId,
   threadRootId,
+  topicId,
   uploadHidden = false,
   onUploadCountChange,
   scrollContainerRef,
@@ -144,8 +149,9 @@ export function MessageFeedList({
   onAiFeedback,
   onSwitchAiVersion,
   emptyOrLoading,
+  onOpenContextMenu,
 }: MessageFeedListProps) {
-  const scopeKey = `${conversationId}:${threadRootId ?? ""}`;
+  const scopeKey = `${conversationId}:${threadRootId ?? ""}:${topicId ?? ""}`;
   const [windowState, setWindowState] = useState<{
     scopeKey: string;
     start: number;
@@ -364,6 +370,7 @@ export function MessageFeedList({
     return () => observer.disconnect();
   }, [isWindowed, scrollContainerRef, effStart, effEnd, messages.length, scopeKey]);
 
+  const grouping = useMemo(() => computeMessageGrouping(messages), [messages]);
   const visibleMessages = useMemo(
     () =>
       effStart === 0 && effEnd === messages.length ? messages : messages.slice(effStart, effEnd),
@@ -384,7 +391,7 @@ export function MessageFeedList({
             {loadingOlder ? (
               <>
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                <span>Загрузка...</span>
+                <span>Загрузка…</span>
               </>
             ) : (
               <span>{loadOlderLabel}</span>
@@ -421,11 +428,10 @@ export function MessageFeedList({
         let latestAiId: string | null = null;
         for (let k = messages.length - 1; k >= 0; k -= 1) {
           const item = messages[k];
-          if (
+          const isPlushkin =
             item &&
-            !item.deletedAt &&
-            (item.senderRole === "ai_agent" || item.type === "ai_summary")
-          ) {
+            (isPlushkinAiMessage(item) || (isPlushkinBotChat && item.senderRole === "ai_agent"));
+          if (item && !item.deletedAt && isPlushkin) {
             latestAiId = item.id;
             break;
           }
@@ -433,7 +439,7 @@ export function MessageFeedList({
         return visibleMessages.map((msg, localIdx) => {
           const i = effStart + localIdx;
           const prev = i > 0 ? messages[i - 1] : undefined;
-          const next = i < messages.length - 1 ? messages[i + 1] : undefined;
+          const group = grouping[i];
           const live = msg.senderId ? usersById?.[msg.senderId] : undefined;
           return (
             <MessageRow
@@ -454,8 +460,8 @@ export function MessageFeedList({
               isSelected={selectedMessageSet?.has(msg.id) ?? false}
               onToggleSelect={onToggleSelect}
               onOpenDiscussion={onOpenDiscussion}
-              isSamePrev={isSameMessageGroup(prev, msg)}
-              isSameNext={isSameMessageGroup(msg, next)}
+              isSamePrev={group?.isGroupedWithPrev ?? false}
+              isSameNext={group ? !group.isLastInGroup : false}
               showDateSeparator={!prev || !isSameCalendarDay(prev.createdAt, msg.createdAt)}
               isHighlighted={highlightedId === msg.id}
               isReactionPickerOpen={openPickerMessageId === msg.id}
@@ -479,6 +485,7 @@ export function MessageFeedList({
               onVotePoll={onVotePoll}
               onMediaLoad={onMediaLoad}
               onOpenUserProfile={onOpenUserProfile}
+              onOpenContextMenu={onOpenContextMenu}
             />
           );
         });
@@ -509,4 +516,4 @@ export function MessageFeedList({
       )}
     </>
   );
-}
+});

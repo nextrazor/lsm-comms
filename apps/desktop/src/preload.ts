@@ -79,6 +79,8 @@ contextBridge.exposeInMainWorld("lsmDesktop", {
   dismissIncomingCall: () => ipcRenderer.send("desktop:dismiss-incoming-call"),
   onOpenConversation: (cb: (id: string) => void) =>
     onChannel("desktop:open-conversation", cb, isNonEmptyStr),
+  onOpenInviteCode: (cb: (code: string) => void) =>
+    onChannel("desktop:open-invite-code", cb, isNonEmptyStr),
   onOpenSection: (cb: (section: string) => void) =>
     onChannel("desktop:open-section", cb, isNonEmptyStr),
   onOpenNotification: (cb: (payload: Record<string, unknown>) => void) =>

@@ -122,6 +122,7 @@ export function WorkspaceTabBody({
           onFoldersUpdated={domain.setFolders}
           onOpenCommandPalette={onOpenCommandPalette}
           onOpenExternalInvite={onOpenExternalInvite}
+          onGroupVideoChat={(cid, mode) => void domain.handleGroupVideoChat(cid, mode)}
         />
       ) : null}
 

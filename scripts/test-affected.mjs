@@ -21,14 +21,19 @@ export function normalizeRelPath(filePath) {
 }
 
 const splitWords = (value) => (value ? value.trim().split(/\s+/).filter(Boolean) : []);
+/** `suite:<id>` targets run `node scripts/e2e.mjs <id>` directly (no root package.json alias). */
+const SUITE_PREFIX = "suite:";
+const isSuiteTarget = (name) => name.startsWith(SUITE_PREFIX);
 const toE2eName = (name) =>
   name === "e2e"
     ? "test:e2e"
     : name === "audit"
       ? "test:audit"
-      : name.startsWith("test:")
+      : name.startsWith("test:") || isSuiteTarget(name)
         ? name
         : `test:e2e:${name}`;
+const suiteFileExists = (name) =>
+  fs.existsSync(path.join(REPO_ROOT, "scripts/e2e", `${name.slice(SUITE_PREFIX.length)}.mjs`));
 
 function defaultReason(id) {
   const [head, ...rest] = id.split("-");
@@ -86,6 +91,7 @@ shared-video-presets | (?:src|tests)/video-presets(?:\.test)?\.ts$ | video-strea
 shared-url-guard | (?:src|tests)/url-guard(?:\.test)?\.ts$ | audit | @url-guard
 shared-recurrence | src/recurrence\.ts$ | calendar reschedule | packages/shared apps/api/tests/services.test.ts
 shared-ai-contracts | src/(?:agent|ai-pricing|barge-in|speech-text|tts-voices|wake-word)\.ts$ | ai-agent plushkin-v2 | packages/shared apps/ai-agent
+shared-chat-telegram | (?:src|tests)/chat-telegram(?:-[a-z]+)?(?:\.test)?\.ts$ | chat-telegram messenger | @chat-telegram apps/api/tests/chat-telegram-routes.test.ts
 shared-chat-formatting | (?:src/(?:chat-utils|markdown|text-formatting|quick-reactions|emoji-catalog)|tests/chat-utils\.test)\.ts$ | chat-v2 moderation-formatting | @chat-utils @shared
 shared-virtual-backgrounds | src/virtual-backgrounds\.ts$ | e2e audit
 shared-core | - | e2e messenger audit | *
@@ -125,6 +131,7 @@ web-realtime-store | src/(?:hooks/useWorkspaceSocket\.ts|lib/(?:sharedSocket|wor
 web-general | - | ux-perf
 
 @scope apps/api/ | apps/api
+api-chat-telegram | (?:src/(?:routes/(?:chat-bots|chat-invites|chat-topics|group-video-chat)|services/(?:chat-bot-(?:dispatch|registry|webhook)|chat-invites|chat-topics|conversation-summary|group-video-chat|rate-limit)|db/schema-chat-telegram)|tests/chat-(?:telegram-pg|telegram-routes|topics-invites|bots-video)\.test)\.ts$ | chat-telegram messenger | @chat-telegram-pg @chat-telegram-routes @chat-topics-invites @chat-bots-video
 api-exchange-ews | src/(?:routes/exchange|services/(?:ews|exchange-sync|ical))\.ts$ | exchange mail scheduling | @services
 api-calendar-availability | src/services/(?:availability|calendar-expansion)\.ts$ | calendar reschedule scheduling | @services
 api-breakouts | (?:src/(?:routes/breakouts|services/breakout-rooms)|tests/breakouts\.test)\.ts$ | breakouts | @breakouts
@@ -176,6 +183,7 @@ scripts-e2e-vcs-breakouts | vcs-breakouts\.mjs$ | breakouts
 scripts-e2e-mobile-pwa | mobile-pwa\.mjs$ | pwa mobile-call
 scripts-e2e-chat-core | chat-core\.mjs$ | messenger chat folders voice-scheduled async-uploads
 scripts-e2e-chat-v2 | chat-v2-moderation\.mjs$ | chat-v2 moderation-formatting
+scripts-e2e-chat-telegram | chat-telegram\.mjs$ | chat-telegram
 scripts-e2e-calendar-exchange | calendar-exchange\.mjs$ | calendar exchange reschedule scheduling mail
 scripts-e2e-plushkin | plushkin-core\.mjs$ | ai-agent plushkin-v2 server-stt
 scripts-e2e-ux-profile | ux-profile-audit\.mjs$ | ux-perf plushkin-ux profile ux user-fixes
@@ -214,7 +222,10 @@ export function validateRulesAgainstPackageJson(scripts, rules = AFFECTED_RULES)
     : [{ rule: "<core>", script: "test:unit" }];
   for (const rule of rules) {
     for (const scriptName of rule.e2eScripts) {
-      if (!Object.hasOwn(scripts, scriptName)) missing.push({ rule: rule.id, script: scriptName });
+      const exists = isSuiteTarget(scriptName)
+        ? suiteFileExists(scriptName)
+        : Object.hasOwn(scripts, scriptName);
+      if (!exists) missing.push({ rule: rule.id, script: scriptName });
     }
   }
   if (missing.length > 0) {
@@ -336,7 +347,15 @@ export function buildCommands(plan) {
         ? { label: "test:unit (all)", cmd: "pnpm", args: ["run", "test:unit"] }
         : { label: `test:unit (${filter})`, cmd: "pnpm", args: ["run", "test:unit", filter] },
     ),
-    ...plan.e2eScripts.map((script) => ({ label: script, cmd: "pnpm", args: ["run", script] })),
+    ...plan.e2eScripts.map((script) =>
+      isSuiteTarget(script)
+        ? {
+            label: script,
+            cmd: "node",
+            args: ["scripts/e2e.mjs", script.slice(SUITE_PREFIX.length)],
+          }
+        : { label: script, cmd: "pnpm", args: ["run", script] },
+    ),
   ];
 }
 
@@ -447,6 +466,7 @@ const HELP_TEXT = [
   "  --base <ref>     Diff against git <ref> (e.g. --base origin/main)",
   "  --files <paths>  Comma-separated relative file paths instead of git diff",
   "  --json           Emit JSON { changedFiles, unitFilters, e2eScripts, reasons }",
+  "                   (e2eScripts are root scripts or suite:<id> = node scripts/e2e.mjs <id>)",
   "  --run            Execute planned unit & E2E test commands sequentially",
   "  --help, -h       Show this help message",
 ].join("\n");

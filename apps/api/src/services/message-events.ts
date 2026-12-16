@@ -1,0 +1,170 @@
+import type { ChatMessageDTO, ConversationSummaryDTO, ConversationType } from "@lsm/shared";
+import { and, eq } from "drizzle-orm";
+import { db } from "../db/index.js";
+import { conversationMembers, conversations } from "../db/schema.js";
+import { fireAndForget } from "../lib/async-helpers.js";
+import { getSocketServer } from "../realtime/socket.js";
+import { activeMuteDate } from "./conversation-access.js";
+import { sendNewMessagePush } from "./web-push.js";
+
+function formatMsgPreview(msg: ChatMessageDTO): string {
+  if (msg.type === "sticker") return "Стикер";
+  if (msg.type === "gif") return "GIF";
+  if (msg.type === "voice") return "Голосовое сообщение";
+  if (msg.type === "poll")
+    return (
+      msg.poll?.question
+        ? `Опрос: ${msg.poll.question}`
+        : msg.content?.trim()
+          ? `Опрос: ${msg.content.trim()}`
+          : "Опрос"
+    ).slice(0, 140);
+  if (msg.type === "media" || msg.type === "file")
+    return msg.content?.trim() ? msg.content.slice(0, 120) : "Файл";
+  return (msg.content || "").slice(0, 140);
+}
+
+export const defaultRoomTitle = (t: ConversationType) =>
+  t === "channel" ? "Канал" : t === "group" ? "Группа" : "Встреча";
+
+type ConvUpdatedHint = {
+  conversationId: string;
+  reason?: "message" | "read" | "pin" | "members" | "created" | "updated";
+  lastMessage?: ConversationSummaryDTO["lastMessage"];
+  senderId?: string | null;
+  unreadCount?: number;
+  isPinned?: boolean;
+  pinOrder?: number | null;
+};
+export const emitConvUpdated = (
+  io: NonNullable<ReturnType<typeof getSocketServer>>,
+  uid: string,
+  p: ConvUpdatedHint,
+) => io.to(`user:${uid}`).emit("conversation:updated", p);
+const emitMembersEvt = (
+  io: NonNullable<ReturnType<typeof getSocketServer>>,
+  room: string,
+  p: {
+    conversationId: string;
+    action?: "added" | "removed" | "role_changed" | "joined" | "mute_changed";
+    userIds?: string[];
+  },
+) =>
+  (io.to(room) as unknown as { emit: (e: string, d: typeof p) => void }).emit(
+    "conversation:members_updated",
+    p,
+  );
+
+export async function markSenderReadAndNotifyNewMessage(
+  conversationId: string,
+  message: ChatMessageDTO,
+): Promise<void> {
+  if (message.senderId) {
+    await db
+      .update(conversationMembers)
+      .set({ lastReadAt: new Date(message.createdAt), markedUnread: false })
+      .where(
+        and(
+          eq(conversationMembers.conversationId, conversationId),
+          eq(conversationMembers.userId, message.senderId),
+        ),
+      );
+  }
+  const io = getSocketServer();
+  const [conv] = await db
+    .select({ id: conversations.id, type: conversations.type, title: conversations.title })
+    .from(conversations)
+    .where(eq(conversations.id, conversationId))
+    .limit(1);
+  if (!conv) return;
+  const memberRows = await db
+    .select({ userId: conversationMembers.userId, mutedUntil: conversationMembers.mutedUntil })
+    .from(conversationMembers)
+    .where(eq(conversationMembers.conversationId, conversationId));
+  const preview = formatMsgPreview(message);
+  const conversationTitle =
+    conv.type === "dm" ? message.senderName : conv.title || defaultRoomTitle(conv.type);
+  const lastMessage: ConversationSummaryDTO["lastMessage"] = {
+    id: message.id,
+    senderName: message.senderName,
+    content: message.content,
+    type: message.type,
+    createdAt: message.createdAt,
+  };
+  const nowMs = Date.now();
+  const pushRecipients: string[] = [];
+  for (const row of memberRows) {
+    if (io)
+      emitConvUpdated(io, row.userId, {
+        conversationId,
+        reason: "message",
+        lastMessage,
+        senderId: message.senderId,
+      });
+    if (
+      conv.type !== "meeting" &&
+      row.userId !== message.senderId &&
+      !activeMuteDate(row.mutedUntil, nowMs)
+    ) {
+      pushRecipients.push(row.userId);
+      io?.to(`user:${row.userId}`).emit("conversation:message_notify", {
+        conversationId,
+        conversationTitle,
+        conversationType: conv.type,
+        messageId: message.id,
+        senderId: message.senderId,
+        senderName: message.senderName,
+        preview,
+        createdAt: message.createdAt,
+      });
+    }
+  }
+  if (pushRecipients.length > 0)
+    fireAndForget(
+      sendNewMessagePush({
+        recipientUserIds: pushRecipients,
+        conversationId,
+        conversationTitle,
+        senderName: message.senderName,
+        messageType: message.type,
+        content: preview,
+      }),
+      undefined,
+      "sendNewMessagePush",
+      { conversationId },
+    );
+}
+
+export async function notifyConversationMembers(
+  conversationId: string,
+  options?: {
+    membersUpdated?: boolean;
+    action?: "added" | "removed" | "role_changed" | "joined" | "mute_changed";
+    userIds?: string[];
+    extraUserIds?: string[];
+  },
+): Promise<void> {
+  const io = getSocketServer();
+  if (!io) return;
+  const rows = await db
+    .select({ userId: conversationMembers.userId })
+    .from(conversationMembers)
+    .where(eq(conversationMembers.conversationId, conversationId));
+  const targets = new Set([...rows.map((r) => r.userId), ...(options?.extraUserIds ?? [])]);
+  const upd: ConvUpdatedHint = {
+    conversationId,
+    ...(options?.membersUpdated ? { reason: "members" } : {}),
+  };
+  const mem = options?.membersUpdated
+    ? {
+        conversationId,
+        ...(options.action ? { action: options.action } : {}),
+        ...(options.userIds ? { userIds: options.userIds } : {}),
+      }
+    : null;
+  for (const uid of targets) {
+    emitConvUpdated(io, uid, upd);
+    if (mem) emitMembersEvt(io, `user:${uid}`, mem);
+  }
+  if (mem) emitMembersEvt(io, `conversation:${conversationId}`, mem);
+}

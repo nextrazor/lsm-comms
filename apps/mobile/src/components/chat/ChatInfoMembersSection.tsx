@@ -3,6 +3,7 @@ import type { ConversationMemberDTO, MemberRole, PublicUser } from "@lsm/shared/
 import { useMemo, useState } from "react";
 import { Alert, Pressable, Text, View } from "react-native";
 import { mobileApi } from "../../api";
+import { buildRemoveMemberConfirm } from "../../lib/mobileChatTelegramHelpers";
 import { useAppTheme } from "../../theme";
 import { Btn, createThemedStyles, SearchBar } from "../../ui";
 import { MobileUserAvatar } from "../MobileUserAvatar";
@@ -117,14 +118,22 @@ export function ChatInfoMembersSection({
         text: "Удалить из чата",
         style: "destructive",
         onPress: () => {
-          void (async () => {
-            try {
-              await mobileApi.removeConversationMember(serverUrl, token, conversationId, m.userId);
-              await onRefreshMembers();
-            } catch (e) {
-              onError(e instanceof Error ? e.message : "Не удалось удалить участника");
-            }
-          })();
+          const confirm = buildRemoveMemberConfirm(m.displayName, () => {
+            void (async () => {
+              try {
+                await mobileApi.removeConversationMember(
+                  serverUrl,
+                  token,
+                  conversationId,
+                  m.userId,
+                );
+                await onRefreshMembers();
+              } catch (e) {
+                onError(e instanceof Error ? e.message : "Не удалось удалить участника");
+              }
+            })();
+          });
+          Alert.alert(confirm.title, confirm.message, confirm.buttons);
         },
       },
       { text: "Отмена", style: "cancel" },

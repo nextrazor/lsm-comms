@@ -1,4 +1,5 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
+import { formatPollVoteTotal } from "@lsm/shared/client";
 import { memo } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import { useAppTheme } from "../theme";
@@ -106,7 +107,7 @@ export const MobilePollCard = memo(function MobilePollCard({
         })}
       </View>
       <View style={s.footerRow}>
-        <Text style={[s.totalText, { color: metaColor }]}>Всего голосов: {totalVotes}</Text>
+        <Text style={[s.totalText, { color: metaColor }]}>{formatPollVoteTotal(totalVotes)}</Text>
         {voting ? (
           <ActivityIndicator
             size="small"

@@ -6,7 +6,7 @@ import {
   type ChatFolderDTO,
   type ChatFolderIcon,
   type ConversationSummaryDTO,
-  isPlushkinBotConversation,
+  isPlushkinDm,
 } from "@lsm/shared/client";
 import { useEffect, useMemo, useState } from "react";
 import { Alert, Pressable, ScrollView, Text, View } from "react-native";
@@ -252,7 +252,7 @@ export function ChatFolderModal({
                 onPress={() => toggleConv(conv.id)}
                 style={[s.chatItem, checked && s.chatItemSelected]}
               >
-                {isPlushkinBotConversation(conv) ? (
+                {isPlushkinDm(conv) ? (
                   <View style={[s.chatIconBox, { backgroundColor: colors.accentSoft }]}>
                     <Ionicons name="sparkles" size={16} color={colors.accent} />
                   </View>

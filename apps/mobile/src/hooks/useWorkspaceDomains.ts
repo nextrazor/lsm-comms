@@ -1,7 +1,7 @@
 import {
   type ExchangeAccountDTO,
   getMeetingJoinAvailability,
-  isPlushkinBotConversation,
+  isPlushkinDm,
   isSessionExpiredHttpStatus,
 } from "@lsm/shared/client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -207,7 +207,7 @@ export function useWorkspaceDomains(p: UseWorkspaceDomainsParams) {
 
   const handleOpenPlushkinChat = useCallback(async () => {
     if (!p.token || p.user?.role === "guest") return;
-    const existing = conversations.find((c) => isPlushkinBotConversation(c));
+    const existing = conversations.find((c) => isPlushkinDm(c));
     if (existing) {
       openCreatedConversation(existing, true);
       return;

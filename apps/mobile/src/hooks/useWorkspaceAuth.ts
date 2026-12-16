@@ -7,6 +7,7 @@ import { ApiError, mobileApi } from "../api";
 import type { MobileNavSection } from "../components/shell/MobileBottomNav";
 import {
   extractChatInviteTokenFromUrl,
+  extractGroupInviteCodeFromUrl,
   extractMeetingSlugFromUrl,
   extractOidcCallbackFromUrl,
   extractWorkspaceDeepLink,
@@ -76,6 +77,7 @@ export function useWorkspaceAuth(p: {
 
   const [pendingMeetingSlug, setPendingMeetingSlug] = useState<string | null>(null);
   const [pendingChatInviteToken, setPendingChatInviteToken] = useState<string | null>(null);
+  const [pendingGroupInviteCode, setPendingGroupInviteCode] = useState<string | null>(null);
   const [pendingOidcTicket, setPendingOidcTicket] = useState<string | null>(null);
   const [oidcExchanging, setOidcExchanging] = useState(false);
   const [suppressAutoSso, setSuppressAutoSso] = useState(false);
@@ -147,6 +149,8 @@ export function useWorkspaceAuth(p: {
     }
     const chatInvite = extractChatInviteTokenFromUrl(url);
     if (chatInvite) setPendingChatInviteToken(chatInvite);
+    const groupInvite = extractGroupInviteCodeFromUrl(url);
+    if (groupInvite) setPendingGroupInviteCode(groupInvite);
     const slug = extractMeetingSlugFromUrl(url);
     if (slug) {
       if (isInitial) {
@@ -541,6 +545,8 @@ export function useWorkspaceAuth(p: {
     pendingMeetingSlug,
     setPendingMeetingSlug,
     pendingChatInviteToken,
+    pendingGroupInviteCode,
+    setPendingGroupInviteCode,
     setPendingChatInviteToken,
     oidcExchanging,
     suppressAutoSso,

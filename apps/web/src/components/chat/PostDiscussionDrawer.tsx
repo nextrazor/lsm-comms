@@ -10,10 +10,12 @@ import { Loader2, MessageSquare } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../api";
 import { useWebBackDismiss } from "../../hooks/useMobileBackNav";
+import { useSwipeBackGesture } from "../../hooks/useSwipeBackGesture";
 import type { PhotoUploadQuality } from "../../lib/imageUpload";
 import { toTombstoneMessage, useConversationMessages } from "../../lib/useConversationMessages";
 import { getOpenModalCount } from "../../lib/useModalA11y";
 import { MessageComposer, type MessageComposerHandle } from "./MessageComposer";
+import { MessageContextMenu, type MessageContextMenuTarget } from "./MessageContextMenu";
 import { MessageFeedList } from "./MessageFeedList";
 import { PostDiscussionHeader } from "./PostDiscussionHeader";
 import { ScrollToBottomButton } from "./ScrollToBottomButton";
@@ -76,16 +78,19 @@ export function PostDiscussionDrawer({
   const [replyTo, setReplyTo] = useState<ReplyPreviewDTO | null>(null);
   const [editingMessage, setEditingMessage] = useState<ChatMessageDTO | null>(null);
   const [openPickerId, setOpenPickerId] = useState<string | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<MessageContextMenuTarget | null>(null);
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const [pendingFiles, setPendingFiles] = useState<File[]>([]);
   const [captionSeed, setCaptionSeed] = useState("");
 
+  const drawerRef = useRef<HTMLElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const listContentRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<MessageComposerHandle>(null);
   const replyToRef = useRef(replyTo);
   replyToRef.current = replyTo;
   useWebBackDismiss(open && Boolean(post), onClose);
+  useSwipeBackGesture(drawerRef, open && post ? onClose : undefined);
 
   const {
     showScrollDown,
@@ -136,6 +141,7 @@ export function PostDiscussionDrawer({
     setReplyTo(null);
     setEditingMessage(null);
     setOpenPickerId(null);
+    setCtxMenu(null);
     setConfirmClean(false);
     setPendingFiles([]);
     resetScrollState();
@@ -354,6 +360,7 @@ export function PostDiscussionDrawer({
 
   return (
     <aside
+      ref={drawerRef}
       data-testid="post-discussion-drawer"
       className="fixed inset-x-0 top-0 z-40 flex h-[var(--lsm-vh,100dvh)] w-full flex-col border-l border-line bg-canvas sm:static sm:z-auto sm:h-full sm:w-[390px] sm:shrink-0 lg:w-[430px]"
     >
@@ -432,11 +439,12 @@ export function PostDiscussionDrawer({
                 else syncScrollMetrics();
               }}
               onOpenUserProfile={onOpenUserProfile}
+              onOpenContextMenu={setCtxMenu}
               emptyOrLoading={
                 loading ? (
                   <div className="flex items-center justify-center py-10 text-xs text-fg-muted">
                     <Loader2 className="mr-2 h-4 w-4 animate-spin text-sky-400" />
-                    Загрузка комментариев...
+                    Загрузка комментариев…
                   </div>
                 ) : comments.length === 0 && !hasThreadUploads ? (
                   <div className="flex flex-col items-center justify-center py-12 text-center text-xs text-fg-muted">
@@ -542,6 +550,28 @@ export function PostDiscussionDrawer({
             }}
           />
         </Suspense>
+      )}
+      {ctxMenu && (
+        <MessageContextMenu
+          target={ctxMenu}
+          ctx={{
+            currentUserId,
+            canPost: effectiveCanPost,
+            canModerate,
+            isEmployee,
+            isThread: true,
+            conversationType: "channel",
+            commentsEnabled,
+          }}
+          onClose={() => setCtxMenu(null)}
+          onReact={(m, emoji) => void handleToggleReaction(m.id, emoji)}
+          handlers={{
+            reply: handleReplyComment,
+            edit: handleEditComment,
+            delete: (m) => void handleDeleteComment(m),
+            ...(onForwardMessage ? { forward: handleForwardComment } : {}),
+          }}
+        />
       )}
     </aside>
   );

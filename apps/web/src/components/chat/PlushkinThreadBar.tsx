@@ -1,4 +1,4 @@
-import { type ConversationSummaryDTO, isPlushkinBotConversation } from "@lsm/shared/client";
+import { type ConversationSummaryDTO, isPlushkinDm } from "@lsm/shared/client";
 import {
   Check,
   ChevronDown,
@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../api";
+import { resolveCallButtonAction } from "../../lib/chatTelegramHelpers";
 import { useDismissible } from "../ui/Primitives";
 
 export async function openPlushkinBotDm(
@@ -39,7 +40,9 @@ export function ConversationPrimaryHeaderAction({
   token,
   conversations,
   startingCall,
+  canUseGroupVideoChat = true,
   onStartDirectCall,
+  onStartGroupVideoChat,
   onOpenThread,
   onUpdateThread,
 }: {
@@ -47,12 +50,14 @@ export function ConversationPrimaryHeaderAction({
   token: string | null;
   conversations: ConversationSummaryDTO[];
   startingCall: boolean;
+  canUseGroupVideoChat?: boolean;
   onStartDirectCall: (id: string) => void;
+  onStartGroupVideoChat?: (id: string, withVideo: boolean) => void;
   onOpenThread: (conv: ConversationSummaryDTO) => void;
   onUpdateThread: (conv: ConversationSummaryDTO) => void;
 }) {
   if (!conversation) return null;
-  if (isPlushkinBotConversation(conversation) && token) {
+  if (isPlushkinDm(conversation) && token) {
     return (
       <PlushkinThreadBar
         token={token}
@@ -63,23 +68,24 @@ export function ConversationPrimaryHeaderAction({
       />
     );
   }
-  if (conversation.type !== "dm" && conversation.type !== "group") return null;
+  const action = resolveCallButtonAction(conversation.type, canUseGroupVideoChat);
+  if (!action) return null;
+  const label = action === "group_audio" ? "Аудиочат группы" : "Позвонить";
   return (
     <button
       type="button"
       data-testid="direct-call-btn"
       disabled={startingCall}
-      onClick={() => onStartDirectCall(conversation.id)}
-      title="Позвонить"
-      aria-label="Позвонить"
-      className="lsm-call-btn inline-flex h-8 items-center gap-1.5 rounded-lg px-2 sm:px-2.5 text-xs font-medium disabled:opacity-50 transition"
+      onClick={() =>
+        action === "group_audio" && onStartGroupVideoChat
+          ? onStartGroupVideoChat(conversation.id, false)
+          : onStartDirectCall(conversation.id)
+      }
+      title={label}
+      aria-label={label}
+      className="inline-flex h-8 w-8 items-center justify-center rounded-full text-fg-muted transition-colors hover:bg-tint-strong hover:text-fg disabled:opacity-50"
     >
-      {startingCall ? (
-        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-      ) : (
-        <Phone className="h-3.5 w-3.5" />
-      )}
-      <span className="hidden sm:inline">Позвонить</span>
+      {startingCall ? <Loader2 className="h-4 w-4 animate-spin" /> : <Phone className="h-4 w-4" />}
     </button>
   );
 }
@@ -145,14 +151,14 @@ function PlushkinThreadBar({
   };
 
   const primaryIds = useMemo(
-    () => new Set(conversations.filter(isPlushkinBotConversation).map((c) => c.id)),
+    () => new Set(conversations.filter(isPlushkinDm).map((c) => c.id)),
     [conversations],
   );
 
   const threads = useMemo(() => {
     const byId = new Map<string, ConversationSummaryDTO>();
     for (const c of conversations) {
-      if (isPlushkinBotConversation(c)) byId.set(c.id, c);
+      if (isPlushkinDm(c)) byId.set(c.id, c);
     }
     byId.set(activeConversation.id, activeConversation);
     for (const c of remoteThreads) byId.set(c.id, c);
@@ -317,7 +323,7 @@ function PlushkinThreadBar({
                   data-testid="plushkin-threads-search"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Поиск по диалогам..."
+                  placeholder="Поиск по диалогам…"
                   className="h-7 w-full rounded-lg border border-line bg-surface pl-7 pr-6 text-[11px] text-fg placeholder:text-fg-dim focus:border-accent/50 focus:outline-none"
                 />
                 {search && (
@@ -458,7 +464,7 @@ function PlushkinThreadBar({
                                   title="Удалить диалог"
                                   aria-label="Удалить диалог"
                                   onClick={() => setConfirmDeleteId(t.id)}
-                                  className="inline-flex h-6 w-6 items-center justify-center rounded-md text-fg-muted opacity-70 transition hover:bg-rose-500/15 hover:text-rose-500 hover:opacity-100 disabled:opacity-40"
+                                  className="inline-flex h-6 w-6 items-center justify-center rounded-md text-fg-muted opacity-70 transition hover:bg-danger/15 hover:text-danger hover:opacity-100 disabled:opacity-40"
                                 >
                                   <Trash2 className="h-3 w-3" />
                                 </button>

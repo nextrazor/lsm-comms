@@ -56,7 +56,7 @@ import {
 import { invalidateGlobalStorageUsageCache } from "./quotas.js";
 import { stopAndFinalizeRecording } from "./recording-control.js";
 import { deleteObjectFromS3 } from "./s3.js";
-import { reapStaleCallsAndInvites } from "./stale-call-cleanup.js";
+import { ABANDONED_VIDEO_CHAT_MS, reapStaleCallsAndInvites } from "./stale-call-cleanup.js";
 import {
   createAndEmitUserNotification,
   createAndEmitUserNotificationsBatch,
@@ -282,14 +282,23 @@ async function scheduleNextStaleCallReap(): Promise<void> {
   if (staleCallReaperStopped) return;
   try {
     const res = await db.execute(
-      sql`SELECT (SELECT min(created_at) FROM call_sessions WHERE kind = 'direct_call' AND status = 'ringing') AS next_call, (SELECT min(created_at) FROM call_invites WHERE status = 'ringing') AS next_invite`,
+      sql`SELECT (SELECT min(created_at) FROM call_sessions WHERE kind = 'direct_call' AND status = 'ringing') AS next_call, (SELECT min(created_at) FROM call_invites WHERE status = 'ringing') AS next_invite, (SELECT min(started_at) FROM conversation_video_chats WHERE status = 'active') AS next_video_chat`,
     );
-    const row = (res.rows[0] ?? {}) as { next_call?: unknown; next_invite?: unknown };
-    const times = [row.next_call, row.next_invite]
-      .map((v) => (v ? new Date(String(v)).getTime() : NaN))
-      .filter((ms) => Number.isFinite(ms));
-    if (times.length === 0) return;
-    armStaleCallReaperAt(Math.min(...times) + MISSED_CALL_TIMEOUT_MS + 10_000);
+    const row = (res.rows[0] ?? {}) as {
+      next_call?: unknown;
+      next_invite?: unknown;
+      next_video_chat?: unknown;
+    };
+    const toMs = (v: unknown) => (v ? new Date(String(v)).getTime() : NaN);
+    const dueTimes = [toMs(row.next_call), toMs(row.next_invite)]
+      .filter((ms) => Number.isFinite(ms))
+      .map((ms) => ms + MISSED_CALL_TIMEOUT_MS + 10_000);
+    const videoChatMs = toMs(row.next_video_chat);
+    // Active video chats are re-checked at most once per minute until they are abandoned.
+    if (Number.isFinite(videoChatMs))
+      dueTimes.push(Math.max(videoChatMs + ABANDONED_VIDEO_CHAT_MS, Date.now() + 60_000));
+    if (dueTimes.length === 0) return;
+    armStaleCallReaperAt(Math.min(...dueTimes));
   } catch {
     /* ignore startup/transient error */
   }
@@ -1087,6 +1096,8 @@ export interface EndMeetingLifecycleParams {
   systemMessage?: string | null;
   systemMessageType?: "system" | "call_log";
   emitCallEndedToMembers?: string[];
+  /** Drop-in group video chats: sockets refresh UIs live, so no offline "call ended" push. */
+  skipOfflineCallEndedPush?: boolean;
   directCallReason?: "cancelled" | "ended";
   deleteRoom?: boolean;
   asyncTeardown?: boolean;
@@ -1293,7 +1304,8 @@ export async function endMeetingLifecycle(
       "call:ended",
       { callId: session.id, reason: params.directCallReason ?? "ended" },
     );
-    void sendCallEndedPush(params.emitCallEndedToMembers, session.id, session.conversationId);
+    if (!params.skipOfflineCallEndedPush)
+      void sendCallEndedPush(params.emitCallEndedToMembers, session.id, session.conversationId);
   }
 
   let webhooksDispatched = 0;

@@ -1,11 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { deflateRawSync, deflateSync } from "node:zlib";
-import {
-  extractDocxText,
-  extractPdfText,
-  resolveSummaryTitle,
-} from "../src/routes/plushkin-multimodal.js";
+import { extractDocxText, extractPdfText } from "../src/routes/plushkin-multimodal.js";
+import { resolveSummaryTitle } from "../src/services/conversation-summary.js";
 
 function buildMinimalZip(fileName: string, content: string, withDataDescriptor = false): Buffer {
   const nameBuf = Buffer.from(fileName, "utf8");

@@ -1,18 +1,13 @@
 import {
   type ChatMessageDTO,
   type ConversationSummaryDTO,
-  isPlushkinBotConversation,
+  isPlushkinDm,
   type UserRole,
 } from "@lsm/shared/client";
 import { ScrollView, Text, View } from "react-native";
 import { isConversationMuted } from "../../chatUtils";
-import {
-  ActionSheet,
-  type ActionSheetItem,
-  copyText,
-  createThemedStyles,
-  ModalSheet,
-} from "../../ui";
+import { ActionSheet, type ActionSheetItem, createThemedStyles, ModalSheet } from "../../ui";
+import { MobileMessageContextMenu } from "./MobileMessageContextMenu";
 
 interface ChatDetailSheetsProps {
   conversation: ConversationSummaryDTO;
@@ -20,7 +15,8 @@ interface ChatDetailSheetsProps {
   currentUserRole?: UserRole;
   isThread: boolean;
   canPost: boolean;
-  canAdmin: boolean;
+  /** Owner/admin/moderator or platform admin (Web `canModerateConv`). */
+  canModerate: boolean;
   isAsModalSheet?: boolean;
   menuMessage: ChatMessageDTO | null;
   onCloseMenuMessage: () => void;
@@ -30,6 +26,7 @@ interface ChatDetailSheetsProps {
   onCloseAttach: () => void;
   reactionUsersTarget: ChatMessageDTO | null;
   onCloseReactionUsers: () => void;
+  onReact: (msgId: string, emoji: string) => void;
   onReply: (msg: ChatMessageDTO) => void;
   onEdit: (msg: ChatMessageDTO) => void;
   onPin: (msg: ChatMessageDTO) => void;
@@ -45,6 +42,8 @@ interface ChatDetailSheetsProps {
   onOpenSharedMedia: () => void;
   onOpenClean: () => void;
   onOpenInfo: () => void;
+  onOpenBots?: () => void;
+  pendingJoinCount?: number;
   onPickMediaSource: (source: "gallery" | "camera" | "files") => void;
   onOpenPollCreator: () => void;
 }
@@ -52,82 +51,8 @@ interface ChatDetailSheetsProps {
 export function ChatDetailSheets(p: ChatDetailSheetsProps) {
   const s = useStyles();
   const isGuest = p.currentUserRole === "guest";
-  const isPlushkin = isPlushkinBotConversation(p.conversation);
+  const isPlushkin = isPlushkinDm(p.conversation);
   const isMuted = isConversationMuted(p.conversation);
-
-  const msgItems: ActionSheetItem[] = p.menuMessage
-    ? (() => {
-        const m = p.menuMessage;
-        const isMine = m.senderId === p.currentUserId;
-        const isDeleted = Boolean(m.deletedAt);
-        const list: ActionSheetItem[] = [];
-        if (!isDeleted && p.canPost) {
-          list.push({
-            label: "Ответить",
-            icon: "return-down-back-outline",
-            onPress: () => p.onReply(m),
-          });
-        }
-        if (!isDeleted && !isGuest) {
-          list.push({
-            label: "Реакция",
-            icon: "happy-outline",
-            onPress: () => p.onOpenReactionPicker(m),
-          });
-        }
-        if (!isDeleted && m.content) {
-          list.push({
-            label: "Копировать текст",
-            icon: "copy-outline",
-            onPress: () => void copyText(m.content),
-          });
-        }
-        if (!isDeleted && isMine && m.type === "text") {
-          list.push({
-            label: "Редактировать",
-            icon: "create-outline",
-            onPress: () => p.onEdit(m),
-          });
-        }
-        if (!isDeleted && !p.isThread) {
-          list.push({
-            label: m.pinnedAt || m.personalPinnedAt ? "Управление закрепом" : "Закрепить",
-            icon: "pin-outline",
-            onPress: () => p.onPin(m),
-          });
-        }
-        if (!isDeleted && !isGuest) {
-          list.push({
-            label: "Переслать",
-            icon: "arrow-redo-outline",
-            onPress: () => p.onForward(m),
-          });
-        }
-        if (!isDeleted && !p.isThread && p.conversation.type === "channel") {
-          list.push({
-            label: "Обсуждение",
-            icon: "chatbubble-outline",
-            onPress: () => p.onOpenThread(m),
-          });
-        }
-        if (!isDeleted) {
-          list.push({
-            label: "Выбрать сообщения",
-            icon: "checkmark-done-outline",
-            onPress: () => p.onEnterSelect(m),
-          });
-        }
-        if (!isDeleted && (isMine || p.canAdmin)) {
-          list.push({
-            label: "Удалить",
-            icon: "trash-outline",
-            tone: "danger",
-            onPress: () => p.onDelete(m.id),
-          });
-        }
-        return list;
-      })()
-    : [];
 
   const overflowItems: ActionSheetItem[] = [
     { label: "Поиск в чате", icon: "search-outline", onPress: p.onOpenSearch },
@@ -153,7 +78,7 @@ export function ChatDetailSheets(p: ChatDetailSheetsProps) {
           },
         ]
       : []),
-    ...(p.canAdmin || p.conversation.type === "dm" || isPlushkin
+    ...(p.canModerate || p.conversation.type === "dm" || isPlushkin
       ? [
           {
             label: "Очистить сообщения",
@@ -162,9 +87,13 @@ export function ChatDetailSheets(p: ChatDetailSheetsProps) {
           },
         ]
       : []),
+    ...(p.onOpenBots && !p.isThread && p.conversation.type !== "dm" && !isGuest
+      ? [{ label: "Боты", icon: "hardware-chip-outline" as const, onPress: p.onOpenBots }]
+      : []),
     {
       label: "Информация о чате",
       icon: "information-circle-outline",
+      ...(p.pendingJoinCount ? { subtitle: `Заявок на вступление: ${p.pendingJoinCount}` } : {}),
       onPress: p.onOpenInfo,
     },
   ];
@@ -198,12 +127,25 @@ export function ChatDetailSheets(p: ChatDetailSheetsProps) {
 
   return (
     <>
-      <ActionSheet
-        visible={Boolean(p.menuMessage)}
+      <MobileMessageContextMenu
+        message={p.menuMessage}
+        currentUserId={p.currentUserId}
+        canPost={p.canPost}
+        canModerate={p.canModerate}
+        isGuest={isGuest}
+        isThread={p.isThread}
+        conversationType={p.conversation.type}
+        commentsEnabled={Boolean(p.conversation.commentsEnabled)}
         onClose={p.onCloseMenuMessage}
-        title="Сообщение"
-        items={msgItems}
-        asModal={p.isAsModalSheet}
+        onReact={p.onReact}
+        onMoreReactions={p.onOpenReactionPicker}
+        onReply={p.onReply}
+        onForward={p.onForward}
+        onPin={p.onPin}
+        onEdit={p.onEdit}
+        onOpenThread={p.onOpenThread}
+        onEnterSelect={p.onEnterSelect}
+        onDelete={p.onDelete}
       />
 
       <ActionSheet

@@ -103,7 +103,7 @@ export function GlobalSearchModal({
             data-testid="global-search-input"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Введите текст сообщения или имя файла..."
+            placeholder="Введите текст сообщения или имя файла…"
             className="pl-9 pr-9"
           />
           {query && (
@@ -149,7 +149,7 @@ export function GlobalSearchModal({
         {loading ? (
           <div className="flex items-center justify-center py-10 text-xs text-fg-muted">
             <Loader2 className="mr-2 h-4 w-4 animate-spin text-accent" />
-            Поиск сообщений...
+            Поиск сообщений…
           </div>
         ) : !hasQueryOrFilter ? (
           <div className="py-12 text-center text-xs text-fg-dim">

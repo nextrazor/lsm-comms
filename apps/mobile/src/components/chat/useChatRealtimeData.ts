@@ -1,14 +1,24 @@
-import type {
-  ChatMessageDTO,
-  ConversationMemberDTO,
-  ConversationSummaryDTO,
-  PublicUser,
-  ScheduledMessageDTO,
-  UserRole,
+import {
+  type ChatMessageDTO,
+  type ConversationMemberDTO,
+  type ConversationSummaryDTO,
+  type ConversationTopicDTO,
+  messageBelongsToTopic,
+  type PublicUser,
+  type ScheduledMessageDTO,
+  type UserRole,
 } from "@lsm/shared/client";
-import { type Dispatch, type SetStateAction, useCallback, useEffect, useState } from "react";
+import {
+  type Dispatch,
+  type SetStateAction,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import type { AppStateStatus } from "react-native";
 import { mobileApi } from "../../api";
+import { buildTopicQueryScope, filterMessagesToTopic } from "../../lib/mobileChatTelegramHelpers";
 import { applyDeletedPatch, mergeFetched, normPoll } from "../../screens/chatDetailHelpers";
 import {
   bindMobileSocketEvents,
@@ -24,6 +34,7 @@ export function useChatRealtimeData({
   currentUserId,
   currentUserRole,
   threadRootPost,
+  activeTopic = null,
   propUsers,
   setMessages,
   setUnreadBelow,
@@ -45,6 +56,7 @@ export function useChatRealtimeData({
   currentUserId: string;
   currentUserRole?: UserRole;
   threadRootPost?: ChatMessageDTO;
+  activeTopic?: Pick<ConversationTopicDTO, "id" | "isGeneral"> | null;
   propUsers?: PublicUser[];
   setMessages: Dispatch<SetStateAction<ChatMessageDTO[]>>;
   setUnreadBelow: Dispatch<SetStateAction<number>>;
@@ -77,6 +89,10 @@ export function useChatRealtimeData({
   const [searchIdx, setSearchIdx] = useState(0);
   const [searching, setSearching] = useState(false);
 
+  const scheduledTopicId = conversation.topicsEnabled && activeTopic ? activeTopic.id : undefined;
+  const scheduledTopicRef = useRef<string | undefined>(scheduledTopicId);
+  scheduledTopicRef.current = scheduledTopicId;
+
   const refreshPinned = useCallback(
     async (convId = conversation.id) => {
       if (threadRootPost) return;
@@ -84,13 +100,26 @@ export function useChatRealtimeData({
         const res = await mobileApi.listMessages(serverUrl, token, convId, {
           pinnedOnly: true,
           limit: 50,
+          ...buildTopicQueryScope(conversation.topicsEnabled, activeTopic),
         });
-        if (activeConvRef.current === convId) setServerPinned(res.messages);
+        if (activeConvRef.current === convId) {
+          setServerPinned(
+            filterMessagesToTopic(res.messages, conversation.topicsEnabled, activeTopic),
+          );
+        }
       } catch {
         // Non-fatal
       }
     },
-    [activeConvRef, conversation.id, serverUrl, threadRootPost, token],
+    [
+      activeConvRef,
+      activeTopic,
+      conversation.id,
+      conversation.topicsEnabled,
+      serverUrl,
+      threadRootPost,
+      token,
+    ],
   );
 
   const refreshMembers = useCallback(
@@ -115,14 +144,25 @@ export function useChatRealtimeData({
         setScheduledMessages([]);
         return;
       }
+      const reqTopicId = scheduledTopicId;
       try {
-        const res = await mobileApi.listScheduledMessages(serverUrl, token, convId);
-        if (activeConvRef.current === convId) setScheduledMessages(res.scheduledMessages);
+        const res = await mobileApi.listScheduledMessages(serverUrl, token, convId, reqTopicId);
+        if (activeConvRef.current === convId && scheduledTopicRef.current === reqTopicId) {
+          setScheduledMessages(res.scheduledMessages);
+        }
       } catch {
         // Non-fatal
       }
     },
-    [activeConvRef, conversation.id, currentUserRole, serverUrl, threadRootPost, token],
+    [
+      activeConvRef,
+      conversation.id,
+      currentUserRole,
+      scheduledTopicId,
+      serverUrl,
+      threadRootPost,
+      token,
+    ],
   );
 
   useEffect(() => setLiveRootPost(threadRootPost), [threadRootPost]);
@@ -148,10 +188,13 @@ export function useChatRealtimeData({
   }, [propUsers, serverUrl, token]);
 
   useEffect(() => {
-    void refreshPinned(conversation.id);
     void refreshMembers(conversation.id);
+  }, [conversation.id, refreshMembers]);
+
+  useEffect(() => {
+    void refreshPinned(conversation.id);
     void refreshScheduled(conversation.id);
-  }, [conversation.id, refreshMembers, refreshPinned, refreshScheduled]);
+  }, [conversation.id, refreshPinned, refreshScheduled]);
 
   useEffect(() => {
     if (!searchOpen || !searchQuery.trim()) {
@@ -168,11 +211,14 @@ export function useChatRealtimeData({
           q: searchQuery.trim(),
           limit: 40,
           threadRootId: threadRootPost?.id,
+          ...buildTopicQueryScope(conversation.topicsEnabled, activeTopic),
           signal: ctrl.signal,
         })
         .then((res) => {
           if (ctrl.signal.aborted) return;
-          setSearchResults(res.messages);
+          setSearchResults(
+            filterMessagesToTopic(res.messages, conversation.topicsEnabled, activeTopic),
+          );
           setSearchIdx(0);
         })
         .catch(() => {
@@ -186,7 +232,16 @@ export function useChatRealtimeData({
       ctrl.abort();
       clearTimeout(timer);
     };
-  }, [conversation.id, searchOpen, searchQuery, serverUrl, threadRootPost?.id, token]);
+  }, [
+    activeTopic,
+    conversation.id,
+    conversation.topicsEnabled,
+    searchOpen,
+    searchQuery,
+    serverUrl,
+    threadRootPost?.id,
+    token,
+  ]);
 
   const stepSearch = useCallback(
     (delta: -1 | 1) => {
@@ -211,6 +266,9 @@ export function useChatRealtimeData({
     if (!socket) return;
     const convId = conversation.id;
     const threadId = threadRootPost?.id;
+    const topicId = activeTopic?.id;
+    // Forum groups track unread per topic (markTopicRead); a conversation-wide read would wipe it.
+    const topicsEnabled = Boolean(conversation.topicsEnabled);
     const leaveRoom = joinMobileConversationRoom(socket, convId);
     const applyBulkDeleted = (ids: Set<string>, deletedAt: string) => {
       if (threadId && ids.has(threadId)) {
@@ -225,7 +283,7 @@ export function useChatRealtimeData({
       connect: () => {
         if (hasNewerRef.current) return;
         void mobileApi
-          .listMessages(serverUrl, token, convId, { limit: 80, threadRootId: threadId })
+          .listMessages(serverUrl, token, convId, { limit: 80, threadRootId: threadId, topicId })
           .then((res) => {
             if (activeConvRef.current === convId && activeThreadRef.current === threadId) {
               setMessages((p) => applyAnchoredWindow(mergeFetched(res.messages, p)));
@@ -236,7 +294,8 @@ export function useChatRealtimeData({
       "message:new": (msg) => {
         if (
           msg.conversationId !== convId ||
-          (threadId ? msg.threadRootId !== threadId : msg.threadRootId != null)
+          (threadId ? msg.threadRootId !== threadId : msg.threadRootId != null) ||
+          !messageBelongsToTopic(msg, activeTopic)
         ) {
           return;
         }
@@ -249,6 +308,7 @@ export function useChatRealtimeData({
         else if (msg.senderId !== currentUserId) setUnreadBelow((c) => c + 1);
         if (
           !threadId &&
+          !topicsEnabled &&
           msg.senderId !== currentUserId &&
           nearBottomRef.current &&
           appStateRef.current === "active"
@@ -350,9 +410,11 @@ export function useChatRealtimeData({
   }, [
     activeConvRef,
     activeThreadRef,
+    activeTopic,
     appStateRef,
     applyAnchoredWindow,
     conversation.id,
+    conversation.topicsEnabled,
     currentUserId,
     hasNewerRef,
     nearBottomRef,

@@ -20,6 +20,7 @@ import type { MobileUpdateCheckResult } from "../updater";
 import { CommandPaletteModal } from "./CommandPaletteModal";
 import { ComposeChatModals, type ComposeModalMode } from "./chat/ComposeChatModals";
 import { ExternalInviteModal } from "./chat/ExternalInviteModal";
+import { MobileInviteJoinSheet } from "./chat/MobileInviteJoinSheet";
 import { MobileUserProfileModal } from "./MobileUserProfileModal";
 import { AiMeetingModal } from "./meeting/AiMeetingModal";
 import { type MeetingFormDraftInput, MeetingFormModal } from "./meeting/MeetingFormModal";
@@ -90,12 +91,15 @@ export interface AppOverlaysHostProps {
   }) => void;
   aiMeetingOpen: boolean;
   setAiMeetingOpen: (v: boolean) => void;
+  groupInviteCode: string | null;
+  onCloseGroupInvite: () => void;
   onToggleSound: (next: boolean) => void;
   onToggleTheme: () => void;
   onNavigateTab: (nav: MobileNavSection | "admin") => void;
   onOpenPlushkin: () => void;
   onCreateDm: (userId: string) => Promise<void>;
   onCreatedConversation: (conv: ConversationSummaryDTO) => void;
+  onShowToast: (title: string, body?: string) => void;
   onSelectConversationId: (convId: string, jumpId?: string | null) => void;
   onOpenMeetingChat: (m: MeetingSummary) => void;
   onJoinMeetingFromPreJoin: (
@@ -175,6 +179,16 @@ export function AppOverlaysHost(p: AppOverlaysHostProps) {
         serverUrl={p.serverUrl}
         token={p.token}
         onClose={() => p.setExternalInviteOpen(false)}
+      />
+
+      <MobileInviteJoinSheet
+        serverUrl={p.serverUrl}
+        token={p.token}
+        code={p.groupInviteCode}
+        onClose={p.onCloseGroupInvite}
+        onOpenConversation={p.onCreatedConversation}
+        onOpenConversationById={p.onSelectConversationId}
+        onShowToast={p.onShowToast}
       />
 
       <ProfileMenuSheet

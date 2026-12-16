@@ -15,4 +15,5 @@ export const userAiPreferences = pgTable("user_ai_preferences", {
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
+export * from "./schema-chat-telegram.js";
 export * from "./schema-release-channels.js";
