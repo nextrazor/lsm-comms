@@ -374,6 +374,7 @@ export async function streamS3ToFastifyReply(input: {
   etag?: string;
   cacheControl?: string;
   extraHeaders?: Record<string, string>;
+  transformBody?: (body: Readable) => Readable;
 }) {
   const normalizedEtag = input.etag ? normalizeEtag(input.etag) : undefined;
   const rangeHeader =
@@ -434,7 +435,12 @@ export async function streamS3ToFastifyReply(input: {
       input.reply.header("Content-Length", String(obj.contentLength));
     if (obj.contentRange) input.reply.header("Content-Range", obj.contentRange);
 
-    return input.reply.send(isHead ? Readable.from([]) : obj.body);
+    const responseBody = isHead
+      ? Readable.from([])
+      : obj.body && input.transformBody
+        ? input.transformBody(obj.body)
+        : obj.body;
+    return input.reply.send(responseBody);
   } catch (err) {
     if (err instanceof S3HttpError) {
       if (err.statusCode === 404 || err.code === "NoSuchKey" || err.code === "NotFound")

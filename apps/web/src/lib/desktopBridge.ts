@@ -122,6 +122,8 @@ export interface LsmDesktopBridge {
   openServerSettings: () => void;
   checkForUpdates?: (opts?: { silent?: boolean }) => Promise<unknown>;
   getUpdaterState?: () => Promise<unknown>;
+  downloadUpdate?: () => Promise<unknown>;
+  installUpdate?: () => Promise<{ ok: boolean; deferred?: boolean; error?: string }>;
   onUpdaterState?: (cb: (state: unknown) => void) => () => void;
   openUpdater?: () => void;
   clearCacheAndReload?: () => Promise<unknown>;

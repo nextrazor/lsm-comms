@@ -31,5 +31,12 @@ export const systemQuotaAndTagColumns = () => ({
   globalStorageQuotaGb: integer("global_storage_quota_gb").notNull().default(25),
   allowAudioVideoRecording: boolean("allow_audio_video_recording").notNull().default(true),
   maxRecordingDurationMinutes: integer("max_recording_duration_minutes").notNull().default(180),
+  updateDownloadMaxMbps: integer("update_download_max_mbps").notNull().default(12),
+  updateDownloadDuringCallsMaxMbps: integer("update_download_during_calls_max_mbps")
+    .notNull()
+    .default(4),
+  updateDownloadMaxConcurrent: integer("update_download_max_concurrent").notNull().default(4),
+  autoDeployBuildMaxCpus: integer("auto_deploy_build_max_cpus").notNull().default(2),
+  dockerBuildCacheKeepGb: integer("docker_build_cache_keep_gb").notNull().default(8),
   contactQuickTags: jsonb("contact_quick_tags").$type<string[]>().notNull().default([]),
 });

@@ -12,6 +12,7 @@ import {
   type UserRole,
 } from "@lsm/shared/agent";
 import { buildHeuristicRichAnswer, defaultFollowUpsFor } from "./chat-heuristics.js";
+import { recoverEmptyChatAnswer, stripThinkingTags } from "./chat-recovery.js";
 import { getPlushkinConfig } from "./config-client.js";
 import { type LlmMessage, runLlmCompletion } from "./llm/router.js";
 import type { CommsSessionContext } from "./tools/comms.js";
@@ -29,6 +30,8 @@ const TOOL_LABELS: Record<string, { provider: AiMessageStepDTO["provider"]; labe
   jira_create_issue: { provider: "jira", label: "Создание задачи в Jira" },
   confluence_search: { provider: "confluence", label: "Поиск в Confluence" },
   calendar_list_schedule: { provider: "comms", label: "Проверка календаря" },
+  comms_list_meetings: { provider: "comms", label: "Поиск встреч LSM.Comms" },
+  comms_get_meeting_results: { provider: "comms", label: "Чтение итогов встречи" },
   comms_read_chat_history: { provider: "comms", label: "Чтение истории чата" },
 };
 
@@ -200,6 +203,8 @@ export async function handlePrivateMeetingAsk(input: {
       },
     ];
     let rawAnswer = "";
+    let modelUsed = cfg.llmModel || "builtin-ru-v2";
+    let providerUsed: string = cfg.llmProvider;
     let webIngested = false;
     for (let stepIdx = 0; stepIdx <= 3; stepIdx += 1) {
       const isLast = stepIdx === 3;
@@ -207,16 +212,22 @@ export async function handlePrivateMeetingAsk(input: {
         config: cfg,
         messages,
         tools: isLast || webIngested ? [] : tools,
-        maxTokens: mode === "fast" ? 2400 : 4096,
-        timeoutMs: 50_000,
+        maxTokens: mode === "fast" ? 3072 : 6144,
+        timeoutMs: 55_000,
         preferFastModel: mode === "fast",
         speakerTier: tier,
       });
+      modelUsed = comp.modelUsed;
+      providerUsed = comp.providerUsed;
       if (isLast || comp.toolCalls.length === 0 || !toolCtx) {
-        rawAnswer = comp.content || "Готово!";
+        rawAnswer = comp.content;
         break;
       }
-      messages.push({ role: "assistant", content: comp.content, toolCalls: comp.toolCalls });
+      messages.push({
+        role: "assistant",
+        content: stripThinkingTags(comp.content),
+        toolCalls: comp.toolCalls,
+      });
       for (const tc of comp.toolCalls) {
         const t0 = Date.now();
         const res = webIngested
@@ -256,7 +267,23 @@ export async function handlePrivateMeetingAsk(input: {
         });
       }
     }
-    const parsed = parseStructuredAiOutput(rawAnswer);
+    let parsed = parseStructuredAiOutput(rawAnswer);
+    if (!parsed.content.trim()) {
+      const recovered = await recoverEmptyChatAnswer({
+        config: cfg,
+        messages,
+        steps,
+        initialThinking: parsed.thinking,
+        modelUsed,
+        providerUsed,
+        speakerTier: tier,
+      });
+      parsed = {
+        content: recovered.content,
+        thinking: recovered.thinking,
+        followUps: recovered.followUps.length > 0 ? recovered.followUps : parsed.followUps,
+      };
+    }
     content = parsed.content;
     thinking = parsed.thinking;
     followUps = parsed.followUps.length

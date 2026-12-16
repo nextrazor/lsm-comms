@@ -777,16 +777,12 @@ export function WorkspaceApp({
           />
         </Suspense>
       )}
-      {(workspaceToasts.length > 0 ||
-        messenger.messageToasts.length > 0 ||
-        Boolean(desktopUpdate.bannerProps)) && (
+      {desktopUpdate.bannerProps && <DesktopUpdateBanner {...desktopUpdate.bannerProps} />}
+      {(workspaceToasts.length > 0 || messenger.messageToasts.length > 0) && (
         <div
           aria-live="polite"
           className={`pointer-events-none fixed right-4 z-[115] flex w-[22rem] max-w-[calc(100vw-2rem)] flex-col gap-2.5 ${activeCall && isCallMinimized ? "top-14" : "top-4"}`}
         >
-          {desktopUpdate.bannerProps && (
-            <DesktopUpdateBanner embedded {...desktopUpdate.bannerProps} />
-          )}
           {messenger.messageToasts.map((t) => (
             <MessageNotificationToastCard
               key={t.id}

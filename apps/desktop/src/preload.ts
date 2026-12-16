@@ -74,6 +74,9 @@ contextBridge.exposeInMainWorld("lsmDesktop", {
       opts ? { silent: Boolean(opts.silent) } : undefined,
     ),
   getUpdaterState: (): Promise<unknown> => ipcRenderer.invoke("desktop:updater-get-state"),
+  downloadUpdate: (): Promise<unknown> => ipcRenderer.invoke("desktop:updater-download"),
+  installUpdate: (): Promise<{ ok: boolean; deferred?: boolean; error?: string }> =>
+    ipcRenderer.invoke("desktop:updater-install"),
   openUpdater: () => ipcRenderer.send("desktop:open-updater"),
   clearCacheAndReload: (): Promise<unknown> => ipcRenderer.invoke("desktop:clear-cache-and-reload"),
   setCallActive: (active: boolean) => ipcRenderer.send("desktop:set-call-active", Boolean(active)),

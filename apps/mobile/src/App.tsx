@@ -11,7 +11,6 @@ import { IncomingCallOverlay } from "./components/IncomingCallOverlay";
 import type { MeetingFormDraftInput } from "./components/meeting/MeetingFormModal";
 import { MobileBottomNav, type MobileNavSection } from "./components/shell/MobileBottomNav";
 import { MobileTopHeader } from "./components/shell/MobileTopHeader";
-import { UpdateBanner } from "./components/UpdateBanner";
 import { WorkspaceChatOverlay } from "./components/WorkspaceChatOverlay";
 import { WorkspaceTabBody } from "./components/WorkspaceTabBody";
 import { useAppSocket } from "./hooks/useAppSocket";
@@ -345,19 +344,6 @@ function AppContent() {
             </Pressable>
           ) : null}
 
-          {!selectedConversation &&
-          auth.updateCheck?.updateAvailable &&
-          auth.updateCheck.latest &&
-          !auth.updateBannerDismissed ? (
-            <UpdateBanner
-              visible
-              release={auth.updateCheck.latest}
-              mandatory={auth.updateCheck.mandatory}
-              onOpenModal={() => auth.setUpdateModalOpen(true)}
-              onDismiss={() => auth.setUpdateBannerDismissed(true)}
-            />
-          ) : null}
-
           {/* Chat overlay is positioned against this box, so it stays below banners / call bar. */}
           <View style={s.flex1}>
             <View
@@ -479,6 +465,8 @@ function AppContent() {
             notificationsLoading={domain.notificationsLoading}
             soundEnabled={domain.soundEnabled}
             updateCheck={auth.updateCheck}
+            updateBannerDismissed={auth.updateBannerDismissed}
+            isCallBusy={Boolean(activeCall || incomingCall)}
             composeMenuOpen={composeMenuOpen}
             setComposeMenuOpen={setComposeMenuOpen}
             composeChatModal={composeChatModal}

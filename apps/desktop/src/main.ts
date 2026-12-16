@@ -279,6 +279,7 @@ type ModalOpts = {
   minWidth?: number;
   minHeight?: number;
   resizable?: boolean;
+  modal?: boolean;
   title: string;
   html: string;
   query?: Record<string, string>;
@@ -296,7 +297,7 @@ function openModalWindow(opts: ModalOpts): BrowserWindow {
     maximizable: false,
     show: false,
     parent: parent ?? undefined,
-    modal: Boolean(parent),
+    modal: opts.modal ?? Boolean(parent),
     backgroundColor: getThemeBg(),
     title: opts.title,
     autoHideMenuBar: true,
@@ -353,11 +354,7 @@ const openUpdaterWindow = () =>
     (w) => {
       updaterWindow = w;
     },
-    { width: 520, height: 480, title: "Обновление LSM.Comms", html: "updater.html" },
-    (win) =>
-      win.on("close", (e) => {
-        if (!isQuitting && updater?.getState().mandatory) e.preventDefault();
-      }),
+    { width: 520, height: 480, modal: false, title: "Обновление LSM.Comms", html: "updater.html" },
   );
 
 const broadcastUpdaterState = (state: UpdaterState) => {
@@ -867,7 +864,7 @@ function registerIpcHandlers(): void {
     "desktop:updater-install": () =>
       updater ? updater.installDownloadedUpdate() : { ok: false, error: "Updater is not ready" },
     "desktop:updater-close": () => {
-      if (!updater?.getState().mandatory) closeWin(updaterWindow);
+      closeWin(updaterWindow);
     },
     "desktop:retry-connect": () => loadMainServerUrl(),
     "desktop:close-connect-window": () => closeWin(settingsWindow),
@@ -1028,7 +1025,11 @@ if (!(TEST_USER_DATA_DIR ? true : app.requestSingleInstanceLock())) {
     setCallActiveState(false);
     globalMicHotkey.dispose();
     notifications.dispose();
-    updater?.abortDownload();
+    if (updater?.hasReadyUpdate()) {
+      updater.installOnQuit();
+    } else {
+      updater?.abortDownload();
+    }
   });
   app.on("activate", () => focusMainWindow());
   app.on("window-all-closed", () => {

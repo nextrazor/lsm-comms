@@ -516,6 +516,11 @@ export const updateSystemSettingsSchema = z.object({
   globalStorageQuotaGb: intRange(1, 100_000).optional(),
   allowAudioVideoRecording: optBool(),
   maxRecordingDurationMinutes: intRange(5, 1440).optional(),
+  updateDownloadMaxMbps: intRange(0, 1000).optional(),
+  updateDownloadDuringCallsMaxMbps: intRange(0, 1000).optional(),
+  updateDownloadMaxConcurrent: intRange(0, 100).optional(),
+  autoDeployBuildMaxCpus: intRange(1, 16).optional(),
+  dockerBuildCacheKeepGb: intRange(1, 100).optional(),
 });
 export const adminUpdateAgentSchema = z.object({
   displayName: str(2, 80).optional(),

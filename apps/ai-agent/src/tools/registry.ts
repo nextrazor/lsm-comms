@@ -9,6 +9,7 @@ import { calendarCheckAvailability, calendarListSchedule } from "./calendar.js";
 import {
   type CommsSessionContext,
   commsCreateMeeting,
+  commsGetMeetingResults,
   commsListMeetings,
   commsListUsers,
   commsReadChatHistory,
@@ -81,7 +82,27 @@ export function getEnabledToolDefinitions(
 
   const tools: LlmToolDefinition[] = [
     def("comms_list_users", "Поиск сотрудников LSM.Comms.", { query: str("Имя, email, отдел") }),
-    def("comms_list_meetings", "Список встреч LSM.Comms.", {}),
+    def(
+      "comms_list_meetings",
+      "Поиск и список встреч LSM.Comms (прошедших, активных и предстоящих) с признаками наличия итогов и транскрипта.",
+      {
+        query: str("Поиск по названию или теме встречи"),
+        status: str("Фильтр статуса", ["all", "ended", "active", "upcoming"]),
+        limit: num("Лимит (1-50)"),
+      },
+    ),
+    def(
+      "comms_get_meeting_results",
+      "Получить итоги встречи LSM.Comms: AI-резюме, принятые решения, задачи, открытые вопросы, участников, выдержки из транскрипта и чата встречи.",
+      {
+        meetingId: str("UUID встречи (если уже известен из comms_list_meetings)"),
+        query: str(
+          "Название или тема встречи (если meetingId не известен — найдёт лучшую подходящую)",
+        ),
+        transcriptQuery: str("Необязательный фильтр по фразе/спикеру внутри транскрипта"),
+        includeTranscript: bool("Включить реплики транскрипта (по умолчанию true)"),
+      },
+    ),
     def(
       "comms_create_meeting",
       "Создать встречу и вернуть ссылку.",
@@ -344,7 +365,19 @@ const TOOL_HANDLERS: Record<string, ToolHandler> = {
       spaceKey: optStr(a.spaceKey),
     }),
   comms_list_users: (a, _c, ctx) => commsListUsers(ctx, { query: optStr(a.query) }),
-  comms_list_meetings: (_a, _c, ctx) => commsListMeetings(ctx),
+  comms_list_meetings: (a, _c, ctx) =>
+    commsListMeetings(ctx, {
+      query: optStr(a.query),
+      status: optStr(a.status),
+      limit: optNum(a.limit),
+    }),
+  comms_get_meeting_results: (a, _c, ctx) =>
+    commsGetMeetingResults(ctx, {
+      meetingId: optStr(a.meetingId),
+      query: optStr(a.query),
+      transcriptQuery: optStr(a.transcriptQuery),
+      includeTranscript: optBool(a.includeTranscript),
+    }),
   comms_create_meeting: (a, _c, ctx) =>
     commsCreateMeeting(ctx, {
       title: String(a.title ?? "Встреча"),

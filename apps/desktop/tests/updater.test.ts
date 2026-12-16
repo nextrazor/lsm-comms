@@ -213,6 +213,7 @@ test("desktop/updater: SHA-256 verification, update check/download state machine
     let openedWindow = 0;
     const updater = createDesktopUpdater({
       appVersion: "0.1.0",
+      autoDownload: false,
       getServerUrl: () => "https://comms.example.com",
       onStateChange: (s) => states.push(s.status),
       onOpenUpdaterWindow: () => {
@@ -278,6 +279,7 @@ test("desktop/updater: currentBuild tracking, build query param & silent notific
   const updater = createDesktopUpdater({
     appVersion: "0.2.0",
     appBuild: 42,
+    autoDownload: false,
     getServerUrl: () => "https://comms.example.com",
     onStateChange: () => {},
     onOpenUpdaterWindow: () => {
@@ -378,8 +380,8 @@ test("desktop/updater: currentBuild tracking, build query param & silent notific
     remoteMandatory = true;
     const mandatoryCheck = await updater.checkForUpdates({ silent: true });
     assert.equal(mandatoryCheck.mandatory, true);
-    assert.equal(openedWindow, 1);
-    assert.equal(notified.length, 3);
+    assert.equal(openedWindow, 0);
+    assert.equal(notified.length, 4);
   } finally {
     globalThis.fetch = origFetch;
   }
@@ -396,6 +398,7 @@ test("desktop/updater: defers mandatory prompt and install during active call an
   const updater = updaterMod.createDesktopUpdater({
     appVersion: "0.2.0",
     appBuild: 10,
+    autoDownload: false,
     getServerUrl: () => "https://comms.example.test",
     isCallActive: () => callActive,
     onStateChange: () => {},
@@ -478,15 +481,16 @@ test("desktop/updater: defers mandatory prompt and install during active call an
   }
 });
 
-test("desktop/updater: opens deferred mandatory updater window automatically after call ends", async () => {
-  let callActive = true;
+test("desktop/updater: silent check auto-downloads in background without popping modal even when mandatory", async () => {
+  const payload = Buffer.from("lsm-bg-auto-download-payload");
+  const sha = createHash("sha256").update(payload).digest("hex");
   let openedWindow = 0;
+  const statuses: string[] = [];
   const updater = updaterMod.createDesktopUpdater({
     appVersion: "0.2.0",
     appBuild: 10,
     getServerUrl: () => "https://comms.example.test",
-    isCallActive: () => callActive,
-    onStateChange: () => {},
+    onStateChange: (s) => statuses.push(s.status),
     onOpenUpdaterWindow: () => {
       openedWindow += 1;
     },
@@ -496,36 +500,58 @@ test("desktop/updater: opens deferred mandatory updater window automatically aft
   if (updater.getState().unsupportedPlatform) return;
 
   const origFetch = globalThis.fetch;
-  globalThis.fetch = (async () =>
-    new Response(
-      JSON.stringify({
-        updateAvailable: true,
-        mandatory: true,
-        latest: {
-          id: "rel-mandatory-prompt",
-          platform: updater.getState().platform,
-          channel: "stable",
-          version: "0.4.0",
-          versionCode: 12,
-          minSupportedVersion: "0.4.0",
+  globalThis.fetch = (async (input: string | URL) => {
+    const u = new URL(String(input));
+    if (u.pathname === "/api/v1/updates/check") {
+      return new Response(
+        JSON.stringify({
+          updateAvailable: true,
           mandatory: true,
-          releaseNotes: "Mandatory release",
-          fileName: "LSM.Comms-0.4.0.dmg",
-          sizeBytes: 128,
-          sha256: "a".repeat(64),
-          createdAt: new Date().toISOString(),
-          downloadUrl: "/api/v1/updates/download/rel-mandatory-prompt/LSM.Comms-0.4.0.dmg",
-        },
-      }),
-      { status: 200, headers: { "content-type": "application/json" } },
-    )) as typeof fetch;
+          latest: {
+            id: "rel-bg-auto",
+            platform: updater.getState().platform,
+            channel: "stable",
+            version: "0.4.0",
+            versionCode: 12,
+            minSupportedVersion: "0.4.0",
+            mandatory: true,
+            releaseNotes: "Background auto-download release",
+            fileName: "LSM.Comms-0.4.0.dmg",
+            sizeBytes: payload.length,
+            sha256: sha,
+            createdAt: new Date().toISOString(),
+            downloadUrl: "/api/v1/updates/download/rel-bg-auto/LSM.Comms-0.4.0.dmg",
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    const stream = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(new Uint8Array(payload));
+        c.close();
+      },
+    });
+    return new Response(stream, {
+      status: 200,
+      headers: { "content-length": String(payload.length) },
+    });
+  }) as typeof fetch;
 
   try {
+    assert.equal(updater.hasReadyUpdate(), false);
+    assert.equal(updater.installOnQuit(), false);
     await updater.checkForUpdates({ silent: true });
-    assert.equal(openedWindow, 0);
-    callActive = false;
-    updater.onCallActiveChanged(false);
-    assert.equal(openedWindow, 1);
+    // Wait for background download + SHA-256 verification to complete
+    for (let i = 0; i < 40 && updater.getState().status !== "downloaded"; i++) {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    assert.equal(openedWindow, 0, "must never pop up a blocking modal window on silent check");
+    assert.equal(updater.getState().status, "downloaded");
+    assert.equal(updater.getState().sha256Verified, true);
+    assert.equal(updater.hasReadyUpdate(), true);
+    assert.ok(statuses.includes("downloading"));
+    assert.ok(statuses.includes("verifying"));
   } finally {
     globalThis.fetch = origFetch;
   }

@@ -44,6 +44,11 @@ import { getSocketServer } from "../realtime/socket.js";
 import { recordAuditLog } from "../services/audit.js";
 import { extractBearerToken, verifyAuthToken } from "../services/auth.js";
 import { deleteObjectFromS3, streamS3ToFastifyReply, uploadStreamToS3 } from "../services/s3.js";
+import {
+  acquireUpdateDownloadSlot,
+  loadUpdateDownloadPolicy,
+  wrapWithUpdateDownloadThrottle,
+} from "../services/update-download-limiter.js";
 
 const checkQuerySchema = z.object({
   platform: clientReleasePlatformSchema,
@@ -53,21 +58,53 @@ const checkQuerySchema = z.object({
 });
 const latestQuerySchema = z.object({ channel: clientReleaseChannelSchema.default("stable") });
 
-const streamRelease = (
+const streamRelease = async (
   row: typeof clientReleases.$inferSelect,
   request: FastifyRequest,
   reply: FastifyReply,
-) =>
-  streamS3ToFastifyReply({
-    key: row.s3Key,
-    request,
-    reply,
-    fallbackContentType: row.contentType,
-    fileName: row.fileName,
-    download: true,
-    cacheControl: "public, max-age=3600, immutable",
-    extraHeaders: { "X-Checksum-SHA256": row.sha256 },
-  });
+) => {
+  const isHead = request.method === "HEAD";
+  if (isHead) {
+    return streamS3ToFastifyReply({
+      key: row.s3Key,
+      request,
+      reply,
+      fallbackContentType: row.contentType,
+      fileName: row.fileName,
+      download: true,
+      cacheControl: "public, max-age=3600, immutable",
+      extraHeaders: { "X-Checksum-SHA256": row.sha256 },
+    });
+  }
+
+  const policy = await loadUpdateDownloadPolicy();
+  const releaseSlot = acquireUpdateDownloadSlot(policy.updateDownloadMaxConcurrent);
+  if (!releaseSlot) {
+    reply.header("Retry-After", "30");
+    return reply.code(429).send({
+      error: "Сервер сейчас отдаёт максимальное число обновлений. Повторите загрузку чуть позже.",
+    });
+  }
+
+  reply.raw.once("close", releaseSlot);
+  reply.raw.once("finish", releaseSlot);
+  try {
+    return await streamS3ToFastifyReply({
+      key: row.s3Key,
+      request,
+      reply,
+      fallbackContentType: row.contentType,
+      fileName: row.fileName,
+      download: true,
+      cacheControl: "public, max-age=3600, immutable",
+      extraHeaders: { "X-Checksum-SHA256": row.sha256 },
+      transformBody: wrapWithUpdateDownloadThrottle,
+    });
+  } catch (err) {
+    releaseSlot();
+    throw err;
+  }
+};
 
 export async function registerUpdateRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/v1/updates/check", async (request, reply) => {

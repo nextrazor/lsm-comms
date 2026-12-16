@@ -11,6 +11,59 @@ export type OpenAiUsageShape = {
   total_cost?: number;
 };
 
+function extractOpenAiTextPart(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) {
+    return value
+      .map((part) => {
+        if (typeof part === "string") return part;
+        if (part && typeof part === "object") {
+          const rec = part as { text?: unknown; content?: unknown };
+          if (typeof rec.text === "string") return rec.text;
+          if (typeof rec.content === "string") return rec.content;
+        }
+        return "";
+      })
+      .join("");
+  }
+  return "";
+}
+
+export function extractOpenAiNonStreamContent(message?: {
+  content?: unknown;
+  refusal?: string | null;
+  reasoning_content?: string | null;
+  reasoning?: string | null;
+}): string {
+  if (!message) return "";
+  const text = extractOpenAiTextPart(message.content).trim() || (message.refusal?.trim() ?? "");
+  const reasoning = (
+    typeof message.reasoning_content === "string"
+      ? message.reasoning_content
+      : typeof message.reasoning === "string"
+        ? message.reasoning
+        : ""
+  ).trim();
+  if (reasoning && text) return `<thinking>${reasoning}</thinking>\n${text}`;
+  if (text) return text;
+  if (reasoning) return `<thinking>${reasoning}</thinking>`;
+  return "";
+}
+
+function formatSseError(err: unknown): string | null {
+  if (!err) return null;
+  if (typeof err === "string") return err.slice(0, 260);
+  if (typeof err === "object") {
+    const rec = err as { message?: unknown; code?: unknown; type?: unknown };
+    const msg = typeof rec.message === "string" && rec.message.trim() ? rec.message.trim() : "";
+    const code =
+      typeof rec.code === "string" || typeof rec.code === "number" ? String(rec.code) : "";
+    if (msg) return (code ? `[${code}] ${msg}` : msg).slice(0, 260);
+    if (typeof rec.type === "string") return rec.type.slice(0, 260);
+  }
+  return "Unknown upstream SSE error";
+}
+
 export async function readOpenAiSse(
   res: Response,
   onSentenceDelta?: (s: string) => void,
@@ -59,10 +112,13 @@ export async function readOpenAiSse(
     if (!dataStr) return "ok";
     if (dataStr === "[DONE]") return "done";
     let chunk: {
+      error?: unknown;
       choices?: Array<{
         finish_reason?: string | null;
         delta?: {
-          content?: string | null;
+          content?: unknown;
+          text?: string | null;
+          refusal?: string | null;
           reasoning_content?: string | null;
           reasoning?: string | null;
           tool_calls?: Array<{
@@ -71,6 +127,10 @@ export async function readOpenAiSse(
             function?: { name?: string; arguments?: string };
           }>;
         };
+        message?: {
+          content?: unknown;
+          refusal?: string | null;
+        };
       }>;
       usage?: OpenAiUsageShape;
     };
@@ -78,6 +138,9 @@ export async function readOpenAiSse(
       chunk = JSON.parse(dataStr) as typeof chunk;
     } catch {
       return "ok";
+    }
+    if (chunk.error) {
+      throw new Error(`OpenAI SSE error: ${formatSseError(chunk.error)}`);
     }
     if (chunk.usage) usage = chunk.usage;
     const choice = chunk.choices?.[0];
@@ -110,14 +173,21 @@ export async function readOpenAiSse(
       fullContent += wrapped;
       onRawDelta?.(wrapped);
     }
-    if (typeof delta?.content === "string" && delta.content) {
+    const textChunk =
+      extractOpenAiTextPart(delta?.content) ||
+      (typeof delta?.text === "string" ? delta.text : "") ||
+      (typeof delta?.refusal === "string" ? delta.refusal : "") ||
+      (!fullContent && choice?.message
+        ? extractOpenAiTextPart(choice.message.content) || choice.message.refusal || ""
+        : "");
+    if (textChunk) {
       const closeTag = inReasoning ? "</thinking>\n" : "";
       inReasoning = false;
-      fullContent += `${closeTag}${delta.content}`;
+      fullContent += `${closeTag}${textChunk}`;
       if (!hasToolCalls) {
-        onRawDelta?.(`${closeTag}${delta.content}`);
+        onRawDelta?.(`${closeTag}${textChunk}`);
         if (onSentenceDelta) {
-          sentenceBuf += delta.content;
+          sentenceBuf += textChunk;
           flush(false);
         }
       }
@@ -201,6 +271,7 @@ export async function readAnthropicSse(
     if (!dataStr || dataStr === "[DONE]") return;
     let ev: {
       type?: string;
+      error?: unknown;
       index?: number;
       message?: { usage?: { input_tokens?: number; cache_read_input_tokens?: number } };
       usage?: { output_tokens?: number };
@@ -217,6 +288,9 @@ export async function readAnthropicSse(
       ev = JSON.parse(dataStr) as typeof ev;
     } catch {
       return;
+    }
+    if (ev.type === "error" || ev.error) {
+      throw new Error(`Anthropic SSE error: ${formatSseError(ev.error ?? ev)}`);
     }
     if (ev.type === "message_start" && ev.message?.usage) {
       inTok = ev.message.usage.input_tokens;
@@ -320,6 +394,7 @@ export async function readGeminiSse(
     const dataStr = line.slice(5).trim();
     if (!dataStr || dataStr === "[DONE]") return;
     let chunk: {
+      error?: unknown;
       candidates?: Array<{
         finishReason?: string | null;
         content?: {
@@ -341,6 +416,9 @@ export async function readGeminiSse(
       chunk = JSON.parse(dataStr) as typeof chunk;
     } catch {
       return;
+    }
+    if (chunk.error) {
+      throw new Error(`Gemini SSE error: ${formatSseError(chunk.error)}`);
     }
     if (chunk.usageMetadata) {
       inTok = chunk.usageMetadata.promptTokenCount;

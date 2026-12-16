@@ -818,6 +818,11 @@ const TOOL_LABELS: Record<string, [string, string, string]> = {
   web_search: ["Ищу в интернете...", "Поиск в интернете завершён", "Ошибка поиска в интернете"],
   web_weather: ["Проверяю прогноз погоды...", "Прогноз погоды получен", "Ошибка получения погоды"],
   web_fetch: ["Открываю веб-страницу...", "Страница прочитана", "Ошибка загрузки страницы"],
+  comms_get_meeting_results: [
+    "Загружаю итоги встречи...",
+    "Итоги встречи получены",
+    "Не удалось загрузить итоги встречи",
+  ],
 };
 
 function getToolProgressMeta(toolName: string, status: "running" | "done" | "error") {

@@ -50,10 +50,10 @@ function makeUpdaterState(
   };
 }
 
-test("DesktopUpdateBanner: positioned top-right (never bottom-right) and exposes collapse + close controls even when mandatory", () => {
+test("DesktopUpdateBanner: renders floating draggable circular bubble with download % progress", () => {
   const html = renderToStaticMarkup(
     createElement(DesktopUpdateBanner, {
-      state: makeUpdaterState({ mandatory: true }),
+      state: makeUpdaterState({ status: "downloading", percent: 64, mandatory: true }),
       mandatory: true,
       dismissed: false,
       onOpenUpdater: () => {},
@@ -62,26 +62,27 @@ test("DesktopUpdateBanner: positioned top-right (never bottom-right) and exposes
   );
 
   assert.match(html, /data-testid="desktop-update-banner"/);
-  assert.match(html, /top-14 right-4/);
-  assert.doesNotMatch(html, /bottom-4 right-4/);
-  assert.match(html, /data-testid="desktop-update-collapse-btn"/);
-  assert.match(html, /data-testid="desktop-update-close-btn"/);
-  assert.match(html, /aria-expanded="true"/);
+  assert.match(html, /data-draggable="true"/);
+  assert.match(html, /data-update-status="downloading"/);
+  assert.match(html, /data-percent="64"/);
+  assert.match(html, /rounded-full/);
+  assert.match(html, /data-testid="desktop-update-percent"[^>]*>64%</);
 });
 
-test("DesktopUpdateBanner: embedded mode uses full width and hides when dismissed even for mandatory update", () => {
-  const embeddedHtml = renderToStaticMarkup(
+test("DesktopUpdateBanner: shows restart icon when downloaded and hides when dismissed", () => {
+  const readyHtml = renderToStaticMarkup(
     createElement(DesktopUpdateBanner, {
-      state: makeUpdaterState(),
+      state: makeUpdaterState({ status: "downloaded", percent: 100 }),
       mandatory: false,
       dismissed: false,
-      embedded: true,
       onOpenUpdater: () => {},
+      onInstallUpdate: () => {},
       onDismiss: () => {},
     }),
   );
-  assert.match(embeddedHtml, /class="pointer-events-none w-full"/);
-  assert.match(embeddedHtml, /data-testid="desktop-update-dismiss-btn"/);
+  assert.match(readyHtml, /data-update-status="downloaded"/);
+  assert.match(readyHtml, /data-testid="desktop-update-restart-icon"/);
+  assert.doesNotMatch(readyHtml, /data-testid="desktop-update-percent"/);
 
   const dismissedMandatoryHtml = renderToStaticMarkup(
     createElement(DesktopUpdateBanner, {

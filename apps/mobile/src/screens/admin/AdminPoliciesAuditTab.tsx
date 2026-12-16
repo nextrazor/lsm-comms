@@ -48,6 +48,11 @@ export function AdminPoliciesAuditTab({
   const [globalQuota, setGlobalQuota] = useState("100");
   const [allowRec, setAllowRec] = useState(true);
   const [maxRecMin, setMaxRecMin] = useState("180");
+  const [updateMaxMbps, setUpdateMaxMbps] = useState("12");
+  const [updateCallsMbps, setUpdateCallsMbps] = useState("4");
+  const [updateMaxConcurrent, setUpdateMaxConcurrent] = useState("4");
+  const [deployMaxCpus, setDeployMaxCpus] = useState("2");
+  const [dockerCacheKeepGb, setDockerCacheKeepGb] = useState("8");
   const [qLoading, setQLoading] = useState(false);
   const [qSaving, setQSaving] = useState(false);
   const [qMsg, setQMsg] = useState<string | null>(null);
@@ -74,6 +79,11 @@ export function AdminPoliciesAuditTab({
       setGlobalQuota(String(st.globalStorageQuotaGb));
       setAllowRec(st.allowAudioVideoRecording);
       setMaxRecMin(String(st.maxRecordingDurationMinutes));
+      setUpdateMaxMbps(String(st.updateDownloadMaxMbps));
+      setUpdateCallsMbps(String(st.updateDownloadDuringCallsMaxMbps));
+      setUpdateMaxConcurrent(String(st.updateDownloadMaxConcurrent));
+      setDeployMaxCpus(String(st.autoDeployBuildMaxCpus));
+      setDockerCacheKeepGb(String(st.dockerBuildCacheKeepGb));
     } catch (err) {
       setQErr(err instanceof Error ? err.message : "Не удалось загрузить квоты");
     } finally {
@@ -117,12 +127,24 @@ export function AdminPoliciesAuditTab({
     setQMsg(null);
     setQErr(null);
     try {
+      const parseNonNeg = (raw: string, fallback: number, max: number) => {
+        const parsed = Number.parseInt(raw, 10);
+        return Number.isFinite(parsed) ? Math.max(0, Math.min(max, parsed)) : fallback;
+      };
       const res = await mobileApi.updateAdminSettings(serverUrl, token, {
         maxAttachmentMb: Math.max(1, Number.parseInt(maxAtt, 10) || 50),
         defaultUserStorageQuotaMb: Math.max(10, Number.parseInt(userQuota, 10) || 2048),
         globalStorageQuotaGb: Math.max(1, Number.parseInt(globalQuota, 10) || 100),
         allowAudioVideoRecording: allowRec,
         maxRecordingDurationMinutes: Math.max(5, Number.parseInt(maxRecMin, 10) || 180),
+        updateDownloadMaxMbps: parseNonNeg(updateMaxMbps, 12, 1000),
+        updateDownloadDuringCallsMaxMbps: parseNonNeg(updateCallsMbps, 4, 1000),
+        updateDownloadMaxConcurrent: parseNonNeg(updateMaxConcurrent, 4, 100),
+        autoDeployBuildMaxCpus: Math.max(1, Math.min(16, Number.parseInt(deployMaxCpus, 10) || 2)),
+        dockerBuildCacheKeepGb: Math.max(
+          1,
+          Math.min(100, Number.parseInt(dockerCacheKeepGb, 10) || 8),
+        ),
       });
       onSettingsSaved?.(res.settings);
       setQMsg("Квоты и политики успешно сохранены.");
@@ -174,6 +196,41 @@ export function AdminPoliciesAuditTab({
               label="Макс. длительность записи (мин)"
               value={maxRecMin}
               onChangeText={setMaxRecMin}
+              keyboardType="numeric"
+            />
+            <SectionHeader title="Обновления и обслуживание стенда" />
+            <Text style={s.muted}>
+              Скорость и параллельность скачивания обновлений применяются на лету без перезапуска. 0
+              — без ограничения.
+            </Text>
+            <FormField
+              label="Макс. скорость обновлений (Мбит/с)"
+              value={updateMaxMbps}
+              onChangeText={setUpdateMaxMbps}
+              keyboardType="numeric"
+            />
+            <FormField
+              label="Скорость обновлений при встречах (Мбит/с)"
+              value={updateCallsMbps}
+              onChangeText={setUpdateCallsMbps}
+              keyboardType="numeric"
+            />
+            <FormField
+              label="Макс. одновременных загрузок обновлений"
+              value={updateMaxConcurrent}
+              onChangeText={setUpdateMaxConcurrent}
+              keyboardType="numeric"
+            />
+            <FormField
+              label="Лимит vCPU при сборке обновлений (1–16)"
+              value={deployMaxCpus}
+              onChangeText={setDeployMaxCpus}
+              keyboardType="numeric"
+            />
+            <FormField
+              label="Кэш сборки Docker после деплоя (ГБ)"
+              value={dockerCacheKeepGb}
+              onChangeText={setDockerCacheKeepGb}
               keyboardType="numeric"
             />
             <Btn

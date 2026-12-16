@@ -469,19 +469,12 @@ export function useWorkspaceAuth(p: {
       .catch(() => {});
   }, [pendingOpenCall, serverUrl, token, user]);
 
-  const runUpdateCheck = useCallback(async (targetUrl: string, openIfMandatory = true) => {
+  const runUpdateCheck = useCallback(async (targetUrl: string, _openIfMandatory = true) => {
     try {
       const res = await checkForMobileUpdate(targetUrl);
       setUpdateCheck(res);
       setUpdateBannerDismissed(false);
-      if (res.updateAvailable && res.latest && res.mandatory && openIfMandatory) {
-        setUpdateModalState((prev) =>
-          reduceCallUpdateModalState(prev, {
-            type: "mandatory_detected",
-            isCallBusy: pRef.current.isCallBusy,
-          }),
-        );
-      }
+      // Background download & floating circular bubble handle updates without blocking the screen.
       return res;
     } catch {
       return null;

@@ -1,4 +1,8 @@
-import type { SystemSettingsDTO, UpdateSystemSettingsInput } from "@lsm/shared";
+import {
+  SYSTEM_SETTINGS_DEFAULTS,
+  type SystemSettingsDTO,
+  type UpdateSystemSettingsInput,
+} from "@lsm/shared";
 import { eq, inArray, sql } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { attachments, messages, recordings, systemSettings } from "../db/schema.js";
@@ -21,6 +25,11 @@ const toSettingsDto = (row: typeof systemSettings.$inferSelect): SystemSettingsD
   globalStorageQuotaGb: row.globalStorageQuotaGb,
   allowAudioVideoRecording: row.allowAudioVideoRecording,
   maxRecordingDurationMinutes: row.maxRecordingDurationMinutes,
+  updateDownloadMaxMbps: row.updateDownloadMaxMbps,
+  updateDownloadDuringCallsMaxMbps: row.updateDownloadDuringCallsMaxMbps,
+  updateDownloadMaxConcurrent: row.updateDownloadMaxConcurrent,
+  autoDeployBuildMaxCpus: row.autoDeployBuildMaxCpus,
+  dockerBuildCacheKeepGb: row.dockerBuildCacheKeepGb,
   updatedAt: toIso(row.updatedAt),
 });
 
@@ -47,11 +56,7 @@ export async function getSystemSettings(bypassCache = false): Promise<SystemSett
   const dto: SystemSettingsDTO = row
     ? toSettingsDto(row)
     : {
-        maxAttachmentMb: 50,
-        defaultUserStorageQuotaMb: 2048,
-        globalStorageQuotaGb: 25,
-        allowAudioVideoRecording: true,
-        maxRecordingDurationMinutes: 180,
+        ...SYSTEM_SETTINGS_DEFAULTS,
         updatedAt: new Date().toISOString(),
       };
   cachedSettings = { value: dto, expiresAt: now + 5_000 };
@@ -78,6 +83,21 @@ export async function updateSystemSettings(
       : {}),
     ...(input.maxRecordingDurationMinutes !== undefined
       ? { maxRecordingDurationMinutes: input.maxRecordingDurationMinutes }
+      : {}),
+    ...(input.updateDownloadMaxMbps !== undefined
+      ? { updateDownloadMaxMbps: input.updateDownloadMaxMbps }
+      : {}),
+    ...(input.updateDownloadDuringCallsMaxMbps !== undefined
+      ? { updateDownloadDuringCallsMaxMbps: input.updateDownloadDuringCallsMaxMbps }
+      : {}),
+    ...(input.updateDownloadMaxConcurrent !== undefined
+      ? { updateDownloadMaxConcurrent: input.updateDownloadMaxConcurrent }
+      : {}),
+    ...(input.autoDeployBuildMaxCpus !== undefined
+      ? { autoDeployBuildMaxCpus: input.autoDeployBuildMaxCpus }
+      : {}),
+    ...(input.dockerBuildCacheKeepGb !== undefined
+      ? { dockerBuildCacheKeepGb: input.dockerBuildCacheKeepGb }
       : {}),
   };
   const [updated] = await db

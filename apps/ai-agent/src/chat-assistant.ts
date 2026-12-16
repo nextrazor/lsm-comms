@@ -4,7 +4,6 @@ import {
   type AiMessageMetaDTO,
   type AiMessageSourceDTO,
   type AiMessageStepDTO,
-  extractDomainFromUrl,
   type PlushkinResponseMode,
   parsePlushkinDirective,
   parseStructuredAiOutput,
@@ -12,16 +11,17 @@ import {
   type TranscriptUtteranceDTO,
 } from "@lsm/shared/agent";
 import { buildHeuristicRichAnswer, defaultFollowUpsFor } from "./chat-heuristics.js";
+import {
+  collectSourcesFromToolResult,
+  recoverEmptyChatAnswer,
+  stripThinkingTags,
+} from "./chat-recovery.js";
 import { getPlushkinConfig } from "./config-client.js";
 import { connectorFetch, postConnectorQuiet } from "./lib/http-client.js";
 import { type LlmMessage, runLlmCompletion } from "./llm/router.js";
 import { transcribeAudioChunk } from "./stt/transcriber.js";
 import type { CommsSessionContext } from "./tools/comms.js";
-import {
-  executeAgentTool,
-  getEnabledToolDefinitions,
-  inferToolProvider,
-} from "./tools/registry.js";
+import { executeAgentTool, getEnabledToolDefinitions } from "./tools/registry.js";
 
 export interface ActiveMeetingChatContext {
   sessionId: string;
@@ -69,50 +69,6 @@ function makeProgressEmitter(
       );
     },
   };
-}
-
-function collectSourcesFromToolResult(
-  toolName: string,
-  res: Record<string, unknown>,
-  sources: AiMessageSourceDTO[],
-): void {
-  const seen = new Set(sources.map((s) => s.url));
-  const addSource = (title: string, url: string, snippet?: string) => {
-    if (!url || !/^https?:\/\//i.test(url) || seen.has(url) || sources.length >= 8) return;
-    seen.add(url);
-    sources.push({
-      index: sources.length + 1,
-      title: title.trim().slice(0, 180) || extractDomainFromUrl(url),
-      url,
-      domain: extractDomainFromUrl(url),
-      snippet: snippet ? snippet.trim().slice(0, 220) : undefined,
-      provider: inferToolProvider(toolName),
-    });
-  };
-  if (typeof res.content === "string" && toolName === "web_search") {
-    const jsonMatch = res.content.match(/\{[\s\S]*\}/);
-    if (jsonMatch) {
-      try {
-        const parsed = JSON.parse(jsonMatch[0]) as {
-          results?: Array<{ title?: string; url?: string; snippet?: string }>;
-        };
-        for (const item of parsed.results ?? []) {
-          if (item.url) addSource(item.title || item.url, item.url, item.snippet);
-        }
-      } catch {
-        /* ignore parse fallback */
-      }
-    }
-  }
-  if (typeof res.url === "string") {
-    const label =
-      typeof res.title === "string"
-        ? res.title
-        : typeof res.summary === "string"
-          ? res.summary
-          : res.url;
-    addSource(label, res.url);
-  }
 }
 
 const activeChatAbortControllers = new Map<string, AbortController>();
@@ -295,6 +251,8 @@ async function executeEnhancedChatMention(input: {
   const systemPrompt = [
     `Ты — ${cfg.agentName}, продвинутый корпоративный ИИ-ассистент уровня Grok в LSM.Comms («${payload.conversationTitle}», ${payload.conversationType}).`,
     "Формат вывода: чистый и наглядный Markdown (## заголовки, списки, чек-листы `- [ ]`, таблицы `| ... |`, блоки кода ```lang, LaTeX `$...$`/`$$...$$`, схемы `mermaid`).",
+    "Инструменты LSM.Comms: если спрашивают об итогах, решениях, задачах или содержании прошедших/недавних встреч — используй `comms_get_meeting_results` (можно сразу передать `query` с названием/темой) или `comms_list_meetings` (показывает прошедшие и предстоящие встречи). Инструмент `comms_read_chat_history` читает только текущий чат.",
+    "Всегда давай содержательный итоговый ответ пользователю после вызова инструментов (никогда не отвечай пусто или одним словом «Готово!»). Если данных по запросу не нашлось — прямо объясни, что именно проверил и что не найдено.",
     modeInstructions,
     styleHint,
     customHint,
@@ -423,6 +381,7 @@ async function executeEnhancedChatMention(input: {
   let usedHeuristicRich = false;
   let heuristicThinking: string | null = null;
   let heuristicFollowUps: string[] = [];
+  let llmMessages: LlmMessage[] = [];
 
   if (cfg.llmProvider === "local_heuristic") {
     usedHeuristicRich = true;
@@ -440,7 +399,7 @@ async function executeEnhancedChatMention(input: {
     heuristicThinking = built.thinking;
     heuristicFollowUps = built.followUps;
   } else {
-    const messages: LlmMessage[] = [
+    llmMessages = [
       { role: "system", content: systemPrompt },
       ...historyTurns,
       {
@@ -457,10 +416,10 @@ async function executeEnhancedChatMention(input: {
       let lastStreamEmit = 0;
       const comp = await runLlmCompletion({
         config: cfg,
-        messages,
+        messages: llmMessages,
         ...(isLast ? (webIngested ? { tools: [] } : {}) : { tools: webIngested ? [] : tools }),
-        maxTokens: mode === "fast" ? 3072 : 6144,
-        timeoutMs: mode === "fast" ? 50_000 : 95_000,
+        maxTokens: mode === "fast" ? 4096 : 8192,
+        timeoutMs: mode === "fast" ? 55_000 : 95_000,
         abortSignal: controller.signal,
         preferFastModel: mode === "fast",
         speakerTier: tier,
@@ -497,10 +456,14 @@ async function executeEnhancedChatMention(input: {
       modelUsed = comp.modelUsed;
       providerUsed = comp.providerUsed;
       if (isLast || comp.toolCalls.length === 0) {
-        rawAnswer = comp.content || "Готово!";
+        rawAnswer = comp.content;
         break;
       }
-      messages.push({ role: "assistant", content: comp.content, toolCalls: comp.toolCalls });
+      llmMessages.push({
+        role: "assistant",
+        content: stripThinkingTags(comp.content),
+        toolCalls: comp.toolCalls,
+      });
       for (const tc of comp.toolCalls) {
         const t0 = Date.now();
         const runMeta = getToolProgressMeta(tc.name, "running");
@@ -523,7 +486,7 @@ async function executeEnhancedChatMention(input: {
         stepEntry.url = res.url ?? null;
         stepEntry.durationMs = Date.now() - t0;
         collectSourcesFromToolResult(tc.name, res, sources);
-        messages.push({ role: "tool", toolCallId: tc.id, content: JSON.stringify(res) });
+        llmMessages.push({ role: "tool", toolCallId: tc.id, content: JSON.stringify(res) });
       }
       progress.emit({
         stage: "writing",
@@ -533,11 +496,37 @@ async function executeEnhancedChatMention(input: {
     }
   }
 
-  const parsed = usedHeuristicRich
+  let parsed = usedHeuristicRich
     ? { content: rawAnswer, thinking: heuristicThinking, followUps: heuristicFollowUps }
     : parseStructuredAiOutput(rawAnswer);
 
-  const finalContent = (parsed.content || "Готово!").trim().slice(0, 15_800);
+  if (!parsed.content.trim()) {
+    const recovered = await recoverEmptyChatAnswer({
+      config: cfg,
+      messages: llmMessages,
+      steps,
+      initialThinking: parsed.thinking,
+      modelUsed,
+      providerUsed,
+      speakerTier: tier,
+      abortSignal: controller.signal,
+      usageContext: {
+        operation: "chat_mention",
+        callSessionId: activeMeeting?.sessionId ?? null,
+        conversationId: payload.conversationId,
+      },
+    });
+    if (controller.signal.aborted) return { ok: true };
+    parsed = {
+      content: recovered.content,
+      thinking: recovered.thinking,
+      followUps: recovered.followUps.length > 0 ? recovered.followUps : parsed.followUps,
+    };
+    modelUsed = recovered.modelUsed;
+    providerUsed = recovered.providerUsed;
+  }
+
+  const finalContent = parsed.content.trim().slice(0, 15_800);
   const followUps =
     parsed.followUps.length > 0
       ? parsed.followUps

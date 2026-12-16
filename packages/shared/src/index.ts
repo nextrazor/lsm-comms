@@ -38,6 +38,7 @@ export * from "./semver.js";
 export * from "./speech-text.js";
 export * from "./system-metrics-api.js";
 export * from "./system-metrics-types.js";
+export * from "./system-settings-types.js";
 export * from "./text-formatting.js";
 export * from "./tts-voices.js";
 export * from "./upload-queue.js";

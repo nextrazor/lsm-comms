@@ -17,6 +17,7 @@ import type {
   PlushkinResponseMode,
   PlushkinResponseStyle,
 } from "./plushkin.js";
+import type { SystemSettingsDTO } from "./system-settings-types.js";
 
 export * from "./chat-telegram-types.js";
 
@@ -1341,13 +1342,12 @@ export interface AdminUpdateUserInput {
   storageQuotaMb?: number | null;
   tags?: string[];
 }
-export interface UpdateSystemSettingsInput {
-  maxAttachmentMb?: number;
-  defaultUserStorageQuotaMb?: number;
-  globalStorageQuotaGb?: number;
-  allowAudioVideoRecording?: boolean;
-  maxRecordingDurationMinutes?: number;
-}
+export type {
+  DeploySettingsDTO,
+  SystemSettingsDTO,
+  UpdateSystemSettingsInput,
+} from "./system-settings-types.js";
+export { SYSTEM_SETTINGS_DEFAULTS } from "./system-settings-types.js";
 export interface AdminUpdateAgentInput {
   displayName?: string;
   webhookUrl?: string;
@@ -1355,14 +1355,6 @@ export interface AdminUpdateAgentInput {
   capabilities?: AgentCapability[];
   defaultMode?: AgentMode;
   enabled?: boolean;
-}
-export interface SystemSettingsDTO {
-  maxAttachmentMb: number;
-  defaultUserStorageQuotaMb: number;
-  globalStorageQuotaGb: number;
-  allowAudioVideoRecording: boolean;
-  maxRecordingDurationMinutes: number;
-  updatedAt: string;
 }
 export interface AdminUserDTO extends PublicUser {
   isBlocked: boolean;

@@ -17,6 +17,7 @@ const ACTIVE_UPDATE_STATUSES = new Set<DesktopUpdaterStateSnapshot["status"]>([
   "verifying",
   "downloaded",
   "installing",
+  "error",
 ]);
 
 function triggerReleaseDownload(downloadUrl: string, fileName: string): void {
@@ -49,6 +50,8 @@ export interface DesktopUpdateNoticeResult {
   bannerProps: {
     state: DesktopUpdaterStateSnapshot;
     onOpenUpdater: () => void;
+    onDownloadUpdate: () => void;
+    onInstallUpdate: () => void;
     onDismiss: () => void;
     mandatory: boolean;
     dismissed: boolean;
@@ -214,6 +217,28 @@ export function useDesktopUpdateNotice(
     onOpenDownloadAppsRef.current?.();
   }, [release]);
 
+  const downloadUpdate = useCallback(() => {
+    const bridge = getDesktopBridge();
+    if (bridge?.downloadUpdate) {
+      void bridge.downloadUpdate().catch((err) => {
+        console.debug("[desktop-update] downloadUpdate failed:", err);
+      });
+      return;
+    }
+    openUpdater();
+  }, [openUpdater]);
+
+  const installUpdate = useCallback(() => {
+    const bridge = getDesktopBridge();
+    if (bridge?.installUpdate) {
+      void bridge.installUpdate().catch((err) => {
+        console.debug("[desktop-update] installUpdate failed:", err);
+      });
+      return;
+    }
+    openUpdater();
+  }, [openUpdater]);
+
   const checkNow = useCallback(async () => {
     const bridge = getDesktopBridge();
     if (!bridge) return;
@@ -257,6 +282,8 @@ export function useDesktopUpdateNotice(
         ? {
             state,
             onOpenUpdater: openUpdater,
+            onDownloadUpdate: downloadUpdate,
+            onInstallUpdate: installUpdate,
             onDismiss: dismiss,
             mandatory,
             dismissed,

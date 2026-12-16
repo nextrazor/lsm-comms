@@ -9,6 +9,7 @@ import { Modal } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { mobileApi } from "../api";
 import { BackScopeProvider, useBackScopeModalClose } from "../hooks/useBackHandler";
+import { useMobileAutoUpdate } from "../hooks/useMobileAutoUpdate";
 import { AdminPanelScreen } from "../screens/admin/AdminPanelScreen";
 import { MeetingDetailsScreen } from "../screens/meetings/MeetingDetailsScreen";
 import { PreJoinScreen } from "../screens/meetings/PreJoinScreen";
@@ -21,6 +22,7 @@ import { CommandPaletteModal } from "./CommandPaletteModal";
 import { ComposeChatModals, type ComposeModalMode } from "./chat/ComposeChatModals";
 import { ExternalInviteModal } from "./chat/ExternalInviteModal";
 import { MobileInviteJoinSheet } from "./chat/MobileInviteJoinSheet";
+import { FloatingUpdateBubble } from "./FloatingUpdateBubble";
 import { MobileUserProfileModal } from "./MobileUserProfileModal";
 import { AiMeetingModal } from "./meeting/AiMeetingModal";
 import { type MeetingFormDraftInput, MeetingFormModal } from "./meeting/MeetingFormModal";
@@ -49,6 +51,8 @@ export interface AppOverlaysHostProps {
   notificationsLoading: boolean;
   soundEnabled: boolean;
   updateCheck: MobileUpdateCheckResult | null;
+  updateBannerDismissed: boolean;
+  isCallBusy: boolean;
   composeMenuOpen: boolean;
   setComposeMenuOpen: (v: boolean) => void;
   composeChatModal: { open: boolean; mode: ComposeModalMode };
@@ -133,6 +137,13 @@ export function AppOverlaysHost(p: AppOverlaysHostProps) {
   );
   const preJoinBack = useBackScopeModalClose(() => p.setPreJoinTarget(null));
   const meetingDetailsBack = useBackScopeModalClose(() => p.setMeetingDetailsTarget(null));
+  const mobileAutoUpdate = useMobileAutoUpdate({
+    serverUrl: p.serverUrl,
+    release: p.updateCheck?.latest ?? null,
+    updateAvailable: Boolean(p.updateCheck?.updateAvailable),
+    isCallBusy: p.isCallBusy,
+    onOpenFallbackModal: () => p.setUpdateModalOpen(true),
+  });
 
   const availabilityRenderers = createMeetingAvailabilityRenderers({
     serverUrl: p.serverUrl,
@@ -434,6 +445,15 @@ export function AppOverlaysHost(p: AppOverlaysHostProps) {
           p.setMeetingFormState({ open: true, meeting: null, draft });
         }}
         renderAvailabilitySummary={availabilityRenderers.renderAvailabilitySummary}
+      />
+
+      <FloatingUpdateBubble
+        visible={Boolean(
+          p.updateCheck?.updateAvailable && p.updateCheck.latest && !p.updateBannerDismissed,
+        )}
+        release={p.updateCheck?.latest ?? null}
+        state={mobileAutoUpdate.state}
+        onPress={mobileAutoUpdate.handleBubblePress}
       />
 
       {p.updateModalOpen && p.updateCheck?.latest ? (

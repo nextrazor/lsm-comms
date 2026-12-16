@@ -44,6 +44,7 @@ import {
   getUserStorageUsage,
   updateSystemSettings,
 } from "../services/quotas.js";
+import { primeUpdateThrottleSettings } from "../services/update-download-limiter.js";
 import { validateOutboundUrl } from "../services/url-guard.js";
 
 const GB = 1024 * 1024 * 1024;
@@ -347,6 +348,15 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
     const auth = await requireAdmin(request);
     const data = parseBody(updateSystemSettingsSchema, request.body);
     const settings = await updateSystemSettings(data, auth.sub);
+    primeUpdateThrottleSettings(settings);
+    const dlLimitLabel =
+      settings.updateDownloadMaxMbps > 0
+        ? `${settings.updateDownloadMaxMbps} Мбит/с`
+        : "без лимита";
+    const callDlLabel =
+      settings.updateDownloadDuringCallsMaxMbps > 0
+        ? `${settings.updateDownloadDuringCallsMaxMbps} Мбит/с`
+        : "основной";
     await recordAuditLog({
       actorId: auth.sub,
       actorName: auth.displayName,
@@ -354,7 +364,7 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
       action: "admin.settings_updated",
       targetType: "system_settings",
       targetId: "default",
-      summary: `Обновлены системные квоты и политики (макс. файл ${settings.maxAttachmentMb} МБ, квота юзера ${settings.defaultUserStorageQuotaMb} МБ, общая ${settings.globalStorageQuotaGb} ГБ, видеозапись: ${settings.allowAudioVideoRecording ? "вкл" : "выкл"})`,
+      summary: `Обновлены системные политики (макс. файл ${settings.maxAttachmentMb} МБ, квота юзера ${settings.defaultUserStorageQuotaMb} МБ, общая ${settings.globalStorageQuotaGb} ГБ, запись: ${settings.allowAudioVideoRecording ? "вкл" : "выкл"}, обновления: ${dlLimitLabel} / при встречах ${callDlLabel}, слотов: ${settings.updateDownloadMaxConcurrent || "∞"}, сборка: ${settings.autoDeployBuildMaxCpus} vCPU, Docker кэш: ${settings.dockerBuildCacheKeepGb} ГБ)`,
       metadata: data as Record<string, unknown>,
       ipAddress: request.ip,
     });

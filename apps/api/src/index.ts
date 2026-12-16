@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import compress from "@fastify/compress";
 import cors from "@fastify/cors";
 import multipart from "@fastify/multipart";
+import type { DeploySettingsDTO } from "@lsm/shared";
 import { eq } from "drizzle-orm";
 import Fastify, { type FastifyInstance } from "fastify";
 import { ensureFeedbackTables } from "./db/ensure-feedback.js";
@@ -68,6 +69,7 @@ import { stopOidcTimers } from "./services/oidc.js";
 import { startOidcDirectorySync, stopOidcDirectorySync } from "./services/oidc-sync.js";
 import { ensurePlushkinBotUser } from "./services/plushkin-bot.js";
 import { startProviderStatusPoller, stopProviderStatusPoller } from "./services/provider-status.js";
+import { getSystemSettings } from "./services/quotas.js";
 import { stopDeviceStreamTimers } from "./services/realtime-stream.js";
 import { stopRecordingFallbackTimers } from "./services/recording-control.js";
 import {
@@ -255,6 +257,18 @@ async function main(): Promise<void> {
       return reply.code(403).send({ error: "Loopback access only" });
     }
     return evaluateDeployReadiness();
+  });
+
+  app.get("/internal/deploy-settings", async (request, reply) => {
+    if (request.headers["x-forwarded-for"] || !isLoopbackAddress(request.ip)) {
+      return reply.code(403).send({ error: "Loopback access only" });
+    }
+    const settings = await getSystemSettings();
+    const payload: DeploySettingsDTO = {
+      autoDeployBuildMaxCpus: settings.autoDeployBuildMaxCpus,
+      dockerBuildCacheKeepGb: settings.dockerBuildCacheKeepGb,
+    };
+    return payload;
   });
 
   for (const register of [

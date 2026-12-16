@@ -243,7 +243,21 @@ main() {
     -t "$builder_image" \
     "$DEPLOY_DIR"
 
-  local build_cpus="${DESKTOP_BUILD_CPUS:-2}"
+  local build_cpus="${DESKTOP_BUILD_CPUS:-}"
+  if [[ -z "$build_cpus" ]]; then
+    local api_container="${API_CONTAINER:-lsm-prod-api}"
+    local api_cpus
+    api_cpus=$(
+      docker exec "$api_container" wget -qO- http://127.0.0.1:4000/internal/deploy-settings 2>/dev/null \
+        | sed -nE 's/.*"autoDeployBuildMaxCpus"[[:space:]]*:[[:space:]]*([0-9]+).*/\1/p' \
+        | head -n 1 || true
+    )
+    if [[ "$api_cpus" =~ ^[0-9]+$ ]] && (( api_cpus >= 1 && api_cpus <= 16 )); then
+      build_cpus="$api_cpus"
+    else
+      build_cpus="2"
+    fi
+  fi
   local build_memory="${DESKTOP_BUILD_MEMORY:-4g}"
   log "Building Windows desktop installers (v${desktop_version}, server=${target_server_url}, build=${COMMIT_BUILD_NUMBER}, cpus=${build_cpus}, mem=${build_memory})"
   docker run --rm \

@@ -41,6 +41,7 @@ import { getAvatarGradient, getInitials } from "../lib/uiHelpers";
 import { AdminAiTabWrapper } from "./AdminAiTabWrapper";
 import { AdminFeedbackTab } from "./AdminFeedbackTab";
 import { AdminOidcSyncButton } from "./AdminOidcSyncButton";
+import { AdminQuotasTab } from "./AdminQuotasTab";
 import { AdminReleasesSummary } from "./AdminReleasesSummary";
 import { AdminSystemLoadTab } from "./AdminSystemLoadTab";
 import {
@@ -760,9 +761,11 @@ export function AdminPanel({
         )}
 
         {activeTab === "quotas" && settingsForm && (
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
+          <AdminQuotasTab
+            settingsForm={settingsForm}
+            savingSettings={savingSettings}
+            onChange={setSettingsForm}
+            onSave={async () => {
               setSavingSettings(true);
               setError(null);
               try {
@@ -772,9 +775,16 @@ export function AdminPanel({
                   globalStorageQuotaGb: Number(settingsForm.globalStorageQuotaGb),
                   allowAudioVideoRecording: settingsForm.allowAudioVideoRecording,
                   maxRecordingDurationMinutes: Number(settingsForm.maxRecordingDurationMinutes),
+                  updateDownloadMaxMbps: Number(settingsForm.updateDownloadMaxMbps),
+                  updateDownloadDuringCallsMaxMbps: Number(
+                    settingsForm.updateDownloadDuringCallsMaxMbps,
+                  ),
+                  updateDownloadMaxConcurrent: Number(settingsForm.updateDownloadMaxConcurrent),
+                  autoDeployBuildMaxCpus: Number(settingsForm.autoDeployBuildMaxCpus),
+                  dockerBuildCacheKeepGb: Number(settingsForm.dockerBuildCacheKeepGb),
                 });
                 setSettingsForm(res.settings);
-                showNotice("Системные квоты и политики записи сохранены");
+                showNotice("Системные квоты, политики записи и обновлений сохранены");
                 await loadActiveTab(true);
               } catch (err) {
                 setError(err instanceof Error ? err.message : "Ошибка сохранения настроек");
@@ -782,98 +792,7 @@ export function AdminPanel({
                 setSavingSettings(false);
               }
             }}
-            className={`max-w-2xl space-y-4 ${CARD} p-4`}
-          >
-            <div>
-              <h2 className="text-sm font-semibold text-white">
-                Квоты хранилища и политики записи
-              </h2>
-              <p className="mt-0.5 text-xs text-slate-400">
-                Ограничения проверяются на бэкенде при каждой загрузке вложений и запуске записи
-                встреч.
-              </p>
-            </div>
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              {(
-                [
-                  [
-                    "Макс. размер одного вложения (МБ)",
-                    "maxAttachmentMb",
-                    "admin-setting-max-attachment-mb",
-                    1,
-                    2048,
-                  ],
-                  [
-                    "Квота хранилища на пользователя (МБ)",
-                    "defaultUserStorageQuotaMb",
-                    "admin-setting-user-quota-mb",
-                    10,
-                    102400,
-                  ],
-                  [
-                    "Глобальная квота сервера (ГБ)",
-                    "globalStorageQuotaGb",
-                    "admin-setting-global-quota-gb",
-                    1,
-                    100000,
-                  ],
-                  [
-                    "Макс. длительность записи (минуты)",
-                    "maxRecordingDurationMinutes",
-                    "admin-setting-max-recording-min",
-                    5,
-                    1440,
-                  ],
-                ] as const
-              ).map(([lbl, key, testId, min, max]) => (
-                <label key={key} className="block space-y-1">
-                  <span className="text-xs font-medium text-slate-300">{lbl}</span>
-                  <input
-                    type="number"
-                    min={min}
-                    max={max}
-                    data-testid={testId}
-                    value={settingsForm[key]}
-                    onChange={(e) =>
-                      setSettingsForm({ ...settingsForm, [key]: Number(e.target.value) })
-                    }
-                    className={`w-full px-3 py-1.5 ${INP}`}
-                  />
-                </label>
-              ))}
-            </div>
-            <label className="flex items-center gap-2.5 rounded-lg border border-white/[0.06] bg-surface-subtle p-3 cursor-pointer">
-              <input
-                type="checkbox"
-                data-testid="admin-setting-allow-av-recording"
-                checked={settingsForm.allowAudioVideoRecording}
-                onChange={(e) =>
-                  setSettingsForm({ ...settingsForm, allowAudioVideoRecording: e.target.checked })
-                }
-                className="h-4 w-4 rounded border-white/20 bg-surface-elevated accent-violet-500"
-              />
-              <div>
-                <div className="text-xs font-medium text-white">
-                  Разрешить аудио/видео запись встреч (Egress)
-                </div>
-                <div className="text-[11px] text-slate-400">
-                  При отключении запуск новых записей заблокируется (HTTP 403).
-                </div>
-              </div>
-            </label>
-            <div className="flex justify-end">
-              <Button
-                type="submit"
-                variant="primary"
-                size="sm"
-                data-testid="admin-settings-save-btn"
-                loading={savingSettings}
-                icon={<Save className="h-3.5 w-3.5" />}
-              >
-                {savingSettings ? "Сохранение..." : "Сохранить политики"}
-              </Button>
-            </div>
-          </form>
+          />
         )}
 
         {activeTab === "audit" && (

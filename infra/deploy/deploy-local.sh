@@ -376,6 +376,19 @@ if [[ -x "$client_builder" ]]; then
   fi
 fi
 
+keep_storage="${DOCKER_BUILD_CACHE_KEEP_STORAGE:-}"
+if [[ -z "$keep_storage" ]]; then
+  api_keep_gb=$(
+    docker exec "$API_CONTAINER" wget -qO- http://127.0.0.1:4000/internal/deploy-settings 2>/dev/null \
+      | sed -nE 's/.*"dockerBuildCacheKeepGb"[[:space:]]*:[[:space:]]*([0-9]+).*/\1/p' \
+      | head -n 1 || true
+  )
+  if [[ "$api_keep_gb" =~ ^[0-9]+$ ]] && (( api_keep_gb >= 1 && api_keep_gb <= 100 )); then
+    keep_storage="${api_keep_gb}GB"
+  else
+    keep_storage="8GB"
+  fi
+fi
 docker image prune -f >/dev/null 2>&1 || true
-docker builder prune -f --keep-storage "${DOCKER_BUILD_CACHE_KEEP_STORAGE:-8GB}" >/dev/null 2>&1 || true
-log "Deployment succeeded for revision '$revision'"
+docker builder prune -f --keep-storage "$keep_storage" >/dev/null 2>&1 || true
+log "Deployment succeeded for revision '$revision' (docker build cache keep=$keep_storage)"

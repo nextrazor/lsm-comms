@@ -27,7 +27,7 @@ import {
   shouldAutoEndOnRoomFinished,
   upsertMeetingInsightsSchema,
 } from "@lsm/shared";
-import { and, asc, desc, eq, gt, gte, ilike, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, ilike, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { db } from "../db/index.js";
@@ -141,6 +141,7 @@ import {
   type RequesterBodyFields,
   requireAgent,
 } from "./connector-helpers.js";
+import { registerConnectorMeetingRoutes } from "./connector-meetings.js";
 import {
   canAuthAccessMeetingTranscriptByConversation,
   listVisibleMeetingsForUser,
@@ -953,94 +954,7 @@ export async function registerConnectorRoutes(app: FastifyInstance): Promise<voi
     };
   });
 
-  app.get("/api/v1/connector/comms/meetings", async (request) => {
-    const { auth, session } = await requireConnectorSession(request, { allowChatMention: true });
-    const verifiedReq = await verifyEmployeeHeadersIfPresent(
-      request,
-      "Внешним участникам недоступен список корпоративных встреч",
-    );
-    const allowedUserIds = new Set<string>();
-    const allowedMeetingIds = new Set<string>();
-    if (auth.scope === "chat_mention") {
-      if (verifiedReq) allowedUserIds.add(verifiedReq.userId);
-      else {
-        (
-          await db
-            .select({ userId: conversationMembers.userId })
-            .from(conversationMembers)
-            .where(eq(conversationMembers.conversationId, auth.conversationId))
-        ).forEach((m) => {
-          allowedUserIds.add(m.userId);
-        });
-      }
-    } else {
-      if (!session) throw new HttpError(404, "Session not found");
-      const [src] = await db
-        .select({
-          id: callSessions.id,
-          kind: callSessions.kind,
-          conversationId: callSessions.conversationId,
-          createdById: callSessions.createdById,
-        })
-        .from(callSessions)
-        .where(eq(callSessions.id, session.callSessionId))
-        .limit(1);
-      if (src) {
-        allowedMeetingIds.add(src.id);
-        await collectSourceMeetingUsers(src, allowedUserIds);
-      }
-    }
-    if (allowedUserIds.size > 0) {
-      const uids = Array.from(allowedUserIds);
-      const [mp, cm] = await Promise.all([
-        db
-          .select({ callSessionId: meetingParticipants.callSessionId })
-          .from(meetingParticipants)
-          .where(inArray(meetingParticipants.userId, uids)),
-        db
-          .select({ id: callSessions.id })
-          .from(callSessions)
-          .where(and(eq(callSessions.kind, "meeting"), inArray(callSessions.createdById, uids))),
-      ]);
-      mp.forEach((m) => {
-        allowedMeetingIds.add(m.callSessionId);
-      });
-      cm.forEach((c) => {
-        allowedMeetingIds.add(c.id);
-      });
-    }
-    if (allowedMeetingIds.size === 0) return { meetings: [] };
-    const rows = await db
-      .select({
-        id: callSessions.id,
-        title: callSessions.title,
-        inviteSlug: callSessions.inviteSlug,
-        status: callSessions.status,
-        scheduledAt: callSessions.scheduledAt,
-        durationMinutes: callSessions.durationMinutes,
-      })
-      .from(callSessions)
-      .where(
-        and(
-          eq(callSessions.kind, "meeting"),
-          inArray(callSessions.id, Array.from(allowedMeetingIds)),
-          or(
-            eq(callSessions.status, "active"),
-            gte(callSessions.scheduledAt, new Date(Date.now() - 3_600_000)),
-          ),
-        ),
-      )
-      .orderBy(asc(callSessions.scheduledAt), desc(callSessions.createdAt))
-      .limit(30);
-    const webBase = env.WEB_URL.replace(/\/+$/, "");
-    return {
-      meetings: rows.map((m) => ({
-        ...m,
-        scheduledAt: toIsoOrNull(m.scheduledAt),
-        url: `${webBase}/m/${m.inviteSlug}`,
-      })),
-    };
-  });
+  registerConnectorMeetingRoutes(app, { collectSourceMeetingUsers });
 
   app.post<{ Params: { sessionId: string } }>(
     "/api/v1/connector/sessions/:sessionId/calendar/availability",

@@ -1,20 +1,19 @@
-import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { app, shell } from "electron";
+import {
+  type DesktopPlatformKey,
+  type DetectedDesktopPlatform,
+  launchDetachedInstaller,
+} from "./updater-installer";
 
-type DesktopPlatformKey =
-  | "desktop_mac_arm64"
-  | "desktop_mac_x64"
-  | "desktop_win_x64"
-  | "desktop_win_portable";
-export type DetectedDesktopPlatform = DesktopPlatformKey | "unsupported";
+export type { DetectedDesktopPlatform };
+
 type UpdaterStatus =
   | "idle"
   | "checking"
@@ -64,6 +63,7 @@ export interface DesktopUpdaterDeps {
   appBuild?: number;
   getServerUrl: () => string;
   isCallActive?: () => boolean;
+  autoDownload?: boolean;
   onStateChange: (state: UpdaterState) => void;
   onOpenUpdaterWindow: () => void;
   onNotifyAvailable: (release: UpdaterReleaseInfo, mandatory: boolean) => void;
@@ -92,18 +92,6 @@ export async function verifyFileSha256(
   for await (const chunk of fs.createReadStream(filePath)) hash.update(chunk);
   const actualSha256 = hash.digest("hex").toLowerCase();
   return { ok: actualSha256 === expectedSha256.trim().toLowerCase(), actualSha256 };
-}
-
-function resolveMacAppBundlePath(): string | null {
-  if (process.platform !== "darwin") return null;
-  let cur = path.dirname(process.execPath);
-  for (let i = 0; i < 6; i++) {
-    if (path.basename(cur).endsWith(".app")) return cur;
-    const parent = path.dirname(cur);
-    if (parent === cur) break;
-    cur = parent;
-  }
-  return null;
 }
 
 const sanitizeFileName = (raw: string) =>
@@ -148,7 +136,7 @@ export function createDesktopUpdater(deps: DesktopUpdaterDeps) {
   let activeDownloadStream: fs.WriteStream | null = null;
   let activeDownloadPartPath: string | null = null;
   let abortingForQuit = false;
-  let pendingMandatoryWindow = false;
+  let installTriggered = false;
 
   const emit = (patch: Partial<UpdaterState>): UpdaterState => {
     state = {
@@ -194,7 +182,10 @@ export function createDesktopUpdater(deps: DesktopUpdaterDeps) {
     }
   }
 
-  async function checkForUpdates(opts?: { silent?: boolean }): Promise<UpdaterState> {
+  async function checkForUpdates(opts?: {
+    silent?: boolean;
+    autoDownload?: boolean;
+  }): Promise<UpdaterState> {
     const requestedSilent = Boolean(opts?.silent);
     if (["downloading", "verifying", "installing"].includes(state.status)) return getState();
     if (platform === "unsupported") {
@@ -284,15 +275,18 @@ export function createDesktopUpdater(deps: DesktopUpdaterDeps) {
           errorMessage: null,
           lastCheckedAt: checkedAt,
         });
-        const inCall = Boolean(deps.isCallActive?.());
-        if (data.mandatory && isSilent && inCall) {
-          pendingMandatoryWindow = true;
-          deps.onNotifyAvailable(data.latest, true);
-        } else if (data.mandatory || !isSilent) {
-          pendingMandatoryWindow = false;
+        if (!isSilent) {
           deps.onOpenUpdaterWindow();
         } else {
           deps.onNotifyAvailable(data.latest, Boolean(data.mandatory));
+        }
+        const shouldAutoDownload =
+          !cached &&
+          !abortingForQuit &&
+          opts?.autoDownload !== false &&
+          deps.autoDownload !== false;
+        if (shouldAutoDownload) {
+          void downloadUpdate();
         }
         return nextState;
       } catch (err) {
@@ -467,11 +461,39 @@ export function createDesktopUpdater(deps: DesktopUpdaterDeps) {
       }
   }
 
+  function hasReadyUpdate(): boolean {
+    return Boolean(
+      !installTriggered &&
+        platform !== "unsupported" &&
+        state.status === "downloaded" &&
+        state.downloadedFilePath &&
+        state.sha256Verified &&
+        fs.existsSync(state.downloadedFilePath),
+    );
+  }
+
+  /** Apply a downloaded, verified update silently when the user quits the app. */
+  function installOnQuit(): boolean {
+    if (!hasReadyUpdate()) return false;
+    const filePath = state.downloadedFilePath;
+    if (!filePath) return false;
+    try {
+      const launched = launchDetachedInstaller(filePath, platform, { relaunch: false });
+      if (!launched) return false;
+      installTriggered = true;
+      emit({ status: "installing", deferredInstall: false, errorMessage: null });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async function installDownloadedUpdate(): Promise<{
     ok: boolean;
     deferred?: boolean;
     error?: string;
   }> {
+    if (installTriggered) return { ok: true };
     if (platform === "unsupported")
       return { ok: false, error: "Установка автообновлений для этой ОС не поддерживается" };
     const filePath = state.downloadedFilePath;
@@ -481,61 +503,18 @@ export function createDesktopUpdater(deps: DesktopUpdaterDeps) {
       emit({ deferredInstall: true, errorMessage: null });
       return { ok: true, deferred: true };
     }
-    pendingMandatoryWindow = false;
     emit({ status: "installing", deferredInstall: false, errorMessage: null });
 
     try {
-      if (process.platform === "darwin" && filePath.toLowerCase().endsWith(".dmg")) {
-        const appBundle = resolveMacAppBundlePath();
-        let canSwap = false;
-        if (app.isPackaged && appBundle && !appBundle.startsWith("/Volumes/")) {
-          try {
-            fs.accessSync(path.dirname(appBundle), fs.constants.W_OK);
-            canSwap = true;
-          } catch {
-            canSwap = false;
-          }
-        }
-        if (canSwap && appBundle) {
-          const scriptPath = path.join(os.tmpdir(), `lsm-apply-update-${Date.now()}.sh`);
-          const scriptBody = [
-            "#!/bin/sh",
-            "set -eu",
-            'while kill -0 "$LSM_PID" 2>/dev/null; do sleep 0.2; done',
-            "MNT_DIR=$(mktemp -d /tmp/lsm-update-mnt.XXXXXX)",
-            'cleanup() { hdiutil detach "$MNT_DIR" -quiet 2>/dev/null || true; rm -rf "$MNT_DIR"; rm -f "$LSM_SCRIPT"; }',
-            "trap cleanup EXIT",
-            'hdiutil attach -nobrowse -readonly -mountpoint "$MNT_DIR" "$LSM_DMG" >/dev/null',
-            'SRC_APP=$(find "$MNT_DIR" -maxdepth 2 -name "*.app" | head -n 1); if [ -z "$SRC_APP" ]; then exit 1; fi',
-            'APP_NEW="$LSM_APP.new"; APP_BAK="$LSM_APP.bak"; rm -rf "$APP_NEW" "$APP_BAK"',
-            'ditto "$SRC_APP" "$APP_NEW"; mv "$LSM_APP" "$APP_BAK"',
-            'if mv "$APP_NEW" "$LSM_APP"; then rm -rf "$APP_BAK"; else mv "$APP_BAK" "$LSM_APP" || true; exit 1; fi',
-            'xattr -cr "$LSM_APP" 2>/dev/null || true; open -n "$LSM_APP"',
-          ].join("\n");
-          await fsp.writeFile(scriptPath, scriptBody, { mode: 0o700 });
-          spawn("/bin/sh", [scriptPath], {
-            detached: true,
-            stdio: "ignore",
-            env: {
-              ...process.env,
-              LSM_PID: String(process.pid),
-              LSM_DMG: filePath,
-              LSM_APP: appBundle,
-              LSM_SCRIPT: scriptPath,
-            },
-          }).unref();
-          deps.onBeforeQuitForInstall();
-          app.quit();
-          return { ok: true };
-        }
-        const openErr = await shell.openPath(filePath);
-        if (openErr) throw new Error(openErr);
-        return { ok: true };
-      }
-      if (process.platform === "win32" && platform !== "desktop_win_portable") {
-        spawn(filePath, [], { detached: true, stdio: "ignore" }).unref();
+      if (launchDetachedInstaller(filePath, platform, { relaunch: true })) {
+        installTriggered = true;
         deps.onBeforeQuitForInstall();
         app.quit();
+        return { ok: true };
+      }
+      if (process.platform === "darwin" && filePath.toLowerCase().endsWith(".dmg")) {
+        const openErr = await shell.openPath(filePath);
+        if (openErr) throw new Error(openErr);
         return { ok: true };
       }
       shell.showItemInFolder(filePath);
@@ -551,19 +530,16 @@ export function createDesktopUpdater(deps: DesktopUpdaterDeps) {
     if (active) return;
     if (state.deferredInstall && state.downloadedFilePath && state.sha256Verified) {
       void installDownloadedUpdate();
-      return;
-    }
-    if (pendingMandatoryWindow && state.mandatory && state.release) {
-      pendingMandatoryWindow = false;
-      deps.onOpenUpdaterWindow();
     }
   }
 
   return {
     getState,
+    hasReadyUpdate,
     checkForUpdates,
     downloadUpdate,
     installDownloadedUpdate,
+    installOnQuit,
     abortDownload,
     onCallActiveChanged,
   };
