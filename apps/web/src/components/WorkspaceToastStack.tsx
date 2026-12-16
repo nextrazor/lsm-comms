@@ -1,4 +1,12 @@
-import { AlertCircle, AlertTriangle, CheckCircle2, Info, X } from "lucide-react";
+import {
+  AlertCircle,
+  AlertTriangle,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Info,
+  X,
+} from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 
 type WorkspaceToastTone = "info" | "success" | "warning" | "error";
@@ -89,6 +97,7 @@ function WorkspaceToastCard({
   const timerRef = useRef<number | null>(null);
   const cardRef = useRef<HTMLDivElement | null>(null);
   const [hovered, setHovered] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
 
   const clearTimer = useCallback(() => {
     if (timerRef.current !== null && typeof window !== "undefined") {
@@ -114,6 +123,7 @@ function WorkspaceToastCard({
 
   useEffect(() => {
     activeSignatureRef.current = toastSignature;
+    setCollapsed(false);
     remainingRef.current = duration;
     scheduleTimer();
     return clearTimer;
@@ -177,55 +187,27 @@ function WorkspaceToastCard({
     </div>
   );
 
-  return (
-    <div
-      ref={cardRef}
-      data-testid="workspace-toast"
-      data-tone={tone}
-      data-paused={hovered ? "true" : "false"}
-      role={tone === "error" ? "alert" : "status"}
-      className={`animate-lsm-toast-in pointer-events-auto relative overflow-hidden flex items-start gap-3 rounded-2xl border bg-surface/98 p-3.5 pl-4 text-fg shadow-2xl backdrop-blur-md transition ${meta.border} ${hasCardClick ? "hover:border-sky-400/60" : ""}`}
-    >
-      <span
-        aria-hidden="true"
-        className={`pointer-events-none absolute inset-y-0 left-0 w-1 ${meta.accentBar}`}
-      />
-      <div className="min-w-0 flex-1">
-        {toast.onClick ? (
-          <button
-            type="button"
-            onClick={() => {
-              toast.onClick?.();
-              onDismiss(toast.id);
-            }}
-            className="flex w-full items-start gap-3 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 rounded-lg"
-          >
-            {leadingIcon}
-            {textContent}
-          </button>
+  const compactSummary = toast.title || toast.message;
+  const headerControls = (
+    <div className="flex shrink-0 items-center gap-0.5">
+      <button
+        type="button"
+        data-testid="workspace-toast-collapse"
+        aria-expanded={!collapsed}
+        aria-label={collapsed ? "Развернуть уведомление" : "Свернуть уведомление"}
+        title={collapsed ? "Развернуть" : "Свернуть"}
+        onClick={(e) => {
+          e.stopPropagation();
+          setCollapsed((prev) => !prev);
+        }}
+        className="shrink-0 rounded-full p-1 text-fg-muted transition hover:bg-surface-hover hover:text-fg cursor-pointer"
+      >
+        {collapsed ? (
+          <ChevronDown className="h-3.5 w-3.5" />
         ) : (
-          <div className="flex items-start gap-3">
-            {leadingIcon}
-            {textContent}
-          </div>
+          <ChevronUp className="h-3.5 w-3.5" />
         )}
-        {toast.action && (
-          <div className="mt-2 pl-10">
-            <button
-              type="button"
-              data-testid="workspace-toast-action"
-              onClick={(e) => {
-                e.stopPropagation();
-                toast.action?.onClick();
-                onDismiss(toast.id);
-              }}
-              className={`inline-flex items-center rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${meta.actionClass}`}
-            >
-              {toast.action.label}
-            </button>
-          </div>
-        )}
-      </div>
+      </button>
       <button
         type="button"
         data-testid="workspace-toast-dismiss"
@@ -234,10 +216,80 @@ function WorkspaceToastCard({
           onDismiss(toast.id);
         }}
         aria-label="Закрыть уведомление"
-        className="shrink-0 rounded-full p-1 text-fg-muted transition hover:bg-surface-hover hover:text-fg"
+        title="Закрыть"
+        className="shrink-0 rounded-full p-1 text-fg-muted transition hover:bg-surface-hover hover:text-fg cursor-pointer"
       >
         <X className="h-3.5 w-3.5" />
       </button>
+    </div>
+  );
+
+  return (
+    <div
+      ref={cardRef}
+      data-testid="workspace-toast"
+      data-tone={tone}
+      data-paused={hovered ? "true" : "false"}
+      data-collapsed={collapsed ? "true" : "false"}
+      role={tone === "error" ? "alert" : "status"}
+      className={`animate-lsm-toast-in pointer-events-auto relative overflow-hidden flex ${collapsed ? "items-center gap-2 px-3 py-2 pl-4" : "items-start gap-3 p-3.5 pl-4"} rounded-2xl border bg-surface/98 text-fg shadow-2xl backdrop-blur-md transition ${meta.border} ${hasCardClick ? "hover:border-sky-400/60" : ""}`}
+    >
+      <span
+        aria-hidden="true"
+        className={`pointer-events-none absolute inset-y-0 left-0 w-1 ${meta.accentBar}`}
+      />
+      {collapsed ? (
+        <button
+          type="button"
+          onClick={() => setCollapsed(false)}
+          className="flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 rounded-lg"
+        >
+          <div
+            className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-lg ${toast.avatarText ? "bg-gradient-to-br from-sky-500 to-blue-600 text-[10px] font-semibold text-white" : meta.iconBg}`}
+          >
+            {toast.avatarText ? toast.avatarText : meta.icon}
+          </div>
+          <span className="truncate text-xs font-semibold text-fg">{compactSummary}</span>
+        </button>
+      ) : (
+        <div className="min-w-0 flex-1">
+          {toast.onClick ? (
+            <button
+              type="button"
+              onClick={() => {
+                toast.onClick?.();
+                onDismiss(toast.id);
+              }}
+              className="flex w-full items-start gap-3 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 rounded-lg"
+            >
+              {leadingIcon}
+              {textContent}
+            </button>
+          ) : (
+            <div className="flex items-start gap-3">
+              {leadingIcon}
+              {textContent}
+            </div>
+          )}
+          {toast.action && (
+            <div className="mt-2 pl-10">
+              <button
+                type="button"
+                data-testid="workspace-toast-action"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toast.action?.onClick();
+                  onDismiss(toast.id);
+                }}
+                className={`inline-flex items-center rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${meta.actionClass}`}
+              >
+                {toast.action.label}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+      {headerControls}
     </div>
   );
 }

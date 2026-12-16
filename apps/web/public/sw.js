@@ -60,6 +60,21 @@ self.addEventListener("fetch", (event) => {
     url.pathname === "/version.json"
   )
     return;
+  if (url.pathname.startsWith("/emojis/fluent/")) {
+    event.respondWith(
+      caches.open("lsm-comms-emojis-v1").then((cache) =>
+        cache.match(req).then(
+          (cached) =>
+            cached ||
+            fetch(req).then((res) => {
+              if (res?.ok) void cache.put(req, res.clone()).catch(() => {});
+              return res;
+            }),
+        ),
+      ),
+    );
+    return;
+  }
   if (req.mode === "navigate") {
     event.respondWith(
       fetch(new Request(req, { cache: "no-store" }))
@@ -204,7 +219,10 @@ self.addEventListener("notificationclick", (event) => {
         });
         return;
       }
-      if (self.clients.openWindow) await self.clients.openWindow(targetUrl);
+      if (self.clients.openWindow) {
+        const sep = targetUrl.includes("?") ? "&" : "?";
+        await self.clients.openWindow(`${targetUrl}${sep}fromNotif=1`);
+      }
     })(),
   );
 });

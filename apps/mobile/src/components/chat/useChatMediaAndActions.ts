@@ -3,6 +3,7 @@ import {
   type CleanMessagesInput,
   type ConversationSummaryDTO,
   type ConversationTopicDTO,
+  type MessageFormatDTO,
   messageBelongsToTopic,
   type PinScope,
   type UserRole,
@@ -51,6 +52,7 @@ export function useChatMediaAndActions({
   messages,
   setMessages,
   replyRef,
+  replyQuoteRef,
   setSending,
   handleSetReplyTo,
   refreshPinned,
@@ -67,6 +69,7 @@ export function useChatMediaAndActions({
   messages: ChatMessageDTO[];
   setMessages: Dispatch<SetStateAction<ChatMessageDTO[]>>;
   replyRef: { current: ChatMessageDTO | null };
+  replyQuoteRef?: { current: string | null };
   setSending: Dispatch<SetStateAction<boolean>>;
   handleSetReplyTo: (msg: ChatMessageDTO | null) => void;
   refreshPinned: (convId?: string) => Promise<void>;
@@ -118,30 +121,38 @@ export function useChatMediaAndActions({
     };
   }, [activeTopic, conversation.id, scheduleScrollEnd, setMessages, threadRootPost]);
 
-  const stagePickedFiles = useCallback(
-    async (source: "gallery" | "camera" | "files") => {
+  const pickFilesOnly = useCallback(
+    async (source: "gallery" | "camera" | "files"): Promise<StagedMediaFile[]> => {
       try {
-        const picked =
-          source === "gallery"
-            ? await pickGalleryMedia(compressImages)
-            : source === "camera"
-              ? await captureCameraMedia(compressImages)
-              : await pickDocumentFiles();
-        if (picked.length === 0) return;
-        setStagedFiles((prev) => [...prev, ...picked].slice(0, 10));
-        setAttachmentComposerOpen(true);
+        return source === "gallery"
+          ? await pickGalleryMedia(compressImages)
+          : source === "camera"
+            ? await captureCameraMedia(compressImages)
+            : await pickDocumentFiles();
       } catch (e) {
         onError(e instanceof Error ? e.message : "Не удалось выбрать вложение");
+        return [];
       }
     },
     [compressImages, onError],
   );
 
+  const stagePickedFiles = useCallback(
+    async (source: "gallery" | "camera" | "files") => {
+      const picked = await pickFilesOnly(source);
+      if (picked.length === 0) return;
+      setStagedFiles((prev) => [...prev, ...picked].slice(0, 10));
+      setAttachmentComposerOpen(true);
+    },
+    [pickFilesOnly],
+  );
+
   const sendStagedFiles = useCallback(
-    (caption: string) => {
-      const filesToSend = stagedFilesRef.current;
+    (caption: string, formatting?: MessageFormatDTO | null, filesOverride?: StagedMediaFile[]) => {
+      const filesToSend = filesOverride ?? stagedFilesRef.current;
       if (filesToSend.length === 0) return;
       stagedFilesRef.current = [];
+      const activeQuote = replyQuoteRef?.current ?? null;
       mobileChatUploadQueue.enqueue({
         serverUrl,
         token,
@@ -153,12 +164,14 @@ export function useChatMediaAndActions({
           mimeType: f.mimeType,
         })),
         caption: caption || undefined,
+        formatting: formatting ?? undefined,
         replyTo: replyRef.current
           ? {
               id: replyRef.current.id,
               senderName: replyRef.current.senderName,
               content: replyRef.current.content,
               type: replyRef.current.type,
+              ...(activeQuote ? { quoteText: activeQuote } : {}),
             }
           : undefined,
         threadRootId: threadRootPost?.id,
@@ -173,6 +186,7 @@ export function useChatMediaAndActions({
       activeTopic?.id,
       conversation.id,
       handleSetReplyTo,
+      replyQuoteRef,
       replyRef,
       scheduleScrollEnd,
       serverUrl,
@@ -390,6 +404,7 @@ export function useChatMediaAndActions({
     selectedIds,
     setSelectedIds,
     stagePickedFiles,
+    pickFilesOnly,
     sendStagedFiles,
     startVoiceRecording,
     cancelVoiceRecording,

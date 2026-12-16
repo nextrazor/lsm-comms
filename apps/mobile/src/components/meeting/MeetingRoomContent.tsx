@@ -121,11 +121,35 @@ export const MeetingRoomContent = memo(function MeetingRoomContent({
     onDesiredVideoChange,
     onRecoverAudioSession,
     noiseMode,
+    noiseStrength,
+    onChangeNoiseMode: (mode) => {
+      onChangeNoiseMode(mode);
+      void saveNoiseSuppressionMode(mode);
+    },
+    onChangeNoiseStrength,
     defaultMicVol,
     videoStreamConfig,
     initialFacing,
   });
   const connectionState = useConnectionState(bridge.room);
+  const handleModerate = (body: Parameters<typeof session.handleModerate>[0]) => {
+    if (
+      body.action === "set_participant_noise_suppression" &&
+      body.identity &&
+      body.noiseSuppressionMode
+    ) {
+      const targetId = body.identity;
+      const nextMode = body.noiseSuppressionMode;
+      bridge.setRemoteNoiseSuppressions((prev) => ({
+        ...prev,
+        [targetId]: {
+          mode: nextMode,
+          strength: body.noiseSuppressionStrength ?? prev[targetId]?.strength ?? 85,
+        },
+      }));
+    }
+    void session.handleModerate(body);
+  };
 
   if (minimized) {
     return (
@@ -250,6 +274,9 @@ export const MeetingRoomContent = memo(function MeetingRoomContent({
             bridge.setRemotePlayVolumes((prev) => ({ ...prev, [id]: v }))
           }
           onFlipCamera={bridge.flipCamera}
+          canModerate={session.canModerateMeeting}
+          remoteNoiseSuppressions={bridge.remoteNoiseSuppressions}
+          onModerate={handleModerate}
         />
         <CallReactionsLayer reactions={session.floatingReactions} />
         {session.lastSpeechBanner ? (
@@ -310,11 +337,12 @@ export const MeetingRoomContent = memo(function MeetingRoomContent({
         )}
         raisedHands={bridge.handMap}
         remoteMicVolumes={bridge.remoteMicVolumes}
+        remoteNoiseSuppressions={bridge.remoteNoiseSuppressions}
         remotePlayVolumes={bridge.remotePlayVolumes}
         onChangeRemotePlayVolume={(id, v) =>
           bridge.setRemotePlayVolumes((prev) => ({ ...prev, [id]: v }))
         }
-        onModerate={(body) => void session.handleModerate(body)}
+        onModerate={handleModerate}
         onChangeRole={(uid, role) =>
           void import("../../api")
             .then(({ mobileApi }) =>

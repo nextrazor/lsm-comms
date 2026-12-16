@@ -59,6 +59,9 @@ export function useMeetingRoomBridge({
   onDesiredVideoChange,
   onRecoverAudioSession,
   noiseMode,
+  noiseStrength,
+  onChangeNoiseMode,
+  onChangeNoiseStrength,
   defaultMicVol,
   videoStreamConfig,
   initialFacing,
@@ -73,6 +76,9 @@ export function useMeetingRoomBridge({
   onDesiredVideoChange: (next: boolean) => void;
   onRecoverAudioSession: () => Promise<void>;
   noiseMode: MobileNoiseSuppressionMode;
+  noiseStrength: number;
+  onChangeNoiseMode: (m: MobileNoiseSuppressionMode) => void;
+  onChangeNoiseStrength: (v: number) => void;
   defaultMicVol: number;
   videoStreamConfig: MobileVideoStreamConfig;
   initialFacing: "user" | "environment";
@@ -89,6 +95,9 @@ export function useMeetingRoomBridge({
   const [remoteMicVolumes, setRemoteMicVolumes] = useState<
     Record<string, { volumePercent: number; appliedLocally: boolean }>
   >({});
+  const [remoteNoiseSuppressions, setRemoteNoiseSuppressions] = useState<
+    Record<string, { mode: MobileNoiseSuppressionMode; strength: number }>
+  >({});
 
   const desiredMicRef = useRef(desiredAudio);
   desiredMicRef.current = desiredAudio;
@@ -96,6 +105,10 @@ export function useMeetingRoomBridge({
   desiredCamRef.current = desiredVideo;
   const selfMicVolRef = useRef(selfMicVol);
   selfMicVolRef.current = selfMicVol;
+  const noiseModeRef = useRef(noiseMode);
+  noiseModeRef.current = noiseMode;
+  const noiseStrengthRef = useRef(noiseStrength);
+  noiseStrengthRef.current = noiseStrength;
   const facingAppliedRef = useRef(false);
 
   useEffect(() => setSelfMicVol(defaultMicVol), [defaultMicVol]);
@@ -244,6 +257,11 @@ export function useMeetingRoomBridge({
             appliedLocally: pkt.appliedLocally,
           },
         }));
+      } else if (pkt.kind === "noise_suppression") {
+        setRemoteNoiseSuppressions((prev) => ({
+          ...prev,
+          [participant.identity]: { mode: pkt.mode, strength: pkt.strength },
+        }));
       } else if (pkt.kind === "breakout_chat") {
         session.handleReceiveBreakoutChat({
           id: pkt.id,
@@ -274,12 +292,18 @@ export function useMeetingRoomBridge({
   }, [room, session]);
 
   useEffect(() => {
-    const broadcastMic = () =>
+    const broadcastMic = () => {
       sendControl({
         type: "mic_volume",
         volumePercent: selfMicVolRef.current,
         appliedLocally: false,
       });
+      sendControl({
+        type: "noise_suppression",
+        mode: noiseModeRef.current,
+        strength: noiseStrengthRef.current,
+      });
+    };
     room.on(RoomEvent.ParticipantConnected, broadcastMic).on(RoomEvent.Connected, broadcastMic);
     return () => {
       room.off(RoomEvent.ParticipantConnected, broadcastMic).off(RoomEvent.Connected, broadcastMic);
@@ -289,6 +313,10 @@ export function useMeetingRoomBridge({
   useEffect(() => {
     sendControl({ type: "mic_volume", volumePercent: selfMicVol, appliedLocally: false });
   }, [selfMicVol, sendControl]);
+
+  useEffect(() => {
+    sendControl({ type: "noise_suppression", mode: noiseMode, strength: noiseStrength });
+  }, [noiseMode, noiseStrength, sendControl]);
 
   useEffect(() => {
     const syncVols = () =>
@@ -312,6 +340,23 @@ export function useMeetingRoomBridge({
         byMe
       ) {
         setSelfMicVol(clampMobileVolumePercent(ev.volumePercent));
+      } else if (ev.action === "set_participant_noise_suppression" && ev.noiseSuppressionMode) {
+        const nextMode = ev.noiseSuppressionMode;
+        const nextStrength =
+          typeof ev.noiseSuppressionStrength === "number" ? ev.noiseSuppressionStrength : undefined;
+        if (byMe) {
+          onChangeNoiseMode(nextMode);
+          if (typeof nextStrength === "number") onChangeNoiseStrength(nextStrength);
+        }
+        if (ev.targetIdentity) {
+          setRemoteNoiseSuppressions((prev) => ({
+            ...prev,
+            [ev.targetIdentity!]: {
+              mode: nextMode,
+              strength: nextStrength ?? prev[ev.targetIdentity!]?.strength ?? 85,
+            },
+          }));
+        }
       } else if (ev.action === "mute_video" && byMe) {
         onDesiredVideoChange(false);
         void localParticipant.setCameraEnabled(false).catch(() => {});
@@ -330,6 +375,8 @@ export function useMeetingRoomBridge({
   }, [
     currentUserId,
     localParticipant,
+    onChangeNoiseMode,
+    onChangeNoiseStrength,
     onDesiredAudioChange,
     onDesiredVideoChange,
     session.callSessionId,
@@ -508,6 +555,8 @@ export function useMeetingRoomBridge({
     remoteScreenVolumes,
     setRemoteScreenVolumes,
     remoteMicVolumes,
+    remoteNoiseSuppressions,
+    setRemoteNoiseSuppressions,
     screenRef,
     bundles,
     listItems,

@@ -1,4 +1,4 @@
-import { parseGroupInvitePath } from "@lsm/shared/client";
+import { type ParsedAppLink, parseAppLink, parseGroupInvitePath } from "@lsm/shared/client";
 import {
   type ContextMenuParams,
   clipboard,
@@ -69,10 +69,27 @@ export interface ContextMenuSnapshot {
   y: number;
 }
 
+/** Extracts a same-origin or `lsmcomms://` app link for in-place routing. */
+function extractInAppLink(linkURL: string, pageURL?: string): ParsedAppLink | null {
+  if (!linkURL) return null;
+  if (/^lsmcomms:\/\//i.test(linkURL.trim())) return parseAppLink(linkURL);
+  if (!pageURL) return null;
+  const target = parseAllowedExternalUrl(linkURL);
+  if (!target || (target.protocol !== "http:" && target.protocol !== "https:")) return null;
+  try {
+    const current = new URL(pageURL);
+    return parseAppLink(target.href, [current.origin]);
+  } catch {
+    return null;
+  }
+}
+
 export interface ContextMenuActions {
   openExternal: (url: string) => void;
   /** Opens a same-origin group invite code in-place via IPC without reloading the window. */
   openInApp?: (code: string) => void;
+  /** Opens any same-origin or `lsmcomms://` app link in-place via IPC without reloading. */
+  openAppLink?: (link: ParsedAppLink) => void;
   writeClipboard: (text: string) => void;
   replaceMisspelling: (word: string) => void;
   copyImageAt: (x: number, y: number) => void;
@@ -109,17 +126,25 @@ function linkSection(
 ): Section {
   if (!linkURL) return [];
   const parsed = parseAllowedExternalUrl(linkURL);
+  const inApp = extractInAppLink(linkURL, pageURL);
   return [
     {
       label: "Открыть ссылку",
-      enabled: Boolean(parsed),
+      enabled: Boolean(parsed || inApp),
       // Defense-in-depth: re-check at click time so a stale/forged item can never open file:// etc.
       click: () => {
-        const safeUrl = parseAllowedExternalUrl(linkURL);
-        if (!safeUrl) return;
         const inviteCode = extractInAppInviteCode(linkURL, pageURL);
-        if (actions.openInApp && inviteCode) actions.openInApp(inviteCode);
-        else actions.openExternal(safeUrl.href);
+        if (actions.openInApp && inviteCode) {
+          actions.openInApp(inviteCode);
+          return;
+        }
+        const appLink = extractInAppLink(linkURL, pageURL);
+        if (actions.openAppLink && appLink) {
+          actions.openAppLink(appLink);
+          return;
+        }
+        const safeUrl = parseAllowedExternalUrl(linkURL);
+        if (safeUrl) actions.openExternal(safeUrl.href);
       },
     },
     { label: "Копировать ссылку", click: () => actions.writeClipboard(linkURL) },
@@ -179,6 +204,9 @@ export function attachDesktopContextMenu(webContents: WebContents): void {
         },
         openInApp: (code) => {
           webContents.send("desktop:open-invite-code", code);
+        },
+        openAppLink: (link) => {
+          webContents.send("desktop:open-app-link", link);
         },
         writeClipboard: (text) => clipboard.writeText(text),
         replaceMisspelling: (word) => webContents.replaceMisspelling(word),

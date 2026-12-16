@@ -430,6 +430,7 @@ function AppContent() {
               onOpenConversation={openConversationFromOutside}
               onSendEmail={openMailComposeFor}
               onOpenGroupInvite={auth.setPendingGroupInviteCode}
+              onOpenAppUrl={auth.applyIncomingUrl}
             />
           </View>
 

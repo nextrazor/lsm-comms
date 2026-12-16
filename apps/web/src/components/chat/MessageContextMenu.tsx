@@ -15,6 +15,7 @@ import {
   Pin,
   PinOff,
   Plus,
+  Quote,
   Reply,
   SquareCheck,
   TextSelect,
@@ -22,6 +23,7 @@ import {
 } from "lucide-react";
 import { Fragment, lazy, type ReactNode, Suspense, useState } from "react";
 import { recordRecentEmoji } from "../../lib/emojiStorage";
+import { EmojiGlyph } from "../EmojiRenderer";
 import {
   ContextMenuItem,
   type ContextMenuPoint,
@@ -49,6 +51,7 @@ export interface MessageContextMenuProps {
   ctx: MessageActionContext;
   onClose: () => void;
   onReact: (msg: ChatMessageDTO, emoji: string) => void;
+  onQuoteSelection?: (msg: ChatMessageDTO, quoteText: string) => void;
   handlers: Partial<Record<HandledAction, (msg: ChatMessageDTO) => void>>;
 }
 
@@ -66,6 +69,7 @@ export function MessageContextMenu({
   ctx,
   onClose,
   onReact,
+  onQuoteSelection,
   handlers,
 }: MessageContextMenuProps) {
   const { msg, point, selectedText } = target;
@@ -101,7 +105,22 @@ export function MessageContextMenu({
   const renderOrderedAction = (action: (typeof MESSAGE_ACTION_ORDER)[number]): ReactNode => {
     switch (action) {
       case "reply":
-        return item("reply", <Reply className="h-4 w-4" />, MESSAGE_ACTION_LABELS.reply);
+        return (
+          <Fragment key="reply">
+            {selectedText && can("reply") && onQuoteSelection ? (
+              <ContextMenuItem
+                icon={<Quote className="h-4 w-4" />}
+                label={MESSAGE_ACTION_LABELS.quoteSelected}
+                testId="msg-ctx-quote-selection"
+                onSelect={() => {
+                  onClose();
+                  onQuoteSelection(msg, selectedText);
+                }}
+              />
+            ) : null}
+            {item("reply", <Reply className="h-4 w-4" />, MESSAGE_ACTION_LABELS.reply)}
+          </Fragment>
+        );
       case "edit":
         return item("edit", <Pencil className="h-4 w-4" />, MESSAGE_ACTION_LABELS.edit);
       case "pin":
@@ -189,7 +208,7 @@ export function MessageContextMenu({
               onClick={() => react(emoji)}
               className="lsm-context-menu-reaction"
             >
-              {emoji}
+              <EmojiGlyph emoji={emoji} size={22} animateOnHover />
             </button>
           ))}
           <button

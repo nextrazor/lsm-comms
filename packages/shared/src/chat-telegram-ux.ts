@@ -67,6 +67,8 @@ export const MESSAGE_ACTION_ORDER = [
 
 export const MESSAGE_ACTION_LABELS = {
   reply: "Ответить",
+  quoteSelected: "Цитировать выделенное",
+  quoteFragment: "Цитировать фрагмент",
   edit: "Изменить",
   pin: "Закрепить",
   unpin: "Открепить",

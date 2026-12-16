@@ -246,6 +246,34 @@ export function clampAudioVolumePercent(
   return Math.min(AUDIO_VOLUME_MAX_PERCENT, Math.max(AUDIO_VOLUME_MIN_PERCENT, Math.round(value)));
 }
 
+export const NOISE_SUPPRESSION_MODES = ["off", "standard", "enhanced"] as const;
+export type RemoteNoiseSuppressionMode = (typeof NOISE_SUPPRESSION_MODES)[number];
+export const NOISE_SUPPRESSION_STRENGTH_MIN = 0;
+export const NOISE_SUPPRESSION_STRENGTH_MAX = 100;
+export const NOISE_SUPPRESSION_STRENGTH_DEFAULT = 85;
+
+export function clampNoiseSuppressionStrength(
+  value: unknown,
+  fallback = NOISE_SUPPRESSION_STRENGTH_DEFAULT,
+): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.min(
+    NOISE_SUPPRESSION_STRENGTH_MAX,
+    Math.max(NOISE_SUPPRESSION_STRENGTH_MIN, Math.round(value)),
+  );
+}
+
+export const MEETING_MODERATION_ACTIONS = [
+  "mute_participant",
+  "mute_video",
+  "mute_all",
+  "kick_participant",
+  "set_participant_mic_volume",
+  "set_all_mic_volume",
+  "set_participant_noise_suppression",
+] as const;
+export type MeetingModerationAction = (typeof MEETING_MODERATION_ACTIONS)[number];
+
 // --- Exchange Mail & Server URL Normalization ---
 export const SYSTEM_MAIL_FOLDERS = [
   "inbox",

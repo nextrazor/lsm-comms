@@ -1988,6 +1988,47 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
       );
       return { ok: true, targetIdentity, volumePercent: data.volumePercent };
     }
+    if (data.action === "set_participant_noise_suppression") {
+      if (!data.noiseSuppressionMode)
+        throw new HttpError(400, "Не указан режим шумоподавления (off/standard/enhanced)");
+      if (targetIdentity.startsWith("agent:"))
+        throw new HttpError(400, "Шумоподавление нельзя задать для ИИ-агента");
+      if (
+        !rights.isOrganizer &&
+        (await isProtectedMeetingTarget(session, targetIdentity)).isProtected
+      )
+        throw new HttpError(
+          403,
+          "Нельзя менять шумоподавление организатору, администратору или ИИ-агенту",
+        );
+      const nsStrength =
+        typeof data.noiseSuppressionStrength === "number" ? data.noiseSuppressionStrength : null;
+      emitMod({
+        meetingId: session.id,
+        action: "set_participant_noise_suppression",
+        actorName: auth.displayName,
+        actorIdentity: `user:${auth.sub}`,
+        targetIdentity,
+        targetUserId: extractUserIdFromIdentity(targetIdentity),
+        noiseSuppressionMode: data.noiseSuppressionMode,
+        noiseSuppressionStrength: nsStrength,
+      });
+      auditMod(
+        "set_participant_noise_suppression",
+        `Установлен режим шумоподавления (${data.noiseSuppressionMode}${nsStrength !== null ? ` ${nsStrength}%` : ""}) участнику ${targetIdentity} в «${session.title}»`,
+        {
+          targetIdentity,
+          noiseSuppressionMode: data.noiseSuppressionMode,
+          noiseSuppressionStrength: nsStrength,
+        },
+      );
+      return {
+        ok: true,
+        targetIdentity,
+        noiseSuppressionMode: data.noiseSuppressionMode,
+        noiseSuppressionStrength: nsStrength,
+      };
+    }
     if (data.action === "mute_participant" || data.action === "mute_video") {
       const isAudio = data.action === "mute_participant";
       if (

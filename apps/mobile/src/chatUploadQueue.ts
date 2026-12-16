@@ -2,6 +2,7 @@ import {
   ChatUploadQueueManager,
   computeQueueOverallProgress,
   computeUploadJobProgress,
+  type MessageFormatDTO,
   type QueuedUploadMessage,
   type QueuedUploadReplyPreview,
 } from "@lsm/shared/client";
@@ -24,6 +25,7 @@ export interface MobileEnqueueUploadInput {
   conversationId: string;
   files: MobilePickedFileInput[];
   caption?: string;
+  formatting?: MessageFormatDTO | null;
   replyTo?: QueuedUploadReplyPreview | null;
   threadRootId?: string;
   /** Forum topic the committed message belongs to (shared queue body has no such field). */

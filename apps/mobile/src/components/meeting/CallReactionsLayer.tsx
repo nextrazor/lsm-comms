@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { Animated, Easing, Text, View } from "react-native";
 import type { FloatingReactionItem } from "../../hooks/useMeetingSession";
 import { createThemedStyles } from "../../ui";
+import { MobileEmojiGlyph } from "../MobileEmojiGlyph";
 
 function FloatingReactionBubble({ item }: { item: FloatingReactionItem }) {
   const s = useStyles();
@@ -44,7 +45,7 @@ function FloatingReactionBubble({ item }: { item: FloatingReactionItem }) {
         },
       ]}
     >
-      <Text style={s.emoji}>{item.emoji}</Text>
+      <MobileEmojiGlyph emoji={item.emoji} size={42} animated />
       <Text style={s.sender} numberOfLines={1}>
         {item.senderName}
       </Text>

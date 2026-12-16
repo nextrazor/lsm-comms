@@ -1,6 +1,7 @@
 import { Ionicons } from "@expo/vector-icons";
 import {
   type AiMessageFeedback,
+  analyzeEmojiOnlyMessage,
   buildAuthAssetUrl,
   CHAT_LONG_PRESS_MS,
   type ChatMessageDTO,
@@ -10,6 +11,7 @@ import {
   isRedundantAttachmentCaption,
   type PlushkinRefinementKind,
   type PlushkinResponseMode,
+  resolveRichMessageRenderPlan,
   type UserRole,
 } from "@lsm/shared/client";
 import { type ComponentProps, type ComponentType, memo, useRef } from "react";
@@ -25,6 +27,7 @@ import { formatCommentCountLabel, hapticLight, hapticMedium } from "../ui";
 import { MessageAttachmentsBlock } from "./chat/MessageAttachmentsBlock";
 import { useMessageBubbleStyles } from "./chat/messageBubbleStyles";
 import { useSwipeToReply } from "./chat/useSwipeToReply";
+import { MobileEmojiGlyph, MobileJumboEmojiCluster } from "./MobileEmojiGlyph";
 import { MobileLinkPreviews, MobileMarkdownText } from "./MobileMarkdownText";
 import { MobilePollCard } from "./MobilePollCard";
 import { MobileUserAvatar } from "./MobileUserAvatar";
@@ -179,6 +182,12 @@ function RegularMessageBubbleRow({
   const reactions = item.reactions ?? [];
   const commentCount = item.commentCount ?? 0;
   const media = (isSticker || isGif) && item.content ? parseMediaContent(item.content) : null;
+  const emojiOnly =
+    !isDeleted && !isSticker && !isGif && !item.poll && !isAi && attachments.length === 0
+      ? analyzeEmojiOnlyMessage(item.content)
+      : null;
+  const isFramelessJumboEmoji = Boolean(emojiOnly?.isJumbo);
+  const isFrameless = isSticker || isFramelessJumboEmoji;
   const senderColor = getSenderNameHexColor(
     item.senderId ?? item.senderName,
     isDark ? "dark" : "light",
@@ -214,14 +223,14 @@ function RegularMessageBubbleRow({
   const showAvatar = showIncomingAvatarCol && !isSameNext;
   const showSenderHeader = !isMine && !isGroupedWithPrev && (isGroupOrChannel || isAi);
 
-  const bubbleBg = isSticker
+  const bubbleBg = isFrameless
     ? "transparent"
     : isAi
       ? colors.aiBubble
       : isMine
         ? colors.outgoingBubble
         : colors.incomingBubble;
-  const bubbleBorder = isSticker
+  const bubbleBorder = isFrameless
     ? "transparent"
     : isAi
       ? colors.violetBorder
@@ -305,7 +314,7 @@ function RegularMessageBubbleRow({
             }}
             style={[
               s.bubble,
-              isSticker && s.stickerBubble,
+              isFrameless && s.stickerBubble,
               { backgroundColor: bubbleBg, borderColor: bubbleBorder },
               getBubbleCornerRadii({ isMine, isFirstInGroup, isLastInGroup }),
             ]}
@@ -360,10 +369,21 @@ function RegularMessageBubbleRow({
                 style={[s.replyQuote, isMine && s.replyQuoteOwn]}
               >
                 <Text style={[s.replyQuoteAuthor, isMine && s.ownText]} numberOfLines={1}>
-                  {item.replyTo.senderName}
+                  {item.replyTo.quoteText
+                    ? `«Цитата» · ${item.replyTo.senderName}`
+                    : item.replyTo.senderName}
                 </Text>
-                <Text style={[s.replyQuoteBody, isMine && s.ownMuted]} numberOfLines={1}>
-                  {formatMobilePreview(item.replyTo.type, item.replyTo.content, replyDeletedAt)}
+                <Text
+                  style={[
+                    s.replyQuoteBody,
+                    isMine && s.ownMuted,
+                    item.replyTo.quoteText ? { fontStyle: "italic" } : undefined,
+                  ]}
+                  numberOfLines={item.replyTo.quoteText ? 3 : 1}
+                >
+                  {item.replyTo.quoteText
+                    ? `«${item.replyTo.quoteText}»`
+                    : formatMobilePreview(item.replyTo.type, item.replyTo.content, replyDeletedAt)}
                 </Text>
               </Pressable>
             ) : null}
@@ -381,6 +401,14 @@ function RegularMessageBubbleRow({
               <Pressable onPress={() => onOpenImage(mediaUrl, media?.title || "Стикер")}>
                 <Image source={{ uri: mediaUrl }} style={s.stickerImg} resizeMode="contain" />
               </Pressable>
+            ) : isFramelessJumboEmoji && emojiOnly ? (
+              <MobileJumboEmojiCluster
+                tokens={emojiOnly.tokens}
+                sizePx={emojiOnly.sizePx}
+                serverUrl={serverUrl}
+                token={token}
+                isMine={isMine}
+              />
             ) : isGif && mediaUrl ? (
               <Pressable
                 onPress={() => onOpenImage(mediaUrl, media?.title || "GIF")}
@@ -393,16 +421,6 @@ function RegularMessageBubbleRow({
               </Pressable>
             ) : (
               <>
-                {attachments.length > 0 ? (
-                  <MessageAttachmentsBlock
-                    attachments={attachments}
-                    serverUrl={serverUrl}
-                    token={token}
-                    isOwn={isMine}
-                    onOpenImage={onOpenImage}
-                  />
-                ) : null}
-
                 {item.poll ? (
                   <MobilePollCard
                     poll={item.poll}
@@ -420,21 +438,40 @@ function RegularMessageBubbleRow({
                   />
                 ) : null}
 
-                {item.content &&
-                !isRedundantAttachmentCaption({
-                  type: item.type,
+                {resolveRichMessageRenderPlan({
                   content: item.content,
                   attachments,
-                }) &&
-                (!item.poll || item.content.trim() !== item.poll.question.trim()) ? (
-                  <MarkdownTextCompat
-                    content={item.content}
-                    sources={item.aiMeta?.sources}
-                    isOutgoing={isMine}
-                    currentUserName={currentUserName}
-                    persistSeed={item.id}
-                  />
-                ) : null}
+                  formatting: item.formatting,
+                  hideRedundantText:
+                    isRedundantAttachmentCaption({
+                      type: item.type,
+                      content: item.content,
+                      attachments,
+                    }) || Boolean(item.poll && item.content.trim() === item.poll.question.trim()),
+                }).segments.map((seg) =>
+                  seg.kind === "media" ? (
+                    <MessageAttachmentsBlock
+                      key={seg.key}
+                      attachments={seg.attachments}
+                      layout={seg.layout}
+                      serverUrl={serverUrl}
+                      token={token}
+                      isOwn={isMine}
+                      onOpenImage={onOpenImage}
+                    />
+                  ) : (
+                    <MarkdownTextCompat
+                      key={seg.key}
+                      content={seg.content}
+                      sources={item.aiMeta?.sources}
+                      isOutgoing={isMine}
+                      currentUserName={currentUserName}
+                      persistSeed={`${item.id}-${seg.key}`}
+                      font={seg.font}
+                      align={seg.align}
+                    />
+                  ),
+                )}
 
                 <MobileLinkPreviews previews={item.linkPreviews ?? []} isOutgoing={isMine} />
               </>
@@ -473,7 +510,7 @@ function RegularMessageBubbleRow({
                       isMine && s.reactionChipOut,
                     ]}
                   >
-                    <Text style={s.reactionEmoji}>{r.emoji}</Text>
+                    <MobileEmojiGlyph emoji={r.emoji} size={18} animated serverUrl={serverUrl} />
                     <Text
                       style={[
                         s.reactionCount,

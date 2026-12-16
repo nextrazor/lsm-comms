@@ -777,11 +777,16 @@ export function WorkspaceApp({
           />
         </Suspense>
       )}
-      {(workspaceToasts.length > 0 || messenger.messageToasts.length > 0) && (
+      {(workspaceToasts.length > 0 ||
+        messenger.messageToasts.length > 0 ||
+        Boolean(desktopUpdate.bannerProps)) && (
         <div
           aria-live="polite"
-          className="pointer-events-none fixed top-4 right-4 z-[110] flex w-[22rem] max-w-[calc(100vw-2rem)] flex-col gap-2.5"
+          className={`pointer-events-none fixed right-4 z-[115] flex w-[22rem] max-w-[calc(100vw-2rem)] flex-col gap-2.5 ${activeCall && isCallMinimized ? "top-14" : "top-4"}`}
         >
+          {desktopUpdate.bannerProps && (
+            <DesktopUpdateBanner embedded {...desktopUpdate.bannerProps} />
+          )}
           {messenger.messageToasts.map((t) => (
             <MessageNotificationToastCard
               key={t.id}
@@ -796,7 +801,6 @@ export function WorkspaceApp({
           <WorkspaceToastStack embedded toasts={workspaceToasts} onDismiss={dismissToast} />
         </div>
       )}
-      {desktopUpdate.bannerProps && <DesktopUpdateBanner {...desktopUpdate.bannerProps} />}
       {downloadAppsOpen && (
         <DownloadAppsModal
           open

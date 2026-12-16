@@ -2,6 +2,7 @@ import type { EmojiCategoryData, EmojiCategoryId, EmojiTuple } from "@lsm/shared
 import { Clock, Loader2, Search, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { loadRecentEmojis, recordRecentEmoji } from "../lib/emojiStorage";
+import { EmojiGlyph } from "./EmojiRenderer";
 
 type EmojiCatalogModule = {
   FULL_EMOJI_CATEGORIES: readonly EmojiCategoryData[];
@@ -114,7 +115,7 @@ export function EmojiCatalogBody({
                   : "opacity-75 hover:bg-tint-strong hover:opacity-100"
               }`}
             >
-              {cat.icon}
+              <EmojiGlyph emoji={cat.icon} size={18} animated={false} />
             </button>
           ))}
         </div>
@@ -175,7 +176,7 @@ function EmojiGrid({
             onClick={() => onPick(emoji)}
             className="flex h-8 w-8 items-center justify-center rounded-lg text-lg leading-none transition-transform hover:scale-115 hover:bg-tint-strong active:scale-95"
           >
-            {emoji}
+            <EmojiGlyph emoji={emoji} size={24} animateOnHover />
           </button>
         ))}
       </div>

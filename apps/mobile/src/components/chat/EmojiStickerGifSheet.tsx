@@ -18,7 +18,7 @@ import {
   SearchBar,
   SegmentedTabs,
 } from "../../ui";
-import { EmojiCatalogBody } from "../FullEmojiPickerModal";
+import { MobileEmojiWithPacksTab } from "./MobileEmojiWithPacksTab";
 
 type PickerTab = "emoji" | "sticker" | "gif";
 
@@ -133,7 +133,13 @@ export function EmojiStickerGifSheet({
       {err ? <ErrorBanner message={err} onDismiss={() => setErr(null)} /> : null}
 
       {tab === "emoji" ? (
-        <EmojiCatalogBody onSelect={onSelectEmoji} onBackspace={onBackspaceEmoji} />
+        <MobileEmojiWithPacksTab
+          visible={visible}
+          serverUrl={serverUrl}
+          token={token}
+          onSelectEmoji={onSelectEmoji}
+          onBackspaceEmoji={onBackspaceEmoji}
+        />
       ) : (
         <View style={s.mediaBody}>
           <View style={s.mediaControls}>

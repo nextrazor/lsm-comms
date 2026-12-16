@@ -51,6 +51,7 @@ import { SelectionFormatBar, useRichTextareaFormatting } from "./TextFormattingM
 import {
   ComposerMentionDropdown,
   type ComposerMentionOption,
+  ComposerMobileMoreMenu,
   ComposerReplyEditBanner,
   useVoiceRecorder,
   VoiceRecordingBar,
@@ -99,6 +100,7 @@ export interface MessageComposerProps {
   onOpenScheduleModal: (currentText: string) => void;
   onOpenScheduledDrawer: () => void;
   onOpenPollModal: () => void;
+  onOpenRichEditor?: (currentText: string) => void;
   onRequestEditLastOwn: () => void;
   onComposerError: (message: string | null) => void;
   loadMediaLibrary: () => Promise<{ stickers: MediaLibraryItemDTO[]; gifs: MediaLibraryItemDTO[] }>;
@@ -146,6 +148,7 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
       onOpenScheduleModal,
       onOpenScheduledDrawer,
       onOpenPollModal,
+      onOpenRichEditor,
       onRequestEditLastOwn,
       onComposerError,
       loadMediaLibrary,
@@ -427,6 +430,8 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
       textareaRef: textInputRef,
       value: text,
       enabled: canPost && !isRecordingVoice && !uploading && !sending,
+      onOpenRichEditor:
+        onOpenRichEditor && !editingMessage ? () => onOpenRichEditor(textRef.current) : undefined,
       onApplyText: (result) => {
         setText(result.text);
         setCursorPos(result.selectionEnd);
@@ -636,7 +641,6 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
 
     const safeMentionIdx =
       mentionSuggestions.length > 0 ? mentionIndex % mentionSuggestions.length : 0;
-
     return (
       <div className="relative border-t border-white/[0.06] bg-surface">
         {hasSelection && !isRecordingVoice && !showMentionDropdown && !mediaPickerOpen && (
@@ -800,43 +804,30 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
                       <Plus className="h-4 w-4" />
                     </button>
                     {mobileMoreOpen && (
-                      <div className="animate-lsm-popover absolute bottom-full left-0 z-40 mb-2 w-44 rounded-xl border border-line-strong bg-surface p-1 text-xs text-fg shadow-xl">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setMobileMoreOpen(false);
-                            fileInputRef.current?.click();
-                          }}
-                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-surface-hover transition"
-                        >
-                          <Paperclip className="h-3.5 w-3.5 text-fg-muted" />
-                          <span>Прикрепить файл</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            setMobileMoreOpen(false);
-                            openMenuNearButton(e);
-                          }}
-                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-surface-hover transition"
-                        >
-                          <Type className="h-3.5 w-3.5 text-fg-muted" />
-                          <span>Форматирование</span>
-                        </button>
-                        {allowPolls && isEmployee && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setMobileMoreOpen(false);
-                              onOpenPollModal();
-                            }}
-                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-surface-hover transition"
-                          >
-                            <ChartBar className="h-3.5 w-3.5 text-fg-muted" />
-                            <span>Создать опрос</span>
-                          </button>
-                        )}
-                      </div>
+                      <ComposerMobileMoreMenu
+                        allowPolls={allowPolls}
+                        isEmployee={isEmployee}
+                        onAttach={() => {
+                          setMobileMoreOpen(false);
+                          fileInputRef.current?.click();
+                        }}
+                        onFormat={(e) => {
+                          setMobileMoreOpen(false);
+                          openMenuNearButton(e);
+                        }}
+                        onOpenRichEditor={
+                          onOpenRichEditor
+                            ? () => {
+                                setMobileMoreOpen(false);
+                                onOpenRichEditor(textRef.current);
+                              }
+                            : undefined
+                        }
+                        onOpenPoll={() => {
+                          setMobileMoreOpen(false);
+                          onOpenPollModal();
+                        }}
+                      />
                     )}
                   </div>
                 )}

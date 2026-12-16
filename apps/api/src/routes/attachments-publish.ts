@@ -1,3 +1,9 @@
+import {
+  buildContentFromRichBlocks,
+  type MessageFormatDTO,
+  normalizeMessageFormat,
+  normalizeReplyQuote,
+} from "@lsm/shared";
 import { db } from "../db/index.js";
 import { attachments, messages } from "../db/schema.js";
 import { fireAndForget } from "../lib/async-helpers.js";
@@ -20,18 +26,27 @@ export async function publishAttachmentMessage(p: {
   files: PreparedFile[];
   totalBytes: number;
   caption?: string;
+  formatting?: MessageFormatDTO | null;
   isVoice?: boolean;
   replyToId: string | null;
+  replyQuote?: string | null;
   threadRootId: string | null;
   topicId?: string | null;
 }) {
   const senderId = p.auth.kind === "user" ? p.auth.sub : null;
   const hasMedia = p.files.some((f) => f.kind === "image" || f.kind === "video");
+  const normalizedFormatting = normalizeMessageFormat(p.formatting);
+  const normalizedQuote = p.replyToId ? normalizeReplyQuote(p.replyQuote) : null;
   const fallback = p.isVoice
     ? "Голосовое сообщение"
     : p.files.length === 1
       ? p.files[0]!.displayFileName
       : `Файлы (${p.files.length})`;
+  const derivedContent =
+    p.caption?.trim() ||
+    (normalizedFormatting?.blocks
+      ? buildContentFromRichBlocks(normalizedFormatting.blocks, fallback)
+      : fallback);
   const txResult = await db.transaction(async (tx) => {
     await assertUploadQuotaInTx(tx, { userId: senderId, batchBytes: p.totalBytes });
     const [msg] = await tx
@@ -42,8 +57,10 @@ export async function publishAttachmentMessage(p: {
         senderName: p.auth.displayName,
         senderRole: p.auth.kind === "user" ? p.auth.role : "guest",
         type: p.isVoice ? "voice" : hasMedia ? "media" : "file",
-        content: p.caption?.trim() || fallback,
+        content: derivedContent,
         replyToId: p.replyToId,
+        replyQuote: normalizedQuote,
+        formatting: normalizedFormatting,
         threadRootId: p.threadRootId,
         topicId: p.topicId ?? null,
       })
@@ -87,7 +104,7 @@ export async function publishAttachmentMessage(p: {
       "markSenderReadAndNotifyNewMessage",
       logMeta,
     );
-  if (p.caption?.trim() && !p.isVoice)
+  if ((p.caption?.trim() || normalizedFormatting?.blocks) && !p.isVoice)
     scheduleLinkPreviewUnfurl({
       messageId: txResult.msg.id,
       conversationId: p.conversationId,

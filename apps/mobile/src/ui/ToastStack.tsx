@@ -61,6 +61,7 @@ function ToastCard({
   const pausedRef = useRef(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dismissedRef = useRef(false);
+  const [collapsed, setCollapsed] = useState(false);
 
   const translateX = useRef(new Animated.Value(0)).current;
   const appearAnim = useRef(new Animated.Value(autoDismiss ? 0 : 1)).current;
@@ -111,6 +112,7 @@ function ToastCard({
   useEffect(() => {
     if (prevSigRef.current === sig) return;
     prevSigRef.current = sig;
+    setCollapsed(false);
     dismissedRef.current = false;
     pausedRef.current = false;
     remainingRef.current = duration;
@@ -245,6 +247,7 @@ function ToastCard({
       {...panResponder.panHandlers}
       style={[
         s.card,
+        collapsed && s.cardCollapsed,
         { borderColor: meta.border },
         cardShadow(isDark),
         {
@@ -267,78 +270,119 @@ function ToastCard({
       ]}
     >
       <View style={[s.accentBar, { backgroundColor: meta.accent }]} />
-      <Pressable
-        disabled={!primaryHandler}
-        onPress={handleCardPress}
-        onPressIn={pauseTimer}
-        onPressOut={resumeTimer}
-        style={s.mainTouch}
-      >
-        {isMessage ? (
-          <MobileUserAvatar
-            serverUrl={toast.serverUrl ?? ""}
-            displayName={toast.senderName ?? toast.title}
-            avatarUrl={toast.avatarUrl}
-            size={36}
-            fontSize={13}
-          />
-        ) : (
-          <View style={[s.iconBox, { backgroundColor: meta.iconBg }]}>
-            <Ionicons name={meta.icon} size={17} color={meta.iconFg} />
-          </View>
-        )}
-        <View style={s.content}>
-          <View style={s.titleRow}>
-            <Text style={s.title} numberOfLines={1}>
-              {toast.title}
-            </Text>
-            {isMessage ? (
-              <View style={s.newPill}>
-                <Text style={s.newPillText}>новое</Text>
-              </View>
+      {collapsed ? (
+        <Pressable
+          onPress={() => setCollapsed(false)}
+          onPressIn={pauseTimer}
+          onPressOut={resumeTimer}
+          style={s.collapsedTouch}
+        >
+          {isMessage ? (
+            <MobileUserAvatar
+              serverUrl={toast.serverUrl ?? ""}
+              displayName={toast.senderName ?? toast.title}
+              avatarUrl={toast.avatarUrl}
+              size={24}
+              fontSize={10}
+            />
+          ) : (
+            <View style={[s.iconBoxCompact, { backgroundColor: meta.iconBg }]}>
+              <Ionicons name={meta.icon} size={14} color={meta.iconFg} />
+            </View>
+          )}
+          <Text style={s.title} numberOfLines={1}>
+            {toast.title}
+          </Text>
+        </Pressable>
+      ) : (
+        <Pressable
+          disabled={!primaryHandler}
+          onPress={handleCardPress}
+          onPressIn={pauseTimer}
+          onPressOut={resumeTimer}
+          style={s.mainTouch}
+        >
+          {isMessage ? (
+            <MobileUserAvatar
+              serverUrl={toast.serverUrl ?? ""}
+              displayName={toast.senderName ?? toast.title}
+              avatarUrl={toast.avatarUrl}
+              size={36}
+              fontSize={13}
+            />
+          ) : (
+            <View style={[s.iconBox, { backgroundColor: meta.iconBg }]}>
+              <Ionicons name={meta.icon} size={17} color={meta.iconFg} />
+            </View>
+          )}
+          <View style={s.content}>
+            <View style={s.titleRow}>
+              <Text style={s.title} numberOfLines={1}>
+                {toast.title}
+              </Text>
+              {isMessage ? (
+                <View style={s.newPill}>
+                  <Text style={s.newPillText}>новое</Text>
+                </View>
+              ) : null}
+            </View>
+            {toast.body ? (
+              <Text style={s.body} numberOfLines={2}>
+                {showSenderPrefix ? (
+                  <>
+                    <Text style={s.senderPrefix}>{toast.senderName}: </Text>
+                    {toast.body}
+                  </>
+                ) : (
+                  toast.body
+                )}
+              </Text>
+            ) : null}
+            {effectiveActionLabel && (toast.onAction || toast.onPress) ? (
+              <Pressable
+                testID="workspace-toast-action"
+                hitSlop={6}
+                onPress={() => {
+                  const fn = toast.onAction ?? toast.onPress;
+                  dismissNow();
+                  fn?.();
+                }}
+                style={({ pressed }) => [
+                  s.actionPill,
+                  { borderColor: meta.border, backgroundColor: meta.iconBg },
+                  pressed && { opacity: 0.76 },
+                ]}
+              >
+                <Text style={[s.actionText, { color: meta.iconFg }]}>{effectiveActionLabel}</Text>
+              </Pressable>
             ) : null}
           </View>
-          {toast.body ? (
-            <Text style={s.body} numberOfLines={2}>
-              {showSenderPrefix ? (
-                <>
-                  <Text style={s.senderPrefix}>{toast.senderName}: </Text>
-                  {toast.body}
-                </>
-              ) : (
-                toast.body
-              )}
-            </Text>
-          ) : null}
-          {effectiveActionLabel && (toast.onAction || toast.onPress) ? (
-            <Pressable
-              testID="workspace-toast-action"
-              hitSlop={6}
-              onPress={() => {
-                const fn = toast.onAction ?? toast.onPress;
-                dismissNow();
-                fn?.();
-              }}
-              style={({ pressed }) => [
-                s.actionPill,
-                { borderColor: meta.border, backgroundColor: meta.iconBg },
-                pressed && { opacity: 0.76 },
-              ]}
-            >
-              <Text style={[s.actionText, { color: meta.iconFg }]}>{effectiveActionLabel}</Text>
-            </Pressable>
-          ) : null}
-        </View>
-      </Pressable>
-      <Pressable
-        testID="workspace-toast-dismiss"
-        accessibilityLabel="Закрыть уведомление"
-        hitSlop={8}
-        onPress={dismissNow}
-        style={({ pressed }) => [s.closeBtn, pressed && { opacity: 0.65 }]}
-      >
-        <Ionicons name="close" size={16} color={colors.textMuted} />
-      </Pressable>
+        </Pressable>
+      )}
+      <View style={s.controlRow}>
+        <Pressable
+          testID="workspace-toast-collapse"
+          accessibilityLabel={collapsed ? "Развернуть уведомление" : "Свернуть уведомление"}
+          hitSlop={8}
+          onPress={() => setCollapsed((prev) => !prev)}
+          style={({ pressed }) => [s.closeBtn, pressed && { opacity: 0.65 }]}
+        >
+          <Ionicons
+            name={collapsed ? "chevron-down" : "chevron-up"}
+            size={16}
+            color={colors.textMuted}
+          />
+        </Pressable>
+        <Pressable
+          testID="workspace-toast-dismiss"
+          accessibilityLabel="Закрыть уведомление"
+          hitSlop={8}
+          onPress={dismissNow}
+          style={({ pressed }) => [s.closeBtn, pressed && { opacity: 0.65 }]}
+        >
+          <Ionicons name="close" size={16} color={colors.textMuted} />
+        </Pressable>
+      </View>
     </Animated.View>
   );
 }
@@ -497,6 +541,29 @@ const useStyles = createThemedStyles((colors) => ({
   actionText: {
     fontSize: 11.5,
     fontWeight: "700",
+  },
+  cardCollapsed: {
+    alignItems: "center",
+    paddingVertical: 7,
+  },
+  collapsedTouch: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    minWidth: 0,
+  },
+  iconBoxCompact: {
+    width: 24,
+    height: 24,
+    borderRadius: 8,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  controlRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 2,
   },
   closeBtn: {
     padding: 5,

@@ -42,6 +42,7 @@ import {
   MESSAGE_TYPES,
   type MeetingActionItemDTO,
   type MeetingRecurrenceRule,
+  type MessageFormatDTO,
   RECORDING_MODES,
   RECORDING_STATUSES,
   SCHEDULED_MESSAGE_STATUSES,
@@ -255,6 +256,8 @@ export const messages = pgTable(
     type: messageTypeEnum("type").notNull().default("text"),
     content: txtReq("content"),
     replyToId: uuid("reply_to_id"),
+    replyQuote: text("reply_quote"),
+    formatting: jsonb("formatting").$type<MessageFormatDTO | null>().default(null),
     threadRootId: uuid("thread_root_id"),
     topicId: uuid("topic_id").references(() => conversationTopics.id, { onDelete: "set null" }),
     pinnedAt: ts("pinned_at"),
@@ -580,6 +583,8 @@ export const scheduledMessages = pgTable(
     type: messageTypeEnum("type").notNull().default("text"),
     content: txtReq("content"),
     replyToId: uuid("reply_to_id"),
+    replyQuote: text("reply_quote"),
+    formatting: jsonb("formatting").$type<MessageFormatDTO | null>().default(null),
     topicId: uuid("topic_id").references(() => conversationTopics.id, { onDelete: "set null" }),
     scheduledFor: ts("scheduled_for").notNull(),
     status: scheduledMessageStatusEnum("status").notNull().default("pending"),
@@ -1093,5 +1098,6 @@ export const userNotifications = pgTable(
     index("user_notifications_unread_idx").on(t.userId).where(sql`${t.readAt} IS NULL`),
   ],
 );
+export * from "./schema-emoji-packs.js";
 export * from "./schema-mail.js";
 export * from "./schema-plushkin.js";

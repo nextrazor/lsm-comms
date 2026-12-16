@@ -69,6 +69,7 @@ export function evaluateClownEasterEgg({
 
 export type ParsedControlPacket =
   | { kind: "mic_volume"; volumePercent: number; appliedLocally: boolean }
+  | { kind: "noise_suppression"; mode: MobileNoiseSuppressionMode; strength: number }
   | {
       kind: "breakout_chat";
       id: string;
@@ -88,6 +89,17 @@ export function parseRoomControlPacket(payload: Uint8Array): ParsedControlPacket
         kind: "mic_volume",
         volumePercent: clampMobileVolumePercent(parsed.volumePercent),
         appliedLocally: parsed.appliedLocally !== false,
+      };
+    }
+    if (
+      parsed.type === "noise_suppression" &&
+      (parsed.mode === "off" || parsed.mode === "standard" || parsed.mode === "enhanced")
+    ) {
+      const rawStrength = typeof parsed.strength === "number" ? parsed.strength : 85;
+      return {
+        kind: "noise_suppression",
+        mode: parsed.mode,
+        strength: Math.min(100, Math.max(0, Math.round(rawStrength))),
       };
     }
     if (

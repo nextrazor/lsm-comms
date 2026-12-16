@@ -28,6 +28,7 @@ import {
   subscribeCurrentDeviceToPush,
   unsubscribeCurrentDeviceFromPush,
 } from "../lib/pushClient";
+import { AppHandoffSettingsRow } from "./AppHandoffSettingsRow";
 import { ConnectedDevicesSection } from "./ConnectedDevicesSection";
 import { DesktopNotificationSettingsSection } from "./DesktopNotificationSettingsSection";
 import { Button, Modal, SectionCard } from "./ui/Primitives";
@@ -562,6 +563,7 @@ export function NotificationSettingsModal({
                 </div>
               )}
             </SectionCard>
+            {!env.isStandalone && <AppHandoffSettingsRow />}
           </>
         )}
 

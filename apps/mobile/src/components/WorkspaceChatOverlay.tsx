@@ -1,11 +1,17 @@
 import type { ConversationSummaryDTO, PublicUser } from "@lsm/shared/client";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { StyleSheet, View } from "react-native";
 import type { useWorkspaceDomains } from "../hooks/useWorkspaceDomains";
+import {
+  type MobileOpenEmojiPackTarget,
+  setMobileEmojiContext,
+  subscribeOpenEmojiPack,
+} from "../lib/emojiPackEvents";
 import { registerInAppInviteRoute } from "../lib/inAppLinks";
 import { ChatDetailScreen } from "../screens/ChatDetailScreen";
 import type { MobileSocket } from "../socket";
 import type { ActiveCallState } from "../types";
+import { MobileEmojiPackSheet } from "./chat/MobileEmojiPackSheet";
 
 /**
  * Open chat rendered as an absolute overlay ABOVE the still-mounted workspace (Chats list), so the
@@ -26,6 +32,7 @@ export function WorkspaceChatOverlay({
   onOpenConversation,
   onSendEmail,
   onOpenGroupInvite,
+  onOpenAppUrl,
 }: {
   serverUrl: string;
   token: string;
@@ -40,13 +47,31 @@ export function WorkspaceChatOverlay({
   onOpenConversation: (conversationId: string) => void;
   onSendEmail: (email?: string) => void;
   onOpenGroupInvite: (code: string) => void;
+  onOpenAppUrl?: (url: string) => void;
 }) {
+  const [emojiPackTarget, setEmojiPackTarget] = useState<MobileOpenEmojiPackTarget | null>(null);
+  useEffect(() => {
+    setMobileEmojiContext(serverUrl, token);
+  }, [serverUrl, token]);
+  useEffect(() => subscribeOpenEmojiPack(setEmojiPackTarget), []);
   useEffect(
-    () => registerInAppInviteRoute({ serverUrl, onInvite: onOpenGroupInvite }),
-    [onOpenGroupInvite, serverUrl],
+    () => registerInAppInviteRoute({ serverUrl, onInvite: onOpenGroupInvite, onUrl: onOpenAppUrl }),
+    [onOpenAppUrl, onOpenGroupInvite, serverUrl],
   );
 
-  if (!conversation) return null;
+  if (!conversation) {
+    return emojiPackTarget ? (
+      <MobileEmojiPackSheet
+        visible
+        mode="view"
+        serverUrl={serverUrl}
+        token={token}
+        slug={emojiPackTarget.slug}
+        itemId={emojiPackTarget.itemId}
+        onClose={() => setEmojiPackTarget(null)}
+      />
+    ) : null;
+  }
   const { setConversations, setActiveMeetingConversation } = domain;
   const close = () => {
     onClose();
@@ -87,6 +112,15 @@ export function WorkspaceChatOverlay({
         onSendEmail={onSendEmail}
         onGroupVideoChat={domain.handleGroupVideoChat}
         activeCallMeetingId={activeCall?.session.meeting.id ?? null}
+      />
+      <MobileEmojiPackSheet
+        visible={Boolean(emojiPackTarget)}
+        mode="view"
+        serverUrl={serverUrl}
+        token={token}
+        slug={emojiPackTarget?.slug}
+        itemId={emojiPackTarget?.itemId}
+        onClose={() => setEmojiPackTarget(null)}
       />
     </View>
   );

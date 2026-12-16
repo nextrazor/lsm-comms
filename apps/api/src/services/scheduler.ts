@@ -93,6 +93,8 @@ export async function dispatchScheduledMessageById(
         type: claimed.type,
         content: claimed.content,
         replyToId: claimed.replyToId,
+        replyQuote: claimed.replyToId ? (claimed.replyQuote ?? null) : null,
+        formatting: claimed.formatting ?? null,
         topicId,
       })
       .returning();

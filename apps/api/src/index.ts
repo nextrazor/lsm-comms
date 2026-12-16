@@ -8,6 +8,7 @@ import cors from "@fastify/cors";
 import multipart from "@fastify/multipart";
 import { eq } from "drizzle-orm";
 import Fastify, { type FastifyInstance } from "fastify";
+import { ensureMessageFormattingAndQuoteColumns } from "./db/ensure-message-columns.js";
 import { db, isTransientDbConnectionError, pool } from "./db/index.js";
 import { aiAgents } from "./db/schema.js";
 import { env } from "./env.js";
@@ -26,6 +27,7 @@ import { registerChatTopicsRoutes } from "./routes/chat-topics.js";
 import { registerConnectorRoutes } from "./routes/connector.js";
 import { registerConversationRoutes } from "./routes/conversations.js";
 import { registerDeviceRoutes } from "./routes/devices.js";
+import { registerEmojiPackRoutes } from "./routes/emoji-packs.js";
 import { registerExchangeRoutes, stopExchangeRouteTimers } from "./routes/exchange.js";
 import { dispatchDueScheduledMail } from "./routes/exchange-mail-scheduled.js";
 import { registerFolderRoutes } from "./routes/folders.js";
@@ -248,6 +250,7 @@ async function main(): Promise<void> {
     registerCallRoutes,
     registerGroupVideoChatRoutes,
     registerMediaLibraryRoutes,
+    registerEmojiPackRoutes,
     registerConversationRoutes,
     registerChatTopicsRoutes,
     registerChatInviteRoutes,
@@ -277,8 +280,9 @@ async function main(): Promise<void> {
 
   try {
     await ensureAttachmentTranscriptColumns();
+    await ensureMessageFormattingAndQuoteColumns();
   } catch (err) {
-    app.log.warn({ err }, "Skipping attachment transcript columns migration");
+    app.log.warn({ err }, "Skipping additive message/attachment columns migration");
   }
 
   try {

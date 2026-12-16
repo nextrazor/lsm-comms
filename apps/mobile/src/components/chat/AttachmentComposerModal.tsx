@@ -1,5 +1,11 @@
 import { Ionicons } from "@expo/vector-icons";
-import { clearTextFormatting, toggleInlineFormat } from "@lsm/shared/client";
+import {
+  clearTextFormatting,
+  type MessageCaptionPosition,
+  type MessageFormatDTO,
+  normalizeMessageFormat,
+  toggleInlineFormat,
+} from "@lsm/shared/client";
 import { useEffect, useState } from "react";
 import { Image, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { formatFileSize } from "../../chatUtils";
@@ -15,7 +21,8 @@ interface AttachmentComposerModalProps {
   onChangeCompressImages: (val: boolean) => void;
   onRemoveFile: (id: string) => void;
   onAddMore: (source: "gallery" | "camera" | "files") => void;
-  onSend: (caption: string) => void;
+  onOpenRichEditor?: (caption: string, files: StagedMediaFile[]) => void;
+  onSend: (caption: string, formatting: MessageFormatDTO | null) => void;
   onClose: () => void;
 }
 
@@ -27,20 +34,29 @@ export function AttachmentComposerModal({
   onChangeCompressImages,
   onRemoveFile,
   onAddMore,
+  onOpenRichEditor,
   onSend,
   onClose,
 }: AttachmentComposerModalProps) {
   const { colors } = useAppTheme();
   const s = useStyles();
   const [caption, setCaption] = useState(initialCaption);
+  const [captionPosition, setCaptionPosition] = useState<MessageCaptionPosition>("below");
   const [selection, setSelection] = useState({ start: 0, end: 0 });
 
   useEffect(() => {
     if (visible) {
       setCaption(initialCaption);
+      setCaptionPosition("below");
       setSelection({ start: initialCaption.length, end: initialCaption.length });
     }
   }, [initialCaption, visible]);
+
+  const submitCaption = () => {
+    const trimmed = caption.trim();
+    const formatting = trimmed ? normalizeMessageFormat({ captionPosition }) : null;
+    onSend(trimmed, formatting);
+  };
 
   const applyFmt = (marker: "**" | "*" | "`") => {
     const start = Math.min(selection.start, selection.end);
@@ -69,13 +85,21 @@ export function AttachmentComposerModal({
       maxHeight="88%"
       footer={
         <View style={s.footer}>
+          {onOpenRichEditor ? (
+            <Btn
+              label="Rich-редактор"
+              variant="secondary"
+              size="sm"
+              onPress={() => onOpenRichEditor(caption, files)}
+            />
+          ) : null}
           <Btn label="Отмена" variant="ghost" size="sm" onPress={onClose} />
           <Btn
             label={`Отправить (${files.length})`}
             variant="primary"
             size="sm"
             disabled={files.length === 0}
-            onPress={() => onSend(caption.trim())}
+            onPress={submitCaption}
           />
         </View>
       }
@@ -148,6 +172,18 @@ export function AttachmentComposerModal({
           </View>
         ) : null}
 
+        <View style={s.qualityBox}>
+          <Text style={s.label}>Положение текста</Text>
+          <SegmentedTabs<MessageCaptionPosition>
+            options={[
+              { id: "below", label: "Под медиа" },
+              { id: "above", label: "Перед медиа" },
+            ]}
+            value={captionPosition}
+            onChange={setCaptionPosition}
+          />
+        </View>
+
         <Text style={s.label}>Подпись</Text>
         <View style={s.formatRow}>
           <Pressable onPress={() => applyFmt("**")} style={s.fmtBtn}>
@@ -174,7 +210,7 @@ export function AttachmentComposerModal({
           returnKeyType="send"
           submitBehavior="submit"
           onSubmitEditing={() => {
-            if (files.length > 0) onSend(caption.trim());
+            if (files.length > 0) submitCaption();
           }}
           style={s.captionInput}
         />

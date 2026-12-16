@@ -1,340 +1,26 @@
 import {
-  isTrackReference,
   TrackRefContext,
   type TrackReferenceOrPlaceholder,
   VideoTrack,
 } from "@livekit/components-react";
 import { Track } from "livekit-client";
-import {
-  Maximize2,
-  Mic,
-  MicOff,
-  Minimize2,
-  Monitor,
-  Shield,
-  SlidersHorizontal,
-} from "lucide-react";
-import {
-  type CSSProperties,
-  lazy,
-  memo,
-  Suspense,
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-} from "react";
-import {
-  AUDIO_VOLUME_DEFAULT_PERCENT,
-  AUDIO_VOLUME_MAX_PERCENT,
-  AUDIO_VOLUME_MIN_PERCENT,
-  clampAudioVolumePercent,
-} from "../../lib/mediaStudio";
+import { Maximize2, Minimize2, Monitor } from "lucide-react";
+import { type CSSProperties, useCallback, useEffect, useRef, useState } from "react";
+import { AUDIO_VOLUME_DEFAULT_PERCENT } from "../../lib/mediaStudio";
 import {
   clampScreenAudioVolumePercent,
   SCREEN_AUDIO_VOLUME_DEFAULT_PERCENT,
-  SCREEN_AUDIO_VOLUME_MAX_PERCENT,
-  SCREEN_AUDIO_VOLUME_MIN_PERCENT,
 } from "../../lib/participantAudioVolume";
-import { getAvatarGradient, getInitials } from "../../lib/uiHelpers";
 import {
   BreakoutActiveBanner,
   BreakoutBroadcastBanner,
   BreakoutClosingBanner,
 } from "../BreakoutOverlays";
 import { CallReactionsLayer, CallToastStack } from "../CallReactionsLayer";
-import { useDismissible } from "../ui/Primitives";
+import { CallParticipantTile } from "./CallParticipantTile";
 import { useMeetingCtx } from "./MeetingContext";
-import { GridPaginationBar, MeetingVolumeRow, ScreenShareAudioToolbar } from "./MeetingVolumeRow";
+import { GridPaginationBar, ScreenShareAudioToolbar } from "./MeetingVolumeRow";
 import { MobileCameraFlipBtn } from "./MobileCameraFlipBtn";
-import { parseParticipantMeta } from "./meetingTypes";
-
-const ClownMaskOverlay = lazy(() =>
-  import("../ClownMaskOverlay").then((m) => ({ default: m.ClownMaskOverlay })),
-);
-
-const CallParticipantTile = memo(function CallParticipantTile({
-  trackRef,
-  isHandRaised,
-  recentReaction,
-  isClownTarget,
-  compact = false,
-  pip = false,
-  fit = "cover",
-  style,
-  className = "",
-  localVolumePercent = AUDIO_VOLUME_DEFAULT_PERCENT,
-  onChangeLocalVolume,
-  hasScreenShareAudio = false,
-  localScreenShareVolumePercent = SCREEN_AUDIO_VOLUME_DEFAULT_PERCENT,
-  onChangeLocalScreenShareVolume,
-  canModerateMicVolume = false,
-  remoteMicVolumePercent = AUDIO_VOLUME_DEFAULT_PERCENT,
-  onChangeRemoteMicVolume,
-}: {
-  trackRef: TrackReferenceOrPlaceholder;
-  isHandRaised: boolean;
-  recentReaction?: string;
-  isClownTarget: boolean;
-  compact?: boolean;
-  pip?: boolean;
-  fit?: "cover" | "contain";
-  style?: CSSProperties;
-  className?: string;
-  localVolumePercent?: number;
-  onChangeLocalVolume?: (identity: string, v: number) => void;
-  hasScreenShareAudio?: boolean;
-  localScreenShareVolumePercent?: number;
-  onChangeLocalScreenShareVolume?: (identity: string, v: number) => void;
-  canModerateMicVolume?: boolean;
-  remoteMicVolumePercent?: number;
-  onChangeRemoteMicVolume?: (identity: string, v: number, immediate?: boolean) => void;
-}) {
-  const tileRef = useRef<HTMLDivElement>(null);
-  const volumePopoverRef = useRef<HTMLDivElement>(null);
-  const [volumeMenuOpen, setVolumeMenuOpen] = useState(false);
-  useDismissible(volumeMenuOpen, () => setVolumeMenuOpen(false), [volumePopoverRef]);
-
-  const part = trackRef.participant;
-  const { isSpeaking, isLocal, isMicrophoneEnabled } = part;
-  const handleLocalVolume = useCallback(
-    (v: number) => onChangeLocalVolume?.(part.identity, v),
-    [onChangeLocalVolume, part.identity],
-  );
-  const handleScreenVolume = useCallback(
-    (v: number) => onChangeLocalScreenShareVolume?.(part.identity, v),
-    [onChangeLocalScreenShareVolume, part.identity],
-  );
-  const handleRemoteMicVolume = useCallback(
-    (v: number, imm?: boolean) => onChangeRemoteMicVolume?.(part.identity, v, imm),
-    [onChangeRemoteMicVolume, part.identity],
-  );
-  const name = part.name || part.identity;
-  const { avatarUrl, isAiAgent } = parseParticipantMeta(part.identity, part.metadata);
-  const showVol = !isLocal && !compact && Boolean(onChangeLocalVolume);
-  const safeLocal = clampAudioVolumePercent(localVolumePercent, AUDIO_VOLUME_DEFAULT_PERCENT);
-  const safeScreen = clampScreenAudioVolumePercent(
-    localScreenShareVolumePercent,
-    SCREEN_AUDIO_VOLUME_DEFAULT_PERCENT,
-  );
-  const safeRemoteMic = clampAudioVolumePercent(
-    remoteMicVolumePercent,
-    AUDIO_VOLUME_DEFAULT_PERCENT,
-  );
-  const hasCustom =
-    safeLocal !== AUDIO_VOLUME_DEFAULT_PERCENT ||
-    (hasScreenShareAudio && safeScreen !== SCREEN_AUDIO_VOLUME_DEFAULT_PERCENT);
-  const hasVideo =
-    isTrackReference(trackRef) &&
-    Boolean(trackRef.publication?.track) &&
-    !trackRef.publication.isMuted;
-  const dims = isTrackReference(trackRef) ? trackRef.publication?.dimensions : undefined;
-  const useContain =
-    fit === "contain" || Boolean(dims && dims.width > 0 && dims.height > dims.width);
-
-  return (
-    <div
-      ref={tileRef}
-      style={style}
-      data-testid="participant-tile"
-      className={`relative min-h-0 min-w-0 overflow-hidden rounded-2xl bg-surface-elevated transition-shadow duration-200 ${className}`}
-    >
-      {isHandRaised && (
-        <span
-          data-testid="raised-hand-badge"
-          className={`animate-lsm-pop pointer-events-none absolute top-3 z-20 inline-flex items-center gap-1 rounded-full border border-amber-400/50 bg-amber-500/95 px-2.5 py-0.5 text-xs font-semibold text-zinc-950 shadow-lg ${showVol ? "right-14" : "right-3"}`}
-        >
-          ✋
-        </span>
-      )}
-      {showVol && (
-        <div
-          ref={volumePopoverRef}
-          role="toolbar"
-          aria-label={`Управление громкостью ${name}`}
-          className="absolute right-3 top-3 z-30"
-          onClick={(e) => e.stopPropagation()}
-          onKeyDown={(e) => {
-            if (e.key !== "Escape") e.stopPropagation();
-          }}
-        >
-          <button
-            type="button"
-            data-testid={`tile-volume-btn-${part.identity}`}
-            aria-label={`Громкость ${name}`}
-            aria-expanded={volumeMenuOpen}
-            title={`Громкость собеседника: ${safeLocal}%`}
-            onClick={() => setVolumeMenuOpen((p) => !p)}
-            className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium backdrop-blur-md transition cursor-pointer ${volumeMenuOpen || hasCustom ? "border-sky-400/50 bg-black/80 text-sky-200 shadow-lg opacity-100" : "border-white/20 bg-black/60 text-white opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-black/80"}`}
-          >
-            <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
-            {hasCustom && <span className="font-mono text-[10px]">{safeLocal}%</span>}
-          </button>
-          {volumeMenuOpen && (
-            <div
-              data-testid={`tile-volume-popover-${part.identity}`}
-              className="animate-lsm-popover absolute right-0 top-full mt-1.5 w-64 max-w-[calc(100vw-2rem)] rounded-xl border border-white/15 bg-surface/96 p-3 text-zinc-100 shadow-2xl shadow-black/80 backdrop-blur-md space-y-3"
-            >
-              <MeetingVolumeRow
-                icon={null}
-                label="Микрофон (для меня)"
-                labelClassName="text-zinc-200 text-[11px]"
-                valueTestId={`tile-local-volume-value-${part.identity}`}
-                sliderTestId={`tile-local-volume-slider-${part.identity}`}
-                ariaLabel={`Локальная громкость ${name}`}
-                value={safeLocal}
-                min={AUDIO_VOLUME_MIN_PERCENT}
-                max={AUDIO_VOLUME_MAX_PERCENT}
-                defaultValue={AUDIO_VOLUME_DEFAULT_PERCENT}
-                onChange={handleLocalVolume}
-                footer={
-                  <div className="flex justify-between text-[10px] text-zinc-500">
-                    <span>10%</span>
-                    <span>Слышите только вы</span>
-                    <span>150%</span>
-                  </div>
-                }
-              />
-              {hasScreenShareAudio && onChangeLocalScreenShareVolume && (
-                <div className="border-t border-white/10 pt-2.5">
-                  <MeetingVolumeRow
-                    icon={<Monitor className="h-3 w-3 text-sky-400" />}
-                    label="Звук стрима (для меня)"
-                    labelClassName="text-sky-200 text-[11px]"
-                    valueTestId={`tile-screen-volume-value-${part.identity}`}
-                    sliderTestId={`tile-screen-volume-slider-${part.identity}`}
-                    ariaLabel={`Громкость звука стрима ${name}`}
-                    value={safeScreen}
-                    min={SCREEN_AUDIO_VOLUME_MIN_PERCENT}
-                    max={SCREEN_AUDIO_VOLUME_MAX_PERCENT}
-                    defaultValue={SCREEN_AUDIO_VOLUME_DEFAULT_PERCENT}
-                    zeroDanger
-                    onChange={handleScreenVolume}
-                    footer={
-                      <div className="flex justify-between text-[10px] text-zinc-500">
-                        <span>0%</span>
-                        <span>Отдельно от микрофона</span>
-                        <span>150%</span>
-                      </div>
-                    }
-                  />
-                </div>
-              )}
-              {canModerateMicVolume && onChangeRemoteMicVolume && (
-                <div className="border-t border-white/10 pt-2.5">
-                  <MeetingVolumeRow
-                    icon={<Shield className="h-3 w-3 text-amber-400" />}
-                    label="Микрофон для всех"
-                    labelClassName="text-amber-200 text-[11px]"
-                    valueTestId={`tile-admin-mic-volume-value-${part.identity}`}
-                    sliderTestId={`tile-admin-mic-volume-slider-${part.identity}`}
-                    ariaLabel={`Громкость микрофона ${name} для всех`}
-                    value={safeRemoteMic}
-                    min={AUDIO_VOLUME_MIN_PERCENT}
-                    max={AUDIO_VOLUME_MAX_PERCENT}
-                    defaultValue={AUDIO_VOLUME_DEFAULT_PERCENT}
-                    accentClass="accent-amber-400"
-                    badgeClassName="bg-amber-500/20 text-amber-200 hover:bg-amber-500/30"
-                    onChange={(v) => handleRemoteMicVolume(v, false)}
-                    onPointerUp={(v) => handleRemoteMicVolume(v, true)}
-                    footer={
-                      <div className="flex justify-between text-[10px] text-zinc-500">
-                        <span>10%</span>
-                        <span>Меняет настройку участника</span>
-                        <span>150%</span>
-                      </div>
-                    }
-                  />
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      )}
-      {recentReaction && (
-        <span
-          aria-hidden="true"
-          className="animate-lsm-pop pointer-events-none absolute left-3 top-3 z-20 inline-flex h-9 w-9 items-center justify-center rounded-full border border-white/15 bg-surface/85 text-lg shadow-lg backdrop-blur-md"
-        >
-          {recentReaction}
-        </span>
-      )}
-      {hasVideo && isTrackReference(trackRef) ? (
-        <TrackRefContext.Provider value={trackRef}>
-          <VideoTrack
-            trackRef={trackRef}
-            className={`h-full w-full ${useContain ? "lsm-video-contain object-contain" : "object-cover object-center"} ${isLocal && trackRef.source === Track.Source.Camera ? "-scale-x-100" : ""}`}
-          />
-        </TrackRefContext.Provider>
-      ) : (
-        <div className="flex h-full w-full items-center justify-center bg-surface-elevated">
-          {avatarUrl ? (
-            <img
-              src={avatarUrl}
-              alt={name}
-              loading="lazy"
-              decoding="async"
-              className={`rounded-full object-cover shadow-xl ring-1 ring-white/10 ${compact ? "h-12 w-12" : "h-24 w-24 sm:h-32 sm:w-32"}`}
-            />
-          ) : (
-            <div
-              className={`flex items-center justify-center rounded-full bg-gradient-to-br font-semibold text-white shadow-xl ring-1 ring-white/10 select-none ${getAvatarGradient(part.identity || name)} ${compact ? "h-12 w-12 text-base" : "h-24 w-24 text-3xl sm:h-32 sm:w-32 sm:text-4xl"}`}
-            >
-              {getInitials(name)}
-            </div>
-          )}
-        </div>
-      )}
-      {pip ? (
-        <div
-          title={name}
-          className="pointer-events-none absolute bottom-1.5 left-1.5 z-10 flex h-6 w-6 items-center justify-center rounded-full bg-surface/75 text-white backdrop-blur-md"
-        >
-          {isMicrophoneEnabled ? (
-            <Mic className={`h-3 w-3 ${isSpeaking ? "text-emerald-400" : "text-zinc-200"}`} />
-          ) : (
-            <MicOff className="h-3 w-3 text-rose-400" />
-          )}
-        </div>
-      ) : (
-        <div
-          title={name}
-          className={`pointer-events-none absolute z-10 inline-flex items-center gap-1.5 rounded-lg bg-surface/76 text-white backdrop-blur-md ${compact ? "bottom-2 left-2 px-2 py-0.5 text-[11px]" : "bottom-3.5 left-3.5 px-2.5 py-1.5 text-xs"}`}
-        >
-          {isMicrophoneEnabled ? (
-            <Mic
-              className={`h-3.5 w-3.5 shrink-0 ${isSpeaking ? "text-emerald-400" : "text-zinc-200"}`}
-            />
-          ) : (
-            <MicOff className="h-3.5 w-3.5 shrink-0 text-rose-400" />
-          )}
-          <span className="max-w-[160px] truncate font-medium leading-none">
-            {isLocal ? "Вы" : name}
-          </span>
-          {isAiAgent && (
-            <span className="rounded bg-white/15 px-1.5 py-0.5 text-[10px] font-medium leading-none text-zinc-100">
-              ИИ
-            </span>
-          )}
-        </div>
-      )}
-      {isClownTarget && (
-        <Suspense fallback={null}>
-          <ClownMaskOverlay
-            active={isClownTarget}
-            containerRef={tileRef}
-            targetIdentity={part.identity}
-            targetName={name}
-          />
-        </Suspense>
-      )}
-      <div
-        aria-hidden="true"
-        className={`pointer-events-none absolute inset-0 z-20 rounded-[inherit] transition-all duration-200 ${isSpeaking ? "border-[1.5px] border-emerald-400/70" : pip ? "border border-white/35 shadow-[0_8px_24px_rgba(0,0,0,0.65)]" : "border border-white/[0.06]"}`}
-      />
-    </div>
-  );
-});
 
 export function VideoStage() {
   const c = useMeetingCtx();
@@ -462,6 +148,11 @@ export function VideoStage() {
             c.remoteMicVolumes[tr.participant.identity]?.volumePercent ??
             AUDIO_VOLUME_DEFAULT_PERCENT,
           onChangeRemoteMicVolume: c.handleModerateParticipantMicVolume,
+          canModerateParticipant: c.canModerateParticipant(tr.participant),
+          moderating: Boolean(c.moderatingIdentity),
+          onModerateParticipant: c.handleModerateParticipant,
+          remoteNoiseSuppression: c.remoteNoiseSuppressions[tr.participant.identity],
+          onChangeRemoteNoiseSuppression: c.handleModerateParticipantNoiseSuppression,
         }),
   });
 

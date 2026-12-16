@@ -228,6 +228,20 @@ test("mobile/MeetingSubModals: parseRoomControlPacket handles reaction, hand, mi
 
   assert.deepEqual(
     meetingSubModals.parseRoomControlPacket(
+      encode({ type: "noise_suppression", mode: "enhanced", strength: 140 }),
+    ),
+    { kind: "noise_suppression", mode: "enhanced", strength: 100 },
+  );
+
+  assert.equal(
+    meetingSubModals.parseRoomControlPacket(
+      encode({ type: "noise_suppression", mode: "invalid", strength: 50 }),
+    ),
+    null,
+  );
+
+  assert.deepEqual(
+    meetingSubModals.parseRoomControlPacket(
       encode({
         type: "breakout_chat",
         id: "b1",

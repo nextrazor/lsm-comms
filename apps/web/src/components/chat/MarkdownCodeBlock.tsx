@@ -17,7 +17,14 @@ import {
   WrapText,
   X,
 } from "lucide-react";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 const TOKEN_CLASSES: Record<HighlightToken["kind"], string> = {
   plain: "text-fg",
@@ -404,5 +411,37 @@ export function CitationBadgeView({
         </span>
       )}
     </span>
+  );
+}
+
+export function SpoilerSpan({ children }: { children: ReactNode }) {
+  const [revealed, setRevealed] = useState(false);
+  const toggle = (e: ReactMouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    setRevealed((prev) => !prev);
+  };
+  return (
+    <button
+      type="button"
+      data-testid="markdown-spoiler"
+      data-revealed={revealed ? "true" : "false"}
+      aria-pressed={revealed}
+      aria-label={
+        revealed
+          ? "Скрытый текст раскрыт, нажмите чтобы скрыть"
+          : "Скрытый текст, нажмите чтобы показать"
+      }
+      title={revealed ? "Нажмите, чтобы скрыть" : "Нажмите, чтобы показать скрытый текст"}
+      onClick={toggle}
+      className={`inline cursor-pointer rounded px-1 py-0.25 text-left transition-all duration-150 [box-decoration-break:clone] ${
+        revealed ? "bg-accent-soft" : "bg-line-strong hover:opacity-90"
+      }`}
+    >
+      <span
+        className={`transition-all duration-150 ${revealed ? "blur-0 opacity-100" : "blur-[5px] opacity-65 select-none"}`}
+      >
+        {children}
+      </span>
+    </button>
   );
 }

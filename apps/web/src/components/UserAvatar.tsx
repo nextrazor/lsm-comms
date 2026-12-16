@@ -2,6 +2,7 @@ import type { PresenceStatus } from "@lsm/shared/client";
 import { Sparkles } from "lucide-react";
 import { useState } from "react";
 import { getAvatarGradient, getInitials } from "../lib/uiHelpers";
+import { EmojiGlyph } from "./EmojiRenderer";
 
 type UserAvatarSize = "xs" | "sm" | "md" | "lg" | "xl" | "2xl";
 
@@ -93,7 +94,7 @@ export function StatusEmojiBadge({
       title={statusText ? `${emoji} ${statusText}` : emoji}
       className={`inline-flex shrink-0 items-center leading-none select-none ${className}`}
     >
-      {emoji}
+      <EmojiGlyph emoji={emoji} size={16} animated={false} />
     </span>
   ) : null;
 }

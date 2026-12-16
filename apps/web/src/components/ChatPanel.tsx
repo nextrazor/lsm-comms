@@ -12,6 +12,7 @@ import {
   isPlushkinDm,
   isTopicWritableForUser,
   type MediaLibraryItemDTO,
+  type MessageFormatDTO,
   type PinScope,
   type PlushkinRefinementKind,
   type PlushkinResponseMode,
@@ -52,7 +53,6 @@ import { api } from "../api";
 import { type ChatPanelTelegramProps, useChatTelegramState } from "../hooks/useChatTelegramState";
 import { useSwipeBackGesture } from "../hooks/useSwipeBackGesture";
 import { loadChatDraft } from "../lib/chatDrafts";
-import type { PhotoUploadQuality } from "../lib/imageUpload";
 import { addBoundedSetEntry } from "../lib/uiHelpers";
 import { toTombstoneMessage, useConversationMessages } from "../lib/useConversationMessages";
 import { getOpenModalCount } from "../lib/useModalA11y";
@@ -63,6 +63,7 @@ import {
 } from "../lib/workspaceLiveStore";
 import { ChatHeaderBar } from "./chat/ChatHeaderBar";
 import { ChatPinnedModals } from "./chat/ChatPinnedModals";
+import { ChatRichOverlays, type RichEditorSeed } from "./chat/ChatRichOverlays";
 import {
   formatMessagePreview,
   formatPresenceSubtitle,
@@ -86,9 +87,6 @@ import { EmptyState } from "./EmptyState";
 import { ChatMessagesSkeleton } from "./Skeletons";
 import { Button, Modal } from "./ui/Primitives";
 
-const AttachmentComposerModal = lazy(() =>
-  import("./AttachmentComposerModal").then((m) => ({ default: m.AttachmentComposerModal })),
-);
 const ScheduleMessageModal = lazy(() =>
   import("./ScheduleMessageModal").then((m) => ({ default: m.ScheduleMessageModal })),
 );
@@ -224,6 +222,7 @@ export function ChatPanel({
   const [searching, setSearching] = useState(false);
   const [pendingFiles, setPendingFiles] = useState<File[]>([]);
   const [captionSeed, setCaptionSeed] = useState("");
+  const [richEditorSeed, setRichEditorSeed] = useState<RichEditorSeed | null>(null);
   const [pinDialogMsg, setPinDialogMsg] = useState<ChatMessageDTO | null>(null);
   const [pinnedListOpen, setPinnedListOpen] = useState(false);
   const [activePinnedIdx, setActivePinnedIdx] = useState(0);
@@ -965,7 +964,7 @@ export function ChatPanel({
   );
 
   const handleSendMessage = useCallback(
-    (text: string, modeOverride?: PlushkinResponseMode) =>
+    (text: string, modeOverride?: PlushkinResponseMode, formatting?: MessageFormatDTO | null) =>
       runSendAction(async () => {
         const useAiMode = modeOverride ?? aiMode;
         const shouldAttachMode =
@@ -975,6 +974,10 @@ export function ChatPanel({
           (
             await api.sendMessage(token, conversationId, text, {
               replyToId: replyToRef.current?.id,
+              ...(replyToRef.current?.quoteText
+                ? { replyQuote: replyToRef.current.quoteText }
+                : {}),
+              ...(formatting ? { formatting } : {}),
               ...topicScopeRef.current,
               ...(shouldAttachMode ? { aiMode: useAiMode } : {}),
             })
@@ -1238,10 +1241,16 @@ export function ChatPanel({
     void handleLoadOlder();
   }, [handleLoadOlder]);
   const handleReplyMsg = useCallback(
-    (m: ChatMessageDTO) => {
+    (m: ChatMessageDTO, quoteText?: string) => {
       if (!effectiveCanPost) return;
       setEditingMsg(null);
-      setReplyTo({ id: m.id, senderName: m.senderName, content: m.content, type: m.type });
+      setReplyTo({
+        id: m.id,
+        senderName: m.senderName,
+        content: m.content,
+        type: m.type,
+        ...(quoteText ? { quoteText } : {}),
+      });
       composerRef.current?.focus();
     },
     [effectiveCanPost],
@@ -1735,6 +1744,7 @@ export function ChatPanel({
               onOpenScheduleModal={(txt) => setSchedulePreview(txt)}
               onOpenScheduledDrawer={() => setScheduledOpen(true)}
               onOpenPollModal={() => setPollOpen(true)}
+              onOpenRichEditor={(txt) => setRichEditorSeed({ text: txt, files: [] })}
               onRequestEditLastOwn={() => {
                 if (!effectiveCanPost || !currentUserId) return;
                 for (let i = messagesRef.current.length - 1; i >= 0; i--) {
@@ -1939,43 +1949,6 @@ export function ChatPanel({
           )}
         </div>
       </Modal>
-
-      {pendingFiles.length > 0 && (
-        <Suspense fallback={null}>
-          <AttachmentComposerModal
-            files={pendingFiles}
-            initialCaption={captionSeed}
-            submitting={false}
-            onAddFiles={(extra) => setPendingFiles((p) => [...p, ...extra].slice(0, 10))}
-            onRemoveFile={(idx) => setPendingFiles((p) => p.filter((_, i) => i !== idx))}
-            onClose={() => setPendingFiles([])}
-            onSend={({
-              caption,
-              photoQuality,
-            }: {
-              caption: string;
-              photoQuality: PhotoUploadQuality;
-            }) => {
-              if (!effectiveCanPost || !pendingFiles.length) return;
-              const rp = replyTo
-                ? {
-                    id: replyTo.id,
-                    senderName: replyTo.senderName,
-                    content: replyTo.content,
-                    type: replyTo.type,
-                  }
-                : null;
-              const filesToSend = pendingFiles;
-              setPendingFiles([]);
-              setReplyTo(null);
-              composerRef.current?.clearAfterSend();
-              enqueueFiles(filesToSend, photoQuality, caption.trim() || undefined, rp);
-              isNearBottomRef.current = true;
-              requestAnimationFrame(() => scrollToBottom("smooth"));
-            }}
-          />
-        </Suspense>
-      )}
       {pollOpen && (
         <Suspense fallback={null}>
           <CreatePollModal
@@ -2087,6 +2060,7 @@ export function ChatPanel({
                   content: trimmed,
                   scheduledFor: iso,
                   replyToId: replyTo?.id,
+                  ...(replyTo?.quoteText ? { replyQuote: replyTo.quoteText } : {}),
                   ...topicScopeRef.current,
                 });
                 setScheduledMsgs((p) =>
@@ -2242,6 +2216,7 @@ export function ChatPanel({
           }}
           onClose={() => setCtxMenu(null)}
           onReact={(m, emoji) => void handleToggleReaction(m.id, emoji)}
+          onQuoteSelection={handleReplyMsg}
           handlers={{
             reply: handleReplyMsg,
             forward: handleForwardMsg,
@@ -2256,6 +2231,31 @@ export function ChatPanel({
           }}
         />
       )}
+      <ChatRichOverlays
+        listRef={listRef}
+        messages={messages}
+        token={token}
+        canPost={effectiveCanPost}
+        sending={sending}
+        pendingFiles={pendingFiles}
+        captionSeed={captionSeed}
+        onAddPendingFiles={(extra) => setPendingFiles((p) => [...p, ...extra].slice(0, 10))}
+        onRemovePendingFile={(idx) => setPendingFiles((p) => p.filter((_, i) => i !== idx))}
+        onClearPendingFiles={() => setPendingFiles([])}
+        richEditorSeed={richEditorSeed}
+        onOpenRichEditor={setRichEditorSeed}
+        onCloseRichEditor={() => setRichEditorSeed(null)}
+        replyTo={replyTo}
+        onClearReply={() => setReplyTo(null)}
+        composerRef={composerRef}
+        onQuoteMessage={handleReplyMsg}
+        onEnqueueFiles={enqueueFiles}
+        onSendRichText={(content, formatting) => handleSendMessage(content, undefined, formatting)}
+        onAfterEnqueue={() => {
+          isNearBottomRef.current = true;
+          requestAnimationFrame(() => scrollToBottom("smooth"));
+        }}
+      />
     </section>
   );
 }

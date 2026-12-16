@@ -23,6 +23,7 @@ import {
   type SetStateAction,
   useContext,
 } from "react";
+import type { NoiseSuppressionConfig } from "../../lib/mediaPrefs";
 import type { PreJoinMediaConfig } from "../../lib/mediaStudio";
 import type { RemoteMicVolumeInfo } from "../../lib/participantAudioVolume";
 import type { ScreenWakeLockState } from "../../lib/screenWakeLock";
@@ -158,10 +159,18 @@ export interface MeetingRoomContextValue {
   ) => void;
   lastNonZeroSelfScreenVolRef: MutableRefObject<number>;
   lastNonZeroScreenVolRef: MutableRefObject<Record<string, number>>;
+  canModerateParticipant: (participant: Participant) => boolean;
   canModerateVolumeForParticipant: (participant: Participant) => boolean;
   remoteMicVolumes: Record<string, RemoteMicVolumeInfo>;
   onRemoteMicVolumeReceived: (id: string, info: RemoteMicVolumeInfo) => void;
+  remoteNoiseSuppressions: Record<string, NoiseSuppressionConfig>;
+  onRemoteNoiseSuppressionReceived: (id: string, cfg: NoiseSuppressionConfig) => void;
   handleModerateParticipantMicVolume: (id: string, v: number, immediate?: boolean) => void;
+  handleModerateParticipantNoiseSuppression: (
+    id: string,
+    cfg: NoiseSuppressionConfig,
+    immediate?: boolean,
+  ) => void;
   adminAllMicVolume: number;
   setAdminAllMicVolume: Dispatch<SetStateAction<number>>;
   adminAllMicVolumeBusy: boolean;

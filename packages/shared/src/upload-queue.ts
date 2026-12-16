@@ -1,4 +1,5 @@
 import { UploadAbortedError } from "./api-client.js";
+import type { CommitStagedAttachmentsBody, MessageFormatDTO } from "./message-rich.js";
 import type { ChatMessageDTO, StagedAttachmentDTO } from "./types.js";
 
 export type UploadFileStatus = "queued" | "preparing" | "uploading" | "uploaded" | "error";
@@ -30,11 +31,13 @@ export interface QueuedUploadReplyPreview {
   senderName: string;
   content: string;
   type: string;
+  quoteText?: string | null;
 }
 export interface QueuedUploadMessage<TFile = unknown, TCtx = Record<string, unknown>> {
   id: string;
   conversationId: string;
   caption?: string;
+  formatting?: MessageFormatDTO | null;
   replyTo?: QueuedUploadReplyPreview | null;
   threadRootId?: string;
   ctx: TCtx;
@@ -48,6 +51,7 @@ export interface EnqueueUploadInput<TFile, TCtx> {
   conversationId: string;
   files: TFile[];
   caption?: string;
+  formatting?: MessageFormatDTO | null;
   replyTo?: QueuedUploadReplyPreview | null;
   threadRootId?: string;
 }
@@ -69,7 +73,7 @@ export interface ChatUploadQueueDeps<TFile, TCtx> {
   commitStaged: (
     ctx: TCtx,
     conversationId: string,
-    body: { stagedIds: string[]; caption?: string; replyToId?: string; threadRootId?: string },
+    body: CommitStagedAttachmentsBody,
     signal?: AbortSignal,
   ) => Promise<{ message: ChatMessageDTO }>;
   createPreviewUrl?: (file: TFile) => string | null;
@@ -130,10 +134,12 @@ export function computeQueueOverallProgress<TFile, TCtx>(
 
 const optionalJobMeta = (src: {
   caption?: string;
+  formatting?: MessageFormatDTO | null;
   replyTo?: QueuedUploadReplyPreview | null;
   threadRootId?: string;
 }) => ({
   ...(src.caption !== undefined ? { caption: src.caption } : {}),
+  ...(src.formatting !== undefined ? { formatting: src.formatting } : {}),
   ...(src.replyTo !== undefined ? { replyTo: src.replyTo } : {}),
   ...(src.threadRootId !== undefined ? { threadRootId: src.threadRootId } : {}),
 });
@@ -308,7 +314,11 @@ export class ChatUploadQueueManager<TFile = unknown, TCtx = Record<string, unkno
         {
           stagedIds,
           ...(job.caption ? { caption: job.caption } : {}),
+          ...(job.formatting ? { formatting: job.formatting } : {}),
           ...(job.replyTo?.id ? { replyToId: job.replyTo.id } : {}),
+          ...(job.replyTo?.id && job.replyTo.quoteText
+            ? { replyQuote: job.replyTo.quoteText }
+            : {}),
           ...(job.threadRootId ? { threadRootId: job.threadRootId } : {}),
         },
         commitAbort.signal,

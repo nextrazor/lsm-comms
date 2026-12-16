@@ -2,6 +2,7 @@ import { QUICK_CHAT_REACTIONS } from "@lsm/shared/client";
 import { Plus } from "lucide-react";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { recordRecentEmoji } from "../../lib/emojiStorage";
+import { EmojiGlyph } from "../EmojiRenderer";
 
 const FullEmojiPicker = lazy(() =>
   import("../FullEmojiPicker").then((m) => ({ default: m.FullEmojiPicker })),
@@ -72,7 +73,7 @@ export function MessageReactionPicker({
             }}
             className="lsm-context-menu-reaction"
           >
-            {emoji}
+            <EmojiGlyph emoji={emoji} size={22} animateOnHover />
           </button>
         ))}
         <button

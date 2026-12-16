@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Linking, Pressable, Text, View } from "react-native";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
 import { buildExchangeMailAttachmentUrl } from "../../api";
+import { routeInAppLink } from "../../lib/inAppLinks";
 import { useAppTheme } from "../../theme";
 import { Btn, createThemedStyles } from "../../ui";
 
@@ -223,6 +224,7 @@ function LinkifiedPlainText({
               key={`u-${key}`}
               style={s.plainLink}
               onPress={() => {
+                if (routeInAppLink(part)) return;
                 void Linking.openURL(part).catch(() => {});
               }}
             >
@@ -438,7 +440,8 @@ export function EmailHtmlWebView({
               if (email) onComposeToEmail?.(email);
               return false;
             }
-            if (/^https?:\/\/|^tel:/i.test(url)) {
+            if (/^https?:\/\/|^lsmcomms:\/\/|^tel:/i.test(url)) {
+              if (routeInAppLink(url)) return false;
               void Linking.openURL(url).catch(() => {});
               return false;
             }

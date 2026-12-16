@@ -1,6 +1,8 @@
+import type { ParsedAppLink } from "@lsm/shared/client";
 import { Loader2 } from "lucide-react";
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, type ReactNode, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
+import { AppHandoffModal } from "./components/AppHandoffModal";
 import {
   EmployeeAuthScreen,
   type ExternalInviteInfo,
@@ -15,11 +17,20 @@ import {
   SessionRestoreErrorScreen,
 } from "./components/app/AppAuthGate";
 import type { BeforeInstallPromptEvent } from "./components/app/WorkspaceApp";
+import { dispatchOpenEmojiPack, setEmojiRendererAuthToken } from "./components/EmojiRenderer";
 import { useWorkspaceToasts, WorkspaceToastStack } from "./components/WorkspaceToastStack";
 import { useDirectCalls } from "./hooks/useDirectCalls";
 import type { ActiveCallState } from "./hooks/useMeetingsDomain";
 import { BackPriority, useWebBackHandler, useWebMobileBackRoot } from "./hooks/useMobileBackNav";
 import { useWebAuthSession } from "./hooks/useWebAuthSession";
+import {
+  type BrowserHandoffTarget,
+  isStandalonePwaMode,
+  resolveBrowserHandoffTarget,
+  stripFromNotifParam,
+} from "./lib/appHandoffPrefs";
+import { getDesktopBridge } from "./lib/desktopBridge";
+import { attachGlobalAppLinkInterceptor, OPEN_APP_LINK_EVENT } from "./lib/inviteLinkIntercept";
 import { clearActiveCallRecovery } from "./lib/mediaPrefs";
 import { registerAppServiceWorker } from "./lib/pushClient";
 import { useTheme } from "./lib/theme";
@@ -49,10 +60,28 @@ export function App() {
   );
   const auth = useWebAuthSession({ onPreloadWorkspace: preloadWorkspace });
   const { token, user, setUser, sessionGate } = auth;
+  useEffect(() => {
+    setEmojiRendererAuthToken(token ?? "");
+  }, [token]);
+  useEffect(() => {
+    if (!token || typeof window === "undefined") return;
+    const m = window.location.pathname.match(/^\/emoji-pack\/([^/?#]+)\/?$/i);
+    if (m?.[1]) {
+      window.history.replaceState(null, "", "/");
+      dispatchOpenEmojiPack({ slug: decodeURIComponent(m[1]) });
+    }
+  }, [token]);
 
   const [initialSelectedConvId, setInitialSelectedConvId] = useState<string | null>(null);
   const [groupInviteCode, setGroupInviteCode] = useState<string | null>(() =>
     getGroupInviteCodeFromUrl(),
+  );
+  const [handoffTarget, setHandoffTarget] = useState<BrowserHandoffTarget | null>(() =>
+    resolveBrowserHandoffTarget({
+      url: typeof window !== "undefined" ? window.location.href : "",
+      isDesktop: Boolean(getDesktopBridge()),
+      isStandalonePwa: isStandalonePwaMode(),
+    }),
   );
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
   const { toasts: workspaceToasts, pushToast, dismissToast } = useWorkspaceToasts();
@@ -100,6 +129,44 @@ export function App() {
     pushToast({ tone: "error", title: "Ошибка", message: workspaceError, durationMs: 6500 });
     setWorkspaceError(null);
   }, [workspaceError, pushToast]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const cleaned = stripFromNotifParam(window.location.href);
+    const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    if (cleaned !== current) {
+      window.history.replaceState(null, "", cleaned);
+    }
+  }, []);
+
+  useEffect(() => {
+    const applyRootAppLink = (link: ParsedAppLink | undefined) => {
+      if (!link) return;
+      if (link.kind === "meeting") {
+        setGuestWantsEmployeeLogin(false);
+        setGuestSlug(link.slug);
+      } else if (link.kind === "group_invite") {
+        setGroupInviteCode(link.code);
+      } else if (link.kind === "chat_invite") {
+        setExternalInviteToken(link.token);
+      } else if (link.kind === "emoji_pack") {
+        dispatchOpenEmojiPack({ slug: link.slug });
+      }
+    };
+    const onAppLinkEvent = (e: Event) => {
+      applyRootAppLink((e as CustomEvent<{ link?: ParsedAppLink }>).detail?.link);
+    };
+    window.addEventListener(OPEN_APP_LINK_EVENT, onAppLinkEvent);
+    const detachGlobalLinks = attachGlobalAppLinkInterceptor();
+    const unsubDesktop = getDesktopBridge()?.onOpenAppLink?.((link) => {
+      applyRootAppLink(link);
+    });
+    return () => {
+      window.removeEventListener(OPEN_APP_LINK_EVENT, onAppLinkEvent);
+      detachGlobalLinks();
+      unsubDesktop?.();
+    };
+  }, []);
 
   useEffect(() => {
     void registerAppServiceWorker();
@@ -212,8 +279,33 @@ export function App() {
   }, []);
   const clearInstallPrompt = useCallback(() => setDeferredInstallPrompt(null), []);
 
+  const renderUnauthOverlays = () => (
+    <>
+      {directCalls.incomingCall && (
+        <Suspense fallback={null}>
+          <IncomingCallModal
+            call={directCalls.incomingCall}
+            isCallWaiting={Boolean(activeCall)}
+            busy={directCalls.callBusy}
+            onAccept={() => void directCalls.handleAcceptIncomingCall()}
+            onDecline={() => void directCalls.handleDeclineIncomingCall()}
+          />
+        </Suspense>
+      )}
+      {workspaceToasts.length > 0 && (
+        <div
+          aria-live="polite"
+          className="pointer-events-none fixed top-4 right-4 z-[110] flex w-[22rem] max-w-[calc(100vw-2rem)] flex-col gap-2.5"
+        >
+          <WorkspaceToastStack embedded toasts={workspaceToasts} onDismiss={dismissToast} />
+        </div>
+      )}
+    </>
+  );
+
+  let content: ReactNode;
   if (sessionGate === "authenticated" && user && token) {
-    return (
+    content = (
       <Suspense fallback={<LoadingScreen text="Загрузка рабочего пространства..." />}>
         <WorkspaceApp
           token={token}
@@ -252,14 +344,10 @@ export function App() {
         />
       </Suspense>
     );
-  }
-
-  if (sessionGate === "verifying") {
-    return <LoadingScreen text="Восстановление сессии..." />;
-  }
-
-  if (sessionGate === "offline_retry") {
-    return (
+  } else if (sessionGate === "verifying") {
+    content = <LoadingScreen text="Восстановление сессии..." />;
+  } else if (sessionGate === "offline_retry") {
+    content = (
       <SessionRestoreErrorScreen
         error={auth.sessionVerifyError ?? "Сервер временно недоступен"}
         retrying={auth.sessionRetrying}
@@ -267,34 +355,8 @@ export function App() {
         onSignOut={handleLogoutTokenAndUser}
       />
     );
-  }
-
-  const renderUnauthOverlays = () => (
-    <>
-      {directCalls.incomingCall && (
-        <Suspense fallback={null}>
-          <IncomingCallModal
-            call={directCalls.incomingCall}
-            isCallWaiting={Boolean(activeCall)}
-            busy={directCalls.callBusy}
-            onAccept={() => void directCalls.handleAcceptIncomingCall()}
-            onDecline={() => void directCalls.handleDeclineIncomingCall()}
-          />
-        </Suspense>
-      )}
-      {workspaceToasts.length > 0 && (
-        <div
-          aria-live="polite"
-          className="pointer-events-none fixed top-4 right-4 z-[110] flex w-[22rem] max-w-[calc(100vw-2rem)] flex-col gap-2.5"
-        >
-          <WorkspaceToastStack embedded toasts={workspaceToasts} onDismiss={dismissToast} />
-        </div>
-      )}
-    </>
-  );
-
-  if (activeCall) {
-    return (
+  } else if (activeCall) {
+    content = (
       <>
         <Suspense
           fallback={
@@ -345,10 +407,8 @@ export function App() {
         {renderUnauthOverlays()}
       </>
     );
-  }
-
-  if (directCalls.lobbyWaiting) {
-    return (
+  } else if (directCalls.lobbyWaiting) {
+    content = (
       <>
         <LobbyWaitingScreen
           lobbyWaiting={directCalls.lobbyWaiting}
@@ -357,10 +417,8 @@ export function App() {
         {renderUnauthOverlays()}
       </>
     );
-  }
-
-  if (guestSlug && !guestWantsEmployeeLogin) {
-    return (
+  } else if (guestSlug && !guestWantsEmployeeLogin) {
+    content = (
       <>
         <GuestMeetingEntryView
           user={null}
@@ -388,10 +446,8 @@ export function App() {
         {renderUnauthOverlays()}
       </>
     );
-  }
-
-  if (externalInviteToken) {
-    return (
+  } else if (externalInviteToken) {
+    content = (
       <ExternalInviteScreen
         inviteLoading={inviteLoading}
         inviteInfo={inviteInfo}
@@ -427,21 +483,30 @@ export function App() {
         }}
       />
     );
+  } else {
+    content = (
+      <EmployeeAuthScreen
+        providersStatus={auth.providersStatus}
+        oidcEnabled={auth.oidcEnabled}
+        localAuthEnabled={auth.localAuthEnabled}
+        oidcLabel={auth.oidcLabel}
+        oidcExchanging={auth.oidcExchanging}
+        suppressAutoSso={auth.suppressAutoSso}
+        hasStoredToken={Boolean(token)}
+        authError={auth.authError}
+        authErrorStatus={auth.authErrorStatus}
+        onClearError={auth.clearAuthError}
+        onSubmit={auth.submitLocalAuth}
+      />
+    );
   }
 
   return (
-    <EmployeeAuthScreen
-      providersStatus={auth.providersStatus}
-      oidcEnabled={auth.oidcEnabled}
-      localAuthEnabled={auth.localAuthEnabled}
-      oidcLabel={auth.oidcLabel}
-      oidcExchanging={auth.oidcExchanging}
-      suppressAutoSso={auth.suppressAutoSso}
-      hasStoredToken={Boolean(token)}
-      authError={auth.authError}
-      authErrorStatus={auth.authErrorStatus}
-      onClearError={auth.clearAuthError}
-      onSubmit={auth.submitLocalAuth}
-    />
+    <>
+      {content}
+      {handoffTarget && (
+        <AppHandoffModal target={handoffTarget} onStayInBrowser={() => setHandoffTarget(null)} />
+      )}
+    </>
   );
 }

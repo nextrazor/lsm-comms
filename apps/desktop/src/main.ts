@@ -34,6 +34,7 @@ import {
   type WindowBounds,
 } from "./config";
 import { attachDesktopContextMenu } from "./context-menu";
+import { mapDeepLinkToServerPath, resolveInAppDesktopLink } from "./deep-links";
 import { createGlobalMicHotkeyController } from "./global-shortcut";
 import { createDesktopNotificationController } from "./notifications";
 import { attachOidcNavigationGuard } from "./oidc-guard";
@@ -186,16 +187,17 @@ function isAllowedOrigin(rawUrl: string | undefined): boolean {
   }
 }
 
-function mapDeepLinkToServerPath(deepLinkUrl: string): string | null {
+function isMainWindowOnActiveOrigin(win: BrowserWindow | null): boolean {
+  const w = alive(win);
+  if (!w) return false;
   try {
-    const p = new URL(deepLinkUrl);
-    if (p.protocol !== "lsmcomms:") return null;
-    const target =
-      `${p.hostname ? `/${p.hostname}` : ""}${p.pathname === "/" ? "" : p.pathname}${p.search}${p.hash}` ||
-      "/";
-    return `${getActiveOrigin()}${target.startsWith("/") ? target : `/${target}`}`;
+    const current = new URL(w.webContents.getURL());
+    return (
+      (current.protocol === "http:" || current.protocol === "https:") &&
+      current.origin === getActiveOrigin()
+    );
   } catch {
-    return null;
+    return false;
   }
 }
 
@@ -527,6 +529,12 @@ const FORMAT_ITEMS: Array<readonly [string, string, string?] | null> = [
   ["Добавить ссылку", "link", "CmdOrCtrl+U"],
   ["Дата", "date"],
   ["Цитата", "quote", "CmdOrCtrl+Shift+I"],
+  ["Сворачиваемая цитата", "expandable_quote", "CmdOrCtrl+Shift+Q"],
+  ["Блок кода", "code_block"],
+  ["Заголовок", "heading"],
+  ["Маркированный список", "bullet_list"],
+  ["Нумерованный список", "ordered_list"],
+  ["Чеклист", "checklist"],
   null,
   ["Make Upper Case", "uppercase"],
   ["Make Lower Case", "lowercase"],
@@ -685,6 +693,17 @@ function createMainWindow(): void {
   showWhenReady(mainWindow);
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    const inAppLink = resolveInAppDesktopLink(url, getActiveOrigin());
+    if (inAppLink) {
+      focusMainWindow();
+      if (isMainWindowOnActiveOrigin(mainWindow)) sendMain("desktop:open-app-link", inAppLink);
+      else loadMainServerUrl(mapDeepLinkToServerPath(url, getActiveOrigin()) || url);
+      return { action: "deny" };
+    }
+    if (/^lsmcomms:\/\//i.test(url)) {
+      handleDeepLink(url);
+      return { action: "deny" };
+    }
     if (isAllowedOrigin(url)) return { action: "allow" };
     if (/^https?:\/\//i.test(url)) void shell.openExternal(url);
     return { action: "deny" };
@@ -747,7 +766,9 @@ function createMainWindow(): void {
   const deepLinkArg =
     pendingDeepLinkUrl || process.argv.find((a) => a.startsWith("lsmcomms://")) || null;
   pendingDeepLinkUrl = null;
-  loadMainServerUrl((deepLinkArg && mapDeepLinkToServerPath(deepLinkArg)) || config.serverUrl);
+  loadMainServerUrl(
+    (deepLinkArg && mapDeepLinkToServerPath(deepLinkArg, getActiveOrigin())) || config.serverUrl,
+  );
 }
 
 function updateDesktopNotificationSettings(rawPatch: unknown): DesktopNotificationSettings {
@@ -979,7 +1000,13 @@ function handleDeepLink(deepLinkUrl?: string): void {
     return;
   }
   focusMainWindow();
-  const target = deepLinkUrl ? mapDeepLinkToServerPath(deepLinkUrl) : null;
+  if (!deepLinkUrl) return;
+  const parsed = resolveInAppDesktopLink(deepLinkUrl, getActiveOrigin());
+  if (parsed && isMainWindowOnActiveOrigin(mainWindow)) {
+    sendMain("desktop:open-app-link", parsed);
+    return;
+  }
+  const target = mapDeepLinkToServerPath(deepLinkUrl, getActiveOrigin());
   if (target) loadMainServerUrl(target);
 }
 

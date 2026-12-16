@@ -1,4 +1,4 @@
-import type { LsmDesktopInfo, TextFormatAction } from "@lsm/shared/client";
+import type { LsmDesktopInfo, ParsedAppLink, TextFormatAction } from "@lsm/shared/client";
 
 export type { LsmDesktopInfo };
 
@@ -124,6 +124,7 @@ export interface LsmDesktopBridge {
   dismissIncomingCall?: () => void;
   onOpenConversation?: (cb: (conversationId: string) => void) => () => void;
   onOpenInviteCode?: (cb: (code: string) => void) => () => void;
+  onOpenAppLink?: (cb: (link: ParsedAppLink) => void) => () => void;
   onOpenSection?: (cb: (section: string) => void) => () => void;
   onOpenNotification?: (cb: (payload: Record<string, unknown>) => void) => () => void;
   onIncomingCallAction?: (

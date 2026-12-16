@@ -3,17 +3,18 @@ import type {
   ChatMessageDTO,
   ConversationMemberDTO,
   MediaLibraryItemDTO,
+  MessageFormatDTO,
   PublicUser,
   ReplyPreviewDTO,
 } from "@lsm/shared/client";
 import { Loader2, MessageSquare } from "lucide-react";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../api";
 import { useWebBackDismiss } from "../../hooks/useMobileBackNav";
 import { useSwipeBackGesture } from "../../hooks/useSwipeBackGesture";
-import type { PhotoUploadQuality } from "../../lib/imageUpload";
 import { toTombstoneMessage, useConversationMessages } from "../../lib/useConversationMessages";
 import { getOpenModalCount } from "../../lib/useModalA11y";
+import { ChatRichOverlays, type RichEditorSeed } from "./ChatRichOverlays";
 import { MessageComposer, type MessageComposerHandle } from "./MessageComposer";
 import { MessageContextMenu, type MessageContextMenuTarget } from "./MessageContextMenu";
 import { MessageFeedList } from "./MessageFeedList";
@@ -26,10 +27,6 @@ import {
 } from "./scrollAnchor";
 import { useHasConversationUploads } from "./UploadingMessageRow";
 import { useChatBottomScroll } from "./useChatBottomScroll";
-
-const AttachmentComposerModal = lazy(() =>
-  import("../AttachmentComposerModal").then((m) => ({ default: m.AttachmentComposerModal })),
-);
 
 export interface PostDiscussionDrawerProps {
   open: boolean;
@@ -82,6 +79,7 @@ export function PostDiscussionDrawer({
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
   const [pendingFiles, setPendingFiles] = useState<File[]>([]);
   const [captionSeed, setCaptionSeed] = useState("");
+  const [richEditorSeed, setRichEditorSeed] = useState<RichEditorSeed | null>(null);
 
   const drawerRef = useRef<HTMLElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -214,13 +212,17 @@ export function PostDiscussionDrawer({
   );
 
   const handleSendMessage = useCallback(
-    (text: string) =>
+    (text: string, formatting?: MessageFormatDTO | null) =>
       runCommentSend(
         "Не удалось отправить комментарий",
         async () =>
           (
             await api.sendMessage(token, conversationId, text, {
               replyToId: replyToRef.current?.id,
+              ...(replyToRef.current?.quoteText
+                ? { replyQuote: replyToRef.current.quoteText }
+                : {}),
+              ...(formatting ? { formatting } : {}),
               threadRootId: post!.id,
             })
           ).message,
@@ -294,10 +296,16 @@ export function PostDiscussionDrawer({
     void handleLoadOlder();
   }, [handleLoadOlder]);
   const handleReplyComment = useCallback(
-    (t: ChatMessageDTO) => {
+    (t: ChatMessageDTO, quoteText?: string) => {
       if (!effectiveCanPost) return;
       setEditingMessage(null);
-      setReplyTo({ id: t.id, senderName: t.senderName, content: t.content, type: t.type });
+      setReplyTo({
+        id: t.id,
+        senderName: t.senderName,
+        content: t.content,
+        type: t.type,
+        ...(quoteText ? { quoteText } : {}),
+      });
       composerRef.current?.focus();
     },
     [effectiveCanPost],
@@ -501,6 +509,7 @@ export function PostDiscussionDrawer({
         onOpenScheduleModal={() => {}}
         onOpenScheduledDrawer={() => {}}
         onOpenPollModal={() => {}}
+        onOpenRichEditor={(txt) => setRichEditorSeed({ text: txt, files: [] })}
         onRequestEditLastOwn={() => {
           if (!effectiveCanPost || !currentUserId) return;
           for (let i = commentsRef.current.length - 1; i >= 0; i--) {
@@ -516,41 +525,28 @@ export function PostDiscussionDrawer({
         loadMediaLibrary={loadMediaLibrary}
       />
 
-      {pendingFiles.length > 0 && (
-        <Suspense fallback={null}>
-          <AttachmentComposerModal
-            files={pendingFiles}
-            initialCaption={captionSeed}
-            submitting={false}
-            onAddFiles={(extra) => setPendingFiles((p) => [...p, ...extra].slice(0, 10))}
-            onRemoveFile={(idx) => setPendingFiles((p) => p.filter((_, i) => i !== idx))}
-            onClose={() => setPendingFiles([])}
-            onSend={({
-              caption,
-              photoQuality,
-            }: {
-              caption: string;
-              photoQuality: PhotoUploadQuality;
-            }) => {
-              if (!post?.id || !effectiveCanPost || !pendingFiles.length) return;
-              const rp = replyTo
-                ? {
-                    id: replyTo.id,
-                    senderName: replyTo.senderName,
-                    content: replyTo.content,
-                    type: replyTo.type,
-                  }
-                : null;
-              const filesToSend = pendingFiles;
-              setPendingFiles([]);
-              setReplyTo(null);
-              composerRef.current?.clearAfterSend();
-              enqueueFiles(filesToSend, photoQuality, caption.trim() || undefined, rp);
-              requestAnimationFrame(() => scrollToBottom("smooth"));
-            }}
-          />
-        </Suspense>
-      )}
+      <ChatRichOverlays
+        listRef={listRef}
+        messages={comments}
+        token={token}
+        canPost={effectiveCanPost && Boolean(post?.id)}
+        sending={sending}
+        pendingFiles={pendingFiles}
+        captionSeed={captionSeed}
+        onAddPendingFiles={(extra) => setPendingFiles((p) => [...p, ...extra].slice(0, 10))}
+        onRemovePendingFile={(idx) => setPendingFiles((p) => p.filter((_, i) => i !== idx))}
+        onClearPendingFiles={() => setPendingFiles([])}
+        richEditorSeed={richEditorSeed}
+        onOpenRichEditor={setRichEditorSeed}
+        onCloseRichEditor={() => setRichEditorSeed(null)}
+        replyTo={replyTo}
+        onClearReply={() => setReplyTo(null)}
+        composerRef={composerRef}
+        onQuoteMessage={handleReplyComment}
+        onEnqueueFiles={enqueueFiles}
+        onSendRichText={(content, formatting) => handleSendMessage(content, formatting)}
+        onAfterEnqueue={() => requestAnimationFrame(() => scrollToBottom("smooth"))}
+      />
       {ctxMenu && (
         <MessageContextMenu
           target={ctxMenu}
@@ -565,6 +561,7 @@ export function PostDiscussionDrawer({
           }}
           onClose={() => setCtxMenu(null)}
           onReact={(m, emoji) => void handleToggleReaction(m.id, emoji)}
+          onQuoteSelection={handleReplyComment}
           handlers={{
             reply: handleReplyComment,
             edit: handleEditComment,

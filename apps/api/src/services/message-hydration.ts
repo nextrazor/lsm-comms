@@ -163,8 +163,15 @@ export async function hydrateMessages(
       poll: !del && r.pollId ? (pollsById.get(r.pollId) ?? null) : null,
       attachments: del ? [] : (attsByMsg.get(r.id) ?? []),
       reactions: rx ? aggregateReactions(rx, currentUserId) : [],
-      replyTo: r.replyToId ? (replyById.get(r.replyToId) ?? null) : null,
+      replyTo: r.replyToId
+        ? (() => {
+            const base = replyById.get(r.replyToId);
+            if (!base) return null;
+            return !del && r.replyQuote ? { ...base, quoteText: r.replyQuote } : base;
+          })()
+        : null,
       aiMeta: del ? null : (r.aiMeta ?? null),
+      formatting: del ? null : (r.formatting ?? null),
     };
   });
 }

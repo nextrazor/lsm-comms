@@ -1,16 +1,18 @@
-import type { AttachmentDTO } from "@lsm/shared/client";
+import type { AttachmentDTO, MessageMediaLayout } from "@lsm/shared/client";
 import { Download, FileText } from "lucide-react";
 import { VoiceMessagePlayer } from "../VoiceMessagePlayer";
 import { formatFileSize, withAuthToken } from "./chatUtils";
 
 export function MessageAttachmentsBlock({
   attachments,
+  layout = "auto",
   token,
   isOutgoing,
   onOpenLightbox,
   onMediaLoad,
 }: {
   attachments: AttachmentDTO[];
+  layout?: MessageMediaLayout;
   token: string;
   isOutgoing: boolean;
   onOpenLightbox: (att: AttachmentDTO) => void;
@@ -19,11 +21,13 @@ export function MessageAttachmentsBlock({
   if (attachments.length === 0) return null;
   const imageAtts = attachments.filter((a) => a.kind === "image");
   const otherAtts = attachments.filter((a) => a.kind !== "image");
+  const useGrid =
+    layout === "grid" ? imageAtts.length > 1 : layout === "stack" ? false : imageAtts.length > 1;
 
   return (
     <div className="mt-1 space-y-2">
       {imageAtts.length > 0 && (
-        <div className={imageAtts.length > 1 ? "grid grid-cols-2 gap-1.5" : "space-y-1.5"}>
+        <div className={useGrid ? "grid grid-cols-2 gap-1.5" : "space-y-1.5"}>
           {imageAtts.map((att) => (
             <div key={att.id} className="overflow-hidden rounded-xl">
               <button
@@ -38,7 +42,7 @@ export function MessageAttachmentsBlock({
                   decoding="async"
                   data-testid="chat-image-thumb"
                   onLoad={onMediaLoad}
-                  className={`cursor-pointer rounded-xl border border-white/10 object-cover transition-opacity hover:opacity-90 ${imageAtts.length > 1 ? "h-40 w-full" : "max-h-72 w-full"}`}
+                  className={`cursor-pointer rounded-xl border border-white/10 object-cover transition-opacity hover:opacity-90 ${useGrid ? "h-40 w-full" : "max-h-72 w-full"}`}
                 />
               </button>
             </div>

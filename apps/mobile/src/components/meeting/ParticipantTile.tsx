@@ -1,7 +1,9 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { type TrackReference, VideoTrack } from "@livekit/react-native";
+import type { ModerateMeetingInput } from "@lsm/shared/client";
 import { memo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
+import type { MobileNoiseSuppressionMode } from "../../storage";
 import { getAvatarColor, RADII, useAppTheme } from "../../theme";
 import { createThemedStyles } from "../../ui";
 import {
@@ -23,6 +25,12 @@ export interface ParticipantTrackBundle {
   isSpeaking: boolean;
 }
 
+const REMOTE_NS_MODES: Array<{ id: MobileNoiseSuppressionMode; label: string }> = [
+  { id: "off", label: "Выкл" },
+  { id: "standard", label: "Стандарт" },
+  { id: "enhanced", label: "Усил." },
+];
+
 export const ParticipantTile = memo(function ParticipantTile({
   serverUrl,
   item,
@@ -36,6 +44,9 @@ export const ParticipantTile = memo(function ParticipantTile({
   onChangePlayVolume,
   showCameraFlip = false,
   onFlipCamera,
+  canModerate = false,
+  remoteNoiseMode,
+  onModerate,
 }: {
   serverUrl: string;
   item: ParticipantTrackBundle;
@@ -49,12 +60,17 @@ export const ParticipantTile = memo(function ParticipantTile({
   onChangePlayVolume?: (val: number) => void;
   showCameraFlip?: boolean;
   onFlipCamera?: () => void;
+  canModerate?: boolean;
+  remoteNoiseMode?: MobileNoiseSuppressionMode;
+  onModerate?: (body: ModerateMeetingInput) => void;
 }) {
   const { colors } = useAppTheme();
   const s = useStyles();
   const [volOpen, setVolOpen] = useState(false);
   const isAi = isAgentParticipant(item);
   const avatarBg = getAvatarColor(item.name);
+  const showSoundBtn = !item.isLocal && !compact && Boolean(onChangePlayVolume);
+  const showModControls = canModerate && !item.isLocal && !isAi && !compact && Boolean(onModerate);
 
   return (
     <Pressable
@@ -96,6 +112,20 @@ export const ParticipantTile = memo(function ParticipantTile({
         </Pressable>
       ) : null}
 
+      {showSoundBtn ? (
+        <Pressable
+          onPress={() => setVolOpen((v) => !v)}
+          style={[s.soundBtn, volOpen && s.soundBtnActive]}
+          accessibilityLabel={`Настройки звука ${item.name}`}
+        >
+          <Ionicons
+            name={volOpen ? "volume-high" : "volume-high-outline"}
+            size={15}
+            color="#ffffff"
+          />
+        </Pressable>
+      ) : null}
+
       <View style={s.topLeftRow}>
         {handRaised ? (
           <View style={s.pillBadge}>
@@ -121,11 +151,67 @@ export const ParticipantTile = memo(function ParticipantTile({
             value={playVolume ?? MOBILE_AUDIO_VOL_DEFAULT}
             onChange={onChangePlayVolume}
           />
+          {showModControls && onModerate ? (
+            <View style={s.nsBox}>
+              <Text style={s.nsLabel}>Шумодав участника</Text>
+              <View style={s.nsRow}>
+                {REMOTE_NS_MODES.map((m) => {
+                  const active = (remoteNoiseMode ?? "standard") === m.id;
+                  return (
+                    <Pressable
+                      key={m.id}
+                      onPress={() =>
+                        onModerate({
+                          action: "set_participant_noise_suppression",
+                          identity: item.identity,
+                          noiseSuppressionMode: m.id,
+                        })
+                      }
+                      style={[s.nsBtn, active && s.nsBtnActive]}
+                    >
+                      <Text style={[s.nsBtnTxt, active && s.nsBtnTxtActive]}>{m.label}</Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+          ) : null}
         </View>
       ) : null}
 
       <View style={s.footer}>
-        <View style={[s.dot, { backgroundColor: item.isSpeaking ? colors.success : avatarBg }]} />
+        {showModControls && onModerate ? (
+          <View style={s.modIcons}>
+            <Pressable
+              disabled={!item.micEnabled}
+              onPress={() => onModerate({ action: "mute_participant", identity: item.identity })}
+              style={s.modIconBtn}
+              accessibilityLabel={`Выключить микрофон ${item.name}`}
+            >
+              <Ionicons
+                name={item.micEnabled ? "mic" : "mic-off"}
+                size={14}
+                color={
+                  item.micEnabled ? (item.isSpeaking ? colors.success : "#ffffff") : colors.danger
+                }
+              />
+            </Pressable>
+            <Pressable
+              disabled={!item.cameraEnabled}
+              onPress={() => onModerate({ action: "mute_video", identity: item.identity })}
+              style={s.modIconBtn}
+              accessibilityLabel={`Выключить камеру ${item.name}`}
+            >
+              <Ionicons
+                name={item.cameraEnabled ? "videocam" : "videocam-off"}
+                size={14}
+                color={item.cameraEnabled ? "#ffffff" : colors.textDim}
+              />
+            </Pressable>
+          </View>
+        ) : (
+          <View style={[s.dot, { backgroundColor: item.isSpeaking ? colors.success : avatarBg }]} />
+        )}
         <Text style={s.name} numberOfLines={1}>
           {item.name}
           {item.isLocal ? " (Вы)" : ""}
@@ -135,7 +221,9 @@ export const ParticipantTile = memo(function ParticipantTile({
             <Text style={s.aiTagTxt}>ИИ</Text>
           </View>
         ) : null}
-        {!item.micEnabled ? <Ionicons name="mic-off" size={13} color={colors.danger} /> : null}
+        {!showModControls && !item.micEnabled ? (
+          <Ionicons name="mic-off" size={13} color={colors.danger} />
+        ) : null}
       </View>
     </Pressable>
   );
@@ -166,6 +254,57 @@ const useStyles = createThemedStyles((colors) => ({
     alignItems: "center",
     justifyContent: "center",
     zIndex: 4,
+  },
+  soundBtn: {
+    position: "absolute",
+    top: 8,
+    right: 8,
+    width: 30,
+    height: 30,
+    borderRadius: 10,
+    backgroundColor: "rgba(15,23,42,0.72)",
+    borderWidth: 1,
+    borderColor: "rgba(255,255,255,0.22)",
+    alignItems: "center",
+    justifyContent: "center",
+    zIndex: 5,
+  },
+  soundBtnActive: {
+    borderColor: colors.accent,
+    backgroundColor: "rgba(15,23,42,0.9)",
+  },
+  nsBox: {
+    marginTop: 8,
+    paddingTop: 8,
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
+    gap: 6,
+  },
+  nsLabel: { color: colors.warningText, fontSize: 11, fontWeight: "700" },
+  nsRow: { flexDirection: "row", gap: 4 },
+  nsBtn: {
+    flex: 1,
+    paddingVertical: 5,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: "rgba(255,255,255,0.06)",
+    alignItems: "center",
+  },
+  nsBtnActive: {
+    borderColor: colors.warningBorder,
+    backgroundColor: colors.warningSurface,
+  },
+  nsBtnTxt: { color: "#e4e4e7", fontSize: 10, fontWeight: "600" },
+  nsBtnTxtActive: { color: colors.warningText, fontWeight: "700" },
+  modIcons: { flexDirection: "row", alignItems: "center", gap: 4 },
+  modIconBtn: {
+    width: 22,
+    height: 22,
+    borderRadius: 6,
+    backgroundColor: "rgba(255,255,255,0.1)",
+    alignItems: "center",
+    justifyContent: "center",
   },
   topLeftRow: {
     position: "absolute",

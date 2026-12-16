@@ -8,6 +8,7 @@ export type MarkdownInlineNode =
   | { type: "spoiler"; children: MarkdownInlineNode[] }
   | { type: "link"; url: string; label: string; children?: MarkdownInlineNode[] }
   | { type: "date"; iso: string; timestampMs: number; label: string }
+  | { type: "custom_emoji"; id: string; fallback: string }
   | { type: "mention"; raw: string; target: string; isAll: boolean; isAi: boolean }
   | { type: "citation"; index: number }
   | { type: "math"; tex: string };
@@ -32,7 +33,7 @@ export type MarkdownBlockNode =
   | { type: "hr" }
   | { type: "code_block"; language: string | null; code: string }
   | { type: "math_block"; tex: string }
-  | { type: "blockquote"; children: MarkdownBlockNode[] };
+  | { type: "blockquote"; expandable?: boolean; children: MarkdownBlockNode[] };
 
 const TRAILING_PUNCT_RE = /[.,;:!?'"\u00BB\u201D\u2019\u2026<>]+$/;
 const URL_START_RE = /^https?:\/\/[^\s<>"'`]+/i;
@@ -45,6 +46,7 @@ const DELIMITER_PAIRS: ReadonlyArray<readonly [string, string]> = [
   ["{", "}"],
 ];
 const FENCE_OPEN_RE = /^[ \t]{0,3}(`{3,})([^`]*)$/;
+const EXPANDABLE_QUOTE_LINE_RE = /^[ \t]{0,3}>> ?(.*)$/;
 const BLOCKQUOTE_LINE_RE = /^[ \t]{0,3}> ?(.*)$/;
 const HEADING_LINE_RE = /^[ \t]{0,3}(#{1,4})[ \t]+(.+?)[ \t]*#*$/;
 const HR_LINE_RE = /^[ \t]{0,3}(?:[-*_][ \t]*){3,}$/;
@@ -255,6 +257,17 @@ function parseInlineNodes(text: string, depth = 0): MarkdownInlineNode[] {
             iso: new Date(ts).toISOString(),
             timestampMs: ts,
             label: bl.label,
+          });
+          i = bl.nextIndex;
+          continue;
+        }
+      } else if (bl?.target.toLowerCase().startsWith("emoji:")) {
+        const emojiId = bl.target.slice(6).trim();
+        if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(emojiId)) {
+          nodes.push({
+            type: "custom_emoji",
+            id: emojiId.toLowerCase(),
+            fallback: bl.label.trim() || "🙂",
           });
           i = bl.nextIndex;
           continue;
@@ -525,9 +538,25 @@ function parseBlockLines(lines: string[], depth = 0): MarkdownBlockNode[] {
         continue;
       }
     }
+    if (depth < 8 && EXPANDABLE_QUOTE_LINE_RE.test(line)) {
+      const quoteLines: string[] = [];
+      while (i < lines.length) {
+        const q = EXPANDABLE_QUOTE_LINE_RE.exec(lines[i]!);
+        if (!q) break;
+        quoteLines.push(q[1]!);
+        i += 1;
+      }
+      blocks.push({
+        type: "blockquote",
+        expandable: true,
+        children: parseBlockLines(quoteLines, depth + 1),
+      });
+      continue;
+    }
     if (depth < 8 && BLOCKQUOTE_LINE_RE.test(line)) {
       const quoteLines: string[] = [];
       while (i < lines.length) {
+        if (EXPANDABLE_QUOTE_LINE_RE.test(lines[i]!)) break;
         const q = BLOCKQUOTE_LINE_RE.exec(lines[i]!);
         if (!q) break;
         quoteLines.push(q[1]!);

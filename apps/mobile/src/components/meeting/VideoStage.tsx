@@ -1,6 +1,8 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { type TrackReference, VideoTrack } from "@livekit/react-native";
+import type { ModerateMeetingInput } from "@lsm/shared/client";
 import { Pressable, ScrollView, Text, useWindowDimensions, View } from "react-native";
+import type { MobileNoiseSuppressionMode } from "../../storage";
 import { RADII, useAppTheme } from "../../theme";
 import { createThemedStyles } from "../../ui";
 import { MOBILE_SCREEN_AUDIO_VOL_MIN, MobileVolumeControl } from "../MeetingSubModals";
@@ -24,6 +26,9 @@ export function VideoStage({
   remotePlayVolumes,
   onChangeRemotePlayVolume,
   onFlipCamera,
+  canModerate = false,
+  remoteNoiseSuppressions,
+  onModerate,
 }: {
   serverUrl: string;
   bundles: ParticipantTrackBundle[];
@@ -40,6 +45,9 @@ export function VideoStage({
   remotePlayVolumes: Record<string, number>;
   onChangeRemotePlayVolume: (identity: string, val: number) => void;
   onFlipCamera: () => void;
+  canModerate?: boolean;
+  remoteNoiseSuppressions?: Record<string, { mode: MobileNoiseSuppressionMode; strength: number }>;
+  onModerate?: (body: ModerateMeetingInput) => void;
 }) {
   const { colors } = useAppTheme();
   const s = useStyles();
@@ -129,6 +137,9 @@ export function VideoStage({
           isClownTarget={clownTargetIdentity === remote.identity}
           playVolume={remotePlayVolumes[remote.identity]}
           onChangePlayVolume={(v) => onChangeRemotePlayVolume(remote.identity, v)}
+          canModerate={canModerate}
+          remoteNoiseMode={remoteNoiseSuppressions?.[remote.identity]?.mode}
+          onModerate={onModerate}
         />
         <View style={s.localPipWrap}>
           <ParticipantTile
@@ -168,6 +179,9 @@ export function VideoStage({
               onChangePlayVolume={(v) => onChangeRemotePlayVolume(primary.identity, v)}
               showCameraFlip={primary.isLocal}
               onFlipCamera={onFlipCamera}
+              canModerate={canModerate}
+              remoteNoiseMode={remoteNoiseSuppressions?.[primary.identity]?.mode}
+              onModerate={onModerate}
             />
           </View>
           <ScrollView
@@ -228,6 +242,9 @@ export function VideoStage({
               onChangePlayVolume={(v) => onChangeRemotePlayVolume(b.identity, v)}
               showCameraFlip={b.isLocal}
               onFlipCamera={onFlipCamera}
+              canModerate={canModerate}
+              remoteNoiseMode={remoteNoiseSuppressions?.[b.identity]?.mode}
+              onModerate={onModerate}
             />
           </View>
         ))}

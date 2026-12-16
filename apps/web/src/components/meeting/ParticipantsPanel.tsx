@@ -30,6 +30,7 @@ import { getAvatarGradient, getInitials } from "../../lib/uiHelpers";
 import { useMeetingCtx } from "./MeetingContext";
 import { MeetingVolumeRow } from "./MeetingVolumeRow";
 import { parseParticipantMeta } from "./meetingTypes";
+import { RemoteNoiseSuppressionControl } from "./RemoteNoiseSuppressionControl";
 
 export function ParticipantsPanel() {
   const c = useMeetingCtx();
@@ -279,6 +280,18 @@ export function ParticipantsPanel() {
                       }
                       onPointerUp={(v) =>
                         c.handleModerateParticipantMicVolume(part.identity, v, true)
+                      }
+                    />
+                  )}
+                  {canMute && (
+                    <RemoteNoiseSuppressionControl
+                      compact
+                      disabled={!connected}
+                      value={c.remoteNoiseSuppressions[part.identity]}
+                      testIdPrefix={`participants-admin-ns-${part.identity}`}
+                      participantName={name}
+                      onChange={(next, imm) =>
+                        c.handleModerateParticipantNoiseSuppression(part.identity, next, imm)
                       }
                     />
                   )}

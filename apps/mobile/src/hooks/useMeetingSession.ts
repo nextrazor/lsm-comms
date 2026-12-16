@@ -163,6 +163,13 @@ export function useMeetingSession(p: {
     (next: { url: string; token: string; reconnectKey: number; clearError?: boolean }) => void
   >(() => {});
 
+  const handleRoomCredentialsReady = useCallback(
+    (next: { url: string; token: string; reconnectKey: number; clearError?: boolean }) => {
+      credsCallbackRef.current(next);
+    },
+    [],
+  );
+
   const breakouts = useMeetingBreakouts({
     serverUrl,
     breakoutAuthToken,
@@ -175,8 +182,40 @@ export function useMeetingSession(p: {
     switchingRoomRef,
     chatOpenRef,
     chatModalTabRef,
-    onRoomCredentialsReady: (next) => credsCallbackRef.current(next),
+    onRoomCredentialsReady: handleRoomCredentialsReady,
   });
+
+  const {
+    activeBreakoutRoomIdRef,
+    clearBreakoutTimers,
+    setActiveBreakoutRoomId,
+    setActiveBreakoutRoomName,
+    setBreakoutChatUnread,
+    setBreakoutRoomChatMessages,
+  } = breakouts;
+
+  const handleClearBreakoutsToMain = useCallback(() => {
+    activeBreakoutRoomIdRef.current = null;
+    setActiveBreakoutRoomId(null);
+    setActiveBreakoutRoomName(null);
+    setBreakoutRoomChatMessages([]);
+    setBreakoutChatUnread(0);
+  }, [
+    activeBreakoutRoomIdRef,
+    setActiveBreakoutRoomId,
+    setActiveBreakoutRoomName,
+    setBreakoutChatUnread,
+    setBreakoutRoomChatMessages,
+  ]);
+
+  const handleBreakoutRoomSynced = useCallback(
+    (roomId: string | null, roomName: string | null) => {
+      activeBreakoutRoomIdRef.current = roomId;
+      setActiveBreakoutRoomId(roomId);
+      setActiveBreakoutRoomName(roomName);
+    },
+    [activeBreakoutRoomIdRef, setActiveBreakoutRoomId, setActiveBreakoutRoomName],
+  );
 
   const finishCallRemotely = useCallback((msg = "Встреча завершена.") => {
     leavingRef.current = true;
@@ -198,19 +237,9 @@ export function useMeetingSession(p: {
     leavingRef,
     switchingRoomRef,
     activeLkKeyRef,
-    onClearBreakoutsToMain: () => {
-      breakouts.activeBreakoutRoomIdRef.current = null;
-      breakouts.setActiveBreakoutRoomId(null);
-      breakouts.setActiveBreakoutRoomName(null);
-      breakouts.setBreakoutRoomChatMessages([]);
-      breakouts.setBreakoutChatUnread(0);
-    },
-    onBreakoutRoomSynced: (roomId, roomName) => {
-      breakouts.activeBreakoutRoomIdRef.current = roomId;
-      breakouts.setActiveBreakoutRoomId(roomId);
-      breakouts.setActiveBreakoutRoomName(roomName);
-    },
-    onClearBreakoutTimers: breakouts.clearBreakoutTimers,
+    onClearBreakoutsToMain: handleClearBreakoutsToMain,
+    onBreakoutRoomSynced: handleBreakoutRoomSynced,
+    onClearBreakoutTimers: clearBreakoutTimers,
     onSwitchingRoomLabel: breakouts.setSwitchingRoomLabel,
     onSwitchLiveKitRoom: breakouts.switchLiveKitRoom,
     onFinishCallRemotely: finishCallRemotely,
@@ -515,17 +544,18 @@ export function useMeetingSession(p: {
     nonAgentIdentities,
   ]);
 
+  const { clearReconnectTimer } = reconnect;
   const cleanupTimers = useCallback(() => {
     leavingRef.current = true;
-    reconnect.clearReconnectTimer();
+    clearReconnectTimer();
     if (modalSwitchTimerRef.current) clearTimeout(modalSwitchTimerRef.current);
     if (clownClearTimerRef.current) clearTimeout(clownClearTimerRef.current);
     for (const t of reactionTimersRef.current) clearTimeout(t);
     for (const t of tileReactionTimersRef.current.values()) clearTimeout(t);
     reactionTimersRef.current.clear();
     tileReactionTimersRef.current.clear();
-    breakouts.clearBreakoutTimers();
-  }, [breakouts, reconnect]);
+    clearBreakoutTimers();
+  }, [clearBreakoutTimers, clearReconnectTimer]);
 
   return {
     callSessionId,

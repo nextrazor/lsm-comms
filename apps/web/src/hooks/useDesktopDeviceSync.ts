@@ -1,4 +1,10 @@
-import type { ConversationSummaryDTO, PublicUser } from "@lsm/shared/client";
+import {
+  buildCustomSchemeUrl,
+  type ConversationSummaryDTO,
+  type ParsedAppLink,
+  type PublicUser,
+  parseAppLink,
+} from "@lsm/shared/client";
 import {
   type Dispatch,
   type MutableRefObject,
@@ -10,7 +16,9 @@ import {
 } from "react";
 import { api } from "../api";
 import type { IncomingCallPayload } from "../components/IncomingCallModal";
+import { getAutoOpenInApp, isStandalonePwaMode, launchCustomScheme } from "../lib/appHandoffPrefs";
 import { getDesktopBridge } from "../lib/desktopBridge";
+import { OPEN_APP_LINK_EVENT } from "../lib/inviteLinkIntercept";
 import {
   detectPushEnvironment,
   ensureAutoPushSubscription,
@@ -102,7 +110,12 @@ function useWorkspacePushLinks(opts: {
         typeof event.data.url === "string"
       ) {
         try {
-          void handleDeepLinkParams(new URL(event.data.url, window.location.origin).searchParams);
+          const targetUrl = new URL(event.data.url, window.location.origin);
+          if (!getDesktopBridge() && !isStandalonePwaMode() && getAutoOpenInApp()) {
+            const parsed = parseAppLink(targetUrl.href);
+            if (parsed) launchCustomScheme(buildCustomSchemeUrl(parsed));
+          }
+          void handleDeepLinkParams(targetUrl.searchParams);
         } catch {
           /* ignore */
         }
@@ -249,14 +262,66 @@ function useDesktopDeviceSync(opts: {
         optsRef.current.setMobileDetailOpen(false);
       }
     });
+    const applyAppLinkInWorkspace = (link: ParsedAppLink | undefined) => {
+      if (!link) return;
+      const cur = optsRef.current;
+      if (link.kind === "chat") {
+        cur.onOpenConversation(link.conversationId);
+      } else if (link.kind === "section") {
+        if (link.section === "settings") return;
+        if (link.section === "mail" && cur.userRole === "guest") return;
+        if (cur.hasActiveCall) cur.setIsCallMinimized(true);
+        cur.setActiveNav(link.section);
+        cur.setMobileDetailOpen(false);
+      } else if (link.kind === "call") {
+        if (link.action === "decline") {
+          void cur.onDeclineCallById(link.callId);
+        } else if (link.action === "accept") {
+          void cur.onAcceptCallById(link.callId);
+        } else {
+          void api
+            .listActiveCalls(token)
+            .then((activeRes) => {
+              const matched = activeRes.incomingCalls.find((c) => c.callId === link.callId);
+              if (matched) {
+                cur.setIncomingCall({ ...matched, inviteId: matched.inviteId ?? null });
+              } else if (link.conversationId) {
+                cur.onOpenConversation(link.conversationId);
+              }
+            })
+            .catch(() => {
+              if (link.conversationId) cur.onOpenConversation(link.conversationId);
+            });
+        }
+      }
+    };
+    const onAppLinkEvent = (e: Event) => {
+      applyAppLinkInWorkspace((e as CustomEvent<{ link?: ParsedAppLink }>).detail?.link);
+    };
+    window.addEventListener(OPEN_APP_LINK_EVENT, onAppLinkEvent);
+    const offOpenAppLink = bridge?.onOpenAppLink?.((link) => {
+      applyAppLinkInWorkspace(link);
+    });
     const offOpenNotif = bridge?.onOpenNotification?.((payload) => {
       const convId =
         typeof payload.conversationId === "string" ? payload.conversationId : undefined;
       const meetingId = typeof payload.meetingId === "string" ? payload.meetingId : undefined;
-      if (meetingId) {
+      const callId = typeof payload.callId === "string" ? payload.callId : undefined;
+      const openSection = typeof payload.openSection === "string" ? payload.openSection : undefined;
+      if (callId) {
+        applyAppLinkInWorkspace({
+          kind: "call",
+          callId,
+          ...(convId ? { conversationId: convId } : {}),
+        });
+      } else if (meetingId) {
         void optsRef.current.onJoinMeetingById(meetingId);
       } else if (convId) {
         optsRef.current.onOpenConversation(convId);
+      } else if (openSection === "mail" && optsRef.current.userRole !== "guest") {
+        if (optsRef.current.hasActiveCall) optsRef.current.setIsCallMinimized(true);
+        optsRef.current.setActiveNav("mail");
+        optsRef.current.setMobileDetailOpen(false);
       }
     });
     const offOpenConv = bridge?.onOpenConversation?.((convId) => {
@@ -271,8 +336,10 @@ function useDesktopDeviceSync(opts: {
       document.removeEventListener("visibilitychange", onFocusOrVis);
       socket.off("connect", emitPresence);
       navigator.serviceWorker?.removeEventListener("message", onSwMsg);
+      window.removeEventListener(OPEN_APP_LINK_EVENT, onAppLinkEvent);
       offCallAction?.();
       offOpenSection?.();
+      offOpenAppLink?.();
       offOpenNotif?.();
       offOpenConv?.();
       release();

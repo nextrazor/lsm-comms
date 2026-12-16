@@ -1,6 +1,7 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import type { LobbyRequestDTO, ModerateMeetingInput } from "@lsm/shared/client";
-import { Text, View } from "react-native";
+import { Pressable, Text, View } from "react-native";
+import type { MobileNoiseSuppressionMode } from "../../storage";
 import { RADII, SPACING, useAppTheme } from "../../theme";
 import type { MeetingParticipantDTO } from "../../types";
 import { Badge, Btn, createThemedStyles, ModalSheet } from "../../ui";
@@ -34,6 +35,7 @@ export function ParticipantsModal({
   canInvite,
   raisedHands,
   remoteMicVolumes,
+  remoteNoiseSuppressions,
   remotePlayVolumes,
   onChangeRemotePlayVolume,
   onModerate,
@@ -53,6 +55,7 @@ export function ParticipantsModal({
   canInvite: boolean;
   raisedHands: Record<string, boolean>;
   remoteMicVolumes: Record<string, { volumePercent: number; appliedLocally: boolean }>;
+  remoteNoiseSuppressions?: Record<string, { mode: MobileNoiseSuppressionMode; strength: number }>;
   remotePlayVolumes: Record<string, number>;
   onChangeRemotePlayVolume: (identity: string, val: number) => void;
   onModerate: (body: ModerateMeetingInput) => void;
@@ -198,6 +201,39 @@ export function ParticipantsModal({
               ) : null}
 
               {canModerate && !p.isLocal && !isAi ? (
+                <View style={s.nsWrap}>
+                  <Text style={s.nsLabel}>Шумодав участника</Text>
+                  <View style={s.nsRow}>
+                    {(
+                      [
+                        { id: "off", label: "Выкл" },
+                        { id: "standard", label: "Стандарт" },
+                        { id: "enhanced", label: "Усиленный" },
+                      ] as const
+                    ).map((m) => {
+                      const active =
+                        (remoteNoiseSuppressions?.[p.identity]?.mode ?? "standard") === m.id;
+                      return (
+                        <Pressable
+                          key={m.id}
+                          onPress={() =>
+                            onModerate({
+                              action: "set_participant_noise_suppression",
+                              identity: p.identity,
+                              noiseSuppressionMode: m.id,
+                            })
+                          }
+                          style={[s.nsBtn, active && s.nsBtnActive]}
+                        >
+                          <Text style={[s.nsBtnTxt, active && s.nsBtnTxtActive]}>{m.label}</Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </View>
+              ) : null}
+
+              {canModerate && !p.isLocal && !isAi ? (
                 <View style={s.actionsRow}>
                   {p.micOn ? (
                     <Btn
@@ -272,4 +308,22 @@ const useStyles = createThemedStyles((colors) => ({
   handEmoji: { fontSize: 14 },
   iconsRow: { flexDirection: "row", alignItems: "center", gap: 8 },
   actionsRow: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
+  nsWrap: { gap: 4 },
+  nsLabel: { color: colors.warningText, fontSize: 11, fontWeight: "700" },
+  nsRow: { flexDirection: "row", gap: 6 },
+  nsBtn: {
+    flex: 1,
+    paddingVertical: 6,
+    borderRadius: RADII.sm,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
+    alignItems: "center",
+  },
+  nsBtnActive: {
+    borderColor: colors.warningBorder,
+    backgroundColor: colors.warningSurface,
+  },
+  nsBtnTxt: { color: colors.textSecondary, fontSize: 11, fontWeight: "600" },
+  nsBtnTxtActive: { color: colors.warningText, fontWeight: "700" },
 }));

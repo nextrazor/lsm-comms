@@ -42,6 +42,7 @@ export interface MobileDraftReplyPreview {
   id: string;
   senderName: string;
   preview: string;
+  quoteText?: string;
 }
 
 export interface MobileChatDraftData {

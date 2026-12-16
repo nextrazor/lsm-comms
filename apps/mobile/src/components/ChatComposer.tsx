@@ -33,6 +33,7 @@ const QUICK_FORMAT_ITEMS: ReadonlyArray<{
   { action: "spoiler", label: "Спойлер" },
   { action: "monospace", label: "Код" },
   { action: "quote", label: "Цитата" },
+  { action: "expandable_quote", label: ">>" },
   { action: "clear", label: "Очистить" },
 ];
 
@@ -49,6 +50,7 @@ export interface ChatComposerProps {
   myRole: ConversationSummaryDTO["myRole"];
   editingMessage: ChatMessageDTO | null;
   replyTo: ChatMessageDTO | null;
+  replyQuote?: string | null;
   isThread: boolean;
   isPlushkinChat?: boolean;
   recordingVoice: boolean;
@@ -66,6 +68,7 @@ export interface ChatComposerProps {
   onSendVoice: () => void;
   onApplyFormat: (action: Exclude<TextFormatAction, "link" | "date">) => void;
   onOpenFormatModal: (subView: "menu" | "link" | "date") => void;
+  onOpenRichEditor?: () => void;
   onOpenEmojiSheet: () => void;
   onOpenSchedule?: () => void;
   onOpenScheduledDrawer?: () => void;
@@ -219,11 +222,21 @@ export const ChatComposer = memo(function ChatComposer(p: ChatComposerProps) {
             </View>
           ) : p.replyTo ? (
             <View style={s.replyBanner}>
-              <Ionicons name="return-down-back-outline" size={16} color={colors.primary} />
+              <Ionicons
+                name={p.replyQuote ? "chatbox-ellipses-outline" : "return-down-back-outline"}
+                size={16}
+                color={colors.primary}
+              />
               <View style={s.bannerTextWrap}>
-                <Text style={s.replyBannerTitle}>Ответ: {p.replyTo.senderName}</Text>
-                <Text style={s.bannerSub} numberOfLines={1}>
-                  {formatMobilePreview(p.replyTo.type, p.replyTo.content, replyDel)}
+                <Text style={s.replyBannerTitle}>
+                  {p.replyQuote
+                    ? `Цитата · ${p.replyTo.senderName}`
+                    : `Ответ: ${p.replyTo.senderName}`}
+                </Text>
+                <Text style={s.bannerSub} numberOfLines={p.replyQuote ? 2 : 1}>
+                  {p.replyQuote
+                    ? `«${p.replyQuote}»`
+                    : formatMobilePreview(p.replyTo.type, p.replyTo.content, replyDel)}
                 </Text>
               </View>
               <Pressable hitSlop={8} onPress={p.onClearReply}>
@@ -257,6 +270,11 @@ export const ChatComposer = memo(function ChatComposer(p: ChatComposerProps) {
               <Pressable onPress={() => p.onOpenFormatModal("menu")} style={s.quickBtn}>
                 <Text style={s.quickBtnTxt}>Ещё</Text>
               </Pressable>
+              {p.onOpenRichEditor && !p.editingMessage ? (
+                <Pressable onPress={p.onOpenRichEditor} style={s.quickBtn}>
+                  <Text style={[s.quickBtnTxt, { color: colors.primary }]}>Rich</Text>
+                </Pressable>
+              ) : null}
             </ScrollView>
           ) : null}
 

@@ -3,6 +3,7 @@ import {
   type ChatMessageDTO,
   type FeedTopic,
   type MediaLibraryItemDTO,
+  type MessageFormatDTO,
   messageBelongsToTopic,
   type PollDTO,
   type ReactionSummaryDTO,
@@ -375,12 +376,14 @@ export function useConversationMessages({
       quality: PhotoUploadQuality,
       caption?: string,
       replyTo?: ReplyPreviewDTO | null,
+      formatting?: MessageFormatDTO | null,
     ) =>
       chatUploadQueue.enqueue({
         token,
         conversationId,
         files,
         caption,
+        formatting,
         replyTo,
         threadRootId,
         topicId,

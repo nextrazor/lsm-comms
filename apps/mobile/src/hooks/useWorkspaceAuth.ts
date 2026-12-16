@@ -289,6 +289,10 @@ export function useWorkspaceAuth(p: {
         } else {
           pRef.current.onOpenPreJoin({ meetingId: data.meetingId });
         }
+        return;
+      }
+      if (typeof data.url === "string" && data.url.trim()) {
+        applyIncomingUrl(data.url);
       }
     };
 
@@ -303,7 +307,7 @@ export function useWorkspaceAuth(p: {
       /* non-native */
     }
     return () => sub?.remove();
-  }, []);
+  }, [applyIncomingUrl]);
 
   const handleAuthenticated = useCallback(
     async (payload: { serverUrl: string; token: string; user: PublicUser }) => {

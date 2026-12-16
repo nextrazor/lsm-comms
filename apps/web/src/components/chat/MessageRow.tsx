@@ -1,6 +1,7 @@
 import {
   type AiMessageFeedback,
   type AttachmentDTO,
+  analyzeEmojiOnlyMessage,
   type ChatMessageDTO,
   type ConversationType,
   getAutomatedSenderBadge,
@@ -10,11 +11,23 @@ import {
   type PlushkinRefinementKind,
   type PlushkinResponseMode,
 } from "@lsm/shared/client";
-import { Ban, Bot, Check, CheckCheck, Forward, Phone, Pin, Reply, Sparkles } from "lucide-react";
+import {
+  Ban,
+  Bot,
+  Check,
+  CheckCheck,
+  Forward,
+  Phone,
+  Pin,
+  Quote,
+  Reply,
+  Sparkles,
+} from "lucide-react";
 import { Fragment, type MouseEvent, memo } from "react";
 import { useMessageTouchGestures } from "../../hooks/useMessageTouchGestures";
 import { botAvatarStyle } from "../../lib/botAvatarTint";
 import { formatDateSeparator, getSenderNameColor } from "../../lib/uiHelpers";
+import { EmojiGlyph, JumboEmojiCluster } from "../EmojiRenderer";
 import { StatusEmojiBadge, UserAvatar } from "../UserAvatar";
 import {
   formatMessagePreview,
@@ -22,14 +35,13 @@ import {
   parseMediaContent,
   resolveMediaSrc,
 } from "./chatUtils";
-import { MarkdownMessage } from "./MarkdownMessage";
-import { MessageAttachmentsBlock } from "./MessageAttachmentsBlock";
 import type { MessageContextMenuTarget } from "./MessageContextMenu";
 import { MessageDiscussionFooter } from "./MessageDiscussionFooter";
 import { MessageHoverActions } from "./MessageHoverActions";
 import { MessageReactionPicker } from "./MessageReactionPicker";
 import { PlushkinAiFooterActions, PlushkinAiHeaderMeta } from "./PlushkinAiBlocks";
 import { PollCard } from "./PollCard";
+import { RichMessageBody } from "./RichMessageBody";
 
 /** Native browser menu stays available for links, form fields and media controls. */
 const NATIVE_MENU_SELECTOR = "a[href], input, textarea, [contenteditable='true']";
@@ -236,6 +248,12 @@ export const MessageRow = memo(function MessageRow({
   const isPoll = !isDeleted && msg.type === "poll" && Boolean(msg.poll);
   const mediaPayload = isSticker || isGif ? parseMediaContent(msg.content) : null;
   const isFramelessSticker = isSticker && Boolean(mediaPayload);
+  const emojiOnly =
+    !isDeleted && !isSticker && !isGif && !isPoll && !isAi && attachments.length === 0
+      ? analyzeEmojiOnlyMessage(msg.content)
+      : null;
+  const isFramelessJumboEmoji = Boolean(emojiOnly?.isJumbo);
+  const isFrameless = isFramelessSticker || isFramelessJumboEmoji;
   const isRedundantAttachmentName = isRedundantAttachmentCaption({
     type: msg.type,
     content: msg.content,
@@ -286,7 +304,7 @@ export const MessageRow = memo(function MessageRow({
   const reactionPills =
     !isDeleted && reactions.length > 0 ? (
       <div
-        className={`mt-2 flex flex-wrap gap-1.5 ${isFramelessSticker && isOutgoing ? "justify-end" : ""}`}
+        className={`mt-2 flex flex-wrap gap-1.5 ${isFrameless && isOutgoing ? "justify-end" : ""}`}
       >
         {reactions.map((r) => (
           <button
@@ -298,7 +316,7 @@ export const MessageRow = memo(function MessageRow({
             onClick={() => onToggleReaction(msg.id, r.emoji)}
             className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs transition-colors disabled:cursor-default ${r.reactedByMe ? (isOutgoing ? "lsm-reaction-active-out font-semibold" : "border-accent/55 bg-accent-soft text-accent font-semibold") : "border-line-strong bg-tint text-fg-secondary hover:bg-tint-strong"}`}
           >
-            <span>{r.emoji}</span>
+            <EmojiGlyph emoji={r.emoji} size={18} animated />
             <span className="text-[11px] font-medium tabular-nums">{r.count}</span>
           </button>
         ))}
@@ -395,7 +413,7 @@ export const MessageRow = memo(function MessageRow({
   const replyQuote = msg.replyTo ? (
     <button
       type="button"
-      data-testid="reply-quote"
+      data-testid={msg.replyTo.quoteText ? "reply-partial-quote" : "reply-quote"}
       onClick={() => onJumpToMessage(msg.replyTo!.id)}
       className={
         isFramelessSticker
@@ -405,14 +423,31 @@ export const MessageRow = memo(function MessageRow({
     >
       <span
         aria-hidden="true"
-        className="pointer-events-none absolute inset-y-0 left-0 w-[3px] bg-accent"
+        className={`pointer-events-none absolute inset-y-0 left-0 w-[3px] ${msg.replyTo.quoteText ? "bg-sky-400" : "bg-accent"}`}
       />
-      <div className={`truncate font-semibold ${getSenderNameColor(msg.replyTo.senderName)}`}>
-        {msg.replyTo.senderName}
+      <div className="flex items-center justify-between gap-1.5">
+        <span className={`truncate font-semibold ${getSenderNameColor(msg.replyTo.senderName)}`}>
+          {msg.replyTo.senderName}
+        </span>
+        {msg.replyTo.quoteText && (
+          <span className="inline-flex shrink-0 items-center gap-0.5 text-[10px] font-medium text-fg-muted">
+            <Quote className="h-2.5 w-2.5" />
+            Цитата
+          </span>
+        )}
       </div>
-      <div className="truncate text-fg/80">
-        {formatMessagePreview(msg.replyTo.type, msg.replyTo.content)}
-      </div>
+      {msg.replyTo.quoteText ? (
+        <div
+          data-testid="reply-quote-excerpt"
+          className="mt-0.5 line-clamp-3 whitespace-pre-wrap break-words text-fg/85 italic"
+        >
+          «{msg.replyTo.quoteText}»
+        </div>
+      ) : (
+        <div className="truncate text-fg/80">
+          {formatMessagePreview(msg.replyTo.type, msg.replyTo.content)}
+        </div>
+      )}
     </button>
   ) : null;
 
@@ -443,8 +478,24 @@ export const MessageRow = memo(function MessageRow({
     !isPoll &&
     !isRedundantAttachmentName &&
     Boolean(msg.content || (msg.linkPreviews && msg.linkPreviews.length > 0));
-  // Telegram-style: short text shares its last line with the timestamp instead of wasting a row.
-  const inlineMeta = showText && !isAi && reactions.length === 0;
+  const hasRichBlocks = Boolean(msg.formatting?.blocks && msg.formatting.blocks.length > 0);
+  const lastRichBlock = hasRichBlocks
+    ? msg.formatting!.blocks![msg.formatting!.blocks!.length - 1]
+    : null;
+  const captionAboveMedia =
+    !hasRichBlocks && msg.formatting?.captionPosition === "above" && attachments.length > 0;
+  const lastTextAlign =
+    hasRichBlocks && lastRichBlock?.type === "text"
+      ? (lastRichBlock.align ?? msg.formatting?.align ?? "left")
+      : (msg.formatting?.align ?? "left");
+  // Telegram-style: short left-aligned trailing text shares its last line with the timestamp.
+  const inlineMeta =
+    showText &&
+    !isAi &&
+    reactions.length === 0 &&
+    !captionAboveMedia &&
+    lastTextAlign === "left" &&
+    (!hasRichBlocks || lastRichBlock?.type === "text");
   const metaNode = (
     <span className="lsm-msg-meta">
       {pinBadges}
@@ -457,16 +508,6 @@ export const MessageRow = memo(function MessageRow({
       {readTick}
     </span>
   );
-  const textNode = showText ? (
-    <MarkdownMessage
-      content={msg.content}
-      linkPreviews={msg.linkPreviews}
-      sources={msg.aiMeta?.sources}
-      isOutgoing={isOutgoing}
-      currentUserName={currentUserName}
-      className={attachments.length > 0 ? "mt-2" : ""}
-    />
-  ) : null;
 
   let bubbleContent: React.ReactNode;
   if (isDeleted) {
@@ -514,6 +555,33 @@ export const MessageRow = memo(function MessageRow({
         {discussionFooter}
       </div>
     );
+  } else if (isFramelessJumboEmoji && emojiOnly) {
+    bubbleContent = (
+      <div
+        className={`relative flex flex-col ${isOutgoing ? "items-end" : "items-start"} ${isHighlighted ? "rounded-2xl ring-2 ring-sky-400/80 p-1" : ""}`}
+      >
+        {quickActionsPill}
+        {senderHeader}
+        {forwardedHeader}
+        {replyQuote}
+        <div className="relative inline-flex flex-col items-end">
+          <JumboEmojiCluster
+            tokens={emojiOnly.tokens}
+            sizePx={emojiOnly.sizePx}
+            token={token}
+            isOutgoing={isOutgoing}
+          />
+          <div className="mt-1 inline-flex items-center gap-1 rounded-full bg-black/45 px-2 py-0.5 text-[10px] text-slate-200 backdrop-blur-xs">
+            {pinBadges}
+            {msg.editedAt && <span>изменено</span>}
+            <span>{timeLabel}</span>
+            {readTick}
+          </div>
+        </div>
+        {reactionPills}
+        {discussionFooter}
+      </div>
+    );
   } else {
     bubbleContent = (
       <div
@@ -549,21 +617,22 @@ export const MessageRow = memo(function MessageRow({
             </div>
           </div>
         )}
-        <MessageAttachmentsBlock
-          attachments={attachments}
-          token={token}
-          isOutgoing={isOutgoing}
-          onOpenLightbox={onOpenLightbox}
-          onMediaLoad={onMediaLoad}
-        />
         {isAi && <PlushkinAiHeaderMeta aiMeta={msg.aiMeta} />}
-        {inlineMeta ? (
-          <div className="lsm-msg-text-with-meta">
-            {textNode}
-            {metaNode}
-          </div>
-        ) : (
-          textNode
+        {!isSticker && !isGif && !isPoll && (
+          <RichMessageBody
+            content={msg.content}
+            attachments={attachments}
+            formatting={msg.formatting}
+            hideRedundantText={isRedundantAttachmentName}
+            linkPreviews={msg.linkPreviews}
+            sources={msg.aiMeta?.sources}
+            token={token}
+            isOutgoing={isOutgoing}
+            currentUserName={currentUserName}
+            onOpenLightbox={onOpenLightbox}
+            onMediaLoad={onMediaLoad}
+            inlineMetaNode={inlineMeta ? metaNode : undefined}
+          />
         )}
         {isAi && !isDeleted && (
           <PlushkinAiFooterActions

@@ -1,4 +1,4 @@
-import type { LsmDesktopInfo } from "@lsm/shared/client";
+import { isParsedAppLink, type LsmDesktopInfo, type ParsedAppLink } from "@lsm/shared/client";
 import { contextBridge, ipcRenderer } from "electron";
 import { onChannel, registerDialogBridges } from "./dialog-preload";
 
@@ -81,6 +81,8 @@ contextBridge.exposeInMainWorld("lsmDesktop", {
     onChannel("desktop:open-conversation", cb, isNonEmptyStr),
   onOpenInviteCode: (cb: (code: string) => void) =>
     onChannel("desktop:open-invite-code", cb, isNonEmptyStr),
+  onOpenAppLink: (cb: (link: ParsedAppLink) => void) =>
+    onChannel("desktop:open-app-link", cb, isParsedAppLink),
   onOpenSection: (cb: (section: string) => void) =>
     onChannel("desktop:open-section", cb, isNonEmptyStr),
   onOpenNotification: (cb: (payload: Record<string, unknown>) => void) =>

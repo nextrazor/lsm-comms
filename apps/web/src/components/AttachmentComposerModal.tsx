@@ -1,7 +1,15 @@
 import {
+  type MessageCaptionPosition,
+  type MessageFormatDTO,
+  normalizeMessageFormat,
+} from "@lsm/shared/client";
+import {
+  ArrowDownToLine,
+  ArrowUpToLine,
   FileText,
   Film,
   Image as ImageIcon,
+  PenLine,
   Plus,
   Send,
   Sparkles,
@@ -38,7 +46,12 @@ interface AttachmentComposerModalProps {
   onAddFiles: (newFiles: File[]) => void;
   onRemoveFile: (index: number) => void;
   onClose: () => void;
-  onSend: (options: { caption: string; photoQuality: PhotoUploadQuality }) => void;
+  onOpenRichEditor?: (caption: string, files: File[]) => void;
+  onSend: (options: {
+    caption: string;
+    photoQuality: PhotoUploadQuality;
+    formatting: MessageFormatDTO | null;
+  }) => void;
 }
 
 export function AttachmentComposerModal({
@@ -48,9 +61,11 @@ export function AttachmentComposerModal({
   onAddFiles,
   onRemoveFile,
   onClose,
+  onOpenRichEditor,
   onSend,
 }: AttachmentComposerModalProps) {
   const [caption, setCaption] = useState(initialCaption);
+  const [captionPosition, setCaptionPosition] = useState<MessageCaptionPosition>("below");
   const [photoQuality, setPhotoQuality] = useState<PhotoUploadQuality>("fast");
   const [dimensionsMap, setDimensionsMap] = useState<
     Record<string, { width: number; height: number }>
@@ -130,7 +145,11 @@ export function AttachmentComposerModal({
         ? `Отправить фото (${items.length})`
         : `Отправить файлы (${items.length})`;
   const handleSubmit = () => {
-    if (!submitting && items.length > 0) onSend({ caption: caption.trim(), photoQuality });
+    if (!submitting && items.length > 0) {
+      const trimmedCaption = caption.trim();
+      const formatting = trimmedCaption ? normalizeMessageFormat({ captionPosition }) : null;
+      onSend({ caption: trimmedCaption, photoQuality, formatting });
+    }
   };
   useTextareaEnterSubmit(captionInputRef, handleSubmit, !submitting);
 
@@ -162,15 +181,29 @@ export function AttachmentComposerModal({
               }}
               className="hidden"
             />
-            <Button
-              variant="secondary"
-              size="xs"
-              disabled={submitting}
-              onClick={() => addMoreInputRef.current?.click()}
-              icon={<Plus className="h-3.5 w-3.5" />}
-            >
-              Добавить
-            </Button>
+            <div className="flex items-center gap-1.5">
+              {onOpenRichEditor && (
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  disabled={submitting}
+                  data-testid="attachment-open-rich-editor-btn"
+                  onClick={() => onOpenRichEditor(caption, files)}
+                  icon={<PenLine className="h-3.5 w-3.5" />}
+                >
+                  Rich-редактор
+                </Button>
+              )}
+              <Button
+                variant="secondary"
+                size="xs"
+                disabled={submitting}
+                onClick={() => addMoreInputRef.current?.click()}
+                icon={<Plus className="h-3.5 w-3.5" />}
+              >
+                Добавить
+              </Button>
+            </div>
           </>
         ) : undefined
       }
@@ -185,6 +218,34 @@ export function AttachmentComposerModal({
             </div>
           )}
           {formattingOverlays}
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[11px] font-medium text-fg-muted">Положение текста:</span>
+            <div
+              data-testid="attachment-caption-position-toggle"
+              className="inline-flex rounded-lg border border-line bg-canvas p-0.5 text-[11px]"
+            >
+              <button
+                type="button"
+                disabled={submitting}
+                data-testid="caption-pos-below"
+                onClick={() => setCaptionPosition("below")}
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition-colors ${captionPosition === "below" ? "bg-accent text-white" : "text-fg-secondary hover:text-fg"}`}
+              >
+                <ArrowDownToLine className="h-3 w-3" />
+                Под медиа
+              </button>
+              <button
+                type="button"
+                disabled={submitting}
+                data-testid="caption-pos-above"
+                onClick={() => setCaptionPosition("above")}
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition-colors ${captionPosition === "above" ? "bg-accent text-white" : "text-fg-secondary hover:text-fg"}`}
+              >
+                <ArrowUpToLine className="h-3 w-3" />
+                Перед медиа
+              </button>
+            </div>
+          </div>
           <div className="flex items-start gap-1.5 rounded-xl border border-line-strong bg-canvas px-2.5 py-1.5 focus-within:border-accent">
             <button
               type="button"

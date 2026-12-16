@@ -3,11 +3,19 @@ import type {
   ComposerBotCommand,
   ConversationMemberDTO,
   ConversationSummaryDTO,
+  MessageFormatDTO,
   PlushkinResponseMode,
   UserRole,
 } from "@lsm/shared/client";
-import { type Dispatch, type MutableRefObject, type SetStateAction, useEffect } from "react";
+import {
+  type Dispatch,
+  type MutableRefObject,
+  type SetStateAction,
+  useEffect,
+  useState,
+} from "react";
 import type { useMobilePlushkinChat } from "../../hooks/useMobilePlushkinChat";
+import type { StagedMediaFile } from "../../screens/chatDetailHelpers";
 import type { MobileSocket } from "../../socket";
 import { ChatComposer } from "../ChatComposer";
 import { MobileFormattingModal } from "../MobileFormattingModal";
@@ -15,6 +23,7 @@ import { AttachmentComposerModal } from "./AttachmentComposerModal";
 import { BotCommandAutocompleteBar } from "./BotCommandAutocompleteBar";
 import { ChatDetailComposerOverlays } from "./ChatDetailChrome";
 import { EmojiStickerGifSheet } from "./EmojiStickerGifSheet";
+import { MobileRichMessageEditorModal } from "./MobileRichMessageEditorModal";
 import { ScheduleMessageModal } from "./ScheduleMessageModal";
 import { useChatComposerState } from "./useChatComposerState";
 import type { useChatDetailUIState } from "./useChatDetailUIState";
@@ -22,10 +31,14 @@ import type { useChatMediaAndActions } from "./useChatMediaAndActions";
 
 /** Imperative bridge so parent feed/sheets trigger composer actions without subscribing to `text`. */
 export interface ChatComposerBridge {
-  setReplyTo: (msg: ChatMessageDTO | null) => void;
+  setReplyTo: (msg: ChatMessageDTO | null, quoteText?: string | null) => void;
   startEdit: (msg: ChatMessageDTO) => void;
   setSending: Dispatch<SetStateAction<boolean>>;
-  sendTextMessage: (rawContent?: string, modeOverride?: PlushkinResponseMode) => Promise<void>;
+  sendTextMessage: (
+    rawContent?: string,
+    modeOverride?: PlushkinResponseMode,
+    formattingOverride?: MessageFormatDTO | null,
+  ) => Promise<void>;
 }
 
 /**
@@ -60,12 +73,14 @@ export function ChatDetailComposerSection(p: {
   onError: (msg: string) => void;
   composerRef: MutableRefObject<ChatComposerBridge | null>;
   replyRef: MutableRefObject<ChatMessageDTO | null>;
+  replyQuoteRef: MutableRefObject<string | null>;
   media: ReturnType<typeof useChatMediaAndActions>;
   ui: ReturnType<typeof useChatDetailUIState>;
   plushkin: ReturnType<typeof useMobilePlushkinChat>;
 }) {
-  const { media, ui, plushkin, conversation, composerRef, replyRef } = p;
+  const { media, ui, plushkin, conversation, composerRef, replyRef, replyQuoteRef } = p;
   const isGuest = p.currentUserRole === "guest";
+  const [richSeed, setRichSeed] = useState<{ text: string; files: StagedMediaFile[] } | null>(null);
 
   const composer = useChatComposerState({
     serverUrl: p.serverUrl,
@@ -84,10 +99,12 @@ export function ChatDetailComposerSection(p: {
   });
 
   replyRef.current = composer.replyTo;
+  replyQuoteRef.current = composer.replyQuote;
   composerRef.current = {
-    setReplyTo: (msg) => {
+    setReplyTo: (msg, quoteText) => {
       replyRef.current = msg;
-      composer.handleSetReplyTo(msg);
+      replyQuoteRef.current = msg && quoteText?.trim() ? quoteText.trim() : null;
+      composer.handleSetReplyTo(msg, quoteText);
     },
     startEdit: (msg) => {
       composer.setEditingMessage(msg);
@@ -156,6 +173,7 @@ export function ChatDetailComposerSection(p: {
         myRole={p.myRole}
         editingMessage={composer.editingMessage}
         replyTo={composer.replyTo}
+        replyQuote={composer.replyQuote}
         isThread={p.isThread}
         isPlushkinChat={p.isPlushkinBotChat}
         recordingVoice={media.recordingVoice}
@@ -176,6 +194,7 @@ export function ChatDetailComposerSection(p: {
         onSendVoice={() => void media.sendVoiceRecording()}
         onApplyFormat={composer.handleApplyFormat}
         onOpenFormatModal={ui.setFormatModalSubView}
+        onOpenRichEditor={() => setRichSeed({ text: composer.text, files: [] })}
         onOpenEmojiSheet={() => ui.setEmojiSheetOpen(true)}
         onOpenSchedule={() => ui.setScheduleModalOpen(true)}
         onOpenScheduledDrawer={() => ui.setScheduledDrawerOpen(true)}
@@ -207,8 +226,13 @@ export function ChatDetailComposerSection(p: {
         onChangeCompressImages={media.setCompressImages}
         onRemoveFile={(id) => media.setStagedFiles((prev) => prev.filter((f) => f.id !== id))}
         onAddMore={(src) => void media.stagePickedFiles(src)}
-        onSend={(caption) => {
-          media.sendStagedFiles(caption);
+        onOpenRichEditor={(cap, files) => {
+          media.setAttachmentComposerOpen(false);
+          media.setStagedFiles([]);
+          setRichSeed({ text: cap, files });
+        }}
+        onSend={(caption, formatting) => {
+          media.sendStagedFiles(caption, formatting);
           composer.setText("");
         }}
         onClose={() => {
@@ -229,9 +253,27 @@ export function ChatDetailComposerSection(p: {
         initialSubView={ui.formatModalSubView ?? "menu"}
         selectedText={selectedText}
         onClose={() => ui.setFormatModalSubView(null)}
+        onOpenRichEditor={() => setRichSeed({ text: composer.text, files: [] })}
         onApplyAction={composer.handleApplyFormat}
         onInsertLink={composer.handleInsertLink}
         onInsertDate={composer.handleInsertDate}
+      />
+
+      <MobileRichMessageEditorModal
+        visible={Boolean(richSeed)}
+        initialText={richSeed?.text ?? ""}
+        initialFiles={richSeed?.files ?? []}
+        onPickFiles={media.pickFilesOnly}
+        onClose={() => setRichSeed(null)}
+        onSend={({ content, files, formatting }) => {
+          setRichSeed(null);
+          if (files.length > 0) {
+            media.sendStagedFiles(content, formatting, files);
+            composer.setText("");
+          } else if (content.trim()) {
+            void composer.sendTextMessage(content.trim(), undefined, formatting);
+          }
+        }}
       />
     </>
   );

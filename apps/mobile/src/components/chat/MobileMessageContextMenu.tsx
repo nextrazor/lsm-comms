@@ -4,6 +4,8 @@ import {
   type ChatMessageDTO,
   type ConversationType,
   canShowMessageAction,
+  extractQuotablePlainText,
+  MESSAGE_ACTION_LABELS,
   type MessageActionContext,
 } from "@lsm/shared/client";
 import {
@@ -57,6 +59,7 @@ export interface MobileMessageContextMenuProps {
   onReact: (messageId: string, emoji: string) => void;
   onMoreReactions: (msg: ChatMessageDTO) => void;
   onReply: (msg: ChatMessageDTO) => void;
+  onQuoteFragment?: (msg: ChatMessageDTO) => void;
   onForward: (msg: ChatMessageDTO) => void;
   onPin: (msg: ChatMessageDTO) => void;
   onEdit: (msg: ChatMessageDTO) => void;
@@ -96,6 +99,10 @@ export function MobileMessageContextMenu(p: MobileMessageContextMenuProps) {
     commentsEnabled: p.commentsEnabled,
   };
   const actions = buildMessageMenuActions(msg, ctx);
+  const canQuoteFragment =
+    Boolean(p.onQuoteFragment) &&
+    canShowMessageAction("reply", msg, ctx) &&
+    extractQuotablePlainText(msg.content).length > 0;
   const showReactions = canShowMessageAction("react", msg, ctx);
   const btnSize = getReactionButtonSize(screenWidth);
   const reactionBtnStyle = { width: btnSize, height: btnSize, borderRadius: btnSize / 2 };
@@ -228,6 +235,28 @@ export function MobileMessageContextMenu(p: MobileMessageContextMenuProps) {
                           color={a.destructive ? colors.danger : colors.textSecondary}
                         />
                       </Pressable>
+                      {a.key === "reply" && canQuoteFragment ? (
+                        <Pressable
+                          accessibilityRole="button"
+                          onPress={() => {
+                            hapticLight();
+                            p.onClose();
+                            p.onQuoteFragment?.(msg);
+                          }}
+                          style={({ pressed }) => [
+                            s.menuRow,
+                            s.menuRowBorder,
+                            pressed && s.menuRowPressed,
+                          ]}
+                        >
+                          <Text style={s.menuLabel}>{MESSAGE_ACTION_LABELS.quoteFragment}</Text>
+                          <Ionicons
+                            name="chatbox-ellipses-outline"
+                            size={19}
+                            color={colors.textSecondary}
+                          />
+                        </Pressable>
+                      ) : null}
                     </View>
                   );
                 })}

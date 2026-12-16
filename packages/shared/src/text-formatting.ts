@@ -6,11 +6,17 @@ export type TextFormatAction =
   | "underline"
   | "spoiler"
   | "monospace"
+  | "code_block"
   | "italic"
   | "bold"
   | "link"
   | "date"
   | "quote"
+  | "expandable_quote"
+  | "heading"
+  | "bullet_list"
+  | "ordered_list"
+  | "checklist"
   | "uppercase"
   | "lowercase"
   | "capitalize";
@@ -124,6 +130,136 @@ export function toggleInlineFormat(
   );
 }
 
+export function toggleCodeBlockFormat(text: string, start: number, end: number): TextFormatResult {
+  const [safeStart, safeEnd] = clampSelection(text, start, end);
+  return toggleFencedCodeBlock(text, safeStart, safeEnd);
+}
+
+export function toggleExpandableQuoteFormat(
+  text: string,
+  start: number,
+  end: number,
+): TextFormatResult {
+  const [safeStart, safeEnd] = clampSelection(text, start, end);
+  const lineStart = text.lastIndexOf("\n", Math.max(0, safeStart - 1)) + 1;
+  const lineEndSearch = text.indexOf("\n", safeEnd);
+  const lineEnd = lineEndSearch === -1 ? text.length : lineEndSearch;
+  const blockSlice = text.slice(lineStart, lineEnd);
+  const lines = blockSlice.split("\n");
+  const nonEmpty = lines.filter((l) => l.trim().length > 0);
+  const allQuoted =
+    lines.length > 0 && (nonEmpty.length > 0 ? nonEmpty : lines).every((l) => /^\s*>>\s?/.test(l));
+  const replacement = lines
+    .map((l) =>
+      allQuoted
+        ? l.replace(/^(\s*)>>\s?/, "$1")
+        : l.trim().length === 0 && lines.length > 1
+          ? ">>"
+          : `>> ${l.replace(/^\s*>\s?/, "")}`,
+    )
+    .join("\n");
+  const nextText = `${text.slice(0, lineStart)}${replacement}${text.slice(lineEnd)}`;
+  if (safeStart === safeEnd) {
+    const nextCursor = Math.max(
+      lineStart,
+      Math.min(nextText.length, safeEnd + replacement.length - blockSlice.length),
+    );
+    return { text: nextText, selectionStart: nextCursor, selectionEnd: nextCursor };
+  }
+  return {
+    text: nextText,
+    selectionStart: lineStart,
+    selectionEnd: lineStart + replacement.length,
+  };
+}
+
+export function toggleHeadingFormat(
+  text: string,
+  start: number,
+  end: number,
+  level: 1 | 2 | 3 = 2,
+): TextFormatResult {
+  const [safeStart, safeEnd] = clampSelection(text, start, end);
+  const lineStart = text.lastIndexOf("\n", Math.max(0, safeStart - 1)) + 1;
+  const lineEndSearch = text.indexOf("\n", safeEnd);
+  const lineEnd = lineEndSearch === -1 ? text.length : lineEndSearch;
+  const blockSlice = text.slice(lineStart, lineEnd);
+  const prefix = `${"#".repeat(level)} `;
+  const lines = blockSlice.split("\n");
+  const allSame = lines.every((l) => l.trim().length === 0 || l.startsWith(prefix));
+  const replacement = lines
+    .map((l) => {
+      if (l.trim().length === 0 && lines.length > 1) return l;
+      if (allSame) return l.replace(/^#{1,4}\s+/, "");
+      return `${prefix}${l.replace(/^#{1,4}\s+/, "")}`;
+    })
+    .join("\n");
+  const nextText = `${text.slice(0, lineStart)}${replacement}${text.slice(lineEnd)}`;
+  if (safeStart === safeEnd) {
+    const nextCursor = Math.max(
+      lineStart,
+      Math.min(nextText.length, safeEnd + replacement.length - blockSlice.length),
+    );
+    return { text: nextText, selectionStart: nextCursor, selectionEnd: nextCursor };
+  }
+  return {
+    text: nextText,
+    selectionStart: lineStart,
+    selectionEnd: lineStart + replacement.length,
+  };
+}
+
+export function toggleListFormat(
+  text: string,
+  start: number,
+  end: number,
+  kind: "bullet" | "ordered" | "checklist",
+): TextFormatResult {
+  const [safeStart, safeEnd] = clampSelection(text, start, end);
+  const lineStart = text.lastIndexOf("\n", Math.max(0, safeStart - 1)) + 1;
+  const lineEndSearch = text.indexOf("\n", safeEnd);
+  const lineEnd = lineEndSearch === -1 ? text.length : lineEndSearch;
+  const blockSlice = text.slice(lineStart, lineEnd);
+  const lines = blockSlice.split("\n");
+  const nonEmpty = lines.filter((l) => l.trim().length > 0);
+  const matcher =
+    kind === "ordered"
+      ? /^\s*\d+[.)]\s+/
+      : kind === "checklist"
+        ? /^\s*-\s+\[[ xX]\]\s+/
+        : /^\s*[-*•]\s+(?!\[[ xX]\]\s)/;
+  const allMatch =
+    lines.length > 0 && (nonEmpty.length > 0 ? nonEmpty : lines).every((l) => matcher.test(l));
+  let seq = 0;
+  const replacement = lines
+    .map((l) => {
+      if (l.trim().length === 0 && lines.length > 1) return l;
+      const stripped = l
+        .replace(/^\s*-\s+\[[ xX]\]\s+/, "")
+        .replace(/^\s*[-*•]\s+/, "")
+        .replace(/^\s*\d+[.)]\s+/, "");
+      if (allMatch) return stripped;
+      seq += 1;
+      if (kind === "ordered") return `${seq}. ${stripped}`;
+      if (kind === "checklist") return `- [ ] ${stripped}`;
+      return `- ${stripped}`;
+    })
+    .join("\n");
+  const nextText = `${text.slice(0, lineStart)}${replacement}${text.slice(lineEnd)}`;
+  if (safeStart === safeEnd) {
+    const nextCursor = Math.max(
+      lineStart,
+      Math.min(nextText.length, safeEnd + replacement.length - blockSlice.length),
+    );
+    return { text: nextText, selectionStart: nextCursor, selectionEnd: nextCursor };
+  }
+  return {
+    text: nextText,
+    selectionStart: lineStart,
+    selectionEnd: lineStart + replacement.length,
+  };
+}
+
 export function toggleBlockquoteFormat(text: string, start: number, end: number): TextFormatResult {
   const [safeStart, safeEnd] = clampSelection(text, start, end);
   const lineStart = text.lastIndexOf("\n", Math.max(0, safeStart - 1)) + 1;
@@ -213,7 +349,7 @@ function stripMarkdown(input: string, mode: "clear" | "preview"): string {
     mode === "preview"
       ? out.replace(/```[^\n]*\n?([\s\S]*?)```/g, "$1")
       : out.replace(/```[^\n]*\n([\s\S]*?)```/g, "$1").replace(/```([\s\S]*?)```/g, "$1");
-  out = out.replace(/^[ \t]{0,3}>\s?/gm, "");
+  out = out.replace(/^[ \t]{0,3}>{1,2}\s?/gm, "");
   if (mode === "preview") {
     out = out
       .replace(/^[ \t]{0,3}#{1,6}\s+/gm, "")
@@ -224,7 +360,7 @@ function stripMarkdown(input: string, mode: "clear" | "preview"): string {
       .replace(/\|\|([^\s|](?:[\s\S]*?[^\s|])?)\|\|/g, "•••");
   }
   out = out
-    .replace(/\[([^\]\n]+)\]\((?:date:[^)\n]+|https?:\/\/[^)\n]+)\)/gi, "$1")
+    .replace(/\[([^\]\n]+)\]\((?:date:[^)\n]+|emoji:[^)\n]+|https?:\/\/[^)\n]+)\)/gi, "$1")
     .replace(/`([^`\n]+)`/g, "$1");
   for (let pass = 0, passes = mode === "clear" ? 4 : 3; pass < passes; pass += 1) {
     const prev = out;

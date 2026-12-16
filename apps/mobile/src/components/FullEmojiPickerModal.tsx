@@ -10,6 +10,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { FlatList, Pressable, ScrollView, Text, View } from "react-native";
 import { useAppTheme } from "../theme";
 import { createThemedStyles, ModalSheet, SearchBar } from "../ui";
+import { MobileEmojiGlyph } from "./MobileEmojiGlyph";
 
 const RECENT_KEY = "lsm_comms_recent_emojis_v1";
 const MAX_RECENT = 24;
@@ -151,7 +152,7 @@ export function EmojiCatalogBody({ onSelect, onBackspace }: EmojiCatalogBodyProp
                 onPress={() => setActiveCat(cat.id)}
                 style={[s.catPill, active && s.catPillActive]}
               >
-                <Text style={s.catIcon}>{cat.icon}</Text>
+                <MobileEmojiGlyph emoji={cat.icon} size={16} animated={false} />
                 <Text style={[s.catLabel, active && s.catLabelActive]}>{cat.label}</Text>
               </Pressable>
             );
@@ -184,7 +185,7 @@ export function EmojiCatalogBody({ onSelect, onBackspace }: EmojiCatalogBodyProp
             onPress={() => handlePick(item[0])}
             style={s.emojiCell}
           >
-            <Text style={s.emojiChar}>{item[0]}</Text>
+            <MobileEmojiGlyph emoji={item[0]} size={26} animated={false} />
           </Pressable>
         )}
       />

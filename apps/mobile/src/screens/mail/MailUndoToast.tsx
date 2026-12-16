@@ -15,6 +15,9 @@ export function MailUndoToast({ toast, onDismiss }: MailUndoToastProps) {
   const s = useStyles();
   const [secondsLeft, setSecondsLeft] = useState(0);
   const [busy, setBusy] = useState(false);
+  const toastKey = toast ? `${toast.label}:${toast.expiresAt ?? 0}` : null;
+  const [collapsedKey, setCollapsedKey] = useState<string | null>(null);
+  const collapsed = Boolean(toastKey && collapsedKey === toastKey);
 
   useEffect(() => {
     setBusy(false);
@@ -35,13 +38,18 @@ export function MailUndoToast({ toast, onDismiss }: MailUndoToastProps) {
 
   return (
     <View style={s.container} testID="mail-undo-toast">
-      <View style={s.pill}>
+      <View style={[s.pill, collapsed && s.pillCollapsed]}>
         <Ionicons name="checkmark-circle" size={18} color={colors.accent} />
-        <Text style={s.label} numberOfLines={2}>
-          {toast.label}
-          {toast.expiresAt && secondsLeft > 0 ? ` (${secondsLeft}с)` : ""}
-        </Text>
-        {toast.undo ? (
+        <Pressable
+          style={s.labelTouch}
+          onPress={collapsed ? () => setCollapsedKey(null) : undefined}
+        >
+          <Text style={s.label} numberOfLines={collapsed ? 1 : 2}>
+            {toast.label}
+            {toast.expiresAt && secondsLeft > 0 ? ` (${secondsLeft}с)` : ""}
+          </Text>
+        </Pressable>
+        {!collapsed && toast.undo ? (
           <Pressable
             disabled={busy}
             onPress={() => {
@@ -64,7 +72,24 @@ export function MailUndoToast({ toast, onDismiss }: MailUndoToastProps) {
             )}
           </Pressable>
         ) : null}
-        <Pressable onPress={onDismiss} hitSlop={8} accessibilityLabel="Закрыть уведомление">
+        <Pressable
+          testID="mail-undo-toast-collapse"
+          onPress={() => setCollapsedKey((prev) => (prev === toastKey ? null : toastKey))}
+          hitSlop={8}
+          accessibilityLabel={collapsed ? "Развернуть уведомление" : "Свернуть уведомление"}
+        >
+          <Ionicons
+            name={collapsed ? "chevron-down" : "chevron-up"}
+            size={16}
+            color={colors.textDim}
+          />
+        </Pressable>
+        <Pressable
+          testID="mail-undo-toast-dismiss"
+          onPress={onDismiss}
+          hitSlop={8}
+          accessibilityLabel="Закрыть уведомление"
+        >
           <Ionicons name="close" size={16} color={colors.textDim} />
         </Pressable>
       </View>
@@ -99,7 +124,9 @@ const useStyles = createThemedStyles((colors) => ({
     shadowOffset: { width: 0, height: 4 },
     elevation: 6,
   },
-  label: { flex: 1, color: colors.text, fontSize: 13, fontWeight: "600" },
+  pillCollapsed: { paddingVertical: 7 },
+  labelTouch: { flex: 1, minWidth: 0 },
+  label: { color: colors.text, fontSize: 13, fontWeight: "600" },
   undoBtn: {
     borderRadius: 8,
     backgroundColor: colors.accentSoft,

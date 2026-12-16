@@ -1,15 +1,20 @@
 import {
   type AiMessageSourceDTO,
+  CHAT_INLINE_EMOJI_PX,
   formatDateEntityDisplay,
   formatLatexToUnicode,
   type MarkdownBlockNode,
   type MarkdownInlineNode,
+  type MessageFontFamily,
+  type MessageTextAlign,
+  splitTextWithEmojis,
 } from "@lsm/shared/client";
-import { memo, type ReactNode, useMemo, useState } from "react";
-import { Alert, ScrollView, Text, View } from "react-native";
+import { Fragment, memo, type ReactNode, useMemo, useState } from "react";
+import { Alert, Platform, Pressable, ScrollView, Text, type TextStyle, View } from "react-native";
 import { type ThemePalette, useAppTheme } from "../theme";
 import { copyText } from "../ui";
 import { MobileCheckItem, MobileCodeBlockCard } from "./MobileCodeBlockCard";
+import { MobileCustomEmojiGlyph, MobileEmojiGlyph } from "./MobileEmojiGlyph";
 import { MobileLinkPreviews } from "./MobileLinkPreviewList";
 import {
   createMobileMarkdownStyles as createStyles,
@@ -86,19 +91,46 @@ function renderInlineNodes(nodes: MarkdownInlineNode[], opts: InlineRenderOpts):
     switch (node.type) {
       case "text": {
         const deco = decoLine(marks);
+        const segments = splitTextWithEmojis(node.text);
+        const textStyle = deco
+          ? [{ textDecorationLine: deco }, marks.strike && styles.strikeOpacity]
+          : undefined;
+        if (segments.length === 1 && segments[0]?.kind === "text") {
+          return (
+            <Text key={key} style={textStyle}>
+              {node.text}
+            </Text>
+          );
+        }
+        const nextSegKey = makeMarkdownKeyCounter(key);
         return (
-          <Text
-            key={key}
-            style={
-              deco
-                ? [{ textDecorationLine: deco }, marks.strike && styles.strikeOpacity]
-                : undefined
-            }
-          >
-            {node.text}
-          </Text>
+          <Fragment key={key}>
+            {segments.map((seg) =>
+              seg.kind === "unicode" ? (
+                <MobileEmojiGlyph
+                  key={nextSegKey(`e:${seg.emoji}`)}
+                  emoji={seg.emoji}
+                  size={CHAT_INLINE_EMOJI_PX}
+                  animated
+                />
+              ) : (
+                <Text key={nextSegKey(`t:${seg.text.slice(0, 12)}`)} style={textStyle}>
+                  {seg.text}
+                </Text>
+              ),
+            )}
+          </Fragment>
         );
       }
+      case "custom_emoji":
+        return (
+          <MobileCustomEmojiGlyph
+            key={key}
+            id={node.id}
+            fallback={node.fallback}
+            size={CHAT_INLINE_EMOJI_PX}
+          />
+        );
       case "code":
         return <Text key={key} style={styles.inlineCode}>{` ${node.code} `}</Text>;
       case "bold":
@@ -226,6 +258,41 @@ function renderInlineNodes(nodes: MarkdownInlineNode[], opts: InlineRenderOpts):
   });
 }
 
+function resolveMobileFontStyle(
+  font?: MessageFontFamily,
+  align?: MessageTextAlign,
+): TextStyle | undefined {
+  const style: TextStyle = {};
+  if (font === "serif") style.fontFamily = Platform.OS === "ios" ? "Georgia" : "serif";
+  else if (font === "mono") style.fontFamily = Platform.OS === "ios" ? "Menlo" : "monospace";
+  else if (font === "rounded")
+    style.fontFamily = Platform.OS === "ios" ? "AvenirNext-Medium" : "sans-serif-medium";
+  if (align && align !== "left") style.textAlign = align;
+  return Object.keys(style).length > 0 ? style : undefined;
+}
+
+function ExpandableQuoteCard({
+  children,
+  styles,
+  colors,
+}: {
+  children: ReactNode;
+  styles: ReturnType<typeof createStyles>;
+  colors: ThemePalette;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <View style={styles.blockquote}>
+      <View style={!expanded ? { maxHeight: 62, overflow: "hidden" } : undefined}>{children}</View>
+      <Pressable onPress={() => setExpanded((v) => !v)} hitSlop={6} style={{ marginTop: 4 }}>
+        <Text style={{ fontSize: 11.5, fontWeight: "700", color: colors.primary }}>
+          {expanded ? "Свернуть цитату" : "Развернуть цитату"}
+        </Text>
+      </Pressable>
+    </View>
+  );
+}
+
 function renderBlocks(
   blocks: MarkdownBlockNode[],
   opts: {
@@ -237,6 +304,7 @@ function renderBlocks(
     isDark: boolean;
     sources?: AiMessageSourceDTO[];
     currentUserName?: string;
+    textStyleOverride?: TextStyle;
   },
 ): ReactNode[] {
   const { isOutgoing, keyPrefix, persistSeed, styles, colors, isDark, sources, currentUserName } =
@@ -287,7 +355,11 @@ function renderBlocks(
     }
     if (b.type === "heading") {
       return (
-        <Text key={key} selectable style={b.level <= 2 ? styles.headingLg : styles.headingSm}>
+        <Text
+          key={key}
+          selectable
+          style={[b.level <= 2 ? styles.headingLg : styles.headingSm, opts.textStyleOverride]}
+        >
           {renderInlineNodes(b.children, { ...inlineBase, keyPrefix: key })}
         </Text>
       );
@@ -366,14 +438,22 @@ function renderBlocks(
       );
     }
     if (b.type === "blockquote") {
+      const inner = renderBlocks(b.children, { ...opts, keyPrefix: key });
+      if (b.expandable) {
+        return (
+          <ExpandableQuoteCard key={key} styles={styles} colors={colors}>
+            {inner}
+          </ExpandableQuoteCard>
+        );
+      }
       return (
         <View key={key} style={styles.blockquote}>
-          {renderBlocks(b.children, { ...opts, keyPrefix: key })}
+          {inner}
         </View>
       );
     }
     return (
-      <Text key={key} selectable style={styles.paragraph}>
+      <Text key={key} selectable style={[styles.paragraph, opts.textStyleOverride]}>
         {renderInlineNodes(b.children, { ...inlineBase, keyPrefix: key })}
       </Text>
     );
@@ -386,23 +466,28 @@ export const MobileMarkdownText = memo(function MobileMarkdownText({
   isOutgoing = false,
   currentUserName,
   persistSeed,
+  font,
+  align,
 }: {
   content: string;
   sources?: AiMessageSourceDTO[];
   isOutgoing?: boolean;
   currentUserName?: string;
   persistSeed?: string;
+  font?: MessageFontFamily;
+  align?: MessageTextAlign;
 }) {
   const { colors, isDark } = useAppTheme();
   const styles = useMemo(
     () => createStyles(colors, isOutgoing, isDark),
     [colors, isOutgoing, isDark],
   );
+  const textStyleOverride = useMemo(() => resolveMobileFontStyle(font, align), [font, align]);
   const blocks = useMemo(() => parseMarkdownCached(content), [content]);
   const seed = useMemo(() => persistSeed ?? hashMarkdownSeed(content), [persistSeed, content]);
   if (blocks.length === 0)
     return (
-      <Text selectable style={styles.paragraph}>
+      <Text selectable style={[styles.paragraph, textStyleOverride]}>
         {content}
       </Text>
     );
@@ -417,6 +502,7 @@ export const MobileMarkdownText = memo(function MobileMarkdownText({
         isDark,
         sources,
         currentUserName,
+        textStyleOverride,
       })}
     </View>
   );

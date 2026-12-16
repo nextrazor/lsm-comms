@@ -1,5 +1,5 @@
 import { Ionicons } from "@expo/vector-icons";
-import { type AttachmentDTO, buildAuthAssetUrl } from "@lsm/shared/client";
+import { type AttachmentDTO, buildAuthAssetUrl, type MessageMediaLayout } from "@lsm/shared/client";
 import { useVideoPlayer, VideoView } from "expo-video";
 import { memo, useState } from "react";
 import { Image, Platform, Pressable, Text, View } from "react-native";
@@ -11,6 +11,7 @@ import { MobileVoicePlayer } from "../MobileVoicePlayer";
 
 interface MessageAttachmentsBlockProps {
   attachments: AttachmentDTO[];
+  layout?: MessageMediaLayout;
   serverUrl: string;
   token: string;
   isOwn: boolean;
@@ -82,6 +83,7 @@ const InlineVideoAttachment = memo(function InlineVideoAttachment({
 
 export const MessageAttachmentsBlock = memo(function MessageAttachmentsBlock({
   attachments,
+  layout = "auto",
   serverUrl,
   token,
   isOwn,
@@ -102,9 +104,8 @@ export const MessageAttachmentsBlock = memo(function MessageAttachmentsBlock({
 
   return (
     <View style={s.stack}>
-      {images.length === 1 && images[0] ? (
-        (() => {
-          const img = images[0];
+      {images.length > 0 && (images.length === 1 || layout === "stack") ? (
+        images.map((img) => {
           const url = buildAuthAssetUrl(serverUrl, img.url, token);
           return (
             <Pressable
@@ -121,7 +122,7 @@ export const MessageAttachmentsBlock = memo(function MessageAttachmentsBlock({
               ) : null}
             </Pressable>
           );
-        })()
+        })
       ) : images.length > 1 ? (
         <View style={s.imgGrid}>
           {images.map((img) => {

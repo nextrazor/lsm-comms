@@ -1,7 +1,9 @@
 import {
   type ChatMessageDTO,
+  type CommitStagedAttachmentsBody,
   computeQueueOverallProgress,
   computeUploadJobProgress,
+  type MessageFormatDTO,
   type QueuedUploadReplyPreview,
   type UploadFileStatus,
   type UploadJobStatus,
@@ -29,6 +31,7 @@ export interface QueuedUploadMessage {
   id: string;
   conversationId: string;
   caption?: string;
+  formatting?: MessageFormatDTO | null;
   replyTo?: QueuedUploadReplyPreview | null;
   threadRootId?: string;
   topicId?: string;
@@ -43,6 +46,7 @@ export interface EnqueueUploadInput {
   conversationId: string;
   files: File[];
   caption?: string;
+  formatting?: MessageFormatDTO | null;
   replyTo?: QueuedUploadReplyPreview | null;
   threadRootId?: string;
   topicId?: string;
@@ -60,13 +64,7 @@ export interface ChatUploadQueueDeps {
   commitStaged: (
     token: string,
     conversationId: string,
-    body: {
-      stagedIds: string[];
-      caption?: string;
-      replyToId?: string;
-      threadRootId?: string;
-      topicId?: string;
-    },
+    body: CommitStagedAttachmentsBody,
     signal?: AbortSignal,
   ) => Promise<{ message: ChatMessageDTO }>;
   createPreviewUrl: (file: File) => string | null;
@@ -174,6 +172,7 @@ export class ChatUploadQueueManager {
       token: input.token,
       conversationId: input.conversationId,
       caption: input.caption?.trim() || undefined,
+      ...(input.formatting ? { formatting: input.formatting } : {}),
       replyTo: input.replyTo ?? null,
       ...(input.threadRootId ? { threadRootId: input.threadRootId } : {}),
       ...(input.topicId ? { topicId: input.topicId } : {}),
@@ -326,7 +325,11 @@ export class ChatUploadQueueManager {
         {
           stagedIds,
           caption: job.caption,
+          ...(job.formatting ? { formatting: job.formatting } : {}),
           replyToId: job.replyTo?.id,
+          ...(job.replyTo?.id && job.replyTo.quoteText
+            ? { replyQuote: job.replyTo.quoteText }
+            : {}),
           threadRootId: job.threadRootId,
           topicId: job.topicId,
         },

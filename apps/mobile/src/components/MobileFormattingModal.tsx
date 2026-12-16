@@ -53,6 +53,16 @@ const ITEMS: Item[] = [
   { action: "link", label: "Добавить ссылку", hint: "[текст](url)", icon: "link-outline" },
   { action: "date", label: "Дата", hint: "Интерактивная дата", icon: "calendar-outline" },
   { action: "quote", label: "Цитата", hint: "> цитата", icon: "chatbox-ellipses-outline" },
+  {
+    action: "expandable_quote",
+    label: "Сворачиваемая цитата",
+    hint: ">> цитата",
+    icon: "chevron-down-circle-outline",
+  },
+  { action: "code_block", label: "Блок кода", hint: "```код```", icon: "terminal-outline" },
+  { action: "heading", label: "Заголовок", hint: "## заголовок", icon: "text-outline" },
+  { action: "bullet_list", label: "Список", hint: "- пункт", icon: "list-outline" },
+  { action: "checklist", label: "Чеклист", hint: "- [ ] задача", icon: "checkbox-outline" },
   { action: "uppercase", label: "ЗАГЛАВНЫЕ", hint: "ВСЕ БУКВЫ", glyph: "AA", glyphStyle: "upper" },
   { action: "lowercase", label: "строчные", hint: "все буквы", glyph: "aa", glyphStyle: "lower" },
   {
@@ -69,6 +79,7 @@ interface MobileFormattingModalProps {
   initialSubView?: "menu" | "link" | "date";
   selectedText: string;
   onClose: () => void;
+  onOpenRichEditor?: () => void;
   onApplyAction: (action: Exclude<TextFormatAction, "link" | "date">) => void;
   onInsertLink: (url: string, label?: string) => void;
   onInsertDate: (iso: string, label?: string) => void;
@@ -79,6 +90,7 @@ export function MobileFormattingModal({
   initialSubView = "menu",
   selectedText,
   onClose,
+  onOpenRichEditor,
   onApplyAction,
   onInsertLink,
   onInsertDate,
@@ -155,6 +167,27 @@ export function MobileFormattingModal({
     >
       {subView === "menu" ? (
         <View style={s.menuList}>
+          {onOpenRichEditor ? (
+            <Pressable
+              onPress={() => {
+                onClose();
+                onOpenRichEditor();
+              }}
+              style={({ pressed }) => [
+                s.menuItem,
+                { backgroundColor: colors.primarySurface },
+                pressed && { opacity: 0.8 },
+              ]}
+            >
+              <View style={s.glyphBox}>
+                <Ionicons name="create-outline" size={17} color={colors.primary} />
+              </View>
+              <Text style={[s.menuLabel, { color: colors.primary, fontWeight: "700" }]}>
+                Rich Text Editor…
+              </Text>
+              <Text style={s.menuHint}>Текст + медиа</Text>
+            </Pressable>
+          ) : null}
           {ITEMS.map((item) => (
             <Pressable
               key={item.action}

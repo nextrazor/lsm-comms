@@ -18,47 +18,18 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-import { interceptInviteLinkClick } from "../../lib/inviteLinkIntercept";
+import { interceptAppLinkClick } from "../../lib/inviteLinkIntercept";
 import { isSafeHttpUrl } from "../../lib/uiHelpers";
+import { CustomEmojiGlyph, RichEmojiText } from "../EmojiRenderer";
 import { useDismissible } from "../ui/Primitives";
+import { ExpandableQuoteBlock } from "./ExpandableQuoteBlock";
 import {
   CitationBadgeView,
   CodeBlockView,
   InteractiveCheckItem,
+  SpoilerSpan,
   useTransientCopied,
 } from "./MarkdownCodeBlock";
-
-function SpoilerSpan({ children }: { children: ReactNode }) {
-  const [revealed, setRevealed] = useState(false);
-  const toggle = (e: ReactMouseEvent<HTMLButtonElement>) => {
-    e.stopPropagation();
-    setRevealed((prev) => !prev);
-  };
-  return (
-    <button
-      type="button"
-      data-testid="markdown-spoiler"
-      data-revealed={revealed ? "true" : "false"}
-      aria-pressed={revealed}
-      aria-label={
-        revealed
-          ? "Скрытый текст раскрыт, нажмите чтобы скрыть"
-          : "Скрытый текст, нажмите чтобы показать"
-      }
-      title={revealed ? "Нажмите, чтобы скрыть" : "Нажмите, чтобы показать скрытый текст"}
-      onClick={toggle}
-      className={`inline cursor-pointer rounded px-1 py-0.25 text-left transition-all duration-150 [box-decoration-break:clone] ${
-        revealed ? "bg-accent-soft" : "bg-line-strong hover:opacity-90"
-      }`}
-    >
-      <span
-        className={`transition-all duration-150 ${revealed ? "blur-0 opacity-100" : "blur-[5px] opacity-65 select-none"}`}
-      >
-        {children}
-      </span>
-    </button>
-  );
-}
 
 function DateEntitySpan({
   iso,
@@ -162,6 +133,7 @@ function DateEntitySpan({
 type RenderOpts = {
   isOutgoing: boolean;
   currentUserName?: string;
+  token?: string;
   inQuote?: boolean;
   sources?: AiMessageSourceDTO[];
   persistSeed?: string;
@@ -176,7 +148,11 @@ function renderInlineNodes(
     const key = `${keyPrefix}-${idx}`;
     switch (node.type) {
       case "text":
-        return <Fragment key={key}>{node.text}</Fragment>;
+        return <RichEmojiText key={key} text={node.text} />;
+      case "custom_emoji":
+        return (
+          <CustomEmojiGlyph key={key} id={node.id} fallback={node.fallback} token={opts.token} />
+        );
       case "code":
         return (
           <code
@@ -236,7 +212,7 @@ function renderInlineNodes(
             rel="noopener noreferrer"
             onClick={(e) => {
               e.stopPropagation();
-              interceptInviteLinkClick(e, node.url);
+              interceptAppLinkClick(e, node.url);
             }}
             className={`break-words underline underline-offset-2 transition-colors ${
               opts.isOutgoing
@@ -318,6 +294,7 @@ function extractPlainText(nodes: MarkdownInlineNode[]): string {
       if (n.type === "citation") return `[${n.index}]`;
       if (n.type === "math") return formatLatexToUnicode(n.tex);
       if (n.type === "date") return n.label;
+      if (n.type === "custom_emoji") return n.fallback;
       if (n.type === "mention") return n.raw;
       if (n.type === "link") return n.label || n.url;
       return extractPlainText(n.children);
@@ -470,12 +447,16 @@ function renderBlockNodes(
       );
     }
     if (block.type === "blockquote") {
+      const inner = renderBlockNodes(block.children, { ...opts, inQuote: true }, key);
+      if (block.expandable) {
+        return <ExpandableQuoteBlock key={key}>{inner}</ExpandableQuoteBlock>;
+      }
       return (
         <blockquote
           key={key}
           className="my-1.5 space-y-1 rounded-r-lg border-l-2 border-accent/60 bg-tint py-1.5 pl-2.5 pr-2.5 text-fg opacity-95"
         >
-          {renderBlockNodes(block.children, { ...opts, inQuote: true }, key)}
+          {inner}
         </blockquote>
       );
     }
@@ -495,6 +476,7 @@ function renderBlockNodes(
 
 export interface MarkdownMessageProps {
   content: string;
+  token?: string;
   linkPreviews?: LinkPreviewDTO[];
   sources?: AiMessageSourceDTO[];
   isOutgoing?: boolean;
@@ -504,6 +486,7 @@ export interface MarkdownMessageProps {
 
 export const MarkdownMessage = memo(function MarkdownMessage({
   content,
+  token,
   linkPreviews,
   sources,
   isOutgoing = false,
@@ -529,7 +512,11 @@ export const MarkdownMessage = memo(function MarkdownMessage({
     <div data-message-text="" className={`min-w-0 max-w-full space-y-1.5 ${className}`}>
       {blocks.length > 0 ? (
         <div className="min-w-0 max-w-full space-y-1">
-          {renderBlockNodes(blocks, { isOutgoing, currentUserName, sources, persistSeed }, "md")}
+          {renderBlockNodes(
+            blocks,
+            { isOutgoing, currentUserName, token, sources, persistSeed },
+            "md",
+          )}
         </div>
       ) : content ? (
         <p className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] leading-relaxed">
@@ -547,7 +534,7 @@ export const MarkdownMessage = memo(function MarkdownMessage({
                 href={preview.url}
                 target="_blank"
                 rel="noopener noreferrer"
-                onClick={(e) => interceptInviteLinkClick(e, preview.url)}
+                onClick={(e) => interceptAppLinkClick(e, preview.url)}
                 data-testid="link-preview-card"
                 className={`block overflow-hidden rounded-xl border border-l-2 p-2.5 transition-colors ${
                   isOutgoing

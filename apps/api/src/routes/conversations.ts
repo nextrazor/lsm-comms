@@ -6,6 +6,8 @@ import {
   editMessageSchema,
   extractUrlsFromText,
   forwardMessagesSchema,
+  normalizeMessageFormat,
+  normalizeReplyQuote,
   type PinScope,
   pinMessageSchema,
   sendMessageSchema,
@@ -313,6 +315,8 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
             canModerate: canModerateTopics(auth, readAccess.memberRole),
           });
       const senderId = auth.kind === "user" ? auth.sub : null;
+      const normalizedQuote = refs.replyToId ? normalizeReplyQuote(data.replyQuote) : null;
+      const normalizedFormatting = normalizeMessageFormat(data.formatting);
       const inserted = await db.transaction(async (tx) => {
         const [row] = await tx
           .insert(messages)
@@ -324,6 +328,8 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
             type: data.type,
             content: data.content,
             replyToId: refs.replyToId,
+            replyQuote: normalizedQuote,
+            formatting: normalizedFormatting,
             threadRootId: refs.threadRootId,
             topicId: resolvedTopicId,
           })
@@ -437,7 +443,13 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
       }
       const includeThreadSummaries =
         readAccess.conversation.type === "channel" && readAccess.conversation.commentsEnabled;
-      if (existing.content === data.content)
+      const nextFormatting =
+        data.formatting !== undefined
+          ? normalizeMessageFormat(data.formatting)
+          : existing.formatting;
+      const formattingUnchanged =
+        JSON.stringify(existing.formatting ?? null) === JSON.stringify(nextFormatting ?? null);
+      if (existing.content === data.content && formattingUnchanged)
         return {
           message: (await hydrateMessages([existing], auth.sub, { includeThreadSummaries }))[0],
         };
@@ -449,6 +461,7 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
         .update(messages)
         .set({
           content: data.content,
+          ...(data.formatting !== undefined ? { formatting: nextFormatting } : {}),
           editedAt: new Date(),
           ...(urlsChanged ? { linkPreviews: [] } : {}),
         })
@@ -808,6 +821,7 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
               topicId: targetTopicIds.get(targetId) ?? null,
               type: nextType,
               content: src.content,
+              formatting: src.formatting ?? null,
               forwardedFromMessageId: src.forwardedFromMessageId ?? src.id,
               forwardedFromSenderName: src.forwardedFromSenderName ?? src.senderName,
               forwardedFromChatTitle: src.forwardedFromChatTitle ?? srcTitle,
@@ -1647,6 +1661,8 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
           type: data.type,
           content: data.content,
           replyToId: parent?.id ?? null,
+          replyQuote: parent?.id ? normalizeReplyQuote(data.replyQuote) : null,
+          formatting: normalizeMessageFormat(data.formatting),
           topicId: resolvedTopicId,
           scheduledFor,
           status: "pending",

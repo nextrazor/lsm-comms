@@ -2,6 +2,11 @@ import { buildAuthAssetUrl, type MediaLibraryItemDTO } from "@lsm/shared/client"
 import type { EmojiCategoryId } from "@lsm/shared/emoji-catalog";
 import { Film, Loader2, Search, Smile, Sticker, Upload, X } from "lucide-react";
 import { type ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  CustomEmojiPacksDock,
+  CustomEmojiPackView,
+  useMyEmojiPacks,
+} from "./chat/CustomEmojiPacksSection";
 import { EmojiCatalogBody } from "./FullEmojiPicker";
 
 export interface EmojiStickerGifPickerProps {
@@ -39,6 +44,16 @@ export function EmojiStickerGifPicker({
   const [activeTab, setActiveTab] = useState<PickerTab>("emoji");
   const [activeEmojiCat, setActiveEmojiCat] = useState<"recent" | EmojiCategoryId>(
     "smileys-emotion",
+  );
+  const [activeEmojiPackId, setActiveEmojiPackId] = useState<string | null>(null);
+  const { packs: myEmojiPacks, loading: loadingEmojiPacks } = useMyEmojiPacks(
+    token,
+    open && activeTab === "emoji",
+  );
+  const selectedCustomPack = useMemo(
+    () =>
+      activeEmojiPackId ? (myEmojiPacks.find((p) => p.id === activeEmojiPackId) ?? null) : null,
+    [activeEmojiPackId, myEmojiPacks],
   );
   const [search, setSearch] = useState("");
   const [stickers, setStickers] = useState<MediaLibraryItemDTO[]>([]);
@@ -293,14 +308,32 @@ export function EmojiStickerGifPicker({
       )}
 
       {activeTab === "emoji" ? (
-        <EmojiCatalogBody
-          query={search}
-          activeTab={activeEmojiCat}
-          onTabChange={setActiveEmojiCat}
-          onSelect={onSelectEmoji}
-          showRecent={false}
-          heightClass="h-72"
-        />
+        <>
+          {selectedCustomPack ? (
+            <CustomEmojiPackView
+              pack={selectedCustomPack}
+              token={token}
+              query={search}
+              onSelectCustomEmoji={onSelectEmoji}
+            />
+          ) : (
+            <EmojiCatalogBody
+              query={search}
+              activeTab={activeEmojiCat}
+              onTabChange={setActiveEmojiCat}
+              onSelect={onSelectEmoji}
+              showRecent={false}
+              heightClass="h-72"
+            />
+          )}
+          <CustomEmojiPacksDock
+            token={token}
+            packs={myEmojiPacks}
+            loading={loadingEmojiPacks}
+            activePackId={selectedCustomPack ? selectedCustomPack.id : null}
+            onSelectPack={setActiveEmojiPackId}
+          />
+        </>
       ) : activeTab === "stickers" ? (
         renderMediaTab(filteredStickers, "sticker", "Стикеры не найдены", "Загрузка стикеров...")
       ) : (

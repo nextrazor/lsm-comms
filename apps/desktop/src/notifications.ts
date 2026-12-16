@@ -160,7 +160,10 @@ export function createDesktopNotificationController(deps: DesktopNotificationDep
         },
         {
           isIncomingCall: true,
-          onClick: clearFlashAndFocusMain,
+          onClick: () => {
+            clearFlashAndFocusMain();
+            if (callId) deps.sendMain("desktop:open-notification", { callId });
+          },
           onAction: (idx) => {
             const action = idx === 1 ? "decline" : "accept";
             if (action === "accept") clearFlashAndFocusMain();
@@ -322,11 +325,14 @@ export function createDesktopNotificationController(deps: DesktopNotificationDep
         error: "Системные уведомления не поддерживаются в текущей среде ОС.",
       };
     }
-    const notif = showTrackedNotification({
-      title: "LSM.Comms • Проверка уведомлений",
-      body: "Системные уведомления Desktop работают корректно.",
-      silent: false,
-    });
+    const notif = showTrackedNotification(
+      {
+        title: "LSM.Comms • Проверка уведомлений",
+        body: "Системные уведомления Desktop работают корректно.",
+        silent: false,
+      },
+      { onClick: clearFlashAndFocusMain },
+    );
     return notif
       ? { ok: true, supported: true }
       : { ok: false, supported: false, error: "Не удалось создать системное уведомление." };

@@ -193,13 +193,13 @@ export function useDesktopUpdateNotice(
 
   const mandatory = Boolean(state?.mandatory || release?.mandatory);
   const updateAvailable = Boolean(state && release && ACTIVE_UPDATE_STATUSES.has(state.status));
-  const dismissed = Boolean(!mandatory && release && dismissedReleaseId === release.id);
+  const dismissed = Boolean(release && dismissedReleaseId === release.id);
 
   const dismiss = useCallback(() => {
-    if (release && !mandatory) {
+    if (release) {
       setDismissedReleaseId(release.id);
     }
-  }, [release, mandatory]);
+  }, [release]);
 
   const openUpdater = useCallback(() => {
     const bridge = getDesktopBridge();

@@ -23,13 +23,15 @@ export function plainInlineText(nodes: MarkdownInlineNode[]): string {
               : n.label
             : n.type === "date"
               ? n.label
-              : n.type === "mention"
-                ? n.raw
-                : n.type === "citation"
-                  ? `[${n.index}]`
-                  : n.type === "math"
-                    ? formatLatexToUnicode(n.tex)
-                    : plainInlineText(n.children),
+              : n.type === "custom_emoji"
+                ? n.fallback
+                : n.type === "mention"
+                  ? n.raw
+                  : n.type === "citation"
+                    ? `[${n.index}]`
+                    : n.type === "math"
+                      ? formatLatexToUnicode(n.tex)
+                      : plainInlineText(n.children),
     )
     .join("");
 }
@@ -68,6 +70,8 @@ export function markdownInlineSig(node: MarkdownInlineNode): string {
       return `l:${node.url.slice(0, 16)}`;
     case "date":
       return `d:${node.iso}`;
+    case "custom_emoji":
+      return `ce:${node.id}`;
     case "mention":
       return `m:${node.target}`;
     case "citation":

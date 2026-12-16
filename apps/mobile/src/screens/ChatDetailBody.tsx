@@ -197,9 +197,10 @@ export function ChatDetailBody({
   });
 
   const replyRef = useRef<ChatMessageDTO | null>(null);
+  const replyQuoteRef = useRef<string | null>(null);
   const composerRef = useRef<ChatComposerBridge | null>(null);
-  const handleSetReplyTo = useCallback((msg: ChatMessageDTO | null) => {
-    composerRef.current?.setReplyTo(msg);
+  const handleSetReplyTo = useCallback((msg: ChatMessageDTO | null, quoteText?: string | null) => {
+    composerRef.current?.setReplyTo(msg, quoteText);
   }, []);
   const handleStartEdit = useCallback((msg: ChatMessageDTO) => {
     composerRef.current?.startEdit(msg);
@@ -225,6 +226,7 @@ export function ChatDetailBody({
     messages: feed.messages,
     setMessages: feed.setMessages,
     replyRef,
+    replyQuoteRef,
     setSending: setComposerSending,
     handleSetReplyTo,
     refreshPinned: rt.refreshPinned,
@@ -423,6 +425,7 @@ export function ChatDetailBody({
             onError={setError}
             composerRef={composerRef}
             replyRef={replyRef}
+            replyQuoteRef={replyQuoteRef}
             media={media}
             ui={ui}
             plushkin={plushkin}

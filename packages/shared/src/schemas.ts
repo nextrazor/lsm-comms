@@ -4,6 +4,7 @@ import {
   forwardExchangeMailAttachmentRefSchema,
   sendExchangeMailAttachmentSchema,
 } from "./mail-schemas.js";
+import { messageFormatSchema, replyQuoteSchema } from "./message-rich.js";
 import { plushkinResponseModeSchema } from "./plushkin.js";
 
 export * from "./chat-telegram-schemas.js";
@@ -130,16 +131,14 @@ export const cancelMeetingOccurrenceSchema = z.object({
 });
 export const updateMeetingRsvpSchema = z.object({ status: meetingRsvpStatusSchema });
 export const moderateMeetingSchema = z.object({
-  action: z.enum([
-    "mute_participant",
-    "mute_video",
-    "mute_all",
-    "kick_participant",
-    "set_participant_mic_volume",
-    "set_all_mic_volume",
-  ]),
+  action: z.enum(C.MEETING_MODERATION_ACTIONS),
   identity: z.string().min(1).optional(),
   volumePercent: intRange(C.AUDIO_VOLUME_MIN_PERCENT, C.AUDIO_VOLUME_MAX_PERCENT).optional(),
+  noiseSuppressionMode: z.enum(C.NOISE_SUPPRESSION_MODES).optional(),
+  noiseSuppressionStrength: intRange(
+    C.NOISE_SUPPRESSION_STRENGTH_MIN,
+    C.NOISE_SUPPRESSION_STRENGTH_MAX,
+  ).optional(),
 });
 export const updateMeetingParticipantRoleSchema = z.object({
   role: z.enum(["moderator", "participant"]),
@@ -201,23 +200,30 @@ export const sendMessageSchema = z.object({
   content: str(1, 8000),
   type: clientMessageTypeSchema.default("text"),
   replyToId: uuidSchema.optional(),
+  replyQuote: replyQuoteSchema.optional(),
   threadRootId: uuidSchema.optional(),
   topicId: uuidSchema.optional(),
   aiMode: plushkinResponseModeSchema.optional(),
+  formatting: messageFormatSchema.optional(),
 });
 export const createScheduledMessageSchema = z.object({
   content: str(1, 8000),
   type: clientMessageTypeSchema.default("text"),
   replyToId: uuidSchema.optional(),
+  replyQuote: replyQuoteSchema.optional(),
   topicId: uuidSchema.optional(),
   scheduledFor: iso(),
+  formatting: messageFormatSchema.optional(),
 });
 export const updateScheduledMessageSchema = z
   .object({ content: str(1, 8000).optional(), scheduledFor: iso().optional() })
   .refine((d) => d.content !== undefined || d.scheduledFor !== undefined, {
     message: "At least one of content or scheduledFor must be provided",
   });
-export const editMessageSchema = z.object({ content: str(1, 8000) });
+export const editMessageSchema = z.object({
+  content: str(1, 8000),
+  formatting: messageFormatSchema.nullable().optional(),
+});
 export const cleanMessagesSchema = z
   .object({
     mode: z.enum(["selected", "by_user", "last_n", "all"]),

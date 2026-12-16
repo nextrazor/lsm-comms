@@ -11,6 +11,7 @@ import type { useDirectCalls } from "../../hooks/useDirectCalls";
 import type { ActiveCallState } from "../../hooks/useMeetingsDomain";
 import type { useMessengerDomain } from "../../hooks/useMessengerDomain";
 import { OPEN_GROUP_INVITE_EVENT } from "../../lib/inviteLinkIntercept";
+import { OPEN_EMOJI_PACK_EVENT, type OpenEmojiPackEventDetail } from "../EmojiRenderer";
 import type { ContextMenuPoint } from "../ui/ContextMenuSurface";
 import { Button, Modal } from "../ui/Primitives";
 import { ConversationContextMenu } from "./ConversationContextMenu";
@@ -26,6 +27,9 @@ const ChatBotsModal = lazy(() =>
 );
 const InviteJoinModal = lazy(() =>
   import("../chat/InviteJoinModal").then((m) => ({ default: m.InviteJoinModal })),
+);
+const EmojiPackModal = lazy(() =>
+  import("../chat/EmojiPackModal").then((m) => ({ default: m.EmojiPackModal })),
 );
 
 type Messenger = ReturnType<typeof useMessengerDomain>;
@@ -163,17 +167,24 @@ export function WorkspaceTelegramModals({
   const live = getLiveVideoChat(groupLike?.activeVideoChat);
   // `/join/:code` links clicked inside chat messages (or desktop context menu) open in place.
   const [inAppInviteCode, setInAppInviteCode] = useState<string | null>(null);
+  const [emojiPackTarget, setEmojiPackTarget] = useState<OpenEmojiPackEventDetail | null>(null);
   useEffect(() => {
     const onOpen = (e: Event) => {
       const code = (e as CustomEvent<{ code?: string }>).detail?.code;
       if (code) setInAppInviteCode(code);
     };
+    const onOpenEmojiPack = (e: Event) => {
+      const detail = (e as CustomEvent<OpenEmojiPackEventDetail>).detail;
+      if (detail?.slug || detail?.itemId) setEmojiPackTarget(detail);
+    };
     window.addEventListener(OPEN_GROUP_INVITE_EVENT, onOpen);
+    window.addEventListener(OPEN_EMOJI_PACK_EVENT, onOpenEmojiPack);
     const unsubDesktop = window.lsmDesktop?.onOpenInviteCode?.((code) => {
       if (code) setInAppInviteCode(code);
     });
     return () => {
       window.removeEventListener(OPEN_GROUP_INVITE_EVENT, onOpen);
+      window.removeEventListener(OPEN_EMOJI_PACK_EVENT, onOpenEmojiPack);
       unsubDesktop?.();
     };
   }, []);
@@ -283,6 +294,16 @@ export function WorkspaceTelegramModals({
             setInAppInviteCode(null);
           }}
           onOpenConversation={tg.openConversation}
+        />
+      )}
+      {emojiPackTarget && (
+        <EmojiPackModal
+          key={emojiPackTarget.slug ?? emojiPackTarget.itemId ?? "pack"}
+          token={token}
+          mode="view"
+          slug={emojiPackTarget.slug}
+          itemId={emojiPackTarget.itemId}
+          onClose={() => setEmojiPackTarget(null)}
         />
       )}
       {tg.ctx && (

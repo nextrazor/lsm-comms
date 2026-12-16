@@ -1,6 +1,17 @@
 import type { ChatMessageDTO, ReplyPreviewDTO } from "@lsm/shared/client";
-import { Pencil, Send, Sparkles, Trash2, X } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  ChartBar,
+  Paperclip,
+  Pencil,
+  PenLine,
+  Quote,
+  Send,
+  Sparkles,
+  Trash2,
+  Type,
+  X,
+} from "lucide-react";
+import { type MouseEvent, useCallback, useEffect, useRef, useState } from "react";
 import { getAudioContextCtor } from "../../lib/soundEffects";
 import { formatMessagePreview } from "./chatUtils";
 
@@ -75,14 +86,23 @@ export function ComposerReplyEditBanner({
           className={`h-7 w-0.5 shrink-0 rounded-full ${editingMessage ? "bg-amber-400" : "bg-accent"}`}
         />
         {editingMessage && <Pencil className="h-3.5 w-3.5 shrink-0 text-amber-400" />}
+        {!editingMessage && replyTo?.quoteText && (
+          <Quote className="h-3.5 w-3.5 shrink-0 text-accent" />
+        )}
         <div className="min-w-0">
           <div className={`font-semibold ${editingMessage ? "text-amber-400" : "text-accent"}`}>
-            {editingMessage ? "Редактирование сообщения" : `Ответ ${replyTo!.senderName}`}
+            {editingMessage
+              ? "Редактирование сообщения"
+              : replyTo?.quoteText
+                ? `Цитата · ${replyTo.senderName}`
+                : `Ответ ${replyTo!.senderName}`}
           </div>
           <div className="truncate text-fg-secondary">
             {editingMessage
               ? editingMessage.content
-              : formatMessagePreview(replyTo!.type, replyTo!.content)}
+              : replyTo?.quoteText
+                ? `«${replyTo.quoteText}»`
+                : formatMessagePreview(replyTo!.type, replyTo!.content)}
           </div>
         </div>
       </div>
@@ -368,6 +388,63 @@ export function VoiceRecordingBar({
       >
         <Send className="h-4 w-4" />
       </button>
+    </div>
+  );
+}
+
+export function ComposerMobileMoreMenu({
+  allowPolls,
+  isEmployee,
+  onAttach,
+  onFormat,
+  onOpenRichEditor,
+  onOpenPoll,
+}: {
+  allowPolls: boolean;
+  isEmployee: boolean;
+  onAttach: () => void;
+  onFormat: (e: MouseEvent<HTMLButtonElement>) => void;
+  onOpenRichEditor?: () => void;
+  onOpenPoll: () => void;
+}) {
+  return (
+    <div className="animate-lsm-popover absolute bottom-full left-0 z-40 mb-2 w-48 rounded-xl border border-line-strong bg-surface p-1 text-xs text-fg shadow-xl">
+      <button
+        type="button"
+        onClick={onAttach}
+        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition hover:bg-surface-hover"
+      >
+        <Paperclip className="h-3.5 w-3.5 text-fg-muted" />
+        <span>Прикрепить файл</span>
+      </button>
+      <button
+        type="button"
+        onClick={onFormat}
+        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition hover:bg-surface-hover"
+      >
+        <Type className="h-3.5 w-3.5 text-fg-muted" />
+        <span>Форматирование</span>
+      </button>
+      {onOpenRichEditor && (
+        <button
+          type="button"
+          onClick={onOpenRichEditor}
+          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left font-medium text-accent transition hover:bg-surface-hover"
+        >
+          <PenLine className="h-3.5 w-3.5" />
+          <span>Rich Text Editor</span>
+        </button>
+      )}
+      {allowPolls && isEmployee && (
+        <button
+          type="button"
+          onClick={onOpenPoll}
+          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition hover:bg-surface-hover"
+        >
+          <ChartBar className="h-3.5 w-3.5 text-fg-muted" />
+          <span>Создать опрос</span>
+        </button>
+      )}
     </div>
   );
 }

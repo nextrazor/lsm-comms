@@ -146,6 +146,7 @@ export function saveChatDraft(
         senderName: draft.replyTo.senderName,
         content: draft.replyTo.content,
         type: draft.replyTo.type as MessageType,
+        ...(draft.replyTo.quoteText ? { quoteText: draft.replyTo.quoteText } : {}),
       }
     : null;
 
@@ -158,7 +159,8 @@ export function saveChatDraft(
   const unchanged =
     prev !== undefined &&
     prev.text === normalized.text &&
-    (prev.replyTo?.id ?? null) === (normalized.replyTo?.id ?? null);
+    (prev.replyTo?.id ?? null) === (normalized.replyTo?.id ?? null) &&
+    (prev.replyTo?.quoteText ?? null) === (normalized.replyTo?.quoteText ?? null);
 
   if (hasContent) draftMemoryCache.set(conversationId, normalized);
   else draftMemoryCache.delete(conversationId);

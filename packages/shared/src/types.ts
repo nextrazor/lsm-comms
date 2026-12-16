@@ -1,5 +1,6 @@
 import type { ActiveGroupVideoChatDTO, ChatTelegramServerEvents } from "./chat-telegram-types.js";
 import type * as C from "./constants.js";
+import type { MessageFormatDTO } from "./message-rich.js";
 import type {
   ClientPresenceStateInput,
   ExchangeNewMailNoticeDTO,
@@ -333,9 +334,12 @@ export interface ModerateMeetingInput {
     | "mute_all"
     | "kick_participant"
     | "set_participant_mic_volume"
-    | "set_all_mic_volume";
+    | "set_all_mic_volume"
+    | "set_participant_noise_suppression";
   identity?: string;
   volumePercent?: number;
+  noiseSuppressionMode?: "off" | "standard" | "enhanced";
+  noiseSuppressionStrength?: number;
 }
 
 // --- Breakout Rooms ---
@@ -512,6 +516,7 @@ export interface ReplyPreviewDTO {
   senderName: string;
   content: string;
   type: MessageType;
+  quoteText?: string | null;
 }
 export interface LinkPreviewDTO {
   url: string;
@@ -575,6 +580,7 @@ export interface ChatMessageDTO {
   reactions?: ReactionSummaryDTO[];
   replyTo?: ReplyPreviewDTO | null;
   aiMeta?: AiMessageMetaDTO | null;
+  formatting?: MessageFormatDTO | null;
 }
 export interface CleanMessagesInput {
   mode: "selected" | "by_user" | "last_n" | "all";
@@ -768,6 +774,8 @@ export type ConversationAttachmentsResponseDTO =
 export interface UploadMessageAttachmentsOptions {
   caption?: string;
   replyToId?: string;
+  replyQuote?: string;
+  formatting?: MessageFormatDTO | null;
   threadRootId?: string;
   topicId?: string;
   isVoice?: boolean;
@@ -1046,20 +1054,15 @@ export interface ServerToClientEvents extends ChatTelegramServerEvents {
   }) => void;
   "meeting:moderated": (payload: {
     meetingId: string;
-    action:
-      | "mute_participant"
-      | "mute_video"
-      | "mute_all"
-      | "kick_participant"
-      | "role_changed"
-      | "set_participant_mic_volume"
-      | "set_all_mic_volume";
+    action: ModerateMeetingInput["action"] | "role_changed";
     actorName: string;
     actorIdentity?: string | null;
     targetIdentity?: string | null;
     targetUserId?: string | null;
     newRole?: MeetingParticipantRole | null;
     volumePercent?: number | null;
+    noiseSuppressionMode?: "off" | "standard" | "enhanced" | null;
+    noiseSuppressionStrength?: number | null;
     excludeIdentities?: string[];
   }) => void;
   "conversation:typing": (payload: ConversationTypingEventDTO) => void;

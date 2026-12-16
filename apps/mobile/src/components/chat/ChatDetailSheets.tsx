@@ -4,10 +4,12 @@ import {
   isPlushkinDm,
   type UserRole,
 } from "@lsm/shared/client";
+import { useState } from "react";
 import { ScrollView, Text, View } from "react-native";
 import { isConversationMuted } from "../../chatUtils";
 import { ActionSheet, type ActionSheetItem, createThemedStyles, ModalSheet } from "../../ui";
 import { MobileMessageContextMenu } from "./MobileMessageContextMenu";
+import { MobilePartialQuoteModal } from "./MobilePartialQuoteModal";
 
 interface ChatDetailSheetsProps {
   conversation: ConversationSummaryDTO;
@@ -27,7 +29,7 @@ interface ChatDetailSheetsProps {
   reactionUsersTarget: ChatMessageDTO | null;
   onCloseReactionUsers: () => void;
   onReact: (msgId: string, emoji: string) => void;
-  onReply: (msg: ChatMessageDTO) => void;
+  onReply: (msg: ChatMessageDTO, quoteText?: string) => void;
   onEdit: (msg: ChatMessageDTO) => void;
   onPin: (msg: ChatMessageDTO) => void;
   onForward: (msg: ChatMessageDTO) => void;
@@ -50,6 +52,7 @@ interface ChatDetailSheetsProps {
 
 export function ChatDetailSheets(p: ChatDetailSheetsProps) {
   const s = useStyles();
+  const [quoteTarget, setQuoteTarget] = useState<ChatMessageDTO | null>(null);
   const isGuest = p.currentUserRole === "guest";
   const isPlushkin = isPlushkinDm(p.conversation);
   const isMuted = isConversationMuted(p.conversation);
@@ -139,7 +142,8 @@ export function ChatDetailSheets(p: ChatDetailSheetsProps) {
         onClose={p.onCloseMenuMessage}
         onReact={p.onReact}
         onMoreReactions={p.onOpenReactionPicker}
-        onReply={p.onReply}
+        onReply={(m) => p.onReply(m)}
+        onQuoteFragment={setQuoteTarget}
         onForward={p.onForward}
         onPin={p.onPin}
         onEdit={p.onEdit}
@@ -162,6 +166,12 @@ export function ChatDetailSheets(p: ChatDetailSheetsProps) {
         title="Прикрепить"
         items={attachItems}
         asModal={p.isAsModalSheet}
+      />
+
+      <MobilePartialQuoteModal
+        message={quoteTarget}
+        onClose={() => setQuoteTarget(null)}
+        onConfirm={(m, quoteText) => p.onReply(m, quoteText)}
       />
 
       <ModalSheet

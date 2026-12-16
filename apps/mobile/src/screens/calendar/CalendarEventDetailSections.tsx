@@ -9,6 +9,7 @@ import {
 import { useEffect, useState } from "react";
 import { Linking, Pressable, Text, View } from "react-native";
 import { MobileUserAvatar } from "../../components/MobileUserAvatar";
+import { routeInAppLink } from "../../lib/inAppLinks";
 import { TABULAR_NUMS, useAppTheme } from "../../theme";
 import { Badge, copyText, createThemedStyles, ModalSheet } from "../../ui";
 
@@ -115,6 +116,7 @@ export function ExternalCalendarEventSheet({
             <Pressable
               onPress={() => {
                 if (isUrl) {
+                  if (routeInAppLink(loc)) return;
                   void Linking.openURL(loc).catch(() => {});
                   return;
                 }

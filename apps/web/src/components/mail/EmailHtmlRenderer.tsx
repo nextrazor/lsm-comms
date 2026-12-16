@@ -1,6 +1,7 @@
 import type { ExchangeMailAttachmentDTO, ExchangeMailInviteInfoDTO } from "@lsm/shared/client";
 import { ChevronDown, ChevronUp, Image as ImageIcon } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { interceptAppLinkClick } from "../../lib/inviteLinkIntercept";
 import { adaptEmailDocumentForDarkMode } from "./emailDarkMode";
 import { buildIframeSrcDoc, sanitizeEmailHtml, splitPlainTextQuote } from "./emailSanitizer";
 import { EmailAttachmentsBar, MailInviteCard } from "./MailInviteCard";
@@ -60,6 +61,7 @@ function renderLinkifiedText(text: string, onComposeToEmail?: (email: string) =>
             href={p}
             target="_blank"
             rel="noopener noreferrer"
+            onClick={(e) => interceptAppLinkClick(e, p)}
             className="text-accent underline decoration-accent/40 hover:opacity-85 break-all"
           >
             {p}

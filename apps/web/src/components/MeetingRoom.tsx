@@ -71,6 +71,7 @@ import {
   DEFAULT_MEDIA_CONFIG,
   DEFAULT_NOISE_SUPPRESSION,
   DEFAULT_SCREEN_STREAM_CONFIG,
+  type NoiseSuppressionConfig,
   type PreJoinMediaConfig,
   sanitizeBackgroundEffectForAudience,
   sanitizeNoiseSuppressionConfig,
@@ -140,6 +141,11 @@ import { useLocalMicNoiseEffect } from "./meeting/useLocalMicNoiseEffect";
 import { useMeetingAudioDevices } from "./meeting/useMeetingAudioDevices";
 import { isEditableElement, useMicHotkeys } from "./meeting/useMicHotkeys";
 import { usePlushkinSession } from "./meeting/usePlushkinSession";
+import {
+  formatNoiseSuppressionModeLabel,
+  useBroadcastLocalAudioSettings,
+  useRemoteAudioModeration,
+} from "./meeting/useRemoteAudioModeration";
 import { VideoStage } from "./meeting/VideoStage";
 import { useDismissible } from "./ui/Primitives";
 
@@ -287,6 +293,7 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
     setActionError: stateSetActionError,
     pushToast: statePushToast,
     onRemoteMicVolumeReceived: stateOnRemoteMicVol,
+    onRemoteNoiseSuppressionReceived: stateOnRemoteNoise,
     incrementUnreadChat: stateIncUnreadChat,
     setRightPanel: stateSetRightPanel,
     wakeLock: stateWakeLock,
@@ -386,7 +393,6 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
   const [gridBounds, setGridBounds] = useState({ width: 0, height: 0 });
   const [adminAllMicVolume, setAdminAllMicVolume] = useState(AUDIO_VOLUME_DEFAULT_PERCENT);
   const [adminAllMicVolumeBusy, setAdminAllMicVolumeBusy] = useState(false);
-  const micVolDebounceTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
   const runWsAction = useCallback(
     async <T,>(setBusy: ((b: boolean) => void) | null, fn: () => Promise<T>, errMsg: string) => {
@@ -527,10 +533,6 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
         window.clearTimeout(id);
       }
       tileReactionTimersRef.current.clear();
-      for (const t of micVolDebounceTimersRef.current.values()) {
-        clearTimeout(t);
-      }
-      micVolDebounceTimersRef.current.clear();
     },
     [],
   );
@@ -942,27 +944,13 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
     setProcessedMicTrack: setMicTrack,
   });
 
-  useEffect(() => {
-    if (connectionState !== ConnectionState.Connected) return;
-    const send = () =>
-      void localParticipant
-        .publishData(
-          new TextEncoder().encode(
-            JSON.stringify({
-              type: "mic_volume",
-              volumePercent: activeMicVolumePercent,
-              appliedLocally: true,
-            }),
-          ),
-          { reliable: true, topic: CONTROL_DATA_TOPIC },
-        )
-        .catch(() => {});
-    send();
-    room.on(RoomEvent.ParticipantConnected, send);
-    return () => {
-      room.off(RoomEvent.ParticipantConnected, send);
-    };
-  }, [activeMicVolumePercent, connectionState, localParticipant, room]);
+  useBroadcastLocalAudioSettings({
+    connectionState,
+    localParticipant,
+    room,
+    micVolumePercent: activeMicVolumePercent,
+    noiseSuppression: state.mediaConfig.noiseSuppression,
+  });
   useEffect(
     () => () => {
       void noiseManagerRef.current?.dispose();
@@ -1132,6 +1120,8 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
           sentAt?: string;
           volumePercent?: number;
           appliedLocally?: boolean;
+          mode?: string;
+          strength?: number;
         };
         if (parsed.type === "mic_volume" && typeof parsed.volumePercent === "number")
           stateOnRemoteMicVol(participant.identity, {
@@ -1141,6 +1131,14 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
             ),
             appliedLocally: parsed.appliedLocally !== false,
           });
+        else if (
+          parsed.type === "noise_suppression" &&
+          (parsed.mode === "off" || parsed.mode === "standard" || parsed.mode === "enhanced")
+        )
+          stateOnRemoteNoise(
+            participant.identity,
+            sanitizeNoiseSuppressionConfig({ mode: parsed.mode, strength: parsed.strength }),
+          );
         else if (parsed.type === "hand" && typeof parsed.raised === "boolean") {
           setRaisedHands((prev) => {
             const n = new Set(prev);
@@ -1234,6 +1232,7 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
   }, [
     statePushToast,
     stateOnRemoteMicVol,
+    stateOnRemoteNoise,
     stateIncUnreadChat,
     stateSetRightPanel,
     processReaction,
@@ -1497,94 +1496,28 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
       );
   }, [canModerateMeeting, muteAllBusy, runWsAction, session.meeting.id, state, userToken]);
 
-  const handleModerateParticipantMicVolume = useCallback(
-    (identity: string, volumePercent: number, immediate = false) => {
-      if (!userToken || !canModerateMeeting) return;
-      const clamped = clampAudioVolumePercent(volumePercent, AUDIO_VOLUME_DEFAULT_PERCENT);
-      state.onRemoteMicVolumeReceived(identity, {
-        volumePercent: clamped,
-        appliedLocally: state.remoteMicVolumes[identity]?.appliedLocally ?? true,
-      });
-      const sendReq = () =>
-        runWsAction(
-          null,
-          () =>
-            api.moderateMeeting(userToken, session.meeting.id, {
-              action: "set_participant_mic_volume",
-              identity,
-              volumePercent: clamped,
-            }),
-          "Не удалось изменить громкость микрофона участника",
-        );
-      const prevT = micVolDebounceTimersRef.current.get(identity);
-      if (prevT) {
-        clearTimeout(prevT);
-        micVolDebounceTimersRef.current.delete(identity);
-      }
-      if (immediate) void sendReq();
-      else
-        micVolDebounceTimersRef.current.set(
-          identity,
-          setTimeout(() => {
-            micVolDebounceTimersRef.current.delete(identity);
-            void sendReq();
-          }, 180),
-        );
-    },
-    [canModerateMeeting, runWsAction, session.meeting.id, state, userToken],
-  );
-
-  const handleModerateAllMicVolume = useCallback(
-    (volumePercent: number) => {
-      if (!userToken || !canModerateMeeting || adminAllMicVolumeBusy) return;
-      const clamped = clampAudioVolumePercent(volumePercent, AUDIO_VOLUME_DEFAULT_PERCENT);
-      void runWsAction(
-        setAdminAllMicVolumeBusy,
-        async () => {
-          await api.moderateMeeting(userToken, session.meeting.id, {
-            action: "set_all_mic_volume",
-            volumePercent: clamped,
-          });
-          state.pushToast({
-            message: `Громкость микрофона для всех установлена: ${clamped}%`,
-            tone: "info",
-            icon: "join",
-          });
-        },
-        "Не удалось изменить громкость микрофона всем",
-      );
-    },
-    [adminAllMicVolumeBusy, canModerateMeeting, runWsAction, session.meeting.id, state, userToken],
-  );
-
-  const canModerateVolumeForParticipant = useCallback(
-    (part: Participant): boolean => {
-      if (
-        remoteHumanParticipantsCount < 2 ||
-        part.isLocal ||
-        !canModerateMeeting ||
-        !userToken ||
-        parseParticipantMeta(part.identity, part.metadata).isAiAgent
-      )
-        return false;
-      if (isHost) return true;
-      const uid = part.identity.startsWith("user:") ? part.identity.slice(5) : null;
-      const dto = uid ? state.meetingParticipants.find((mp) => mp.userId === uid) : undefined;
-      return !(
-        uid &&
-        ((session.meeting.createdById && uid === session.meeting.createdById) ||
-          dto?.role === "organizer")
-      );
-    },
-    [
-      canModerateMeeting,
-      isHost,
-      state.meetingParticipants,
-      remoteHumanParticipantsCount,
-      session.meeting.createdById,
-      userToken,
-    ],
-  );
+  const {
+    canModerateParticipant,
+    canModerateVolumeForParticipant,
+    handleModerateParticipantMicVolume,
+    handleModerateParticipantNoiseSuppression,
+    handleModerateAllMicVolume,
+  } = useRemoteAudioModeration({
+    userToken,
+    meetingId: session.meeting.id,
+    createdById: session.meeting.createdById,
+    canModerateMeeting,
+    isHost,
+    meetingParticipants: state.meetingParticipants,
+    remoteHumanParticipantsCount,
+    remoteMicVolumes: state.remoteMicVolumes,
+    onRemoteMicVolumeReceived: stateOnRemoteMicVol,
+    onRemoteNoiseSuppressionReceived: stateOnRemoteNoise,
+    runWsAction,
+    pushToast: statePushToast,
+    adminAllMicVolumeBusy,
+    setAdminAllMicVolumeBusy,
+  });
 
   const updateAudioVolConfig = useCallback(
     (field: "micVolumePercent" | "screenShareAudioVolumePercent", val: number) => {
@@ -1909,8 +1842,10 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
     lastNonZeroSelfScreenVolRef,
     lastNonZeroScreenVolRef,
     participantHasScreenAudio,
+    canModerateParticipant,
     canModerateVolumeForParticipant,
     handleModerateParticipantMicVolume,
+    handleModerateParticipantNoiseSuppression,
     adminAllMicVolume,
     setAdminAllMicVolume,
     adminAllMicVolumeBusy,
@@ -2318,6 +2253,9 @@ function useMeetingRoomOuter(props: MeetingRoomProps) {
     () => loadSavedScreenShareVolumes(),
   );
   const [remoteMicVolumes, setRemoteMicVolumes] = useState<Record<string, RemoteMicVolumeInfo>>({});
+  const [remoteNoiseSuppressions, setRemoteNoiseSuppressions] = useState<
+    Record<string, NoiseSuppressionConfig>
+  >({});
   const volumeManagerRef = useRef<RemoteParticipantVolumeManager | null>(null);
   if (!volumeManagerRef.current) volumeManagerRef.current = new RemoteParticipantVolumeManager();
 
@@ -2354,6 +2292,16 @@ function useMeetingRoomOuter(props: MeetingRoomProps) {
         : { ...p, [id]: { volumePercent: cl, appliedLocally: info.appliedLocally } },
     );
   }, []);
+  const onRemoteNoiseSuppressionReceived = useCallback(
+    (id: string, cfg: NoiseSuppressionConfig) => {
+      if (!id) return;
+      const safe = sanitizeNoiseSuppressionConfig(cfg);
+      setRemoteNoiseSuppressions((p) =>
+        p[id]?.mode === safe.mode && p[id]?.strength === safe.strength ? p : { ...p, [id]: safe },
+      );
+    },
+    [],
+  );
 
   const [meetingTitle, setMeetingTitle] = useState(session.meeting.title);
   useEffect(() => setMeetingTitle(session.meeting.title), [session.meeting.title]);
@@ -3191,6 +3139,35 @@ function useMeetingRoomOuter(props: MeetingRoomProps) {
               appliedLocally: p[ev.targetIdentity!]?.appliedLocally ?? true,
             },
           }));
+      } else if (ev.action === "set_participant_noise_suppression" && ev.noiseSuppressionMode) {
+        const mode = ev.noiseSuppressionMode;
+        const strength =
+          typeof ev.noiseSuppressionStrength === "number" ? ev.noiseSuppressionStrength : undefined;
+        if (isSelf) {
+          setMediaConfig((p) => {
+            const nextNs = sanitizeNoiseSuppressionConfig({
+              mode,
+              strength: strength ?? p.noiseSuppression?.strength,
+            });
+            const n = { ...p, noiseSuppression: nextNs };
+            saveMediaConfig(n);
+            return n;
+          });
+          pushToast({
+            id: "remote-noise-suppression",
+            message: `${ev.actorName} установил(а) шумоподавление: ${formatNoiseSuppressionModeLabel(mode, strength)}`,
+            tone: "info",
+            icon: "join",
+          });
+        }
+        if (ev.targetIdentity)
+          setRemoteNoiseSuppressions((p) => ({
+            ...p,
+            [ev.targetIdentity!]: sanitizeNoiseSuppressionConfig({
+              mode,
+              strength: strength ?? p[ev.targetIdentity!]?.strength,
+            }),
+          }));
       } else if (ev.action === "set_all_mic_volume" && typeof ev.volumePercent === "number") {
         const nv = clampAudioVolumePercent(ev.volumePercent, AUDIO_VOLUME_DEFAULT_PERCENT);
         const excl = new Set(ev.excludeIdentities ?? []);
@@ -3598,6 +3575,8 @@ function useMeetingRoomOuter(props: MeetingRoomProps) {
     onChangeLocalScreenShareVolume,
     remoteMicVolumes,
     onRemoteMicVolumeReceived,
+    remoteNoiseSuppressions,
+    onRemoteNoiseSuppressionReceived,
   };
 }
 

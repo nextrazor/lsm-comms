@@ -14,6 +14,7 @@ import {
   X,
 } from "lucide-react";
 import type { CSSProperties, ReactNode } from "react";
+import { EmojiGlyph } from "./EmojiRenderer";
 
 export const CALL_REACTION_EMOJIS = QUICK_CALL_REACTIONS;
 export const CLOWN_EMOJI = "🤡" as const;
@@ -94,8 +95,8 @@ export function CallReactionsLayer({ reactions }: { reactions: FloatingReactionI
           }
           className="animate-lsm-float-up absolute flex -translate-x-1/2 flex-col items-center gap-1 select-none"
         >
-          <span aria-hidden="true" className="text-4xl drop-shadow-[0_6px_14px_rgba(0,0,0,0.65)]">
-            {item.emoji}
+          <span aria-hidden="true" className="drop-shadow-[0_6px_14px_rgba(0,0,0,0.65)]">
+            <EmojiGlyph emoji={item.emoji} size={48} animated />
           </span>
           <span className="rounded-full bg-zinc-950/75 border border-white/10 px-2 py-0.5 text-[11px] font-medium text-zinc-100 backdrop-blur-xs whitespace-nowrap">
             {item.senderName}

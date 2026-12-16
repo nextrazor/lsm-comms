@@ -1,8 +1,15 @@
 import { ApiError, parseJsonBody, toApiError } from "./api-error.js";
 import { createChatTelegramApiMethods } from "./chat-telegram-api.js";
+import { createEmojiPacksApiMethods } from "./emoji-packs-api.js";
 import { createMailApiMethods } from "./mail-api.js";
+import type {
+  CommitStagedAttachmentsBody,
+  CreateScheduledMessagePayload,
+  MessageFormatDTO,
+  SendMessageOptions,
+  SendMessagePayload,
+} from "./message-rich.js";
 import { createNotificationsApiMethods } from "./notifications-api.js";
-import type { PlushkinResponseMode } from "./plushkin.js";
 import { createPlushkinApiMethods } from "./plushkin-api.js";
 import type * as T from "./types.js";
 
@@ -300,6 +307,8 @@ function buildAttachmentForm(
   const form = new FormData();
   if (options?.caption?.trim()) form.append("caption", options.caption.trim());
   if (options?.replyToId) form.append("replyToId", options.replyToId);
+  if (options?.replyQuote?.trim()) form.append("replyQuote", options.replyQuote.trim());
+  if (options?.formatting) form.append("formatting", JSON.stringify(options.formatting));
   if (options?.threadRootId) form.append("threadRootId", options.threadRootId);
   if (options?.topicId) form.append("topicId", options.topicId);
   if (options?.isVoice) form.append("isVoice", "true");
@@ -742,34 +751,12 @@ export function createLsmApi(getBaseUrl: () => string) {
     sendMessage: (
       token: string,
       conversationId: string,
-      contentOrBody:
-        | string
-        | {
-            content: string;
-            type?: T.MessageType;
-            replyToId?: string;
-            threadRootId?: string;
-            topicId?: string;
-            aiMode?: PlushkinResponseMode;
-          },
-      options?: {
-        type?: T.MessageType;
-        replyToId?: string;
-        threadRootId?: string;
-        topicId?: string;
-        aiMode?: PlushkinResponseMode;
-      },
+      contentOrBody: string | SendMessagePayload,
+      options?: SendMessageOptions,
     ) => {
       const payload =
         typeof contentOrBody === "string"
-          ? {
-              content: contentOrBody,
-              ...(options?.type ? { type: options.type } : {}),
-              ...(options?.replyToId ? { replyToId: options.replyToId } : {}),
-              ...(options?.threadRootId ? { threadRootId: options.threadRootId } : {}),
-              ...(options?.topicId ? { topicId: options.topicId } : {}),
-              ...(options?.aiMode ? { aiMode: options.aiMode } : {}),
-            }
+          ? { content: contentOrBody, ...options }
           : { type: "text" as const, ...contentOrBody };
       return t.post<{ message: T.ChatMessageDTO }>(
         `/api/v1/conversations/${conversationId}/messages`,
@@ -777,10 +764,16 @@ export function createLsmApi(getBaseUrl: () => string) {
         token,
       );
     },
-    editMessage: (token: string, conversationId: string, messageId: string, content: string) =>
+    editMessage: (
+      token: string,
+      conversationId: string,
+      messageId: string,
+      content: string,
+      formatting?: MessageFormatDTO | null,
+    ) =>
       t.patch<{ message: T.ChatMessageDTO }>(
         `/api/v1/conversations/${conversationId}/messages/${messageId}`,
-        { content },
+        formatting !== undefined ? { content, formatting } : { content },
         token,
       ),
     deleteMessage: (token: string, conversationId: string, messageId: string) =>
@@ -831,13 +824,7 @@ export function createLsmApi(getBaseUrl: () => string) {
     commitStagedAttachments: (
       token: string,
       conversationId: string,
-      body: {
-        stagedIds: string[];
-        caption?: string;
-        replyToId?: string;
-        threadRootId?: string;
-        topicId?: string;
-      },
+      body: CommitStagedAttachmentsBody,
       signal?: AbortSignal,
     ) =>
       t.post<{
@@ -910,13 +897,7 @@ export function createLsmApi(getBaseUrl: () => string) {
     createScheduledMessage: (
       token: string,
       conversationId: string,
-      body: {
-        content: string;
-        scheduledFor: string;
-        type?: T.MessageType;
-        replyToId?: string;
-        topicId?: string;
-      },
+      body: CreateScheduledMessagePayload,
     ) =>
       t.post<{ scheduledMessage: T.ScheduledMessageDTO }>(
         `/api/v1/conversations/${conversationId}/scheduled-messages`,
@@ -1613,6 +1594,7 @@ export function createLsmApi(getBaseUrl: () => string) {
       ),
     ...createPlushkinApiMethods(t),
     ...createChatTelegramApiMethods(t),
+    ...createEmojiPacksApiMethods(t),
   };
 }
 

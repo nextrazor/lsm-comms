@@ -1,5 +1,11 @@
 import path from "node:path";
-import type { AttachmentKind } from "@lsm/shared";
+import {
+  type AttachmentKind,
+  type MessageFormatDTO,
+  messageFormatSchema,
+  normalizeMessageFormat,
+  replyQuoteSchema,
+} from "@lsm/shared";
 import { z } from "zod";
 import { uuidSchema } from "../lib/http.js";
 
@@ -7,9 +13,22 @@ export const commitStagedSchema = z.object({
   stagedIds: z.array(uuidSchema).min(1).max(10),
   caption: z.string().max(8000).optional(),
   replyToId: uuidSchema.optional().nullable(),
+  replyQuote: replyQuoteSchema.optional().nullable(),
+  formatting: messageFormatSchema.optional().nullable(),
   threadRootId: uuidSchema.optional().nullable(),
   topicId: uuidSchema.optional().nullable(),
 });
+
+export function parseFormattingField(raw?: string): MessageFormatDTO | null {
+  if (!raw?.trim()) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    const res = messageFormatSchema.safeParse(parsed);
+    return res.success ? normalizeMessageFormat(res.data) : null;
+  } catch {
+    return null;
+  }
+}
 
 const SAFE_IMAGES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif", "image/avif"]);
 const SAFE_AUDIO = new Set([
