@@ -22,6 +22,23 @@ jobs:
     env:
       CI: "true"
       ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      REQUIRE_PG_TESTS: "1"
+      DATABASE_URL: "postgresql://lsm:lsm_dev_password@127.0.0.1:5432/lsm_comms"
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: lsm
+          POSTGRES_PASSWORD: lsm_dev_password
+          POSTGRES_DB: lsm_comms
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U lsm -d lsm_comms"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
 
     steps:
       - name: Checkout repository
@@ -55,6 +72,9 @@ jobs:
       # Packages and apps/mobile resolve @lsm/shared types via packages/shared/dist/*.d.ts
       - name: Build @lsm/shared
         run: pnpm --filter @lsm/shared build
+
+      - name: Push database schema
+        run: pnpm run db:push
 
       - name: Run CI checks and full build
         run: pnpm run ci
