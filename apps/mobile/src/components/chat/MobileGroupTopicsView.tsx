@@ -278,6 +278,16 @@ export function MobileGroupTopicsView(p: MobileGroupTopicsViewProps) {
       <ModalSheet
         visible={Boolean(editor)}
         onClose={() => setEditor(null)}
+        dirty={Boolean(
+          editor &&
+            (editor.topic
+              ? editor.title !== editor.topic.title ||
+                editor.iconEmoji !== editor.topic.iconEmoji ||
+                editor.iconColor !== editor.topic.iconColor
+              : editor.title.trim().length > 0 ||
+                editor.iconEmoji !== NEW_TOPIC.iconEmoji ||
+                editor.iconColor !== NEW_TOPIC.iconColor),
+        )}
         title={editor?.topic ? "Изменить тему" : "Новая тема"}
         footer={
           <Btn

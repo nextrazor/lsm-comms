@@ -132,7 +132,7 @@ export const createMobileMarkdownStyles = (colors: ThemePalette, out: boolean, i
     listWrap: { gap: 4 },
     listRow: { flexDirection: "row", alignItems: "flex-start", gap: 6 },
     listMarker: { color: colors.textMuted, fontSize: 13.5, lineHeight: 20, minWidth: 16 },
-    listItemText: { flex: 1, color: bodyColor, fontSize: 14, lineHeight: 20 },
+    listItemText: { flexShrink: 1, color: bodyColor, fontSize: 14, lineHeight: 20 },
     tableWrap: {
       marginVertical: 4,
       borderRadius: 8,
@@ -221,7 +221,7 @@ export const createMobileMarkdownStyles = (colors: ThemePalette, out: boolean, i
       borderBottomWidth: 1,
       borderBottomColor: colors.surfaceBorder,
     },
-    codeLang: { color: colors.textMuted, fontSize: 11, fontWeight: "600" },
+    codeLang: { color: colors.textMuted, fontSize: 11, fontWeight: "600", flexShrink: 1 },
     copyBtn: {
       flexDirection: "row",
       alignItems: "center",
@@ -248,7 +248,7 @@ export const createMobileMarkdownStyles = (colors: ThemePalette, out: boolean, i
       borderRadius: 8,
       padding: 8,
     },
-    previewCol: { flex: 1, minWidth: 0, gap: 2 },
+    previewCol: { flexGrow: 1, flexShrink: 1, minWidth: 0, gap: 2 },
     previewSite: {
       color: out && isDark ? "#bae6fd" : colors.primary,
       fontSize: 10,

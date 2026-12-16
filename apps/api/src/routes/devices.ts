@@ -16,6 +16,7 @@ import {
   replayActiveCallsToStream,
   updateDeviceStreamPreferences,
 } from "../services/realtime-stream.js";
+import { markUserActivatedIfNeeded } from "../services/user-activity.js";
 
 const toDeviceTokenDto = (r: typeof deviceTokens.$inferSelect): DeviceTokenDTO => ({
   id: r.id,
@@ -46,6 +47,7 @@ export async function registerDeviceRoutes(app: FastifyInstance): Promise<void> 
 
   app.post("/api/v1/devices/token", async (request, reply) => {
     const auth = await requireUser(request);
+    void markUserActivatedIfNeeded(auth.sub);
     const {
       platform,
       token,

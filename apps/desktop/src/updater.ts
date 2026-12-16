@@ -55,6 +55,7 @@ export interface UpdaterState {
   percent: number;
   downloadedFilePath: string | null;
   sha256Verified: boolean;
+  deferredInstall: boolean;
   errorMessage: string | null;
   lastCheckedAt: string | null;
 }
@@ -62,6 +63,7 @@ export interface DesktopUpdaterDeps {
   appVersion: string;
   appBuild?: number;
   getServerUrl: () => string;
+  isCallActive?: () => boolean;
   onStateChange: (state: UpdaterState) => void;
   onOpenUpdaterWindow: () => void;
   onNotifyAvailable: (release: UpdaterReleaseInfo, mandatory: boolean) => void;
@@ -134,6 +136,7 @@ export function createDesktopUpdater(deps: DesktopUpdaterDeps) {
     percent: 0,
     downloadedFilePath: null,
     sha256Verified: false,
+    deferredInstall: false,
     errorMessage: null,
     lastCheckedAt: null,
   };
@@ -145,6 +148,7 @@ export function createDesktopUpdater(deps: DesktopUpdaterDeps) {
   let activeDownloadStream: fs.WriteStream | null = null;
   let activeDownloadPartPath: string | null = null;
   let abortingForQuit = false;
+  let pendingMandatoryWindow = false;
 
   const emit = (patch: Partial<UpdaterState>): UpdaterState => {
     state = {
@@ -280,8 +284,16 @@ export function createDesktopUpdater(deps: DesktopUpdaterDeps) {
           errorMessage: null,
           lastCheckedAt: checkedAt,
         });
-        if (data.mandatory || !isSilent) deps.onOpenUpdaterWindow();
-        else deps.onNotifyAvailable(data.latest, Boolean(data.mandatory));
+        const inCall = Boolean(deps.isCallActive?.());
+        if (data.mandatory && isSilent && inCall) {
+          pendingMandatoryWindow = true;
+          deps.onNotifyAvailable(data.latest, true);
+        } else if (data.mandatory || !isSilent) {
+          pendingMandatoryWindow = false;
+          deps.onOpenUpdaterWindow();
+        } else {
+          deps.onNotifyAvailable(data.latest, Boolean(data.mandatory));
+        }
         return nextState;
       } catch (err) {
         const isSilent = activeCheckSilent || abortingForQuit;
@@ -455,13 +467,22 @@ export function createDesktopUpdater(deps: DesktopUpdaterDeps) {
       }
   }
 
-  async function installDownloadedUpdate(): Promise<{ ok: boolean; error?: string }> {
+  async function installDownloadedUpdate(): Promise<{
+    ok: boolean;
+    deferred?: boolean;
+    error?: string;
+  }> {
     if (platform === "unsupported")
       return { ok: false, error: "Установка автообновлений для этой ОС не поддерживается" };
     const filePath = state.downloadedFilePath;
     if (!filePath || !state.sha256Verified || !fs.existsSync(filePath))
       return { ok: false, error: "Проверенный файл обновления не найден" };
-    emit({ status: "installing", errorMessage: null });
+    if (deps.isCallActive?.()) {
+      emit({ deferredInstall: true, errorMessage: null });
+      return { ok: true, deferred: true };
+    }
+    pendingMandatoryWindow = false;
+    emit({ status: "installing", deferredInstall: false, errorMessage: null });
 
     try {
       if (process.platform === "darwin" && filePath.toLowerCase().endsWith(".dmg")) {
@@ -526,5 +547,24 @@ export function createDesktopUpdater(deps: DesktopUpdaterDeps) {
     }
   }
 
-  return { getState, checkForUpdates, downloadUpdate, installDownloadedUpdate, abortDownload };
+  function onCallActiveChanged(active: boolean): void {
+    if (active) return;
+    if (state.deferredInstall && state.downloadedFilePath && state.sha256Verified) {
+      void installDownloadedUpdate();
+      return;
+    }
+    if (pendingMandatoryWindow && state.mandatory && state.release) {
+      pendingMandatoryWindow = false;
+      deps.onOpenUpdaterWindow();
+    }
+  }
+
+  return {
+    getState,
+    checkForUpdates,
+    downloadUpdate,
+    installDownloadedUpdate,
+    abortDownload,
+    onCallActiveChanged,
+  };
 }

@@ -1,6 +1,7 @@
 import { clampContextMenuPosition } from "@lsm/shared/client";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { markOverlayDismissed } from "../../lib/modalDismiss";
 
 export interface ContextMenuPoint {
   x: number;
@@ -98,6 +99,7 @@ export function ContextMenuSurface({
     };
     const onPointerDown = (e: PointerEvent) => {
       if (inside(e.target)) return;
+      markOverlayDismissed(e.timeStamp);
       // Tapping the dimmed backdrop only dismisses: the trailing click must not hit the chat below.
       if (touchRef.current) {
         document.addEventListener("click", swallowClick, { capture: true, once: true });

@@ -219,6 +219,7 @@ async function provisionOidcUser(
       const nextRole = shouldGrantAdminRole(claims, cfg, existing.role, false);
       const nextTags =
         claims.tags.length > 0 ? mergeUserTags(existing.tags, claims.tags) : existing.tags;
+      const now = new Date();
       const [updated] = await tx
         .update(users)
         .set({
@@ -234,6 +235,8 @@ async function provisionOidcUser(
             : (claims.avatarUrl ?? existing.avatarUrl),
           tags: nextTags,
           role: nextRole,
+          firstLoginAt: existing.firstLoginAt ?? now,
+          lastLoginAt: now,
         })
         .where(eq(users.id, existing.id))
         .returning();
@@ -246,6 +249,7 @@ async function provisionOidcUser(
       .where(inArray(users.role, ["admin", "employee"]));
     const isFirst = Number(empCount?.total ?? 0) === 0;
     const role = shouldGrantAdminRole(claims, cfg, undefined, isFirst);
+    const now = new Date();
     const [created] = await tx
       .insert(users)
       .values({
@@ -259,6 +263,8 @@ async function provisionOidcUser(
         role,
         authProvider: "oidc",
         oidcSubject: claims.sub,
+        firstLoginAt: now,
+        lastLoginAt: now,
       })
       .returning();
     if (!created) throw new HttpError(500, "Не удалось создать профиль пользователя OIDC");

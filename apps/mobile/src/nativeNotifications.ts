@@ -29,6 +29,10 @@ export function cancelNativeCallNotification(_callId: string): void {
   // Android-only call notification cancellation
 }
 
+export function cancelNativeConversationNotification(_conversationId: string): void {
+  // Android-only conversation notification cancellation
+}
+
 export async function getNativeNotificationCapabilities(): Promise<NativeNotificationCapabilities> {
   return {
     canUseFullScreenIntent: true,

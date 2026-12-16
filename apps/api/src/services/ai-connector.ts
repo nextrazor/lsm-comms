@@ -181,8 +181,14 @@ export async function dispatchCallEndedWebhooks(
 ): Promise<number> {
   const startedAt = meeting.createdAt;
   const endedAt = meeting.endedAt ?? new Date();
-  const [agents, recCountRow] = await Promise.all([
-    getMeetingAgents(meeting.id),
+  const existingAgents = await getMeetingAgents(meeting.id);
+  const agents =
+    existingAgents.length > 0 || !meeting.autoGenerateSummary
+      ? existingAgents
+      : (await db.select().from(aiAgents).where(eq(aiAgents.enabled, true))).filter(
+          (a) => a.capabilities.includes("chat_write") || a.capabilities.includes("recording_read"),
+        );
+  const [recCountRow] = await Promise.all([
     db.select({ total: count() }).from(recordings).where(eq(recordings.callSessionId, meeting.id)),
   ]);
   await Promise.allSettled(
@@ -203,6 +209,7 @@ export async function dispatchCallEndedWebhooks(
           endedAt: endedAt.toISOString(),
           durationSec: Math.max(0, Math.round((endedAt.getTime() - startedAt.getTime()) / 1000)),
           recordingCount: Number(recCountRow[0]?.total ?? 0),
+          autoGenerateSummary: Boolean(meeting.autoGenerateSummary),
         },
       }),
     ),
@@ -215,6 +222,7 @@ export async function dispatchRecordingReadyWebhooks(
   rec: typeof recordings.$inferSelect,
   opts: { force?: boolean } = {},
 ): Promise<number> {
+  if (!opts.force && !meeting.autoGenerateSummary) return 0;
   let sizeBytes = rec.sizeBytes ?? null;
   if (sizeBytes === null) {
     sizeBytes = await headObjectSizeFromS3(rec.s3Key);

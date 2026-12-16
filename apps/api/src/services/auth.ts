@@ -152,6 +152,7 @@ export interface GuestTokenPayload {
   displayName: string;
   meetingId: string;
   conversationId: string;
+  readonly?: boolean;
 }
 export interface ConnectorTokenPayload {
   kind: "connector";
@@ -192,6 +193,7 @@ export const signGuestToken = (input: {
   displayName: string;
   meetingId: string;
   conversationId: string;
+  readonly?: boolean;
 }) =>
   signJwt(
     {
@@ -199,6 +201,7 @@ export const signGuestToken = (input: {
       displayName: input.displayName,
       meetingId: input.meetingId,
       conversationId: input.conversationId,
+      ...(input.readonly ? { readonly: true } : {}),
     },
     input.identity,
     "12h",
@@ -326,6 +329,7 @@ export async function verifyAuthToken(
       displayName: String(payload.displayName ?? "Guest"),
       meetingId: String(payload.meetingId ?? ""),
       conversationId: String(payload.conversationId ?? ""),
+      ...(payload.readonly === true ? { readonly: true } : {}),
     };
   } else if (payload.kind === "connector") {
     authToken = {

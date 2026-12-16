@@ -93,6 +93,7 @@ export function MailSettingsModal({
     <ModalSheet
       visible={visible}
       onClose={onClose}
+      dirty={draftSig !== settings.signatureText}
       title="Настройки почты"
       testID="mail-settings-modal"
     >

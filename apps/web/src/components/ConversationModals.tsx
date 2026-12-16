@@ -29,6 +29,7 @@ import {
   X,
 } from "lucide-react";
 import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { appendTagUnique } from "../lib/tagHelpers";
 import { getAvatarGradient, getInitials, getTagBadgeClass } from "../lib/uiHelpers";
 import {
   defaultGroupCreateOptions,
@@ -234,6 +235,8 @@ export function ExternalInviteModal({ open, onClose, onCreateInvite }: ExternalI
     <Modal
       open={open}
       onClose={onClose}
+      dirty={!invite && label.trim().length > 0}
+      disabled={creating}
       testId="external-invite-modal"
       title="Пригласить внешнего собеседника"
       subtitle="Создайте одноразовую ссылку для личного чата с внешним партнёром"
@@ -358,25 +361,13 @@ export function NewGroupOrChannelModal({
     }
   }, [open, mode]);
 
-  const appendTag = (raw: string) => {
-    const clean = raw.trim().replace(/^#+/, "").trim().slice(0, 32);
-    if (clean)
-      setTags((prev) =>
-        prev.length >= 20 || prev.some((t) => t.toLowerCase() === clean.toLowerCase())
-          ? prev
-          : [...prev, clean],
-      );
-  };
+  const appendTag = (raw: string) => setTags((prev) => appendTagUnique(prev, raw));
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     const trimmedTitle = title.trim();
     if (!trimmedTitle) return;
-    const cleanTail = tagInput.trim().replace(/^#+/, "").trim().slice(0, 32);
-    const finalTags =
-      cleanTail && !tags.some((t) => t.toLowerCase() === cleanTail.toLowerCase())
-        ? [...tags, cleanTail]
-        : tags;
+    const finalTags = appendTagUnique(tags, tagInput);
     await onSubmit({
       title: trimmedTitle,
       description: description.trim() || undefined,
@@ -388,11 +379,21 @@ export function NewGroupOrChannelModal({
   };
 
   const isChannel = mode === "channel";
+  const isDirty = Boolean(
+    title.trim() ||
+      description.trim() ||
+      tags.length > 0 ||
+      tagInput.trim() ||
+      avatarFile ||
+      selectedIds.length > 0,
+  );
 
   return (
     <Modal
       open={open}
       onClose={onClose}
+      dirty={isDirty}
+      disabled={busy}
       testId={isChannel ? "new-channel-modal" : "new-group-modal"}
       title={isChannel ? "Новый канал" : "Новая группа"}
       subtitle={
@@ -402,8 +403,25 @@ export function NewGroupOrChannelModal({
       }
       icon={isChannel ? <Hash className="h-4 w-4" /> : <Users className="h-4 w-4" />}
       size="lg"
+      footer={({ requestClose }) => (
+        <div className="flex items-center justify-end gap-2">
+          <Button variant="ghost" onClick={requestClose}>
+            Отмена
+          </Button>
+          <Button
+            type="submit"
+            form="new-conv-form"
+            variant="primary"
+            data-testid="conv-create-submit"
+            disabled={busy || !title.trim()}
+            loading={busy}
+          >
+            {isChannel ? "Создать канал" : "Создать группу"}
+          </Button>
+        </div>
+      )}
     >
-      <form onSubmit={handleSubmit} className="space-y-4">
+      <form id="new-conv-form" onSubmit={handleSubmit} className="space-y-4">
         <div className="flex items-center gap-3">
           <input
             ref={avatarInputRef}
@@ -521,20 +539,6 @@ export function NewGroupOrChannelModal({
             emptyText="Нет доступных коллег"
           />
         </Field>
-        <div className="flex items-center justify-end gap-2 pt-2">
-          <Button variant="ghost" onClick={onClose}>
-            Отмена
-          </Button>
-          <Button
-            type="submit"
-            variant="primary"
-            data-testid="conv-create-submit"
-            disabled={busy || !title.trim()}
-            loading={busy}
-          >
-            {isChannel ? "Создать канал" : "Создать группу"}
-          </Button>
-        </div>
       </form>
     </Modal>
   );

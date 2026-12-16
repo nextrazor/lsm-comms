@@ -1,10 +1,4 @@
-import {
-  type CalendarFeedInfoDTO,
-  type ConnectExchangeInput,
-  type ExchangeAccountDTO,
-  type ExchangeAuthType,
-  normalizeExchangeServerUrl,
-} from "@lsm/shared/client";
+import type { CalendarFeedInfoDTO, ExchangeAccountDTO, ExchangeAuthType } from "@lsm/shared/client";
 import {
   AlertTriangle,
   CheckCircle2,
@@ -21,7 +15,13 @@ import { type FormEvent, useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { ExchangeIcsTab } from "./ExchangeIcsTab";
 import { ExchangeSyncDirectionsCard } from "./ExchangeSyncDirectionsCard";
-import { type ExchangeFormField, validateExchangeForm } from "./exchangeFormUtils";
+import {
+  buildConnectExchangePayload,
+  type ExchangeFormField,
+  isExchangeFormDirty,
+  resolveExchangePreviewUrl,
+  validateExchangeForm,
+} from "./exchangeFormUtils";
 import { Button, Modal } from "./ui/Primitives";
 import { type SettingsHubSection, SettingsTabBar } from "./ui/SettingsTabBar";
 
@@ -116,24 +116,19 @@ export function ExchangeSettingsModal({
     }
   }, [open, account, userEmail]);
 
-  const resolvedEwsPreview = (() => {
-    try {
-      return ewsUrl.trim() ? normalizeExchangeServerUrl(ewsUrl) : "";
-    } catch {
-      return "";
-    }
-  })();
-  const buildPayload = (): ConnectExchangeInput => ({
-    ewsUrl: ewsUrl.trim(),
-    email: email.trim(),
-    username: username.trim() || email.trim(),
-    ...(password ? { password } : {}),
+  const formSnapshot = {
+    ewsUrl,
+    email,
+    username,
+    password,
     authType,
     allowSelfSignedTls,
     pushMeetingsEnabled,
     syncCalendarEnabled,
     syncMailEnabled,
-  });
+  };
+  const resolvedEwsPreview = resolveExchangePreviewUrl(ewsUrl);
+  const buildPayload = () => buildConnectExchangePayload(formSnapshot);
 
   useEffect(() => {
     if (errorMessage || statusMessage) {
@@ -248,13 +243,13 @@ export function ExchangeSettingsModal({
 
   const inputCls = (field?: "ewsUrl" | "email" | "password") =>
     `${INP}${field && invalidField === field ? " border-rose-500/80 focus:border-rose-400" : ""}`;
+  const isDirty = isExchangeFormDirty(account, userEmail, formSnapshot);
 
   return (
     <Modal
       open={open}
-      onClose={() => {
-        if (!saving && !testing) onClose();
-      }}
+      onClose={onClose}
+      dirty={isDirty}
       testId="exchange-settings-modal"
       ariaLabel="Интеграция с Outlook и Exchange"
       disabled={saving || testing}
@@ -264,7 +259,7 @@ export function ExchangeSettingsModal({
       icon={<Server className="h-4 w-4" />}
       title="Настройки"
       subtitle="Интеграция с On-Premise Exchange (EWS) и календарная подписка .ics / webcal"
-      footer={
+      footer={({ requestClose }) =>
         tab === "ews" ? (
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -295,7 +290,7 @@ export function ExchangeSettingsModal({
               )}
             </div>
             <div className="flex items-center gap-2">
-              <Button variant="secondary" size="md" onClick={onClose}>
+              <Button variant="secondary" size="md" onClick={requestClose}>
                 Закрыть
               </Button>
               <Button
@@ -313,7 +308,7 @@ export function ExchangeSettingsModal({
           </div>
         ) : (
           <div className="flex justify-end">
-            <Button variant="secondary" size="md" onClick={onClose}>
+            <Button variant="secondary" size="md" onClick={requestClose}>
               Закрыть
             </Button>
           </div>

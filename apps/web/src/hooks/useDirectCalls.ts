@@ -161,17 +161,21 @@ export function useDirectCalls(opts: {
   }, [token, user, setActiveCall]);
 
   const isInCall = Boolean(activeCall);
+  const isCallBusy = Boolean(activeCall || lobbyWaiting || incomingCall);
   useEffect(() => {
     if (!isInCall) setActiveBreakoutRoomName(null);
-    setWebAutoUpdaterBusy(isInCall);
-    getDesktopBridge()?.setCallActive?.(isInCall);
+  }, [isInCall, setActiveBreakoutRoomName]);
+
+  useEffect(() => {
+    setWebAutoUpdaterBusy(isCallBusy);
+    getDesktopBridge()?.setCallActive?.(isCallBusy);
     return () => {
-      if (isInCall) {
+      if (isCallBusy) {
         setWebAutoUpdaterBusy(false);
         getDesktopBridge()?.setCallActive?.(false);
       }
     };
-  }, [isInCall, setActiveBreakoutRoomName]);
+  }, [isCallBusy]);
 
   const hadIncomingCallRef = useRef(false);
   useEffect(() => {

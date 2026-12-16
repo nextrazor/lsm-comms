@@ -116,6 +116,7 @@ export function ChatBotsModal({
     <Modal
       open={open}
       onClose={onClose}
+      dirty={editing !== null}
       size="lg"
       testId="chat-bots-modal"
       title="Боты"

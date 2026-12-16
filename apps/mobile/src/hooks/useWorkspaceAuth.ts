@@ -12,6 +12,7 @@ import {
   extractOidcCallbackFromUrl,
   extractWorkspaceDeepLink,
 } from "../deep-links";
+import { reduceCallUpdateModalState } from "../lib/callUpdateGuard";
 import {
   getNativeNotificationCapabilities,
   isNativeRealtimeServiceAvailable,
@@ -51,6 +52,7 @@ try {
 
 export function useWorkspaceAuth(p: {
   activeCallRef: { current: ActiveCallState | null };
+  isCallBusy: boolean;
   setActiveCall: React.Dispatch<React.SetStateAction<ActiveCallState | null>>;
   setIsCallMinimized: (v: boolean) => void;
   setIncomingCall: React.Dispatch<React.SetStateAction<IncomingCallPayload | null>>;
@@ -62,6 +64,7 @@ export function useWorkspaceAuth(p: {
     meetingId?: string;
     slug?: string;
   }) => void;
+  onOpenEndedMeetingLink: (slug: string) => void;
   onAcceptCallById: (callId: string) => Promise<void>;
   onDeclineCallById: (callId: string) => Promise<void>;
   onCleanupOnSignOut: (prevUrl: string, prevToken: string | null) => Promise<void>;
@@ -87,7 +90,16 @@ export function useWorkspaceAuth(p: {
   } | null>(null);
 
   const [updateCheck, setUpdateCheck] = useState<MobileUpdateCheckResult | null>(null);
-  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [updateModalState, setUpdateModalState] = useState({
+    modalOpen: false,
+    deferredMandatory: false,
+  });
+  const updateModalOpen = updateModalState.modalOpen;
+  const setUpdateModalOpen = useCallback((open: boolean) => {
+    setUpdateModalState((prev) =>
+      reduceCallUpdateModalState(prev, { type: "set_modal_open", open }),
+    );
+  }, []);
   const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
 
   const mountedRef = useRef(true);
@@ -408,6 +420,10 @@ export function useWorkspaceAuth(p: {
       .getMeetingBySlug(serverUrl, slug)
       .then((info) => {
         const availability = getMeetingJoinAvailability(info.meeting);
+        if (availability.status === "ended") {
+          pRef.current.onOpenEndedMeetingLink(slug);
+          return;
+        }
         if (availability.status !== "available") {
           setGlobalError(availability.message);
           return;
@@ -459,13 +475,24 @@ export function useWorkspaceAuth(p: {
       setUpdateCheck(res);
       setUpdateBannerDismissed(false);
       if (res.updateAvailable && res.latest && res.mandatory && openIfMandatory) {
-        setUpdateModalOpen(true);
+        setUpdateModalState((prev) =>
+          reduceCallUpdateModalState(prev, {
+            type: "mandatory_detected",
+            isCallBusy: pRef.current.isCallBusy,
+          }),
+        );
       }
       return res;
     } catch {
       return null;
     }
   }, []);
+
+  useEffect(() => {
+    setUpdateModalState((prev) =>
+      reduceCallUpdateModalState(prev, { type: "call_busy_changed", isCallBusy: p.isCallBusy }),
+    );
+  }, [p.isCallBusy]);
 
   useEffect(() => {
     if (booting) return;

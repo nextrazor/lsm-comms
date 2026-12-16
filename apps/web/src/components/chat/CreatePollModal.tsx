@@ -46,6 +46,12 @@ export function CreatePollModal({ open, onClose, onCreatePoll }: CreatePollModal
   if (!open) return null;
   const cleanedOptions = options.map((o) => o.value.trim()).filter(Boolean);
   const canSubmit = question.trim().length > 0 && cleanedOptions.length >= 2 && !submitting;
+  const isDirty =
+    question.trim().length > 0 ||
+    options.some((o) => o.value.trim().length > 0) ||
+    options.length > 2 ||
+    allowMultiple ||
+    isAnonymous;
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -71,6 +77,7 @@ export function CreatePollModal({ open, onClose, onCreatePoll }: CreatePollModal
     <Modal
       open={open}
       onClose={onClose}
+      dirty={isDirty}
       disabled={submitting}
       size="md"
       testId="create-poll-modal"
@@ -78,8 +85,25 @@ export function CreatePollModal({ open, onClose, onCreatePoll }: CreatePollModal
       title="Новый опрос"
       icon={<BarChart2 className="h-4 w-4 text-accent" />}
       bodyClassName="lsm-scroll flex-1 min-h-0 overflow-y-auto p-4"
+      footer={({ requestClose }) => (
+        <div className="flex items-center justify-end gap-2">
+          <Button variant="secondary" disabled={submitting} onClick={requestClose}>
+            Отмена
+          </Button>
+          <Button
+            type="submit"
+            form="create-poll-form"
+            variant="primary"
+            data-testid="poll-submit-btn"
+            disabled={!canSubmit}
+            loading={submitting}
+          >
+            Создать опрос
+          </Button>
+        </div>
+      )}
     >
-      <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
+      <form id="create-poll-form" onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
         <Field label="Вопрос">
           <Input
             required
@@ -174,20 +198,6 @@ export function CreatePollModal({ open, onClose, onCreatePoll }: CreatePollModal
             {error}
           </div>
         )}
-        <div className="flex items-center justify-end gap-2 pt-1">
-          <Button variant="secondary" disabled={submitting} onClick={onClose}>
-            Отмена
-          </Button>
-          <Button
-            type="submit"
-            variant="primary"
-            data-testid="poll-submit-btn"
-            disabled={!canSubmit}
-            loading={submitting}
-          >
-            Создать опрос
-          </Button>
-        </div>
       </form>
     </Modal>
   );

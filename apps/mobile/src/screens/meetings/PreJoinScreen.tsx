@@ -11,7 +11,11 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { isLobbyWaitingResponse, mobileApi } from "../../api";
 import { MediaSettingsPanel } from "../../components/meeting/MediaSettingsModal";
 import { BackPriority, useBackHandler } from "../../hooks/useBackHandler";
-import { requestMeetingMediaPermissions } from "../../mediaPermissions";
+import {
+  ensureMicrophonePermission,
+  openAppPermissionSettings,
+  requestMeetingMediaPermissions,
+} from "../../mediaPermissions";
 import {
   getDefaultOutgoingMicVolume,
   getNoiseSuppressionMode,
@@ -175,7 +179,11 @@ export function PreJoinScreen({
     if (!camOn || releaseLockRef.current) return;
     try {
       setPreviewError(null);
-      await requestMeetingMediaPermissions();
+      const perms = await requestMeetingMediaPermissions({ needAudio: true, needCamera: true });
+      if (perms.camera !== "granted") {
+        setPreviewError("Нет доступа к камере предпросмотра — вход всё равно возможен");
+        return;
+      }
       const stream = await mediaDevices.getUserMedia({
         audio: false,
         video: { facingMode: facing },
@@ -235,6 +243,24 @@ export function PreJoinScreen({
     },
     { priority: BackPriority.SCREEN },
   );
+
+  const handleTogglePreJoinMic = useCallback(async () => {
+    if (micOn) {
+      setMicOn(false);
+      return;
+    }
+    const status = await ensureMicrophonePermission();
+    if (status === "granted") {
+      setMicOn(true);
+      return;
+    }
+    setMicOn(false);
+    setError(
+      status === "blocked"
+        ? "Доступ к микрофону запрещён в настройках Android. Откройте настройки приложения, чтобы включить микрофон."
+        : "Нужно разрешение на микрофон, чтобы говорить на встрече.",
+    );
+  }, [micOn]);
 
   const handleJoin = async () => {
     if (scheduleAvail?.status === "ended" || scheduleAvail?.status === "too_early") return;
@@ -365,9 +391,18 @@ export function PreJoinScreen({
           facing={facing}
           previewStream={previewStream}
           onFlipCamera={() => setFacing((f) => (f === "user" ? "environment" : "user"))}
-          onToggleMic={() => setMicOn((v) => !v)}
+          onToggleMic={() => void handleTogglePreJoinMic()}
           onToggleCam={() => setCamOn((v) => !v)}
         />
+        {error?.includes("настройках Android") ? (
+          <Btn
+            variant="secondary"
+            size="sm"
+            icon="settings-outline"
+            label="Открыть настройки Android"
+            onPress={() => void openAppPermissionSettings()}
+          />
+        ) : null}
 
         {!token ? (
           <FormField

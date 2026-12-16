@@ -4,6 +4,10 @@ import {
   forwardExchangeMailAttachmentRefSchema,
   sendExchangeMailAttachmentSchema,
 } from "./mail-schemas.js";
+import * as MA from "./meeting-automation.js";
+
+export * from "./meeting-automation.js";
+
 import { messageFormatSchema, replyQuoteSchema } from "./message-rich.js";
 import { plushkinResponseModeSchema } from "./plushkin.js";
 
@@ -45,27 +49,14 @@ export const updateUserTagsSchema = z.object({ tags: z.array(str(1, 32)).max(20)
 export const adminResetPasswordSchema = z.object({ newPassword: z.string().min(8).max(128) });
 
 // --- Meetings & Calls ---
-export const meetingAccessPolicySchema = z.enum(C.MEETING_ACCESS_POLICIES);
-export const meetingRsvpStatusSchema = z.enum(C.MEETING_RSVP_STATUSES);
-export const recurrenceFrequencySchema = z.enum(C.RECURRENCE_FREQUENCIES);
-export const recurrenceEndTypeSchema = z.enum(C.RECURRENCE_END_TYPES);
-export const recordingModeSchema = z.enum(C.RECORDING_MODES);
-export const recordingLayoutSchema = z.enum(C.RECORDING_LAYOUTS);
-export const exchangeNotifyModeSchema = z.enum(C.EXCHANGE_NOTIFY_MODES);
-
 export const meetingRecurrenceSchema = z.object({
-  frequency: recurrenceFrequencySchema.default("none"),
+  frequency: MA.recurrenceFrequencySchema.default("none"),
   interval: intRange(1, 52).default(1),
   byWeekday: z.array(intRange(1, 7)).max(7).optional(),
-  endType: recurrenceEndTypeSchema.default("never"),
+  endType: MA.recurrenceEndTypeSchema.default("never"),
   until: iso().nullable().optional(),
   count: intRange(1, 365).nullable().optional(),
 });
-export const startRecordingSchema = z.object({
-  mode: recordingModeSchema.optional(),
-  layout: recordingLayoutSchema.optional(),
-});
-export const updateRecordingLayoutSchema = z.object({ layout: recordingLayoutSchema });
 
 const meetingMutableFields = {
   title: str(1, 120),
@@ -80,12 +71,13 @@ const meetingMutableFields = {
   allowExternalGuests: bool(),
   lobbyEnabled: bool(),
   breakoutRoomsEnabled: bool(),
-  recordingMode: recordingModeSchema,
-  recordingLayout: recordingLayoutSchema,
-  recordingAccess: meetingAccessPolicySchema,
+  recordingMode: MA.recordingModeSchema,
+  recordingLayout: MA.recordingLayoutSchema,
+  recordingAccess: MA.meetingAccessPolicySchema,
   recordingAccessUserIds: z.array(uuidSchema).max(200),
-  transcriptAccess: meetingAccessPolicySchema,
+  transcriptAccess: MA.meetingAccessPolicySchema,
   transcriptAccessUserIds: z.array(uuidSchema).max(200),
+  ...MA.meetingAutomationMutableFields,
 };
 
 export const createMeetingSchema = z.object({
@@ -107,11 +99,12 @@ export const createMeetingSchema = z.object({
   recordingAccessUserIds: meetingMutableFields.recordingAccessUserIds.default([]),
   transcriptAccess: meetingMutableFields.transcriptAccess.default("participants"),
   transcriptAccessUserIds: meetingMutableFields.transcriptAccessUserIds.default([]),
+  ...MA.meetingAutomationDefaultFields,
   syncToExchange: optBool(),
   ringParticipants: optBool(),
 });
 export const updateMeetingSchema = z.object(meetingMutableFields).partial().extend({
-  notifyAttendees: exchangeNotifyModeSchema.optional(),
+  notifyAttendees: MA.exchangeNotifyModeSchema.optional(),
   ringAdded: optBool(),
 });
 export const joinGuestSchema = z.object({ displayName: str(1, 80) });
@@ -122,14 +115,14 @@ export const updateMeetingOccurrenceSchema = z.object({
   durationMinutes: intRange(5, 1440).optional(),
   title: str(1, 120).optional(),
   description: nullStr(2000),
-  notifyAttendees: exchangeNotifyModeSchema.default("auto"),
+  notifyAttendees: MA.exchangeNotifyModeSchema.default("auto"),
 });
 export const cancelMeetingOccurrenceSchema = z.object({
   originalStartAt: iso(),
   occurrenceIndex: intRange(0, 5000),
-  notifyAttendees: exchangeNotifyModeSchema.default("auto"),
+  notifyAttendees: MA.exchangeNotifyModeSchema.default("auto"),
 });
-export const updateMeetingRsvpSchema = z.object({ status: meetingRsvpStatusSchema });
+export const updateMeetingRsvpSchema = z.object({ status: MA.meetingRsvpStatusSchema });
 export const moderateMeetingSchema = z.object({
   action: z.enum(C.MEETING_MODERATION_ACTIONS),
   identity: z.string().min(1).optional(),
@@ -779,8 +772,8 @@ const connectorRequesterMetaFields = {
 export const connectorRoomRecordingSchema = z.object({
   ...connectorRequesterMetaFields,
   action: z.enum(["start", "stop"]),
-  mode: recordingModeSchema.optional(),
-  layout: recordingLayoutSchema.optional(),
+  mode: MA.recordingModeSchema.optional(),
+  layout: MA.recordingLayoutSchema.optional(),
 });
 export type ConnectorRoomRecordingInput = z.infer<typeof connectorRoomRecordingSchema>;
 

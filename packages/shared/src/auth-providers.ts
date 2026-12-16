@@ -175,3 +175,20 @@ export function shouldAutoStartSso(input: AutoSsoCheckInput): boolean {
   }
   return true;
 }
+
+export interface AuthProvidersDTO {
+  local: boolean;
+  oidc: boolean;
+  oidcLabel?: string;
+  oidcDirectorySync?: boolean;
+}
+
+export interface OidcDirectorySyncResultDTO {
+  ok: boolean;
+  synced: number;
+  created: number;
+  updated: number;
+  deactivated: number;
+  skipped: number;
+  message?: string;
+}

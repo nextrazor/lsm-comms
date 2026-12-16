@@ -62,6 +62,15 @@ export function evaluateConversationAccess(
     if (auth.kind === "guest") {
       if (auth.conversationId !== conv.id)
         return { ok: false, status: 403, error: "Нет доступа к этому чату" };
+      if (auth.readonly) {
+        if (mode !== "read")
+          return {
+            ok: false,
+            status: 403,
+            error: "Чат завершённой встречи доступен только для чтения",
+          };
+        return { ok: true, conversation: conv, memberRole: null, context: ctx };
+      }
       if (mode !== "read" && mode !== "post")
         return { ok: false, status: 403, error: "Недостаточно прав для этого действия" };
       return { ok: true, conversation: conv, memberRole: null, context: ctx };

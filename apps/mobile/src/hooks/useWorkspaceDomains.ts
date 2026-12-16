@@ -1,4 +1,5 @@
 import {
+  buildQuickTagPool,
   type ExchangeAccountDTO,
   getMeetingJoinAvailability,
   isPlushkinDm,
@@ -7,6 +8,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, mobileApi } from "../api";
 import type { MobileNavSection } from "../components/shell/MobileBottomNav";
+import { cancelNativeConversationNotification } from "../nativeNotifications";
 import { aiProgressStore, presenceStore, typingStore } from "../realtimeStores";
 import { getSoundEnabled, saveSoundEnabled } from "../storage";
 import type {
@@ -45,6 +47,7 @@ export function useWorkspaceDomains(p: UseWorkspaceDomainsParams) {
   const [folders, setFolders] = useState<ChatFolderDTO[]>([]);
   const [users, setUsers] = useState<PublicUser[]>([]);
   const [availableTags, setAvailableTags] = useState<string[]>([]);
+  const [quickTagPool, setQuickTagPool] = useState<string[]>([]);
   const [meetings, setMeetings] = useState<MeetingSummary[]>([]);
   const [calendarEvents, setCalendarEvents] = useState<CalendarEventDTO[]>([]);
   const [notifications, setNotifications] = useState<UserNotificationItem[]>([]);
@@ -111,7 +114,9 @@ export function useWorkspaceDomains(p: UseWorkspaceDomainsParams) {
         const [convR, fldR, usrR, mtR, calR, prR, ntfR] = await Promise.all([
           mobileApi.listConversations(baseUrl, authToken),
           mobileApi.listChatFolders(baseUrl, authToken).catch(() => ({ folders: [] })),
-          mobileApi.listUsers(baseUrl, authToken).catch(() => ({ users: [], availableTags: [] })),
+          mobileApi
+            .listUsers(baseUrl, authToken)
+            .catch(() => ({ users: [], availableTags: [], quickTagPool: undefined })),
           mobileApi.listMeetings(baseUrl, authToken).catch(() => ({ meetings: [] })),
           mobileApi.listCalendarEvents(baseUrl, authToken, from, to).catch(() => ({ events: [] })),
           mobileApi.getUsersPresence(baseUrl, authToken).catch(() => ({ presences: [] })),
@@ -123,6 +128,9 @@ export function useWorkspaceDomains(p: UseWorkspaceDomainsParams) {
         setFolders(fldR.folders);
         setUsers(usrR.users);
         setAvailableTags(usrR.availableTags ?? []);
+        setQuickTagPool(
+          usrR.quickTagPool ?? buildQuickTagPool({ availableTags: usrR.availableTags ?? [] }),
+        );
         setMeetings(mtR.meetings);
         setCalendarEvents(calR.events);
         notificationsRef.current = ntfR.items;
@@ -153,6 +161,7 @@ export function useWorkspaceDomains(p: UseWorkspaceDomainsParams) {
     setFolders([]);
     setUsers([]);
     setAvailableTags([]);
+    setQuickTagPool([]);
     setMeetings([]);
     setCalendarEvents([]);
     setExchangeAccount(null);
@@ -286,6 +295,7 @@ export function useWorkspaceDomains(p: UseWorkspaceDomainsParams) {
   const handleMarkConversationRead = useCallback(
     async (cid: string) => {
       if (!p.token) return;
+      cancelNativeConversationNotification(cid);
       await mobileApi.markConversationRead(p.serverUrl, p.token, cid);
       setConversations((prev) =>
         prev.map((c) => (c.id === cid ? { ...c, unreadCount: 0, markedUnread: false } : c)),
@@ -434,6 +444,8 @@ export function useWorkspaceDomains(p: UseWorkspaceDomainsParams) {
     users,
     setUsers,
     availableTags,
+    quickTagPool,
+    setQuickTagPool,
     meetings,
     setMeetings,
     calendarEvents,

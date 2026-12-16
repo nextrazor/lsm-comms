@@ -101,6 +101,7 @@ export function MeetingFormModal({
   const [values, setValues] = useState<MeetingFormValues>(() =>
     buildInitialMeetingFormValues({ meeting, initialDraft, currentUserId, exchangeConnected }),
   );
+  const [initialSig, setInitialSig] = useState(() => JSON.stringify(values));
   const [tzSheetOpen, setTzSheetOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -115,9 +116,14 @@ export function MeetingFormModal({
     if (!visible) return;
     setTab("details");
     setError(null);
-    setValues(
-      buildInitialMeetingFormValues({ meeting, initialDraft, currentUserId, exchangeConnected }),
-    );
+    const next = buildInitialMeetingFormValues({
+      meeting,
+      initialDraft,
+      currentUserId,
+      exchangeConnected,
+    });
+    setValues(next);
+    setInitialSig(JSON.stringify(next));
   }, [currentUserId, exchangeConnected, initialDraft, meeting, visible]);
 
   const durationMinutes = useMemo(() => {
@@ -219,6 +225,9 @@ export function MeetingFormModal({
         breakoutRoomsEnabled: values.breakoutEnabled,
         recordingMode: values.recordingMode,
         recordingLayout: meeting?.recordingLayout ?? ("smart" as const),
+        autoStartRecording: values.autoStartRecording,
+        autoGenerateSummary: values.autoGenerateSummary,
+        sendSummaryByEmail: values.sendSummaryByEmail,
         recordingAccess: values.recordingAccess,
         recordingAccessUserIds:
           values.recordingAccess === "selected_users" ? values.recordingAccessUserIds : [],
@@ -267,10 +276,13 @@ export function MeetingFormModal({
     />
   ) : null;
 
+  const isDirty = useMemo(() => JSON.stringify(values) !== initialSig, [values, initialSig]);
+
   return (
     <ModalSheet
       visible={visible}
       onClose={onClose}
+      dirty={isDirty}
       scrollable
       title={isEdit ? "Настройки встречи" : "Новая встреча"}
       subtitle={
@@ -306,9 +318,9 @@ export function MeetingFormModal({
           }))}
         />
       }
-      footer={
+      footer={({ requestClose }) => (
         <View style={s.footerRow}>
-          <Btn variant="secondary" label="Отмена" onPress={onClose} style={s.flex1} />
+          <Btn variant="secondary" label="Отмена" onPress={requestClose} style={s.flex1} />
           <Btn
             variant="primary"
             label={isEdit ? "Сохранить" : "Запланировать"}
@@ -318,7 +330,7 @@ export function MeetingFormModal({
             style={s.flex2}
           />
         </View>
-      }
+      )}
     >
       <SegmentedTabs
         value={tab}

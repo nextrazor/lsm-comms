@@ -3,9 +3,13 @@ import test from "node:test";
 import {
   AUDIO_RECOVERY_RETRY_DELAYS_MS,
   buildAndroidPreferredOutputList,
+  buildAudioDevicesFromIds,
+  buildFallbackAudioDevices,
   buildMobileAudioSessionConfig,
   formatAudioRouteIcon,
+  formatAudioRouteLongLabel,
   formatAudioRouteShortLabel,
+  inferAudioOutputKind,
   isHeadsetRoute,
   resolveEffectiveAudioRoute,
 } from "../src/audioRouting.ts";
@@ -120,4 +124,44 @@ test("audio route labels, icons, headset predicate, and recovery delays", () => 
   assert.equal(isHeadsetRoute("speaker"), false);
   assert.ok(AUDIO_RECOVERY_RETRY_DELAYS_MS.length >= 2);
   assert.ok(AUDIO_RECOVERY_RETRY_DELAYS_MS.every((ms) => ms > 0));
+});
+
+test("inferAudioOutputKind, device list normalization, and native Android dev:<id>:<kind> IDs", () => {
+  assert.equal(inferAudioOutputKind("dev:42:bluetooth"), "bluetooth");
+  assert.equal(inferAudioOutputKind("dev:7:headset"), "headset");
+  assert.equal(inferAudioOutputKind("usb_headset"), "headset");
+  assert.equal(inferAudioOutputKind("earpiece"), "earpiece");
+  assert.equal(inferAudioOutputKind("speaker"), "speaker");
+  assert.equal(inferAudioOutputKind("force_speaker"), "force_speaker");
+  assert.equal(inferAudioOutputKind("default"), "default");
+
+  assert.equal(formatAudioRouteLongLabel("bluetooth"), "Bluetooth-гарнитура");
+  assert.equal(formatAudioRouteLongLabel("headset"), "Проводная гарнитура");
+  assert.equal(formatAudioRouteLongLabel("speaker"), "Громкая связь (динамик)");
+  assert.equal(formatAudioRouteLongLabel("earpiece"), "Телефон (ушной динамик)");
+
+  assert.equal(
+    resolveEffectiveAudioRoute({
+      availableOutputs: ["speaker", "earpiece", "dev:14:bluetooth"],
+      manualRoute: null,
+      pref: "auto",
+    }),
+    "dev:14:bluetooth",
+  );
+
+  const devices = buildAudioDevicesFromIds(["speaker", "earpiece", "speaker", ""], "earpiece");
+  assert.equal(devices.length, 2);
+  assert.equal(devices[0]?.id, "speaker");
+  assert.equal(devices[0]?.isActive, false);
+  assert.equal(devices[1]?.id, "earpiece");
+  assert.equal(devices[1]?.isActive, true);
+
+  const fallback = buildFallbackAudioDevices("speaker");
+  assert.deepEqual(
+    fallback.map((d) => ({ id: d.id, active: d.isActive })),
+    [
+      { id: "speaker", active: true },
+      { id: "earpiece", active: false },
+    ],
+  );
 });

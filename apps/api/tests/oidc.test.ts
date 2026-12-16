@@ -224,6 +224,8 @@ test("full OIDC PKCE login -> callback -> JWKS id_token verify -> single-use tic
         isBlocked: false,
         blockedAt: null,
         blockedReason: null,
+        firstLoginAt: new Date(),
+        lastLoginAt: new Date(),
         storageQuotaMb: null,
         createdAt: new Date(),
       };

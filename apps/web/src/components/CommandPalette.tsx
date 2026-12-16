@@ -27,6 +27,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { useBackdropClose } from "../lib/modalDismiss";
 import { getAvatarGradient, getInitials } from "../lib/uiHelpers";
 import { useModalA11y } from "../lib/useModalA11y";
 
@@ -190,6 +191,7 @@ export function CommandPalette(props: CommandPaletteProps) {
   const switchTab = props.switchTab ?? actions?.switchTab;
 
   useModalA11y({ open, onClose, containerRef: dialogRef, initialFocusRef: inputRef });
+  const backdropHandlers = useBackdropClose({ open, onClose });
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -702,12 +704,7 @@ export function CommandPalette(props: CommandPaletteProps) {
       role="dialog"
       aria-modal="true"
       aria-label="Быстрые команды и поиск"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-      onKeyDown={(e) => {
-        if (e.key === "Escape") onClose();
-      }}
+      {...backdropHandlers}
       className="animate-lsm-fade-in fixed inset-0 z-[70] flex items-start justify-center bg-black/70 px-4 pt-[10vh] pb-6 backdrop-blur-xs"
     >
       <div

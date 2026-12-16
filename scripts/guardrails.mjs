@@ -1232,8 +1232,10 @@ function checkJsTestQuality(norm, source, scanned, violations) {
     );
     const hasScriptLiteral =
       hasScriptImport ||
-      extractCodeStringLiterals(source, codeOnly).some((lit) =>
-        /(?:^|\/)(?:\.\.\/|scripts\/)(?!tests\/)[A-Za-z0-9_.-]+\.(?:mjs|js|cjs|ts)$/.test(lit),
+      extractCodeStringLiterals(source, codeOnly).some(
+        (lit) =>
+          /(?:^|\/)(?:\.\.\/|scripts\/)(?!tests\/)[A-Za-z0-9_.-]+\.(?:mjs|js|cjs|ts)$/.test(lit) ||
+          /(?:^|\/)infra\/deploy\/[A-Za-z0-9_.-]+\.sh$/.test(lit),
       );
     if (!hasScriptLiteral) {
       violations.push({

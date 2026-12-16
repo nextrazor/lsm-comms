@@ -17,3 +17,4 @@ export const userAiPreferences = pgTable("user_ai_preferences", {
 
 export * from "./schema-chat-telegram.js";
 export * from "./schema-release-channels.js";
+export * from "./schema-system-metrics.js";

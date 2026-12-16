@@ -62,6 +62,7 @@ export function createDesktopNotificationController(deps: DesktopNotificationDep
       isIncomingCall?: boolean;
       onClick?: () => void;
       onAction?: (actionIndex: number) => void;
+      onReply?: (replyText: string) => void;
     },
   ): TrackedNotificationLike | null {
     if (!NotifCtor?.isSupported?.()) return null;
@@ -83,6 +84,10 @@ export function createDesktopNotificationController(deps: DesktopNotificationDep
     notif.on("action", (_e, idx) => {
       cleanup();
       handlers?.onAction?.(typeof idx === "number" ? idx : 0);
+    });
+    notif.on("reply", (_e, reply) => {
+      cleanup();
+      if (typeof reply === "string") handlers?.onReply?.(reply);
     });
     notif.on("close", cleanup);
     notif.on("failed", (_e, err) => {
@@ -202,8 +207,16 @@ export function createDesktopNotificationController(deps: DesktopNotificationDep
     const settings = deps.getSettings();
     if (!settings.notifyMessages || !payload || typeof payload !== "object") return;
     if (!deps.isMainHiddenOrUnfocused()) return;
-    const p = payload as { title?: unknown; body?: unknown; conversationId?: unknown };
+    const p = payload as {
+      title?: unknown;
+      body?: unknown;
+      conversationId?: unknown;
+      mediaUrl?: unknown;
+      messageType?: unknown;
+    };
     const convId = typeof p.conversationId === "string" ? p.conversationId : "";
+    const allowInlineActions =
+      platform === "darwin" && !settings.privacyHideContent && Boolean(convId);
     showTrackedNotification(
       {
         title: settings.privacyHideContent
@@ -216,11 +229,30 @@ export function createDesktopNotificationController(deps: DesktopNotificationDep
           : typeof p.body === "string"
             ? p.body
             : "",
+        ...(allowInlineActions
+          ? {
+              hasReply: true,
+              replyPlaceholder: "Ответить...",
+              actions: [{ type: "button" as const, text: "Прочитано" }],
+            }
+          : {}),
       },
       {
         onClick: () => {
           clearFlashAndFocusMain();
           if (convId) deps.sendMain("desktop:open-conversation", convId);
+        },
+        onReply: (replyText) => {
+          const trimmed = replyText.trim();
+          if (convId && trimmed) {
+            deps.sendMain("desktop:reply-conversation", {
+              conversationId: convId,
+              text: trimmed,
+            });
+          }
+        },
+        onAction: () => {
+          if (convId) deps.sendMain("desktop:mark-conversation-read", convId);
         },
       },
     );

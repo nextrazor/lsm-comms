@@ -15,6 +15,9 @@ export { MessageNotificationToastCard } from "../MessageNotificationToastCard";
 const PreJoinScreen = lazy(() =>
   import("../PreJoinScreen").then((m) => ({ default: m.PreJoinScreen })),
 );
+const MeetingLinkArtifactsPage = lazy(() =>
+  import("./MeetingLinkArtifactsPage").then((m) => ({ default: m.MeetingLinkArtifactsPage })),
+);
 
 export type NavSection = "chats" | "contacts" | "meetings" | "calendar" | "mail" | "admin";
 
@@ -227,6 +230,18 @@ export function GuestMeetingEntryView(props: {
           </div>
         </div>
       );
+    if (guestMeetingInfo.status === "ended") {
+      return (
+        <Suspense fallback={<LoadingScreen text="Загрузка материалов встречи..." />}>
+          <MeetingLinkArtifactsPage
+            slug={guestSlug}
+            token={token}
+            user={user}
+            onBack={onClearGuestSlug}
+          />
+        </Suspense>
+      );
+    }
     return (
       <Suspense fallback={<PreJoinFallback />}>
         <PreJoinScreen
@@ -299,6 +314,19 @@ export function GuestMeetingEntryView(props: {
           </div>
         </div>
       );
+    if (guestMeetingInfo?.status === "ended") {
+      return (
+        <Suspense fallback={<LoadingScreen text="Загрузка материалов встречи..." />}>
+          <MeetingLinkArtifactsPage
+            slug={guestSlug}
+            token={null}
+            user={null}
+            onBack={onClearGuestSlug}
+            onSwitchEmployeeLogin={onSwitchEmployeeLogin}
+          />
+        </Suspense>
+      );
+    }
     return (
       <Suspense fallback={<PreJoinFallback />}>
         <PreJoinScreen

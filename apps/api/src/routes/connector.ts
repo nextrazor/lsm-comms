@@ -108,6 +108,10 @@ import {
   receiveLivekitWebhook,
 } from "../services/livekit.js";
 import {
+  isHumanLivekitIdentity,
+  maybeAutoStartMeetingRecording,
+} from "../services/meeting-automation.js";
+import {
   controlRoomEndMeeting,
   controlRoomInviteColleague,
   controlRoomLobby,
@@ -1522,24 +1526,41 @@ export async function registerConnectorRoutes(app: FastifyInstance): Promise<voi
     ) {
       const roomName = event.room.name;
       const identity = event.participant?.identity;
-      if (identity?.startsWith("user:") && isValidUuid(identity.slice(5))) {
-        const { target } = await findCallSessionByAnyRoom(roomName);
+      const isHuman = isHumanLivekitIdentity(identity);
+      const isEmployee = Boolean(identity?.startsWith("user:") && isValidUuid(identity.slice(5)));
+      if (isHuman) {
+        const { direct, target } = await findCallSessionByAnyRoom(roomName);
         if (target) {
-          const userId = identity.slice(5);
-          if (event.event === "participant_joined" && target.status !== "ended")
-            markUserInLivekitCall(userId, target.id, roomName, event.participant?.sid);
-          else if (event.event === "participant_left") {
-            unmarkUserInLivekitCall(userId, target.id, roomName, event.participant?.sid);
-            clearRecentVideoChatParticipant(target.id, userId);
+          if (isEmployee) {
+            const userId = identity!.slice(5);
+            if (event.event === "participant_joined" && target.status !== "ended")
+              markUserInLivekitCall(userId, target.id, roomName, event.participant?.sid);
+            else if (event.event === "participant_left") {
+              unmarkUserInLivekitCall(userId, target.id, roomName, event.participant?.sid);
+              clearRecentVideoChatParticipant(target.id, userId);
+            }
+            fireAndForget(
+              hasActiveGroupVideoChat(target.id).then((active) =>
+                active ? emitGroupVideoChatUpdated(target.conversationId) : undefined,
+              ),
+              app.log,
+              "groupVideoChatLiveCount",
+              { callId: target.id },
+            );
           }
-          fireAndForget(
-            hasActiveGroupVideoChat(target.id).then((active) =>
-              active ? emitGroupVideoChatUpdated(target.conversationId) : undefined,
-            ),
-            app.log,
-            "groupVideoChatLiveCount",
-            { callId: target.id },
-          );
+          if (
+            event.event === "participant_joined" &&
+            direct &&
+            target.autoStartRecording &&
+            target.status !== "ended"
+          ) {
+            fireAndForget(
+              maybeAutoStartMeetingRecording(target),
+              app.log,
+              "autoStartMeetingRecording",
+              { meetingId: target.id },
+            );
+          }
         }
       }
       void handleBreakoutLivekitParticipantWebhook(roomName).catch(() => {});

@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { type ChangeEvent, type FormEvent, useEffect, useRef, useState } from "react";
 import { api } from "../api";
+import { appendTagUnique as appendUniqueTag } from "../lib/tagHelpers";
 import { getAvatarGradient, getTagBadgeClass } from "../lib/uiHelpers";
 import { GroupTopicsSetting } from "./chat/GroupTopicsSetting";
 import { Button, Field, Input, Modal, Textarea } from "./ui/Primitives";
@@ -35,13 +36,6 @@ const PRESET_TAGS = [
   "Поддержка",
   "Важное",
 ] as const;
-const normalizeTag = (raw: string) => raw.trim().replace(/^#+/, "").trim().slice(0, 32);
-const appendUniqueTag = (list: string[], raw: string) => {
-  const clean = normalizeTag(raw);
-  if (!clean || list.length >= 20 || list.some((t) => t.toLowerCase() === clean.toLowerCase()))
-    return list;
-  return [...list, clean];
-};
 
 export interface ConversationInfoModalProps {
   open: boolean;
@@ -205,10 +199,21 @@ export function ConversationInfoModal({
       ? "Информация о канале"
       : "Информация о группе";
 
+  const isDirty =
+    editing &&
+    (title !== conversation.title ||
+      description !== (conversation.description ?? "") ||
+      tagInput.trim().length > 0 ||
+      JSON.stringify(tags) !== JSON.stringify(conversation.tags ?? []) ||
+      (isChannel &&
+        (isPublic !== conversation.isPublic ||
+          isBroadcast !== conversation.isBroadcast ||
+          commentsEnabled !== Boolean(conversation.commentsEnabled))));
   return (
     <Modal
       open={open}
       onClose={onClose}
+      dirty={isDirty}
       disabled={busy}
       size="lg"
       testId="conversation-info-modal"

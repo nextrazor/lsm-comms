@@ -282,9 +282,23 @@
             },
           ],
           downloaded: [
-            "Обновление готово к установке",
-            "Файл скачан и проверен по SHA-256",
+            s.deferredInstall
+              ? "Установка отложена до завершения созвона"
+              : "Обновление готово к установке",
+            s.deferredInstall
+              ? "Приложение автоматически обновится сразу после выхода из звонка"
+              : "Файл скачан и проверен по SHA-256",
             () => {
+              if (s.deferredInstall) {
+                setAlert(
+                  "alert ok",
+                  "Идёт активный звонок — установка запустится автоматически после его завершения.",
+                );
+                installBtn.style.display = "inline-flex";
+                installBtn.disabled = true;
+                checkBtn.style.display = "none";
+                return;
+              }
               installBtn.style.display = "inline-flex";
               installBtn.disabled = false;
               checkBtn.style.display = "none";

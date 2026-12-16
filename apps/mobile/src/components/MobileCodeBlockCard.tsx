@@ -168,7 +168,7 @@ export function MobileCodeBlockCard({
   };
 
   const body = (
-    <View style={{ padding: 10, flex: wrapped ? 1 : undefined }}>
+    <View style={{ padding: 10 }}>
       {highlightedLines.map((row) => (
         <View key={`ln-${row.lineNo}`} style={{ flexDirection: "row", gap: 8 }}>
           <Text

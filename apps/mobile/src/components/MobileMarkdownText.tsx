@@ -388,7 +388,7 @@ function renderBlocks(
             return (
               <View key={itemKey} style={styles.listRow}>
                 <Text style={styles.listMarker}>{b.ordered ? `${itemPos + 1}.` : "•"}</Text>
-                <Text selectable style={styles.listItemText}>
+                <Text selectable style={[styles.listItemText, opts.textStyleOverride]}>
                   {renderInlineNodes(it.children, { ...inlineBase, keyPrefix: itemKey })}
                 </Text>
               </View>

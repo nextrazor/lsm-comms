@@ -99,19 +99,22 @@ export function ResetUserPasswordModal({
     }
   };
 
+  const isDirty = !successPassword && (newPassword.length > 0 || confirmPassword.length > 0);
+
   return (
     <ModalSheet
       visible={visible}
       onClose={() => {
         if (!resetting) onClose();
       }}
+      dirty={isDirty}
       title="Сброс пароля"
       subtitle={`${user.displayName}${user.email ? ` (${user.email})` : ""}`}
       headerLeft={<Badge tone="warning" icon="key-outline" label="Админ" />}
       scrollable
       maxHeight="82%"
       testID="reset-password-modal"
-      footer={
+      footer={({ requestClose }) =>
         successPassword ? (
           <Btn label="Готово" testID="reset-password-done-btn" onPress={onClose} fullWidth />
         ) : (
@@ -120,7 +123,7 @@ export function ResetUserPasswordModal({
               label="Отмена"
               variant="secondary"
               disabled={resetting}
-              onPress={onClose}
+              onPress={requestClose}
               style={s.flex1}
             />
             <Btn

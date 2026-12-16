@@ -4,6 +4,7 @@
 /.env.production
 /docker-compose.override.yml
 /.deployed-revision
+/.built-revision
 /infra/livekit/livekit.prod.yaml
 /infra/livekit/egress.prod.yaml
 /infra/seaweedfs/s3.prod.config.json

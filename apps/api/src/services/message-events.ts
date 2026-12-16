@@ -1,4 +1,9 @@
-import type { ChatMessageDTO, ConversationSummaryDTO, ConversationType } from "@lsm/shared";
+import {
+  type ChatMessageDTO,
+  type ConversationSummaryDTO,
+  type ConversationType,
+  parseMediaContent,
+} from "@lsm/shared";
 import { and, eq } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { conversationMembers, conversations } from "../db/schema.js";
@@ -6,6 +11,39 @@ import { fireAndForget } from "../lib/async-helpers.js";
 import { getSocketServer } from "../realtime/socket.js";
 import { activeMuteDate } from "./conversation-access.js";
 import { sendNewMessagePush } from "./web-push.js";
+
+function inferImageMimeType(url: string, fallback: string): string {
+  const clean = url.split(/[?#]/, 1)[0]?.toLowerCase() ?? "";
+  if (clean.endsWith(".webp")) return "image/webp";
+  if (clean.endsWith(".gif")) return "image/gif";
+  if (clean.endsWith(".jpg") || clean.endsWith(".jpeg")) return "image/jpeg";
+  if (clean.endsWith(".png")) return "image/png";
+  return fallback;
+}
+
+export function extractNotificationMedia(
+  msg: Pick<ChatMessageDTO, "type" | "content" | "attachments">,
+): { mediaUrl: string; mediaMimeType: string } | null {
+  if (msg.type === "sticker" || msg.type === "gif") {
+    const { url } = parseMediaContent(msg.content ?? "");
+    const trimmed = url.trim();
+    if (!trimmed) return null;
+    const fallback = msg.type === "gif" ? "image/gif" : "image/png";
+    return { mediaUrl: trimmed, mediaMimeType: inferImageMimeType(trimmed, fallback) };
+  }
+  if (msg.type === "media" && msg.attachments?.length) {
+    const img = msg.attachments.find(
+      (a) => a.kind === "image" || a.mimeType.toLowerCase().startsWith("image/"),
+    );
+    if (img?.url) {
+      return {
+        mediaUrl: img.url,
+        mediaMimeType: img.mimeType || inferImageMimeType(img.url, "image/jpeg"),
+      };
+    }
+  }
+  return null;
+}
 
 function formatMsgPreview(msg: ChatMessageDTO): string {
   if (msg.type === "sticker") return "Стикер";
@@ -82,6 +120,7 @@ export async function markSenderReadAndNotifyNewMessage(
     .from(conversationMembers)
     .where(eq(conversationMembers.conversationId, conversationId));
   const preview = formatMsgPreview(message);
+  const media = extractNotificationMedia(message);
   const conversationTitle =
     conv.type === "dm" ? message.senderName : conv.title || defaultRoomTitle(conv.type);
   const lastMessage: ConversationSummaryDTO["lastMessage"] = {
@@ -112,9 +151,13 @@ export async function markSenderReadAndNotifyNewMessage(
         conversationTitle,
         conversationType: conv.type,
         messageId: message.id,
+        messageType: message.type,
         senderId: message.senderId,
         senderName: message.senderName,
+        senderAvatarUrl: message.senderAvatarUrl ?? null,
         preview,
+        mediaUrl: media?.mediaUrl ?? null,
+        mediaMimeType: media?.mediaMimeType ?? null,
         createdAt: message.createdAt,
       });
     }
@@ -125,9 +168,15 @@ export async function markSenderReadAndNotifyNewMessage(
         recipientUserIds: pushRecipients,
         conversationId,
         conversationTitle,
+        conversationType: conv.type,
+        messageId: message.id,
+        senderId: message.senderId,
         senderName: message.senderName,
+        senderAvatarUrl: message.senderAvatarUrl ?? null,
         messageType: message.type,
         content: preview,
+        mediaUrl: media?.mediaUrl ?? null,
+        mediaMimeType: media?.mediaMimeType ?? null,
       }),
       undefined,
       "sendNewMessagePush",

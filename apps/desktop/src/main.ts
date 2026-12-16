@@ -17,6 +17,7 @@ import {
   shell,
   Tray,
 } from "electron";
+import { createDesktopCallUpdateGuard } from "./call-update-guard";
 import {
   ALLOWED_PERMISSIONS,
   DEFAULT_SERVER_URL,
@@ -77,13 +78,11 @@ let pickerWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let updater: ReturnType<typeof createDesktopUpdater> | null = null;
 let isQuitting = false;
-let isCallActive = false;
 let currentUnreadCount = 0;
 let lastLoadError: string | null = null;
 let pendingDeepLinkUrl: string | null = null;
 let currentScreenSharePreset = "universal";
 let activeIncomingCallTooltip: string | null = null;
-let activeCallPowerSaveId: number | null = null;
 let boundsPersistTimer: ReturnType<typeof setTimeout> | null = null;
 let idleCacheClearTimer: ReturnType<typeof setTimeout> | null = null;
 let startupUpdateTimer: ReturnType<typeof setTimeout> | null = null;
@@ -234,21 +233,25 @@ const notifications = createDesktopNotificationController({
   appDock: process.platform === "darwin" ? app.dock : undefined,
 });
 
-function setCallActiveState(active: boolean): void {
-  isCallActive = active;
-  if (active) {
-    clearIdleCacheTimer();
-    if (activeCallPowerSaveId === null || !powerSaveBlocker.isStarted(activeCallPowerSaveId)) {
-      activeCallPowerSaveId = powerSaveBlocker.start("prevent-display-sleep");
-    }
-  } else if (activeCallPowerSaveId !== null) {
-    if (powerSaveBlocker.isStarted(activeCallPowerSaveId))
-      powerSaveBlocker.stop(activeCallPowerSaveId);
-    activeCallPowerSaveId = null;
-  }
-  alive(mainWindow)?.webContents.setBackgroundThrottling(false);
-  globalMicHotkey.setCallActive(active);
+async function clearCacheAndReloadWindow(target?: Electron.WebContents): Promise<void> {
+  await session.defaultSession.clearCache().catch(() => {});
+  await session.defaultSession.clearStorageData({ storages: ["cachestorage"] }).catch(() => {});
+  if (target && !target.isDestroyed()) target.reloadIgnoringCache();
+  else alive(mainWindow)?.webContents.reloadIgnoringCache();
 }
+
+const callUpdateGuard = createDesktopCallUpdateGuard({
+  powerSaveBlocker,
+  onClearIdleCacheTimer: clearIdleCacheTimer,
+  onDisableBackgroundThrottling: () =>
+    alive(mainWindow)?.webContents.setBackgroundThrottling(false),
+  onCallActiveChanged: (active) => {
+    globalMicHotkey.setCallActive(active);
+    updater?.onCallActiveChanged(active);
+  },
+  onClearCacheAndReload: () => clearCacheAndReloadWindow(),
+});
+const setCallActiveState = (active: boolean) => callUpdateGuard.setCallActive(active);
 
 function flushPersistBounds(): void {
   if (boundsPersistTimer) {
@@ -736,11 +739,11 @@ function createMainWindow(): void {
     alive(mainWindow)?.flashFrame(false);
   });
   mainWindow.on("hide", () => {
-    if (isCallActive) return;
+    if (callUpdateGuard.isCallActive()) return;
     clearIdleCacheTimer();
     idleCacheClearTimer = setTimeout(() => {
       idleCacheClearTimer = null;
-      if (!isCallActive && !alive(mainWindow)?.isVisible())
+      if (!callUpdateGuard.isCallActive() && !alive(mainWindow)?.isVisible())
         void session.defaultSession.clearCache().catch(() => {});
     }, 15 * 60_000);
   });
@@ -875,13 +878,8 @@ function registerIpcHandlers(): void {
       resolvePendingPick({});
       closeWin(pickerWindow);
     },
-    "desktop:clear-cache-and-reload": async (event) => {
-      await session.defaultSession.clearCache().catch(() => {});
-      await session.defaultSession.clearStorageData({ storages: ["cachestorage"] }).catch(() => {});
-      if (!event.sender.isDestroyed()) event.sender.reloadIgnoringCache();
-      else alive(mainWindow)?.webContents.reloadIgnoringCache();
-      return { ok: true };
-    },
+    "desktop:clear-cache-and-reload": (event) =>
+      callUpdateGuard.requestCacheReload(() => clearCacheAndReloadWindow(event.sender)),
     "desktop:get-connect-state": (event) => {
       let mode: "error" | "settings" = "settings";
       try {
@@ -1064,6 +1062,7 @@ if (!(TEST_USER_DATA_DIR ? true : app.requestSingleInstanceLock())) {
       appVersion: APP_VERSION,
       appBuild: APP_BUILD,
       getServerUrl: getActiveServerUrl,
+      isCallActive: () => callUpdateGuard.isCallActive(),
       onStateChange: broadcastUpdaterState,
       onOpenUpdaterWindow: () => {
         focusMainWindow();

@@ -1,9 +1,49 @@
 import assert from "node:assert/strict";
-import { describe, test } from "node:test";
+import { type ModuleHooks, registerHooks } from "node:module";
+import { after, before, describe, test } from "node:test";
 import {
   applyMobileRichQuickFormat,
   compileMobileRichBlocks,
 } from "../src/components/chat/mobileRichEditorHelpers";
+
+let hooks: ModuleHooks | null = null;
+let captionPrefMod!: typeof import("../src/lib/captionPositionPref");
+let markdownStylesMod!: typeof import("../src/components/mobileMarkdownStyles");
+
+before(async () => {
+  hooks = registerHooks({
+    resolve(specifier, _context, nextResolve) {
+      if (specifier === "expo-secure-store") return { url: "mock:rich-secure", shortCircuit: true };
+      if (specifier === "react-native") return { url: "mock:rich-rn", shortCircuit: true };
+      return nextResolve(specifier, _context);
+    },
+    load(url, context, nextLoad) {
+      if (url === "mock:rich-secure") {
+        return {
+          format: "commonjs",
+          shortCircuit: true,
+          source:
+            "module.exports = { getItemAsync: async () => null, setItemAsync: async () => {} };",
+        };
+      }
+      if (url === "mock:rich-rn") {
+        return {
+          format: "commonjs",
+          shortCircuit: true,
+          source:
+            "module.exports = { Linking: { openURL: async () => {} }, Platform: { select: (o) => o.default ?? o.ios }, StyleSheet: { create: (s) => s } };",
+        };
+      }
+      return nextLoad(url, context);
+    },
+  });
+  captionPrefMod = await import("../src/lib/captionPositionPref");
+  markdownStylesMod = await import("../src/components/mobileMarkdownStyles");
+});
+
+after(() => {
+  hooks?.deregister();
+});
 
 describe("Mobile Rich Text Editor helpers", () => {
   test("compiles text before media into captionPosition above and interleaved blocks when text follows", () => {
@@ -59,5 +99,36 @@ describe("Mobile Rich Text Editor helpers", () => {
     assert.equal(applyMobileRichQuickFormat("heading", "тема", 0, 4).text, "## тема");
     assert.equal(applyMobileRichQuickFormat("checklist", "шаг", 0, 3).text, "- [ ] шаг");
     assert.equal(applyMobileRichQuickFormat("clear", "**жирный**", 0, 10).text, "жирный");
+  });
+
+  test("persists and restores captionPosition preference in mobile storage", async () => {
+    const map = new Map<string, string>();
+    const store = {
+      getItemAsync: async (k: string) => map.get(k) ?? null,
+      setItemAsync: async (k: string, v: string) => {
+        map.set(k, v);
+      },
+    };
+    await captionPrefMod.saveCaptionPositionPref("above", store);
+    assert.equal(captionPrefMod.getCachedCaptionPositionPref(), "above");
+    assert.equal(await captionPrefMod.loadCaptionPositionPref(store), "above");
+    await captionPrefMod.saveCaptionPositionPref("below", store);
+    assert.equal(captionPrefMod.getCachedCaptionPositionPref(), "below");
+    assert.equal(await captionPrefMod.loadCaptionPositionPref(store), "below");
+  });
+
+  test("markdown list and preview styles avoid flex: 1 so shrink-to-fit bubbles never collapse in Yoga", async () => {
+    const { getThemePalette } = await import("../src/theme");
+    const styles = markdownStylesMod.createMobileMarkdownStyles(
+      getThemePalette("dark"),
+      true,
+      true,
+    );
+    // flex: 1 sets flexBasis: 0 in Yoga 3, collapsing list-only message bubbles to ~60px.
+    assert.equal("flex" in styles.listItemText ? styles.listItemText.flex : undefined, undefined);
+    assert.equal(styles.listItemText.flexShrink, 1);
+    assert.equal("flex" in styles.previewCol ? styles.previewCol.flex : undefined, undefined);
+    assert.equal(styles.previewCol.flexShrink, 1);
+    assert.equal(styles.codeLang.flexShrink, 1);
   });
 });

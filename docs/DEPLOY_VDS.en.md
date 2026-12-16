@@ -138,7 +138,7 @@ To automatically update the server on every push to `main` without GitHub Action
    chmod 600 /var/lib/lsm-comms-autodeploy/config.env
    # Set REPO_URL=git@github.com:<org>/<repo>.git and HEALTHCHECK_URL=https://comms.<your-domain>/api/v1/auth/providers
 
-   install -m 755 infra/deploy/autodeploy.sh infra/deploy/deploy-local.sh /var/lib/lsm-comms-autodeploy/bin/
+   install -m 755 infra/deploy/autodeploy.sh infra/deploy/deploy-local.sh infra/deploy/build-publish-clients.sh infra/deploy/check-active-calls.sh /var/lib/lsm-comms-autodeploy/bin/
    install -m 644 infra/deploy/rsync-exclude /var/lib/lsm-comms-autodeploy/bin/
    ```
 
@@ -157,5 +157,13 @@ To automatically update the server on every push to `main` without GitHub Action
    systemctl list-timers lsm-comms-autodeploy.timer --no-pager
    journalctl -u lsm-comms-autodeploy.service -n 100 --no-pager
    ```
+
+### Call-Safe Updates (Deferring Deploy During Active Meetings)
+
+`autodeploy.sh` and `deploy-local.sh` use `infra/deploy/check-active-calls.sh` backed by the API loopback endpoint `GET /internal/deploy-readiness` (and admin `GET /api/v1/admin/deploy-readiness`) to prevent disrupting ongoing meetings, calls, server recordings, lobbies, or Plushkin AI-agent sessions:
+
+- **Gate 1 (before `docker compose build`):** if any live LiveKit rooms (`numParticipants > 0` or `activeRecording`), active recordings, fresh ringing calls, waiting lobbies, or AI sessions are running (or LiveKit is temporarily unreachable, fail-safe), the deploy is deferred without marking the commit as failed and retried automatically on the next 60s timer tick until all calls finish.
+- **Gate 2 (before `db:push` & container swap):** re-checks after building images (in case a call started during the build), waits up to `DEPLOY_POST_BUILD_WAIT_MAX_SEC` (default `600s`, polling every `DEPLOY_WAIT_POLL_SEC=15s`) or exits with code `75` (deferred), and confirms a short quiet window (`DEPLOY_QUIET_CONFIRM_SEC=5s`) before swapping containers.
+- **Emergency override:** pass `--force-during-calls` (or `FORCE_DEPLOY_DURING_CALLS=true`) when an urgent hotfix must bypass active calls.
 
 During updates, `autodeploy.sh` syncs code into `/opt/lsm-comms` while preserving `.env`, `docker-compose.override.yml`, and production configs (`infra/deploy/rsync-exclude`), and `deploy-local.sh` rebuilds and restarts only `api` (after `db:push` and `/health` + `APP_REVISION` verification) and `web`, leaving `postgres`, `redis`, `seaweedfs`, `livekit`, and `livekit-egress` untouched.

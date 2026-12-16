@@ -70,6 +70,7 @@ export function ExternalInviteModal({
     <ModalSheet
       visible={visible}
       onClose={onClose}
+      dirty={!invite && label.trim().length > 0}
       title="Пригласить внешнего собеседника"
       subtitle="Одноразовая ссылка на личный чат (1-на-1)"
       maxHeight="75%"

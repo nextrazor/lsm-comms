@@ -439,9 +439,13 @@ function TopicEditorModal({
   onSubmit: (body: { title: string; iconEmoji: string; iconColor: string }) => Promise<void>;
 }) {
   const initial = editor.mode === "edit" ? editor.topic : null;
-  const [title, setTitle] = useState(initial?.title ?? "");
-  const [iconEmoji, setIconEmoji] = useState<string>(initial?.iconEmoji ?? TOPIC_ICON_PRESETS[0]);
-  const [iconColor, setIconColor] = useState<string>(initial?.iconColor ?? TOPIC_COLOR_PRESETS[0]);
+  const initTitle = initial?.title ?? "";
+  const initEmoji = initial?.iconEmoji ?? TOPIC_ICON_PRESETS[0];
+  const initColor = initial?.iconColor ?? TOPIC_COLOR_PRESETS[0];
+  const [title, setTitle] = useState(initTitle);
+  const [iconEmoji, setIconEmoji] = useState<string>(initEmoji);
+  const [iconColor, setIconColor] = useState<string>(initColor);
+  const isDirty = title !== initTitle || iconEmoji !== initEmoji || iconColor !== initColor;
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     const clean = title.trim();
@@ -451,14 +455,32 @@ function TopicEditorModal({
     <Modal
       open
       onClose={onClose}
+      dirty={isDirty}
       disabled={busy}
       size="sm"
       testId="topic-editor-modal"
       title={editor.mode === "create" ? "Новая тема" : "Изменить тему"}
       icon={<MessagesSquare className="h-4 w-4" />}
       bodyClassName="p-4"
+      footer={({ requestClose }) => (
+        <div className="flex justify-end gap-2">
+          <Button variant="ghost" onClick={requestClose} disabled={busy}>
+            Отмена
+          </Button>
+          <Button
+            type="submit"
+            form="topic-editor-form"
+            variant="primary"
+            data-testid="topic-editor-submit"
+            loading={busy}
+            disabled={!title.trim()}
+          >
+            {editor.mode === "create" ? "Создать тему" : "Сохранить"}
+          </Button>
+        </div>
+      )}
     >
-      <form onSubmit={handleSubmit} className="space-y-4">
+      <form id="topic-editor-form" onSubmit={handleSubmit} className="space-y-4">
         <div className="flex items-center gap-3">
           <span
             className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full text-2xl"
@@ -508,20 +530,6 @@ function TopicEditorModal({
           </div>
         </Field>
         {error && <p className="text-xs text-rose-400">{error}</p>}
-        <div className="flex justify-end gap-2">
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            Отмена
-          </Button>
-          <Button
-            type="submit"
-            variant="primary"
-            data-testid="topic-editor-submit"
-            loading={busy}
-            disabled={!title.trim()}
-          >
-            {editor.mode === "create" ? "Создать тему" : "Сохранить"}
-          </Button>
-        </div>
       </form>
     </Modal>
   );

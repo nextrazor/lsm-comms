@@ -186,9 +186,44 @@ export function EmojiPackModal({
   };
 
   const modalTitle = pack ? pack.title : mode === "create" ? "Создать пак эмодзи" : "Пак эмодзи";
+  const isDirty =
+    !pack &&
+    mode === "create" &&
+    (title.trim().length > 0 || description.trim().length > 0 || selectedFiles.length > 0);
 
   return (
-    <Modal open onClose={onClose} title={modalTitle} size="md">
+    <Modal
+      open
+      onClose={onClose}
+      dirty={isDirty}
+      disabled={busy}
+      title={modalTitle}
+      size="md"
+      footer={
+        !loading && !pack && mode === "create"
+          ? ({ requestClose }) => (
+              <div className="flex justify-end gap-2">
+                <Button variant="ghost" onClick={requestClose} disabled={busy}>
+                  Отмена
+                </Button>
+                <Button
+                  variant="primary"
+                  onClick={() => void handleCreateSubmit()}
+                  disabled={busy || !title.trim()}
+                  data-testid="emoji-pack-create-submit"
+                >
+                  {busy ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Sparkles className="h-4 w-4" />
+                  )}
+                  <span>Создать пак</span>
+                </Button>
+              </div>
+            )
+          : undefined
+      }
+    >
       <div className="space-y-4" data-testid="emoji-pack-modal">
         {loading ? (
           <div className="flex items-center justify-center gap-2 py-10 text-xs text-fg-muted">
@@ -283,24 +318,6 @@ export function EmojiPackModal({
               )}
             </div>
             {error && <p className="text-xs text-rose-400">{error}</p>}
-            <div className="flex justify-end gap-2 pt-2">
-              <Button variant="ghost" onClick={onClose} disabled={busy}>
-                Отмена
-              </Button>
-              <Button
-                variant="primary"
-                onClick={() => void handleCreateSubmit()}
-                disabled={busy || !title.trim()}
-                data-testid="emoji-pack-create-submit"
-              >
-                {busy ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Sparkles className="h-4 w-4" />
-                )}
-                <span>Создать пак</span>
-              </Button>
-            </div>
           </div>
         ) : pack ? (
           <>

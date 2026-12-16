@@ -7,7 +7,6 @@ import {
   useTracks,
 } from "@livekit/react-native";
 import {
-  type Participant,
   type RemoteParticipant,
   type RemoteTrack,
   type RemoteTrackPublication,
@@ -15,18 +14,11 @@ import {
   Track,
 } from "livekit-client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AppState } from "react-native";
-import { attachMobileAppStateRecovery } from "../../callResilience";
-import type { useMeetingSession } from "../../hooks/useMeetingSession";
+import type { MeetingToastInput, useMeetingSession } from "../../hooks/useMeetingSession";
 import type { MobileSocket } from "../../socket";
-import { playToneProfile } from "../../soundEffects";
-import { buildMobileAudioCaptureOptions, type MobileNoiseSuppressionMode } from "../../storage";
+import type { MobileNoiseSuppressionMode } from "../../storage";
 import type { ActiveCallState, BreakoutRoomChatMessage, ServerToClientEvents } from "../../types";
-import {
-  buildMobileVideoCaptureOptions,
-  buildMobileVideoPublishOptions,
-  type MobileVideoStreamConfig,
-} from "../../videoPresets";
+import type { MobileVideoStreamConfig } from "../../videoPresets";
 import {
   attachInAppHotkeyListener,
   CONTROL_DATA_TOPIC,
@@ -40,6 +32,7 @@ import {
 import { collectMinimizedVideoSources, type MinimizedVideoSource } from "./MinimizedCallOverlay";
 import type { ParticipantListItem } from "./ParticipantsModal";
 import type { ParticipantTrackBundle } from "./ParticipantTile";
+import { useLocalMediaControls } from "./useLocalMediaControls";
 
 const ROOM_TRACK_SOURCES: Track.Source[] = [
   Track.Source.Camera,
@@ -58,6 +51,8 @@ export function useMeetingRoomBridge({
   onDesiredAudioChange,
   onDesiredVideoChange,
   onRecoverAudioSession,
+  onMicPermissionGranted,
+  onShowToast,
   noiseMode,
   noiseStrength,
   onChangeNoiseMode,
@@ -75,6 +70,8 @@ export function useMeetingRoomBridge({
   onDesiredAudioChange: (next: boolean) => void;
   onDesiredVideoChange: (next: boolean) => void;
   onRecoverAudioSession: () => Promise<void>;
+  onMicPermissionGranted: () => void;
+  onShowToast?: (toast: MeetingToastInput) => void;
   noiseMode: MobileNoiseSuppressionMode;
   noiseStrength: number;
   onChangeNoiseMode: (m: MobileNoiseSuppressionMode) => void;
@@ -99,17 +96,12 @@ export function useMeetingRoomBridge({
     Record<string, { mode: MobileNoiseSuppressionMode; strength: number }>
   >({});
 
-  const desiredMicRef = useRef(desiredAudio);
-  desiredMicRef.current = desiredAudio;
-  const desiredCamRef = useRef(desiredVideo);
-  desiredCamRef.current = desiredVideo;
   const selfMicVolRef = useRef(selfMicVol);
   selfMicVolRef.current = selfMicVol;
   const noiseModeRef = useRef(noiseMode);
   noiseModeRef.current = noiseMode;
   const noiseStrengthRef = useRef(noiseStrength);
   noiseStrengthRef.current = noiseStrength;
-  const facingAppliedRef = useRef(false);
 
   useEffect(() => setSelfMicVol(defaultMicVol), [defaultMicVol]);
 
@@ -121,88 +113,25 @@ export function useMeetingRoomBridge({
     );
   }, [participants, setParticipantIdentities]);
 
-  const flipCamera = useCallback(() => {
-    const track = localParticipant.getTrackPublication(Track.Source.Camera)?.track as
-      | { mediaStreamTrack?: { _switchCamera?: () => void } }
-      | undefined;
-    track?.mediaStreamTrack?._switchCamera?.();
-  }, [localParticipant]);
-
-  useEffect(() => {
-    if (initialFacing === "environment" && isCameraEnabled && !facingAppliedRef.current) {
-      facingAppliedRef.current = true;
-      flipCamera();
-    }
-  }, [flipCamera, initialFacing, isCameraEnabled]);
-
-  const resyncLocalMedia = useCallback(async () => {
-    await onRecoverAudioSession().catch(() => {});
-    if (desiredMicRef.current) {
-      const micPub = localParticipant.getTrackPublication(Track.Source.Microphone);
-      const mst = micPub?.track?.mediaStreamTrack;
-      const micBroken =
-        !localParticipant.isMicrophoneEnabled ||
-        !micPub?.track ||
-        mst?.readyState === "ended" ||
-        Boolean(mst?.muted);
-      if (micBroken) {
-        if (micPub?.track && (mst?.readyState === "ended" || mst?.muted)) {
-          await localParticipant.setMicrophoneEnabled(false).catch(() => {});
-        }
-        await localParticipant
-          .setMicrophoneEnabled(true, buildMobileAudioCaptureOptions(noiseMode))
-          .catch(() => {});
-      }
-    }
-    if (desiredCamRef.current && !localParticipant.isCameraEnabled) {
-      await localParticipant
-        .setCameraEnabled(
-          true,
-          buildMobileVideoCaptureOptions(videoStreamConfig),
-          buildMobileVideoPublishOptions(videoStreamConfig),
-        )
-        .catch(() => {});
-    }
-  }, [localParticipant, noiseMode, onRecoverAudioSession, videoStreamConfig]);
-
-  useEffect(() => {
-    const onReconnected = () => {
-      session.refreshInvites();
-      void resyncLocalMedia();
-    };
-    const onTrackMuted = (
-      pub: { source?: Track.Source; track?: { mediaStreamTrack?: MediaStreamTrack } },
-      part: Participant,
-    ) => {
-      if (!part.isLocal || session.switchingRoomRef.current || room.state === "disconnected")
-        return;
-      if (pub.source === Track.Source.Microphone) {
-        // Ignore OS/background interruptions (e.g. incoming cellular call) so mic recovers on return.
-        const mst = pub.track?.mediaStreamTrack;
-        if (AppState.currentState === "active" && mst?.readyState === "live" && !mst.muted) {
-          onDesiredAudioChange(false);
-        }
-      } else if (pub.source === Track.Source.Camera && AppState.currentState === "active") {
-        onDesiredVideoChange(false);
-      }
-    };
-    room.on(RoomEvent.Reconnected, onReconnected).on(RoomEvent.TrackMuted, onTrackMuted);
-    return () => {
-      room.off(RoomEvent.Reconnected, onReconnected).off(RoomEvent.TrackMuted, onTrackMuted);
-    };
-  }, [
+  const { micBusy, flipCamera, toggleMic, toggleCam } = useLocalMediaControls({
+    room,
+    localParticipant,
+    isMicrophoneEnabled,
+    isCameraEnabled,
+    socket,
+    switchingRoomRef: session.switchingRoomRef,
+    refreshInvites: session.refreshInvites,
+    desiredAudio,
+    desiredVideo,
     onDesiredAudioChange,
     onDesiredVideoChange,
-    resyncLocalMedia,
-    room,
-    session.refreshInvites,
-    session.switchingRoomRef,
-  ]);
-
-  useEffect(
-    () => attachMobileAppStateRecovery(socket, () => void resyncLocalMedia()),
-    [resyncLocalMedia, socket],
-  );
+    onRecoverAudioSession,
+    onMicPermissionGranted,
+    onShowToast,
+    noiseMode,
+    videoStreamConfig,
+    initialFacing,
+  });
 
   const sendControl = useCallback(
     (payload: Record<string, unknown>) => {
@@ -425,27 +354,6 @@ export function useMeetingRoomBridge({
     };
   }, [room, session.agentVoiceMuted]);
 
-  const toggleMic = useCallback(async () => {
-    const next = !isMicrophoneEnabled;
-    onDesiredAudioChange(next);
-    void playToneProfile(next ? "mic_unmute" : "mic_mute");
-    await localParticipant
-      .setMicrophoneEnabled(next, next ? buildMobileAudioCaptureOptions(noiseMode) : undefined)
-      .catch(() => {});
-  }, [isMicrophoneEnabled, localParticipant, noiseMode, onDesiredAudioChange]);
-
-  const toggleCam = useCallback(async () => {
-    const next = !isCameraEnabled;
-    onDesiredVideoChange(next);
-    await localParticipant
-      .setCameraEnabled(
-        next,
-        next ? buildMobileVideoCaptureOptions(videoStreamConfig) : undefined,
-        next ? buildMobileVideoPublishOptions(videoStreamConfig) : undefined,
-      )
-      .catch(() => {});
-  }, [isCameraEnabled, localParticipant, onDesiredVideoChange, videoStreamConfig]);
-
   useEffect(
     () => attachInAppHotkeyListener(session.hotkeysConfig.inApp, () => void toggleMic()),
     [session.hotkeysConfig.inApp, toggleMic],
@@ -546,6 +454,7 @@ export function useMeetingRoomBridge({
     participantsCount: participants.length,
     isMicrophoneEnabled,
     isCameraEnabled,
+    micBusy,
     handRaised,
     handMap,
     selfMicVol,

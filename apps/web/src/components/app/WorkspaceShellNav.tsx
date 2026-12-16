@@ -95,6 +95,7 @@ interface ShellProps {
   onOpenExternalInvite: () => void;
   isPlushkinActive?: boolean;
   onOpenPlushkinChat?: () => void;
+  onOpenFeedback?: (product: "lsm_ai" | "comms") => void;
   onOpenDownloadApps?: () => void;
   desktopUpdateVersion?: string | null;
   desktopUpdateMandatory?: boolean;
@@ -149,6 +150,7 @@ export function MobileTopHeader(p: ShellProps) {
                   }
                 : undefined
             }
+            onOpenFeedback={p.onOpenFeedback}
           />
         )}
         {!isExternalUser && p.onOpenPlushkinChat && (

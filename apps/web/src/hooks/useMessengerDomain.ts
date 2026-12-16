@@ -1,13 +1,15 @@
-import type {
-  ChatFolderConversationType,
-  ChatFolderDTO,
-  ChatFolderIcon,
-  ConversationMemberDTO,
-  ConversationSummaryDTO,
-  MemberRole,
-  MuteConversationMemberInput,
-  PublicUser,
-  UserNotificationItem,
+import {
+  buildQuickTagPool,
+  type ChatFolderConversationType,
+  type ChatFolderDTO,
+  type ChatFolderIcon,
+  type ContactActivityFilter,
+  type ConversationMemberDTO,
+  type ConversationSummaryDTO,
+  type MemberRole,
+  type MuteConversationMemberInput,
+  type PublicUser,
+  type UserNotificationItem,
 } from "@lsm/shared/client";
 import {
   type Dispatch,
@@ -99,8 +101,11 @@ export function useMessengerDomain(opts: {
 
   const [directoryUsers, setDirectoryUsers] = useState<PublicUser[]>([]);
   const [availableTags, setAvailableTags] = useState<string[]>([]);
+  const [quickTagPool, setQuickTagPool] = useState<string[]>([]);
   const [contactsSearch, setContactsSearch] = useState("");
   const [contactsTagFilter, setContactsTagFilter] = useState<string | null>(null);
+  const [contactsActivityFilter, setContactsActivityFilter] =
+    useState<ContactActivityFilter>("all");
   const [contactsLoading, setContactsLoading] = useState(false);
   const [contactBusyUserId, setContactBusyUserId] = useState<string | null>(null);
   const [viewingProfileUser, setViewingProfileUser] = useState<PublicUser | null>(null);
@@ -306,6 +311,9 @@ export function useMessengerDomain(opts: {
         const res = await api.listUsers(authToken, o);
         setDirectoryUsers(res.users);
         setAvailableTags(res.availableTags);
+        setQuickTagPool(
+          res.quickTagPool ?? buildQuickTagPool({ availableTags: res.availableTags }),
+        );
       } catch (err) {
         setWorkspaceError(
           err instanceof Error ? err.message : "Не удалось загрузить список пользователей",
@@ -319,25 +327,8 @@ export function useMessengerDomain(opts: {
 
   useEffect(() => {
     if (!token || !user || isExternalUser || effectiveNav !== "contacts") return;
-    const trimmed = contactsSearch.trim();
-    const timer = window.setTimeout(
-      () =>
-        void loadDirectoryUsers(token, {
-          q: trimmed || undefined,
-          tag: contactsTagFilter ?? undefined,
-        }),
-      trimmed ? 200 : 0,
-    );
-    return () => window.clearTimeout(timer);
-  }, [
-    token,
-    user,
-    isExternalUser,
-    effectiveNav,
-    contactsSearch,
-    contactsTagFilter,
-    loadDirectoryUsers,
-  ]);
+    void loadDirectoryUsers(token);
+  }, [token, user, isExternalUser, effectiveNav, loadDirectoryUsers]);
 
   useEffect(() => {
     if (effectiveNav !== "chats") return;
@@ -1117,15 +1108,15 @@ export function useMessengerDomain(opts: {
       if (!token) return;
       const res = await api.updateUserTags(token, uid, tags);
       setDirectoryUsers((prev) => prev.map((u) => (u.id === uid ? res.user : u)));
+      if (res.quickTagPool) {
+        setQuickTagPool(res.quickTagPool);
+      } else {
+        setQuickTagPool((prev) => buildQuickTagPool({ customPoolTags: prev, draftTags: tags }));
+      }
       if (user && uid === user.id) setUser(res.user);
-      await loadDirectoryUsers(
-        token,
-        effectiveNav === "contacts"
-          ? { q: contactsSearch.trim() || undefined, tag: contactsTagFilter ?? undefined }
-          : undefined,
-      );
+      await loadDirectoryUsers(token);
     },
-    [token, user, setUser, loadDirectoryUsers, effectiveNav, contactsSearch, contactsTagFilter],
+    [token, user, setUser, loadDirectoryUsers],
   );
 
   const resetMessengerState = useCallback(() => {
@@ -1138,8 +1129,10 @@ export function useMessengerDomain(opts: {
     setSelectedMembers([]);
     setDirectoryUsers([]);
     setAvailableTags([]);
+    setQuickTagPool([]);
     setContactsSearch("");
     setContactsTagFilter(null);
+    setContactsActivityFilter("all");
     setContactsLoading(false);
     setContactBusyUserId(null);
     setFolderModalOpen(false);
@@ -1192,10 +1185,13 @@ export function useMessengerDomain(opts: {
     directoryUsers,
     setDirectoryUsers,
     availableTags,
+    quickTagPool,
     contactsSearch,
     setContactsSearch,
     contactsTagFilter,
     setContactsTagFilter,
+    contactsActivityFilter,
+    setContactsActivityFilter,
     contactsLoading,
     contactBusyUserId,
     viewingProfileUser,

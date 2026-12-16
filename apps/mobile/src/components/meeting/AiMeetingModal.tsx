@@ -261,6 +261,7 @@ export function AiMeetingModal({
     <ModalSheet
       visible={visible}
       onClose={onClose}
+      dirty={Boolean(prompt.trim() || draft || history.length > 0)}
       scrollable
       title="Запланировать с ИИ"
       subtitle="Опишите встречу текстом или голосом"

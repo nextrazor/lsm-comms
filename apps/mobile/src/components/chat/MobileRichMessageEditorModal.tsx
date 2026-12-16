@@ -9,6 +9,7 @@ import {
 import { useEffect, useMemo, useState } from "react";
 import { Image, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { formatFileSize } from "../../chatUtils";
+import { getCachedCaptionPositionPref } from "../../lib/captionPositionPref";
 import type { StagedMediaFile } from "../../screens/chatDetailHelpers";
 import { useAppTheme } from "../../theme";
 import { Btn, createThemedStyles, ModalSheet, SegmentedTabs } from "../../ui";
@@ -61,15 +62,18 @@ export function MobileRichMessageEditorModal({
     if (!visible) return;
     const firstId = nextId("txt");
     if (initialFiles.length > 0) {
+      const afterId = nextId("txt");
+      const preferAbove = getCachedCaptionPositionPref() === "above";
       setBlocks([
-        { id: firstId, kind: "text", content: initialText },
+        { id: firstId, kind: "text", content: preferAbove ? initialText : "" },
         { id: nextId("med"), kind: "media", files: initialFiles.slice(0, 10), layout: "auto" },
-        { id: nextId("txt"), kind: "text", content: "" },
+        { id: afterId, kind: "text", content: preferAbove ? "" : initialText },
       ]);
+      setActiveBlockId(preferAbove ? firstId : afterId);
     } else {
       setBlocks([{ id: firstId, kind: "text", content: initialText }]);
+      setActiveBlockId(firstId);
     }
-    setActiveBlockId(firstId);
     setSelection({ start: initialText.length, end: initialText.length });
     setFont("default");
     setAlign("left");
@@ -133,16 +137,22 @@ export function MobileRichMessageEditorModal({
   };
 
   const canSend = compiled.content.length > 0 || compiled.flatFiles.length > 0;
+  const isDirty =
+    compiled.content !== initialText ||
+    compiled.flatFiles.length !== initialFiles.length ||
+    font !== "default" ||
+    align !== "left";
 
   return (
     <ModalSheet
       visible={visible}
       onClose={onClose}
+      dirty={isDirty}
       title="Rich Text Editor"
       maxHeight="92%"
-      footer={
+      footer={({ requestClose }) => (
         <View style={s.footer}>
-          <Btn label="Отмена" variant="ghost" size="sm" onPress={onClose} />
+          <Btn label="Отмена" variant="ghost" size="sm" onPress={requestClose} />
           <Btn
             label="Отправить"
             variant="primary"
@@ -159,7 +169,7 @@ export function MobileRichMessageEditorModal({
             }}
           />
         </View>
-      }
+      )}
     >
       <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
         <SegmentedTabs<"edit" | "preview">

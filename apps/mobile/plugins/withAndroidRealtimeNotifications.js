@@ -12,6 +12,11 @@ const {
   buildLsmCallActionReceiverKt,
   buildLsmBootReceiverKt,
 } = require("./androidRealtimeTemplates");
+const {
+  buildNotifFilePathsXml,
+  buildLsmMessagingHelperKt,
+  buildLsmMessageActionReceiverKt,
+} = require("./androidMessagingTemplates");
 
 const REALTIME_PROGUARD_MARKER = "# --- LSM.Comms Realtime Notifications keep rules ---";
 
@@ -20,6 +25,8 @@ function buildProguardRules(packageName) {
     REALTIME_PROGUARD_MARKER,
     `-keep class ${packageName}.LsmRealtimeService { *; }`,
     `-keep class ${packageName}.LsmCallActionReceiver { *; }`,
+    `-keep class ${packageName}.LsmMessageActionReceiver { *; }`,
+    `-keep class ${packageName}.LsmMessagingHelper { *; }`,
     `-keep class ${packageName}.LsmBootReceiver { *; }`,
     `-keep class ${packageName}.LsmNotificationModule { *; }`,
     `-keep class ${packageName}.LsmNotificationPackage { *; }`,
@@ -87,6 +94,11 @@ class LsmNotificationModule(reactContext: ReactApplicationContext) :
   @ReactMethod
   fun cancelCallNotification(callId: String?) {
     LsmRealtimeService.cancelIncomingCallNotification(reactApplicationContext, callId)
+  }
+
+  @ReactMethod
+  fun cancelConversationNotification(conversationId: String?) {
+    LsmMessagingHelper.clearConversation(reactApplicationContext, conversationId)
   }
 
   @ReactMethod
@@ -216,6 +228,32 @@ function withAndroidRealtimeNotifications(config) {
           $: { "android:name": ".LsmCallActionReceiver", "android:exported": "false" },
         });
       }
+      if (!appNode.receiver.some((r) => r?.$?.["android:name"] === ".LsmMessageActionReceiver")) {
+        appNode.receiver.push({
+          $: { "android:name": ".LsmMessageActionReceiver", "android:exported": "false" },
+        });
+      }
+      appNode.provider = appNode.provider || [];
+      const appIdPlaceholder = ["$", "{applicationId}"].join("");
+      const notifAuthority = `${appIdPlaceholder}.lsmnotif.fileprovider`;
+      if (!appNode.provider.some((p) => p?.$?.["android:authorities"] === notifAuthority)) {
+        appNode.provider.push({
+          $: {
+            "android:name": "androidx.core.content.FileProvider",
+            "android:authorities": notifAuthority,
+            "android:exported": "false",
+            "android:grantUriPermissions": "true",
+          },
+          "meta-data": [
+            {
+              $: {
+                "android:name": "android.support.FILE_PROVIDER_PATHS",
+                "android:resource": "@xml/lsm_notif_file_paths",
+              },
+            },
+          ],
+        });
+      }
       if (!appNode.receiver.some((r) => r?.$?.["android:name"] === ".LsmBootReceiver")) {
         appNode.receiver.push({
           $: { "android:name": ".LsmBootReceiver", "android:exported": "true" },
@@ -240,9 +278,11 @@ function withAndroidRealtimeNotifications(config) {
       const javaDir = path.join(projectRoot, "app/src/main/java", ...pkgName.split("."));
       const drawableDir = path.join(projectRoot, "app/src/main/res/drawable");
       const rawDir = path.join(projectRoot, "app/src/main/res/raw");
+      const xmlDir = path.join(projectRoot, "app/src/main/res/xml");
       fs.mkdirSync(javaDir, { recursive: true });
       fs.mkdirSync(drawableDir, { recursive: true });
       fs.mkdirSync(rawDir, { recursive: true });
+      fs.mkdirSync(xmlDir, { recursive: true });
 
       fs.writeFileSync(
         path.join(drawableDir, "ic_lsm_notification.xml"),
@@ -251,8 +291,23 @@ function withAndroidRealtimeNotifications(config) {
       );
       fs.writeFileSync(path.join(rawDir, "lsm_keep.xml"), buildKeepResourcesXml(), "utf8");
       fs.writeFileSync(
+        path.join(xmlDir, "lsm_notif_file_paths.xml"),
+        buildNotifFilePathsXml(),
+        "utf8",
+      );
+      fs.writeFileSync(
         path.join(javaDir, "LsmRealtimeService.kt"),
         buildLsmRealtimeServiceKt(pkgName),
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(javaDir, "LsmMessagingHelper.kt"),
+        buildLsmMessagingHelperKt(pkgName),
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(javaDir, "LsmMessageActionReceiver.kt"),
+        buildLsmMessageActionReceiverKt(pkgName),
         "utf8",
       );
       fs.writeFileSync(

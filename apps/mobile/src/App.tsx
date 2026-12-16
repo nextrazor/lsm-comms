@@ -20,6 +20,7 @@ import { useWorkspaceAuth } from "./hooks/useWorkspaceAuth";
 import { useWorkspaceDomains } from "./hooks/useWorkspaceDomains";
 import { useNetworkConnected } from "./networkMonitor";
 import { MeetingRoomScreen } from "./screens/MeetingRoomScreen";
+import { MeetingLinkArtifactsScreen } from "./screens/meetings/MeetingLinkArtifactsScreen";
 import type { SettingsTabKey } from "./screens/settings/SettingsHubScreen";
 import { clearActiveCallRecovery, saveStoredUser } from "./storage";
 import { ThemeProvider, useAppTheme } from "./theme";
@@ -78,6 +79,7 @@ function AppContent() {
     draft?: MeetingFormDraftInput | null;
   }>({ open: false, meeting: null, draft: null });
   const [aiMeetingOpen, setAiMeetingOpen] = useState(false);
+  const [endedMeetingLinkSlug, setEndedMeetingLinkSlug] = useState<string | null>(null);
 
   const { toasts, pushToast, dismissToast, clearToasts } = useToastStack(4);
   const showToastRef = useRef(pushToast);
@@ -130,6 +132,7 @@ function AppContent() {
 
   const auth = useWorkspaceAuth({
     activeCallRef,
+    isCallBusy: Boolean(activeCall || incomingCall),
     setActiveCall,
     setIsCallMinimized,
     setIncomingCall,
@@ -137,6 +140,7 @@ function AppContent() {
     openConversationFromOutside,
     onOpenSettings: () => setSettingsSheet({ open: true, tab: "profile" }),
     onOpenPreJoin: (target) => setPreJoinTarget(target),
+    onOpenEndedMeetingLink: (slug) => setEndedMeetingLinkSlug(slug),
     onAcceptCallById: (callId) => callActionHandlersRef.current.accept(callId),
     onDeclineCallById: (callId) => callActionHandlersRef.current.decline(callId),
     onCleanupOnSignOut: (u, t) => cleanupRef.current(u, t),
@@ -170,6 +174,7 @@ function AppContent() {
     clearToasts();
     setSelectedConversationId(null);
     setPendingJumpMessageId(null);
+    setEndedMeetingLinkSlug(null);
     domain.clearDomainState();
     tabHistoryRef.current = [];
     setActiveTab("chats");
@@ -546,6 +551,16 @@ function AppContent() {
             onLogout={() => void auth.signOutCleanly()}
             onError={auth.setGlobalError}
           />
+          {endedMeetingLinkSlug && auth.token ? (
+            <View style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0 }}>
+              <MeetingLinkArtifactsScreen
+                serverUrl={auth.serverUrl}
+                slug={endedMeetingLinkSlug}
+                token={auth.token}
+                onBack={() => setEndedMeetingLinkSlug(null)}
+              />
+            </View>
+          ) : null}
         </View>
       )}
 

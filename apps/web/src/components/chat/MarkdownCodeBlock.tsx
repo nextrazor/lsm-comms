@@ -245,7 +245,7 @@ export function CodeBlockView({ language, code }: { language: string | null; cod
         />
       ) : (
         <pre
-          className={`lsm-scroll max-w-full overflow-x-auto px-3 py-2.5 font-mono text-xs leading-relaxed ${wrapped ? "whitespace-pre-wrap break-words" : "whitespace-pre"}`}
+          className={`lsm-scroll max-w-full overflow-x-auto px-3 py-2.5 font-mono text-xs leading-relaxed ${wrapped ? "whitespace-pre-wrap break-words [overflow-wrap:anywhere]" : "whitespace-pre"}`}
         >
           <code>
             {highlightedLines.map((row) => (
@@ -356,7 +356,7 @@ export function InteractiveCheckItem({
         <Check className="h-2.5 w-2.5" />
       </button>
       <span
-        className={`min-w-0 flex-1 break-words [overflow-wrap:anywhere] transition-opacity ${
+        className={`min-w-0 flex-auto break-words [overflow-wrap:anywhere] transition-opacity ${
           checked ? "line-through opacity-60" : ""
         }`}
       >

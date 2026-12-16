@@ -4,14 +4,17 @@ import {
   normalizeMessageFormat,
   normalizeReplyQuote,
 } from "@lsm/shared";
+import { eq } from "drizzle-orm";
 import { db } from "../db/index.js";
-import { attachments, messages } from "../db/schema.js";
+import { attachments, conversations, messages } from "../db/schema.js";
 import { fireAndForget } from "../lib/async-helpers.js";
 import { toAttachmentDto } from "../lib/serializers.js";
 import { getSocketServer } from "../realtime/socket.js";
 import type { AnyAuthToken } from "../services/auth.js";
 import { touchTopicLastMessage } from "../services/chat-topics.js";
 import { emitThreadSummaryUpdate } from "../services/conversation-messages.js";
+import { handleFeedbackChannelComment } from "../services/feedback-channel.js";
+import { handleFeedbackBotDmMessage } from "../services/feedback-dm.js";
 import { scheduleLinkPreviewUnfurl } from "../services/link-preview.js";
 import { markSenderReadAndNotifyNewMessage } from "../services/message-events.js";
 import { hydrateMessages } from "../services/message-hydration.js";
@@ -110,7 +113,47 @@ export async function publishAttachmentMessage(p: {
       conversationId: p.conversationId,
       content: txResult.msg.content,
     });
-  if (!p.threadRootId)
+  if (
+    p.threadRootId &&
+    p.auth.kind === "user" &&
+    p.auth.role !== "ai_agent" &&
+    p.auth.role !== "guest"
+  )
+    fireAndForget(
+      handleFeedbackChannelComment({
+        conversationId: p.conversationId,
+        threadRootId: p.threadRootId,
+        message: txResult.msg,
+        actorName: p.auth.displayName,
+        actorUserId: p.auth.sub,
+      }),
+      undefined,
+      "handleFeedbackChannelCommentAttachment",
+      logMeta,
+    );
+  if (!p.threadRootId) {
+    if (p.auth.kind === "user" && p.auth.role !== "ai_agent" && p.auth.role !== "guest") {
+      const userAuth = p.auth;
+      fireAndForget(
+        (async () => {
+          const [conv] = await db
+            .select()
+            .from(conversations)
+            .where(eq(conversations.id, p.conversationId))
+            .limit(1);
+          if (conv?.type === "dm") {
+            await handleFeedbackBotDmMessage({
+              auth: userAuth,
+              conversation: conv,
+              message: txResult.msg,
+            });
+          }
+        })(),
+        undefined,
+        "handleFeedbackBotDmAttachment",
+        logMeta,
+      );
+    }
     fireAndForget(
       maybeDispatchPlushkinForAttachmentMessage({
         auth: p.auth,
@@ -122,5 +165,6 @@ export async function publishAttachmentMessage(p: {
       "maybeDispatchPlushkinForAttachmentMessage",
       logMeta,
     );
+  }
   return { message: dto, attachment: attDtos[0], attachments: attDtos };
 }

@@ -105,10 +105,16 @@ function useWorkspacePushLinks(opts: {
       );
     }
     const onSwMessage = (event: MessageEvent) => {
-      if (
-        event.data?.type === "LSM_PUSH_NOTIFICATION_CLICK" &&
-        typeof event.data.url === "string"
-      ) {
+      if (event.data?.type !== "LSM_PUSH_NOTIFICATION_CLICK") return;
+      if (event.data.action === "mark_read") {
+        const convId =
+          typeof event.data.payload?.conversationId === "string"
+            ? event.data.payload.conversationId
+            : "";
+        if (convId && token) void api.markConversationRead(token, convId).catch(() => {});
+        return;
+      }
+      if (typeof event.data.url === "string") {
         try {
           const targetUrl = new URL(event.data.url, window.location.origin);
           if (!getDesktopBridge() && !isStandalonePwaMode() && getAutoOpenInApp()) {
@@ -327,6 +333,16 @@ function useDesktopDeviceSync(opts: {
     const offOpenConv = bridge?.onOpenConversation?.((convId) => {
       optsRef.current.onOpenConversation(convId);
     });
+    const offReplyConv = bridge?.onReplyConversation?.(({ conversationId, text }) => {
+      const trimmed = text.trim();
+      if (!trimmed) return;
+      void api
+        .sendMessage(token, conversationId, { type: "text", content: trimmed })
+        .catch(() => {});
+    });
+    const offMarkRead = bridge?.onMarkConversationRead?.((convId) => {
+      void api.markConversationRead(token, convId).catch(() => {});
+    });
 
     return () => {
       active = false;
@@ -342,6 +358,8 @@ function useDesktopDeviceSync(opts: {
       offOpenAppLink?.();
       offOpenNotif?.();
       offOpenConv?.();
+      offReplyConv?.();
+      offMarkRead?.();
       release();
     };
   }, [token, userId, userRole]);

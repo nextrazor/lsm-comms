@@ -16,10 +16,12 @@ export function ScheduleMessageModal({
   onClose: () => void;
   onConfirm: (scheduledForIso: string) => void;
 }) {
-  const [dateTimeValue, setDateTimeValue] = useState(() =>
+  const [initialDateTimeValue] = useState(() =>
     toDatetimeLocalValue(new Date(Date.now() + 10 * 60_000)),
   );
+  const [dateTimeValue, setDateTimeValue] = useState(initialDateTimeValue);
   const [localError, setLocalError] = useState<string | null>(null);
+  const isDirty = dateTimeValue !== initialDateTimeValue;
 
   function applyPreset(minutesFromNow: number | "tomorrow_9am") {
     setLocalError(null);
@@ -45,6 +47,7 @@ export function ScheduleMessageModal({
     <Modal
       open
       onClose={onClose}
+      dirty={isDirty}
       disabled={submitting}
       size="sm"
       testId="schedule-message-modal"
@@ -52,8 +55,25 @@ export function ScheduleMessageModal({
       title="Отложить отправку"
       icon={<CalendarClock className="h-4 w-4 text-accent" />}
       bodyClassName="p-4"
+      footer={({ requestClose }) => (
+        <div className="flex items-center justify-end gap-2">
+          <Button variant="secondary" disabled={submitting} onClick={requestClose}>
+            Отмена
+          </Button>
+          <Button
+            type="submit"
+            form="schedule-message-form"
+            variant="primary"
+            loading={submitting}
+            data-testid="schedule-confirm-btn"
+            icon={!submitting ? <Clock className="h-3.5 w-3.5" /> : undefined}
+          >
+            {submitting ? "Сохранение..." : "Запланировать"}
+          </Button>
+        </div>
+      )}
     >
-      <form onSubmit={handleSubmit} className="space-y-3">
+      <form id="schedule-message-form" onSubmit={handleSubmit} className="space-y-3">
         <div className="rounded-xl border border-line bg-canvas px-3 py-2 text-xs text-fg-secondary">
           <div className="mb-0.5 text-[10px] font-medium uppercase tracking-wide text-fg-muted">
             Сообщение
@@ -91,20 +111,6 @@ export function ScheduleMessageModal({
             }}
           />
         </Field>
-        <div className="flex items-center justify-end gap-2 pt-1">
-          <Button variant="secondary" disabled={submitting} onClick={onClose}>
-            Отмена
-          </Button>
-          <Button
-            type="submit"
-            variant="primary"
-            loading={submitting}
-            data-testid="schedule-confirm-btn"
-            icon={!submitting ? <Clock className="h-3.5 w-3.5" /> : undefined}
-          >
-            {submitting ? "Сохранение..." : "Запланировать"}
-          </Button>
-        </div>
       </form>
     </Modal>
   );

@@ -1,10 +1,18 @@
-import { type ConversationSummaryDTO, stripMarkdownForPreview } from "@lsm/shared/client";
+import {
+  type ConversationSummaryDTO,
+  type MessageType,
+  stripMarkdownForPreview,
+} from "@lsm/shared/client";
 
 export interface MessageNotificationToast {
   id: string;
   conversationId: string;
   conversationTitle: string;
   senderName: string;
+  senderAvatarUrl?: string | null;
+  messageType?: MessageType;
+  mediaUrl?: string | null;
+  mediaMimeType?: string | null;
   preview: string;
   createdAt: string;
 }

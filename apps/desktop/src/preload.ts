@@ -10,6 +10,8 @@ const isRecord = (v: unknown): v is Record<string, unknown> =>
   Boolean(v && typeof v === "object" && !Array.isArray(v));
 const isIncomingCallAction = (v: unknown): v is { callId: string; action: "accept" | "decline" } =>
   isRecord(v) && isNonEmptyStr(v.callId) && (v.action === "accept" || v.action === "decline");
+const isReplyConversationPayload = (v: unknown): v is { conversationId: string; text: string } =>
+  isRecord(v) && isNonEmptyStr(v.conversationId) && isNonEmptyStr(v.text);
 
 contextBridge.exposeInMainWorld("lsmDesktop", {
   isDesktop: true as const,
@@ -32,8 +34,13 @@ contextBridge.exposeInMainWorld("lsmDesktop", {
     callKind?: "direct_call" | "meeting";
     conversationTitle?: string;
   }) => ipcRenderer.send("desktop:notify-incoming-call", p),
-  notifyMessage: (p: { title: string; body: string; conversationId: string }) =>
-    ipcRenderer.send("desktop:notify-message", p),
+  notifyMessage: (p: {
+    title: string;
+    body: string;
+    conversationId: string;
+    mediaUrl?: string | null;
+    messageType?: string;
+  }) => ipcRenderer.send("desktop:notify-message", p),
   notifyMail: (p: { title: string; body: string }) => ipcRenderer.send("desktop:notify-mail", p),
   notifyBreakoutAlert: (p: { title: string; body: string; urgent?: boolean }): Promise<boolean> =>
     !p || typeof p.body !== "string"
@@ -79,6 +86,10 @@ contextBridge.exposeInMainWorld("lsmDesktop", {
   dismissIncomingCall: () => ipcRenderer.send("desktop:dismiss-incoming-call"),
   onOpenConversation: (cb: (id: string) => void) =>
     onChannel("desktop:open-conversation", cb, isNonEmptyStr),
+  onReplyConversation: (cb: (payload: { conversationId: string; text: string }) => void) =>
+    onChannel("desktop:reply-conversation", cb, isReplyConversationPayload),
+  onMarkConversationRead: (cb: (id: string) => void) =>
+    onChannel("desktop:mark-conversation-read", cb, isNonEmptyStr),
   onOpenInviteCode: (cb: (code: string) => void) =>
     onChannel("desktop:open-invite-code", cb, isNonEmptyStr),
   onOpenAppLink: (cb: (link: ParsedAppLink) => void) =>

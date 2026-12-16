@@ -330,8 +330,34 @@ class LsmRealtimeService : Service() {
         return
       }
 
-      val channelId = if (type == "new_mail") MAIL_CHANNEL_ID else MSG_CHANNEL_ID
+      val channelId = if (type == "new_mail" || type == "mail") MAIL_CHANNEL_ID else MSG_CHANNEL_ID
       val deepUri = buildDeepLinkUri(url)
+      val senderName = obj.optString("senderName", "").trim()
+      if (type == "message" && convId.isNotBlank() && senderName.isNotBlank()) {
+        val convTitle = obj.optString("conversationTitle", title).ifBlank { title }
+        val convType = obj.optString("conversationType", "dm").ifBlank { "dm" }
+        val senderId = obj.optString("senderId", "")
+        val senderAvatarUrl = obj.optString("senderAvatarUrl", "").takeIf { it.isNotBlank() }
+        val mediaUrl = obj.optString("mediaUrl", "").takeIf { it.isNotBlank() }
+        val mediaMimeType = obj.optString("mediaMimeType", "").takeIf { it.isNotBlank() }
+        LsmMessagingHelper.postMessageNotification(
+          ctx = this,
+          serverUrl = currentServerUrl,
+          authToken = currentAuthToken,
+          conversationId = convId,
+          conversationTitle = convTitle,
+          conversationType = convType,
+          senderId = senderId,
+          senderName = senderName,
+          senderAvatarUrl = senderAvatarUrl,
+          body = body,
+          mediaUrl = mediaUrl,
+          mediaMimeType = mediaMimeType,
+          deepLinkUrl = deepUri,
+          smallIconRes = resolveSmallIcon(),
+        )
+        return
+      }
       val tapIntent = Intent(Intent.ACTION_VIEW, Uri.parse(deepUri)).apply {
         setPackage(packageName)
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)

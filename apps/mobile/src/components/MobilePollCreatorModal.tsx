@@ -64,10 +64,18 @@ export function MobilePollCreatorModal({
     }
   };
 
+  const isDirty =
+    question.trim().length > 0 ||
+    options.some((o) => o.text.trim().length > 0) ||
+    options.length > 2 ||
+    allowMultiple ||
+    isAnonymous;
+
   return (
     <ModalSheet
       visible={visible}
       onClose={onClose}
+      dirty={isDirty}
       title="Новый опрос"
       scrollable
       maxHeight="88%"

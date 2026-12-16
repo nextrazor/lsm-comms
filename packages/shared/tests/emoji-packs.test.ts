@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { FULL_EMOJI_CATEGORIES } from "../src/emoji-catalog.js";
 import {
   analyzeEmojiOnlyMessage,
   buildCustomSchemeUrl,
@@ -25,13 +26,13 @@ test("Fluent Emoji manifest contains MIT 3D static and animated core assets", ()
 
   const thinkingAnim = getFluentEmojiAssetUrl("🤔", { animated: true });
   assert.deepEqual(thinkingAnim, {
-    url: "/emojis/fluent/animated/1f914.webp",
+    url: "/emojis/fluent/animated/1f914.webp?v=2",
     animated: true,
   });
 
   const thinkingStatic = getFluentEmojiAssetUrl("🤔", { animated: false });
   assert.deepEqual(thinkingStatic, {
-    url: "/emojis/fluent/static/1f914.webp",
+    url: "/emojis/fluent/static/1f914.webp?v=2",
     animated: false,
   });
 
@@ -39,8 +40,39 @@ test("Fluent Emoji manifest contains MIT 3D static and animated core assets", ()
     animated: true,
     baseUrl: "https://chat.example.com/",
   });
-  assert.equal(withBase?.url, "https://chat.example.com/emojis/fluent/animated/1f44d.webp");
+  assert.equal(withBase?.url, "https://chat.example.com/emojis/fluent/animated/1f44d.webp?v=2");
   assert.equal(getFluentEmojiAssetUrl("plain"), null);
+
+  // 4-hex padded symbols & keycaps resolve cleanly to Fluent 3D
+  assert.equal(
+    getFluentEmojiAssetUrl("©️", { animated: false })?.url,
+    "/emojis/fluent/static/00a9.webp?v=2",
+  );
+  assert.equal(
+    getFluentEmojiAssetUrl("0️⃣", { animated: false })?.url,
+    "/emojis/fluent/static/0030-20e3.webp?v=2",
+  );
+});
+
+test("catalog categories (except flags and multi-person couples) have 100% Fluent 3D coverage with zero broken draft tofu emojis", () => {
+  const strictCategories = new Set([
+    "smileys-emotion",
+    "animals-nature",
+    "food-drink",
+    "travel-places",
+    "activities",
+    "objects",
+    "symbols",
+  ]);
+  for (const cat of FULL_EMOJI_CATEGORIES) {
+    if (!strictCategories.has(cat.id)) continue;
+    for (const [emoji, label] of cat.items) {
+      assert.ok(
+        getFluentEmojiAssetUrl(emoji, { animated: false }),
+        `Missing Fluent 3D asset for ${cat.id}: ${emoji} (${label})`,
+      );
+    }
+  }
 });
 
 test("emojiToCodepoint normalizes VS16 and preserves ZWJ sequences", () => {

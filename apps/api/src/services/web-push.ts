@@ -1,4 +1,6 @@
 import type {
+  ConversationType,
+  MessageType,
   PushNotificationPayloadDTO,
   SendPushChannelsDTO,
   SendPushResultDTO,
@@ -442,9 +444,15 @@ export async function sendNewMessagePush(params: {
   recipientUserIds: string[];
   conversationId: string;
   conversationTitle: string;
+  conversationType?: ConversationType;
+  messageId?: string;
+  senderId?: string | null;
   senderName: string;
-  messageType: string;
+  senderAvatarUrl?: string | null;
+  messageType: MessageType;
   content: string;
+  mediaUrl?: string | null;
+  mediaMimeType?: string | null;
 }): Promise<void> {
   if (params.recipientUserIds.length === 0) return;
   const raw = params.content.trim();
@@ -476,6 +484,15 @@ export async function sendNewMessagePush(params: {
       url: `/?openChat=${encodeURIComponent(params.conversationId)}`,
       renotify: true,
       conversationId: params.conversationId,
+      conversationTitle: params.conversationTitle,
+      ...(params.conversationType ? { conversationType: params.conversationType } : {}),
+      ...(params.messageId ? { messageId: params.messageId } : {}),
+      messageType: params.messageType,
+      ...(params.senderId !== undefined ? { senderId: params.senderId } : {}),
+      senderName: params.senderName,
+      ...(params.senderAvatarUrl ? { senderAvatarUrl: params.senderAvatarUrl } : {}),
+      ...(params.mediaUrl ? { mediaUrl: params.mediaUrl } : {}),
+      ...(params.mediaMimeType ? { mediaMimeType: params.mediaMimeType } : {}),
       timestamp: new Date().toISOString(),
     },
     { category: "messages", ttl: 3600, urgency: "normal" },

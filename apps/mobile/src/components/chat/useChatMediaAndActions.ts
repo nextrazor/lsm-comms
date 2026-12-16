@@ -23,6 +23,7 @@ import {
   useState,
 } from "react";
 import { mobileApi } from "../../api";
+import { isMobileCallAudioActive } from "../../callAudioState";
 import { type MobileQueuedUploadMessage, mobileChatUploadQueue } from "../../chatUploadQueue";
 import { downsampleWaveform } from "../../chatUtils";
 import type { BulkDeleteMode } from "../../lib/mobileChatTelegramHelpers";
@@ -202,11 +203,13 @@ export function useChatMediaAndActions({
         onError("Нет доступа к микрофону для записи голосового сообщения");
         return;
       }
-      await setAudioModeAsync({
-        allowsRecording: true,
-        playsInSilentMode: true,
-        shouldRouteThroughEarpiece: false,
-      });
+      if (!isMobileCallAudioActive()) {
+        await setAudioModeAsync({
+          allowsRecording: true,
+          playsInSilentMode: true,
+          shouldRouteThroughEarpiece: false,
+        });
+      }
       await recorder.prepareToRecordAsync();
       voiceSamplesRef.current = [];
       voiceStartMsRef.current = Date.now();
@@ -222,7 +225,11 @@ export function useChatMediaAndActions({
     setRecordingVoice(false);
     try {
       await recorder.stop();
-      await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true }).catch(() => {});
+      if (!isMobileCallAudioActive()) {
+        await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true }).catch(
+          () => {},
+        );
+      }
     } catch {
       // Ignore cleanup errors
     }
@@ -234,7 +241,11 @@ export function useChatMediaAndActions({
     try {
       await recorder.stop();
       const uri = recorder.uri;
-      await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true }).catch(() => {});
+      if (!isMobileCallAudioActive()) {
+        await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true }).catch(
+          () => {},
+        );
+      }
       if (!uri) throw new Error("Не удалось сохранить запись");
       const durationSec = Math.max(1, Math.round((Date.now() - voiceStartMsRef.current) / 1000));
       const res = await mobileApi.uploadVoiceAttachment(

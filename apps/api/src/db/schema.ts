@@ -65,7 +65,12 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import { conversationTopics } from "./schema-chat-telegram.js";
-import { pushPrefColumns } from "./schema-columns.js";
+import {
+  meetingAutomationColumns,
+  pushPrefColumns,
+  systemQuotaAndTagColumns,
+  userAccountStateColumns,
+} from "./schema-columns.js";
 
 const pk = () => uuid("id").defaultRandom().primaryKey();
 const ts = (n: string) => timestamp(n, { withTimezone: true });
@@ -149,9 +154,7 @@ export const users = pgTable(
     authProvider: authProviderEnum("auth_provider").notNull().default("local"),
     oidcSubject: text("oidc_subject"),
     tags: jsonb("tags").$type<string[]>().notNull().default([]),
-    isBlocked: bool("is_blocked", false),
-    blockedAt: ts("blocked_at"),
-    blockedReason: text("blocked_reason"),
+    ...userAccountStateColumns(),
     storageQuotaMb: integer("storage_quota_mb"),
     createdAt: tsNow("created_at"),
   },
@@ -396,6 +399,7 @@ export const callSessions = pgTable(
     breakoutRoomsEnabled: bool("breakout_rooms_enabled", false),
     recordingMode: recordingModeEnum("recording_mode").notNull().default("audio_video"),
     recordingLayout: txtReq("recording_layout").default("smart"),
+    ...meetingAutomationColumns(),
     recordingAccess: meetingAccessPolicyEnum("recording_access").notNull().default("participants"),
     recordingAccessUserIds: jsonb("recording_access_user_ids")
       .$type<string[]>()
@@ -766,11 +770,7 @@ export const pushSubscriptions = pgTable(
 
 export const systemSettings = pgTable("system_settings", {
   id: txtReq("id").primaryKey(),
-  maxAttachmentMb: intD("max_attachment_mb", 50),
-  defaultUserStorageQuotaMb: intD("default_user_storage_quota_mb", 2048),
-  globalStorageQuotaGb: intD("global_storage_quota_gb", 25),
-  allowAudioVideoRecording: bool("allow_audio_video_recording", true),
-  maxRecordingDurationMinutes: intD("max_recording_duration_minutes", 180),
+  ...systemQuotaAndTagColumns(),
   updatedById: uRef("updated_by_id", "set null"),
   updatedAt: tsNow("updated_at"),
 });
@@ -1099,5 +1099,6 @@ export const userNotifications = pgTable(
   ],
 );
 export * from "./schema-emoji-packs.js";
+export * from "./schema-feedback.js";
 export * from "./schema-mail.js";
 export * from "./schema-plushkin.js";

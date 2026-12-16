@@ -12,7 +12,8 @@ import {
   useRef,
   useState,
 } from "react";
-import { useModalA11y } from "../../lib/useModalA11y";
+import { markOverlayDismissed, useGuardedModal } from "../../lib/modalDismiss";
+import { ModalCloseConfirmDialog } from "./ModalCloseConfirmDialog";
 
 export function useDismissible(
   open: boolean,
@@ -31,8 +32,10 @@ export function useDismissible(
           e.target instanceof Node &&
           refsRef.current.some((r) => r.current?.contains(e.target as Node))
         )
-      )
+      ) {
+        markOverlayDismissed(e.timeStamp);
         onCloseRef.current();
+      }
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -61,14 +64,21 @@ const MODAL_SIZES = {
   "3xl": "max-w-4xl",
 } as const;
 
+interface ModalFooterRenderHelpers {
+  requestClose: () => void;
+}
+
 export interface ModalProps {
   open: boolean;
   onClose: () => void;
+  dirty?: boolean;
+  confirmCloseTitle?: string;
+  confirmCloseMessage?: string;
   title?: ReactNode;
   subtitle?: ReactNode;
   icon?: ReactNode;
   headerExtra?: ReactNode;
-  footer?: ReactNode;
+  footer?: ReactNode | ((helpers: ModalFooterRenderHelpers) => ReactNode);
   children: ReactNode;
   size?: keyof typeof MODAL_SIZES;
   testId?: string;
@@ -85,6 +95,9 @@ export interface ModalProps {
 export function Modal({
   open,
   onClose,
+  dirty = false,
+  confirmCloseTitle,
+  confirmCloseMessage,
   title,
   subtitle,
   icon,
@@ -106,7 +119,15 @@ export function Modal({
   const bodyRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const [hasMoreBelow, setHasMoreBelow] = useState(false);
-  useModalA11y({ open, onClose, containerRef: dialogRef, initialFocusRef, disabled });
+  const { confirmOpen, requestClose, cancelClose, confirmDiscard, backdropHandlers } =
+    useGuardedModal({
+      open,
+      dirty,
+      disabled,
+      onClose,
+      containerRef: dialogRef,
+      initialFocusRef,
+    });
 
   const syncScrollFade = useCallback(() => {
     const el = bodyRef.current;
@@ -133,95 +154,98 @@ export function Modal({
   }, [open, syncScrollFade]);
 
   if (!open) return null;
+  const resolvedFooter = typeof footer === "function" ? footer({ requestClose }) : footer;
   const isFlexContainer = /\b(?:overflow-hidden|flex-col)\b/.test(bodyClassName);
   const innerBodyClass = isFlexContainer
     ? `flex-1 min-h-0 ${bodyClassName}`
     : `${/\bflex\b/.test(bodyClassName) ? "min-h-full " : ""}${bodyClassName.replace(/\b(?:overflow-y-auto|lsm-scroll|flex-1|min-h-0)\b/g, "").trim()}`;
   return (
-    <div
-      data-testid={testId}
-      role="dialog"
-      aria-modal="true"
-      tabIndex={-1}
-      aria-label={ariaLabel ?? (typeof title === "string" ? title : undefined)}
-      className={`fixed inset-x-0 top-0 h-[var(--lsm-vh,100dvh)] ${zIndexClass} flex items-center justify-center bg-scrim p-2 sm:p-4 backdrop-blur-sm animate-lsm-fade-in ${cinemaDark ? "lsm-cinema-dark" : ""}`}
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !disabled) onClose();
-      }}
-      onKeyDown={(e) => {
-        if (e.target === e.currentTarget && e.key === "Escape" && !disabled) {
-          e.preventDefault();
-          onClose();
-        }
-      }}
-    >
+    <>
       <div
-        ref={dialogRef}
+        data-testid={testId}
+        role="dialog"
+        aria-modal="true"
         tabIndex={-1}
-        className={`animate-lsm-pop flex max-h-[calc(var(--lsm-vh,100dvh)-1rem)] sm:max-h-[min(calc(var(--lsm-vh,100dvh)-2rem),90vh)] w-full flex-col overflow-hidden rounded-2xl border border-line-strong bg-surface text-fg shadow-2xl focus:outline-none ${MODAL_SIZES[size]} ${className}`}
+        aria-label={ariaLabel ?? (typeof title === "string" ? title : undefined)}
+        className={`fixed inset-x-0 top-0 h-[var(--lsm-vh,100dvh)] ${zIndexClass} flex items-center justify-center bg-scrim p-2 sm:p-4 backdrop-blur-sm animate-lsm-fade-in ${cinemaDark ? "lsm-cinema-dark" : ""}`}
+        {...backdropHandlers}
       >
-        {(title || headerExtra) && (
-          <div className="flex items-center justify-between gap-2 sm:gap-3 border-b border-line bg-surface-subtle/60 px-3.5 sm:px-5 py-3 sm:py-3.5 shrink-0">
-            <div className="flex min-w-0 items-center gap-3">
-              {icon && (
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-line bg-accent-soft text-accent">
-                  {icon}
+        <div
+          ref={dialogRef}
+          tabIndex={-1}
+          className={`animate-lsm-pop flex max-h-[calc(var(--lsm-vh,100dvh)-1rem)] sm:max-h-[min(calc(var(--lsm-vh,100dvh)-2rem),90vh)] w-full flex-col overflow-hidden rounded-2xl border border-line-strong bg-surface text-fg shadow-2xl focus:outline-none ${MODAL_SIZES[size]} ${className}`}
+        >
+          {(title || headerExtra) && (
+            <div className="flex items-center justify-between gap-2 sm:gap-3 border-b border-line bg-surface-subtle/60 px-3.5 sm:px-5 py-3 sm:py-3.5 shrink-0">
+              <div className="flex min-w-0 items-center gap-3">
+                {icon && (
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-line bg-accent-soft text-accent">
+                    {icon}
+                  </div>
+                )}
+                <div className="min-w-0">
+                  {title && (
+                    <h2 className="truncate text-[15px] font-semibold tracking-tight text-fg">
+                      {title}
+                    </h2>
+                  )}
+                  {subtitle && (
+                    <p className="mt-0.5 truncate text-xs text-fg-secondary">{subtitle}</p>
+                  )}
                 </div>
-              )}
-              <div className="min-w-0">
-                {title && (
-                  <h2 className="truncate text-[15px] font-semibold tracking-tight text-fg">
-                    {title}
-                  </h2>
-                )}
-                {subtitle && (
-                  <p className="mt-0.5 truncate text-xs text-fg-secondary">{subtitle}</p>
-                )}
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {headerExtra}
+                <button
+                  type="button"
+                  data-testid={closeTestId}
+                  disabled={disabled}
+                  onClick={requestClose}
+                  aria-label="Закрыть"
+                  className="rounded-lg p-1.5 text-fg-muted transition hover:bg-surface-hover hover:text-fg disabled:opacity-50"
+                >
+                  <X className="h-4 w-4" />
+                </button>
               </div>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
-              {headerExtra}
-              <button
-                type="button"
-                data-testid={closeTestId}
-                disabled={disabled}
-                onClick={onClose}
-                aria-label="Закрыть"
-                className="rounded-lg p-1.5 text-fg-muted transition hover:bg-surface-hover hover:text-fg disabled:opacity-50"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-          </div>
-        )}
-        <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
-          <div
-            ref={bodyRef}
-            onScroll={syncScrollFade}
-            className={
-              isFlexContainer
-                ? "flex-1 min-h-0 flex flex-col overflow-hidden"
-                : "flex-1 min-h-0 overflow-y-auto lsm-scroll"
-            }
-          >
-            <div ref={contentRef} className={innerBodyClass}>
-              {children}
-            </div>
-          </div>
-          {hasMoreBelow && (
+          )}
+          <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
             <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-x-0 bottom-0 h-7 bg-gradient-to-t from-surface via-surface/75 to-transparent"
-            />
+              ref={bodyRef}
+              onScroll={syncScrollFade}
+              className={
+                isFlexContainer
+                  ? "flex-1 min-h-0 flex flex-col overflow-hidden"
+                  : "flex-1 min-h-0 overflow-y-auto lsm-scroll"
+              }
+            >
+              <div ref={contentRef} className={innerBodyClass}>
+                {children}
+              </div>
+            </div>
+            {hasMoreBelow && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-x-0 bottom-0 h-7 bg-gradient-to-t from-surface via-surface/75 to-transparent"
+              />
+            )}
+          </div>
+          {resolvedFooter && (
+            <div className="border-t border-line bg-surface-subtle/60 px-3.5 sm:px-5 py-3 sm:py-3.5 shrink-0">
+              {resolvedFooter}
+            </div>
           )}
         </div>
-        {footer && (
-          <div className="border-t border-line bg-surface-subtle/60 px-3.5 sm:px-5 py-3 sm:py-3.5 shrink-0">
-            {footer}
-          </div>
-        )}
       </div>
-    </div>
+      <ModalCloseConfirmDialog
+        open={confirmOpen}
+        onStay={cancelClose}
+        onDiscard={confirmDiscard}
+        title={confirmCloseTitle}
+        message={confirmCloseMessage}
+        cinemaDark={cinemaDark}
+      />
+    </>
   );
 }
 

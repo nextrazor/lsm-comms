@@ -35,6 +35,7 @@ import {
   Zap,
 } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { loadCaptionPositionPref } from "../../lib/captionPositionPref";
 import {
   isCompressibleImage,
   isPreviewableImage,
@@ -158,15 +159,18 @@ export function RichMessageEditorModal({
     if (initialFiles.length > 0) {
       const mediaFiles = makeMediaFiles(initialFiles.slice(0, 10));
       for (const mf of mediaFiles) if (mf.previewUrl) previewUrlsRef.current.push(mf.previewUrl);
+      const afterTextId = nextBlockId("txt");
+      const preferAbove = loadCaptionPositionPref() === "above";
       setBlocks([
-        { id: firstTextId, kind: "text", content: initialText },
+        { id: firstTextId, kind: "text", content: preferAbove ? initialText : "" },
         { id: nextBlockId("med"), kind: "media", files: mediaFiles, layout: "auto" },
-        { id: nextBlockId("txt"), kind: "text", content: "" },
+        { id: afterTextId, kind: "text", content: preferAbove ? "" : initialText },
       ]);
+      setActiveTextBlockId(preferAbove ? firstTextId : afterTextId);
     } else {
       setBlocks([{ id: firstTextId, kind: "text", content: initialText }]);
+      setActiveTextBlockId(firstTextId);
     }
-    setActiveTextBlockId(firstTextId);
     setFont("default");
     setAlign("left");
     setPhotoQuality("fast");
@@ -303,12 +307,19 @@ export function RichMessageEditorModal({
     });
   };
 
+  const isDirty =
+    compiled.content !== initialText ||
+    compiled.flatFiles.length !== initialFiles.length ||
+    font !== "default" ||
+    align !== "left";
+
   if (!open) return null;
 
   return (
     <Modal
       open={open}
       onClose={onClose}
+      dirty={isDirty}
       disabled={submitting}
       size="xl"
       testId="rich-message-editor-modal"
@@ -316,11 +327,11 @@ export function RichMessageEditorModal({
       subtitle="Текст до и после медиа, выбор шрифта, вёрстка и форматирование как в Telegram"
       icon={<PenLine className="h-4 w-4 text-accent" />}
       bodyClassName="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden p-4"
-      footer={
+      footer={({ requestClose }) => (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-[11px] text-fg-dim">⌘/Ctrl+Enter — отправить</span>
           <div className="flex items-center gap-2">
-            <Button variant="secondary" size="sm" disabled={submitting} onClick={onClose}>
+            <Button variant="secondary" size="sm" disabled={submitting} onClick={requestClose}>
               Отмена
             </Button>
             <Button
@@ -336,7 +347,7 @@ export function RichMessageEditorModal({
             </Button>
           </div>
         </div>
-      }
+      )}
     >
       {formattingOverlays}
       <input

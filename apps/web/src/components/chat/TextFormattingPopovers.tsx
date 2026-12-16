@@ -42,10 +42,13 @@ export function FormatLinkPopover({
     onApply(safe, label);
   };
 
+  const isDirty = url.trim().length > 0 || label !== initialLabel;
+
   return createPortal(
     <Modal
       open={open}
       onClose={onClose}
+      dirty={isDirty}
       title="Добавить ссылку"
       icon={<Link2 className="h-4 w-4 text-accent" />}
       size="sm"
@@ -53,8 +56,24 @@ export function FormatLinkPopover({
       testId="format-link-popover"
       initialFocusRef={urlInputRef}
       bodyClassName="p-4"
+      footer={({ requestClose }) => (
+        <div className="flex items-center justify-end gap-2">
+          <Button variant="secondary" size="sm" onClick={requestClose}>
+            Отмена
+          </Button>
+          <Button
+            type="submit"
+            form="format-link-form"
+            variant="primary"
+            size="sm"
+            data-testid="format-link-submit-btn"
+          >
+            Применить
+          </Button>
+        </div>
+      )}
     >
-      <form onSubmit={handleSubmit} className="space-y-3">
+      <form id="format-link-form" onSubmit={handleSubmit} className="space-y-3">
         <Field label="URL (HTTP / HTTPS)">
           <Input
             ref={urlInputRef}
@@ -87,14 +106,6 @@ export function FormatLinkPopover({
             {validationError}
           </div>
         )}
-        <div className="flex items-center justify-end gap-2 pt-1">
-          <Button variant="secondary" size="sm" onClick={onClose}>
-            Отмена
-          </Button>
-          <Button type="submit" variant="primary" size="sm" data-testid="format-link-submit-btn">
-            Применить
-          </Button>
-        </div>
       </form>
     </Modal>,
     document.body,
@@ -117,18 +128,21 @@ export function FormatDatePopover({
   const [dateValue, setDateValue] = useState("");
   const [timeValue, setTimeValue] = useState("");
   const [label, setLabel] = useState(initialLabel);
+  const [touched, setTouched] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
   const dateInputRef = useRef<HTMLInputElement>(null);
 
-  const applyPreset = useCallback((dt: Date) => {
+  const applyPreset = useCallback((dt: Date, markTouched = true) => {
     setDateValue(toLocalDateKey(dt));
     setTimeValue(toLocalTimeInput(dt));
     setValidationError(null);
+    if (markTouched) setTouched(true);
   }, []);
   useEffect(() => {
     if (open) {
-      applyPreset(new Date());
+      applyPreset(new Date(), false);
       setLabel(initialLabel);
+      setTouched(false);
     }
   }, [open, initialLabel, applyPreset]);
 
@@ -150,10 +164,13 @@ export function FormatDatePopover({
     onApply(parsedDate, label);
   };
 
+  const isDirty = touched || label !== initialLabel;
+
   return createPortal(
     <Modal
       open={open}
       onClose={onClose}
+      dirty={isDirty}
       title="Вставить дату"
       icon={<Calendar className="h-4 w-4 text-accent" />}
       size="sm"
@@ -161,8 +178,24 @@ export function FormatDatePopover({
       testId="format-date-popover"
       initialFocusRef={dateInputRef}
       bodyClassName="p-4"
+      footer={({ requestClose }) => (
+        <div className="flex items-center justify-end gap-2">
+          <Button variant="secondary" size="sm" onClick={requestClose}>
+            Отмена
+          </Button>
+          <Button
+            type="submit"
+            form="format-date-form"
+            variant="primary"
+            size="sm"
+            data-testid="format-date-submit-btn"
+          >
+            Вставить
+          </Button>
+        </div>
+      )}
     >
-      <form onSubmit={handleSubmit} className="space-y-3">
+      <form id="format-date-form" onSubmit={handleSubmit} className="space-y-3">
         <div className="flex flex-wrap gap-1.5">
           {[
             { testId: "format-date-preset-now", label: "Сейчас", build: () => new Date() },
@@ -202,6 +235,7 @@ export function FormatDatePopover({
               value={dateValue}
               onChange={(e) => {
                 setDateValue(e.target.value);
+                setTouched(true);
                 if (validationError) setValidationError(null);
               }}
               className="text-xs"
@@ -214,6 +248,7 @@ export function FormatDatePopover({
               value={timeValue}
               onChange={(e) => {
                 setTimeValue(e.target.value);
+                setTouched(true);
                 if (validationError) setValidationError(null);
               }}
               className="text-xs"
@@ -241,14 +276,6 @@ export function FormatDatePopover({
             {validationError}
           </div>
         )}
-        <div className="flex items-center justify-end gap-2 pt-1">
-          <Button variant="secondary" size="sm" onClick={onClose}>
-            Отмена
-          </Button>
-          <Button type="submit" variant="primary" size="sm" data-testid="format-date-submit-btn">
-            Вставить
-          </Button>
-        </div>
       </form>
     </Modal>,
     document.body,

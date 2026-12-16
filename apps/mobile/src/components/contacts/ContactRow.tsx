@@ -1,4 +1,5 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
+import { isContactActivated } from "@lsm/shared/client";
 import { memo } from "react";
 import { Pressable, Text, View } from "react-native";
 import { formatLastSeenLabel } from "../../chatUtils";
@@ -44,6 +45,8 @@ export const ContactRow = memo(function ContactRow({
   const presenceText = formatLastSeenLabel(status, pr?.lastSeenAt);
   const subContact = [item.email, item.phone].filter(Boolean).join(" · ");
   const itemEmail = item.email;
+  const activated = isContactActivated(item);
+  const showNotActivated = item.hasLoggedIn !== undefined && !activated;
 
   return (
     <Pressable
@@ -70,6 +73,32 @@ export const ContactRow = memo(function ContactRow({
           <StatusEmojiBadge emoji={item.statusEmoji} size={14} />
           {item.role === "admin" ? <Badge tone="violet" label="Админ" size="xs" /> : null}
           {isSelf ? <Badge tone="neutral" label="Вы" size="xs" /> : null}
+          {item.hasDesktopApp ? (
+            <Badge
+              testID={`contact-app-desktop-${item.id}`}
+              tone="accent"
+              icon="desktop-outline"
+              label="Десктоп"
+              size="xs"
+            />
+          ) : null}
+          {item.hasMobileApp ? (
+            <Badge
+              testID={`contact-app-mobile-${item.id}`}
+              tone="success"
+              icon="phone-portrait-outline"
+              label="Телефон"
+              size="xs"
+            />
+          ) : null}
+          {showNotActivated ? (
+            <Badge
+              testID={`contact-not-activated-${item.id}`}
+              tone="neutral"
+              label="Не заходил"
+              size="xs"
+            />
+          ) : null}
         </View>
 
         {item.jobTitle || item.statusText ? (

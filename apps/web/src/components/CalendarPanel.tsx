@@ -63,15 +63,18 @@ import {
   getDayWindowInTimezone,
   parseDateInTimezone,
 } from "../lib/dateTime";
+import { useGuardedModal } from "../lib/modalDismiss";
 import { getAvatarGradient, getInitials } from "../lib/uiHelpers";
-import { useModalA11y } from "../lib/useModalA11y";
 import {
   buildMonthGrid,
+  buildUpcomingMixedEvents,
+  isRescheduleFormDirty,
   MONTH_NAMES,
   RSVP_META,
   WEEKDAY_HEADERS,
 } from "./calendar/calendarHelpers";
 import { AvailabilityStatusStrip, SchedulingAssistant } from "./SchedulingAssistant";
+import { ModalCloseConfirmDialog } from "./ui/ModalCloseConfirmDialog";
 
 export interface CalendarSidebarProps {
   anchorDate: Date;
@@ -116,19 +119,10 @@ export function CalendarSidebar({
       ]),
     [events, externalEvents],
   );
-  const upcomingMixed = useMemo(() => {
-    const nowMs = Date.now() - 30 * 60_000;
-    return [
-      ...events
-        .filter((ev) => Date.parse(ev.endAt) >= nowMs)
-        .map((ev) => ({ kind: "lsm" as const, startMs: Date.parse(ev.startAt), ev })),
-      ...externalEvents
-        .filter((ext) => !ext.isCancelled && Date.parse(ext.endAt) >= nowMs)
-        .map((ext) => ({ kind: "outlook" as const, startMs: Date.parse(ext.startAt), ext })),
-    ]
-      .sort((a, b) => a.startMs - b.startMs)
-      .slice(0, 8);
-  }, [events, externalEvents]);
+  const upcomingMixed = useMemo(
+    () => buildUpcomingMixedEvents(events, externalEvents),
+    [events, externalEvents],
+  );
 
   return (
     <div className="flex flex-1 min-h-0 flex-col">
@@ -432,11 +426,19 @@ export function CalendarPanel({
   const weekScrollRef = useRef<HTMLDivElement | null>(null);
   const rescheduleModalRef = useRef<HTMLDivElement | null>(null);
 
-  useModalA11y({
+  const rescheduleDirty = isRescheduleFormDirty(rescheduleTarget, {
+    date: rescheduleDate,
+    time: rescheduleTime,
+    duration: rescheduleDuration,
+    title: rescheduleTitle,
+    scope: rescheduleScope,
+    notify: rescheduleNotify,
+  });
+  const rescheduleGuard = useGuardedModal({
     open: Boolean(rescheduleTarget),
-    onClose: () => {
-      if (!reschedulingMeetingId) setRescheduleTarget(null);
-    },
+    dirty: rescheduleDirty,
+    disabled: Boolean(reschedulingMeetingId),
+    onClose: () => setRescheduleTarget(null),
     containerRef: rescheduleModalRef,
   });
   useEffect(() => {
@@ -1933,14 +1935,7 @@ export function CalendarPanel({
           role="dialog"
           aria-modal="true"
           aria-label="Перенос встречи"
-          onClick={(e) => {
-            if (e.target === e.currentTarget && !reschedulingMeetingId) setRescheduleTarget(null);
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Escape" && !e.defaultPrevented && !reschedulingMeetingId) {
-              setRescheduleTarget(null);
-            }
-          }}
+          {...rescheduleGuard.backdropHandlers}
           className="fixed inset-0 z-50 flex items-center justify-center bg-scrim p-4 backdrop-blur-sm"
         >
           <div
@@ -1962,7 +1957,7 @@ export function CalendarPanel({
               <button
                 type="button"
                 disabled={Boolean(reschedulingMeetingId)}
-                onClick={() => setRescheduleTarget(null)}
+                onClick={rescheduleGuard.requestClose}
                 className="rounded-full p-1.5 text-slate-400 hover:bg-white/[0.08] hover:text-white"
               >
                 <X className="h-4 w-4" />
@@ -2128,7 +2123,7 @@ export function CalendarPanel({
                 <button
                   type="button"
                   disabled={Boolean(reschedulingMeetingId)}
-                  onClick={() => setRescheduleTarget(null)}
+                  onClick={rescheduleGuard.requestClose}
                   className="rounded-xl border border-white/10 bg-surface-elevated px-4 py-2 text-xs font-medium text-slate-200 transition"
                 >
                   Отмена
@@ -2149,6 +2144,11 @@ export function CalendarPanel({
           </div>
         </div>
       )}
+      <ModalCloseConfirmDialog
+        open={rescheduleGuard.confirmOpen}
+        onStay={rescheduleGuard.cancelClose}
+        onDiscard={rescheduleGuard.confirmDiscard}
+      />
     </div>
   );
 }

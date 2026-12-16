@@ -6,9 +6,14 @@ import {
   normalizeMessageFormat,
   toggleInlineFormat,
 } from "@lsm/shared/client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Image, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { formatFileSize } from "../../chatUtils";
+import {
+  getCachedCaptionPositionPref,
+  loadCaptionPositionPref,
+  saveCaptionPositionPref,
+} from "../../lib/captionPositionPref";
 import type { StagedMediaFile } from "../../screens/chatDetailHelpers";
 import { useAppTheme } from "../../theme";
 import { Btn, createThemedStyles, ModalSheet, SegmentedTabs } from "../../ui";
@@ -41,16 +46,32 @@ export function AttachmentComposerModal({
   const { colors } = useAppTheme();
   const s = useStyles();
   const [caption, setCaption] = useState(initialCaption);
-  const [captionPosition, setCaptionPosition] = useState<MessageCaptionPosition>("below");
+  const [captionPosition, setCaptionPosition] = useState<MessageCaptionPosition>(() =>
+    getCachedCaptionPositionPref(),
+  );
   const [selection, setSelection] = useState({ start: 0, end: 0 });
+  const userTouchedPosRef = useRef(false);
 
   useEffect(() => {
-    if (visible) {
-      setCaption(initialCaption);
-      setCaptionPosition("below");
-      setSelection({ start: initialCaption.length, end: initialCaption.length });
-    }
+    if (!visible) return;
+    userTouchedPosRef.current = false;
+    setCaption(initialCaption);
+    setCaptionPosition(getCachedCaptionPositionPref());
+    setSelection({ start: initialCaption.length, end: initialCaption.length });
+    let cancelled = false;
+    void loadCaptionPositionPref().then((saved) => {
+      if (!cancelled && !userTouchedPosRef.current) setCaptionPosition(saved);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [initialCaption, visible]);
+
+  const handleChangeCaptionPosition = (next: MessageCaptionPosition) => {
+    userTouchedPosRef.current = true;
+    setCaptionPosition(next);
+    void saveCaptionPositionPref(next);
+  };
 
   const submitCaption = () => {
     const trimmed = caption.trim();
@@ -81,9 +102,10 @@ export function AttachmentComposerModal({
     <ModalSheet
       visible={visible}
       onClose={onClose}
+      dirty={caption !== initialCaption || captionPosition !== "below"}
       title={`Вложения (${files.length}/10)`}
       maxHeight="88%"
-      footer={
+      footer={({ requestClose }) => (
         <View style={s.footer}>
           {onOpenRichEditor ? (
             <Btn
@@ -93,7 +115,7 @@ export function AttachmentComposerModal({
               onPress={() => onOpenRichEditor(caption, files)}
             />
           ) : null}
-          <Btn label="Отмена" variant="ghost" size="sm" onPress={onClose} />
+          <Btn label="Отмена" variant="ghost" size="sm" onPress={requestClose} />
           <Btn
             label={`Отправить (${files.length})`}
             variant="primary"
@@ -102,7 +124,7 @@ export function AttachmentComposerModal({
             onPress={submitCaption}
           />
         </View>
-      }
+      )}
     >
       <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
         <ScrollView
@@ -180,7 +202,7 @@ export function AttachmentComposerModal({
               { id: "above", label: "Перед медиа" },
             ]}
             value={captionPosition}
-            onChange={setCaptionPosition}
+            onChange={handleChangeCaptionPosition}
           />
         </View>
 

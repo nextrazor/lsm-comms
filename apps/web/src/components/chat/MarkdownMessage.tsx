@@ -160,7 +160,7 @@ function renderInlineNodes(
             className={
               opts.inQuote
                 ? "font-mono text-[0.86em] break-words [overflow-wrap:anywhere] text-fg"
-                : "rounded px-1.5 py-px font-mono text-[0.85em] border border-line bg-tint-strong text-fg [box-decoration-break:clone]"
+                : "rounded px-1.5 py-px font-mono text-[0.85em] break-words [overflow-wrap:anywhere] border border-line bg-tint-strong text-fg [box-decoration-break:clone]"
             }
           >
             {node.code}
@@ -274,10 +274,10 @@ function renderInlineNodes(
 }
 
 const HEADING_CLASSES: Record<1 | 2 | 3 | 4, string> = {
-  1: "mt-2.5 mb-1.5 border-b border-line pb-1 text-[15px] font-bold tracking-tight text-fg",
-  2: "mt-2.5 mb-1 text-[14px] font-semibold tracking-tight text-fg",
-  3: "mt-2 mb-0.5 text-[13px] font-semibold text-fg",
-  4: "mt-1.5 mb-0.5 text-[12px] font-semibold uppercase tracking-wide text-fg-secondary",
+  1: "mt-2.5 mb-1.5 border-b border-line pb-1 text-[15px] font-bold tracking-tight text-fg break-words [overflow-wrap:anywhere]",
+  2: "mt-2.5 mb-1 text-[14px] font-semibold tracking-tight text-fg break-words [overflow-wrap:anywhere]",
+  3: "mt-2 mb-0.5 text-[13px] font-semibold text-fg break-words [overflow-wrap:anywhere]",
+  4: "mt-1.5 mb-0.5 text-[12px] font-semibold uppercase tracking-wide text-fg-secondary break-words [overflow-wrap:anywhere]",
 };
 
 const ALIGN_CLASS: Record<"left" | "center" | "right", string> = {
@@ -543,7 +543,7 @@ export const MarkdownMessage = memo(function MarkdownMessage({
                 }`}
               >
                 <div className="flex items-start gap-2.5">
-                  <div className="min-w-0 flex-1">
+                  <div className="min-w-0 flex-auto">
                     {preview.siteName && (
                       <div className="mb-0.5 flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-sky-300">
                         <span className="truncate">{preview.siteName}</span>

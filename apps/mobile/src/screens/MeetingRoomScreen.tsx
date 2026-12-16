@@ -1,12 +1,7 @@
-import { AudioSession, LiveKitRoom } from "@livekit/react-native";
-import type { RoomConnectOptions } from "livekit-client";
+import { LiveKitRoom } from "@livekit/react-native";
+import type { MediaDeviceFailure, RoomConnectOptions, RoomOptions } from "livekit-client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, StyleSheet, Text, View } from "react-native";
-import {
-  AUDIO_RECOVERY_RETRY_DELAYS_MS,
-  buildMobileAudioSessionConfig,
-  resolveEffectiveAudioRoute,
-} from "../audioRouting";
 import {
   setMobileKeepScreenOn,
   startMobileCallForegroundService,
@@ -25,8 +20,10 @@ import { MeetingRoomContent } from "../components/meeting/MeetingRoomContent";
 import { RecordingModal } from "../components/meeting/RecordingModal";
 import { PlushkinModal } from "../components/PlushkinModal";
 import { BackPriority, useBackHandler } from "../hooks/useBackHandler";
+import { useCallAudioRouting } from "../hooks/useCallAudioRouting";
 import { type MeetingToastInput, useMeetingSession } from "../hooks/useMeetingSession";
-import { requestMeetingMediaPermissions } from "../mediaPermissions";
+import { openAppPermissionSettings, requestMeetingMediaPermissions } from "../mediaPermissions";
+import { classifyMicEnableError } from "../meetingMicControl";
 import type { MobileSocket } from "../socket";
 import { playToneProfile, stopToneProfile } from "../soundEffects";
 import {
@@ -36,7 +33,6 @@ import {
   getNoiseSuppressionMode,
   getNoiseSuppressionStrength,
   getVideoStreamConfig,
-  type MobileAudioOutputPreference,
   type MobileNoiseSuppressionMode,
   saveDefaultOutgoingMicVolume,
   saveNoiseSuppressionStrength,
@@ -80,6 +76,7 @@ export function MeetingRoomScreen(props: MeetingRoomScreenProps) {
     canMinimize = true,
     onMinimize,
     onExpand,
+    onShowToast,
   } = props;
   const { colors } = useAppTheme();
   const [preJoinPrefs] = useState(() =>
@@ -99,61 +96,9 @@ export function MeetingRoomScreen(props: MeetingRoomScreenProps) {
   const [virtualBackground, setVirtualBackground] = useState<MobileVirtualBackgroundSelection>(
     DEFAULT_MOBILE_VIRTUAL_BACKGROUND,
   );
-  const [audioOutputPref, setAudioOutputPref] = useState<MobileAudioOutputPreference>("auto");
-  const audioOutputPrefRef = useRef<MobileAudioOutputPreference>("auto");
-  audioOutputPrefRef.current = audioOutputPref;
-  const [manualAudioRoute, setManualAudioRoute] = useState<string | null>(null);
-  const manualAudioRouteRef = useRef<string | null>(null);
-  manualAudioRouteRef.current = manualAudioRoute;
-  const [activeAudioRoute, setActiveAudioRoute] = useState<string>("speaker");
-  const audioRecoveryTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
-
-  const clearAudioRecoveryTimers = useCallback(() => {
-    for (const t of audioRecoveryTimersRef.current) clearTimeout(t);
-    audioRecoveryTimersRef.current = [];
-  }, []);
-
-  const syncActiveAudioRoute = useCallback(async (applySelection = false) => {
-    try {
-      const outputs = await AudioSession.getAudioOutputs();
-      const target = resolveEffectiveAudioRoute({
-        availableOutputs: outputs,
-        manualRoute: manualAudioRouteRef.current,
-        pref: audioOutputPrefRef.current,
-      });
-      setActiveAudioRoute(target);
-      if (applySelection && outputs.includes(target)) {
-        await AudioSession.selectAudioOutput(target).catch(() => {});
-      }
-    } catch {
-      /* ignore */
-    }
-  }, []);
-
-  const handleSelectAudioRoute = useCallback(async (deviceId: string) => {
-    manualAudioRouteRef.current = deviceId;
-    setManualAudioRoute(deviceId);
-    setActiveAudioRoute(deviceId);
-    await AudioSession.selectAudioOutput(deviceId).catch(() => {});
-  }, []);
-
-  const recoverAudioSessionAfterInterruption = useCallback(async () => {
-    clearAudioRecoveryTimers();
-    const cfg = buildMobileAudioSessionConfig(audioOutputPrefRef.current);
-    // Restart AudioSwitch so Android actually reclaims audio focus & Bluetooth SCO
-    // after a cellular phone call interruption (startAudioSession alone is a no-op if already started).
-    await AudioSession.stopAudioSession().catch(() => {});
-    await AudioSession.configureAudio(cfg)
-      .then(() => AudioSession.startAudioSession())
-      .catch(() => {});
-    await syncActiveAudioRoute(true);
-    for (const delayMs of AUDIO_RECOVERY_RETRY_DELAYS_MS) {
-      const id = setTimeout(() => {
-        void syncActiveAudioRoute(true);
-      }, delayMs);
-      audioRecoveryTimersRef.current.push(id);
-    }
-  }, [clearAudioRecoveryTimers, syncActiveAudioRoute]);
+  const onShowToastRef = useRef(onShowToast);
+  onShowToastRef.current = onShowToast;
+  const audioRouting = useCallAudioRouting(onShowToast);
 
   const [desiredAudio, setDesiredAudio] = useState(
     preJoinPrefs?.initialAudio ?? callState.initialAudio,
@@ -161,6 +106,9 @@ export function MeetingRoomScreen(props: MeetingRoomScreenProps) {
   const [desiredVideo, setDesiredVideo] = useState(
     preJoinPrefs?.initialVideo ?? callState.initialVideo,
   );
+  const desiredAudioInitRef = useRef(desiredAudio);
+  const desiredVideoInitRef = useRef(desiredVideo);
+  const initialRoomOptionsRef = useRef<{ key: number; options: RoomOptions } | null>(null);
 
   const session = useMeetingSession({
     serverUrl,
@@ -173,6 +121,13 @@ export function MeetingRoomScreen(props: MeetingRoomScreenProps) {
     onCallEndedRemotely: props.onCallEndedRemotely,
     onShowToast: props.onShowToast,
   });
+
+  const refreshCallForegroundService = useCallback(() => {
+    startMobileCallForegroundService(
+      callState.session.meeting.title?.trim() || "Активный звонок",
+      "Звонок активен",
+    );
+  }, [callState.session.meeting.title]);
 
   useBackHandler(
     () => {
@@ -196,12 +151,9 @@ export function MeetingRoomScreen(props: MeetingRoomScreenProps) {
 
   useEffect(() => {
     if (!permissionsReady) return;
-    startMobileCallForegroundService(
-      callState.session.meeting.title?.trim() || "Активный звонок",
-      "Звонок активен",
-    );
+    refreshCallForegroundService();
     return () => stopMobileCallForegroundService();
-  }, [permissionsReady, callState.session.meeting.title]);
+  }, [permissionsReady, refreshCallForegroundService]);
 
   useEffect(() => {
     if (!callState.directCallRinging) {
@@ -217,10 +169,14 @@ export function MeetingRoomScreen(props: MeetingRoomScreenProps) {
   }, [callState.directCallRinging]);
 
   const { cleanupTimers } = session;
+  const { startSession: startAudioSession, stopSession: stopAudioSession } = audioRouting;
   useEffect(() => {
     let active = true;
     void (async () => {
-      await requestMeetingMediaPermissions();
+      const perms = await requestMeetingMediaPermissions({
+        needAudio: true,
+        needCamera: desiredVideoInitRef.current,
+      });
       const [savedNoise, savedStrength, savedMicVol, savedVideo, savedBg, audioOut] =
         await Promise.all([
           getNoiseSuppressionMode(),
@@ -236,33 +192,92 @@ export function MeetingRoomScreen(props: MeetingRoomScreenProps) {
         setDefaultMicVol(savedMicVol);
         setVideoStreamConfig(savedVideo);
         setVirtualBackground(savedBg);
-        setAudioOutputPref(audioOut);
-        audioOutputPrefRef.current = audioOut;
+        initialRoomOptionsRef.current = {
+          key: 0,
+          options: buildLiveKitRoomOptions(savedNoise, savedVideo),
+        };
+        if (perms.audio !== "granted" && desiredAudioInitRef.current) {
+          setDesiredAudio(false);
+          const advice = classifyMicEnableError(null, perms.audio);
+          onShowToastRef.current?.({
+            title: advice.title,
+            body: advice.body,
+            kind: "warning",
+            actionLabel: advice.shouldOpenSettings ? "Настройки" : undefined,
+            onAction: advice.shouldOpenSettings
+              ? () => void openAppPermissionSettings()
+              : undefined,
+          });
+        }
+        if (perms.camera !== "granted" && desiredVideoInitRef.current) {
+          setDesiredVideo(false);
+        }
       }
-      await AudioSession.configureAudio(buildMobileAudioSessionConfig(audioOut))
-        .then(() => AudioSession.startAudioSession())
-        .catch(() => {});
+      await startAudioSession(audioOut);
       if (active) {
-        await syncActiveAudioRoute(true);
-        const btSettleTimer = setTimeout(() => {
-          void syncActiveAudioRoute(true);
-        }, 650);
-        audioRecoveryTimersRef.current.push(btSettleTimer);
         setPermissionsReady(true);
       }
     })();
     return () => {
       active = false;
-      clearAudioRecoveryTimers();
       cleanupTimers();
-      void AudioSession.stopAudioSession().catch(() => {});
+      stopAudioSession();
     };
-  }, [allowMemeBackgrounds, cleanupTimers, clearAudioRecoveryTimers, syncActiveAudioRoute]);
+  }, [allowMemeBackgrounds, cleanupTimers, startAudioSession, stopAudioSession]);
 
-  const roomOptions = useMemo(
-    () => buildLiveKitRoomOptions(noiseMode, videoStreamConfig),
-    [noiseMode, videoStreamConfig],
+  // Keep RoomOptions reference stable for the lifetime of a Room instance so toggling
+  // noise suppression or video presets mid-call updates tracks in-place instead of
+  // tearing down and reconnecting LiveKitRoom.
+  if (
+    !initialRoomOptionsRef.current ||
+    initialRoomOptionsRef.current.key !== session.lkReconnectKey
+  ) {
+    initialRoomOptionsRef.current = {
+      key: session.lkReconnectKey,
+      options: buildLiveKitRoomOptions(noiseMode, videoStreamConfig),
+    };
+  }
+  const roomOptions = initialRoomOptionsRef.current.options;
+
+  const handleLiveKitMediaFailure = useCallback(
+    (_failure?: MediaDeviceFailure, kind?: MediaDeviceKind) => {
+      if (kind === "audioinput" || !kind) {
+        setDesiredAudio(false);
+        onShowToastRef.current?.({
+          title: "Проблема с микрофоном",
+          body: "Проверьте разрешение микрофона или нажмите кнопку микрофона ещё раз.",
+          kind: "warning",
+          actionLabel: "Настройки",
+          onAction: () => void openAppPermissionSettings(),
+        });
+      } else if (kind === "videoinput") {
+        setDesiredVideo(false);
+        onShowToastRef.current?.({
+          title: "Нет доступа к камере",
+          body: "Разрешите доступ к камере в настройках Android.",
+          kind: "warning",
+          actionLabel: "Настройки",
+          onAction: () => void openAppPermissionSettings(),
+        });
+      }
+    },
+    [],
   );
+
+  const handleLiveKitError = useCallback((err: Error) => {
+    const msg = err.message.toLowerCase();
+    if (msg.includes("permission") || msg.includes("microphone") || msg.includes("audio")) {
+      const advice = classifyMicEnableError(err, "granted");
+      onShowToastRef.current?.({
+        title: advice.title,
+        body: advice.body,
+        kind: "warning",
+        actionLabel: advice.shouldOpenSettings ? "Настройки" : undefined,
+        onAction: advice.shouldOpenSettings ? () => void openAppPermissionSettings() : undefined,
+      });
+    }
+  }, []);
+
   const roomConnectOptions = useMemo<RoomConnectOptions>(
     () => ({
       autoSubscribe: true,
@@ -313,6 +328,8 @@ export function MeetingRoomScreen(props: MeetingRoomScreenProps) {
         connectOptions={roomConnectOptions}
         onConnected={session.handleRoomConnected}
         onDisconnected={session.handleRoomDisconnected as () => void}
+        onMediaDeviceFailure={handleLiveKitMediaFailure}
+        onError={handleLiveKitError}
       >
         <MeetingRoomContent
           serverUrl={serverUrl}
@@ -334,10 +351,16 @@ export function MeetingRoomScreen(props: MeetingRoomScreenProps) {
           videoStreamConfig={videoStreamConfig}
           allowMemeBackgrounds={allowMemeBackgrounds}
           virtualBackground={virtualBackground}
-          audioOutputPref={audioOutputPref}
-          activeAudioRoute={activeAudioRoute}
-          onSelectAudioRoute={handleSelectAudioRoute}
-          onRecoverAudioSession={recoverAudioSessionAfterInterruption}
+          activeAudioRoute={audioRouting.activeAudioRoute}
+          activeAudioKind={audioRouting.activeAudioKind}
+          audioDevices={audioRouting.audioDevices}
+          bluetoothPermissionMissing={audioRouting.bluetoothPermissionMissing}
+          onRefreshAudioOutputs={audioRouting.refreshAudioOutputs}
+          onSelectAudioRoute={audioRouting.selectAudioRoute}
+          onRequestBluetoothPermission={audioRouting.requestBluetoothPermission}
+          onRecoverAudioSession={audioRouting.recoverAfterInterruption}
+          onMicPermissionGranted={refreshCallForegroundService}
+          onShowToast={onShowToast}
           initialFacing={preJoinPrefs?.cameraFacing ?? "user"}
           onChangeNoiseMode={setNoiseMode}
           onChangeNoiseStrength={(v) => {

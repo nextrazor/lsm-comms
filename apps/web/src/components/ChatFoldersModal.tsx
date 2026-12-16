@@ -113,18 +113,87 @@ export function ChatFolderModal({
     });
   };
 
+  const isDirty = useMemo(() => {
+    const initIds = new Set(initialFolder?.conversationIds ?? []);
+    const initTypes = initialFolder?.includeTypes ?? [];
+    const sameIds =
+      initIds.size === selectedIds.size && [...selectedIds].every((id) => initIds.has(id));
+    const sameTypes =
+      initTypes.length === includeTypes.length && includeTypes.every((t) => initTypes.includes(t));
+    return (
+      name !== (initialFolder?.name ?? "") ||
+      icon !== (initialFolder?.icon ?? "folder") ||
+      !sameIds ||
+      !sameTypes
+    );
+  }, [initialFolder, name, icon, selectedIds, includeTypes]);
+
   return (
     <Modal
       open={open}
       onClose={onClose}
+      dirty={isDirty}
+      disabled={busy}
       testId="chat-folder-modal"
       title={initialFolder ? "Редактировать папку" : "Новая папка"}
       subtitle="Группируйте чаты и каналы в удобные вкладки"
       icon={<FolderIconGlyph icon={icon} className="h-4 w-4" />}
       size="lg"
       bodyClassName="flex flex-col min-h-0"
+      footer={({ requestClose }) => (
+        <div className="flex items-center justify-between gap-2">
+          {initialFolder && onDelete ? (
+            confirmDelete ? (
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="danger"
+                  size="sm"
+                  data-testid="confirm-delete-folder-btn"
+                  disabled={busy}
+                  onClick={() => void onDelete(initialFolder.id)}
+                  icon={<Trash2 className="h-3.5 w-3.5" />}
+                >
+                  Удалить навсегда
+                </Button>
+                <Button variant="ghost" size="sm" onClick={() => setConfirmDelete(false)}>
+                  Отмена
+                </Button>
+              </div>
+            ) : (
+              <Button
+                variant="ghost"
+                size="sm"
+                data-testid="delete-folder-btn"
+                disabled={busy}
+                onClick={() => setConfirmDelete(true)}
+                icon={<Trash2 className="h-3.5 w-3.5" />}
+                className="text-rose-300 border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20"
+              >
+                Удалить папку
+              </Button>
+            )
+          ) : (
+            <div />
+          )}
+          <div className="flex items-center gap-2">
+            <Button variant="secondary" onClick={requestClose}>
+              Отмена
+            </Button>
+            <Button
+              type="submit"
+              form="chat-folder-form"
+              variant="primary"
+              data-testid="save-folder-btn"
+              disabled={busy || !name.trim()}
+              loading={busy}
+            >
+              {initialFolder ? "Сохранить" : "Создать папку"}
+            </Button>
+          </div>
+        </div>
+      )}
     >
-      <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
+      <form id="chat-folder-form" onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
         <div className="lsm-scroll flex-1 space-y-4 overflow-y-auto p-5">
           <Field label="Название папки">
             <Input
@@ -249,55 +318,6 @@ export function ChatFolderModal({
             </div>
           </Field>
         </div>
-        <div className="flex items-center justify-between gap-2 border-t border-line bg-surface-subtle px-5 py-3.5">
-          {initialFolder && onDelete ? (
-            confirmDelete ? (
-              <div className="flex items-center gap-2">
-                <Button
-                  variant="danger"
-                  size="sm"
-                  data-testid="confirm-delete-folder-btn"
-                  disabled={busy}
-                  onClick={() => void onDelete(initialFolder.id)}
-                  icon={<Trash2 className="h-3.5 w-3.5" />}
-                >
-                  Удалить навсегда
-                </Button>
-                <Button variant="ghost" size="sm" onClick={() => setConfirmDelete(false)}>
-                  Отмена
-                </Button>
-              </div>
-            ) : (
-              <Button
-                variant="ghost"
-                size="sm"
-                data-testid="delete-folder-btn"
-                disabled={busy}
-                onClick={() => setConfirmDelete(true)}
-                icon={<Trash2 className="h-3.5 w-3.5" />}
-                className="text-rose-300 border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20"
-              >
-                Удалить папку
-              </Button>
-            )
-          ) : (
-            <div />
-          )}
-          <div className="flex items-center gap-2">
-            <Button variant="secondary" onClick={onClose}>
-              Отмена
-            </Button>
-            <Button
-              type="submit"
-              variant="primary"
-              data-testid="save-folder-btn"
-              disabled={busy || !name.trim()}
-              loading={busy}
-            >
-              {initialFolder ? "Сохранить" : "Создать папку"}
-            </Button>
-          </div>
-        </div>
       </form>
     </Modal>
   );
@@ -337,17 +357,25 @@ export function AssignConversationFoldersModal({
       );
   }, [open, conversationId]);
   if (!open || !conversation) return null;
+  const initFolderIds = new Set(
+    folders.filter((f) => f.conversationIds.includes(conversation.id)).map((f) => f.id),
+  );
+  const assignDirty =
+    initFolderIds.size !== selectedFolderIds.size ||
+    [...selectedFolderIds].some((id) => !initFolderIds.has(id));
 
   return (
     <Modal
       open={open}
       onClose={onClose}
+      dirty={assignDirty}
+      disabled={busy}
       testId="assign-folders-modal"
       ariaLabel="Добавить в папки"
       title="Папки для чата"
       subtitle={conversation.title}
       icon={<FolderPlus className="h-4 w-4" />}
-      footer={
+      footer={({ requestClose }) => (
         <div className="flex items-center justify-between gap-2">
           <button
             type="button"
@@ -361,7 +389,7 @@ export function AssignConversationFoldersModal({
             Новая папка
           </button>
           <div className="flex items-center gap-2">
-            <Button variant="secondary" onClick={onClose}>
+            <Button variant="secondary" onClick={requestClose}>
               Отмена
             </Button>
             <Button
@@ -375,7 +403,7 @@ export function AssignConversationFoldersModal({
             </Button>
           </div>
         </div>
-      }
+      )}
     >
       <div className="space-y-2">
         {folders.length === 0 ? (

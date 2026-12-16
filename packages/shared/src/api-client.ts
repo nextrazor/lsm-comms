@@ -1,7 +1,10 @@
 import { ApiError, parseJsonBody, toApiError } from "./api-error.js";
 import { createChatTelegramApiMethods } from "./chat-telegram-api.js";
+import type { ContactActivityFilter } from "./contacts.js";
 import { createEmojiPacksApiMethods } from "./emoji-packs-api.js";
+import { createFeedbackApiMethods } from "./feedback-api.js";
 import { createMailApiMethods } from "./mail-api.js";
+import type { MeetingLinkArtifactsDTO } from "./meeting-automation.js";
 import type {
   CommitStagedAttachmentsBody,
   CreateScheduledMessagePayload,
@@ -11,6 +14,7 @@ import type {
 } from "./message-rich.js";
 import { createNotificationsApiMethods } from "./notifications-api.js";
 import { createPlushkinApiMethods } from "./plushkin-api.js";
+import { createSystemMetricsApiMethods } from "./system-metrics-api.js";
 import type * as T from "./types.js";
 
 export { ApiError };
@@ -429,6 +433,11 @@ export function createLsmApi(getBaseUrl: () => string) {
     t.post<{ ok: boolean }>(`/api/v1/calls/${callId}/end`, undefined, token);
   const getPublicMeeting = (slug: string) =>
     t.get<{ meeting: T.MeetingSlugInfoDTO }>(`/api/v1/meetings/slug/${encodeURIComponent(slug)}`);
+  const getMeetingLinkArtifacts = (slug: string, token?: string | null) =>
+    t.get<MeetingLinkArtifactsDTO>(
+      `/api/v1/meetings/slug/${encodeURIComponent(slug)}/artifacts`,
+      token ?? undefined,
+    );
 
   return {
     // Auth & Users
@@ -455,15 +464,23 @@ export function createLsmApi(getBaseUrl: () => string) {
       t.del<{ user: T.PublicUser }>("/api/v1/users/me/avatar", token),
     getUserProfile: (token: string, userId: string) =>
       t.get<{ user: T.PublicUser }>(`/api/v1/users/${userId}/profile`, token),
-    listUsers: (token: string, options?: string | { q?: string; tag?: string }) => {
-      const opts = typeof options === "string" ? { q: options } : options;
-      return t.get<{ users: T.PublicUser[]; availableTags: string[] }>(
-        `/api/v1/users${qs({ q: opts?.q?.trim(), tag: opts?.tag?.trim() })}`,
+    listUsers: (
+      token: string,
+      options?: string | { q?: string; tag?: string; activity?: ContactActivityFilter },
+    ) => {
+      const o = typeof options === "string" ? { q: options } : options;
+      const activity = o?.activity && o.activity !== "all" ? o.activity : undefined;
+      return t.get<{ users: T.PublicUser[]; availableTags: string[]; quickTagPool?: string[] }>(
+        `/api/v1/users${qs({ q: o?.q?.trim(), tag: o?.tag?.trim(), activity })}`,
         token,
       );
     },
     updateUserTags: (token: string, userId: string, tags: string[]) =>
-      t.patch<{ user: T.PublicUser }>(`/api/v1/users/${userId}/tags`, { tags }, token),
+      t.patch<{ user: T.PublicUser; quickTagPool?: string[] }>(
+        `/api/v1/users/${userId}/tags`,
+        { tags },
+        token,
+      ),
     resetUserPassword: (token: string, userId: string, newPassword: string) =>
       t.post<{ ok: boolean; user: T.PublicUser }>(
         `/api/v1/users/${userId}/reset-password`,
@@ -1029,6 +1046,7 @@ export function createLsmApi(getBaseUrl: () => string) {
       ),
     getPublicMeeting,
     getMeetingBySlug: getPublicMeeting,
+    getMeetingLinkArtifacts,
     joinMeeting: (token: string, meetingId: string, opts?: { timeoutMs?: number }) =>
       t.post<T.JoinMeetingResponse>(`/api/v1/meetings/${meetingId}/join`, undefined, token, {
         timeoutMs: opts?.timeoutMs,
@@ -1595,6 +1613,8 @@ export function createLsmApi(getBaseUrl: () => string) {
     ...createPlushkinApiMethods(t),
     ...createChatTelegramApiMethods(t),
     ...createEmojiPacksApiMethods(t),
+    ...createSystemMetricsApiMethods(t),
+    ...createFeedbackApiMethods(t),
   };
 }
 

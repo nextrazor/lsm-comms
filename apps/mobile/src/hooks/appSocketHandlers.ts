@@ -2,7 +2,10 @@ import { AppState } from "react-native";
 import { mobileApi } from "../api";
 import { isConversationMuted } from "../chatUtils";
 import { nextNotifyUnreadCount } from "../lib/mobileChatTelegramHelpers";
-import { cancelNativeCallNotification } from "../nativeNotifications";
+import {
+  cancelNativeCallNotification,
+  cancelNativeConversationNotification,
+} from "../nativeNotifications";
 import { typingStore } from "../realtimeStores";
 import { playToneProfile } from "../soundEffects";
 import { clearActiveCallRecovery } from "../storage";
@@ -144,6 +147,7 @@ export function handleMessageNotifyEvent(
 
   const targetConv = s.conversations.find((c) => c.id === payload.conversationId);
   if (isViewingNow) {
+    cancelNativeConversationNotification(payload.conversationId);
     if (!targetConv?.topicsEnabled) {
       void mobileApi
         .markConversationRead(s.serverUrl, s.token, payload.conversationId)

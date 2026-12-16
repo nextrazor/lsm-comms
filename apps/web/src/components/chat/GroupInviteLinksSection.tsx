@@ -145,10 +145,15 @@ export function GroupInviteLinksSection({
     (!Number.isFinite(parsedMaxUses) || parsedMaxUses < 1 || parsedMaxUses > 10000);
   const nowMs = Date.now();
 
+  const isDirty = Boolean(
+    isCreateOpen && (label.trim() || maxUses.trim() || requiresApproval || expiresInHours !== null),
+  );
+
   return (
     <Modal
       open={open}
       onClose={onClose}
+      dirty={isDirty}
       size="lg"
       testId="group-invite-links-modal"
       title="Приглашения и приватность"

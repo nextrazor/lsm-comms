@@ -71,18 +71,24 @@ export function AssignFoldersModal({
   };
 
   const title = getConversationDisplayTitle(conversation);
+  const initialIds = folders
+    .filter((f) => f.conversationIds.includes(conversation.id))
+    .map((f) => f.id);
+  const isDirty =
+    initialIds.length !== selectedIds.length || selectedIds.some((id) => !initialIds.includes(id));
 
   return (
     <ModalSheet
       visible={visible}
       onClose={onClose}
+      dirty={isDirty}
       title="Папки чата"
       subtitle={title}
       maxHeight="75%"
-      footer={
+      footer={({ requestClose }) =>
         folders.length > 0 ? (
           <View style={s.footer}>
-            <Btn label="Отмена" variant="ghost" size="sm" onPress={onClose} />
+            <Btn label="Отмена" variant="ghost" size="sm" onPress={requestClose} />
             <Btn
               label="Сохранить"
               variant="primary"

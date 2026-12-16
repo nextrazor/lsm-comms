@@ -20,7 +20,17 @@ export function applyPrivacyMask(
   if (payload.type === "mail") {
     return { ...payload, title: "Новая почта", body: "Новое письмо в LSM.Comms" };
   }
-  return { ...payload, title: "LSM.Comms", body: "Новое сообщение" };
+  const {
+    senderId: _sid,
+    senderName: _sn,
+    senderAvatarUrl: _sa,
+    conversationTitle: _ct,
+    mediaUrl: _mu,
+    mediaMimeType: _mm,
+    messageType: _mt,
+    ...rest
+  } = payload;
+  return { ...rest, title: "LSM.Comms", body: "Новое сообщение" };
 }
 
 export function isCategoryEnabledForDevice(

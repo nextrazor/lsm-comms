@@ -132,3 +132,33 @@ test("mobile notification storage prefs, persistent deviceId, and ringback WAV s
   assert.equal(bytes.subarray(8, 12).toString("ascii"), "WAVE");
   soundEffects.stopToneProfile();
 });
+
+test("Android messaging notification templates include MessagingStyle media, RemoteInput reply, and mark-read", async () => {
+  const messagingMod = (await import("../plugins/androidMessagingTemplates.js")) as {
+    buildNotifFilePathsXml: () => string;
+    buildLsmMessagingHelperKt: (pkg: string) => string;
+    buildLsmMessageActionReceiverKt: (pkg: string) => string;
+  };
+  const realtimeMod = (await import("../plugins/androidRealtimeTemplates.js")) as {
+    buildLsmRealtimeServiceKt: (pkg: string) => string;
+  };
+
+  const pkg = "dev.countryclub.lsmcomms";
+  const helperKt = messagingMod.buildLsmMessagingHelperKt(pkg);
+  const receiverKt = messagingMod.buildLsmMessageActionReceiverKt(pkg);
+  const serviceKt = realtimeMod.buildLsmRealtimeServiceKt(pkg);
+  const pathsXml = messagingMod.buildNotifFilePathsXml();
+
+  assert.match(pathsXml, /path="notif_media\/"/);
+  assert.match(helperKt, /NotificationCompat\.MessagingStyle/);
+  assert.match(helperKt, /styleMsg\.setData\(msg\.mediaMimeType, msg\.mediaUri\)/);
+  assert.match(helperKt, /RemoteInput\.Builder\(KEY_TEXT_REPLY\)/);
+  assert.match(helperKt, /PendingIntent\.FLAG_MUTABLE/);
+  assert.match(helperKt, /SEMANTIC_ACTION_REPLY/);
+  assert.match(helperKt, /SEMANTIC_ACTION_MARK_AS_READ/);
+  assert.match(helperKt, /FileProvider\.getUriForFile/);
+  assert.match(helperKt, /grantUriPermission\("com\.android\.systemui"/);
+  assert.match(receiverKt, /\/api\/v1\/conversations\/.*\/messages/);
+  assert.match(receiverKt, /\/api\/v1\/conversations\/.*\/read/);
+  assert.match(serviceKt, /LsmMessagingHelper\.postMessageNotification/);
+});

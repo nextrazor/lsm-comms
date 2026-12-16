@@ -2116,6 +2116,7 @@ export async function handleCallEnded(payload: AgentCallEndedWebhook): Promise<v
     recordingCount: payload.recordingCount,
     wasActiveMode: wasActive,
     knownSessionId,
+    autoGenerateSummary: payload.autoGenerateSummary,
   });
   if (posted && payload.recordingCount === 0)
     setBoundedMapEntry(summaryPostedForCall, payload.meetingId, Date.now());

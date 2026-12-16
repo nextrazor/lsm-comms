@@ -35,6 +35,7 @@ import { getSocketServer } from "../realtime/socket.js";
 import { retryWebhookDeliveryById } from "../services/ai-connector.js";
 import { recordAuditLog } from "../services/audit.js";
 import { invalidateEmployeeDirectoryCache, invalidateUserAuthCache } from "../services/auth.js";
+import { evaluateDeployReadiness } from "../services/deploy-readiness.js";
 import { syncKeycloakDirectory } from "../services/oidc-sync.js";
 import {
   getAllUsersStorageUsage,
@@ -521,6 +522,11 @@ export async function registerAdminRoutes(app: FastifyInstance): Promise<void> {
       ipAddress: request.ip,
     });
     return { ok: result.ok, status: result.status, error: result.error };
+  });
+
+  app.get("/api/v1/admin/deploy-readiness", async (request) => {
+    await requireAdmin(request);
+    return evaluateDeployReadiness();
   });
 
   app.post("/api/v1/admin/oidc/sync", async (request) => {

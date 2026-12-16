@@ -1,4 +1,14 @@
-import { Compass, Hash, Plus, Sparkles, SquarePen, UserPlus, Users } from "lucide-react";
+import type { FeedbackProduct } from "@lsm/shared/client";
+import {
+  Compass,
+  Hash,
+  MessageSquareHeart,
+  Plus,
+  Sparkles,
+  SquarePen,
+  UserPlus,
+  Users,
+} from "lucide-react";
 
 export function ComposeMenuPopover({
   open,
@@ -11,6 +21,7 @@ export function ComposeMenuPopover({
   onDiscover,
   onExternalInvite,
   onOpenPlushkin,
+  onOpenFeedback,
 }: {
   open: boolean;
   onToggle: () => void;
@@ -22,10 +33,15 @@ export function ComposeMenuPopover({
   onDiscover: () => void;
   onExternalInvite: () => void;
   onOpenPlushkin?: () => void;
+  onOpenFeedback?: (product: FeedbackProduct) => void;
 }) {
   const itemCls =
     "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left hover:bg-tint transition";
   const popoverAlignCls = align === "left" ? "left-0 top-full" : "right-0 top-full";
+  const openFeedback = (product: FeedbackProduct) => {
+    onToggle();
+    onOpenFeedback?.(product);
+  };
   return (
     <div className="relative" data-ui-popover-root>
       <button
@@ -102,6 +118,29 @@ export function ComposeMenuPopover({
             <UserPlus className="h-3.5 w-3.5 text-fg-muted" />
             <span>Пригласить внешнего</span>
           </button>
+          {onOpenFeedback && (
+            <>
+              <div className="my-1 border-t border-line" />
+              <button
+                type="button"
+                data-testid="open-feedback-lsm-ai-btn"
+                onClick={() => openFeedback("lsm_ai")}
+                className={itemCls}
+              >
+                <MessageSquareHeart className="h-3.5 w-3.5 text-violet-400" />
+                <span>Обратная связь · LSM.AI</span>
+              </button>
+              <button
+                type="button"
+                data-testid="open-feedback-comms-btn"
+                onClick={() => openFeedback("comms")}
+                className={itemCls}
+              >
+                <MessageSquareHeart className="h-3.5 w-3.5 text-sky-400" />
+                <span>Обратная связь · Comms</span>
+              </button>
+            </>
+          )}
         </div>
       )}
     </div>

@@ -1,5 +1,7 @@
 import type { ActiveGroupVideoChatDTO, ChatTelegramServerEvents } from "./chat-telegram-types.js";
 import type * as C from "./constants.js";
+import type { UserContactActivityFlags } from "./contacts.js";
+import type { MeetingAutomationSettings } from "./meeting-automation.js";
 import type { MessageFormatDTO } from "./message-rich.js";
 import type {
   ClientPresenceStateInput,
@@ -20,7 +22,6 @@ export * from "./chat-telegram-types.js";
 
 type E<T extends readonly unknown[]> = T[number];
 
-// --- Enum Union Types ---
 export type AuthProvider = E<typeof C.AUTH_PROVIDERS>;
 export type UserRole = E<typeof C.USER_ROLES>;
 export type MeetingAccessPolicy = E<typeof C.MEETING_ACCESS_POLICIES>;
@@ -84,7 +85,7 @@ export type AiUsageRange = E<typeof C.AI_USAGE_RANGES>;
 export type UserNotificationType = E<typeof C.USER_NOTIFICATION_TYPES>;
 
 // --- Auth & Users ---
-export interface PublicUser {
+export interface PublicUser extends UserContactActivityFlags {
   id: string;
   email: string | null;
   displayName: string;
@@ -139,7 +140,7 @@ export interface MeetingRecurrenceRule {
   until?: string | null;
   count?: number | null;
 }
-interface MeetingCoreFields {
+interface MeetingCoreFields extends Partial<MeetingAutomationSettings> {
   title: string;
   description?: string | null;
   scheduledAt?: string | null;
@@ -202,7 +203,7 @@ export interface MeetingSlugInfoDTO {
   timezone: string;
   recurrence?: MeetingRecurrenceRule | null;
 }
-export interface MeetingSummary extends MeetingSlugInfoDTO {
+export interface MeetingSummary extends MeetingSlugInfoDTO, Partial<MeetingAutomationSettings> {
   conversationId: string;
   livekitRoomName: string;
   recurrence: MeetingRecurrenceRule | null;
@@ -872,6 +873,7 @@ export interface AgentCallEndedWebhook extends AgentMeetingWebhookEnvelope<"call
   endedAt: string;
   durationSec: number;
   recordingCount: number;
+  autoGenerateSummary?: boolean;
 }
 export interface AgentTranscriptUtteranceWebhook
   extends AgentSessionWebhookEnvelope<"transcript.utterance"> {
@@ -1074,9 +1076,13 @@ export interface ServerToClientEvents extends ChatTelegramServerEvents {
     conversationTitle: string;
     conversationType: ConversationType;
     messageId: string;
+    messageType?: MessageType;
     senderId: string | null;
     senderName: string;
+    senderAvatarUrl?: string | null;
     preview: string;
+    mediaUrl?: string | null;
+    mediaMimeType?: string | null;
     createdAt: string;
   }) => void;
   "folders:updated": (payload: Record<string, never>) => void;
@@ -1317,6 +1323,15 @@ export interface PushNotificationPayloadDTO {
   requireInteraction?: boolean;
   callId?: string;
   conversationId?: string;
+  conversationTitle?: string;
+  conversationType?: ConversationType;
+  messageId?: string;
+  messageType?: MessageType;
+  senderId?: string | null;
+  senderName?: string;
+  senderAvatarUrl?: string | null;
+  mediaUrl?: string | null;
+  mediaMimeType?: string | null;
   callerName?: string;
   withVideo?: boolean;
   timestamp: string;
@@ -1873,19 +1888,4 @@ export interface AiAgentUsageStatsDTO {
 }
 
 // --- OIDC / Corporate SSO ---
-export interface AuthProvidersDTO {
-  local: boolean;
-  oidc: boolean;
-  oidcLabel?: string;
-  oidcDirectorySync?: boolean;
-}
-
-export interface OidcDirectorySyncResultDTO {
-  ok: boolean;
-  synced: number;
-  created: number;
-  updated: number;
-  deactivated: number;
-  skipped: number;
-  message?: string;
-}
+export type { AuthProvidersDTO, OidcDirectorySyncResultDTO } from "./auth-providers.js";

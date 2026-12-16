@@ -26,7 +26,14 @@ export type ChatBotRow = typeof chatBots.$inferSelect;
 
 export const PLUSHKIN_BOT_USERNAME = "plushkin";
 export const HELPER_BOT_USERNAME = "helper_bot";
-const BUILT_IN_BOT_USERNAMES: readonly string[] = [PLUSHKIN_BOT_USERNAME, HELPER_BOT_USERNAME];
+const LSM_AI_FEEDBACK_BOT_USERNAME = "lsm_ai_feedback";
+const COMMS_FEEDBACK_BOT_USERNAME = "comms_feedback";
+const BUILT_IN_BOT_USERNAMES: readonly string[] = [
+  PLUSHKIN_BOT_USERNAME,
+  HELPER_BOT_USERNAME,
+  LSM_AI_FEEDBACK_BOT_USERNAME,
+  COMMS_FEEDBACK_BOT_USERNAME,
+];
 const BOT_TOKEN_PREFIX_LENGTH = 14;
 
 // --- Token & bot-free cache helpers -----------------------------------------

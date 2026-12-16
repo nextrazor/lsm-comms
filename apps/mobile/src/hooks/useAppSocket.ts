@@ -5,7 +5,10 @@ import { AppState } from "react-native";
 import { ApiError, mobileApi } from "../api";
 import { attachMobileAppStateRecovery } from "../callResilience";
 import { isUnreadOutsideOpenTopic } from "../lib/mobileChatTelegramHelpers";
-import { cancelNativeCallNotification } from "../nativeNotifications";
+import {
+  cancelNativeCallNotification,
+  cancelNativeConversationNotification,
+} from "../nativeNotifications";
 import {
   aiProgressStore,
   openForumTopicStore,
@@ -404,6 +407,9 @@ export function useAppSocket(p: UseAppSocketParams) {
       },
       "conversation:read": (payload) => {
         const meId = pRef.current.userRef.current?.id ?? currentUserId;
+        if (payload.userId === meId) {
+          cancelNativeConversationNotification(payload.conversationId);
+        }
         pRef.current.setConversations((prev) =>
           prev.map((c) => {
             if (c.id !== payload.conversationId) return c;

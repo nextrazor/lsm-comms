@@ -1,4 +1,4 @@
-import { boolean, timestamp } from "drizzle-orm/pg-core";
+import { boolean, integer, jsonb, text, timestamp } from "drizzle-orm/pg-core";
 
 export const pushPrefColumns = () => ({
   notifyMessages: boolean("notify_messages").notNull().default(true),
@@ -9,4 +9,27 @@ export const pushPrefColumns = () => ({
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   lastSuccessAt: timestamp("last_success_at", { withTimezone: true }),
   lastErrorAt: timestamp("last_error_at", { withTimezone: true }),
+});
+
+export const meetingAutomationColumns = () => ({
+  autoStartRecording: boolean("auto_start_recording").notNull().default(false),
+  autoGenerateSummary: boolean("auto_generate_summary").notNull().default(false),
+  sendSummaryByEmail: boolean("send_summary_by_email").notNull().default(false),
+});
+
+export const userAccountStateColumns = () => ({
+  isBlocked: boolean("is_blocked").notNull().default(false),
+  blockedAt: timestamp("blocked_at", { withTimezone: true }),
+  blockedReason: text("blocked_reason"),
+  firstLoginAt: timestamp("first_login_at", { withTimezone: true }),
+  lastLoginAt: timestamp("last_login_at", { withTimezone: true }),
+});
+
+export const systemQuotaAndTagColumns = () => ({
+  maxAttachmentMb: integer("max_attachment_mb").notNull().default(50),
+  defaultUserStorageQuotaMb: integer("default_user_storage_quota_mb").notNull().default(2048),
+  globalStorageQuotaGb: integer("global_storage_quota_gb").notNull().default(25),
+  allowAudioVideoRecording: boolean("allow_audio_video_recording").notNull().default(true),
+  maxRecordingDurationMinutes: integer("max_recording_duration_minutes").notNull().default(180),
+  contactQuickTags: jsonb("contact_quick_tags").$type<string[]>().notNull().default([]),
 });

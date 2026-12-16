@@ -468,6 +468,10 @@ export function useWorkspaceSocket(opts: {
             conversationId: p.conversationId,
             conversationTitle: p.conversationTitle,
             senderName: p.senderName,
+            senderAvatarUrl: p.senderAvatarUrl ?? null,
+            ...(p.messageType ? { messageType: p.messageType } : {}),
+            mediaUrl: p.mediaUrl ?? null,
+            mediaMimeType: p.mediaMimeType ?? null,
             preview: p.preview,
             createdAt: p.createdAt,
           },
@@ -479,6 +483,8 @@ export function useWorkspaceSocket(opts: {
         title,
         body: p.preview,
         conversationId: p.conversationId,
+        mediaUrl: p.mediaUrl ?? null,
+        ...(p.messageType ? { messageType: p.messageType } : {}),
       });
       if (
         !bridge &&

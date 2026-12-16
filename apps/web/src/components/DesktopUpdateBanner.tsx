@@ -21,6 +21,9 @@ const BANNER_STATUSES = new Set<DesktopUpdaterStateSnapshot["status"]>([
 ]);
 
 function getStatusMessage(state: DesktopUpdaterStateSnapshot): string {
+  if (state.status === "downloaded" && state.deferredInstall) {
+    return "Обновление установится автоматически после завершения звонка";
+  }
   if (state.status === "downloaded") return "Обновление скачано и готово к установке";
   if (state.status === "downloading") {
     return `Загрузка обновления (${Math.round(state.percent)}%)`;

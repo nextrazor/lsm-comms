@@ -1,3 +1,4 @@
+import type { FeedbackProduct } from "@lsm/shared/client";
 import { PanelLeftClose, PanelLeftOpen, Search, TextSearch, X } from "lucide-react";
 import type { Dispatch, RefObject, SetStateAction } from "react";
 import type { NavSection } from "./AppAuthGate";
@@ -29,6 +30,7 @@ export interface ChatSidebarHeaderProps {
   onDiscover: () => void;
   onExternalInvite: () => void;
   onOpenPlushkin: () => void;
+  onOpenFeedback?: (product: FeedbackProduct) => void;
 }
 
 /**
@@ -59,6 +61,7 @@ export function ChatSidebarHeader({
   onDiscover,
   onExternalInvite,
   onOpenPlushkin,
+  onOpenFeedback,
 }: ChatSidebarHeaderProps) {
   const composePopover = effectiveNav === "chats" && !isExternalUser && isDesktopViewport && (
     <ComposeMenuPopover
@@ -89,6 +92,7 @@ export function ChatSidebarHeader({
         setComposeMenuOpen(false);
         onOpenPlushkin();
       }}
+      onOpenFeedback={onOpenFeedback}
     />
   );
 

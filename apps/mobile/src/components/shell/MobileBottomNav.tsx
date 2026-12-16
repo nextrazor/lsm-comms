@@ -81,7 +81,14 @@ export function MobileBottomNav({
             }}
             style={({ pressed }) => [s.item, pressed && { opacity: 0.78 }]}
           >
-            <View style={[s.pill, active && { backgroundColor: colors.primarySurface }]}>
+            <View style={s.pill}>
+              {active ? (
+                <View
+                  testID={`mobile-tab-active-bg-${it.id}`}
+                  pointerEvents="none"
+                  style={s.pillActiveBg}
+                />
+              ) : null}
               <Ionicons
                 name={active ? it.activeIcon : it.icon}
                 size={19}
@@ -128,11 +135,23 @@ const useStyles = createThemedStyles((colors) => ({
   },
   pill: {
     position: "relative",
-    borderRadius: RADII.md,
     paddingHorizontal: 13,
     paddingVertical: 4,
     alignItems: "center",
     justifyContent: "center",
+  },
+  // Separate mounted layer avoids Android Fabric dropping borderRadius when
+  // backgroundColor toggles from undefined/transparent to a color (RN #52415)
+  // while keeping overflow visible on `pill` so the unread badge is not clipped.
+  pillActiveBg: {
+    position: "absolute",
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    borderRadius: RADII.md,
+    backgroundColor: colors.primarySurface,
+    overflow: "hidden",
   },
   badge: {
     position: "absolute",

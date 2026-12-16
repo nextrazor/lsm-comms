@@ -97,6 +97,11 @@ import {
   validateMessageParentReferences,
 } from "../services/conversation-messages.js";
 import {
+  handleFeedbackChannelComment,
+  handleFeedbackChannelReaction,
+} from "../services/feedback-channel.js";
+import { handleFeedbackBotDmMessage } from "../services/feedback-dm.js";
+import {
   extractPreviewCandidateUrls,
   scheduleLinkPreviewUnfurl,
 } from "../services/link-preview.js";
@@ -362,12 +367,43 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
           content: data.content,
         });
       if (
+        refs.threadRootId &&
+        auth.kind === "user" &&
+        auth.role !== "ai_agent" &&
+        auth.role !== "guest"
+      ) {
+        fireAndForget(
+          handleFeedbackChannelComment({
+            conversationId: request.params.id,
+            threadRootId: refs.threadRootId,
+            message: inserted,
+            actorName: auth.displayName,
+            actorUserId: auth.sub,
+          }),
+          app.log,
+          "feedback channel comment mirror",
+          logMeta,
+        );
+      }
+      if (
         !refs.threadRootId &&
         auth.kind === "user" &&
         auth.role !== "guest" &&
         auth.role !== "ai_agent" &&
         data.type === "text"
       ) {
+        if (access.conversation.type === "dm") {
+          fireAndForget(
+            handleFeedbackBotDmMessage({
+              auth,
+              conversation: access.conversation,
+              message: inserted,
+            }),
+            app.log,
+            "feedback bot dm dispatch",
+            logMeta,
+          );
+        }
         const directBot = await isPlushkinDmConversation(access.conversation);
         const handledPlushkin = directBot || PLUSHKIN_MENTION_RE.test(data.content);
         if (
@@ -1453,6 +1489,19 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
           messageId: msg.id,
           reactions: summary.map((r) => ({ ...r, reactedByMe: false })),
         });
+      fireAndForget(
+        handleFeedbackChannelReaction({
+          conversationId: request.params.id,
+          messageId: msg.id,
+          emoji,
+          added: !ex,
+          actorUserId: auth.sub,
+          actorName: auth.displayName,
+        }),
+        app.log,
+        "feedback channel reaction sync",
+        { conversationId: request.params.id, messageId: msg.id },
+      );
       return { messageId: msg.id, reactions: summary };
     },
   );

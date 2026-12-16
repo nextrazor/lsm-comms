@@ -1,5 +1,12 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
-import { useEffect, useState } from "react";
+import {
+  appendContactTagUnique,
+  buildQuickTagPool,
+  CONTACT_MAX_TAG_LENGTH,
+  CONTACT_MAX_TAGS,
+  normalizeContactTag,
+} from "@lsm/shared/client";
+import { useEffect, useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { mobileApi } from "../../api";
 import { useAppTheme } from "../../theme";
@@ -17,36 +24,16 @@ import { ResetUserPasswordModal } from "./ResetUserPasswordModal";
 
 export { ResetUserPasswordModal };
 
-const PRESET_TAGS = [
-  "DevOps",
-  "Backend",
-  "Frontend",
-  "QA",
-  "Дизайн",
-  "Менеджмент",
-  "Продажи",
-  "HR",
-  "Поддержка",
-] as const;
-const MAX_TAGS = 20;
-const MAX_TAG_LENGTH = 32;
-const normalizeTag = (raw: string) => raw.trim().replace(/^#+/, "").trim().slice(0, MAX_TAG_LENGTH);
-
-function appendTagUnique(list: string[], raw: string): string[] {
-  const cleaned = normalizeTag(raw);
-  if (!cleaned || list.length >= MAX_TAGS) return list;
-  const lower = cleaned.toLowerCase();
-  return list.some((t) => t.toLowerCase() === lower) ? list : [...list, cleaned];
-}
-
 export interface EditUserTagsModalProps {
   visible: boolean;
   user: PublicUser | null;
   serverUrl: string;
   token?: string;
+  availableTags?: string[];
+  quickTagPool?: string[];
   onClose: () => void;
   onSave?: (userId: string, tags: string[]) => Promise<void>;
-  onUpdated?: (user: PublicUser) => void;
+  onUpdated?: (user: PublicUser, quickTagPool?: string[]) => void;
 }
 
 export function EditUserTagsModal({
@@ -54,6 +41,8 @@ export function EditUserTagsModal({
   user,
   serverUrl,
   token,
+  availableTags = [],
+  quickTagPool = [],
   onClose,
   onSave,
   onUpdated,
@@ -61,36 +50,52 @@ export function EditUserTagsModal({
   const { colors } = useAppTheme();
   const s = useStyles();
   const [draftTags, setDraftTags] = useState<string[]>([]);
+  const [sessionPoolTags, setSessionPoolTags] = useState<string[]>([]);
   const [tagInput, setTagInput] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (visible && user) {
-      setDraftTags((user.tags ?? []).slice(0, MAX_TAGS));
+      setDraftTags((user.tags ?? []).slice(0, CONTACT_MAX_TAGS));
       setTagInput("");
       setError(null);
     }
   }, [visible, user]);
 
+  const effectiveQuickPool = useMemo(
+    () =>
+      buildQuickTagPool({
+        availableTags,
+        customPoolTags: [...quickTagPool, ...sessionPoolTags],
+        draftTags,
+      }),
+    [availableTags, quickTagPool, sessionPoolTags, draftTags],
+  );
+
   if (!visible || !user) return null;
 
   const addDraftTag = () => {
-    const cleaned = normalizeTag(tagInput);
-    if (cleaned) setDraftTags((prev) => appendTagUnique(prev, cleaned));
+    const cleaned = normalizeContactTag(tagInput);
+    if (cleaned) {
+      setDraftTags((prev) => appendContactTagUnique(prev, cleaned));
+      setSessionPoolTags((prev) => appendContactTagUnique(prev, cleaned));
+    }
     setTagInput("");
   };
 
   const handleSave = async () => {
     if (saving) return;
-    const nextTags = appendTagUnique(draftTags, tagInput);
+    const pendingTag = normalizeContactTag(tagInput);
+    const nextTags = appendContactTagUnique(draftTags, tagInput);
+    if (pendingTag) setSessionPoolTags((prev) => appendContactTagUnique(prev, pendingTag));
     setSaving(true);
     setError(null);
     try {
       if (onSave) await onSave(user.id, nextTags);
       else if (token) {
         const res = await mobileApi.updateUserTags(serverUrl, token, user.id, nextTags);
-        onUpdated?.(res.user);
+        onUpdated?.(res.user, res.quickTagPool);
       } else {
         throw new Error("Недостаточно прав или отсутствует токен сессии");
       }
@@ -103,14 +108,18 @@ export function EditUserTagsModal({
     }
   };
 
+  const isDirty =
+    tagInput.trim().length > 0 || JSON.stringify(draftTags) !== JSON.stringify(user.tags ?? []);
+
   return (
     <ModalSheet
       visible={visible}
       onClose={() => {
         if (!saving) onClose();
       }}
+      dirty={isDirty}
       title={user.displayName}
-      subtitle={`Теги сотрудника (${draftTags.length}/${MAX_TAGS})`}
+      subtitle={`Теги сотрудника (${draftTags.length}/${CONTACT_MAX_TAGS})`}
       headerLeft={
         <MobileUserAvatar
           serverUrl={serverUrl}
@@ -123,13 +132,13 @@ export function EditUserTagsModal({
       scrollable
       maxHeight="86%"
       testID="contact-tags-modal"
-      footer={
+      footer={({ requestClose }) => (
         <View style={s.footerRow}>
           <Btn
             label="Отмена"
             variant="secondary"
             disabled={saving}
-            onPress={onClose}
+            onPress={requestClose}
             style={s.flex1}
           />
           <Btn
@@ -142,7 +151,7 @@ export function EditUserTagsModal({
             style={s.flex1}
           />
         </View>
-      }
+      )}
     >
       <View style={s.block}>
         <Text style={s.sectionLabel}>Текущие теги</Text>
@@ -177,16 +186,18 @@ export function EditUserTagsModal({
             value={tagInput}
             onChangeText={setTagInput}
             onSubmitEditing={addDraftTag}
-            maxLength={MAX_TAG_LENGTH + 4}
+            maxLength={CONTACT_MAX_TAG_LENGTH + 4}
             placeholder="Например: Backend, DevOps..."
-            editable={!saving && draftTags.length < MAX_TAGS}
+            editable={!saving && draftTags.length < CONTACT_MAX_TAGS}
             containerStyle={s.flex1}
           />
           <Btn
             label="Добавить"
             icon="add"
             size="sm"
-            disabled={saving || draftTags.length >= MAX_TAGS || !normalizeTag(tagInput)}
+            disabled={
+              saving || draftTags.length >= CONTACT_MAX_TAGS || !normalizeContactTag(tagInput)
+            }
             onPress={addDraftTag}
           />
         </View>
@@ -195,18 +206,19 @@ export function EditUserTagsModal({
       <View style={s.block}>
         <Text style={s.sectionLabel}>Быстрый выбор</Text>
         <View style={s.presetsWrap}>
-          {PRESET_TAGS.map((preset) => {
+          {effectiveQuickPool.map((preset) => {
             const selected = draftTags.some((t) => t.toLowerCase() === preset.toLowerCase());
-            const disabled = saving || (!selected && draftTags.length >= MAX_TAGS);
+            const disabled = saving || (!selected && draftTags.length >= CONTACT_MAX_TAGS);
             return (
               <Pressable
                 key={preset}
+                testID={`quick-tag-pool-item-${preset}`}
                 disabled={disabled}
                 onPress={() =>
                   setDraftTags((p) =>
                     selected
                       ? p.filter((t) => t.toLowerCase() !== preset.toLowerCase())
-                      : appendTagUnique(p, preset),
+                      : appendContactTagUnique(p, preset),
                   )
                 }
                 style={({ pressed }) => [

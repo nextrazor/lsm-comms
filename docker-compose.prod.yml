@@ -203,6 +203,11 @@ services:
       EGRESS_VIDEO_PRESET: ${EGRESS_VIDEO_PRESET:-720p}
       PLUSHKIN_WEBHOOK_URL: ${PLUSHKIN_WEBHOOK_URL:-http://ai-agent:4150/v1/lsm-hook}
       APP_REVISION: ${APP_REVISION:-}
+      METRICS_HOST_PROC_PATH: /host/proc
+      METRICS_HOST_SYS_PATH: /host/sys
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:4000/health || exit 1"]
       interval: 10s

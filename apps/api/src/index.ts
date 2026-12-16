@@ -8,7 +8,9 @@ import cors from "@fastify/cors";
 import multipart from "@fastify/multipart";
 import { eq } from "drizzle-orm";
 import Fastify, { type FastifyInstance } from "fastify";
+import { ensureFeedbackTables } from "./db/ensure-feedback.js";
 import { ensureMessageFormattingAndQuoteColumns } from "./db/ensure-message-columns.js";
+import { ensureSystemMetricsTables } from "./db/ensure-system-metrics.js";
 import { db, isTransientDbConnectionError, pool } from "./db/index.js";
 import { aiAgents } from "./db/schema.js";
 import { env } from "./env.js";
@@ -30,9 +32,11 @@ import { registerDeviceRoutes } from "./routes/devices.js";
 import { registerEmojiPackRoutes } from "./routes/emoji-packs.js";
 import { registerExchangeRoutes, stopExchangeRouteTimers } from "./routes/exchange.js";
 import { dispatchDueScheduledMail } from "./routes/exchange-mail-scheduled.js";
+import { registerFeedbackRoutes } from "./routes/feedback.js";
 import { registerFolderRoutes } from "./routes/folders.js";
 import { registerGroupVideoChatRoutes } from "./routes/group-video-chat.js";
 import { registerMediaLibraryRoutes } from "./routes/media-library.js";
+import { registerMeetingLinkArtifactRoutes } from "./routes/meeting-link-artifacts.js";
 import { registerMeetingRoutes } from "./routes/meetings.js";
 import { registerMessengerRoutes } from "./routes/messenger.js";
 import { registerNotificationRoutes } from "./routes/notifications.js";
@@ -40,6 +44,7 @@ import { registerPlushkinChatRoutes } from "./routes/plushkin-chat.js";
 import { registerProfileRoutes } from "./routes/profile.js";
 import { registerPushRoutes } from "./routes/push.js";
 import { registerReleaseChannelRoutes } from "./routes/release-channels.js";
+import { registerSystemMetricsRoutes } from "./routes/system-metrics.js";
 import { registerUpdateRoutes } from "./routes/updates.js";
 import {
   ensureAttachmentTranscriptColumns,
@@ -52,20 +57,27 @@ import {
 import { AuthServiceUnavailableError, stopAuthCacheCleanup } from "./services/auth.js";
 import { startBreakoutTimerReaper, stopBreakoutTimerReaper } from "./services/breakout-rooms.js";
 import { ensureBuiltInChatBots } from "./services/chat-bot-dispatch.js";
+import { evaluateDeployReadiness, isLoopbackAddress } from "./services/deploy-readiness.js";
 import {
   startExchangeBackgroundSync,
   stopExchangeBackgroundSync,
 } from "./services/exchange-sync.js";
+import { ensureFeedbackSystem } from "./services/feedback-bots.js";
 import { recoverPrematurelyEndedScheduledMeetings } from "./services/meeting-join.js";
 import { stopOidcTimers } from "./services/oidc.js";
 import { startOidcDirectorySync, stopOidcDirectorySync } from "./services/oidc-sync.js";
 import { ensurePlushkinBotUser } from "./services/plushkin-bot.js";
+import { startProviderStatusPoller, stopProviderStatusPoller } from "./services/provider-status.js";
 import { stopDeviceStreamTimers } from "./services/realtime-stream.js";
 import { stopRecordingFallbackTimers } from "./services/recording-control.js";
 import {
   startScheduledMessagesDispatcher,
   stopScheduledMessagesDispatcher,
 } from "./services/scheduler.js";
+import {
+  startSystemMetricsCollector,
+  stopSystemMetricsCollector,
+} from "./services/system-metrics.js";
 import { backfillLegacyAvatarUrls } from "./services/user-profile.js";
 import { stopCallPushPulseTimers } from "./services/web-push.js";
 
@@ -238,12 +250,20 @@ async function main(): Promise<void> {
     timestamp: new Date().toISOString(),
   }));
 
+  app.get("/internal/deploy-readiness", async (request, reply) => {
+    if (request.headers["x-forwarded-for"] || !isLoopbackAddress(request.ip)) {
+      return reply.code(403).send({ error: "Loopback access only" });
+    }
+    return evaluateDeployReadiness();
+  });
+
   for (const register of [
     registerAuthRoutes,
     registerProfileRoutes,
     registerAdminRoutes,
     registerAiConfigRoutes,
     registerMeetingRoutes,
+    registerMeetingLinkArtifactRoutes,
     registerBreakoutRoutes,
     registerMessengerRoutes,
     registerFolderRoutes,
@@ -256,8 +276,10 @@ async function main(): Promise<void> {
     registerChatInviteRoutes,
     registerChatBanRoutes,
     registerChatBotRoutes,
+    registerFeedbackRoutes,
     registerPlushkinChatRoutes,
     registerReleaseChannelRoutes,
+    registerSystemMetricsRoutes,
     registerDeviceRoutes,
     registerAttachmentRoutes,
     registerVoiceTranscriptionRoutes,
@@ -281,20 +303,27 @@ async function main(): Promise<void> {
   try {
     await ensureAttachmentTranscriptColumns();
     await ensureMessageFormattingAndQuoteColumns();
+    await ensureSystemMetricsTables();
+    await ensureFeedbackTables();
   } catch (err) {
-    app.log.warn({ err }, "Skipping additive message/attachment columns migration");
+    app.log.warn({ err }, "Skipping additive message/attachment/metrics migration");
   }
+
+  startSystemMetricsCollector();
 
   try {
     await seedDefaultAgents();
     await ensurePlushkinBotUser();
     await ensureBuiltInChatBots();
+    await ensureFeedbackSystem();
   } catch (err) {
     app.log.warn(
       { err },
       "Skipping default AI agents seed (run `pnpm db:push` after PostgreSQL starts)",
     );
   }
+
+  startProviderStatusPoller();
 
   try {
     await backfillLegacyAvatarUrls();
@@ -331,6 +360,8 @@ async function main(): Promise<void> {
       stopCallPushPulseTimers,
       stopDeviceStreamTimers,
       stopRecordingFallbackTimers,
+      stopSystemMetricsCollector,
+      stopProviderStatusPoller,
     ]) {
       try {
         stopTimer();

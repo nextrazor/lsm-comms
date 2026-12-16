@@ -791,9 +791,16 @@ export function WorkspaceApp({
             <MessageNotificationToastCard
               key={t.id}
               toast={t}
+              token={token}
               onOpen={(x) => {
                 messenger.setMessageToasts((p) => p.filter((i) => i.id !== x.id));
                 openChatConv(x.conversationId);
+              }}
+              onReply={async (x, text) => {
+                await api.sendMessage(token, x.conversationId, { type: "text", content: text });
+              }}
+              onMarkRead={(x) => {
+                void api.markConversationRead(token, x.conversationId).catch(() => {});
               }}
               onDismiss={(id) => messenger.setMessageToasts((p) => p.filter((x) => x.id !== id))}
             />
@@ -979,6 +986,21 @@ export function WorkspaceApp({
     });
   };
 
+  const handleOpenFeedbackChat = async (product: "lsm_ai" | "comms") => {
+    if (!token || isExternalUser) return;
+    try {
+      const res = await api.openFeedbackBotDm(token, product);
+      messenger.setConversations((prev) =>
+        prev.some((c) => c.id === res.conversation.id) ? prev : [res.conversation, ...prev],
+      );
+      handleSelectNavSection("chats");
+      messenger.setSelectedConversationId(res.conversation.id);
+      setMobileDetailOpen(true);
+    } catch (err) {
+      console.warn("[feedback] failed to open feedback bot DM:", err);
+    }
+  };
+
   const activeIsPlushkinBot = Boolean(activeConversation && isPlushkinDm(activeConversation));
 
   const conversationHeaderActions = activeConversation ? (
@@ -1094,6 +1116,7 @@ export function WorkspaceApp({
     onOpenExternalInvite: () => messenger.setExternalInviteOpen(true),
     isPlushkinActive: activeIsPlushkinBot,
     onOpenPlushkinChat: () => void handleOpenPlushkinChat(),
+    onOpenFeedback: (product: "lsm_ai" | "comms") => void handleOpenFeedbackChat(product),
     onOpenDownloadApps: () => {
       setComposeMenuOpen(false);
       setRailNotificationsOpen(false);
@@ -1232,6 +1255,7 @@ export function WorkspaceApp({
               onDiscover={() => void messenger.handleOpenDiscoverChannels()}
               onExternalInvite={() => messenger.setExternalInviteOpen(true)}
               onOpenPlushkin={() => void handleOpenPlushkinChat()}
+              onOpenFeedback={(product) => void handleOpenFeedbackChat(product)}
             />
 
             {effectiveNav === "chats" && (
@@ -1358,7 +1382,11 @@ export function WorkspaceApp({
                             <span className="truncate">#{tag}</span>
                           </span>
                           <span className="shrink-0 text-[11px] text-slate-400 tabular-nums">
-                            {messenger.directoryUsers.filter((u) => u.tags?.includes(tag)).length}
+                            {
+                              messenger.directoryUsers.filter((u) =>
+                                u.tags?.some((t) => t.toLowerCase() === tag.toLowerCase()),
+                              ).length
+                            }
                           </span>
                         </button>
                       );
@@ -1725,11 +1753,14 @@ export function WorkspaceApp({
                 <ContactsPanel
                   users={messenger.directoryUsers}
                   availableTags={messenger.availableTags}
+                  quickTagPool={messenger.quickTagPool}
                   currentUser={user}
                   searchQuery={messenger.contactsSearch}
                   onSearchChange={messenger.setContactsSearch}
                   selectedTag={messenger.contactsTagFilter}
                   onSelectTag={messenger.setContactsTagFilter}
+                  activityFilter={messenger.contactsActivityFilter}
+                  onActivityFilterChange={messenger.setContactsActivityFilter}
                   loading={messenger.contactsLoading}
                   busyUserId={messenger.contactBusyUserId}
                   onStartDm={messenger.handleStartDmFromContact}

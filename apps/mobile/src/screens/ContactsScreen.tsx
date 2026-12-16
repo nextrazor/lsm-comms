@@ -1,6 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  buildQuickTagPool,
+  type ContactActivityFilter,
+  countContactActivityFilters,
+  countContactTags,
+  filterContacts,
+} from "@lsm/shared/client";
+import { useCallback, useMemo, useState } from "react";
 import { FlatList, View } from "react-native";
-import { mobileApi } from "../api";
 import {
   EditUserTagsModal,
   ResetUserPasswordModal,
@@ -32,6 +38,8 @@ export interface ContactsScreenProps {
   token?: string;
   currentUserRole?: PublicUser["role"];
   availableTags?: string[];
+  quickTagPool?: string[];
+  onQuickTagPoolUpdated?: (pool: string[]) => void;
   exchangeConnected?: boolean;
   onSendEmail?: (email: string) => void;
   onEditOwnProfile?: () => void;
@@ -49,6 +57,8 @@ export function ContactsScreen({
   token,
   currentUserRole,
   availableTags = [],
+  quickTagPool = [],
+  onQuickTagPoolUpdated,
   exchangeConnected,
   onSendEmail,
   onEditOwnProfile,
@@ -57,14 +67,12 @@ export function ContactsScreen({
   const s = useStyles();
   const [search, setSearch] = useState("");
   const [selectedTag, setSelectedTag] = useState<string>("__all__");
-  const [serverUsers, setServerUsers] = useState<PublicUser[] | null>(null);
-  const [serverTags, setServerTags] = useState<string[]>([]);
-  const [searching, setSearching] = useState(false);
+  const [activityFilter, setActivityFilter] = useState<ContactActivityFilter>("all");
+  const [localQuickPool, setLocalQuickPool] = useState<string[]>([]);
   const [profileUser, setProfileUser] = useState<PublicUser | null>(null);
   const [adminMenuUser, setAdminMenuUser] = useState<PublicUser | null>(null);
   const [editingTagsUser, setEditingTagsUser] = useState<PublicUser | null>(null);
   const [resetPwdUser, setResetPwdUser] = useState<PublicUser | null>(null);
-  const reqSeqRef = useRef(0);
 
   const effectiveRole = useMemo(
     () => currentUserRole ?? users.find((u) => u.id === currentUserId)?.role,
@@ -75,52 +83,60 @@ export function ContactsScreen({
     onSendEmail && (exchangeConnected === undefined || exchangeConnected),
   );
 
-  useEffect(() => {
-    setServerUsers(null);
-  }, []);
+  const activeTag = selectedTag === "__all__" ? null : selectedTag;
 
-  useEffect(() => {
-    if (!token) return;
-    const trimmedQ = search.trim();
-    const activeTag = selectedTag === "__all__" ? undefined : selectedTag;
-    if (!trimmedQ && !activeTag) {
-      setServerUsers(null);
-      setSearching(false);
-      return;
-    }
-    const seq = ++reqSeqRef.current;
-    setSearching(true);
-    const timer = setTimeout(() => {
-      void mobileApi
-        .listUsers(serverUrl, token, { q: trimmedQ || undefined, tag: activeTag })
-        .then((res) => {
-          if (reqSeqRef.current !== seq) return;
-          setServerUsers(res.users);
-          setServerTags(res.availableTags ?? []);
-        })
-        .catch(() => {
-          if (reqSeqRef.current === seq) setServerUsers(null);
-        })
-        .finally(() => {
-          if (reqSeqRef.current === seq) setSearching(false);
-        });
-    }, 200);
-    return () => {
-      clearTimeout(timer);
-    };
-  }, [search, selectedTag, serverUrl, token]);
+  const activityCounts = useMemo(
+    () => countContactActivityFilters(users, { query: search, tag: activeTag }),
+    [users, search, activeTag],
+  );
 
-  const tagCounts = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const u of users) {
-      if (u.role === "ai_agent") continue;
-      for (const t of u.tags ?? []) counts.set(t, (counts.get(t) ?? 0) + 1);
-    }
-    for (const t of [...availableTags, ...serverTags]) {
-      if (!counts.has(t)) counts.set(t, 0);
-    }
-    return counts;
-  }, [users, availableTags, serverTags]);
+  const activityOptions = useMemo(
+    () =>
+      [
+        {
+          id: "all",
+          label: `Все (${activityCounts.all})`,
+          icon: "people-outline",
+          testID: "contacts-activity-filter-all",
+        },
+        {
+          id: "activated",
+          label: `Заходили (${activityCounts.activated})`,
+          icon: "checkmark-circle-outline",
+          testID: "contacts-activity-filter-activated",
+        },
+        {
+          id: "not_activated",
+          label: `Не заходили (${activityCounts.not_activated})`,
+          icon: "time-outline",
+          testID: "contacts-activity-filter-not_activated",
+        },
+        {
+          id: "has_app",
+          label: `Есть приложение (${activityCounts.has_app})`,
+          icon: "apps-outline",
+          testID: "contacts-activity-filter-has_app",
+        },
+        {
+          id: "desktop_app",
+          label: `Десктоп (${activityCounts.desktop_app})`,
+          icon: "desktop-outline",
+          testID: "contacts-activity-filter-desktop_app",
+        },
+        {
+          id: "mobile_app",
+          label: `Телефон (${activityCounts.mobile_app})`,
+          icon: "phone-portrait-outline",
+          testID: "contacts-activity-filter-mobile_app",
+        },
+      ] as const,
+    [activityCounts],
+  );
+
+  const tagCounts = useMemo(
+    () => countContactTags(users, availableTags, { query: search, activity: activityFilter }),
+    [users, availableTags, search, activityFilter],
+  );
 
   const allTags = useMemo(
     () => Array.from(tagCounts.keys()).sort((a, b) => a.localeCompare(b, "ru")),
@@ -129,40 +145,40 @@ export function ContactsScreen({
 
   const tagOptions = useMemo(
     () => [
-      { id: "__all__", label: `Все (${users.filter((u) => u.role !== "ai_agent").length})` },
+      { id: "__all__", label: `Все теги (${activityCounts.all})` },
       ...allTags.map((t) => {
         const cnt = tagCounts.get(t) ?? 0;
         return { id: t, label: cnt > 0 ? `#${t} (${cnt})` : `#${t}` };
       }),
     ],
-    [allTags, tagCounts, users],
+    [allTags, tagCounts, activityCounts.all],
   );
 
-  const displayedUsers = useMemo(() => {
-    if (token && serverUsers !== null) return serverUsers.filter((u) => u.role !== "ai_agent");
-    const q = search.trim().toLowerCase();
-    return users.filter((u) => {
-      if (u.role === "ai_agent") return false;
-      if (selectedTag !== "__all__" && !(u.tags ?? []).includes(selectedTag)) return false;
-      if (!q) return true;
-      return [
-        u.displayName,
-        u.fullName ?? "",
-        u.email ?? "",
-        u.jobTitle ?? "",
-        u.phone ?? "",
-        ...(u.tags ?? []),
-      ]
-        .join(" ")
-        .toLowerCase()
-        .includes(q);
-    });
-  }, [token, serverUsers, users, search, selectedTag]);
+  const effectiveQuickTagPool = useMemo(
+    () =>
+      buildQuickTagPool({
+        availableTags: allTags,
+        customPoolTags: [...quickTagPool, ...localQuickPool],
+      }),
+    [allTags, quickTagPool, localQuickPool],
+  );
 
-  const hasFilter = search.trim().length > 0 || selectedTag !== "__all__";
+  const displayedUsers = useMemo(
+    () =>
+      filterContacts(users, {
+        query: search,
+        tag: activeTag,
+        activity: activityFilter,
+      }),
+    [users, search, activeTag, activityFilter],
+  );
+
+  const hasFilter =
+    search.trim().length > 0 || selectedTag !== "__all__" || activityFilter !== "all";
   const resetFilters = useCallback(() => {
     setSearch("");
     setSelectedTag("__all__");
+    setActivityFilter("all");
   }, []);
 
   useBackHandler(
@@ -174,15 +190,21 @@ export function ContactsScreen({
   );
 
   const handleUserMutated = useCallback(
-    (updated: PublicUser) => {
-      setServerUsers((prev) =>
-        prev ? prev.map((u) => (u.id === updated.id ? updated : u)) : prev,
-      );
+    (updated: PublicUser, updatedPool?: string[]) => {
       setProfileUser((prev) => (prev?.id === updated.id ? updated : prev));
+      const nextPool =
+        updatedPool ??
+        buildQuickTagPool({
+          availableTags: allTags,
+          customPoolTags: [...quickTagPool, ...localQuickPool],
+          draftTags: updated.tags,
+        });
+      setLocalQuickPool(nextPool);
+      onQuickTagPoolUpdated?.(nextPool);
       onUserUpdated?.(updated);
       onRefresh();
     },
-    [onRefresh, onUserUpdated],
+    [allTags, quickTagPool, localQuickPool, onQuickTagPoolUpdated, onRefresh, onUserUpdated],
   );
 
   const adminMenuItems = useMemo<ActionSheetItem[]>(() => {
@@ -216,7 +238,9 @@ export function ContactsScreen({
         isAdmin={isAdmin}
         showEmailBtn={showEmailBtn}
         onProfile={setProfileUser}
-        onSelectTag={(t) => setSelectedTag((prev) => (prev === t ? "__all__" : t))}
+        onSelectTag={(t) =>
+          setSelectedTag((prev) => (prev.toLowerCase() === t.toLowerCase() ? "__all__" : t))
+        }
         onStartDm={onStartDm}
         onStartCall={onStartCall}
         onSendEmail={onSendEmail}
@@ -251,6 +275,13 @@ export function ContactsScreen({
             <Btn label="Сброс" icon="close" variant="outline" size="sm" onPress={resetFilters} />
           ) : null}
         </View>
+        <ChipGroup
+          scrollable
+          style={s.tagsBar}
+          options={activityOptions}
+          value={activityFilter}
+          onChange={(id) => setActivityFilter((prev) => (prev === id && id !== "all" ? "all" : id))}
+        />
         {allTags.length > 0 ? (
           <ChipGroup
             scrollable
@@ -264,7 +295,7 @@ export function ContactsScreen({
         ) : null}
       </View>
 
-      {searching && displayedUsers.length === 0 ? (
+      {refreshing && users.length === 0 ? (
         <ContactsListSkeleton style={s.skelPad} />
       ) : (
         <FlatList
@@ -281,7 +312,7 @@ export function ContactsScreen({
                 title={hasFilter ? "Контакты не найдены" : "Список сотрудников пуст"}
                 description={
                   hasFilter
-                    ? "Попробуйте изменить запрос или сбросить фильтр по тегу."
+                    ? "Попробуйте изменить запрос или сбросить фильтры."
                     : "Здесь появятся коллеги из вашего пространства."
                 }
                 actionLabel={hasFilter ? "Сбросить фильтры" : undefined}
@@ -325,6 +356,8 @@ export function ContactsScreen({
         user={editingTagsUser}
         serverUrl={serverUrl}
         token={token}
+        availableTags={allTags}
+        quickTagPool={effectiveQuickTagPool}
         onClose={() => setEditingTagsUser(null)}
         onUpdated={handleUserMutated}
       />

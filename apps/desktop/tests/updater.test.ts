@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import test, { after, before } from "node:test";
 import { compareSemver } from "@lsm/shared/client";
+import type * as CallGuardMod from "../src/call-update-guard.js";
 import type * as ConfigMod from "../src/config.js";
 import type * as UpdaterMod from "../src/updater.js";
 
@@ -30,10 +31,12 @@ modInternal._load = function mockedElectronLoad(request: string, parent: unknown
 
 let configMod!: typeof ConfigMod;
 let updaterMod!: typeof UpdaterMod;
+let callGuardMod!: typeof CallGuardMod;
 
 before(async () => {
   configMod = await import("../src/config.js");
   updaterMod = await import("../src/updater.js");
+  callGuardMod = await import("../src/call-update-guard.js");
 });
 
 after(() => {
@@ -380,4 +383,192 @@ test("desktop/updater: currentBuild tracking, build query param & silent notific
   } finally {
     globalThis.fetch = origFetch;
   }
+});
+
+test("desktop/updater: defers mandatory prompt and install during active call and applies once call ends", async () => {
+  const payload = Buffer.from("lsm-call-safe-desktop-installer");
+  const sha = createHash("sha256").update(payload).digest("hex");
+  let callActive = true;
+  let openedWindow = 0;
+  let quitCalls = 0;
+  const notified: Array<{ version: string; mandatory: boolean }> = [];
+
+  const updater = updaterMod.createDesktopUpdater({
+    appVersion: "0.2.0",
+    appBuild: 10,
+    getServerUrl: () => "https://comms.example.test",
+    isCallActive: () => callActive,
+    onStateChange: () => {},
+    onOpenUpdaterWindow: () => {
+      openedWindow += 1;
+    },
+    onNotifyAvailable: (rel, mandatory) => {
+      notified.push({ version: rel.version, mandatory });
+    },
+    onBeforeQuitForInstall: () => {
+      quitCalls += 1;
+    },
+  });
+
+  if (updater.getState().unsupportedPlatform) return;
+
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL) => {
+    const u = new URL(String(input));
+    if (u.pathname === "/api/v1/updates/check") {
+      return new Response(
+        JSON.stringify({
+          updateAvailable: true,
+          mandatory: true,
+          latest: {
+            id: "rel-call-safe",
+            platform: updater.getState().platform,
+            channel: "stable",
+            version: "0.3.0",
+            versionCode: 11,
+            minSupportedVersion: "0.3.0",
+            mandatory: true,
+            releaseNotes: "Call safe test",
+            fileName: "LSM.Comms-0.3.0.dmg",
+            sizeBytes: payload.length,
+            sha256: sha,
+            createdAt: new Date().toISOString(),
+            downloadUrl: "/api/v1/updates/download/rel-call-safe/LSM.Comms-0.3.0.dmg",
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    const stream = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(new Uint8Array(payload));
+        c.close();
+      },
+    });
+    return new Response(stream, {
+      status: 200,
+      headers: { "content-length": String(payload.length) },
+    });
+  }) as typeof fetch;
+
+  try {
+    // 1. Mandatory update arrives silently during an active call -> window must NOT pop up
+    const checked = await updater.checkForUpdates({ silent: true });
+    assert.equal(checked.status, "available");
+    assert.equal(checked.mandatory, true);
+    assert.equal(openedWindow, 0);
+    assert.deepEqual(notified, [{ version: "0.3.0", mandatory: true }]);
+
+    // 2. Download succeeds while call is active, install request defers instead of quitting
+    const dl = await updater.downloadUpdate();
+    assert.equal(dl.status, "downloaded");
+    const deferred = await updater.installDownloadedUpdate();
+    assert.deepEqual(deferred, { ok: true, deferred: true });
+    assert.equal(updater.getState().deferredInstall, true);
+    assert.equal(quitCalls, 0);
+
+    // 3. Call ends -> deferred install automatically triggers
+    callActive = false;
+    updater.onCallActiveChanged(false);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(updater.getState().deferredInstall, false);
+    assert.equal(updater.getState().status, "installing");
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("desktop/updater: opens deferred mandatory updater window automatically after call ends", async () => {
+  let callActive = true;
+  let openedWindow = 0;
+  const updater = updaterMod.createDesktopUpdater({
+    appVersion: "0.2.0",
+    appBuild: 10,
+    getServerUrl: () => "https://comms.example.test",
+    isCallActive: () => callActive,
+    onStateChange: () => {},
+    onOpenUpdaterWindow: () => {
+      openedWindow += 1;
+    },
+    onNotifyAvailable: () => {},
+    onBeforeQuitForInstall: () => {},
+  });
+  if (updater.getState().unsupportedPlatform) return;
+
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({
+        updateAvailable: true,
+        mandatory: true,
+        latest: {
+          id: "rel-mandatory-prompt",
+          platform: updater.getState().platform,
+          channel: "stable",
+          version: "0.4.0",
+          versionCode: 12,
+          minSupportedVersion: "0.4.0",
+          mandatory: true,
+          releaseNotes: "Mandatory release",
+          fileName: "LSM.Comms-0.4.0.dmg",
+          sizeBytes: 128,
+          sha256: "a".repeat(64),
+          createdAt: new Date().toISOString(),
+          downloadUrl: "/api/v1/updates/download/rel-mandatory-prompt/LSM.Comms-0.4.0.dmg",
+        },
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    )) as typeof fetch;
+
+  try {
+    await updater.checkForUpdates({ silent: true });
+    assert.equal(openedWindow, 0);
+    callActive = false;
+    updater.onCallActiveChanged(false);
+    assert.equal(openedWindow, 1);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test("desktop/call-update-guard: defers cache reload during call and executes it on call end", async () => {
+  let powerSaveStarted = false;
+  let reloads = 0;
+  const callStates: boolean[] = [];
+
+  const guard = callGuardMod.createDesktopCallUpdateGuard({
+    powerSaveBlocker: {
+      start: () => {
+        powerSaveStarted = true;
+        return 7;
+      },
+      stop: () => {
+        powerSaveStarted = false;
+      },
+      isStarted: () => powerSaveStarted,
+    },
+    onClearIdleCacheTimer: () => {},
+    onDisableBackgroundThrottling: () => {},
+    onCallActiveChanged: (a) => callStates.push(a),
+    onClearCacheAndReload: async () => {
+      reloads += 1;
+    },
+  });
+
+  guard.setCallActive(true);
+  assert.equal(guard.isCallActive(), true);
+  assert.equal(powerSaveStarted, true);
+
+  const res = await guard.requestCacheReload();
+  assert.deepEqual(res, { ok: true, deferred: true });
+  assert.equal(reloads, 0);
+  assert.equal(guard.hasPendingCacheReload(), true);
+
+  guard.setCallActive(false);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(guard.isCallActive(), false);
+  assert.equal(powerSaveStarted, false);
+  assert.equal(reloads, 1);
+  assert.equal(guard.hasPendingCacheReload(), false);
+  assert.deepEqual(callStates, [true, false]);
 });

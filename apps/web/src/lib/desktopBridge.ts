@@ -67,6 +67,7 @@ export interface DesktopUpdaterStateSnapshot {
   totalBytes?: number;
   percent: number;
   sha256Verified?: boolean;
+  deferredInstall?: boolean;
   errorMessage: string | null;
   lastCheckedAt?: string | null;
 }
@@ -85,7 +86,13 @@ export interface LsmDesktopBridge {
     callKind?: "direct_call" | "meeting";
     conversationTitle?: string;
   }) => void;
-  notifyMessage: (payload: { title: string; body: string; conversationId: string }) => void;
+  notifyMessage: (payload: {
+    title: string;
+    body: string;
+    conversationId: string;
+    mediaUrl?: string | null;
+    messageType?: string;
+  }) => void;
   notifyMail?: (payload: { title: string; body: string }) => void;
   notifyBreakoutAlert?: (payload: {
     title: string;
@@ -123,6 +130,10 @@ export interface LsmDesktopBridge {
   setScreenSharePreset?: (presetId: string) => void;
   dismissIncomingCall?: () => void;
   onOpenConversation?: (cb: (conversationId: string) => void) => () => void;
+  onReplyConversation?: (
+    cb: (payload: { conversationId: string; text: string }) => void,
+  ) => () => void;
+  onMarkConversationRead?: (cb: (conversationId: string) => void) => () => void;
   onOpenInviteCode?: (cb: (code: string) => void) => () => void;
   onOpenAppLink?: (cb: (link: ParsedAppLink) => void) => () => void;
   onOpenSection?: (cb: (section: string) => void) => () => void;

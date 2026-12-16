@@ -146,5 +146,5 @@ export const useMessageBubbleStyles = createThemedStyles((c) => ({
     borderTopColor: c.surfaceBorder,
   },
   threadBtnOwn: { borderTopColor: "rgba(255,255,255,0.18)" },
-  threadTxt: { fontSize: 12, fontWeight: "600", color: c.primary, flex: 1 },
+  threadTxt: { fontSize: 12, fontWeight: "600", color: c.primary, flexGrow: 1, flexShrink: 1 },
 }));

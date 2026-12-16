@@ -150,10 +150,15 @@ export function MobileFormattingModal({
         ? "Вставить дату"
         : "Форматирование";
 
+  const isDirty =
+    (subView === "link" && (linkUrl.trim().length > 0 || linkLabel !== selectedText)) ||
+    (subView === "date" && dateLabel !== selectedText);
+
   return (
     <ModalSheet
       visible={visible}
       onClose={onClose}
+      dirty={isDirty}
       title={title}
       scrollable
       maxHeight="84%"

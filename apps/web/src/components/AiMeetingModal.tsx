@@ -618,6 +618,7 @@ export function AiMeetingModal({
     <Modal
       open={open}
       onClose={closeModal}
+      dirty={Boolean(prompt.trim() || hasDraft || turns.length > 0)}
       testId="ai-meeting-modal"
       closeTestId="ai-meeting-modal-close-btn"
       ariaLabel="Создать встречу с ИИ"
@@ -651,7 +652,7 @@ export function AiMeetingModal({
           </button>
         )
       }
-      footer={
+      footer={({ requestClose }) => (
         <div className="flex w-full flex-wrap items-center justify-between gap-2.5">
           <div>
             {hasDraft && (
@@ -671,7 +672,7 @@ export function AiMeetingModal({
             <button
               type="button"
               disabled={isBusy}
-              onClick={closeModal}
+              onClick={requestClose}
               className="h-8 rounded-lg border border-line-strong bg-surface px-3.5 text-xs font-medium text-fg-secondary hover:bg-surface-hover hover:text-fg transition"
             >
               Отмена
@@ -699,7 +700,7 @@ export function AiMeetingModal({
             )}
           </div>
         </div>
-      }
+      )}
     >
       {!hasDraft ? (
         <div className="lsm-scroll flex-1 overflow-y-auto p-5 space-y-4">

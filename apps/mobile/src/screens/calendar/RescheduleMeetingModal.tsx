@@ -181,18 +181,33 @@ export function RescheduleMeetingModal({
     [dateStr, timeStr],
   );
 
+  const isDirty = useMemo(() => {
+    if (!event) return false;
+    const tz = event.meeting.timezone || getLocalTimezone();
+    const start = new Date(event.startAt);
+    return (
+      scope !== (event.isRecurring ? "occurrence" : "series") ||
+      dateStr !== formatZonedDateStr(start, tz) ||
+      timeStr !== formatZonedTimeStr(start, tz) ||
+      durationText !== String(event.effectiveDurationMinutes) ||
+      titleOverride !== event.effectiveTitle ||
+      !notifyExchange
+    );
+  }, [event, scope, dateStr, timeStr, durationText, titleOverride, notifyExchange]);
+
   if (!event) return null;
 
   return (
     <ModalSheet
       visible={visible}
       onClose={onClose}
+      dirty={isDirty}
       title="Перенести встречу"
       subtitle={event.effectiveTitle}
       testID="reschedule-meeting-modal"
-      footer={
+      footer={({ requestClose }) => (
         <View style={s.footerRow}>
-          <Btn label="Отмена" variant="outline" onPress={onClose} style={s.flex1} />
+          <Btn label="Отмена" variant="outline" onPress={requestClose} style={s.flex1} />
           <Btn
             label="Сохранить перенос"
             icon="checkmark"
@@ -203,7 +218,7 @@ export function RescheduleMeetingModal({
             style={s.flex1}
           />
         </View>
-      }
+      )}
     >
       <View style={s.body}>
         <ErrorBanner message={error} onDismiss={() => setError(null)} />

@@ -61,52 +61,52 @@ export function formatCustomEmojiToken(id: string, fallback = "🙂"): string {
  * Normalizes a Unicode emoji string into lowercase hyphen-separated hex codepoints.
  * Strips FE0F variation selector when `stripFe0f` is true (common in asset filenames).
  */
-export function emojiToCodepoint(emoji: string, stripFe0f = true): string {
+export function emojiToCodepoint(emoji: string, stripFe0f = true, pad4 = false): string {
   const parts: string[] = [];
   for (const ch of emoji) {
     const cp = ch.codePointAt(0);
     if (cp === undefined) continue;
     if (stripFe0f && cp === 0xfe0f) continue;
-    parts.push(cp.toString(16));
+    const hex = cp.toString(16);
+    parts.push(pad4 ? hex.padStart(4, "0") : hex);
   }
   return parts.join("-");
 }
 
 /**
  * Resolves the canonical Fluent asset codepoint if present in static or animated manifest.
- * Checks stripped-FE0F first, then full codepoint sequence (for ZWJ sequences where FE0F may exist).
+ * Checks stripped-FE0F (unpadded & 4-hex padded for keycaps/©/®), then full codepoint sequence.
  */
 export function resolveFluentEmojiCodepoint(
   emoji: string,
   preferAnimated: boolean,
 ): { codepoint: string; animated: boolean } | null {
-  const stripped = emojiToCodepoint(emoji, true);
+  const stripped = emojiToCodepoint(emoji, true, false);
   if (!stripped) return null;
-  const full = emojiToCodepoint(emoji, false);
+  const candidates = [stripped];
+  const padded = emojiToCodepoint(emoji, true, true);
+  if (padded !== stripped) candidates.push(padded);
+  const full = emojiToCodepoint(emoji, false, false);
+  if (full !== stripped) candidates.push(full);
+  const fullPadded = emojiToCodepoint(emoji, false, true);
+  if (fullPadded !== full && fullPadded !== padded) candidates.push(fullPadded);
 
   if (preferAnimated) {
-    if (FLUENT_ANIMATED_CODEPOINTS.has(stripped)) {
-      return { codepoint: stripped, animated: true };
-    }
-    if (full !== stripped && FLUENT_ANIMATED_CODEPOINTS.has(full)) {
-      return { codepoint: full, animated: true };
+    for (const cp of candidates) {
+      if (FLUENT_ANIMATED_CODEPOINTS.has(cp)) return { codepoint: cp, animated: true };
     }
   }
-  if (FLUENT_STATIC_CODEPOINTS.has(stripped)) {
-    return { codepoint: stripped, animated: false };
+  for (const cp of candidates) {
+    if (FLUENT_STATIC_CODEPOINTS.has(cp)) return { codepoint: cp, animated: false };
   }
-  if (full !== stripped && FLUENT_STATIC_CODEPOINTS.has(full)) {
-    return { codepoint: full, animated: false };
-  }
-  // If animated exists even when static wasn't requested or missing
-  if (FLUENT_ANIMATED_CODEPOINTS.has(stripped)) {
-    return { codepoint: stripped, animated: true };
-  }
-  if (full !== stripped && FLUENT_ANIMATED_CODEPOINTS.has(full)) {
-    return { codepoint: full, animated: true };
+  for (const cp of candidates) {
+    if (FLUENT_ANIMATED_CODEPOINTS.has(cp)) return { codepoint: cp, animated: true };
   }
   return null;
 }
+
+/** Asset cache-bust version for self-hosted Microsoft Fluent Emoji WebP files. */
+export const FLUENT_EMOJI_ASSET_VERSION = "2";
 
 /** Returns relative or absolute URL for a self-hosted Microsoft Fluent Emoji WebP asset. */
 export function getFluentEmojiAssetUrl(
@@ -118,7 +118,7 @@ export function getFluentEmojiAssetUrl(
   const base = (options?.baseUrl ?? "").replace(/\/+$/, "");
   const folder = resolved.animated ? "animated" : "static";
   return {
-    url: `${base}/emojis/fluent/${folder}/${resolved.codepoint}.webp`,
+    url: `${base}/emojis/fluent/${folder}/${resolved.codepoint}.webp?v=${FLUENT_EMOJI_ASSET_VERSION}`,
     animated: resolved.animated,
   };
 }

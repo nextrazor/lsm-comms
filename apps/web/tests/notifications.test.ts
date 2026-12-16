@@ -138,6 +138,34 @@ test("MessageNotificationToastCard: renders collapse and close buttons", () => {
   assert.match(html, /data-testid="message-toast-dismiss"/);
 });
 
+test("MessageNotificationToastCard: renders sticker preview with auth token and quick reply / mark-read controls", () => {
+  const html = renderToStaticMarkup(
+    createElement(MessageNotificationToastCard, {
+      toast: {
+        id: "m-sticker-1",
+        conversationId: "c-2",
+        conversationTitle: "Красавица Жена",
+        senderName: "Красавица Жена",
+        messageType: "sticker",
+        mediaUrl: "/api/v1/media-library/st-42",
+        mediaMimeType: "image/png",
+        preview: "Стикер",
+        createdAt: "2026-12-16T19:31:00.000Z",
+      },
+      token: "jwt-tok-123",
+      onOpen: () => {},
+      onReply: () => {},
+      onMarkRead: () => {},
+      onDismiss: () => {},
+    }),
+  );
+
+  assert.match(html, /data-testid="message-toast-media-preview"/);
+  assert.match(html, /\/api\/v1\/media-library\/st-42\?token=jwt-tok-123/);
+  assert.match(html, /data-testid="message-toast-reply-btn"/);
+  assert.match(html, /data-testid="message-toast-mark-read-btn"/);
+});
+
 test("BreakoutHelpToastStack: renders collapse and close controls alongside join action", () => {
   const html = renderToStaticMarkup(
     createElement(BreakoutHelpToastStack, {

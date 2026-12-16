@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { compileRichEditorBlocks } from "../src/components/chat/RichMessageEditorTypes";
 import { runSyncTextFormatAction } from "../src/components/chat/textFormattingActions";
+import { loadCaptionPositionPref, saveCaptionPositionPref } from "../src/lib/captionPositionPref";
 import { flushChatDraft, loadChatDraft, saveChatDraft } from "../src/lib/chatDrafts";
 
 function fakeFile(name: string, type = "image/png"): File {
@@ -113,5 +114,22 @@ describe("Web Rich Text Editor compilation, formatting actions and quote drafts"
     assert.equal(loaded.replyTo?.quoteText, "исходное сообщение");
     saveChatDraft(convId, { text: "", replyTo: null });
     flushChatDraft(convId);
+  });
+
+  test("remembers captionPosition preference (above vs below) across reloads", () => {
+    const map = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        map.set(k, v);
+      },
+    };
+    assert.equal(loadCaptionPositionPref(storage), "below");
+    saveCaptionPositionPref("above", storage);
+    assert.equal(loadCaptionPositionPref(storage), "above");
+    saveCaptionPositionPref("below", storage);
+    assert.equal(loadCaptionPositionPref(storage), "below");
+    map.set("lsm_comms_caption_position_v1", "invalid");
+    assert.equal(loadCaptionPositionPref(storage), "below");
   });
 });

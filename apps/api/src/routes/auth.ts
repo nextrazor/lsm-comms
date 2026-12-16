@@ -24,6 +24,7 @@ import {
   renderMobileOidcBounceHtml,
 } from "../services/oidc.js";
 import { autoSubscribeUserToReleaseChannels } from "../services/release-channels.js";
+import { markUserActivatedIfNeeded, recordUserLogin } from "../services/user-activity.js";
 import { publicUserSelectColumns, toPublicUser } from "../services/user-profile.js";
 
 const oidcExchangeSchema = z.object({
@@ -136,6 +137,7 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
           .limit(1);
         if (existing.length > 0) return undefined;
         const [totalRow] = await tx.select({ total: count() }).from(users);
+        const now = new Date();
         const [inserted] = await tx
           .insert(users)
           .values({
@@ -144,6 +146,8 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
             displayName: data.displayName,
             role: (totalRow?.total ?? 0) === 0 ? "admin" : "employee",
             authProvider: "local",
+            firstLoginAt: now,
+            lastLoginAt: now,
           })
           .returning();
         return inserted;
@@ -244,8 +248,10 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
     }
 
     emailFailMap.delete(email);
+    const now = new Date();
+    await recordUserLogin(user.id, now);
     invalidateUserAuthCache(user.id);
-    const pub = toPublicUser(user);
+    const pub = toPublicUser({ ...user, firstLoginAt: user.firstLoginAt ?? now });
     setCachedPublicUser(user.id, pub);
     const token = await signUserToken({
       id: user.id,
@@ -267,6 +273,7 @@ export async function registerAuthRoutes(app: FastifyInstance): Promise<void> {
 
   app.get("/api/v1/auth/me", async (request) => {
     const auth = await requireUserHttp(request);
+    void markUserActivatedIfNeeded(auth.sub);
     return { user: await getPublicUserOrThrow(auth.sub, "User not found") };
   });
 }

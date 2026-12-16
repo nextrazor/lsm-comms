@@ -1,0 +1,236 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createLsmApi } from "../src/api-client.js";
+import {
+  appendContactTagUnique,
+  buildQuickTagPool,
+  CONTACT_MAX_TAGS,
+  type ContactFilterableUser,
+  countContactActivityFilters,
+  countContactTags,
+  DEFAULT_CONTACT_QUICK_TAGS,
+  filterContacts,
+  isContactActivityFilter,
+  mergeContactTagLists,
+  normalizeContactTag,
+} from "../src/contacts.js";
+
+const SAMPLE_CONTACTS: ContactFilterableUser[] = [
+  {
+    displayName: "Алиса Десктопная",
+    fullName: "Алиса Иванова",
+    email: "alice@company.test",
+    jobTitle: "Tech Lead",
+    phone: "+7 900 111-11-11",
+    role: "admin",
+    tags: ["Backend", "Архитектура"],
+    hasLoggedIn: true,
+    hasDesktopApp: true,
+    hasMobileApp: false,
+  },
+  {
+    displayName: "Борис Мобильный",
+    fullName: "Борис Петров",
+    email: "boris@company.test",
+    jobTitle: "Product Manager",
+    role: "employee",
+    tags: ["Менеджмент", "Продажи"],
+    hasLoggedIn: true,
+    hasDesktopApp: false,
+    hasMobileApp: true,
+  },
+  {
+    displayName: "Вера Универсальная",
+    fullName: "Вера Сидорова",
+    email: "vera@company.test",
+    role: "employee",
+    tags: ["Backend", "DevOps"],
+    hasLoggedIn: true,
+    hasDesktopApp: true,
+    hasMobileApp: true,
+  },
+  {
+    displayName: "Глеб Браузерный",
+    fullName: "Глеб Смирнов",
+    email: "gleb@company.test",
+    role: "employee",
+    tags: ["QA"],
+    hasLoggedIn: true,
+    hasDesktopApp: false,
+    hasMobileApp: false,
+  },
+  {
+    displayName: "Дарья Незаходившая",
+    fullName: "Дарья Волкова",
+    email: "daria@company.test",
+    role: "employee",
+    tags: ["HR", "Backend"],
+    hasLoggedIn: false,
+    hasDesktopApp: false,
+    hasMobileApp: false,
+  },
+  {
+    displayName: "Плюшкин",
+    email: null,
+    role: "ai_agent",
+    tags: ["AI"],
+    hasLoggedIn: true,
+    hasDesktopApp: false,
+    hasMobileApp: false,
+  },
+];
+
+test("normalizeContactTag and appendContactTagUnique sanitize, dedupe and respect max limit", () => {
+  assert.equal(normalizeContactTag("  ###Маркетинг  "), "Маркетинг");
+  assert.equal(normalizeContactTag("   "), "");
+
+  const once = appendContactTagUnique(["DevOps"], "#devops");
+  assert.deepEqual(once, ["DevOps"]);
+
+  const added = appendContactTagUnique(["DevOps"], "  #Бухгалтерия ");
+  assert.deepEqual(added, ["DevOps", "Бухгалтерия"]);
+
+  const full = Array.from({ length: CONTACT_MAX_TAGS }, (_, i) => `Tag${i}`);
+  assert.equal(appendContactTagUnique(full, "Overflow").length, CONTACT_MAX_TAGS);
+});
+
+test("buildQuickTagPool preserves presets and appends newly added custom tags without duplicates", () => {
+  const pool = buildQuickTagPool({
+    availableTags: ["Юристы", "devops"],
+    customPoolTags: ["Бухгалтерия", "#Аналитика"],
+    draftTags: ["Маркетинг", "юристы"],
+  });
+
+  assert.deepEqual(pool.slice(0, DEFAULT_CONTACT_QUICK_TAGS.length), [
+    ...DEFAULT_CONTACT_QUICK_TAGS,
+  ]);
+  const extras = pool.slice(DEFAULT_CONTACT_QUICK_TAGS.length);
+  assert.deepEqual(extras, ["Аналитика", "Бухгалтерия", "Маркетинг", "Юристы"]);
+});
+
+test("mergeContactTagLists deduplicates case-insensitively keeping first casing", () => {
+  assert.deepEqual(mergeContactTagLists(["Маркетинг", "HR"], ["#маркетинг", "Юристы"], undefined), [
+    "Маркетинг",
+    "HR",
+    "Юристы",
+  ]);
+});
+
+test("filterContacts supports activation, app platform, tag and search combinations", () => {
+  assert.equal(isContactActivityFilter("activated"), true);
+  assert.equal(isContactActivityFilter("desktop_app"), true);
+  assert.equal(isContactActivityFilter("mobile_app"), true);
+  assert.equal(isContactActivityFilter("unknown"), false);
+
+  const all = filterContacts(SAMPLE_CONTACTS, { activity: "all" });
+  assert.equal(all.length, 5);
+  assert.equal(
+    all.some((u) => u.role === "ai_agent"),
+    false,
+  );
+
+  assert.deepEqual(
+    filterContacts(SAMPLE_CONTACTS, { activity: "activated" }).map((u) => u.displayName),
+    ["Алиса Десктопная", "Борис Мобильный", "Вера Универсальная", "Глеб Браузерный"],
+  );
+
+  assert.deepEqual(
+    filterContacts(SAMPLE_CONTACTS, { activity: "not_activated" }).map((u) => u.displayName),
+    ["Дарья Незаходившая"],
+  );
+
+  assert.deepEqual(
+    filterContacts(SAMPLE_CONTACTS, { activity: "has_app" }).map((u) => u.displayName),
+    ["Алиса Десктопная", "Борис Мобильный", "Вера Универсальная"],
+  );
+
+  assert.deepEqual(
+    filterContacts(SAMPLE_CONTACTS, { activity: "desktop_app" }).map((u) => u.displayName),
+    ["Алиса Десктопная", "Вера Универсальная"],
+  );
+
+  assert.deepEqual(
+    filterContacts(SAMPLE_CONTACTS, { activity: "mobile_app" }).map((u) => u.displayName),
+    ["Борис Мобильный", "Вера Универсальная"],
+  );
+
+  assert.deepEqual(
+    filterContacts(SAMPLE_CONTACTS, { activity: "has_app", tag: "backend" }).map(
+      (u) => u.displayName,
+    ),
+    ["Алиса Десктопная", "Вера Универсальная"],
+  );
+
+  assert.deepEqual(
+    filterContacts(SAMPLE_CONTACTS, { activity: "activated", query: "900 111" }).map(
+      (u) => u.displayName,
+    ),
+    ["Алиса Десктопная"],
+  );
+});
+
+test("countContactActivityFilters and countContactTags compute accurate scoped counts", () => {
+  const allCounts = countContactActivityFilters(SAMPLE_CONTACTS);
+  assert.deepEqual(allCounts, {
+    all: 5,
+    activated: 4,
+    not_activated: 1,
+    has_app: 3,
+    desktop_app: 2,
+    mobile_app: 2,
+  });
+
+  const backendCounts = countContactActivityFilters(SAMPLE_CONTACTS, { tag: "Backend" });
+  assert.deepEqual(backendCounts, {
+    all: 3,
+    activated: 2,
+    not_activated: 1,
+    has_app: 2,
+    desktop_app: 2,
+    mobile_app: 1,
+  });
+
+  const appTagCounts = countContactTags(SAMPLE_CONTACTS, ["Backend", "HR", "QA"], {
+    activity: "has_app",
+  });
+  assert.equal(appTagCounts.get("Backend"), 2);
+  assert.equal(appTagCounts.get("HR"), 0);
+  assert.equal(appTagCounts.get("QA"), 0);
+  assert.equal(appTagCounts.get("DevOps"), 1);
+});
+
+test("api.listUsers forwards activity filter query param and parses quickTagPool", async () => {
+  const originalFetch = globalThis.fetch;
+  const calledUrls: string[] = [];
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url =
+      typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    calledUrls.push(url);
+    return new Response(
+      JSON.stringify({
+        users: [],
+        availableTags: ["Backend"],
+        quickTagPool: ["DevOps", "Backend", "Маркетинг"],
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+  }) as typeof fetch;
+
+  try {
+    const api = createLsmApi(() => "https://comms.example.com");
+    const res = await api.listUsers("tok-1", {
+      q: "алиса",
+      tag: "Backend",
+      activity: "has_app",
+    });
+    assert.deepEqual(res.quickTagPool, ["DevOps", "Backend", "Маркетинг"]);
+    assert.equal(calledUrls.length, 1);
+    const parsed = new URL(calledUrls[0]!);
+    assert.equal(parsed.pathname, "/api/v1/users");
+    assert.equal(parsed.searchParams.get("q"), "алиса");
+    assert.equal(parsed.searchParams.get("tag"), "Backend");
+    assert.equal(parsed.searchParams.get("activity"), "has_app");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

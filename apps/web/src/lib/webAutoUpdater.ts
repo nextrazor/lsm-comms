@@ -431,12 +431,40 @@ export class WebAutoUpdater {
   }
 
   notifyBusyChanged(busy: boolean): void {
+    if (busy) {
+      if (this.reloadTimer !== null) {
+        this.clearTimeoutImpl(this.reloadTimer);
+        this.reloadTimer = null;
+        this.applying = false;
+        this.clearReloadGuard();
+        if (this.state.status === "updating") {
+          this.setState({ status: "deferred" });
+        }
+      }
+      return;
+    }
     if (!busy && this.state.status === "deferred" && !this.applying)
       void this.applyUpdateNow({ immediate: false, bypassLoopGuard: false });
   }
 
-  async applyUpdateNow(opts?: { immediate?: boolean; bypassLoopGuard?: boolean }): Promise<void> {
+  private clearReloadGuard(): void {
+    try {
+      this.storageImpl?.removeItem(RELOAD_GUARD_KEY);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  async applyUpdateNow(opts?: {
+    immediate?: boolean;
+    bypassLoopGuard?: boolean;
+    bypassBusy?: boolean;
+  }): Promise<void> {
     if (this.applying) return;
+    if (!opts?.bypassBusy && this.isBusy()) {
+      this.setState({ status: "deferred" });
+      return;
+    }
     const targetBuildId = this.state.latestBuildId ?? `manual-${this.nowImpl()}`;
     if (!opts?.bypassLoopGuard && this.isReloadBlockedByLoopGuard(targetBuildId)) {
       this.setState({ status: "loop_blocked" });
@@ -446,10 +474,22 @@ export class WebAutoUpdater {
     this.recordReloadGuard(targetBuildId);
     this.setState({ status: "updating" });
     const run = async () => {
+      if (!opts?.bypassBusy && this.isBusy()) {
+        this.applying = false;
+        this.clearReloadGuard();
+        this.setState({ status: "deferred" });
+        return;
+      }
       try {
         await this.clearCachesImpl();
       } catch {
         /* ignore */
+      }
+      if (!opts?.bypassBusy && this.isBusy()) {
+        this.applying = false;
+        this.clearReloadGuard();
+        this.setState({ status: "deferred" });
+        return;
       }
       await this.reloadImpl();
     };

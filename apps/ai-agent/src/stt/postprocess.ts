@@ -381,9 +381,14 @@ export async function processCallEndedSummaryIfApplicable(input: {
   recordingCount: number;
   wasActiveMode: boolean;
   knownSessionId?: string | null;
+  autoGenerateSummary?: boolean;
 }): Promise<boolean> {
   const cfg = await getPlushkinConfig();
-  if (input.recordingCount > 0 || (!input.wasActiveMode && cfg.postProcessOnlyIfRecorded))
+  if (input.autoGenerateSummary === false) return false;
+  if (
+    input.recordingCount > 0 ||
+    (!input.autoGenerateSummary && !input.wasActiveMode && cfg.postProcessOnlyIfRecorded)
+  )
     return false;
   const existing = await fetchExistingTranscript(input.meetingId);
   if (!existing.segments.length && !existing.agentMessages.length) return false;

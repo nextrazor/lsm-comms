@@ -23,6 +23,7 @@ const ANIMATED_MEDIA_BASE =
 
 const args = new Set(process.argv.slice(2));
 const animatedAll = args.has("--animated-scope=all");
+const forceRebuild = args.has("--force");
 const CONCURRENCY = 12;
 
 /**
@@ -234,19 +235,18 @@ function runPythonConvert(mode, inputBuf, outPath) {
 import io, sys
 from PIL import Image
 im = Image.open(io.BytesIO(sys.stdin.buffer.read())).convert("RGBA")
-im = im.resize((72, 72), Image.Resampling.LANCZOS)
-im.save(sys.argv[1], format="WEBP", quality=82, method=4)
+im = im.resize((128, 128), Image.Resampling.LANCZOS)
+im.save(sys.argv[1], format="WEBP", quality=86, method=4)
 `
         : `
 import io, sys
 from PIL import Image, ImageSequence
 im = Image.open(io.BytesIO(sys.stdin.buffer.read()))
-raw = [(f.convert("RGBA"), f.info.get("duration", 33) or 33) for f in ImageSequence.Iterator(im)]
-stride = 2 if len(raw) > 36 else 1
-frames = [raw[i][0].resize((96, 96), Image.Resampling.LANCZOS) for i in range(0, len(raw), stride)]
-durs = [max(25, int(sum(x[1] for x in raw[i:i+stride]))) for i in range(0, len(raw), stride)]
+raw = [(f.convert("RGBA"), max(16, int(f.info.get("duration", 42) or 42))) for f in ImageSequence.Iterator(im)]
+frames = [f for f, _ in raw]
+durs = [d for _, d in raw]
 if len(frames) == 1:
-    frames[0].save(sys.argv[1], format="WEBP", quality=75, method=4)
+    frames[0].save(sys.argv[1], format="WEBP", quality=82, method=4)
 else:
     frames[0].save(
         sys.argv[1],
@@ -255,7 +255,8 @@ else:
         append_images=frames[1:],
         duration=durs,
         loop=0,
-        quality=64,
+        quality=78,
+        alpha_quality=75,
         method=4,
         minimize_size=True,
     )
@@ -387,7 +388,7 @@ async function main() {
 
   // 3. Download & convert static 3D WebP
   const staticTodo = uniqueEntries.filter(
-    (e) => !fs.existsSync(path.join(STATIC_DIR, `${e.codepoint}.webp`)),
+    (e) => forceRebuild || !fs.existsSync(path.join(STATIC_DIR, `${e.codepoint}.webp`)),
   );
   console.log(
     `3. Converting static 3D WebP (${staticTodo.length} to download, ${uniqueEntries.length - staticTodo.length} cached)...`,
@@ -413,7 +414,7 @@ async function main() {
     return e.group === "Smileys & Emotion" || EXTRA_CORE_ANIMATED_CODEPOINTS.has(e.codepoint);
   });
   const animatedTodo = animatedCandidates.filter(
-    (e) => !fs.existsSync(path.join(ANIMATED_DIR, `${e.codepoint}.webp`)),
+    (e) => forceRebuild || !fs.existsSync(path.join(ANIMATED_DIR, `${e.codepoint}.webp`)),
   );
   console.log(
     `4. Converting animated WebP (${animatedTodo.length} to download, ${animatedCandidates.length - animatedTodo.length} cached, scope=${animatedAll ? "all" : "core"})...`,

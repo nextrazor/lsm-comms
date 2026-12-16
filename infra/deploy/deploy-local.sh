@@ -1,7 +1,32 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-revision="${1:-manual-$(date -u +%Y%m%dT%H%M%SZ)}"
+revision=""
+FORCE_DEPLOY_DURING_CALLS="${FORCE_DEPLOY_DURING_CALLS:-false}"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --force-during-calls)
+      FORCE_DEPLOY_DURING_CALLS=true
+      shift
+      ;;
+    -h|--help)
+      echo "Usage: deploy-local.sh [--force-during-calls] [revision]"
+      exit 0
+      ;;
+    -*)
+      echo "deploy-local: unknown option '$1'" >&2
+      exit 2
+      ;;
+    *)
+      if [[ -z "$revision" ]]; then
+        revision="$1"
+      fi
+      shift
+      ;;
+  esac
+done
+revision="${revision:-manual-$(date -u +%Y%m%dT%H%M%SZ)}"
+
 DEPLOY_DIR="${DEPLOY_DIR:-/opt/lsm-comms}"
 COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-lsm-comms}"
 HEALTHCHECK_URL="${HEALTHCHECK_URL:-}"
@@ -12,6 +37,11 @@ COMMIT_BUILD_NUMBER="${COMMIT_BUILD_NUMBER:-}"
 COMMIT_RELEASE_NOTES="${COMMIT_RELEASE_NOTES:-}"
 AUTO_BUILD_CLIENT_RELEASES="${AUTO_BUILD_CLIENT_RELEASES:-}"
 FORCE_CLIENT_BUILD="${FORCE_CLIENT_BUILD:-}"
+CHECK_ACTIVE_CALLS_SCRIPT="${CHECK_ACTIVE_CALLS_SCRIPT:-}"
+DEPLOY_WAIT_POLL_SEC="${DEPLOY_WAIT_POLL_SEC:-15}"
+DEPLOY_POST_BUILD_WAIT_MAX_SEC="${DEPLOY_POST_BUILD_WAIT_MAX_SEC:-600}"
+DEPLOY_QUIET_CONFIRM_SEC="${DEPLOY_QUIET_CONFIRM_SEC:-5}"
+DEFERRED_EXIT_CODE=75
 
 log() {
   echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] deploy: $*"
@@ -45,6 +75,50 @@ extract_image_repo() {
   fi
 }
 
+SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+
+resolve_call_guard_script() {
+  if [[ -n "$CHECK_ACTIVE_CALLS_SCRIPT" && -x "$CHECK_ACTIVE_CALLS_SCRIPT" ]]; then
+    printf '%s\n' "$CHECK_ACTIVE_CALLS_SCRIPT"
+    return 0
+  fi
+  local candidate
+  for candidate in \
+    "$SCRIPT_DIR/check-active-calls.sh" \
+    "$DEPLOY_DIR/infra/deploy/check-active-calls.sh"; do
+    if [[ -x "$candidate" ]]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+is_call_guard_forced() {
+  [[ "$FORCE_DEPLOY_DURING_CALLS" == "true" || "$FORCE_DEPLOY_DURING_CALLS" == "1" ]]
+}
+
+run_call_guard() {
+  local confirm_sec="${1:-0}"
+  if is_call_guard_forced; then
+    echo "forced bypass"
+    return 0
+  fi
+  local guard
+  if ! guard=$(resolve_call_guard_script); then
+    echo "call guard script not found"
+    return 0
+  fi
+  local -a guard_args=()
+  if (( confirm_sec > 0 )); then
+    guard_args+=(--confirm-quiet "$confirm_sec")
+  fi
+  API_CONTAINER="$API_CONTAINER" \
+    AI_AGENT_CONTAINER="$AI_AGENT_CONTAINER" \
+    FORCE_DEPLOY_DURING_CALLS="$FORCE_DEPLOY_DURING_CALLS" \
+    "$guard" "${guard_args[@]}"
+}
+
 # Preflight checks
 test -d "$DEPLOY_DIR" || fail "DEPLOY_DIR '$DEPLOY_DIR' does not exist"
 test -r "$DEPLOY_DIR/.env" || fail "$DEPLOY_DIR/.env is missing or unreadable"
@@ -56,26 +130,42 @@ web_port=$(awk -F= '/^LSM_WEB_BIND_PORT=/{val=$2; gsub(/[\r\n"'\''[:space:]]/, "
 web_port="${web_port:-8080}"
 [[ "$web_port" =~ ^[0-9]+$ ]] || fail "Invalid LSM_WEB_BIND_PORT in .env: '$web_port'"
 
-# Snapshot current images to :prev for rollback without printing secrets
+# Gate 1: Do not start heavy Docker builds or rollout while meetings/calls are active.
+if ! is_call_guard_forced; then
+  set +e
+  pre_guard_out=$(run_call_guard 0 2>&1)
+  pre_guard_rc=$?
+  set -e
+  if [[ $pre_guard_rc -eq $DEFERRED_EXIT_CODE ]]; then
+    log "Deferring build and rollout for revision '$revision': active calls in progress (${pre_guard_out:-busy})"
+    exit "$DEFERRED_EXIT_CODE"
+  fi
+fi
+
+# Snapshot actually-running container image IDs to :prev for rollback (safe even across deferred pre-builds)
 api_image=$(docker inspect --format '{{.Config.Image}}' "$API_CONTAINER" 2>/dev/null || true)
+api_running_id=$(docker inspect --format '{{.Image}}' "$API_CONTAINER" 2>/dev/null || true)
 api_image="${api_image:-${COMPOSE_PROJECT_NAME}-api:latest}"
 api_repo=$(extract_image_repo "$api_image")
 api_latest="${api_repo}:latest"
 api_prev="${api_repo}:prev"
 has_prev_api=false
-if docker image inspect "$api_image" >/dev/null 2>&1; then
-  docker tag "$api_image" "$api_prev"
+api_snap_src="${api_running_id:-$api_image}"
+if docker image inspect "$api_snap_src" >/dev/null 2>&1; then
+  docker tag "$api_snap_src" "$api_prev"
   has_prev_api=true
 fi
 
 web_image=$(docker inspect --format '{{.Config.Image}}' "$WEB_CONTAINER" 2>/dev/null || true)
+web_running_id=$(docker inspect --format '{{.Image}}' "$WEB_CONTAINER" 2>/dev/null || true)
 web_image="${web_image:-${COMPOSE_PROJECT_NAME}-web:latest}"
 web_repo=$(extract_image_repo "$web_image")
 web_latest="${web_repo}:latest"
 web_prev="${web_repo}:prev"
 has_prev_web=false
-if docker image inspect "$web_image" >/dev/null 2>&1; then
-  docker tag "$web_image" "$web_prev"
+web_snap_src="${web_running_id:-$web_image}"
+if docker image inspect "$web_snap_src" >/dev/null 2>&1; then
+  docker tag "$web_snap_src" "$web_prev"
   has_prev_web=true
 fi
 
@@ -84,21 +174,68 @@ has_prev_ai=false
 if [[ -f "$DEPLOY_DIR/Dockerfile.ai-agent" ]]; then
   has_ai_agent=true
   ai_image=$(docker inspect --format '{{.Config.Image}}' "$AI_AGENT_CONTAINER" 2>/dev/null || true)
+  ai_running_id=$(docker inspect --format '{{.Image}}' "$AI_AGENT_CONTAINER" 2>/dev/null || true)
   ai_image="${ai_image:-${COMPOSE_PROJECT_NAME}-ai-agent:latest}"
   ai_repo=$(extract_image_repo "$ai_image")
   ai_latest="${ai_repo}:latest"
   ai_prev="${ai_repo}:prev"
-  if docker image inspect "$ai_image" >/dev/null 2>&1; then
-    docker tag "$ai_image" "$ai_prev"
+  ai_snap_src="${ai_running_id:-$ai_image}"
+  if docker image inspect "$ai_snap_src" >/dev/null 2>&1; then
+    docker tag "$ai_snap_src" "$ai_prev"
     has_prev_ai=true
   fi
 fi
 
-log "Starting build for revision '$revision' (project=$COMPOSE_PROJECT_NAME, web_port=$web_port)"
-if [[ "$has_ai_agent" == true ]]; then
-  compose build api web ai-agent
+built_rev=""
+if [[ -r "$DEPLOY_DIR/.built-revision" ]]; then
+  built_rev=$(tr -d '\r\n[:space:]' < "$DEPLOY_DIR/.built-revision")
+fi
+can_reuse_build=false
+if [[ "$built_rev" == "$revision" ]] \
+  && docker image inspect "$api_latest" >/dev/null 2>&1 \
+  && docker image inspect "$web_latest" >/dev/null 2>&1 \
+  && { [[ "$has_ai_agent" != true ]] || docker image inspect "$ai_latest" >/dev/null 2>&1; }; then
+  can_reuse_build=true
+fi
+
+if [[ "$can_reuse_build" == true ]]; then
+  log "Reusing already-built images for revision '$revision' (from earlier call-deferred run)"
 else
-  compose build api web
+  log "Starting build for revision '$revision' (project=$COMPOSE_PROJECT_NAME, web_port=$web_port)"
+  if [[ "$has_ai_agent" == true ]]; then
+    compose build api web ai-agent
+  else
+    compose build api web
+  fi
+  printf '%s\n' "$revision" > "$DEPLOY_DIR/.built-revision"
+fi
+
+# Gate 2: Re-check right before DB push & container swap in case a meeting started during the build.
+if ! is_call_guard_forced; then
+  wait_started=$(date +%s)
+  while true; do
+    set +e
+    swap_guard_out=$(run_call_guard "$DEPLOY_QUIET_CONFIRM_SEC" 2>&1)
+    swap_guard_rc=$?
+    set -e
+    if [[ $swap_guard_rc -eq 0 ]]; then
+      log "Call guard confirmed no active calls (${swap_guard_out:-idle}); proceeding with container swap"
+      break
+    fi
+    if [[ $swap_guard_rc -ne $DEFERRED_EXIT_CODE ]]; then
+      log "Call guard exited with unexpected code $swap_guard_rc (${swap_guard_out:-error}); deferring fail-safe"
+    fi
+    now_sec=$(date +%s)
+    elapsed=$(( now_sec - wait_started ))
+    if (( elapsed >= DEPLOY_POST_BUILD_WAIT_MAX_SEC )); then
+      log "Active calls still in progress after ${elapsed}s (${swap_guard_out:-busy}); deferring swap for revision '$revision' (images remain built)"
+      exit "$DEFERRED_EXIT_CODE"
+    fi
+    log "Active calls detected before container swap (${swap_guard_out:-busy}); waiting ${DEPLOY_WAIT_POLL_SEC}s (${elapsed}/${DEPLOY_POST_BUILD_WAIT_MAX_SEC}s)..."
+    sleep "$DEPLOY_WAIT_POLL_SEC"
+  done
+else
+  log "WARNING: FORCE_DEPLOY_DURING_CALLS=true; bypassing active-call guard before container swap"
 fi
 
 log "Applying additive DB schema updates (db:push) before container swap"
@@ -209,19 +346,33 @@ if [[ -n "$HEALTHCHECK_URL" ]]; then
 fi
 
 printf '%s\n' "$revision" > "$DEPLOY_DIR/.deployed-revision"
+rm -f "$DEPLOY_DIR/.built-revision"
 
 client_builder="$DEPLOY_DIR/infra/deploy/build-publish-clients.sh"
 if [[ -x "$client_builder" ]]; then
-  log "Checking/building automatic client desktop releases..."
-  if ! DEPLOY_DIR="$DEPLOY_DIR" \
-    COMPOSE_PROJECT_NAME="$COMPOSE_PROJECT_NAME" \
-    HEALTHCHECK_URL="$HEALTHCHECK_URL" \
-    COMMIT_BUILD_NUMBER="${COMMIT_BUILD_NUMBER:-1}" \
-    COMMIT_RELEASE_NOTES="${COMMIT_RELEASE_NOTES:-}" \
-    AUTO_BUILD_CLIENT_RELEASES="$AUTO_BUILD_CLIENT_RELEASES" \
-    FORCE_CLIENT_BUILD="$FORCE_CLIENT_BUILD" \
-    "$client_builder"; then
-    log "WARNING: client desktop build/publish failed; continuing with deployed api/web/ai-agent"
+  skip_client_build=false
+  if ! is_call_guard_forced; then
+    set +e
+    cb_guard_out=$(run_call_guard 0 2>&1)
+    cb_guard_rc=$?
+    set -e
+    if [[ $cb_guard_rc -eq $DEFERRED_EXIT_CODE ]]; then
+      skip_client_build=true
+      log "Skipping automatic desktop client build while active calls are in progress (${cb_guard_out:-busy})"
+    fi
+  fi
+  if [[ "$skip_client_build" != true ]]; then
+    log "Checking/building automatic client desktop releases..."
+    if ! DEPLOY_DIR="$DEPLOY_DIR" \
+      COMPOSE_PROJECT_NAME="$COMPOSE_PROJECT_NAME" \
+      HEALTHCHECK_URL="$HEALTHCHECK_URL" \
+      COMMIT_BUILD_NUMBER="${COMMIT_BUILD_NUMBER:-1}" \
+      COMMIT_RELEASE_NOTES="${COMMIT_RELEASE_NOTES:-}" \
+      AUTO_BUILD_CLIENT_RELEASES="$AUTO_BUILD_CLIENT_RELEASES" \
+      FORCE_CLIENT_BUILD="$FORCE_CLIENT_BUILD" \
+      "$client_builder"; then
+      log "WARNING: client desktop build/publish failed; continuing with deployed api/web/ai-agent"
+    fi
   fi
 fi
 

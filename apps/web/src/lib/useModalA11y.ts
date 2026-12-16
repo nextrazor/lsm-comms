@@ -101,7 +101,14 @@ export function useModalA11y({
     const handleKeyDown = (event: KeyboardEvent) => {
       if (!isTopmostModal(modalId)) return;
       if (event.key === "Escape") {
-        if (refs.current.disabled || event.defaultPrevented) return;
+        if (
+          refs.current.disabled ||
+          event.defaultPrevented ||
+          event.isComposing ||
+          event.keyCode === 229
+        ) {
+          return;
+        }
         event.preventDefault();
         event.stopPropagation();
         refs.current.onClose();

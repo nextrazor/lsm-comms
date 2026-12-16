@@ -193,16 +193,27 @@ export function ComposeChatModals({
           ? "Новый канал"
           : "Публичные каналы";
 
+  const isDirty =
+    (mode === "group" || mode === "channel") &&
+    Boolean(
+      title.trim() ||
+        description.trim() ||
+        tags.length > 0 ||
+        selectedMembers.length > 0 ||
+        avatarFile,
+    );
+
   return (
     <ModalSheet
       visible={visible}
       onClose={onClose}
+      dirty={isDirty}
       title={modalTitle}
       maxHeight="92%"
-      footer={
+      footer={({ requestClose }) =>
         mode === "group" || mode === "channel" ? (
           <View style={s.footer}>
-            <Btn label="Отмена" variant="ghost" size="sm" onPress={onClose} />
+            <Btn label="Отмена" variant="ghost" size="sm" onPress={requestClose} />
             <Btn
               label={mode === "group" ? "Создать группу" : "Создать канал"}
               variant="primary"

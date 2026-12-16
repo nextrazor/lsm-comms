@@ -1,27 +1,22 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
-import { AudioSession } from "@livekit/react-native";
 import { ConnectionState } from "livekit-client";
 import { useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import {
+  type AudioOutputDeviceInfo,
+  formatAudioRouteIcon,
+  formatAudioRouteLongLabel,
+} from "../../audioRouting";
 import { RADII, TABULAR_NUMS, useAppTheme } from "../../theme";
-import { ActionSheet, Btn, createThemedStyles, type IoniconName } from "../../ui";
+import {
+  ActionSheet,
+  type ActionSheetItem,
+  Btn,
+  createThemedStyles,
+  type IoniconName,
+} from "../../ui";
 import { CallDurationText } from "../MeetingSubModals";
-
-function formatAudioDeviceLabel(deviceId: string): { label: string; icon: IoniconName } {
-  const lower = deviceId.toLowerCase();
-  if (lower.includes("bluetooth")) return { label: "Bluetooth-гарнитура", icon: "bluetooth" };
-  if (lower.includes("headset") || lower.includes("wired")) {
-    return { label: "Проводная гарнитура", icon: "headset-outline" };
-  }
-  if (lower === "force_speaker" || lower === "speaker") {
-    return { label: "Громкая связь (динамик)", icon: "volume-high-outline" };
-  }
-  if (lower === "earpiece" || lower === "default") {
-    return { label: "Телефон (ушной динамик)", icon: "ear-outline" };
-  }
-  return { label: deviceId, icon: "volume-medium-outline" };
-}
 
 export function MeetingChrome({
   title,
@@ -35,8 +30,11 @@ export function MeetingChrome({
   lobbyWaitingCount,
   chatUnreadCount,
   micEnabled,
+  micBusy = false,
   camEnabled,
   activeAudioRoute,
+  audioDevices,
+  bluetoothPermissionMissing = false,
   speakerRouteLabel,
   speakerRouteIcon = "volume-high-outline",
   hasAttentionDot,
@@ -45,7 +43,9 @@ export function MeetingChrome({
   onOpenChat,
   onToggleMic,
   onToggleCam,
+  onRefreshAudioOutputs,
   onSelectAudioOutput,
+  onRequestBluetoothPermission,
   onHangup,
   onOpenMore,
   onTakeOverDuplicate,
@@ -62,8 +62,11 @@ export function MeetingChrome({
   lobbyWaitingCount: number;
   chatUnreadCount: number;
   micEnabled: boolean;
+  micBusy?: boolean;
   camEnabled: boolean;
   activeAudioRoute?: string;
+  audioDevices: readonly AudioOutputDeviceInfo[];
+  bluetoothPermissionMissing?: boolean;
   speakerRouteLabel: string;
   speakerRouteIcon?: IoniconName;
   hasAttentionDot: boolean;
@@ -72,7 +75,9 @@ export function MeetingChrome({
   onOpenChat: () => void;
   onToggleMic: () => void;
   onToggleCam: () => void;
+  onRefreshAudioOutputs: () => Promise<void>;
   onSelectAudioOutput: (deviceId: string) => Promise<void>;
+  onRequestBluetoothPermission?: () => Promise<void>;
   onHangup: () => void;
   onOpenMore: () => void;
   onTakeOverDuplicate: () => void;
@@ -82,7 +87,6 @@ export function MeetingChrome({
   const insets = useSafeAreaInsets();
   const s = useStyles();
   const [routeSheetOpen, setRouteSheetOpen] = useState(false);
-  const [routes, setRoutes] = useState<string[]>(["speaker", "earpiece"]);
 
   const connColor =
     connectionState === ConnectionState.Connected
@@ -93,15 +97,38 @@ export function MeetingChrome({
         : colors.danger;
 
   const openAudioSheet = () => {
-    void AudioSession.getAudioOutputs()
-      .then((list) => {
-        if (list.length > 0) setRoutes(list);
-      })
-      .catch(() => {
-        setRoutes(["speaker", "earpiece"]);
-      })
-      .finally(() => setRouteSheetOpen(true));
+    setRouteSheetOpen(true);
+    void onRefreshAudioOutputs();
   };
+
+  const sheetItems: ActionSheetItem[] = audioDevices.map((dev) => {
+    const isActive = dev.isActive || activeAudioRoute?.toLowerCase() === dev.id.toLowerCase();
+    return {
+      key: dev.id,
+      testID: `audio-route-option-${dev.kind}`,
+      label: dev.label || formatAudioRouteLongLabel(dev.kind),
+      subtitle: isActive ? "Активно" : undefined,
+      icon: formatAudioRouteIcon(dev.kind),
+      tone: isActive ? "primary" : "default",
+      onPress: () => {
+        void onSelectAudioOutput(dev.id);
+      },
+    };
+  });
+
+  if (bluetoothPermissionMissing && onRequestBluetoothPermission) {
+    sheetItems.push({
+      key: "bt-permission-request",
+      testID: "audio-route-bt-permission",
+      label: "Разрешить Bluetooth-гарнитуры",
+      subtitle: "Нужно разрешение «Устройства поблизости»",
+      icon: "bluetooth",
+      tone: "accent",
+      onPress: () => {
+        void onRequestBluetoothPermission();
+      },
+    });
+  }
 
   return (
     <>
@@ -171,21 +198,28 @@ export function MeetingChrome({
 
       <View style={[s.bottomBar, { paddingBottom: Math.max(12, insets.bottom + 8) }]}>
         <Pressable
+          testID="meeting-toggle-mic-btn"
+          disabled={micBusy}
           onPress={onToggleMic}
-          style={[s.dockBtn, !micEnabled && s.dockBtnMuted]}
+          style={[s.dockBtn, !micEnabled && s.dockBtnMuted, micBusy && s.dockBtnBusy]}
           accessibilityLabel={micEnabled ? "Выключить микрофон" : "Включить микрофон"}
         >
-          <Ionicons
-            name={micEnabled ? "mic" : "mic-off"}
-            size={22}
-            color={micEnabled ? colors.text : "#ffffff"}
-          />
+          {micBusy ? (
+            <ActivityIndicator size="small" color={micEnabled ? colors.text : "#ffffff"} />
+          ) : (
+            <Ionicons
+              name={micEnabled ? "mic" : "mic-off"}
+              size={22}
+              color={micEnabled ? colors.text : "#ffffff"}
+            />
+          )}
           <Text style={[s.dockLabel, !micEnabled && s.dockLabelLight]} numberOfLines={1}>
             {micEnabled ? "Микр." : "Выкл"}
           </Text>
         </Pressable>
 
         <Pressable
+          testID="meeting-toggle-cam-btn"
           onPress={onToggleCam}
           style={[s.dockBtn, !camEnabled && s.dockBtnOff]}
           accessibilityLabel={camEnabled ? "Выключить камеру" : "Включить камеру"}
@@ -201,6 +235,7 @@ export function MeetingChrome({
         </Pressable>
 
         <Pressable
+          testID="meeting-audio-route-btn"
           onPress={openAudioSheet}
           style={s.dockBtn}
           accessibilityLabel="Выбор аудиовыхода"
@@ -212,6 +247,7 @@ export function MeetingChrome({
         </Pressable>
 
         <Pressable
+          testID="meeting-hangup-btn"
           onPress={onHangup}
           style={[s.dockBtn, s.dockBtnHangup]}
           accessibilityLabel="Покинуть звонок"
@@ -239,24 +275,12 @@ export function MeetingChrome({
       </View>
 
       <ActionSheet
+        testID="audio-route-sheet"
         visible={routeSheetOpen}
         onClose={() => setRouteSheetOpen(false)}
         asModal
         title="Выбор вывода звука"
-        items={routes.map((deviceId) => {
-          const meta = formatAudioDeviceLabel(deviceId);
-          const isActive = activeAudioRoute?.toLowerCase() === deviceId.toLowerCase();
-          return {
-            key: deviceId,
-            label: meta.label,
-            subtitle: isActive ? "Активно" : undefined,
-            icon: meta.icon,
-            tone: isActive ? "primary" : "default",
-            onPress: () => {
-              void onSelectAudioOutput(deviceId);
-            },
-          };
-        })}
+        items={sheetItems}
       />
     </>
   );
@@ -364,6 +388,7 @@ const useStyles = createThemedStyles((colors) => ({
     borderTopColor: colors.border,
     backgroundColor: colors.surfaceSubtle,
     zIndex: 25,
+    elevation: 25,
   },
   dockBtn: {
     minWidth: 56,
@@ -376,6 +401,7 @@ const useStyles = createThemedStyles((colors) => ({
     gap: 2,
   },
   dockBtnMuted: { backgroundColor: colors.danger },
+  dockBtnBusy: { opacity: 0.72 },
   dockBtnOff: { opacity: 0.72 },
   dockBtnHangup: { backgroundColor: colors.danger },
   dockLabel: { color: colors.text, fontSize: 10, fontWeight: "600" },

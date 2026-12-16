@@ -83,6 +83,20 @@ const envSchema = z.object({
   VAPID_SUBJECT: z.string().default("mailto:admin@lsm-comms.local"),
   FCM_SERVICE_ACCOUNT_JSON: z.string().optional(),
   FCM_SERVICE_ACCOUNT_PATH: z.string().optional(),
+
+  METRICS_HOST_PROC_PATH: z.string().optional(),
+  METRICS_HOST_SYS_PATH: z.string().optional(),
+  METRICS_DISK_PATH: z.string().optional(),
+  METRICS_SAMPLE_INTERVAL_SEC: z.coerce.number().int().min(10).max(300).default(60),
+  METRICS_RAW_RETENTION_DAYS: z.coerce.number().int().min(1).max(365).default(30),
+
+  FEEDBACK_LSM_AI_API_TOKEN: z.string().min(16).optional(),
+  FEEDBACK_COMMS_API_TOKEN: z.string().min(16).optional(),
+  FEEDBACK_PROVIDER_POLL_ENABLED: z
+    .enum(["true", "false"])
+    .default("true")
+    .transform((v) => v === "true"),
+  FEEDBACK_PROVIDER_POLL_INTERVAL_SEC: z.coerce.number().int().min(30).max(3600).default(180),
 });
 
 export const env = envSchema.parse(process.env);

@@ -12,7 +12,6 @@ import type {
   WebhookDeliveryDTO,
 } from "@lsm/shared/client";
 import {
-  Activity,
   AlertTriangle,
   Bot,
   CheckCircle2,
@@ -40,13 +39,24 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { getAvatarGradient, getInitials } from "../lib/uiHelpers";
 import { AdminAiTabWrapper } from "./AdminAiTabWrapper";
+import { AdminFeedbackTab } from "./AdminFeedbackTab";
 import { AdminOidcSyncButton } from "./AdminOidcSyncButton";
 import { AdminReleasesSummary } from "./AdminReleasesSummary";
-import { AUDIT_ACTION_OPTIONS, formatBytes, formatDateTime } from "./adminPanelUtils";
+import { AdminSystemLoadTab } from "./AdminSystemLoadTab";
+import {
+  ADMIN_CLS,
+  ADMIN_TAB_ITEMS,
+  type AdminTab,
+  AUDIT_ACTION_OPTIONS,
+  EMPTY_ADMIN_AGENT,
+  formatBytes,
+  formatDateTime,
+} from "./adminPanelUtils";
 import { AdminTableSkeleton } from "./Skeletons";
 import { Button, Modal } from "./ui/Primitives";
 
-export type AdminTab = "users" | "quotas" | "audit" | "webhooks" | "ai" | "releases";
+export type { AdminTab };
+
 interface AdminPanelProps {
   token: string;
   currentUser: PublicUser;
@@ -55,13 +65,7 @@ interface AdminPanelProps {
   onUsersChanged?: () => void;
 }
 
-const INP =
-  "rounded-lg border border-white/10 bg-surface-elevated px-2.5 py-1.5 text-xs text-white outline-none focus:border-violet-500/60";
-const SEL =
-  "rounded-lg border border-white/10 bg-surface px-2.5 py-1.5 text-xs text-slate-200 outline-none";
-const CARD = "rounded-xl border border-white/[0.06] bg-surface";
-const TH =
-  "border-b border-white/[0.06] bg-surface-subtle text-[11px] uppercase tracking-wider text-slate-400";
+const { inp: INP, sel: SEL, card: CARD, th: TH } = ADMIN_CLS;
 
 export function AdminPanel({
   token,
@@ -102,13 +106,7 @@ export function AdminPanel({
   const [webhookEventFilter, setWebhookEventFilter] = useState("all");
   const [retryingId, setRetryingId] = useState<string | null>(null);
   const [newAgentOpen, setNewAgentOpen] = useState(false);
-  const [newAgent, setNewAgent] = useState({
-    slug: "",
-    displayName: "",
-    webhookUrl: "",
-    webhookSecret: "",
-    defaultMode: "passive_notetaker" as AgentMode,
-  });
+  const [newAgent, setNewAgent] = useState(EMPTY_ADMIN_AGENT);
   const [creatingAgent, setCreatingAgent] = useState(false);
   const [releases, setReleases] = useState<ClientReleaseDTO[]>([]);
   const [releaseFile, setReleaseFile] = useState<File | null>(null);
@@ -509,16 +507,7 @@ export function AdminPanel({
         )}
 
         <div className="flex flex-wrap items-center gap-1.5 border-b border-white/[0.06] pb-2">
-          {(
-            [
-              ["users", "Пользователи и доступ", Users],
-              ["quotas", "Квоты и политики", HardDrive],
-              ["audit", "Аудит безопасности", Activity],
-              ["webhooks", "ИИ-агенты и вебхуки", Webhook],
-              ["ai", "ИИ-агент Плюшкин", Bot],
-              ["releases", "Обновления клиентов", Download],
-            ] as const
-          ).map(([id, label, Icon]) => (
+          {ADMIN_TAB_ITEMS.map(([id, label, Icon]) => (
             <button
               key={id}
               type="button"
@@ -1606,6 +1595,12 @@ export function AdminPanel({
         {activeTab === "ai" && (
           <AdminAiTabWrapper token={token} onNotice={showNotice} onError={setError} />
         )}
+        {activeTab === "feedback" && (
+          <AdminFeedbackTab token={token} onNotice={showNotice} onError={setError} />
+        )}
+        {activeTab === "stand" && (
+          <AdminSystemLoadTab token={token} onNotice={showNotice} onError={setError} />
+        )}
       </div>
 
       <Modal
@@ -1613,6 +1608,8 @@ export function AdminPanel({
         onClose={() => {
           if (!blockModalUser || busyUserId !== blockModalUser.id) setBlockModalUser(null);
         }}
+        dirty={blockReason.trim().length > 0}
+        disabled={Boolean(blockModalUser && busyUserId === blockModalUser.id)}
         title={blockModalUser ? `Заблокировать ${blockModalUser.displayName}?` : ""}
         subtitle="Активные сессии и WebSocket будут отключены мгновенно."
         icon={
@@ -1622,9 +1619,9 @@ export function AdminPanel({
         }
         ariaLabel={blockModalUser ? `Заблокировать ${blockModalUser.displayName}` : undefined}
         size="sm"
-        footer={
+        footer={({ requestClose }) => (
           <>
-            <Button variant="ghost" size="sm" onClick={() => setBlockModalUser(null)}>
+            <Button variant="ghost" size="sm" onClick={requestClose}>
               Отмена
             </Button>
             <Button
@@ -1653,7 +1650,7 @@ export function AdminPanel({
               Заблокировать
             </Button>
           </>
-        }
+        )}
       >
         <input
           type="text"
@@ -1670,12 +1667,14 @@ export function AdminPanel({
         onClose={() => {
           if (!resetModalUser || busyUserId !== resetModalUser.id) setResetModalUser(null);
         }}
+        dirty={resetPasswordValue.length > 0}
+        disabled={Boolean(resetModalUser && busyUserId === resetModalUser.id)}
         title={resetModalUser ? `Сброс пароля для ${resetModalUser.displayName}` : ""}
         ariaLabel={resetModalUser ? `Сброс пароля для ${resetModalUser.displayName}` : undefined}
         size="sm"
-        footer={
+        footer={({ requestClose }) => (
           <>
-            <Button variant="ghost" size="sm" onClick={() => setResetModalUser(null)}>
+            <Button variant="ghost" size="sm" onClick={requestClose}>
               Отмена
             </Button>
             <Button
@@ -1704,7 +1703,7 @@ export function AdminPanel({
               Обновить пароль
             </Button>
           </>
-        }
+        )}
       >
         <input
           type="password"

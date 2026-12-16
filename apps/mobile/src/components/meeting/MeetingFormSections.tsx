@@ -108,6 +108,9 @@ export interface MeetingFormValues {
   allowExternalGuests: boolean;
   lobbyEnabled: boolean;
   breakoutEnabled: boolean;
+  autoStartRecording: boolean;
+  autoGenerateSummary: boolean;
+  sendSummaryByEmail: boolean;
   recordingMode: RecordingMode;
   recordingAccess: MeetingAccessPolicy;
   recordingAccessUserIds: string[];
@@ -143,6 +146,9 @@ export function buildInitialMeetingFormValues(args: {
       allowExternalGuests: meeting.allowExternalGuests,
       lobbyEnabled: meeting.lobbyEnabled,
       breakoutEnabled: meeting.breakoutRoomsEnabled !== false,
+      autoStartRecording: Boolean(meeting.autoStartRecording),
+      autoGenerateSummary: Boolean(meeting.autoGenerateSummary),
+      sendSummaryByEmail: Boolean(meeting.sendSummaryByEmail),
       recordingMode: meeting.recordingMode ?? "audio_video",
       recordingAccess: meeting.recordingAccess ?? "participants",
       recordingAccessUserIds: [...meeting.recordingAccessUserIds],
@@ -170,6 +176,9 @@ export function buildInitialMeetingFormValues(args: {
     allowExternalGuests: initialDraft?.allowExternalGuests ?? true,
     lobbyEnabled: false,
     breakoutEnabled: true,
+    autoStartRecording: false,
+    autoGenerateSummary: false,
+    sendSummaryByEmail: false,
     recordingMode: "audio_video",
     recordingAccess: "participants",
     recordingAccessUserIds: [],
@@ -356,6 +365,31 @@ export function MeetingSecurityAccessCard({
             { id: "audio_video", label: "Видео + аудио" },
             { id: "audio_only", label: "Только аудио" },
           ]}
+        />
+        <SwitchRow
+          label="Автозапуск записи"
+          subtitle="Начинать запись при входе первого участника"
+          value={values.autoStartRecording}
+          onValueChange={(autoStartRecording) => onPatch({ autoStartRecording })}
+        />
+        <SwitchRow
+          label="Автогенерация саммари"
+          subtitle="Формировать ИИ-итоги встречи автоматически"
+          value={values.autoGenerateSummary}
+          onValueChange={(autoGenerateSummary) => onPatch({ autoGenerateSummary })}
+        />
+        <SwitchRow
+          label="Отправка саммари в почту"
+          subtitle="Рассылать готовые итоги участникам через Exchange"
+          value={values.sendSummaryByEmail}
+          onValueChange={(sendSummaryByEmail) =>
+            onPatch({
+              sendSummaryByEmail,
+              ...(sendSummaryByEmail && !values.autoGenerateSummary
+                ? { autoGenerateSummary: true }
+                : {}),
+            })
+          }
         />
         <Text style={s.subLabel}>Доступ к записям</Text>
         <ChipGroup

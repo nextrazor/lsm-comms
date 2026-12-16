@@ -141,13 +141,26 @@ export function ChatFolderModal({
     );
   };
 
+  const isDirty = useMemo(() => {
+    const initIds = folder?.conversationIds ?? [];
+    const initTypes = folder?.includeTypes ?? [];
+    const sameIds =
+      initIds.length === selectedIds.length && selectedIds.every((id) => initIds.includes(id));
+    const sameTypes =
+      initTypes.length === includeTypes.length && includeTypes.every((t) => initTypes.includes(t));
+    return (
+      name !== (folder?.name ?? "") || icon !== (folder?.icon ?? "folder") || !sameIds || !sameTypes
+    );
+  }, [folder, name, icon, selectedIds, includeTypes]);
+
   return (
     <ModalSheet
       visible={visible}
       onClose={onClose}
+      dirty={isDirty}
       title={folder ? "Редактировать папку" : "Новая папка"}
       maxHeight="90%"
-      footer={
+      footer={({ requestClose }) => (
         <View style={s.footerRow}>
           {folder ? (
             <Btn
@@ -159,7 +172,7 @@ export function ChatFolderModal({
             />
           ) : null}
           <View style={s.footerSpacer} />
-          <Btn label="Отмена" variant="ghost" size="sm" onPress={onClose} />
+          <Btn label="Отмена" variant="ghost" size="sm" onPress={requestClose} />
           <Btn
             label={folder ? "Сохранить" : "Создать"}
             variant="primary"
@@ -170,7 +183,7 @@ export function ChatFolderModal({
             }}
           />
         </View>
-      }
+      )}
     >
       <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
         {err ? <ErrorBanner message={err} onDismiss={() => setErr(null)} /> : null}

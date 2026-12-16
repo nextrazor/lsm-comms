@@ -202,9 +202,19 @@ export function MobileEmojiPackSheet({
   };
 
   const sheetTitle = pack ? pack.title : mode === "create" ? "Создать пак эмодзи" : "Пак эмодзи";
+  const isDirty =
+    !pack &&
+    mode === "create" &&
+    (title.trim().length > 0 || description.trim().length > 0 || pickedFiles.length > 0);
 
   return (
-    <ModalSheet visible={visible} onClose={onClose} title={sheetTitle} maxHeight="84%">
+    <ModalSheet
+      visible={visible}
+      onClose={onClose}
+      dirty={isDirty}
+      title={sheetTitle}
+      maxHeight="84%"
+    >
       {err ? <ErrorBanner message={err} onDismiss={() => setErr(null)} /> : null}
 
       {loading ? (

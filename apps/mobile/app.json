@@ -3,7 +3,7 @@
     "name": "LSM.Comms",
     "slug": "lsm-comms",
     "scheme": "lsmcomms",
-    "version": "0.2.7",
+    "version": "0.2.8",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
@@ -24,7 +24,7 @@
     },
     "android": {
       "package": "dev.countryclub.lsmcomms",
-      "versionCode": 10,
+      "versionCode": 11,
       "softwareKeyboardLayoutMode": "resize",
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
@@ -57,6 +57,7 @@
       "expo-notifications",
       "./plugins/withAndroidUpdater",
       "./plugins/withAndroidCallService",
+      "./plugins/withAndroidAudioRouting",
       "./plugins/withAndroidRealtimeNotifications",
       [
         "expo-build-properties",

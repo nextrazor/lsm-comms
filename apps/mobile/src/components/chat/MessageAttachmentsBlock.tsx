@@ -317,7 +317,7 @@ const useStyles = createThemedStyles((c) => ({
   fileIconBoxOwn: {
     backgroundColor: "rgba(255,255,255,0.18)",
   },
-  fileMeta: { flex: 1, minWidth: 0 },
+  fileMeta: { flexGrow: 1, flexShrink: 1, minWidth: 0 },
   fileName: { fontSize: 13, fontWeight: "600", color: c.text },
   fileSize: { fontSize: 11, color: c.textMuted, marginTop: 1 },
   ownText: { color: c.outgoingText },

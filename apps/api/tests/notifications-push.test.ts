@@ -9,6 +9,7 @@ import {
   hasActiveDesktopSocket,
   setSocketPresenceState,
 } from "../src/realtime/client-focus.js";
+import { extractNotificationMedia } from "../src/services/message-events.js";
 import {
   applyPrivacyMask,
   isCategoryEnabledForDevice,
@@ -33,12 +34,24 @@ test("notification privacy mask redacts call/message/mail content when enabled",
     tag: "msg-1",
     url: "/?openChat=conv-1",
     conversationId: "conv-1",
+    conversationTitle: "Секретный чат",
+    senderId: "u-1",
+    senderName: "Алиса",
+    senderAvatarUrl: "/api/v1/users/u-1/avatar",
+    messageType: "sticker",
+    mediaUrl: "/stickers/ok.png",
+    mediaMimeType: "image/png",
     timestamp: "2026-06-15T10:00:00.000Z",
   };
   assert.deepEqual(applyPrivacyMask(baseMsg, false), baseMsg);
   const maskedMsg = applyPrivacyMask(baseMsg, true);
   assert.equal(maskedMsg.title, "LSM.Comms");
   assert.equal(maskedMsg.body, "Новое сообщение");
+  assert.equal("mediaUrl" in maskedMsg, false);
+  assert.equal("mediaMimeType" in maskedMsg, false);
+  assert.equal("senderName" in maskedMsg, false);
+  assert.equal("senderAvatarUrl" in maskedMsg, false);
+  assert.equal("conversationTitle" in maskedMsg, false);
 
   const callPayload: PushNotificationPayloadDTO = {
     type: "incoming_call",
@@ -78,6 +91,49 @@ test("notification privacy mask redacts call/message/mail content when enabled",
     ),
     true,
   );
+});
+
+test("extractNotificationMedia resolves sticker, gif, and image attachments for rich notifications", () => {
+  assert.deepEqual(
+    extractNotificationMedia({
+      type: "sticker",
+      content: JSON.stringify({ url: "/stickers/fire.png", title: "Срочно!" }),
+    }),
+    { mediaUrl: "/stickers/fire.png", mediaMimeType: "image/png" },
+  );
+  assert.deepEqual(
+    extractNotificationMedia({
+      type: "sticker",
+      content: JSON.stringify({ url: "/api/v1/media-library/st-1", title: "Пёсель" }),
+    }),
+    { mediaUrl: "/api/v1/media-library/st-1", mediaMimeType: "image/png" },
+  );
+  assert.deepEqual(
+    extractNotificationMedia({
+      type: "gif",
+      content: "/gifs/party.gif",
+    }),
+    { mediaUrl: "/gifs/party.gif", mediaMimeType: "image/gif" },
+  );
+  assert.deepEqual(
+    extractNotificationMedia({
+      type: "media",
+      content: "Фото",
+      attachments: [
+        {
+          id: "att-1",
+          messageId: "msg-1",
+          kind: "image",
+          fileName: "dog.webp",
+          mimeType: "image/webp",
+          sizeBytes: 12000,
+          url: "/api/v1/attachments/att-1",
+        },
+      ],
+    }),
+    { mediaUrl: "/api/v1/attachments/att-1", mediaMimeType: "image/webp" },
+  );
+  assert.equal(extractNotificationMedia({ type: "text", content: "Просто текст" }), null);
 });
 
 test("client-focus tracks focused web endpoints, mobile deviceTokens, and desktop sockets", () => {

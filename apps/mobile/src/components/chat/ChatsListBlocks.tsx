@@ -2,6 +2,7 @@ import { Ionicons } from "@expo/vector-icons";
 import {
   type ChatFolderDTO,
   type ConversationSummaryDTO,
+  type FeedbackProduct,
   formatTopicsCountLabel,
   type GlobalSearchMessageDTO,
   type PublicUser,
@@ -9,7 +10,8 @@ import {
   type UserRole,
 } from "@lsm/shared/client";
 import type { ReactNode } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Alert, Pressable, Text, View } from "react-native";
+import { mobileApi } from "../../api";
 import { formatMobilePreview, isConversationMuted } from "../../chatUtils";
 import { getConversationRowBadges } from "../../lib/mobileChatTelegramHelpers";
 import {
@@ -314,6 +316,17 @@ export function ChatsModalsHost({
   onCreatedConversation: (conv: ConversationSummaryDTO) => void;
 }) {
   const isGuest = currentUserRole === "guest";
+  const openFeedbackBot = (product: FeedbackProduct) => {
+    void mobileApi
+      .openFeedbackBotDm(serverUrl, token, product)
+      .then((res) => onCreatedConversation(res.conversation))
+      .catch((e) =>
+        Alert.alert(
+          "Обратная связь",
+          e instanceof Error ? e.message : "Не удалось открыть чат с ботом обратной связи",
+        ),
+      );
+  };
   const composeItems: ActionSheetItem[] = [
     {
       label: "Личный чат",
@@ -336,6 +349,16 @@ export function ChatsModalsHost({
             label: "Пригласить внешнего (1-на-1)",
             icon: "link-outline" as const,
             onPress: onOpenExternalInvite,
+          },
+          {
+            label: "Обратная связь · LSM.AI",
+            icon: "chatbox-ellipses-outline" as const,
+            onPress: () => openFeedbackBot("lsm_ai"),
+          },
+          {
+            label: "Обратная связь · Comms",
+            icon: "chatbox-ellipses-outline" as const,
+            onPress: () => openFeedbackBot("comms"),
           },
         ]
       : []),

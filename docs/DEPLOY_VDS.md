@@ -109,7 +109,7 @@ pnpm release:publish
    chmod 600 /var/lib/lsm-comms-autodeploy/config.env
    # Заполните REPO_URL=git@github.com:<org>/<repo>.git и HEALTHCHECK_URL=https://comms.<your-domain>/api/v1/auth/providers
 
-   install -m 755 infra/deploy/autodeploy.sh infra/deploy/deploy-local.sh infra/deploy/build-publish-clients.sh /var/lib/lsm-comms-autodeploy/bin/
+   install -m 755 infra/deploy/autodeploy.sh infra/deploy/deploy-local.sh infra/deploy/build-publish-clients.sh infra/deploy/check-active-calls.sh /var/lib/lsm-comms-autodeploy/bin/
    install -m 644 infra/deploy/rsync-exclude /var/lib/lsm-comms-autodeploy/bin/
    ```
 
@@ -133,6 +133,14 @@ pnpm release:publish
    ```
 
 При обновлении `autodeploy.sh` переносит изменения в `/opt/lsm-comms`, сохраняя `.env`, `docker-compose.override.yml` и production-конфиги (`infra/deploy/rsync-exclude`), а `deploy-local.sh` пересобирает и перезапускает только `api` (после `db:push` и проверки `/health` + `APP_REVISION`), `web` (`--force-recreate`) и `ai-agent`, не затрагивая `postgres`, `redis`, `seaweedfs`, `livekit` и `livekit-egress`.
+
+### Защита идущих созвонов при обновлении (Call-Safe Deploy)
+
+Чтобы деплой никогда не прерывал идущие встречи, звонки, серверные записи и сессии ИИ-агента «Плюшкин», в контуре обновления действует двухступенчатый барьер (`infra/deploy/check-active-calls.sh` + внутренний loopback-эндпоинт API `GET /internal/deploy-readiness`):
+
+1. **До сборки (Gate 1):** `autodeploy.sh` (и `deploy-local.sh`) проверяет активные комнаты LiveKit (`numParticipants > 0` или `activeRecording`), активные записи Egress (`starting`/`active`), свежие дозвоны (`ringing`), залы ожидания (`waiting`), активные сессии Плюшкина и in-memory присутствие в звонках. Если есть хотя бы один активный созвон (или LiveKit временно недоступен — режим fail-safe), сборка `docker compose build` и перезапуск **не запускаются**, коммит **не помечается как `failed`**, а сохраняется в `/var/lib/lsm-comms-autodeploy/state/deferred_deploy.json`. Таймер `lsm-comms-autodeploy.timer` повторно проверяет готовность каждые 60 секунд и автоматически выполняет обновление сразу после завершения всех встреч.
+2. **Перед заменой контейнеров (Gate 2):** если новая встреча началась, пока собирались Docker-образы, `deploy-local.sh` останавливается до `db:push` и перезапуска `api`/`web`/`ai-agent`, ждёт завершения (опрос каждые `DEPLOY_WAIT_POLL_SEC=15` с до `DEPLOY_POST_BUILD_WAIT_MAX_SEC=600` с) либо выходит с кодом `75` (отложено) с кэшированием уже собранного коммита, а при освобождении дополнительно подтверждает «окно тишины» (`DEPLOY_QUIET_CONFIRM_SEC=5` с), чтобы не разорвать момент переподключения.
+3. **Аварийный обход:** для экстренного ручного деплоя во время активных созвонов передайте `--force-during-calls` в `autodeploy.sh` / `deploy-local.sh` (или задайте `FORCE_DEPLOY_DURING_CALLS=true`). Проверить текущую готовность вручную можно командой `docker exec lsm-prod-api wget -qO- http://127.0.0.1:4000/internal/deploy-readiness` или через админский эндпоинт `GET /api/v1/admin/deploy-readiness`.
 
 После успешного rollout-а серверных контейнеров `deploy-local.sh` вызывает `infra/deploy/build-publish-clients.sh`:
 

@@ -18,6 +18,7 @@ import {
   Zap,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { loadCaptionPositionPref, saveCaptionPositionPref } from "../lib/captionPositionPref";
 import {
   getImageDimensions,
   isCompressibleImage,
@@ -65,8 +66,15 @@ export function AttachmentComposerModal({
   onSend,
 }: AttachmentComposerModalProps) {
   const [caption, setCaption] = useState(initialCaption);
-  const [captionPosition, setCaptionPosition] = useState<MessageCaptionPosition>("below");
+  const [captionPosition, setCaptionPosition] = useState<MessageCaptionPosition>(() =>
+    loadCaptionPositionPref(),
+  );
   const [photoQuality, setPhotoQuality] = useState<PhotoUploadQuality>("fast");
+
+  const handleSelectCaptionPosition = (next: MessageCaptionPosition) => {
+    setCaptionPosition(next);
+    saveCaptionPositionPref(next);
+  };
   const [dimensionsMap, setDimensionsMap] = useState<
     Record<string, { width: number; height: number }>
   >({});
@@ -153,10 +161,13 @@ export function AttachmentComposerModal({
   };
   useTextareaEnterSubmit(captionInputRef, handleSubmit, !submitting);
 
+  const isDirty = caption.trim().length > 0 || captionPosition !== "below";
+
   return (
     <Modal
       open
       onClose={onClose}
+      dirty={isDirty}
       disabled={submitting}
       size="lg"
       testId="attachment-composer-modal"
@@ -207,7 +218,7 @@ export function AttachmentComposerModal({
           </>
         ) : undefined
       }
-      footer={
+      footer={({ requestClose }) => (
         <div className="relative">
           {hasSelection && (
             <div className="mb-2">
@@ -228,7 +239,7 @@ export function AttachmentComposerModal({
                 type="button"
                 disabled={submitting}
                 data-testid="caption-pos-below"
-                onClick={() => setCaptionPosition("below")}
+                onClick={() => handleSelectCaptionPosition("below")}
                 className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition-colors ${captionPosition === "below" ? "bg-accent text-white" : "text-fg-secondary hover:text-fg"}`}
               >
                 <ArrowDownToLine className="h-3 w-3" />
@@ -238,7 +249,7 @@ export function AttachmentComposerModal({
                 type="button"
                 disabled={submitting}
                 data-testid="caption-pos-above"
-                onClick={() => setCaptionPosition("above")}
+                onClick={() => handleSelectCaptionPosition("above")}
                 className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition-colors ${captionPosition === "above" ? "bg-accent text-white" : "text-fg-secondary hover:text-fg"}`}
               >
                 <ArrowUpToLine className="h-3 w-3" />
@@ -287,7 +298,7 @@ export function AttachmentComposerModal({
               Enter — отправить · Shift+Enter — перенос
             </span>
             <div className="flex items-center gap-2">
-              <Button variant="secondary" size="sm" disabled={submitting} onClick={onClose}>
+              <Button variant="secondary" size="sm" disabled={submitting} onClick={requestClose}>
                 Отмена
               </Button>
               <Button
@@ -304,7 +315,7 @@ export function AttachmentComposerModal({
             </div>
           </div>
         </div>
-      }
+      )}
     >
       <div
         className={

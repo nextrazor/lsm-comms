@@ -97,7 +97,7 @@ export function MobilePlushkinAiHeader({ aiMeta }: { aiMeta?: AiMessageMetaDTO |
                   color={st.status === "ok" ? colors.success : colors.danger}
                 />
               )}
-              <View style={{ flex: 1 }}>
+              <View style={{ flexGrow: 1, flexShrink: 1 }}>
                 <Text style={s.stepText} numberOfLines={2}>
                   [{st.provider.toUpperCase()}] {st.label}
                   {st.durationMs ? ` (${fmtMs(st.durationMs)})` : ""}

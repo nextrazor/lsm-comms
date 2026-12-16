@@ -119,7 +119,7 @@ export function WebAutoUpdateBanner() {
               {controls}
             </div>
             <div className="mt-0.5 text-[11px] leading-snug text-slate-300">{body}</div>
-            {state.status !== "updating" && (
+            {state.status === "loop_blocked" && (
               <div className="mt-2">
                 <button
                   type="button"
@@ -128,6 +128,7 @@ export function WebAutoUpdateBanner() {
                     void getSharedWebAutoUpdater().applyUpdateNow({
                       immediate: true,
                       bypassLoopGuard: true,
+                      bypassBusy: true,
                     });
                   }}
                   className="shrink-0 rounded-xl bg-sky-500 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-sky-400 cursor-pointer"

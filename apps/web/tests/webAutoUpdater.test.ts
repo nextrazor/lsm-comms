@@ -185,3 +185,56 @@ test("isChunkLoadError: classifies Vite and browser dynamic import failures", ()
   assert.equal(isChunkLoadError(new Error("Network timeout on /api/v1/chats")), false);
   assert.equal(isChunkLoadError(null), false);
 });
+
+test("webAutoUpdater: cancels scheduled reload timer if call starts before reload fires and resumes after call ends", async () => {
+  let busy = false;
+  let reloads = 0;
+  let scheduledFn: (() => void) | null = null;
+  let clearedCount = 0;
+
+  const updater = createWebAutoUpdater({
+    currentBuildId: "build-old",
+    reloadDelayMs: 1_200,
+    isBusy: () => busy,
+    storageImpl: createMemoryStorage(),
+    fetchImpl: async () =>
+      makeJsonResponse({ buildId: "build-new", version: "0.2.0", builtAt: "" }),
+    clearCachesImpl: async () => 1,
+    reloadImpl: () => {
+      reloads += 1;
+    },
+    setTimeoutImpl: (cb) => {
+      scheduledFn = cb;
+      return 42 as unknown as ReturnType<typeof globalThis.setTimeout>;
+    },
+    clearTimeoutImpl: () => {
+      clearedCount += 1;
+      scheduledFn = null;
+    },
+  });
+
+  assert.equal(await updater.checkForUpdate({ force: true }), true);
+  assert.equal(updater.getState().status, "updating");
+  assert.ok(scheduledFn !== null);
+
+  // User joins a call before the 1200ms reload timer fires
+  busy = true;
+  updater.notifyBusyChanged(true);
+  assert.equal(clearedCount, 1);
+  assert.equal(updater.getState().status, "deferred");
+  assert.equal(reloads, 0);
+
+  // applyUpdateNow without bypassBusy stays deferred during active call
+  await updater.applyUpdateNow({ immediate: true });
+  assert.equal(reloads, 0);
+  assert.equal(updater.getState().status, "deferred");
+
+  // Call ends -> timer is re-scheduled and executes reload cleanly
+  busy = false;
+  updater.notifyBusyChanged(false);
+  assert.equal(updater.getState().status, "updating");
+  assert.ok(scheduledFn !== null);
+  (scheduledFn as () => void)();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(reloads, 1);
+});

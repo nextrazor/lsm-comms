@@ -13,6 +13,7 @@ import {
   messages,
 } from "../db/schema.js";
 import { toInsightsDto, toSimpleMessageDto } from "../lib/serializers.js";
+import { maybeEmailMeetingSummary } from "./meeting-automation.js";
 import { emitToEligibleMeetingTranscriptUsers } from "./meeting-transcript-events.js";
 
 export function splitTranscriptIntoChunks(
@@ -155,6 +156,14 @@ export async function saveRecordingPostprocessSummary(input: {
       content: input.content,
     })
     .returning();
+
+  if (meeting.sendSummaryByEmail) {
+    void maybeEmailMeetingSummary({
+      meeting,
+      content: input.content,
+      insights: savedInsights,
+    }).catch(() => {});
+  }
 
   return {
     message: toSimpleMessageDto(inserted!),

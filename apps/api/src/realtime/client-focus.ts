@@ -76,6 +76,15 @@ export function hasActiveDesktopSocket(userId: string): boolean {
   return false;
 }
 
+export function hasActiveMobileSocket(userId: string): boolean {
+  const sids = userSocketsMap.get(userId);
+  if (!sids) return false;
+  for (const sid of sids) {
+    if (socketFocusMap.get(sid)?.clientType === "mobile") return true;
+  }
+  return false;
+}
+
 export function clearAllClientFocusState(): void {
   socketFocusMap.clear();
   userSocketsMap.clear();

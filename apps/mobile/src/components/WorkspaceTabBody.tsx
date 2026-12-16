@@ -134,6 +134,8 @@ export function WorkspaceTabBody({
           currentUserId={user.id}
           currentUserRole={user.role}
           availableTags={domain.availableTags}
+          quickTagPool={domain.quickTagPool}
+          onQuickTagPoolUpdated={domain.setQuickTagPool}
           exchangeConnected={exchangeConnected}
           refreshing={domain.refreshing}
           onRefresh={() => {

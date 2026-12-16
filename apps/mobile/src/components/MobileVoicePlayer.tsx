@@ -22,6 +22,7 @@ import {
 } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import { mobileApi } from "../api";
+import { isMobileCallAudioActive } from "../callAudioState";
 import { formatDurationClock } from "../chatUtils";
 import { useAppTheme } from "../theme";
 import { copyText, createThemedStyles } from "../ui";
@@ -152,14 +153,16 @@ async function startOrToggleVoice(src: string, rate: 1 | 1.5 | 2, seekSec?: numb
     emitSrc(prev);
     emitSrc(src);
   }
-  try {
-    await setAudioModeAsync({
-      allowsRecording: false,
-      playsInSilentMode: true,
-      shouldRouteThroughEarpiece: false,
-    });
-  } catch {
-    /* non-fatal */
+  if (!isMobileCallAudioActive()) {
+    try {
+      await setAudioModeAsync({
+        allowsRecording: false,
+        playsInSilentMode: true,
+        shouldRouteThroughEarpiece: false,
+      });
+    } catch {
+      /* non-fatal */
+    }
   }
   if (activeSrc !== src) return;
   try {

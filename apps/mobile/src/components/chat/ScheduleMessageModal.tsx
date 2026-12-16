@@ -35,11 +35,14 @@ export function ScheduleMessageModal({
   const { colors } = useAppTheme();
   const s = useStyles();
   const [date, setDate] = useState<Date>(() => initialDate ?? getDefaultScheduleDate());
+  const [initialMs, setInitialMs] = useState(() => date.getTime());
   const [err, setErr] = useState<string | null>(null);
 
   useEffect(() => {
     if (!visible) return;
-    setDate(initialDate ?? getDefaultScheduleDate());
+    const next = initialDate ?? getDefaultScheduleDate();
+    setDate(next);
+    setInitialMs(next.getTime());
     setErr(null);
   }, [initialDate, visible]);
 
@@ -66,11 +69,12 @@ export function ScheduleMessageModal({
     <ModalSheet
       visible={visible}
       onClose={onClose}
+      dirty={date.getTime() !== initialMs}
       title="Отложенное сообщение"
       maxHeight="72%"
-      footer={
+      footer={({ requestClose }) => (
         <View style={s.footer}>
-          <Btn label="Отмена" variant="ghost" size="sm" onPress={onClose} />
+          <Btn label="Отмена" variant="ghost" size="sm" onPress={requestClose} />
           <Btn
             label={`Запланировать (${formatShortDateTime(date.toISOString())})`}
             variant="primary"
@@ -81,7 +85,7 @@ export function ScheduleMessageModal({
             }}
           />
         </View>
-      }
+      )}
     >
       <View style={s.body}>
         {err ? <ErrorBanner message={err} onDismiss={() => setErr(null)} /> : null}

@@ -120,6 +120,10 @@ export interface PublicUserRow {
   bio?: string | null;
   statusText?: string | null;
   statusEmoji?: string | null;
+  firstLoginAt?: Date | string | null;
+  hasLoggedIn?: boolean;
+  hasDesktopApp?: boolean;
+  hasMobileApp?: boolean;
 }
 
 export const publicUserSelectColumns = {
@@ -137,9 +141,16 @@ export const publicUserSelectColumns = {
   bio: users.bio,
   statusText: users.statusText,
   statusEmoji: users.statusEmoji,
+  firstLoginAt: users.firstLoginAt,
 };
 
 export function toPublicUser(row: PublicUserRow): PublicUser {
+  const hasLoggedIn =
+    row.hasLoggedIn !== undefined
+      ? row.hasLoggedIn
+      : row.firstLoginAt !== undefined
+        ? Boolean(row.firstLoginAt)
+        : undefined;
   return {
     id: row.id,
     email: row.email,
@@ -155,5 +166,8 @@ export function toPublicUser(row: PublicUserRow): PublicUser {
     bio: row.bio ?? null,
     statusText: row.statusText ?? null,
     statusEmoji: row.statusEmoji ?? null,
+    ...(hasLoggedIn !== undefined ? { hasLoggedIn } : {}),
+    ...(row.hasDesktopApp !== undefined ? { hasDesktopApp: row.hasDesktopApp } : {}),
+    ...(row.hasMobileApp !== undefined ? { hasMobileApp: row.hasMobileApp } : {}),
   };
 }

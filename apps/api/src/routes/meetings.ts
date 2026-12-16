@@ -25,7 +25,6 @@ import {
   type RecordingMode,
   roomFloorUpdateSchema,
   type ServerToClientEvents,
-  type SpeakerTalkTimeDTO,
   startRecordingSchema,
   submitTranscriptAudioChunkSchema,
   submitTranscriptUtteranceSchema,
@@ -43,7 +42,7 @@ import {
 import { and, asc, desc, eq, inArray, ne, or } from "drizzle-orm";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
-import { db, pool } from "../db/index.js";
+import { db } from "../db/index.js";
 import {
   aiAgentSessions,
   aiAgents,
@@ -117,6 +116,10 @@ import {
   loadPublicMeetingBySlug,
   shouldReactivateRescheduledMeeting,
 } from "../services/meeting-join.js";
+import {
+  canGuestAccessEndedMeetingArtifact,
+  computeSpeakerTalkTime,
+} from "../services/meeting-link-artifacts.js";
 import {
   buildCallSummariesBatch as buildMeetingSummariesBatch,
   buildMeetingSummary,
@@ -314,12 +317,14 @@ export async function canAuthAccessMeetingTranscriptByConversation(
   conversationId: string,
 ): Promise<boolean> {
   if (auth.kind === "connector") return true;
-  if (auth.kind === "guest" || auth.role === "guest") return false;
+  if (auth.kind === "user" && auth.role === "guest") return false;
   const [meeting] = await db
     .select({
       id: callSessions.id,
       conversationId: callSessions.conversationId,
       createdById: callSessions.createdById,
+      status: callSessions.status,
+      allowExternalGuests: callSessions.allowExternalGuests,
       recordingAccess: callSessions.recordingAccess,
       recordingAccessUserIds: callSessions.recordingAccessUserIds,
       transcriptAccess: callSessions.transcriptAccess,
@@ -328,7 +333,9 @@ export async function canAuthAccessMeetingTranscriptByConversation(
     .from(callSessions)
     .where(and(eq(callSessions.conversationId, conversationId), eq(callSessions.kind, "meeting")))
     .limit(1);
-  return meeting ? canUserAccessMeetingArtifact(auth, meeting, "transcript") : true;
+  if (!meeting) return auth.kind !== "guest";
+  if (auth.kind === "guest") return canGuestAccessEndedMeetingArtifact(auth, meeting, "transcript");
+  return canUserAccessMeetingArtifact(auth, meeting, "transcript");
 }
 
 export async function listVisibleMeetingsForUser(
@@ -459,7 +466,12 @@ async function authorizeTranscript(
   if (auth.kind === "connector") throw new HttpError(401, "Unauthorized");
   const meeting = await findMeetingOrThrow(meetingId, false);
   if (enforcePolicy) {
-    if (auth.kind === "guest" || auth.role === "guest")
+    if (auth.kind === "guest") {
+      if (!canGuestAccessEndedMeetingArtifact(auth, meeting, "transcript"))
+        throw new HttpError(403, "Доступ ограничен политикой transcriptAccess");
+      return { auth, meeting };
+    }
+    if (auth.role === "guest")
       throw new HttpError(403, "Внешним участникам недоступны итоги и экспорт встречи");
     if (!(await canUserAccessMeetingArtifact(auth, meeting, "transcript")))
       throw new HttpError(403, "Доступ ограничен политикой transcriptAccess");
@@ -535,52 +547,6 @@ const estimateSegSec = (s: { startedAt: Date; endedAt: Date; text: string }) => 
     ? raw
     : Math.max(1, s.text.trim().split(/\s+/).filter(Boolean).length * 0.45);
 };
-
-async function computeSpeakerTalkTime(
-  meetingId: string,
-  createdById: string | null,
-): Promise<SpeakerTalkTimeDTO[]> {
-  const { rows } = await pool.query<{
-    speakerIdentity: string;
-    speakerName: string;
-    speakerUserId: string | null;
-    utteranceCount: number;
-    rawSeconds: number;
-    userRole: string | null;
-    partRole: string | null;
-  }>(
-    `WITH seg_agg AS (
-      SELECT s.speaker_identity AS "speakerIdentity", COALESCE(NULLIF(MAX(NULLIF(s.speaker_name, 'Участник')), ''), MAX(s.speaker_name), 'Участник') AS "speakerName",
-        MAX(s.speaker_user_id::text)::uuid AS "speakerUserId", COUNT(*)::int AS "utteranceCount",
-        SUM(CASE WHEN GREATEST(0, EXTRACT(EPOCH FROM (s.ended_at - s.started_at))) BETWEEN 0.8 AND 180 THEN GREATEST(0, EXTRACT(EPOCH FROM (s.ended_at - s.started_at)))
-          ELSE GREATEST(1.0, COALESCE(cardinality(regexp_split_to_array(NULLIF(btrim(s.text), ''), '\\s+')), 0) * 0.45) END)::double precision AS "rawSeconds"
-      FROM meeting_transcript_segments s WHERE s.call_session_id = $1 AND s.is_final = true AND s.speaker_identity <> 'server:whisper' GROUP BY s.speaker_identity
-    )
-    SELECT a."speakerIdentity", a."speakerName", a."speakerUserId", a."utteranceCount", a."rawSeconds", u.role AS "userRole", mp.role AS "partRole"
-    FROM seg_agg a LEFT JOIN users u ON u.id = a."speakerUserId" LEFT JOIN meeting_participants mp ON mp.call_session_id = $1 AND mp.user_id = a."speakerUserId"`,
-    [meetingId],
-  );
-  if (rows.length === 0) return [];
-  const list = rows.map((r) => ({
-    speakerIdentity: r.speakerIdentity,
-    speakerName: r.speakerName,
-    speakerTier:
-      r.speakerIdentity.startsWith("guest:") || !r.speakerUserId || r.userRole === "guest"
-        ? "external"
-        : r.userRole === "admin" || createdById === r.speakerUserId || r.partRole === "organizer"
-          ? "organizer"
-          : "internal",
-    utteranceCount: Number(r.utteranceCount),
-    estimatedSeconds: Math.max(1, Math.round(Number(r.rawSeconds ?? 0))),
-  }));
-  const total = list.reduce((sum, i) => sum + i.estimatedSeconds, 0);
-  return list
-    .map((i) => ({
-      ...i,
-      sharePct: total > 0 ? Math.round((i.estimatedSeconds / total) * 1000) / 10 : 0,
-    }))
-    .sort((a, b) => b.estimatedSeconds - a.estimatedSeconds || b.utteranceCount - a.utteranceCount);
-}
 
 const fmtSrtTs = (msInput: number) => {
   const s = Math.max(0, Math.round(msInput));
@@ -838,6 +804,9 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
           breakoutRoomsEnabled: data.breakoutRoomsEnabled,
           recordingMode: data.recordingMode,
           recordingLayout: data.recordingLayout,
+          autoStartRecording: data.autoStartRecording,
+          autoGenerateSummary: data.autoGenerateSummary,
+          sendSummaryByEmail: data.sendSummaryByEmail,
           recordingAccess: data.recordingAccess,
           recordingAccessUserIds: data.recordingAccess === "selected_users" ? recIds : [],
           transcriptAccess: data.transcriptAccess,
@@ -953,6 +922,10 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
       updates.breakoutRoomsEnabled = data.breakoutRoomsEnabled;
     if (data.recordingMode !== undefined) updates.recordingMode = data.recordingMode;
     if (data.recordingLayout !== undefined) updates.recordingLayout = data.recordingLayout;
+    if (data.autoStartRecording !== undefined) updates.autoStartRecording = data.autoStartRecording;
+    if (data.autoGenerateSummary !== undefined)
+      updates.autoGenerateSummary = data.autoGenerateSummary;
+    if (data.sendSummaryByEmail !== undefined) updates.sendSummaryByEmail = data.sendSummaryByEmail;
     if (data.recordingAccess !== undefined) {
       updates.recordingAccess = data.recordingAccess;
       if (data.recordingAccess !== "selected_users") updates.recordingAccessUserIds = [];
@@ -1502,7 +1475,8 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
     const rawToken = extractBearerToken(request.headers.authorization);
     if (!rawToken) throw new HttpError(401, "Требуется токен гостя");
     const auth = await verifyAuthToken(rawToken);
-    if (auth?.kind !== "guest") throw new HttpError(401, "Недействительный токен гостя");
+    if (auth?.kind !== "guest" || auth.readonly)
+      throw new HttpError(401, "Недействительный токен гостя");
     if (auth.meetingId !== meetingId) throw new HttpError(403, "Нет доступа к этой встрече");
     const meeting = await findMeetingOrThrow(meetingId);
     if (meeting.conversationId !== auth.conversationId)
@@ -1757,7 +1731,7 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
       if (!rawToken) throw new HttpError(401, "Unauthorized");
       const auth = await verifyAuthToken(rawToken);
       if (!auth) throw new HttpError(401, "Invalid token");
-      if (auth.kind !== "user" || auth.role === "guest")
+      if (auth.kind === "connector" || (auth.kind === "user" && auth.role === "guest"))
         throw new HttpError(403, "Доступ к записям разрешен только сотрудникам");
       const [rec] = await db
         .select({
@@ -1771,7 +1745,11 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
         .limit(1);
       if (!rec) throw new HttpError(404, "Запись не найдена");
       const meeting = await findMeetingOrThrow(rec.callSessionId, false, "Запись не найдена");
-      if (!(await canUserAccessMeetingArtifact(auth, meeting, "recording")))
+      const canStream =
+        auth.kind === "guest"
+          ? canGuestAccessEndedMeetingArtifact(auth, meeting, "recording")
+          : await canUserAccessMeetingArtifact(auth, meeting, "recording");
+      if (!canStream)
         throw new HttpError(
           403,
           "Доступ к записям этой встречи ограничен настройками организатора",

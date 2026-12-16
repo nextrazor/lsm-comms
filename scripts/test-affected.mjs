@@ -160,7 +160,7 @@ ai-agent-core | - | ai-agent plushkin-v2
 mock-ai-agent | - | e2e
 
 @scope apps/desktop/ | apps/desktop
-desktop-updater | (?:src/updater\.ts|tests/updater\.test\.ts|src/ui/updater\.html)$ | desktop updates
+desktop-updater | (?:src/updater\.ts|src/call-update-guard\.ts|tests/updater\.test\.ts|src/ui/updater\.html)$ | desktop updates
 desktop-mac-assets | build/(?:icon\.icns|tray-mac.*\.png|trayTemplate.*\.png)$ | desktop:mac
 desktop-core | - | desktop
 
@@ -169,9 +169,12 @@ mobile-breakouts | src/components/MobileBreakoutModal\.tsx$ | breakouts | apps/m
 mobile-uploads | (?:src|tests)/chatUploadQueue(?:\.test)?\.ts$ | async-uploads | @chatUploadQueue packages/shared/tests/upload-queue.test.ts
 mobile-video-presets | (?:(?:src|tests)/videoPresets(?:\.test)?\.ts|src/components/MobileVideoStreamPicker\.tsx)$ | video-streaming | @videoPresets packages/shared/tests/video-presets.test.ts
 mobile-socket | (?:(?:src|tests)/socket(?:\.test)?\.ts|src/hooks/useAppSocket\.ts)$ | mobile-call messenger | @socket
-mobile-updater | src/(?:updater\.ts|components/UpdateModal\.tsx)$ | updates
+mobile-updater | (?:src/updater\.ts|src/lib/callUpdateGuard\.ts|tests/callUpdateGuard\.test\.ts|src/components/UpdateModal\.tsx)$ | updates
 mobile-call-resilience | src/(?:callResilience\.ts|hooks/useMeetingSession\.ts)$ | mobile-call
 mobile-core | - | pwa mobile-call
+
+@scope infra/deploy/ | -
+infra-deploy-guard | \.sh$ | - | scripts/tests/deploy-call-guard.test.mjs
 
 @scope scripts/ | -
 scripts-harness | (?:guardrails\.mjs|guardrails-baseline\.json|test-affected\.mjs|run-unit-tests\.mjs|tests/) | - | scripts/tests

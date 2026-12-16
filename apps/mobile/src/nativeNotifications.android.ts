@@ -12,6 +12,7 @@ interface LsmNotificationNativeBridge {
   stopRealtimeService?: () => void;
   setAppForeground?: (foreground: boolean) => void;
   cancelCallNotification?: (callId: string) => void;
+  cancelConversationNotification?: (conversationId: string) => void;
   getCapabilities?: () => Promise<Partial<NativeNotificationCapabilities>>;
   openFullScreenIntentSettings?: () => void;
   requestIgnoreBatteryOptimizations?: () => void;
@@ -58,6 +59,15 @@ export function cancelNativeCallNotification(callId: string): void {
   if (!callId) return;
   try {
     getNativeBridge()?.cancelCallNotification?.(callId);
+  } catch {
+    /* ignore */
+  }
+}
+
+export function cancelNativeConversationNotification(conversationId: string): void {
+  if (!conversationId) return;
+  try {
+    getNativeBridge()?.cancelConversationNotification?.(conversationId);
   } catch {
     /* ignore */
   }

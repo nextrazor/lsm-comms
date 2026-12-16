@@ -230,6 +230,7 @@ export function MobileChatBotsModal(p: MobileChatBotsModalProps) {
     <ModalSheet
       visible={p.visible}
       onClose={p.onClose}
+      dirty={Boolean(editing) || tab === "create"}
       title="Боты чата"
       scrollable
       maxHeight="92%"

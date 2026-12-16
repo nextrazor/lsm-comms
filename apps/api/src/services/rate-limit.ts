@@ -62,4 +62,7 @@ export const chatRateLimits = {
   topicCreate: new SlidingWindowRateLimiter(30, MINUTE_MS),
   /** New drop-in video chats: keyed both per user and per conversation. */
   videoChatStart: new SlidingWindowRateLimiter(5, 5 * MINUTE_MS),
+  /** External Feedback API ticket & comment submissions. */
+  feedbackSubmit: new SlidingWindowRateLimiter(30, MINUTE_MS),
+  feedbackRead: new SlidingWindowRateLimiter(120, MINUTE_MS),
 };

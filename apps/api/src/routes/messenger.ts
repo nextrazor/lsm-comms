@@ -3,6 +3,7 @@ import {
   acceptExternalInviteSchema,
   addMembersSchema,
   adminResetPasswordSchema,
+  buildQuickTagPool,
   type ConversationType,
   conversationTypeSchema,
   createChannelSchema,
@@ -10,6 +11,8 @@ import {
   createExternalInviteSchema,
   createGroupSchema,
   type ExternalInviteDTO,
+  isContactActivityFilter,
+  matchesContactActivityFilter,
   muteConversationMemberSchema,
   pinConversationSchema,
   reorderPinnedConversationsSchema,
@@ -43,7 +46,7 @@ import {
   requireUser,
 } from "../lib/http.js";
 import { toIso, toIsoOrNull } from "../lib/serializers.js";
-import { getSocketServer, getUsersPresenceList } from "../realtime/socket.js";
+import { getSocketServer, getUserPresence, getUsersPresenceList } from "../realtime/socket.js";
 import { recordAuditLog } from "../services/audit.js";
 import {
   type AnyAuthToken,
@@ -75,6 +78,11 @@ import {
   createAndEmitUserNotificationsBatch,
   postSystemMessage,
 } from "../services/system-message.js";
+import {
+  getPersistedQuickTags,
+  getUsersAppPresenceMap,
+  mergePersistedQuickTags,
+} from "../services/user-activity.js";
 import { publicUserSelectColumns, toPublicUser } from "../services/user-profile.js";
 import { registerAvatarRoutes } from "./avatar-factory.js";
 import {
@@ -131,50 +139,79 @@ async function loadEmployeePresenceDirectory(now: number) {
 }
 
 export async function registerMessengerRoutes(app: FastifyInstance): Promise<void> {
-  app.get<{ Querystring: { q?: string; tag?: string } }>("/api/v1/users", async (request) => {
-    await requireEmployee(request, "Каталог сотрудников недоступен внешним пользователям");
-    const tagFilter = request.query.tag?.trim().toLowerCase() || "";
-    const needle = request.query.q?.trim().toLowerCase() || "";
-    const conds = [inArray(users.role, ["admin", "employee"])];
-    if (tagFilter)
-      conds.push(
-        sql`EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(${users.tags}) = 'array' THEN ${users.tags} ELSE '[]'::jsonb END) AS t(tag) WHERE lower(btrim(t.tag)) = ${tagFilter})`,
-      );
-    if (needle)
-      conds.push(
-        sql`(strpos(lower(${users.displayName}), ${needle}) > 0 OR strpos(lower(coalesce(${users.fullName}, '')), ${needle}) > 0 OR strpos(lower(coalesce(${users.jobTitle}, '')), ${needle}) > 0 OR strpos(lower(coalesce(${users.phone}, '')), ${needle}) > 0 OR strpos(lower(coalesce(${users.email}, '')), ${needle}) > 0 OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(${users.tags}) = 'array' THEN ${users.tags} ELSE '[]'::jsonb END) AS t(tag) WHERE strpos(lower(t.tag), ${needle}) > 0))`,
-      );
-    const [rows, tagRows] = await Promise.all([
-      db
-        .select(publicUserSelectColumns)
-        .from(users)
-        .where(and(...conds))
-        .orderBy(asc(users.displayName)),
-      tagFilter || needle
-        ? pool.query<{ tag: string }>(
-            `SELECT DISTINCT btrim(t.tag) AS tag FROM users u, LATERAL jsonb_array_elements_text(CASE WHEN jsonb_typeof(u.tags) = 'array' THEN u.tags ELSE '[]'::jsonb END) AS t(tag) WHERE u.role IN ('admin', 'employee') AND btrim(t.tag) <> ''`,
-          )
-        : Promise.resolve(null),
-    ]);
-    const tagMap = new Map<string, string>();
-    const addTag = (raw: string) => {
-      const c = raw.trim();
-      if (c && !tagMap.has(c.toLowerCase())) tagMap.set(c.toLowerCase(), c);
-    };
-    if (tagRows) {
-      tagRows.rows.forEach((r) => {
-        addTag(r.tag);
+  app.get<{ Querystring: { q?: string; tag?: string; activity?: string } }>(
+    "/api/v1/users",
+    async (request) => {
+      await requireEmployee(request, "Каталог сотрудников недоступен внешним пользователям");
+      const tagFilter = request.query.tag?.trim().toLowerCase() || "";
+      const needle = request.query.q?.trim().toLowerCase() || "";
+      const activityFilter = isContactActivityFilter(request.query.activity)
+        ? request.query.activity
+        : "all";
+      const conds = [inArray(users.role, ["admin", "employee"])];
+      if (tagFilter)
+        conds.push(
+          sql`EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(${users.tags}) = 'array' THEN ${users.tags} ELSE '[]'::jsonb END) AS t(tag) WHERE lower(btrim(t.tag)) = ${tagFilter})`,
+        );
+      if (needle)
+        conds.push(
+          sql`(strpos(lower(${users.displayName}), ${needle}) > 0 OR strpos(lower(coalesce(${users.fullName}, '')), ${needle}) > 0 OR strpos(lower(coalesce(${users.jobTitle}, '')), ${needle}) > 0 OR strpos(lower(coalesce(${users.phone}, '')), ${needle}) > 0 OR strpos(lower(coalesce(${users.email}, '')), ${needle}) > 0 OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(${users.tags}) = 'array' THEN ${users.tags} ELSE '[]'::jsonb END) AS t(tag) WHERE strpos(lower(t.tag), ${needle}) > 0))`,
+        );
+      const [rows, tagRows, appMap, persistedQuickTags] = await Promise.all([
+        db
+          .select(publicUserSelectColumns)
+          .from(users)
+          .where(and(...conds))
+          .orderBy(asc(users.displayName)),
+        tagFilter || needle
+          ? pool.query<{ tag: string }>(
+              `SELECT DISTINCT btrim(t.tag) AS tag FROM users u, LATERAL jsonb_array_elements_text(CASE WHEN jsonb_typeof(u.tags) = 'array' THEN u.tags ELSE '[]'::jsonb END) AS t(tag) WHERE u.role IN ('admin', 'employee') AND btrim(t.tag) <> ''`,
+            )
+          : Promise.resolve(null),
+        getUsersAppPresenceMap(),
+        getPersistedQuickTags(),
+      ]);
+      const tagMap = new Map<string, string>();
+      const addTag = (raw: string) => {
+        const c = raw.trim();
+        if (c && !tagMap.has(c.toLowerCase())) tagMap.set(c.toLowerCase(), c);
+      };
+      if (tagRows) {
+        tagRows.rows.forEach((r) => {
+          addTag(r.tag);
+        });
+      } else {
+        rows.forEach((r) => {
+          if (Array.isArray(r.tags)) r.tags.forEach(addTag);
+        });
+      }
+      const availableTags = Array.from(tagMap.values()).sort((a, b) => a.localeCompare(b, "ru"));
+      const quickTagPool = buildQuickTagPool({
+        availableTags,
+        customPoolTags: persistedQuickTags,
       });
-    } else {
-      rows.forEach((r) => {
-        if (Array.isArray(r.tags)) r.tags.forEach(addTag);
+      const enrichedUsers = rows.map((row) => {
+        const appInfo = appMap.get(row.id);
+        const hasDesktopApp = Boolean(appInfo?.hasDesktopApp);
+        const hasMobileApp = Boolean(appInfo?.hasMobileApp);
+        const hasLoggedIn =
+          Boolean(row.firstLoginAt) ||
+          hasDesktopApp ||
+          hasMobileApp ||
+          getUserPresence(row.id).status !== "offline";
+        return toPublicUser({ ...row, hasLoggedIn, hasDesktopApp, hasMobileApp });
       });
-    }
-    return {
-      users: rows.map(toPublicUser),
-      availableTags: Array.from(tagMap.values()).sort((a, b) => a.localeCompare(b, "ru")),
-    };
-  });
+      const filteredUsers =
+        activityFilter === "all"
+          ? enrichedUsers
+          : enrichedUsers.filter((u) => matchesContactActivityFilter(u, activityFilter));
+      return {
+        users: filteredUsers,
+        availableTags,
+        quickTagPool,
+      };
+    },
+  );
 
   app.get<{ Querystring: { userIds?: string } }>("/api/v1/users/presence", async (request) => {
     const auth = await requireUser(request);
@@ -279,13 +316,36 @@ export async function registerMessengerRoutes(app: FastifyInstance): Promise<voi
     if (!target) throw new HttpError(404, "Пользователь не найден");
     if (target.role === "ai_agent" || target.role === "guest")
       throw new HttpError(400, "Теги доступны только для сотрудников компании");
+    const normalizedTags = normalizeTags(data.tags);
     const [updated] = await db
       .update(users)
-      .set({ tags: normalizeTags(data.tags) })
+      .set({ tags: normalizedTags })
       .where(eq(users.id, target.id))
       .returning();
     invalidateUserAuthCache(target.id);
-    return { user: toPublicUser(updated!) };
+    const [persistedQuickTags, appMap, tagRows] = await Promise.all([
+      mergePersistedQuickTags(normalizedTags),
+      getUsersAppPresenceMap([target.id]),
+      pool.query<{ tag: string }>(
+        `SELECT DISTINCT btrim(t.tag) AS tag FROM users u, LATERAL jsonb_array_elements_text(CASE WHEN jsonb_typeof(u.tags) = 'array' THEN u.tags ELSE '[]'::jsonb END) AS t(tag) WHERE u.role IN ('admin', 'employee') AND btrim(t.tag) <> ''`,
+      ),
+    ]);
+    const appInfo = appMap.get(target.id);
+    const hasDesktopApp = Boolean(appInfo?.hasDesktopApp);
+    const hasMobileApp = Boolean(appInfo?.hasMobileApp);
+    const hasLoggedIn =
+      Boolean(updated!.firstLoginAt) ||
+      hasDesktopApp ||
+      hasMobileApp ||
+      getUserPresence(target.id).status !== "offline";
+    const quickTagPool = buildQuickTagPool({
+      availableTags: tagRows.rows.map((r) => r.tag),
+      customPoolTags: persistedQuickTags,
+    });
+    return {
+      user: toPublicUser({ ...updated!, hasLoggedIn, hasDesktopApp, hasMobileApp }),
+      quickTagPool,
+    };
   });
 
   app.post<{ Params: { id: string } }>("/api/v1/users/:id/reset-password", async (request) => {

@@ -138,11 +138,14 @@ export function MailSettingsModal({
 
   const toggleBool = (k: MailBoolSettingKey) => (next: boolean) =>
     setDraft((d) => ({ ...d, [k]: next }));
+  const isDirty = oofDirty || JSON.stringify(draft) !== JSON.stringify(settings);
 
   return (
     <Modal
       open={open}
       onClose={onClose}
+      dirty={isDirty}
+      disabled={saving}
       testId="mail-settings-modal"
       ariaLabel="Настройки почты и ответов"
       size="lg"
@@ -154,12 +157,12 @@ export function MailSettingsModal({
       title="Настройки почты и ответов"
       subtitle="Поведение ответов, группировка цепочек, подпись и отображение писем"
       bodyClassName="lsm-scroll flex-1 overflow-y-auto px-5 py-4 space-y-5 text-xs"
-      footer={
+      footer={({ requestClose }) => (
         <>
           <button
             type="button"
             disabled={saving}
-            onClick={onClose}
+            onClick={requestClose}
             className="rounded-xl border border-white/10 bg-surface-elevated px-4 py-2 text-xs font-medium text-slate-200"
           >
             Отмена
@@ -174,7 +177,7 @@ export function MailSettingsModal({
             {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}Сохранить настройки
           </button>
         </>
-      }
+      )}
     >
       {error && (
         <div className="rounded-xl border border-rose-500/40 bg-rose-950/60 px-3 py-2 text-rose-200">

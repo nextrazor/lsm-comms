@@ -8,18 +8,30 @@ import type { AdminOverviewDTO, PublicUser } from "../../types";
 import { AdminSkeleton, createThemedStyles, ErrorBanner, SegmentedTabs } from "../../ui";
 import { AdminAgentsWebhooksTab } from "./AdminAgentsWebhooksTab";
 import { AdminAiConfigTab } from "./AdminAiConfigTab";
+import { AdminFeedbackTab } from "./AdminFeedbackTab";
 import { AdminPoliciesAuditTab } from "./AdminPoliciesAuditTab";
 import { AdminReleasesTab } from "./AdminReleasesTab";
+import { AdminSystemLoadTab } from "./AdminSystemLoadTab";
 import { AdminUsersTab } from "./AdminUsersTab";
 
-type AdminTab = "users" | "quotas" | "audit" | "webhooks" | "ai" | "releases";
+type AdminTab =
+  | "users"
+  | "stand"
+  | "quotas"
+  | "audit"
+  | "webhooks"
+  | "ai"
+  | "feedback"
+  | "releases";
 
 const ADMIN_TABS: ReadonlyArray<{ id: AdminTab; label: string }> = [
   { id: "users", label: "Люди" },
+  { id: "stand", label: "Стенд" },
   { id: "quotas", label: "Квоты" },
   { id: "audit", label: "Аудит" },
   { id: "webhooks", label: "Агенты" },
   { id: "ai", label: "ИИ" },
+  { id: "feedback", label: "Отзывы" },
   { id: "releases", label: "Релизы" },
 ];
 
@@ -156,6 +168,8 @@ export function AdminPanelScreen({
 
           {tab === "users" ? (
             <AdminUsersTab serverUrl={serverUrl} token={token} currentUser={currentUser} />
+          ) : tab === "stand" ? (
+            <AdminSystemLoadTab serverUrl={serverUrl} token={token} />
           ) : tab === "quotas" || tab === "audit" ? (
             <AdminPoliciesAuditTab
               serverUrl={serverUrl}
@@ -169,6 +183,8 @@ export function AdminPanelScreen({
             <AdminAgentsWebhooksTab serverUrl={serverUrl} token={token} />
           ) : tab === "ai" ? (
             <AdminAiConfigTab serverUrl={serverUrl} token={token} />
+          ) : tab === "feedback" ? (
+            <AdminFeedbackTab serverUrl={serverUrl} token={token} />
           ) : (
             <AdminReleasesTab serverUrl={serverUrl} token={token} />
           )}

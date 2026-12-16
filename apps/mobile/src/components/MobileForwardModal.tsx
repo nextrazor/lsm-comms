@@ -87,14 +87,15 @@ export function MobileForwardModal({
     <ModalSheet
       visible={visible}
       onClose={onClose}
+      dirty={selectedIds.length > 0}
       title={
         messages.length > 1 ? `Переслать сообщений: ${messages.length}` : "Переслать сообщение"
       }
       subtitle={`Выбрано чатов: ${selectedIds.length}/${MAX_TARGETS}`}
       maxHeight="85%"
-      footer={
+      footer={({ requestClose }) => (
         <View style={s.footer}>
-          <Btn label="Отмена" variant="ghost" size="sm" onPress={onClose} />
+          <Btn label="Отмена" variant="ghost" size="sm" onPress={requestClose} />
           <Btn
             label={`Переслать (${selectedIds.length})`}
             variant="primary"
@@ -106,7 +107,7 @@ export function MobileForwardModal({
             }}
           />
         </View>
-      }
+      )}
     >
       {err ? <ErrorBanner message={err} onDismiss={() => setErr(null)} /> : null}
 

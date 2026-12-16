@@ -1,5 +1,6 @@
 import { type AudioPlayer, createAudioPlayer } from "expo-audio";
 import { File, Paths } from "expo-file-system";
+import { isMobileCallAudioActive, playRegisteredCallTone } from "./callAudioState";
 import { getSoundEnabled, isSoundEnabledSync, subscribeSoundEnabled } from "./storage";
 
 interface ToneStep {
@@ -195,6 +196,12 @@ export async function playToneProfile(
       soundEnabledLocal = await getSoundEnabled().catch(() => true);
     }
     if (!soundEnabledLocal) return;
+  }
+
+  if (isMobileCallAudioActive()) {
+    // Never spin up expo-audio ExoPlayer / MediaSession / STREAM_MUSIC AudioFocus during an active call.
+    playRegisteredCallTone(profile);
+    return;
   }
 
   const uri = ensureProfileWavUri(profile);

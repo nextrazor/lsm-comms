@@ -96,6 +96,7 @@ export function ForwardModal({
     <Modal
       open={open}
       onClose={onClose}
+      dirty={selectedIds.length > 0}
       disabled={submitting}
       size="md"
       testId="forward-modal"
@@ -103,11 +104,11 @@ export function ForwardModal({
       title={`Переслать ${messagesToForward.length > 1 ? `(${messagesToForward.length})` : "сообщение"}`}
       icon={<Forward className="h-4 w-4 text-accent" />}
       bodyClassName="flex flex-1 min-h-0 flex-col space-y-3 overflow-hidden p-4"
-      footer={
+      footer={({ requestClose }) => (
         <div className="flex items-center justify-between gap-2">
           <span className="text-[11px] text-fg-muted">Выбрано: {selectedIds.length}/10</span>
           <div className="flex items-center gap-2">
-            <Button variant="secondary" disabled={submitting} onClick={onClose}>
+            <Button variant="secondary" disabled={submitting} onClick={requestClose}>
               Отмена
             </Button>
             <Button
@@ -121,7 +122,7 @@ export function ForwardModal({
             </Button>
           </div>
         </div>
-      }
+      )}
     >
       <div className="rounded-xl border border-line bg-canvas px-3 py-2 text-xs">
         <div className="font-medium text-sky-300">{firstMsg.senderName}</div>

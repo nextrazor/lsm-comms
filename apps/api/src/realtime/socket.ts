@@ -21,6 +21,7 @@ import { isValidUuid } from "../lib/http.js";
 import { type AnyAuthToken, verifyAuthToken } from "../services/auth.js";
 import { assertConversationAccess } from "../services/conversation-access.js";
 import { getCallModerationRights } from "../services/meeting-security.js";
+import { markUserActivatedIfNeeded } from "../services/user-activity.js";
 import { clearSocketPresenceState, setSocketPresenceState } from "./client-focus.js";
 import {
   extractConversationIdPayload,
@@ -78,6 +79,21 @@ export function hasActiveCallSockets(callSessionId: string): boolean {
     if ((calls.get(callSessionId)?.size ?? 0) > 0 && (userSockets.get(uid)?.size ?? 0) > 0)
       return true;
   return false;
+}
+
+export function getActiveCallSessionCount(): number {
+  const activeIds = new Set<string>();
+  for (const [uid, calls] of userCallSockets) {
+    if ((userSockets.get(uid)?.size ?? 0) === 0) continue;
+    for (const [callId, sockets] of calls) if (sockets.size > 0) activeIds.add(callId);
+  }
+  return activeIds.size;
+}
+
+export function getSocketMetrics(): { onlineUsers: number; activeSockets: number } {
+  let activeSockets = activeGuestSocketCount;
+  for (const sockets of userSockets.values()) activeSockets += sockets.size;
+  return { onlineUsers: userSockets.size, activeSockets };
 }
 
 export function getActiveCallParticipantIds(callSessionId: string): Set<string> {
@@ -362,6 +378,7 @@ export function attachSocketServer(httpServer: HttpServer): AppSocketServer {
     const bumpGen = (id: string) => callJoinGen.set(id, (callJoinGen.get(id) ?? 0) + 1);
 
     if (auth.kind === "user") {
+      void markUserActivatedIfNeeded(auth.sub);
       void socket.join(`user:${auth.sub}`);
       if (auth.role !== "guest") void socket.join("employees");
       setBoundedMap(userRoles, auth.sub, auth.role, MAX_CACHED_USERS);
@@ -475,12 +492,12 @@ export function attachSocketServer(httpServer: HttpServer): AppSocketServer {
       });
     } else if (auth.kind === "guest") {
       void socket.join(`conversation:${auth.conversationId}`);
-      if (auth.meetingId) {
+      if (auth.meetingId && !auth.readonly) {
         void socket.join(`call:${auth.meetingId}`);
         void socket.join(`meeting:${auth.meetingId}`);
       }
       socket.on("call:join", (id) => {
-        if (typeof id === "string" && id === auth.meetingId) {
+        if (!auth.readonly && typeof id === "string" && id === auth.meetingId) {
           void socket.join(`call:${id}`);
           void socket.join(`meeting:${id}`);
         }
@@ -534,7 +551,7 @@ export function attachSocketServer(httpServer: HttpServer): AppSocketServer {
     });
 
     socket.on("typing:start", (payload) => {
-      if (auth.kind !== "user" && auth.kind !== "guest") return;
+      if (auth.kind !== "user" && (auth.kind !== "guest" || auth.readonly)) return;
       const cid = extractConversationIdPayload(payload);
       if (
         !cid ||

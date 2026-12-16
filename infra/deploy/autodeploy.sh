@@ -3,6 +3,7 @@ set -euo pipefail
 
 CONFIG_FILE="/var/lib/lsm-comms-autodeploy/config.env"
 FORCE=false
+FORCE_DURING_CALLS=false
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -14,8 +15,12 @@ while [[ $# -gt 0 ]]; do
       FORCE=true
       shift
       ;;
+    --force-during-calls)
+      FORCE_DURING_CALLS=true
+      shift
+      ;;
     -h|--help)
-      echo "Usage: autodeploy.sh [--config <path>] [--force]"
+      echo "Usage: autodeploy.sh [--config <path>] [--force] [--force-during-calls]"
       exit 0
       ;;
     *)
@@ -41,6 +46,12 @@ SSH_KNOWN_HOSTS="${SSH_KNOWN_HOSTS:-}"
 COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-lsm-comms}"
 HEALTHCHECK_URL="${HEALTHCHECK_URL:-}"
 DEPLOY_SCRIPT_OVERRIDE="${DEPLOY_SCRIPT_OVERRIDE:-}"
+CHECK_ACTIVE_CALLS_SCRIPT="${CHECK_ACTIVE_CALLS_SCRIPT:-}"
+FORCE_DEPLOY_DURING_CALLS="${FORCE_DEPLOY_DURING_CALLS:-false}"
+if [[ "$FORCE_DURING_CALLS" == true ]]; then
+  FORCE_DEPLOY_DURING_CALLS=true
+fi
+DEFERRED_EXIT_CODE=75
 
 mkdir -p "$STATE_DIR/state" "$STATE_DIR/repo" "$STATE_DIR/bin"
 
@@ -85,6 +96,55 @@ if [[ "$FORCE" != true ]]; then
 fi
 
 echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] autodeploy: new candidate $remote_sha on $BRANCH"
+
+record_deferred() {
+  local sha="$1"
+  local reason="$2"
+  local prev_deferred
+  prev_deferred=$(read_state "deferred_sha")
+  local now_iso
+  now_iso=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  printf '%s\n' "$sha" > "$STATE_DIR/state/deferred_sha"
+  printf '%s\n' "$reason" > "$STATE_DIR/state/deferred_reason"
+  if [[ "$prev_deferred" != "$sha" || ! -r "$STATE_DIR/state/deferred_since" ]]; then
+    printf '%s\n' "$now_iso" > "$STATE_DIR/state/deferred_since"
+  fi
+}
+
+clear_deferred() {
+  rm -f "$STATE_DIR/state/deferred_sha" "$STATE_DIR/state/deferred_reason" "$STATE_DIR/state/deferred_since"
+}
+
+resolve_call_guard_script() {
+  if [[ -n "$CHECK_ACTIVE_CALLS_SCRIPT" && -x "$CHECK_ACTIVE_CALLS_SCRIPT" ]]; then
+    printf '%s\n' "$CHECK_ACTIVE_CALLS_SCRIPT"
+    return 0
+  fi
+  local candidate
+  for candidate in \
+    "$STATE_DIR/bin/check-active-calls.sh" \
+    "$DEPLOY_DIR/infra/deploy/check-active-calls.sh"; do
+    if [[ -x "$candidate" ]]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+if [[ "$FORCE_DEPLOY_DURING_CALLS" != "true" && "$FORCE_DEPLOY_DURING_CALLS" != "1" ]]; then
+  if call_guard=$(resolve_call_guard_script); then
+    set +e
+    guard_out=$(FORCE_DEPLOY_DURING_CALLS="$FORCE_DEPLOY_DURING_CALLS" "$call_guard" 2>&1)
+    guard_rc=$?
+    set -e
+    if [[ $guard_rc -eq $DEFERRED_EXIT_CODE ]]; then
+      record_deferred "$remote_sha" "${guard_out:-Active calls in progress}"
+      echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] autodeploy: deferring $remote_sha while meetings/calls are active (${guard_out:-active calls}); will retry automatically after completion"
+      exit 0
+    fi
+  fi
+fi
 
 if [[ ! -d "$STATE_DIR/repo/.git" ]]; then
   rm -rf "$STATE_DIR/repo"
@@ -136,7 +196,7 @@ mkdir -p "$DEPLOY_DIR"
 rsync -az --delete --exclude-from="$exclude_file" "$STATE_DIR/repo/" "$DEPLOY_DIR/"
 
 # Atomically self-update local bin copies so future improvements apply on next run
-for fname in autodeploy.sh deploy-local.sh build-publish-clients.sh rsync-exclude; do
+for fname in autodeploy.sh deploy-local.sh build-publish-clients.sh check-active-calls.sh rsync-exclude; do
   src="$DEPLOY_DIR/infra/deploy/$fname"
   if [[ -f "$src" ]]; then
     mode=0644
@@ -162,12 +222,29 @@ commit_ts=$(git -C "$STATE_DIR/repo" show -s --format=%ct HEAD 2>/dev/null || da
 commit_build_num=$(( commit_ts / 60 ))
 commit_notes=$(git -C "$STATE_DIR/repo" show -s --format=%s HEAD 2>/dev/null || true)
 
-if DEPLOY_DIR="$DEPLOY_DIR" COMPOSE_PROJECT_NAME="$COMPOSE_PROJECT_NAME" HEALTHCHECK_URL="$HEALTHCHECK_URL" COMMIT_BUILD_NUMBER="$commit_build_num" COMMIT_RELEASE_NOTES="$commit_notes" "$deploy_script" "$remote_sha"; then
+set +e
+DEPLOY_DIR="$DEPLOY_DIR" \
+  COMPOSE_PROJECT_NAME="$COMPOSE_PROJECT_NAME" \
+  HEALTHCHECK_URL="$HEALTHCHECK_URL" \
+  COMMIT_BUILD_NUMBER="$commit_build_num" \
+  COMMIT_RELEASE_NOTES="$commit_notes" \
+  FORCE_DEPLOY_DURING_CALLS="$FORCE_DEPLOY_DURING_CALLS" \
+  CHECK_ACTIVE_CALLS_SCRIPT="$CHECK_ACTIVE_CALLS_SCRIPT" \
+  "$deploy_script" "$remote_sha"
+deploy_rc=$?
+set -e
+
+if [[ $deploy_rc -eq 0 ]]; then
   printf '%s\n' "$remote_sha" > "$STATE_DIR/state/last_deployed_sha"
   rm -f "$STATE_DIR/state/last_failed_sha" "$STATE_DIR/state/last_skipped_sha"
+  clear_deferred
   echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] autodeploy: completed $remote_sha"
+elif [[ $deploy_rc -eq $DEFERRED_EXIT_CODE ]]; then
+  record_deferred "$remote_sha" "Deferred by deploy-local call guard (active calls during rollout)"
+  echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] autodeploy: deferred $remote_sha until active meetings finish; will retry automatically"
+  exit 0
 else
   printf '%s\n' "$remote_sha" > "$STATE_DIR/state/last_failed_sha"
-  echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] autodeploy: failed $remote_sha" >&2
+  echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] autodeploy: failed $remote_sha (exit=$deploy_rc)" >&2
   exit 1
 fi

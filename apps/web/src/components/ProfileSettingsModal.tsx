@@ -226,6 +226,7 @@ export function ProfileSettingsModal({
     <Modal
       open={open}
       onClose={onClose}
+      dirty={isDirty}
       disabled={saving || uploadingAvatar || deletingAvatar}
       size="xl"
       className="sm:max-h-[min(calc(var(--lsm-vh,100dvh)-2rem),840px)]"
@@ -235,13 +236,13 @@ export function ProfileSettingsModal({
       subtitle="Профиль, аватар и статус в корпоративном мессенджере"
       icon={<UserIcon className="h-4 w-4" />}
       bodyClassName="!p-0 flex flex-1 min-h-0 flex-col overflow-hidden"
-      footer={
+      footer={({ requestClose }) => (
         <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3">
           <span className="text-[11px] text-fg-muted">
             {isDirty ? "Есть несохранённые изменения" : "Все изменения сохранены"}
           </span>
           <div className="flex items-center gap-2 ml-auto">
-            <Button variant="secondary" size="md" onClick={onClose}>
+            <Button variant="secondary" size="md" onClick={requestClose}>
               Закрыть
             </Button>
             <Button
@@ -259,7 +260,7 @@ export function ProfileSettingsModal({
             </Button>
           </div>
         </div>
-      }
+      )}
     >
       <SettingsTabBar
         active="profile"

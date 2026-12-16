@@ -134,7 +134,7 @@ const useStyles = createThemedStyles(() => ({
     paddingHorizontal: 10,
     paddingVertical: 8,
   },
-  optText: { flex: 1, fontSize: 13, fontWeight: "500" },
+  optText: { flexGrow: 1, flexShrink: 1, fontSize: 13, fontWeight: "500" },
   optStats: { fontSize: 11.5, fontWeight: "700" },
   footerRow: {
     flexDirection: "row",

@@ -1,17 +1,18 @@
-import { AudioSession, useConnectionState } from "@livekit/react-native";
+import { useConnectionState } from "@livekit/react-native";
 import { memo, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
-  buildMobileAudioSessionConfig,
+  type AudioOutputDeviceInfo,
+  type AudioOutputKind,
   formatAudioRouteIcon,
   formatAudioRouteShortLabel,
 } from "../../audioRouting";
 import { BackPriority, useBackHandler } from "../../hooks/useBackHandler";
-import type { useMeetingSession } from "../../hooks/useMeetingSession";
+import type { MeetingToastInput, useMeetingSession } from "../../hooks/useMeetingSession";
 import { buildMeetingShareUrl } from "../../screens/meetingScheduleUi";
 import type { MobileSocket } from "../../socket";
 import {
-  type MobileAudioOutputPreference,
   type MobileNoiseSuppressionMode,
   saveNoiseSuppressionMode,
   saveVideoStreamConfig,
@@ -54,10 +55,16 @@ export const MeetingRoomContent = memo(function MeetingRoomContent({
   videoStreamConfig,
   allowMemeBackgrounds,
   virtualBackground,
-  audioOutputPref,
   activeAudioRoute,
+  activeAudioKind,
+  audioDevices,
+  bluetoothPermissionMissing,
+  onRefreshAudioOutputs,
   onSelectAudioRoute,
+  onRequestBluetoothPermission,
   onRecoverAudioSession,
+  onMicPermissionGranted,
+  onShowToast,
   onChangeNoiseMode,
   onChangeNoiseStrength,
   onChangeDefaultMicVol,
@@ -84,10 +91,16 @@ export const MeetingRoomContent = memo(function MeetingRoomContent({
   videoStreamConfig: MobileVideoStreamConfig;
   allowMemeBackgrounds: boolean;
   virtualBackground: MobileVirtualBackgroundSelection;
-  audioOutputPref: MobileAudioOutputPreference;
   activeAudioRoute: string;
+  activeAudioKind: AudioOutputKind;
+  audioDevices: readonly AudioOutputDeviceInfo[];
+  bluetoothPermissionMissing: boolean;
+  onRefreshAudioOutputs: () => Promise<void>;
   onSelectAudioRoute: (deviceId: string) => Promise<void>;
+  onRequestBluetoothPermission: () => Promise<void>;
   onRecoverAudioSession: () => Promise<void>;
+  onMicPermissionGranted: () => void;
+  onShowToast?: (toast: MeetingToastInput) => void;
   onChangeNoiseMode: (m: MobileNoiseSuppressionMode) => void;
   onChangeNoiseStrength: (v: number) => void;
   onChangeDefaultMicVol: (v: number) => void;
@@ -96,6 +109,7 @@ export const MeetingRoomContent = memo(function MeetingRoomContent({
   initialFacing: "user" | "environment";
 }) {
   const { colors } = useAppTheme();
+  const insets = useSafeAreaInsets();
   const [moreOpen, setMoreOpen] = useState(false);
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
   const [viewMode, setViewMode] = useState<VideoViewMode>("speaker");
@@ -120,6 +134,8 @@ export const MeetingRoomContent = memo(function MeetingRoomContent({
     onDesiredAudioChange,
     onDesiredVideoChange,
     onRecoverAudioSession,
+    onMicPermissionGranted,
+    onShowToast,
     noiseMode,
     noiseStrength,
     onChangeNoiseMode: (mode) => {
@@ -183,10 +199,13 @@ export const MeetingRoomContent = memo(function MeetingRoomContent({
         lobbyWaitingCount={session.lobbyRequests.length}
         chatUnreadCount={session.mainChatUnread + session.breakoutChatUnread}
         micEnabled={bridge.isMicrophoneEnabled}
+        micBusy={bridge.micBusy}
         camEnabled={bridge.isCameraEnabled}
         activeAudioRoute={activeAudioRoute}
-        speakerRouteLabel={formatAudioRouteShortLabel(activeAudioRoute)}
-        speakerRouteIcon={formatAudioRouteIcon(activeAudioRoute)}
+        audioDevices={audioDevices}
+        bluetoothPermissionMissing={bluetoothPermissionMissing}
+        speakerRouteLabel={formatAudioRouteShortLabel(activeAudioKind)}
+        speakerRouteIcon={formatAudioRouteIcon(activeAudioKind)}
         hasAttentionDot={
           bridge.handRaised || Boolean(session.activeAgent) || session.recordingActive
         }
@@ -195,7 +214,9 @@ export const MeetingRoomContent = memo(function MeetingRoomContent({
         onOpenChat={() => session.openOnlyModal("chat")}
         onToggleMic={() => void bridge.toggleMic()}
         onToggleCam={() => void bridge.toggleCam()}
+        onRefreshAudioOutputs={onRefreshAudioOutputs}
         onSelectAudioOutput={onSelectAudioRoute}
+        onRequestBluetoothPermission={onRequestBluetoothPermission}
         onHangup={session.handlePressHangup}
         onOpenMore={() => setMoreOpen(true)}
         onTakeOverDuplicate={() => void session.triggerExternalReconnect(true)}
@@ -241,7 +262,7 @@ export const MeetingRoomContent = memo(function MeetingRoomContent({
         onDeclineInvite={() => session.setPendingBreakoutInvite(null)}
       />
 
-      <View style={s.stageArea}>
+      <View style={[s.stageArea, { paddingBottom: Math.max(78, insets.bottom + 72) }]}>
         <VideoStage
           serverUrl={serverUrl}
           bundles={bridge.bundles}
@@ -368,13 +389,7 @@ export const MeetingRoomContent = memo(function MeetingRoomContent({
           if (noiseApplying) return;
           setNoiseApplying(true);
           onChangeNoiseMode(mode);
-          void saveNoiseSuppressionMode(mode)
-            .then(() =>
-              AudioSession.configureAudio(buildMobileAudioSessionConfig(audioOutputPref)).catch(
-                () => {},
-              ),
-            )
-            .finally(() => setNoiseApplying(false));
+          void saveNoiseSuppressionMode(mode).finally(() => setNoiseApplying(false));
         }}
         noiseStrength={noiseStrength}
         onChangeNoiseStrength={onChangeNoiseStrength}
@@ -406,7 +421,7 @@ export const MeetingRoomContent = memo(function MeetingRoomContent({
 
 const s = StyleSheet.create({
   roomFill: { flex: 1 },
-  stageArea: { flex: 1, paddingBottom: 78, position: "relative" },
+  stageArea: { flex: 1, position: "relative" },
   speechBanner: {
     position: "absolute",
     left: 14,

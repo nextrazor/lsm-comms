@@ -168,6 +168,38 @@ test("createDesktopNotificationController handles call actions, privacy masking,
 
   const testRes = ctrl.sendTestNotification();
   assert.equal(testRes.ok, true);
+
+  // Message notification with privacy OFF on macOS exposes inline reply + mark-read
+  settings = { ...settings, notifyMessages: true, privacyHideContent: false };
+  ctrl.notifyMessage({
+    title: "Алиса",
+    body: "Стикер",
+    conversationId: "conv-42",
+    mediaUrl: "/stickers/ok.png",
+    messageType: "sticker",
+  });
+  const msgNotif = created.at(-1);
+  assert.equal(msgNotif?.options.hasReply, true);
+  assert.equal(Array.isArray(msgNotif?.options.actions), true);
+  msgNotif?.handlers.get("reply")?.({}, "  Тяжко  ");
+  assert.ok(
+    mainCalls.some(
+      (c) =>
+        c.startsWith("desktop:reply-conversation:") &&
+        c.includes('"conversationId":"conv-42"') &&
+        c.includes('"text":"Тяжко"'),
+    ),
+  );
+  msgNotif?.handlers.get("action")?.({}, 0);
+  assert.ok(mainCalls.some((c) => c === 'desktop:mark-conversation-read:["conv-42"]'));
+
+  // With privacyHideContent ON, inline reply and actions are omitted
+  settings = { ...settings, privacyHideContent: true };
+  ctrl.notifyMessage({ title: "Алиса", body: "Секрет", conversationId: "conv-99" });
+  const maskedMsgNotif = created.at(-1);
+  assert.equal(maskedMsgNotif?.options.title, "LSM.Comms");
+  assert.equal(maskedMsgNotif?.options.hasReply, undefined);
+
   hidden = false;
   assert.equal(
     ctrl.showAlertNotification({ title: "Ping", body: "Check", category: "messages" }),

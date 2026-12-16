@@ -62,7 +62,7 @@ self.addEventListener("fetch", (event) => {
     return;
   if (url.pathname.startsWith("/emojis/fluent/")) {
     event.respondWith(
-      caches.open("lsm-comms-emojis-v1").then((cache) =>
+      caches.open("lsm-comms-emojis-v2").then((cache) =>
         cache.match(req).then(
           (cached) =>
             cached ||
@@ -130,10 +130,16 @@ self.addEventListener("push", (event) => {
         const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
         if (clients.some((c) => c.visibilityState === "visible" && c.focused)) return;
       }
+      const publicImage =
+        typeof data.mediaUrl === "string" &&
+        (data.mediaUrl.startsWith("/stickers/") || data.mediaUrl.startsWith("/gifs/"))
+          ? data.mediaUrl
+          : undefined;
       const options = {
         body: data.body || "",
         icon: "/icon-192.png",
         badge: "/icon-192.png",
+        ...(publicImage ? { image: publicImage } : {}),
         tag: data.tag || "lsm-comms-general",
         renotify: Boolean(data.renotify ?? true),
         requireInteraction: Boolean(data.requireInteraction),
@@ -154,7 +160,11 @@ self.addEventListener("push", (event) => {
                 { action: "decline", title: "Отклонить" },
               ],
             }
-          : {}),
+          : data.type === "message" && data.conversationId
+            ? {
+                actions: [{ action: "mark_read", title: "Прочитано" }],
+              }
+            : {}),
       };
       await self.registration.showNotification(data.title || "LSM.Comms", options);
     })(),
@@ -208,7 +218,7 @@ self.addEventListener("notificationclick", (event) => {
         clients.find((c) => isWorkspaceClientUrl(c.url)) ||
         clients.find((c) => c.url.startsWith(self.location.origin));
       if (preferred) {
-        if (action !== "decline" && "focus" in preferred) {
+        if (action !== "decline" && action !== "mark_read" && "focus" in preferred) {
           await preferred.focus();
         }
         preferred.postMessage({

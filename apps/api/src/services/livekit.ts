@@ -315,5 +315,20 @@ export async function muteAllLivekitAudio(
   }
 }
 
+export interface LivekitRoomSummary {
+  name: string;
+  numParticipants: number;
+  activeRecording: boolean;
+}
+
+export async function listLivekitRoomsStrict(): Promise<LivekitRoomSummary[]> {
+  const rooms = await roomService.listRooms();
+  return rooms.map((r) => ({
+    name: r.name,
+    numParticipants: Number(r.numParticipants ?? 0),
+    activeRecording: Boolean(r.activeRecording),
+  }));
+}
+
 export const receiveLivekitWebhook = (body: string, authHeader?: string) =>
   webhookReceiver.receive(body, authHeader);

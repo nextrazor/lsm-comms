@@ -261,9 +261,14 @@ export function canUserBulkDeleteMessages(
   );
 }
 
-const BUILT_IN_BOT_USERNAME_SET: ReadonlySet<string> = new Set(["plushkin", "helper_bot"]);
+const BUILT_IN_BOT_USERNAME_SET: ReadonlySet<string> = new Set([
+  "plushkin",
+  "helper_bot",
+  "lsm_ai_feedback",
+  "comms_feedback",
+]);
 
-/** True for built-in platform bots (`@plushkin`, `@helper_bot`) whose tokens/deletion are locked. */
+/** True for built-in platform bots (`@plushkin`, `@helper_bot`, feedback bots) whose tokens/deletion are locked. */
 export function isBuiltInBotUsername(username: string): boolean {
   return BUILT_IN_BOT_USERNAME_SET.has(username.trim().toLowerCase());
 }

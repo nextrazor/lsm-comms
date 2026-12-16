@@ -1,6 +1,7 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import {
+  Alert,
   type DimensionValue,
   Modal,
   Pressable,
@@ -17,15 +18,22 @@ import { cardShadow, useAppTheme } from "../theme";
 import { KeyboardAvoidView } from "./KeyboardAvoidView";
 import { createThemedStyles } from "./styles";
 
+interface ModalSheetFooterHelpers {
+  requestClose: () => void;
+}
+
 interface ModalSheetProps {
   visible: boolean;
   onClose: () => void;
+  dirty?: boolean;
+  confirmCloseTitle?: string;
+  confirmCloseMessage?: string;
   title?: string;
   subtitle?: string;
   headerLeft?: ReactNode;
   headerRight?: ReactNode;
   children: ReactNode;
-  footer?: ReactNode;
+  footer?: ReactNode | ((helpers: ModalSheetFooterHelpers) => ReactNode);
   scrollable?: boolean;
   keyboardAvoiding?: boolean;
   maxHeight?: DimensionValue;
@@ -40,6 +48,9 @@ interface ModalSheetProps {
 export function ModalSheet({
   visible,
   onClose,
+  dirty = false,
+  confirmCloseTitle = "Точно закрыть?",
+  confirmCloseMessage = "Есть несохранённые изменения или введённые данные. При закрытии они будут потеряны.",
   title,
   subtitle,
   headerLeft,
@@ -59,10 +70,51 @@ export function ModalSheet({
   const { colors, isDark } = useAppTheme();
   const insets = useSafeAreaInsets();
   const styles = useStyles();
-  const { scopeId, handleRequestClose } = useBackScopeModalClose(onClose);
+  const confirmingRef = useRef(false);
+  useEffect(() => {
+    if (!visible || !dirty) confirmingRef.current = false;
+  }, [visible, dirty]);
+  const requestClose = useCallback(() => {
+    if (!dirty) {
+      onClose();
+      return;
+    }
+    if (confirmingRef.current) return;
+    confirmingRef.current = true;
+    Alert.alert(
+      confirmCloseTitle,
+      confirmCloseMessage,
+      [
+        {
+          text: "Остаться",
+          style: "cancel",
+          onPress: () => {
+            confirmingRef.current = false;
+          },
+        },
+        {
+          text: "Закрыть",
+          style: "destructive",
+          onPress: () => {
+            confirmingRef.current = false;
+            onClose();
+          },
+        },
+      ],
+      {
+        cancelable: true,
+        onDismiss: () => {
+          confirmingRef.current = false;
+        },
+      },
+    );
+  }, [dirty, onClose, confirmCloseTitle, confirmCloseMessage]);
+  const { scopeId, handleRequestClose } = useBackScopeModalClose(requestClose);
   const [keyboardVisible, setKeyboardVisible] = useState(false);
   const bottomInset = keyboardVisible ? 8 : Math.max(insets.bottom, 12);
-  const hasFooter = footer !== undefined && footer !== null && footer !== false;
+  const resolvedFooter = typeof footer === "function" ? footer({ requestClose }) : footer;
+  const hasFooter =
+    resolvedFooter !== undefined && resolvedFooter !== null && resolvedFooter !== false;
 
   const sheet = (
     <View
@@ -97,7 +149,7 @@ export function ModalSheet({
             testID={closeTestID}
             accessibilityRole="button"
             accessibilityLabel="Закрыть"
-            onPress={onClose}
+            onPress={requestClose}
             hitSlop={8}
             style={({ pressed }) => [styles.closeBtn, pressed && { opacity: 0.7 }]}
           >
@@ -118,7 +170,7 @@ export function ModalSheet({
         <View style={[styles.body, contentStyle]}>{children}</View>
       )}
       {hasFooter ? (
-        <View style={[styles.footer, { paddingBottom: bottomInset }]}>{footer}</View>
+        <View style={[styles.footer, { paddingBottom: bottomInset }]}>{resolvedFooter}</View>
       ) : null}
     </View>
   );
@@ -135,7 +187,7 @@ export function ModalSheet({
         <View style={styles.overlay}>
           <Pressable
             style={StyleSheet.absoluteFill}
-            onPress={dismissOnBackdrop ? onClose : undefined}
+            onPress={dismissOnBackdrop ? requestClose : undefined}
           />
           {keyboardAvoiding ? (
             <KeyboardAvoidView

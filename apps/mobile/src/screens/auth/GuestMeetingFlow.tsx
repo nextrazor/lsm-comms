@@ -27,6 +27,7 @@ import {
   KeyboardAvoidView,
   LsmLogoMark,
 } from "../../ui";
+import { MeetingLinkArtifactsScreen } from "../meetings/MeetingLinkArtifactsScreen";
 import { LobbyWaitingScreen } from "./LobbyWaitingScreen";
 
 interface GuestPreJoinRenderProps {
@@ -310,6 +311,17 @@ export function GuestMeetingFlow(props: GuestMeetingFlowProps) {
           авторизованным сотрудникам компании. Войдите в корпоративный аккаунт.
         </Text>
       </EmptyState>,
+    );
+  }
+  if (meeting.status === "ended") {
+    return (
+      <MeetingLinkArtifactsScreen
+        serverUrl={serverUrl}
+        slug={slug}
+        token={null}
+        onBack={onClose}
+        onLoginEmployee={onLoginEmployee}
+      />
     );
   }
   if (renderPreJoin) {

@@ -364,6 +364,7 @@ export function parseDesktopUpdaterState(raw: unknown): DesktopUpdaterStateSnaps
       : {}),
     percent: raw.percent,
     ...(typeof raw.sha256Verified === "boolean" ? { sha256Verified: raw.sha256Verified } : {}),
+    ...(typeof raw.deferredInstall === "boolean" ? { deferredInstall: raw.deferredInstall } : {}),
     errorMessage: typeof raw.errorMessage === "string" ? raw.errorMessage : null,
     ...(raw.lastCheckedAt === null || typeof raw.lastCheckedAt === "string"
       ? { lastCheckedAt: raw.lastCheckedAt }
