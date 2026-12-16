@@ -51,6 +51,14 @@ export function isValidCustomEmojiId(id: string): boolean {
   return UUID_RE.test(id);
 }
 
+/** Extracts the first custom emoji item UUID from message markdown `[fallback](emoji:<uuid>)`, if any. */
+export function extractFirstCustomEmojiId(content: string | null | undefined): string | null {
+  if (!content) return null;
+  CUSTOM_EMOJI_TOKEN_GLOBAL_RE.lastIndex = 0;
+  const match = CUSTOM_EMOJI_TOKEN_GLOBAL_RE.exec(content);
+  return match?.[2] ?? null;
+}
+
 /** Encodes a custom emoji reference into the canonical message markdown token `[fallback](emoji:<uuid>)`. */
 export function formatCustomEmojiToken(id: string, fallback = "🙂"): string {
   const cleanFallback = fallback.replace(/[\r\n[\]()]+/g, "").trim() || "🙂";

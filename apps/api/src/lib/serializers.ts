@@ -167,6 +167,8 @@ export function toExternalEventDto(
     ewsItemId: ev.ewsItemId,
     subject: ev.subject,
     bodyPreview: ev.bodyPreview,
+    bodyText: ev.bodyText ?? null,
+    bodyHtml: ev.bodyHtml ?? null,
     location: ev.location,
     organizerName: ev.organizerName,
     organizerEmail: ev.organizerEmail,

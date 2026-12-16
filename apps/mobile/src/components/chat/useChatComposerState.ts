@@ -325,10 +325,22 @@ export function useChatComposerState({
   );
 
   const botCommandItems = useMemo(() => {
-    if (isPlushkinBotChat || botCommands.length === 0) return [];
+    if (isPlushkinBotChat || editingMessage || botCommands.length === 0) return [];
     const query = extractSlashQuery(text, Math.max(selection.start, selection.end));
     return query === null ? [] : filterComposerBotCommands(botCommands, query);
-  }, [botCommands, isPlushkinBotChat, selection.end, selection.start, text]);
+  }, [botCommands, editingMessage, isPlushkinBotChat, selection.end, selection.start, text]);
+
+  const handleApplyBotText = useCallback(
+    (next: string) => {
+      applyFormatResult({ text: next, selectionStart: next.length, selectionEnd: next.length });
+      inputRef.current?.focus();
+    },
+    [applyFormatResult],
+  );
+
+  const handleOpenBotCommands = useCallback(() => {
+    handleApplyBotText("/");
+  }, [handleApplyBotText]);
 
   const handleSelectBotCommand = useCallback(
     (item: FlattenedBotCommandItem) => {
@@ -514,6 +526,8 @@ export function useChatComposerState({
     handleSelectSlash,
     botCommandItems,
     handleSelectBotCommand,
+    handleApplyBotText,
+    handleOpenBotCommands,
     handleOpenSlashButton,
     sendTextMessage,
     sendMediaItem,

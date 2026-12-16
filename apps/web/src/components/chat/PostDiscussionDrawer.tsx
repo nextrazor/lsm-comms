@@ -1,6 +1,8 @@
 import type {
   AttachmentDTO,
+  BotQuickActionButton,
   ChatMessageDTO,
+  ComposerBotCommand,
   ConversationMemberDTO,
   MediaLibraryItemDTO,
   MessageFormatDTO,
@@ -46,6 +48,8 @@ export interface PostDiscussionDrawerProps {
   onOpenUserProfile?: (userId: string) => void;
   onOpenLightbox: (att: AttachmentDTO) => void;
   onForwardMessage?: (msg: ChatMessageDTO) => void;
+  botCommands?: ComposerBotCommand[];
+  botQuickActions?: BotQuickActionButton[];
 }
 
 export function PostDiscussionDrawer({
@@ -66,6 +70,8 @@ export function PostDiscussionDrawer({
   onOpenUserProfile,
   onOpenLightbox,
   onForwardMessage,
+  botCommands,
+  botQuickActions,
 }: PostDiscussionDrawerProps) {
   const [sending, setSending] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -480,6 +486,8 @@ export function PostDiscussionDrawer({
         ref={composerRef}
         conversationId={conversationId}
         draftKey={`${conversationId}:thread:${post.id}`}
+        botCommands={botCommands}
+        botQuickActions={botQuickActions}
         token={token}
         isEmployee={isEmployee}
         canPost={effectiveCanPost}

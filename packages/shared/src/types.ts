@@ -672,15 +672,7 @@ export interface ExternalInviteDTO {
   expiresAt: string;
   createdAt: string;
 }
-export interface MediaLibraryItemDTO {
-  id: string;
-  kind: MediaLibraryKind;
-  packName: string;
-  title: string;
-  url: string;
-  mimeType: string;
-  isBuiltIn: boolean;
-}
+export type { MediaLibraryItemDTO } from "./media-library-api.js";
 export interface CallInviteDTO {
   id: string;
   callSessionId: string;
@@ -1112,16 +1104,20 @@ export interface ClientToServerEvents {
 // --- Exchange (EWS), Mail & Scheduling ---
 export type { ConnectExchangeInput, ExchangeAccountDTO } from "./exchange-account-types.js";
 export * from "./mail-types.js";
+export type ExchangeCalendarAttendeeType = "required" | "optional" | "resource";
 export interface ExchangeCalendarAttendeeDTO {
   name: string;
   email: string;
   responseType?: string;
+  type?: ExchangeCalendarAttendeeType;
 }
 export interface ExchangeExternalEventDTO {
   id: string;
   ewsItemId: string;
   subject: string;
   bodyPreview: string | null;
+  bodyText?: string | null;
+  bodyHtml?: string | null;
   location: string | null;
   organizerName: string | null;
   organizerEmail: string | null;

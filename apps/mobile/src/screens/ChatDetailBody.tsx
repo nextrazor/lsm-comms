@@ -410,6 +410,7 @@ export function ChatDetailBody({
             topicId={telegram.activeTopic?.id}
             isTopicClosed={Boolean(telegram.activeTopic?.isClosed)}
             botCommands={telegram.botCommands}
+            botQuickActions={telegram.botQuickActions}
             isPlushkinBotChat={isPlushkinBotChat}
             isThread={isThread}
             canPost={canPost}
@@ -554,7 +555,11 @@ export function ChatDetailBody({
         onOpenBots={onOpenBots}
         renderThreadDetail={(post) => (
           <ChatDetailBody
-            telegram={INACTIVE_TELEGRAM_STATE}
+            telegram={{
+              ...INACTIVE_TELEGRAM_STATE,
+              botCommands: telegram.threadBotCommands,
+              botQuickActions: telegram.threadQuickActions,
+            }}
             serverUrl={serverUrl}
             token={token}
             conversation={conversation}

@@ -11,6 +11,10 @@ import type { useDirectCalls } from "../../hooks/useDirectCalls";
 import type { ActiveCallState } from "../../hooks/useMeetingsDomain";
 import type { useMessengerDomain } from "../../hooks/useMessengerDomain";
 import { OPEN_GROUP_INVITE_EVENT } from "../../lib/inviteLinkIntercept";
+import {
+  OPEN_MEDIA_LIBRARY_ITEM_EVENT,
+  type OpenMediaLibraryItemDetail,
+} from "../chat/MediaLibraryItemModal";
 import { OPEN_EMOJI_PACK_EVENT, type OpenEmojiPackEventDetail } from "../EmojiRenderer";
 import type { ContextMenuPoint } from "../ui/ContextMenuSurface";
 import { Button, Modal } from "../ui/Primitives";
@@ -30,6 +34,9 @@ const InviteJoinModal = lazy(() =>
 );
 const EmojiPackModal = lazy(() =>
   import("../chat/EmojiPackModal").then((m) => ({ default: m.EmojiPackModal })),
+);
+const MediaLibraryItemModal = lazy(() =>
+  import("../chat/MediaLibraryItemModal").then((m) => ({ default: m.MediaLibraryItemModal })),
 );
 
 type Messenger = ReturnType<typeof useMessengerDomain>;
@@ -168,6 +175,7 @@ export function WorkspaceTelegramModals({
   // `/join/:code` links clicked inside chat messages (or desktop context menu) open in place.
   const [inAppInviteCode, setInAppInviteCode] = useState<string | null>(null);
   const [emojiPackTarget, setEmojiPackTarget] = useState<OpenEmojiPackEventDetail | null>(null);
+  const [mediaItemTarget, setMediaItemTarget] = useState<OpenMediaLibraryItemDetail | null>(null);
   useEffect(() => {
     const onOpen = (e: Event) => {
       const code = (e as CustomEvent<{ code?: string }>).detail?.code;
@@ -177,14 +185,20 @@ export function WorkspaceTelegramModals({
       const detail = (e as CustomEvent<OpenEmojiPackEventDetail>).detail;
       if (detail?.slug || detail?.itemId) setEmojiPackTarget(detail);
     };
+    const onOpenMediaItem = (e: Event) => {
+      const detail = (e as CustomEvent<OpenMediaLibraryItemDetail>).detail;
+      if (detail?.itemId) setMediaItemTarget(detail);
+    };
     window.addEventListener(OPEN_GROUP_INVITE_EVENT, onOpen);
     window.addEventListener(OPEN_EMOJI_PACK_EVENT, onOpenEmojiPack);
+    window.addEventListener(OPEN_MEDIA_LIBRARY_ITEM_EVENT, onOpenMediaItem);
     const unsubDesktop = window.lsmDesktop?.onOpenInviteCode?.((code) => {
       if (code) setInAppInviteCode(code);
     });
     return () => {
       window.removeEventListener(OPEN_GROUP_INVITE_EVENT, onOpen);
       window.removeEventListener(OPEN_EMOJI_PACK_EVENT, onOpenEmojiPack);
+      window.removeEventListener(OPEN_MEDIA_LIBRARY_ITEM_EVENT, onOpenMediaItem);
       unsubDesktop?.();
     };
   }, []);
@@ -304,6 +318,14 @@ export function WorkspaceTelegramModals({
           slug={emojiPackTarget.slug}
           itemId={emojiPackTarget.itemId}
           onClose={() => setEmojiPackTarget(null)}
+        />
+      )}
+      {mediaItemTarget && (
+        <MediaLibraryItemModal
+          key={mediaItemTarget.itemId}
+          token={token}
+          target={mediaItemTarget}
+          onClose={() => setMediaItemTarget(null)}
         />
       )}
       {tg.ctx && (

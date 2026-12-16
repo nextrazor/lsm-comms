@@ -53,6 +53,7 @@ export interface ChatComposerProps {
   replyQuote?: string | null;
   isThread: boolean;
   isPlushkinChat?: boolean;
+  onOpenBotCommands?: () => void;
   recordingVoice: boolean;
   recorder: AudioRecorder;
   voiceStartMsRef: { current: number };
@@ -308,6 +309,19 @@ export const ChatComposer = memo(function ChatComposer(p: ChatComposerProps) {
               <Pressable hitSlop={6} onPress={p.onOpenEmojiSheet} style={s.insideBtn}>
                 <Ionicons name="happy-outline" size={20} color={colors.textMuted} />
               </Pressable>
+              {p.onOpenBotCommands && !p.text.trim() && !p.editingMessage ? (
+                <Pressable
+                  hitSlop={6}
+                  accessibilityRole="button"
+                  accessibilityLabel="Команды ботов"
+                  onPress={p.onOpenBotCommands}
+                  style={s.insideBtn}
+                >
+                  <View style={s.slashPill}>
+                    <Text style={s.slashPillText}>/</Text>
+                  </View>
+                </Pressable>
+              ) : null}
               <Pressable
                 hitSlop={6}
                 onPress={() => setFormatBarOpen((v) => !v)}
@@ -487,6 +501,17 @@ const useStyles = createThemedStyles((c) => ({
     paddingVertical: 4,
   },
   insideBtn: { padding: 6, alignSelf: "flex-end" },
+  slashPill: {
+    minWidth: 20,
+    height: 20,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: c.surfaceBorderStrong,
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 5,
+  },
+  slashPillText: { fontSize: 12, fontWeight: "700", color: c.textMuted },
   sendGroup: { flexDirection: "row", alignItems: "center", gap: 2 },
   sendBtn: {
     width: 36,

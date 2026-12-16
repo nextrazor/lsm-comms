@@ -11,7 +11,6 @@ import { db } from "../db/index.js";
 import {
   callSessions,
   exchangeAccounts,
-  exchangeExternalEvents,
   exchangeMeetingLinks,
   meetingParticipants,
   users,
@@ -20,7 +19,6 @@ import { env } from "../env.js";
 import { toIso, toIsoOrNull } from "../lib/serializers.js";
 import { getSocketServer } from "../realtime/socket.js";
 import {
-  type EwsCalendarEventItem,
   type EwsCalendarItemInput,
   type EwsConnectionConfig,
   type EwsDeleteSendMode,
@@ -29,13 +27,14 @@ import {
   ewsCreateCalendarItem,
   ewsDeleteCalendarItem,
   ewsDeleteCalendarOccurrence,
-  ewsFindCalendarEvents,
   ewsUpdateCalendarItem,
   ewsUpdateCalendarOccurrence,
   stopEwsAgents,
 } from "./ews.js";
+import { syncUserCalendarFromExchange } from "./exchange-calendar-sync.js";
 
 export { loadMoreUserMailFromExchange, syncUserMailFromExchange } from "./exchange-mail-sync.js";
+export { syncUserCalendarFromExchange };
 
 const getExchangeEncryptionKey = (): string => env.EXCHANGE_ENCRYPTION_KEY ?? env.JWT_SECRET;
 export const encryptExchangePassword = (password: string): string =>
@@ -389,121 +388,6 @@ export async function runExchangeSyncForUser<T>(
       .where(eq(exchangeAccounts.id, account.id));
     throw err;
   }
-}
-
-export async function syncUserCalendarFromExchange(
-  userId: string,
-): Promise<{ importedCount: number; skippedDuplicates: number }> {
-  return runExchangeSyncForUser(userId, "calendar", async (_account, config) => {
-    const now = Date.now();
-    const slugRegex = /\/m\/([a-z0-9-]{6,32})/i;
-    const [ewsEvents, linkedRows] = await Promise.all([
-      ewsFindCalendarEvents(
-        config,
-        new Date(now - 30 * 86_400_000).toISOString(),
-        new Date(now + 90 * 86_400_000).toISOString(),
-      ),
-      db
-        .select({ ewsItemId: exchangeMeetingLinks.ewsItemId })
-        .from(exchangeMeetingLinks)
-        .where(eq(exchangeMeetingLinks.userId, userId)),
-    ]);
-    const linkedIds = new Set(linkedRows.map((r) => r.ewsItemId));
-    const candidateSlugs = Array.from(
-      new Set(
-        ewsEvents
-          .filter((e) => !linkedIds.has(e.ewsItemId))
-          .map((e) => `${e.location ?? ""} ${e.bodyPreview ?? ""}`.match(slugRegex)?.[1])
-          .filter((s): s is string => Boolean(s)),
-      ),
-    );
-    const knownSlugs = new Set(
-      (candidateSlugs.length > 0
-        ? await db
-            .select({ inviteSlug: callSessions.inviteSlug })
-            .from(callSessions)
-            .where(
-              and(
-                eq(callSessions.kind, "meeting"),
-                inArray(callSessions.inviteSlug, candidateSlugs),
-              ),
-            )
-        : []
-      ).map((m) => m.inviteSlug),
-    );
-    const filtered: typeof ewsEvents = [];
-    let skippedDuplicates = 0;
-    for (const ev of ewsEvents) {
-      const slug = `${ev.location ?? ""} ${ev.bodyPreview ?? ""}`.match(slugRegex)?.[1];
-      if (linkedIds.has(ev.ewsItemId) || (slug && knownSlugs.has(slug))) {
-        skippedDuplicates += 1;
-        continue;
-      }
-      filtered.push(ev);
-    }
-    const existingRows = await db
-      .select()
-      .from(exchangeExternalEvents)
-      .where(eq(exchangeExternalEvents.userId, userId));
-    const sigOf = (ev: typeof exchangeExternalEvents.$inferSelect | EwsCalendarEventItem) =>
-      JSON.stringify([
-        ev.ewsItemId,
-        ev.ewsChangeKey ?? "",
-        ev.subject,
-        ev.bodyPreview ?? "",
-        ev.location ?? "",
-        ev.organizerName ?? "",
-        ev.organizerEmail ?? "",
-        new Date(ev.startAt).getTime(),
-        new Date(ev.endAt).getTime(),
-        ev.isAllDay,
-        ev.isRecurring,
-        ev.isCancelled,
-        ev.myResponseType ?? "",
-        ev.attendees ?? [],
-      ]);
-    const prevById = new Map(existingRows.map((r) => [r.ewsItemId, sigOf(r)]));
-    const nextById = new Map(filtered.map((ev) => [ev.ewsItemId, sigOf(ev)]));
-    const calendarChanged =
-      prevById.size !== nextById.size ||
-      Array.from(nextById.entries()).some(([id, sig]) => prevById.get(id) !== sig);
-
-    if (calendarChanged) {
-      await db.transaction(async (tx) => {
-        await tx.delete(exchangeExternalEvents).where(eq(exchangeExternalEvents.userId, userId));
-        if (filtered.length > 0) {
-          await tx
-            .insert(exchangeExternalEvents)
-            .values(
-              filtered.map((ev) => ({
-                userId,
-                ewsItemId: ev.ewsItemId,
-                ewsChangeKey: ev.ewsChangeKey,
-                subject: ev.subject,
-                bodyPreview: ev.bodyPreview,
-                location: ev.location,
-                organizerName: ev.organizerName,
-                organizerEmail: ev.organizerEmail,
-                startAt: new Date(ev.startAt),
-                endAt: new Date(ev.endAt),
-                isAllDay: ev.isAllDay,
-                isRecurring: ev.isRecurring,
-                isCancelled: ev.isCancelled,
-                myResponseType: ev.myResponseType,
-                attendees: ev.attendees,
-                syncedAt: new Date(),
-              })),
-            )
-            .onConflictDoNothing();
-        }
-      });
-    }
-    return {
-      result: { importedCount: filtered.length, skippedDuplicates },
-      syncPatch: { lastCalendarSyncAt: new Date() },
-      emitUpdated: calendarChanged,
-    };
-  });
 }
 
 let bgSyncTimer: ReturnType<typeof setInterval> | null = null;

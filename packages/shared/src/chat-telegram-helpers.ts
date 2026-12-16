@@ -12,6 +12,7 @@ import type {
   ConversationTopicDTO,
   InviteLinkPreviewDTO,
 } from "./chat-telegram-types.js";
+import { isBuiltInBotUsername } from "./chat-telegram-ux.js";
 import { isSameCalendarDay } from "./date-time.js";
 import { isPlushkinBotConversation, pluralRu } from "./plushkin.js";
 import type { ChatMessageDTO, ConversationSummaryDTO } from "./types.js";
@@ -82,9 +83,12 @@ export function formatInviteLinkMeta(
 /** Automated sender peer shape accepted by `isBotApiUser` and `isPlushkinDm`. */
 export type BotPeerLike = { role?: string; email?: string | null } | null | undefined;
 
-/** Bot API bots are `ai_agent` accounts provisioned as `bot.<username>@bots.lsm.local`. */
+/** Bot API & built-in non-Plushkin bots (`@bots.lsm.local` or `helper-bot@lsm.local`). */
 export function isBotApiUser(user: BotPeerLike): boolean {
-  return user?.role === "ai_agent" && /@bots\.lsm\.local$/i.test(user.email ?? "");
+  return (
+    user?.role === "ai_agent" &&
+    /(?:@bots\.lsm\.local$|^helper-bot@lsm\.local$)/i.test(user.email ?? "")
+  );
 }
 
 /** Plushkin DM only: a DM with a Bot API bot is a regular bot chat, not the AI assistant. */
@@ -262,7 +266,7 @@ export function toComposerBotCommands(
   return bots
     .filter((b) => {
       if (!b.canPost || b.isEnabled === false) return false;
-      if (b.kind === "api" && b.username !== "helper_bot") return false;
+      if (b.kind === "api" && !isBuiltInBotUsername(b.username)) return false;
       if (b.kind === "webhook" && b.hasWebhook === false) return false;
       return true;
     })

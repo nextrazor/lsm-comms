@@ -1,15 +1,26 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  buildBotDmQuickActions,
+  buildBuiltInDmBotCommands,
+  buildFeedbackThreadBotCommands,
+  buildFeedbackThreadQuickActions,
   createProviderIncidentSchema,
   evaluateProviderFirstLineTriage,
+  FEEDBACK_BOT_PRESETS,
   feedbackTriageSchema,
+  hasCommandPrefix,
+  isBotApiUser,
   isBuiltInBotUsername,
+  isFeedbackBotUsername,
   isInternalFeedbackComment,
   type ProviderIncidentDTO,
+  resolveBuiltInDmBotUsername,
   resolveFeedbackStatusFromReaction,
   resolveFeedbackStatusFromReactionList,
   submitFeedbackTicketSchema,
+  toComposerBotCommands,
+  toggleCommandPrefix,
   updateFeedbackBotSchema,
 } from "../src/index.js";
 
@@ -166,4 +177,134 @@ test("feedback Zod schemas validate ticket submission, triage, bot update, and i
     text: "Нет звука в звонке",
   });
   assert.equal(triageIn.product, "comms");
+});
+
+test("toComposerBotCommands includes feedback and helper built-in bots while filtering custom api bots", () => {
+  const cmds = toComposerBotCommands([
+    {
+      username: "lsm_ai_feedback",
+      kind: "api",
+      hasWebhook: false,
+      isEnabled: true,
+      canPost: true,
+      commands: [
+        { command: "/incidents", description: "Статус провайдеров" },
+        { command: "/status", description: "Мои обращения" },
+      ],
+    },
+    {
+      username: "comms_feedback",
+      kind: "api",
+      hasWebhook: false,
+      isEnabled: true,
+      canPost: true,
+      commands: [{ command: "/new", description: "Новое обращение" }],
+    },
+    {
+      username: "helper_bot",
+      kind: "api",
+      hasWebhook: false,
+      isEnabled: true,
+      canPost: true,
+      commands: [{ command: "/ping", description: "Проверка связи" }],
+    },
+    {
+      username: "custom_api_bot",
+      kind: "api",
+      hasWebhook: false,
+      isEnabled: true,
+      canPost: true,
+      commands: [{ command: "/secret", description: "Should be skipped" }],
+    },
+  ]);
+
+  assert.deepEqual(
+    cmds.map((c) => `${c.botUsername}:${c.command}`),
+    [
+      "lsm_ai_feedback:/incidents",
+      "lsm_ai_feedback:/status",
+      "comms_feedback:/new",
+      "helper_bot:/ping",
+    ],
+  );
+});
+
+test("bot DM recognition, fallback commands, and quick-action buttons work for built-in and custom bots", () => {
+  assert.equal(
+    isBotApiUser({ role: "ai_agent", email: FEEDBACK_BOT_PRESETS.lsm_ai.botEmail }),
+    true,
+  );
+  assert.equal(
+    isBotApiUser({ role: "ai_agent", email: FEEDBACK_BOT_PRESETS.comms.botEmail }),
+    true,
+  );
+  assert.equal(isBotApiUser({ role: "ai_agent", email: "helper-bot@lsm.local" }), true);
+  assert.equal(isBotApiUser({ role: "ai_agent", email: "plushkin@ai.lsm.local" }), false);
+  assert.equal(isBotApiUser({ role: "employee", email: "user@lsm.local" }), false);
+
+  assert.equal(
+    resolveBuiltInDmBotUsername(FEEDBACK_BOT_PRESETS.lsm_ai.botEmail),
+    "lsm_ai_feedback",
+  );
+  assert.equal(resolveBuiltInDmBotUsername(FEEDBACK_BOT_PRESETS.comms.botEmail), "comms_feedback");
+  assert.equal(resolveBuiltInDmBotUsername("helper-bot@lsm.local"), "helper_bot");
+  assert.equal(resolveBuiltInDmBotUsername("custom@bots.lsm.local"), null);
+
+  assert.equal(isFeedbackBotUsername("lsm_ai_feedback"), true);
+  assert.equal(isFeedbackBotUsername("COMMS_FEEDBACK"), true);
+  assert.equal(isFeedbackBotUsername("helper_bot"), false);
+
+  const fallbackFb = buildBuiltInDmBotCommands("lsm_ai_feedback");
+  assert.deepEqual(
+    fallbackFb.map((c) => c.command),
+    ["/new", "/incidents", "/status", "/close", "/help"],
+  );
+  const fbActions = buildBotDmQuickActions("lsm_ai_feedback", fallbackFb);
+  assert.equal(fbActions.length, 5);
+  assert.equal(
+    fbActions.every((a) => a.mode === "send"),
+    true,
+  );
+
+  const helperActions = buildBotDmQuickActions(
+    "helper_bot",
+    buildBuiltInDmBotCommands("helper_bot"),
+  );
+  assert.equal(helperActions.find((a) => a.command === "/decide")?.mode, "insert");
+  assert.equal(helperActions.find((a) => a.command === "/ping")?.mode, "send");
+
+  const customActions = buildBotDmQuickActions("release_bot", [
+    { command: "/deploy", description: "Deploy build", botUsername: "release_bot" },
+  ]);
+  assert.equal(customActions.length, 1);
+  assert.equal(customActions[0]?.mode, "insert");
+  assert.equal(customActions[0]?.insertText, "/deploy ");
+});
+
+test("feedback thread quick actions and /internal prefix toggle behave idempotently", () => {
+  const threadCmds = buildFeedbackThreadBotCommands("lsm_ai_feedback");
+  assert.equal(threadCmds.length, 1);
+  assert.equal(threadCmds[0]?.command, "/internal");
+
+  const threadActions = buildFeedbackThreadQuickActions();
+  assert.equal(threadActions[0]?.mode, "toggle_prefix");
+  assert.equal(threadActions[0]?.command, "/internal");
+
+  assert.equal(hasCommandPrefix("", "/internal"), false);
+  assert.equal(hasCommandPrefix("/internal check logs", "/internal"), true);
+  assert.equal(hasCommandPrefix("  /INTERNAL", "/internal"), true);
+  assert.equal(hasCommandPrefix("/internalize", "/internal"), false);
+
+  const added = toggleCommandPrefix("Проверим логи", "/internal");
+  assert.deepEqual(added, { nextText: "/internal Проверим логи", active: true });
+
+  const removed = toggleCommandPrefix(added.nextText, "/internal");
+  assert.deepEqual(removed, { nextText: "Проверим логи", active: false });
+
+  const emptyToggle = toggleCommandPrefix("", "/internal");
+  assert.deepEqual(emptyToggle, { nextText: "/internal ", active: true });
+  assert.deepEqual(toggleCommandPrefix(emptyToggle.nextText, "/internal"), {
+    nextText: "",
+    active: false,
+  });
 });

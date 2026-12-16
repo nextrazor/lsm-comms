@@ -307,12 +307,14 @@ export function MobileEmojiPackSheet({
                 />
               </View>
             ) : null}
-            <Btn
-              label={pack.isInstalled ? "Убрать из моих паков" : "Добавить пак"}
-              variant={pack.isInstalled ? "secondary" : "primary"}
-              loading={busy}
-              onPress={() => void handleToggleInstall()}
-            />
+            {!pack.isOwner || !pack.isInstalled ? (
+              <Btn
+                label={pack.isInstalled ? "Убрать из моих паков" : "Добавить пак"}
+                variant={pack.isInstalled ? "secondary" : "primary"}
+                loading={busy}
+                onPress={() => void handleToggleInstall()}
+              />
+            ) : null}
           </View>
         </View>
       ) : null}

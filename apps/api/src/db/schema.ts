@@ -34,7 +34,6 @@ import {
   type GlossaryEntryDTO,
   type LinkPreviewDTO,
   LOBBY_STATUSES,
-  MEDIA_LIBRARY_KINDS,
   MEETING_ACCESS_POLICIES,
   MEETING_PARTICIPANT_ROLES,
   MEETING_RSVP_STATUSES,
@@ -106,7 +105,6 @@ export const recordingStatusEnum = pgEnum("recording_status", [...RECORDING_STAT
 export const recordingModeEnum = pgEnum("recording_mode", [...RECORDING_MODES]);
 export const attachmentKindEnum = pgEnum("attachment_kind", [...ATTACHMENT_KINDS]);
 export const lobbyStatusEnum = pgEnum("lobby_status", [...LOBBY_STATUSES]);
-export const mediaLibraryKindEnum = pgEnum("media_library_kind", [...MEDIA_LIBRARY_KINDS]);
 export const meetingAccessPolicyEnum = pgEnum("meeting_access_policy", [
   ...MEETING_ACCESS_POLICIES,
 ]);
@@ -635,21 +633,6 @@ export const externalChatInvites = pgTable(
   (t) => [uniqueIndex("external_invites_token_unique").on(t.token)],
 );
 
-export const mediaLibraryItems = pgTable(
-  "media_library_items",
-  {
-    id: pk(),
-    kind: mediaLibraryKindEnum("kind").notNull(),
-    packName: txtReq("pack_name").default("Корпоративный"),
-    title: txtReq("title"),
-    s3Key: txtReq("s3_key"),
-    mimeType: txtReq("mime_type"),
-    createdById: uRef("created_by_id", "set null"),
-    createdAt: tsNow("created_at"),
-  },
-  (t) => [index("media_library_items_created_idx").on(t.createdAt)],
-);
-
 export const calendarFeedTokens = pgTable(
   "calendar_feed_tokens",
   {
@@ -724,6 +707,8 @@ export const exchangeExternalEvents = pgTable(
     ewsChangeKey: text("ews_change_key"),
     subject: txtReq("subject"),
     bodyPreview: text("body_preview"),
+    bodyText: text("body_text"),
+    bodyHtml: text("body_html"),
     location: text("location"),
     organizerName: text("organizer_name"),
     organizerEmail: text("organizer_email"),
@@ -734,6 +719,7 @@ export const exchangeExternalEvents = pgTable(
     isCancelled: bool("is_cancelled", false),
     myResponseType: text("my_response_type"),
     attendees: jsonb("attendees").$type<ExchangeCalendarAttendeeDTO[]>().notNull().default([]),
+    detailsHydratedAt: ts("details_hydrated_at"),
     syncedAt: tsNow("synced_at"),
   },
   (t) => [
@@ -1101,4 +1087,5 @@ export const userNotifications = pgTable(
 export * from "./schema-emoji-packs.js";
 export * from "./schema-feedback.js";
 export * from "./schema-mail.js";
+export * from "./schema-media-library.js";
 export * from "./schema-plushkin.js";

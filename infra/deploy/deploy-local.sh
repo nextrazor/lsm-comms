@@ -377,4 +377,5 @@ if [[ -x "$client_builder" ]]; then
 fi
 
 docker image prune -f >/dev/null 2>&1 || true
+docker builder prune -f --keep-storage "${DOCKER_BUILD_CACHE_KEEP_STORAGE:-8GB}" >/dev/null 2>&1 || true
 log "Deployment succeeded for revision '$revision'"

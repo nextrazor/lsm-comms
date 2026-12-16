@@ -2,12 +2,15 @@ import {
   CHAT_QUICK_REACTIONS,
   type ChatMessageDTO,
   canShowMessageAction,
+  extractFirstCustomEmojiId,
+  extractMediaLibraryItemId,
   MESSAGE_ACTION_LABELS,
   MESSAGE_ACTION_ORDER,
   type MessageAction,
   type MessageActionContext,
 } from "@lsm/shared/client";
 import {
+  BookmarkPlus,
   Copy,
   Forward,
   MessageSquare,
@@ -17,20 +20,22 @@ import {
   Plus,
   Quote,
   Reply,
+  Sparkles,
   SquareCheck,
   TextSelect,
   Trash2,
 } from "lucide-react";
 import { Fragment, lazy, type ReactNode, Suspense, useState } from "react";
 import { recordRecentEmoji } from "../../lib/emojiStorage";
-import { EmojiGlyph } from "../EmojiRenderer";
+import { dispatchOpenEmojiPack, EmojiGlyph } from "../EmojiRenderer";
 import {
   ContextMenuItem,
   type ContextMenuPoint,
   ContextMenuSeparator,
   ContextMenuSurface,
 } from "../ui/ContextMenuSurface";
-import { formatMessagePreview } from "./chatUtils";
+import { formatMessagePreview, parseMediaContent } from "./chatUtils";
+import { dispatchOpenMediaLibraryItem } from "./MediaLibraryItemModal";
 
 const FullEmojiPicker = lazy(() =>
   import("../FullEmojiPicker").then((m) => ({ default: m.FullEmojiPicker })),
@@ -90,6 +95,12 @@ export function MessageContextMenu({
     onReact(msg, emoji);
   };
   const isPinned = Boolean(msg.pinnedAt || msg.personalPinnedAt);
+  const mediaPayload =
+    !msg.deletedAt && (msg.type === "gif" || msg.type === "sticker")
+      ? parseMediaContent(msg.content)
+      : null;
+  const mediaLibraryItemId = mediaPayload ? extractMediaLibraryItemId(mediaPayload.url) : null;
+  const customEmojiId = !msg.deletedAt ? extractFirstCustomEmojiId(msg.content) : null;
   const item = (a: HandledAction, icon: ReactNode, label: string, danger = false) =>
     can(a) && handlers[a] ? (
       <ContextMenuItem
@@ -236,7 +247,36 @@ export function MessageContextMenu({
           </Suspense>
         </div>
       ) : (
-        <div className="p-1">{MESSAGE_ACTION_ORDER.map(renderOrderedAction)}</div>
+        <div className="p-1">
+          {mediaLibraryItemId && mediaPayload && (
+            <ContextMenuItem
+              icon={<BookmarkPlus className="h-4 w-4" />}
+              label={msg.type === "gif" ? "Добавить GIF себе" : "Добавить стикер себе"}
+              testId="msg-ctx-save-media"
+              onSelect={() => {
+                onClose();
+                dispatchOpenMediaLibraryItem({
+                  itemId: mediaLibraryItemId,
+                  kind: msg.type === "gif" ? "gif" : "sticker",
+                  url: mediaPayload.url,
+                  title: mediaPayload.title,
+                });
+              }}
+            />
+          )}
+          {customEmojiId && (
+            <ContextMenuItem
+              icon={<Sparkles className="h-4 w-4" />}
+              label="Пак эмодзи"
+              testId="msg-ctx-emoji-pack"
+              onSelect={() => {
+                onClose();
+                dispatchOpenEmojiPack({ itemId: customEmojiId });
+              }}
+            />
+          )}
+          {MESSAGE_ACTION_ORDER.map(renderOrderedAction)}
+        </div>
       )}
     </ContextMenuSurface>
   );

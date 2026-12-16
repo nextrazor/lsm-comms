@@ -6,6 +6,7 @@ import type {
   AvailabilityBusyType,
   ExchangeAuthType,
   ExchangeCalendarAttendeeDTO,
+  ExchangeCalendarAttendeeType,
   ExchangeContactDTO,
   ExchangeEmailAddressDTO,
   MeetingRecurrenceRule,
@@ -42,6 +43,8 @@ export interface EwsCalendarEventItem {
   ewsChangeKey: string | null;
   subject: string;
   bodyPreview: string | null;
+  bodyText: string | null;
+  bodyHtml: string | null;
   location: string | null;
   organizerName: string | null;
   organizerEmail: string | null;
@@ -52,6 +55,7 @@ export interface EwsCalendarEventItem {
   isCancelled: boolean;
   myResponseType: string | null;
   attendees: ExchangeCalendarAttendeeDTO[];
+  detailsHydrated?: boolean;
 }
 export type EwsUpdateSendMode = "SendToNone" | "SendToChangedAndSaveCopy" | "SendToAllAndSaveCopy";
 export type EwsDeleteSendMode = "SendToNone" | "SendToAllAndSaveCopy";
@@ -622,54 +626,216 @@ export async function ewsDeleteCalendarOccurrence(
   );
 }
 
+const MAX_CALENDAR_BODY_TEXT_CHARS = 64_000;
+const MAX_CALENDAR_BODY_HTML_CHARS = 262_144;
+
+function parseCalendarBody(block: string): {
+  bodyPreview: string | null;
+  bodyText: string | null;
+  bodyHtml: string | null;
+} {
+  const rawBody = extractTagText(block, "Body");
+  if (!rawBody) return { bodyPreview: null, bodyText: null, bodyHtml: null };
+  const bodyType = extractTagAttr(block, "Body", "BodyType");
+  const isHtml =
+    bodyType?.toLowerCase() === "html" ||
+    (!bodyType &&
+      /<(?:html|body|div|p|table|br|span|a|img|h[1-6]|ul|ol|blockquote)\b/i.test(rawBody));
+  const cleanedText = isHtml ? stripHtmlToText(rawBody) : rawBody.trim();
+  const bodyText =
+    cleanedText.length > 0 ? cleanedText.slice(0, MAX_CALENDAR_BODY_TEXT_CHARS) : null;
+  const hasMeaningfulHtml = isHtml && (cleanedText.length > 0 || /<img\b/i.test(rawBody));
+  const bodyHtml = hasMeaningfulHtml ? rawBody.slice(0, MAX_CALENDAR_BODY_HTML_CHARS) : null;
+  return {
+    bodyPreview: bodyText ? bodyText.slice(0, 1500) : null,
+    bodyText,
+    bodyHtml,
+  };
+}
+
+function parseDisplayRecipientsFallback(
+  raw: string | null,
+  type: ExchangeCalendarAttendeeType,
+): ExchangeCalendarAttendeeDTO[] {
+  if (!raw?.trim()) return [];
+  const out: ExchangeCalendarAttendeeDTO[] = [];
+  for (const part of raw.split(";")) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const angleMatch = /^(.+?)\s*<([^<>\s]+@[^<>\s]+)>$/.exec(trimmed);
+    if (angleMatch) {
+      out.push({
+        name: angleMatch[1]!.replace(/^["']|["']$/g, "").trim() || angleMatch[2]!,
+        email: angleMatch[2]!.trim(),
+        type,
+      });
+    } else if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
+      out.push({ name: trimmed, email: trimmed, type });
+    } else {
+      out.push({ name: trimmed, email: "", type });
+    }
+  }
+  return out;
+}
+
+function parseCalendarAttendees(block: string): ExchangeCalendarAttendeeDTO[] {
+  const collected: ExchangeCalendarAttendeeDTO[] = [];
+  const collectFrom = (containerTag: string, type: ExchangeCalendarAttendeeType) => {
+    for (const container of extractBlocks(block, containerTag)) {
+      for (const ab of extractBlocks(container, "Attendee")) {
+        const mb = parseMailboxBlock(ab);
+        if (!mb) continue;
+        const responseType = extractTagText(ab, "ResponseType") ?? undefined;
+        collected.push({ name: mb.name, email: mb.email, responseType, type });
+      }
+    }
+  };
+  collectFrom("RequiredAttendees", "required");
+  collectFrom("OptionalAttendees", "optional");
+  collectFrom("Resources", "resource");
+
+  if (collected.length === 0) {
+    for (const ab of extractBlocks(block, "Attendee")) {
+      const mb = parseMailboxBlock(ab);
+      if (!mb) continue;
+      const responseType = extractTagText(ab, "ResponseType") ?? undefined;
+      collected.push({ name: mb.name, email: mb.email, responseType, type: "required" });
+    }
+  }
+  if (collected.length === 0) {
+    collected.push(
+      ...parseDisplayRecipientsFallback(extractTagText(block, "DisplayTo"), "required"),
+      ...parseDisplayRecipientsFallback(extractTagText(block, "DisplayCc"), "optional"),
+    );
+  }
+
+  const seen = new Set<string>();
+  const deduped: ExchangeCalendarAttendeeDTO[] = [];
+  for (const att of collected) {
+    const key = (att.email.trim() || att.name.trim()).toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    deduped.push(att);
+  }
+  return deduped;
+}
+
+function parseCalendarItemBlock(block: string): EwsCalendarEventItem | null {
+  const ewsItemId = extractTagAttr(block, "ItemId", "Id");
+  const startAt = extractTagText(block, "Start");
+  const endAt = extractTagText(block, "End");
+  if (!ewsItemId || !startAt || !endAt) return null;
+  const body = parseCalendarBody(block);
+  const orgBlock = extractBlocks(block, "Organizer")[0];
+  const org = orgBlock ? parseMailboxBlock(orgBlock) : null;
+  return {
+    ewsItemId,
+    ewsChangeKey: extractTagAttr(block, "ItemId", "ChangeKey"),
+    subject: extractTagText(block, "Subject") || "(Без темы)",
+    bodyPreview: body.bodyPreview,
+    bodyText: body.bodyText,
+    bodyHtml: body.bodyHtml,
+    location: extractTagText(block, "Location"),
+    organizerName: org?.name ?? null,
+    organizerEmail: org?.email ?? null,
+    startAt: safeIsoDate(startAt),
+    endAt: safeIsoDate(endAt),
+    isAllDay: extractTagText(block, "IsAllDayEvent") === "true",
+    isRecurring: extractTagText(block, "IsRecurring") === "true",
+    isCancelled: extractTagText(block, "IsCancelled") === "true",
+    myResponseType: extractTagText(block, "MyResponseType"),
+    attendees: parseCalendarAttendees(block),
+  };
+}
+
+async function ewsGetCalendarItemsBatch(
+  config: EwsConnectionConfig,
+  itemIds: string[],
+): Promise<Map<string, EwsCalendarEventItem>> {
+  const out = new Map<string, EwsCalendarEventItem>();
+  if (itemIds.length === 0) return out;
+  const xml = await callEwsSoap(
+    config,
+    "GetItem",
+    `<m:GetItem><m:ItemShape><t:BaseShape>AllProperties</t:BaseShape><t:BodyType>Best</t:BodyType></m:ItemShape><m:ItemIds>${itemIds.map((id) => `<t:ItemId Id="${escapeXml(id)}" />`).join("")}</m:ItemIds></m:GetItem>`,
+    { allowPartialErrors: true },
+  );
+  const respMessages = extractBlocks(xml, "GetItemResponseMessage");
+  if (respMessages.length > 0) {
+    respMessages.forEach((msgBlock, idx) => {
+      const calBlock = extractBlocks(msgBlock, "CalendarItem")[0];
+      if (!calBlock) return;
+      const parsed = parseCalendarItemBlock(calBlock);
+      if (!parsed) return;
+      const hydrated: EwsCalendarEventItem = { ...parsed, detailsHydrated: true };
+      out.set(parsed.ewsItemId, hydrated);
+      const requestedId = itemIds[idx];
+      if (requestedId && requestedId !== parsed.ewsItemId) out.set(requestedId, hydrated);
+    });
+    return out;
+  }
+  for (const calBlock of extractBlocks(xml, "CalendarItem")) {
+    const parsed = parseCalendarItemBlock(calBlock);
+    if (parsed) out.set(parsed.ewsItemId, { ...parsed, detailsHydrated: true });
+  }
+  return out;
+}
+
 export async function ewsFindCalendarEvents(
   config: EwsConnectionConfig,
   startIso: string,
   endIso: string,
+  options?: { skipHydrateChangeKeys?: Map<string, string> },
 ): Promise<EwsCalendarEventItem[]> {
   const xml = await callEwsSoap(
     config,
     "FindItem",
     `<m:FindItem Traversal="Shallow"><m:ItemShape><t:BaseShape>AllProperties</t:BaseShape></m:ItemShape><m:CalendarView MaxEntriesReturned="200" StartDate="${escapeXml(startIso)}" EndDate="${escapeXml(endIso)}" /><m:ParentFolderIds><t:DistinguishedFolderId Id="calendar" /></m:ParentFolderIds></m:FindItem>`,
   );
-  const events: EwsCalendarEventItem[] = [];
+  const summaryEvents: EwsCalendarEventItem[] = [];
   for (const b of extractBlocks(xml, "CalendarItem")) {
-    const ewsItemId = extractTagAttr(b, "ItemId", "Id");
-    const startAt = extractTagText(b, "Start");
-    const endAt = extractTagText(b, "End");
-    if (!ewsItemId || !startAt || !endAt) continue;
-    const rawBody = extractTagText(b, "Body");
-    const orgBlock = extractBlocks(b, "Organizer")[0];
-    const org = orgBlock ? parseMailboxBlock(orgBlock) : null;
-    events.push({
-      ewsItemId,
-      ewsChangeKey: extractTagAttr(b, "ItemId", "ChangeKey"),
-      subject: extractTagText(b, "Subject") || "(Без темы)",
-      bodyPreview: rawBody ? stripHtmlToText(rawBody).slice(0, 1500) : null,
-      location: extractTagText(b, "Location"),
-      organizerName: org?.name ?? null,
-      organizerEmail: org?.email ?? null,
-      startAt: safeIsoDate(startAt),
-      endAt: safeIsoDate(endAt),
-      isAllDay: extractTagText(b, "IsAllDayEvent") === "true",
-      isRecurring: extractTagText(b, "IsRecurring") === "true",
-      isCancelled: extractTagText(b, "IsCancelled") === "true",
-      myResponseType: extractTagText(b, "MyResponseType"),
-      attendees: extractBlocks(b, "Attendee").flatMap((ab) => {
-        const mb = parseMailboxBlock(ab);
-        return mb
-          ? [
-              {
-                name: mb.name,
-                email: mb.email,
-                responseType: extractTagText(ab, "ResponseType") ?? undefined,
-              },
-            ]
-          : [];
-      }),
-    });
+    const parsed = parseCalendarItemBlock(b);
+    if (parsed) summaryEvents.push(parsed);
   }
-  return events;
+  if (summaryEvents.length === 0) return [];
+
+  const toHydrate = summaryEvents.filter(
+    (ev) =>
+      !(ev.ewsChangeKey && options?.skipHydrateChangeKeys?.get(ev.ewsItemId) === ev.ewsChangeKey),
+  );
+  const hydratedById = new Map<string, EwsCalendarEventItem>();
+  for (let i = 0; i < toHydrate.length; i += 25) {
+    const batchIds = toHydrate.slice(i, i + 25).map((ev) => ev.ewsItemId);
+    try {
+      for (const [id, full] of await ewsGetCalendarItemsBatch(config, batchIds)) {
+        hydratedById.set(id, full);
+      }
+    } catch {
+      /* fallback to FindItem summary */
+    }
+  }
+
+  return summaryEvents.map((summary) => {
+    const full = hydratedById.get(summary.ewsItemId);
+    if (!full) return summary;
+    return {
+      ...summary,
+      ewsChangeKey: full.ewsChangeKey ?? summary.ewsChangeKey,
+      subject: full.subject || summary.subject,
+      bodyPreview: full.bodyPreview ?? summary.bodyPreview,
+      bodyText: full.bodyText ?? summary.bodyText,
+      bodyHtml: full.bodyHtml ?? summary.bodyHtml,
+      location: full.location ?? summary.location,
+      organizerName: full.organizerName ?? summary.organizerName,
+      organizerEmail: full.organizerEmail ?? summary.organizerEmail,
+      isAllDay: full.isAllDay,
+      isRecurring: full.isRecurring,
+      isCancelled: full.isCancelled,
+      myResponseType: full.myResponseType ?? summary.myResponseType,
+      attendees: full.attendees.length > 0 ? full.attendees : summary.attendees,
+      detailsHydrated: true,
+    };
+  });
 }
 
 export * from "./ews-mail.js";

@@ -1,11 +1,13 @@
-import type {
-  ChatMessageDTO,
-  ComposerBotCommand,
-  ConversationMemberDTO,
-  ConversationSummaryDTO,
-  MessageFormatDTO,
-  PlushkinResponseMode,
-  UserRole,
+import {
+  type BotQuickActionButton,
+  type ChatMessageDTO,
+  type ComposerBotCommand,
+  type ConversationMemberDTO,
+  type ConversationSummaryDTO,
+  type MessageFormatDTO,
+  type PlushkinResponseMode,
+  toggleCommandPrefix,
+  type UserRole,
 } from "@lsm/shared/client";
 import {
   type Dispatch,
@@ -23,6 +25,7 @@ import { AttachmentComposerModal } from "./AttachmentComposerModal";
 import { BotCommandAutocompleteBar } from "./BotCommandAutocompleteBar";
 import { ChatDetailComposerOverlays } from "./ChatDetailChrome";
 import { EmojiStickerGifSheet } from "./EmojiStickerGifSheet";
+import { MobileBotQuickActionsBar } from "./MobileBotQuickActionsBar";
 import { MobileRichMessageEditorModal } from "./MobileRichMessageEditorModal";
 import { ScheduleMessageModal } from "./ScheduleMessageModal";
 import { useChatComposerState } from "./useChatComposerState";
@@ -58,6 +61,7 @@ export function ChatDetailComposerSection(p: {
   topicId?: string;
   isTopicClosed?: boolean;
   botCommands: readonly ComposerBotCommand[];
+  botQuickActions: readonly BotQuickActionButton[];
   isPlushkinBotChat: boolean;
   isThread: boolean;
   canPost: boolean;
@@ -81,6 +85,7 @@ export function ChatDetailComposerSection(p: {
   const { media, ui, plushkin, conversation, composerRef, replyRef, replyQuoteRef } = p;
   const isGuest = p.currentUserRole === "guest";
   const [richSeed, setRichSeed] = useState<{ text: string; files: StagedMediaFile[] } | null>(null);
+  const [sendingQuick, setSendingQuick] = useState(false);
 
   const composer = useChatComposerState({
     serverUrl: p.serverUrl,
@@ -126,6 +131,32 @@ export function ChatDetailComposerSection(p: {
     Math.min(composer.selection.start, composer.selection.end),
     Math.max(composer.selection.start, composer.selection.end),
   );
+  const isThreadCommentsBlocked = Boolean(
+    p.isThread && (conversation.commentsEnabled === false || Boolean(p.liveRootPost?.deletedAt)),
+  );
+  const canShowBotQuickActions =
+    p.canPost &&
+    !p.isChatMuted &&
+    !isThreadCommentsBlocked &&
+    !composer.editingMessage &&
+    !media.recordingVoice &&
+    !p.isPlushkinBotChat &&
+    p.botQuickActions.length > 0;
+
+  const handleTriggerBotQuickAction = (action: BotQuickActionButton) => {
+    if (action.mode === "send") {
+      if (composer.sending || sendingQuick) return;
+      setSendingQuick(true);
+      void composer.sendTextMessage(action.command).finally(() => setSendingQuick(false));
+      return;
+    }
+    if (action.mode === "toggle_prefix") {
+      const { nextText } = toggleCommandPrefix(composer.text, action.command);
+      composer.handleApplyBotText(nextText);
+      return;
+    }
+    composer.handleApplyBotText(action.insertText ?? `${action.command} `);
+  };
 
   return (
     <>
@@ -157,6 +188,15 @@ export function ChatDetailComposerSection(p: {
         onSelect={composer.handleSelectBotCommand}
       />
 
+      {canShowBotQuickActions ? (
+        <MobileBotQuickActionsBar
+          actions={p.botQuickActions}
+          text={composer.text}
+          busy={composer.sending || sendingQuick}
+          onTrigger={handleTriggerBotQuickAction}
+        />
+      ) : null}
+
       <ChatComposer
         conversationId={conversation.id}
         allUploadJobs={media.uploadJobs}
@@ -166,16 +206,18 @@ export function ChatDetailComposerSection(p: {
         isChatMuted={p.isChatMuted}
         chatMuteBanner={p.chatMuteBanner}
         isTopicClosed={p.isTopicClosed}
-        isThreadCommentsBlocked={Boolean(
-          p.isThread &&
-            (conversation.commentsEnabled === false || Boolean(p.liveRootPost?.deletedAt)),
-        )}
+        isThreadCommentsBlocked={isThreadCommentsBlocked}
         myRole={p.myRole}
         editingMessage={composer.editingMessage}
         replyTo={composer.replyTo}
         replyQuote={composer.replyQuote}
         isThread={p.isThread}
         isPlushkinChat={p.isPlushkinBotChat}
+        onOpenBotCommands={
+          p.botCommands.length > 0 && !p.isPlushkinBotChat
+            ? composer.handleOpenBotCommands
+            : undefined
+        }
         recordingVoice={media.recordingVoice}
         recorder={media.recorder}
         voiceStartMsRef={media.voiceStartMsRef}

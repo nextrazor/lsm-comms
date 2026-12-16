@@ -2,11 +2,17 @@ import { buildAuthAssetUrl, type MediaLibraryItemDTO } from "@lsm/shared/client"
 import type { EmojiCategoryId } from "@lsm/shared/emoji-catalog";
 import { Film, Loader2, Search, Smile, Sticker, Upload, X } from "lucide-react";
 import { type ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api } from "../api";
 import {
   CustomEmojiPacksDock,
   CustomEmojiPackView,
   useMyEmojiPacks,
 } from "./chat/CustomEmojiPacksSection";
+import {
+  dispatchMediaLibraryChanged,
+  getMediaLibraryVersion,
+  MEDIA_LIBRARY_CHANGED_EVENT,
+} from "./chat/MediaLibraryItemModal";
 import { EmojiCatalogBody } from "./FullEmojiPicker";
 
 export interface EmojiStickerGifPickerProps {
@@ -63,7 +69,9 @@ export function EmojiStickerGifPicker({
   const [loadedOnce, setLoadedOnce] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [removingId, setRemovingId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const loadedVersionRef = useRef<number>(-1);
 
   const fetchLibrary = useCallback(async () => {
     setLoading(true);
@@ -72,6 +80,7 @@ export function EmojiStickerGifPicker({
       const data = await loadMediaLibrary();
       setStickers(data.stickers);
       setGifs(data.gifs);
+      loadedVersionRef.current = getMediaLibraryVersion();
       setLoadedOnce(true);
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : "Не удалось загрузить медиатеку");
@@ -82,12 +91,23 @@ export function EmojiStickerGifPicker({
 
   useEffect(() => {
     if (!open) return;
-    if (!loadedOnce) void fetchLibrary();
+    if (!loadedOnce || loadedVersionRef.current !== getMediaLibraryVersion()) {
+      void fetchLibrary();
+    }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
+    const onChanged = () => {
+      if (loadedVersionRef.current !== getMediaLibraryVersion()) {
+        void fetchLibrary();
+      }
+    };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener(MEDIA_LIBRARY_CHANGED_EVENT, onChanged);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener(MEDIA_LIBRARY_CHANGED_EVENT, onChanged);
+    };
   }, [open, loadedOnce, fetchLibrary, onClose]);
 
   const query = search.trim().toLowerCase();
@@ -123,10 +143,29 @@ export function EmojiStickerGifPicker({
       const created = await onUploadMedia(uploadKind, title.slice(0, 60), file);
       if (created.kind === "sticker") setStickers((p) => [created, ...p]);
       else setGifs((p) => [created, ...p]);
+      dispatchMediaLibraryChanged();
+      loadedVersionRef.current = getMediaLibraryVersion();
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : "Ошибка загрузки файла");
     } finally {
       setUploading(false);
+    }
+  };
+
+  const handleRemoveSaved = async (item: MediaLibraryItemDTO) => {
+    if (item.isBuiltIn || removingId) return;
+    setRemovingId(item.id);
+    setUploadError(null);
+    try {
+      await api.unsaveMediaLibraryItem(token, item.id);
+      if (item.kind === "sticker") setStickers((p) => p.filter((x) => x.id !== item.id));
+      else setGifs((p) => p.filter((x) => x.id !== item.id));
+      dispatchMediaLibraryChanged();
+      loadedVersionRef.current = getMediaLibraryVersion();
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : "Не удалось убрать элемент");
+    } finally {
+      setRemovingId(null);
     }
   };
 
@@ -172,52 +211,87 @@ export function EmojiStickerGifPicker({
       );
     }
     return (
-      <div
-        className={`grid gap-2 p-3 h-72 overflow-y-auto ${kind === "sticker" ? "grid-cols-4" : "grid-cols-2"}`}
-      >
-        {items.map((item) =>
-          kind === "sticker" ? (
-            <button
-              key={item.id}
-              type="button"
-              data-testid={`sticker-item-${item.id}`}
-              title={item.title}
-              onClick={() => onSelectSticker(item)}
-              className="group relative flex aspect-square items-center justify-center rounded-xl border border-line bg-surface-subtle p-1.5 transition-all hover:border-accent hover:bg-surface-hover active:scale-95"
-            >
-              <img
-                src={buildMediaUrl(item.url, token)}
-                alt={item.title}
-                loading="lazy"
-                className="h-full w-full object-contain drop-shadow-sm transition-transform group-hover:scale-105"
-              />
-            </button>
-          ) : (
-            <button
-              key={item.id}
-              type="button"
-              data-testid={`gif-item-${item.id}`}
-              title={item.title}
-              onClick={() => onSelectGif(item)}
-              className="group relative overflow-hidden rounded-xl border border-line bg-surface-subtle text-left transition-all hover:border-accent active:scale-[0.98]"
-            >
-              <div className="relative aspect-[4/3] w-full overflow-hidden bg-canvas">
-                <img
-                  src={buildMediaUrl(item.url, token)}
-                  alt={item.title}
-                  loading="lazy"
-                  className="h-full w-full object-cover transition-transform group-hover:scale-105"
-                />
-                <span className="absolute left-1.5 top-1.5 rounded border border-line bg-canvas/85 px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-sky-400">
-                  GIF
-                </span>
+      <div className="flex flex-col">
+        <div
+          className={`grid gap-2 p-3 h-72 overflow-y-auto ${kind === "sticker" ? "grid-cols-4" : "grid-cols-2"}`}
+        >
+          {items.map((item) =>
+            kind === "sticker" ? (
+              <div key={item.id} className="group relative aspect-square">
+                <button
+                  type="button"
+                  data-testid={`sticker-item-${item.id}`}
+                  title={item.title}
+                  onClick={() => onSelectSticker(item)}
+                  className="flex h-full w-full items-center justify-center rounded-xl border border-line bg-surface-subtle p-1.5 transition-all hover:border-accent hover:bg-surface-hover active:scale-95"
+                >
+                  <img
+                    src={buildMediaUrl(item.url, token)}
+                    alt={item.title}
+                    loading="lazy"
+                    className="h-full w-full object-contain drop-shadow-sm transition-transform group-hover:scale-105"
+                  />
+                </button>
+                {!item.isBuiltIn && (
+                  <button
+                    type="button"
+                    disabled={removingId === item.id}
+                    data-testid={`sticker-remove-${item.id}`}
+                    title="Убрать из моих стикеров"
+                    aria-label="Убрать из моих стикеров"
+                    onClick={() => void handleRemoveSaved(item)}
+                    className="absolute -right-1 -top-1 hidden h-5 w-5 items-center justify-center rounded-full border border-line bg-surface-elevated text-fg-muted shadow transition hover:bg-rose-600 hover:text-white group-hover:flex"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
               </div>
-              <div className="truncate bg-surface-subtle/90 px-2 py-1 text-[11px] font-medium text-fg-secondary">
-                {item.title}
+            ) : (
+              <div key={item.id} className="group relative">
+                <button
+                  type="button"
+                  data-testid={`gif-item-${item.id}`}
+                  title={item.title}
+                  onClick={() => onSelectGif(item)}
+                  className="w-full overflow-hidden rounded-xl border border-line bg-surface-subtle text-left transition-all hover:border-accent active:scale-[0.98]"
+                >
+                  <div className="relative aspect-[4/3] w-full overflow-hidden bg-canvas">
+                    <img
+                      src={buildMediaUrl(item.url, token)}
+                      alt={item.title}
+                      loading="lazy"
+                      className="h-full w-full object-cover transition-transform group-hover:scale-105"
+                    />
+                    <span className="absolute left-1.5 top-1.5 rounded border border-line bg-canvas/85 px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-sky-400">
+                      GIF
+                    </span>
+                  </div>
+                  <div className="truncate bg-surface-subtle/90 px-2 py-1 text-[11px] font-medium text-fg-secondary">
+                    {item.title}
+                  </div>
+                </button>
+                {!item.isBuiltIn && (
+                  <button
+                    type="button"
+                    disabled={removingId === item.id}
+                    data-testid={`gif-remove-${item.id}`}
+                    title="Убрать из моих GIF"
+                    aria-label="Убрать из моих GIF"
+                    onClick={() => void handleRemoveSaved(item)}
+                    className="absolute right-1.5 top-1.5 hidden h-5 w-5 items-center justify-center rounded-full bg-black/70 text-white shadow transition hover:bg-rose-600 group-hover:flex"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
               </div>
-            </button>
-          ),
-        )}
+            ),
+          )}
+        </div>
+        <div className="border-t border-line bg-surface-subtle px-3 py-1.5 text-[10px] text-fg-dim">
+          {kind === "gif"
+            ? "Загруженные и добавленные из чатов GIF видны только вам"
+            : "Загруженные и добавленные из чатов стикеры видны только вам"}
+        </div>
       </div>
     );
   };

@@ -110,7 +110,11 @@ export function useCalendarDomain({
               null),
         );
         setSelectedExternalEvent((prev) =>
-          !prev ? null : ((res.externalEvents ?? []).find((e) => e.id === prev.id) ?? null),
+          !prev
+            ? null
+            : ((res.externalEvents ?? []).find(
+                (e) => e.id === prev.id || e.ewsItemId === prev.ewsItemId,
+              ) ?? null),
         );
       } catch (err) {
         if (reqId !== reqIdRef.current) return;

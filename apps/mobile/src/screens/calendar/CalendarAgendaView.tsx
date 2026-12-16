@@ -150,10 +150,25 @@ export function CalendarAgendaView({
                           </Text>
                         </View>
                       ) : null}
-                      {ext.bodyPreview ? (
+                      {ext.bodyText || ext.bodyPreview ? (
                         <Text style={s.previewText} numberOfLines={2}>
-                          {ext.bodyPreview}
+                          {ext.bodyText || ext.bodyPreview}
                         </Text>
+                      ) : null}
+                      {ext.attendees.length > 0 || ext.organizerName || ext.organizerEmail ? (
+                        <View style={s.metaChips}>
+                          {ext.attendees.length > 0 ? (
+                            <View style={s.metaLine}>
+                              <Ionicons name="people-outline" size={13} color={colors.cyanText} />
+                              <Text style={s.metaText}>{ext.attendees.length} уч.</Text>
+                            </View>
+                          ) : null}
+                          {ext.organizerName || ext.organizerEmail ? (
+                            <Text style={s.metaText} numberOfLines={1}>
+                              Организатор: {ext.organizerName || ext.organizerEmail}
+                            </Text>
+                          ) : null}
+                        </View>
                       ) : null}
                     </Pressable>
                   );

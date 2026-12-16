@@ -24,7 +24,6 @@ import {
   Copy,
   Download,
   Edit3,
-  ExternalLink,
   FileText,
   Film,
   Globe,
@@ -73,6 +72,7 @@ import {
   RSVP_META,
   WEEKDAY_HEADERS,
 } from "./calendar/calendarHelpers";
+import { ExternalEventDetailPanel } from "./calendar/ExternalEventDetailPanel";
 import { AvailabilityStatusStrip, SchedulingAssistant } from "./SchedulingAssistant";
 import { ModalCloseConfirmDialog } from "./ui/ModalCloseConfirmDialog";
 
@@ -1155,10 +1155,27 @@ export function CalendarPanel({
                                       <span className="truncate">{ext.location}</span>
                                     </div>
                                   )}
-                                  {ext.bodyPreview && (
+                                  {(ext.bodyText || ext.bodyPreview) && (
                                     <p className="line-clamp-2 text-xs text-slate-400">
-                                      {ext.bodyPreview}
+                                      {ext.bodyText || ext.bodyPreview}
                                     </p>
+                                  )}
+                                  {(ext.attendees.length > 0 ||
+                                    ext.organizerName ||
+                                    ext.organizerEmail) && (
+                                    <div className="flex flex-wrap items-center gap-2.5 pt-0.5 text-[11px] text-slate-400">
+                                      {ext.attendees.length > 0 && (
+                                        <span className="inline-flex items-center gap-1">
+                                          <Users className="h-3 w-3 text-cyan-400" />
+                                          {ext.attendees.length} уч.
+                                        </span>
+                                      )}
+                                      {(ext.organizerName || ext.organizerEmail) && (
+                                        <span className="truncate">
+                                          Организатор: {ext.organizerName || ext.organizerEmail}
+                                        </span>
+                                      )}
+                                    </div>
                                   )}
                                 </div>
                               </button>
@@ -1799,133 +1816,10 @@ export function CalendarPanel({
         )}
 
         {!selectedEvent && selectedExternalEvent && (
-          <aside
-            data-testid="calendar-external-event-detail"
-            className="flex w-full max-w-[336px] shrink-0 flex-col border-l border-white/[0.06] bg-surface-subtle shadow-2xl"
-          >
-            <div className="flex items-start justify-between gap-2 border-b border-white/[0.06] px-4 py-3.5">
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5 text-[11px] font-medium text-cyan-400">
-                  <Server className="h-3.5 w-3.5" />
-                  <span>Outlook / Exchange</span>
-                </div>
-                <h2 className="mt-1 text-base font-semibold text-white break-words">
-                  {selectedExternalEvent.subject}
-                </h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => onSelectExternalEvent(null)}
-                aria-label="Закрыть детали"
-                className="rounded-full p-1.5 text-slate-400 hover:bg-white/[0.08] hover:text-white"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <div className="lsm-scroll flex-1 overflow-y-auto p-4 space-y-4 text-xs">
-              <div className="rounded-xl border border-white/[0.06] bg-canvas/75 p-3 space-y-2">
-                <div className="flex items-start gap-2.5 text-slate-200">
-                  <Clock className="mt-0.5 h-4 w-4 shrink-0 text-cyan-400" />
-                  <div>
-                    <div className="font-medium">
-                      {new Date(selectedExternalEvent.startAt).toLocaleDateString("ru-RU", {
-                        weekday: "long",
-                        day: "2-digit",
-                        month: "long",
-                        year: "numeric",
-                      })}
-                    </div>
-                    <div className="text-slate-400">
-                      {formatTimeHM(new Date(selectedExternalEvent.startAt))} –{" "}
-                      {formatTimeHM(new Date(selectedExternalEvent.endAt))}
-                    </div>
-                  </div>
-                </div>
-                {selectedExternalEvent.location && (
-                  <div className="flex items-start gap-2.5 border-t border-white/[0.06] pt-2 text-slate-200">
-                    <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-cyan-400" />
-                    <div className="min-w-0 break-all">
-                      {/^https?:\/\//i.test(selectedExternalEvent.location.trim()) ? (
-                        <a
-                          href={selectedExternalEvent.location.trim()}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 text-sky-400 hover:underline"
-                        >
-                          <span>{selectedExternalEvent.location.trim()}</span>
-                          <ExternalLink className="h-3 w-3 shrink-0" />
-                        </a>
-                      ) : (
-                        <span>{selectedExternalEvent.location}</span>
-                      )}
-                    </div>
-                  </div>
-                )}
-                {selectedExternalEvent.organizerName && (
-                  <div className="border-t border-white/[0.06] pt-2 text-slate-400">
-                    Организатор:{" "}
-                    <span className="font-medium text-slate-200">
-                      {selectedExternalEvent.organizerName}
-                    </span>
-                    {selectedExternalEvent.organizerEmail && (
-                      <span className="ml-1 text-[11px]">
-                        ({selectedExternalEvent.organizerEmail})
-                      </span>
-                    )}
-                  </div>
-                )}
-              </div>
-              {selectedExternalEvent.bodyPreview && (
-                <div className="space-y-1.5">
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                    Описание из Outlook
-                  </div>
-                  <div className="rounded-xl border border-white/[0.06] bg-canvas/75 p-3 leading-relaxed text-slate-200 whitespace-pre-wrap">
-                    {selectedExternalEvent.bodyPreview}
-                  </div>
-                </div>
-              )}
-              {selectedExternalEvent.attendees.length > 0 && (
-                <div className="space-y-1.5">
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                    Участники ({selectedExternalEvent.attendees.length})
-                  </div>
-                  <div className="space-y-1">
-                    {(() => {
-                      const seen = new Map<string, number>();
-                      return selectedExternalEvent.attendees.map((att) => {
-                        const base = `${att.email || att.name || "attendee"}-${att.responseType ?? ""}`;
-                        const count = seen.get(base) ?? 0;
-                        seen.set(base, count + 1);
-                        return (
-                          <div
-                            key={`${base}#${count}`}
-                            className="flex items-center justify-between gap-2 rounded-lg border border-white/[0.05] bg-canvas/60 px-2.5 py-1.5"
-                          >
-                            <div className="min-w-0">
-                              <div className="truncate font-medium text-slate-100">
-                                {att.name || att.email}
-                              </div>
-                              {att.email && att.name !== att.email && (
-                                <div className="truncate text-[10px] text-slate-500">
-                                  {att.email}
-                                </div>
-                              )}
-                            </div>
-                            {att.responseType && (
-                              <span className="shrink-0 rounded-full bg-white/[0.07] px-2 py-0.5 text-[10px] text-slate-300">
-                                {att.responseType}
-                              </span>
-                            )}
-                          </div>
-                        );
-                      });
-                    })()}
-                  </div>
-                </div>
-              )}
-            </div>
-          </aside>
+          <ExternalEventDetailPanel
+            event={selectedExternalEvent}
+            onClose={() => onSelectExternalEvent(null)}
+          />
         )}
       </div>
 

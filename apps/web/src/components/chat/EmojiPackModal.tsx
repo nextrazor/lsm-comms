@@ -419,19 +419,21 @@ export function EmojiPackModal({
                 )}
               </div>
               <div className="flex items-center gap-2">
-                <Button
-                  variant={pack.isInstalled ? "secondary" : "primary"}
-                  disabled={busy}
-                  onClick={() => void handleToggleInstall()}
-                  data-testid="emoji-pack-install-btn"
-                >
-                  {busy ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : pack.isInstalled ? (
-                    <Copy className="hidden" />
-                  ) : null}
-                  <span>{pack.isInstalled ? "Убрать из моих паков" : "Добавить пак"}</span>
-                </Button>
+                {(!pack.isOwner || !pack.isInstalled) && (
+                  <Button
+                    variant={pack.isInstalled ? "secondary" : "primary"}
+                    disabled={busy}
+                    onClick={() => void handleToggleInstall()}
+                    data-testid="emoji-pack-install-btn"
+                  >
+                    {busy ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : pack.isInstalled ? (
+                      <Copy className="hidden" />
+                    ) : null}
+                    <span>{pack.isInstalled ? "Убрать из моих паков" : "Добавить пак"}</span>
+                  </Button>
+                )}
               </div>
             </div>
           </>

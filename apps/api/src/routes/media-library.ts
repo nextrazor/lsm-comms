@@ -1,16 +1,17 @@
 import { randomUUID } from "node:crypto";
 import type {} from "@fastify/multipart";
 import { type MediaLibraryItemDTO, mediaLibraryKindSchema } from "@lsm/shared";
-import { desc, eq } from "drizzle-orm";
+import { and, eq, inArray, or } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { db } from "../db/index.js";
-import { mediaLibraryItems } from "../db/schema.js";
+import { mediaLibraryItems, userMediaLibraryItems, users } from "../db/schema.js";
 import {
   assertUuid,
   HttpError,
   isFileTooLargeError,
   requireAnyAuth,
   requireEmployee,
+  requireUser,
   sanitizeS3FileName,
   sendJsonWithEtag,
 } from "../lib/http.js";
@@ -57,22 +58,82 @@ const BUILT_IN_GIFS: MediaLibraryItemDTO[] = [
   isBuiltIn: true,
 }));
 
-const toMediaLibraryDTO = (r: typeof mediaLibraryItems.$inferSelect): MediaLibraryItemDTO => ({
-  id: r.id,
-  kind: r.kind,
-  packName: r.packName,
-  title: r.title,
-  url: `/api/v1/media-library/${r.id}`,
-  mimeType: r.mimeType,
-  isBuiltIn: false,
-});
+function toMediaLibraryDTO(
+  r: typeof mediaLibraryItems.$inferSelect,
+  meta?: { isSaved?: boolean; isOwner?: boolean; createdByName?: string },
+): MediaLibraryItemDTO {
+  return {
+    id: r.id,
+    kind: r.kind,
+    packName: r.packName,
+    title: r.title,
+    url: `/api/v1/media-library/${r.id}`,
+    mimeType: r.mimeType,
+    isBuiltIn: false,
+    ...(meta?.isSaved !== undefined ? { isSaved: meta.isSaved } : {}),
+    ...(meta?.isOwner !== undefined ? { isOwner: meta.isOwner } : {}),
+    ...(meta?.createdByName !== undefined ? { createdByName: meta.createdByName } : {}),
+  };
+}
+
+async function resolveCreatorName(createdById: string | null): Promise<string | undefined> {
+  if (!createdById) return undefined;
+  const [creator] = await db
+    .select({ displayName: users.displayName })
+    .from(users)
+    .where(eq(users.id, createdById))
+    .limit(1);
+  return creator?.displayName;
+}
 
 export async function registerMediaLibraryRoutes(app: FastifyInstance): Promise<void> {
+  // Personal items ONLY (uploaded by or explicitly saved by current user) + built-in defaults.
+  // No global public catalog of other users' uploads.
   app.get("/api/v1/media-library", async (request, reply) => {
-    await requireAnyAuth(request);
-    const items = (
-      await db.select().from(mediaLibraryItems).orderBy(desc(mediaLibraryItems.createdAt))
-    ).map(toMediaLibraryDTO);
+    const auth = await requireAnyAuth(request);
+    reply.header("Vary", "Authorization");
+
+    if (auth.kind !== "user") {
+      return sendJsonWithEtag(request, reply, {
+        stickers: BUILT_IN_STICKERS,
+        gifs: BUILT_IN_GIFS,
+      });
+    }
+
+    const savedRows = await db
+      .select({
+        itemId: userMediaLibraryItems.itemId,
+        savedAt: userMediaLibraryItems.savedAt,
+      })
+      .from(userMediaLibraryItems)
+      .where(eq(userMediaLibraryItems.userId, auth.sub));
+
+    const savedAtById = new Map(savedRows.map((r) => [r.itemId, r.savedAt.getTime()]));
+    const savedIds = [...savedAtById.keys()];
+    const ownerVisible = and(
+      eq(mediaLibraryItems.createdById, auth.sub),
+      eq(mediaLibraryItems.creatorSaved, true),
+    );
+
+    const rows = await db
+      .select()
+      .from(mediaLibraryItems)
+      .where(
+        savedIds.length > 0
+          ? or(inArray(mediaLibraryItems.id, savedIds), ownerVisible)
+          : ownerVisible,
+      );
+
+    rows.sort((a, b) => {
+      const ta = savedAtById.get(a.id) ?? a.createdAt.getTime();
+      const tb = savedAtById.get(b.id) ?? b.createdAt.getTime();
+      if (tb !== ta) return tb - ta;
+      return a.id.localeCompare(b.id);
+    });
+
+    const items = rows.map((r) =>
+      toMediaLibraryDTO(r, { isSaved: true, isOwner: r.createdById === auth.sub }),
+    );
     return sendJsonWithEtag(request, reply, {
       stickers: [...items.filter((i) => i.kind === "sticker"), ...BUILT_IN_STICKERS],
       gifs: [...items.filter((i) => i.kind === "gif"), ...BUILT_IN_GIFS],
@@ -147,11 +208,101 @@ export async function registerMediaLibraryRoutes(app: FastifyInstance): Promise<
         s3Key,
         mimeType: detected.mimeType,
         createdById: auth.sub,
+        creatorSaved: true,
       })
       .returning();
-    return reply.code(201).send({ item: toMediaLibraryDTO(inserted!) });
+
+    await db
+      .insert(userMediaLibraryItems)
+      .values({ userId: auth.sub, itemId: inserted!.id })
+      .onConflictDoNothing();
+
+    return reply.code(201).send({
+      item: toMediaLibraryDTO(inserted!, { isSaved: true, isOwner: true }),
+    });
   });
 
+  // Preview metadata + save status for a GIF/sticker seen in chat (opt-in discovery)
+  app.get<{ Params: { id: string } }>("/api/v1/media-library/:id/meta", async (request) => {
+    const auth = await requireAnyAuth(request);
+    const id = assertUuid(request.params.id, 404, "Элемент медиабиблиотеки не найден");
+    const [row] = await db
+      .select()
+      .from(mediaLibraryItems)
+      .where(eq(mediaLibraryItems.id, id))
+      .limit(1);
+    if (!row) throw new HttpError(404, "Элемент медиабиблиотеки не найден");
+
+    const viewerId = auth.kind === "user" ? auth.sub : null;
+    const isOwner = Boolean(viewerId && row.createdById === viewerId);
+    const [savedRow, createdByName] = await Promise.all([
+      viewerId
+        ? db
+            .select({ itemId: userMediaLibraryItems.itemId })
+            .from(userMediaLibraryItems)
+            .where(
+              and(eq(userMediaLibraryItems.userId, viewerId), eq(userMediaLibraryItems.itemId, id)),
+            )
+            .limit(1)
+            .then((rows) => rows[0] ?? null)
+        : Promise.resolve(null),
+      resolveCreatorName(row.createdById),
+    ]);
+
+    const isSaved = Boolean(savedRow) || (isOwner && row.creatorSaved);
+    return {
+      item: toMediaLibraryDTO(row, { isSaved, isOwner, createdByName }),
+    };
+  });
+
+  // Opt-in save a GIF/sticker seen in chat to the current user's personal collection
+  app.post<{ Params: { id: string } }>("/api/v1/media-library/:id/save", async (request) => {
+    const auth = await requireUser(request);
+    const id = assertUuid(request.params.id, 404, "Элемент медиабиблиотеки не найден");
+    const [row] = await db
+      .select()
+      .from(mediaLibraryItems)
+      .where(eq(mediaLibraryItems.id, id))
+      .limit(1);
+    if (!row) throw new HttpError(404, "Элемент медиабиблиотеки не найден");
+
+    await db
+      .insert(userMediaLibraryItems)
+      .values({ userId: auth.sub, itemId: id })
+      .onConflictDoNothing();
+
+    if (row.createdById === auth.sub && !row.creatorSaved) {
+      await db
+        .update(mediaLibraryItems)
+        .set({ creatorSaved: true })
+        .where(eq(mediaLibraryItems.id, id));
+    }
+
+    const createdByName = await resolveCreatorName(row.createdById);
+    return {
+      item: toMediaLibraryDTO(row, {
+        isSaved: true,
+        isOwner: row.createdById === auth.sub,
+        createdByName,
+      }),
+    };
+  });
+
+  // Remove a GIF/sticker from the current user's personal collection (keeps chat history & peers intact)
+  app.delete<{ Params: { id: string } }>("/api/v1/media-library/:id/save", async (request) => {
+    const auth = await requireUser(request);
+    const id = assertUuid(request.params.id, 404, "Элемент медиабиблиотеки не найден");
+    await db
+      .delete(userMediaLibraryItems)
+      .where(and(eq(userMediaLibraryItems.userId, auth.sub), eq(userMediaLibraryItems.itemId, id)));
+    await db
+      .update(mediaLibraryItems)
+      .set({ creatorSaved: false })
+      .where(and(eq(mediaLibraryItems.id, id), eq(mediaLibraryItems.createdById, auth.sub)));
+    return { ok: true };
+  });
+
+  // Stream asset bytes for rendering in chat messages (any authenticated viewer can view)
   app.get<{ Params: { id: string }; Querystring: { token?: string } }>(
     "/api/v1/media-library/:id",
     async (request, reply) => {

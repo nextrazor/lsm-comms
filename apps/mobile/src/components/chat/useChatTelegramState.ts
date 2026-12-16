@@ -1,12 +1,19 @@
 import {
   type ActiveGroupVideoChatDTO,
   applyIncomingMessageToTopics,
+  type BotQuickActionButton,
+  buildBotDmQuickActions,
+  buildBuiltInDmBotCommands,
+  buildFeedbackThreadBotCommands,
+  buildFeedbackThreadQuickActions,
   type ComposerBotCommand,
   type ConversationBotDTO,
   type ConversationSummaryDTO,
   type ConversationTopicDTO,
   isBotApiUser,
+  isFeedbackBotUsername,
   removeTopic,
+  resolveBuiltInDmBotUsername,
   resolveJumpTopicId,
   sortTopics,
   toComposerBotCommands,
@@ -47,6 +54,12 @@ export interface ChatTelegramState {
   bots: ConversationBotDTO[];
   /** Slash-command source: connected group/channel bots, or the peer bot in a bot DM. */
   botCommands: ComposerBotCommand[];
+  /** Quick-action pills above the composer (bot DMs & feedback channel threads). */
+  botQuickActions: BotQuickActionButton[];
+  /** Slash-commands forwarded to channel discussion thread drawers (e.g. `/internal`). */
+  threadBotCommands: ComposerBotCommand[];
+  /** Quick-action pills forwarded to channel discussion thread drawers. */
+  threadQuickActions: BotQuickActionButton[];
   pendingJoinCount: number;
   startVideoChat: (withVideo: boolean) => Promise<void>;
   joinVideoChat: () => Promise<void>;
@@ -94,6 +107,10 @@ export function useChatTelegramState({
     !isThread && conversation.type === "dm" && isBotApiUser(conversation.peerUser)
       ? (conversation.peerUser?.id ?? null)
       : null;
+  const builtInDmBotUsername =
+    !isThread && conversation.type === "dm"
+      ? resolveBuiltInDmBotUsername(conversation.peerUser?.email)
+      : null;
 
   const [topics, setTopics] = useState<ConversationTopicDTO[]>([]);
   const [topicsLoading, setTopicsLoading] = useState(false);
@@ -105,6 +122,7 @@ export function useChatTelegramState({
   );
   const [bots, setBots] = useState<ConversationBotDTO[]>([]);
   const [dmBotCommands, setDmBotCommands] = useState<ComposerBotCommand[]>([]);
+  const [dmBotUsername, setDmBotUsername] = useState<string | null>(null);
   const [reconnectNonce, setReconnectNonce] = useState(0);
   const [botCount, setBotCount] = useState(conversation.botCount ?? 0);
   const [pendingJoinCount, setPendingJoinCount] = useState(0);
@@ -242,6 +260,7 @@ export function useChatTelegramState({
     setTopicsLoaded(false);
     setTopicsError(null);
     setDmBotCommands([]);
+    setDmBotUsername(null);
     setPendingJoinCount(0);
     setVideoChat(conversationRef.current.activeVideoChat ?? null);
     setBotCount(conversationRef.current.botCount ?? 0);
@@ -260,7 +279,10 @@ export function useChatTelegramState({
       .listChatBots(serverUrl, token)
       .then((res) => {
         const bot = findEnabledDmBot(res.bots, botDmPeerId);
-        if (active && bot) setDmBotCommands(toComposerBotCommands([{ ...bot, canPost: true }]));
+        if (active && bot) {
+          setDmBotUsername(bot.username);
+          setDmBotCommands(toComposerBotCommands([{ ...bot, canPost: true }]));
+        }
       })
       .catch(warn("bot DM commands load failed"));
     return () => {
@@ -282,15 +304,20 @@ export function useChatTelegramState({
     };
   }, [convId, isGroup, isGuest, serverUrl, token]);
 
+  const allowChannelThreadBots = isThread && conversation.type === "channel";
   useEffect(() => {
-    if (isThread || !shouldFetchTelegramPrivilegedData(isGuest) || botCount <= 0) {
+    if (
+      (isThread && !allowChannelThreadBots) ||
+      !shouldFetchTelegramPrivilegedData(isGuest) ||
+      botCount <= 0
+    ) {
       botsSeqRef.current += 1;
       setBots([]);
       return;
     }
     void reconnectNonce;
     void reloadBots();
-  }, [botCount, isGuest, isThread, reconnectNonce, reloadBots]);
+  }, [allowChannelThreadBots, botCount, isGuest, isThread, reconnectNonce, reloadBots]);
 
   useEffect(() => {
     if (!socket || isThread) return;
@@ -392,10 +419,35 @@ export function useChatTelegramState({
     [cancelPendingRead, markTopicRead],
   );
 
-  const botCommands = useMemo(
-    () => (botDmPeerId ? dmBotCommands : toComposerBotCommands(bots)),
-    [botDmPeerId, bots, dmBotCommands],
+  const feedbackChannelBot = useMemo(
+    () =>
+      conversation.type === "channel"
+        ? (bots.find((b) => isFeedbackBotUsername(b.username)) ?? null)
+        : null,
+    [bots, conversation.type],
   );
+  const threadBotCommands = useMemo<ComposerBotCommand[]>(
+    () => (feedbackChannelBot ? buildFeedbackThreadBotCommands(feedbackChannelBot.username) : []),
+    [feedbackChannelBot],
+  );
+  const threadQuickActions = useMemo<BotQuickActionButton[]>(
+    () => (feedbackChannelBot ? buildFeedbackThreadQuickActions() : []),
+    [feedbackChannelBot],
+  );
+  const botCommands = useMemo<ComposerBotCommand[]>(() => {
+    if (isThread) return threadBotCommands;
+    if (botDmPeerId) {
+      return dmBotCommands.length > 0
+        ? dmBotCommands
+        : buildBuiltInDmBotCommands(builtInDmBotUsername);
+    }
+    return toComposerBotCommands(bots);
+  }, [botDmPeerId, bots, builtInDmBotUsername, dmBotCommands, isThread, threadBotCommands]);
+  const botQuickActions = useMemo<BotQuickActionButton[]>(() => {
+    if (isThread) return threadQuickActions;
+    const dmUsername = botDmPeerId ? (dmBotUsername ?? builtInDmBotUsername) : null;
+    return dmUsername ? buildBotDmQuickActions(dmUsername, botCommands) : [];
+  }, [botCommands, botDmPeerId, builtInDmBotUsername, dmBotUsername, isThread, threadQuickActions]);
 
   const runVideoChat = useCallback(
     async (mode: "start" | "join", withVideo: boolean) => {
@@ -466,6 +518,9 @@ export function useChatTelegramState({
     videoChat,
     bots,
     botCommands,
+    botQuickActions,
+    threadBotCommands,
+    threadQuickActions,
     pendingJoinCount,
     startVideoChat,
     joinVideoChat,
@@ -494,6 +549,9 @@ export const INACTIVE_TELEGRAM_STATE: ChatTelegramState = {
   videoChat: null,
   bots: [],
   botCommands: [],
+  botQuickActions: [],
+  threadBotCommands: [],
+  threadQuickActions: [],
   pendingJoinCount: 0,
   startVideoChat: NOOP_ASYNC,
   joinVideoChat: NOOP_ASYNC,

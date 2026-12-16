@@ -1,33 +1,21 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import {
+  type ExchangeCalendarAttendeeDTO,
   type ExchangeExternalEventDTO,
+  formatExternalRsvpStatus,
   formatTimeHM,
+  groupExternalAttendees,
   type MeetingParticipantDTO,
   type MeetingRsvpStatus,
   RSVP_META,
 } from "@lsm/shared/client";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Linking, Pressable, Text, View } from "react-native";
 import { MobileUserAvatar } from "../../components/MobileUserAvatar";
 import { routeInAppLink } from "../../lib/inAppLinks";
 import { TABULAR_NUMS, useAppTheme } from "../../theme";
 import { Badge, copyText, createThemedStyles, ModalSheet } from "../../ui";
-
-const EXTERNAL_RSVP_LABELS: Record<string, string> = {
-  accept: "Принято",
-  accepted: "Принято",
-  tentative: "Под вопросом",
-  decline: "Отклонено",
-  declined: "Отклонено",
-  organizer: "Организатор",
-  unknown: "Без ответа",
-  noresponsereceived: "Без ответа",
-};
-
-function formatExternalRsvp(raw: string | null | undefined): string {
-  if (!raw) return "Без ответа";
-  return EXTERNAL_RSVP_LABELS[raw.trim().toLowerCase()] ?? raw;
-}
+import { EmailHtmlWebView } from "../mail/EmailHtmlWebView";
 
 export function formatFullDateLabel(iso: string): string {
   return new Date(iso).toLocaleDateString("ru-RU", {
@@ -45,6 +33,71 @@ function rsvpTone(status: MeetingRsvpStatus): "success" | "warning" | "danger" |
   return "neutral";
 }
 
+function ExternalAttendeeGroup({
+  title,
+  attendees,
+  organizerEmail,
+  serverUrl,
+  showHeading,
+}: {
+  title: string;
+  attendees: ExchangeCalendarAttendeeDTO[];
+  organizerEmail: string | null;
+  serverUrl: string;
+  showHeading: boolean;
+}) {
+  const s = useStyles();
+  if (attendees.length === 0) return null;
+  const normOrg = organizerEmail?.trim().toLowerCase() ?? "";
+  const seen = new Map<string, number>();
+
+  return (
+    <View style={s.groupSection}>
+      {showHeading ? (
+        <Text style={s.subGroupLabel}>
+          {title} ({attendees.length})
+        </Text>
+      ) : null}
+      <View style={s.stack}>
+        {attendees.map((att) => {
+          const base = `${att.email || att.name || "attendee"}-${att.type ?? ""}-${att.responseType ?? ""}`;
+          const count = seen.get(base) ?? 0;
+          seen.set(base, count + 1);
+          const displayLabel = att.name || att.email;
+          const rsvp = formatExternalRsvpStatus(att.responseType);
+          const isOrganizer =
+            (Boolean(normOrg) && att.email.trim().toLowerCase() === normOrg) ||
+            att.responseType?.trim().toLowerCase() === "organizer";
+          return (
+            <View key={`${base}#${count}`} style={s.attRow}>
+              <MobileUserAvatar
+                serverUrl={serverUrl}
+                displayName={displayLabel}
+                size={28}
+                fontSize={11}
+              />
+              <View style={s.flex1}>
+                <Text style={s.attName} numberOfLines={1}>
+                  {displayLabel}
+                  {isOrganizer ? " · Организатор" : ""}
+                </Text>
+                {att.email && att.name && att.name !== att.email ? (
+                  <Text style={s.attSub} numberOfLines={1}>
+                    {att.email}
+                  </Text>
+                ) : null}
+              </View>
+              {att.responseType && !isOrganizer ? (
+                <Badge size="xs" tone={rsvp.tone} label={rsvp.label} />
+              ) : null}
+            </View>
+          );
+        })}
+      </View>
+    </View>
+  );
+}
+
 export function ExternalCalendarEventSheet({
   externalEvent,
   serverUrl,
@@ -57,13 +110,36 @@ export function ExternalCalendarEventSheet({
   const { colors } = useAppTheme();
   const s = useStyles();
   const [copiedLoc, setCopiedLoc] = useState(false);
+  const [copiedEmails, setCopiedEmails] = useState(false);
+  const [plainOnly, setPlainOnly] = useState(false);
 
+  const eventId = externalEvent.id;
   useEffect(() => {
+    if (!eventId) return;
     setCopiedLoc(false);
-  }, []);
+    setCopiedEmails(false);
+    setPlainOnly(false);
+  }, [eventId]);
 
+  const grouped = useMemo(
+    () => groupExternalAttendees(externalEvent.attendees),
+    [externalEvent.attendees],
+  );
+  const hasMultipleGroups =
+    [grouped.required.length > 0, grouped.optional.length > 0, grouped.resources.length > 0].filter(
+      Boolean,
+    ).length > 1;
   const loc = externalEvent.location?.trim() ?? "";
   const isUrl = /^https?:\/\//i.test(loc);
+  const myRsvp = externalEvent.myResponseType
+    ? formatExternalRsvpStatus(externalEvent.myResponseType)
+    : null;
+  const hasHtml = Boolean(externalEvent.bodyHtml?.trim());
+  const hasBody = Boolean(
+    externalEvent.bodyHtml?.trim() ||
+      externalEvent.bodyText?.trim() ||
+      externalEvent.bodyPreview?.trim(),
+  );
 
   return (
     <ModalSheet
@@ -78,12 +154,8 @@ export function ExternalCalendarEventSheet({
           <Badge size="xs" tone="cyan" icon="calendar-outline" label="Outlook / Exchange" />
           {externalEvent.isAllDay ? <Badge size="xs" tone="neutral" label="Весь день" /> : null}
           {externalEvent.isRecurring ? <Badge size="xs" tone="accent" label="Повтор" /> : null}
-          {externalEvent.myResponseType ? (
-            <Badge
-              size="xs"
-              tone="neutral"
-              label={`Мой ответ: ${formatExternalRsvp(externalEvent.myResponseType)}`}
-            />
+          {myRsvp ? (
+            <Badge size="xs" tone={myRsvp.tone} label={`Мой ответ: ${myRsvp.label}`} />
           ) : null}
         </View>
 
@@ -103,9 +175,11 @@ export function ExternalCalendarEventSheet({
           {externalEvent.organizerName || externalEvent.organizerEmail ? (
             <View style={s.row}>
               <Ionicons name="person-outline" size={16} color={colors.textMuted} />
-              <Text style={s.sub} numberOfLines={2}>
+              <Text style={[s.sub, s.flex1]} numberOfLines={2}>
                 Организатор: {externalEvent.organizerName ?? externalEvent.organizerEmail}
-                {externalEvent.organizerName && externalEvent.organizerEmail
+                {externalEvent.organizerName &&
+                externalEvent.organizerEmail &&
+                externalEvent.organizerName !== externalEvent.organizerEmail
                   ? ` (${externalEvent.organizerEmail})`
                   : ""}
               </Text>
@@ -146,39 +220,83 @@ export function ExternalCalendarEventSheet({
           ) : null}
         </View>
 
-        {externalEvent.bodyPreview ? (
-          <View style={s.card}>
-            <Text style={s.label}>Описание</Text>
-            <Text style={s.desc}>{externalEvent.bodyPreview}</Text>
+        <View style={s.card} testID="calendar-external-event-body">
+          <View style={s.sectionHeaderRow}>
+            <Text style={s.label}>Текст письма</Text>
+            {hasHtml ? (
+              <Pressable onPress={() => setPlainOnly((v) => !v)} style={s.miniToggle}>
+                <Text style={s.miniToggleText}>{plainOnly ? "HTML" : "Текст"}</Text>
+              </Pressable>
+            ) : null}
           </View>
-        ) : null}
+          {hasBody ? (
+            <EmailHtmlWebView
+              key={`${externalEvent.id}-${plainOnly ? "text" : "html"}`}
+              serverUrl={serverUrl}
+              token=""
+              messageId={`cal-ext-${externalEvent.id}`}
+              bodyHtml={plainOnly ? null : (externalEvent.bodyHtml ?? null)}
+              bodyText={externalEvent.bodyText ?? null}
+              bodyPreview={externalEvent.bodyPreview}
+              fromEmail={externalEvent.organizerEmail}
+              autoLoadExternalImages={false}
+              readerTheme="auto"
+              collapseQuotedText={true}
+            />
+          ) : (
+            <Text style={s.emptyNote}>В приглашении нет текста письма</Text>
+          )}
+        </View>
 
-        {externalEvent.attendees.length > 0 ? (
-          <View style={s.card}>
-            <Text style={s.label}>Участники ({externalEvent.attendees.length})</Text>
-            <View style={s.stack}>
-              {externalEvent.attendees.map((att) => (
-                <View key={`${att.email}-${att.name}`} style={s.attRow}>
-                  <MobileUserAvatar
-                    serverUrl={serverUrl}
-                    displayName={att.name || att.email}
-                    size={28}
-                    fontSize={11}
-                  />
-                  <View style={s.flex1}>
-                    <Text style={s.attName} numberOfLines={1}>
-                      {att.name || att.email}
-                    </Text>
-                    <Text style={s.attSub} numberOfLines={1}>
-                      {att.email}
-                    </Text>
-                  </View>
-                  <Badge size="xs" tone="neutral" label={formatExternalRsvp(att.responseType)} />
-                </View>
-              ))}
-            </View>
+        <View style={s.card} testID="calendar-external-event-attendees">
+          <View style={s.sectionHeaderRow}>
+            <Text style={s.label}>Участники ({grouped.total})</Text>
+            {grouped.allEmails.length > 0 ? (
+              <Pressable
+                onPress={() => {
+                  void copyText(grouped.allEmails.join("; ")).then((ok) => {
+                    if (ok) {
+                      setCopiedEmails(true);
+                      setTimeout(() => setCopiedEmails(false), 1500);
+                    }
+                  });
+                }}
+                style={s.miniToggle}
+              >
+                <Text style={s.miniToggleText}>
+                  {copiedEmails ? "Скопировано" : `Email (${grouped.allEmails.length})`}
+                </Text>
+              </Pressable>
+            ) : null}
           </View>
-        ) : null}
+          {grouped.total > 0 ? (
+            <View style={s.groupsWrap}>
+              <ExternalAttendeeGroup
+                title="Обязательные"
+                attendees={grouped.required}
+                organizerEmail={externalEvent.organizerEmail}
+                serverUrl={serverUrl}
+                showHeading={hasMultipleGroups}
+              />
+              <ExternalAttendeeGroup
+                title="Необязательные"
+                attendees={grouped.optional}
+                organizerEmail={externalEvent.organizerEmail}
+                serverUrl={serverUrl}
+                showHeading={true}
+              />
+              <ExternalAttendeeGroup
+                title="Переговорные и ресурсы"
+                attendees={grouped.resources}
+                organizerEmail={externalEvent.organizerEmail}
+                serverUrl={serverUrl}
+                showHeading={true}
+              />
+            </View>
+          ) : (
+            <Text style={s.emptyNote}>Список участников не указан</Text>
+          )}
+        </View>
 
         <Text style={s.hint}>
           Событие синхронизировано из Exchange в режиме чтения. Редактирование доступно в Outlook.
@@ -266,7 +384,31 @@ const useStyles = createThemedStyles((colors) => ({
     textTransform: "uppercase",
     letterSpacing: 0.4,
   },
-  desc: { color: colors.text, fontSize: 13, lineHeight: 19 },
+  sectionHeaderRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+  },
+  miniToggle: {
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: colors.borderStrong,
+    backgroundColor: colors.surfaceSubtle,
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+  },
+  miniToggleText: { color: colors.textMuted, fontSize: 11, fontWeight: "700" },
+  emptyNote: { color: colors.textDim, fontSize: 12.5 },
+  groupsWrap: { gap: 12 },
+  groupSection: { gap: 6 },
+  subGroupLabel: {
+    color: colors.textMuted,
+    fontSize: 10.5,
+    fontWeight: "700",
+    textTransform: "uppercase",
+    letterSpacing: 0.3,
+  },
   stack: { gap: 8 },
   attRow: { flexDirection: "row", alignItems: "center", gap: 8 },
   attName: { color: colors.text, fontSize: 13, fontWeight: "600" },

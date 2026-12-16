@@ -14,6 +14,10 @@ Environment=DOCKER_CONFIG=/var/lib/lsm-comms-autodeploy/docker
 ExecStart=/var/lib/lsm-comms-autodeploy/bin/autodeploy.sh --config /var/lib/lsm-comms-autodeploy/config.env
 TimeoutStartSec=20min
 TimeoutStopSec=60
+Nice=15
+IOSchedulingClass=idle
+CPUWeight=20
+IOWeight=20
 UMask=0022
 NoNewPrivileges=true
 PrivateTmp=true

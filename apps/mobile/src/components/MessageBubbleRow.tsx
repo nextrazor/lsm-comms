@@ -25,6 +25,7 @@ import {
 import { formatShortTime, TABULAR_NUMS, useAppTheme } from "../theme";
 import { formatCommentCountLabel, hapticLight, hapticMedium } from "../ui";
 import { MessageAttachmentsBlock } from "./chat/MessageAttachmentsBlock";
+import { openChatLibraryMediaOrViewer } from "./chat/MobileMediaLibraryItemSheet";
 import { useMessageBubbleStyles } from "./chat/messageBubbleStyles";
 import { useSwipeToReply } from "./chat/useSwipeToReply";
 import { MobileEmojiGlyph, MobileJumboEmojiCluster } from "./MobileEmojiGlyph";
@@ -398,7 +399,17 @@ function RegularMessageBubbleRow({
                 <Text style={[s.deletedTxt, isMine && s.ownMuted]}>Сообщение удалено</Text>
               </View>
             ) : isSticker && mediaUrl ? (
-              <Pressable onPress={() => onOpenImage(mediaUrl, media?.title || "Стикер")}>
+              <Pressable
+                onPress={() =>
+                  openChatLibraryMediaOrViewer({
+                    kind: "sticker",
+                    rawUrl: media?.url,
+                    resolvedUrl: mediaUrl,
+                    title: media?.title,
+                    onOpenImage,
+                  })
+                }
+              >
                 <Image source={{ uri: mediaUrl }} style={s.stickerImg} resizeMode="contain" />
               </Pressable>
             ) : isFramelessJumboEmoji && emojiOnly ? (
@@ -411,7 +422,15 @@ function RegularMessageBubbleRow({
               />
             ) : isGif && mediaUrl ? (
               <Pressable
-                onPress={() => onOpenImage(mediaUrl, media?.title || "GIF")}
+                onPress={() =>
+                  openChatLibraryMediaOrViewer({
+                    kind: "gif",
+                    rawUrl: media?.url,
+                    resolvedUrl: mediaUrl,
+                    title: media?.title,
+                    onOpenImage,
+                  })
+                }
                 style={s.gifWrap}
               >
                 <Image source={{ uri: mediaUrl }} style={s.gifImg} resizeMode="cover" />

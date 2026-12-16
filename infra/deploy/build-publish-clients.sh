@@ -243,8 +243,13 @@ main() {
     -t "$builder_image" \
     "$DEPLOY_DIR"
 
-  log "Building Windows desktop installers (v${desktop_version}, server=${target_server_url}, build=${COMMIT_BUILD_NUMBER})"
+  local build_cpus="${DESKTOP_BUILD_CPUS:-2}"
+  local build_memory="${DESKTOP_BUILD_MEMORY:-4g}"
+  log "Building Windows desktop installers (v${desktop_version}, server=${target_server_url}, build=${COMMIT_BUILD_NUMBER}, cpus=${build_cpus}, mem=${build_memory})"
   docker run --rm \
+    --cpus "${build_cpus}" \
+    --cpu-shares 256 \
+    --memory "${build_memory}" \
     -v "${COMPOSE_PROJECT_NAME}_desktop_builder_cache:/cache" \
     -v "${tmp_out}:/out" \
     -e "LSM_DEFAULT_SERVER_URL=${target_server_url}" \

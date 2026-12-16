@@ -8,10 +8,15 @@ import {
   subscribeOpenEmojiPack,
 } from "../lib/emojiPackEvents";
 import { registerInAppInviteRoute } from "../lib/inAppLinks";
+import {
+  type MobileOpenMediaLibraryItemTarget,
+  subscribeOpenMediaLibraryItem,
+} from "../lib/mediaLibraryEvents";
 import { ChatDetailScreen } from "../screens/ChatDetailScreen";
 import type { MobileSocket } from "../socket";
 import type { ActiveCallState } from "../types";
 import { MobileEmojiPackSheet } from "./chat/MobileEmojiPackSheet";
+import { MobileMediaLibraryItemSheet } from "./chat/MobileMediaLibraryItemSheet";
 
 /**
  * Open chat rendered as an absolute overlay ABOVE the still-mounted workspace (Chats list), so the
@@ -50,10 +55,14 @@ export function WorkspaceChatOverlay({
   onOpenAppUrl?: (url: string) => void;
 }) {
   const [emojiPackTarget, setEmojiPackTarget] = useState<MobileOpenEmojiPackTarget | null>(null);
+  const [mediaItemTarget, setMediaItemTarget] = useState<MobileOpenMediaLibraryItemTarget | null>(
+    null,
+  );
   useEffect(() => {
     setMobileEmojiContext(serverUrl, token);
   }, [serverUrl, token]);
   useEffect(() => subscribeOpenEmojiPack(setEmojiPackTarget), []);
+  useEffect(() => subscribeOpenMediaLibraryItem(setMediaItemTarget), []);
   useEffect(
     () => registerInAppInviteRoute({ serverUrl, onInvite: onOpenGroupInvite, onUrl: onOpenAppUrl }),
     [onOpenAppUrl, onOpenGroupInvite, serverUrl],
@@ -69,6 +78,14 @@ export function WorkspaceChatOverlay({
         slug={emojiPackTarget.slug}
         itemId={emojiPackTarget.itemId}
         onClose={() => setEmojiPackTarget(null)}
+      />
+    ) : mediaItemTarget ? (
+      <MobileMediaLibraryItemSheet
+        visible
+        serverUrl={serverUrl}
+        token={token}
+        target={mediaItemTarget}
+        onClose={() => setMediaItemTarget(null)}
       />
     ) : null;
   }
@@ -121,6 +138,13 @@ export function WorkspaceChatOverlay({
         slug={emojiPackTarget?.slug}
         itemId={emojiPackTarget?.itemId}
         onClose={() => setEmojiPackTarget(null)}
+      />
+      <MobileMediaLibraryItemSheet
+        visible={Boolean(mediaItemTarget)}
+        serverUrl={serverUrl}
+        token={token}
+        target={mediaItemTarget}
+        onClose={() => setMediaItemTarget(null)}
       />
     </View>
   );

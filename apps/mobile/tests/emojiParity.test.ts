@@ -9,6 +9,14 @@ import {
   subscribeOpenEmojiPack,
 } from "../src/lib/emojiPackEvents.js";
 import { registerInAppInviteRoute, routeInAppLink } from "../src/lib/inAppLinks.js";
+import {
+  emitMediaLibraryChanged,
+  emitOpenMediaLibraryItem,
+  getMediaLibraryVersion,
+  type MobileOpenMediaLibraryItemTarget,
+  subscribeMediaLibraryChanged,
+  subscribeOpenMediaLibraryItem,
+} from "../src/lib/mediaLibraryEvents.js";
 
 test("Mobile emojiPackEvents stores server context and notifies pack subscribers", () => {
   setMobileEmojiContext("https://comms.example.com/", "tok-123");
@@ -44,5 +52,26 @@ test("routeInAppLink intercepts same-origin and custom-scheme emoji pack links",
   } finally {
     unsubOpen();
     unsubRoute();
+  }
+});
+
+test("Mobile mediaLibraryEvents notifies save-sheet subscribers and tracks library version", () => {
+  const opened: MobileOpenMediaLibraryItemTarget[] = [];
+  const unsubOpen = subscribeOpenMediaLibraryItem((t) => opened.push(t));
+  let changed = 0;
+  const unsubChanged = subscribeMediaLibraryChanged(() => {
+    changed += 1;
+  });
+
+  try {
+    const v0 = getMediaLibraryVersion();
+    emitOpenMediaLibraryItem({ itemId: "item-1", kind: "gif", title: "Котик" });
+    emitMediaLibraryChanged();
+    assert.deepEqual(opened, [{ itemId: "item-1", kind: "gif", title: "Котик" }]);
+    assert.equal(changed, 1);
+    assert.equal(getMediaLibraryVersion(), v0 + 1);
+  } finally {
+    unsubOpen();
+    unsubChanged();
   }
 });

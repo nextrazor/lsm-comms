@@ -4,6 +4,7 @@ import type { ContactActivityFilter } from "./contacts.js";
 import { createEmojiPacksApiMethods } from "./emoji-packs-api.js";
 import { createFeedbackApiMethods } from "./feedback-api.js";
 import { createMailApiMethods } from "./mail-api.js";
+import { createMediaLibraryApiMethods } from "./media-library-api.js";
 import type { MeetingLinkArtifactsDTO } from "./meeting-automation.js";
 import type {
   CommitStagedAttachmentsBody,
@@ -860,23 +861,6 @@ export function createLsmApi(getBaseUrl: () => string) {
         token,
         { timeoutMs: 130_000 },
       ),
-    listMediaLibrary: (token: string) =>
-      t.get<{ stickers: T.MediaLibraryItemDTO[]; gifs: T.MediaLibraryItemDTO[] }>(
-        "/api/v1/media-library",
-        token,
-      ),
-    uploadMediaLibraryItem: (
-      token: string,
-      kind: T.MediaLibraryKind,
-      title: string,
-      file: T.UploadFilePart,
-      packName?: string,
-    ) =>
-      t.postForm<{ item: T.MediaLibraryItemDTO }>(
-        "/api/v1/media-library",
-        fileForm(file, { kind, title, packName }),
-        token,
-      ),
     createPoll: (
       token: string,
       conversationId: string,
@@ -1613,6 +1597,7 @@ export function createLsmApi(getBaseUrl: () => string) {
     ...createPlushkinApiMethods(t),
     ...createChatTelegramApiMethods(t),
     ...createEmojiPacksApiMethods(t),
+    ...createMediaLibraryApiMethods(t),
     ...createSystemMetricsApiMethods(t),
     ...createFeedbackApiMethods(t),
   };

@@ -355,7 +355,7 @@ export async function registerExchangeRoutes(app: FastifyInstance): Promise<void
   for (const [path, syncFn, errMsg] of [
     [
       "/api/v1/exchange/sync-calendar",
-      syncUserCalendarFromExchange,
+      (uid: string) => syncUserCalendarFromExchange(uid, { forceHydrate: true }),
       "Ошибка синхронизации календаря Exchange",
     ],
     ["/api/v1/exchange/sync-mail", syncUserMailFromExchange, "Ошибка синхронизации почты Exchange"],

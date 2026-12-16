@@ -1,4 +1,5 @@
 import {
+  type BotQuickActionButton,
   type ChatMessageDTO,
   type ComposerBotCommand,
   type ConversationMemberDTO,
@@ -110,6 +111,7 @@ export interface MessageComposerProps {
     file: File,
   ) => Promise<MediaLibraryItemDTO>;
   botCommands?: ComposerBotCommand[];
+  botQuickActions?: readonly BotQuickActionButton[];
 }
 
 export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposerProps>(
@@ -154,6 +156,7 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
       loadMediaLibrary,
       onUploadMediaLibraryItem,
       botCommands,
+      botQuickActions,
     },
     ref,
   ) {
@@ -549,11 +552,15 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
 
     const botAc = useBotCommandAutocomplete({
       botCommands,
+      quickActions: botQuickActions,
       text,
       cursorPos,
       enabled: !editingMessage && !isPlushkinBotChat && !showSlashDropdown && !showMentionDropdown,
+      busy: sending || uploading,
+      inCall,
       setText,
       setCursorPos,
+      onSendCommand: onSendMessage,
       textareaRef: textInputRef,
     });
 
@@ -724,6 +731,8 @@ export const MessageComposer = forwardRef<MessageComposerHandle, MessageComposer
           onCancelEdit={onCancelEdit}
           onCancelReply={onCancelReply}
         />
+
+        {!isRecordingVoice && botAc.quickActionsBar}
 
         {uploading && (
           <div

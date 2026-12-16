@@ -7,7 +7,10 @@ import {
   buildWebPathForAppLink,
   CHAT_INLINE_EMOJI_PX,
   createEmojiPackSchema,
+  createMediaLibraryApiMethods,
   emojiToCodepoint,
+  extractFirstCustomEmojiId,
+  extractMediaLibraryItemId,
   FLUENT_ANIMATED_CODEPOINTS,
   FLUENT_STATIC_CODEPOINTS,
   formatCustomEmojiToken,
@@ -168,4 +171,56 @@ test("createEmojiPackSchema validates title and description bounds", () => {
   assert.equal(createEmojiPackSchema.safeParse({ title: "" }).success, false);
   assert.equal(createEmojiPackSchema.safeParse({ title: "  Команда  " }).success, true);
   assert.equal(createEmojiPackSchema.safeParse({ title: "x".repeat(61) }).success, false);
+});
+
+test("extractMediaLibraryItemId and extractFirstCustomEmojiId parse chat media references accurately", () => {
+  const id = "550e8400-e29b-41d4-a716-446655440000";
+  assert.equal(extractMediaLibraryItemId(`/api/v1/media-library/${id}`), id);
+  assert.equal(
+    extractMediaLibraryItemId(`https://comms.example.com/api/v1/media-library/${id}?token=abc`),
+    id,
+  );
+  assert.equal(extractMediaLibraryItemId("/stickers/ok.png"), null);
+  assert.equal(extractMediaLibraryItemId("/gifs/party.gif"), null);
+  assert.equal(extractMediaLibraryItemId("/api/v1/media-library/not-a-uuid"), null);
+  assert.equal(extractMediaLibraryItemId(null), null);
+
+  assert.equal(extractFirstCustomEmojiId(`Привет ${formatCustomEmojiToken(id, "🔥")}!`), id);
+  assert.equal(extractFirstCustomEmojiId("Обычный текст 🔥"), null);
+  assert.equal(extractFirstCustomEmojiId(null), null);
+});
+
+test("createMediaLibraryApiMethods hits personal meta/save/unsave endpoints", async () => {
+  const calls: Array<{ method: string; path: string }> = [];
+  const methods = createMediaLibraryApiMethods({
+    get: async <R>(path: string) => {
+      calls.push({ method: "GET", path });
+      return {} as R;
+    },
+    post: async <R>(path: string) => {
+      calls.push({ method: "POST", path });
+      return {} as R;
+    },
+    del: async <R>(path: string) => {
+      calls.push({ method: "DELETE", path });
+      return {} as R;
+    },
+    postForm: async <R>(path: string) => {
+      calls.push({ method: "POST_FORM", path });
+      return {} as R;
+    },
+  });
+
+  const id = "550e8400-e29b-41d4-a716-446655440000";
+  await methods.listMediaLibrary("tok");
+  await methods.getMediaLibraryItemMeta("tok", id);
+  await methods.saveMediaLibraryItem("tok", id);
+  await methods.unsaveMediaLibraryItem("tok", id);
+
+  assert.deepEqual(calls, [
+    { method: "GET", path: "/api/v1/media-library" },
+    { method: "GET", path: `/api/v1/media-library/${id}/meta` },
+    { method: "POST", path: `/api/v1/media-library/${id}/save` },
+    { method: "DELETE", path: `/api/v1/media-library/${id}/save` },
+  ]);
 });

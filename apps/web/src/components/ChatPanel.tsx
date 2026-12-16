@@ -1708,6 +1708,7 @@ export function ChatPanel({
               conversationId={conversationId}
               draftKey={composerDraftKey}
               botCommands={tg.botCommands}
+              botQuickActions={tg.botQuickActions}
               token={token}
               isEmployee={isEmployee}
               canPost={effectiveCanPost}
@@ -1783,6 +1784,8 @@ export function ChatPanel({
               conversationId={conversationId}
               token={token}
               commentsEnabled={commentsEnabled}
+              botCommands={tg.threadBotCommands}
+              botQuickActions={tg.threadQuickActions}
               isEmployee={isEmployee}
               canComment={resolvedCanComment}
               commentReadOnlyReason={commentReadOnlyReason ?? readOnlyReason}

@@ -4,6 +4,8 @@ import {
   type ChatMessageDTO,
   type ConversationType,
   canShowMessageAction,
+  extractFirstCustomEmojiId,
+  extractMediaLibraryItemId,
   extractQuotablePlainText,
   MESSAGE_ACTION_LABELS,
   type MessageActionContext,
@@ -18,8 +20,10 @@ import {
   View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { formatMobilePreview } from "../../chatUtils";
+import { formatMobilePreview, parseMediaContent } from "../../chatUtils";
 import { BackPriority, useBackHandler } from "../../hooks/useBackHandler";
+import { emitOpenEmojiPack } from "../../lib/emojiPackEvents";
+import { emitOpenMediaLibraryItem } from "../../lib/mediaLibraryEvents";
 import {
   buildMessageMenuActions,
   computeReactionStripWidth,
@@ -99,6 +103,12 @@ export function MobileMessageContextMenu(p: MobileMessageContextMenuProps) {
     commentsEnabled: p.commentsEnabled,
   };
   const actions = buildMessageMenuActions(msg, ctx);
+  const mediaPayload =
+    !msg.deletedAt && (msg.type === "gif" || msg.type === "sticker")
+      ? parseMediaContent(msg.content)
+      : null;
+  const mediaLibraryItemId = mediaPayload ? extractMediaLibraryItemId(mediaPayload.url) : null;
+  const customEmojiId = !msg.deletedAt ? extractFirstCustomEmojiId(msg.content) : null;
   const canQuoteFragment =
     Boolean(p.onQuoteFragment) &&
     canShowMessageAction("reply", msg, ctx) &&
@@ -208,10 +218,50 @@ export function MobileMessageContextMenu(p: MobileMessageContextMenuProps) {
               </Text>
             </View>
 
-            {actions.length > 0 ? (
+            {actions.length > 0 || mediaLibraryItemId || customEmojiId ? (
               <View onStartShouldSetResponder={() => true} style={s.menu}>
+                {mediaLibraryItemId && mediaPayload ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => {
+                      hapticLight();
+                      p.onClose();
+                      emitOpenMediaLibraryItem({
+                        itemId: mediaLibraryItemId,
+                        kind: msg.type === "gif" ? "gif" : "sticker",
+                        url: mediaPayload.url,
+                        title: mediaPayload.title,
+                      });
+                    }}
+                    style={({ pressed }) => [s.menuRow, pressed && s.menuRowPressed]}
+                  >
+                    <Text style={s.menuLabel}>
+                      {msg.type === "gif" ? "Добавить GIF себе" : "Добавить стикер себе"}
+                    </Text>
+                    <Ionicons name="bookmark-outline" size={19} color={colors.textSecondary} />
+                  </Pressable>
+                ) : null}
+                {customEmojiId ? (
+                  <Pressable
+                    accessibilityRole="button"
+                    onPress={() => {
+                      hapticLight();
+                      p.onClose();
+                      emitOpenEmojiPack({ itemId: customEmojiId });
+                    }}
+                    style={({ pressed }) => [
+                      s.menuRow,
+                      Boolean(mediaLibraryItemId) && s.menuRowBorder,
+                      pressed && s.menuRowPressed,
+                    ]}
+                  >
+                    <Text style={s.menuLabel}>Пак эмодзи</Text>
+                    <Ionicons name="sparkles-outline" size={19} color={colors.textSecondary} />
+                  </Pressable>
+                ) : null}
                 {actions.map((a, idx) => {
-                  const showDeleteDivider = a.key === "delete" && idx > 0;
+                  const hasPrevExtra = Boolean(mediaLibraryItemId || customEmojiId);
+                  const showDeleteDivider = a.key === "delete" && (idx > 0 || hasPrevExtra);
                   const iconName: IoniconName =
                     a.key === "pin" && isPinned ? "pin" : ACTION_ICONS[a.key];
                   return (
@@ -222,7 +272,7 @@ export function MobileMessageContextMenu(p: MobileMessageContextMenuProps) {
                         onPress={() => run(a.key)}
                         style={({ pressed }) => [
                           s.menuRow,
-                          idx > 0 && !showDeleteDivider && s.menuRowBorder,
+                          (idx > 0 || hasPrevExtra) && !showDeleteDivider && s.menuRowBorder,
                           pressed && s.menuRowPressed,
                         ]}
                       >

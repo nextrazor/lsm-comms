@@ -1,5 +1,9 @@
 import { toLocalDateKey } from "./date-time.js";
-import type { MeetingRecurrenceRule, MeetingRsvpStatus } from "./types.js";
+import type {
+  ExchangeCalendarAttendeeDTO,
+  MeetingRecurrenceRule,
+  MeetingRsvpStatus,
+} from "./types.js";
 
 export type PersistableCalendarViewMode = "month" | "week" | "agenda";
 export type CalendarViewMode = PersistableCalendarViewMode | "assistant";
@@ -98,4 +102,64 @@ export function buildMonthGrid(anchorDate: Date): Date[] {
     { length: 42 },
     (_, i) => new Date(s.getFullYear(), s.getMonth(), s.getDate() + i),
   );
+}
+
+export type ExternalRsvpTone = "success" | "warning" | "danger" | "neutral";
+
+const EXTERNAL_RSVP_META: Record<string, { label: string; tone: ExternalRsvpTone }> = {
+  accept: { label: "Принято", tone: "success" },
+  accepted: { label: "Принято", tone: "success" },
+  tentative: { label: "Под вопросом", tone: "warning" },
+  decline: { label: "Отклонено", tone: "danger" },
+  declined: { label: "Отклонено", tone: "danger" },
+  organizer: { label: "Организатор", tone: "neutral" },
+  unknown: { label: "Без ответа", tone: "neutral" },
+  noresponsereceived: { label: "Без ответа", tone: "neutral" },
+};
+
+export function formatExternalRsvpStatus(raw: string | null | undefined): {
+  label: string;
+  tone: ExternalRsvpTone;
+} {
+  const trimmed = raw?.trim();
+  if (!trimmed) return { label: "Без ответа", tone: "neutral" };
+  return EXTERNAL_RSVP_META[trimmed.toLowerCase()] ?? { label: trimmed, tone: "neutral" };
+}
+
+export interface GroupedExternalAttendees {
+  required: ExchangeCalendarAttendeeDTO[];
+  optional: ExchangeCalendarAttendeeDTO[];
+  resources: ExchangeCalendarAttendeeDTO[];
+  total: number;
+  allEmails: string[];
+}
+
+export function groupExternalAttendees(
+  attendees: readonly ExchangeCalendarAttendeeDTO[],
+): GroupedExternalAttendees {
+  const required: ExchangeCalendarAttendeeDTO[] = [];
+  const optional: ExchangeCalendarAttendeeDTO[] = [];
+  const resources: ExchangeCalendarAttendeeDTO[] = [];
+  const emailSet = new Set<string>();
+  const allEmails: string[] = [];
+
+  for (const att of attendees) {
+    if (att.type === "optional") optional.push(att);
+    else if (att.type === "resource") resources.push(att);
+    else required.push(att);
+
+    const normEmail = att.email.trim().toLowerCase();
+    if (normEmail.includes("@") && !emailSet.has(normEmail)) {
+      emailSet.add(normEmail);
+      allEmails.push(att.email.trim());
+    }
+  }
+
+  return {
+    required,
+    optional,
+    resources,
+    total: required.length + optional.length + resources.length,
+    allEmails,
+  };
 }

@@ -1,13 +1,20 @@
 import {
   type ActiveGroupVideoChatDTO,
   applyIncomingMessageToTopics,
+  type BotQuickActionButton,
+  buildBotDmQuickActions,
+  buildBuiltInDmBotCommands,
+  buildFeedbackThreadBotCommands,
+  buildFeedbackThreadQuickActions,
   type ComposerBotCommand,
   type ConversationBotDTO,
   type ConversationTopicDTO,
   type FeedTopic,
   getLiveVideoChat,
   isBotApiUser,
+  isFeedbackBotUsername,
   removeTopic,
+  resolveBuiltInDmBotUsername,
   resolveTopicsBackTarget,
   type ServerToClientEvents,
   sortTopics,
@@ -348,7 +355,32 @@ export function useChatTelegramState(opts: {
     [feedTopicGeneral, feedTopicId],
   );
   const topicScope = useMemo(() => (feedTopicId ? { topicId: feedTopicId } : {}), [feedTopicId]);
-  const botCommands = useMemo<ComposerBotCommand[]>(() => toComposerBotCommands(bots), [bots]);
+  const builtInDmBotUsername =
+    opts.conversationType === "dm" ? resolveBuiltInDmBotUsername(opts.peerUser?.email) : null;
+  const botCommands = useMemo<ComposerBotCommand[]>(() => {
+    const fromBots = toComposerBotCommands(bots);
+    if (fromBots.length > 0) return fromBots;
+    return builtInDmBotUsername ? buildBuiltInDmBotCommands(builtInDmBotUsername) : [];
+  }, [bots, builtInDmBotUsername]);
+  const botQuickActions = useMemo<BotQuickActionButton[]>(() => {
+    const dmUsername = botDmUserId ? (bots[0]?.username ?? builtInDmBotUsername) : null;
+    return dmUsername ? buildBotDmQuickActions(dmUsername, botCommands) : [];
+  }, [botCommands, botDmUserId, bots, builtInDmBotUsername]);
+  const feedbackChannelBot = useMemo(
+    () =>
+      opts.conversationType === "channel"
+        ? (bots.find((b) => isFeedbackBotUsername(b.username)) ?? null)
+        : null,
+    [bots, opts.conversationType],
+  );
+  const threadBotCommands = useMemo<ComposerBotCommand[]>(
+    () => (feedbackChannelBot ? buildFeedbackThreadBotCommands(feedbackChannelBot.username) : []),
+    [feedbackChannelBot],
+  );
+  const threadQuickActions = useMemo<BotQuickActionButton[]>(
+    () => (feedbackChannelBot ? buildFeedbackThreadQuickActions() : []),
+    [feedbackChannelBot],
+  );
 
   const backTarget = resolveTopicsBackTarget({ isMobile, topicsEnabled, activeTopicId });
   const onBack = backTarget === "topics-list" ? closeTopic : onMobileBack;
@@ -457,6 +489,9 @@ export function useChatTelegramState(opts: {
     topicScope,
     draftKey: feedTopicId ? `${conversationId}:topic:${feedTopicId}` : conversationId,
     botCommands,
+    botQuickActions,
+    threadBotCommands,
+    threadQuickActions,
     onBack,
     showPane: topicsEnabled && !isMobile && topicsOpen,
     showMobileList: topicsEnabled && isMobile && !activeTopicId,

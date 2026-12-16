@@ -4,9 +4,14 @@ import {
   type MediaLibraryKind,
   type UserRole,
 } from "@lsm/shared/client";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { ActivityIndicator, Image, Pressable, ScrollView, Text, View } from "react-native";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ActivityIndicator, Alert, Image, Pressable, ScrollView, Text, View } from "react-native";
 import { mobileApi } from "../../api";
+import {
+  emitMediaLibraryChanged,
+  getMediaLibraryVersion,
+  subscribeMediaLibraryChanged,
+} from "../../lib/mediaLibraryEvents";
 import { pickGalleryMedia } from "../../screens/chatDetailHelpers";
 import { useAppTheme } from "../../theme";
 import {
@@ -55,6 +60,7 @@ export function EmojiStickerGifSheet({
   const [loading, setLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const loadedVersionRef = useRef<number>(-1);
 
   const loadLibrary = useCallback(async () => {
     setLoading(true);
@@ -63,6 +69,7 @@ export function EmojiStickerGifSheet({
       const res = await mobileApi.listMediaLibrary(serverUrl, token);
       setStickers(res.stickers);
       setGifs(res.gifs);
+      loadedVersionRef.current = getMediaLibraryVersion();
       setLoaded(true);
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Не удалось загрузить медиатеку");
@@ -72,10 +79,25 @@ export function EmojiStickerGifSheet({
   }, [serverUrl, token]);
 
   useEffect(() => {
-    if (visible && tab !== "emoji" && !loaded && !loading) {
+    if (
+      visible &&
+      tab !== "emoji" &&
+      !loading &&
+      (!loaded || loadedVersionRef.current !== getMediaLibraryVersion())
+    ) {
       void loadLibrary();
     }
   }, [loadLibrary, loaded, loading, tab, visible]);
+
+  useEffect(
+    () =>
+      subscribeMediaLibraryChanged(() => {
+        if (visible && tab !== "emoji") {
+          void loadLibrary();
+        }
+      }),
+    [loadLibrary, tab, visible],
+  );
 
   useEffect(() => {
     if (!visible) setSearch("");
@@ -110,11 +132,39 @@ export function EmojiStickerGifSheet({
       } else {
         setGifs((prev) => [res.item, ...prev]);
       }
+      emitMediaLibraryChanged();
+      loadedVersionRef.current = getMediaLibraryVersion();
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Не удалось загрузить файл");
     } finally {
       setUploading(false);
     }
+  };
+
+  const confirmRemoveSaved = (item: MediaLibraryItemDTO) => {
+    if (item.isBuiltIn) return;
+    const label = item.kind === "gif" ? "GIF" : "стикер";
+    Alert.alert(`Убрать ${label}?`, `«${item.title}» будет убран из вашей коллекции.`, [
+      { text: "Отмена", style: "cancel" },
+      {
+        text: "Убрать",
+        style: "destructive",
+        onPress: () => {
+          void mobileApi
+            .unsaveMediaLibraryItem(serverUrl, token, item.id)
+            .then(() => {
+              if (item.kind === "sticker") {
+                setStickers((prev) => prev.filter((x) => x.id !== item.id));
+              } else {
+                setGifs((prev) => prev.filter((x) => x.id !== item.id));
+              }
+              emitMediaLibraryChanged();
+              loadedVersionRef.current = getMediaLibraryVersion();
+            })
+            .catch((e) => setErr(e instanceof Error ? e.message : "Не удалось убрать элемент"));
+        },
+      },
+    ]);
   };
 
   return (
@@ -190,6 +240,7 @@ export function EmojiStickerGifSheet({
                       onSelectMedia(tab, item);
                       onClose();
                     }}
+                    onLongPress={item.isBuiltIn ? undefined : () => confirmRemoveSaved(item)}
                     style={[s.mediaTile, tab === "sticker" ? s.stickerTile : s.gifTile]}
                   >
                     <Image
@@ -210,6 +261,11 @@ export function EmojiStickerGifSheet({
               })}
             </ScrollView>
           )}
+          <Text style={s.privacyHint}>
+            {tab === "gif"
+              ? "Загруженные и добавленные из чатов GIF видны только вам"
+              : "Загруженные и добавленные из чатов стикеры видны только вам"}
+          </Text>
         </View>
       )}
     </ModalSheet>
@@ -252,4 +308,5 @@ const useStyles = createThemedStyles((c) => ({
   },
   gifBadgeTxt: { color: "#ffffff", fontSize: 9, fontWeight: "800" },
   mediaTitle: { fontSize: 10, color: c.textMuted, fontWeight: "500" },
+  privacyHint: { fontSize: 11, color: c.textMuted, textAlign: "center" },
 }));

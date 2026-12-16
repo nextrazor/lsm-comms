@@ -29,12 +29,8 @@ import { botAvatarStyle } from "../../lib/botAvatarTint";
 import { formatDateSeparator, getSenderNameColor } from "../../lib/uiHelpers";
 import { EmojiGlyph, JumboEmojiCluster } from "../EmojiRenderer";
 import { StatusEmojiBadge, UserAvatar } from "../UserAvatar";
-import {
-  formatMessagePreview,
-  formatTimeHHMM,
-  parseMediaContent,
-  resolveMediaSrc,
-} from "./chatUtils";
+import { formatMessagePreview, formatTimeHHMM, parseMediaContent } from "./chatUtils";
+import { ChatLibraryMediaFigure } from "./MediaLibraryItemModal";
 import type { MessageContextMenuTarget } from "./MessageContextMenu";
 import { MessageDiscussionFooter } from "./MessageDiscussionFooter";
 import { MessageHoverActions } from "./MessageHoverActions";
@@ -536,14 +532,12 @@ export const MessageRow = memo(function MessageRow({
         {forwardedHeader}
         {replyQuote}
         <div className="relative inline-flex flex-col items-end">
-          <img
-            src={resolveMediaSrc(mediaPayload.url, token)}
-            alt={mediaPayload.title || "Стикер"}
-            loading="lazy"
-            decoding="async"
-            onLoad={onMediaLoad}
-            className="h-36 w-36 object-contain drop-shadow-md"
-            data-testid="chat-sticker-img"
+          <ChatLibraryMediaFigure
+            kind="sticker"
+            url={mediaPayload.url}
+            title={mediaPayload.title}
+            token={token}
+            onMediaLoad={onMediaLoad}
           />
           <div className="mt-1 inline-flex items-center gap-1 rounded-full bg-black/45 px-2 py-0.5 text-[10px] text-slate-200 backdrop-blur-xs">
             {pinBadges}
@@ -601,20 +595,13 @@ export const MessageRow = memo(function MessageRow({
         )}
         {isGif && mediaPayload && (
           <div className="mt-0.5">
-            <div className="relative inline-block overflow-hidden rounded-xl">
-              <img
-                src={resolveMediaSrc(mediaPayload.url, token)}
-                alt={mediaPayload.title || "GIF"}
-                loading="lazy"
-                decoding="async"
-                onLoad={onMediaLoad}
-                className="max-h-52 rounded-xl object-cover"
-                data-testid="chat-gif-img"
-              />
-              <span className="absolute left-2 top-2 rounded-md bg-black/60 px-1.5 py-0.5 text-[10px] font-bold text-slate-100 backdrop-blur-xs">
-                GIF
-              </span>
-            </div>
+            <ChatLibraryMediaFigure
+              kind="gif"
+              url={mediaPayload.url}
+              title={mediaPayload.title}
+              token={token}
+              onMediaLoad={onMediaLoad}
+            />
           </div>
         )}
         {isAi && <PlushkinAiHeaderMeta aiMeta={msg.aiMeta} />}

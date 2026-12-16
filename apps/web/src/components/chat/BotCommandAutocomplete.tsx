@@ -1,9 +1,12 @@
 import {
   applyBotCommandInsert,
+  type BotQuickActionButton,
   type ComposerBotCommand,
   extractSlashQuery,
   type FlattenedBotCommandItem,
   filterComposerBotCommands,
+  hasCommandPrefix,
+  toggleCommandPrefix,
 } from "@lsm/shared/client";
 import { Bot } from "lucide-react";
 import {
@@ -98,17 +101,71 @@ function BotCommandAutocomplete({
   );
 }
 
+/** Compact Telegram-style quick-action buttons rendered above the composer in bot chats & threads. */
+function BotQuickActionsBar({
+  actions,
+  text,
+  busy,
+  inCall,
+  onTrigger,
+}: {
+  actions: readonly BotQuickActionButton[];
+  text: string;
+  busy: boolean;
+  inCall: boolean;
+  onTrigger: (action: BotQuickActionButton) => void;
+}) {
+  return (
+    <div
+      data-testid="bot-quick-actions-bar"
+      className={`border-b border-line/60 ${inCall ? "px-3 py-1.5" : "px-3.5 sm:px-6 py-1.5"}`}
+    >
+      <div
+        className={`flex items-center gap-1.5 overflow-x-auto pb-0.5 ${inCall ? "" : "mx-auto w-full max-w-[820px]"}`}
+      >
+        {actions.map((action) => {
+          const isToggleActive =
+            action.mode === "toggle_prefix" && hasCommandPrefix(text, action.command);
+          return (
+            <button
+              key={action.id}
+              type="button"
+              disabled={busy && action.mode === "send"}
+              aria-pressed={action.mode === "toggle_prefix" ? isToggleActive : undefined}
+              title={action.description}
+              data-testid={`bot-quick-action-${action.id}`}
+              onClick={() => onTrigger(action)}
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11.5px] font-medium transition-colors disabled:opacity-50 ${
+                isToggleActive
+                  ? "border-amber-500/45 bg-amber-500/15 text-amber-300"
+                  : "border-line-strong bg-surface-elevated text-fg-secondary hover:border-accent/50 hover:bg-tint-strong hover:text-fg"
+              }`}
+            >
+              {action.emoji && <span aria-hidden="true">{action.emoji}</span>}
+              <span>{action.label}</span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 /**
- * Composer glue for bot slash commands: derives the picker from the draft, owns keyboard
- * navigation and returns ready-to-render nodes so `MessageComposer` only wires a few lines.
+ * Composer glue for bot slash commands and quick-action buttons: derives the picker from the
+ * draft, owns keyboard navigation and returns ready-to-render nodes so `MessageComposer` stays lean.
  */
 export function useBotCommandAutocomplete(opts: {
   botCommands: ComposerBotCommand[] | undefined;
+  quickActions?: readonly BotQuickActionButton[];
   text: string;
   cursorPos: number;
   enabled: boolean;
+  busy?: boolean;
+  inCall?: boolean;
   setText: (next: string) => void;
   setCursorPos: (pos: number) => void;
+  onSendCommand?: (command: string) => Promise<boolean>;
   textareaRef: RefObject<HTMLTextAreaElement | null>;
 }): {
   open: boolean;
@@ -117,9 +174,22 @@ export function useBotCommandAutocomplete(opts: {
   /** Picks the highlighted command (mobile Enter path); true when consumed. */
   pickActive: () => boolean;
   dropdown: ReactNode;
+  quickActionsBar: ReactNode;
   triggerButton: ReactNode;
 } {
-  const { botCommands, text, cursorPos, enabled, setText, setCursorPos, textareaRef } = opts;
+  const {
+    botCommands,
+    quickActions,
+    text,
+    cursorPos,
+    enabled,
+    busy = false,
+    inCall = false,
+    setText,
+    setCursorPos,
+    onSendCommand,
+    textareaRef,
+  } = opts;
   const onApplyText = (next: string) => {
     setText(next);
     setCursorPos(next.length);
@@ -131,6 +201,7 @@ export function useBotCommandAutocomplete(opts: {
   };
   const [index, setIndex] = useState(0);
   const [dismissed, setDismissed] = useState(false);
+  const [sendingQuick, setSendingQuick] = useState(false);
   const hasCommands = enabled && (botCommands?.length ?? 0) > 0;
   const query = hasCommands ? extractSlashQuery(text, cursorPos) : null;
   const items = useMemo(
@@ -155,6 +226,21 @@ export function useBotCommandAutocomplete(opts: {
     const item = open ? items[safeIndex] : undefined;
     if (item) select(item);
     return Boolean(item);
+  };
+  const handleQuickAction = (action: BotQuickActionButton) => {
+    if (action.mode === "send" && onSendCommand) {
+      if (busy || sendingQuick) return;
+      setSendingQuick(true);
+      void Promise.resolve(onSendCommand(action.command)).finally(() => setSendingQuick(false));
+      return;
+    }
+    if (action.mode === "toggle_prefix") {
+      const { nextText } = toggleCommandPrefix(text, action.command);
+      onApplyText(nextText);
+      return;
+    }
+    setDismissed(true);
+    onApplyText(action.insertText ?? `${action.command} `);
   };
 
   return {
@@ -188,6 +274,16 @@ export function useBotCommandAutocomplete(opts: {
         onSelect={select}
       />
     ) : null,
+    quickActionsBar:
+      enabled && quickActions && quickActions.length > 0 ? (
+        <BotQuickActionsBar
+          actions={quickActions}
+          text={text}
+          busy={busy || sendingQuick}
+          inCall={inCall}
+          onTrigger={handleQuickAction}
+        />
+      ) : null,
     triggerButton:
       hasCommands && !text.trim() ? (
         <button
