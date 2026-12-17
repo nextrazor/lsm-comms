@@ -3,44 +3,43 @@ import {
   type AttendeeAvailabilityDTO,
   type AvailabilityBlockDTO,
   type AvailabilityBusyType,
+  computeNonWorkingBands,
   formatZonedHM,
+  getZonedTimelineMinuteMs,
+  getZonedTimelineMinutesFromTimestamp,
 } from "@lsm/shared/client";
+import { useEffect, useRef, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { MobileUserAvatar } from "../../components/MobileUserAvatar";
 import { TABULAR_NUMS, useAppTheme } from "../../theme";
 import { Badge, createThemedStyles } from "../../ui";
+import {
+  computeMobileTimelineScrollX,
+  toLocalDateNoon,
+  toLocalTimeSafe,
+} from "../meetingScheduleUi";
 import { BUSY_META, getBusyTone } from "./AvailabilityStatusStrip";
 
 const SA_ATTENDEE_COL_W = 148;
 export const SA_SLOT_WIDTH = 22;
 export const SA_SLOT_STEP = 30;
 
-export const saMinutesToHM = (total: number): string => {
-  const c = Math.max(0, Math.min(24 * 60, Math.round(total)));
-  return `${String(Math.floor(c / 60)).padStart(2, "0")}:${String(c % 60).padStart(2, "0")}`;
-};
-
 export const saParseTimeToMinutes = (s: string): number => {
   const m = /^(\d{2}):(\d{2})/.exec(s);
   return m ? Math.max(0, Math.min(23 * 60 + 59, Number(m[1]) * 60 + Number(m[2]))) : 540;
 };
 
-export const saParseDateOnly = (dateStr: string): Date => {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr);
-  return m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0) : new Date();
-};
+export const saParseDateOnly = toLocalDateNoon;
 
-export const saParseTimeOnly = (dateStr: string, timeStr: string): Date => {
-  const base = saParseDateOnly(dateStr);
-  const mins = saParseTimeToMinutes(timeStr);
-  base.setHours(Math.floor(mins / 60), mins % 60, 0, 0);
-  return base;
-};
+export const saParseTimeOnly = (_dateStr: string, timeStr: string): Date =>
+  toLocalTimeSafe(timeStr);
 
 export function computeSummarySlots(
   attendees: AttendeeAvailabilityDTO[],
   dayWindow: { from: Date; isoWeekday: number } | null,
   slotMinutes: number[],
+  dateStr: string,
+  timezone: string,
 ): SummarySlot[] {
   if (!dayWindow) return [];
   const baseMs = dayWindow.from.getTime();
@@ -53,17 +52,20 @@ export function computeSummarySlots(
     free: 0,
   };
   return slotMinutes.map((minuteOfDay, idx) => {
-    const ss = baseMs + minuteOfDay * 60_000;
-    const se = ss + SA_SLOT_STEP * 60_000;
+    const dayOffset = Math.floor(minuteOfDay / 1440);
+    const localMin = minuteOfDay % 1440;
+    const slotIsoWeekday = ((dayWindow.isoWeekday - 1 + dayOffset) % 7) + 1;
+    const ss = getZonedTimelineMinuteMs(dateStr, minuteOfDay, timezone, baseMs);
+    const se = getZonedTimelineMinuteMs(dateStr, minuteOfDay + SA_SLOT_STEP, timezone, baseMs);
     let freeCount = 0;
     let anyWorking = attendees.length === 0;
     let worst: AvailabilityBusyType = "free";
     for (const att of attendees) {
-      const isWd = att.workingHours.daysOfWeek.includes(dayWindow.isoWeekday);
+      const isWd = att.workingHours.daysOfWeek.includes(slotIsoWeekday);
       if (
         isWd &&
-        minuteOfDay >= att.workingHours.startMinutes &&
-        minuteOfDay + SA_SLOT_STEP <= att.workingHours.endMinutes
+        localMin >= att.workingHours.startMinutes &&
+        localMin + SA_SLOT_STEP <= att.workingHours.endMinutes
       ) {
         anyWorking = true;
       }
@@ -118,12 +120,15 @@ interface SchedulingAssistantGridProps {
   totalViewMin: number;
   timelineWidth: number;
   selStart: number;
-  selEnd: number;
+  selEndInfo: { endTimeStr: string; dayOffset: number };
   selectionOverlay: { left: number; width: number } | null;
   dayWindow: { from: Date; isoWeekday: number } | null;
+  dateStr: string;
+  timezone: string;
   participantIds: string[];
   extraEmails: string[];
   onChangeTime: (hm: string) => void;
+  onSelectSlotMinute?: (minuteOfDay: number) => void;
   onChangeParticipants: (next: string[]) => void;
   onChangeExtraEmails?: (next: string[]) => void;
 }
@@ -157,35 +162,74 @@ export function SchedulingAssistantGrid({
   totalViewMin,
   timelineWidth,
   selStart,
-  selEnd,
+  selEndInfo,
   selectionOverlay,
   dayWindow,
+  dateStr,
+  timezone,
   participantIds,
   extraEmails,
   onChangeTime,
+  onSelectSlotMinute,
   onChangeParticipants,
   onChangeExtraEmails,
 }: SchedulingAssistantGridProps) {
   const { colors } = useAppTheme();
   const s = useStyles();
+  const scrollRef = useRef<ScrollView>(null);
+  const [viewportWidth, setViewportWidth] = useState(0);
+  const lastScrolledKeyRef = useRef("");
+
+  useEffect(() => {
+    if (!selectionOverlay || viewportWidth <= SA_ATTENDEE_COL_W) return;
+    const key = `${dateStr}|${selStart}|${startMin}`;
+    if (lastScrolledKeyRef.current === key) return;
+    const prevParts = lastScrolledKeyRef.current.split("|");
+    const animated =
+      prevParts[0] === dateStr &&
+      prevParts[2] === String(startMin) &&
+      lastScrolledKeyRef.current !== "";
+    lastScrolledKeyRef.current = key;
+    const x = computeMobileTimelineScrollX({
+      viewportWidth,
+      attendeeColWidth: SA_ATTENDEE_COL_W,
+      slotWidth: SA_SLOT_WIDTH,
+      startMin,
+      selStart,
+      selectionLeft: selectionOverlay.left,
+      selectionWidth: selectionOverlay.width,
+    });
+    if (x !== null) scrollRef.current?.scrollTo({ x, animated });
+  }, [dateStr, selStart, selectionOverlay, startMin, viewportWidth]);
+
+  const pickMinute = (m: number) => {
+    if (onSelectSlotMinute) onSelectSlotMinute(m);
+    else onChangeTime(minutesToHM(((m % 1440) + 1440) % 1440));
+  };
 
   const getBlockGeom = (b: AvailabilityBlockDTO) => {
     if (!dayWindow) return null;
-    const baseMs = dayWindow.from.getTime();
-    const vs = baseMs + startMin * 60_000;
-    const ve = baseMs + endMin * 60_000;
-    const bs = Math.max(vs, Date.parse(b.startAt));
-    const be = Math.min(ve, Date.parse(b.endAt));
+    const bStartMin = getZonedTimelineMinutesFromTimestamp(
+      Date.parse(b.startAt),
+      dateStr,
+      timezone,
+    );
+    const bEndMin = Math.max(
+      bStartMin + 1,
+      getZonedTimelineMinutesFromTimestamp(Date.parse(b.endAt), dateStr, timezone),
+    );
+    const bs = Math.max(startMin, bStartMin);
+    const be = Math.min(endMin, bEndMin);
     if (be <= bs) return null;
     return {
-      left: ((bs - vs) / (totalViewMin * 60_000)) * timelineWidth,
-      width: Math.max(5, ((be - bs) / (totalViewMin * 60_000)) * timelineWidth),
+      left: ((bs - startMin) / totalViewMin) * timelineWidth,
+      width: Math.max(5, ((be - bs) / totalViewMin) * timelineWidth),
     };
   };
 
   return (
-    <View style={s.gridCard}>
-      <ScrollView horizontal showsHorizontalScrollIndicator>
+    <View style={s.gridCard} onLayout={(e) => setViewportWidth(e.nativeEvent.layout.width)}>
+      <ScrollView ref={scrollRef} horizontal showsHorizontalScrollIndicator>
         <View style={{ width: SA_ATTENDEE_COL_W + timelineWidth }}>
           <View style={s.gridHead}>
             <View style={[s.attCol, { width: SA_ATTENDEE_COL_W }]}>
@@ -198,181 +242,230 @@ export function SchedulingAssistantGrid({
                     style={[
                       s.selBandPill,
                       {
-                        left: Math.max(0, selectionOverlay.left + selectionOverlay.width / 2 - 42),
+                        left: Math.max(
+                          4,
+                          Math.min(
+                            Math.max(4, timelineWidth - 116),
+                            selectionOverlay.left + selectionOverlay.width / 2 - 56,
+                          ),
+                        ),
                       },
                     ]}
                   >
                     <Text style={[s.selBandText, TABULAR_NUMS]}>
-                      {minutesToHM(selStart)}–{minutesToHM(selEnd)}
+                      {minutesToHM(selStart)}–{selEndInfo.endTimeStr}
+                      {selEndInfo.dayOffset > 0 ? ` (+${selEndInfo.dayOffset} д.)` : ""}
                     </Text>
                   </View>
                 ) : null}
               </View>
               <View style={s.hoursRow}>
                 {hours.map((h) => (
-                  <View key={h} style={[s.hourCell, { width: SA_SLOT_WIDTH * 2 }]}>
-                    <Text style={[s.hourText, TABULAR_NUMS]}>{String(h).padStart(2, "0")}:00</Text>
+                  <View
+                    key={h}
+                    style={[
+                      s.hourCell,
+                      h === 24 && { borderLeftWidth: 2, borderLeftColor: colors.accent },
+                      { width: SA_SLOT_WIDTH * 2 },
+                    ]}
+                  >
+                    <Text style={[s.hourText, TABULAR_NUMS]} numberOfLines={1}>
+                      {String(h % 24).padStart(2, "0")}:00
+                    </Text>
+                    {h === 24 ? (
+                      <Text style={s.hourSubText} numberOfLines={1}>
+                        +1 д.
+                      </Text>
+                    ) : null}
                   </View>
                 ))}
               </View>
             </View>
           </View>
 
-          <View style={s.summaryRow}>
-            <View style={[s.attCol, s.summaryLabelCol, { width: SA_ATTENDEE_COL_W }]}>
-              <View style={s.flex1}>
-                <Text style={s.attName} numberOfLines={1}>
-                  Все участники
-                </Text>
-                <Text style={s.attSub}>Сводно</Text>
-              </View>
-              {summary ? (
-                <Badge
-                  size="xs"
-                  tone={
-                    summary.conflictCount > 0
-                      ? "danger"
-                      : summary.tentativeCount > 0
-                        ? "warning"
-                        : "success"
-                  }
-                  label={`${summary.freeCount}/${summary.totalCount}`}
-                />
-              ) : null}
-            </View>
-            <View style={[s.slotsStrip, { width: timelineWidth }]}>
-              {summarySlots.map((c) => {
-                const tone = getBusyTone(c.worst, colors);
-                const bg =
-                  c.totalCount === 0
-                    ? "transparent"
-                    : c.worst !== "free"
-                      ? tone.bg
-                      : c.allNonWorking
-                        ? colors.tintStrong
-                        : colors.successSurface;
-                return (
-                  <Pressable
-                    key={c.idx}
-                    onPress={() => onChangeTime(minutesToHM(c.minuteOfDay))}
-                    style={[s.slotCell, { width: SA_SLOT_WIDTH, backgroundColor: bg }]}
-                  />
-                );
-              })}
-            </View>
-          </View>
-
-          {attendees.map((att) => {
-            const tone = getBusyTone(att.selectedSlotStatus, colors);
-            const isWd = dayWindow
-              ? att.workingHours.daysOfWeek.includes(dayWindow.isoWeekday)
-              : true;
-            const whS = isWd ? att.workingHours.startMinutes : endMin;
-            const whE = isWd ? att.workingHours.endMinutes : startMin;
-            const nwLeftW = Math.max(0, ((whS - startMin) / totalViewMin) * timelineWidth);
-            const nwRightX = Math.min(
-              timelineWidth,
-              ((whE - startMin) / totalViewMin) * timelineWidth,
-            );
-            const nwRightW = Math.max(0, timelineWidth - nwRightX);
-            const attEmail = att.email;
-
-            return (
-              <View key={att.key} style={s.attRow}>
-                <View style={[s.attCol, { width: SA_ATTENDEE_COL_W }]}>
-                  <MobileUserAvatar
-                    serverUrl={serverUrl}
-                    displayName={att.displayName}
-                    size={26}
-                    fontSize={10}
-                  />
-                  <View style={s.flex1}>
-                    <Text style={s.attName} numberOfLines={1}>
-                      {att.displayName}
-                    </Text>
-                    <Text style={[s.attStatus, { color: tone.text }]} numberOfLines={1}>
-                      {BUSY_META[att.selectedSlotStatus].shortLabel}
-                      {att.isOrganizer ? " · Вы" : att.isExternalMailbox ? " · Outlook" : ""}
-                    </Text>
-                  </View>
-                  {!att.isOrganizer ? (
-                    <Pressable
-                      hitSlop={6}
-                      onPress={() => {
-                        if (att.userId) {
-                          onChangeParticipants(participantIds.filter((id) => id !== att.userId));
-                        } else if (attEmail && onChangeExtraEmails) {
-                          onChangeExtraEmails(
-                            extraEmails.filter((e) => e.toLowerCase() !== attEmail.toLowerCase()),
-                          );
-                        }
-                      }}
-                    >
-                      <Ionicons name="close" size={14} color={colors.textDim} />
-                    </Pressable>
-                  ) : null}
+          <View style={s.gridBody}>
+            <View style={s.summaryRow}>
+              <View style={[s.attCol, s.summaryLabelCol, { width: SA_ATTENDEE_COL_W }]}>
+                <View style={s.flex1}>
+                  <Text style={s.attName} numberOfLines={1}>
+                    Все участники
+                  </Text>
+                  <Text style={s.attSub}>Сводно</Text>
                 </View>
-
-                <View style={[s.attTimeline, { width: timelineWidth }]}>
-                  {isWd && nwLeftW > 0 ? (
-                    <View style={[s.nonWorkShade, { left: 0, width: nwLeftW }]} />
-                  ) : null}
-                  {isWd && nwRightW > 0 ? (
-                    <View style={[s.nonWorkShade, { left: nwRightX, width: nwRightW }]} />
-                  ) : null}
-                  {!isWd ? (
-                    <View style={[s.nonWorkShade, { left: 0, width: timelineWidth }]} />
-                  ) : null}
-                  {slotMinutes.map((m) => (
+                {summary ? (
+                  <Badge
+                    size="xs"
+                    tone={
+                      summary.conflictCount > 0
+                        ? "danger"
+                        : summary.tentativeCount > 0
+                          ? "warning"
+                          : "success"
+                    }
+                    label={`${summary.freeCount}/${summary.totalCount}`}
+                  />
+                ) : null}
+              </View>
+              <View style={[s.slotsStrip, { width: timelineWidth }]}>
+                {summarySlots.map((c) => {
+                  const tone = getBusyTone(c.worst, colors);
+                  const bg =
+                    c.totalCount === 0
+                      ? "transparent"
+                      : c.worst !== "free"
+                        ? tone.bg
+                        : c.allNonWorking
+                          ? colors.tintStrong
+                          : colors.successSurface;
+                  return (
                     <Pressable
-                      key={m}
-                      onPress={() => onChangeTime(minutesToHM(m))}
-                      style={[s.slotCell, { width: SA_SLOT_WIDTH }]}
+                      key={c.idx}
+                      onPress={() => pickMinute(c.minuteOfDay)}
+                      style={[s.slotCell, { width: SA_SLOT_WIDTH, backgroundColor: bg }]}
                     />
-                  ))}
-                  {withUniqueBlockKeys(att.blocks).map(({ key: bk, block }) => {
-                    const geom = getBlockGeom(block);
-                    if (!geom) return null;
-                    const bTone = getBusyTone(block.busyType, colors);
-                    return (
-                      <View
-                        key={bk}
-                        pointerEvents="none"
-                        style={[
-                          s.busyBlock,
-                          {
-                            left: geom.left + 1,
-                            width: Math.max(4, geom.width - 2),
-                            backgroundColor: bTone.blockBg,
-                            borderColor: bTone.border,
-                          },
-                        ]}
-                      >
-                        {geom.width >= 54 ? (
-                          <Text
-                            style={[s.busyBlockText, { color: bTone.blockText }]}
-                            numberOfLines={1}
-                          >
-                            {block.subject || BUSY_META[block.busyType].shortLabel}
-                          </Text>
+                  );
+                })}
+              </View>
+            </View>
+
+            {attendees.map((att) => {
+              const tone = getBusyTone(att.selectedSlotStatus, colors);
+              const nonWorkBands = dayWindow
+                ? computeNonWorkingBands(startMin, endMin, dayWindow.isoWeekday, att.workingHours)
+                : [];
+              const attEmail = att.email;
+
+              return (
+                <View key={att.key} style={s.attRow}>
+                  <View style={[s.attCol, { width: SA_ATTENDEE_COL_W }]}>
+                    <MobileUserAvatar
+                      serverUrl={serverUrl}
+                      displayName={att.displayName}
+                      size={26}
+                      fontSize={10}
+                    />
+                    <View style={s.flex1}>
+                      <Text style={s.attName} numberOfLines={1}>
+                        {att.displayName}
+                      </Text>
+                      <View style={s.attMetaRow}>
+                        <Text style={[s.attStatus, { color: tone.text }]} numberOfLines={1}>
+                          {BUSY_META[att.selectedSlotStatus].shortLabel}
+                          {att.isOrganizer
+                            ? " · Вы"
+                            : att.isExternalMailbox
+                              ? " · Outlook"
+                              : att.sourceFlags.exchangeEws && !att.ewsError
+                                ? " · EWS"
+                                : ""}
+                        </Text>
+                        {att.ewsError ? (
+                          <Ionicons
+                            name="warning-outline"
+                            size={12}
+                            color={colors.warningText}
+                            accessibilityLabel={`Ошибка EWS: ${att.ewsError}`}
+                          />
                         ) : null}
                       </View>
-                    );
-                  })}
-                </View>
-              </View>
-            );
-          })}
+                    </View>
+                    {!att.isOrganizer ? (
+                      <Pressable
+                        hitSlop={6}
+                        onPress={() => {
+                          if (att.userId) {
+                            onChangeParticipants(participantIds.filter((id) => id !== att.userId));
+                          } else if (attEmail && onChangeExtraEmails) {
+                            onChangeExtraEmails(
+                              extraEmails.filter((e) => e.toLowerCase() !== attEmail.toLowerCase()),
+                            );
+                          }
+                        }}
+                      >
+                        <Ionicons name="close" size={14} color={colors.textDim} />
+                      </Pressable>
+                    ) : null}
+                  </View>
 
-          {selectionOverlay ? (
-            <View
-              pointerEvents="none"
-              style={[
-                s.selOverlay,
-                { left: SA_ATTENDEE_COL_W + selectionOverlay.left, width: selectionOverlay.width },
-              ]}
-            />
-          ) : null}
+                  <View style={[s.attTimeline, { width: timelineWidth }]}>
+                    {nonWorkBands.map((band) => (
+                      <View
+                        key={band.startMin}
+                        style={[
+                          s.nonWorkShade,
+                          {
+                            left: ((band.startMin - startMin) / totalViewMin) * timelineWidth,
+                            width: ((band.endMin - band.startMin) / totalViewMin) * timelineWidth,
+                          },
+                        ]}
+                      />
+                    ))}
+                    {slotMinutes.map((m) => (
+                      <Pressable
+                        key={m}
+                        onPress={() => pickMinute(m)}
+                        style={[s.slotCell, { width: SA_SLOT_WIDTH }]}
+                      />
+                    ))}
+                    {withUniqueBlockKeys(att.blocks).map(({ key: bk, block }) => {
+                      const geom = getBlockGeom(block);
+                      if (!geom) return null;
+                      const bTone = getBusyTone(block.busyType, colors);
+                      return (
+                        <View
+                          key={bk}
+                          pointerEvents="none"
+                          style={[
+                            s.busyBlock,
+                            {
+                              left: geom.left + 1,
+                              width: Math.max(4, geom.width - 2),
+                              backgroundColor: bTone.blockBg,
+                              borderColor: bTone.border,
+                            },
+                          ]}
+                        >
+                          {geom.width >= 54 ? (
+                            <Text
+                              style={[s.busyBlockText, { color: bTone.blockText }]}
+                              numberOfLines={1}
+                            >
+                              {block.subject || BUSY_META[block.busyType].shortLabel}
+                            </Text>
+                          ) : null}
+                        </View>
+                      );
+                    })}
+                  </View>
+                </View>
+              );
+            })}
+
+            {endMin > 1440 ? (
+              <View
+                pointerEvents="none"
+                style={[
+                  s.midnightGuide,
+                  {
+                    left: SA_ATTENDEE_COL_W + ((1440 - startMin) / totalViewMin) * timelineWidth,
+                  },
+                ]}
+              />
+            ) : null}
+
+            {selectionOverlay ? (
+              <View
+                pointerEvents="none"
+                style={[
+                  s.selOverlay,
+                  {
+                    left: SA_ATTENDEE_COL_W + selectionOverlay.left,
+                    width: selectionOverlay.width,
+                  },
+                ]}
+              />
+            ) : null}
+          </View>
         </View>
       </ScrollView>
 
@@ -442,7 +535,8 @@ const useStyles = createThemedStyles((colors) => ({
     paddingLeft: 4,
     paddingVertical: 4,
   },
-  hourText: { color: colors.textMuted, fontSize: 10.5, fontWeight: "600" },
+  hourText: { color: colors.textMuted, fontSize: 10.5, fontWeight: "600", lineHeight: 13 },
+  hourSubText: { color: colors.accent, fontSize: 9, fontWeight: "700", lineHeight: 11 },
   summaryRow: {
     flexDirection: "row",
     borderBottomWidth: 1,
@@ -454,6 +548,7 @@ const useStyles = createThemedStyles((colors) => ({
   slotCell: { height: "100%", borderRightWidth: 1, borderRightColor: colors.rowSeparator },
   attRow: { flexDirection: "row", borderBottomWidth: 1, borderBottomColor: colors.rowSeparator },
   attName: { color: colors.text, fontSize: 12, fontWeight: "600" },
+  attMetaRow: { flexDirection: "row", alignItems: "center", gap: 4 },
   attSub: { color: colors.textDim, fontSize: 10 },
   attStatus: { fontSize: 10, fontWeight: "600" },
   attTimeline: { flexDirection: "row", height: 46, position: "relative" },
@@ -469,9 +564,18 @@ const useStyles = createThemedStyles((colors) => ({
     zIndex: 4,
   },
   busyBlockText: { color: "#ffffff", fontSize: 9.5, fontWeight: "600" },
+  gridBody: { position: "relative" },
+  midnightGuide: {
+    position: "absolute",
+    top: 0,
+    bottom: 0,
+    width: 2,
+    backgroundColor: colors.infoBorder,
+    zIndex: 5,
+  },
   selOverlay: {
     position: "absolute",
-    top: 46,
+    top: 0,
     bottom: 0,
     borderLeftWidth: 2,
     borderRightWidth: 2,

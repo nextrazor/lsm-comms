@@ -1,9 +1,11 @@
-import type {
-  ExchangeEmailAddressDTO,
-  ExchangeMailAttachmentDTO,
-  ExchangeMailFolder,
-  ExchangeMailImportance,
-  ExchangeMailInviteInfoDTO,
+import {
+  type ExchangeEmailAddressDTO,
+  type ExchangeMailAttachmentDTO,
+  type ExchangeMailFolder,
+  type ExchangeMailImportance,
+  type ExchangeMailInviteInfoDTO,
+  extractCidReferencesFromHtml,
+  getAttachmentCidLookupKeys,
 } from "@lsm/shared";
 import {
   extractBlocks,
@@ -144,25 +146,6 @@ export function parseMailMessageBlocks(xml: string, folder: ExchangeMailFolder):
 
     const fromBlock = extractBlocks(meta, "From")[0];
     const from = fromBlock ? parseMailboxBlock(fromBlock) : null;
-    const attBlock = extractTopLevelXmlBlocks(b, "Attachments")[0];
-    const attachments: ExchangeMailAttachmentDTO[] = attBlock
-      ? extractBlocks(attBlock, "FileAttachment").flatMap((a) => {
-          const attachmentId = extractTagAttr(a, "AttachmentId", "Id");
-          const name = extractTagText(a, "Name");
-          if (!attachmentId && !name) return [];
-          return [
-            {
-              attachmentId: attachmentId || name || "attachment",
-              name: name || "file",
-              contentType: extractTagText(a, "ContentType") || "application/octet-stream",
-              size: Number(extractTagText(a, "Size") || 0) || 0,
-              isInline: extractTagText(a, "IsInline") === "true",
-              contentId: extractTagText(a, "ContentId"),
-            },
-          ];
-        })
-      : [];
-
     const rawBody = extractTagText(meta, "Body");
     const bodyType = extractTagAttr(meta, "Body", "BodyType");
     const isHtml =
@@ -172,6 +155,39 @@ export function parseMailMessageBlocks(xml: string, folder: ExchangeMailFolder):
           rawBody &&
             /<(?:html|body|div|p|table|br|span|a|img|h[1-6]|ul|ol|blockquote)\b/i.test(rawBody),
         ));
+    const cidRefs = new Set(rawBody && isHtml ? extractCidReferencesFromHtml(rawBody) : []);
+    const cidLocalRefs = new Set(
+      Array.from(cidRefs).map((r) => (r.includes("@") ? r.slice(0, r.indexOf("@")) : r)),
+    );
+    const attBlock = extractTopLevelXmlBlocks(b, "Attachments")[0];
+    const attachments: ExchangeMailAttachmentDTO[] = attBlock
+      ? extractBlocks(attBlock, "FileAttachment").flatMap((a) => {
+          const attachmentId = extractTagAttr(a, "AttachmentId", "Id");
+          const name = extractTagText(a, "Name");
+          if (!attachmentId && !name) return [];
+          const contentId =
+            extractTagText(a, "ContentId")?.trim() ||
+            extractTagText(a, "ContentLocation")?.trim() ||
+            null;
+          const contentType = extractTagText(a, "ContentType") || "application/octet-stream";
+          const attName = name || "file";
+          const referencedInHtml =
+            cidRefs.size > 0 &&
+            getAttachmentCidLookupKeys({ contentId, name: attName, contentType }).some(
+              (k) => cidRefs.has(k) || cidLocalRefs.has(k),
+            );
+          return [
+            {
+              attachmentId: attachmentId || name || "attachment",
+              name: attName,
+              contentType,
+              size: Number(extractTagText(a, "Size") || 0) || 0,
+              isInline: extractTagText(a, "IsInline") === "true" || referencedInHtml,
+              contentId,
+            },
+          ];
+        })
+      : [];
     const bodyText = rawBody ? (isHtml ? stripHtmlToText(rawBody) : rawBody) : null;
     const imp = (extractTagText(meta, "Importance") ?? "").toLowerCase();
     const importance: ExchangeMailImportance =

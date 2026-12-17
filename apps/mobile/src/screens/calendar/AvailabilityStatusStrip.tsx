@@ -5,10 +5,11 @@ import {
   formatZonedHM,
   getDayWindowInTimezone,
   getLocalTimezone,
+  getZonedDayOffset,
   parseDateInTimezone,
   type SuggestedTimeSlotDTO,
 } from "@lsm/shared/client";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import { mobileApi } from "../../api";
 import { TABULAR_NUMS, type ThemePalette, useAppTheme } from "../../theme";
@@ -105,6 +106,9 @@ export interface AvailabilityStatusStripProps {
   query?: AvailabilityQueryInput | null;
   onOpenAssistant?: () => void;
   onApplySlot?: (slot: SuggestedTimeSlotDTO) => void;
+  onSummaryChange?: (summary: CalendarAvailabilityResponseDTO["proposedSummary"]) => void;
+  initialData?: CalendarAvailabilityResponseDTO | null;
+  onDataChange?: (data: CalendarAvailabilityResponseDTO | null) => void;
   showQuickSlots?: boolean;
 }
 
@@ -117,6 +121,9 @@ export function AvailabilityStatusStrip({
   query,
   onOpenAssistant,
   onApplySlot,
+  onSummaryChange,
+  initialData,
+  onDataChange,
   showQuickSlots = true,
 }: AvailabilityStatusStripProps) {
   const { colors } = useAppTheme();
@@ -124,9 +131,13 @@ export function AvailabilityStatusStrip({
   const timezone = timezoneProp ?? query?.timezone ?? getLocalTimezone();
   const exchangeConnected = exchangeConnectedProp ?? query?.exchangeConnected ?? false;
 
-  const [fetchedData, setFetchedData] = useState<CalendarAvailabilityResponseDTO | null>(null);
+  const [fetchedData, setFetchedData] = useState<CalendarAvailabilityResponseDTO | null>(
+    initialData ?? null,
+  );
   const [fetchedLoading, setFetchedLoading] = useState(false);
   const [fetchedError, setFetchedError] = useState<string | null>(null);
+  const onDataChangeRef = useRef(onDataChange);
+  onDataChangeRef.current = onDataChange;
 
   const userIdsKey = JSON.stringify(query?.userIds ?? []);
   const emailsKey = JSON.stringify(query?.emails ?? []);
@@ -162,7 +173,10 @@ export function AvailabilityStatusStrip({
           forceRefresh: false,
         })
         .then((res) => {
-          if (!cancelled) setFetchedData(res);
+          if (!cancelled) {
+            setFetchedData(res);
+            onDataChangeRef.current?.(res);
+          }
         })
         .catch((err) => {
           if (!cancelled) {
@@ -198,6 +212,10 @@ export function AvailabilityStatusStrip({
   const error = isControlled ? (controlledError ?? null) : fetchedError;
   const summary = data?.proposedSummary ?? null;
 
+  useEffect(() => {
+    onSummaryChange?.(summary);
+  }, [onSummaryChange, summary]);
+
   const conflicts = useMemo(
     () =>
       (data?.attendees ?? []).filter(
@@ -208,16 +226,35 @@ export function AvailabilityStatusStrip({
       ),
     [data],
   );
+  const noDataAttendees = useMemo(
+    () => (data?.attendees ?? []).filter((a) => a.selectedSlotStatus === "no_data"),
+    [data],
+  );
 
   const freeSlots = useMemo(() => {
+    const parseHM = (hm: string): number => {
+      const m = /^(\d{2}):(\d{2})/.exec(hm);
+      return m ? Number(m[1]) * 60 + Number(m[2]) : 540;
+    };
     const allFree = (data?.suggestedSlots ?? []).filter((sl) => sl.allFree);
     const inDayWindow = allFree.filter((sl) => {
-      const hm = formatZonedHM(sl.startAt, timezone);
-      const m = /^(\d{2}):(\d{2})/.exec(hm);
-      const mins = m ? Number(m[1]) * 60 + Number(m[2]) : 540;
+      const mins = parseHM(formatZonedHM(sl.startAt, timezone));
       return mins >= 8 * 60 && mins < 20 * 60;
     });
-    const pool = inDayWindow.length > 0 ? inDayWindow : allFree;
+    const proposedStartMin = summary?.startAt
+      ? parseHM(formatZonedHM(summary.startAt, timezone))
+      : null;
+    const proposedDurMin =
+      summary?.startAt && summary?.endAt
+        ? (Date.parse(summary.endAt) - Date.parse(summary.startAt)) / 60_000
+        : 0;
+    const isExtendedSlot =
+      proposedDurMin >= 720 ||
+      (proposedStartMin !== null &&
+        (proposedStartMin < 8 * 60 ||
+          proposedStartMin >= 20 * 60 ||
+          proposedStartMin + proposedDurMin > 20 * 60));
+    const pool = isExtendedSlot ? allFree : inDayWindow.length > 0 ? inDayWindow : allFree;
     const nonOverlapping: SuggestedTimeSlotDTO[] = [];
     for (const slot of pool) {
       const startMs = Date.parse(slot.startAt);
@@ -225,7 +262,7 @@ export function AvailabilityStatusStrip({
       if (!prev || startMs >= Date.parse(prev.endAt)) nonOverlapping.push(slot);
     }
     return (nonOverlapping.length >= 2 ? nonOverlapping : pool).slice(0, 3);
-  }, [data, timezone]);
+  }, [data, summary?.endAt, summary?.startAt, timezone]);
 
   if (error) {
     return (
@@ -270,7 +307,9 @@ export function AvailabilityStatusStrip({
         ? `Конфликт: занято ${summary.conflictCount} из ${summary.totalCount} участников`
         : hasTent
           ? `Под вопросом у ${summary.tentativeCount} из ${summary.totalCount} участников`
-          : `Все участники свободны (${summary.freeCount}/${summary.totalCount})`;
+          : summary.freeCount >= summary.totalCount
+            ? `Все участники свободны (${summary.freeCount}/${summary.totalCount})`
+            : `Конфликтов нет (свободно ${summary.freeCount} из ${summary.totalCount})`;
 
   return (
     <View
@@ -309,6 +348,16 @@ export function AvailabilityStatusStrip({
           {conflicts.length > 4 ? ` +${conflicts.length - 4}` : ""}
         </Text>
       ) : null}
+      {noDataAttendees.length > 0 ? (
+        <Text style={s.noDataText} numberOfLines={2}>
+          Нет данных:{" "}
+          {noDataAttendees
+            .slice(0, 2)
+            .map((a) => a.displayName)
+            .join(", ")}
+          {noDataAttendees.length > 2 ? ` +${noDataAttendees.length - 2}` : ""}
+        </Text>
+      ) : null}
 
       {(showQuickSlots && (hasHard || hasTent) && freeSlots.length > 0 && onApplySlot) ||
       onOpenAssistant ? (
@@ -324,6 +373,10 @@ export function AvailabilityStatusStrip({
                 >
                   <Text style={[s.slotText, TABULAR_NUMS]}>
                     {formatZonedHM(slot.startAt, timezone)}–{formatZonedHM(slot.endAt, timezone)}
+                    {(() => {
+                      const dayOff = getZonedDayOffset(slot.startAt, slot.endAt, timezone);
+                      return dayOff > 0 ? ` (+${dayOff} д.)` : "";
+                    })()}
                   </Text>
                 </Pressable>
               ))}
@@ -381,6 +434,7 @@ const useStyles = createThemedStyles((colors) => ({
   headLeft: { flex: 1, flexDirection: "row", alignItems: "center", gap: 7 },
   summaryText: { flex: 1, color: colors.text, fontSize: 12.5, fontWeight: "700" },
   conflictNames: { color: colors.textSecondary, fontSize: 11.5, paddingLeft: 23 },
+  noDataText: { color: colors.textMuted, fontSize: 11, paddingLeft: 23 },
   footerRow: {
     flexDirection: "row",
     flexWrap: "wrap",

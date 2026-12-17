@@ -7,6 +7,7 @@ import {
   type ChatMessageDTO,
   getAutomatedSenderBadge,
   getSenderNameHexColor,
+  isFeedbackTicketPostMessage,
   isPlushkinAiMessage,
   isRedundantAttachmentCaption,
   type PlushkinRefinementKind,
@@ -32,14 +33,17 @@ import {
 } from "../lib/mobileChatTelegramHelpers";
 import { useAppTheme } from "../theme";
 import { hapticLight, hapticMedium } from "../ui";
+import { FeedbackPostControls } from "./chat/FeedbackPostControls";
 import { MessageAttachmentsBlock } from "./chat/MessageAttachmentsBlock";
 import {
+  BubbleAvatarCol,
   BubbleForwardedHeader,
   BubbleMetaCluster,
   BubbleReactionsRow,
   BubbleReplyQuote,
   BubbleSelectCheckbox,
   BubbleSenderHeader,
+  BubbleSwipeIndicator,
   BubbleThreadFooter,
   SystemMessageRow,
 } from "./chat/MessageBubbleParts";
@@ -49,7 +53,6 @@ import { useSwipeToReply } from "./chat/useSwipeToReply";
 import { MobileJumboEmojiCluster } from "./MobileEmojiGlyph";
 import { canEmbedTrailingMeta, MobileLinkPreviews, MobileMarkdownText } from "./MobileMarkdownText";
 import { MobilePollCard } from "./MobilePollCard";
-import { MobileUserAvatar } from "./MobileUserAvatar";
 import { MobilePlushkinAiFooter, MobilePlushkinAiHeader } from "./PlushkinAiBlocks";
 
 export interface MessageBubbleRowProps {
@@ -60,6 +63,7 @@ export interface MessageBubbleRowProps {
   isSameNext: boolean;
   isGroupOrChannel: boolean;
   isPlushkinBotChat?: boolean;
+  isFeedbackChannel?: boolean;
   serverUrl: string;
   token: string;
   currentUserId: string;
@@ -119,6 +123,7 @@ function RegularMessageBubbleRow({
   isSameNext,
   isGroupOrChannel,
   isPlushkinBotChat = false,
+  isFeedbackChannel = false,
   serverUrl,
   token,
   currentUserId,
@@ -211,11 +216,13 @@ function RegularMessageBubbleRow({
       Boolean(item.poll && item.content.trim() === item.poll.question.trim()),
   });
 
+  const isFeedbackPost = Boolean(isFeedbackChannel && isFeedbackTicketPostMessage(item));
   const hasPhotoOrVideo = attachments.some((a) => a.kind === "image" || a.kind === "video");
   const isMediaBubble = !isDeleted && !isFrameless && hasPhotoOrVideo;
   const lastSeg = renderPlan.segments[renderPlan.segments.length - 1];
   const hasBottomExtra =
     reactions.length > 0 ||
+    isFeedbackPost ||
     (item.linkPreviews?.length ?? 0) > 0 ||
     Boolean(!isDeleted && (isChannelWithComments || commentCount > 0)) ||
     Boolean(!isDeleted && isAi);
@@ -294,18 +301,7 @@ function RegularMessageBubbleRow({
 
       <View>
         {swipeEnabled ? (
-          <Animated.View
-            pointerEvents="none"
-            style={[
-              s.swipeIconWrap,
-              s.swipeIconRight,
-              { opacity: swipe.iconOpacity, transform: [{ scale: swipe.iconScale }] },
-            ]}
-          >
-            <View style={s.swipeIconCircle}>
-              <Ionicons name="return-down-back" size={16} color={colors.primaryText} />
-            </View>
-          </Animated.View>
+          <BubbleSwipeIndicator opacity={swipe.iconOpacity} scale={swipe.iconScale} />
         ) : null}
 
         <Animated.View
@@ -327,24 +323,15 @@ function RegularMessageBubbleRow({
           ) : null}
 
           {showIncomingAvatarCol ? (
-            <View style={s.avatarCol}>
-              {showAvatar ? (
-                <Pressable disabled={!canOpenProfile} onPress={openSenderProfile}>
-                  {isAi ? (
-                    <View style={[s.aiAvatar, { backgroundColor: colors.accentSoft }]}>
-                      <Ionicons name="sparkles" size={15} color={colors.accent} />
-                    </View>
-                  ) : (
-                    <MobileUserAvatar
-                      serverUrl={serverUrl}
-                      displayName={item.senderName}
-                      avatarUrl={item.senderAvatarUrl}
-                      size={32}
-                    />
-                  )}
-                </Pressable>
-              ) : null}
-            </View>
+            <BubbleAvatarCol
+              showAvatar={showAvatar}
+              canOpenProfile={canOpenProfile}
+              isAi={isAi}
+              serverUrl={serverUrl}
+              displayName={item.senderName}
+              avatarUrl={item.senderAvatarUrl}
+              onPress={openSenderProfile}
+            />
           ) : null}
 
           <Pressable
@@ -549,6 +536,18 @@ function RegularMessageBubbleRow({
                     onSwitchVersion={
                       onSwitchAiVersion ? (idx) => onSwitchAiVersion(item, idx) : undefined
                     }
+                  />,
+                )
+              : null}
+
+            {isFeedbackPost && !isGuestUser
+              ? padChild(
+                  <FeedbackPostControls
+                    item={item}
+                    isFeedbackChannel={isFeedbackChannel}
+                    isGuestUser={isGuestUser}
+                    serverUrl={serverUrl}
+                    onToggleReaction={onToggleReaction}
                   />,
                 )
               : null}

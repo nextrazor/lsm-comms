@@ -6,6 +6,13 @@ export type ExchangeMailImportance = (typeof C.EXCHANGE_MAIL_IMPORTANCES)[number
 export type ExchangeMailFilter = "all" | "unread" | "flagged" | "attachments";
 export type ExchangeMailSort = "newest" | "oldest";
 
+export interface MailSignatureDTO {
+  id: string;
+  name: string;
+  html: string;
+  isHtml: boolean;
+}
+
 export interface ExchangeMailSettingsDTO {
   groupByConversation: boolean;
   defaultReplyAction: "reply" | "reply_all";
@@ -18,6 +25,9 @@ export interface ExchangeMailSettingsDTO {
   signatureEnabled: boolean;
   signatureText: string;
   signatureIsHtml?: boolean;
+  signatures?: MailSignatureDTO[];
+  defaultNewSignatureId?: string | null;
+  defaultReplySignatureId?: string | null;
   undoSendSeconds?: number;
   trustedImageSenders?: string[];
   listDensity?: "comfortable" | "compact";

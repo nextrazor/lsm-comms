@@ -54,6 +54,7 @@ type HandledAction = Exclude<MessageAction, "react" | "copy">;
 export interface MessageContextMenuProps {
   target: MessageContextMenuTarget;
   ctx: MessageActionContext;
+  quickReactions?: readonly string[];
   onClose: () => void;
   onReact: (msg: ChatMessageDTO, emoji: string) => void;
   onQuoteSelection?: (msg: ChatMessageDTO, quoteText: string) => void;
@@ -72,6 +73,7 @@ const copyToClipboard = async (text: string) => {
 export function MessageContextMenu({
   target,
   ctx,
+  quickReactions = CHAT_QUICK_REACTIONS,
   onClose,
   onReact,
   onQuoteSelection,
@@ -210,7 +212,7 @@ export function MessageContextMenu({
       )}
       {can("react") && (
         <div className="lsm-context-menu-reactions" data-testid="msg-ctx-reactions">
-          {CHAT_QUICK_REACTIONS.map((emoji) => (
+          {quickReactions.map((emoji) => (
             <button
               key={emoji}
               type="button"

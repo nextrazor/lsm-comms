@@ -241,6 +241,8 @@ function AppContent() {
         if (activeCallRef.current) setIsCallMinimized(true);
       }
     },
+    openCalendarFromNotification: () => navigateTab("calendar"),
+    onUnseenMeetingsUpdated: domain.setUnseenMeetingsCount,
     onCallBack: (opts) => {
       if (opts.conversationId) void domain.handleStartDirectCall(opts.conversationId, false);
       else if (opts.callerId) void domain.handleStartCallWithUser(opts.callerId, false);
@@ -413,6 +415,7 @@ function AppContent() {
                 isExternalUser={auth.user.role === "guest"}
                 totalUnreadMessages={domain.totalUnread}
                 unreadInboxCount={domain.unreadInboxCount}
+                unseenMeetingsCount={domain.unseenMeetingsCount}
                 onSelectNav={navigateTab}
               />
             </View>

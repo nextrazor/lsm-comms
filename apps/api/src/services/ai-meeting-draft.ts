@@ -3,7 +3,6 @@ import {
   type AiMeetingDraftRequestInput,
   type AiMeetingDraftResponseDTO,
   type AiMeetingDraftStateInput,
-  type AttendeeAvailabilityDTO,
   type CalendarAvailabilityResponseDTO,
   getZonedParts,
   type MeetingRecurrenceRule,
@@ -15,11 +14,27 @@ import { and, eq, inArray } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { users } from "../db/schema.js";
 import { getRuntimeAiConfig } from "./ai-config.js";
+import {
+  buildAiDayAvailability,
+  clampAiDraftDuration,
+  parseClockRangeMinutes,
+  parseExplicitDurationMinutes,
+  pluralRu,
+  rx,
+  scanCandidateSlotsInAvailability,
+  sumNames,
+  TIME_WINDOWS,
+  TITLE_STRIP,
+  WB,
+  WE,
+} from "./ai-meeting-draft-utils.js";
 import { recordAiUsage } from "./ai-usage.js";
 import type { UserTokenPayload } from "./auth.js";
 import { getCalendarAvailability } from "./availability.js";
-import { evaluateAttendeeStatusForRange, isWithinWorkingHours } from "./calendar-expansion.js";
+import { resolveAvailabilityQueryEndMs } from "./availability-slots.js";
 import { invokeLlmCompletion } from "./llm-client.js";
+
+export { scanCandidateSlotsInAvailability } from "./ai-meeting-draft-utils.js";
 
 export interface DirectoryEmployeeCandidate {
   id: string;
@@ -89,9 +104,6 @@ const RU_MONTH_SHORT = [
   "дек",
 ];
 const RU_DOW_SHORT = ["", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
-const WB = "(?<![а-яёa-z0-9])";
-const WE = "(?![а-яёa-z0-9])";
-const rx = (p: string) => new RegExp(`${WB}(?:${p})${WE}`, "i");
 
 const RU_WEEKDAYS = [
   { wordPat: "понедельник(?:а|у|ом)?", isoDow: 1, label: "понедельник", prefix: "(?:в\\s+)?" },
@@ -103,29 +115,9 @@ const RU_WEEKDAYS = [
   { wordPat: "воскресень(?:е|я|ю|ем)", isoDow: 7, label: "воскресенье", prefix: "(?:в\\s+)?" },
 ].map((w) => ({ ...w, regex: rx(`${w.prefix}${w.wordPat}`) }));
 
-const TIME_WINDOWS: Array<[RegExp, number, number]> = [
-  [rx("утром|в\\s+первой\\s+половине\\s+дня"), 540, 750],
-  [rx("после\\s+обеда|во\\s+второй\\s+половине\\s+дня"), 780, 1080],
-  [rx("днем"), 720, 960],
-  [rx("вечером"), 960, 1200],
-];
-const TITLE_STRIP = [
-  "(?:сегодня|завтра|послезавтра)",
-  "через\\s+\\d+\\s*(?:дн(?:я|ей)|день|час(?:а|ов)?|мин(?:ут[уы]?)?)",
-  "(?:в|во|после|со?)\\s+(?:понедельник|вторник|среду|среды|четверг|четверга|пятницу|пятницы|субботу|субботы|воскресенье|воскресенья)",
-  "на\\s+(?:следующей|этой)\\s+неделе",
-  "(?:с\\s+)?\\d{1,2}[:.]\\d{2}\\s*(?:до|[-–—])\\s*\\d{1,2}[:.]\\d{2}",
-  "(?:в|после|до)\\s+\\d{1,2}(?:[:.]\\d{2})?(?:\\s*(?:утра|дня|вечера|ночи))?",
-  "на\\s+(?:\\d+(?:[.,]\\d+)?\\s*(?:час(?:а|ов)?|ч|мин(?:ут[уы]?)?|м)|полчаса|полтора\\s+часа|час)",
-  "(?:каждый\\s+день|ежедневно|по\\s+будням|каждую\\s+неделю|еженедельно|каждый\\s+месяц)",
-  "(?:утром|днём|днем|вечером|в\\s+полдень)",
-].map((p) => new RegExp(`${WB}${p}${WE}`, "gi"));
-
 const pad2 = (n: number) => String(Math.floor(n)).padStart(2, "0");
 const fmtYMD = (y: number, m: number, d: number) =>
   `${String(y).padStart(4, "0")}-${pad2(m)}-${pad2(d)}`;
-const clampDur = (mins: number) =>
-  !Number.isFinite(mins) || mins <= 0 ? 60 : Math.max(15, Math.min(480, Math.round(mins / 5) * 5));
 const shiftDateStr = (dateStr: string, delta: number) => {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr);
   if (!m) return dateStr;
@@ -499,16 +491,6 @@ function parseRangeAndTimes(lower: string, todayStr: string, todayDow: number, n
   return { searchRange, preferredTimeFromMinutes, preferredTimeToMinutes };
 }
 
-const pluralRu = (n: number) => {
-  const a = Math.abs(n) % 100;
-  const l = a % 10;
-  return `${n} ${a >= 11 && a <= 19 ? "участников" : l === 1 ? "участник" : l >= 2 && l <= 4 ? "участника" : "участников"}`;
-};
-const sumNames = (names: string[]) =>
-  names.length <= 3
-    ? names.join(", ")
-    : `${names.slice(0, 3).join(", ")} и ещё ${names.length - 3}`;
-
 function extractTitleAndAgenda(prompt: string) {
   let explicitTitle = /[«"]([^»"]{3,90})[»"]/.exec(prompt)?.[1]?.trim() ?? "";
   let hasExplicitTitle = Boolean(explicitTitle);
@@ -658,7 +640,9 @@ export function parseMeetingPromptHeuristic(
   const inHrs = rx("через\\s+(?:(\\d{1,2})\\s*час(?:а|ов)?|час)").exec(lower);
   const inHalf = rx("через\\s+полчаса").exec(lower);
   const exHM = rx("(?:в|на|к)\\s+(\\d{1,2})[:.\\s](\\d{2})").exec(lower);
-  const bareHM = !rx("(?:после|до|не\\s+раньше|не\\s+позже)\\s+[01]?\\d:[0-5]\\d").test(lower)
+  const bareHM = !rx(
+    "(?:после|до|не\\s+раньше|не\\s+позже)\\s+(?:[01]?\\d|2[0-3])[:.][0-5]\\d",
+  ).test(lower)
     ? rx("([01]?\\d|2[0-3]):([0-5]\\d)").exec(lower)
     : null;
   const hrOnly = rx("(?:в|на|к)\\s+(\\d{1,2})(?:\\s*(утра|дня|вечера|ночи|час(?:а|ов)?))?").exec(
@@ -668,9 +652,9 @@ export function parseMeetingPromptHeuristic(
   if (rangeM && +rangeM[1]! <= 23 && +rangeM[2]! <= 59 && +rangeM[3]! <= 23 && +rangeM[4]! <= 59) {
     timeStr = `${pad2(+rangeM[1]!)}:${pad2(+rangeM[2]!)}`;
     timeExplicit = true;
-    const diff = +rangeM[3]! * 60 + +rangeM[4]! - (+rangeM[1]! * 60 + +rangeM[2]!);
-    if (diff >= 15 && diff <= 480) {
-      durationMinutes = clampDur(diff);
+    const parsedRange = parseClockRangeMinutes(+rangeM[1]!, +rangeM[2]!, +rangeM[3]!, +rangeM[4]!);
+    if (parsedRange !== null) {
+      durationMinutes = parsedRange;
       durExplicit = true;
     }
   } else if (inHalf || inHrs) {
@@ -722,22 +706,9 @@ export function parseMeetingPromptHeuristic(
     }
   }
   if (!durExplicit) {
-    const minM = rx("(?:на\\s+|до\\s+)?(\\d{1,3})\\s*(?:минут[уы]?|мин|м)").exec(lower);
-    const hrM = rx("(?:на\\s+|до\\s+)?(\\d+(?:[.,]\\d+)?)\\s*(?:час(?:а|ов)?|ч)").exec(lower);
-    if (rx("полтора\\s+часа").test(lower)) {
-      durationMinutes = 90;
-      durExplicit = true;
-    } else if (rx("полчаса").test(lower)) {
-      durationMinutes = 30;
-      durExplicit = true;
-    } else if (minM) {
-      durationMinutes = clampDur(+minM[1]!);
-      durExplicit = true;
-    } else if (hrM) {
-      durationMinutes = clampDur(+hrM[1]!.replace(",", ".") * 60);
-      durExplicit = true;
-    } else if (rx("(?:на|до)\\s+час").test(lower)) {
-      durationMinutes = 60;
+    const parsedDur = parseExplicitDurationMinutes(lower);
+    if (parsedDur !== null) {
+      durationMinutes = parsedDur;
       durExplicit = true;
     }
   }
@@ -993,201 +964,6 @@ async function callLlmForDraft(p: {
   return { parsed, provider: res.provider, model: res.model };
 }
 
-export function scanCandidateSlotsInAvailability(p: {
-  attendees: AttendeeAvailabilityDTO[];
-  fromMs: number;
-  toMs: number;
-  durationMinutes: number;
-  timezone: string;
-  nowMs: number;
-  preferredTimeFromMinutes?: number | null;
-  preferredTimeToMinutes?: number | null;
-  excludeStartMs?: number | null;
-  maxSlots?: number;
-  maxPerDay?: number;
-}): SuggestedTimeSlotDTO[] {
-  const {
-    attendees,
-    fromMs,
-    toMs,
-    durationMinutes,
-    timezone,
-    nowMs,
-    preferredTimeFromMinutes = null,
-    preferredTimeToMinutes = null,
-    excludeStartMs = null,
-    maxSlots = 10,
-    maxPerDay = 3,
-  } = p;
-  if (attendees.length === 0) return [];
-  const durMs = durationMinutes * 60_000;
-  const stepMs = 30 * 60_000;
-  const whList = attendees.map((a) => a.workingHours);
-  const all: SuggestedTimeSlotDTO[] = [];
-  for (
-    let startMs = Math.ceil(fromMs / stepMs) * stepMs;
-    startMs + durMs <= toMs;
-    startMs += stepMs
-  ) {
-    const endMs = startMs + durMs;
-    if (
-      startMs < nowMs - 60_000 ||
-      (excludeStartMs !== null && Math.abs(startMs - excludeStartMs) < 60_000)
-    )
-      continue;
-    const sp = getZonedParts(new Date(startMs), timezone);
-    const ep = getZonedParts(new Date(endMs - 1000), timezone);
-    if (sp.year !== ep.year || sp.month !== ep.month || sp.day !== ep.day) continue;
-    const sMin = sp.hour * 60 + sp.minute;
-    const eMin = ep.hour * 60 + ep.minute + 1;
-    if (
-      (preferredTimeFromMinutes !== null && sMin < preferredTimeFromMinutes) ||
-      (preferredTimeToMinutes !== null && eMin > preferredTimeToMinutes)
-    )
-      continue;
-    const withinWh = isWithinWorkingHours(startMs, endMs, whList, timezone);
-    if (!withinWh && (sp.hour < 8 || sp.hour >= 21)) continue;
-    const conflictAttendees: SuggestedTimeSlotDTO["conflictAttendees"] = [];
-    let hard = 0;
-    let soft = 0;
-    let noData = 0;
-    for (const att of attendees) {
-      const st = evaluateAttendeeStatusForRange(att, startMs, endMs);
-      if (st === "busy" || st === "oof") {
-        hard++;
-        conflictAttendees.push({ key: att.key, displayName: att.displayName, busyType: st });
-      } else if (st === "tentative") {
-        soft++;
-        conflictAttendees.push({ key: att.key, displayName: att.displayName, busyType: st });
-      } else if (st === "no_data") noData++;
-    }
-    const allFree = hard === 0 && soft === 0;
-    const score = Math.round(
-      (allFree ? 1000 : 0) -
-        hard * 300 -
-        soft * 120 -
-        noData * 20 +
-        (withinWh ? 250 : 0) +
-        (sp.minute === 0 ? 12 : sp.minute === 30 ? 6 : 0) +
-        (sp.hour >= 10 && sp.hour <= 16 ? 15 : 0),
-    );
-    all.push({
-      startAt: new Date(startMs).toISOString(),
-      endAt: new Date(endMs).toISOString(),
-      availableCount: attendees.length - hard - soft,
-      totalCount: attendees.length,
-      conflictAttendees,
-      allFree,
-      withinWorkingHours: withinWh,
-      score,
-    });
-  }
-  all.sort((a, b) =>
-    a.allFree !== b.allFree
-      ? a.allFree
-        ? -1
-        : 1
-      : a.withinWorkingHours !== b.withinWorkingHours
-        ? a.withinWorkingHours
-          ? -1
-          : 1
-        : a.conflictAttendees.length !== b.conflictAttendees.length
-          ? a.conflictAttendees.length - b.conflictAttendees.length
-          : a.allFree
-            ? Date.parse(a.startAt) - Date.parse(b.startAt)
-            : b.score !== a.score
-              ? b.score - a.score
-              : Date.parse(a.startAt) - Date.parse(b.startAt),
-  );
-
-  const res: SuggestedTimeSlotDTO[] = [];
-  const byDay = new Map<string, number>();
-  for (const s of all) {
-    if (res.length >= maxSlots) break;
-    const dk = fmtZDate(new Date(s.startAt), timezone);
-    const dc = byDay.get(dk) ?? 0;
-    if (
-      dc >= maxPerDay ||
-      (all.length > maxSlots * 2 &&
-        res.some(
-          (r) =>
-            fmtZDate(new Date(r.startAt), timezone) === dk &&
-            Math.abs(Date.parse(r.startAt) - Date.parse(s.startAt)) < 3_600_000,
-        ))
-    )
-      continue;
-    res.push(s);
-    byDay.set(dk, dc + 1);
-  }
-  const picked = new Set(res.map((r) => r.startAt));
-  for (const s of all) {
-    if (res.length >= maxSlots) break;
-    if (!picked.has(s.startAt)) {
-      res.push(s);
-      picked.add(s.startAt);
-    }
-  }
-  return res;
-}
-
-function buildDayAvail(
-  rangeAvail: CalendarAvailabilityResponseDTO,
-  dayStr: string,
-  start: Date,
-  durMin: number,
-  tz: string,
-): CalendarAvailabilityResponseDTO {
-  const dw = dayWin(dayStr, tz);
-  const startMs = start.getTime();
-  const endMs = startMs + durMin * 60_000;
-  const fromMs = dw?.from.getTime() ?? Date.parse(rangeAvail.from);
-  const toMs = dw?.to.getTime() ?? Date.parse(rangeAvail.to);
-  let freeCount = 0;
-  let conflictCount = 0;
-  let tentativeCount = 0;
-  let noDataCount = 0;
-  const attendees = rangeAvail.attendees.map((att) => {
-    const st = evaluateAttendeeStatusForRange(att, startMs, endMs);
-    if (st === "free" || st === "working_elsewhere") freeCount++;
-    else if (st === "busy" || st === "oof") conflictCount++;
-    else if (st === "tentative") tentativeCount++;
-    else noDataCount++;
-    return {
-      ...att,
-      blocks: att.blocks.filter(
-        (b) => Date.parse(b.startAt) < toMs && Date.parse(b.endAt) > fromMs,
-      ),
-      selectedSlotStatus: st,
-    };
-  });
-  return {
-    ...rangeAvail,
-    from: new Date(fromMs).toISOString(),
-    to: new Date(toMs).toISOString(),
-    attendees,
-    suggestedSlots: scanCandidateSlotsInAvailability({
-      attendees,
-      fromMs,
-      toMs,
-      durationMinutes: durMin,
-      timezone: tz,
-      nowMs: Date.now(),
-      maxSlots: 8,
-      maxPerDay: 8,
-    }),
-    proposedSummary: {
-      startAt: new Date(startMs).toISOString(),
-      endAt: new Date(endMs).toISOString(),
-      allFree: conflictCount === 0 && tentativeCount === 0,
-      freeCount,
-      conflictCount,
-      tentativeCount,
-      noDataCount,
-      totalCount: attendees.length,
-    },
-  };
-}
-
 export async function generateAiMeetingDraft(
   auth: UserTokenPayload,
   input: AiMeetingDraftRequestInput,
@@ -1288,7 +1064,7 @@ export async function generateAiMeetingDraft(
       timeStr: /^\d{2}:\d{2}$/.test(str(raw.timeStr)) ? str(raw.timeStr) : heuristic.timeStr,
       durationMinutes:
         typeof raw.durationMinutes === "number"
-          ? clampDur(raw.durationMinutes)
+          ? clampAiDraftDuration(raw.durationMinutes)
           : heuristic.durationMinutes,
       participantIds: mergedIds,
       externalAttendeeEmails: mergedEmails,
@@ -1368,7 +1144,7 @@ export async function generateAiMeetingDraft(
   const scanSlots = (
     a: CalendarAvailabilityResponseDTO["attendees"],
     fromMs: number,
-    toMs: number,
+    dayToMs: number,
     maxSlots: number,
     maxPerDay: number,
     usePref = true,
@@ -1376,7 +1152,8 @@ export async function generateAiMeetingDraft(
     scanCandidateSlotsInAvailability({
       attendees: a,
       fromMs,
-      toMs,
+      toMs: resolveAvailabilityQueryEndMs(fromMs, dayToMs, null, core.durationMinutes),
+      lastStartMs: dayToMs,
       durationMinutes: core.durationMinutes,
       timezone: tz,
       nowMs: safeNow.getTime(),
@@ -1423,7 +1200,13 @@ export async function generateAiMeetingDraft(
             : `Полностью свободных окон в диапазоне не нашлось. Лучший вариант: ${hd}, ${chosenTimeStr}–${endHM} (${best.availableCount}/${best.totalCount} свободны).`;
         } else
           reasoning = `В диапазоне ${fmtHumanRu(searchedDateRange.fromDateStr)} – ${fmtHumanRu(searchedDateRange.toDateStr)} подходящих окон не найдено.`;
-        availability = buildDayAvail(ra, chosenDateStr, proposedStart, core.durationMinutes, tz);
+        availability = buildAiDayAvailability(
+          ra,
+          dayWin(chosenDateStr, tz),
+          proposedStart,
+          core.durationMinutes,
+          tz,
+        );
       }
     } else {
       const dw = dayWin(chosenDateStr, tz);
@@ -1461,9 +1244,9 @@ export async function generateAiMeetingDraft(
             chosenTimeStr = nt;
             proposedStart = sd;
             slotAdjustedForConflict = hasConflict;
-            availability = buildDayAvail(
+            availability = buildAiDayAvailability(
               da,
-              chosenDateStr,
+              dayWin(chosenDateStr, tz),
               proposedStart,
               core.durationMinutes,
               tz,
@@ -1496,9 +1279,9 @@ export async function generateAiMeetingDraft(
               slotAdjustedForConflict = true;
               searchedDateRange = { fromDateStr: nextD, toDateStr: fbWin.effectiveToDateStr };
               candidateSlots = fbSlots;
-              availability = buildDayAvail(
+              availability = buildAiDayAvailability(
                 fbA,
-                chosenDateStr,
+                dayWin(chosenDateStr, tz),
                 proposedStart,
                 core.durationMinutes,
                 tz,

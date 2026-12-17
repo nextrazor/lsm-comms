@@ -25,6 +25,11 @@ import {
   loadSavedCalendarViewMode,
   saveCalendarViewMode,
 } from "../lib/calendarViewMode";
+import {
+  findCalendarNotificationTargetMatch,
+  useUnseenMeetingsHighlight,
+} from "./useUnseenMeetingsHighlight";
+import type { CalendarNotifTarget } from "./workspaceNotificationHandler";
 
 export interface MeetingModalDraft {
   title?: string;
@@ -32,6 +37,7 @@ export interface MeetingModalDraft {
   participantIds?: string[];
   externalAttendeeEmails?: string[];
   durationMinutes?: number;
+  timezone?: string;
   recurrence?: MeetingRecurrenceRule | null;
   allowExternalGuests?: boolean;
 }
@@ -41,6 +47,7 @@ export function useCalendarDomain(opts: {
   userLoaded: boolean;
   isExternalUser: boolean;
   effectiveNav: string;
+  meetings?: MeetingSummary[];
   loadDirectoryUsers: (authToken: string) => Promise<void>;
   refreshMeetings: (authToken: string) => Promise<void>;
   setMeetings: Dispatch<SetStateAction<MeetingSummary[]>>;
@@ -52,6 +59,7 @@ export function useCalendarDomain(opts: {
     userLoaded,
     isExternalUser,
     effectiveNav,
+    meetings = [],
     loadDirectoryUsers,
     refreshMeetings,
     setMeetings,
@@ -87,6 +95,16 @@ export function useCalendarDomain(opts: {
   const [meetingModalDraft, setMeetingModalDraft] = useState<MeetingModalDraft | null>(null);
   const [meetingModalBusy, setMeetingModalBusy] = useState(false);
   const [reschedulingMeetingId, setReschedulingMeetingId] = useState<string | null>(null);
+  const pendingSelectTargetRef = useRef<CalendarNotifTarget | null>(null);
+
+  const unseen = useUnseenMeetingsHighlight({
+    token,
+    enabled: userLoaded && !isExternalUser,
+    effectiveNav,
+    calendarEvents,
+    externalEvents: externalCalendarEvents,
+    meetings,
+  });
 
   const calendarRefreshArgsRef = useRef({
     anchorDate: calendarAnchorDate,
@@ -136,6 +154,22 @@ export function useCalendarDomain(opts: {
                 (e) => e.id === prev.id || e.ewsItemId === prev.ewsItemId,
               ) ?? null),
         );
+        const pending = pendingSelectTargetRef.current;
+        if (pending) {
+          pendingSelectTargetRef.current = null;
+          const m = findCalendarNotificationTargetMatch(
+            pending,
+            res.events,
+            res.externalEvents ?? [],
+          );
+          if (m.externalEvent) {
+            setSelectedCalendarEvent(null);
+            setSelectedExternalEvent(m.externalEvent);
+          } else if (m.event) {
+            setSelectedExternalEvent(null);
+            setSelectedCalendarEvent(m.event);
+          }
+        }
       } catch (err) {
         setWorkspaceError(
           err instanceof Error ? err.message : "Не удалось загрузить события календаря",
@@ -489,6 +523,14 @@ export function useCalendarDomain(opts: {
     [token, rsvpBusyMeetingId, setMeetings, setSelectedMeeting, setWorkspaceError],
   );
 
+  const focusCalendarNotificationTarget = useCallback((target: CalendarNotifTarget) => {
+    pendingSelectTargetRef.current = target;
+    if (target.startAt) {
+      const dt = new Date(target.startAt);
+      if (Number.isFinite(dt.getTime())) setCalendarAnchorDate(dt);
+    }
+  }, []);
+
   const resetCalendarState = useCallback(() => {
     setCalendarEvents([]);
     setExternalCalendarEvents([]);
@@ -547,6 +589,11 @@ export function useCalendarDomain(opts: {
     handleRescheduleSeries,
     handleCancelOccurrence,
     handleUpdateMeetingRsvp,
+    focusCalendarNotificationTarget,
+    unseenMeetingsCount: unseen.unseenMeetingsCount,
+    setUnseenMeetingsCount: unseen.setUnseenMeetingsCount,
+    highlightedNewKeys: unseen.highlightedNewKeys,
+    markMeetingSeenNow: unseen.markMeetingSeenNow,
     resetCalendarState,
   };
 }

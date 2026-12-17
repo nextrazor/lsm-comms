@@ -14,12 +14,13 @@ import {
   SegmentedTabs,
   SwitchRow,
 } from "../../ui";
-import { EmailHtmlWebView } from "./EmailHtmlWebView";
+import { MailSignatureSection } from "./MailSignatureSection";
 
 export interface MailSettingsModalProps {
   visible: boolean;
   serverUrl: string;
   token: string;
+  accountEmail?: string;
   settings: ExchangeMailSettingsDTO;
   density: MobileMailDensity;
   onUpdateSettings: (patch: Partial<ExchangeMailSettingsDTO>) => Promise<void>;
@@ -32,6 +33,7 @@ export function MailSettingsModal({
   visible,
   serverUrl,
   token,
+  accountEmail,
   settings,
   density,
   onUpdateSettings,
@@ -43,8 +45,7 @@ export function MailSettingsModal({
   const s = useStyles();
 
   const [tab, setTab] = useState<"mail" | "oof">("mail");
-  const [draftSig, setDraftSig] = useState(settings.signatureText);
-  const [sigSaving, setSigSaving] = useState(false);
+  const [sigDirty, setSigDirty] = useState(false);
 
   const [oofLoading, setOofLoading] = useState(false);
   const [oofSaving, setOofSaving] = useState(false);
@@ -58,9 +59,8 @@ export function MailSettingsModal({
   });
 
   useEffect(() => {
-    if (!visible) return;
-    setDraftSig(settings.signatureText);
-  }, [settings.signatureText, visible]);
+    if (!visible) setSigDirty(false);
+  }, [visible]);
 
   useEffect(() => {
     if (!visible || tab !== "oof" || !token) return;
@@ -93,7 +93,7 @@ export function MailSettingsModal({
     <ModalSheet
       visible={visible}
       onClose={onClose}
-      dirty={draftSig !== settings.signatureText}
+      dirty={sigDirty}
       title="Настройки почты"
       testID="mail-settings-modal"
     >
@@ -208,55 +208,15 @@ export function MailSettingsModal({
               />
             </View>
 
-            <View style={s.card}>
-              <Text style={s.sectionTitle}>Подпись</Text>
-              <SwitchRow
-                label="Автоматически добавлять подпись"
-                value={settings.signatureEnabled}
-                onValueChange={(v) => patch({ signatureEnabled: v })}
-              />
-              <SwitchRow
-                label="Подпись в формате HTML"
-                value={Boolean(settings.signatureIsHtml)}
-                onValueChange={(v) => patch({ signatureIsHtml: v })}
-              />
-              <TextInput
-                value={draftSig}
-                onChangeText={setDraftSig}
-                placeholder="С уважением, ..."
-                placeholderTextColor={colors.textDim}
-                multiline
-                style={s.multiline}
-              />
-              <Btn
-                label="Сохранить подпись"
-                size="xs"
-                loading={sigSaving}
-                onPress={() => {
-                  setSigSaving(true);
-                  void onUpdateSettings({ signatureText: draftSig })
-                    .then(() => onToast?.("Подпись сохранена"))
-                    .finally(() => setSigSaving(false));
-                }}
-              />
-              {draftSig.trim() ? (
-                <View style={s.sigPreview}>
-                  <Text style={s.fieldLabel}>Предпросмотр подписи</Text>
-                  <EmailHtmlWebView
-                    serverUrl={serverUrl}
-                    token={token}
-                    messageId="signature-preview"
-                    bodyHtml={settings.signatureIsHtml ? draftSig : null}
-                    bodyText={settings.signatureIsHtml ? null : draftSig}
-                    bodyPreview={null}
-                    fromEmail={null}
-                    autoLoadExternalImages={false}
-                    readerTheme={settings.readerTheme}
-                    collapseQuotedText={false}
-                  />
-                </View>
-              ) : null}
-            </View>
+            <MailSignatureSection
+              serverUrl={serverUrl}
+              token={token}
+              accountEmail={accountEmail}
+              settings={settings}
+              onUpdateSettings={onUpdateSettings}
+              onToast={onToast}
+              onDirtyChange={setSigDirty}
+            />
 
             {trusted.length > 0 ? (
               <View style={s.card}>
@@ -397,14 +357,6 @@ const useStyles = createThemedStyles((colors) => ({
     padding: 10,
     fontSize: 13.5,
     textAlignVertical: "top",
-  },
-  sigPreview: {
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.surface,
-    padding: 8,
-    gap: 6,
   },
   trustedWrap: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
   trustedChip: {

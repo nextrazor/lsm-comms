@@ -1,6 +1,7 @@
 import type {
   ExchangeMailImportance,
   ForwardExchangeMailAttachmentRef,
+  MailSignatureDTO,
   SendExchangeMailAttachmentInput,
 } from "@lsm/shared/client";
 import {
@@ -17,6 +18,7 @@ import {
 import type { ClipboardEvent, RefObject } from "react";
 import { sanitizeEditorHtml } from "./emailSanitizer";
 import { MailComposeScheduleTrigger } from "./MailComposeRecipients";
+import { MailComposeSignaturePicker } from "./MailComposeSignaturePicker";
 import { MailComposeToolbar } from "./MailComposeToolbar";
 import { formatAttachmentBytes } from "./mailThreading";
 
@@ -413,6 +415,10 @@ export function MailComposeFooterBar({
   fileInputRef,
   sending,
   requestReadReceipt = false,
+  signatures = [],
+  activeSignatureId = null,
+  onSelectSignature,
+  onOpenSignatureSettings,
   onToggleReadReceipt,
   onAddFiles,
   onSaveDraft,
@@ -422,6 +428,10 @@ export function MailComposeFooterBar({
   fileInputRef: RefObject<HTMLInputElement | null>;
   sending: boolean;
   requestReadReceipt?: boolean;
+  signatures?: MailSignatureDTO[];
+  activeSignatureId?: string | null;
+  onSelectSignature?: (sig: MailSignatureDTO | null) => void;
+  onOpenSignatureSettings?: () => void;
   onToggleReadReceipt?: () => void;
   onAddFiles: (files: FileList | null) => void;
   onSaveDraft: () => void;
@@ -461,6 +471,14 @@ export function MailComposeFooterBar({
           <Save className="h-3.5 w-3.5" />
           <span className="hidden sm:inline">Черновик</span>
         </button>
+        {onSelectSignature && (
+          <MailComposeSignaturePicker
+            signatures={signatures}
+            activeSignatureId={activeSignatureId}
+            onSelectSignature={onSelectSignature}
+            onOpenSettings={onOpenSignatureSettings}
+          />
+        )}
         {onToggleReadReceipt && (
           <button
             type="button"

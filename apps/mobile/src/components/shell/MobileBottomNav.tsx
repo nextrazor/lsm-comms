@@ -57,6 +57,7 @@ export function MobileBottomNav({
   isExternalUser,
   totalUnreadMessages,
   unreadInboxCount,
+  unseenMeetingsCount = 0,
   bottomInset,
   onSelectNav,
 }: {
@@ -64,6 +65,7 @@ export function MobileBottomNav({
   isExternalUser: boolean;
   totalUnreadMessages: number;
   unreadInboxCount: number;
+  unseenMeetingsCount?: number;
   bottomInset?: number;
   onSelectNav: (nav: MobileNavSection) => void;
 }) {
@@ -77,7 +79,13 @@ export function MobileBottomNav({
       {items.map((it) => {
         const active = effectiveNav === it.id;
         const badge =
-          it.id === "chats" ? totalUnreadMessages : it.id === "mail" ? unreadInboxCount : 0;
+          it.id === "chats"
+            ? totalUnreadMessages
+            : it.id === "mail"
+              ? unreadInboxCount
+              : it.id === "calendar"
+                ? unseenMeetingsCount
+                : 0;
         return (
           <Pressable
             key={it.id}

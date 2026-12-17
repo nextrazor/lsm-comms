@@ -3,6 +3,34 @@ import { z } from "zod";
 const uuidSchema = z.string().uuid();
 const bool = () => z.boolean();
 const str = (min: number, max: number) => z.string().trim().min(min).max(max);
+const email = () => z.string().trim().email().max(200);
+
+export const mailSignatureSchema = z.object({
+  id: str(1, 80),
+  name: str(1, 80),
+  html: z.string().max(250_000).default(""),
+  isHtml: bool().default(true),
+});
+
+export const exchangeMailSettingsSchema = z.object({
+  groupByConversation: bool().default(true),
+  defaultReplyAction: z.enum(["reply", "reply_all"]).default("reply"),
+  includeQuoteOnReply: bool().default(true),
+  collapseQuotedText: bool().default(true),
+  defaultComposeFormat: z.enum(["html", "text"]).default("html"),
+  autoLoadExternalImages: bool().default(false),
+  readerTheme: z.enum(["auto", "light", "dark"]).default("auto"),
+  markReadOnOpen: bool().default(true),
+  signatureEnabled: bool().default(false),
+  signatureText: z.string().max(250_000).default(""),
+  signatureIsHtml: bool().default(false),
+  signatures: z.array(mailSignatureSchema).max(10).optional(),
+  defaultNewSignatureId: z.string().max(80).nullable().optional(),
+  defaultReplySignatureId: z.string().max(80).nullable().optional(),
+  undoSendSeconds: z.number().int().min(0).max(15).default(0),
+  trustedImageSenders: z.array(email()).max(200).optional(),
+  listDensity: z.enum(["comfortable", "compact"]).optional(),
+});
 
 export const sendExchangeMailAttachmentSchema = z.object({
   name: str(1, 255),

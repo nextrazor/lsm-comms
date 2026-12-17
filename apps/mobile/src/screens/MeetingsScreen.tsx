@@ -11,6 +11,7 @@ import {
   MeetingFormModal,
 } from "../components/meeting/MeetingFormModal";
 import { BackPriority, useBackHandler } from "../hooks/useBackHandler";
+import { useMobileUnseenMeetingsHighlight } from "../hooks/useUnseenMeetingsHighlight";
 import { formatShortDateTime, RADII, SPACING, useAppTheme } from "../theme";
 import type { CalendarEventDTO, JoinMeetingResponse, MeetingSummary, PublicUser } from "../types";
 import {
@@ -47,6 +48,7 @@ interface MeetingsScreenProps {
   onJoinMeeting: (meetingId: string) => Promise<void>;
   onOpenMeetingChat: (meeting: MeetingSummary) => void;
   onMeetingScheduled?: () => void;
+  onUnseenCountChange?: (count: number) => void;
   exchangeConnected?: boolean;
   availableTags?: string[];
   allowMemeBackgrounds?: boolean;
@@ -78,6 +80,7 @@ export function MeetingsScreen({
   onJoinMeeting,
   onOpenMeetingChat,
   onMeetingScheduled,
+  onUnseenCountChange,
   exchangeConnected = false,
   availableTags,
   allowMemeBackgrounds = false,
@@ -100,6 +103,14 @@ export function MeetingsScreen({
   const [editingMeeting, setEditingMeeting] = useState<MeetingSummary | null>(null);
   const [formDraft, setFormDraft] = useState<MeetingFormDraftInput | null>(null);
   const [aiModalVisible, setAiModalVisible] = useState(false);
+
+  const unseen = useMobileUnseenMeetingsHighlight({
+    serverUrl,
+    token,
+    enabled: Boolean(token),
+    meetings,
+    onUnseenCountChange,
+  });
 
   const filteredMeetings = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -351,17 +362,27 @@ export function MeetingsScreen({
           renderItem={({ item }) => {
             const sched = resolveMeetingCardSchedule(item);
             const isCopied = copiedId === item.id;
+            const isNewHl = unseen.isHighlighted("lsm", item.id, item.isNew);
             const shareUrl = buildMeetingShareUrl(serverUrl, item.inviteSlug);
             return (
-              <Pressable onPress={() => setDetailsMeetingId(item.id)} style={s.card}>
+              <Pressable
+                onPress={() => {
+                  unseen.markSeenNow("lsm", item.id);
+                  setDetailsMeetingId(item.id);
+                }}
+                style={[s.card, isNewHl && { borderColor: colors.warningBorder, borderWidth: 1.5 }]}
+              >
                 <View style={s.cardTop}>
                   <Text style={s.cardTitle} numberOfLines={2}>
                     {item.title}
                   </Text>
-                  <Badge
-                    tone={sched.isEnded ? "neutral" : sched.isTooEarly ? "warning" : "success"}
-                    label={sched.statusText}
-                  />
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                    {isNewHl ? <Badge size="xs" tone="warning" label="Новая" /> : null}
+                    <Badge
+                      tone={sched.isEnded ? "neutral" : sched.isTooEarly ? "warning" : "success"}
+                      label={sched.statusText}
+                    />
+                  </View>
                 </View>
                 <Text style={s.cardSub} numberOfLines={1}>
                   {item.scheduledAt
@@ -379,7 +400,11 @@ export function MeetingsScreen({
                       size="xs"
                       tone="violet"
                       icon="repeat"
-                      label={formatRecurrenceSummary(item.recurrence, item.timezone)}
+                      label={formatRecurrenceSummary(
+                        item.recurrence,
+                        item.scheduledAt,
+                        item.timezone,
+                      )}
                     />
                   ) : null}
                   <Badge size="xs" tone="neutral" label={item.inviteSlug} />

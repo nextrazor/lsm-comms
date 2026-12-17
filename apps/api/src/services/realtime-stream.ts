@@ -12,12 +12,17 @@ import {
   getFocusedDeviceTokensForUser,
   hasFocusedSocketViewingConversation,
 } from "../realtime/client-focus.js";
-import { applyPrivacyMask, isCategoryEnabledForDevice } from "./notification-privacy.js";
+import {
+  applyPrivacyMask,
+  isCategoryEnabledForDevice,
+  type PushNotificationCategory,
+} from "./notification-privacy.js";
 
 export interface DeviceStreamPrefs {
   notifyMessages: boolean;
   notifyCalls: boolean;
   notifyMail: boolean;
+  notifyMeetings: boolean;
   privacyHideContent: boolean;
 }
 
@@ -114,7 +119,7 @@ export function updateDeviceStreamPreferences(
 export function publishToDeviceStreams(
   userIds: string[],
   payload: PushNotificationPayloadDTO,
-  category: "messages" | "calls" | "mail" | "test",
+  category: PushNotificationCategory,
   prefsByDeviceToken?: Map<string, DeviceStreamPrefs>,
 ): { delivered: number; deliveredTokens: Set<string> } {
   let delivered = 0;
@@ -130,7 +135,9 @@ export function publishToDeviceStreams(
       continue;
     }
     const focusedTokens =
-      category === "messages" || category === "mail" ? getFocusedDeviceTokensForUser(userId) : null;
+      category === "messages" || category === "mail" || category === "meetings"
+        ? getFocusedDeviceTokensForUser(userId)
+        : null;
     for (const client of Array.from(set)) {
       const prefs = prefsByDeviceToken?.get(client.deviceToken) ?? client.prefs;
       if (payload.type !== "call_ended" && !isCategoryEnabledForDevice(prefs, category)) {

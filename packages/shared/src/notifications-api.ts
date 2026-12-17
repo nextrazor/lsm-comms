@@ -1,4 +1,9 @@
 import { ApiError } from "./api-error.js";
+import type {
+  MarkMeetingsSeenInput,
+  MeetingNotificationPreferencesDTO,
+  UpdateMeetingNotificationPreferencesInput,
+} from "./meeting-reminders.js";
 import type * as T from "./types.js";
 
 export interface NotificationsApiTransport {
@@ -56,5 +61,26 @@ export function createNotificationsApiMethods(t: NotificationsApiTransport) {
       t.get<T.NotificationsListResponseDTO>("/api/v1/notifications", token),
     markNotificationsRead: (token: string, body: T.MarkNotificationsReadInput) =>
       t.post<{ ok: boolean; unreadCount: number }>("/api/v1/notifications/read", body, token),
+    getMeetingNotificationPreferences: (token: string) =>
+      t.get<{ preferences: MeetingNotificationPreferencesDTO }>(
+        "/api/v1/notifications/meeting-preferences",
+        token,
+      ),
+    updateMeetingNotificationPreferences: (
+      token: string,
+      body: UpdateMeetingNotificationPreferencesInput,
+    ) =>
+      t.patch<{ preferences: MeetingNotificationPreferencesDTO }>(
+        "/api/v1/notifications/meeting-preferences",
+        body,
+        token,
+      ),
+    getUnseenMeetingsCount: (token: string) =>
+      t.get<{ unseenCount: number; meetingIds: string[]; externalEventIds: string[] }>(
+        "/api/v1/calendar/unseen",
+        token,
+      ),
+    markCalendarMeetingsSeen: (token: string, body: MarkMeetingsSeenInput) =>
+      t.post<{ ok: boolean; unseenCount: number }>("/api/v1/calendar/seen", body, token),
   };
 }

@@ -171,7 +171,7 @@ export function ExchangeContactChipInput({
   const [highlightIdx, setHighlightIdx] = useState(0);
   const containerRef = useRef<HTMLDivElement>(null);
 
-  useDismissible(open, () => setOpen(false), [containerRef]);
+  useDismissible(open && exchangeConnected, () => setOpen(false), [containerRef]);
 
   useEffect(() => {
     if (!open || !exchangeConnected) return;
@@ -275,26 +275,42 @@ export function ExchangeContactChipInput({
           )}
           <input
             type="text"
+            role="combobox"
+            aria-label={placeholder}
+            aria-expanded={open && exchangeConnected}
+            aria-controls={open && exchangeConnected ? "exchange-contacts-listbox" : undefined}
+            aria-autocomplete="list"
+            aria-activedescendant={
+              open && exchangeConnected && filteredContacts[highlightIdx]
+                ? `exchange-contact-opt-${filteredContacts[highlightIdx]!.email}`
+                : undefined
+            }
             data-testid={inputTestId}
             value={query}
-            onFocus={() => setOpen(true)}
+            onFocus={() => {
+              if (exchangeConnected) setOpen(true);
+            }}
             onChange={(e) => {
               setQuery(e.target.value);
               if (error) setError(null);
-              setOpen(true);
+              if (exchangeConnected) setOpen(true);
             }}
             onKeyDown={(e) => {
-              if (e.key === "ArrowDown" && filteredContacts.length > 0) {
+              if (exchangeConnected && e.key === "ArrowDown" && filteredContacts.length > 0) {
                 e.preventDefault();
                 setOpen(true);
                 setHighlightIdx((i) => (i + 1) % filteredContacts.length);
-              } else if (e.key === "ArrowUp" && filteredContacts.length > 0) {
+              } else if (exchangeConnected && e.key === "ArrowUp" && filteredContacts.length > 0) {
                 e.preventDefault();
                 setHighlightIdx((i) => (i - 1 + filteredContacts.length) % filteredContacts.length);
               } else if (e.key === "Enter") {
                 e.preventDefault();
                 commitRaw();
-              } else if (e.key === "Escape") setOpen(false);
+              } else if (e.key === "Escape" && open && exchangeConnected) {
+                e.preventDefault();
+                e.stopPropagation();
+                setOpen(false);
+              }
             }}
             placeholder={placeholder}
             className="h-8 w-full rounded-l-lg rounded-r-none border border-line-strong bg-canvas pl-8 pr-7 text-xs text-fg placeholder:text-fg-muted placeholder:opacity-100 focus:z-10 focus:border-accent focus:outline-none"
@@ -312,15 +328,18 @@ export function ExchangeContactChipInput({
           {buttonLabel}
         </button>
       </div>
-      {error && <div className="mt-1 text-[11px] text-rose-300">{error}</div>}
+      {error && <div className="mt-1 text-[11px] text-rose-600 dark:text-rose-300">{error}</div>}
       {open && exchangeConnected && (
         <div
+          id="exchange-contacts-listbox"
+          role="listbox"
+          aria-label="Адресная книга Exchange"
           data-testid="exchange-contacts-dropdown"
           className={`lsm-scroll absolute left-0 right-0 z-50 max-h-56 overflow-y-auto rounded-xl border border-line-strong bg-surface p-1.5 shadow-2xl ${dropdownDirection === "up" ? "bottom-full mb-1.5" : "top-full mt-1.5"}`}
         >
           <div className="flex items-center justify-between px-2 py-1 text-[10px] text-fg-muted">
-            <span className="inline-flex items-center gap-1.5 font-medium text-cyan-200">
-              <BookUser className="h-3 w-3 text-cyan-400" />
+            <span className="inline-flex items-center gap-1.5 font-medium text-cyan-800 dark:text-cyan-200">
+              <BookUser className="h-3 w-3 text-cyan-600 dark:text-cyan-400" />
               Адресная книга Exchange / Outlook
             </span>
             <button
@@ -332,13 +351,13 @@ export function ExchangeContactChipInput({
             </button>
           </div>
           {warning && (
-            <div className="mx-1 mb-1 rounded-lg border border-amber-500/30 bg-amber-950/40 px-2 py-1 text-[10px] text-amber-200">
+            <div className="mx-1 mb-1 rounded-lg border border-amber-500/35 bg-amber-50 px-2 py-1 text-[10px] text-amber-900 dark:border-amber-500/30 dark:bg-amber-950/40 dark:text-amber-200">
               {warning}
             </div>
           )}
           {loading && filteredContacts.length === 0 ? (
             <div className="flex items-center justify-center gap-2 py-4 text-[11px] text-fg-muted">
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-cyan-400" />
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-cyan-600 dark:text-cyan-400" />
               Поиск в адресной книге Exchange…
             </div>
           ) : filteredContacts.length === 0 ? (
@@ -357,7 +376,10 @@ export function ExchangeContactChipInput({
               return (
                 <button
                   key={c.email}
+                  id={`exchange-contact-opt-${c.email}`}
                   type="button"
+                  role="option"
+                  aria-selected={idx === highlightIdx}
                   data-testid={`exchange-contact-option-${c.email}`}
                   onMouseDown={(e) => {
                     e.preventDefault();

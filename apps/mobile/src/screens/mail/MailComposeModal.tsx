@@ -40,6 +40,7 @@ export interface MailComposeModalProps {
       }
     | undefined
   >;
+  onOpenMailSettings?: () => void;
   onClose: () => void;
 }
 
@@ -68,6 +69,7 @@ export function MailComposeModal({
   directoryUsers,
   sending,
   onSend,
+  onOpenMailSettings,
   onClose,
 }: MailComposeModalProps) {
   const { colors } = useAppTheme();
@@ -315,6 +317,7 @@ export function MailComposeModal({
 
         <MailRichEditor
           editorKey={editorKey}
+          revision={compose.editorRevision}
           format={compose.bodyFormat}
           htmlValue={compose.htmlBody}
           plainValue={compose.plainBody}
@@ -327,6 +330,51 @@ export function MailComposeModal({
           onPickInlineImages={() => compose.pickImages("inline")}
           pickerBusy={compose.pickerBusy}
         />
+
+        <View style={s.optionsCard}>
+          <View style={s.attHeaderRow}>
+            <Text style={s.sectionLabel}>Подпись в письме</Text>
+            {onOpenMailSettings ? (
+              <Btn
+                label="Настроить"
+                icon="settings-outline"
+                size="xs"
+                variant="outline"
+                onPress={onOpenMailSettings}
+              />
+            ) : null}
+          </View>
+          {compose.signatures.length === 0 ? (
+            <Text style={s.sigEmptyHint}>
+              Подписи не настроены. Нажмите «Настроить», чтобы создать подпись с логотипом.
+            </Text>
+          ) : (
+            <View style={s.attChips}>
+              {compose.signatures.map((sig) => {
+                const active = compose.activeSignatureId === sig.id;
+                return (
+                  <Pressable
+                    key={sig.id}
+                    onPress={() => compose.applySignature(sig)}
+                    style={[s.attChip, active && s.sigChipActive]}
+                  >
+                    <Text style={[s.attName, active && s.sigChipActiveText]} numberOfLines={1}>
+                      {sig.name}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+              <Pressable
+                onPress={() => compose.applySignature(null)}
+                style={[s.attChip, !compose.activeSignatureId && s.sigChipActive]}
+              >
+                <Text style={[s.attName, !compose.activeSignatureId && s.sigChipActiveText]}>
+                  Без подписи
+                </Text>
+              </Pressable>
+            </View>
+          )}
+        </View>
 
         <View style={s.attSection}>
           <View style={s.attHeaderRow}>
@@ -440,4 +488,7 @@ const useStyles = createThemedStyles((colors) => ({
     maxWidth: "100%",
   },
   attName: { color: colors.text, fontSize: 12, fontWeight: "600", flexShrink: 1 },
+  sigChipActive: { borderColor: colors.accent, backgroundColor: colors.accentSoft },
+  sigChipActiveText: { color: colors.accent },
+  sigEmptyHint: { color: colors.textMuted, fontSize: 12, lineHeight: 17 },
 }));

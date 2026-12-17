@@ -8,13 +8,21 @@ import {
   createProviderIncidentSchema,
   evaluateProviderFirstLineTriage,
   FEEDBACK_BOT_PRESETS,
+  FEEDBACK_CONTROL_ACTIONS,
+  FEEDBACK_CONTROL_EMOJIS,
+  FEEDBACK_TERMINAL_REACTION_EMOJIS,
   feedbackTriageSchema,
+  filterFeedbackChannelMessages,
+  getMessageQuickReactions,
   hasCommandPrefix,
   isBotApiUser,
   isBuiltInBotUsername,
   isFeedbackBotUsername,
+  isFeedbackTicketClosedStatus,
+  isFeedbackTicketPostMessage,
   isInternalFeedbackComment,
   type ProviderIncidentDTO,
+  parseFeedbackPostStatus,
   resolveBuiltInDmBotUsername,
   resolveFeedbackStatusFromReaction,
   resolveFeedbackStatusFromReactionList,
@@ -307,4 +315,137 @@ test("feedback thread quick actions and /internal prefix toggle behave idempoten
     nextText: "",
     active: false,
   });
+});
+
+test("feedback channel post detection, quick reactions, and hide-resolved filtering work end-to-end", () => {
+  assert.deepEqual(FEEDBACK_CONTROL_EMOJIS, ["👀", "✅", "❌", "❓", "⚠️"]);
+  assert.equal(FEEDBACK_CONTROL_ACTIONS.length, 5);
+  assert.ok(FEEDBACK_TERMINAL_REACTION_EMOJIS.includes("✅"));
+  assert.ok(FEEDBACK_TERMINAL_REACTION_EMOJIS.includes("❌"));
+
+  assert.equal(parseFeedbackPostStatus("### [AI-0001] Тест\nСтатус: 🆕 **Новое**\nТекст"), "new");
+  assert.equal(
+    parseFeedbackPostStatus("### [AI-0002] Тест\nСтатус: 👀 **В работе**\nТекст"),
+    "in_progress",
+  );
+  assert.equal(
+    parseFeedbackPostStatus("### [AI-0003] Тест\nСтатус: ✅ **Выполнено**\nТекст"),
+    "resolved",
+  );
+  assert.equal(
+    parseFeedbackPostStatus("### [AI-0004] Тест\nСтатус: ❌ **Отклонено**\nТекст"),
+    "rejected",
+  );
+  assert.equal(
+    parseFeedbackPostStatus("### [AI-0005] Тест\nСтатус: ❓ **Ждёт уточнения**\nТекст"),
+    "waiting_user",
+  );
+  assert.equal(
+    parseFeedbackPostStatus("### [AI-0006] Тест\nСтатус: ⚠️ **Проблема провайдера**\nТекст"),
+    "provider_issue",
+  );
+  assert.equal(parseFeedbackPostStatus("Обычное сообщение"), null);
+
+  assert.equal(isFeedbackTicketClosedStatus("resolved"), true);
+  assert.equal(isFeedbackTicketClosedStatus("rejected"), true);
+  assert.equal(isFeedbackTicketClosedStatus("new"), false);
+  assert.equal(isFeedbackTicketClosedStatus("in_progress"), false);
+
+  const activePost = {
+    id: "m-1",
+    senderRole: "ai_agent",
+    threadRootId: null,
+    deletedAt: null,
+    content: "### [AI-0001] Баг\nСтатус: 🆕 **Новое**\nНе открывается окно",
+  };
+  const resolvedPost = {
+    id: "m-2",
+    senderRole: "ai_agent",
+    threadRootId: null,
+    deletedAt: null,
+    content: "### [AI-0002] Готово\nСтатус: ✅ **Выполнено**\nИсправлено",
+  };
+  const rejectedPost = {
+    id: "m-3",
+    senderRole: "ai_agent",
+    threadRootId: null,
+    deletedAt: null,
+    content: "### [AI-0003] Дубль\nСтатус: ❌ **Отклонено**\nДубликат",
+  };
+  const manualAnnouncement = {
+    id: "m-4",
+    senderRole: "admin",
+    threadRootId: null,
+    deletedAt: null,
+    content: "Обновление дежурств на неделю",
+  };
+  const threadReply = {
+    id: "m-5",
+    senderRole: "ai_agent",
+    threadRootId: "m-1",
+    deletedAt: null,
+    content: "### [AI-0001] Баг\nСтатус: 🆕 **Новое**",
+  };
+
+  assert.equal(isFeedbackTicketPostMessage(activePost), true);
+  assert.equal(isFeedbackTicketPostMessage(manualAnnouncement), false);
+  assert.equal(isFeedbackTicketPostMessage(threadReply), false);
+  assert.equal(
+    isFeedbackTicketPostMessage({ ...activePost, deletedAt: "2026-12-17T00:00:00.000Z" }),
+    false,
+  );
+
+  assert.deepEqual(
+    getMessageQuickReactions({ isFeedbackPost: true, defaultReactions: ["👍", "❤️"] }),
+    FEEDBACK_CONTROL_EMOJIS,
+  );
+  assert.deepEqual(
+    getMessageQuickReactions({ isFeedbackPost: false, defaultReactions: ["👍", "❤️"] }),
+    ["👍", "❤️"],
+  );
+
+  const allMsgs = [activePost, resolvedPost, rejectedPost, manualAnnouncement];
+  const filtered = filterFeedbackChannelMessages(allMsgs, {
+    isFeedbackChannel: true,
+    hideResolved: true,
+  });
+  assert.deepEqual(
+    filtered.visible.map((m) => m.id),
+    ["m-1", "m-4"],
+  );
+  assert.equal(filtered.activeTicketCount, 1);
+  assert.equal(filtered.hiddenResolvedCount, 2);
+  assert.equal(filtered.totalResolvedCount, 2);
+
+  // Highlighted resolved post remains visible when jumping to it
+  const jumped = filterFeedbackChannelMessages(allMsgs, {
+    isFeedbackChannel: true,
+    hideResolved: true,
+    alwaysVisibleId: "m-2",
+  });
+  assert.deepEqual(
+    jumped.visible.map((m) => m.id),
+    ["m-1", "m-2", "m-4"],
+  );
+  assert.equal(jumped.hiddenResolvedCount, 1);
+
+  // Reopened ticket (status badge changed back to 🆕) automatically returns to the active feed
+  const reopened = filterFeedbackChannelMessages(
+    [
+      activePost,
+      {
+        ...resolvedPost,
+        content: resolvedPost.content.replace("✅ **Выполнено**", "🆕 **Новое**"),
+      },
+      rejectedPost,
+      manualAnnouncement,
+    ],
+    { isFeedbackChannel: true, hideResolved: true },
+  );
+  assert.deepEqual(
+    reopened.visible.map((m) => m.id),
+    ["m-1", "m-2", "m-4"],
+  );
+  assert.equal(reopened.activeTicketCount, 2);
+  assert.equal(reopened.hiddenResolvedCount, 1);
 });

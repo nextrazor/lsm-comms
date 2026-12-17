@@ -4,6 +4,7 @@ import {
   type CalendarEventDTO,
   type ExchangeExternalEventDTO,
   formatTimeHM,
+  groupCalendarEventsByDay,
   toDateKey,
   WEEKDAY_HEADERS,
 } from "@lsm/shared/client";
@@ -18,6 +19,7 @@ export interface CalendarMonthViewProps {
   externalEvents: ExchangeExternalEventDTO[];
   selectedOccurrenceId: string | null;
   selectedExternalEventId: string | null;
+  isHighlighted?: (source: "lsm" | "exchange", id: string, isNew?: boolean) => boolean;
   onSelectEvent: (ev: CalendarEventDTO) => void;
   onSelectExternalEvent: (ext: ExchangeExternalEventDTO) => void;
   onCreateMeetingAt: (date: Date) => void;
@@ -30,6 +32,7 @@ export function CalendarMonthView({
   externalEvents,
   selectedOccurrenceId,
   selectedExternalEventId,
+  isHighlighted,
   onSelectEvent,
   onSelectExternalEvent,
   onCreateMeetingAt,
@@ -43,25 +46,10 @@ export function CalendarMonthView({
 
   const todayKey = toDateKey(new Date());
   const days = useMemo(() => buildMonthGrid(anchorDate), [anchorDate]);
-
-  const eventsByDay = useMemo(() => {
-    const map = new Map<string, CalendarEventDTO[]>();
-    for (const ev of events) {
-      const k = toDateKey(new Date(ev.startAt));
-      map.set(k, [...(map.get(k) ?? []), ev]);
-    }
-    return map;
-  }, [events]);
-
-  const externalByDay = useMemo(() => {
-    const map = new Map<string, ExchangeExternalEventDTO[]>();
-    for (const ext of externalEvents) {
-      if (ext.isCancelled) continue;
-      const k = toDateKey(new Date(ext.startAt));
-      map.set(k, [...(map.get(k) ?? []), ext]);
-    }
-    return map;
-  }, [externalEvents]);
+  const entriesByDay = useMemo(
+    () => groupCalendarEventsByDay(events, externalEvents),
+    [events, externalEvents],
+  );
 
   const rows = useMemo(() => {
     const out: Date[][] = [];
@@ -94,18 +82,7 @@ export function CalendarMonthView({
                   const key = toDateKey(day);
                   const inMonth = day.getMonth() === anchorDate.getMonth();
                   const isToday = key === todayKey;
-                  const combined = [
-                    ...(eventsByDay.get(key) ?? []).map((ev) => ({
-                      kind: "lsm" as const,
-                      startMs: Date.parse(ev.startAt),
-                      ev,
-                    })),
-                    ...(externalByDay.get(key) ?? []).map((ext) => ({
-                      kind: "outlook" as const,
-                      startMs: Date.parse(ext.startAt),
-                      ext,
-                    })),
-                  ].sort((a, b) => a.startMs - b.startMs);
+                  const combined = entriesByDay.get(key) ?? [];
 
                   const visible = combined.slice(0, 3);
                   const overflow = combined.length - visible.length;
@@ -147,9 +124,12 @@ export function CalendarMonthView({
                           if (item.kind === "outlook") {
                             const ext = item.ext;
                             const selected = selectedExternalEventId === ext.id;
+                            const isNewHl = isHighlighted
+                              ? isHighlighted("exchange", ext.ewsItemId, ext.isNew)
+                              : Boolean(ext.isNew);
                             return (
                               <Pressable
-                                key={`ext-${ext.id}`}
+                                key={`ext-${ext.id}:${key}`}
                                 onPress={(e) => {
                                   e.stopPropagation();
                                   onSelectExternalEvent(ext);
@@ -160,7 +140,11 @@ export function CalendarMonthView({
                                     backgroundColor: selected
                                       ? colors.cyanFill
                                       : colors.cyanSurface,
-                                    borderColor: selected ? colors.cyanFill : colors.cyanBorder,
+                                    borderColor: selected
+                                      ? colors.cyanFill
+                                      : isNewHl
+                                        ? colors.warningBorder
+                                        : colors.cyanBorder,
                                   },
                                 ]}
                               >
@@ -171,14 +155,32 @@ export function CalendarMonthView({
                                   ]}
                                   numberOfLines={1}
                                 >
-                                  {formatTimeHM(new Date(ext.startAt))} {ext.subject}
+                                  {isNewHl ? "★ " : ""}
+                                  {item.isContinuation
+                                    ? "↳ 00:00"
+                                    : formatTimeHM(new Date(ext.startAt))}{" "}
+                                  {ext.subject}
                                 </Text>
+                                {!item.isContinuation && item.spanDayOffset > 0 ? (
+                                  <Text
+                                    style={[
+                                      s.pillBadge,
+                                      TABULAR_NUMS,
+                                      { color: selected ? "#ffffff" : colors.cyanText },
+                                    ]}
+                                  >
+                                    +{item.spanDayOffset} д.
+                                  </Text>
+                                ) : null}
                               </Pressable>
                             );
                           }
 
                           const ev = item.ev;
                           const selected = selectedOccurrenceId === ev.occurrenceId;
+                          const isNewHl = isHighlighted
+                            ? isHighlighted("lsm", ev.meetingId, ev.meeting.isNew)
+                            : Boolean(ev.meeting.isNew);
                           const tone = ev.isModifiedOccurrence
                             ? {
                                 bg: colors.warningSurface,
@@ -205,7 +207,7 @@ export function CalendarMonthView({
 
                           return (
                             <Pressable
-                              key={ev.occurrenceId}
+                              key={`${ev.occurrenceId}:${key}`}
                               onPress={(e) => {
                                 e.stopPropagation();
                                 onSelectEvent(ev);
@@ -214,7 +216,11 @@ export function CalendarMonthView({
                                 s.pill,
                                 {
                                   backgroundColor: selected ? colors.accentFill : tone.bg,
-                                  borderColor: selected ? colors.accentFill : tone.bd,
+                                  borderColor: selected
+                                    ? colors.accentFill
+                                    : isNewHl
+                                      ? colors.warningBorder
+                                      : tone.bd,
                                 },
                               ]}
                             >
@@ -222,8 +228,23 @@ export function CalendarMonthView({
                                 style={[s.pillText, { color: selected ? "#ffffff" : tone.fg }]}
                                 numberOfLines={1}
                               >
-                                {formatTimeHM(new Date(ev.startAt))} {ev.effectiveTitle}
+                                {isNewHl ? "★ " : ""}
+                                {item.isContinuation
+                                  ? "↳ 00:00"
+                                  : formatTimeHM(new Date(ev.startAt))}{" "}
+                                {ev.effectiveTitle}
                               </Text>
+                              {!item.isContinuation && item.spanDayOffset > 0 ? (
+                                <Text
+                                  style={[
+                                    s.pillBadge,
+                                    TABULAR_NUMS,
+                                    { color: selected ? "#ffffff" : tone.fg },
+                                  ]}
+                                >
+                                  +{item.spanDayOffset} д.
+                                </Text>
+                              ) : null}
                             </Pressable>
                           );
                         })}
@@ -301,11 +322,15 @@ const useStyles = createThemedStyles((colors) => ({
   outMonthNumText: { color: colors.textDim },
   pillsWrap: { gap: 3 },
   pill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 3,
     borderRadius: 5,
     borderWidth: 1,
     paddingHorizontal: 4,
     paddingVertical: 2,
   },
-  pillText: { fontSize: 10, fontWeight: "600" },
+  pillText: { flexShrink: 1, fontSize: 10, fontWeight: "600" },
+  pillBadge: { flexShrink: 0, fontSize: 9, fontWeight: "700", opacity: 0.85 },
   moreText: { color: colors.accent, fontSize: 10, fontWeight: "700", paddingHorizontal: 2 },
 }));

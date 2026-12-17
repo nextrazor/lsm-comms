@@ -4,6 +4,8 @@ import {
   type ExchangeExternalEventDTO,
   formatExternalRsvpStatus,
   formatTimeHM,
+  getLocalTimezone,
+  getZonedDayOffset,
   groupExternalAttendees,
   type MeetingParticipantDTO,
   type MeetingRsvpStatus,
@@ -17,8 +19,9 @@ import { TABULAR_NUMS, useAppTheme } from "../../theme";
 import { Badge, copyText, createThemedStyles, ModalSheet } from "../../ui";
 import { EmailHtmlWebView } from "../mail/EmailHtmlWebView";
 
-export function formatFullDateLabel(iso: string): string {
+export function formatFullDateLabel(iso: string, timeZone?: string): string {
   return new Date(iso).toLocaleDateString("ru-RU", {
+    ...(timeZone ? { timeZone } : {}),
     weekday: "long",
     day: "numeric",
     month: "long",
@@ -168,7 +171,14 @@ export function ExternalCalendarEventSheet({
               <Text style={[s.sub, TABULAR_NUMS]}>
                 {externalEvent.isAllDay
                   ? "Весь день"
-                  : `${formatTimeHM(new Date(externalEvent.startAt))} – ${formatTimeHM(new Date(externalEvent.endAt))}`}
+                  : `${formatTimeHM(new Date(externalEvent.startAt))} – ${formatTimeHM(new Date(externalEvent.endAt))}${(() => {
+                      const dayOff = getZonedDayOffset(
+                        externalEvent.startAt,
+                        externalEvent.endAt,
+                        getLocalTimezone(),
+                      );
+                      return dayOff > 0 ? ` (+${dayOff} д.)` : "";
+                    })()}`}
               </Text>
             </View>
           </View>

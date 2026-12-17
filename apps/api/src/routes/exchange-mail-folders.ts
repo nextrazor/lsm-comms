@@ -13,6 +13,7 @@ import {
   markFolderReadAllSchema,
   rsvpExchangeMailInviteSchema,
   SYSTEM_MAIL_FOLDERS,
+  syncLegacyMailSignatureFields,
 } from "@lsm/shared";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import type { FastifyInstance, FastifyRequest } from "fastify";
@@ -222,11 +223,13 @@ export function registerExchangeMailFolderRoutes(app: FastifyInstance): void {
     );
     const account = await getAccount(auth.sub);
     if (!account) throw new HttpError(404, "Аккаунт Exchange не подключён");
-    const nextSettings = exchangeMailSettingsSchema.parse({
-      ...DEFAULT_EXCHANGE_MAIL_SETTINGS,
-      ...(account.mailSettings ?? {}),
-      ...data,
-    });
+    const nextSettings = syncLegacyMailSignatureFields(
+      exchangeMailSettingsSchema.parse({
+        ...DEFAULT_EXCHANGE_MAIL_SETTINGS,
+        ...(account.mailSettings ?? {}),
+        ...data,
+      }),
+    );
     const [updated] = await db
       .update(exchangeAccounts)
       .set({ mailSettings: nextSettings, updatedAt: new Date() })

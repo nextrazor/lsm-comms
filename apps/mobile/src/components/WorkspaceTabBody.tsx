@@ -196,6 +196,7 @@ export function WorkspaceTabBody({
           onMeetingScheduled={() => {
             void onRefreshWorkspace();
           }}
+          onUnseenCountChange={domain.setUnseenMeetingsCount}
           renderAvailabilityStrip={availabilityRenderers.renderAvailabilityStrip}
           renderSchedulingAssistant={availabilityRenderers.renderSchedulingAssistant}
           renderAvailabilitySummary={availabilityRenderers.renderAvailabilitySummary}
@@ -213,7 +214,7 @@ export function WorkspaceTabBody({
           refreshSignal={domain.calendarRefreshSignal}
           onJoinMeeting={(m) => onOpenPreJoin({ meeting: m, meetingId: m.id })}
           onCreateMeeting={(initialDate, draft) => {
-            const tz = getLocalTimezone();
+            const tz = draft?.timezone ?? getLocalTimezone();
             const d = initialDate ?? new Date();
             onOpenMeetingForm({
               open: true,
@@ -241,6 +242,7 @@ export function WorkspaceTabBody({
           }}
           onError={setGlobalError}
           onToast={onShowToast}
+          onUnseenCountChange={domain.setUnseenMeetingsCount}
         />
       ) : null}
 

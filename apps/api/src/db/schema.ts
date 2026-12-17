@@ -1093,5 +1093,6 @@ export * from "./schema-emoji-packs.js";
 export * from "./schema-feedback.js";
 export * from "./schema-mail.js";
 export * from "./schema-media-library.js";
+export * from "./schema-meeting-reminders.js";
 export * from "./schema-plushkin.js";
 export * from "./schema-whiteboards.js";

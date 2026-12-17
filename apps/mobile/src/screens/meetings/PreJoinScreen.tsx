@@ -1,6 +1,7 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { type MediaStream, mediaDevices } from "@livekit/react-native-webrtc";
 import {
+  formatDurationRu,
   getMeetingJoinAvailability,
   type JoinMeetingResponse,
   type MeetingSummary,
@@ -334,7 +335,8 @@ export function PreJoinScreen({
           </Text>
           {meeting?.scheduledAt ? (
             <Text style={s.subtitle} numberOfLines={1}>
-              {formatShortDateTime(meeting.scheduledAt)} · {meeting.durationMinutes} мин
+              {formatShortDateTime(meeting.scheduledAt)} ·{" "}
+              {formatDurationRu(meeting.durationMinutes)}
             </Text>
           ) : null}
         </View>

@@ -3,6 +3,7 @@ import {
   FEEDBACK_STATUS_META,
   type FeedbackProduct,
   type FeedbackTicketStatus,
+  isFeedbackTicketClosedStatus,
   parseBotSlashCommand,
 } from "@lsm/shared";
 import { and, desc, eq, ne } from "drizzle-orm";
@@ -20,12 +21,14 @@ import { type FeedbackBotBundle, loadFeedbackBotBundleByUserId } from "./feedbac
 import {
   addBotReaction,
   allocateTicketCode,
+  clearTerminalFeedbackReactions,
   formatChannelTicketPost,
   formatIncidentsListForUser,
   loadMessageAttachments,
   postFeedbackMessage,
   updateChannelPostStatusBadge,
 } from "./feedback-ticket-helpers.js";
+import { notifyConversationMembers } from "./message-events.js";
 import { listProviderIncidents, runFirstLineTriage } from "./provider-status.js";
 
 const FOLLOWUP_TEXT_WINDOW_MS = 3 * 60_000;
@@ -231,10 +234,16 @@ async function handleDmSlashCommand(p: {
         open.channelPostMessageId,
         "resolved",
       );
-      await postFeedbackMessage({
+      const closeNotice = await postFeedbackMessage({
         bot: bundle.bot,
         conversationId: dmConversationId,
         content: `✅ Обращение **${open.ticketCode}** закрыто. Чтобы создать новое, просто напишите сюда.`,
+      });
+      await db.insert(feedbackMessageLinks).values({
+        ticketId: open.id,
+        direction: "bot_notice",
+        dmMessageId: closeNotice.id,
+        channelMessageId: open.channelPostMessageId,
       });
       return "handled";
     }
@@ -283,8 +292,14 @@ export async function handleFeedbackBotDmMessage(p: {
   });
 
   if (existingTicket) {
-    const commentText =
-      clonedAttachments.length > 0 && effectiveText
+    const wasClosed = isFeedbackTicketClosedStatus(existingTicket.status);
+    const commentText = wasClosed
+      ? clonedAttachments.length > 0 && effectiveText
+        ? `🔄 **Обращение переоткрыто автором (${p.auth.displayName}):** ${effectiveText}`
+        : clonedAttachments.length > 0
+          ? `🔄 **Обращение переоткрыто автором (${p.auth.displayName}) — приложены файлы (${clonedAttachments.length})**`
+          : `🔄 **Обращение переоткрыто автором (${p.auth.displayName}):** ${effectiveText}`
+      : clonedAttachments.length > 0 && effectiveText
         ? `💬 **Автор (${p.auth.displayName}):** ${effectiveText}`
         : clonedAttachments.length > 0
           ? `📎 **Автор (${p.auth.displayName}) приложил(а) файлы (${clonedAttachments.length})**`
@@ -296,15 +311,20 @@ export async function handleFeedbackBotDmMessage(p: {
       content: commentText,
       attachmentsList: clonedAttachments,
     });
-    const nextStatus: FeedbackTicketStatus =
-      existingTicket.status === "waiting_user" ? "in_progress" : existingTicket.status;
+    const nextStatus: FeedbackTicketStatus = wasClosed
+      ? "new"
+      : existingTicket.status === "waiting_user"
+        ? "in_progress"
+        : existingTicket.status;
+    const now = new Date();
     await db
       .update(feedbackTickets)
       .set({
         status: nextStatus,
+        ...(wasClosed ? { resolvedAt: null, resolvedById: null } : {}),
         attachmentsCount: existingTicket.attachmentsCount + clonedAttachments.length,
-        lastActivityAt: new Date(),
-        updatedAt: new Date(),
+        lastActivityAt: now,
+        updatedAt: now,
       })
       .where(eq(feedbackTickets.id, existingTicket.id));
     await db.insert(feedbackMessageLinks).values({
@@ -313,6 +333,9 @@ export async function handleFeedbackBotDmMessage(p: {
       dmMessageId: p.message.id,
       channelMessageId: channelComment.id,
     });
+    if (wasClosed) {
+      await clearTerminalFeedbackReactions(existingTicket.channelPostMessageId);
+    }
     if (nextStatus !== existingTicket.status) {
       await updateChannelPostStatusBadge(
         existingTicket.channelConversationId,
@@ -320,11 +343,16 @@ export async function handleFeedbackBotDmMessage(p: {
         nextStatus,
       );
     }
+    if (wasClosed) {
+      await notifyConversationMembers(existingTicket.channelConversationId);
+    }
     await postFeedbackMessage({
       bot: bundle.bot,
       conversationId: p.conversation.id,
       replyToId: p.message.id,
-      content: `📎 Дополнение передано в обращение **${existingTicket.ticketCode}**. (Для нового обращения отправьте \`/new\`.)`,
+      content: wasClosed
+        ? `🔄 Обращение **${existingTicket.ticketCode}** переоткрыто и возвращено команде. (Для нового обращения отправьте \`/new\`.)`
+        : `📎 Дополнение передано в обращение **${existingTicket.ticketCode}**. (Для нового обращения отправьте \`/new\`.)`,
     });
     return true;
   }

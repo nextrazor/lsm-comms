@@ -1,5 +1,4 @@
 import {
-  buildAuthAssetUrl,
   type ExchangeMailAttachmentDTO,
   type ExchangeMailFilter,
   type ExchangeMailFolder,
@@ -9,6 +8,7 @@ import {
   type ExchangeMailSort,
   type ExchangeOofSettingsDTO,
   type ExchangeScheduledMailDTO,
+  getExchangeMailAttachmentUrl,
 } from "@lsm/shared/client";
 import {
   type Dispatch,
@@ -27,6 +27,9 @@ const SAFE_BLOB_PREVIEW_MIMES = new Set([
   "image/jpeg",
   "image/gif",
   "image/webp",
+  "image/bmp",
+  "image/avif",
+  "image/x-icon",
 ]);
 
 async function fetchAuthedBlob(url: string, token: string): Promise<Blob> {
@@ -244,7 +247,7 @@ export function useMailExtras(opts: {
     async (messageId: string, att: ExchangeMailAttachmentDTO) => {
       if (!token) return;
       const blob = await fetchAuthedBlob(
-        `/api/v1/exchange/mail/${messageId}/attachments/${encodeURIComponent(att.attachmentId)}?download=1`,
+        getExchangeMailAttachmentUrl(messageId, att.attachmentId, null, true),
         token,
       );
       triggerBlobDownload(blob, att.name || "attachment");
@@ -256,7 +259,7 @@ export function useMailExtras(opts: {
     async (messageId: string, att: ExchangeMailAttachmentDTO) => {
       if (!token) return null;
       const blob = await fetchAuthedBlob(
-        `/api/v1/exchange/mail/${messageId}/attachments/${encodeURIComponent(att.attachmentId)}`,
+        getExchangeMailAttachmentUrl(messageId, att.attachmentId, null, false),
         token,
       );
       const cleanType = (blob.type || att.contentType || "").split(";")[0]!.trim().toLowerCase();
@@ -285,12 +288,7 @@ export function useMailExtras(opts: {
   const getMailAttachmentUrl = useCallback(
     (messageId: string, attachmentId: string, download = true) => {
       if (!token) return "";
-      return buildAuthAssetUrl(
-        "",
-        `/api/v1/exchange/mail/${messageId}/attachments/${encodeURIComponent(attachmentId)}`,
-        token,
-        download,
-      );
+      return getExchangeMailAttachmentUrl(messageId, attachmentId, token, download);
     },
     [token],
   );

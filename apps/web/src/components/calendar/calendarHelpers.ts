@@ -1,11 +1,165 @@
-import type {
-  CalendarEventDTO,
-  ExchangeExternalEventDTO,
-  ExchangeNotifyMode,
+import {
+  type CalendarEventDTO,
+  type DayCalendarEntry,
+  type ExchangeExternalEventDTO,
+  type ExchangeNotifyMode,
+  MONTH_NAMES,
+  makeUnseenMeetingKey,
 } from "@lsm/shared/client";
-import { toDateKey } from "../../lib/calendarViewMode";
+import type { CalendarViewMode } from "../../lib/calendarViewMode";
+import {
+  formatTimeHM,
+  formatZonedDateStr,
+  formatZonedTimeStr,
+  getBrowserTimezone,
+  splitIntervalIntoDaySegments,
+} from "../../lib/dateTime";
+
+export function formatWeekBlockTimeParts(
+  isContinuation: boolean,
+  continuesNextDay: boolean,
+  startAt: string,
+  endAt: string,
+): { start: string; end?: string } {
+  if (isContinuation) {
+    return {
+      start: "↳ 00:00",
+      end: `–${continuesNextDay ? "24:00" : formatTimeHM(new Date(endAt))}`,
+    };
+  }
+  return {
+    start: formatTimeHM(new Date(startAt)),
+    end: continuesNextDay ? "+1 д." : undefined,
+  };
+}
+
+export function buildAgendaDayGroups(entriesByDay: Map<string, DayCalendarEntry[]>) {
+  return [...entriesByDay.entries()]
+    .map(([dateKey, items]) => {
+      const [y, m, d] = dateKey.split("-").map(Number);
+      return { dateKey, date: new Date(y!, m! - 1, d!), items };
+    })
+    .sort((a, b) => a.date.getTime() - b.date.getTime());
+}
+
+export function formatCalendarHeaderTitle(
+  anchorDate: Date,
+  viewMode: CalendarViewMode,
+  weekDays: readonly Date[],
+): string {
+  if (viewMode === "assistant")
+    return anchorDate.toLocaleDateString("ru-RU", {
+      day: "numeric",
+      month: "long",
+      year: "numeric",
+    });
+  if (viewMode === "week") {
+    const f = weekDays[0]!;
+    const l = weekDays[6]!;
+    return f.getMonth() === l.getMonth()
+      ? `${f.getDate()}–${l.getDate()} ${MONTH_NAMES[f.getMonth()]} ${f.getFullYear()}`
+      : `${f.getDate()} ${f.toLocaleDateString("ru-RU", { month: "short" })} – ${l.getDate()} ${l.toLocaleDateString("ru-RU", { month: "short" })} ${l.getFullYear()}`;
+  }
+  return `${MONTH_NAMES[anchorDate.getMonth()]} ${anchorDate.getFullYear()}`;
+}
+
+export function stepCalendarAnchorDate(
+  anchorDate: Date,
+  viewMode: CalendarViewMode,
+  dir: -1 | 1,
+): Date {
+  return viewMode === "month"
+    ? new Date(anchorDate.getFullYear(), anchorDate.getMonth() + dir, 1)
+    : new Date(
+        anchorDate.getFullYear(),
+        anchorDate.getMonth(),
+        anchorDate.getDate() + dir * (viewMode === "assistant" ? 1 : viewMode === "week" ? 7 : 14),
+      );
+}
+
+export type WeekSegmentBlock =
+  | {
+      kind: "lsm";
+      id: string;
+      startMin: number;
+      dur: number;
+      isContinuation: boolean;
+      continuesNextDay: boolean;
+      ev: CalendarEventDTO;
+    }
+  | {
+      kind: "outlook";
+      id: string;
+      startMin: number;
+      dur: number;
+      isContinuation: boolean;
+      continuesNextDay: boolean;
+      ext: ExchangeExternalEventDTO;
+    };
+
+/** Groups calendar events into per-day visual segments using exact end timestamps before splitting. */
+export function buildWeekBlocksByDay(
+  events: readonly CalendarEventDTO[],
+  externalEvents: readonly ExchangeExternalEventDTO[],
+): Map<string, WeekSegmentBlock[]> {
+  const map = new Map<string, WeekSegmentBlock[]>();
+  const append = (key: string, blk: WeekSegmentBlock) => {
+    const list = map.get(key);
+    if (list) list.push(blk);
+    else map.set(key, [blk]);
+  };
+  for (const ev of events) {
+    const sMs = Date.parse(ev.startAt);
+    const parsedEnd = Date.parse(ev.endAt);
+    const eMs =
+      Number.isFinite(parsedEnd) && parsedEnd > sMs
+        ? parsedEnd
+        : sMs + Math.max(1, ev.effectiveDurationMinutes || 60) * 60_000;
+    for (const seg of splitIntervalIntoDaySegments(sMs, eMs)) {
+      append(seg.dayKey, {
+        kind: "lsm",
+        id: `${ev.occurrenceId}:${seg.dayKey}`,
+        startMin: seg.startMin,
+        dur: Math.max(seg.isContinuation ? 15 : 20, seg.durationMin),
+        isContinuation: seg.isContinuation,
+        continuesNextDay: seg.continuesNextDay,
+        ev,
+      });
+    }
+  }
+  for (const ext of externalEvents) {
+    if (ext.isCancelled) continue;
+    const sMs = Date.parse(ext.startAt);
+    const eMs = Date.parse(ext.endAt);
+    const safeEnd = Number.isFinite(eMs) && eMs > sMs ? eMs : sMs + 60 * 60_000;
+    for (const seg of splitIntervalIntoDaySegments(sMs, safeEnd)) {
+      append(seg.dayKey, {
+        kind: "outlook",
+        id: `ext-${ext.id}:${seg.dayKey}`,
+        startMin: seg.startMin,
+        dur: Math.max(seg.isContinuation ? 15 : 20, seg.durationMin),
+        isContinuation: seg.isContinuation,
+        continuesNextDay: seg.continuesNextDay,
+        ext,
+      });
+    }
+  }
+  return map;
+}
 
 export { buildMonthGrid, MONTH_NAMES, RSVP_META, WEEKDAY_HEADERS } from "@lsm/shared/client";
+
+export const NEW_MEETING_HIGHLIGHT_RING =
+  "ring-2 ring-amber-400/80 shadow-[0_0_16px_rgba(251,191,36,0.22)]";
+
+export function isNewMeetingHighlighted(
+  source: "lsm" | "exchange",
+  id: string,
+  isNew: boolean | undefined,
+  highlightedKeys?: ReadonlySet<string>,
+): boolean {
+  return Boolean(isNew || highlightedKeys?.has(makeUnseenMeetingKey(source, id)));
+}
 
 export interface RescheduleFormSnapshot {
   date: string;
@@ -21,11 +175,13 @@ export function isRescheduleFormDirty(
   current: RescheduleFormSnapshot,
 ): boolean {
   if (!target) return false;
+  const tz = target.meeting.timezone || getBrowserTimezone();
   const s = new Date(target.startAt);
-  const initTime = `${String(s.getHours()).padStart(2, "0")}:${String(s.getMinutes()).padStart(2, "0")}`;
+  const initDate = formatZonedDateStr(s, tz);
+  const initTime = formatZonedTimeStr(s, tz);
   const initDur = target.effectiveDurationMinutes || target.meeting.durationMinutes || 60;
   return (
-    current.date !== toDateKey(s) ||
+    current.date !== initDate ||
     current.time !== initTime ||
     current.duration !== initDur ||
     current.title !== target.effectiveTitle ||

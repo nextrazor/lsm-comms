@@ -76,7 +76,7 @@ export const shareWhiteboardToChatSchema = z.object({
 export const createMeetingFromWhiteboardSchema = z.object({
   title: z.string().trim().min(1).max(160).optional(),
   scheduledAt: z.string().datetime().optional(),
-  durationMinutes: z.number().int().min(5).max(480).optional(),
+  durationMinutes: z.number().int().min(5).max(1440).optional(),
   allowExternalGuests: z.boolean().optional(),
   lobbyEnabled: z.boolean().optional(),
   participantIds: z.array(z.string().uuid()).max(200).optional(),

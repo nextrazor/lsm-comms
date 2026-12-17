@@ -121,11 +121,17 @@ test("mobile notification storage prefs, persistent deviceId, and ringback WAV s
     notifyCalls: true,
     notifyMessages: true,
     notifyMail: true,
+    notifyMeetings: true,
     privacyHideContent: false,
   });
 
-  const saved = await storage.savePushPrefs({ notifyMail: false, privacyHideContent: true });
+  const saved = await storage.savePushPrefs({
+    notifyMail: false,
+    notifyMeetings: false,
+    privacyHideContent: true,
+  });
   assert.equal(saved.notifyMail, false);
+  assert.equal(saved.notifyMeetings, false);
   assert.equal(saved.privacyHideContent, true);
   assert.equal(saved.notifyCalls, true);
 
@@ -170,6 +176,8 @@ test("Android messaging notification templates include MessagingStyle media, Rem
   assert.match(receiverKt, /\/api\/v1\/conversations\/.*\/messages/);
   assert.match(receiverKt, /\/api\/v1\/conversations\/.*\/read/);
   assert.match(serviceKt, /LsmMessagingHelper\.postMessageNotification/);
+  assert.match(serviceKt, /MEETINGS_CHANNEL_ID = "lsm_meetings_v1"/);
+  assert.match(serviceKt, /"meeting_reminder", "meeting_created" -> MEETINGS_CHANNEL_ID/);
 });
 
 test("Android realtime status notification is dismissible, deduplicated on resume, and exposes channel settings", async () => {

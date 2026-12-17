@@ -184,11 +184,17 @@ async function processFeedbackChannelReaction(p: {
         : nextStatus === "waiting_user"
           ? " Напишите уточнения в ответ на это сообщение."
           : "";
-    await postFeedbackMessage({
+    const statusNotice = await postFeedbackMessage({
       bot: bundle.bot,
       conversationId: ticket.dmConversationId,
       replyToId: ticket.dmAnchorMessageId,
       content: `${meta.emoji} Статус обращения **${ticket.ticketCode}** обновлён: **${meta.label}** (${p.actorName}).${extra}`,
+    });
+    await db.insert(feedbackMessageLinks).values({
+      ticketId: ticket.id,
+      direction: "bot_notice",
+      dmMessageId: statusNotice.id,
+      channelMessageId: ticket.channelPostMessageId,
     });
   }
   return true;

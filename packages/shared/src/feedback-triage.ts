@@ -5,6 +5,38 @@ import type {
   ProviderIncidentDTO,
 } from "./feedback.js";
 
+export interface FeedbackControlAction {
+  readonly status: FeedbackTicketStatus;
+  readonly emoji: string;
+  readonly label: string;
+  readonly shortLabel: string;
+}
+
+/** Ordered support-team control actions shown under feedback channel posts and in quick reactions. */
+export const FEEDBACK_CONTROL_ACTIONS: readonly FeedbackControlAction[] = [
+  { status: "in_progress", emoji: "👀", label: "В работе", shortLabel: "В работе" },
+  { status: "resolved", emoji: "✅", label: "Выполнено", shortLabel: "Выполнено" },
+  { status: "rejected", emoji: "❌", label: "Отклонено", shortLabel: "Отклонено" },
+  { status: "waiting_user", emoji: "❓", label: "Ждёт уточнения", shortLabel: "Уточнить" },
+  { status: "provider_issue", emoji: "⚠️", label: "Проблема провайдера", shortLabel: "Провайдер" },
+];
+
+export const FEEDBACK_CONTROL_EMOJIS: readonly string[] = FEEDBACK_CONTROL_ACTIONS.map(
+  (a) => a.emoji,
+);
+
+/** Reaction emojis that map to terminal (closed) ticket statuses and must be cleared on reopen. */
+export const FEEDBACK_TERMINAL_REACTION_EMOJIS: readonly string[] = [
+  "✅",
+  "☑️",
+  "☑",
+  "✔️",
+  "✔",
+  "🎉",
+  "❌",
+  "🚫",
+];
+
 const REACTION_TO_STATUS: ReadonlyMap<string, FeedbackTicketStatus> = new Map([
   ["👀", "in_progress"],
   ["🔧", "in_progress"],
@@ -58,6 +90,100 @@ const INTERNAL_COMMENT_RE = /^(?:\/internal\b|#internal\b|🔒)/i;
 
 export function isInternalFeedbackComment(content: string): boolean {
   return INTERNAL_COMMENT_RE.test(content.trim());
+}
+
+/** True when a ticket status represents a completed/closed ticket (`resolved` or `rejected`). */
+export function isFeedbackTicketClosedStatus(
+  status: FeedbackTicketStatus | null | undefined,
+): boolean {
+  return status === "resolved" || status === "rejected";
+}
+
+const FEEDBACK_POST_HEADER_RE = /^### \[[A-Z0-9_-]+-\d+\]/m;
+const FEEDBACK_POST_STATUS_LINE_RE = /^Статус:\s*(\S+)/m;
+
+/** Parses the ticket status from a feedback channel post's `Статус: <emoji> **...**` line. */
+export function parseFeedbackPostStatus(content: string): FeedbackTicketStatus | null {
+  const m = FEEDBACK_POST_STATUS_LINE_RE.exec(content);
+  const emoji = m?.[1]?.trim();
+  if (!emoji) return null;
+  if (emoji === "🆕") return "new";
+  return resolveFeedbackStatusFromReaction(emoji);
+}
+
+export interface FeedbackPostMessageLike {
+  readonly id: string;
+  readonly content: string;
+  readonly senderRole?: string | null;
+  readonly threadRootId?: string | null;
+  readonly deletedAt?: string | null;
+}
+
+/** True when a channel message is a top-level feedback ticket post published by a feedback bot. */
+export function isFeedbackTicketPostMessage(
+  msg: Pick<FeedbackPostMessageLike, "content" | "senderRole" | "threadRootId" | "deletedAt">,
+): boolean {
+  if (msg.deletedAt || msg.threadRootId || msg.senderRole !== "ai_agent") return false;
+  return FEEDBACK_POST_HEADER_RE.test(msg.content) && parseFeedbackPostStatus(msg.content) !== null;
+}
+
+/** Returns feedback control emojis for feedback ticket posts, otherwise the default quick reactions. */
+export function getMessageQuickReactions(opts: {
+  isFeedbackPost: boolean;
+  defaultReactions: readonly string[];
+}): readonly string[] {
+  return opts.isFeedbackPost ? FEEDBACK_CONTROL_EMOJIS : opts.defaultReactions;
+}
+
+export interface FeedbackChannelFilterResult<T> {
+  readonly visible: T[];
+  readonly hiddenResolvedCount: number;
+  readonly activeTicketCount: number;
+  readonly totalResolvedCount: number;
+}
+
+/**
+ * Filters a feedback channel's messages on the client: hides `resolved`/`rejected` ticket posts
+ * when `hideResolved` is enabled while always keeping non-ticket messages and `alwaysVisibleId`.
+ */
+export function filterFeedbackChannelMessages<T extends FeedbackPostMessageLike>(
+  messages: readonly T[],
+  opts: {
+    isFeedbackChannel: boolean;
+    hideResolved: boolean;
+    alwaysVisibleId?: string | null;
+  },
+): FeedbackChannelFilterResult<T> {
+  if (!opts.isFeedbackChannel) {
+    return {
+      visible: [...messages],
+      hiddenResolvedCount: 0,
+      activeTicketCount: 0,
+      totalResolvedCount: 0,
+    };
+  }
+  const visible: T[] = [];
+  let hiddenResolvedCount = 0;
+  let activeTicketCount = 0;
+  let totalResolvedCount = 0;
+  for (const msg of messages) {
+    if (!isFeedbackTicketPostMessage(msg)) {
+      visible.push(msg);
+      continue;
+    }
+    const status = parseFeedbackPostStatus(msg.content);
+    if (isFeedbackTicketClosedStatus(status)) {
+      totalResolvedCount += 1;
+      if (opts.hideResolved && msg.id !== opts.alwaysVisibleId) {
+        hiddenResolvedCount += 1;
+        continue;
+      }
+    } else {
+      activeTicketCount += 1;
+    }
+    visible.push(msg);
+  }
+  return { visible, hiddenResolvedCount, activeTicketCount, totalResolvedCount };
 }
 
 interface ProviderSignatureRule {

@@ -20,6 +20,7 @@ html[data-theme="light"] .lsm-cinema-dark {
   --lsm-surface-elevated: #171b23;
   --lsm-surface-hover: #1e232e;
   --lsm-border: rgba(255, 255, 255, 0.08);
+  --lsm-border-subtle: rgba(255, 255, 255, 0.045);
   --lsm-border-strong: rgba(255, 255, 255, 0.14);
   --lsm-tint: rgba(255, 255, 255, 0.04);
   --lsm-tint-strong: rgba(255, 255, 255, 0.08);
@@ -73,6 +74,7 @@ html[data-theme="light"] {
   --lsm-surface-elevated: #f3f5f8;
   --lsm-surface-hover: #eaedf2;
   --lsm-border: rgba(15, 23, 42, 0.085);
+  --lsm-border-subtle: rgba(15, 23, 42, 0.06);
   --lsm-border-strong: rgba(15, 23, 42, 0.15);
   --lsm-tint: rgba(15, 23, 42, 0.035);
   --lsm-tint-strong: rgba(15, 23, 42, 0.065);
@@ -137,6 +139,7 @@ html[data-theme="light"] .lsm-slot-chip {
   --color-surface-elevated: var(--lsm-surface-elevated);
   --color-surface-hover: var(--lsm-surface-hover);
   --color-line: var(--lsm-border);
+  --color-line-subtle: var(--lsm-border-subtle);
   --color-line-strong: var(--lsm-border-strong);
   --color-tint: var(--lsm-tint);
   --color-tint-strong: var(--lsm-tint-strong);
@@ -1383,10 +1386,10 @@ html[data-theme="light"]
 .lsm-nonworking-hatch {
   background-image: repeating-linear-gradient(
     135deg,
-    rgba(148, 163, 184, 0.28) 0px,
-    rgba(148, 163, 184, 0.28) 4px,
-    rgba(15, 23, 42, 0.34) 4px,
-    rgba(15, 23, 42, 0.34) 8px
+    rgba(148, 163, 184, 0.14) 0px,
+    rgba(148, 163, 184, 0.14) 4px,
+    rgba(15, 23, 42, 0.22) 4px,
+    rgba(15, 23, 42, 0.22) 8px
   );
 }
 html[data-theme="light"] .lsm-nonworking-hatch {

@@ -1,19 +1,28 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import type { ExchangeContactDTO, PublicUser } from "@lsm/shared/client";
 import { useEffect, useMemo, useState } from "react";
-import { ActivityIndicator, Pressable, Text, View } from "react-native";
+import { Pressable, Text, View } from "react-native";
 import { mobileApi } from "../../api";
 import { RADII, SPACING, useAppTheme } from "../../theme";
 import { Badge, Btn, createThemedStyles, FormField, SearchBar } from "../../ui";
 import { MobileUserAvatar } from "../MobileUserAvatar";
-
-const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+import { ParticipantDepartmentTagsBox, ParticipantGalResultsBox } from "./ParticipantPickerPanels";
+import {
+  buildUserEmailIndex,
+  collectDepartmentTags,
+  filterMeetingParticipants,
+  resolveParticipantEmailInput,
+  toggleDepartmentSelection,
+  toggleUserInParticipantList,
+} from "./participantPickerHelpers";
 
 interface MeetingParticipantsPickerProps {
   serverUrl: string;
   token: string;
   users: PublicUser[];
   currentUserId?: string;
+  organizerUserId?: string;
+  exchangeConnected?: boolean;
   selectedIds: string[];
   onChangeSelectedIds: (ids: string[]) => void;
   optionalIds?: string[];
@@ -26,6 +35,7 @@ interface MeetingParticipantsPickerProps {
   onChangeOptionalExternalEmails?: (emails: string[]) => void;
   availableTags?: string[];
   label?: string;
+  resetKey?: number;
 }
 
 export function MeetingParticipantsPicker({
@@ -33,6 +43,8 @@ export function MeetingParticipantsPicker({
   token,
   users,
   currentUserId,
+  organizerUserId,
+  exchangeConnected = false,
   selectedIds,
   onChangeSelectedIds,
   optionalIds = [],
@@ -45,18 +57,30 @@ export function MeetingParticipantsPicker({
   onChangeOptionalExternalEmails,
   availableTags,
   label = "Участники встречи",
+  resetKey,
 }: MeetingParticipantsPickerProps) {
   const { colors } = useAppTheme();
   const s = useStyles();
   const [query, setQuery] = useState("");
-  const [addAsOptional, setAddAsOptional] = useState(false);
   const [showTags, setShowTags] = useState(false);
   const [showEmailPanel, setShowEmailPanel] = useState(false);
+  const [showAllSelected, setShowAllSelected] = useState(false);
   const [emailInput, setEmailInput] = useState("");
   const [emailError, setEmailError] = useState<string | null>(null);
   const [galContacts, setGalContacts] = useState<ExchangeContactDTO[]>([]);
   const [galLoading, setGalLoading] = useState(false);
   const [galConnected, setGalConnected] = useState(false);
+
+  useEffect(() => {
+    if (resetKey === undefined) return;
+    setQuery("");
+    setShowTags(false);
+    setShowEmailPanel(false);
+    setShowAllSelected(false);
+    setEmailInput("");
+    setEmailError(null);
+    setGalContacts([]);
+  }, [resetKey]);
 
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
   const optionalSet = useMemo(() => new Set(optionalIds), [optionalIds]);
@@ -65,41 +89,44 @@ export function MeetingParticipantsPicker({
     [optionalExternalEmails],
   );
   const moderatorSet = useMemo(() => new Set(moderatorIds), [moderatorIds]);
+  const resolvedOrganizerId = organizerUserId ?? currentUserId;
   const selectableUsers = useMemo(
-    () => users.filter((u) => u.id !== currentUserId),
-    [users, currentUserId],
+    () => users.filter((u) => u.id !== currentUserId && u.id !== resolvedOrganizerId),
+    [users, currentUserId, resolvedOrganizerId],
   );
   const usersById = useMemo(() => new Map(users.map((u) => [u.id, u] as const)), [users]);
-  const userEmailIndex = useMemo(() => {
-    const map = new Map<string, PublicUser>();
-    for (const u of selectableUsers) if (u.email) map.set(u.email.trim().toLowerCase(), u);
-    return map;
-  }, [selectableUsers]);
-
-  const departmentTags = useMemo(() => {
-    const set = new Set<string>(availableTags ?? []);
-    for (const u of selectableUsers) for (const tag of u.tags) if (tag.trim()) set.add(tag.trim());
-    return Array.from(set).sort((a, b) => a.localeCompare(b, "ru"));
-  }, [selectableUsers, availableTags]);
-
-  const filteredUsers = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    const list = !q
-      ? selectableUsers
-      : selectableUsers.filter((u) =>
-          `${u.displayName} ${u.fullName ?? ""} ${u.email ?? ""} ${u.jobTitle ?? ""} ${u.tags.join(" ")}`
-            .toLowerCase()
-            .includes(q),
-        );
-    return list.slice(0, 24);
-  }, [selectableUsers, query]);
-
-  const galLookupQuery = (showEmailPanel ? emailInput.trim() : "") || query.trim();
+  const organizerUser = resolvedOrganizerId ? usersById.get(resolvedOrganizerId) : undefined;
+  const userEmailIndex = useMemo(() => buildUserEmailIndex(selectableUsers), [selectableUsers]);
+  const departmentTags = useMemo(
+    () => collectDepartmentTags(selectableUsers, availableTags),
+    [selectableUsers, availableTags],
+  );
+  const filteredUsers = useMemo(
+    () => filterMeetingParticipants(selectableUsers, query),
+    [selectableUsers, query],
+  );
+  const emailInputVisible = exchangeConnected || showEmailPanel;
+  const galLookupQuery = (emailInputVisible ? emailInput.trim() : "") || query.trim();
+  const totalInvitees = selectedIds.length + externalEmails.length;
+  const shownSelectedIds = showAllSelected ? selectedIds : selectedIds.slice(0, 2);
+  const remainingShownSlots = showAllSelected
+    ? externalEmails.length
+    : Math.max(0, 2 - shownSelectedIds.length);
+  const shownExternalEmails = externalEmails.slice(0, remainingShownSlots);
+  const hiddenInviteeCount =
+    selectedIds.length -
+    shownSelectedIds.length +
+    (externalEmails.length - shownExternalEmails.length);
 
   useEffect(() => {
     const trimmed = galLookupQuery.trim();
-    if ((!showEmailPanel && !trimmed.includes("@") && trimmed.length < 2) || trimmed.length < 2) {
+    if (
+      !exchangeConnected ||
+      trimmed.length < 2 ||
+      (!emailInputVisible && !trimmed.includes("@"))
+    ) {
       setGalContacts([]);
+      setGalLoading(false);
       return;
     }
     let cancelled = false;
@@ -124,76 +151,69 @@ export function MeetingParticipantsPicker({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [galLookupQuery, serverUrl, showEmailPanel, token]);
+  }, [emailInputVisible, exchangeConnected, galLookupQuery, serverUrl, token]);
 
-  const toggleUser = (userId: string) => {
-    if (!selectedSet.has(userId)) {
-      onChangeSelectedIds([...selectedIds, userId]);
-      if (addAsOptional && onChangeOptionalIds && !optionalSet.has(userId))
-        onChangeOptionalIds([...optionalIds, userId]);
-      return;
-    }
-    onChangeSelectedIds(selectedIds.filter((id) => id !== userId));
-    if (onChangeOptionalIds && optionalSet.has(userId))
-      onChangeOptionalIds(optionalIds.filter((id) => id !== userId));
-    if (onChangeModeratorIds && moderatorSet.has(userId))
-      onChangeModeratorIds(moderatorIds.filter((id) => id !== userId));
+  const applyListUpdate = (next: {
+    selectedIds: string[];
+    optionalIds: string[];
+    moderatorIds: string[];
+  }) => {
+    onChangeSelectedIds(next.selectedIds);
+    onChangeOptionalIds?.(next.optionalIds);
+    onChangeModeratorIds?.(next.moderatorIds);
   };
 
+  const toggleUser = (userId: string) =>
+    applyListUpdate(
+      toggleUserInParticipantList({ userId, selectedIds, optionalIds, moderatorIds }),
+    );
+
   const toggleDepartmentTag = (tag: string) => {
-    const matches = selectableUsers.filter((u) => u.tags.includes(tag)).map((u) => u.id);
-    if (matches.length === 0) return;
-    if (matches.every((id) => selectedSet.has(id))) {
-      const drop = new Set(matches);
-      onChangeSelectedIds(selectedIds.filter((id) => !drop.has(id)));
-      if (onChangeOptionalIds) onChangeOptionalIds(optionalIds.filter((id) => !drop.has(id)));
-      if (onChangeModeratorIds) onChangeModeratorIds(moderatorIds.filter((id) => !drop.has(id)));
-      return;
-    }
-    const fresh = matches.filter((id) => !selectedSet.has(id));
-    onChangeSelectedIds(Array.from(new Set([...selectedIds, ...matches])));
-    if (addAsOptional && onChangeOptionalIds && fresh.length > 0)
-      onChangeOptionalIds(Array.from(new Set([...optionalIds, ...fresh])));
+    const next = toggleDepartmentSelection({
+      tag,
+      selectableUsers,
+      selectedIds,
+      optionalIds,
+      moderatorIds,
+    });
+    if (next) applyListUpdate(next);
   };
 
   const addEmailOrMatch = (raw: string, fromGal = false) => {
-    const clean = raw.trim().toLowerCase();
-    if (!clean) return;
-    if (!fromGal && !EMAIL_REGEX.test(clean))
-      return setEmailError("Введите корректный email, например user@company.ru");
+    const res = resolveParticipantEmailInput({
+      raw,
+      fromGal,
+      userEmailIndex,
+      selectedIds,
+      externalEmails,
+    });
+    if (res.error !== null) return setEmailError(res.error);
     setEmailError(null);
-    const matched = userEmailIndex.get(clean);
-    if (matched) {
-      if (!selectedSet.has(matched.id)) {
-        onChangeSelectedIds([...selectedIds, matched.id]);
-        if (addAsOptional && onChangeOptionalIds && !optionalSet.has(matched.id))
-          onChangeOptionalIds([...optionalIds, matched.id]);
-      }
-    } else if (!externalEmails.some((e) => e.toLowerCase() === clean)) {
-      onChangeExternalEmails([...externalEmails, clean]);
-      if (addAsOptional && onChangeOptionalExternalEmails && !optionalEmailSet.has(clean))
-        onChangeOptionalExternalEmails([...optionalExternalEmails, clean]);
-    }
-    if (!fromGal) setEmailInput("");
+    if (res.nextSelectedIds) onChangeSelectedIds(res.nextSelectedIds);
+    if (res.nextExternalEmails) onChangeExternalEmails(res.nextExternalEmails);
+    if (res.clearInput) setEmailInput("");
   };
+
+  const renderOptionalBtn = (isOptional: boolean, onPress: () => void) => (
+    <Pressable
+      onPress={onPress}
+      hitSlop={6}
+      accessibilityLabel={isOptional ? "Сделать обязательным" : "Сделать необязательным"}
+      style={[s.optPill, isOptional && s.optPillActive]}
+    >
+      <Text style={[s.optPillText, isOptional && s.optPillTextActive]}>
+        {isOptional ? "Необяз." : "Обязат."}
+      </Text>
+    </Pressable>
+  );
 
   return (
     <View style={s.wrap}>
       <View style={s.headerRow}>
         <Text style={s.label}>
-          {label} ({selectedIds.length + externalEmails.length})
+          {label} ({selectedIds.length + externalEmails.length + 1})
         </Text>
         <View style={s.quickActions}>
-          {onChangeOptionalIds || onChangeOptionalExternalEmails ? (
-            <Pressable
-              onPress={() => setAddAsOptional((v) => !v)}
-              style={[s.miniBtn, addAsOptional && s.miniBtnOptActive]}
-            >
-              <Text style={[s.miniBtnText, addAsOptional && { color: colors.warningText }]}>
-                {addAsOptional ? "Режим: опц." : "+ Опц."}
-              </Text>
-            </Pressable>
-          ) : null}
           {departmentTags.length > 0 ? (
             <Pressable
               onPress={() => setShowTags((v) => !v)}
@@ -204,55 +224,78 @@ export function MeetingParticipantsPicker({
                 size={13}
                 color={showTags ? colors.primaryText : colors.textSecondary}
               />
-              <Text style={[s.miniBtnText, showTags && { color: colors.primaryText }]}>
-                + По отделу
+              <Text style={[s.miniBtnText, showTags && { color: colors.primaryText }]}>Отдел</Text>
+            </Pressable>
+          ) : null}
+          {!exchangeConnected ? (
+            <Pressable
+              onPress={() => setShowEmailPanel((v) => !v)}
+              style={[s.miniBtn, showEmailPanel && s.miniBtnActive]}
+            >
+              <Ionicons
+                name="mail-outline"
+                size={13}
+                color={showEmailPanel ? colors.primaryText : colors.textSecondary}
+              />
+              <Text style={[s.miniBtnText, showEmailPanel && { color: colors.primaryText }]}>
+                По email
               </Text>
             </Pressable>
           ) : null}
-          <Pressable
-            onPress={() => setShowEmailPanel((v) => !v)}
-            style={[s.miniBtn, showEmailPanel && s.miniBtnActive]}
-          >
-            <Ionicons
-              name="mail-outline"
-              size={13}
-              color={showEmailPanel ? colors.primaryText : colors.textSecondary}
-            />
-            <Text style={[s.miniBtnText, showEmailPanel && { color: colors.primaryText }]}>
-              + По email
-            </Text>
-          </Pressable>
         </View>
       </View>
 
-      {selectedIds.length > 0 || externalEmails.length > 0 ? (
-        <View style={s.selectedWrap}>
-          {selectedIds.map((id) => {
-            const u = usersById.get(id);
-            if (!u) return null;
-            const isMod = moderatorSet.has(id);
-            const isOpt = optionalSet.has(id);
-            return (
-              <View key={id} style={[s.selectedChip, isOpt && s.optChip]}>
-                <Text style={s.selectedChipText} numberOfLines={1}>
+      <View style={s.selectedList}>
+        <View style={s.selectedRow}>
+          <MobileUserAvatar
+            serverUrl={serverUrl}
+            displayName={organizerUser?.displayName || "Вы"}
+            avatarUrl={organizerUser?.avatarUrl}
+            size={28}
+            fontSize={11}
+          />
+          <View style={s.selectedMain}>
+            <Text style={s.selectedName} numberOfLines={1}>
+              {resolvedOrganizerId && resolvedOrganizerId !== currentUserId
+                ? organizerUser?.displayName || "Организатор"
+                : "Вы"}
+            </Text>
+          </View>
+          <Text style={s.organizerRole}>Организатор</Text>
+        </View>
+        {shownSelectedIds.map((id) => {
+          const u = usersById.get(id);
+          if (!u) return null;
+          const isMod = moderatorSet.has(id);
+          const isOpt = optionalSet.has(id);
+          return (
+            <View key={id} style={[s.selectedRow, s.selectedRowBorder]}>
+              <MobileUserAvatar
+                serverUrl={serverUrl}
+                displayName={u.displayName}
+                avatarUrl={u.avatarUrl}
+                size={28}
+                fontSize={11}
+              />
+              <View style={s.selectedMain}>
+                <Text style={s.selectedName} numberOfLines={1}>
                   {u.displayName}
                 </Text>
-                {onChangeOptionalIds ? (
-                  <Pressable
-                    onPress={() =>
+                {isMod || isOpt ? (
+                  <View style={s.selectedBadges}>
+                    {isMod ? <Badge size="xs" tone="violet" label="Модератор" /> : null}
+                    {isOpt ? <Badge size="xs" tone="warning" label="Необяз." /> : null}
+                  </View>
+                ) : null}
+              </View>
+              <View style={s.rowActions}>
+                {onChangeOptionalIds
+                  ? renderOptionalBtn(isOpt, () =>
                       onChangeOptionalIds(
                         isOpt ? optionalIds.filter((x) => x !== id) : [...optionalIds, id],
-                      )
-                    }
-                    hitSlop={6}
-                  >
-                    <Badge
-                      size="xs"
-                      tone={isOpt ? "warning" : "neutral"}
-                      label={isOpt ? "Необяз." : "+Опц."}
-                    />
-                  </Pressable>
-                ) : null}
+                      ),
+                    )
+                  : null}
                 {onChangeModeratorIds ? (
                   <Pressable
                     onPress={() =>
@@ -261,47 +304,55 @@ export function MeetingParticipantsPicker({
                       )
                     }
                     hitSlop={6}
+                    accessibilityLabel={isMod ? "Снять права модератора" : "Сделать модератором"}
+                    style={[s.rowIconBtn, isMod && s.rowIconBtnMod]}
                   >
-                    <Badge
-                      size="xs"
-                      tone={isMod ? "accent" : "neutral"}
-                      label={isMod ? "Модер" : "+Модер"}
+                    <Ionicons
+                      name={isMod ? "shield" : "shield-outline"}
+                      size={15}
+                      color={isMod ? colors.violetText : colors.textDim}
                     />
                   </Pressable>
                 ) : null}
-                <Pressable onPress={() => toggleUser(id)} hitSlop={6}>
-                  <Ionicons name="close-circle" size={16} color={colors.textDim} />
+                <Pressable
+                  onPress={() => toggleUser(id)}
+                  hitSlop={6}
+                  accessibilityLabel={`Удалить ${u.displayName}`}
+                  style={s.rowIconBtn}
+                >
+                  <Ionicons name="close-outline" size={16} color={colors.textDim} />
                 </Pressable>
               </View>
-            );
-          })}
-          {externalEmails.map((email) => {
-            const lower = email.toLowerCase();
-            const isOpt = optionalEmailSet.has(lower);
-            return (
-              <View key={email} style={[s.selectedChip, s.extChip, isOpt && s.optChip]}>
-                <Ionicons name="mail" size={12} color={colors.warningText} />
-                <Text style={[s.selectedChipText, { color: colors.warningText }]} numberOfLines={1}>
+            </View>
+          );
+        })}
+        {shownExternalEmails.map((email) => {
+          const lower = email.toLowerCase();
+          const isOpt = optionalEmailSet.has(lower);
+          return (
+            <View key={email} style={[s.selectedRow, s.selectedRowBorder]}>
+              <View style={s.extAvatar}>
+                <Ionicons name="mail-outline" size={14} color={colors.cyanText} />
+              </View>
+              <View style={s.selectedMain}>
+                <Text style={s.selectedName} numberOfLines={1}>
                   {email}
                 </Text>
-                {onChangeOptionalExternalEmails ? (
-                  <Pressable
-                    onPress={() =>
+                <View style={s.selectedBadges}>
+                  <Badge size="xs" tone="cyan" label="Внешний" />
+                  {isOpt ? <Badge size="xs" tone="warning" label="Необяз." /> : null}
+                </View>
+              </View>
+              <View style={s.rowActions}>
+                {onChangeOptionalExternalEmails
+                  ? renderOptionalBtn(isOpt, () =>
                       onChangeOptionalExternalEmails(
                         isOpt
                           ? optionalExternalEmails.filter((e) => e.toLowerCase() !== lower)
                           : [...optionalExternalEmails, lower],
-                      )
-                    }
-                    hitSlop={6}
-                  >
-                    <Badge
-                      size="xs"
-                      tone={isOpt ? "warning" : "neutral"}
-                      label={isOpt ? "Необяз." : "+Опц."}
-                    />
-                  </Pressable>
-                ) : null}
+                      ),
+                    )
+                  : null}
                 <Pressable
                   onPress={() => {
                     onChangeExternalEmails(externalEmails.filter((e) => e !== email));
@@ -311,39 +362,39 @@ export function MeetingParticipantsPicker({
                       );
                   }}
                   hitSlop={6}
+                  accessibilityLabel={`Удалить ${email}`}
+                  style={s.rowIconBtn}
                 >
-                  <Ionicons name="close-circle" size={16} color={colors.warningText} />
+                  <Ionicons name="close-outline" size={16} color={colors.textDim} />
                 </Pressable>
               </View>
-            );
-          })}
-        </View>
-      ) : null}
+            </View>
+          );
+        })}
+        {totalInvitees > 2 ? (
+          <Pressable
+            onPress={() => setShowAllSelected((v) => !v)}
+            style={[s.selectedRow, s.selectedRowBorder, s.expandRow]}
+          >
+            <Text style={s.expandText}>
+              {showAllSelected
+                ? "Свернуть список"
+                : `Показать всех участников (+${hiddenInviteeCount})`}
+            </Text>
+          </Pressable>
+        ) : null}
+      </View>
 
       {showTags && departmentTags.length > 0 ? (
-        <View style={s.tagsBox}>
-          <Text style={s.subNote}>Нажмите отдел, чтобы добавить или убрать команду:</Text>
-          <View style={s.tagsWrap}>
-            {departmentTags.map((tag) => {
-              const members = selectableUsers.filter((u) => u.tags.includes(tag));
-              const active = members.length > 0 && members.every((u) => selectedSet.has(u.id));
-              return (
-                <Pressable
-                  key={tag}
-                  onPress={() => toggleDepartmentTag(tag)}
-                  style={[s.tagChip, active && s.tagChipActive]}
-                >
-                  <Text style={[s.tagChipText, active && s.tagChipTextActive]}>
-                    {tag} ({members.length})
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
-        </View>
+        <ParticipantDepartmentTagsBox
+          departmentTags={departmentTags}
+          selectableUsers={selectableUsers}
+          selectedSet={selectedSet}
+          onToggleTag={toggleDepartmentTag}
+        />
       ) : null}
 
-      {showEmailPanel ? (
+      {emailInputVisible ? (
         <FormField
           value={emailInput}
           onChangeText={(txt) => {
@@ -370,40 +421,15 @@ export function MeetingParticipantsPicker({
       <SearchBar value={query} onChangeText={setQuery} placeholder="Поиск коллег или email..." />
 
       {galLoading || galContacts.length > 0 ? (
-        <View style={s.galBox}>
-          <View style={s.galHeader}>
-            <Text style={s.subNote}>{galConnected ? "Exchange GAL" : "Контакты Exchange"}</Text>
-            {galLoading ? <ActivityIndicator size="small" color={colors.accent} /> : null}
-          </View>
-          {galContacts.slice(0, 5).map((contact) => {
-            const lower = contact.email.trim().toLowerCase();
-            const isAdded =
-              externalEmails.some((e) => e.toLowerCase() === lower) ||
-              selectedSet.has(userEmailIndex.get(lower)?.id ?? "");
-            return (
-              <Pressable
-                key={contact.email}
-                onPress={() => addEmailOrMatch(contact.email, true)}
-                style={[s.userRow, isAdded && s.userRowActive]}
-              >
-                <View style={s.userInfo}>
-                  <Text style={s.userName} numberOfLines={1}>
-                    {contact.displayName || contact.email}
-                  </Text>
-                  <Text style={s.userSub} numberOfLines={1}>
-                    {contact.email}
-                    {contact.department ? ` · ${contact.department}` : ""}
-                  </Text>
-                </View>
-                <Ionicons
-                  name={isAdded ? "checkmark-circle" : "add-circle-outline"}
-                  size={20}
-                  color={isAdded ? colors.accent : colors.textDim}
-                />
-              </Pressable>
-            );
-          })}
-        </View>
+        <ParticipantGalResultsBox
+          galConnected={galConnected}
+          galLoading={galLoading}
+          galContacts={galContacts}
+          externalEmails={externalEmails}
+          selectedSet={selectedSet}
+          userEmailIndex={userEmailIndex}
+          onPickContact={(email) => addEmailOrMatch(email, true)}
+        />
       ) : null}
 
       <View style={s.list}>
@@ -467,57 +493,65 @@ const useStyles = createThemedStyles((colors) => ({
     backgroundColor: colors.surfaceSubtle,
   },
   miniBtnActive: { backgroundColor: colors.accentSoft, borderColor: colors.accent },
-  miniBtnOptActive: { backgroundColor: colors.warningSurface, borderColor: colors.warningBorder },
   miniBtnText: { color: colors.textSecondary, fontSize: 11, fontWeight: "600" },
-  selectedWrap: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
-  selectedChip: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-    backgroundColor: colors.surfaceSubtle,
-    borderWidth: 1,
-    borderColor: colors.border,
-    borderRadius: RADII.pill,
-    paddingHorizontal: 9,
-    paddingVertical: 4,
-    maxWidth: "100%",
-  },
-  extChip: { backgroundColor: colors.warningSurface, borderColor: colors.warningBorder },
-  optChip: { borderStyle: "dashed", borderColor: colors.warningBorder },
-  selectedChipText: { color: colors.text, fontSize: 12, fontWeight: "600", maxWidth: 150 },
-  tagsBox: {
-    gap: 6,
-    padding: 10,
-    borderRadius: RADII.md,
-    backgroundColor: colors.surfaceSubtle,
-    borderWidth: 1,
-    borderColor: colors.border,
-  },
-  tagsWrap: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
-  tagChip: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: RADII.pill,
+  selectedList: {
+    borderRadius: RADII.lg,
     borderWidth: 1,
     borderColor: colors.border,
     backgroundColor: colors.surface,
+    overflow: "hidden",
   },
-  tagChipActive: { backgroundColor: colors.accentSoft, borderColor: colors.accent },
-  tagChipText: { color: colors.textSecondary, fontSize: 12, fontWeight: "500" },
-  tagChipTextActive: { color: colors.primaryText, fontWeight: "700" },
-  galBox: {
-    gap: 4,
-    padding: 8,
-    borderRadius: RADII.md,
+  selectedRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    minHeight: 44,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+  },
+  selectedRowBorder: {
+    borderTopWidth: 1,
+    borderTopColor: colors.border,
+  },
+  expandRow: {
+    justifyContent: "center",
+    minHeight: 34,
+    paddingVertical: 5,
     backgroundColor: colors.surfaceSubtle,
-    borderWidth: 1,
-    borderColor: colors.infoBorder,
   },
-  galHeader: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-  subNote: { color: colors.textSecondary, fontSize: 11, fontWeight: "600" },
+  expandText: { color: colors.accent, fontSize: 11.5, fontWeight: "600" },
+  selectedMain: { flex: 1, minWidth: 0, gap: 3 },
+  selectedName: { color: colors.text, fontSize: 13, fontWeight: "600" },
+  selectedBadges: { flexDirection: "row", flexWrap: "wrap", gap: 4 },
+  extAvatar: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: colors.cyanSurface,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  rowActions: { flexDirection: "row", alignItems: "center", gap: 4 },
+  rowIconBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: RADII.sm,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  rowIconBtnMod: { backgroundColor: colors.violetSurface },
+  organizerRole: { color: colors.textDim, fontSize: 11, fontWeight: "500" },
+  optPill: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: RADII.sm,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surfaceSubtle,
+  },
+  optPillActive: { borderColor: colors.warningBorder, backgroundColor: colors.warningSurface },
+  optPillText: { color: colors.textSecondary, fontSize: 11, fontWeight: "600" },
+  optPillTextActive: { color: colors.warningText },
   list: { gap: 4 },
   userRow: {
     flexDirection: "row",

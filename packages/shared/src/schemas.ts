@@ -382,25 +382,10 @@ export const reorderPinnedConversationsSchema = z.object({
 });
 
 // --- Exchange (EWS) & Mail ---
+export { exchangeMailSettingsSchema, mailSignatureSchema } from "./mail-schemas.js";
 export const exchangeAuthTypeSchema = z.enum(C.EXCHANGE_AUTH_TYPES);
 export const exchangeMailFolderSchema = str(1, 160);
 export const exchangeMailImportanceSchema = z.enum(C.EXCHANGE_MAIL_IMPORTANCES);
-export const exchangeMailSettingsSchema = z.object({
-  groupByConversation: bool().default(true),
-  defaultReplyAction: z.enum(["reply", "reply_all"]).default("reply"),
-  includeQuoteOnReply: bool().default(true),
-  collapseQuotedText: bool().default(true),
-  defaultComposeFormat: z.enum(["html", "text"]).default("html"),
-  autoLoadExternalImages: bool().default(false),
-  readerTheme: z.enum(["auto", "light", "dark"]).default("auto"),
-  markReadOnOpen: bool().default(true),
-  signatureEnabled: bool().default(false),
-  signatureText: z.string().max(4000).default(""),
-  signatureIsHtml: bool().default(false),
-  undoSendSeconds: z.number().int().min(0).max(15).default(0),
-  trustedImageSenders: z.array(email()).max(200).optional(),
-  listDensity: z.enum(["comfortable", "compact"]).optional(),
-});
 export const createExchangeMailFolderSchema = z.object({
   name: str(1, 80, "Введите название папки"),
 });
@@ -766,7 +751,7 @@ export const connectorCreateMeetingSchema = z.object({
   title: str(1, 120),
   description: optStr(2000),
   scheduledAt: iso(),
-  durationMinutes: intRange(5, 480).default(30),
+  durationMinutes: intRange(5, 1440).default(30),
   participantIds: z.array(uuidSchema).max(100).default([]),
 });
 

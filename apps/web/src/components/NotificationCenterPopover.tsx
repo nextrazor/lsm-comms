@@ -4,6 +4,7 @@ import {
   BellOff,
   BellRing,
   Calendar,
+  CalendarClock,
   CheckCheck,
   Loader2,
   MessagesSquare,
@@ -26,6 +27,12 @@ export interface NotificationCenterPopoverProps {
   onMarkRead: (ids: string[]) => void;
   onMarkAllRead: () => void;
   onJoinMeeting: (meetingId: string) => void;
+  onOpenCalendar?: (opts: {
+    meetingId?: string;
+    externalEventId?: string;
+    ewsItemId?: string;
+    startAt?: string;
+  }) => void;
   onOpenConversation: (conversationId: string) => void;
   onCallBack: (opts: { conversationId?: string; callerId?: string }) => void;
   placement?: "rail" | "top-right";
@@ -47,6 +54,7 @@ function formatNotificationTime(iso: string): string {
 const ICON_MAP: Partial<Record<UserNotificationType, { cls: string; icon: typeof Bell }>> = {
   missed_call: { cls: "bg-rose-500/15 text-rose-400", icon: PhoneMissed },
   meeting_invited: { cls: "bg-sky-500/15 text-sky-400", icon: Video },
+  meeting_reminder: { cls: "bg-amber-500/15 text-amber-400", icon: CalendarClock },
   meeting_deleted: { cls: "bg-amber-500/15 text-amber-400", icon: Calendar },
   added_to_conversation: { cls: "bg-emerald-500/15 text-emerald-400", icon: MessagesSquare },
   lobby_request: { cls: "bg-amber-500/15 text-amber-400", icon: Users },
@@ -65,6 +73,7 @@ export function NotificationCenterPopover({
   onMarkRead,
   onMarkAllRead,
   onJoinMeeting,
+  onOpenCalendar,
   onOpenConversation,
   onCallBack,
   placement = "rail",
@@ -121,6 +130,20 @@ export function NotificationCenterPopover({
             const isUnread = !item.readAt;
             const meetingId =
               typeof item.payload?.meetingId === "string" ? item.payload.meetingId : null;
+            const externalEventId =
+              typeof item.payload?.externalEventId === "string"
+                ? item.payload.externalEventId
+                : null;
+            const ewsItemId =
+              typeof item.payload?.ewsItemId === "string" ? item.payload.ewsItemId : null;
+            const startAt =
+              typeof item.payload?.startAt === "string"
+                ? item.payload.startAt
+                : typeof item.payload?.scheduledAt === "string"
+                  ? item.payload.scheduledAt
+                  : null;
+            const isExchangeMeeting =
+              item.payload?.source === "exchange" || Boolean(externalEventId || ewsItemId);
             const conversationId =
               typeof item.payload?.conversationId === "string" ? item.payload.conversationId : null;
             const callerId =
@@ -165,9 +188,11 @@ export function NotificationCenterPopover({
                 </div>
               </>
             );
+            const isMeetingNotif =
+              item.type === "meeting_invited" || item.type === "meeting_reminder";
             const hasAction =
               (item.type === "missed_call" && Boolean(conversationId || callerId)) ||
-              (item.type === "meeting_invited" && Boolean(meetingId)) ||
+              (isMeetingNotif && Boolean(meetingId || (isExchangeMeeting && onOpenCalendar))) ||
               (item.type === "added_to_conversation" && Boolean(conversationId));
 
             return (
@@ -204,7 +229,7 @@ export function NotificationCenterPopover({
                         Перезвонить
                       </button>
                     )}
-                    {item.type === "meeting_invited" && meetingId && (
+                    {isMeetingNotif && meetingId && (
                       <button
                         type="button"
                         onClick={act(() => onJoinMeeting(meetingId))}
@@ -212,6 +237,21 @@ export function NotificationCenterPopover({
                       >
                         <Video className="h-3 w-3" />
                         Присоединиться
+                      </button>
+                    )}
+                    {isMeetingNotif && !meetingId && isExchangeMeeting && onOpenCalendar && (
+                      <button
+                        type="button"
+                        onClick={act(() =>
+                          onOpenCalendar({
+                            externalEventId: externalEventId ?? undefined,
+                            ewsItemId: ewsItemId ?? undefined,
+                            startAt: startAt ?? undefined,
+                          }),
+                        )}
+                        className="mt-1.5 inline-flex items-center gap-1 rounded-lg border border-cyan-500/35 bg-cyan-500/15 px-2 py-0.5 text-[11px] font-semibold text-cyan-300 hover:bg-cyan-500/25 transition"
+                      >
+                        <Calendar className="h-3 w-3" />В календарь
                       </button>
                     )}
                     {item.type === "added_to_conversation" && conversationId && (

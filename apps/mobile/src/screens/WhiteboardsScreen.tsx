@@ -6,7 +6,7 @@ import {
   type WhiteboardSummaryDTO,
   type WhiteboardTemplateId,
 } from "@lsm/shared/client";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Alert,
   FlatList,
@@ -60,25 +60,33 @@ export function WhiteboardsScreen({
   const [newTitle, setNewTitle] = useState("");
   const [newTemplate, setNewTemplate] = useState<WhiteboardTemplateId>("blank");
   const [creating, setCreating] = useState(false);
+  const onToastRef = useRef(onToast);
+  onToastRef.current = onToast;
+  const loadRequestIdRef = useRef(0);
 
   const loadBoards = useCallback(
     async (silent = false) => {
       if (!token) return;
+      const requestId = ++loadRequestIdRef.current;
       if (!silent) setLoading(true);
       try {
         const res = await mobileApi.listWhiteboards(serverUrl, token, {
           scope,
           q: search.trim() || undefined,
         });
+        if (requestId !== loadRequestIdRef.current) return;
         setBoards(res.whiteboards);
       } catch (e) {
-        onToast?.(e instanceof Error ? e.message : "Не удалось загрузить доски");
+        if (requestId !== loadRequestIdRef.current) return;
+        onToastRef.current?.(e instanceof Error ? e.message : "Не удалось загрузить доски");
       } finally {
-        setLoading(false);
-        setRefreshing(false);
+        if (requestId === loadRequestIdRef.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     },
-    [serverUrl, token, scope, search, onToast],
+    [serverUrl, token, scope, search],
   );
 
   useEffect(() => {
@@ -95,10 +103,10 @@ export function WhiteboardsScreen({
           void loadBoards(true);
         })
         .catch((e) => {
-          onToast?.(e instanceof Error ? e.message : "Доска не найдена");
+          onToastRef.current?.(e instanceof Error ? e.message : "Доска не найдена");
         });
     },
-    [serverUrl, token, loadBoards, onToast],
+    [serverUrl, token, loadBoards],
   );
 
   usePendingWhiteboardSlug(handleOpenSlug);

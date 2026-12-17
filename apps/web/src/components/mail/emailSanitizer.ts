@@ -1,3 +1,5 @@
+import { resolveCidFromMap } from "@lsm/shared/client";
+
 const DANGEROUS_TAGS = new Set([
   "script",
   "iframe",
@@ -14,14 +16,18 @@ const DANGEROUS_TAGS = new Set([
 
 const isExternalUrl = (url: string) => /^(?:https?:)?\/\//i.test(url.trim());
 const isSafeEmbeddedMedia = (url: string) =>
-  /^(?:data:image\/(?:png|jpe?g|gif|webp|bmp|avif);base64,|blob:|cid:)/i.test(url.trim());
+  /^(?:data:image\/(?:png|jpe?g|gif|webp|bmp|avif|x-icon)(?:;[^;,]+)?;base64,|blob:|cid:)/i.test(
+    url.trim(),
+  );
 
 function isDangerousHref(url: string, isMedia = false): boolean {
   const cleaned = url.replace(/[\u0000-\u0020]+/g, "").toLowerCase();
   if (!cleaned) return false;
   if (isMedia) {
     if (cleaned.startsWith("data:")) {
-      return !/^data:image\/(png|jpe?g|gif|webp|bmp|avif);base64,/i.test(cleaned);
+      return !/^data:image\/(png|jpe?g|gif|webp|bmp|avif|x-icon)(?:;[^;,]+)?;base64,/i.test(
+        cleaned,
+      );
     }
     if (cleaned.startsWith("cid:") || cleaned.startsWith("blob:")) return false;
     return !/^(?:https?:)?\/\//i.test(cleaned);
@@ -44,7 +50,12 @@ function stripCssUrls(css: string, allowExternal: boolean, onBlocked: () => void
       });
     const compact = decoded.replace(/[\u0000-\u0020]+/g, "").toLowerCase();
     if (compact.startsWith("javascript:") || compact.startsWith("vbscript:")) return "none";
-    if (/^(?:data:image\/(png|jpe?g|gif|webp);base64,|cid:|blob:)/i.test(decoded)) return full;
+    if (
+      /^(?:data:image\/(png|jpe?g|gif|webp|bmp|avif|x-icon)(?:;[^;,]+)?;base64,|cid:|blob:)/i.test(
+        decoded,
+      )
+    )
+      return full;
     if (allowExternal && isExternalUrl(decoded)) return full;
     onBlocked();
     return "none";
@@ -103,11 +114,7 @@ export function sanitizeEmailHtml(
 ) {
   let blockedExternalImages = 0;
   let hasQuotedBlock = false;
-  const resolveCid = (raw: string): string | null => {
-    if (!cidMap || !/^cid:/i.test(raw.trim())) return null;
-    const key = raw.trim().slice(4).replace(/^<|>$/g, "").toLowerCase();
-    return cidMap[key] ?? null;
-  };
+  const resolveCid = (raw: string): string | null => resolveCidFromMap(raw, cidMap);
   try {
     const doc = new DOMParser().parseFromString(rawHtml, "text/html");
     doc.querySelectorAll("meta").forEach((m) => {
@@ -316,13 +323,33 @@ const EDITOR_SAFE_STYLE_PROPS = new Set([
   "font-weight",
   "font-style",
   "font-size",
+  "font-family",
+  "line-height",
   "text-decoration",
+  "border",
+  "border-top",
+  "border-right",
+  "border-bottom",
   "border-left",
+  "padding",
+  "padding-top",
+  "padding-right",
+  "padding-bottom",
   "padding-left",
   "margin",
+  "margin-top",
+  "margin-right",
+  "margin-bottom",
+  "margin-left",
   "border-collapse",
+  "vertical-align",
+  "display",
+  "object-fit",
+  "width",
+  "min-width",
   "max-width",
   "height",
+  "max-height",
   "border-radius",
 ]);
 
@@ -424,13 +451,30 @@ export function sanitizeEditorHtml(rawHtml: string, allowExternalImages = false)
           } else if (tag === "img" && name === "alt") {
             el.setAttribute("alt", val.slice(0, 200));
           } else if (
+            tag === "img" &&
+            (name === "width" || name === "height") &&
+            /^\d{1,4}(?:px|%)?$/i.test(val.trim())
+          ) {
+            el.setAttribute(name, val.trim());
+          } else if (
             (tag === "table" || tag === "td" || tag === "th") &&
             (name === "border" ||
               name === "cellpadding" ||
+              name === "cellspacing" ||
               name === "colspan" ||
-              name === "rowspan")
+              name === "rowspan" ||
+              name === "valign" ||
+              name === "width" ||
+              name === "height")
           ) {
             el.setAttribute(name, val);
+          } else if (
+            tag === "div" &&
+            ((name === "data-lsm-signature" && val === "1") ||
+              (name === "data-lsm-sig-id" && val.length <= 80) ||
+              (name === "class" && val.trim() === "lsm-sig"))
+          ) {
+            el.setAttribute(name, val.trim());
           } else if (tag === "blockquote" && name === "type" && val === "cite") {
             el.setAttribute("type", "cite");
           } else {

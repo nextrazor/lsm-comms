@@ -9,11 +9,9 @@ import {
 } from "@lsm/shared/client";
 import {
   AlertTriangle,
-  Calendar,
   CalendarClock,
   Check,
   CheckCircle2,
-  Clock,
   HelpCircle,
   Loader2,
   Mic,
@@ -33,6 +31,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { isWebSpeechSupported } from "../lib/clientStt";
 import {
+  clampMeetingDuration,
   formatZonedDateStr,
   formatZonedHM,
   getBrowserTimezone,
@@ -42,93 +41,19 @@ import {
 import { createEnterSubmitKeyDown, useTextareaEnterSubmit } from "../lib/mobileInput";
 import { getAvatarGradient, getInitials } from "../lib/uiHelpers";
 import type { MeetingModalSubmitPayload } from "./MeetingModal";
+import { AiMeetingScheduleFields } from "./meeting/AiMeetingScheduleFields";
+import {
+  type AiMeetingFullFormDraft,
+  type BrowserSpeechRec,
+  type ConversationTurn,
+  filterAiAddableUsers,
+  getSpeechCtor,
+  INITIAL_EXAMPLES,
+  QUICK_REFINEMENTS,
+} from "./meeting/aiMeetingModalHelpers";
 import { BUSY_META } from "./SchedulingAssistant";
 import { Modal } from "./ui/Primitives";
 
-interface BrowserSpeechRec {
-  continuous: boolean;
-  interimResults: boolean;
-  lang: string;
-  onresult:
-    | ((ev: {
-        resultIndex: number;
-        results: { length: number; [i: number]: { isFinal: boolean; 0: { transcript: string } } };
-      }) => void)
-    | null;
-  onerror: ((ev: { error?: string }) => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-}
-const getSpeechCtor = (): (new () => BrowserSpeechRec) | null => {
-  if (typeof window === "undefined") return null;
-  const w = window as unknown as {
-    SpeechRecognition?: new () => BrowserSpeechRec;
-    webkitSpeechRecognition?: new () => BrowserSpeechRec;
-  };
-  return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
-};
-
-const INITIAL_EXAMPLES = [
-  "Завтра в 15:00 на 45 минут — синк по релизу",
-  "Найди свободный слот после среды на час по архитектуре",
-  "Еженедельно в понедельник в 11:00 на 30 минут — планёрка",
-];
-const QUICK_REFINEMENTS = [
-  "Найди другой свободный слот",
-  "Найди слот после среды",
-  "Сделай на 30 минут",
-  "Сделай еженедельной",
-];
-const DURATION_OPTIONS = [15, 30, 45, 60, 90, 120];
-const RU_MONTH_SHORT = [
-  "",
-  "янв",
-  "фев",
-  "мар",
-  "апр",
-  "мая",
-  "июн",
-  "июл",
-  "авг",
-  "сен",
-  "окт",
-  "ноя",
-  "дек",
-];
-const RU_DOW_SHORT = ["", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
-
-function formatShortHumanDate(dateStr: string): string {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr);
-  if (!m) return dateStr;
-  const dow = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))).getUTCDay();
-  return `${RU_DOW_SHORT[dow === 0 ? 7 : dow]}, ${Number(m[3])} ${RU_MONTH_SHORT[Number(m[2])] ?? ""}`.trim();
-}
-const formatDurationShort = (m: number) =>
-  m < 60
-    ? `${m} м`
-    : m % 60 === 0
-      ? `${Math.floor(m / 60)} ч`
-      : `${Math.floor(m / 60)} ч ${m % 60} м`;
-
-interface ConversationTurn {
-  id: string;
-  role: "user" | "assistant";
-  text: string;
-  changes?: string[];
-  unresolved?: string[];
-}
-
-interface AiMeetingFullFormDraft {
-  startDate: Date;
-  durationMinutes: number;
-  participantIds: string[];
-  externalAttendeeEmails: string[];
-  title?: string;
-  description?: string;
-  recurrence?: MeetingRecurrenceRule | null;
-  allowExternalGuests?: boolean;
-}
 export interface AiMeetingModalProps {
   open: boolean;
   onClose: () => void;
@@ -377,6 +302,7 @@ export function AiMeetingModal({
       setPrompt("");
       setInterimVoice("");
       try {
+        const resolvedDuration = clampMeetingDuration(durationMinutes);
         const history: AiMeetingDraftHistoryItem[] = turns
           .slice(-8)
           .map((t) => ({ role: t.role, text: t.text }));
@@ -386,7 +312,7 @@ export function AiMeetingModal({
               description: description.trim(),
               dateStr: /^\d{4}-\d{2}-\d{2}$/.test(dateStr) ? dateStr : undefined,
               timeStr: /^\d{2}:\d{2}$/.test(timeStr) ? timeStr : undefined,
-              durationMinutes: Math.max(5, Math.min(1440, Math.round(durationMinutes || 60))),
+              durationMinutes: resolvedDuration,
               participantIds,
               externalAttendeeEmails: externalEmails,
               matchedTags,
@@ -408,7 +334,7 @@ export function AiMeetingModal({
         setDescription(res.draft.description);
         setDateStr(res.draft.dateStr);
         setTimeStr(res.draft.timeStr);
-        setDurationMinutes(res.draft.durationMinutes);
+        setDurationMinutes(clampMeetingDuration(res.draft.durationMinutes));
         setParticipantIds(res.draft.participantIds);
         setExternalEmails(res.draft.externalAttendeeEmails);
         setMatchedTags(res.draft.matchedTags);
@@ -474,7 +400,7 @@ export function AiMeetingModal({
         title: trimmedTitle,
         description: description.trim() || null,
         scheduledAt: dt.toISOString(),
-        durationMinutes: Math.max(5, Math.min(1440, Math.round(durationMinutes || 60))),
+        durationMinutes: clampMeetingDuration(durationMinutes),
         timezone,
         recurrence,
         participantIds,
@@ -520,11 +446,12 @@ export function AiMeetingModal({
     onClose();
     onOpenFullForm({
       startDate: dt,
-      durationMinutes: Math.max(5, Math.min(1440, Math.round(durationMinutes || 60))),
+      durationMinutes: clampMeetingDuration(durationMinutes),
       participantIds,
       externalAttendeeEmails: externalEmails,
       title: title.trim() || undefined,
       description: description.trim() || undefined,
+      timezone,
       recurrence,
       allowExternalGuests,
     });
@@ -546,19 +473,10 @@ export function AiMeetingModal({
 
   const userById = useMemo(() => new Map(users.map((u) => [u.id, u])), [users]);
   const participantSet = useMemo(() => new Set(participantIds), [participantIds]);
-  const addableColleagues = useMemo(() => {
-    const q = addSearch.trim().toLowerCase();
-    return users
-      .filter((u) => u.id !== currentUserId && !participantSet.has(u.id))
-      .filter(
-        (u) =>
-          !q ||
-          u.displayName.toLowerCase().includes(q) ||
-          (u.email?.toLowerCase().includes(q) ?? false) ||
-          (u.tags?.some((t) => t.toLowerCase().includes(q)) ?? false),
-      )
-      .slice(0, 30);
-  }, [users, currentUserId, participantSet, addSearch]);
+  const addableColleagues = useMemo(
+    () => filterAiAddableUsers(users, currentUserId, participantSet, addSearch),
+    [users, currentUserId, participantSet, addSearch],
+  );
 
   const statusByUid = useMemo(
     () =>
@@ -854,7 +772,7 @@ export function AiMeetingModal({
                         </div>
                       )}
                       {turn.unresolved && turn.unresolved.length > 0 && (
-                        <div className="text-[11px] text-amber-400">
+                        <div className="text-[11px] text-amber-700 dark:text-amber-400">
                           Не найдены в каталоге: {turn.unresolved.join(", ")}
                         </div>
                       )}
@@ -985,7 +903,7 @@ export function AiMeetingModal({
                 {recurrence && recurrence.frequency !== "none" && (
                   <span className="inline-flex items-center gap-1 rounded-md border border-accent/30 bg-[var(--lsm-accent-soft)] px-2 py-0.5 text-[11px] font-medium text-accent">
                     <Repeat className="h-3 w-3" />
-                    <span>{formatRecurrenceSummary(recurrence, selectedStartIso)}</span>
+                    <span>{formatRecurrenceSummary(recurrence, selectedStartIso, timezone)}</span>
                     <button
                       type="button"
                       onClick={() => setRecurrence(null)}
@@ -997,76 +915,33 @@ export function AiMeetingModal({
                   </span>
                 )}
               </div>
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                <div>
-                  <label
-                    htmlFor="ai-meeting-date-input"
-                    className="mb-1 flex items-center gap-1 text-[10px] text-fg-muted"
-                  >
-                    <Calendar className="h-3 w-3" />
-                    Дата
-                  </label>
-                  <input
-                    id="ai-meeting-date-input"
-                    type="date"
-                    data-testid="ai-meeting-date-input"
-                    value={dateStr}
-                    onChange={(e) => {
-                      setSearchedDateRange(null);
-                      setDateStr(e.target.value);
-                    }}
-                    className="h-8 w-full rounded-lg border border-line-strong bg-canvas px-2.5 text-xs font-medium text-fg tabular-nums focus:border-accent focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label
-                    htmlFor="ai-meeting-time-input"
-                    className="mb-1 flex items-center gap-1 text-[10px] text-fg-muted"
-                  >
-                    <Clock className="h-3 w-3" />
-                    Начало
-                  </label>
-                  <input
-                    id="ai-meeting-time-input"
-                    type="time"
-                    data-testid="ai-meeting-time-input"
-                    value={timeStr}
-                    onChange={(e) => setTimeStr(e.target.value)}
-                    className="h-8 w-full rounded-lg border border-line-strong bg-canvas px-2.5 text-xs font-medium text-fg tabular-nums focus:border-accent focus:outline-none"
-                  />
-                </div>
-                <div className="col-span-2 sm:col-span-1">
-                  <label
-                    htmlFor="ai-meeting-duration-select"
-                    className="mb-1 block text-[10px] text-fg-muted"
-                  >
-                    Длительность
-                  </label>
-                  <select
-                    id="ai-meeting-duration-select"
-                    data-testid="ai-meeting-duration-select"
-                    value={DURATION_OPTIONS.includes(durationMinutes) ? durationMinutes : "custom"}
-                    onChange={(e) => {
-                      const v = Number(e.target.value);
-                      if (Number.isFinite(v) && v >= 5) setDurationMinutes(v);
-                    }}
-                    className="h-8 w-full rounded-lg text-xs font-medium tabular-nums"
-                  >
-                    {DURATION_OPTIONS.map((m) => (
-                      <option key={m} value={m}>
-                        {formatDurationShort(m)}
-                      </option>
-                    ))}
-                    {!DURATION_OPTIONS.includes(durationMinutes) && (
-                      <option value="custom">{durationMinutes} мин</option>
-                    )}
-                  </select>
-                </div>
-              </div>
+              <AiMeetingScheduleFields
+                dateStr={dateStr}
+                timeStr={timeStr}
+                durationMinutes={durationMinutes}
+                timezone={timezone}
+                candidateSlots={candidateSlots}
+                isMultiDay={isMultiDay}
+                searchedDateRange={searchedDateRange}
+                availability={availability}
+                onChangeDate={(nextDate) => {
+                  setSearchedDateRange(null);
+                  setDateStr(nextDate);
+                }}
+                onChangeTime={setTimeStr}
+                onSelectDurationPreset={(m) => setDurationMinutes(clampMeetingDuration(m))}
+                onSelectSlot={(slot) => {
+                  const st = new Date(slot.startAt);
+                  if (Number.isFinite(st.getTime())) {
+                    setDateStr(formatZonedDateStr(st, timezone));
+                    setTimeStr(formatZonedHM(slot.startAt, timezone));
+                  }
+                }}
+              />
               {summary && (
                 <div
                   data-testid="ai-meeting-availability-banner"
-                  className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-xs ${summary.conflictCount > 0 ? "border-rose-500/35 bg-rose-500/10 text-rose-400" : summary.tentativeCount > 0 ? "border-amber-500/35 bg-amber-500/10 text-amber-400" : "border-emerald-500/30 bg-emerald-500/10 text-emerald-400"}`}
+                  className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-xs ${summary.conflictCount > 0 ? "border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-400" : summary.tentativeCount > 0 ? "border-amber-500/35 bg-amber-500/10 text-amber-800 dark:text-amber-400" : "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"}`}
                 >
                   <div className="flex min-w-0 items-center gap-1.5 font-medium">
                     {availabilityLoading ? (
@@ -1091,55 +966,6 @@ export function AiMeetingModal({
                   {availability?.ewsUsed && (
                     <span className="shrink-0 text-[10px] opacity-80">LSM + Exchange</span>
                   )}
-                </div>
-              )}
-              {candidateSlots.length > 0 && (
-                <div className="space-y-1.5 pt-0.5">
-                  <div className="flex items-center justify-between text-[11px] text-fg-muted">
-                    <span>
-                      {searchedDateRange
-                        ? `Свободные окна (${formatShortHumanDate(searchedDateRange.fromDateStr)} – ${formatShortHumanDate(searchedDateRange.toDateStr)})`
-                        : "Подходящие окна"}
-                    </span>
-                    <span className="text-[10px] text-fg-dim">Нажмите для выбора</span>
-                  </div>
-                  <div data-testid="ai-meeting-candidate-slots" className="flex flex-wrap gap-1.5">
-                    {candidateSlots.slice(0, 8).map((slot) => {
-                      const slotDate = formatZonedDateStr(new Date(slot.startAt), timezone);
-                      const sHM = formatZonedHM(slot.startAt, timezone);
-                      const eHM = formatZonedHM(slot.endAt, timezone);
-                      const sel = slotDate === dateStr && sHM === timeStr;
-                      return (
-                        <button
-                          key={slot.startAt}
-                          type="button"
-                          data-testid={`ai-slot-${slotDate}-${sHM}`}
-                          onClick={() => {
-                            const st = new Date(slot.startAt);
-                            if (Number.isFinite(st.getTime())) {
-                              setDateStr(formatZonedDateStr(st, timezone));
-                              setTimeStr(formatZonedHM(slot.startAt, timezone));
-                            }
-                          }}
-                          className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] font-medium tabular-nums transition ${sel ? "border-accent bg-accent text-white" : slot.allFree ? "border-line-strong bg-surface text-fg hover:border-emerald-500/50 hover:bg-emerald-500/10" : "border-line bg-surface text-fg-muted hover:bg-surface-hover"}`}
-                        >
-                          {isMultiDay && (
-                            <span className={sel ? "opacity-90" : "text-fg-muted"}>
-                              {formatShortHumanDate(slotDate)}
-                            </span>
-                          )}
-                          <span>
-                            {sHM}–{eHM}
-                          </span>
-                          <span
-                            className={`text-[10px] ${sel ? "text-white/85" : slot.allFree ? "text-emerald-400" : "text-amber-400"}`}
-                          >
-                            {slot.availableCount}/{slot.totalCount}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
                 </div>
               )}
             </div>

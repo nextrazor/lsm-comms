@@ -55,7 +55,11 @@ export function createMeetingAvailabilityRenderers(opts: {
           exchangeConnected,
           excludeMeetingId: p.excludeMeetingId ?? null,
         }}
+        onOpenAssistant={p.onOpenAssistant}
         onApplySlot={(slot: SuggestedTimeSlotDTO) => p.onApplySlot(slot.startAt)}
+        onSummaryChange={p.onSummaryChange}
+        initialData={p.initialData}
+        onDataChange={p.onDataChange}
       />
     );
   };
@@ -79,16 +83,24 @@ export function createMeetingAvailabilityRenderers(opts: {
         excludeMeetingId={p.excludeMeetingId ?? null}
         exchangeConnected={exchangeConnected}
         onOpenExchangeSettings={opts.onOpenExchangeSettings}
-        onChangeParticipants={() => {}}
+        onChangeParticipants={p.onChangeParticipantIds}
+        onChangeExtraEmails={p.onChangeExternalEmails}
+        onSummaryChange={p.onSummaryChange}
+        initialData={p.initialData}
+        onDataChange={p.onDataChange}
         onChangeDate={(nextDate: string) => {
           const dt = parseDateInTimezone(nextDate, timeStr, tz);
-          if (dt) p.onApplySlot(dt.toISOString());
+          if (dt) p.onChangeStartAt(dt.toISOString());
         }}
         onChangeTime={(nextTime: string) => {
           const dt = parseDateInTimezone(dateStr, nextTime, tz);
-          if (dt) p.onApplySlot(dt.toISOString());
+          if (dt) p.onChangeStartAt(dt.toISOString());
         }}
-        onChangeDuration={() => {}}
+        onChangeDateTime={(nextDate: string, nextTime: string) => {
+          const dt = parseDateInTimezone(nextDate, nextTime, tz);
+          if (dt) p.onChangeStartAt(dt.toISOString());
+        }}
+        onChangeDuration={p.onChangeDurationMinutes}
       />
     );
   };
@@ -124,14 +136,19 @@ function AiAvailabilitySummaryCard({ data }: { data: CalendarAvailabilityRespons
       <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
         <Text
           style={{
-            color: s.allFree ? colors.successText : colors.warningText,
+            color:
+              s.conflictCount > 0 || s.tentativeCount > 0 ? colors.warningText : colors.successText,
             fontSize: 12,
             fontWeight: "700",
           }}
         >
-          {s.allFree
-            ? `Все свободны (${s.freeCount}/${s.totalCount})`
-            : `Конфликт времени (${s.conflictCount} из ${s.totalCount})`}
+          {s.conflictCount > 0
+            ? `Конфликт времени (${s.conflictCount} из ${s.totalCount})`
+            : s.tentativeCount > 0
+              ? `Под вопросом (${s.tentativeCount} из ${s.totalCount})`
+              : s.freeCount >= s.totalCount
+                ? `Все свободны (${s.freeCount}/${s.totalCount})`
+                : `Конфликтов нет (${s.freeCount}/${s.totalCount})`}
         </Text>
         <Badge
           label={data.ewsUsed ? "Exchange EWS" : "Локально"}

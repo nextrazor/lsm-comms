@@ -15,6 +15,7 @@ import { useEffect, useMemo, useState } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import { BackPriority, useBackHandler } from "../../hooks/useBackHandler";
 import { useCalendarDomain } from "../../hooks/useCalendarDomain";
+import { useMobileUnseenMeetingsHighlight } from "../../hooks/useUnseenMeetingsHighlight";
 import { useAppTheme } from "../../theme";
 import { Btn, CalendarSkeleton, createThemedStyles, ErrorBanner, SegmentedTabs } from "../../ui";
 import { CalendarAgendaView } from "./CalendarAgendaView";
@@ -43,6 +44,7 @@ export interface CalendarScreenProps {
   onOpenTranscripts?: (meetingId: string) => void;
   onError?: (msg: string) => void;
   onToast?: (msg: string) => void;
+  onUnseenCountChange?: (count: number) => void;
 }
 
 const VIEW_MODE_TABS: Array<{ id: CalendarViewMode; label: string }> = [
@@ -83,6 +85,7 @@ export function CalendarScreen({
   onOpenTranscripts,
   onError,
   onToast,
+  onUnseenCountChange,
 }: CalendarScreenProps) {
   const { colors } = useAppTheme();
   const s = useStyles();
@@ -94,6 +97,15 @@ export function CalendarScreen({
     onRefreshMeetings,
     onError,
     onToast,
+  });
+
+  const unseen = useMobileUnseenMeetingsHighlight({
+    serverUrl,
+    token,
+    enabled: Boolean(token),
+    events: domain.events,
+    externalEvents: domain.externalEvents,
+    onUnseenCountChange,
   });
 
   const { refresh } = domain;
@@ -118,6 +130,7 @@ export function CalendarScreen({
   );
   const [assistantTimeStr, setAssistantTimeStr] = useState("10:00");
   const [assistantDuration, setAssistantDuration] = useState(60);
+  const [assistantTimezone, setAssistantTimezone] = useState(localTimezone);
   const [assistantParticipantIds, setAssistantParticipantIds] = useState<string[]>([]);
   const [assistantExtraEmails, setAssistantExtraEmails] = useState<string[]>([]);
 
@@ -143,19 +156,24 @@ export function CalendarScreen({
   };
 
   const handleAssistantCreateMeeting = () => {
-    const startAt = parseDateInTimezone(assistantDateStr, assistantTimeStr, localTimezone);
+    const startAt = parseDateInTimezone(assistantDateStr, assistantTimeStr, assistantTimezone);
     onCreateMeeting(startAt ?? undefined, {
       durationMinutes: assistantDuration,
+      timezone: assistantTimezone,
       participantIds: assistantParticipantIds,
       externalAttendeeEmails: assistantExtraEmails,
     });
   };
 
   const selectEvent = (ev: CalendarEventDTO) => {
+    unseen.markSeenNow("lsm", ev.meetingId);
     domain.setSelectedExternalEvent(null);
     domain.setSelectedEvent(ev);
   };
   const selectExternal = (ext: Parameters<typeof domain.setSelectedExternalEvent>[0]) => {
+    if (ext && typeof ext === "object" && "ewsItemId" in ext) {
+      unseen.markSeenNow("exchange", ext.ewsItemId);
+    }
     domain.setSelectedEvent(null);
     domain.setSelectedExternalEvent(ext);
   };
@@ -299,6 +317,7 @@ export function CalendarScreen({
           externalEvents={domain.externalEvents}
           selectedOccurrenceId={domain.selectedEvent?.occurrenceId ?? null}
           selectedExternalEventId={domain.selectedExternalEvent?.id ?? null}
+          isHighlighted={unseen.isHighlighted}
           copiedMeetingId={domain.copiedMeetingId}
           refreshing={domain.loading}
           onRefresh={() => {
@@ -319,6 +338,7 @@ export function CalendarScreen({
           externalEvents={domain.externalEvents}
           selectedOccurrenceId={domain.selectedEvent?.occurrenceId ?? null}
           selectedExternalEventId={domain.selectedExternalEvent?.id ?? null}
+          isHighlighted={unseen.isHighlighted}
           onSelectEvent={selectEvent}
           onSelectExternalEvent={selectExternal}
           onCreateMeetingAt={(d) => onCreateMeeting(d)}
@@ -330,6 +350,7 @@ export function CalendarScreen({
           externalEvents={domain.externalEvents}
           selectedOccurrenceId={domain.selectedEvent?.occurrenceId ?? null}
           selectedExternalEventId={domain.selectedExternalEvent?.id ?? null}
+          isHighlighted={unseen.isHighlighted}
           onSelectEvent={selectEvent}
           onSelectExternalEvent={selectExternal}
           onCreateMeetingAt={(d) => onCreateMeeting(d)}
@@ -348,7 +369,8 @@ export function CalendarScreen({
           dateStr={assistantDateStr}
           timeStr={assistantTimeStr}
           durationMinutes={assistantDuration}
-          timezone={localTimezone}
+          timezone={assistantTimezone}
+          onChangeTimezone={setAssistantTimezone}
           participantIds={assistantParticipantIds}
           extraEmails={assistantExtraEmails}
           onChangeExtraEmails={setAssistantExtraEmails}

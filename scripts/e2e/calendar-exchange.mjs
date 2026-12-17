@@ -19,6 +19,12 @@ function nextWeekday(daysAhead = 1) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
+function shiftLocalYmd(ymd, deltaDays) {
+  const [y, m, d] = ymd.split("-").map(Number);
+  const dt = new Date(y, m - 1, d + deltaDays);
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+}
+
 async function withEws(shared, fn) {
   const ews = shared || (await startMockEwsServer());
   try {
@@ -76,7 +82,8 @@ async function runCalendar() {
     await orgPage.getByTestId("nav-tab-calendar").click();
     await orgPage.getByTestId("calendar-create-meeting-btn").click();
     await orgPage.getByTestId("meeting-modal-title").fill("Еженедельный План E2E");
-    await orgPage.getByTestId("meeting-modal-duration").fill("45");
+    await orgPage.getByTestId("meeting-modal-duration-presets-btn").click();
+    await orgPage.getByTestId("meeting-modal-duration-option-45").click();
     await orgPage.getByTestId("meeting-modal-participants-search").fill(inv.user.email);
     await orgPage.getByTestId(`meeting-modal-participant-${inv.user.id}`).click();
     await orgPage.getByTestId("meeting-modal-advanced-toggle").click();
@@ -85,7 +92,7 @@ async function runCalendar() {
     await orgPage.getByTestId("meeting-modal-recurrence-end").selectOption("count");
     await orgPage.getByTestId("meeting-modal-recurrence-count").fill("6");
     for (const d of [1, 3, 5]) {
-      const btn = orgPage.locator('[data-testid="meeting-modal"] button[data-weekday]').nth(d);
+      const btn = orgPage.getByTestId(`meeting-modal-weekday-${d}`);
       if ((await btn.count()) && (await btn.getAttribute("aria-pressed")) !== "true")
         await btn.click();
     }
@@ -482,7 +489,8 @@ async function runReschedule(shared) {
       await page.getByTestId("reschedule-scope-single").click();
       await page.getByTestId("reschedule-date").fill(nextWeekday(4));
       await page.getByTestId("reschedule-time").fill("16:30");
-      await page.getByTestId("reschedule-duration").fill("90");
+      await page.getByTestId("reschedule-duration-presets-btn").click();
+      await page.getByTestId("reschedule-duration-option-90").click();
       await page.getByTestId("reschedule-title").fill("Ежедневный синк (перенесён на вечер)");
       await page.getByTestId("reschedule-submit-btn").click();
       await page
@@ -605,6 +613,16 @@ async function runScheduling(shared) {
           timezone: browserTz,
         },
       });
+      await apiRaw("/api/v1/meetings", {
+        method: "POST",
+        token: bob.token,
+        body: {
+          title: "Ночной слот Боба",
+          scheduledAt: new Date(`${shiftLocalYmd(targetDate, 1)}T00:30:00`).toISOString(),
+          durationMinutes: 60,
+          timezone: browserTz,
+        },
+      });
       const avail = await apiRaw("/api/v1/calendar/availability", {
         method: "POST",
         token: alice.token,
@@ -680,9 +698,70 @@ async function runScheduling(shared) {
         .waitFor({ timeout: 8000 });
       await page.getByTestId("exchange-contact-option-d.sokolov@company.local").click();
       await page.getByTestId("availability-status-strip").waitFor({ timeout: 10000 });
+      assert(
+        (await page.getByTestId("meeting-modal-advanced-toggle").getAttribute("aria-expanded")) ===
+          "false",
+        "Advanced settings section must be collapsed by default",
+      );
+      await page.getByTestId("meeting-modal-duration-presets-btn").click();
+      await page.getByTestId("meeting-modal-duration-option-5").waitFor({ timeout: 3000 });
+      await page.getByTestId("meeting-modal-duration-option-1440").waitFor({ timeout: 3000 });
+      await page.getByTestId("meeting-modal-duration-option-720").click();
+      await page.getByTestId("meeting-modal-time").fill("14:00");
+      assert(
+        (await page.getByTestId("meeting-modal-end-time").inputValue()) === "02:00",
+        "End time should reflect 14:00 + 12h = 02:00",
+      );
+      await page.getByTestId("meeting-modal").getByText("+1 д.").waitFor({ timeout: 3000 });
+      await page.getByTestId("meeting-modal-end-time").fill("15:00");
+      await page.getByTestId("meeting-modal-end-time").press("Enter");
+      assert(
+        (await page
+          .getByTestId("meeting-modal-duration-presets-btn")
+          .getAttribute("data-duration-minutes")) === "60",
+        "Editing end time back to 15:00 should recompute 60m duration",
+      );
+      await page.getByTestId("meeting-modal-time").fill("22:00");
+      await page.getByTestId("meeting-modal-duration-presets-btn").click();
+      await page.getByTestId("meeting-modal-duration-option-240").click();
       await report.screenshot(page, "01-meeting-modal-conflict-strip.png");
 
       await page.getByTestId("open-scheduling-assistant-btn").click();
+      await page.getByTestId("sa-next-day-marker").waitFor({ timeout: 5000 });
+      assert(
+        await page.getByTestId("sa-toggle-fullday").isDisabled(),
+        "sa-toggle-fullday should be disabled while overnight selection forces expanded timeline",
+      );
+      await waitFor(
+        async () =>
+          ((await page.getByTestId("sa-selected-summary").textContent()) || "").includes(
+            "Конфликт",
+          ) && (await page.locator('[data-testid="sa-busy-block"]').count()) > 0,
+        10000,
+      );
+      await page.getByTestId("meeting-modal-tab-details").click();
+      await page.getByTestId("meeting-modal-time").fill("11:00");
+      await page.getByTestId("meeting-modal-duration-presets-btn").click();
+      await page.getByTestId("meeting-modal-duration-option-60").click();
+      await page.getByTestId("open-scheduling-assistant-btn").click();
+      assert(
+        !(await page.getByTestId("sa-toggle-fullday").isDisabled()),
+        "sa-toggle-fullday should be enabled inside 08:00–20:00",
+      );
+      assert(
+        ((await page.getByTestId("sa-toggle-fullday").textContent()) || "").includes("08–20"),
+        "Default workday toggle should show 08–20",
+      );
+      await page.getByTestId("sa-toggle-fullday").click();
+      assert(
+        ((await page.getByTestId("sa-toggle-fullday").textContent()) || "").includes("00–24"),
+        "Single click should toggle 08–20 to 00–24",
+      );
+      await page.getByTestId("sa-toggle-fullday").click();
+      assert(
+        ((await page.getByTestId("sa-toggle-fullday").textContent()) || "").includes("08–20"),
+        "Second click should toggle back to 08–20",
+      );
       await page.getByTestId("sa-external-email-input").fill("Переговорн");
       await page
         .getByTestId("exchange-contact-option-room-402@company.local")
@@ -694,6 +773,13 @@ async function runScheduling(shared) {
             "Конфликт у 2 из 5",
           ),
         10000,
+      );
+      const tabBadgeText = (
+        (await page.getByTestId("meeting-modal-assistant-tab-badge").textContent()) || ""
+      ).trim();
+      assert(
+        tabBadgeText.includes("Занято:") && !tabBadgeText.includes("Свободно"),
+        `Assistant tab badge must show conflict instead of free, got "${tabBadgeText}"`,
       );
       await report.screenshot(page, "02-scheduling-assistant-conflict-grid.png");
       await page.getByTestId("sa-find-free-btn").click();
@@ -740,6 +826,41 @@ async function runScheduling(shared) {
       await report.screenshot(page, "05-reschedule-conflict-helper.png");
       await page.locator('[data-testid^="quick-free-slot-"]').first().click();
       await page.keyboard.press("Escape");
+      const discardReschedule = page.getByTestId("modal-close-confirm-discard");
+      if ((await discardReschedule.count()) > 0) await discardReschedule.click();
+
+      // Create an overnight 22:00 240m meeting via UI and verify Week View splits it across midnight
+      await page.getByTestId("calendar-create-meeting-btn").click();
+      await page.getByTestId("meeting-modal-title").fill("Ночной релиз E2E");
+      await page.getByTestId("meeting-modal-date").fill(targetDate);
+      await page.getByTestId("meeting-modal-time").fill("22:00");
+      await page.getByTestId("meeting-modal-duration-presets-btn").click();
+      await page.getByTestId("meeting-modal-duration-option-240").click();
+      const syncCheckbox = page.getByTestId("meeting-modal-sync-exchange");
+      if ((await syncCheckbox.count()) > 0 && (await syncCheckbox.isChecked())) {
+        await syncCheckbox.uncheck();
+      }
+      await page.getByTestId("meeting-modal-submit").click();
+      await page.getByTestId("meeting-modal").waitFor({ state: "detached", timeout: 10000 });
+      await page.getByTestId("calendar-view-week").click();
+      const overnightStart = page
+        .locator('[data-testid^="calendar-week-event-"]:not([data-testid*="-cont-"])')
+        .filter({ hasText: "Ночной релиз E2E" })
+        .first();
+      if ((await overnightStart.count()) === 0) {
+        await page.getByTestId("calendar-next-btn").click();
+      }
+      await overnightStart.waitFor({ timeout: 10000 });
+      const overnightBox = await overnightStart.boundingBox();
+      assert(
+        overnightBox && overnightBox.height <= 115,
+        `Overnight start block height should clamp before midnight (<=115px), got ${overnightBox?.height}`,
+      );
+      const overnightCont = page
+        .locator('[data-testid^="calendar-week-event-"][data-testid*="-cont-"]')
+        .filter({ hasText: "↳ 00:00" })
+        .first();
+      await overnightCont.waitFor({ timeout: 10000 });
       report.save({ checks: { schedulingAssistant: "passed" } });
     } finally {
       await ctx.close().catch(() => {});

@@ -200,6 +200,31 @@ test("createDesktopNotificationController handles call actions, privacy masking,
   assert.equal(maskedMsgNotif?.options.title, "LSM.Comms");
   assert.equal(maskedMsgNotif?.options.hasReply, undefined);
 
+  // Meetings alert category respects notifyMeetings and privacyHideContent
+  settings = { ...settings, notifyMeetings: false, privacyHideContent: false };
+  assert.equal(
+    ctrl.showAlertNotification({
+      title: "Встреча через 15 мин",
+      body: "«Планирование»",
+      category: "meetings",
+    }),
+    false,
+  );
+  settings = { ...settings, notifyMeetings: true, privacyHideContent: true };
+  assert.equal(
+    ctrl.showAlertNotification({
+      title: "Встреча через 15 мин",
+      body: "«Секретная встреча»",
+      category: "meetings",
+      deepLink: { openSection: "calendar", externalEventId: "ext-1" },
+    }),
+    true,
+  );
+  const maskedMeetingNotif = created.at(-1);
+  assert.equal(maskedMeetingNotif?.options.title, "Уведомление о встрече");
+  maskedMeetingNotif?.handlers.get("click")?.();
+  assert.ok(mainCalls.some((c) => c.includes('"openSection":"calendar"')));
+
   hidden = false;
   assert.equal(
     ctrl.showAlertNotification({ title: "Ping", body: "Check", category: "messages" }),

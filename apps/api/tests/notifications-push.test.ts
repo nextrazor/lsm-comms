@@ -168,7 +168,13 @@ test("realtime-stream suppresses focused devices on messages, applies privacy ma
     id: "stream-1",
     userId: "user-1",
     deviceToken: "android-tok-1",
-    prefs: { notifyMessages: true, notifyCalls: true, notifyMail: true, privacyHideContent: true },
+    prefs: {
+      notifyMessages: true,
+      notifyCalls: true,
+      notifyMail: true,
+      notifyMeetings: true,
+      privacyHideContent: true,
+    },
     write: (c) => chunks.push(c),
     close: () => {},
   });
@@ -241,7 +247,13 @@ test("cross-device active conversation focus suppresses mobile SSE push only whe
     id: "stream-cross-dev",
     userId: "user-1",
     deviceToken: "android-tok-1",
-    prefs: { notifyMessages: true, notifyCalls: true, notifyMail: true, privacyHideContent: false },
+    prefs: {
+      notifyMessages: true,
+      notifyCalls: true,
+      notifyMail: true,
+      notifyMeetings: true,
+      privacyHideContent: false,
+    },
     write: (c) => chunks.push(c),
     close: () => {},
   });

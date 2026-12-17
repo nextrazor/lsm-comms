@@ -59,6 +59,8 @@ export interface ChatTelegramState {
   botCommands: ComposerBotCommand[];
   /** Quick-action pills above the composer (bot DMs & feedback channel threads). */
   botQuickActions: BotQuickActionButton[];
+  /** True when this channel is bound to a built-in feedback support bot. */
+  isFeedbackChannel: boolean;
   /** Slash-commands forwarded to channel discussion thread drawers (e.g. `/internal`). */
   threadBotCommands: ComposerBotCommand[];
   /** Quick-action pills forwarded to channel discussion thread drawers. */
@@ -545,6 +547,7 @@ export function useChatTelegramState({
     bots,
     botCommands,
     botQuickActions,
+    isFeedbackChannel: Boolean(feedbackChannelBot),
     threadBotCommands,
     threadQuickActions,
     pendingJoinCount,
@@ -577,6 +580,7 @@ const INACTIVE_TELEGRAM_STATE: ChatTelegramState = {
   bots: [],
   botCommands: [],
   botQuickActions: [],
+  isFeedbackChannel: false,
   threadBotCommands: [],
   threadQuickActions: [],
   pendingJoinCount: 0,

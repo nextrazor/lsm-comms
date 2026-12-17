@@ -6,6 +6,7 @@ import {
   type FeedbackTicketCommentDTO,
   type FeedbackTicketDetailDTO,
   type FeedbackTicketStatus,
+  isFeedbackTicketClosedStatus,
   isInternalFeedbackComment,
 } from "@lsm/shared";
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
@@ -27,12 +28,14 @@ import {
 import {
   addBotReaction,
   allocateTicketCode,
+  clearTerminalFeedbackReactions,
   type FeedbackUploadFile,
   formatChannelTicketPost,
   postFeedbackMessage,
   updateChannelPostStatusBadge,
   uploadFeedbackFilesToS3,
 } from "./feedback-ticket-helpers.js";
+import { notifyConversationMembers } from "./message-events.js";
 import { hydrateMessages } from "./message-hydration.js";
 import { runFirstLineTriage, toProviderIncidentDTO } from "./provider-status.js";
 
@@ -264,21 +267,28 @@ export async function addExternalFeedbackComment(p: {
 
   const uploaded = await uploadFeedbackFilesToS3(p.product, p.files, ticket.authorUserId);
   const label = p.authorName?.trim() || ticket.authorName;
+  const wasClosed = isFeedbackTicketClosedStatus(ticket.status);
   const commentMsg = await postFeedbackMessage({
     bot: bundle.bot,
     conversationId: ticket.channelConversationId,
     threadRootId: ticket.channelPostMessageId,
-    content: `💬 **Автор (${label}, API):** ${p.message.trim()}`,
+    content: wasClosed
+      ? `🔄 **Обращение переоткрыто автором (${label}, API):** ${p.message.trim()}`
+      : `💬 **Автор (${label}, API):** ${p.message.trim()}`,
     attachmentsList: uploaded,
   });
 
-  const nextStatus: FeedbackTicketStatus =
-    ticket.status === "waiting_user" ? "in_progress" : ticket.status;
+  const nextStatus: FeedbackTicketStatus = wasClosed
+    ? "new"
+    : ticket.status === "waiting_user"
+      ? "in_progress"
+      : ticket.status;
   const now = new Date();
   await db
     .update(feedbackTickets)
     .set({
       status: nextStatus,
+      ...(wasClosed ? { resolvedAt: null, resolvedById: null } : {}),
       attachmentsCount: ticket.attachmentsCount + uploaded.length,
       lastActivityAt: now,
       updatedAt: now,
@@ -290,12 +300,18 @@ export async function addExternalFeedbackComment(p: {
     dmMessageId: null,
     channelMessageId: commentMsg.id,
   });
+  if (wasClosed) {
+    await clearTerminalFeedbackReactions(ticket.channelPostMessageId);
+  }
   if (nextStatus !== ticket.status) {
     await updateChannelPostStatusBadge(
       ticket.channelConversationId,
       ticket.channelPostMessageId,
       nextStatus,
     );
+  }
+  if (wasClosed) {
+    await notifyConversationMembers(ticket.channelConversationId);
   }
   return { ok: true, commentId: commentMsg.id };
 }

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import test from "node:test";
+import { detectSafeInlineMime } from "../src/routes/exchange-mail-eml.js";
 import { stopEwsAgents } from "../src/services/ews.js";
 import { ewsFindMailMessagesPage } from "../src/services/ews-mail.js";
 import {
@@ -178,4 +179,73 @@ test("ewsFindMailMessagesPage requests explicit date fields, sorts by DateTimeSe
     stopEwsAgents();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
+});
+
+test("ews-mail-parse marks CID-referenced FileAttachments inline even when IsInline is false and falls back to ContentLocation", () => {
+  const xml = `
+    <m:GetItemResponse><m:ResponseMessages><m:GetItemResponseMessage ResponseClass="Success">
+      <t:Items>
+        <t:Message>
+          <t:ItemId Id="msg-cid-logo" ChangeKey="ck-1" />
+          <t:Subject>С логотипом в подписи</t:Subject>
+          <t:Body BodyType="HTML">&lt;div&gt;Привет&lt;img src="cid:image001.png%4001DB9999.1234"/&gt;&lt;img src="cid:loc-logo.bmp"/&gt;&lt;/div&gt;</t:Body>
+          <t:Attachments>
+            <t:FileAttachment>
+              <t:AttachmentId Id="AAMk/slash+id==" />
+              <t:Name>image001.png</t:Name>
+              <t:ContentType>application/octet-stream</t:ContentType>
+              <t:ContentId>image001.png@01DB9999.1234</t:ContentId>
+              <t:Size>4096</t:Size>
+              <t:IsInline>false</t:IsInline>
+            </t:FileAttachment>
+            <t:FileAttachment>
+              <t:AttachmentId Id="AAMk/loc+id==" />
+              <t:Name>loc-logo.bmp</t:Name>
+              <t:ContentType>image/bmp</t:ContentType>
+              <t:ContentLocation>loc-logo.bmp</t:ContentLocation>
+              <t:Size>2048</t:Size>
+              <t:IsInline>false</t:IsInline>
+            </t:FileAttachment>
+            <t:FileAttachment>
+              <t:AttachmentId Id="AAMk/doc==" />
+              <t:Name>contract.pdf</t:Name>
+              <t:ContentType>application/pdf</t:ContentType>
+              <t:Size>10240</t:Size>
+              <t:IsInline>false</t:IsInline>
+            </t:FileAttachment>
+          </t:Attachments>
+          <t:DateTimeSent>2026-12-17T12:00:00Z</t:DateTimeSent>
+        </t:Message>
+      </t:Items>
+    </m:GetItemResponseMessage></m:ResponseMessages></m:GetItemResponse>`;
+
+  const [msg] = parseMailMessageBlocks(xml, "inbox");
+  assert.ok(msg);
+  assert.equal(msg.attachments.length, 3);
+  assert.equal(msg.attachments[0]?.isInline, true);
+  assert.equal(msg.attachments[0]?.contentId, "image001.png@01DB9999.1234");
+  assert.equal(msg.attachments[1]?.isInline, true);
+  assert.equal(msg.attachments[1]?.contentId, "loc-logo.bmp");
+  assert.equal(msg.attachments[2]?.isInline, false);
+});
+
+test("detectSafeInlineMime sniffs real image magic bytes even when Exchange declares application/octet-stream or wrong MIME", () => {
+  const pngBuf = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]);
+  const jpgBuf = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+  const gifBuf = Buffer.from("GIF89a\x01\x00");
+  const webpBuf = Buffer.from("RIFF\x24\x00\x00\x00WEBPVP8 ");
+  const bmpBuf = Buffer.from([0x42, 0x4d, 0x36, 0x00]);
+  const pdfBuf = Buffer.from("%PDF-1.7\n");
+  const svgBuf = Buffer.from(
+    "<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>",
+  );
+
+  assert.equal(detectSafeInlineMime(pngBuf, "application/octet-stream"), "image/png");
+  assert.equal(detectSafeInlineMime(jpgBuf, "image/png"), "image/jpeg");
+  assert.equal(detectSafeInlineMime(gifBuf, "application/octet-stream"), "image/gif");
+  assert.equal(detectSafeInlineMime(webpBuf, "application/octet-stream"), "image/webp");
+  assert.equal(detectSafeInlineMime(bmpBuf, "image/bmp"), "image/bmp");
+  assert.equal(detectSafeInlineMime(pdfBuf, "application/pdf", "doc.pdf"), "application/pdf");
+  assert.equal(detectSafeInlineMime(pdfBuf, "application/octet-stream", "notes.txt"), null);
+  assert.equal(detectSafeInlineMime(svgBuf, "image/svg+xml"), null);
 });

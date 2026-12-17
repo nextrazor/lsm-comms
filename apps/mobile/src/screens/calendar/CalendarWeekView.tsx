@@ -2,6 +2,7 @@ import {
   type CalendarEventDTO,
   type ExchangeExternalEventDTO,
   formatTimeHM,
+  splitIntervalIntoDaySegments,
   startOfIsoWeek,
   toDateKey,
   WEEKDAY_HEADERS,
@@ -23,14 +24,31 @@ export interface CalendarWeekViewProps {
   externalEvents: ExchangeExternalEventDTO[];
   selectedOccurrenceId: string | null;
   selectedExternalEventId: string | null;
+  isHighlighted?: (source: "lsm" | "exchange", id: string, isNew?: boolean) => boolean;
   onSelectEvent: (ev: CalendarEventDTO) => void;
   onSelectExternalEvent: (ext: ExchangeExternalEventDTO) => void;
   onCreateMeetingAt: (date: Date) => void;
 }
 
 type WeekBlock =
-  | { kind: "lsm"; id: string; startMin: number; dur: number; ev: CalendarEventDTO }
-  | { kind: "outlook"; id: string; startMin: number; dur: number; ext: ExchangeExternalEventDTO };
+  | {
+      kind: "lsm";
+      id: string;
+      startMin: number;
+      dur: number;
+      isContinuation: boolean;
+      continuesNextDay: boolean;
+      ev: CalendarEventDTO;
+    }
+  | {
+      kind: "outlook";
+      id: string;
+      startMin: number;
+      dur: number;
+      isContinuation: boolean;
+      continuesNextDay: boolean;
+      ext: ExchangeExternalEventDTO;
+    };
 
 export function CalendarWeekView({
   anchorDate,
@@ -38,6 +56,7 @@ export function CalendarWeekView({
   externalEvents,
   selectedOccurrenceId,
   selectedExternalEventId,
+  isHighlighted,
   onSelectEvent,
   onSelectExternalEvent,
   onCreateMeetingAt,
@@ -78,24 +97,51 @@ export function CalendarWeekView({
     );
   }, [anchorDate]);
 
-  const eventsByDay = useMemo(() => {
-    const map = new Map<string, CalendarEventDTO[]>();
+  const weekBlocksByDay = useMemo(() => {
+    const map = new Map<string, WeekBlock[]>();
+    const append = (key: string, blk: WeekBlock) => {
+      const list = map.get(key);
+      if (list) list.push(blk);
+      else map.set(key, [blk]);
+    };
     for (const ev of events) {
-      const k = toDateKey(new Date(ev.startAt));
-      map.set(k, [...(map.get(k) ?? []), ev]);
+      const sMs = Date.parse(ev.startAt);
+      const parsedEnd = Date.parse(ev.endAt);
+      const eMs =
+        Number.isFinite(parsedEnd) && parsedEnd > sMs
+          ? parsedEnd
+          : sMs + Math.max(1, ev.effectiveDurationMinutes || 60) * 60_000;
+      for (const seg of splitIntervalIntoDaySegments(sMs, eMs)) {
+        append(seg.dayKey, {
+          kind: "lsm",
+          id: `${ev.occurrenceId}:${seg.dayKey}`,
+          startMin: seg.startMin,
+          dur: Math.max(seg.isContinuation ? 15 : 20, seg.durationMin),
+          isContinuation: seg.isContinuation,
+          continuesNextDay: seg.continuesNextDay,
+          ev,
+        });
+      }
     }
-    return map;
-  }, [events]);
-
-  const externalByDay = useMemo(() => {
-    const map = new Map<string, ExchangeExternalEventDTO[]>();
     for (const ext of externalEvents) {
       if (ext.isCancelled) continue;
-      const k = toDateKey(new Date(ext.startAt));
-      map.set(k, [...(map.get(k) ?? []), ext]);
+      const sMs = Date.parse(ext.startAt);
+      const eMs = Date.parse(ext.endAt);
+      const safeEnd = Number.isFinite(eMs) && eMs > sMs ? eMs : sMs + 60 * 60_000;
+      for (const seg of splitIntervalIntoDaySegments(sMs, safeEnd)) {
+        append(seg.dayKey, {
+          kind: "outlook",
+          id: `ext-${ext.id}:${seg.dayKey}`,
+          startMin: seg.startMin,
+          dur: Math.max(seg.isContinuation ? 15 : 20, seg.durationMin),
+          isContinuation: seg.isContinuation,
+          continuesNextDay: seg.continuesNextDay,
+          ext,
+        });
+      }
     }
     return map;
-  }, [externalEvents]);
+  }, [events, externalEvents]);
 
   return (
     <View testID="calendar-week-grid" style={s.root}>
@@ -137,29 +183,7 @@ export function CalendarWeekView({
               {weekDays.map((day) => {
                 const key = toDateKey(day);
                 const isToday = key === todayKey;
-                const blocks: WeekBlock[] = [
-                  ...(eventsByDay.get(key) ?? []).map((ev) => {
-                    const st = new Date(ev.startAt);
-                    return {
-                      kind: "lsm" as const,
-                      id: ev.occurrenceId,
-                      startMin: st.getHours() * 60 + st.getMinutes(),
-                      dur: Math.max(20, ev.effectiveDurationMinutes || 60),
-                      ev,
-                    };
-                  }),
-                  ...(externalByDay.get(key) ?? []).map((ext) => {
-                    const st = new Date(ext.startAt);
-                    const en = new Date(ext.endAt);
-                    return {
-                      kind: "outlook" as const,
-                      id: `ext-${ext.id}`,
-                      startMin: st.getHours() * 60 + st.getMinutes(),
-                      dur: Math.max(20, Math.round((en.getTime() - st.getTime()) / 60_000) || 60),
-                      ext,
-                    };
-                  }),
-                ];
+                const blocks = weekBlocksByDay.get(key) ?? [];
 
                 return (
                   <View key={key} style={[s.dayCol, { width: dayColW }, isToday && s.todayColBg]}>
@@ -198,24 +222,45 @@ export function CalendarWeekView({
                       const blkW = (dayColW - 4) / count;
                       const blkL = 2 + colIdx * blkW;
                       const blkTop = (blk.startMin / 60) * HOUR_HEIGHT;
-                      const blkH = Math.max(26, (blk.dur / 60) * HOUR_HEIGHT - 2);
+                      const maxBlkH = Math.max(16, ((1440 - blk.startMin) / 60) * HOUR_HEIGHT - 2);
+                      const blkH = Math.min(
+                        maxBlkH,
+                        Math.max(26, (blk.dur / 60) * HOUR_HEIGHT - 2),
+                      );
+                      const segRadii = {
+                        ...(blk.isContinuation
+                          ? { borderTopLeftRadius: 0, borderTopRightRadius: 0 }
+                          : {}),
+                        ...(blk.continuesNextDay
+                          ? { borderBottomLeftRadius: 0, borderBottomRightRadius: 0 }
+                          : {}),
+                      };
 
                       if (blk.kind === "outlook") {
                         const ext = blk.ext;
                         const selected = selectedExternalEventId === ext.id;
+                        const isNewHl = isHighlighted
+                          ? isHighlighted("exchange", ext.ewsItemId, ext.isNew)
+                          : Boolean(ext.isNew);
                         return (
                           <Pressable
                             key={blk.id}
                             onPress={() => onSelectExternalEvent(ext)}
                             style={[
                               s.eventBlk,
+                              segRadii,
                               {
                                 top: blkTop,
                                 height: blkH,
                                 left: blkL,
                                 width: Math.max(24, blkW - 2),
                                 backgroundColor: selected ? colors.cyanFill : colors.cyanSurface,
-                                borderColor: selected ? colors.cyanFill : colors.cyanBorder,
+                                borderColor: selected
+                                  ? colors.cyanFill
+                                  : isNewHl
+                                    ? colors.warningBorder
+                                    : colors.cyanBorder,
+                                borderWidth: isNewHl ? 1.5 : 1,
                               },
                             ]}
                           >
@@ -227,7 +272,11 @@ export function CalendarWeekView({
                               ]}
                               numberOfLines={1}
                             >
-                              {formatTimeHM(new Date(ext.startAt))} Outlook
+                              {isNewHl ? "★ " : ""}
+                              {blk.isContinuation
+                                ? `↳ 00:00–${blk.continuesNextDay ? "24:00" : formatTimeHM(new Date(ext.endAt))}`
+                                : `${formatTimeHM(new Date(ext.startAt))}${blk.continuesNextDay ? " +1 д." : ""}`}{" "}
+                              Outlook
                             </Text>
                             <Text
                               style={[s.eventTitle, { color: selected ? "#ffffff" : colors.text }]}
@@ -241,6 +290,9 @@ export function CalendarWeekView({
 
                       const ev = blk.ev;
                       const selected = selectedOccurrenceId === ev.occurrenceId;
+                      const isNewHl = isHighlighted
+                        ? isHighlighted("lsm", ev.meetingId, ev.meeting.isNew)
+                        : Boolean(ev.meeting.isNew);
                       const tone = ev.isModifiedOccurrence
                         ? {
                             bg: colors.warningSurface,
@@ -265,13 +317,19 @@ export function CalendarWeekView({
                           onPress={() => onSelectEvent(ev)}
                           style={[
                             s.eventBlk,
+                            segRadii,
                             {
                               top: blkTop,
                               height: blkH,
                               left: blkL,
                               width: Math.max(24, blkW - 2),
                               backgroundColor: selected ? colors.accentFill : tone.bg,
-                              borderColor: selected ? colors.accentFill : tone.bd,
+                              borderColor: selected
+                                ? colors.accentFill
+                                : isNewHl
+                                  ? colors.warningBorder
+                                  : tone.bd,
+                              borderWidth: isNewHl ? 1.5 : 1,
                             },
                           ]}
                         >
@@ -283,7 +341,9 @@ export function CalendarWeekView({
                             ]}
                             numberOfLines={1}
                           >
-                            {formatTimeHM(new Date(ev.startAt))}
+                            {blk.isContinuation
+                              ? `↳ 00:00–${blk.continuesNextDay ? "24:00" : formatTimeHM(new Date(ev.endAt))}`
+                              : `${formatTimeHM(new Date(ev.startAt))}${blk.continuesNextDay ? " +1 д." : ""}`}
                           </Text>
                           <Text
                             style={[s.eventTitle, { color: selected ? "#ffffff" : colors.text }]}
@@ -355,6 +415,7 @@ const useStyles = createThemedStyles((colors) => ({
   hourLabelText: { color: colors.textDim, fontSize: 10, fontFamily: "monospace" },
   dayCol: {
     position: "relative",
+    overflow: "hidden",
     borderRightWidth: 1,
     borderRightColor: colors.rowSeparator,
     backgroundColor: colors.surface,

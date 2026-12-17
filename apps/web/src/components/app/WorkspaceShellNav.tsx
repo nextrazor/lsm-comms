@@ -65,6 +65,7 @@ interface ShellProps {
   toggleNavRailExpanded: () => void;
   totalUnreadMessages: number;
   unreadInboxCount: number;
+  unseenMeetingsCount?: number;
   socketConnected: boolean;
   theme: "dark" | "light";
   toggleTheme: () => void;
@@ -86,6 +87,12 @@ interface ShellProps {
   onMarkRead: (ids: string[]) => void;
   onMarkAllRead: () => void;
   onJoinMeeting: (id: string) => void;
+  onOpenCalendar?: (opts: {
+    meetingId?: string;
+    externalEventId?: string;
+    ewsItemId?: string;
+    startAt?: string;
+  }) => void;
   onOpenConversation: (id: string) => void;
   onCallBack: (o: { conversationId?: string; callerId?: string }) => void;
   onOpenProfileSettings: () => void;
@@ -239,6 +246,7 @@ export function MobileTopHeader(p: ShellProps) {
             onMarkRead={p.onMarkRead}
             onMarkAllRead={p.onMarkAllRead}
             onJoinMeeting={p.onJoinMeeting}
+            onOpenCalendar={p.onOpenCalendar}
             onOpenConversation={p.onOpenConversation}
             onCallBack={p.onCallBack}
             placement="top-right"
@@ -358,13 +366,21 @@ export function DesktopNavRail(p: ShellProps) {
           const Icon = it.icon;
           const active = effectiveNav === it.id;
           const badge =
-            it.id === "chats" ? p.totalUnreadMessages : it.id === "mail" ? p.unreadInboxCount : 0;
+            it.id === "chats"
+              ? p.totalUnreadMessages
+              : it.id === "mail"
+                ? p.unreadInboxCount
+                : it.id === "calendar"
+                  ? (p.unseenMeetingsCount ?? 0)
+                  : 0;
           const badgeTestId =
             it.id === "chats"
               ? "nav-chats-unread-badge"
               : it.id === "mail"
                 ? "nav-mail-unread-badge"
-                : undefined;
+                : it.id === "calendar"
+                  ? "nav-calendar-unseen-badge"
+                  : undefined;
           return (
             <button
               key={it.id}
@@ -461,6 +477,7 @@ export function DesktopNavRail(p: ShellProps) {
             onMarkRead={p.onMarkRead}
             onMarkAllRead={p.onMarkAllRead}
             onJoinMeeting={p.onJoinMeeting}
+            onOpenCalendar={p.onOpenCalendar}
             onOpenConversation={p.onOpenConversation}
             onCallBack={p.onCallBack}
             placement="rail"
@@ -673,12 +690,14 @@ export function MobileBottomNav({
   isExternalUser,
   totalUnreadMessages,
   unreadInboxCount,
+  unseenMeetingsCount = 0,
   onSelectNav,
 }: {
   effectiveNav: NavSection;
   isExternalUser: boolean;
   totalUnreadMessages: number;
   unreadInboxCount: number;
+  unseenMeetingsCount?: number;
   onSelectNav: (s: NavSection) => void;
 }) {
   return (
@@ -691,7 +710,13 @@ export function MobileBottomNav({
         const Icon = it.icon;
         const active = effectiveNav === it.id;
         const badge =
-          it.id === "chats" ? totalUnreadMessages : it.id === "mail" ? unreadInboxCount : 0;
+          it.id === "chats"
+            ? totalUnreadMessages
+            : it.id === "mail"
+              ? unreadInboxCount
+              : it.id === "calendar"
+                ? unseenMeetingsCount
+                : 0;
         return (
           <button
             key={it.id}

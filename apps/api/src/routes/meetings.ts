@@ -68,7 +68,6 @@ import { assertUuid, HttpError, parseBody, requireAnyAuth, requireEmployee } fro
 import {
   toInsightsDto,
   toIso,
-  toIsoOrNull,
   toOverrideDto,
   toRecordingDto,
   toSimpleMessageDto,
@@ -113,6 +112,10 @@ import {
 } from "../services/livekit.js";
 import { clearPausedRecordingState } from "../services/meeting-empty-lifecycle.js";
 import {
+  attachUnseenFlagToMeetings,
+  notifyNewInternalMeetingInvite,
+} from "../services/meeting-invite-notify.js";
+import {
   assertMeetingJoinable,
   loadPublicMeetingBySlug,
   shouldReactivateRescheduledMeeting,
@@ -147,6 +150,10 @@ import {
   resolveCreateMeetingParticipants,
 } from "../services/meeting-participants-helper.js";
 import {
+  clearUnseenMeetingForAllUsers,
+  clearUnseenMeetingForUsers,
+} from "../services/meeting-reminders.js";
+import {
   extractUserIdFromIdentity,
   getCallModerationRights,
   getOrganizerIdentitiesForMeeting,
@@ -163,10 +170,7 @@ import {
   stopAndFinalizeRecording,
 } from "../services/recording-control.js";
 import { streamS3ToFastifyReply } from "../services/s3.js";
-import {
-  createAndEmitUserNotificationsBatch,
-  postSystemMessage,
-} from "../services/system-message.js";
+import { postSystemMessage } from "../services/system-message.js";
 import { ensureSignedAvatarUrl } from "../services/user-profile.js";
 import { callPlushkinControl } from "./ai-config.js";
 
@@ -642,27 +646,16 @@ async function notifyInvitedMeetingUsers(
   ring: boolean,
 ) {
   if (userIds.length === 0) return;
-  const io = getSocketServer();
   if (ring && meeting.status !== "ended")
     return dispatchMeetingCallInvites({
-      io,
+      io: getSocketServer(),
       call: meeting,
       inviterId: auth.sub,
       inviterName: auth.displayName,
       targetUserIds: userIds,
       addToMeeting: false,
     });
-  const scheduledAt = toIsoOrNull(meeting.scheduledAt);
-  await createAndEmitUserNotificationsBatch(
-    io,
-    userIds.map((userId) => ({
-      userId,
-      type: "meeting_invited",
-      title: "Вас пригласили на встречу",
-      body: meeting.title,
-      payload: { meetingId: meeting.id, slug: meeting.inviteSlug, scheduledAt },
-    })),
-  );
+  await notifyNewInternalMeetingInvite(meeting, auth, userIds);
 }
 
 export async function registerMeetingRoutes(app: FastifyInstance): Promise<void> {
@@ -670,9 +663,9 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
     "/api/v1/meetings",
     async (request) => {
       const auth = await requireEmployee(request);
-      let summaries = await buildMeetingSummariesBatch(
-        await listVisibleMeetingsForUser(auth.sub, 200),
-        auth,
+      let summaries = await attachUnseenFlagToMeetings(
+        await buildMeetingSummariesBatch(await listVisibleMeetingsForUser(auth.sub, 200), auth),
+        auth.sub,
       );
       if (request.query.scope === "organized")
         summaries = summaries.filter((m) => isMeetingOrganizedByUser(m, auth.sub));
@@ -687,9 +680,9 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
     async (request) => {
       const auth = await requireEmployee(request);
       const { from, to } = clampCalendarRange(request.query.from, request.query.to);
-      let meetings = await buildMeetingSummariesBatch(
-        await listVisibleMeetingsForUser(auth.sub, 300),
-        auth,
+      let meetings = await attachUnseenFlagToMeetings(
+        await buildMeetingSummariesBatch(await listVisibleMeetingsForUser(auth.sub, 300), auth),
+        auth.sub,
       );
       if ((request.query.scope ?? "mine") === "organized")
         meetings = meetings.filter((m) => isMeetingOrganizedByUser(m, auth.sub));
@@ -850,7 +843,7 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
       return { conv: c!, meeting: m! };
     });
     const scheduleNote = scheduledAt
-      ? ` Запланирована на ${fmtRuDateTime(scheduledAt, timezone)} (${data.durationMinutes} мин${recurrence ? `, ${formatRecurrenceSummary(recurrence, scheduledAt.toISOString())}` : ""}).`
+      ? ` Запланирована на ${fmtRuDateTime(scheduledAt, timezone)} (${data.durationMinutes} мин${recurrence ? `, ${formatRecurrenceSummary(recurrence, scheduledAt.toISOString(), timezone)}` : ""}).`
       : "";
     await postSystemMessage(
       conv.id,
@@ -1160,10 +1153,12 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
     removedUserIds.forEach((u) => {
       io?.in(`user:${u}`).socketsLeave(`conversation:${meeting.conversationId}`);
     });
+    if (removedUserIds.length > 0)
+      void clearUnseenMeetingForUsers("lsm", meeting.id, removedUserIds);
     if (scheduleChanged) {
       const tz = normalizeTimezone(updatedMeeting.timezone);
       const when = updatedMeeting.scheduledAt
-        ? `${fmtRuDateTime(updatedMeeting.scheduledAt, tz)} (${updatedMeeting.durationMinutes} мин${updatedMeeting.recurrence ? `, ${formatRecurrenceSummary(updatedMeeting.recurrence, updatedMeeting.scheduledAt.toISOString())}` : ""})`
+        ? `${fmtRuDateTime(updatedMeeting.scheduledAt, tz)} (${updatedMeeting.durationMinutes} мин${updatedMeeting.recurrence ? `, ${formatRecurrenceSummary(updatedMeeting.recurrence, updatedMeeting.scheduledAt.toISOString(), tz)}` : ""})`
         : "без привязки к дате";
       await postSystemMessage(
         meeting.conversationId,
@@ -1415,6 +1410,7 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
         auditAction: "meeting.deleted",
         auditSummary: `Удалена встреча «${meeting.title}»`,
       });
+      await clearUnseenMeetingForAllUsers("lsm", meeting.id);
       return { ok: true, id: meeting.id };
     },
   );
@@ -1455,6 +1451,7 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
           .onConflictDoNothing(),
       ]);
     } else throw new HttpError(403, "Вы не приглашены на эту встречу");
+    void clearUnseenMeetingForUsers("lsm", meeting.id, [auth.sub]);
     emitMeetingEventToUsers(await loadMeetingNotifySet(meeting), "meeting:updated", meeting.id);
     return { meeting: await buildMeetingSummary(meeting, auth) };
   });

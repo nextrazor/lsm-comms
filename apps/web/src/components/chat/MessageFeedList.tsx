@@ -84,6 +84,7 @@ export interface MessageFeedListProps {
   onOpenUserProfile?: (userId: string) => void;
   aiProgress?: ConversationAiProgressEventDTO | null;
   isPlushkinBotChat?: boolean;
+  isFeedbackChannel?: boolean;
   onStopAi?: () => void;
   onSendAiFollowUp?: (prompt: string) => void;
   onRegenerateAi?: (
@@ -143,6 +144,7 @@ export const MessageFeedList = memo(function MessageFeedList({
   onOpenUserProfile,
   aiProgress,
   isPlushkinBotChat = false,
+  isFeedbackChannel = false,
   onStopAi,
   onSendAiFollowUp,
   onRegenerateAi,
@@ -469,6 +471,7 @@ export const MessageFeedList = memo(function MessageFeedList({
               animateEntrance={animatedIds?.has(msg.id) ?? false}
               isLatestAi={msg.id === latestAiId}
               isPlushkinBotChat={isPlushkinBotChat}
+              isFeedbackChannel={isFeedbackChannel}
               onSendAiFollowUp={onSendAiFollowUp}
               onRegenerateAi={onRegenerateAi}
               onAiFeedback={onAiFeedback}

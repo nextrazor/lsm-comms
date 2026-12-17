@@ -6,10 +6,14 @@ import {
   type ConversationType,
   getAutomatedSenderBadge,
   getBubbleStackPosition,
+  getMessageQuickReactions,
+  isFeedbackTicketPostMessage,
   isPlushkinAiMessage,
   isRedundantAttachmentCaption,
   type PlushkinRefinementKind,
   type PlushkinResponseMode,
+  parseFeedbackPostStatus,
+  QUICK_CHAT_REACTIONS,
 } from "@lsm/shared/client";
 import {
   Ban,
@@ -30,6 +34,7 @@ import { formatDateSeparator, getSenderNameColor } from "../../lib/uiHelpers";
 import { EmojiGlyph, JumboEmojiCluster } from "../EmojiRenderer";
 import { StatusEmojiBadge, UserAvatar } from "../UserAvatar";
 import { formatMessagePreview, formatTimeHHMM, parseMediaContent } from "./chatUtils";
+import { FeedbackPostControls } from "./FeedbackPostControls";
 import { ChatLibraryMediaFigure } from "./MediaLibraryItemModal";
 import type { MessageContextMenuTarget } from "./MessageContextMenu";
 import { MessageDiscussionFooter } from "./MessageDiscussionFooter";
@@ -86,6 +91,7 @@ export interface MessageRowProps {
   onOpenUserProfile?: (userId: string) => void;
   isLatestAi?: boolean;
   isPlushkinBotChat?: boolean;
+  isFeedbackChannel?: boolean;
   onSendAiFollowUp?: (prompt: string) => void;
   onRegenerateAi?: (
     msg: ChatMessageDTO,
@@ -135,6 +141,7 @@ export const MessageRow = memo(function MessageRow({
   onOpenUserProfile,
   isLatestAi = false,
   isPlushkinBotChat = false,
+  isFeedbackChannel = false,
   onSendAiFollowUp,
   onRegenerateAi,
   onAiFeedback,
@@ -287,11 +294,17 @@ export const MessageRow = memo(function MessageRow({
     />
   ) : null;
 
+  const isFeedbackPost = Boolean(isFeedbackChannel && isFeedbackTicketPostMessage(msg));
+  const feedbackStatus = isFeedbackPost ? parseFeedbackPostStatus(msg.content) : null;
   const reactionPickerPopover =
     isReactionPickerOpen && isEmployee && !isDeleted ? (
       <MessageReactionPicker
         messageId={msg.id}
         isOutgoing={isOutgoing}
+        quickReactions={getMessageQuickReactions({
+          isFeedbackPost,
+          defaultReactions: QUICK_CHAT_REACTIONS,
+        })}
         onToggleReaction={onToggleReaction}
         onDismiss={() => onToggleReactionPicker(msg.id)}
       />
@@ -632,6 +645,14 @@ export const MessageRow = memo(function MessageRow({
             onRegenerate={onRegenerateAi ? (o) => onRegenerateAi(msg, o) : undefined}
             onFeedback={onAiFeedback ? (fb) => onAiFeedback(msg, fb) : undefined}
             onSwitchVersion={onSwitchAiVersion ? (idx) => onSwitchAiVersion(msg, idx) : undefined}
+          />
+        )}
+        {isFeedbackPost && isEmployee && (
+          <FeedbackPostControls
+            messageId={msg.id}
+            currentStatus={feedbackStatus}
+            reactions={reactions}
+            onToggleReaction={onToggleReaction}
           />
         )}
         {reactionPills}

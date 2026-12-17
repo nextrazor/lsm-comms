@@ -64,6 +64,12 @@ function useWorkspacePushLinks(opts: {
   setMobileDetailOpen: (v: boolean) => void;
   setIncomingCall: Dispatch<SetStateAction<IncomingCallPayload | null>>;
   onOpenChat: (convId: string) => void;
+  onOpenCalendarFromNotification?: (target: {
+    meetingId?: string;
+    externalEventId?: string;
+    ewsItemId?: string;
+    startAt?: string;
+  }) => void;
   onAcceptCallById: (callId: string) => Promise<void>;
   onDeclineCallById: (callId: string) => Promise<void>;
 }) {
@@ -81,6 +87,16 @@ function useWorkspacePushLinks(opts: {
       const callAction = params.get("callAction");
       if (openChat) {
         cur.onOpenChat(openChat);
+      } else if (openSection === "calendar" && user.role !== "guest") {
+        if (cur.hasActiveCall) cur.setIsCallMinimized(true);
+        const meetingId = params.get("meetingId") || undefined;
+        const externalEventId = params.get("externalEventId") || undefined;
+        if (cur.onOpenCalendarFromNotification) {
+          cur.onOpenCalendarFromNotification({ meetingId, externalEventId });
+        } else {
+          cur.setActiveNav("calendar");
+          cur.setMobileDetailOpen(false);
+        }
       } else if (
         (openSection === "mail" || openSection === "whiteboards") &&
         user.role !== "guest"
@@ -162,6 +178,12 @@ function useDesktopDeviceSync(opts: {
   onAcceptCallById: (callId: string) => Promise<void>;
   onDeclineCallById: (callId: string) => Promise<void>;
   onJoinMeetingById: (meetingId: string) => Promise<void>;
+  onOpenCalendarFromNotification?: (target: {
+    meetingId?: string;
+    externalEventId?: string;
+    ewsItemId?: string;
+    startAt?: string;
+  }) => void;
   onOpenWhiteboard?: (slug: string) => void;
 }) {
   const optsRef = useRef(opts);
@@ -205,6 +227,7 @@ function useDesktopDeviceSync(opts: {
                 notifyCalls: true,
                 notifyMessages: true,
                 notifyMail: true,
+                notifyMeetings: true,
                 privacyHideContent: false,
                 focusOnIncomingCall: true,
                 minimizeToTray: true,
@@ -230,6 +253,7 @@ function useDesktopDeviceSync(opts: {
             notifyCalls: settings.notifyCalls,
             notifyMessages: settings.notifyMessages,
             notifyMail: settings.notifyMail,
+            notifyMeetings: settings.notifyMeetings !== false,
             privacyHideContent: settings.privacyHideContent,
           });
           emitPresence();
@@ -373,6 +397,10 @@ function useDesktopDeviceSync(opts: {
       const convId =
         typeof payload.conversationId === "string" ? payload.conversationId : undefined;
       const meetingId = typeof payload.meetingId === "string" ? payload.meetingId : undefined;
+      const externalEventId =
+        typeof payload.externalEventId === "string" ? payload.externalEventId : undefined;
+      const ewsItemId = typeof payload.ewsItemId === "string" ? payload.ewsItemId : undefined;
+      const startAt = typeof payload.startAt === "string" ? payload.startAt : undefined;
       const callId = typeof payload.callId === "string" ? payload.callId : undefined;
       const openSection = typeof payload.openSection === "string" ? payload.openSection : undefined;
       if (callId) {
@@ -383,6 +411,17 @@ function useDesktopDeviceSync(opts: {
         });
       } else if (meetingId) {
         void optsRef.current.onJoinMeetingById(meetingId);
+      } else if (
+        (openSection === "calendar" || externalEventId || ewsItemId) &&
+        optsRef.current.userRole !== "guest"
+      ) {
+        if (optsRef.current.hasActiveCall) optsRef.current.setIsCallMinimized(true);
+        if (optsRef.current.onOpenCalendarFromNotification) {
+          optsRef.current.onOpenCalendarFromNotification({ externalEventId, ewsItemId, startAt });
+        } else {
+          optsRef.current.setActiveNav("calendar");
+          optsRef.current.setMobileDetailOpen(false);
+        }
       } else if (convId) {
         optsRef.current.onOpenConversation(convId);
       } else if (openSection === "mail" && optsRef.current.userRole !== "guest") {
@@ -468,6 +507,12 @@ export function useWorkspaceNotificationSync(opts: {
   onAcceptCallById: (callId: string) => Promise<void>;
   onDeclineCallById: (callId: string) => Promise<void>;
   onJoinMeetingById: (meetingId: string) => Promise<void>;
+  onOpenCalendarFromNotification?: (target: {
+    meetingId?: string;
+    externalEventId?: string;
+    ewsItemId?: string;
+    startAt?: string;
+  }) => void;
   onOpenWhiteboard?: (slug: string) => void;
 }) {
   const optsRef = useRef(opts);
@@ -513,6 +558,7 @@ export function useWorkspaceNotificationSync(opts: {
     setMobileDetailOpen: opts.setMobileDetailOpen,
     setIncomingCall: opts.setIncomingCall,
     onOpenChat: openChatConv,
+    onOpenCalendarFromNotification: opts.onOpenCalendarFromNotification,
     onAcceptCallById: opts.onAcceptCallById,
     onDeclineCallById: opts.onDeclineCallById,
   });
@@ -531,6 +577,7 @@ export function useWorkspaceNotificationSync(opts: {
     onAcceptCallById: opts.onAcceptCallById,
     onDeclineCallById: opts.onDeclineCallById,
     onJoinMeetingById: opts.onJoinMeetingById,
+    onOpenCalendarFromNotification: opts.onOpenCalendarFromNotification,
     onOpenWhiteboard: opts.onOpenWhiteboard,
   });
 

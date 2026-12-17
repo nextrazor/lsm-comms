@@ -70,6 +70,7 @@ export interface DesktopNotificationSettings {
   notifyCalls: boolean;
   notifyMessages: boolean;
   notifyMail: boolean;
+  notifyMeetings: boolean;
   privacyHideContent: boolean;
   focusOnIncomingCall: boolean;
   minimizeToTray: boolean;
@@ -85,6 +86,7 @@ export interface DesktopConfig {
   notifyCalls?: boolean;
   notifyMessages?: boolean;
   notifyMail?: boolean;
+  notifyMeetings?: boolean;
   privacyHideContent?: boolean;
   focusOnIncomingCall?: boolean;
   openAtLogin?: boolean;
@@ -98,6 +100,7 @@ export function resolveDesktopNotificationSettings(
     notifyCalls: cfg?.notifyCalls !== false,
     notifyMessages: cfg?.notifyMessages !== false,
     notifyMail: cfg?.notifyMail !== false,
+    notifyMeetings: cfg?.notifyMeetings !== false,
     privacyHideContent: cfg?.privacyHideContent === true,
     focusOnIncomingCall: cfg?.focusOnIncomingCall !== false,
     minimizeToTray: cfg?.minimizeToTray !== false,
@@ -157,6 +160,7 @@ export function loadConfig(): DesktopConfig {
     notifyCalls: typeof stored.notifyCalls === "boolean" ? stored.notifyCalls : true,
     notifyMessages: typeof stored.notifyMessages === "boolean" ? stored.notifyMessages : true,
     notifyMail: typeof stored.notifyMail === "boolean" ? stored.notifyMail : true,
+    notifyMeetings: typeof stored.notifyMeetings === "boolean" ? stored.notifyMeetings : true,
     privacyHideContent:
       typeof stored.privacyHideContent === "boolean" ? stored.privacyHideContent : false,
     focusOnIncomingCall:

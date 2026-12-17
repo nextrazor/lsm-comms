@@ -82,7 +82,7 @@ export async function calendarCheckAvailability(
     requesterName: ctx.requesterName ?? null,
     requesterTier: ctx.requesterTier,
     includeOrganizer: args.includeOrganizer ?? true,
-    durationMinutes: Math.min(480, Math.max(5, Math.round(Number(args.durationMinutes ?? 30)))),
+    durationMinutes: Math.min(1440, Math.max(5, Math.round(Number(args.durationMinutes ?? 30)))),
     slotStepMinutes: stepRaw === 15 ? 15 : stepRaw === 60 ? 60 : 30,
   };
   const from = toValidIso(args.from);

@@ -1,15 +1,9 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import {
-  type ExchangeNotifyMode,
   formatRecurrenceSummary,
   formatZonedDateStr,
   getIsoDowFromDateStr,
-  getLocalTimezone,
-  type MeetingAccessPolicy,
-  type MeetingSummary,
   type PublicUser,
-  parseDateInTimezone,
-  type RecordingMode,
 } from "@lsm/shared/client";
 import { useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
@@ -18,13 +12,14 @@ import {
   buildRecurrenceRule,
   EXCHANGE_NOTIFY_OPTIONS,
   getWeekdayShortLabel,
-  parseRecurrenceState,
+  type MeetingFormValues,
   RECURRENCE_PRESET_OPTIONS,
   type RecurrenceDraftState,
   WEEKDAY_ORDER,
 } from "../../screens/meetingScheduleUi";
-import { RADII, useAppTheme } from "../../theme";
+import { RADII, SPACING, useAppTheme } from "../../theme";
 import {
+  Badge,
   ChipGroup,
   createThemedStyles,
   DateTimeField,
@@ -32,7 +27,6 @@ import {
   SearchBar,
   SwitchRow,
 } from "../../ui";
-import type { MeetingFormDraftInput } from "./MeetingFormModal";
 
 function SelectedUsersPicker({
   users,
@@ -95,114 +89,7 @@ function SelectedUsersPicker({
   );
 }
 
-export interface MeetingFormValues {
-  title: string;
-  description: string;
-  timezone: string;
-  dateValue: Date;
-  durationStr: string;
-  recurrenceState: RecurrenceDraftState;
-  participantIds: string[];
-  optionalParticipantIds: string[];
-  moderatorIds: string[];
-  externalEmails: string[];
-  optionalExternalEmails: string[];
-  allowExternalGuests: boolean;
-  lobbyEnabled: boolean;
-  breakoutEnabled: boolean;
-  autoStartRecording: boolean;
-  autoGenerateSummary: boolean;
-  sendSummaryByEmail: boolean;
-  recordingMode: RecordingMode;
-  recordingAccess: MeetingAccessPolicy;
-  recordingAccessUserIds: string[];
-  transcriptAccess: MeetingAccessPolicy;
-  transcriptAccessUserIds: string[];
-  syncToExchange: boolean;
-  notifyAttendees: ExchangeNotifyMode;
-}
-
-export function buildInitialMeetingFormValues(args: {
-  meeting?: MeetingSummary | null;
-  initialDraft?: MeetingFormDraftInput | null;
-  currentUserId?: string;
-  exchangeConnected: boolean;
-}): MeetingFormValues {
-  const localTz = getLocalTimezone();
-  const { meeting, initialDraft, currentUserId, exchangeConnected } = args;
-  if (meeting) {
-    return {
-      title: meeting.title,
-      description: meeting.description ?? "",
-      timezone: meeting.timezone || localTz,
-      dateValue: meeting.scheduledAt
-        ? new Date(meeting.scheduledAt)
-        : new Date(Date.now() + 30 * 60_000),
-      durationStr: String(meeting.durationMinutes || 60),
-      recurrenceState: parseRecurrenceState(meeting.recurrence),
-      participantIds: meeting.participants
-        .map((p) => p.userId)
-        .filter((id) => id !== currentUserId),
-      optionalParticipantIds: meeting.participants
-        .filter((p) => p.role !== "organizer" && p.isOptional && p.userId !== currentUserId)
-        .map((p) => p.userId),
-      moderatorIds: meeting.participants.filter((p) => p.role === "moderator").map((p) => p.userId),
-      externalEmails: Array.from(
-        new Set([
-          ...meeting.externalAttendeeEmails,
-          ...(meeting.optionalExternalAttendeeEmails ?? []),
-        ]),
-      ),
-      optionalExternalEmails: [...(meeting.optionalExternalAttendeeEmails ?? [])],
-      allowExternalGuests: meeting.allowExternalGuests,
-      lobbyEnabled: meeting.lobbyEnabled,
-      breakoutEnabled: meeting.breakoutRoomsEnabled !== false,
-      autoStartRecording: Boolean(meeting.autoStartRecording),
-      autoGenerateSummary: Boolean(meeting.autoGenerateSummary),
-      sendSummaryByEmail: Boolean(meeting.sendSummaryByEmail),
-      recordingMode: meeting.recordingMode ?? "audio_video",
-      recordingAccess: meeting.recordingAccess ?? "participants",
-      recordingAccessUserIds: [...meeting.recordingAccessUserIds],
-      transcriptAccess: meeting.transcriptAccess ?? "participants",
-      transcriptAccessUserIds: [...meeting.transcriptAccessUserIds],
-      syncToExchange: Boolean(meeting.exchangeSynced),
-      notifyAttendees: "auto",
-    };
-  }
-  const tz = initialDraft?.timezone || localTz;
-  const parsed =
-    initialDraft?.dateStr && initialDraft?.timeStr
-      ? parseDateInTimezone(initialDraft.dateStr, initialDraft.timeStr, tz)
-      : null;
-  return {
-    title: initialDraft?.title ?? "",
-    description: initialDraft?.description ?? "",
-    timezone: tz,
-    dateValue: parsed ?? new Date(Date.now() + 30 * 60_000),
-    durationStr: String(initialDraft?.durationMinutes ?? 60),
-    recurrenceState: parseRecurrenceState(initialDraft?.recurrence ?? null),
-    participantIds: (initialDraft?.participantIds ?? []).filter((id) => id !== currentUserId),
-    optionalParticipantIds: [],
-    moderatorIds: initialDraft?.moderatorUserIds ?? [],
-    externalEmails: initialDraft?.externalAttendeeEmails ?? [],
-    optionalExternalEmails: [],
-    allowExternalGuests: initialDraft?.allowExternalGuests ?? true,
-    lobbyEnabled: false,
-    breakoutEnabled: true,
-    autoStartRecording: false,
-    autoGenerateSummary: false,
-    sendSummaryByEmail: false,
-    recordingMode: "audio_video",
-    recordingAccess: "participants",
-    recordingAccessUserIds: [],
-    transcriptAccess: "participants",
-    transcriptAccessUserIds: [],
-    syncToExchange: initialDraft?.syncToExchange ?? exchangeConnected,
-    notifyAttendees: "auto",
-  };
-}
-
-export function RecurrenceEditorCard({
+function RecurrenceEditorCard({
   state,
   dateValue,
   timezone,
@@ -214,7 +101,11 @@ export function RecurrenceEditorCard({
   onChange: (next: RecurrenceDraftState) => void;
 }) {
   const s = useStyles();
-  const summary = formatRecurrenceSummary(buildRecurrenceRule(state), timezone);
+  const summary = formatRecurrenceSummary(
+    buildRecurrenceRule(state, timezone),
+    dateValue.toISOString(),
+    timezone,
+  );
   const fallbackDow = getIsoDowFromDateStr(formatZonedDateStr(dateValue, timezone));
 
   return (
@@ -230,6 +121,7 @@ export function RecurrenceEditorCard({
           onChange({
             ...state,
             preset,
+            interval: preset === "biweekly" ? 2 : state.preset === "biweekly" ? 1 : state.interval,
             byWeekday: state.byWeekday.length > 0 ? state.byWeekday : [fallbackDow],
           })
         }
@@ -237,7 +129,7 @@ export function RecurrenceEditorCard({
       />
       {state.preset !== "none" ? (
         <View style={s.details}>
-          {state.preset === "weekly" ? (
+          {state.preset === "weekly" || state.preset === "biweekly" ? (
             <View style={s.weekdayRow}>
               {WEEKDAY_ORDER.map((dow) => {
                 const active = state.byWeekday.includes(dow);
@@ -268,7 +160,7 @@ export function RecurrenceEditorCard({
               label="Интервал (каждые N)"
               value={String(state.interval)}
               onChangeText={(txt) =>
-                onChange({ ...state, interval: Math.max(1, Math.min(30, Number(txt) || 1)) })
+                onChange({ ...state, interval: Math.max(1, Math.min(52, Number(txt) || 1)) })
               }
               keyboardType="number-pad"
             />
@@ -284,10 +176,10 @@ export function RecurrenceEditorCard({
           />
           {state.endType === "count" ? (
             <FormField
-              label="Количество повторов (1–200)"
+              label="Количество повторов (1–365)"
               value={String(state.count)}
               onChangeText={(txt) =>
-                onChange({ ...state, count: Math.max(1, Math.min(200, Number(txt) || 1)) })
+                onChange({ ...state, count: Math.max(1, Math.min(365, Number(txt) || 1)) })
               }
               keyboardType="number-pad"
             />
@@ -301,7 +193,12 @@ export function RecurrenceEditorCard({
                   ? new Date(`${state.until}T12:00:00`)
                   : new Date(dateValue.getTime() + 30 * 86_400_000)
               }
-              onChange={(d) => onChange({ ...state, until: formatZonedDateStr(d, timezone) })}
+              onChange={(d) => {
+                const y = d.getFullYear();
+                const m = String(d.getMonth() + 1).padStart(2, "0");
+                const day = String(d.getDate()).padStart(2, "0");
+                onChange({ ...state, until: `${y}-${m}-${day}` });
+              }}
             />
           ) : null}
         </View>
@@ -310,14 +207,16 @@ export function RecurrenceEditorCard({
   );
 }
 
-export function MeetingSecurityAccessCard({
+function MeetingSecurityAccessCard({
   isEdit,
+  exchangeConnected,
   exchangeSynced,
   users,
   values,
   onPatch,
 }: {
   isEdit: boolean;
+  exchangeConnected: boolean;
   exchangeSynced: boolean;
   users: PublicUser[];
   values: MeetingFormValues;
@@ -327,7 +226,7 @@ export function MeetingSecurityAccessCard({
 
   return (
     <View style={{ gap: 10 }}>
-      {!isEdit ? (
+      {!isEdit && exchangeConnected ? (
         <SwitchRow
           label="Синхронизировать с Exchange"
           subtitle="Отправить приглашение в календарь Exchange/Outlook"
@@ -353,14 +252,25 @@ export function MeetingSecurityAccessCard({
           label="Внешние гости по ссылке"
           subtitle="Подключение без учётной записи"
           value={values.allowExternalGuests}
-          onValueChange={(allowExternalGuests) => onPatch({ allowExternalGuests })}
+          onValueChange={(allowExternalGuests) =>
+            onPatch({
+              allowExternalGuests,
+              ...(!allowExternalGuests ? { lobbyEnabled: false } : {}),
+            })
+          }
         />
-        <SwitchRow
-          label="Зал ожидания (лобби)"
-          subtitle="Гости ждут одобрения ведущего"
-          value={values.lobbyEnabled}
-          onValueChange={(lobbyEnabled) => onPatch({ lobbyEnabled })}
-        />
+        {values.allowExternalGuests ? (
+          <SwitchRow
+            label="Зал ожидания (лобби)"
+            subtitle="Гости ждут одобрения ведущего"
+            value={values.lobbyEnabled}
+            onValueChange={(lobbyEnabled) => onPatch({ lobbyEnabled })}
+          />
+        ) : (
+          <Text style={s.mutedText}>
+            Внешние гости не смогут войти — потребуется корпоративный аккаунт.
+          </Text>
+        )}
         <SwitchRow
           label="Сессионные залы (Breakout)"
           subtitle="Деление на подкомнаты во время звонка"
@@ -379,6 +289,19 @@ export function MeetingSecurityAccessCard({
             { id: "audio_only", label: "Только аудио" },
           ]}
         />
+        {values.recordingMode === "audio_video" ? (
+          <>
+            <Text style={s.subLabel}>Раскладка видеозаписи</Text>
+            <ChipGroup
+              value={values.recordingLayout}
+              onChange={(recordingLayout) => onPatch({ recordingLayout })}
+              options={[
+                { id: "smart", label: "Сетка + экран" },
+                { id: "speaker", label: "Активный докладчик" },
+              ]}
+            />
+          </>
+        ) : null}
         <SwitchRow
           label="Автозапуск записи"
           subtitle="Начинать запись при входе первого участника"
@@ -389,7 +312,12 @@ export function MeetingSecurityAccessCard({
           label="Автогенерация саммари"
           subtitle="Формировать ИИ-итоги встречи автоматически"
           value={values.autoGenerateSummary}
-          onValueChange={(autoGenerateSummary) => onPatch({ autoGenerateSummary })}
+          onValueChange={(autoGenerateSummary) =>
+            onPatch({
+              autoGenerateSummary,
+              ...(!autoGenerateSummary ? { sendSummaryByEmail: false } : {}),
+            })
+          }
         />
         <SwitchRow
           label="Отправка саммари в почту"
@@ -439,7 +367,84 @@ export function MeetingSecurityAccessCard({
   );
 }
 
+/** Collapsible advanced meeting settings block (recurrence + Exchange + security + recording). */
+export function MeetingAdvancedSectionCard({
+  open,
+  onToggle,
+  advChips,
+  isScheduled,
+  isEdit,
+  exchangeConnected,
+  exchangeSynced,
+  users,
+  values,
+  onPatch,
+}: {
+  open: boolean;
+  onToggle: () => void;
+  advChips: string[];
+  isScheduled: boolean;
+  isEdit: boolean;
+  exchangeConnected: boolean;
+  exchangeSynced: boolean;
+  users: PublicUser[];
+  values: MeetingFormValues;
+  onPatch: (patch: Partial<MeetingFormValues>) => void;
+}) {
+  const { colors } = useAppTheme();
+  const s = useStyles();
+  return (
+    <View style={s.cardBlock}>
+      <Pressable
+        onPress={onToggle}
+        style={s.rowBetween}
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+      >
+        <View style={s.rowInline}>
+          <Ionicons name="options-outline" size={16} color={colors.accent} />
+          <Text style={s.secTitle}>Дополнительные настройки</Text>
+        </View>
+        <Ionicons name={open ? "chevron-up" : "chevron-down"} size={16} color={colors.textMuted} />
+      </Pressable>
+      {!open ? (
+        advChips.length > 0 ? (
+          <View style={s.chipsWrap}>
+            {advChips.map((chip) => (
+              <Badge key={chip} size="xs" tone="neutral" label={chip} />
+            ))}
+          </View>
+        ) : (
+          <Text style={s.mutedText}>Повторение, гости и лобби, запись, сессионные залы</Text>
+        )
+      ) : (
+        <View style={s.section}>
+          {isScheduled ? (
+            <RecurrenceEditorCard
+              state={values.recurrenceState}
+              dateValue={values.dateValue}
+              timezone={values.timezone}
+              onChange={(recurrenceState) => onPatch({ recurrenceState })}
+            />
+          ) : null}
+          <MeetingSecurityAccessCard
+            isEdit={isEdit}
+            exchangeConnected={exchangeConnected}
+            exchangeSynced={exchangeSynced}
+            users={users}
+            values={values}
+            onPatch={onPatch}
+          />
+        </View>
+      )}
+    </View>
+  );
+}
+
 const useStyles = createThemedStyles((colors) => ({
+  section: { gap: SPACING.md },
+  rowInline: { flexDirection: "row", alignItems: "center", gap: 8 },
+  chipsWrap: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
   cardBlock: {
     gap: 8,
     padding: 12,

@@ -82,12 +82,12 @@ export function zonedPartsToUtcDate(p: ZonedDateParts, timeZone: string): Date {
   const desiredUtcMs = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second);
   let guessMs = desiredUtcMs;
   let prevDiff: number | null = null;
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 6; i++) {
     const a = getZonedParts(new Date(guessMs), tz);
     const diff = desiredUtcMs - Date.UTC(a.year, a.month - 1, a.day, a.hour, a.minute, a.second);
     if (diff === 0) break;
-    // DST spring-forward gap: settle on the post-transition instant
-    if (prevDiff !== null && Math.sign(diff) === -Math.sign(prevDiff)) {
+    // DST spring-forward gap: settle on the post-transition instant on true +/- diff cycle
+    if (prevDiff !== null && prevDiff === -diff) {
       if (diff > 0) guessMs += diff;
       break;
     }

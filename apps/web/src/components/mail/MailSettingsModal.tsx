@@ -2,11 +2,12 @@ import type { ExchangeMailSettingsDTO, ExchangeOofSettingsDTO } from "@lsm/share
 import { Loader2, Plane, Server, SlidersHorizontal } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Modal } from "../ui/Primitives";
-import { buildIframeSrcDoc, sanitizeEmailHtml } from "./emailSanitizer";
+import { MailSignatureEditor } from "./MailSignatureEditor";
 
 export interface MailSettingsModalProps {
   open: boolean;
   settings: ExchangeMailSettingsDTO;
+  accountEmail?: string;
   saving?: boolean;
   onClose: () => void;
   onOpenExchangeSettings?: () => void;
@@ -69,6 +70,7 @@ function isoToLocalDatetimeInput(iso: string | null | undefined): string {
 export function MailSettingsModal({
   open,
   settings,
+  accountEmail,
   saving = false,
   onClose,
   onOpenExchangeSettings,
@@ -351,63 +353,7 @@ export function MailSettingsModal({
           desc="Снимать статус «непрочитано» при выборе письма"
         />
       </div>
-      <div className="space-y-2.5">
-        <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
-          Подпись в письмах
-        </div>
-        <BoolRow
-          checked={draft.signatureEnabled}
-          onChange={toggleBool("signatureEnabled")}
-          testId="mail-setting-signature-enabled"
-          title="Добавлять подпись автоматически"
-          desc="Подставляется в новые письма, ответы и пересылки"
-        />
-        {draft.signatureEnabled && (
-          <div className="space-y-2">
-            <label className="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={Boolean(draft.signatureIsHtml)}
-                onChange={(e) => setDraft((d) => ({ ...d, signatureIsHtml: e.target.checked }))}
-                className="h-3.5 w-3.5 rounded accent-[#3390ec]"
-              />
-              <span>HTML-подпись (поддерживает теги &lt;b&gt;, &lt;a&gt;, &lt;br&gt;)</span>
-            </label>
-            <textarea
-              rows={4}
-              data-testid="mail-setting-signature-text"
-              value={draft.signatureText}
-              onChange={(e) => setDraft((d) => ({ ...d, signatureText: e.target.value }))}
-              placeholder={
-                draft.signatureIsHtml
-                  ? "<b>Имя Фамилия</b><br/>Отдел · <a href='https://company.local'>company.local</a>"
-                  : "С уважением,\nИмя Фамилия\nОтдел / Должность"
-              }
-              className="w-full rounded-xl border border-white/[0.08] bg-canvas p-3 text-xs text-slate-100 placeholder-slate-500 focus:border-sky-500/60 focus:outline-none"
-            />
-            {draft.signatureIsHtml && draft.signatureText.trim() && (
-              <div className="rounded-xl border border-white/[0.06] bg-surface-subtle p-2.5 text-xs text-slate-200 space-y-1">
-                <div className="text-[10px] font-medium uppercase tracking-wide text-slate-400">
-                  Предпросмотр подписи
-                </div>
-                <iframe
-                  title="Предпросмотр HTML-подписи"
-                  sandbox=""
-                  srcDoc={buildIframeSrcDoc(
-                    sanitizeEmailHtml(draft.signatureText, false, false).html,
-                    typeof document !== "undefined" &&
-                      document.documentElement.getAttribute("data-theme") === "light"
-                      ? "light"
-                      : "dark",
-                    false,
-                  )}
-                  className="h-20 w-full rounded-lg border border-white/[0.06] bg-surface"
-                />
-              </div>
-            )}
-          </div>
-        )}
-      </div>
+      <MailSignatureEditor draft={draft} accountEmail={accountEmail} onChange={setDraft} />
       {onLoadOof && (
         <div className="space-y-2.5" data-testid="mail-oof-section">
           <div className="flex items-center justify-between">

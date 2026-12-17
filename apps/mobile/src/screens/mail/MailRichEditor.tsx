@@ -7,6 +7,7 @@ import { Btn, createThemedStyles } from "../../ui";
 
 export interface MailRichEditorProps {
   editorKey: string;
+  revision?: number;
   format: "html" | "text";
   htmlValue: string;
   plainValue: string;
@@ -88,6 +89,10 @@ function buildEditorDoc(initialHtml: string, isDark: boolean): string {
         }
         emit();
       };
+      window.__lsmSetHtml = function(nextHtml) {
+        ed.innerHTML = nextHtml || '';
+        emit();
+      };
       setTimeout(emit, 80);
     })();
   </script>
@@ -97,6 +102,7 @@ function buildEditorDoc(initialHtml: string, isDark: boolean): string {
 
 export function MailRichEditor({
   editorKey,
+  revision = 0,
   format,
   htmlValue,
   plainValue,
@@ -110,6 +116,7 @@ export function MailRichEditor({
   const s = useStyles();
   const webRef = useRef<WebView | null>(null);
   const lastSeedKeyRef = useRef("");
+  const lastRevisionRef = useRef(revision);
   const [editorHeight, setEditorHeight] = useState(200);
   const [linkOpen, setLinkOpen] = useState(false);
   const [linkUrl, setLinkUrl] = useState("");
@@ -119,9 +126,17 @@ export function MailRichEditor({
     const k = `${editorKey}:${format}`;
     if (lastSeedKeyRef.current !== k) {
       lastSeedKeyRef.current = k;
+      lastRevisionRef.current = revision;
       setSeedHtml(htmlValue);
+    } else if (lastRevisionRef.current !== revision) {
+      lastRevisionRef.current = revision;
+      if (format === "html") {
+        webRef.current?.injectJavaScript(
+          `window.__lsmSetHtml && window.__lsmSetHtml(${JSON.stringify(htmlValue)}); true;`,
+        );
+      }
     }
-  }, [editorKey, format, htmlValue]);
+  }, [editorKey, format, htmlValue, revision]);
 
   const docHtml = useMemo(() => buildEditorDoc(seedHtml, isDark), [isDark, seedHtml]);
 

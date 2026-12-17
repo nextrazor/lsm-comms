@@ -6,13 +6,75 @@ import {
   type ThreadCommentAuthorDTO,
 } from "@lsm/shared/client";
 import { memo } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Animated, Pressable, Text, View } from "react-native";
 import { formatMobilePreview } from "../../chatUtils";
 import { formatShortTime, TABULAR_NUMS, useAppTheme } from "../../theme";
 import { formatCommentCountLabel } from "../../ui";
 import { MobileEmojiGlyph } from "../MobileEmojiGlyph";
 import { MobileUserAvatar, StatusEmojiBadge } from "../MobileUserAvatar";
 import { useMessageBubbleStyles } from "./messageBubbleStyles";
+
+export function BubbleSwipeIndicator({
+  opacity,
+  scale,
+}: {
+  opacity: Animated.AnimatedInterpolation<number>;
+  scale: Animated.AnimatedInterpolation<number>;
+}) {
+  const { colors } = useAppTheme();
+  const s = useMessageBubbleStyles();
+  return (
+    <Animated.View
+      pointerEvents="none"
+      style={[s.swipeIconWrap, s.swipeIconRight, { opacity, transform: [{ scale }] }]}
+    >
+      <View style={s.swipeIconCircle}>
+        <Ionicons name="return-down-back" size={16} color={colors.primaryText} />
+      </View>
+    </Animated.View>
+  );
+}
+
+export function BubbleAvatarCol({
+  showAvatar,
+  canOpenProfile,
+  isAi,
+  serverUrl,
+  displayName,
+  avatarUrl,
+  onPress,
+}: {
+  showAvatar: boolean;
+  canOpenProfile: boolean;
+  isAi: boolean;
+  serverUrl: string;
+  displayName: string;
+  avatarUrl?: string | null;
+  onPress: () => void;
+}) {
+  const { colors } = useAppTheme();
+  const s = useMessageBubbleStyles();
+  return (
+    <View style={s.avatarCol}>
+      {showAvatar ? (
+        <Pressable disabled={!canOpenProfile} onPress={onPress}>
+          {isAi ? (
+            <View style={[s.aiAvatar, { backgroundColor: colors.accentSoft }]}>
+              <Ionicons name="sparkles" size={15} color={colors.accent} />
+            </View>
+          ) : (
+            <MobileUserAvatar
+              serverUrl={serverUrl}
+              displayName={displayName}
+              avatarUrl={avatarUrl}
+              size={32}
+            />
+          )}
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}
 
 export function SystemMessageRow({
   item,

@@ -4,8 +4,10 @@ import {
   type AiMeetingDraftPayloadDTO,
   type AiMeetingDraftResponseDTO,
   type CalendarAvailabilityResponseDTO,
+  clampMeetingDuration,
   formatZonedDateStr,
   formatZonedTimeStr,
+  getDayWindowInTimezone,
   getLocalTimezone,
   type PublicUser,
   parseDateInTimezone,
@@ -103,6 +105,7 @@ export function AiMeetingModal({
   const [error, setError] = useState<string | null>(null);
   const userPickedSlotRef = useRef(false);
   const autoStopRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastAvailSigRef = useRef("");
   const recorder = useAudioRecorder(RecordingPresets.LOW_QUALITY);
 
   useEffect(() => {
@@ -110,6 +113,52 @@ export function AiMeetingModal({
     setError(null);
     setSyncToExchange(exchangeConnected);
   }, [exchangeConnected, visible]);
+
+  useEffect(() => {
+    if (!visible || !draft || !token) return;
+    const tz = draft.timezone || getLocalTimezone();
+    const sig = `${draft.dateStr}|${draft.timeStr}|${draft.durationMinutes}|${tz}|${draft.participantIds.join(",")}|${draft.externalAttendeeEmails.join(",")}`;
+    if (lastAvailSigRef.current === sig) return;
+    const dw = getDayWindowInTimezone(draft.dateStr, tz);
+    const dt = parseDateInTimezone(draft.dateStr, draft.timeStr, tz);
+    if (!dw || !dt) return;
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      void mobileApi
+        .getCalendarAvailability(serverUrl, token, {
+          from: dw.from.toISOString(),
+          to: dw.to.toISOString(),
+          userIds: draft.participantIds,
+          emails: draft.externalAttendeeEmails,
+          includeOrganizer: true,
+          durationMinutes: Math.max(5, Math.min(1440, draft.durationMinutes || 60)),
+          slotStepMinutes: 30,
+          timezone: tz,
+          proposedStartAt: dt.toISOString(),
+          forceRefresh: false,
+        })
+        .then((res) => {
+          if (cancelled) return;
+          lastAvailSigRef.current = sig;
+          setMeta((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  availability: res,
+                  candidateSlots: res.suggestedSlots?.length
+                    ? res.suggestedSlots
+                    : prev.candidateSlots,
+                }
+              : prev,
+          );
+        })
+        .catch(() => {});
+    }, 300);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [draft, serverUrl, token, visible]);
 
   useEffect(
     () => () => {
@@ -167,6 +216,8 @@ export function AiMeetingModal({
           ? { ...res.draft, dateStr: draft.dateStr, timeStr: draft.timeStr, startAt: draft.startAt }
           : res.draft;
       if (res.timeExplicit) userPickedSlotRef.current = false;
+      const nTz = nextDraft.timezone || tz;
+      lastAvailSigRef.current = `${nextDraft.dateStr}|${nextDraft.timeStr}|${nextDraft.durationMinutes}|${nTz}|${nextDraft.participantIds.join(",")}|${nextDraft.externalAttendeeEmails.join(",")}`;
       setDraft(nextDraft);
       setMeta((prev) => ({
         reasoning: res.reasoning,
@@ -232,6 +283,7 @@ export function AiMeetingModal({
     setError(null);
     try {
       const tz = draft.timezone || getLocalTimezone();
+      const resolvedDuration = clampMeetingDuration(draft.durationMinutes);
       const dt =
         parseDateInTimezone(draft.dateStr, draft.timeStr, tz) ??
         new Date(draft.startAt || Date.now() + 30 * 60_000);
@@ -239,7 +291,7 @@ export function AiMeetingModal({
         title: draft.title.trim() || "Новая встреча",
         description: draft.description.trim() || null,
         scheduledAt: dt.toISOString(),
-        durationMinutes: Math.max(5, Math.min(1440, draft.durationMinutes || 60)),
+        durationMinutes: resolvedDuration,
         timezone: tz,
         recurrence: draft.recurrence ?? null,
         participantIds: draft.participantIds,
@@ -281,7 +333,7 @@ export function AiMeetingModal({
                   description: draft.description,
                   dateStr: draft.dateStr,
                   timeStr: draft.timeStr,
-                  durationMinutes: draft.durationMinutes,
+                  durationMinutes: clampMeetingDuration(draft.durationMinutes),
                   timezone: draft.timezone,
                   participantIds: draft.participantIds,
                   externalAttendeeEmails: draft.externalAttendeeEmails,
@@ -385,6 +437,7 @@ export function AiMeetingModal({
             availability={meta?.availability ?? null}
             users={users}
             currentUserId={currentUserId}
+            exchangeConnected={exchangeConnected}
             syncToExchange={syncToExchange}
             onChangeSyncToExchange={setSyncToExchange}
             onChangeDraft={setDraft}

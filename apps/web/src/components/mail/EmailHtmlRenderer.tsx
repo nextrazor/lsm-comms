@@ -5,6 +5,7 @@ import { interceptAppLinkClick } from "../../lib/inviteLinkIntercept";
 import { adaptEmailDocumentForDarkMode } from "./emailDarkMode";
 import { buildIframeSrcDoc, sanitizeEmailHtml, splitPlainTextQuote } from "./emailSanitizer";
 import { EmailAttachmentsBar, MailInviteCard } from "./MailInviteCard";
+import { useEmailCidMap } from "./useEmailCidMap";
 
 export interface EmailHtmlRendererProps {
   bodyHtml: string | null;
@@ -192,57 +193,13 @@ export function EmailHtmlRenderer({
     };
   }, [messageId, effectiveAutoImages, collapseQuotedText]);
 
-  const [cidBlobMap, setCidBlobMap] = useState<Record<string, string> | undefined>(undefined);
-
-  useEffect(() => {
-    const cidAtts = attachments.filter((a) => Boolean(a.contentId?.trim()));
-    if (cidAtts.length === 0 || !onFetchAttachmentBlobUrl) {
-      setCidBlobMap(undefined);
-      return;
-    }
-    let active = true;
-    const createdUrls: string[] = [];
-    void (async () => {
-      const map: Record<string, string> = {};
-      await Promise.all(
-        cidAtts.map(async (a) => {
-          const key = a.contentId!.trim().replace(/^<|>$/g, "").toLowerCase();
-          if (!key) return;
-          const url = await onFetchAttachmentBlobUrl(messageId, a).catch(() => null);
-          if (url) {
-            createdUrls.push(url);
-            map[key] = url;
-          }
-        }),
-      );
-      if (active) {
-        setCidBlobMap(Object.keys(map).length > 0 ? map : undefined);
-      } else {
-        for (const u of createdUrls) URL.revokeObjectURL(u);
-      }
-    })();
-    return () => {
-      active = false;
-      for (const u of createdUrls) URL.revokeObjectURL(u);
-    };
-  }, [attachments, messageId, onFetchAttachmentBlobUrl]);
-
-  const cidMap = useMemo(() => {
-    if (cidBlobMap) return cidBlobMap;
-    if (onFetchAttachmentBlobUrl || !getAttachmentUrl) return undefined;
-    const map: Record<string, string> = {};
-    let count = 0;
-    for (const a of attachments) {
-      if (a.contentId) {
-        const key = a.contentId.trim().replace(/^<|>$/g, "").toLowerCase();
-        if (key) {
-          map[key] = getAttachmentUrl(messageId, a.attachmentId, false);
-          count += 1;
-        }
-      }
-    }
-    return count > 0 ? map : undefined;
-  }, [cidBlobMap, onFetchAttachmentBlobUrl, attachments, getAttachmentUrl, messageId]);
+  const cidMap = useEmailCidMap({
+    messageId,
+    bodyHtml,
+    attachments,
+    onFetchAttachmentBlobUrl,
+    getAttachmentUrl,
+  });
 
   const sanitized = useMemo(
     () =>

@@ -232,17 +232,24 @@ function extractInlineDataImages(html: string): {
   inlineAttachments: EwsSendMailAttachmentInput[];
 } {
   const inlineAttachments: EwsSendMailAttachmentInput[] = [];
+  const cidByPayload = new Map<string, string>();
   let seq = 0;
   const rewritten = html.replace(
-    /src=(["'])(data:(image\/(?:png|jpeg|jpg|gif|webp));base64,([A-Za-z0-9+/=]+))\1/gi,
+    /src=(["'])(data:(image\/(?:png|jpeg|jpg|gif|webp|bmp|avif));base64,([A-Za-z0-9+/=\r\n]+))\1/gi,
     (_m, quote: string, _full: string, mime: string, b64: string) => {
+      const cleanB64 = b64.replace(/\s+/g, "");
+      const normMime = mime.toLowerCase() === "image/jpg" ? "image/jpeg" : mime.toLowerCase();
+      const key = `${normMime}:${cleanB64}`;
+      const existing = cidByPayload.get(key);
+      if (existing) return `src=${quote}cid:${existing}${quote}`;
       seq += 1;
-      const ext = mime.split("/")[1]?.replace("jpeg", "jpg") || "png";
+      const ext = normMime.split("/")[1]?.replace("jpeg", "jpg") || "png";
       const cid = `inline-${Date.now()}-${seq}@lsm.comms`;
+      cidByPayload.set(key, cid);
       inlineAttachments.push({
         name: `image-${seq}.${ext}`,
-        contentType: mime.toLowerCase(),
-        contentBase64: b64,
+        contentType: normMime,
+        contentBase64: cleanB64,
         isInline: true,
         contentId: cid,
       });

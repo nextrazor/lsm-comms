@@ -1,4 +1,8 @@
-import type { MeetingLinkArtifactsDTO, PublicUser } from "@lsm/shared/client";
+import {
+  formatDurationRu,
+  type MeetingLinkArtifactsDTO,
+  type PublicUser,
+} from "@lsm/shared/client";
 import { ArrowLeft, CalendarClock, Check, Copy, Lock, LogIn, Video } from "lucide-react";
 
 export function MeetingLinkArtifactsErrorView({
@@ -96,7 +100,7 @@ export function MeetingLinkArtifactsHeader({
           {meeting.scheduledAt && (
             <span className="inline-flex items-center gap-1 rounded-full border border-sky-500/30 bg-sky-500/15 px-2 py-0.5 text-[11px] font-medium text-sky-200">
               <CalendarClock className="h-3 w-3" />
-              {formatDateTimeRu(meeting.scheduledAt)} ({meeting.durationMinutes} мин)
+              {formatDateTimeRu(meeting.scheduledAt)} ({formatDurationRu(meeting.durationMinutes)})
             </span>
           )}
         </div>

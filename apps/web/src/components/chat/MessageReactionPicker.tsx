@@ -11,6 +11,7 @@ const FullEmojiPicker = lazy(() =>
 interface MessageReactionPickerProps {
   messageId: string;
   isOutgoing: boolean;
+  quickReactions?: readonly string[];
   onToggleReaction: (messageId: string, emoji: string) => void;
   /** Called on a press outside the strip (the per-row react button toggles on its own). */
   onDismiss: () => void;
@@ -20,6 +21,7 @@ interface MessageReactionPickerProps {
 export function MessageReactionPicker({
   messageId,
   isOutgoing,
+  quickReactions = QUICK_CHAT_REACTIONS,
   onToggleReaction,
   onDismiss,
 }: MessageReactionPickerProps) {
@@ -62,7 +64,7 @@ export function MessageReactionPicker({
         <div className="mb-1.5 animate-lsm-pop">{fullPickerNode}</div>
       )}
       <div className="lsm-context-menu animate-lsm-ctx-menu-in inline-flex items-center gap-0.5 !rounded-full px-1.5 py-1">
-        {QUICK_CHAT_REACTIONS.map((emoji) => (
+        {quickReactions.map((emoji) => (
           <button
             key={emoji}
             type="button"

@@ -15,8 +15,12 @@ import {
   type CalendarScope,
   type CalendarViewMode,
   COMMON_TIMEZONES,
+  clampMeetingDuration,
   computeComposeInitialBodies,
   computeComposeInitSignature,
+  computeDurationFromStartEnd,
+  computeEndTimeFromDuration,
+  computeNonWorkingBands,
   DEFAULT_CALENDAR_VIEW_MODE,
   DURATION_PRESETS,
   type ExchangeFormField,
@@ -29,6 +33,7 @@ import {
   formatAttachmentBytes,
   formatBulkMailToastLabel,
   formatCallDuration,
+  formatClockMinutesHM,
   formatConversationTime,
   formatDateSeparator,
   formatDurationRu,
@@ -48,6 +53,7 @@ import {
   getLocalTimezone,
   getSenderNameColor,
   getSenderNameHexColor,
+  getZonedDayOffset,
   groupMailMessagesIntoThreads,
   hashString,
   isPersistableCalendarViewMode,
@@ -56,6 +62,9 @@ import {
   type MailComposeInitialDraft,
   type MailMeetingDraft,
   type MailThreadGroup,
+  MEETING_DURATION_MAX_MINUTES,
+  MEETING_DURATION_MIN_MINUTES,
+  MEETING_DURATION_OPTIONS,
   type MeetingModalDraft,
   MONTH_NAMES,
   mapSavedDraftAttachments,
@@ -65,6 +74,7 @@ import {
   PRESET_MAIL_CATEGORIES,
   type PublicUser,
   parseDateInTimezone,
+  RESCHEDULE_DURATION_PRESETS,
   RSVP_META,
   resolveMailFolderName,
   resolveReplyRecipients,
@@ -72,6 +82,7 @@ import {
   SENDER_NAME_COLORS,
   SENDER_NAME_HEX_COLORS,
   shiftDateStr,
+  splitIntervalIntoDaySegments,
   splitPlainTextQuote,
   startOfIsoWeek,
   toDateKey,
@@ -81,6 +92,8 @@ import {
   validateExchangeForm,
   WEEKDAY_HEADERS,
 } from "../src/client.js";
+import { connectorCreateMeetingSchema } from "../src/schemas.js";
+import { createMeetingFromWhiteboardSchema } from "../src/whiteboard-schemas.js";
 
 function makeMessage(overrides: Partial<ExchangeMailMessageDTO> = {}): ExchangeMailMessageDTO {
   return {
@@ -163,6 +176,39 @@ test("calendar-utils computes ISO week starts, query ranges, month grids, and me
 test("date-time parses zoned dates, computes day windows, shifts dates, and formats durations", () => {
   assert.equal(COMMON_TIMEZONES.includes("Europe/Moscow"), true);
   assert.equal(DURATION_PRESETS[3]?.minutes, 60);
+  assert.equal(
+    DURATION_PRESETS.some((p) => p.minutes > 120),
+    true,
+  );
+  assert.equal(MEETING_DURATION_MIN_MINUTES, 5);
+  assert.equal(MEETING_DURATION_MAX_MINUTES, 1440);
+  assert.equal(MEETING_DURATION_OPTIONS[0]?.minutes, 5);
+  assert.equal(MEETING_DURATION_OPTIONS[MEETING_DURATION_OPTIONS.length - 1]?.minutes, 1440);
+  assert.equal(RESCHEDULE_DURATION_PRESETS.includes(240), true);
+  assert.deepEqual(formatClockMinutesHM(1560), { timeStr: "02:00", dayOffset: 1 });
+  assert.equal(clampMeetingDuration(0), 5);
+  assert.equal(clampMeetingDuration(2000), 1440);
+  assert.equal(clampMeetingDuration(Number.NaN, 45), 45);
+  assert.equal(clampMeetingDuration(184.6), 185);
+
+  assert.deepEqual(computeEndTimeFromDuration("14:00", 60), { endTimeStr: "15:00", dayOffset: 0 });
+  assert.deepEqual(computeEndTimeFromDuration("14:00", 240), { endTimeStr: "18:00", dayOffset: 0 });
+  assert.deepEqual(computeEndTimeFromDuration("23:00", 180), { endTimeStr: "02:00", dayOffset: 1 });
+  assert.deepEqual(computeEndTimeFromDuration("09:30", 1440), {
+    endTimeStr: "09:30",
+    dayOffset: 1,
+  });
+  assert.deepEqual(computeEndTimeFromDuration("invalid", 90), {
+    endTimeStr: "01:30",
+    dayOffset: 0,
+  });
+
+  assert.equal(computeDurationFromStartEnd("14:00", "15:00"), 60);
+  assert.equal(computeDurationFromStartEnd("14:00", "18:30"), 270);
+  assert.equal(computeDurationFromStartEnd("23:00", "01:00"), 120);
+  assert.equal(computeDurationFromStartEnd("14:00", "14:00"), 1440);
+  assert.equal(computeDurationFromStartEnd("14:00", "14:01"), 5);
+  assert.equal(computeDurationFromStartEnd("bad", "15:00"), 60);
   assert.equal(getLocalTimezone().length > 0, true);
 
   const parsed = parseDateInTimezone("2026-06-15", "12:30", "Europe/Moscow");
@@ -379,7 +425,10 @@ test("mail-utils handles reply recipients, compose payloads, drafts, inline imag
   const bodies = computeComposeInitialBodies({ mode: "new", body: "Привет" }, DEFAULT_SETTINGS);
   assert.equal(bodies.format, "html");
   assert.match(bodies.fullText, /Команда/);
-  assert.match(bodies.fullHtml, /<div>Привет<br\/><br\/>--<br\/>С уважением,<br\/>Команда<\/div>/);
+  assert.match(
+    bodies.fullHtml,
+    /<div>Привет<\/div><br\/><div data-lsm-signature="1"[^>]*><div>--<br\/>С уважением,<br\/>Команда<\/div><\/div>/,
+  );
 
   assert.equal(mentionsMissingAttachment("Документ", "Смотрите во вложении\n\n--\nПодпись"), true);
   assert.equal(
@@ -508,4 +557,85 @@ test("avatar-colors hashes deterministically, returns palettes/hexes/gradients, 
   assert.equal(getInitials("Alice"), "AL");
   assert.equal(getInitials("  "), "?");
   assert.equal(getInitials("(Отдел) Кадров"), "ОК");
+});
+
+test("day segment splitting, zoned day offsets, multi-day non-working bands, and 1440m schemas", () => {
+  const segCases: Array<[Date, Date, Array<readonly [string, number, number, boolean, boolean]>]> =
+    [
+      [
+        new Date(2026, 5, 15, 10, 0),
+        new Date(2026, 5, 15, 11, 30),
+        [["2026-06-15", 600, 90, false, false]],
+      ],
+      [
+        new Date(2026, 5, 15, 22, 0),
+        new Date(2026, 5, 16, 0, 0),
+        [["2026-06-15", 1320, 120, false, false]],
+      ],
+      [
+        new Date(2026, 5, 15, 22, 0),
+        new Date(2026, 5, 16, 2, 0),
+        [
+          ["2026-06-15", 1320, 120, false, true],
+          ["2026-06-16", 0, 120, true, false],
+        ],
+      ],
+      [
+        new Date(2026, 5, 15, 14, 0),
+        new Date(2026, 5, 16, 14, 0),
+        [
+          ["2026-06-15", 840, 600, false, true],
+          ["2026-06-16", 0, 840, true, false],
+        ],
+      ],
+    ];
+  for (const [start, end, expected] of segCases) {
+    assert.deepEqual(
+      splitIntervalIntoDaySegments(start.getTime(), end.getTime()),
+      expected.map(([dayKey, startMin, durationMin, isContinuation, continuesNextDay]) => ({
+        dayKey,
+        startMin,
+        durationMin,
+        isContinuation,
+        continuesNextDay,
+      })),
+    );
+  }
+  assert.equal(
+    getZonedDayOffset("2026-06-15T11:00:00.000Z", "2026-06-15T20:00:00.000Z", "Europe/Moscow"),
+    0,
+  );
+  assert.equal(
+    getZonedDayOffset("2026-06-15T19:00:00.000Z", "2026-06-15T22:00:00.000Z", "Europe/Moscow"),
+    1,
+  );
+  // Friday (isoWeekday=5) extending into Saturday (weekend non-working)
+  assert.deepEqual(
+    computeNonWorkingBands(0, 1560, 5, {
+      daysOfWeek: [1, 2, 3, 4, 5],
+      startMinutes: 540,
+      endMinutes: 1080,
+    }),
+    [
+      { startMin: 0, endMin: 540 },
+      { startMin: 1080, endMin: 1560 },
+    ],
+  );
+  const connBase = { title: "24h War Room", scheduledAt: "2026-06-15T10:00:00.000Z" };
+  assert.equal(
+    connectorCreateMeetingSchema.safeParse({ ...connBase, durationMinutes: 1440 }).success,
+    true,
+  );
+  assert.equal(
+    connectorCreateMeetingSchema.safeParse({ ...connBase, durationMinutes: 1441 }).success,
+    false,
+  );
+  assert.equal(
+    createMeetingFromWhiteboardSchema.safeParse({ durationMinutes: 1440 }).success,
+    true,
+  );
+  assert.equal(
+    createMeetingFromWhiteboardSchema.safeParse({ durationMinutes: 1441 }).success,
+    false,
+  );
 });

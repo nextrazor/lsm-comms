@@ -1,4 +1,9 @@
-import type { ExchangeMailAttachmentDTO, ExchangeMailMessageDTO } from "@lsm/shared/client";
+import {
+  type ExchangeMailAttachmentDTO,
+  type ExchangeMailMessageDTO,
+  getAttachmentCidLookupKeys,
+  selectCidInlineAttachments,
+} from "@lsm/shared/client";
 import { sanitizeEmailHtml } from "./emailSanitizer";
 
 const esc = (s: string) =>
@@ -17,16 +22,17 @@ export async function printMailThread(
   const createdBlobUrls: string[] = [];
   const cidMaps = await Promise.all(
     messages.map(async (m) => {
-      if (!fetchAttachmentBlobUrl || !m.attachments?.length) return undefined;
+      const candidates = selectCidInlineAttachments(m.attachments ?? [], m.bodyHtml);
+      if (!fetchAttachmentBlobUrl || candidates.length === 0) return undefined;
       const map: Record<string, string> = {};
       await Promise.all(
-        m.attachments.map(async (a) => {
-          if (!a.contentId) return;
-          const key = a.contentId.replace(/^<|>$/g, "").toLowerCase();
+        candidates.map(async (a) => {
           const url = await fetchAttachmentBlobUrl(m.id, a).catch(() => null);
           if (url) {
             createdBlobUrls.push(url);
-            map[key] = url;
+            for (const key of getAttachmentCidLookupKeys(a)) {
+              if (!map[key]) map[key] = url;
+            }
           }
         }),
       );

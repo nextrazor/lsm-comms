@@ -67,18 +67,34 @@ export function WhiteboardsPanel({
   const [shareModalOpen, setShareModalOpen] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const canvasRef = useRef<WhiteboardCanvasHandle | null>(null);
+  const onNotifyRef = useRef(onNotify);
+  onNotifyRef.current = onNotify;
+  const onClearInitialSlugRef = useRef(onClearInitialSlug);
+  onClearInitialSlugRef.current = onClearInitialSlug;
+  const loadListRequestIdRef = useRef(0);
 
-  const loadList = useCallback(async () => {
-    setLoadingList(true);
-    try {
-      const res = await api.listWhiteboards(token, { scope, q: query });
-      setBoards(res.whiteboards);
-    } catch (err) {
-      onNotify?.("error", err instanceof Error ? err.message : "Не удалось загрузить доски");
-    } finally {
-      setLoadingList(false);
-    }
-  }, [onNotify, query, scope, token]);
+  const loadList = useCallback(
+    async (opts?: { silent?: boolean }) => {
+      const requestId = ++loadListRequestIdRef.current;
+      if (!opts?.silent) setLoadingList(true);
+      try {
+        const res = await api.listWhiteboards(token, { scope, q: query });
+        if (requestId !== loadListRequestIdRef.current) return;
+        setBoards(res.whiteboards);
+      } catch (err) {
+        if (requestId !== loadListRequestIdRef.current) return;
+        onNotifyRef.current?.(
+          "error",
+          err instanceof Error ? err.message : "Не удалось загрузить доски",
+        );
+      } finally {
+        if (requestId === loadListRequestIdRef.current) {
+          setLoadingList(false);
+        }
+      }
+    },
+    [query, scope, token],
+  );
 
   useEffect(() => {
     void loadList();
@@ -92,26 +108,26 @@ export function WhiteboardsPanel({
       .then((res) => {
         if (!active) return;
         setSelectedBoardId(res.whiteboard.id);
-        onClearInitialSlug?.();
+        onClearInitialSlugRef.current?.();
       })
       .catch((err) => {
         if (active) {
-          onNotify?.("error", err instanceof Error ? err.message : "Доска не найдена");
-          onClearInitialSlug?.();
+          onNotifyRef.current?.("error", err instanceof Error ? err.message : "Доска не найдена");
+          onClearInitialSlugRef.current?.();
         }
       });
     return () => {
       active = false;
     };
-  }, [initialSlug, onClearInitialSlug, onNotify, token]);
+  }, [initialSlug, token]);
 
   const room = useWhiteboardRoom({
     token,
     boardId: selectedBoardId,
-    onError: (msg) => onNotify?.("error", msg),
+    onError: (msg) => onNotifyRef.current?.("error", msg),
     onDeleted: () => {
       setSelectedBoardId(null);
-      void loadList();
+      void loadList({ silent: true });
     },
   });
 
@@ -127,7 +143,7 @@ export function WhiteboardsPanel({
       setNewTitle("");
       setNewTemplate("blank");
       setSelectedBoardId(res.whiteboard.id);
-      void loadList();
+      void loadList({ silent: true });
     } catch (err) {
       onNotify?.("error", err instanceof Error ? err.message : "Не удалось создать доску");
     } finally {
@@ -139,7 +155,7 @@ export function WhiteboardsPanel({
     try {
       await api.deleteWhiteboard(token, id);
       if (selectedBoardId === id) setSelectedBoardId(null);
-      await loadList();
+      await loadList({ silent: true });
       onNotify?.("success", "Доска удалена");
     } catch (err) {
       onNotify?.("error", err instanceof Error ? err.message : "Не удалось удалить доску");
@@ -187,7 +203,7 @@ export function WhiteboardsPanel({
             data-testid="wb-back-to-list-btn"
             onClick={() => {
               setSelectedBoardId(null);
-              void loadList();
+              void loadList({ silent: true });
             }}
             className="inline-flex h-7 items-center gap-1 rounded-lg border border-line px-2.5 text-xs text-fg-secondary hover:bg-white/[0.06] hover:text-fg cursor-pointer"
           >

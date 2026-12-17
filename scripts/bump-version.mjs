@@ -31,12 +31,6 @@ const versionedPkgPaths = [
   "apps/mobile/package.json",
 ];
 
-for (const relPath of versionedPkgPaths) {
-  updateJson(relPath, (pkg) => {
-    pkg.version = versionArg;
-  });
-}
-
 let nextVersionCode = 1;
 updateJson("apps/mobile/app.json", (cfg) => {
   cfg.expo = cfg.expo || {};
@@ -50,6 +44,15 @@ updateJson("apps/mobile/app.json", (cfg) => {
   cfg.expo.android.versionCode = nextVersionCode;
 });
 
+for (const relPath of versionedPkgPaths) {
+  updateJson(relPath, (pkg) => {
+    pkg.version = versionArg;
+    if (relPath === "apps/desktop/package.json") {
+      pkg.buildNumber = nextVersionCode;
+    }
+  });
+}
+
 console.log(
-  `Версия обновлена до ${versionArg} (Android versionCode=${nextVersionCode}) в: ${[...versionedPkgPaths, "apps/mobile/app.json"].join(", ")}.`,
+  `Версия обновлена до ${versionArg} (buildNumber / Android versionCode=${nextVersionCode}) в: ${[...versionedPkgPaths, "apps/mobile/app.json"].join(", ")}.`,
 );

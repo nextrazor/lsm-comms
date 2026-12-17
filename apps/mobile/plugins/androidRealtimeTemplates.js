@@ -68,6 +68,7 @@ class LsmRealtimeService : Service() {
     const val CALL_CHANNEL_ID = "lsm_incoming_calls_v2"
     const val MSG_CHANNEL_ID = "lsm_messages_v2"
     const val MAIL_CHANNEL_ID = "lsm_mail_v2"
+    const val MEETINGS_CHANNEL_ID = "lsm_meetings_v1"
 
     @Volatile var isRunning = false
     @Volatile var isWorkerAlive = false
@@ -216,6 +217,13 @@ class LsmRealtimeService : Service() {
         NotificationChannel(MAIL_CHANNEL_ID, "Корпоративная почта", NotificationManager.IMPORTANCE_DEFAULT),
       )
     }
+    if (mgr.getNotificationChannel(MEETINGS_CHANNEL_ID) == null) {
+      mgr.createNotificationChannel(
+        NotificationChannel(MEETINGS_CHANNEL_ID, "Встречи и напоминания", NotificationManager.IMPORTANCE_HIGH).apply {
+          enableVibration(true)
+        },
+      )
+    }
   }
 
   private fun resolveSmallIcon(): Int {
@@ -355,7 +363,11 @@ class LsmRealtimeService : Service() {
         return
       }
 
-      val channelId = if (type == "new_mail" || type == "mail") MAIL_CHANNEL_ID else MSG_CHANNEL_ID
+      val channelId = when (type) {
+        "new_mail", "mail" -> MAIL_CHANNEL_ID
+        "meeting_reminder", "meeting_created" -> MEETINGS_CHANNEL_ID
+        else -> MSG_CHANNEL_ID
+      }
       val deepUri = buildDeepLinkUri(url)
       val senderName = obj.optString("senderName", "").trim()
       if (type == "message" && convId.isNotBlank() && senderName.isNotBlank()) {

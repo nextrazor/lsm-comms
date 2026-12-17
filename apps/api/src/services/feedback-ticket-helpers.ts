@@ -4,6 +4,7 @@ import {
   type AttachmentKind,
   type ChatMessageDTO,
   FEEDBACK_STATUS_META,
+  FEEDBACK_TERMINAL_REACTION_EMOJIS,
   type FeedbackMetadataDTO,
   type FeedbackProduct,
   type FeedbackTicketCategory,
@@ -12,7 +13,7 @@ import {
   PROVIDER_SEVERITY_LABELS,
   type ProviderIncidentDTO,
 } from "@lsm/shared";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { attachments, feedbackBots, messages, reactions } from "../db/schema.js";
 import { HttpError, sanitizeS3FileName } from "../lib/http.js";
@@ -234,6 +235,18 @@ export async function addBotReaction(
   emoji: string,
 ): Promise<void> {
   await db.insert(reactions).values({ messageId, userId: botUserId, emoji }).onConflictDoNothing();
+}
+
+/** Removes terminal status reactions (`✅`, `❌`, etc.) from a feedback channel post when reopening. */
+export async function clearTerminalFeedbackReactions(messageId: string): Promise<void> {
+  await db
+    .delete(reactions)
+    .where(
+      and(
+        eq(reactions.messageId, messageId),
+        inArray(reactions.emoji, [...FEEDBACK_TERMINAL_REACTION_EMOJIS]),
+      ),
+    );
 }
 
 export async function allocateTicketCode(feedbackBotId: string): Promise<string> {

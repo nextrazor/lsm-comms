@@ -73,7 +73,7 @@ export interface UseAppSocketParams {
       body: string;
       data?: Record<string, unknown>;
       channelId?: "calls" | "messages";
-      category?: "calls" | "messages" | "mail";
+      category?: "calls" | "messages" | "mail" | "meetings";
     }) => Promise<void>;
   };
   setOfflineStartupPending: (v: boolean) => void;
@@ -91,6 +91,8 @@ export interface UseAppSocketParams {
   setIncomingCall: React.Dispatch<React.SetStateAction<IncomingCallPayload | null>>;
   openConversation: (convId: string) => void;
   openMeetingFromNotification: (slug: string | null) => void;
+  openCalendarFromNotification?: () => void;
+  onUnseenMeetingsUpdated?: (unseenCount: number) => void;
   onCallBack?: (opts: { conversationId?: string; callerId?: string }) => void;
   onExchangeUpdated?: (scope: "calendar" | "mail" | "account") => void;
   onScheduledUpdated?: (conversationId: string) => void;
@@ -401,6 +403,8 @@ export function useAppSocket(p: UseAppSocketParams) {
       "lobby:rejected": (payload) => pRef.current.onGuestLobbyRejected?.(payload),
       "conversation:message_notify": (payload) => handleMessageNotifyEvent(getBridge(), payload),
       "user:notification": (item) => handleUserNotificationEvent(getBridge(), item),
+      "calendar:unseen_updated": (payload) =>
+        pRef.current.onUnseenMeetingsUpdated?.(payload.unseenCount),
       "presence:update": (payload) => presenceStore.set(payload),
       "user:profile_updated": (updated) => handleUserProfileUpdated(getBridge(), updated),
       "conversation:typing": (payload) => {

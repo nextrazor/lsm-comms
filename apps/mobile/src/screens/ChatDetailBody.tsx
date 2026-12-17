@@ -263,6 +263,7 @@ export function ChatDetailBody(props: ChatDetailBodyProps) {
   const handleDeleteSelected = bulkDeleteMode
     ? () => void media.handleDeleteSelected(bulkDeleteMode, media.selectedIds)
     : undefined;
+  const isFeedbackChannelFeed = telegram.isFeedbackChannel && !isThread;
 
   return (
     <KeyboardAvoidView
@@ -334,6 +335,8 @@ export function ChatDetailBody(props: ChatDetailBodyProps) {
             loadingOlder={feed.loadingOlder}
             loadingNewer={feed.loadingNewer}
             isPlushkinBotChat={isPlushkinBotChat}
+            isFeedbackChannel={isFeedbackChannelFeed}
+            searchActive={Boolean(rt.searchOpen && rt.searchQuery.trim())}
             isThread={isThread}
             conversation={conversation}
             members={rt.members}
@@ -436,6 +439,7 @@ export function ChatDetailBody(props: ChatDetailBodyProps) {
         currentUserId={currentUserId}
         currentUserRole={currentUserRole}
         isThread={isThread}
+        isFeedbackChannel={isFeedbackChannelFeed}
         canPost={canPost && !derived.isChatMuted}
         canModerate={canModerate}
         isAsModalSheet={!isThread}

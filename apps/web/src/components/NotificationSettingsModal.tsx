@@ -4,6 +4,7 @@ import {
   Bell,
   BellOff,
   BellRing,
+  CalendarClock,
   CheckCircle2,
   Download,
   Lock,
@@ -31,6 +32,7 @@ import {
 import { AppHandoffSettingsRow } from "./AppHandoffSettingsRow";
 import { ConnectedDevicesSection } from "./ConnectedDevicesSection";
 import { DesktopNotificationSettingsSection } from "./DesktopNotificationSettingsSection";
+import { MeetingReminderSettingsSection } from "./MeetingReminderSettingsSection";
 import { Button, Modal, SectionCard } from "./ui/Primitives";
 import { type SettingsHubSection, SettingsTabBar } from "./ui/SettingsTabBar";
 
@@ -54,6 +56,11 @@ const PREF_ROWS = [
     field: "notifyMail",
     label: "Новые письма (Exchange)",
     icon: <Mail className="h-3.5 w-3.5 text-amber-400" />,
+  },
+  {
+    field: "notifyMeetings",
+    label: "Встречи и напоминания",
+    icon: <CalendarClock className="h-3.5 w-3.5 text-cyan-400" />,
   },
   {
     field: "privacyHideContent",
@@ -179,7 +186,12 @@ export function NotificationSettingsModal({
 
   const handleTogglePref = async (
     sub: PushSubscriptionDTO,
-    field: "notifyMessages" | "notifyCalls" | "notifyMail" | "privacyHideContent",
+    field:
+      | "notifyMessages"
+      | "notifyCalls"
+      | "notifyMail"
+      | "notifyMeetings"
+      | "privacyHideContent",
   ) => {
     setBusy(true);
     setError(null);
@@ -338,6 +350,8 @@ export function NotificationSettingsModal({
             </button>
           </div>
         </SectionCard>
+
+        <MeetingReminderSettingsSection token={token} onError={setError} />
 
         {isDesktop ? (
           <DesktopNotificationSettingsSection

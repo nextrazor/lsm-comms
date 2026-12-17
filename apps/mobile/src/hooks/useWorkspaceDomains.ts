@@ -60,6 +60,7 @@ export function useWorkspaceDomains(p: UseWorkspaceDomainsParams) {
   const [refreshing, setRefreshing] = useState(false);
   const [exchangeAccount, setExchangeAccount] = useState<ExchangeAccountDTO | null>(null);
   const [unreadInboxCount, setUnreadInboxCount] = useState(0);
+  const [unseenMeetingsCount, setUnseenMeetingsCount] = useState(0);
   const [calendarRefreshSignal, setCalendarRefreshSignal] = useState(0);
   const [mailRefreshSignal, setMailRefreshSignal] = useState(0);
   const [soundEnabled, setSoundEnabledState] = useState(true);
@@ -111,7 +112,7 @@ export function useWorkspaceDomains(p: UseWorkspaceDomainsParams) {
         const now = Date.now();
         const from = new Date(now - 24 * 3600_000).toISOString();
         const to = new Date(now + 30 * 24 * 3600_000).toISOString();
-        const [convR, fldR, usrR, mtR, calR, prR, ntfR] = await Promise.all([
+        const [convR, fldR, usrR, mtR, calR, prR, ntfR, unseenR] = await Promise.all([
           mobileApi.listConversations(baseUrl, authToken),
           mobileApi.listChatFolders(baseUrl, authToken).catch(() => ({ folders: [] })),
           mobileApi
@@ -123,6 +124,9 @@ export function useWorkspaceDomains(p: UseWorkspaceDomainsParams) {
           mobileApi
             .getNotifications(baseUrl, authToken)
             .catch(() => ({ items: [], unreadCount: 0 })),
+          mobileApi
+            .getUnseenMeetingsCount(baseUrl, authToken)
+            .catch(() => ({ unseenCount: 0, meetingIds: [], externalEventIds: [] })),
         ]);
         setConversations(convR.conversations);
         setFolders(fldR.folders);
@@ -136,6 +140,7 @@ export function useWorkspaceDomains(p: UseWorkspaceDomainsParams) {
         notificationsRef.current = ntfR.items;
         setNotifications(ntfR.items);
         setUnreadNotificationsCount(ntfR.unreadCount);
+        setUnseenMeetingsCount(unseenR.unseenCount);
         if (prR.presences.length > 0) presenceStore.setMany(prR.presences);
         void refreshExchangeSummary(baseUrl, authToken);
         p.setOfflineStartupPending(false);
@@ -166,6 +171,7 @@ export function useWorkspaceDomains(p: UseWorkspaceDomainsParams) {
     setCalendarEvents([]);
     setExchangeAccount(null);
     setUnreadInboxCount(0);
+    setUnseenMeetingsCount(0);
     setActiveMeetingConversation(null);
     notificationsRef.current = [];
     setNotifications([]);
@@ -406,7 +412,16 @@ export function useWorkspaceDomains(p: UseWorkspaceDomainsParams) {
         else if (callerId) await callActions.handleStartCallWithUser(callerId, false);
         return;
       }
-      if (item.type === "meeting_invited") {
+      if (item.type === "meeting_invited" || item.type === "meeting_reminder") {
+        const isExchange =
+          payload.source === "exchange" ||
+          typeof payload.externalEventId === "string" ||
+          typeof payload.ewsItemId === "string";
+        if (!meetingId && !slug && isExchange) {
+          if (callActions.activeCallRef.current) p.setIsCallMinimized(true);
+          p.onNavigateTab("calendar");
+          return;
+        }
         if (callActions.guardBusyCall()) return;
         if (meetingId) {
           const found = meetings.find((m) => m.id === meetingId);
@@ -463,6 +478,8 @@ export function useWorkspaceDomains(p: UseWorkspaceDomainsParams) {
     exchangeAccount,
     setExchangeAccount,
     unreadInboxCount,
+    unseenMeetingsCount,
+    setUnseenMeetingsCount,
     calendarRefreshSignal,
     setCalendarRefreshSignal,
     mailRefreshSignal,

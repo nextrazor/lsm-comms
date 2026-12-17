@@ -1,20 +1,15 @@
 import {
   type ConversationSummaryDTO,
   formatGroupHeaderSubtitle,
-  formatRecurrenceSummary,
   isPlushkinDm,
   type PublicUser,
 } from "@lsm/shared/client";
 import {
   CalendarClock,
   Loader2,
-  Lock,
   MessageSquare,
   Plus,
-  Repeat,
-  Search,
   Shield,
-  Sparkles,
   Tag,
   Users,
   Video,
@@ -33,7 +28,7 @@ import {
 import { api } from "../../api";
 import { useCalendarDomain } from "../../hooks/useCalendarDomain";
 import { usePersistedBool, useWorkspaceNotificationSync } from "../../hooks/useDesktopDeviceSync";
-import { useDesktopUpdateNotice } from "../../hooks/useDesktopUpdateNotice";
+import { useDesktopUpdateNav } from "../../hooks/useDesktopUpdateNotice";
 import type { useDirectCalls } from "../../hooks/useDirectCalls";
 import { useMailDomain } from "../../hooks/useMailDomain";
 import { type ActiveCallState, useMeetingsDomain } from "../../hooks/useMeetingsDomain";
@@ -48,8 +43,8 @@ import { getOpenModalCount } from "../../lib/useModalA11y";
 import type { AdminTab } from "../AdminPanel";
 import { ChatPanel } from "../ChatPanel";
 import { ConversationPrimaryHeaderAction, openPlushkinBotDm } from "../chat/PlushkinThreadBar";
-import { DesktopUpdateBanner } from "../DesktopUpdateBanner";
-import { DownloadAppsModal } from "../DownloadAppsModal";
+import { DesktopDownloadAppsModal } from "../DesktopDownloadAppsModal";
+import { DesktopUpdateBannerHost } from "../DesktopUpdateBanner";
 import { EmptyState } from "../EmptyState";
 import { MultiCallBar } from "../MultiCallBar";
 import type { SettingsHubSection } from "../ui/SettingsTabBar";
@@ -69,6 +64,7 @@ import { ChatSidebarChatsBody } from "./ChatSidebarSections";
 import { ConversationHeaderMenu } from "./ConversationHeaderMenu";
 import { ConversationListItem } from "./ConversationListItem";
 import { MeetingDetailsPane } from "./MeetingDetailsPane";
+import { MeetingsSidebarList } from "./MeetingsSidebarList";
 import { DesktopNavRail, MobileBottomNav, MobileTopHeader } from "./WorkspaceShellNav";
 import { useWorkspaceTelegram, WorkspaceTelegramModals } from "./WorkspaceTelegramModals";
 
@@ -251,7 +247,8 @@ export function WorkspaceApp({
   const [railProfileOpen, setRailProfileOpen] = useState(false);
   const [downloadAppsOpen, setDownloadAppsOpen] = useState(false);
   const [adminInitialTab, setAdminInitialTab] = useState<AdminTab | undefined>(undefined);
-  const desktopUpdate = useDesktopUpdateNotice(token);
+  const desktopUpdateNavProps = useDesktopUpdateNav(token);
+  const clearWorkspaceWhiteboardSlug = useCallback(() => setWorkspaceWhiteboardSlug(null), []);
   const [desktopCallHeaderSlot, setDesktopCallHeaderSlot] = useState<HTMLDivElement | null>(null);
   const [mobileCallHeaderSlot, setMobileCallHeaderSlot] = useState<HTMLDivElement | null>(null);
   const soundEnabledRef = useRef(soundEnabled);
@@ -315,6 +312,7 @@ export function WorkspaceApp({
     userLoaded: true,
     isExternalUser,
     effectiveNav,
+    meetings: meetingsDom.meetings,
     loadDirectoryUsers: messenger.loadDirectoryUsers,
     refreshMeetings: meetingsDom.refreshMeetings,
     setMeetings: meetingsDom.setMeetings,
@@ -377,6 +375,20 @@ export function WorkspaceApp({
       ? messenger.selectedConversationId
       : null;
 
+  const handleOpenCalendarFromNotification = useCallback(
+    (target: {
+      meetingId?: string;
+      externalEventId?: string;
+      ewsItemId?: string;
+      startAt?: string;
+    }) => {
+      if (directCalls.activeCallRef.current) setIsCallMinimized(true);
+      calendarDom.focusCalendarNotificationTarget(target);
+      setActiveNav("calendar");
+      setMobileDetailOpen(false);
+    },
+    [calendarDom.focusCalendarNotificationTarget, directCalls.activeCallRef, setIsCallMinimized],
+  );
   const { openChatConv, handleOpenNotificationConversation, handleCallBackNotification } =
     useWorkspaceNotificationSync({
       token,
@@ -398,6 +410,7 @@ export function WorkspaceApp({
       onAcceptCallById: directCalls.handleAcceptCallById,
       onDeclineCallById: directCalls.handleDeclineCallById,
       onJoinMeetingById: (id) => handleJoinMeetingByIdRef.current(id),
+      onOpenCalendarFromNotification: handleOpenCalendarFromNotification,
       onOpenWhiteboard: setWorkspaceWhiteboardSlug,
     });
   useWorkspaceSocket({
@@ -451,6 +464,8 @@ export function WorkspaceApp({
     onJoinMeetingById: (id) => handleJoinMeetingByIdRef.current(id),
     onOpenNotificationConversation: handleOpenNotificationConversation,
     onCallBackNotification: handleCallBackNotification,
+    onOpenCalendarFromNotification: handleOpenCalendarFromNotification,
+    onUnseenMeetingsUpdated: calendarDom.setUnseenMeetingsCount,
     onCallMerged: (p) => void directCalls.handleCallMergedEvent(p),
     onHeldCallEnded: directCalls.handleHeldCallEndedRemotely,
     shownMissedCallToastIdsRef,
@@ -838,7 +853,7 @@ export function WorkspaceApp({
           onEndHeld={() => void directCalls.handleEndHeldCall()}
         />
       )}
-      {desktopUpdate.bannerProps && <DesktopUpdateBanner {...desktopUpdate.bannerProps} />}
+      <DesktopUpdateBannerHost />
       {(workspaceToasts.length > 0 || messenger.messageToasts.length > 0) && (
         <div
           aria-live="polite"
@@ -866,14 +881,13 @@ export function WorkspaceApp({
         </div>
       )}
       {downloadAppsOpen && (
-        <DownloadAppsModal
+        <DesktopDownloadAppsModal
           open
           onClose={() => setDownloadAppsOpen(false)}
           token={token}
           isAdmin={user.role === "admin"}
           deferredInstallPrompt={deferredInstallPrompt}
           onClearInstallPrompt={onClearInstallPrompt}
-          {...desktopUpdate.modalUpdateProps}
           onOpenAdminReleases={() => handleSelectNavSection("admin", "releases")}
         />
       )}
@@ -1139,6 +1153,7 @@ export function WorkspaceApp({
     toggleNavRailExpanded,
     totalUnreadMessages: messenger.totalUnreadMessages,
     unreadInboxCount: mailDom.unreadInboxCount,
+    unseenMeetingsCount: calendarDom.unseenMeetingsCount,
     socketConnected,
     theme,
     toggleTheme,
@@ -1160,6 +1175,7 @@ export function WorkspaceApp({
     onMarkRead: (ids: string[]) => void messenger.handleMarkNotificationsRead(ids),
     onMarkAllRead: () => void messenger.handleMarkAllNotificationsRead(),
     onJoinMeeting: (id: string) => void meetingsDom.handleJoinMeetingById(id),
+    onOpenCalendar: handleOpenCalendarFromNotification,
     onOpenConversation: handleOpenNotificationConversation,
     onCallBack: (o: { conversationId?: string; callerId?: string }) =>
       void handleCallBackNotification(o),
@@ -1180,7 +1196,7 @@ export function WorkspaceApp({
       setRailProfileOpen(false);
       setDownloadAppsOpen(true);
     },
-    ...desktopUpdate.navProps,
+    ...desktopUpdateNavProps,
   };
 
   const showMobileMain =
@@ -1446,12 +1462,15 @@ export function WorkspaceApp({
                   externalEvents={calendarDom.externalCalendarEvents}
                   selectedOccurrenceId={calendarDom.selectedCalendarEvent?.occurrenceId ?? null}
                   selectedExternalEventId={calendarDom.selectedExternalEvent?.id ?? null}
+                  highlightedNewKeys={calendarDom.highlightedNewKeys}
                   onSelectEvent={(ev) => {
+                    calendarDom.markMeetingSeenNow("lsm", ev.meetingId);
                     calendarDom.setSelectedExternalEvent(null);
                     calendarDom.setSelectedCalendarEvent(ev);
                     calendarDom.setCalendarAnchorDate(new Date(ev.startAt));
                   }}
                   onSelectExternalEvent={(ext) => {
+                    calendarDom.markMeetingSeenNow("exchange", ext.ewsItemId);
                     calendarDom.setSelectedCalendarEvent(null);
                     calendarDom.setSelectedExternalEvent(ext);
                     calendarDom.setCalendarAnchorDate(new Date(ext.startAt));
@@ -1486,112 +1505,22 @@ export function WorkspaceApp({
             )}
 
             {effectiveNav === "meetings" && !isExternalUser && (
-              <>
-                <div className="space-y-1.5 border-b border-white/[0.07] px-3 pb-3">
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <button
-                      type="button"
-                      data-testid="instant-meeting-btn"
-                      disabled={meetingsDom.startingInstantMeeting}
-                      onClick={() => void meetingsDom.handleStartInstantMeeting()}
-                      className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg bg-[var(--lsm-accent)] px-2.5 text-xs font-medium text-white hover:bg-[var(--lsm-accent-hover)] disabled:opacity-50 transition cursor-pointer"
-                    >
-                      <Video className="h-3.5 w-3.5 shrink-0" />
-                      <span className="truncate">
-                        {meetingsDom.startingInstantMeeting ? "Запуск..." : "Начать"}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="open-schedule-meeting-modal-btn"
-                      onClick={() => calendarDom.handleOpenCreateMeetingModal()}
-                      className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-white/[0.09] bg-[var(--lsm-surface-elevated)] px-2.5 text-xs font-medium text-slate-200 hover:bg-[var(--lsm-surface-hover)] transition cursor-pointer"
-                    >
-                      <CalendarClock className="h-3.5 w-3.5 shrink-0 text-slate-400" />
-                      <span className="truncate">Запланировать</span>
-                    </button>
-                  </div>
-                  <button
-                    type="button"
-                    data-testid="meetings-ai-create-btn"
-                    onClick={calendarDom.handleOpenAiMeetingModal}
-                    className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-[var(--lsm-border-strong)] bg-[var(--lsm-surface-elevated)] px-2.5 text-xs font-medium text-[var(--lsm-text)] hover:bg-[var(--lsm-surface-hover)] transition cursor-pointer"
-                  >
-                    <Sparkles className="h-3.5 w-3.5 shrink-0 text-[var(--lsm-accent)]" />
-                    <span className="truncate">Создать встречу с ИИ</span>
-                  </button>
-                </div>
-                <div className="lsm-scroll flex-1 overflow-y-auto p-2 space-y-2">
-                  {filteredMeetings.length === 0 && (
-                    <EmptyState
-                      compact
-                      tone="sky"
-                      icon={
-                        normSearch ? <Search className="h-5 w-5" /> : <Video className="h-5 w-5" />
-                      }
-                      title={normSearch ? "Встречи не найдены" : "Нет встреч ВКС"}
-                      description={
-                        normSearch
-                          ? "Попробуйте изменить строку поиска."
-                          : "Создайте первую встречу, чтобы проверить видео, запись, гостевую ссылку и Плюшкина."
-                      }
-                      primaryAction={
-                        normSearch
-                          ? { label: "Сбросить поиск", onClick: () => setSidebarSearch("") }
-                          : {
-                              label: "Запланировать встречу",
-                              icon: <CalendarClock className="h-3.5 w-3.5" />,
-                              onClick: () => calendarDom.handleOpenCreateMeetingModal(),
-                            }
-                      }
-                    />
-                  )}
-                  {filteredMeetings.map((m) => (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onClick={() => {
-                        meetingsDom.setSelectedMeeting(m);
-                        setMobileDetailOpen(true);
-                      }}
-                      className={`w-full text-left cursor-pointer rounded-lg border px-3 py-2.5 transition ${selectedMeetingObj?.id === m.id ? "border-white/[0.09] bg-[var(--lsm-selection-bg)] text-[var(--lsm-selection-text)]" : "border-transparent hover:bg-white/[0.04]"}`}
-                    >
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="truncate font-medium text-[13px] text-[var(--lsm-text)]">
-                          {m.title}
-                        </span>
-                        {!m.allowExternalGuests && (
-                          <span
-                            title="Только для сотрудников"
-                            className="shrink-0 inline-flex items-center gap-0.5 rounded bg-white/[0.06] px-1.5 py-0.5 text-[10px] font-medium text-slate-400"
-                          >
-                            <Lock className="h-2.5 w-2.5" />
-                            Внутр.
-                          </span>
-                        )}
-                        {m.lobbyEnabled && m.allowExternalGuests && (
-                          <span className="shrink-0 rounded bg-white/[0.06] px-1.5 py-0.5 text-[10px] font-medium text-slate-400">
-                            Лобби
-                          </span>
-                        )}
-                        {m.recurrence && m.recurrence.frequency !== "none" && (
-                          <span
-                            title={formatRecurrenceSummary(m.recurrence, m.scheduledAt)}
-                            className="shrink-0 inline-flex items-center rounded bg-white/[0.06] px-1.5 py-0.5 text-[10px] text-slate-400"
-                          >
-                            <Repeat className="h-2.5 w-2.5" />
-                          </span>
-                        )}
-                      </div>
-                      <div className="mt-1 text-[11px] text-slate-400 tabular-nums">
-                        {m.scheduledAt
-                          ? `${new Date(m.scheduledAt).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })} · ${m.durationMinutes} мин${m.participants.length > 0 ? ` · ${m.participants.length} уч.` : ""}`
-                          : `${m.inviteSlug} · ${new Date(m.createdAt).toLocaleDateString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}`}
-                      </div>
-                    </button>
-                  ))}
-                </div>
-              </>
+              <MeetingsSidebarList
+                meetings={filteredMeetings}
+                selectedMeetingId={selectedMeetingObj?.id ?? null}
+                highlightedNewKeys={calendarDom.highlightedNewKeys}
+                normSearch={normSearch}
+                startingInstantMeeting={meetingsDom.startingInstantMeeting}
+                onStartInstantMeeting={() => void meetingsDom.handleStartInstantMeeting()}
+                onOpenScheduleModal={() => calendarDom.handleOpenCreateMeetingModal()}
+                onOpenAiModal={calendarDom.handleOpenAiMeetingModal}
+                onClearSearch={() => setSidebarSearch("")}
+                onSelectMeeting={(m) => {
+                  calendarDom.markMeetingSeenNow("lsm", m.id);
+                  meetingsDom.setSelectedMeeting(m);
+                  setMobileDetailOpen(true);
+                }}
+              />
             )}
           </aside>
         )}
@@ -1617,11 +1546,14 @@ export function WorkspaceApp({
                 loading={calendarDom.calendarLoading}
                 selectedEvent={calendarDom.selectedCalendarEvent}
                 selectedExternalEvent={calendarDom.selectedExternalEvent}
+                highlightedNewKeys={calendarDom.highlightedNewKeys}
                 onSelectEvent={(ev) => {
+                  if (ev) calendarDom.markMeetingSeenNow("lsm", ev.meetingId);
                   calendarDom.setSelectedExternalEvent(null);
                   calendarDom.setSelectedCalendarEvent(ev);
                 }}
                 onSelectExternalEvent={(ext) => {
+                  if (ext) calendarDom.markMeetingSeenNow("exchange", ext.ewsItemId);
                   calendarDom.setSelectedCalendarEvent(null);
                   calendarDom.setSelectedExternalEvent(ext);
                 }}
@@ -1764,7 +1696,7 @@ export function WorkspaceApp({
               token={token}
               conversations={messenger.messengerConversations}
               initialSlug={workspaceWhiteboardSlug}
-              onClearInitialSlug={() => setWorkspaceWhiteboardSlug(null)}
+              onClearInitialSlug={clearWorkspaceWhiteboardSlug}
               onJoinCreatedMeeting={(m) => meetingsDom.handleOpenPreJoin(m)}
               onOpenConversation={openChatConv}
               pushToast={pushToast}
@@ -1928,6 +1860,7 @@ export function WorkspaceApp({
           isExternalUser={isExternalUser}
           totalUnreadMessages={messenger.totalUnreadMessages}
           unreadInboxCount={mailDom.unreadInboxCount}
+          unseenMeetingsCount={calendarDom.unseenMeetingsCount}
           onSelectNav={handleSelectNavSection}
         />
       )}

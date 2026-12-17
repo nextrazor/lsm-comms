@@ -2,10 +2,14 @@ import Ionicons from "@expo/vector-icons/Ionicons";
 import {
   ACCESS_POLICY_LABELS_RU,
   type CalendarEventDTO,
+  type DayCalendarEntry,
   type ExchangeExternalEventDTO,
   formatDurationRu,
   formatRecurrenceSummary,
   formatTimeHM,
+  getLocalTimezone,
+  getZonedDayOffset,
+  groupCalendarEventsByDay,
   type MeetingSummary,
   toDateKey,
 } from "@lsm/shared/client";
@@ -14,14 +18,10 @@ import { FlatList, Pressable, Text, View } from "react-native";
 import { TABULAR_NUMS, useAppTheme } from "../../theme";
 import { Badge, Btn, createThemedStyles, EmptyState, PERF_FLATLIST_PROPS } from "../../ui";
 
-type AgendaItem =
-  | { kind: "lsm"; startMs: number; ev: CalendarEventDTO }
-  | { kind: "outlook"; startMs: number; ext: ExchangeExternalEventDTO };
-
 interface AgendaGroup {
   dateKey: string;
   date: Date;
-  items: AgendaItem[];
+  items: DayCalendarEntry[];
 }
 
 export interface CalendarAgendaViewProps {
@@ -29,6 +29,7 @@ export interface CalendarAgendaViewProps {
   externalEvents: ExchangeExternalEventDTO[];
   selectedOccurrenceId: string | null;
   selectedExternalEventId: string | null;
+  isHighlighted?: (source: "lsm" | "exchange", id: string, isNew?: boolean) => boolean;
   copiedMeetingId: string | null;
   refreshing: boolean;
   onRefresh: () => void;
@@ -44,6 +45,7 @@ export function CalendarAgendaView({
   externalEvents,
   selectedOccurrenceId,
   selectedExternalEventId,
+  isHighlighted,
   copiedMeetingId,
   refreshing,
   onRefresh,
@@ -58,21 +60,9 @@ export function CalendarAgendaView({
   const todayKey = toDateKey(new Date());
 
   const groups = useMemo<AgendaGroup[]>(() => {
-    const byKey = new Map<string, AgendaItem[]>();
-    for (const ev of events) {
-      const d = new Date(ev.startAt);
-      const k = toDateKey(d);
-      byKey.set(k, [...(byKey.get(k) ?? []), { kind: "lsm", startMs: d.getTime(), ev }]);
-    }
-    for (const ext of externalEvents) {
-      if (ext.isCancelled) continue;
-      const d = new Date(ext.startAt);
-      const k = toDateKey(d);
-      byKey.set(k, [...(byKey.get(k) ?? []), { kind: "outlook", startMs: d.getTime(), ext }]);
-    }
+    const byKey = groupCalendarEventsByDay(events, externalEvents);
     return [...byKey.entries()]
       .map(([dateKey, items]) => {
-        items.sort((a, b) => a.startMs - b.startMs);
         const [y, m, d] = dateKey.split("-").map(Number);
         return {
           dateKey,
@@ -128,18 +118,43 @@ export function CalendarAgendaView({
                 if (item.kind === "outlook") {
                   const ext = item.ext;
                   const selected = selectedExternalEventId === ext.id;
+                  const isNewHl = isHighlighted
+                    ? isHighlighted("exchange", ext.ewsItemId, ext.isNew)
+                    : Boolean(ext.isNew);
                   return (
                     <Pressable
-                      key={`ext-${ext.id}`}
+                      key={`ext-${ext.id}:${group.dateKey}`}
                       onPress={() => onSelectExternalEvent(ext)}
-                      style={[s.card, s.outlookCard, selected && s.outlookSelected]}
+                      style={[
+                        s.card,
+                        s.outlookCard,
+                        isNewHl && { borderColor: colors.warningBorder, borderWidth: 1.5 },
+                        selected && s.outlookSelected,
+                      ]}
                     >
                       <View style={s.cardTopRow}>
                         <Text style={[s.outlookTime, TABULAR_NUMS]}>
-                          {formatTimeHM(new Date(ext.startAt))} –{" "}
-                          {formatTimeHM(new Date(ext.endAt))}
+                          {item.isContinuation
+                            ? `↳ 00:00 – ${item.continuesNextDay ? "24:00 (+1 д.)" : formatTimeHM(new Date(ext.endAt))}`
+                            : `${formatTimeHM(new Date(ext.startAt))} – ${formatTimeHM(new Date(ext.endAt))}`}
+                          {!item.isContinuation
+                            ? (() => {
+                                const dayOff = getZonedDayOffset(
+                                  ext.startAt,
+                                  ext.endAt,
+                                  getLocalTimezone(),
+                                );
+                                return dayOff > 0 ? ` (+${dayOff} д.)` : "";
+                              })()
+                            : ""}
                         </Text>
-                        <Badge size="xs" tone="cyan" label="Outlook / Exchange" />
+                        <View style={s.badgesRow}>
+                          {item.isContinuation ? (
+                            <Badge size="xs" tone="cyan" label="Продолжение" />
+                          ) : null}
+                          {isNewHl ? <Badge size="xs" tone="warning" label="Новая" /> : null}
+                          <Badge size="xs" tone="cyan" label="Outlook / Exchange" />
+                        </View>
                       </View>
                       <Text style={s.cardTitle}>{ext.subject}</Text>
                       {ext.location ? (
@@ -176,6 +191,9 @@ export function CalendarAgendaView({
 
                 const ev = item.ev;
                 const selected = selectedOccurrenceId === ev.occurrenceId;
+                const isNewHl = isHighlighted
+                  ? isHighlighted("lsm", ev.meetingId, ev.meeting.isNew)
+                  : Boolean(ev.meeting.isNew);
                 const copied = copiedMeetingId === ev.meeting.id;
                 const participantCount = Math.max(
                   1,
@@ -191,16 +209,36 @@ export function CalendarAgendaView({
 
                 return (
                   <Pressable
-                    key={ev.occurrenceId}
+                    key={`${ev.occurrenceId}:${group.dateKey}`}
                     onPress={() => onSelectEvent(ev)}
-                    style={[s.card, selected && s.cardSelected]}
+                    style={[
+                      s.card,
+                      isNewHl && { borderColor: colors.warningBorder, borderWidth: 1.5 },
+                      selected && s.cardSelected,
+                    ]}
                   >
                     <View style={s.cardTopRow}>
                       <Text style={[s.lsmTime, TABULAR_NUMS]}>
-                        {formatTimeHM(new Date(ev.startAt))} – {formatTimeHM(new Date(ev.endAt))} ·{" "}
-                        {formatDurationRu(ev.effectiveDurationMinutes)}
+                        {item.isContinuation
+                          ? `↳ 00:00 – ${item.continuesNextDay ? "24:00 (+1 д.)" : formatTimeHM(new Date(ev.endAt))}`
+                          : `${formatTimeHM(new Date(ev.startAt))} – ${formatTimeHM(new Date(ev.endAt))}`}
+                        {!item.isContinuation
+                          ? (() => {
+                              const dayOff = getZonedDayOffset(
+                                ev.startAt,
+                                ev.endAt,
+                                getLocalTimezone(),
+                              );
+                              return dayOff > 0 ? ` (+${dayOff} д.)` : "";
+                            })()
+                          : ""}{" "}
+                        · {formatDurationRu(ev.effectiveDurationMinutes)}
                       </Text>
                       <View style={s.badgesRow}>
+                        {item.isContinuation ? (
+                          <Badge size="xs" tone="accent" label="Продолжение" />
+                        ) : null}
+                        {isNewHl ? <Badge size="xs" tone="warning" label="Новая" /> : null}
                         {ev.isModifiedOccurrence ? (
                           <Badge size="xs" tone="warning" label="Перенесена" />
                         ) : null}
@@ -212,6 +250,7 @@ export function CalendarAgendaView({
                             label={formatRecurrenceSummary(
                               ev.meeting.recurrence,
                               ev.meeting.scheduledAt,
+                              ev.meeting.timezone,
                             )}
                           />
                         ) : null}

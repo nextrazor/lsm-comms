@@ -1,7 +1,10 @@
 import {
+  CHAT_QUICK_REACTIONS,
   type ChatMessageDTO,
   type ConversationSummaryDTO,
   type ConversationTopicDTO,
+  getMessageQuickReactions,
+  isFeedbackTicketPostMessage,
   isPlushkinDm,
   isTopicMuted,
   type UserRole,
@@ -21,6 +24,7 @@ interface ChatDetailSheetsProps {
   currentUserId: string;
   currentUserRole?: UserRole;
   isThread: boolean;
+  isFeedbackChannel?: boolean;
   canPost: boolean;
   /** Owner/admin/moderator or platform admin (Web `canModerateConv`). */
   canModerate: boolean;
@@ -179,6 +183,12 @@ export function ChatDetailSheets(p: ChatDetailSheetsProps) {
         isThread={p.isThread}
         conversationType={p.conversation.type}
         commentsEnabled={Boolean(p.conversation.commentsEnabled)}
+        quickReactions={getMessageQuickReactions({
+          isFeedbackPost: Boolean(
+            p.isFeedbackChannel && p.menuMessage && isFeedbackTicketPostMessage(p.menuMessage),
+          ),
+          defaultReactions: CHAT_QUICK_REACTIONS,
+        })}
         onClose={p.onCloseMenuMessage}
         onReact={p.onReact}
         onMoreReactions={p.onOpenReactionPicker}

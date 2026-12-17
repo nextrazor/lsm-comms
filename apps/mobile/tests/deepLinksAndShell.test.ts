@@ -196,13 +196,19 @@ test("mobile/storage: persists UI/audio/push preferences with validation and cla
     notifyCalls: true,
     notifyMessages: true,
     notifyMail: true,
+    notifyMeetings: true,
     privacyHideContent: false,
   });
-  const savedPush = await storage.savePushPrefs({ notifyMail: false, privacyHideContent: true });
+  const savedPush = await storage.savePushPrefs({
+    notifyMail: false,
+    notifyMeetings: false,
+    privacyHideContent: true,
+  });
   assert.deepEqual(savedPush, {
     notifyCalls: true,
     notifyMessages: true,
     notifyMail: false,
+    notifyMeetings: false,
     privacyHideContent: true,
   });
   assert.deepEqual(await storage.getPushPrefs(), savedPush);

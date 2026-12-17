@@ -14,6 +14,7 @@ import { db } from "../db/index.js";
 import { exchangeExternalEvents, meetingOccurrenceOverrides } from "../db/schema.js";
 import { HttpError } from "../lib/http.js";
 import { toExternalEventDto, toOverrideDto } from "../lib/serializers.js";
+import { getUnseenMeetingKeysForUser } from "./meeting-reminders.js";
 
 const BUSY_SEVERITY: Record<AvailabilityBusyType, number> = {
   free: 0,
@@ -201,17 +202,23 @@ export async function fetchUserExternalEvents(
   rangeStart: Date,
   rangeEnd: Date,
 ): Promise<ExchangeExternalEventDTO[]> {
-  const extRows = await db
-    .select()
-    .from(exchangeExternalEvents)
-    .where(
-      and(
-        eq(exchangeExternalEvents.userId, userId),
-        lt(exchangeExternalEvents.startAt, rangeEnd),
-        gt(exchangeExternalEvents.endAt, rangeStart),
-      ),
-    )
-    .orderBy(asc(exchangeExternalEvents.startAt));
+  const [extRows, unseen] = await Promise.all([
+    db
+      .select()
+      .from(exchangeExternalEvents)
+      .where(
+        and(
+          eq(exchangeExternalEvents.userId, userId),
+          lt(exchangeExternalEvents.startAt, rangeEnd),
+          gt(exchangeExternalEvents.endAt, rangeStart),
+        ),
+      )
+      .orderBy(asc(exchangeExternalEvents.startAt)),
+    getUnseenMeetingKeysForUser(userId),
+  ]);
 
-  return extRows.map(toExternalEventDto);
+  return extRows.map((row) => {
+    const dto = toExternalEventDto(row);
+    return unseen.externalEventIds.has(row.ewsItemId) ? { ...dto, isNew: true } : dto;
+  });
 }

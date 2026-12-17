@@ -1,15 +1,17 @@
 import {
   buildDraftComposeInitial,
-  buildExchangeMailAttachmentUrl,
   buildMeetingDraftFromMail,
   buildQuickReplySendPayload as buildQuickReplySendPayloadShared,
   buildReplyComposeInitial,
   type ExchangeMailMessageDTO,
   formatBulkMailToastLabel,
+  getAttachmentCidLookupKeys,
+  getExchangeMailAttachmentUrl,
   resolveMailFolderName,
   resolveReplyRecipients,
   restoreComposeInitialFromPayload,
   type SendExchangeMailInput,
+  selectCidInlineAttachments,
 } from "@lsm/shared/client";
 import type { MailComposeInitial } from "../components/MailPanel";
 import { sanitizeEditorHtml } from "../components/mail/emailSanitizer";
@@ -29,15 +31,18 @@ export async function hydrateDraftComposeInitial(
 ): Promise<MailComposeInitial> {
   const base = buildDraftComposeInitial(msg);
   if (!token || !base.bodyHtml || !/cid:/i.test(base.bodyHtml)) return base;
-  const inlineAtts = (msg.attachments ?? []).filter((a) => a.isInline && a.contentId);
+  const inlineAtts = selectCidInlineAttachments(msg.attachments ?? [], base.bodyHtml);
   if (inlineAtts.length === 0) return base;
   let html = base.bodyHtml;
   await Promise.all(
     inlineAtts.map(async (att) => {
       try {
-        const resp = await fetch(buildExchangeMailAttachmentUrl("", msg.id, att.attachmentId), {
-          headers: { Authorization: `Bearer ${token}` },
-        });
+        const resp = await fetch(
+          getExchangeMailAttachmentUrl(msg.id, att.attachmentId, null, false),
+          {
+            headers: { Authorization: `Bearer ${token}` },
+          },
+        );
         if (!resp.ok) return;
         const blob = await resp.blob();
         const dataUrl = await new Promise<string | null>((resolve) => {
@@ -46,9 +51,15 @@ export async function hydrateDraftComposeInitial(
           reader.onerror = () => resolve(null);
           reader.readAsDataURL(blob);
         });
-        if (!dataUrl || !att.contentId) return;
-        const cidKey = att.contentId.replace(/^<|>$/g, "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-        html = html.replace(new RegExp(`cid:<?${cidKey}>?`, "gi"), dataUrl);
+        if (!dataUrl) return;
+        for (const rawKey of getAttachmentCidLookupKeys(att)) {
+          const cidKey = rawKey.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          html = html.replace(new RegExp(`cid:<?${cidKey}>?`, "gi"), dataUrl);
+          const encodedKey = encodeURIComponent(rawKey).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          if (encodedKey !== cidKey) {
+            html = html.replace(new RegExp(`cid:<?${encodedKey}>?`, "gi"), dataUrl);
+          }
+        }
       } catch {
         /* keep original cid if fetch fails */
       }

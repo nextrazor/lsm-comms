@@ -5,6 +5,7 @@ const devicePrefFields = {
   notifyMessages: z.boolean().optional(),
   notifyCalls: z.boolean().optional(),
   notifyMail: z.boolean().optional(),
+  notifyMeetings: z.boolean().optional(),
   privacyHideContent: z.boolean().optional(),
 };
 
@@ -39,6 +40,7 @@ const pushPreferencesFields = {
   notifyMessages: z.boolean(),
   notifyCalls: z.boolean(),
   notifyMail: z.boolean(),
+  notifyMeetings: z.boolean(),
   privacyHideContent: z.boolean(),
 };
 export const updatePushPreferencesSchema = z.object(pushPreferencesFields).partial();

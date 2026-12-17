@@ -4,6 +4,7 @@ import test, { after, afterEach } from "node:test";
 import type { PublicUser } from "@lsm/shared";
 import { eq, inArray } from "drizzle-orm";
 import Fastify from "fastify";
+import { ensureMeetingReminderTables } from "../src/db/ensure-meeting-reminders.js";
 import { ensureMessageFormattingAndQuoteColumns } from "../src/db/ensure-message-columns.js";
 import { db, pool } from "../src/db/index.js";
 import { deviceTokens, systemSettings, users } from "../src/db/schema.js";
@@ -133,6 +134,7 @@ test("toPublicUser maps activation and desktop/mobile app flags accurately", () 
 if (!pgUnavailable) {
   test("PostgreSQL + Fastify integration: contacts activity/app filters, desktop-phone badges and dynamic quick tag pool", async () => {
     await ensureMessageFormattingAndQuoteColumns();
+    await ensureMeetingReminderTables();
     const [settingsBefore] = await db
       .select({ contactQuickTags: systemSettings.contactQuickTags })
       .from(systemSettings)

@@ -782,6 +782,7 @@ function updateDesktopNotificationSettings(rawPatch: unknown): DesktopNotificati
     ...(typeof patch.notifyCalls === "boolean" ? { notifyCalls: patch.notifyCalls } : {}),
     ...(typeof patch.notifyMessages === "boolean" ? { notifyMessages: patch.notifyMessages } : {}),
     ...(typeof patch.notifyMail === "boolean" ? { notifyMail: patch.notifyMail } : {}),
+    ...(typeof patch.notifyMeetings === "boolean" ? { notifyMeetings: patch.notifyMeetings } : {}),
     ...(typeof patch.privacyHideContent === "boolean"
       ? { privacyHideContent: patch.privacyHideContent }
       : {}),

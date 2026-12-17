@@ -29,7 +29,7 @@ const TAILWIND_AVATAR_GRADIENTS: Record<string, string> = {
   "#3D6B53": "from-[#3D6B53] to-[#2E5440]",
 };
 
-const TAG_BADGE_CLASS = "border-white/[0.1] bg-white/[0.04] text-slate-300";
+const TAG_BADGE_CLASS = "border-line-strong bg-tint text-fg-secondary";
 
 export const getAvatarGradient = (seed: string): string =>
   TAILWIND_AVATAR_GRADIENTS[getAvatarPalette(seed)[0]] ?? sharedGetAvatarGradient(seed);

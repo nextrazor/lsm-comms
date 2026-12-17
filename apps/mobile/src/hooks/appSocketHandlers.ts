@@ -51,7 +51,7 @@ export interface AppSocketBridge {
       body: string;
       data?: Record<string, unknown>;
       channelId?: "calls" | "messages";
-      category?: "calls" | "messages" | "mail";
+      category?: "calls" | "messages" | "mail" | "meetings";
     }) => Promise<void>;
   };
   setConversations: React.Dispatch<React.SetStateAction<ConversationSummaryDTO[]>>;
@@ -68,6 +68,7 @@ export interface AppSocketBridge {
   setIncomingCall: React.Dispatch<React.SetStateAction<IncomingCallPayload | null>>;
   openConversation: (convId: string) => void;
   openMeetingFromNotification: (slug: string | null) => void;
+  openCalendarFromNotification?: () => void;
   onCallBack?: (opts: { conversationId?: string; callerId?: string }) => void;
   onExchangeUpdated?: (scope: "calendar" | "mail" | "account") => void;
   onScheduledUpdated?: (conversationId: string) => void;
@@ -280,10 +281,18 @@ export function handleUserNotificationEvent(s: AppSocketBridge, item: UserNotifi
     return;
   }
 
+  const isMeetingNotif = item.type === "meeting_invited" || item.type === "meeting_reminder";
+  const isExchangeMeeting =
+    payloadObj.source === "exchange" ||
+    typeof payloadObj.externalEventId === "string" ||
+    typeof payloadObj.ewsItemId === "string";
+
   const kind: ToastKind =
     item.type === "missed_call"
       ? "error"
-      : item.type === "meeting_deleted" || item.type === "lobby_request"
+      : item.type === "meeting_deleted" ||
+          item.type === "lobby_request" ||
+          item.type === "meeting_reminder"
         ? "warning"
         : item.type === "meeting_invited"
           ? "success"
@@ -294,9 +303,16 @@ export function handleUserNotificationEvent(s: AppSocketBridge, item: UserNotifi
   if (item.type === "added_to_conversation" && convId) {
     actionLabel = "Открыть";
     onAction = () => s.openConversation(convId);
-  } else if (item.type === "meeting_invited" && (slug || meetingId)) {
+  } else if (isMeetingNotif && (slug || meetingId)) {
     actionLabel = "Присоединиться";
     onAction = () => s.openMeetingFromNotification(slug);
+    void playToneProfile("invite");
+  } else if (isMeetingNotif && isExchangeMeeting) {
+    actionLabel = "В календарь";
+    onAction = () => {
+      if (s.activeCallRef.current) s.setIsCallMinimized(true);
+      s.openCalendarFromNotification?.();
+    };
     void playToneProfile("invite");
   } else if (item.type === "missed_call") {
     void playToneProfile("missed");
@@ -318,11 +334,12 @@ export function handleUserNotificationEvent(s: AppSocketBridge, item: UserNotifi
   }
 
   s.showToastRef.current({ title: item.title, body: item.body, kind, actionLabel, onAction });
-  if (item.type === "meeting_invited" || item.type === "missed_call") {
+  if (isMeetingNotif || item.type === "missed_call") {
     void s.scheduleLocalNotifRef.current({
       title: item.title,
       body: item.body,
       channelId: item.type === "missed_call" ? "calls" : "messages",
+      category: item.type === "missed_call" ? "calls" : "meetings",
       data: payloadObj,
     });
   }

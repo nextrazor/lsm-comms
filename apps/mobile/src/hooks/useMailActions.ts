@@ -7,9 +7,12 @@ import {
   type ExchangeMailMessageDTO,
   type ExchangeMailSettingsDTO,
   formatBulkMailToastLabel,
+  getAttachmentCidLookupKeys,
   resolveMailFolderName,
   restoreComposeInitialFromPayload,
   type SendExchangeMailInput,
+  selectCidInlineAttachments,
+  toSafeAttachmentCacheKey,
 } from "@lsm/shared/client";
 import { File, Paths } from "expo-file-system";
 import { type Dispatch, type SetStateAction, useCallback, useEffect, useRef } from "react";
@@ -34,12 +37,11 @@ export async function hydrateDraftCids(
   base: MailComposeInitial,
 ): Promise<MailComposeInitial> {
   if (!base.bodyHtml || !/cid:/i.test(base.bodyHtml)) return base;
-  const inlineAtts = (msg.attachments ?? []).filter((a) => a.isInline && a.contentId);
+  const inlineAtts = selectCidInlineAttachments(msg.attachments ?? [], base.bodyHtml);
   if (inlineAtts.length === 0) return base;
   let html = base.bodyHtml;
   await Promise.all(
     inlineAtts.map(async (att) => {
-      if (!att.contentId) return;
       try {
         const url = buildExchangeMailAttachmentUrl(
           serverUrl,
@@ -48,15 +50,25 @@ export async function hydrateDraftCids(
           token,
           false,
         );
-        const target = new File(Paths.cache, `cid-${msg.id}-${att.attachmentId}`);
+        const safeName = `cid-${msg.id.slice(-8)}-${toSafeAttachmentCacheKey(att.attachmentId)}`;
+        const target = new File(Paths.cache, safeName);
         const dl = await File.downloadFileAsync(url, target, {
           idempotent: true,
           headers: { Authorization: `Bearer ${token}` },
         });
         const b64 = await dl.base64();
-        const dataUrl = `data:${att.contentType || "image/png"};base64,${b64}`;
-        const cidKey = att.contentId.replace(/^<|>$/g, "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-        html = html.replace(new RegExp(`cid:<?${cidKey}>?`, "gi"), dataUrl);
+        const ct = att.contentType?.toLowerCase().startsWith("image/")
+          ? att.contentType
+          : "image/png";
+        const dataUrl = `data:${ct};base64,${b64}`;
+        for (const rawKey of getAttachmentCidLookupKeys(att)) {
+          const cidKey = rawKey.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          html = html.replace(new RegExp(`cid:<?${cidKey}>?`, "gi"), dataUrl);
+          const encodedKey = encodeURIComponent(rawKey).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          if (encodedKey !== cidKey) {
+            html = html.replace(new RegExp(`cid:<?${encodedKey}>?`, "gi"), dataUrl);
+          }
+        }
       } catch {
         // Keep original cid
       }

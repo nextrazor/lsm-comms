@@ -6,8 +6,11 @@ import {
   type ExchangeExternalEventDTO,
   type ExchangeNotifyMode,
   formatDurationRu,
+  formatLocalEquivalentTimeRange,
   formatRecurrenceSummary,
-  formatTimeHM,
+  formatZonedHM,
+  getLocalTimezone,
+  getZonedDayOffset,
   type MeetingRsvpStatus,
   type MeetingSummary,
 } from "@lsm/shared/client";
@@ -105,7 +108,7 @@ export function CalendarEventDetailSheet({
   const syncing = syncingMeetingId === meeting.id;
   const notifyMode: ExchangeNotifyMode = notifyExchange ? "auto" : "none";
   const recurrenceLabel = event.isRecurring
-    ? formatRecurrenceSummary(meeting.recurrence, meeting.scheduledAt)
+    ? formatRecurrenceSummary(meeting.recurrence, meeting.scheduledAt, meeting.timezone)
     : null;
   const guestAccessText = meeting.allowExternalGuests
     ? meeting.lobbyEnabled
@@ -180,11 +183,31 @@ export function CalendarEventDetailSheet({
           <View style={s.infoRow}>
             <Ionicons name="calendar-outline" size={16} color={colors.accent} />
             <View style={s.flex1}>
-              <Text style={s.infoPrimary}>{formatFullDateLabel(event.startAt)}</Text>
-              <Text style={[s.infoSecondary, TABULAR_NUMS]}>
-                {formatTimeHM(new Date(event.startAt))} – {formatTimeHM(new Date(event.endAt))} ·{" "}
-                {formatDurationRu(event.effectiveDurationMinutes)} ({meeting.timezone})
+              <Text style={s.infoPrimary}>
+                {formatFullDateLabel(event.startAt, meeting.timezone)}
               </Text>
+              <Text style={[s.infoSecondary, TABULAR_NUMS]}>
+                {formatZonedHM(event.startAt, meeting.timezone)} –{" "}
+                {formatZonedHM(event.endAt, meeting.timezone)}
+                {(() => {
+                  const dayOff = getZonedDayOffset(event.startAt, event.endAt, meeting.timezone);
+                  return dayOff > 0 ? ` (+${dayOff} д.)` : "";
+                })()} · {formatDurationRu(event.effectiveDurationMinutes)} ({meeting.timezone})
+              </Text>
+              {(() => {
+                const localTz = getLocalTimezone();
+                const localEquiv = formatLocalEquivalentTimeRange(
+                  event.startAt,
+                  event.endAt,
+                  meeting.timezone,
+                  localTz,
+                );
+                return localEquiv ? (
+                  <Text style={[s.infoSecondary, TABULAR_NUMS]}>
+                    Ваше время: {localEquiv} ({localTz})
+                  </Text>
+                ) : null;
+              })()}
             </View>
           </View>
         </View>

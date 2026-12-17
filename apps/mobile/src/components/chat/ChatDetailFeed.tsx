@@ -36,6 +36,11 @@ import {
 import { MessageBubbleRow } from "../MessageBubbleRow";
 import { MobilePlushkinWelcome } from "../MobilePlushkinExtras";
 import { ChatCanvasWallpaper } from "./ChatCanvasWallpaper";
+import {
+  FeedbackAllResolvedEmpty,
+  FeedbackChannelBar,
+  useMobileFeedbackChannelFilter,
+} from "./FeedbackChannelBar";
 import { MobileUploadingMessageRow } from "./UploadingMessageRow";
 
 interface ChatDetailFeedProps {
@@ -45,6 +50,8 @@ interface ChatDetailFeedProps {
   loadingOlder: boolean;
   loadingNewer: boolean;
   isPlushkinBotChat: boolean;
+  isFeedbackChannel?: boolean;
+  searchActive?: boolean;
   isThread: boolean;
   conversation: ConversationSummaryDTO;
   members?: readonly ConversationMemberDTO[];
@@ -139,16 +146,24 @@ export const ChatDetailFeed = memo(function ChatDetailFeed(p: ChatDetailFeedProp
   const { colors } = useAppTheme();
   const s = useStyles();
   const h = useStableBubbleHandlers(p);
-  const invertedMessages = useMemo(() => [...p.messages].reverse(), [p.messages]);
+  const fbFilter = useMobileFeedbackChannelFilter(
+    p.conversation.id,
+    p.messages,
+    Boolean(p.isFeedbackChannel),
+    Boolean(p.searchActive),
+    p.highlightedId,
+  );
+  const feedMessages = fbFilter.visible;
+  const invertedMessages = useMemo(() => [...feedMessages].reverse(), [feedMessages]);
   // Shared SSOT grouping runs over the chronological list; the inverted FlatList reads it back.
-  const grouping = useMemo(() => computeMessageGrouping(p.messages), [p.messages]);
+  const grouping = useMemo(() => computeMessageGrouping(feedMessages), [feedMessages]);
   const selectedSet = useMemo(() => new Set(p.selectedIds), [p.selectedIds]);
   const memberStatusById = useMemo(() => {
     const map = new Map<string, string | null>();
     for (const m of p.members ?? []) map.set(m.userId, m.statusEmoji ?? null);
     return map;
   }, [p.members]);
-  const isEmpty = p.messages.length === 0 && p.uploadJobs.length === 0;
+  const isEmpty = feedMessages.length === 0 && p.uploadJobs.length === 0;
   const swipeReplyHandler = p.onSwipeReply ? h.onSwipeReply : undefined;
   const isGroupOrChannel = p.conversation.type !== "dm";
   const isChannelWithComments =
@@ -203,7 +218,7 @@ export const ChatDetailFeed = memo(function ChatDetailFeed(p: ChatDetailFeedProp
     ({ item, index }: ListRenderItemInfo<ChatMessageDTO>) => {
       // In an inverted list, index + 1 is chronologically earlier (above) and index - 1 is later (below)
       const prev = invertedMessages[index + 1];
-      const position = grouping[p.messages.length - 1 - index];
+      const position = grouping[feedMessages.length - 1 - index];
       const showDateSeparator = !prev || !isSameCalendarDay(prev.createdAt, item.createdAt);
       const liveStatus = item.senderId ? memberStatusById.get(item.senderId) : undefined;
 
@@ -216,6 +231,7 @@ export const ChatDetailFeed = memo(function ChatDetailFeed(p: ChatDetailFeedProp
           isSameNext={position ? !position.isLastInGroup : false}
           isGroupOrChannel={isGroupOrChannel}
           isPlushkinBotChat={p.isPlushkinBotChat}
+          isFeedbackChannel={p.isFeedbackChannel}
           serverUrl={p.serverUrl}
           token={p.token}
           currentUserId={p.currentUserId}
@@ -247,9 +263,10 @@ export const ChatDetailFeed = memo(function ChatDetailFeed(p: ChatDetailFeedProp
       p.currentUserName,
       p.currentUserRole,
       p.highlightedId,
+      p.isFeedbackChannel,
       p.isPlushkinBotChat,
       p.latestAiId,
-      p.messages.length,
+      feedMessages.length,
       p.multiSelectMode,
       p.peerLastReadAt,
       p.serverUrl,
@@ -263,6 +280,7 @@ export const ChatDetailFeed = memo(function ChatDetailFeed(p: ChatDetailFeedProp
   return (
     <View style={s.feedWrap}>
       <ChatCanvasWallpaper />
+      {p.isFeedbackChannel ? <FeedbackChannelBar filter={fbFilter} /> : null}
       {p.loading ? (
         <ChatMessagesSkeleton />
       ) : isEmpty ? (
@@ -272,7 +290,9 @@ export const ChatDetailFeed = memo(function ChatDetailFeed(p: ChatDetailFeedProp
           keyboardShouldPersistTaps="handled"
           bounces={false}
         >
-          {p.isPlushkinBotChat ? (
+          {p.isFeedbackChannel && fbFilter.hiddenResolvedCount > 0 ? (
+            <FeedbackAllResolvedEmpty filter={fbFilter} />
+          ) : p.isPlushkinBotChat ? (
             <MobilePlushkinWelcome onSelectStarter={p.onSendStarter} />
           ) : (
             <EmptyState

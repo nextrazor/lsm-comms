@@ -287,7 +287,7 @@ export async function commsCreateMeeting(
       title: args.title.trim().slice(0, 120),
       description: args.description,
       scheduledAt,
-      durationMinutes: Math.min(480, Math.max(5, Number(args.durationMinutes ?? 30))),
+      durationMinutes: Math.min(1440, Math.max(5, Number(args.durationMinutes ?? 30))),
       participantIds: args.participantIds ?? [],
     },
   });

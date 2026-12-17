@@ -2,10 +2,15 @@ import Ionicons from "@expo/vector-icons/Ionicons";
 import {
   type AiMeetingDraftPayloadDTO,
   type CalendarAvailabilityResponseDTO,
-  DURATION_PRESETS,
+  clampMeetingDuration,
+  computeDurationFromStartEnd,
+  computeEndTimeFromDuration,
   formatRecurrenceSummary,
+  formatZonedDateStr,
   formatZonedHM,
+  formatZonedTimeStr,
   getLocalTimezone,
+  getZonedDayOffset,
   type PublicUser,
   parseDateInTimezone,
   type SuggestedTimeSlotDTO,
@@ -13,17 +18,18 @@ import {
 import type { ReactNode } from "react";
 import { useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
+import { toLocalDateNoon, toLocalTimeSafe } from "../../screens/meetingScheduleUi";
 import { RADII, useAppTheme } from "../../theme";
 import {
   Badge,
   Btn,
-  ChipGroup,
   createThemedStyles,
   DateTimeField,
   FormField,
   SearchBar,
   SwitchRow,
 } from "../../ui";
+import { DurationPickerRow } from "./DurationPickerRow";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -34,6 +40,7 @@ export function AiDraftEditorCard({
   availability,
   users,
   currentUserId,
+  exchangeConnected = false,
   syncToExchange,
   onChangeSyncToExchange,
   onChangeDraft,
@@ -47,6 +54,7 @@ export function AiDraftEditorCard({
   availability: CalendarAvailabilityResponseDTO | null;
   users: PublicUser[];
   currentUserId?: string;
+  exchangeConnected?: boolean;
   syncToExchange: boolean;
   onChangeSyncToExchange: (v: boolean) => void;
   onChangeDraft: (next: AiMeetingDraftPayloadDTO) => void;
@@ -72,11 +80,22 @@ export function AiDraftEditorCard({
     ).slice(0, 8);
   }, [currentUserId, userSearch, users]);
 
+  const tz = draft.timezone || getLocalTimezone();
   const draftDateValue = useMemo(
     () =>
-      parseDateInTimezone(draft.dateStr, draft.timeStr, draft.timezone || getLocalTimezone()) ??
+      parseDateInTimezone(draft.dateStr, draft.timeStr, tz) ??
       (draft.startAt ? new Date(draft.startAt) : new Date(Date.now() + 30 * 60_000)),
-    [draft.dateStr, draft.startAt, draft.timeStr, draft.timezone],
+    [draft.dateStr, draft.startAt, draft.timeStr, tz],
+  );
+  const startDateStr = draft.dateStr || formatZonedDateStr(draftDateValue, tz);
+  const startTimeStr = draft.timeStr || formatZonedTimeStr(draftDateValue, tz);
+  const endInfo = useMemo(
+    () =>
+      computeEndTimeFromDuration(startTimeStr, draft.durationMinutes || 60, {
+        dateStr: startDateStr,
+        timeZone: tz,
+      }),
+    [draft.durationMinutes, startDateStr, startTimeStr, tz],
   );
 
   return (
@@ -95,25 +114,60 @@ export function AiDraftEditorCard({
         onChangeText={(title) => onChangeDraft({ ...draft, title })}
       />
       <DateTimeField
-        label="Начало"
-        mode="datetime"
-        value={draftDateValue}
-        minuteInterval={5}
-        onChange={(dt) => onApplyTimeIso(dt.toISOString())}
+        label="Дата"
+        mode="date"
+        value={toLocalDateNoon(startDateStr)}
+        onChange={(picked) => {
+          const pad = (n: number) => String(n).padStart(2, "0");
+          const nextDate = `${picked.getFullYear()}-${pad(picked.getMonth() + 1)}-${pad(picked.getDate())}`;
+          const zoned = parseDateInTimezone(nextDate, startTimeStr, tz);
+          onApplyTimeIso((zoned ?? picked).toISOString());
+        }}
       />
-      <Text style={s.subLabel}>Длительность (мин)</Text>
-      <ChipGroup
-        scrollable
-        value={String(draft.durationMinutes)}
-        onChange={(v) => onChangeDraft({ ...draft, durationMinutes: Number(v) || 60 })}
-        options={DURATION_PRESETS.map((p) => ({ id: String(p.minutes), label: p.label }))}
+      <View style={s.twoCols}>
+        <View style={s.flex1}>
+          <DateTimeField
+            label="Начало"
+            mode="time"
+            value={toLocalTimeSafe(startTimeStr)}
+            onChange={(picked) => {
+              const pad = (n: number) => String(n).padStart(2, "0");
+              const nextTime = `${pad(picked.getHours())}:${pad(picked.getMinutes())}`;
+              const zoned = parseDateInTimezone(startDateStr, nextTime, tz);
+              onApplyTimeIso((zoned ?? picked).toISOString());
+            }}
+          />
+        </View>
+        <View style={s.flex1}>
+          <DateTimeField
+            label={endInfo.dayOffset > 0 ? `Конец (+${endInfo.dayOffset} д.)` : "Конец"}
+            mode="time"
+            value={toLocalTimeSafe(endInfo.endTimeStr)}
+            onChange={(picked) => {
+              const pad = (n: number) => String(n).padStart(2, "0");
+              const endTimeStr = `${pad(picked.getHours())}:${pad(picked.getMinutes())}`;
+              const nextDur = computeDurationFromStartEnd(startTimeStr, endTimeStr, {
+                dateStr: startDateStr,
+                timeZone: tz,
+              });
+              onChangeDraft({ ...draft, durationMinutes: clampMeetingDuration(nextDur) });
+            }}
+          />
+        </View>
+      </View>
+      <DurationPickerRow
+        label="Длительность"
+        durationMinutes={draft.durationMinutes}
+        onChangeDuration={(durationMinutes) =>
+          onChangeDraft({ ...draft, durationMinutes: clampMeetingDuration(durationMinutes) })
+        }
       />
       {draft.recurrence && draft.recurrence.frequency !== "none" ? (
         <View style={s.rowBetween}>
           <Badge
             tone="violet"
             icon="repeat"
-            label={formatRecurrenceSummary(draft.recurrence, draft.timezone)}
+            label={formatRecurrenceSummary(draft.recurrence, draft.startAt, draft.timezone)}
           />
           <Btn
             size="xs"
@@ -143,6 +197,9 @@ export function AiDraftEditorCard({
         <View style={s.chipsWrap}>
           {candidateSlots.slice(0, 6).map((slot) => {
             const active = slot.startAt === draft.startAt;
+            const sHM = formatZonedHM(slot.startAt, tz);
+            const eHM = formatZonedHM(slot.endAt, tz);
+            const dayOff = getZonedDayOffset(slot.startAt, slot.endAt, tz);
             return (
               <Pressable
                 key={slot.startAt}
@@ -150,7 +207,8 @@ export function AiDraftEditorCard({
                 style={[s.slotChip, active && s.slotChipActive]}
               >
                 <Text style={[s.slotChipText, active && s.slotChipTextActive]}>
-                  {formatZonedHM(slot.startAt, draft.timezone)}
+                  {sHM}–{eHM}
+                  {dayOff > 0 ? ` (+${dayOff} д.)` : ""}
                   {slot.allFree ? " ✓" : ""}
                 </Text>
               </Pressable>
@@ -250,11 +308,13 @@ export function AiDraftEditorCard({
           />
         }
       />
-      <SwitchRow
-        label="Синхронизировать с Exchange"
-        value={syncToExchange}
-        onValueChange={onChangeSyncToExchange}
-      />
+      {exchangeConnected ? (
+        <SwitchRow
+          label="Синхронизировать с Exchange"
+          value={syncToExchange}
+          onValueChange={onChangeSyncToExchange}
+        />
+      ) : null}
     </View>
   );
 }
@@ -274,6 +334,8 @@ const useStyles = createThemedStyles((colors) => ({
     justifyContent: "space-between",
     gap: 10,
   },
+  twoCols: { flexDirection: "row", gap: 8 },
+  flex1: { flex: 1 },
   secTitle: { color: colors.text, fontSize: 14, fontWeight: "700" },
   subLabel: { color: colors.textSecondary, fontSize: 12, fontWeight: "600" },
   reasonText: { color: colors.textSecondary, fontSize: 11, flex: 1, textAlign: "right" },

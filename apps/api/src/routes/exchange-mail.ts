@@ -1,14 +1,17 @@
 import {
   computeMailThreadKey,
+  type ExchangeMailAttachmentDTO,
   type ExchangeMailFolder,
   exchangeMailFilterSchema,
   exchangeMailFolderSchema,
   exchangeMailSortSchema,
+  extractCidReferencesFromHtml,
   loadMoreExchangeMailSchema,
   searchServerExchangeMailSchema,
+  selectCidInlineAttachments,
 } from "@lsm/shared";
 import { and, asc, desc, eq, gte, ilike, inArray, lte, ne, notInArray, or, sql } from "drizzle-orm";
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { db } from "../db/index.js";
 import { exchangeMailFolders, exchangeMailMessages } from "../db/schema.js";
 import { escapeLikePattern, HttpError, parseBody, requireUser } from "../lib/http.js";
@@ -20,7 +23,7 @@ import {
 import { upsertSyncedMailItems } from "../services/exchange-mail-sync.js";
 import { accountRowToEwsConfig, loadMoreUserMailFromExchange } from "../services/exchange-sync.js";
 import { registerExchangeMailActionRoutes } from "./exchange-mail-actions.js";
-import { matchesSafeInlineMagicBytes, parseMailSearchQuery } from "./exchange-mail-eml.js";
+import { detectSafeInlineMime, parseMailSearchQuery } from "./exchange-mail-eml.js";
 import {
   ensureMailSchemaColumns,
   findMailOrThrow,
@@ -33,13 +36,75 @@ import {
 } from "./exchange-mail-folders.js";
 import { registerExchangeMailScheduledRoutes } from "./exchange-mail-scheduled.js";
 
-const INLINE_SAFE_MIME = new Set([
-  "application/pdf",
-  "image/png",
-  "image/jpeg",
-  "image/gif",
-  "image/webp",
-]);
+function needsMailHydration(row: {
+  ewsItemId: string;
+  bodyText: string | null;
+  bodyHtml: string | null;
+  attachments: unknown;
+}): boolean {
+  if (!row.bodyText && !row.bodyHtml) return true;
+  if (!row.bodyHtml || row.ewsItemId.startsWith("local-")) return false;
+  const cidRefs = extractCidReferencesFromHtml(row.bodyHtml);
+  if (cidRefs.length === 0) return false;
+  const atts = Array.isArray(row.attachments)
+    ? (row.attachments as ExchangeMailAttachmentDTO[])
+    : [];
+  return selectCidInlineAttachments(atts, row.bodyHtml).length === 0;
+}
+
+function safeDecodeAttachmentId(raw: string): string {
+  try {
+    return raw.includes("%") ? decodeURIComponent(raw) : raw;
+  } catch {
+    return raw;
+  }
+}
+
+async function serveMailAttachment(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  messageId: string,
+  rawAttachmentId: string,
+  query: { token?: string; download?: string },
+) {
+  const auth = await requireUser(request, typeof query.token === "string" ? query.token : null);
+  if (auth.role === "guest") throw new HttpError(401, "Unauthorized");
+  const row = await findMailOrThrow(auth.sub, messageId);
+  const attId = safeDecodeAttachmentId(rawAttachmentId);
+  const normSlashes = attId.replace(/\/+/g, "/");
+  const atts = Array.isArray(row.attachments) ? row.attachments : [];
+  const attMeta =
+    atts.find((a) => a.attachmentId === attId) ??
+    atts.find((a) => a.attachmentId === rawAttachmentId) ??
+    atts.find((a) => a.attachmentId.replace(/\/+/g, "/") === normSlashes);
+  if (!attMeta) throw new HttpError(404, "Вложение не найдено");
+  const account = await getConnectedAccount(auth.sub);
+  if (!account) throw new HttpError(400, "Аккаунт Exchange не подключён");
+  const downloaded = await ewsGetAttachment(accountRowToEwsConfig(account), attMeta.attachmentId);
+  const safeFileName = (downloaded.name || attMeta.name || "attachment").replace(/["\r\n]/g, "_");
+  const rawContentType = (
+    downloaded.contentType ||
+    attMeta.contentType ||
+    "application/octet-stream"
+  )
+    .split(";")[0]!
+    .trim()
+    .toLowerCase();
+  const detectedMime = detectSafeInlineMime(downloaded.contentBytes, rawContentType, safeFileName);
+  const isInlineSafe = detectedMime !== null;
+  const forceDownload = query.download === "1" || !isInlineSafe;
+  const responseMime = detectedMime ?? "application/octet-stream";
+  reply
+    .header("Content-Type", responseMime)
+    .header(
+      "Content-Disposition",
+      `${forceDownload ? "attachment" : "inline"}; filename*=UTF-8''${encodeURIComponent(safeFileName)}`,
+    )
+    .header("X-Content-Type-Options", "nosniff")
+    .header("Content-Security-Policy", "sandbox")
+    .header("Cache-Control", "private, max-age=86400");
+  return reply.send(downloaded.contentBytes);
+}
 
 export async function registerExchangeMailRoutes(app: FastifyInstance): Promise<void> {
   await ensureMailSchemaColumns();
@@ -396,7 +461,7 @@ export async function registerExchangeMailRoutes(app: FastifyInstance): Promise<
         .orderBy(asc(exchangeMailMessages.receivedAt), asc(exchangeMailMessages.id))
         .limit(100);
 
-      const unhydrated = rows.filter((r) => !r.bodyText && !r.bodyHtml);
+      const unhydrated = rows.filter(needsMailHydration);
       if (unhydrated.length > 0) {
         const account = await getConnectedAccount(auth.sub);
         if (account) {
@@ -448,7 +513,7 @@ export async function registerExchangeMailRoutes(app: FastifyInstance): Promise<
   app.get<{ Params: { id: string } }>("/api/v1/exchange/mail/:id", async (request) => {
     const auth = await requireExchEmployee(request);
     const row = await findMailOrThrow(auth.sub, request.params.id);
-    if (!row.bodyText && !row.bodyHtml) {
+    if (needsMailHydration(row)) {
       const account = await getConnectedAccount(auth.sub);
       if (account) {
         try {
@@ -494,47 +559,21 @@ export async function registerExchangeMailRoutes(app: FastifyInstance): Promise<
   });
 
   app.get<{
-    Params: { id: string; attachmentId: string };
+    Params: { id: string };
+    Querystring: { attachmentId?: string; token?: string; download?: string };
+  }>("/api/v1/exchange/mail/:id/attachment", async (request, reply) => {
+    const rawId = request.query.attachmentId?.trim();
+    if (!rawId) throw new HttpError(400, "Укажите attachmentId");
+    return serveMailAttachment(request, reply, request.params.id, rawId, request.query);
+  });
+
+  app.get<{
+    Params: { id: string; "*": string };
     Querystring: { token?: string; download?: string };
-  }>("/api/v1/exchange/mail/:id/attachments/:attachmentId", async (request, reply) => {
-    const auth = await requireUser(
-      request,
-      typeof request.query.token === "string" ? request.query.token : null,
-    );
-    if (auth.role === "guest") throw new HttpError(401, "Unauthorized");
-    const row = await findMailOrThrow(auth.sub, request.params.id);
-    const attId = decodeURIComponent(request.params.attachmentId);
-    const attMeta = (Array.isArray(row.attachments) ? row.attachments : []).find(
-      (a) => a.attachmentId === attId,
-    );
-    if (!attMeta) throw new HttpError(404, "Вложение не найдено");
-    const account = await getConnectedAccount(auth.sub);
-    if (!account) throw new HttpError(400, "Аккаунт Exchange не подключён");
-    const downloaded = await ewsGetAttachment(accountRowToEwsConfig(account), attMeta.attachmentId);
-    const safeFileName = (downloaded.name || attMeta.name || "attachment").replace(/["\r\n]/g, "_");
-    const rawContentType = (
-      downloaded.contentType ||
-      attMeta.contentType ||
-      "application/octet-stream"
-    )
-      .split(";")[0]!
-      .trim()
-      .toLowerCase();
-    const isInlineSafe =
-      INLINE_SAFE_MIME.has(rawContentType) &&
-      matchesSafeInlineMagicBytes(rawContentType, downloaded.contentBytes);
-    const forceDownload = request.query.download === "1" || !isInlineSafe;
-    const responseMime = isInlineSafe ? rawContentType : "application/octet-stream";
-    reply
-      .header("Content-Type", responseMime)
-      .header(
-        "Content-Disposition",
-        `${forceDownload ? "attachment" : "inline"}; filename*=UTF-8''${encodeURIComponent(safeFileName)}`,
-      )
-      .header("X-Content-Type-Options", "nosniff")
-      .header("Content-Security-Policy", "sandbox")
-      .header("Cache-Control", "private, max-age=300");
-    return reply.send(downloaded.contentBytes);
+  }>("/api/v1/exchange/mail/:id/attachments/*", async (request, reply) => {
+    const rawId = request.params["*"];
+    if (!rawId) throw new HttpError(400, "Укажите attachmentId");
+    return serveMailAttachment(request, reply, request.params.id, rawId, request.query);
   });
 
   registerExchangeMailActionRoutes(app);

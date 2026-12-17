@@ -189,6 +189,7 @@ export const AI_USAGE_RANGES = ["24h", "7d", "30d", "all"] as const;
 export const USER_NOTIFICATION_TYPES = [
   "missed_call",
   "meeting_invited",
+  "meeting_reminder",
   "meeting_deleted",
   "added_to_conversation",
   "lobby_request",

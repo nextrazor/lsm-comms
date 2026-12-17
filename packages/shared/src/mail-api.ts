@@ -15,12 +15,12 @@ export function getExchangeMailAttachmentUrl(
   baseUrl = "",
 ): string {
   const base = baseUrl.replace(/\/+$/, "");
-  const path = `${base}/api/v1/exchange/mail/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`;
+  const path = `${base}/api/v1/exchange/mail/${encodeURIComponent(messageId)}/attachment`;
   const params = new URLSearchParams();
+  params.set("attachmentId", attachmentId);
   if (token) params.set("token", token);
   if (download) params.set("download", "1");
-  const query = params.toString();
-  return query ? `${path}?${query}` : path;
+  return `${path}?${params.toString()}`;
 }
 
 export function getExchangeMailEmlUrl(

@@ -6,6 +6,7 @@ import type {
   ExchangeMailMessageDTO,
   ExchangeMailSettingsDTO,
   ForwardExchangeMailAttachmentRef,
+  MailSignatureDTO,
   PublicUser,
   SendExchangeMailAttachmentInput,
   SendExchangeMailInput,
@@ -22,16 +23,19 @@ import {
 } from "./MailComposeAttachments";
 import { MailComposeRecipients } from "./MailComposeRecipients";
 import {
-  buildComposeSendPayload,
+  applyComposeSignature,
   computeComposeInitialBodies,
   computeComposeInitSignature,
+  detectSignatureIdInHtml,
   escComposeHtml,
   getComposeModeLabel,
+  getNormalizedMailSignatures,
   mapSavedDraftAttachments,
   mentionsMissingAttachment,
   mergeUniqueRecipients,
+  prepareComposeSubmission,
   queryEditorFormatState,
-  validateComposeInputs,
+  resolveDefaultMailSignature,
 } from "./mailComposeUtils";
 import { readFileAsMailAttachment, readFileListAsMailAttachments } from "./mailThreading";
 
@@ -47,6 +51,7 @@ export interface MailComposeViewProps {
   onMinimize?: () => void;
   onMobileBack?: () => void;
   onDraftSummaryChange?: (info: { dirty: boolean; subject: string }) => void;
+  onOpenMailSettings?: () => void;
   onClose: () => void;
   onSendMail: (
     payload: SendExchangeMailInput,
@@ -66,6 +71,7 @@ export function MailComposeView({
   onMinimize,
   onMobileBack,
   onDraftSummaryChange,
+  onOpenMailSettings,
   onClose,
   onSendMail,
 }: MailComposeViewProps) {
@@ -99,35 +105,32 @@ export function MailComposeView({
   const [contactModalTarget, setContactModalTarget] = useState<"to" | "cc" | "bcc" | null>(null);
   const [activeFormats, setActiveFormats] = useState<Record<string, boolean>>({});
   const [activeFontSize, setActiveFontSize] = useState("3");
+  const [activeSignatureId, setActiveSignatureId] = useState<string | null>(null);
+  const signatures = useMemo(() => getNormalizedMailSignatures(mailSettings), [mailSettings]);
 
   const editorRef = useRef<HTMLDivElement | null>(null);
   const subjectInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const mailSettingsRef = useRef(mailSettings);
-  mailSettingsRef.current = mailSettings;
   const dirtySinceSaveRef = useRef(false);
   const autosaveInFlightRef = useRef<Promise<void> | null>(null);
-  const draftIdRef = useRef<string | undefined>(undefined);
-  draftIdRef.current = draftId;
-  const toListRef = useRef(toList);
-  toListRef.current = toList;
-  const ccListRef = useRef(ccList);
-  ccListRef.current = ccList;
-  const bccListRef = useRef(bccList);
-  bccListRef.current = bccList;
-  const attachmentsRef = useRef(attachments);
-  attachmentsRef.current = attachments;
-  const existingAttsRef = useRef(existingAttachments);
-  existingAttsRef.current = existingAttachments;
+  const liveSnapshot = {
+    draftId,
+    toList,
+    ccList,
+    bccList,
+    attachments,
+    existingAttachments,
+    mailSettings,
+    initial,
+  };
+  const liveRef = useRef(liveSnapshot);
+  liveRef.current = liveSnapshot;
 
   const initSig = useMemo(() => computeComposeInitSignature(initial), [initial]);
 
-  const initialRef = useRef(initial);
-  initialRef.current = initial;
   useEffect(() => {
     if (!initSig) return;
-    const init = initialRef.current;
-    const st = mailSettingsRef.current;
+    const { initial: init, mailSettings: st } = liveRef.current;
     const { fullText, fullHtml, format } = computeComposeInitialBodies(init, st);
     setToList(init?.to ?? []);
     setCcList(init?.cc ?? []);
@@ -147,6 +150,12 @@ export function MailComposeView({
     setAutosaveStatus(null);
     setComposeError(null);
     setConfirmDiscardOpen(false);
+    setActiveSignatureId(
+      detectSignatureIdInHtml(fullHtml) ??
+        (!init?.draftId && !init?.bodyHtml
+          ? (resolveDefaultMailSignature(st, init?.mode ?? "new")?.id ?? null)
+          : null),
+    );
     dirtySinceSaveRef.current = false;
     if (editorRef.current) editorRef.current.innerHTML = fullHtml;
   }, [initSig]);
@@ -224,49 +233,20 @@ export function MailComposeView({
     saveAsDraft: boolean,
     allowEmptySubject = false,
   ): SendExchangeMailInput | null => {
-    const currentPlain =
-      composeFormat === "html"
-        ? (editorRef.current?.textContent ?? plainBody).trim()
-        : plainBody.trim();
-    const currentHtml =
-      composeFormat === "html" ? (editorRef.current?.innerHTML ?? htmlBody).trim() : "";
-
-    const curTo = toListRef.current;
-    const curCc = ccListRef.current;
-    const curBcc = bccListRef.current;
-    const curAtts = attachmentsRef.current;
-    const curExisting = existingAttsRef.current;
-    if (!saveAsDraft) {
-      const check = validateComposeInputs({
-        toList: curTo,
-        ccList: curCc,
-        bccList: curBcc,
-        subject,
-        currentPlain,
-        currentHtml,
-        isHtml: composeFormat === "html",
-        hasQuotedText: Boolean(initial?.quotedText),
-        attachmentsCount: curAtts.length + curExisting.length,
-        allowEmptySubject,
-      });
-      if (check.error) {
-        setComposeError(check.error);
-        return null;
-      }
-      if (check.warnNoSubject) {
-        setNoSubjectWarn(true);
-        return null;
-      }
-    }
-
-    return buildComposeSendPayload({
-      toList: curTo,
-      ccList: curCc,
-      bccList: curBcc,
+    const isHtml = composeFormat === "html";
+    const currentPlain = isHtml
+      ? (editorRef.current?.textContent ?? plainBody).trim()
+      : plainBody.trim();
+    const currentHtml = isHtml ? (editorRef.current?.innerHTML ?? htmlBody).trim() : "";
+    const cur = liveRef.current;
+    const res = prepareComposeSubmission({
+      toList: cur.toList,
+      ccList: cur.ccList,
+      bccList: cur.bccList,
       subject,
       currentPlain,
       currentHtml,
-      isHtml: composeFormat === "html",
+      isHtml,
       importance,
       includeQuote,
       quotedHtml: initial?.quotedHtml,
@@ -274,11 +254,15 @@ export function MailComposeView({
       replyToMessageId: initial?.replyToMessageId,
       replyMode: initial?.mode,
       saveAsDraft,
-      draftId: draftIdRef.current,
+      draftId: cur.draftId,
       requestReadReceipt,
-      attachments: curAtts,
-      existingAttachments: curExisting,
+      attachments: cur.attachments,
+      existingAttachments: cur.existingAttachments,
+      allowEmptySubject,
     });
+    if (res.error) setComposeError(res.error);
+    if (res.warnNoSubject) setNoSubjectWarn(true);
+    return res.payload;
   };
 
   async function submitCompose(
@@ -309,28 +293,29 @@ export function MailComposeView({
       return;
     }
     setMissingAttWarn(false);
-    const sentLocalSnapshot = new Set(attachmentsRef.current.map((a) => `${a.name}:${a.size}`));
+    const sentLocalSnapshot = new Set(
+      liveRef.current.attachments.map((a) => `${a.name}:${a.size}`),
+    );
     const run = (async () => {
       try {
         const res = await onSendMail(payload, { silent: saveAsDraft && keepOpen });
         dirtySinceSaveRef.current = false;
         if (saveAsDraft && keepOpen) {
-          if (res?.id) {
-            draftIdRef.current = res.id;
-            setDraftId(res.id);
+          const nextId = res?.message?.id ?? res?.id;
+          if (nextId) {
+            liveRef.current.draftId = nextId;
+            setDraftId(nextId);
           }
           if (res?.message) {
-            draftIdRef.current = res.message.id;
-            setDraftId(res.message.id);
             const mapped = mapSavedDraftAttachments(
               res.message,
-              attachmentsRef.current,
+              liveRef.current.attachments,
               sentLocalSnapshot,
             );
             if (mapped) {
-              existingAttsRef.current = mapped.nextExisting;
+              liveRef.current.existingAttachments = mapped.nextExisting;
               setExistingAttachments(mapped.nextExisting);
-              attachmentsRef.current = mapped.remainingLocal;
+              liveRef.current.attachments = mapped.remainingLocal;
               setAttachments(mapped.remainingLocal);
             }
           }
@@ -404,6 +389,27 @@ export function MailComposeView({
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
   }, []);
+
+  const handleSelectSignature = (sig: MailSignatureDTO | null) => {
+    const curHtml = editorRef.current?.innerHTML ?? htmlBody;
+    const curPlain =
+      composeFormat === "html" ? (editorRef.current?.textContent ?? plainBody) : plainBody;
+    const { nextHtml, nextPlain } = applyComposeSignature({
+      composeFormat,
+      currentHtml: curHtml,
+      currentPlain: curPlain,
+      signature: sig,
+    });
+    if (composeFormat === "html") {
+      if (editorRef.current) editorRef.current.innerHTML = nextHtml;
+      setHtmlBody(nextHtml);
+      setPlainBody(editorRef.current?.textContent ?? nextPlain);
+    } else {
+      setPlainBody(nextPlain);
+    }
+    setActiveSignatureId(sig?.id ?? null);
+    dirtySinceSaveRef.current = true;
+  };
 
   const composeModeLabel = getComposeModeLabel(initial?.mode, draftId);
 
@@ -486,17 +492,17 @@ export function MailComposeView({
           onSearchGal={onSearchGal}
           onChangeTo={(next) => {
             dirtySinceSaveRef.current = true;
-            toListRef.current = next;
+            liveRef.current.toList = next;
             setToList(next);
           }}
           onChangeCc={(next) => {
             dirtySinceSaveRef.current = true;
-            ccListRef.current = next;
+            liveRef.current.ccList = next;
             setCcList(next);
           }}
           onChangeBcc={(next) => {
             dirtySinceSaveRef.current = true;
-            bccListRef.current = next;
+            liveRef.current.bccList = next;
             setBccList(next);
           }}
           onShowCc={() => setShowCc(true)}
@@ -574,6 +580,10 @@ export function MailComposeView({
         fileInputRef={fileInputRef}
         sending={sending}
         requestReadReceipt={requestReadReceipt}
+        signatures={signatures}
+        activeSignatureId={activeSignatureId}
+        onSelectSignature={handleSelectSignature}
+        onOpenSignatureSettings={onOpenMailSettings}
         onToggleReadReceipt={() => setRequestReadReceipt((v) => !v)}
         onAddFiles={(files) => void handleAddFiles(files)}
         onSaveDraft={() => void submitCompose(true)}

@@ -1,5 +1,5 @@
 import type { ConversationSummaryDTO, MeetingSummary } from "@lsm/shared/client";
-import { lazy, Suspense, useEffect } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useRef } from "react";
 import type { NavSection } from "../app/AppAuthGate";
 import type { WorkspaceToastItem } from "../WorkspaceToastStack";
 
@@ -51,7 +51,7 @@ export function useWorkspaceWhiteboardNav(opts: {
   ]);
 }
 
-export function WorkspaceWhiteboardsView(p: {
+export const WorkspaceWhiteboardsView = memo(function WorkspaceWhiteboardsView(p: {
   token: string;
   conversations: ConversationSummaryDTO[];
   initialSlug: string | null;
@@ -60,6 +60,12 @@ export function WorkspaceWhiteboardsView(p: {
   onOpenConversation: (conversationId: string) => void;
   pushToast: (t: Omit<WorkspaceToastItem, "id"> & { id?: string }) => string;
 }) {
+  const pushToastRef = useRef(p.pushToast);
+  pushToastRef.current = p.pushToast;
+  const handleNotify = useCallback((tone: "info" | "success" | "error", message: string) => {
+    pushToastRef.current({ tone, message });
+  }, []);
+
   return (
     <div className="flex flex-1 min-w-0 min-h-0 flex-col overflow-hidden">
       <Suspense fallback={null}>
@@ -70,9 +76,9 @@ export function WorkspaceWhiteboardsView(p: {
           onClearInitialSlug={p.onClearInitialSlug}
           onJoinCreatedMeeting={p.onJoinCreatedMeeting}
           onOpenConversation={p.onOpenConversation}
-          onNotify={(tone, message) => p.pushToast({ tone, message })}
+          onNotify={handleNotify}
         />
       </Suspense>
     </div>
   );
-}
+});

@@ -1,6 +1,9 @@
 import {
   type CalendarEventDTO,
-  DURATION_PRESETS,
+  clampMeetingDuration,
+  computeDurationFromStartEnd,
+  computeEndTimeFromDuration,
+  computeRescheduledSeriesStartIso,
   type ExchangeNotifyMode,
   formatZonedDateStr,
   formatZonedTimeStr,
@@ -10,8 +13,8 @@ import {
   type UpdateMeetingOccurrenceInput,
 } from "@lsm/shared/client";
 import { useEffect, useMemo, useState } from "react";
-import { Pressable, Text, TextInput, View } from "react-native";
-import { TABULAR_NUMS, useAppTheme } from "../../theme";
+import { Text, View } from "react-native";
+import { DurationPickerRow } from "../../components/meeting/DurationPickerRow";
 import {
   Btn,
   createThemedStyles,
@@ -22,6 +25,7 @@ import {
   SegmentedTabs,
   SwitchRow,
 } from "../../ui";
+import { toLocalDateNoon, toLocalTimeSafe } from "../meetingScheduleUi";
 import { AvailabilityStatusStrip } from "./AvailabilityStatusStrip";
 
 export interface RescheduleMeetingModalProps {
@@ -39,19 +43,6 @@ export interface RescheduleMeetingModalProps {
   ) => Promise<void>;
 }
 
-const parseDateOnly = (dateStr: string): Date => {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr);
-  if (!m) return new Date();
-  return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0);
-};
-
-const parseTimeOnly = (dateStr: string, timeStr: string): Date => {
-  const base = parseDateOnly(dateStr);
-  const m = /^(\d{2}):(\d{2})/.exec(timeStr);
-  base.setHours(m ? Number(m[1]) : 9, m ? Number(m[2]) : 0, 0, 0);
-  return base;
-};
-
 export function RescheduleMeetingModal({
   visible,
   event,
@@ -63,7 +54,6 @@ export function RescheduleMeetingModal({
   onRescheduleOccurrence,
   onRescheduleSeries,
 }: RescheduleMeetingModalProps) {
-  const { colors } = useAppTheme();
   const s = useStyles();
 
   const timezone = event?.meeting.timezone || getLocalTimezone();
@@ -71,7 +61,6 @@ export function RescheduleMeetingModal({
   const [dateStr, setDateStr] = useState("");
   const [timeStr, setTimeStr] = useState("09:00");
   const [durationMinutes, setDurationMinutes] = useState(60);
-  const [durationText, setDurationText] = useState("60");
   const [titleOverride, setTitleOverride] = useState("");
   const [notifyExchange, setNotifyExchange] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -80,11 +69,11 @@ export function RescheduleMeetingModal({
     if (!visible || !event) return;
     const tz = event.meeting.timezone || getLocalTimezone();
     const start = new Date(event.startAt);
+    const initDur = clampMeetingDuration(event.effectiveDurationMinutes);
     setScope(event.isRecurring ? "occurrence" : "series");
     setDateStr(formatZonedDateStr(start, tz));
     setTimeStr(formatZonedTimeStr(start, tz));
-    setDurationMinutes(event.effectiveDurationMinutes);
-    setDurationText(String(event.effectiveDurationMinutes));
+    setDurationMinutes(initDur);
     setTitleOverride(event.effectiveTitle);
     setNotifyExchange(true);
     setError(null);
@@ -94,7 +83,16 @@ export function RescheduleMeetingModal({
     () => (event ? event.meeting.participants.map((p) => p.userId) : []),
     [event],
   );
-  const externalEmails = useMemo(() => event?.meeting.externalAttendeeEmails ?? [], [event]);
+  const externalEmails = useMemo(
+    () =>
+      Array.from(
+        new Set([
+          ...(event?.meeting.externalAttendeeEmails ?? []),
+          ...(event?.meeting.optionalExternalAttendeeEmails ?? []),
+        ]),
+      ),
+    [event],
+  );
 
   const availabilityQuery = useMemo(() => {
     if (!visible || !event || !token || !dateStr || !timeStr) return null;
@@ -132,14 +130,6 @@ export function RescheduleMeetingModal({
     setTimeStr(formatZonedTimeStr(start, timezone));
   };
 
-  const handleDurationTextChange = (raw: string) => {
-    setDurationText(raw);
-    const num = Number.parseInt(raw.trim(), 10);
-    if (Number.isFinite(num) && num >= 5 && num <= 1440) {
-      setDurationMinutes(num);
-    }
-  };
-
   const handleSubmit = async () => {
     if (!event) return;
     setError(null);
@@ -148,7 +138,8 @@ export function RescheduleMeetingModal({
       setError("Укажите корректную дату и время начала встречи");
       return;
     }
-    const clampedDuration = Math.max(5, Math.min(1440, durationMinutes || 60));
+    const resolvedDuration = clampMeetingDuration(durationMinutes);
+    setDurationMinutes(resolvedDuration);
     const notifyAttendees: ExchangeNotifyMode = notifyExchange ? "auto" : "none";
 
     try {
@@ -158,14 +149,21 @@ export function RescheduleMeetingModal({
           originalStartAt: event.originalStartAt,
           occurrenceIndex: event.occurrenceIndex,
           newStartAt: parsedDate.toISOString(),
-          durationMinutes: clampedDuration,
+          durationMinutes: resolvedDuration,
           title: trimmedTitle && trimmedTitle !== event.meeting.title ? trimmedTitle : undefined,
           notifyAttendees,
         });
       } else {
+        const nextSeriesScheduledAt = computeRescheduledSeriesStartIso(
+          event.startAt,
+          event.meeting.scheduledAt,
+          parsedDate.toISOString(),
+          event.isRecurring,
+          timezone,
+        );
         await onRescheduleSeries(event.meetingId, {
-          scheduledAt: parsedDate.toISOString(),
-          durationMinutes: clampedDuration,
+          scheduledAt: nextSeriesScheduledAt,
+          durationMinutes: resolvedDuration,
           notifyAttendees,
         });
       }
@@ -175,11 +173,14 @@ export function RescheduleMeetingModal({
     }
   };
 
-  const dateValue = useMemo(() => (dateStr ? parseDateOnly(dateStr) : new Date()), [dateStr]);
-  const timeValue = useMemo(
-    () => (dateStr ? parseTimeOnly(dateStr, timeStr) : new Date()),
-    [dateStr, timeStr],
+  const effectiveDuration = clampMeetingDuration(durationMinutes);
+  const endInfo = useMemo(
+    () => computeEndTimeFromDuration(timeStr, effectiveDuration, { dateStr, timeZone: timezone }),
+    [dateStr, effectiveDuration, timeStr, timezone],
   );
+  const dateValue = useMemo(() => (dateStr ? toLocalDateNoon(dateStr) : new Date()), [dateStr]);
+  const timeValue = useMemo(() => toLocalTimeSafe(timeStr), [timeStr]);
+  const endTimeValue = useMemo(() => toLocalTimeSafe(endInfo.endTimeStr), [endInfo.endTimeStr]);
 
   const isDirty = useMemo(() => {
     if (!event) return false;
@@ -189,11 +190,11 @@ export function RescheduleMeetingModal({
       scope !== (event.isRecurring ? "occurrence" : "series") ||
       dateStr !== formatZonedDateStr(start, tz) ||
       timeStr !== formatZonedTimeStr(start, tz) ||
-      durationText !== String(event.effectiveDurationMinutes) ||
+      effectiveDuration !== event.effectiveDurationMinutes ||
       titleOverride !== event.effectiveTitle ||
       !notifyExchange
     );
-  }, [event, scope, dateStr, timeStr, durationText, titleOverride, notifyExchange]);
+  }, [event, scope, dateStr, timeStr, effectiveDuration, titleOverride, notifyExchange]);
 
   if (!event) return null;
 
@@ -238,25 +239,24 @@ export function RescheduleMeetingModal({
           </View>
         ) : null}
 
+        <View style={s.fieldBlock}>
+          <DateTimeField
+            label="Дата"
+            mode="date"
+            value={dateValue}
+            onChange={(d) => {
+              const y = d.getFullYear();
+              const m = String(d.getMonth() + 1).padStart(2, "0");
+              const day = String(d.getDate()).padStart(2, "0");
+              setDateStr(`${y}-${m}-${day}`);
+            }}
+          />
+        </View>
         <View style={s.twoCols}>
           <View style={s.flex1}>
             <DateTimeField
-              label="Дата"
-              mode="date"
-              value={dateValue}
-              onChange={(d) => {
-                const y = d.getFullYear();
-                const m = String(d.getMonth() + 1).padStart(2, "0");
-                const day = String(d.getDate()).padStart(2, "0");
-                setDateStr(`${y}-${m}-${day}`);
-              }}
-            />
-          </View>
-          <View style={s.flex1}>
-            <DateTimeField
-              label="Время"
+              label="Начало"
               mode="time"
-              minuteInterval={5}
               value={timeValue}
               onChange={(d) => {
                 const hh = String(d.getHours()).padStart(2, "0");
@@ -265,38 +265,29 @@ export function RescheduleMeetingModal({
               }}
             />
           </View>
-        </View>
-
-        <View style={s.fieldBlock}>
-          <Text style={s.fieldLabel}>Длительность ({timezone})</Text>
-          <View style={s.presetsRow}>
-            {DURATION_PRESETS.map((preset) => {
-              const active = durationMinutes === preset.minutes;
-              return (
-                <Pressable
-                  key={preset.minutes}
-                  onPress={() => {
-                    setDurationMinutes(preset.minutes);
-                    setDurationText(String(preset.minutes));
-                  }}
-                  style={[s.presetChip, active && s.presetChipActive]}
-                >
-                  <Text style={[s.presetText, TABULAR_NUMS, active && s.presetTextActive]}>
-                    {preset.label}
-                  </Text>
-                </Pressable>
-              );
-            })}
-            <TextInput
-              value={durationText}
-              onChangeText={handleDurationTextChange}
-              keyboardType="number-pad"
-              placeholder="мин"
-              placeholderTextColor={colors.textDim}
-              style={[s.customDurationInput, TABULAR_NUMS]}
+          <View style={s.flex1}>
+            <DateTimeField
+              label={endInfo.dayOffset > 0 ? `Конец (+${endInfo.dayOffset} д.)` : "Конец"}
+              mode="time"
+              value={endTimeValue}
+              onChange={(d) => {
+                const hh = String(d.getHours()).padStart(2, "0");
+                const mm = String(d.getMinutes()).padStart(2, "0");
+                const nextDur = computeDurationFromStartEnd(timeStr, `${hh}:${mm}`, {
+                  dateStr,
+                  timeZone: timezone,
+                });
+                setDurationMinutes(nextDur);
+              }}
             />
           </View>
         </View>
+
+        <DurationPickerRow
+          label={`Длительность (${timezone})`}
+          durationMinutes={durationMinutes}
+          onChangeDuration={(m) => setDurationMinutes(clampMeetingDuration(m))}
+        />
 
         {event.isRecurring && scope === "occurrence" ? (
           <FormField
@@ -333,33 +324,5 @@ const useStyles = createThemedStyles((colors) => ({
   twoCols: { flexDirection: "row", gap: 10 },
   fieldBlock: { gap: 6 },
   fieldLabel: { color: colors.textDim, fontSize: 12, fontWeight: "700" },
-  presetsRow: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 },
-  presetChip: {
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.surfaceElevated,
-  },
-  presetChipActive: {
-    borderColor: colors.accent,
-    backgroundColor: colors.accentSoft,
-  },
-  presetText: { color: colors.textMuted, fontSize: 12.5, fontWeight: "700" },
-  presetTextActive: { color: colors.accent },
-  customDurationInput: {
-    width: 58,
-    paddingHorizontal: 8,
-    paddingVertical: 6,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: colors.border,
-    backgroundColor: colors.surfaceElevated,
-    color: colors.text,
-    fontSize: 12.5,
-    fontWeight: "700",
-    textAlign: "center",
-  },
   footerRow: { flexDirection: "row", gap: 10 },
 }));

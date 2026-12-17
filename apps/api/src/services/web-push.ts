@@ -15,7 +15,11 @@ import {
   hasFocusedSocketViewingConversation,
 } from "../realtime/client-focus.js";
 import { sendDevicePushToUsers } from "./device-push.js";
-import { applyPrivacyMask, isCategoryEnabledForDevice } from "./notification-privacy.js";
+import {
+  applyPrivacyMask,
+  isCategoryEnabledForDevice,
+  type PushNotificationCategory,
+} from "./notification-privacy.js";
 import { validateOutboundUrl } from "./url-guard.js";
 
 interface VapidConfig {
@@ -141,7 +145,7 @@ async function sendWebPushToUserSubs(
   uniqIds: string[],
   payload: PushNotificationPayloadDTO,
   options: {
-    category: "messages" | "calls" | "mail" | "test";
+    category: PushNotificationCategory;
     ttl?: number;
     urgency?: "very-low" | "low" | "normal" | "high";
   },
@@ -163,7 +167,11 @@ async function sendWebPushToUserSubs(
       return trackedSubs ? trackedSubs.has(s.id) : s.notifyCalls;
     }
     if (!isCategoryEnabledForDevice(s, options.category)) return false;
-    if (options.category === "messages" || options.category === "mail") {
+    if (
+      options.category === "messages" ||
+      options.category === "mail" ||
+      options.category === "meetings"
+    ) {
       if (getFocusedPushEndpointsForUser(s.userId).has(s.endpoint)) return false;
     }
     if (
@@ -258,7 +266,7 @@ export async function sendPushToUsers(
   userIds: string[],
   payload: PushNotificationPayloadDTO,
   options: {
-    category: "messages" | "calls" | "mail" | "test";
+    category: PushNotificationCategory;
     ttl?: number;
     urgency?: "very-low" | "low" | "normal" | "high";
   },

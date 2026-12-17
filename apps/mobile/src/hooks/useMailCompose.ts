@@ -1,12 +1,18 @@
 import {
+  applySignatureToHtmlBody,
+  applySignatureToPlainBody,
   buildComposeSendPayload,
   computeComposeInitialBodies,
   computeComposeInitSignature,
+  detectSignatureIdInHtml,
   type ExchangeMailImportance,
   type ExchangeMailSettingsDTO,
+  getNormalizedMailSignatures,
   type MailComposeInitial,
+  type MailSignatureDTO,
   mapSavedDraftAttachments,
   mentionsMissingAttachment,
+  resolveDefaultMailSignature,
   type SendExchangeMailInput,
   type SizedExistingMailAttachment,
   type SizedMailAttachment,
@@ -66,6 +72,9 @@ export function useMailCompose({
   );
   const [autosaveAt, setAutosaveAt] = useState<string | null>(null);
   const [pickerBusy, setPickerBusy] = useState(false);
+  const [activeSignatureId, setActiveSignatureId] = useState<string | null>(null);
+  const [editorRevision, setEditorRevision] = useState(0);
+  const signatures = useMemo(() => getNormalizedMailSignatures(mailSettings), [mailSettings]);
 
   const baselineRef = useRef("");
   const lastSavedKeyRef = useRef("");
@@ -110,6 +119,12 @@ export function useMailCompose({
     setConfirmDiscardOpen(false);
     setAutosaveStatus(initial?.draftId ? "saved" : "idle");
     setAutosaveAt(null);
+    setActiveSignatureId(
+      detectSignatureIdInHtml(computed.fullHtml) ??
+        (!initial?.draftId && !initial?.bodyHtml
+          ? (resolveDefaultMailSignature(mailSettings, initial?.mode ?? "new")?.id ?? null)
+          : null),
+    );
     const snap = JSON.stringify({
       to: nextTo,
       cc: nextCc,
@@ -394,6 +409,21 @@ export function useMailCompose({
     ],
   );
 
+  const applySignature = useCallback(
+    (sig: MailSignatureDTO | null) => {
+      if (bodyFormat === "html") {
+        const nextHtml = applySignatureToHtmlBody(htmlBody, sig, (raw) => raw);
+        setHtmlBody(nextHtml);
+        setPlainBody(applySignatureToPlainBody(plainBody, sig));
+        setEditorRevision((r) => r + 1);
+      } else {
+        setPlainBody(applySignatureToPlainBody(plainBody, sig));
+      }
+      setActiveSignatureId(sig?.id ?? null);
+    },
+    [bodyFormat, htmlBody, plainBody],
+  );
+
   const requestClose = useCallback(() => {
     if (isDirty) setConfirmDiscardOpen(true);
     else onClose();
@@ -437,6 +467,10 @@ export function useMailCompose({
     autosaveStatus,
     autosaveAt,
     pickerBusy,
+    signatures,
+    activeSignatureId,
+    editorRevision,
+    applySignature,
     isDirty,
     pickFiles,
     pickImages,

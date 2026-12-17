@@ -1,7 +1,7 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import {
   type CalendarAvailabilityResponseDTO,
-  DURATION_PRESETS,
+  computeEndTimeFromDuration,
   formatZonedDateStr,
   formatZonedHM,
   getDayWindowInTimezone,
@@ -14,15 +14,16 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, Text, View } from "react-native";
 import { mobileApi } from "../../api";
+import { DurationPickerRow } from "../../components/meeting/DurationPickerRow";
 import { TABULAR_NUMS, useAppTheme } from "../../theme";
-import { Badge, Btn, createThemedStyles, DateTimeField, ErrorBanner } from "../../ui";
+import { ActionSheet, Badge, Btn, createThemedStyles, DateTimeField, ErrorBanner } from "../../ui";
+import { resolveTimezoneOptions } from "../meetingScheduleUi";
 import {
   computeSummarySlots,
   isSlotInWorkingWindow,
   SA_SLOT_STEP,
   SA_SLOT_WIDTH,
   SchedulingAssistantGrid,
-  saMinutesToHM,
   saParseDateOnly,
   saParseTimeOnly,
   saParseTimeToMinutes,
@@ -50,12 +51,17 @@ export interface SchedulingAssistantViewProps {
   onChangeParticipants: (nextIds: string[]) => void;
   onChangeDate: (nextDateStr: string) => void;
   onChangeTime: (nextTimeStr: string) => void;
+  onChangeDateTime?: (nextDateStr: string, nextTimeStr: string) => void;
   onChangeDuration: (nextDurationMinutes: number) => void;
+  onChangeTimezone?: (nextTimezone: string) => void;
   excludeMeetingId?: string | null;
   excludeOccurrenceStartAt?: string | null;
   exchangeConnected?: boolean;
   onOpenExchangeSettings?: () => void;
   onCreateMeetingFromSlot?: () => void;
+  onSummaryChange?: (summary: CalendarAvailabilityResponseDTO["proposedSummary"]) => void;
+  initialData?: CalendarAvailabilityResponseDTO | null;
+  onDataChange?: (data: CalendarAvailabilityResponseDTO | null) => void;
   mode?: "embedded" | "standalone";
 }
 
@@ -75,12 +81,17 @@ export function SchedulingAssistantView({
   onChangeParticipants,
   onChangeDate,
   onChangeTime,
+  onChangeDateTime,
   onChangeDuration,
+  onChangeTimezone,
   excludeMeetingId = null,
   excludeOccurrenceStartAt = null,
   exchangeConnected = false,
   onOpenExchangeSettings,
   onCreateMeetingFromSlot,
+  onSummaryChange,
+  initialData,
+  onDataChange,
   mode = "standalone",
 }: SchedulingAssistantViewProps) {
   const { colors } = useAppTheme();
@@ -89,11 +100,14 @@ export function SchedulingAssistantView({
 
   const [showFullDay, setShowFullDay] = useState(false);
   const [showAllSlots, setShowAllSlots] = useState(false);
-  const [data, setData] = useState<CalendarAvailabilityResponseDTO | null>(null);
+  const [tzSheetOpen, setTzSheetOpen] = useState(false);
+  const [data, setData] = useState<CalendarAvailabilityResponseDTO | null>(initialData ?? null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
   const handledTickRef = useRef(0);
+  const onDataChangeRef = useRef(onDataChange);
+  onDataChangeRef.current = onDataChange;
 
   const dayWindow = useMemo(() => getDayWindowInTimezone(dateStr, timezone), [dateStr, timezone]);
   const proposedDate = useMemo(
@@ -129,7 +143,10 @@ export function SchedulingAssistantView({
           forceRefresh,
         })
         .then((res) => {
-          if (!cancelled) setData(res);
+          if (!cancelled) {
+            setData(res);
+            onDataChangeRef.current?.(res);
+          }
         })
         .catch((err) => {
           if (!cancelled)
@@ -159,10 +176,20 @@ export function SchedulingAssistantView({
 
   const selStart = useMemo(() => saParseTimeToMinutes(timeStr), [timeStr]);
   const selDur = Math.max(5, Math.min(1440, durationMinutes || 60));
-  const selEnd = selStart + selDur;
-  const effectiveFullDay = showFullDay || selStart < 8 * 60 || selEnd > 20 * 60;
+  const selEndInfo = useMemo(
+    () => computeEndTimeFromDuration(timeStr, selDur, { dateStr, timeZone: timezone }),
+    [dateStr, selDur, timeStr, timezone],
+  );
+  const selEndTimelineMin = useMemo(() => {
+    const raw = selEndInfo.dayOffset * 1440 + saParseTimeToMinutes(selEndInfo.endTimeStr);
+    return raw > selStart ? raw : Math.max(selStart + 15, selStart + selDur);
+  }, [selDur, selEndInfo.dayOffset, selEndInfo.endTimeStr, selStart]);
+  const forcedFullDay = selStart < 8 * 60 || selEndTimelineMin > 20 * 60;
+  const effectiveFullDay = showFullDay || forcedFullDay;
   const startHour = effectiveFullDay ? 0 : 8;
-  const endHour = effectiveFullDay ? 24 : 20;
+  const endHour = effectiveFullDay
+    ? Math.max(24, Math.min(48, Math.ceil(selEndTimelineMin / 60)))
+    : 20;
   const startMin = startHour * 60;
   const endMin = endHour * 60;
   const totalViewMin = endMin - startMin;
@@ -180,39 +207,53 @@ export function SchedulingAssistantView({
 
   const selectionOverlay = useMemo(() => {
     const cs = Math.max(startMin, selStart);
-    const ce = Math.min(endMin, selEnd);
+    const ce = Math.min(endMin, selEndTimelineMin);
     return ce <= cs
       ? null
       : {
           left: ((cs - startMin) / totalViewMin) * timelineWidth,
           width: Math.max(4, ((ce - cs) / totalViewMin) * timelineWidth),
         };
-  }, [endMin, selEnd, selStart, startMin, timelineWidth, totalViewMin]);
+  }, [endMin, selEndTimelineMin, selStart, startMin, timelineWidth, totalViewMin]);
 
   const attendees = data?.attendees ?? [];
   const summary = data?.proposedSummary ?? null;
 
+  useEffect(() => {
+    onSummaryChange?.(summary);
+  }, [onSummaryChange, summary]);
+
   const suggestedSlots = useMemo(() => {
     const raw = data?.suggestedSlots ?? [];
-    if (showFullDay) return raw;
+    if (effectiveFullDay) return raw;
     const inWin = raw.filter((sl) => isSlotInWorkingWindow(sl.startAt, timezone));
     return inWin.length > 0 ? inWin : raw;
-  }, [data?.suggestedSlots, showFullDay, timezone]);
+  }, [data?.suggestedSlots, effectiveFullDay, timezone]);
 
   const summarySlots = useMemo(
-    () => computeSummarySlots(attendees, dayWindow, slotMinutes),
-    [attendees, dayWindow, slotMinutes],
+    () => computeSummarySlots(attendees, dayWindow, slotMinutes, dateStr, timezone),
+    [attendees, dateStr, dayWindow, slotMinutes, timezone],
+  );
+
+  const applyDateAndTime = useCallback(
+    (nextDate: string, nextTime: string) => {
+      if (onChangeDateTime) onChangeDateTime(nextDate, nextTime);
+      else {
+        onChangeDate(nextDate);
+        onChangeTime(nextTime);
+      }
+    },
+    [onChangeDate, onChangeDateTime, onChangeTime],
   );
 
   const applySlot = useCallback(
     (slot: SuggestedTimeSlotDTO) => {
       const d = new Date(slot.startAt);
       if (Number.isFinite(d.getTime())) {
-        onChangeDate(formatZonedDateStr(d, timezone));
-        onChangeTime(formatZonedHM(slot.startAt, timezone));
+        applyDateAndTime(formatZonedDateStr(d, timezone), formatZonedHM(slot.startAt, timezone));
       }
     },
-    [onChangeDate, onChangeTime, timezone],
+    [applyDateAndTime, timezone],
   );
 
   const findNextFree = () => {
@@ -240,7 +281,10 @@ export function SchedulingAssistantView({
             <DateTimeField
               mode="date"
               value={saParseDateOnly(dateStr)}
-              onChange={(d) => onChangeDate(formatZonedDateStr(d, timezone))}
+              onChange={(d) => {
+                const pad = (n: number) => String(n).padStart(2, "0");
+                onChangeDate(`${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`);
+              }}
               testID="sa-date-input"
             />
           </View>
@@ -255,55 +299,55 @@ export function SchedulingAssistantView({
         </View>
 
         <View style={s.timeRow}>
-          <View style={s.flex1}>
-            <DateTimeField
-              mode="time"
-              value={saParseTimeOnly(dateStr, timeStr)}
-              onChange={(d) => onChangeTime(formatZonedHM(d.toISOString(), timezone))}
-              minuteInterval={15}
-              testID="sa-time-input"
-            />
+          <View style={s.timeGroup}>
+            <View style={s.timeFieldWrap}>
+              <DateTimeField
+                mode="time"
+                value={saParseTimeOnly(dateStr, timeStr)}
+                onChange={(d) => {
+                  const pad = (n: number) => String(n).padStart(2, "0");
+                  onChangeTime(`${pad(d.getHours())}:${pad(d.getMinutes())}`);
+                }}
+                minuteInterval={5}
+                testID="sa-time-input"
+              />
+            </View>
+            <Text style={[s.endTimeLabel, TABULAR_NUMS]}>
+              – {selEndInfo.endTimeStr}
+              {selEndInfo.dayOffset > 0 ? ` (+${selEndInfo.dayOffset} д.)` : ""}
+            </Text>
           </View>
-          <Text style={[s.endTimeLabel, TABULAR_NUMS]}>– {saMinutesToHM(selEnd)}</Text>
-          <Btn
-            label={effectiveFullDay ? "00–24" : "08–20"}
-            icon="time-outline"
-            variant={effectiveFullDay ? "primary" : "outline"}
-            size="xs"
-            onPress={() => setShowFullDay((v) => !v)}
-          />
-          <Pressable
-            disabled={loading}
-            onPress={() => setRefreshTick((t) => t + 1)}
-            style={s.navIconBtn}
-            accessibilityLabel="Обновить занятость"
-          >
-            {loading ? (
-              <ActivityIndicator size="small" color={colors.accent} />
-            ) : (
-              <Ionicons name="refresh" size={16} color={colors.text} />
-            )}
-          </Pressable>
+          <View style={s.scaleActionsRow}>
+            <Btn
+              label={
+                endHour > 24
+                  ? `Шкала ${endHour} ч (до ${String(endHour - 24).padStart(2, "0")}:00 +1 д.)`
+                  : effectiveFullDay
+                    ? "Шкала 00–24"
+                    : "Шкала 08–20"
+              }
+              icon="time-outline"
+              variant={effectiveFullDay ? "primary" : "outline"}
+              size="xs"
+              disabled={forcedFullDay}
+              onPress={() => setShowFullDay((v) => !v)}
+            />
+            <Pressable
+              disabled={loading}
+              onPress={() => setRefreshTick((t) => t + 1)}
+              style={s.navIconBtn}
+              accessibilityLabel="Обновить занятость"
+            >
+              {loading ? (
+                <ActivityIndicator size="small" color={colors.accent} />
+              ) : (
+                <Ionicons name="refresh" size={16} color={colors.text} />
+              )}
+            </Pressable>
+          </View>
         </View>
 
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={s.durRow}
-        >
-          {DURATION_PRESETS.map((d) => {
-            const active = selDur === d.minutes;
-            return (
-              <Pressable
-                key={d.minutes}
-                onPress={() => onChangeDuration(d.minutes)}
-                style={[s.durChip, active && s.durChipActive]}
-              >
-                <Text style={[s.durChipText, active && s.durChipTextActive]}>{d.label}</Text>
-              </Pressable>
-            );
-          })}
-        </ScrollView>
+        <DurationPickerRow durationMinutes={selDur} onChangeDuration={onChangeDuration} />
 
         <View style={s.metaRow}>
           <Badge size="xs" tone="accent" label="LSM.Comms" />
@@ -329,9 +373,34 @@ export function SchedulingAssistantView({
           {dayWindow && dayWindow.isoWeekday >= 6 ? (
             <Badge size="xs" tone="warning" label="Выходной" />
           ) : null}
-          <Badge size="xs" tone="neutral" label={timezone} />
+          <Pressable
+            disabled={!onChangeTimezone}
+            onPress={() => setTzSheetOpen(true)}
+            accessibilityRole={onChangeTimezone ? "button" : undefined}
+          >
+            <Badge
+              size="xs"
+              tone={onChangeTimezone ? "accent" : "neutral"}
+              icon="globe-outline"
+              label={timezone}
+            />
+          </Pressable>
         </View>
       </View>
+      {tzSheetOpen && onChangeTimezone ? (
+        <ActionSheet
+          visible
+          onClose={() => setTzSheetOpen(false)}
+          title="Часовой пояс"
+          items={resolveTimezoneOptions(timezone).map((tz) => ({
+            key: tz,
+            label: tz,
+            icon: tz === timezone ? "checkmark" : "globe-outline",
+            tone: tz === timezone ? "accent" : "default",
+            onPress: () => onChangeTimezone(tz),
+          }))}
+        />
+      ) : null}
 
       {data?.ewsWarning ? (
         <ErrorBanner
@@ -353,12 +422,21 @@ export function SchedulingAssistantView({
         totalViewMin={totalViewMin}
         timelineWidth={timelineWidth}
         selStart={selStart}
-        selEnd={selEnd}
+        selEndInfo={selEndInfo}
         selectionOverlay={selectionOverlay}
         dayWindow={dayWindow}
+        dateStr={dateStr}
+        timezone={timezone}
         participantIds={participantIds}
         extraEmails={extraEmails}
         onChangeTime={onChangeTime}
+        onSelectSlotMinute={(m) => {
+          const dayOff = Math.floor(m / 1440);
+          const localMin = ((m % 1440) + 1440) % 1440;
+          const hm = `${String(Math.floor(localMin / 60)).padStart(2, "0")}:${String(localMin % 60).padStart(2, "0")}`;
+          if (dayOff > 0) applyDateAndTime(shiftDateStr(dateStr, dayOff), hm);
+          else onChangeTime(hm);
+        }}
         onChangeParticipants={onChangeParticipants}
         onChangeExtraEmails={onChangeExtraEmails}
       />
@@ -369,6 +447,7 @@ export function SchedulingAssistantView({
         users={users}
         availableTags={availableTags}
         currentUserId={currentUserId}
+        exchangeConnected={exchangeConnected}
         participantIds={participantIds}
         extraEmails={extraEmails}
         onChangeParticipants={onChangeParticipants}
@@ -379,6 +458,7 @@ export function SchedulingAssistantView({
         suggestedSlots={suggestedSlots}
         loading={loading}
         timezone={timezone}
+        dateStr={dateStr}
         timeStr={timeStr}
         showAllSlots={showAllSlots}
         onToggleShowAll={() => setShowAllSlots((v) => !v)}
@@ -416,7 +496,10 @@ const useStyles = createThemedStyles((colors) => ({
     gap: 10,
   },
   topDateRow: { flexDirection: "row", alignItems: "center", gap: 6 },
-  timeRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+  timeRow: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 },
+  timeGroup: { flexDirection: "row", alignItems: "center", gap: 8, flexGrow: 1, minWidth: 185 },
+  timeFieldWrap: { flex: 1, minWidth: 112 },
+  scaleActionsRow: { flexDirection: "row", alignItems: "center", gap: 6 },
   endTimeLabel: { color: colors.textSecondary, fontSize: 13, fontWeight: "600" },
   navIconBtn: {
     width: 34,
@@ -428,17 +511,5 @@ const useStyles = createThemedStyles((colors) => ({
     alignItems: "center",
     justifyContent: "center",
   },
-  durRow: { flexDirection: "row", gap: 6 },
-  durChip: {
-    borderRadius: 9,
-    borderWidth: 1,
-    borderColor: colors.borderStrong,
-    backgroundColor: colors.surfaceSubtle,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-  },
-  durChipActive: { backgroundColor: colors.accent, borderColor: colors.accent },
-  durChipText: { color: colors.textSecondary, fontSize: 12, fontWeight: "600" },
-  durChipTextActive: { color: "#ffffff" },
   metaRow: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
 }));

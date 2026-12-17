@@ -1,4 +1,9 @@
-import type { DevicePlatform, PushNotificationPayloadDTO, UserNotificationType } from "./types.js";
+import type {
+  ConversationType,
+  DevicePlatform,
+  MessageType,
+  UserNotificationType,
+} from "./types.js";
 
 export interface UserNotificationItem {
   id: string;
@@ -25,6 +30,7 @@ export interface PushPreferenceFlags {
   notifyMessages?: boolean;
   notifyCalls?: boolean;
   notifyMail?: boolean;
+  notifyMeetings?: boolean;
   privacyHideContent?: boolean;
 }
 
@@ -53,6 +59,7 @@ export interface DeviceTokenDTO {
   notifyMessages: boolean;
   notifyCalls: boolean;
   notifyMail: boolean;
+  notifyMeetings: boolean;
   privacyHideContent: boolean;
   createdAt: string;
   updatedAt: string;
@@ -93,4 +100,76 @@ export interface ClientPresenceStateInput {
 export interface DeviceStreamEventDTO {
   kind: "notification" | "ping";
   payload?: PushNotificationPayloadDTO;
+}
+
+export interface UpdatePushPreferencesInput {
+  deviceLabel?: string;
+  notifyMessages?: boolean;
+  notifyCalls?: boolean;
+  notifyMail?: boolean;
+  notifyMeetings?: boolean;
+  privacyHideContent?: boolean;
+}
+
+export interface UpsertPushSubscriptionInput extends UpdatePushPreferencesInput {
+  endpoint: string;
+  keys: { p256dh: string; auth: string };
+}
+
+export interface PushSubscriptionDTO {
+  id: string;
+  endpoint: string;
+  deviceLabel: string;
+  userAgent: string | null;
+  notifyMessages: boolean;
+  notifyCalls: boolean;
+  notifyMail: boolean;
+  notifyMeetings: boolean;
+  privacyHideContent: boolean;
+  createdAt: string;
+  updatedAt: string;
+  lastSuccessAt: string | null;
+  lastErrorAt: string | null;
+}
+
+export interface PushPublicConfigDTO {
+  enabled: boolean;
+  publicKey: string | null;
+}
+
+export type PushNotificationKind =
+  | "incoming_call"
+  | "call_ended"
+  | "call_missed"
+  | "message"
+  | "mail"
+  | "meeting_reminder"
+  | "meeting_created"
+  | "test";
+
+export interface PushNotificationPayloadDTO {
+  type: PushNotificationKind;
+  title: string;
+  body: string;
+  tag: string;
+  url: string;
+  renotify?: boolean;
+  requireInteraction?: boolean;
+  callId?: string;
+  conversationId?: string;
+  conversationTitle?: string;
+  conversationType?: ConversationType;
+  messageId?: string;
+  messageType?: MessageType;
+  senderId?: string | null;
+  senderName?: string;
+  senderAvatarUrl?: string | null;
+  mediaUrl?: string | null;
+  mediaMimeType?: string | null;
+  callerName?: string;
+  withVideo?: boolean;
+  meetingId?: string;
+  externalEventId?: string;
+  startAt?: string;
+  timestamp: string;
 }

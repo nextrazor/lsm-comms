@@ -507,7 +507,7 @@ export function useWorkspaceAuth(p: {
       body: string;
       data?: Record<string, unknown>;
       channelId?: "calls" | "messages";
-      category?: "calls" | "messages" | "mail";
+      category?: "calls" | "messages" | "mail" | "meetings";
     }) => {
       if (AppState.currentState === "active") return;
       try {
@@ -520,6 +520,7 @@ export function useWorkspaceAuth(p: {
         if (category === "calls" && !prefs.notifyCalls) return;
         if (category === "messages" && !prefs.notifyMessages) return;
         if (category === "mail" && !prefs.notifyMail) return;
+        if (category === "meetings" && !prefs.notifyMeetings) return;
 
         const maskedTitle = prefs.privacyHideContent ? "LSM.Comms" : input.title;
         const maskedBody = prefs.privacyHideContent
@@ -527,7 +528,9 @@ export function useWorkspaceAuth(p: {
             ? "Входящий звонок"
             : category === "mail"
               ? "Новое письмо на почте"
-              : "Новое сообщение"
+              : category === "meetings"
+                ? "Уведомление о встрече"
+                : "Новое сообщение"
           : input.body;
 
         await Notifications.scheduleNotificationAsync({

@@ -1,54 +1,48 @@
-import Ionicons from "@expo/vector-icons/Ionicons";
 import {
   type CalendarAvailabilityResponseDTO,
-  DURATION_PRESETS,
+  clampMeetingDuration,
   formatZonedDateStr,
   formatZonedHM,
   formatZonedTimeStr,
   getDayWindowInTimezone,
+  getZonedDayOffset,
+  MEETING_DURATION_OPTIONS,
   type MeetingSummary,
   type PublicUser,
 } from "@lsm/shared/client";
 import type { ReactNode } from "react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import { mobileApi } from "../../api";
-import { buildRecurrenceRule, resolveTimezoneOptions } from "../../screens/meetingScheduleUi";
+import {
+  buildInitialMeetingFormValues,
+  buildMeetingAdvChips,
+  buildMeetingRecurrenceSummary,
+  buildMeetingSubmitPayload,
+  formatAvailabilitySummaryLabel,
+  formatAvailabilityTabBadge,
+  type MeetingFormDraftInput,
+  type MeetingFormValues,
+  resolveMobileDurationForSubmit,
+  resolveTimezoneOptions,
+  serializeMeetingFormValues,
+} from "../../screens/meetingScheduleUi";
 import { RADII, SPACING, useAppTheme } from "../../theme";
 import {
   ActionSheet,
   Badge,
   Btn,
-  ChipGroup,
   createThemedStyles,
-  DateTimeField,
   ErrorBanner,
   FormField,
   ModalSheet,
   SegmentedTabs,
 } from "../../ui";
-import {
-  buildInitialMeetingFormValues,
-  type MeetingFormValues,
-  MeetingSecurityAccessCard,
-  RecurrenceEditorCard,
-} from "./MeetingFormSections";
+import { MeetingAdvancedSectionCard } from "./MeetingFormSections";
 import { MeetingParticipantsPicker } from "./MeetingParticipantsPicker";
+import { MeetingScheduleCard } from "./MeetingScheduleCard";
 
-export interface MeetingFormDraftInput {
-  title?: string;
-  description?: string;
-  dateStr?: string;
-  timeStr?: string;
-  durationMinutes?: number;
-  timezone?: string;
-  participantIds?: string[];
-  moderatorUserIds?: string[];
-  externalAttendeeEmails?: string[];
-  recurrence?: ReturnType<typeof buildRecurrenceRule>;
-  allowExternalGuests?: boolean;
-  syncToExchange?: boolean;
-}
+export type { MeetingFormDraftInput };
 
 export interface MeetingAvailabilitySlotRenderProps {
   proposedStartAt: string | null;
@@ -58,6 +52,14 @@ export interface MeetingAvailabilitySlotRenderProps {
   externalEmails: string[];
   excludeMeetingId?: string | null;
   onApplySlot: (startAtIso: string) => void;
+  onOpenAssistant: () => void;
+  onChangeStartAt: (startAtIso: string) => void;
+  onChangeDurationMinutes: (minutes: number) => void;
+  onChangeParticipantIds: (ids: string[]) => void;
+  onChangeExternalEmails: (emails: string[]) => void;
+  onSummaryChange?: (summary: CalendarAvailabilityResponseDTO["proposedSummary"]) => void;
+  initialData?: CalendarAvailabilityResponseDTO | null;
+  onDataChange?: (data: CalendarAvailabilityResponseDTO | null) => void;
 }
 
 interface MeetingFormModalProps {
@@ -101,35 +103,60 @@ export function MeetingFormModal({
   const [values, setValues] = useState<MeetingFormValues>(() =>
     buildInitialMeetingFormValues({ meeting, initialDraft, currentUserId, exchangeConnected }),
   );
-  const [initialSig, setInitialSig] = useState(() => JSON.stringify(values));
+  const [initialSig, setInitialSig] = useState(() =>
+    serializeMeetingFormValues(values, clampMeetingDuration(Number(values.durationStr) || 60)),
+  );
   const [tzSheetOpen, setTzSheetOpen] = useState(false);
+  const [durationSheetOpen, setDurationSheetOpen] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [availability, setAvailability] = useState<CalendarAvailabilityResponseDTO | null>(null);
+  const [cachedAvail, setCachedAvail] = useState<CalendarAvailabilityResponseDTO | null>(null);
+  const [extAvailSummary, setExtAvailSummary] =
+    useState<CalendarAvailabilityResponseDTO["proposedSummary"]>(null);
+  const [openSeq, setOpenSeq] = useState(0);
   const [availLoading, setAvailLoading] = useState(false);
 
   const patchValues = useCallback((patch: Partial<MeetingFormValues>) => {
     setValues((prev) => ({ ...prev, ...patch }));
   }, []);
 
+  const lastValidDurationRef = useRef(clampMeetingDuration(Number(values.durationStr) || 60));
+
   useEffect(() => {
     if (!visible) return;
     setTab("details");
     setError(null);
+    setAdvancedOpen(false);
+    setDurationSheetOpen(false);
+    setExtAvailSummary(null);
+    setCachedAvail(null);
+    setOpenSeq((n) => n + 1);
     const next = buildInitialMeetingFormValues({
       meeting,
       initialDraft,
       currentUserId,
       exchangeConnected,
     });
+    const initDur = clampMeetingDuration(Number(next.durationStr) || 60);
+    lastValidDurationRef.current = initDur;
     setValues(next);
-    setInitialSig(JSON.stringify(next));
+    setInitialSig(serializeMeetingFormValues(next, initDur));
   }, [currentUserId, exchangeConnected, initialDraft, meeting, visible]);
 
   const durationMinutes = useMemo(() => {
-    const parsed = Number(values.durationStr.trim());
-    return Number.isFinite(parsed) ? Math.max(5, Math.min(1440, Math.round(parsed))) : 60;
+    const raw = values.durationStr.trim();
+    const parsed = Number(raw);
+    if (raw && Number.isFinite(parsed) && parsed >= 5 && parsed <= 1440) {
+      const rounded = Math.round(parsed);
+      lastValidDurationRef.current = rounded;
+      return rounded;
+    }
+    return lastValidDurationRef.current;
   }, [values.durationStr]);
+
+  const advChips = useMemo(() => buildMeetingAdvChips(values), [values]);
 
   const proposedStartIso = useMemo(() => values.dateValue.toISOString(), [values.dateValue]);
 
@@ -176,7 +203,13 @@ export function MeetingFormModal({
   ]);
 
   useEffect(() => {
-    if (!visible) return;
+    if (!visible || values.scheduleMode !== "scheduled") return;
+    if (
+      (tab === "details" && Boolean(renderAvailabilityStrip)) ||
+      (tab === "assistant" && Boolean(renderSchedulingAssistant))
+    ) {
+      return;
+    }
     if (
       values.participantIds.length === 0 &&
       values.externalEmails.length === 0 &&
@@ -187,7 +220,16 @@ export function MeetingFormModal({
     }
     const timer = setTimeout(() => void loadAvailability(), 350);
     return () => clearTimeout(timer);
-  }, [loadAvailability, tab, values.externalEmails.length, values.participantIds.length, visible]);
+  }, [
+    loadAvailability,
+    renderAvailabilityStrip,
+    renderSchedulingAssistant,
+    tab,
+    values.externalEmails.length,
+    values.participantIds.length,
+    values.scheduleMode,
+    visible,
+  ]);
 
   const handleApplySlot = useCallback(
     (iso: string) => {
@@ -203,55 +245,24 @@ export function MeetingFormModal({
   const handleSave = async () => {
     const cleanTitle = values.title.trim();
     if (!cleanTitle) return setError("Введите название встречи");
-    const rawDuration = Number(values.durationStr.trim());
-    if (!Number.isFinite(rawDuration) || rawDuration < 5 || rawDuration > 1440) {
-      return setError("Длительность должна быть от 5 до 1440 минут");
+    const resolvedDur = resolveMobileDurationForSubmit(values.durationStr, durationMinutes);
+    if (String(resolvedDur) !== values.durationStr)
+      patchValues({ durationStr: String(resolvedDur) });
+    const payload = buildMeetingSubmitPayload(values, cleanTitle, resolvedDur, isEdit);
+    if (
+      values.scheduleMode === "scheduled" &&
+      payload.recurrence?.endType === "until" &&
+      (!payload.recurrence.until ||
+        Date.parse(payload.recurrence.until) < values.dateValue.getTime())
+    ) {
+      return setError("Дата окончания повторений должна быть не раньше начала встречи");
     }
     setSaving(true);
     setError(null);
     try {
-      const partSet = new Set(values.participantIds);
-      const optEmailSet = new Set(values.optionalExternalEmails.map((e) => e.toLowerCase()));
-      const payload = {
-        title: cleanTitle,
-        description: values.description.trim() || null,
-        scheduledAt: values.dateValue.toISOString(),
-        durationMinutes: Math.round(rawDuration),
-        timezone: values.timezone,
-        recurrence: buildRecurrenceRule(values.recurrenceState),
-        participantIds: values.participantIds,
-        optionalParticipantIds: values.optionalParticipantIds.filter((id) => partSet.has(id)),
-        moderatorUserIds: values.moderatorIds,
-        externalAttendeeEmails: values.externalEmails.filter(
-          (e) => !optEmailSet.has(e.toLowerCase()),
-        ),
-        optionalExternalAttendeeEmails: values.externalEmails.filter((e) =>
-          optEmailSet.has(e.toLowerCase()),
-        ),
-        allowExternalGuests: values.allowExternalGuests,
-        lobbyEnabled: values.lobbyEnabled,
-        breakoutRoomsEnabled: values.breakoutEnabled,
-        recordingMode: values.recordingMode,
-        recordingLayout: meeting?.recordingLayout ?? ("smart" as const),
-        autoStartRecording: values.autoStartRecording,
-        autoGenerateSummary: values.autoGenerateSummary,
-        sendSummaryByEmail: values.sendSummaryByEmail,
-        recordingAccess: values.recordingAccess,
-        recordingAccessUserIds:
-          values.recordingAccess === "selected_users" ? values.recordingAccessUserIds : [],
-        transcriptAccess: values.transcriptAccess,
-        transcriptAccessUserIds:
-          values.transcriptAccess === "selected_users" ? values.transcriptAccessUserIds : [],
-      };
       const res = meeting
-        ? await mobileApi.updateMeeting(serverUrl, token, meeting.id, {
-            ...payload,
-            notifyAttendees: values.notifyAttendees,
-          })
-        : await mobileApi.createScheduledMeeting(serverUrl, token, {
-            ...payload,
-            syncToExchange: values.syncToExchange,
-          });
+        ? await mobileApi.updateMeeting(serverUrl, token, meeting.id, payload)
+        : await mobileApi.createScheduledMeeting(serverUrl, token, payload);
       onSaved(res.meeting);
       onClose();
     } catch (e) {
@@ -269,22 +280,54 @@ export function MeetingFormModal({
     externalEmails: values.externalEmails,
     excludeMeetingId: meeting?.id ?? null,
     onApplySlot: handleApplySlot,
+    onOpenAssistant: () => setTab("assistant"),
+    onChangeStartAt: (iso) => {
+      const dt = new Date(iso);
+      if (Number.isFinite(dt.getTime())) patchValues({ dateValue: dt });
+    },
+    onChangeDurationMinutes: (m) => patchValues({ durationStr: String(clampMeetingDuration(m)) }),
+    onChangeParticipantIds: (ids) => {
+      const set = new Set(ids);
+      patchValues({
+        participantIds: ids,
+        optionalParticipantIds: values.optionalParticipantIds.filter((id) => set.has(id)),
+        moderatorIds: values.moderatorIds.filter((id) => set.has(id)),
+      });
+    },
+    onChangeExternalEmails: (emails) => {
+      const set = new Set(emails.map((e) => e.toLowerCase()));
+      patchValues({
+        externalEmails: emails,
+        optionalExternalEmails: values.optionalExternalEmails.filter((e) =>
+          set.has(e.toLowerCase()),
+        ),
+      });
+    },
+    onSummaryChange: setExtAvailSummary,
+    initialData: cachedAvail,
+    onDataChange: setCachedAvail,
   };
   const tzOptions = useMemo(() => resolveTimezoneOptions(values.timezone), [values.timezone]);
+  const recurrenceSummary = useMemo(() => buildMeetingRecurrenceSummary(values), [values]);
   const availSummary = availability?.proposedSummary ?? null;
   const availBadge = availSummary ? (
     <Badge
       tone={availSummary.allFree ? "success" : "warning"}
       icon={availSummary.allFree ? "checkmark-circle" : "alert-circle"}
-      label={
-        availSummary.allFree
-          ? `Все свободны (${availSummary.freeCount}/${availSummary.totalCount})`
-          : `Занято участников: ${availSummary.conflictCount}`
-      }
+      label={formatAvailabilitySummaryLabel(availSummary)}
     />
   ) : null;
 
-  const isDirty = useMemo(() => JSON.stringify(values) !== initialSig, [values, initialSig]);
+  const isScheduled = values.scheduleMode === "scheduled";
+  const effectiveSummary = isScheduled ? (extAvailSummary ?? availSummary) : null;
+  const hasConflict = Boolean(effectiveSummary && effectiveSummary.conflictCount > 0);
+  const tabBadge = formatAvailabilityTabBadge(effectiveSummary);
+  const organizerUserId =
+    meeting?.participants.find((p) => p.role === "organizer")?.userId ?? currentUserId;
+  const isDirty = useMemo(
+    () => serializeMeetingFormValues(values, durationMinutes) !== initialSig,
+    [durationMinutes, initialSig, values],
+  );
 
   return (
     <ModalSheet
@@ -296,7 +339,9 @@ export function MeetingFormModal({
       subtitle={
         meeting?.inviteSlug
           ? `Код: ${meeting.inviteSlug}`
-          : `${formatZonedDateStr(values.dateValue, values.timezone)} ${formatZonedTimeStr(values.dateValue, values.timezone)}`
+          : isScheduled
+            ? `${formatZonedDateStr(values.dateValue, values.timezone)} ${formatZonedTimeStr(values.dateValue, values.timezone)}`
+            : "Мгновенная встреча"
       }
       headerRight={
         !isEdit && onSwitchToAi ? (
@@ -326,15 +371,38 @@ export function MeetingFormModal({
               onPress: () => patchValues({ timezone: tz }),
             }))}
           />
+        ) : durationSheetOpen ? (
+          <ActionSheet
+            visible
+            onClose={() => setDurationSheetOpen(false)}
+            title="Длительность (до 24 ч)"
+            items={MEETING_DURATION_OPTIONS.map((opt) => ({
+              key: String(opt.minutes),
+              label: opt.label,
+              icon: opt.minutes === durationMinutes ? "checkmark" : "time-outline",
+              tone: opt.minutes === durationMinutes ? "accent" : "default",
+              onPress: () => patchValues({ durationStr: String(opt.minutes) }),
+            }))}
+          />
         ) : null
       }
       footer={({ requestClose }) => (
         <View style={s.footerRow}>
           <Btn variant="secondary" label="Отмена" onPress={requestClose} style={s.flex1} />
           <Btn
-            variant="primary"
-            label={isEdit ? "Сохранить" : "Запланировать"}
-            icon="checkmark"
+            variant={hasConflict ? "secondary" : "primary"}
+            label={
+              hasConflict
+                ? isEdit
+                  ? "Сохранить (конфликт)"
+                  : "Создать с конфликтом"
+                : isEdit
+                  ? "Сохранить"
+                  : isScheduled
+                    ? "Запланировать"
+                    : "Создать и начать"
+            }
+            icon={hasConflict ? "warning-outline" : "checkmark"}
             loading={saving}
             onPress={() => void handleSave()}
             style={s.flex2}
@@ -342,17 +410,24 @@ export function MeetingFormModal({
         </View>
       )}
     >
-      <SegmentedTabs
-        value={tab}
-        onChange={setTab}
-        options={[
-          { id: "details", label: "Детали встречи", icon: "document-text-outline" },
-          { id: "assistant", label: "Помощник времени", icon: "calendar-outline" },
-        ]}
-      />
+      {isScheduled ? (
+        <SegmentedTabs
+          value={tab}
+          onChange={setTab}
+          options={[
+            { id: "details", label: "Детали встречи", icon: "document-text-outline" },
+            {
+              id: "assistant",
+              label: "Помощник времени",
+              icon: "calendar-outline",
+              badge: tabBadge,
+            },
+          ]}
+        />
+      ) : null}
       <ErrorBanner message={error} onDismiss={() => setError(null)} />
 
-      {tab === "assistant" ? (
+      {tab === "assistant" && isScheduled ? (
         <View style={s.section}>
           {renderSchedulingAssistant ? (
             renderSchedulingAssistant(slotProps)
@@ -376,6 +451,14 @@ export function MeetingFormModal({
                       <Text style={s.slotTime}>
                         {formatZonedHM(slot.startAt, values.timezone)} –{" "}
                         {formatZonedHM(slot.endAt, values.timezone)}
+                        {(() => {
+                          const dayOff = getZonedDayOffset(
+                            slot.startAt,
+                            slot.endAt,
+                            values.timezone,
+                          );
+                          return dayOff > 0 ? ` (+${dayOff} д.)` : "";
+                        })()}
                       </Text>
                       <Text style={s.slotSub}>
                         Свободно: {slot.availableCount}/{slot.totalCount}
@@ -411,47 +494,39 @@ export function MeetingFormModal({
             multiline
             numberOfLines={3}
           />
-          <DateTimeField
-            label="Дата и время начала"
-            value={values.dateValue}
-            onChange={(dateValue) => patchValues({ dateValue })}
-            mode="datetime"
-            minuteInterval={5}
-          />
-          <View style={s.rowBetween}>
-            <Text style={s.subLabel}>Длительность</Text>
-            <Pressable onPress={() => setTzSheetOpen(true)} style={s.tzPill}>
-              <Ionicons name="globe-outline" size={13} color={colors.accent} />
-              <Text style={s.tzText}>{values.timezone}</Text>
-            </Pressable>
-          </View>
-          <ChipGroup
-            scrollable
-            value={String(durationMinutes)}
-            onChange={(durationStr) => patchValues({ durationStr })}
-            options={DURATION_PRESETS.map((p) => ({ id: String(p.minutes), label: p.label }))}
-          />
-          <FormField
-            label="Своя длительность (минуты, 5–1440)"
-            value={values.durationStr}
-            onChangeText={(durationStr) => patchValues({ durationStr })}
-            keyboardType="number-pad"
-            placeholder="60"
-          />
-
-          {renderAvailabilityStrip ? renderAvailabilityStrip(slotProps) : availBadge}
-
-          <RecurrenceEditorCard
-            state={values.recurrenceState}
+          <MeetingScheduleCard
+            scheduleMode={values.scheduleMode}
             dateValue={values.dateValue}
+            durationMinutes={durationMinutes}
             timezone={values.timezone}
-            onChange={(recurrenceState) => patchValues({ recurrenceState })}
+            participantCount={values.participantIds.length + values.externalEmails.length}
+            recurrenceSummary={recurrenceSummary}
+            onChangeScheduleMode={(scheduleMode) => {
+              if (scheduleMode === "now") setTab("details");
+              patchValues({ scheduleMode });
+            }}
+            onChangeDate={(dateValue) => patchValues({ dateValue })}
+            onChangeDurationMinutes={(m) =>
+              patchValues({ durationStr: String(clampMeetingDuration(m)) })
+            }
+            onOpenTimezoneSheet={() => setTzSheetOpen(true)}
+            onOpenDurationSheet={() => setDurationSheetOpen(true)}
+            onPressRecurrence={() => setAdvancedOpen(true)}
           />
+
+          {isScheduled
+            ? renderAvailabilityStrip
+              ? renderAvailabilityStrip(slotProps)
+              : availBadge
+            : null}
+
           <MeetingParticipantsPicker
             serverUrl={serverUrl}
             token={token}
             users={users}
             currentUserId={currentUserId}
+            organizerUserId={organizerUserId}
+            exchangeConnected={exchangeConnected}
             selectedIds={values.participantIds}
             onChangeSelectedIds={(participantIds) => patchValues({ participantIds })}
             optionalIds={values.optionalParticipantIds}
@@ -467,9 +542,16 @@ export function MeetingFormModal({
               patchValues({ optionalExternalEmails })
             }
             availableTags={availableTags}
+            resetKey={openSeq}
           />
-          <MeetingSecurityAccessCard
+
+          <MeetingAdvancedSectionCard
+            open={advancedOpen}
+            onToggle={() => setAdvancedOpen((v) => !v)}
+            advChips={advChips}
+            isScheduled={isScheduled}
             isEdit={isEdit}
+            exchangeConnected={exchangeConnected}
             exchangeSynced={Boolean(meeting?.exchangeSynced)}
             users={users}
             values={values}
@@ -491,20 +573,7 @@ const useStyles = createThemedStyles((colors) => ({
     flexWrap: "wrap",
   },
   secTitle: { color: colors.text, fontSize: 13, fontWeight: "700" },
-  subLabel: { color: colors.textSecondary, fontSize: 12, fontWeight: "600" },
   mutedText: { color: colors.textDim, fontSize: 12 },
-  tzPill: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: RADII.pill,
-    borderWidth: 1,
-    borderColor: colors.infoBorder,
-    backgroundColor: colors.accentSoft,
-  },
-  tzText: { color: colors.primaryText, fontSize: 11, fontWeight: "700" },
   slotCard: {
     flexDirection: "row",
     alignItems: "center",

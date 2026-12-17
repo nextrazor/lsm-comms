@@ -1,6 +1,7 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import {
   type ExchangeContactDTO,
+  formatZonedDateStr,
   formatZonedHM,
   type PublicUser,
   type SuggestedTimeSlotDTO,
@@ -9,6 +10,10 @@ import { useEffect, useMemo, useState } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import { mobileApi } from "../../api";
 import { MobileUserAvatar } from "../../components/MobileUserAvatar";
+import {
+  buildUserEmailIndex,
+  resolveParticipantEmailInput,
+} from "../../components/meeting/participantPickerHelpers";
 import { TABULAR_NUMS, useAppTheme } from "../../theme";
 import { Badge, Btn, createThemedStyles, SearchBar } from "../../ui";
 
@@ -18,6 +23,7 @@ interface AddAttendeesCardProps {
   users: PublicUser[];
   availableTags: string[];
   currentUserId: string;
+  exchangeConnected?: boolean;
   participantIds: string[];
   extraEmails: string[];
   onChangeParticipants: (nextIds: string[]) => void;
@@ -30,6 +36,7 @@ export function SchedulingAddAttendeesCard({
   users,
   availableTags,
   currentUserId,
+  exchangeConnected = false,
   participantIds,
   extraEmails,
   onChangeParticipants,
@@ -41,12 +48,13 @@ export function SchedulingAddAttendeesCard({
   const [deptOpen, setDeptOpen] = useState(false);
   const [emailOpen, setEmailOpen] = useState(false);
   const [emailQuery, setEmailQuery] = useState("");
+  const [emailError, setEmailError] = useState<string | null>(null);
   const [galResults, setGalResults] = useState<ExchangeContactDTO[]>([]);
   const [galBusy, setGalBusy] = useState(false);
 
   useEffect(() => {
     const q = emailQuery.trim();
-    if (!emailOpen || q.length < 2 || !token) {
+    if (!exchangeConnected || !emailOpen || q.length < 2 || !token) {
       setGalResults([]);
       setGalBusy(false);
       return;
@@ -70,7 +78,7 @@ export function SchedulingAddAttendeesCard({
       active = false;
       clearTimeout(timer);
     };
-  }, [emailOpen, emailQuery, serverUrl, token]);
+  }, [emailOpen, emailQuery, exchangeConnected, serverUrl, token]);
 
   const participantSet = useMemo(() => new Set(participantIds), [participantIds]);
   const addableUsers = useMemo(() => {
@@ -84,13 +92,30 @@ export function SchedulingAddAttendeesCard({
       .slice(0, 8);
   }, [addSearch, currentUserId, participantSet, users]);
 
-  const addEmail = (raw: string) => {
-    const clean = raw.trim().toLowerCase();
-    if (!clean || !onChangeExtraEmails) return;
-    if (!extraEmails.some((e) => e.toLowerCase() === clean)) {
-      onChangeExtraEmails([...extraEmails, clean]);
+  const userEmailIndex = useMemo(
+    () => buildUserEmailIndex(users.filter((u) => u.id !== currentUserId && u.role !== "ai_agent")),
+    [currentUserId, users],
+  );
+
+  const addEmail = (raw: string, fromGal = false) => {
+    const res = resolveParticipantEmailInput({
+      raw,
+      fromGal,
+      userEmailIndex,
+      selectedIds: participantIds,
+      externalEmails: extraEmails,
+    });
+    if (res.error !== null) {
+      setEmailError(res.error);
+      return;
+    }
+    setEmailError(null);
+    if (res.nextSelectedIds) onChangeParticipants(res.nextSelectedIds);
+    else if (res.nextExternalEmails && onChangeExtraEmails) {
+      onChangeExtraEmails(res.nextExternalEmails);
     }
     setEmailQuery("");
+    if (fromGal) setGalResults([]);
   };
 
   return (
@@ -177,22 +202,32 @@ export function SchedulingAddAttendeesCard({
           <View style={s.emailInputRow}>
             <SearchBar
               value={emailQuery}
-              onChangeText={setEmailQuery}
+              onChangeText={(txt) => {
+                setEmailQuery(txt);
+                if (emailError) setEmailError(null);
+              }}
               placeholder="Email или поиск в Exchange GAL..."
               style={s.flex1}
             />
             <Btn
               label="Добавить"
               size="xs"
-              disabled={!emailQuery.includes("@")}
+              disabled={!emailQuery.trim()}
               onPress={() => addEmail(emailQuery)}
             />
           </View>
+          {emailError ? (
+            <Text style={[s.emailErrorText, { color: colors.dangerText }]}>{emailError}</Text>
+          ) : null}
           {galBusy ? <ActivityIndicator size="small" color={colors.accent} /> : null}
           {galResults.length > 0 ? (
             <View style={s.dropdown}>
               {galResults.slice(0, 6).map((c) => (
-                <Pressable key={c.email} onPress={() => addEmail(c.email)} style={s.dropdownRow}>
+                <Pressable
+                  key={c.email}
+                  onPress={() => addEmail(c.email, true)}
+                  style={s.dropdownRow}
+                >
                   <Text style={s.dropdownName} numberOfLines={1}>
                     {c.displayName} ({c.email})
                   </Text>
@@ -211,6 +246,7 @@ interface SuggestedSlotsCardProps {
   suggestedSlots: SuggestedTimeSlotDTO[];
   loading: boolean;
   timezone: string;
+  dateStr: string;
   timeStr: string;
   showAllSlots: boolean;
   onToggleShowAll: () => void;
@@ -223,6 +259,7 @@ export function SchedulingSuggestedSlotsCard({
   suggestedSlots,
   loading,
   timezone,
+  dateStr,
   timeStr,
   showAllSlots,
   onToggleShowAll,
@@ -260,7 +297,11 @@ export function SchedulingSuggestedSlotsCard({
           {visibleSlots.map((slot) => {
             const sHM = formatZonedHM(slot.startAt, timezone);
             const eHM = formatZonedHM(slot.endAt, timezone);
-            const active = sHM === timeStr;
+            const crossesMidnight =
+              formatZonedDateStr(new Date(slot.endAt), timezone) !==
+              formatZonedDateStr(new Date(slot.startAt), timezone);
+            const active =
+              formatZonedDateStr(new Date(slot.startAt), timezone) === dateStr && sHM === timeStr;
             return (
               <Pressable
                 key={slot.startAt}
@@ -270,6 +311,7 @@ export function SchedulingSuggestedSlotsCard({
                 <View style={s.flex1}>
                   <Text style={[s.slotTimeText, TABULAR_NUMS]}>
                     {sHM} – {eHM}
+                    {crossesMidnight ? " (+1 д.)" : ""}
                   </Text>
                   <Text style={s.slotMetaText} numberOfLines={1}>
                     {slot.allFree
@@ -341,6 +383,7 @@ const useStyles = createThemedStyles((colors) => ({
   },
   tagPillText: { color: colors.primaryText, fontSize: 11.5, fontWeight: "600" },
   emailInputRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+  emailErrorText: { fontSize: 11.5, fontWeight: "500" },
   rowBetween: {
     flexDirection: "row",
     alignItems: "center",

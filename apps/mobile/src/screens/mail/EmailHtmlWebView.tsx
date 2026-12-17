@@ -1,7 +1,14 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
-import { type ExchangeMailAttachmentDTO, splitPlainTextQuote } from "@lsm/shared/client";
+import {
+  type ExchangeMailAttachmentDTO,
+  getAttachmentCidLookupKeys,
+  resolveCidFromMap,
+  selectCidInlineAttachments,
+  splitPlainTextQuote,
+  toSafeAttachmentCacheKey,
+} from "@lsm/shared/client";
 import { File, Paths } from "expo-file-system";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Linking, Pressable, Text, View } from "react-native";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
 import { buildExchangeMailAttachmentUrl } from "../../api";
@@ -26,6 +33,34 @@ export interface EmailHtmlWebViewProps {
   onComposeToEmail?: (email: string) => void;
 }
 
+const MAX_MOBILE_CID_CACHE = 120;
+const mobileCidDataCache = new Map<string, string>();
+
+function setMobileCidCache(key: string, dataUrl: string): void {
+  if (mobileCidDataCache.has(key)) mobileCidDataCache.delete(key);
+  mobileCidDataCache.set(key, dataUrl);
+  if (mobileCidDataCache.size > MAX_MOBILE_CID_CACHE) {
+    const oldest = mobileCidDataCache.keys().next().value;
+    if (oldest !== undefined) mobileCidDataCache.delete(oldest);
+  }
+}
+
+function isTinyPixelAttrs(attrs: string): boolean {
+  const attrRe = /\b(?:width|height)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s/>]+))/gi;
+  for (const m of attrs.matchAll(attrRe)) {
+    const raw = (m[1] ?? m[2] ?? m[3] ?? "").trim();
+    const numM = /^(\d+(?:\.\d+)?)\s*(?:px)?$/i.exec(raw);
+    if (numM?.[1] && Number(numM[1]) <= 2) return true;
+  }
+  const styleM = /\bstyle\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs);
+  const style = (styleM?.[1] ?? styleM?.[2] ?? "").toLowerCase();
+  if (!style) return false;
+  if (/(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\b/.test(style)) return true;
+  const sw = /(?:^|;)\s*width\s*:\s*(\d+(?:\.\d+)?)px\b/.exec(style);
+  const sh = /(?:^|;)\s*height\s*:\s*(\d+(?:\.\d+)?)px\b/.exec(style);
+  return Boolean((sw?.[1] && Number(sw[1]) <= 2) || (sh?.[1] && Number(sh[1]) <= 2));
+}
+
 function sanitizeAndInspectHtml(
   raw: string,
   allowExternal: boolean,
@@ -45,31 +80,34 @@ function sanitizeAndInspectHtml(
       '$1="#"',
     );
 
-  // Strip 1x1 / hidden tracking pixels
+  // Strip 1x1 / hidden tracking pixels and resolve inline cid: images
   cleaned = cleaned.replace(/<img\b([^>]*)>/gi, (full, attrs: string) => {
-    const isTiny =
-      /\b(?:width|height)\s*=\s*["']?(?:0|1|2)(?:px)?["']?/i.test(attrs) ||
-      /display\s*:\s*none|visibility\s*:\s*hidden/i.test(attrs);
-    if (isTiny) return "";
+    const srcMatch = /\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s/>]+))/i.exec(attrs);
+    const srcVal = (srcMatch?.[1] ?? srcMatch?.[2] ?? srcMatch?.[3] ?? "").trim();
 
-    // Resolve cid: inline images
-    const cidMatch = /\bsrc\s*=\s*(["'])cid:([^"']+)\1/i.exec(attrs);
-    if (cidMatch?.[2]) {
-      const key = cidMatch[2].replace(/^<|>$/g, "").toLowerCase();
-      const resolved = cidMap[key];
+    if (/^cid:/i.test(srcVal)) {
+      const resolved = resolveCidFromMap(srcVal, cidMap);
       if (resolved) {
-        return `<img${attrs.replace(/\bsrc\s*=\s*(["'])cid:[^"']+\1/i, `src="${resolved}"`)}>`;
+        return `<img${attrs.replace(/\bsrc\s*=\s*(?:"[^"]*"|'[^']*'|[^\s/>]+)/i, `src="${resolved}"`)}>`;
       }
       return "";
     }
 
-    const extMatch = /\bsrc\s*=\s*(["'])(https?:\/\/[^"']+)\1/i.exec(attrs);
-    if (extMatch && !allowExternal) {
+    if (isTinyPixelAttrs(attrs)) return "";
+
+    if (/^(?:https?:)?\/\//i.test(srcVal) && !allowExternal) {
       blockedCount += 1;
       return `<span class="lsm-blocked-img">Внешнее изображение скрыто</span>`;
     }
     return full;
   });
+
+  if (Object.keys(cidMap).length > 0 && /url\(\s*['"]?cid:/i.test(cleaned)) {
+    cleaned = cleaned.replace(/url\(\s*(['"]?)(cid:[^'")\s]+)\1\s*\)/gi, (m, _q, cid: string) => {
+      const resolved = resolveCidFromMap(cid, cidMap);
+      return resolved ? `url("${resolved}")` : m;
+    });
+  }
 
   if (!allowExternal) {
     cleaned = cleaned.replace(/url\((["']?)https?:\/\/[^)]+\1\)/gi, "none");
@@ -136,7 +174,7 @@ function buildEmailDocument(bodyHtml: string, darkMode: boolean, allowExternal: 
   }
   ${darkOverrideCss}
   a { color: ${linkColor} !important; text-decoration: underline; }
-  img { max-width: 100% !important; height: auto !important; border-radius: 6px; }
+  img { max-width: 100% !important; height: auto !important; }
   table { max-width: 100% !important; border-collapse: collapse; }
   pre, code { white-space: pre-wrap; word-break: break-word; font-size: 12.5px; }
   blockquote {
@@ -276,24 +314,56 @@ export function EmailHtmlWebView({
   const [webHeight, setWebHeight] = useState(140);
   const [cidMap, setCidMap] = useState<Record<string, string>>({});
 
+  const cidAtts = useMemo(
+    () => selectCidInlineAttachments(attachments, bodyHtml),
+    [attachments, bodyHtml],
+  );
+  const cidAttsKey = useMemo(
+    () =>
+      cidAtts
+        .map((a) => `${a.attachmentId}|${a.contentId ?? ""}|${a.name}`)
+        .sort()
+        .join(";;"),
+    [cidAtts],
+  );
+  const cidAttsRef = useRef(cidAtts);
+  cidAttsRef.current = cidAtts;
+
+  const lastMessageIdRef = useRef(messageId);
   useEffect(() => {
-    setAllowOnce(false);
-    setPlainQuoteOpen(false);
-    setOverrideDark(null);
-    setWebHeight(140);
-  }, []);
+    if (lastMessageIdRef.current !== messageId) {
+      lastMessageIdRef.current = messageId;
+      setAllowOnce(false);
+      setPlainQuoteOpen(false);
+      setOverrideDark(null);
+      setWebHeight(140);
+    }
+  }, [messageId]);
 
   useEffect(() => {
-    const inline = attachments.filter((a) => a.isInline && a.contentId);
-    if (!bodyHtml || inline.length === 0 || !token) {
+    const inline = cidAttsRef.current;
+    if (!bodyHtml || !cidAttsKey || inline.length === 0 || !token) {
       setCidMap({});
       return;
     }
     let active = true;
     const map: Record<string, string> = {};
+    const missing: ExchangeMailAttachmentDTO[] = [];
+    const assignKeys = (att: ExchangeMailAttachmentDTO, dataUrl: string) => {
+      for (const k of getAttachmentCidLookupKeys(att)) {
+        if (!map[k]) map[k] = dataUrl;
+      }
+    };
+    for (const att of inline) {
+      const cached = mobileCidDataCache.get(`${messageId}:${att.attachmentId}`);
+      if (cached) assignKeys(att, cached);
+      else missing.push(att);
+    }
+    if (Object.keys(map).length > 0) setCidMap({ ...map });
+    if (missing.length === 0) return;
+
     void Promise.all(
-      inline.map(async (att) => {
-        if (!att.contentId) return;
+      missing.map(async (att) => {
         try {
           const url = buildExchangeMailAttachmentUrl(
             serverUrl,
@@ -302,28 +372,30 @@ export function EmailHtmlWebView({
             token,
             false,
           );
-          const target = new File(
-            Paths.cache,
-            `viewcid-${messageId.slice(-6)}-${att.attachmentId}`,
-          );
+          const safeFile = `viewcid-${messageId.slice(-6)}-${toSafeAttachmentCacheKey(att.attachmentId)}`;
+          const target = new File(Paths.cache, safeFile);
           const dl = await File.downloadFileAsync(url, target, {
             idempotent: true,
             headers: { Authorization: `Bearer ${token}` },
           });
           const b64 = await dl.base64();
-          const key = att.contentId.replace(/^<|>$/g, "").toLowerCase();
-          map[key] = `data:${att.contentType || "image/png"};base64,${b64}`;
+          const ct = att.contentType?.toLowerCase().startsWith("image/")
+            ? att.contentType
+            : "image/png";
+          const dataUrl = `data:${ct};base64,${b64}`;
+          setMobileCidCache(`${messageId}:${att.attachmentId}`, dataUrl);
+          assignKeys(att, dataUrl);
         } catch {
           // Skip unavailable inline image
         }
       }),
     ).then(() => {
-      if (active) setCidMap(map);
+      if (active) setCidMap({ ...map });
     });
     return () => {
       active = false;
     };
-  }, [attachments, bodyHtml, messageId, serverUrl, token]);
+  }, [bodyHtml, cidAttsKey, messageId, serverUrl, token]);
 
   const effectiveExternal = autoLoadExternalImages || senderTrusted || allowOnce;
   const effectiveDark =

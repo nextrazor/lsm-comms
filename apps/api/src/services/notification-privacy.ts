@@ -20,6 +20,20 @@ export function applyPrivacyMask(
   if (payload.type === "mail") {
     return { ...payload, title: "Новая почта", body: "Новое письмо в LSM.Comms" };
   }
+  if (payload.type === "meeting_reminder") {
+    return {
+      ...payload,
+      title: "Напоминание о встрече",
+      body: "Скоро начнётся встреча в LSM.Comms",
+    };
+  }
+  if (payload.type === "meeting_created") {
+    return {
+      ...payload,
+      title: "Новая встреча",
+      body: "Вам назначена новая встреча в LSM.Comms",
+    };
+  }
   const {
     senderId: _sid,
     senderName: _sn,
@@ -33,12 +47,20 @@ export function applyPrivacyMask(
   return { ...rest, title: "LSM.Comms", body: "Новое сообщение" };
 }
 
+export type PushNotificationCategory = "messages" | "calls" | "mail" | "meetings" | "test";
+
 export function isCategoryEnabledForDevice(
-  device: { notifyMessages: boolean; notifyCalls: boolean; notifyMail: boolean },
-  category: "messages" | "calls" | "mail" | "test",
+  device: {
+    notifyMessages: boolean;
+    notifyCalls: boolean;
+    notifyMail: boolean;
+    notifyMeetings?: boolean;
+  },
+  category: PushNotificationCategory,
 ): boolean {
   if (category === "messages") return device.notifyMessages;
   if (category === "calls") return device.notifyCalls;
   if (category === "mail") return device.notifyMail;
+  if (category === "meetings") return device.notifyMeetings !== false;
   return true;
 }

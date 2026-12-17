@@ -1,6 +1,8 @@
-import { toLocalDateKey } from "./date-time.js";
+import { splitIntervalIntoDaySegments, toLocalDateKey } from "./date-time.js";
 import type {
+  CalendarEventDTO,
   ExchangeCalendarAttendeeDTO,
+  ExchangeExternalEventDTO,
   MeetingRecurrenceRule,
   MeetingRsvpStatus,
 } from "./types.js";
@@ -15,6 +17,7 @@ export interface MeetingModalDraft {
   participantIds?: string[];
   externalAttendeeEmails?: string[];
   durationMinutes?: number;
+  timezone?: string;
   recurrence?: MeetingRecurrenceRule | null;
   allowExternalGuests?: boolean;
 }
@@ -48,22 +51,22 @@ export const RSVP_META: Record<
 > = {
   accepted: {
     label: "Пойдёт",
-    badgeClass: "border-emerald-500/35 bg-emerald-500/15 text-emerald-300",
+    badgeClass: "border-emerald-500/35 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300",
     dotClass: "bg-emerald-400",
   },
   tentative: {
     label: "Под вопросом",
-    badgeClass: "border-amber-500/35 bg-amber-500/15 text-amber-300",
+    badgeClass: "border-amber-500/35 bg-amber-500/15 text-amber-800 dark:text-amber-300",
     dotClass: "bg-amber-400",
   },
   declined: {
     label: "Не сможет",
-    badgeClass: "border-rose-500/35 bg-rose-500/15 text-rose-300",
+    badgeClass: "border-rose-500/35 bg-rose-500/15 text-rose-700 dark:text-rose-300",
     dotClass: "bg-rose-400",
   },
   pending: {
     label: "Нет ответа",
-    badgeClass: "border-white/10 bg-white/[0.05] text-slate-400",
+    badgeClass: "border-line bg-tint text-fg-muted",
     dotClass: "bg-slate-500",
   },
 };
@@ -162,4 +165,85 @@ export function groupExternalAttendees(
     total: required.length + optional.length + resources.length,
     allEmails,
   };
+}
+
+export type DayCalendarEntry =
+  | {
+      kind: "lsm";
+      dayKey: string;
+      sortMin: number;
+      startMs: number;
+      isContinuation: boolean;
+      continuesNextDay: boolean;
+      spanDayOffset: number;
+      ev: CalendarEventDTO;
+    }
+  | {
+      kind: "outlook";
+      dayKey: string;
+      sortMin: number;
+      startMs: number;
+      isContinuation: boolean;
+      continuesNextDay: boolean;
+      spanDayOffset: number;
+      ext: ExchangeExternalEventDTO;
+    };
+
+/** Groups calendar and external Exchange events into per-day entries, splitting multi-day/overnight spans across midnight. */
+export function groupCalendarEventsByDay(
+  events: readonly CalendarEventDTO[],
+  externalEvents: readonly ExchangeExternalEventDTO[],
+): Map<string, DayCalendarEntry[]> {
+  const byDay = new Map<string, DayCalendarEntry[]>();
+  const append = (entry: DayCalendarEntry) => {
+    const list = byDay.get(entry.dayKey);
+    if (list) list.push(entry);
+    else byDay.set(entry.dayKey, [entry]);
+  };
+  for (const ev of events) {
+    const sMs = Date.parse(ev.startAt);
+    const parsedEnd = Date.parse(ev.endAt);
+    const eMs =
+      Number.isFinite(parsedEnd) && parsedEnd > sMs
+        ? parsedEnd
+        : sMs + Math.max(1, ev.effectiveDurationMinutes || 60) * 60_000;
+    const segs = splitIntervalIntoDaySegments(sMs, eMs);
+    const spanDayOffset = Math.max(0, segs.length - 1);
+    for (const seg of segs) {
+      append({
+        kind: "lsm",
+        dayKey: seg.dayKey,
+        sortMin: seg.startMin,
+        startMs: sMs,
+        isContinuation: seg.isContinuation,
+        continuesNextDay: seg.continuesNextDay,
+        spanDayOffset,
+        ev,
+      });
+    }
+  }
+  for (const ext of externalEvents) {
+    if (ext.isCancelled) continue;
+    const sMs = Date.parse(ext.startAt);
+    const parsedEnd = Date.parse(ext.endAt);
+    const eMs = Number.isFinite(parsedEnd) && parsedEnd > sMs ? parsedEnd : sMs + 60 * 60_000;
+    const segs = splitIntervalIntoDaySegments(sMs, eMs);
+    const spanDayOffset = Math.max(0, segs.length - 1);
+    for (const seg of segs) {
+      append({
+        kind: "outlook",
+        dayKey: seg.dayKey,
+        sortMin: seg.startMin,
+        startMs: sMs,
+        isContinuation: seg.isContinuation,
+        continuesNextDay: seg.continuesNextDay,
+        spanDayOffset,
+        ext,
+      });
+    }
+  }
+  for (const list of byDay.values()) {
+    list.sort((a, b) => a.sortMin - b.sortMin || a.startMs - b.startMs);
+  }
+  return byDay;
 }

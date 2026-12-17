@@ -200,12 +200,22 @@
         $id("serverLabel").textContent = s.serverUrl || "";
         $id("shaLabel").textContent = s.release ? `SHA-256: ${s.release.sha256.slice(0, 12)}…` : "";
 
+        const sameSemver = Boolean(s.release && s.currentVersion === s.release.version);
+        const curVerLabel =
+          sameSemver && s.currentBuild
+            ? `v${s.currentVersion} (#${s.currentBuild})`
+            : `v${s.currentVersion}`;
+        const nextVerLabel =
+          sameSemver && s.release?.versionCode
+            ? `v${s.release.version} (#${s.release.versionCode})`
+            : `v${s.release?.version || ""}`;
+
         badgesRow.replaceChildren(
           $el(
             "span",
             "badge",
             s.release
-              ? `v${s.currentVersion} → v${s.release.version} (${formatMb(s.release.sizeBytes)})`
+              ? `${curVerLabel} → ${nextVerLabel} (${formatMb(s.release.sizeBytes)})`
               : `Установлена v${s.currentVersion}`,
           ),
         );
@@ -247,7 +257,7 @@
             () => setAlert("alert ok", "Новых обновлений пока нет."),
           ],
           available: [
-            `Доступно обновление v${s.release?.version || ""}`,
+            `Доступно обновление ${nextVerLabel}`,
             "Готово к загрузке и проверке целостности",
             () => {
               downloadBtn.style.display = "inline-flex";

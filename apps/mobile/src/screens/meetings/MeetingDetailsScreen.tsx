@@ -1,21 +1,28 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import {
+  type CalendarEventDTO,
   type ChatMessageDTO,
+  clampMeetingDuration,
+  formatDurationRu,
   formatRecurrenceSummary,
+  formatZonedDateStr,
+  formatZonedHM,
+  getZonedDayOffset,
   type MeetingInsightsResponseDTO,
   type MeetingSummary,
   type RecordingDTO,
   type WhiteboardSummaryDTO,
 } from "@lsm/shared/client";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Pressable, ScrollView, Share, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { mobileApi } from "../../api";
 import { MobileWhiteboardModal } from "../../components/whiteboard/MobileWhiteboardModal";
 import { BackPriority, useBackHandler } from "../../hooks/useBackHandler";
 import { saveRemoteFileToDevice } from "../../lib/mobileFileShare";
-import { formatShortDateTime, SPACING, useAppTheme } from "../../theme";
+import { SPACING, useAppTheme } from "../../theme";
 import { Badge, Btn, copyText, createThemedStyles, ErrorBanner, SegmentedTabs } from "../../ui";
+import { RescheduleMeetingModal } from "../calendar/RescheduleMeetingModal";
 import {
   buildMeetingShareUrl,
   getMeetingParticipantCountLabel,
@@ -58,6 +65,8 @@ export function MeetingDetailsScreen({
   const [openBoard, setOpenBoard] = useState<WhiteboardSummaryDTO | null>(null);
   const [copied, setCopied] = useState(false);
   const [busyAction, setBusyAction] = useState(false);
+  const [rescheduleOpen, setRescheduleOpen] = useState(false);
+  const [rescheduleSaving, setRescheduleSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessageDTO[]>([]);
   const [chatInput, setChatInput] = useState("");
@@ -95,6 +104,25 @@ export function MeetingDetailsScreen({
 
   const sched = resolveMeetingCardSchedule(meeting);
   const canManage = Boolean(meeting.isOrganizer || meeting.canModerate);
+  const rescheduleEvent = useMemo<CalendarEventDTO | null>(() => {
+    if (!meeting.scheduledAt) return null;
+    const dur = clampMeetingDuration(meeting.durationMinutes || 60);
+    return {
+      occurrenceId: `${meeting.id}:0`,
+      meetingId: meeting.id,
+      originalStartAt: meeting.scheduledAt,
+      startAt: meeting.scheduledAt,
+      endAt: new Date(Date.parse(meeting.scheduledAt) + dur * 60_000).toISOString(),
+      occurrenceIndex: 0,
+      isRecurring: Boolean(meeting.recurrence && meeting.recurrence.frequency !== "none"),
+      isScheduled: true,
+      isModifiedOccurrence: false,
+      effectiveTitle: meeting.title,
+      effectiveDescription: meeting.description ?? null,
+      effectiveDurationMinutes: dur,
+      meeting,
+    };
+  }, [meeting]);
   const shareUrl = buildMeetingShareUrl(serverUrl, meeting.inviteSlug);
   const meetingLifecycleKey = `${meeting.id}:${meeting.status}:${meeting.activeRecordingId ?? ""}`;
   const prevMeetingLifecycleKeyRef = useRef(meetingLifecycleKey);
@@ -260,9 +288,15 @@ export function MeetingDetailsScreen({
           </Text>
           <Text style={s.subtitle} numberOfLines={1}>
             {meeting.scheduledAt
-              ? `${formatShortDateTime(meeting.scheduledAt)} · ${meeting.durationMinutes} мин`
-              : "Мгновенная встреча"}{" "}
-            · {meeting.timezone}
+              ? (() => {
+                  const tz = meeting.timezone || "Europe/Moscow";
+                  const endIso = new Date(
+                    Date.parse(meeting.scheduledAt) + Math.max(5, meeting.durationMinutes) * 60_000,
+                  ).toISOString();
+                  const dayOff = getZonedDayOffset(meeting.scheduledAt, endIso, tz);
+                  return `${formatZonedDateStr(new Date(meeting.scheduledAt), tz)} ${formatZonedHM(meeting.scheduledAt, tz)}–${formatZonedHM(endIso, tz)}${dayOff > 0 ? ` (+${dayOff} д.)` : ""} · ${formatDurationRu(meeting.durationMinutes)} · ${tz}`;
+                })()
+              : `Мгновенная встреча · ${meeting.timezone}`}
           </Text>
         </View>
       </View>
@@ -280,7 +314,11 @@ export function MeetingDetailsScreen({
             <Badge
               tone="violet"
               icon="repeat"
-              label={formatRecurrenceSummary(meeting.recurrence, meeting.timezone)}
+              label={formatRecurrenceSummary(
+                meeting.recurrence,
+                meeting.scheduledAt,
+                meeting.timezone,
+              )}
             />
           ) : null}
           <Badge
@@ -333,13 +371,15 @@ export function MeetingDetailsScreen({
               label="Настройки"
               onPress={() => onEditMeeting(meeting)}
             />
-            <Btn
-              size="sm"
-              variant="secondary"
-              icon="calendar-outline"
-              label="Перенести"
-              onPress={() => onEditMeeting(meeting)}
-            />
+            {meeting.scheduledAt ? (
+              <Btn
+                size="sm"
+                variant="secondary"
+                icon="calendar-outline"
+                label="Перенести"
+                onPress={() => setRescheduleOpen(true)}
+              />
+            ) : null}
             {meeting.status !== "ended" ? (
               <Btn
                 size="sm"
@@ -463,6 +503,35 @@ export function MeetingDetailsScreen({
         readonly={meeting.status === "ended"}
         onClose={() => setOpenBoard(null)}
         onToast={setError}
+      />
+      <RescheduleMeetingModal
+        visible={rescheduleOpen && Boolean(rescheduleEvent)}
+        event={rescheduleEvent}
+        serverUrl={serverUrl}
+        token={token}
+        exchangeConnected={Boolean(meeting.exchangeSynced)}
+        submitting={rescheduleSaving}
+        onClose={() => setRescheduleOpen(false)}
+        onRescheduleOccurrence={async (meetingId, body) => {
+          setRescheduleSaving(true);
+          try {
+            await mobileApi.updateMeetingOccurrence(serverUrl, token, meetingId, body);
+            onMeetingChanged();
+            await refreshDetails();
+          } finally {
+            setRescheduleSaving(false);
+          }
+        }}
+        onRescheduleSeries={async (meetingId, body) => {
+          setRescheduleSaving(true);
+          try {
+            await mobileApi.updateMeeting(serverUrl, token, meetingId, body);
+            onMeetingChanged();
+            await refreshDetails();
+          } finally {
+            setRescheduleSaving(false);
+          }
+        }}
       />
     </SafeAreaView>
   );

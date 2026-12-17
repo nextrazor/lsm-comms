@@ -51,8 +51,6 @@ const ACTION_ICONS: Record<MessageMenuActionKey, IoniconName> = {
 
 /** Horizontal padding of the menu content; the reaction strip must fit inside the rest. */
 const CONTENT_PADDING_X = 14;
-/** Six quick reactions plus the "more" button. */
-const REACTION_SLOTS = CHAT_QUICK_REACTIONS.length + 1;
 
 export interface MobileMessageContextMenuProps {
   message: ChatMessageDTO | null;
@@ -66,6 +64,7 @@ export interface MobileMessageContextMenuProps {
   isThread: boolean;
   conversationType: ConversationType;
   commentsEnabled: boolean;
+  quickReactions?: readonly string[];
   onClose: () => void;
   onReact: (messageId: string, emoji: string) => void;
   onMoreReactions: (msg: ChatMessageDTO) => void;
@@ -158,9 +157,11 @@ export function MobileMessageContextMenu(p: MobileMessageContextMenuProps) {
     msg.senderId ?? msg.senderName,
     isDark ? "dark" : "light",
   );
+  const quickReactions = p.quickReactions ?? CHAT_QUICK_REACTIONS;
+  const reactionSlots = quickReactions.length + 1;
   // Very narrow screens / large font scales: let the strip scroll instead of clipping.
   const stripScrolls =
-    computeReactionStripWidth(REACTION_SLOTS, btnSize) > screenWidth - 2 * CONTENT_PADDING_X;
+    computeReactionStripWidth(reactionSlots, btnSize) > screenWidth - 2 * CONTENT_PADDING_X;
 
   const run = (key: MessageMenuActionKey) => {
     hapticLight();
@@ -213,7 +214,7 @@ export function MobileMessageContextMenu(p: MobileMessageContextMenuProps) {
                     style={[s.reactionsScroll, cardShadow(isDark)]}
                     contentContainerStyle={s.reactionsBar}
                   >
-                    {CHAT_QUICK_REACTIONS.map((emoji) => {
+                    {quickReactions.map((emoji) => {
                       const reacted = reactedSet.has(emoji);
                       return (
                         <Pressable

@@ -21,6 +21,7 @@ const toDto = (r: typeof pushSubscriptions.$inferSelect): PushSubscriptionDTO =>
   notifyMessages: r.notifyMessages,
   notifyCalls: r.notifyCalls,
   notifyMail: r.notifyMail,
+  notifyMeetings: r.notifyMeetings,
   privacyHideContent: r.privacyHideContent,
   createdAt: toIso(r.createdAt),
   updatedAt: toIso(r.updatedAt),
@@ -103,6 +104,7 @@ export async function registerPushRoutes(app: FastifyInstance): Promise<void> {
         notifyMessages: data.notifyMessages ?? true,
         notifyCalls: data.notifyCalls ?? true,
         notifyMail: data.notifyMail ?? true,
+        notifyMeetings: data.notifyMeetings ?? true,
         privacyHideContent: data.privacyHideContent ?? false,
         createdAt: now,
         updatedAt: now,
@@ -118,6 +120,7 @@ export async function registerPushRoutes(app: FastifyInstance): Promise<void> {
           notifyMessages: data.notifyMessages ?? (same ? existing.notifyMessages : true),
           notifyCalls: data.notifyCalls ?? (same ? existing.notifyCalls : true),
           notifyMail: data.notifyMail ?? (same ? existing.notifyMail : true),
+          notifyMeetings: data.notifyMeetings ?? (same ? existing.notifyMeetings : true),
           privacyHideContent:
             data.privacyHideContent ?? (same ? existing.privacyHideContent : false),
           lastSuccessAt: same ? existing.lastSuccessAt : null,
@@ -152,6 +155,7 @@ export async function registerPushRoutes(app: FastifyInstance): Promise<void> {
         notifyMessages: data.notifyMessages ?? existing.notifyMessages,
         notifyCalls: data.notifyCalls ?? existing.notifyCalls,
         notifyMail: data.notifyMail ?? existing.notifyMail,
+        notifyMeetings: data.notifyMeetings ?? existing.notifyMeetings,
         privacyHideContent: data.privacyHideContent ?? existing.privacyHideContent,
         updatedAt: new Date(),
       })

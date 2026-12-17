@@ -14,7 +14,11 @@ import {
   ewsFindMailMessagesPage,
   ewsListMailFolders,
 } from "./ews-mail.js";
-import { runExchangeSyncForUser, runWithConcurrency } from "./exchange-sync.js";
+import {
+  runExchangeSyncForUser,
+  runWithConcurrency,
+  syncUserCalendarFromExchange,
+} from "./exchange-sync.js";
 import { sendNewMailPush } from "./web-push.js";
 
 const SYSTEM_FOLDER_DISPLAY_NAMES = new Set([
@@ -211,7 +215,7 @@ async function getHydratedItemIdSet(userId: string): Promise<Set<string>> {
 export async function syncUserMailFromExchange(
   userId: string,
 ): Promise<{ inboxCount: number; sentCount: number; newCount: number; changedCount: number }> {
-  return runExchangeSyncForUser(userId, "mail", async (_account, config) => {
+  return runExchangeSyncForUser(userId, "mail", async (account, config) => {
     const [skipHydrateIds, prevSnapRows] = await Promise.all([
       getHydratedItemIdSet(userId),
       db
@@ -534,6 +538,9 @@ export async function syncUserMailFromExchange(
           latestSubject: newest.subject.trim() || "(Без темы)",
         };
         void sendNewMailPush({ userId, ...newMail });
+      }
+      if (account.syncCalendarEnabled && newUnreadInbox.some((it) => Boolean(it.meetingInvite))) {
+        void syncUserCalendarFromExchange(userId).catch(() => {});
       }
     }
 

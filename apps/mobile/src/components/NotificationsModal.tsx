@@ -38,6 +38,7 @@ export interface NotificationsModalProps {
   onOpenConversation?: (conversationId: string) => void;
   onCallBack?: (opts: { conversationId?: string; callerId?: string }) => void;
   onOpenMeeting?: (meetingId: string, slug?: string | null) => void;
+  onOpenCalendar?: () => void;
   onOpenNotificationSettings?: () => void;
   onOpenPushSettings?: () => void;
 }
@@ -45,6 +46,7 @@ export interface NotificationsModalProps {
 const NOTIF_ICON: Record<UserNotificationType | string, IoniconName> = {
   missed_call: "call-outline",
   meeting_invited: "videocam-outline",
+  meeting_reminder: "alarm-outline",
   meeting_deleted: "calendar-outline",
   added_to_conversation: "chatbubbles-outline",
   lobby_request: "person-add-outline",
@@ -73,6 +75,7 @@ export function NotificationsModal({
   onOpenConversation,
   onCallBack,
   onOpenMeeting,
+  onOpenCalendar,
   onOpenNotificationSettings,
   onOpenPushSettings,
 }: NotificationsModalProps) {
@@ -109,7 +112,7 @@ export function NotificationsModal({
     if (type === "missed_call") return { fg: colors.dangerText, bg: colors.dangerSurface };
     if (type === "added_to_conversation")
       return { fg: colors.successText, bg: colors.successSurface };
-    if (type === "meeting_deleted" || type === "lobby_request") {
+    if (type === "meeting_deleted" || type === "lobby_request" || type === "meeting_reminder") {
       return { fg: colors.warningText, bg: colors.warningSurface };
     }
     return { fg: colors.primaryText, bg: colors.accentSoft };
@@ -147,15 +150,33 @@ export function NotificationsModal({
         }),
       };
     }
-    if (item.type === "meeting_invited" && (meetingId || slug)) {
+    const isMeetingNotif = item.type === "meeting_invited" || item.type === "meeting_reminder";
+    const isExchangeMeeting =
+      p.source === "exchange" ||
+      typeof p.externalEventId === "string" ||
+      typeof p.ewsItemId === "string";
+    if (isMeetingNotif && (meetingId || slug)) {
       return {
         label: "Присоединиться",
         icon: "videocam-outline",
-        tone: "accent",
+        tone: item.type === "meeting_reminder" ? "warning" : "accent",
         run: runWithRead(() => {
           if (onJoinMeeting && meetingId) {
             onClose();
             onJoinMeeting(meetingId);
+          } else onAction(item);
+        }),
+      };
+    }
+    if (isMeetingNotif && isExchangeMeeting) {
+      return {
+        label: "В календарь",
+        icon: "calendar-outline",
+        tone: item.type === "meeting_reminder" ? "warning" : "accent",
+        run: runWithRead(() => {
+          if (onOpenCalendar) {
+            onClose();
+            onOpenCalendar();
           } else onAction(item);
         }),
       };

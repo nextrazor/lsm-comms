@@ -31,6 +31,7 @@ import {
 import { formatShortDateTime, useAppTheme } from "../../theme";
 import type { DevicePlatform, DeviceTokenDTO, PublicUser, PushSubscriptionDTO } from "../../types";
 import { Badge, Btn, Card, createThemedStyles, SectionHeader, SwitchRow } from "../../ui";
+import { MeetingReminderSettingsCard } from "./MeetingReminderSettingsCard";
 
 const PLATFORM_LABELS: Record<DevicePlatform, string> = {
   android_realtime: "Android • Self-Hosted",
@@ -357,6 +358,8 @@ export function NotificationSettingsTab({
         </View>
       </Card>
 
+      <MeetingReminderSettingsCard serverUrl={serverUrl} token={token} />
+
       <Card>
         <SectionHeader title="Звук и категории" />
         <SwitchRow
@@ -390,6 +393,11 @@ export function NotificationSettingsTab({
           label="Корпоративная почта"
           value={pushPrefs.notifyMail}
           onValueChange={(v) => updatePref({ notifyMail: v })}
+        />
+        <SwitchRow
+          label="Встречи и напоминания"
+          value={pushPrefs.notifyMeetings}
+          onValueChange={(v) => updatePref({ notifyMeetings: v })}
         />
         <SwitchRow
           label="Скрывать текст сообщений на экране блокировки"

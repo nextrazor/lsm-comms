@@ -10,6 +10,7 @@ import type { DeploySettingsDTO } from "@lsm/shared";
 import { eq } from "drizzle-orm";
 import Fastify, { type FastifyInstance } from "fastify";
 import { ensureFeedbackTables } from "./db/ensure-feedback.js";
+import { ensureMeetingReminderTables } from "./db/ensure-meeting-reminders.js";
 import { ensureMessageFormattingAndQuoteColumns } from "./db/ensure-message-columns.js";
 import { ensureSystemMetricsTables } from "./db/ensure-system-metrics.js";
 import { ensureWhiteboardTables } from "./db/ensure-whiteboards.js";
@@ -73,6 +74,10 @@ import {
   stopEmptyMeetingLifecycleTimers,
 } from "./services/meeting-empty-lifecycle.js";
 import { recoverPrematurelyEndedScheduledMeetings } from "./services/meeting-join.js";
+import {
+  startMeetingReminderScheduler,
+  stopMeetingReminderScheduler,
+} from "./services/meeting-reminders.js";
 import { stopOidcTimers } from "./services/oidc.js";
 import { startOidcDirectorySync, stopOidcDirectorySync } from "./services/oidc-sync.js";
 import { ensurePlushkinBotUser } from "./services/plushkin-bot.js";
@@ -333,10 +338,12 @@ async function main(): Promise<void> {
     await ensureSystemMetricsTables();
     await ensureFeedbackTables();
     await ensureWhiteboardTables();
+    await ensureMeetingReminderTables();
   } catch (err) {
     app.log.warn({ err }, "Skipping additive message/attachment/metrics migration");
   }
 
+  startMeetingReminderScheduler();
   startSystemMetricsCollector();
 
   try {
@@ -381,6 +388,7 @@ async function main(): Promise<void> {
     for (const stopTimer of [
       stopBreakoutTimerReaper,
       stopEmptyMeetingLifecycleTimers,
+      stopMeetingReminderScheduler,
       stopScheduledMessagesDispatcher,
       stopWebhookRetryDispatcher,
       stopExchangeBackgroundSync,

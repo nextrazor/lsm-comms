@@ -1,4 +1,10 @@
 import type { MailMeetingDraft, MeetingModalDraft } from "./calendar-utils.js";
+import {
+  extractClientInlineImages,
+  renderSignatureHtmlBlock,
+  resolveDefaultMailSignature,
+  signatureToPlainText,
+} from "./mail-signatures.js";
 import type {
   BulkExchangeMailAction,
   ExchangeMailFolder,
@@ -89,7 +95,6 @@ export const escComposeHtml = (s: string): string =>
   s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 const nlToBr = (s: string): string => escComposeHtml(s).replace(/\n/g, "<br/>");
-const plainSignature = (raw: string): string => `\n\n--\n${raw.replace(/<[^>]+>/g, "").trim()}`;
 const wrapQuoteHtml = (mainHtml: string, quotedInnerHtml: string): string =>
   `${mainHtml}<br/><blockquote type="cite" class="gmail_quote" style="margin:8px 0 0 0;border-left:3px solid #cbd5e1;padding-left:12px;color:#475569;">${quotedInnerHtml}</blockquote>`;
 
@@ -303,25 +308,25 @@ export function buildQuickReplySendPayload(opts: {
   const sanitize = opts.sanitizeHtml ?? stripUnsafeMailHtml;
   const { to, cc, subject } = resolveReplyRecipients(targetMessage, mode, myEmail);
   const isHtml = mailSettings.defaultComposeFormat === "html";
-  const hasSig = Boolean(mailSettings.signatureEnabled && mailSettings.signatureText.trim());
+  const activeSig = resolveDefaultMailSignature(mailSettings, mode);
   const { quotedText } = buildReplyComposeInitial(targetMessage, mode, myEmail);
   let finalBody: string;
+  let inlineAtts: SendExchangeMailAttachmentInput[] = [];
   if (isHtml) {
-    const htmlSig = hasSig
-      ? mailSettings.signatureIsHtml
-        ? `<br/><div class="lsm-sig">${sanitize(mailSettings.signatureText.trim(), false)}</div>`
-        : `<br/><div>--<br/>${nlToBr(mailSettings.signatureText.trim())}</div>`
-      : "";
-    const htmlMain = `<div>${nlToBr(bodyText)}</div>${htmlSig}`;
+    const htmlSig = activeSig ? `<br/>${renderSignatureHtmlBlock(activeSig, sanitize)}` : "";
+    const extracted = extractClientInlineImages(`<div>${nlToBr(bodyText)}</div>${htmlSig}`);
+    inlineAtts = extracted.inlineAttachments;
     finalBody =
       mailSettings.includeQuoteOnReply && quotedText
-        ? wrapQuoteHtml(htmlMain, nlToBr(quotedText))
-        : htmlMain;
+        ? wrapQuoteHtml(extracted.html, nlToBr(quotedText))
+        : extracted.html;
   } else {
-    const mainText = `${bodyText}${hasSig ? plainSignature(mailSettings.signatureText) : ""}`;
+    const plainSig = activeSig ? signatureToPlainText(activeSig) : "";
+    const mainText = `${bodyText}${plainSig ? `\n\n--\n${plainSig}` : ""}`;
     finalBody =
       mailSettings.includeQuoteOnReply && quotedText ? `${mainText}\n\n${quotedText}` : mainText;
   }
+  const allAttachments = [...attachments, ...inlineAtts];
   return {
     to: to.length > 0 ? to : [myEmail],
     cc,
@@ -332,7 +337,7 @@ export function buildQuickReplySendPayload(opts: {
     importance: "normal",
     replyToMessageId: targetMessage.id,
     replyMode: mode,
-    attachments: attachments.length > 0 ? attachments : undefined,
+    attachments: allAttachments.length > 0 ? allAttachments : undefined,
   };
 }
 
@@ -445,17 +450,21 @@ export function computeComposeInitialBodies(
   sanitizeHtml: MailHtmlSanitizer = stripUnsafeMailHtml,
 ): { fullText: string; fullHtml: string; format: "html" | "text" } {
   const hasInitialHtml = Boolean(initial?.bodyHtml?.trim());
-  const addSignature =
-    !initial?.draftId && !hasInitialHtml && st.signatureEnabled && Boolean(st.signatureText.trim());
-  const plainSig = addSignature ? plainSignature(st.signatureText) : "";
-  const fullText = `${initial?.body ?? ""}${plainSig}`;
-  const fullHtml = hasInitialHtml
-    ? sanitizeHtml(initial!.bodyHtml!, st.autoLoadExternalImages)
-    : addSignature && st.signatureIsHtml
-      ? `${initial?.body ? `<div>${nlToBr(initial.body)}</div>` : "<div><br/></div>"}<br/><div>${sanitizeHtml(st.signatureText, false)}</div>`
-      : fullText
-        ? `<div>${nlToBr(fullText)}</div>`
-        : "";
+  const activeSig =
+    !initial?.draftId && !hasInitialHtml
+      ? resolveDefaultMailSignature(st, initial?.mode ?? "new")
+      : null;
+  const plainSigText = activeSig ? signatureToPlainText(activeSig) : "";
+  const fullText = `${initial?.body ?? ""}${plainSigText ? `\n\n--\n${plainSigText}` : ""}`;
+  let fullHtml: string;
+  if (hasInitialHtml) {
+    fullHtml = sanitizeHtml(initial!.bodyHtml!, st.autoLoadExternalImages);
+  } else if (activeSig) {
+    const bodyPart = initial?.body ? `<div>${nlToBr(initial.body)}</div>` : "<div><br/></div>";
+    fullHtml = `${bodyPart}<br/>${renderSignatureHtmlBlock(activeSig, sanitizeHtml)}`;
+  } else {
+    fullHtml = fullText ? `<div>${nlToBr(fullText)}</div>` : "";
+  }
   return { fullText, fullHtml, format: hasInitialHtml ? "html" : st.defaultComposeFormat };
 }
 
@@ -477,31 +486,6 @@ export function validateComposeInputs(
     return { error: "Введите текст письма" };
   }
   return {};
-}
-
-function extractClientInlineImages(html: string): {
-  html: string;
-  inlineAttachments: SendExchangeMailAttachmentInput[];
-} {
-  const inlineAttachments: SendExchangeMailAttachmentInput[] = [];
-  let idx = 0;
-  const rewritten = html.replace(
-    /src=(["'])data:(image\/(?:png|jpe?g|gif|webp));base64,([A-Za-z0-9+/=\r\n]+)\1/gi,
-    (_m, q: string, mime: string, b64: string) => {
-      idx += 1;
-      const ext = mime.split("/")[1]?.replace("jpeg", "jpg") || "png";
-      const contentId = `lsm-inline-${Date.now()}-${idx}@lsm.local`;
-      inlineAttachments.push({
-        name: `inline-${idx}.${ext}`,
-        contentType: mime.toLowerCase(),
-        contentBase64: b64.replace(/\s+/g, ""),
-        isInline: true,
-        contentId,
-      });
-      return `src=${q}cid:${contentId}${q}`;
-    },
-  );
-  return { html: rewritten, inlineAttachments };
 }
 
 export function buildComposeSendPayload(

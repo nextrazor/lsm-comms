@@ -240,6 +240,7 @@ export function MailScreen({
         directoryUsers={directoryUsers}
         sending={domain.sending}
         onSend={domain.sendMailWithUndo}
+        onOpenMailSettings={() => domain.setSettingsOpen(true)}
         onClose={() => {
           domain.setComposeOpen(false);
           domain.setComposeInitial(null);
@@ -250,6 +251,7 @@ export function MailScreen({
         visible={domain.settingsOpen}
         serverUrl={serverUrl}
         token={token}
+        accountEmail={exchangeAccount?.email || myEmail}
         settings={domain.settings}
         density={domain.density}
         onUpdateSettings={domain.updateSettings}

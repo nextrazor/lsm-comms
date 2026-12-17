@@ -3,6 +3,7 @@ import { db } from "../db/index.js";
 import { callSessions, exchangeExternalEvents, exchangeMeetingLinks } from "../db/schema.js";
 import { type EwsCalendarEventItem, ewsFindCalendarEvents } from "./ews.js";
 import { runExchangeSyncForUser } from "./exchange-sync.js";
+import { notifyNewExchangeMeetings } from "./meeting-invite-notify.js";
 
 const INVITE_SLUG_REGEX = /\/m\/([a-z0-9-]{6,32})/i;
 
@@ -10,7 +11,7 @@ export async function syncUserCalendarFromExchange(
   userId: string,
   options?: { forceHydrate?: boolean },
 ): Promise<{ importedCount: number; skippedDuplicates: number }> {
-  return runExchangeSyncForUser(userId, "calendar", async (_account, config) => {
+  return runExchangeSyncForUser(userId, "calendar", async (account, config) => {
     const now = Date.now();
     const [existingRows, linkedRows] = await Promise.all([
       db.select().from(exchangeExternalEvents).where(eq(exchangeExternalEvents.userId, userId)),
@@ -129,11 +130,12 @@ export async function syncUserCalendarFromExchange(
       prevById.size !== nextById.size ||
       Array.from(nextById.entries()).some(([id, sig]) => prevById.get(id) !== sig);
 
+    let insertedRows: Array<typeof exchangeExternalEvents.$inferSelect> = [];
     if (calendarChanged) {
-      await db.transaction(async (tx) => {
+      insertedRows = await db.transaction(async (tx) => {
         await tx.delete(exchangeExternalEvents).where(eq(exchangeExternalEvents.userId, userId));
         if (filtered.length > 0) {
-          await tx
+          return tx
             .insert(exchangeExternalEvents)
             .values(
               filtered.map((ev) => ({
@@ -158,9 +160,42 @@ export async function syncUserCalendarFromExchange(
                 syncedAt: new Date(),
               })),
             )
-            .onConflictDoNothing();
+            .onConflictDoNothing()
+            .returning();
         }
+        return [];
       });
+    }
+
+    if (account.lastCalendarSyncAt !== null && filtered.length > 0) {
+      const selfEmail = account.email.trim().toLowerCase();
+      const insertedIdByEwsId = new Map(insertedRows.map((r) => [r.ewsItemId, r.id]));
+      const newlyAdded = filtered
+        .filter((ev) => {
+          if (existingById.has(ev.ewsItemId)) return false;
+          if (ev.isCancelled) return false;
+          if (Date.parse(ev.endAt) <= now) return false;
+          const resp = ev.myResponseType?.trim().toLowerCase();
+          if (resp === "decline" || resp === "organizer") return false;
+          if (ev.organizerEmail && ev.organizerEmail.trim().toLowerCase() === selfEmail) {
+            return false;
+          }
+          return true;
+        })
+        .map((ev) => ({
+          id: insertedIdByEwsId.get(ev.ewsItemId),
+          ewsItemId: ev.ewsItemId,
+          subject: ev.subject,
+          startAt: ev.startAt,
+          endAt: ev.endAt,
+          location: ev.location,
+          organizerName: ev.organizerName,
+          organizerEmail: ev.organizerEmail,
+          isRecurring: ev.isRecurring,
+        }));
+      if (newlyAdded.length > 0) {
+        await notifyNewExchangeMeetings(userId, newlyAdded).catch(() => {});
+      }
     }
     return {
       result: { importedCount: filtered.length, skippedDuplicates },

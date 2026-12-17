@@ -235,6 +235,7 @@ export interface MeetingSummary extends MeetingSlugInfoDTO, Partial<MeetingAutom
   canAccessRecordings: boolean;
   canAccessTranscript: boolean;
   exchangeSynced?: boolean;
+  isNew?: boolean;
   activeRecordingId: string | null;
   activeRecordingMode?: RecordingMode | null;
   activeRecordingLayout?: RecordingLayout | null;
@@ -1094,6 +1095,7 @@ export interface ServerToClientEvents extends ChatTelegramServerEvents, Whiteboa
     newMail?: ExchangeNewMailNoticeDTO;
   }) => void;
   "user:notification": (payload: UserNotificationItem) => void;
+  "calendar:unseen_updated": (payload: { unseenCount: number }) => void;
   "device:test_notification": (payload: { title: string; body: string; timestamp: string }) => void;
   "app:release_published": (payload: { release: ClientReleaseDTO }) => void;
 }
@@ -1137,6 +1139,7 @@ export interface ExchangeExternalEventDTO {
   isCancelled: boolean;
   myResponseType: string | null;
   attendees: ExchangeCalendarAttendeeDTO[];
+  isNew?: boolean;
 }
 export interface ExchangeContactDTO {
   email: string;
@@ -1281,66 +1284,7 @@ export interface AiMeetingDraftResponseDTO {
   availability: CalendarAvailabilityResponseDTO | null;
 }
 
-// --- Web Push Notifications ---
-export interface UpdatePushPreferencesInput {
-  deviceLabel?: string;
-  notifyMessages?: boolean;
-  notifyCalls?: boolean;
-  notifyMail?: boolean;
-  privacyHideContent?: boolean;
-}
-export interface UpsertPushSubscriptionInput extends UpdatePushPreferencesInput {
-  endpoint: string;
-  keys: { p256dh: string; auth: string };
-}
-export interface PushSubscriptionDTO {
-  id: string;
-  endpoint: string;
-  deviceLabel: string;
-  userAgent: string | null;
-  notifyMessages: boolean;
-  notifyCalls: boolean;
-  notifyMail: boolean;
-  privacyHideContent: boolean;
-  createdAt: string;
-  updatedAt: string;
-  lastSuccessAt: string | null;
-  lastErrorAt: string | null;
-}
-export interface PushPublicConfigDTO {
-  enabled: boolean;
-  publicKey: string | null;
-}
-export type PushNotificationKind =
-  | "incoming_call"
-  | "call_ended"
-  | "call_missed"
-  | "message"
-  | "mail"
-  | "test";
-export interface PushNotificationPayloadDTO {
-  type: PushNotificationKind;
-  title: string;
-  body: string;
-  tag: string;
-  url: string;
-  renotify?: boolean;
-  requireInteraction?: boolean;
-  callId?: string;
-  conversationId?: string;
-  conversationTitle?: string;
-  conversationType?: ConversationType;
-  messageId?: string;
-  messageType?: MessageType;
-  senderId?: string | null;
-  senderName?: string;
-  senderAvatarUrl?: string | null;
-  mediaUrl?: string | null;
-  mediaMimeType?: string | null;
-  callerName?: string;
-  withVideo?: boolean;
-  timestamp: string;
-}
+// Web Push DTOs live in ./notification-types.ts (re-exported below).
 
 // --- Admin, Device Tokens & Releases ---
 export interface AdminUpdateUserInput {

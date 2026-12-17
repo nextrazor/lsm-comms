@@ -11,7 +11,11 @@ import {
   hasFocusedSocketViewingConversation,
 } from "../realtime/client-focus.js";
 import { getSocketServer } from "../realtime/socket.js";
-import { applyPrivacyMask, isCategoryEnabledForDevice } from "./notification-privacy.js";
+import {
+  applyPrivacyMask,
+  isCategoryEnabledForDevice,
+  type PushNotificationCategory,
+} from "./notification-privacy.js";
 import { type DeviceStreamPrefs, publishToDeviceStreams } from "./realtime-stream.js";
 
 interface FcmServiceAccount {
@@ -107,7 +111,7 @@ async function sendFcmMessage(
   accessToken: string,
   fcmToken: string,
   payload: PushNotificationPayloadDTO,
-  category: "messages" | "calls" | "mail" | "test",
+  category: PushNotificationCategory,
 ): Promise<"ok" | "unregistered" | "error"> {
   const isSilentControl = payload.type === "call_ended" || payload.type === "incoming_call";
   const body = {
@@ -131,6 +135,9 @@ async function sendFcmMessage(
         mediaMimeType: payload.mediaMimeType ?? "",
         callerName: payload.callerName ?? "",
         withVideo: payload.withVideo ? "1" : "0",
+        meetingId: payload.meetingId ?? "",
+        externalEventId: payload.externalEventId ?? "",
+        startAt: payload.startAt ?? "",
         timestamp: payload.timestamp,
       },
       ...(isSilentControl
@@ -142,7 +149,10 @@ async function sendFcmMessage(
             },
           }),
       android: {
-        priority: category === "calls" || category === "test" ? "HIGH" : "NORMAL",
+        priority:
+          category === "calls" || category === "meetings" || category === "test"
+            ? "HIGH"
+            : "NORMAL",
         ttl: category === "calls" ? "45s" : "3600s",
       },
     },
@@ -183,7 +193,7 @@ export interface DevicePushDispatchResult {
 export async function sendDevicePushToUsers(
   userIds: string[],
   payload: PushNotificationPayloadDTO,
-  options: { category: "messages" | "calls" | "mail" | "test" },
+  options: { category: PushNotificationCategory },
 ): Promise<DevicePushDispatchResult> {
   const uniqIds = Array.from(new Set(userIds.filter(Boolean)));
   if (uniqIds.length === 0) {
@@ -199,6 +209,7 @@ export async function sendDevicePushToUsers(
       notifyMessages: row.notifyMessages,
       notifyCalls: row.notifyCalls,
       notifyMail: row.notifyMail,
+      notifyMeetings: row.notifyMeetings,
       privacyHideContent: row.privacyHideContent,
     };
     prefsByToken.set(row.token, prefs);
@@ -234,7 +245,9 @@ export async function sendDevicePushToUsers(
         await Promise.all(
           fcmTargets.map(async (row) => {
             if (
-              (options.category === "messages" || options.category === "mail") &&
+              (options.category === "messages" ||
+                options.category === "mail" ||
+                options.category === "meetings") &&
               getFocusedDeviceTokensForUser(row.userId).has(row.token)
             ) {
               return;

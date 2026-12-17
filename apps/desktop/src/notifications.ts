@@ -299,6 +299,7 @@ export function createDesktopNotificationController(deps: DesktopNotificationDep
     if (p.category === "calls" && !settings.notifyCalls) return false;
     if (p.category === "messages" && !settings.notifyMessages) return false;
     if (p.category === "mail" && !settings.notifyMail) return false;
+    if (p.category === "meetings" && !settings.notifyMeetings) return false;
 
     if (typeof p.title !== "string") return false;
     const rawTitle = p.title.trim();
@@ -307,9 +308,20 @@ export function createDesktopNotificationController(deps: DesktopNotificationDep
 
     const shouldMask =
       settings.privacyHideContent &&
-      (p.category === "calls" || p.category === "messages" || p.category === "mail");
-    const title = shouldMask ? "LSM.Comms" : rawTitle;
-    const body = shouldMask ? "Новое уведомление" : rawBody;
+      (p.category === "calls" ||
+        p.category === "messages" ||
+        p.category === "mail" ||
+        p.category === "meetings");
+    const title = shouldMask
+      ? p.category === "meetings"
+        ? "Уведомление о встрече"
+        : "LSM.Comms"
+      : rawTitle;
+    const body = shouldMask
+      ? p.category === "meetings"
+        ? "Откройте LSM.Comms, чтобы посмотреть детали"
+        : "Новое уведомление"
+      : rawBody;
     const urgency = p.urgency === "critical" ? "critical" : p.urgency === "low" ? "low" : "normal";
     const shouldTrigger = p.force === true || deps.isMainHiddenOrUnfocused();
     if (urgency === "critical" && shouldTrigger) {

@@ -547,6 +547,7 @@ export function useChatTelegramState(opts: {
     draftKey: feedTopicId ? `${conversationId}:topic:${feedTopicId}` : conversationId,
     botCommands,
     botQuickActions,
+    isFeedbackChannel: Boolean(feedbackChannelBot),
     threadBotCommands,
     threadQuickActions,
     onBack,

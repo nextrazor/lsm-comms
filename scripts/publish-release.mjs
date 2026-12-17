@@ -70,10 +70,12 @@ async function main() {
   }
 
   const rootPkg = readJson("package.json");
+  const desktopPkg = readJson("apps/desktop/package.json");
   const mobileApp = readJson("apps/mobile/app.json");
   const defaultVersion = String(rootPkg.version || "");
   if (!defaultVersion) throw new Error("Missing version in root package.json");
-  const defaultBuild = Number(mobileApp?.expo?.android?.versionCode) || 1;
+  const defaultMobileBuild = Number(mobileApp?.expo?.android?.versionCode) || 1;
+  const defaultDesktopBuild = Number(desktopPkg?.buildNumber) || defaultMobileBuild;
   const explicitBuild = getArg("--build") ? Number(getArg("--build")) : null;
 
   const candidates = fs
@@ -82,6 +84,9 @@ async function main() {
     .map((fileName) => {
       const platform = detectPlatform(fileName);
       if (!platform) return null;
+      const defaultBuild = platform.startsWith("desktop_")
+        ? defaultDesktopBuild
+        : defaultMobileBuild;
       return {
         fileName,
         fullPath: path.join(dir, fileName),

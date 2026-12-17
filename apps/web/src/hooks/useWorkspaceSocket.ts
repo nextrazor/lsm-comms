@@ -39,6 +39,10 @@ import {
 import type { RefreshMailFn } from "./useMailDomain";
 import type { ActiveCallState } from "./useMeetingsDomain";
 import { isConversationMuted, type MessageNotificationToast } from "./useMessengerDomain";
+import {
+  type CalendarNotifTarget,
+  handleWorkspaceUserNotification,
+} from "./workspaceNotificationHandler";
 
 export function useWorkspaceSocket(opts: {
   token: string | null;
@@ -113,6 +117,8 @@ export function useWorkspaceSocket(opts: {
   onJoinMeetingById: (meetingId: string) => Promise<void>;
   onOpenNotificationConversation: (convId: string) => void;
   onCallBackNotification: (o: { conversationId?: string; callerId?: string }) => Promise<void>;
+  onOpenCalendarFromNotification?: (target: CalendarNotifTarget) => void;
+  onUnseenMeetingsUpdated?: (unseenCount: number) => void;
   onCallMerged?: (p: Parameters<ServerToClientEvents["call:merged"]>[0]) => void;
   onHeldCallEnded?: (callId: string) => void;
   shownMissedCallToastIdsRef: MutableRefObject<Set<string>>;
@@ -597,88 +603,12 @@ export function useWorkspaceSocket(opts: {
       }
     };
     const onUserNotification: ServerToClientEvents["user:notification"] = (item) => {
-      if (!active || !item?.id) return;
-      if (!c().notificationsRef.current.some((n) => n.id === item.id)) {
-        const nextItems = [item, ...c().notificationsRef.current].slice(0, 50);
-        c().notificationsRef.current = nextItems;
-        c().setNotifications(nextItems);
-        if (!item.readAt) c().setUnreadNotificationsCount((n) => n + 1);
-      }
-      const callId = typeof item.payload?.callId === "string" ? item.payload.callId : undefined;
-      const meetingId =
-        typeof item.payload?.meetingId === "string" ? item.payload.meetingId : undefined;
-      const convId =
-        typeof item.payload?.conversationId === "string" ? item.payload.conversationId : undefined;
-      const callerId =
-        typeof item.payload?.callerId === "string" ? item.payload.callerId : undefined;
-      if (
-        item.type === "missed_call" &&
-        callId &&
-        !addBoundedSetEntry(c().shownMissedCallToastIdsRef.current, callId, 500)
-      )
-        return;
-      if (
-        item.type === "meeting_deleted" &&
-        meetingId &&
-        !addBoundedSetEntry(c().deletedMeetingToastIdsRef.current, meetingId, 500)
-      )
-        return;
-      if (c().soundEnabledRef.current)
-        playToneProfile(
-          item.type === "meeting_invited"
-            ? "invite"
-            : item.type === "missed_call"
-              ? "missed"
-              : "alert",
-        );
-      const tone =
-        item.type === "missed_call" ||
-        item.type === "meeting_deleted" ||
-        item.type === "lobby_request"
-          ? "warning"
-          : "info";
-      pushToast({
-        id: `user-notif-${item.id}`,
-        tone,
-        title: item.title,
-        message: item.body,
-        durationMs: item.type === "meeting_invited" || item.type === "lobby_request" ? 9500 : 8000,
-        action:
-          item.type === "meeting_invited" && meetingId
-            ? { label: "Войти во встречу", onClick: () => void c().onJoinMeetingById(meetingId) }
-            : item.type === "missed_call" && (convId || callerId)
-              ? {
-                  label: "Перезвонить",
-                  onClick: () =>
-                    void c().onCallBackNotification({ conversationId: convId, callerId }),
-                }
-              : item.type === "added_to_conversation" && convId
-                ? {
-                    label: "Перейти к чату",
-                    onClick: () => c().onOpenNotificationConversation(convId),
-                  }
-                : undefined,
-      });
-      if (
-        item.type === "meeting_invited" ||
-        item.type === "missed_call" ||
-        item.type === "lobby_request"
-      ) {
-        void getDesktopBridge()?.notifyAlert?.({
-          title: item.title,
-          body: item.body,
-          urgency:
-            item.type === "missed_call" || item.type === "lobby_request" ? "critical" : "normal",
-          force: false,
-          category: item.type === "missed_call" ? "calls" : "system",
-          deepLink: {
-            type: item.type,
-            ...(meetingId ? { meetingId } : {}),
-            ...(convId ? { conversationId: convId } : {}),
-            ...(callId ? { callId } : {}),
-          },
-        });
-      }
+      if (!active) return;
+      handleWorkspaceUserNotification({ ...c(), pushToast }, item);
+    };
+    const onCalendarUnseenUpdated: ServerToClientEvents["calendar:unseen_updated"] = (p) => {
+      if (!active) return;
+      c().onUnseenMeetingsUpdated?.(p.unseenCount);
     };
 
     const bindings: Array<[string, (...args: never[]) => void]> = [
@@ -710,6 +640,7 @@ export function useWorkspaceSocket(opts: {
       ["exchange:updated", onExchangeUpdated],
       ["device:test_notification", onDeviceTestNotif],
       ["user:notification", onUserNotification],
+      ["calendar:unseen_updated", onCalendarUnseenUpdated],
     ];
     for (const [ev, fn] of bindings) {
       (socket as Socket).on(ev, fn as unknown as () => void);

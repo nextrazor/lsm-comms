@@ -47,3 +47,7 @@ apps/desktop/dist-electron/
 apps/mobile/android/app/build/
 apps/mobile/android/.gradle/
 apps/mobile/ios/build/
+
+# Local agent skills
+.agents/
+.claude/

@@ -126,7 +126,12 @@ self.addEventListener("push", (event) => {
         }
         return;
       }
-      if (data.type === "message" || data.type === "mail") {
+      if (
+        data.type === "message" ||
+        data.type === "mail" ||
+        data.type === "meeting_reminder" ||
+        data.type === "meeting_created"
+      ) {
         const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
         if (clients.some((c) => c.visibilityState === "visible" && c.focused)) return;
       }
@@ -150,6 +155,9 @@ self.addEventListener("push", (event) => {
           url: data.url || "/",
           callId: data.callId || null,
           conversationId: data.conversationId || null,
+          meetingId: data.meetingId || null,
+          externalEventId: data.externalEventId || null,
+          startAt: data.startAt || null,
           callerName: data.callerName || null,
           withVideo: Boolean(data.withVideo),
         },
@@ -208,6 +216,11 @@ self.addEventListener("notificationclick", (event) => {
     targetUrl = `/?${params.toString()}`;
   } else if (payload.type === "mail") {
     targetUrl = "/?openSection=mail";
+  } else if (payload.type === "meeting_reminder" || payload.type === "meeting_created") {
+    const params = new URLSearchParams({ openSection: "calendar" });
+    if (payload.meetingId) params.set("meetingId", payload.meetingId);
+    if (payload.externalEventId) params.set("externalEventId", payload.externalEventId);
+    targetUrl = `/?${params.toString()}`;
   } else if (payload.type !== "call_missed" && payload.conversationId) {
     targetUrl = `/?openChat=${encodeURIComponent(payload.conversationId)}`;
   }

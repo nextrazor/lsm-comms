@@ -44,6 +44,7 @@ export interface MobilePushPrefs {
   notifyCalls: boolean;
   notifyMessages: boolean;
   notifyMail: boolean;
+  notifyMeetings: boolean;
   privacyHideContent: boolean;
 }
 
@@ -51,6 +52,7 @@ export const DEFAULT_MOBILE_PUSH_PREFS: MobilePushPrefs = {
   notifyCalls: true,
   notifyMessages: true,
   notifyMail: true,
+  notifyMeetings: true,
   privacyHideContent: false,
 };
 
@@ -298,6 +300,7 @@ export async function getPushPrefs(): Promise<MobilePushPrefs> {
       notifyCalls: p.notifyCalls !== false,
       notifyMessages: p.notifyMessages !== false,
       notifyMail: p.notifyMail !== false,
+      notifyMeetings: p.notifyMeetings !== false,
       privacyHideContent: Boolean(p.privacyHideContent),
     };
   } catch {
@@ -311,6 +314,7 @@ export async function savePushPrefs(prefs: Partial<MobilePushPrefs>): Promise<Mo
     notifyCalls: prefs.notifyCalls ?? current.notifyCalls,
     notifyMessages: prefs.notifyMessages ?? current.notifyMessages,
     notifyMail: prefs.notifyMail ?? current.notifyMail,
+    notifyMeetings: prefs.notifyMeetings ?? current.notifyMeetings,
     privacyHideContent: prefs.privacyHideContent ?? current.privacyHideContent,
   };
   await writeKey(K.pushPrefs, JSON.stringify(next));

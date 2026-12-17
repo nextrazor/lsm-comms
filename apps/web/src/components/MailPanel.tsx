@@ -7,14 +7,13 @@ import {
   type ExchangeMailFilter,
   type ExchangeMailFolder,
   type ExchangeMailFolderDTO,
-  type ExchangeMailImportance,
   type ExchangeMailInviteInfoDTO,
   type ExchangeMailMessageDTO,
   type ExchangeMailSettingsDTO,
   type ExchangeMailSort,
   type ExchangeOofSettingsDTO,
   type ExchangeScheduledMailDTO,
-  type ForwardExchangeMailAttachmentRef,
+  type MailComposeInitial,
   type PublicUser,
   type SendExchangeMailAttachmentInput,
   type SendExchangeMailInput,
@@ -42,23 +41,7 @@ const MailSettingsModal = lazy(() =>
   import("./mail/MailSettingsModal").then((m) => ({ default: m.MailSettingsModal })),
 );
 
-export interface MailComposeInitial {
-  mode?: "new" | "reply" | "reply_all" | "forward";
-  draftId?: string;
-  to?: string[];
-  cc?: string[];
-  bcc?: string[];
-  subject?: string;
-  body?: string;
-  bodyHtml?: string | null;
-  importance?: ExchangeMailImportance;
-  requestReadReceipt?: boolean;
-  attachments?: Array<SendExchangeMailAttachmentInput & { size: number }>;
-  existingAttachments?: Array<ForwardExchangeMailAttachmentRef & { size: number }>;
-  quotedHtml?: string | null;
-  quotedText?: string | null;
-  replyToMessageId?: string;
-}
+export type { MailComposeInitial };
 
 export interface MailPanelProps {
   account: ExchangeAccountDTO | null;
@@ -637,6 +620,7 @@ export function MailPanel({
               onMinimize={() => setComposeMinimized(true)}
               onMobileBack={showDetailOnMobile ? () => setMobileDetailVisible(false) : undefined}
               onDraftSummaryChange={setComposeDraftInfo}
+              onOpenMailSettings={onOpenMailSettings}
               onClose={() => {
                 onCloseCompose();
                 setMobileDetailVisible(false);
@@ -833,6 +817,7 @@ export function MailPanel({
           <MailSettingsModal
             open
             settings={mailSettings}
+            accountEmail={account.email}
             saving={mailSettingsSaving}
             onClose={onCloseMailSettings}
             onOpenExchangeSettings={onOpenExchangeSettings}

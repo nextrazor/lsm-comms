@@ -77,24 +77,48 @@ export function parseMailSearchQuery(raw: string) {
   };
 }
 
-export function matchesSafeInlineMagicBytes(mime: string, buf: Buffer): boolean {
-  if (mime === "application/pdf")
-    return buf.length >= 5 && buf.subarray(0, 5).toString("ascii") === "%PDF-";
-  if (mime === "image/png")
-    return (
-      buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47
-    );
-  if (mime === "image/jpeg")
-    return buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
-  if (mime === "image/gif")
-    return buf.length >= 6 && buf.subarray(0, 4).toString("ascii") === "GIF8";
-  if (mime === "image/webp")
-    return (
-      buf.length >= 12 &&
-      buf.subarray(0, 4).toString("ascii") === "RIFF" &&
-      buf.subarray(8, 12).toString("ascii") === "WEBP"
-    );
-  return false;
+export function detectSafeInlineMime(
+  buf: Buffer,
+  declaredMime?: string,
+  fileName?: string,
+): string | null {
+  if (buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+    return "image/png";
+  }
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return "image/jpeg";
+  }
+  if (buf.length >= 6 && buf.subarray(0, 4).toString("ascii") === "GIF8") {
+    return "image/gif";
+  }
+  if (
+    buf.length >= 12 &&
+    buf.subarray(0, 4).toString("ascii") === "RIFF" &&
+    buf.subarray(8, 12).toString("ascii") === "WEBP"
+  ) {
+    return "image/webp";
+  }
+  if (buf.length >= 2 && buf[0] === 0x42 && buf[1] === 0x4d) {
+    return "image/bmp";
+  }
+  if (
+    buf.length >= 12 &&
+    buf.subarray(4, 8).toString("ascii") === "ftyp" &&
+    (buf.subarray(8, 12).toString("ascii") === "avif" ||
+      buf.subarray(8, 12).toString("ascii") === "avis")
+  ) {
+    return "image/avif";
+  }
+  if (buf.length >= 4 && buf[0] === 0x00 && buf[1] === 0x00 && buf[2] === 0x01 && buf[3] === 0x00) {
+    return "image/x-icon";
+  }
+  const lowMime = (declaredMime || "").split(";")[0]!.trim().toLowerCase();
+  const isPdfDeclared =
+    lowMime === "application/pdf" || Boolean(fileName && /\.pdf$/i.test(fileName.trim()));
+  if (isPdfDeclared && buf.length >= 5 && buf.subarray(0, 5).toString("ascii") === "%PDF-") {
+    return "application/pdf";
+  }
+  return null;
 }
 
 const WINDOWS_TO_IANA_TZ: Record<string, string> = {

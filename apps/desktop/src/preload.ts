@@ -55,7 +55,7 @@ contextBridge.exposeInMainWorld("lsmDesktop", {
     body: string;
     urgency?: "low" | "normal" | "critical";
     force?: boolean;
-    category?: "calls" | "messages" | "mail" | "system";
+    category?: "calls" | "messages" | "mail" | "meetings" | "system";
     deepLink?: Record<string, unknown>;
   }): Promise<boolean> => ipcRenderer.invoke("desktop:notify-alert", p),
   getNotificationSettings: () => ipcRenderer.invoke("desktop:get-notification-settings"),

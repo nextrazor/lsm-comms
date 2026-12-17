@@ -91,6 +91,7 @@ export async function registerMobileDeviceForNotifications(opts: {
       notifyCalls: prefs.notifyCalls,
       notifyMessages: prefs.notifyMessages,
       notifyMail: prefs.notifyMail,
+      notifyMeetings: prefs.notifyMeetings,
       privacyHideContent: prefs.privacyHideContent,
     });
     registeredDevice = res.device;
@@ -121,6 +122,7 @@ export async function registerMobileDeviceForNotifications(opts: {
           notifyCalls: prefs.notifyCalls,
           notifyMessages: prefs.notifyMessages,
           notifyMail: prefs.notifyMail,
+          notifyMeetings: prefs.notifyMeetings,
           privacyHideContent: prefs.privacyHideContent,
         });
         registeredTokens.push(fcmToken);
@@ -156,6 +158,7 @@ export async function syncMobileDevicePrefsOnServer(
         notifyCalls: saved.notifyCalls,
         notifyMessages: saved.notifyMessages,
         notifyMail: saved.notifyMail,
+        notifyMeetings: saved.notifyMeetings,
         privacyHideContent: saved.privacyHideContent,
       }),
     ),

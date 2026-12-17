@@ -199,9 +199,16 @@ export function useMailDomain(opts: {
         setUnreadInboxCount(res.unreadInboxCount);
         setFlaggedCount(res.flaggedCount);
         if (foldersRes) setMailFolders(foldersRes.folders);
-        setSelectedMailMessage((prev) =>
-          !prev ? null : (res.messages.find((m) => m.id === prev.id) ?? prev),
-        );
+        setSelectedMailMessage((prev) => {
+          if (!prev) return null;
+          const match = res.messages.find((m) => m.id === prev.id);
+          if (!match) return prev;
+          return {
+            ...match,
+            bodyText: match.bodyText ?? prev.bodyText,
+            bodyHtml: match.bodyHtml ?? prev.bodyHtml,
+          };
+        });
       } catch (err) {
         if (reqId !== mailRefreshReqIdRef.current) return;
         setMailLoadError(err instanceof Error ? err.message : "Не удалось загрузить письма");

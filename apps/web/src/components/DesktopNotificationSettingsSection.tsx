@@ -1,6 +1,7 @@
 import type { DeviceTokenDTO } from "@lsm/shared/client";
 import {
   Bell,
+  CalendarClock,
   Camera,
   CheckCircle2,
   ExternalLink,
@@ -81,6 +82,7 @@ export function DesktopNotificationSettingsSection({
         "notifyCalls",
         "notifyMessages",
         "notifyMail",
+        "notifyMeetings",
         "privacyHideContent",
       ] as const) {
         if (typeof patch[k] === "boolean") serverPatch[k] = patch[k];
@@ -175,6 +177,11 @@ export function DesktopNotificationSettingsSection({
                 key: "notifyMail" as const,
                 label: "Новые письма (Exchange)",
                 icon: <Mail className="h-3.5 w-3.5 text-amber-400" />,
+              },
+              {
+                key: "notifyMeetings" as const,
+                label: "Встречи и напоминания",
+                icon: <CalendarClock className="h-3.5 w-3.5 text-cyan-400" />,
               },
               {
                 key: "privacyHideContent" as const,

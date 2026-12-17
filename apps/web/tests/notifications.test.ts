@@ -10,11 +10,13 @@ Object.assign(globalThis, { React });
 const [
   { BreakoutHelpToastStack },
   { DesktopUpdateBanner },
+  { createDesktopUpdateStore },
   { MessageNotificationToastCard },
   { WorkspaceToastStack },
 ] = await Promise.all([
   import("../src/components/BreakoutOverlays.js"),
   import("../src/components/DesktopUpdateBanner.js"),
+  import("../src/hooks/useDesktopUpdateNotice.js"),
   import("../src/components/MessageNotificationToastCard.js"),
   import("../src/components/WorkspaceToastStack.js"),
 ]);
@@ -109,6 +111,83 @@ test("DesktopUpdateBanner: stages 2-3 render circular progress % orb, restart bu
     }),
   );
   assert.equal(dismissedMandatoryHtml, "");
+});
+
+test("DesktopUpdateStore: isolates download progress ticks from nav and modal subscribers", () => {
+  const store = createDesktopUpdateStore();
+  let fullCalls = 0;
+  let navCalls = 0;
+  let modalCalls = 0;
+  const unsubFull = store.subscribeFull(() => {
+    fullCalls += 1;
+  });
+  const unsubNav = store.subscribeNav(() => {
+    navCalls += 1;
+  });
+  const unsubModal = store.subscribeModal(() => {
+    modalCalls += 1;
+  });
+
+  store.setState(makeUpdaterState({ status: "available", percent: 0, mandatory: false }));
+  assert.equal(fullCalls, 1);
+  assert.equal(navCalls, 1);
+  assert.equal(modalCalls, 1);
+  assert.equal(store.getNavSnapshot().desktopUpdateVersion, "0.2.7");
+  assert.equal(store.getNavSnapshot().desktopUpdateMandatory, false);
+
+  const navSnapshotBeforeDownload = store.getNavSnapshot();
+  store.setState(
+    makeUpdaterState({ status: "downloading", percent: 0, downloadedBytes: 0, totalBytes: 50_000 }),
+  );
+  assert.equal(fullCalls, 2);
+  assert.equal(navCalls, 1);
+  assert.equal(modalCalls, 2);
+  assert.strictEqual(store.getNavSnapshot(), navSnapshotBeforeDownload);
+
+  const modalSnapshotDuringDownload = store.getModalSnapshot();
+  for (let pct = 10; pct <= 90; pct += 10) {
+    store.setState(
+      makeUpdaterState({
+        status: "downloading",
+        percent: pct,
+        downloadedBytes: pct * 500,
+        totalBytes: 50_000,
+      }),
+    );
+  }
+  assert.equal(fullCalls, 11);
+  assert.equal(navCalls, 1);
+  assert.equal(modalCalls, 2);
+  assert.strictEqual(store.getNavSnapshot(), navSnapshotBeforeDownload);
+  assert.strictEqual(store.getModalSnapshot(), modalSnapshotDuringDownload);
+  assert.equal(store.getFullSnapshot().state?.percent, 90);
+
+  store.dismiss();
+  assert.equal(store.getFullSnapshot().dismissed, true);
+  assert.equal(navCalls, 1);
+  assert.equal(modalCalls, 2);
+
+  store.setState(
+    makeUpdaterState({
+      status: "available",
+      mandatory: true,
+      release: {
+        ...makeUpdaterState().release!,
+        id: "rel-2",
+        version: "1.5.0",
+        mandatory: true,
+      },
+    }),
+  );
+  assert.equal(store.getFullSnapshot().dismissed, false);
+  assert.equal(navCalls, 2);
+  assert.equal(modalCalls, 3);
+  assert.equal(store.getNavSnapshot().desktopUpdateVersion, "1.5.0");
+  assert.equal(store.getNavSnapshot().desktopUpdateMandatory, true);
+
+  unsubFull();
+  unsubNav();
+  unsubModal();
 });
 
 test("WorkspaceToastStack: each toast card has collapse and close controls", () => {

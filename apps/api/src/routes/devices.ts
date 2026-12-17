@@ -27,6 +27,7 @@ const toDeviceTokenDto = (r: typeof deviceTokens.$inferSelect): DeviceTokenDTO =
   notifyMessages: r.notifyMessages,
   notifyCalls: r.notifyCalls,
   notifyMail: r.notifyMail,
+  notifyMeetings: r.notifyMeetings,
   privacyHideContent: r.privacyHideContent,
   createdAt: toIso(r.createdAt),
   updatedAt: toIso(r.updatedAt),
@@ -56,6 +57,7 @@ export async function registerDeviceRoutes(app: FastifyInstance): Promise<void> 
       notifyMessages,
       notifyCalls,
       notifyMail,
+      notifyMeetings,
       privacyHideContent,
     } = parseBody(registerDeviceTokenSchema, request.body);
     const now = new Date();
@@ -74,6 +76,7 @@ export async function registerDeviceRoutes(app: FastifyInstance): Promise<void> 
         notifyMessages: notifyMessages ?? existing.notifyMessages,
         notifyCalls: notifyCalls ?? existing.notifyCalls,
         notifyMail: notifyMail ?? existing.notifyMail,
+        notifyMeetings: notifyMeetings ?? existing.notifyMeetings,
         privacyHideContent: privacyHideContent ?? existing.privacyHideContent,
       };
       const [updated] = await db
@@ -94,6 +97,7 @@ export async function registerDeviceRoutes(app: FastifyInstance): Promise<void> 
       notifyMessages: notifyMessages ?? true,
       notifyCalls: notifyCalls ?? true,
       notifyMail: notifyMail ?? true,
+      notifyMeetings: notifyMeetings ?? true,
       privacyHideContent: privacyHideContent ?? false,
     };
     const [created] = await db
@@ -132,6 +136,7 @@ export async function registerDeviceRoutes(app: FastifyInstance): Promise<void> 
       notifyMessages: data.notifyMessages ?? existing.notifyMessages,
       notifyCalls: data.notifyCalls ?? existing.notifyCalls,
       notifyMail: data.notifyMail ?? existing.notifyMail,
+      notifyMeetings: data.notifyMeetings ?? existing.notifyMeetings,
       privacyHideContent: data.privacyHideContent ?? existing.privacyHideContent,
     };
     const [updated] = await db
@@ -171,6 +176,7 @@ export async function registerDeviceRoutes(app: FastifyInstance): Promise<void> 
       notifyMessages: true,
       notifyCalls: true,
       notifyMail: true,
+      notifyMeetings: true,
       privacyHideContent: false,
     };
     if (deviceToken) {
@@ -179,6 +185,7 @@ export async function registerDeviceRoutes(app: FastifyInstance): Promise<void> 
           notifyMessages: deviceTokens.notifyMessages,
           notifyCalls: deviceTokens.notifyCalls,
           notifyMail: deviceTokens.notifyMail,
+          notifyMeetings: deviceTokens.notifyMeetings,
           privacyHideContent: deviceTokens.privacyHideContent,
         })
         .from(deviceTokens)

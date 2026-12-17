@@ -1,5 +1,6 @@
 import { ArrowDownToLine, Loader2, RotateCw, Sparkles } from "lucide-react";
 import { useState } from "react";
+import { useDesktopUpdateBannerProps } from "../hooks/useDesktopUpdateNotice";
 import { useFloatingBubbleDrag } from "../hooks/useFloatingBubbleDrag";
 import type { DesktopUpdaterStateSnapshot } from "../lib/desktopBridge";
 import { Badge, Button, Modal } from "./ui/Primitives";
@@ -289,8 +290,16 @@ export function DesktopUpdateBanner({
         onClose={() => setChangelogOpen(false)}
         size="sm"
         testId="desktop-update-changelog-modal"
-        title={`Обновление v${release.version}`}
-        subtitle={`v${state.currentVersion} → v${release.version} · ${formatMb(release.sizeBytes)}`}
+        title={
+          state.currentVersion === release.version
+            ? `Обновление v${release.version} (#${release.versionCode})`
+            : `Обновление v${release.version}`
+        }
+        subtitle={
+          state.currentVersion === release.version && state.currentBuild
+            ? `v${state.currentVersion} (#${state.currentBuild}) → v${release.version} (#${release.versionCode}) · ${formatMb(release.sizeBytes)}`
+            : `v${state.currentVersion} → v${release.version} · ${formatMb(release.sizeBytes)}`
+        }
         icon={
           <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-accent-soft text-accent">
             <Sparkles className="h-4.5 w-4.5" />
@@ -335,4 +344,14 @@ export function DesktopUpdateBanner({
       </Modal>
     </>
   );
+}
+
+/**
+ * Self-contained host that subscribes to high-frequency updater progress directly so
+ * parent workspace views never re-render while an update downloads.
+ */
+export function DesktopUpdateBannerHost() {
+  const bannerProps = useDesktopUpdateBannerProps();
+  if (!bannerProps) return null;
+  return <DesktopUpdateBanner {...bannerProps} />;
 }

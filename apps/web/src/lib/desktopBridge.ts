@@ -7,6 +7,7 @@ export interface DesktopNotificationSettingsSnapshot {
   notifyCalls: boolean;
   notifyMessages: boolean;
   notifyMail: boolean;
+  notifyMeetings: boolean;
   privacyHideContent: boolean;
   focusOnIncomingCall: boolean;
   minimizeToTray: boolean;
@@ -104,7 +105,7 @@ export interface LsmDesktopBridge {
     body: string;
     urgency?: "low" | "normal" | "critical";
     force?: boolean;
-    category?: "calls" | "messages" | "mail" | "system";
+    category?: "calls" | "messages" | "mail" | "meetings" | "system";
     deepLink?: Record<string, unknown>;
   }) => Promise<boolean>;
   getNotificationSettings?: () => Promise<DesktopNotificationSettingsSnapshot>;

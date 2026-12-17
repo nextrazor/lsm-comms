@@ -4,10 +4,8 @@ import {
   type CalendarAvailabilityQueryInput,
   type CalendarAvailabilityResponseDTO,
   expandMeetingOccurrences,
-  getZonedParts,
   type MeetingOccurrenceOverrideDTO,
   normalizeTimezone,
-  type SuggestedTimeSlotDTO,
   type WorkingHoursDTO,
 } from "@lsm/shared";
 import { and, eq, gt, gte, inArray, isNotNull, lt, lte, or } from "drizzle-orm";
@@ -22,13 +20,16 @@ import {
 } from "../db/schema.js";
 import { toIso, toOverrideDto } from "../lib/serializers.js";
 import type { UserTokenPayload } from "./auth.js";
+import { computeSuggestedSlots, resolveAvailabilityQueryEndMs } from "./availability-slots.js";
 import {
   defaultWorkingHours,
   evaluateAttendeeStatusForRange,
   intervalsOverlap,
   isNearDuplicateBlock,
-  isWithinWorkingHours,
 } from "./calendar-expansion.js";
+
+export { computeSuggestedSlots, resolveAvailabilityQueryEndMs };
+
 import { type EwsMailboxAvailability, ewsGetUserAvailability } from "./ews.js";
 import { accountRowToEwsConfig } from "./exchange-sync.js";
 
@@ -38,6 +39,14 @@ const ewsAvailabilityCache = new Map<
   string,
   { expiresAt: number; byEmail: Map<string, EwsMailboxAvailability> }
 >();
+
+function getOrCreateEntry<K, V>(map: Map<K, V>, key: K, create: () => V): V {
+  const existing = map.get(key);
+  if (existing !== undefined) return existing;
+  const created = create();
+  map.set(key, created);
+  return created;
+}
 
 function pruneEwsCache(now = Date.now()): void {
   for (const [k, v] of ewsAvailabilityCache.entries())
@@ -49,98 +58,27 @@ function pruneEwsCache(now = Date.now()): void {
   }
 }
 
-function computeSuggestedSlots(params: {
-  attendees: AttendeeAvailabilityDTO[];
-  fromMs: number;
-  toMs: number;
-  durationMinutes: number;
-  slotStepMinutes: number;
-  timezone: string;
-  proposedStartMs: number | null;
-}): SuggestedTimeSlotDTO[] {
-  const { attendees, fromMs, toMs, durationMinutes, slotStepMinutes, timezone, proposedStartMs } =
-    params;
-  if (attendees.length === 0) return [];
-  const durationMs = durationMinutes * 60_000;
-  const stepMs = slotStepMinutes * 60_000;
-  const nowMs = Date.now();
-  const workingHoursList = attendees.map((a) => a.workingHours);
-  const candidates: SuggestedTimeSlotDTO[] = [];
-
-  for (
-    let startMs = Math.ceil(fromMs / stepMs) * stepMs;
-    startMs + durationMs <= toMs;
-    startMs += stepMs
-  ) {
-    const endMs = startMs + durationMs;
-    const withinWh = isWithinWorkingHours(startMs, endMs, workingHoursList, timezone);
-    const sp = getZonedParts(new Date(startMs), timezone);
-    if (!withinWh && (sp.hour < 7 || sp.hour >= 22)) continue;
-
-    const conflictAttendees: SuggestedTimeSlotDTO["conflictAttendees"] = [];
-    let hard = 0;
-    let soft = 0;
-    let noData = 0;
-    for (const att of attendees) {
-      const status = evaluateAttendeeStatusForRange(att, startMs, endMs);
-      if (status === "busy" || status === "oof") {
-        hard++;
-        conflictAttendees.push({ key: att.key, displayName: att.displayName, busyType: status });
-      } else if (status === "tentative") {
-        soft++;
-        conflictAttendees.push({ key: att.key, displayName: att.displayName, busyType: status });
-      } else if (status === "no_data") noData++;
-    }
-
-    const allFree = hard === 0 && soft === 0;
-    let score =
-      (allFree ? 1000 : 0) -
-      hard * 300 -
-      soft * 120 -
-      noData * 20 +
-      (withinWh ? 250 : 0) +
-      (sp.minute === 0 ? 12 : sp.minute === 30 ? 6 : 0);
-    if (startMs < nowMs - 5 * 60_000) score -= 400;
-    if (proposedStartMs !== null)
-      score += Math.max(0, 40 - (Math.abs(startMs - proposedStartMs) / 3_600_000) * 6);
-    else if (sp.hour >= 10 && sp.hour <= 16) score += 15;
-
-    candidates.push({
-      startAt: new Date(startMs).toISOString(),
-      endAt: new Date(endMs).toISOString(),
-      availableCount: attendees.length - hard - soft,
-      totalCount: attendees.length,
-      conflictAttendees,
-      allFree,
-      withinWorkingHours: withinWh,
-      score: Math.round(score),
-    });
-  }
-
-  candidates.sort((a, b) =>
-    b.score !== a.score ? b.score - a.score : Date.parse(a.startAt) - Date.parse(b.startAt),
-  );
-  return candidates.slice(0, 12).sort((a, b) => {
-    if (a.allFree !== b.allFree) return a.allFree ? -1 : 1;
-    if (a.withinWorkingHours !== b.withinWorkingHours) return a.withinWorkingHours ? -1 : 1;
-    if (a.conflictAttendees.length !== b.conflictAttendees.length)
-      return a.conflictAttendees.length - b.conflictAttendees.length;
-    return Date.parse(a.startAt) - Date.parse(b.startAt);
-  });
-}
-
 export async function getCalendarAvailability(
   viewer: UserTokenPayload,
   input: CalendarAvailabilityQueryInput,
 ): Promise<CalendarAvailabilityResponseDTO> {
-  const fromDate = new Date(input.from);
-  const toDate = new Date(input.to);
-  const fromMs = fromDate.getTime();
-  const toMs = toDate.getTime();
+  const [fromDate, toDate] = [new Date(input.from), new Date(input.to)];
+  const [fromMs, toMs] = [fromDate.getTime(), toDate.getTime()];
   if (!Number.isFinite(fromMs) || !Number.isFinite(toMs) || toMs <= fromMs)
     throw new Error("Некорректный диапазон дат для проверки занятости");
   const clampedToMs = Math.min(toMs, fromMs + 7 * 86_400_000);
   const clampedToDate = new Date(clampedToMs);
+  const parsedProposedMs = input.proposedStartAt ? Date.parse(input.proposedStartAt) : NaN;
+  const proposedStartMs = Number.isFinite(parsedProposedMs) ? parsedProposedMs : null;
+  const proposedEndMs =
+    proposedStartMs !== null ? proposedStartMs + input.durationMinutes * 60_000 : null;
+  const queryToMs = resolveAvailabilityQueryEndMs(
+    fromMs,
+    clampedToMs,
+    proposedEndMs,
+    input.durationMinutes,
+  );
+  const queryToDate = new Date(queryToMs);
   const timezone = normalizeTimezone(input.timezone);
   const requestedUserIds = new Set<string>(input.userIds);
   if (input.includeOrganizer) requestedUserIds.add(viewer.sub);
@@ -241,6 +179,8 @@ export async function getCalendarAvailability(
   }
 
   const roster: AttendeeWorkItem[] = [];
+  const pushRosterItem = (item: Omit<AttendeeWorkItem, "workingHours" | "blocks">) =>
+    roster.push({ ...item, workingHours: defaultWorkingHours(timezone), blocks: [] });
   const coveredEmails = new Set<string>();
   for (const uid of allTargetUserIds) {
     const u = userMap.get(uid);
@@ -250,7 +190,7 @@ export async function getCalendarAvailability(
     const userEmailLower = u.email?.trim().toLowerCase() || null;
     if (ewsEmail) coveredEmails.add(ewsEmail);
     if (userEmailLower) coveredEmails.add(userEmailLower);
-    roster.push({
+    pushRosterItem({
       key: `user:${u.id}`,
       userId: u.id,
       email: ewsEmail || userEmailLower,
@@ -260,14 +200,12 @@ export async function getCalendarAvailability(
       isExternalMailbox: false,
       sourceFlags: { lsm: true, exchangeEws: false, exchangeCache: false },
       ewsError: null,
-      workingHours: defaultWorkingHours(timezone),
-      blocks: [],
     });
   }
   for (const email of extraEmails) {
     if (coveredEmails.has(email)) continue;
     coveredEmails.add(email);
-    roster.push({
+    pushRosterItem({
       key: `email:${email}`,
       userId: null,
       email,
@@ -276,11 +214,7 @@ export async function getCalendarAvailability(
       isOrganizer: false,
       isExternalMailbox: true,
       sourceFlags: { lsm: false, exchangeEws: false, exchangeCache: false },
-      ewsError: exchangeConnected
-        ? null
-        : "Подключите Exchange / Outlook для проверки внешних ящиков",
-      workingHours: defaultWorkingHours(timezone),
-      blocks: [],
+      ewsError: exchangeConnected ? null : "Подключите Exchange / Outlook для внешних ящиков",
     });
   }
 
@@ -301,7 +235,7 @@ export async function getCalendarAvailability(
       isNotNull(callSessions.recurrence),
       and(
         gte(callSessions.scheduledAt, new Date(fromMs - 86_400_000)),
-        lte(callSessions.scheduledAt, clampedToDate),
+        lte(callSessions.scheduledAt, queryToDate),
       ),
     );
     const ownerOrPart =
@@ -353,19 +287,15 @@ export async function getCalendarAvailability(
 
     const viewerPartSet = new Set(viewerParticipantRows.map((r) => r.callSessionId));
     const overridesByMeeting = new Map<string, MeetingOccurrenceOverrideDTO[]>();
-    for (const ov of allMeetingOverrides)
-      (
-        overridesByMeeting.get(ov.callSessionId) ??
-        overridesByMeeting.set(ov.callSessionId, []).get(ov.callSessionId)!
-      ).push(toOverrideDto(ov));
+    for (const ov of allMeetingOverrides) {
+      getOrCreateEntry(overridesByMeeting, ov.callSessionId, () => []).push(toOverrideDto(ov));
+    }
     const partByMeeting = new Map<string, Map<string, { role: string; rsvpStatus: string }>>();
     for (const pl of participantLinks) {
-      let map = partByMeeting.get(pl.callSessionId);
-      if (!map) {
-        map = new Map();
-        partByMeeting.set(pl.callSessionId, map);
-      }
-      map.set(pl.userId, { role: pl.role, rsvpStatus: pl.rsvpStatus });
+      getOrCreateEntry(partByMeeting, pl.callSessionId, () => new Map()).set(pl.userId, {
+        role: pl.role,
+        rsvpStatus: pl.rsvpStatus,
+      });
     }
 
     const exclId = input.excludeMeetingId ?? null;
@@ -383,7 +313,7 @@ export async function getCalendarAvailability(
         recurrence: meeting.recurrence ?? null,
         overrides: overridesByMeeting.get(meeting.id),
         rangeStart: fromDate,
-        rangeEnd: clampedToDate,
+        rangeEnd: queryToDate,
         includeUnscheduled: false,
       });
       if (occurrences.length === 0) continue;
@@ -400,7 +330,7 @@ export async function getCalendarAvailability(
           Math.abs(Date.parse(occ.originalStartAt) - exclOccMs) <= 60_000
         )
           continue;
-        if (!intervalsOverlap(fromMs, clampedToMs, Date.parse(occ.startAt), Date.parse(occ.endAt)))
+        if (!intervalsOverlap(fromMs, queryToMs, Date.parse(occ.startAt), Date.parse(occ.endAt)))
           continue;
         const effectiveTitle = occ.overrideTitle ?? meeting.title;
         const involved = new Set<string>();
@@ -435,7 +365,7 @@ export async function getCalendarAvailability(
       new Set(roster.map((r) => r.ewsLookupEmail).filter((e): e is string => Boolean(e))),
     );
     if (ewsEmails.length > 0) {
-      const cacheKey = `${viewer.sub}|${fromDate.toISOString()}|${clampedToDate.toISOString()}|${input.slotStepMinutes}|${ewsEmails.join(",")}`;
+      const cacheKey = `${viewer.sub}|${fromDate.toISOString()}|${queryToDate.toISOString()}|${input.slotStepMinutes}|${ewsEmails.join(",")}`;
       const now = Date.now();
       pruneEwsCache(now);
       const cached = !input.forceRefresh ? ewsAvailabilityCache.get(cacheKey) : undefined;
@@ -450,7 +380,7 @@ export async function getCalendarAvailability(
             accountRowToEwsConfig(viewerExchangeAccount),
             ewsEmails,
             fromDate.toISOString(),
-            clampedToDate.toISOString(),
+            queryToDate.toISOString(),
             { mergedIntervalMinutes: input.slotStepMinutes, fallbackTimezone: timezone },
           );
           ewsUsed = true;
@@ -467,10 +397,7 @@ export async function getCalendarAvailability(
           });
           pruneEwsCache();
         } catch (err) {
-          ewsWarning =
-            err instanceof Error
-              ? err.message
-              : "Не удалось получить данные Free/Busy из Exchange EWS";
+          ewsWarning = err instanceof Error ? err.message : "Ошибка Exchange EWS Free/Busy";
         }
       }
     }
@@ -490,7 +417,7 @@ export async function getCalendarAvailability(
       const sMs = Date.parse(ev.startAt);
       const eMs = Date.parse(ev.endAt);
       if (
-        !intervalsOverlap(fromMs, clampedToMs, sMs, eMs) ||
+        !intervalsOverlap(fromMs, queryToMs, sMs, eMs) ||
         isNearDuplicateBlock(item.blocks, sMs, eMs)
       )
         continue;
@@ -525,7 +452,7 @@ export async function getCalendarAvailability(
         and(
           inArray(exchangeExternalEvents.userId, fallbackUserIds),
           eq(exchangeExternalEvents.isCancelled, false),
-          lt(exchangeExternalEvents.startAt, clampedToDate),
+          lt(exchangeExternalEvents.startAt, queryToDate),
           gt(exchangeExternalEvents.endAt, fromDate),
         ),
       );
@@ -550,11 +477,6 @@ export async function getCalendarAvailability(
 
   for (const item of roster)
     item.blocks.sort((a, b) => Date.parse(a.startAt) - Date.parse(b.startAt));
-  const proposedStartMs = input.proposedStartAt ? Date.parse(input.proposedStartAt) : null;
-  const proposedEndMs =
-    proposedStartMs !== null && Number.isFinite(proposedStartMs)
-      ? proposedStartMs + input.durationMinutes * 60_000
-      : null;
   const attendees: AttendeeAvailabilityDTO[] = roster.map((item) => ({
     key: item.key,
     userId: item.userId,
@@ -574,16 +496,12 @@ export async function getCalendarAvailability(
 
   let proposedSummary: CalendarAvailabilityResponseDTO["proposedSummary"] = null;
   if (proposedStartMs !== null && proposedEndMs !== null) {
-    let freeCount = 0;
-    let conflictCount = 0;
-    let tentativeCount = 0;
-    let noDataCount = 0;
-    for (const att of attendees) {
-      if (att.selectedSlotStatus === "busy" || att.selectedSlotStatus === "oof") conflictCount++;
-      else if (att.selectedSlotStatus === "tentative") tentativeCount++;
-      else if (att.selectedSlotStatus === "no_data") noDataCount++;
-      else freeCount++;
-    }
+    const conflictCount = attendees.filter(
+      (a) => a.selectedSlotStatus === "busy" || a.selectedSlotStatus === "oof",
+    ).length;
+    const tentativeCount = attendees.filter((a) => a.selectedSlotStatus === "tentative").length;
+    const noDataCount = attendees.filter((a) => a.selectedSlotStatus === "no_data").length;
+    const freeCount = attendees.length - conflictCount - tentativeCount - noDataCount;
     proposedSummary = {
       startAt: new Date(proposedStartMs).toISOString(),
       endAt: new Date(proposedEndMs).toISOString(),
@@ -609,12 +527,12 @@ export async function getCalendarAvailability(
     suggestedSlots: computeSuggestedSlots({
       attendees,
       fromMs,
-      toMs: clampedToMs,
+      toMs: queryToMs,
+      lastStartMs: clampedToMs,
       durationMinutes: input.durationMinutes,
       slotStepMinutes: input.slotStepMinutes,
       timezone,
-      proposedStartMs:
-        proposedStartMs !== null && Number.isFinite(proposedStartMs) ? proposedStartMs : null,
+      proposedStartMs,
     }),
   };
 }

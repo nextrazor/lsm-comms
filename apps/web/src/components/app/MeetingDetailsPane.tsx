@@ -1,8 +1,11 @@
 import {
   ACCESS_POLICY_LABELS_RU,
   type ChatMessageDTO,
+  formatDurationRu,
   formatRecurrenceSummary,
+  formatZonedHM,
   getMeetingJoinAvailability,
+  getZonedDayOffset,
   type MeetingSummary,
   type PublicUser,
   type RecordingDTO,
@@ -128,23 +131,31 @@ export function MeetingDetailsPane(p: {
               <ArrowLeft className="h-4 w-4" />
             </button>
             <span className="truncate text-sm font-semibold text-white">{meeting.title}</span>
-            {meeting.scheduledAt && (
-              <span className="inline-flex items-center gap-1 rounded-full border border-sky-500/30 bg-sky-500/15 px-2 py-0.5 text-[11px] font-medium text-sky-200">
-                <CalendarClock className="h-3 w-3" />
-                {new Date(meeting.scheduledAt).toLocaleString("ru-RU", {
-                  day: "2-digit",
-                  month: "2-digit",
-                  year: "numeric",
-                  hour: "2-digit",
-                  minute: "2-digit",
-                })}{" "}
-                ({meeting.durationMinutes} мин)
-              </span>
-            )}
+            {meeting.scheduledAt &&
+              (() => {
+                const startMs = Date.parse(meeting.scheduledAt);
+                const endIso = new Date(startMs + meeting.durationMinutes * 60_000).toISOString();
+                const dayOff = getZonedDayOffset(meeting.scheduledAt, endIso, meeting.timezone);
+                return (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-sky-500/30 bg-sky-500/15 px-2 py-0.5 text-[11px] font-medium text-sky-200 tabular-nums">
+                    <CalendarClock className="h-3 w-3" />
+                    {new Date(meeting.scheduledAt).toLocaleDateString("ru-RU", {
+                      day: "2-digit",
+                      month: "2-digit",
+                      year: "numeric",
+                      timeZone: meeting.timezone,
+                    })}
+                    , {formatZonedHM(meeting.scheduledAt, meeting.timezone)}–
+                    {formatZonedHM(endIso, meeting.timezone)}
+                    {dayOff > 0 ? ` (+${dayOff} д.)` : ""} ·{" "}
+                    {formatDurationRu(meeting.durationMinutes)}
+                  </span>
+                );
+              })()}
             {meeting.recurrence && meeting.recurrence.frequency !== "none" && (
               <span className="inline-flex items-center gap-1 rounded-full border border-indigo-500/30 bg-indigo-500/15 px-2 py-0.5 text-[11px] text-indigo-200">
                 <Repeat className="h-3 w-3" />
-                {formatRecurrenceSummary(meeting.recurrence, meeting.scheduledAt)}
+                {formatRecurrenceSummary(meeting.recurrence, meeting.scheduledAt, meeting.timezone)}
               </span>
             )}
           </div>

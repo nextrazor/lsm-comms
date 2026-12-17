@@ -205,6 +205,31 @@ test("mobile/meetingScheduleUi: schedule helpers, prejoin prefs, slug parsing, a
     count: 6,
   });
   assert.equal(scheduleUi.parseRecurrenceState(biweekly).preset, "biweekly");
+
+  const zonedUntil = scheduleUi.buildRecurrenceRule(
+    {
+      preset: "weekly",
+      interval: 52,
+      byWeekday: [3],
+      endType: "until",
+      until: "2026-06-15",
+      count: 365,
+    },
+    "Europe/Moscow",
+  );
+  assert.equal(zonedUntil?.interval, 52);
+  assert.equal(zonedUntil?.until, "2026-06-15T20:59:59.000Z");
+
+  const highCount = scheduleUi.buildRecurrenceRule({
+    preset: "daily",
+    interval: 1,
+    byWeekday: [],
+    endType: "count",
+    until: "",
+    count: 365,
+  });
+  assert.equal(highCount?.count, 365);
+  assert.equal(scheduleUi.parseRecurrenceState(highCount).count, 365);
 });
 
 test("mobile/soundEffects: encodePcm16WavBuffer and encodeToneProfileWavBase64 produce valid RIFF WAVE", () => {
@@ -343,4 +368,190 @@ test("mobile/appSocketHandlers: handleMessageNotifyEvent suppresses sound, toast
   assert.equal(localNotifCalls, 0);
   assert.equal(conversations[0]?.unreadCount, 0);
   assert.equal(conversations[0]?.lastMessage?.id, "msg-pc-1");
+});
+
+test("mobile/meetingScheduleUi: parseRecurrenceState formats rule.until in target timezone", () => {
+  const parsed = scheduleUi.parseRecurrenceState(
+    {
+      frequency: "weekly",
+      interval: 1,
+      byWeekday: [2],
+      endType: "until",
+      until: "2026-07-01T03:59:59.000Z", // 2026-06-30 23:59:59 in America/New_York
+    },
+    "America/New_York",
+  );
+  assert.equal(parsed.until, "2026-06-30");
+  assert.equal(
+    scheduleUi.parseRecurrenceState(
+      {
+        frequency: "daily",
+        interval: 1,
+        endType: "until",
+        until: "2026-07-01T03:59:59.000Z",
+      },
+      "Europe/Moscow",
+    ).until,
+    "2026-07-01",
+  );
+});
+
+test("mobile/meetingScheduleUi: buildInitialMeetingFormValues and buildMeetingAdvChips keep parity", () => {
+  const draftVals = scheduleUi.buildInitialMeetingFormValues({
+    currentUserId: "me",
+    exchangeConnected: true,
+    initialDraft: {
+      title: "Архитектурный синк",
+      participantIds: ["me", "u2"],
+      moderatorUserIds: ["me", "u2"],
+      durationMinutes: 180,
+    },
+  });
+  assert.deepEqual(draftVals.participantIds, ["u2"]);
+  assert.deepEqual(draftVals.moderatorIds, ["u2"]);
+  assert.equal(draftVals.breakoutEnabled, false);
+  assert.equal(draftVals.lobbyEnabled, false);
+
+  const editVals = scheduleUi.buildInitialMeetingFormValues({
+    currentUserId: "me",
+    exchangeConnected: true,
+    meeting: {
+      id: "m1",
+      title: "Ревью",
+      description: null,
+      scheduledAt: "2026-12-18T11:00:00.000Z",
+      durationMinutes: 90,
+      timezone: "Europe/Moscow",
+      allowExternalGuests: true,
+      lobbyEnabled: true,
+      breakoutRoomsEnabled: false,
+      recordingMode: "audio_video",
+      recordingLayout: "speaker",
+      autoStartRecording: true,
+      autoGenerateSummary: true,
+      sendSummaryByEmail: true,
+      recordingAccess: "participants",
+      recordingAccessUserIds: [],
+      transcriptAccess: "selected_users",
+      transcriptAccessUserIds: ["u2"],
+      exchangeSynced: true,
+      participants: [
+        { userId: "me", role: "moderator", isOptional: false },
+        { userId: "u2", role: "moderator", isOptional: false },
+      ],
+      externalAttendeeEmails: ["ext@partner.ru"],
+      optionalExternalAttendeeEmails: ["opt@partner.ru"],
+    } as unknown as Parameters<typeof scheduleUi.buildInitialMeetingFormValues>[0]["meeting"],
+  });
+  assert.deepEqual(editVals.moderatorIds, ["u2"]);
+  assert.deepEqual(editVals.externalEmails, ["ext@partner.ru", "opt@partner.ru"]);
+  const chips = scheduleUi.buildMeetingAdvChips(editVals);
+  assert.ok(chips.includes("Зал ожидания"));
+  assert.ok(chips.includes("Запись: докладчик"));
+  assert.ok(chips.includes("Автозапись"));
+  assert.ok(chips.includes("Саммари на почту"));
+  assert.ok(chips.includes("Права доступа"));
+  assert.ok(chips.includes("Модераторы: 1"));
+
+  const instantVals = scheduleUi.buildInitialMeetingFormValues({
+    currentUserId: "me",
+    exchangeConnected: false,
+    meeting: {
+      id: "m-now",
+      title: "Быстрый звонок",
+      description: null,
+      scheduledAt: null,
+      durationMinutes: 60,
+      timezone: "Europe/Moscow",
+      allowExternalGuests: true,
+      lobbyEnabled: false,
+      breakoutRoomsEnabled: false,
+      recordingMode: "audio_video",
+      recordingLayout: "smart",
+      autoStartRecording: false,
+      autoGenerateSummary: false,
+      sendSummaryByEmail: false,
+      recordingAccess: "participants",
+      recordingAccessUserIds: [],
+      transcriptAccess: "participants",
+      transcriptAccessUserIds: [],
+      exchangeSynced: false,
+      participants: [
+        { userId: "boss", role: "organizer", isOptional: false },
+        { userId: "u2", role: "participant", isOptional: false },
+      ],
+      externalAttendeeEmails: [],
+      optionalExternalAttendeeEmails: [],
+    } as unknown as Parameters<typeof scheduleUi.buildInitialMeetingFormValues>[0]["meeting"],
+  });
+  assert.equal(instantVals.scheduleMode, "now");
+  assert.deepEqual(instantVals.participantIds, ["u2"]);
+  const nowPayload = scheduleUi.buildMeetingSubmitPayload(instantVals, "Быстрый звонок", 60, false);
+  assert.equal(nowPayload.scheduledAt, null);
+  assert.equal(nowPayload.recurrence, null);
+  assert.equal(nowPayload.ringParticipants, true);
+
+  const safeDate = scheduleUi.toLocalDateNoon("2026-03-29");
+  assert.equal(safeDate.getFullYear(), 2026);
+  assert.equal(safeDate.getMonth(), 2);
+  assert.equal(safeDate.getDate(), 29);
+  assert.equal(safeDate.getHours(), 12);
+  const safeTime = scheduleUi.toLocalTimeSafe("02:30");
+  assert.equal(safeTime.getHours(), 2);
+  assert.equal(safeTime.getMinutes(), 30);
+
+  assert.equal(scheduleUi.resolveMobileDurationForSubmit("", 42), 42);
+  assert.equal(scheduleUi.resolveMobileDurationForSubmit("3", 60), 5);
+  assert.equal(scheduleUi.resolveMobileDurationForSubmit("2000", 60), 1440);
+  assert.equal(scheduleUi.resolveMobileDurationForSubmit("42", 60), 42);
+  assert.equal(
+    scheduleUi.serializeMeetingFormValues({ ...editVals, durationStr: "4" }, 90),
+    scheduleUi.serializeMeetingFormValues(editVals, 90),
+  );
+  assert.equal(scheduleUi.formatAvailabilityTabBadge(null), undefined);
+  assert.equal(
+    scheduleUi.formatAvailabilityTabBadge({
+      freeCount: 1,
+      totalCount: 3,
+      conflictCount: 2,
+      tentativeCount: 0,
+    }),
+    "занято: 2",
+  );
+
+  // computeMobileTimelineScrollX: morning 08-20 returns 0, evening 22:00 scrolls to evening hours
+  assert.equal(
+    scheduleUi.computeMobileTimelineScrollX({
+      viewportWidth: 140,
+      attendeeColWidth: 148,
+      slotWidth: 22,
+      startMin: 0,
+      selStart: 1320,
+      selectionLeft: 968,
+      selectionWidth: 176,
+    }),
+    null,
+  );
+  assert.equal(
+    scheduleUi.computeMobileTimelineScrollX({
+      viewportWidth: 360,
+      attendeeColWidth: 148,
+      slotWidth: 22,
+      startMin: 480,
+      selStart: 540,
+      selectionLeft: 44,
+      selectionWidth: 44,
+    }),
+    0,
+  );
+  const overnightX = scheduleUi.computeMobileTimelineScrollX({
+    viewportWidth: 360,
+    attendeeColWidth: 148,
+    slotWidth: 22,
+    startMin: 0,
+    selStart: 22 * 60,
+    selectionLeft: 44 * 22,
+    selectionWidth: 4 * 44,
+  });
+  assert.ok(overnightX !== null && overnightX >= 880 && overnightX % 44 === 0);
 });
