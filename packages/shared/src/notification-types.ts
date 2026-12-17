@@ -87,6 +87,7 @@ export interface ClientPresenceStateInput {
   pushEndpoint?: string | null;
   deviceToken?: string | null;
   clientType?: "web" | "pwa" | "desktop" | "mobile";
+  activeConversationId?: string | null;
 }
 
 export interface DeviceStreamEventDTO {

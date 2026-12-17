@@ -5,7 +5,11 @@ import { inArray } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { deviceTokens } from "../db/schema.js";
 import { env } from "../env.js";
-import { getFocusedDeviceTokensForUser, hasActiveDesktopSocket } from "../realtime/client-focus.js";
+import {
+  getFocusedDeviceTokensForUser,
+  hasActiveDesktopSocket,
+  hasFocusedSocketViewingConversation,
+} from "../realtime/client-focus.js";
 import { getSocketServer } from "../realtime/socket.js";
 import { applyPrivacyMask, isCategoryEnabledForDevice } from "./notification-privacy.js";
 import { type DeviceStreamPrefs, publishToDeviceStreams } from "./realtime-stream.js";
@@ -232,6 +236,13 @@ export async function sendDevicePushToUsers(
             if (
               (options.category === "messages" || options.category === "mail") &&
               getFocusedDeviceTokensForUser(row.userId).has(row.token)
+            ) {
+              return;
+            }
+            if (
+              options.category === "messages" &&
+              payload.conversationId &&
+              hasFocusedSocketViewingConversation(row.userId, payload.conversationId)
             ) {
               return;
             }

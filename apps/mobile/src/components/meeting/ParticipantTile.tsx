@@ -13,6 +13,7 @@ import {
   parseAvatarFromMetadata,
 } from "../MeetingSubModals";
 import { MobileUserAvatar } from "../MobileUserAvatar";
+import { MobileZoomableVideo } from "./MobileZoomableVideo";
 
 export interface ParticipantTrackBundle {
   identity: string;
@@ -47,6 +48,9 @@ export const ParticipantTile = memo(function ParticipantTile({
   canModerate = false,
   remoteNoiseMode,
   onModerate,
+  zoomable = false,
+  onZoomStateChange,
+  onExpandZoom,
 }: {
   serverUrl: string;
   item: ParticipantTrackBundle;
@@ -63,6 +67,9 @@ export const ParticipantTile = memo(function ParticipantTile({
   canModerate?: boolean;
   remoteNoiseMode?: MobileNoiseSuppressionMode;
   onModerate?: (body: ModerateMeetingInput) => void;
+  zoomable?: boolean;
+  onZoomStateChange?: (isZoomed: boolean) => void;
+  onExpandZoom?: () => void;
 }) {
   const { colors } = useAppTheme();
   const s = useStyles();
@@ -71,27 +78,50 @@ export const ParticipantTile = memo(function ParticipantTile({
   const avatarBg = getAvatarColor(item.name);
   const showSoundBtn = !item.isLocal && !compact && Boolean(onChangePlayVolume);
   const showModControls = canModerate && !item.isLocal && !isAi && !compact && Boolean(onModerate);
+  const hasActiveVideo = Boolean(item.cameraEnabled && item.cameraTrackRef);
+  const useInlineZoom = Boolean(zoomable && hasActiveVideo);
+  const showExpandZoomBtn = Boolean(!zoomable && !compact && hasActiveVideo && onExpandZoom);
+  const hasTopRightButton =
+    (showCameraFlip && item.cameraEnabled && Boolean(onFlipCamera)) || showSoundBtn;
 
-  return (
-    <Pressable
-      onPress={() => {
-        if (!item.isLocal && onChangePlayVolume) setVolOpen((v) => !v);
-      }}
-      style={[
-        s.tile,
-        fill && s.tileFill,
-        item.isSpeaking && { borderColor: colors.success, borderWidth: 2 },
-        isAi && !item.isSpeaking && { borderColor: colors.violetBorder },
-      ]}
-    >
-      {item.cameraEnabled && item.cameraTrackRef ? (
-        <VideoTrack
-          trackRef={item.cameraTrackRef}
-          mirror={item.isLocal}
-          zOrder={zOrder}
-          objectFit="cover"
-          style={s.video}
-        />
+  const tileStyle = [
+    s.tile,
+    fill && s.tileFill,
+    compact && fill && s.compactFillTile,
+    item.isSpeaking && { borderColor: colors.success, borderWidth: 2 },
+    isAi && !item.isSpeaking && { borderColor: colors.violetBorder },
+  ];
+
+  const innerContent = (
+    <>
+      {hasActiveVideo && item.cameraTrackRef ? (
+        useInlineZoom ? (
+          <MobileZoomableVideo
+            enabled
+            resetKey={`${item.identity}-${item.cameraTrackRef.publication?.trackSid ?? "cam"}`}
+            onZoomStateChange={onZoomStateChange}
+            controlsBottomOffset={42}
+            onSingleTap={() => {
+              if (!item.isLocal && onChangePlayVolume) setVolOpen((v) => !v);
+            }}
+          >
+            <VideoTrack
+              trackRef={item.cameraTrackRef}
+              mirror={item.isLocal}
+              zOrder={zOrder}
+              objectFit="cover"
+              style={s.video}
+            />
+          </MobileZoomableVideo>
+        ) : (
+          <VideoTrack
+            trackRef={item.cameraTrackRef}
+            mirror={item.isLocal}
+            zOrder={zOrder}
+            objectFit="cover"
+            style={s.video}
+          />
+        )
       ) : (
         <View style={s.avatarStage}>
           <MobileUserAvatar
@@ -123,6 +153,16 @@ export const ParticipantTile = memo(function ParticipantTile({
             size={15}
             color="#ffffff"
           />
+        </Pressable>
+      ) : null}
+
+      {showExpandZoomBtn && onExpandZoom ? (
+        <Pressable
+          onPress={onExpandZoom}
+          style={[s.zoomExpandBtn, hasTopRightButton && s.zoomExpandBtnOffset]}
+          accessibilityLabel={`Увеличить видео ${item.name}`}
+        >
+          <Ionicons name="scan-outline" size={14} color="#ffffff" />
         </Pressable>
       ) : null}
 
@@ -225,6 +265,21 @@ export const ParticipantTile = memo(function ParticipantTile({
           <Ionicons name="mic-off" size={13} color={colors.danger} />
         ) : null}
       </View>
+    </>
+  );
+
+  if (useInlineZoom) {
+    return <View style={tileStyle}>{innerContent}</View>;
+  }
+
+  return (
+    <Pressable
+      onPress={() => {
+        if (!item.isLocal && onChangePlayVolume) setVolOpen((v) => !v);
+      }}
+      style={tileStyle}
+    >
+      {innerContent}
     </Pressable>
   );
 });
@@ -241,6 +296,7 @@ const useStyles = createThemedStyles((colors) => ({
     position: "relative",
   },
   tileFill: { width: "100%", height: "100%" },
+  compactFillTile: { minHeight: 0 },
   video: { width: "100%", height: "100%" },
   avatarStage: { flex: 1, alignItems: "center", justifyContent: "center" },
   flipBtn: {
@@ -272,6 +328,23 @@ const useStyles = createThemedStyles((colors) => ({
   soundBtnActive: {
     borderColor: colors.accent,
     backgroundColor: "rgba(15,23,42,0.9)",
+  },
+  zoomExpandBtn: {
+    position: "absolute",
+    top: 8,
+    right: 8,
+    width: 30,
+    height: 30,
+    borderRadius: 10,
+    backgroundColor: "rgba(15,23,42,0.72)",
+    borderWidth: 1,
+    borderColor: "rgba(255,255,255,0.22)",
+    alignItems: "center",
+    justifyContent: "center",
+    zIndex: 5,
+  },
+  zoomExpandBtnOffset: {
+    right: 44,
   },
   nsBox: {
     marginTop: 8,

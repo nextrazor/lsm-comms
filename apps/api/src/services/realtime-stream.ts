@@ -8,7 +8,10 @@ import {
   conversations,
   users,
 } from "../db/schema.js";
-import { getFocusedDeviceTokensForUser } from "../realtime/client-focus.js";
+import {
+  getFocusedDeviceTokensForUser,
+  hasFocusedSocketViewingConversation,
+} from "../realtime/client-focus.js";
 import { applyPrivacyMask, isCategoryEnabledForDevice } from "./notification-privacy.js";
 
 export interface DeviceStreamPrefs {
@@ -119,6 +122,13 @@ export function publishToDeviceStreams(
   for (const userId of userIds) {
     const set = streamsByUser.get(userId);
     if (!set || set.size === 0) continue;
+    if (
+      category === "messages" &&
+      payload.conversationId &&
+      hasFocusedSocketViewingConversation(userId, payload.conversationId)
+    ) {
+      continue;
+    }
     const focusedTokens =
       category === "messages" || category === "mail" ? getFocusedDeviceTokensForUser(userId) : null;
     for (const client of Array.from(set)) {

@@ -1040,6 +1040,7 @@ export interface ServerToClientEvents extends ChatTelegramServerEvents {
   }) => void;
   "call:answered_elsewhere": (payload: { callId: string }) => void;
   "call:ended": (payload: { callId: string; reason: string }) => void;
+  "call:merged": (payload: import("./multi-call.js").CallMergedEventPayload) => void;
   "call:invite_updated": (payload: { callSessionId: string; invite: CallInviteDTO }) => void;
   "conversation:updated": (payload: { conversationId: string }) => void;
   "conversation:members_updated": (payload: {
@@ -1081,6 +1082,7 @@ export interface ServerToClientEvents extends ChatTelegramServerEvents {
     mediaUrl?: string | null;
     mediaMimeType?: string | null;
     createdAt: string;
+    viewedElsewhere?: boolean;
   }) => void;
   "folders:updated": (payload: Record<string, never>) => void;
   "meeting:updated": (payload: { meetingId: string }) => void;

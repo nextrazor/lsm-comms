@@ -31,6 +31,7 @@ export const clientPresenceStateSchema = z.object({
   pushEndpoint: z.string().trim().max(2048).nullable().optional(),
   deviceToken: z.string().trim().max(512).nullable().optional(),
   clientType: z.enum(["web", "pwa", "desktop", "mobile"]).optional(),
+  activeConversationId: z.string().trim().max(128).nullable().optional(),
 });
 
 const pushPreferencesFields = {

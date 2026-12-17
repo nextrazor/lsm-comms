@@ -106,6 +106,7 @@ export function handleMessageNotifyEvent(
     senderName: string;
     preview: string;
     createdAt: string;
+    viewedElsewhere?: boolean;
   },
 ): void {
   const meId = s.userRef.current?.id ?? s.currentUserId;
@@ -115,7 +116,7 @@ export function handleMessageNotifyEvent(
   const isViewingNow =
     AppState.currentState === "active" &&
     s.selectedConversationIdRef.current === payload.conversationId &&
-    !s.activeCallRef.current;
+    (!s.activeCallRef.current || s.isCallMinimizedRef.current);
 
   const seen = s.countedNotifyMsgIdsRef.current;
   if (!seen.has(payload.messageId)) {
@@ -130,7 +131,7 @@ export function handleMessageNotifyEvent(
         return {
           ...c,
           unreadCount: nextNotifyUnreadCount(c.unreadCount, {
-            isViewingNow,
+            isViewingNow: isViewingNow || Boolean(payload.viewedElsewhere),
             topicsEnabled: Boolean(c.topicsEnabled),
           }),
           lastMessage: {
@@ -153,6 +154,11 @@ export function handleMessageNotifyEvent(
         .markConversationRead(s.serverUrl, s.token, payload.conversationId)
         .catch(() => {});
     }
+    return;
+  }
+
+  if (payload.viewedElsewhere) {
+    cancelNativeConversationNotification(payload.conversationId);
     return;
   }
 

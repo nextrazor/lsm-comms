@@ -61,12 +61,19 @@ const renderMail = (m) => {
   const att = m.attachments?.length
     ? `<t:Attachments>${m.attachments.map((a) => `<t:FileAttachment><t:AttachmentId Id="${esc(a.id)}" /><t:Name>${esc(a.name)}</t:Name><t:ContentType>${esc(a.contentType)}</t:ContentType><t:Size>${a.size}</t:Size><t:IsInline>${a.isInline ? "true" : "false"}</t:IsInline></t:FileAttachment>`).join("")}</t:Attachments>`
     : "";
+  const dateTags = [
+    m.sentAt ? `<t:DateTimeSent>${esc(m.sentAt)}</t:DateTimeSent>` : "",
+    m.createdAt ? `<t:DateTimeCreated>${esc(m.createdAt)}</t:DateTimeCreated>` : "",
+    m.receivedAt ? `<t:DateTimeReceived>${esc(m.receivedAt)}</t:DateTimeReceived>` : "",
+  ]
+    .filter(Boolean)
+    .join("\n    ");
   return `<t:Message>
     <t:ItemId Id="${esc(m.id)}" ChangeKey="${esc(m.changeKey)}" />
     <t:Subject>${esc(m.subject)}</t:Subject>
     <t:Importance>${esc(m.importance || "Normal")}</t:Importance>
     <t:Body BodyType="${esc(m.bodyType || "Text")}">${esc(m.body)}</t:Body>
-    <t:DateTimeReceived>${esc(m.receivedAt)}</t:DateTimeReceived>
+    ${dateTags}
     <t:HasAttachments>${m.attachments?.length ? "true" : "false"}</t:HasAttachments>${att}
     ${m.conversationId ? `<t:ConversationId Id="${esc(m.conversationId)}" />` : ""}
     ${m.internetMessageId ? `<t:InternetMessageId>${esc(m.internetMessageId)}</t:InternetMessageId>` : ""}
@@ -77,7 +84,7 @@ const renderMail = (m) => {
     <t:IsRead>${m.isRead ? "true" : "false"}</t:IsRead>
     <t:Flag><t:FlagStatus>${m.isFlagged ? "Flagged" : "NotFlagged"}</t:FlagStatus></t:Flag>
     <t:InternetMessageHeaders>
-      <t:InternetMessageHeader HeaderName="Received">from mx.company.local (10.10.0.12) by exch.company.local via TLS1.3; ${esc(new Date(m.receivedAt).toUTCString())}</t:InternetMessageHeader>
+      <t:InternetMessageHeader HeaderName="Received">from mx.company.local (10.10.0.12) by exch.company.local via TLS1.3; ${esc(new Date(m.receivedAt || m.sentAt || m.createdAt || Date.now()).toUTCString())}</t:InternetMessageHeader>
       <t:InternetMessageHeader HeaderName="Authentication-Results">exch.company.local; spf=pass smtp.mailfrom=${esc(m.fromEmail || "mail@company.local")}; dkim=pass header.d=company.local; dmarc=pass</t:InternetMessageHeader>
       <t:InternetMessageHeader HeaderName="Return-Path">&lt;${esc(m.fromEmail || "mail@company.local")}&gt;</t:InternetMessageHeader>
       <t:InternetMessageHeader HeaderName="X-Mailer">Microsoft Exchange Server 2019</t:InternetMessageHeader>
@@ -561,7 +568,11 @@ export async function startMockEwsServer(initialConfig = {}) {
             .toLowerCase();
           return hay.includes(queryString);
         })
-        .sort((a, b) => Date.parse(b.receivedAt) - Date.parse(a.receivedAt));
+        .sort(
+          (a, b) =>
+            Date.parse(b.sentAt || b.createdAt || b.receivedAt || "") -
+            Date.parse(a.sentAt || a.createdAt || a.receivedAt || ""),
+        );
       const slice = matching.slice(offset, offset + maxEntries);
       const includesLast = offset + slice.length >= matching.length;
       const itemsXml = slice.map(renderMail).join("");

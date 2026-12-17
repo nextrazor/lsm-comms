@@ -189,7 +189,11 @@ export function MailMessageList({
             : g.participantsSummary,
       }));
     }
-    return messages.map((m) => ({
+    const sortedMessages = [...messages].sort((a, b) => {
+      const diff = (Date.parse(a.receivedAt) || 0) - (Date.parse(b.receivedAt) || 0);
+      return sort === "oldest" ? diff : -diff;
+    });
+    return sortedMessages.map((m) => ({
       key: m.id,
       msg: m,
       memberIds: [m.id],
@@ -210,6 +214,7 @@ export function MailMessageList({
     threadGroups,
     threadCounts,
     messages,
+    sort,
     selectedThreadKey,
     selectedMessageId,
     folder,

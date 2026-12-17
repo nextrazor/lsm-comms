@@ -8,6 +8,7 @@ import { and, eq } from "drizzle-orm";
 import { db } from "../db/index.js";
 import { conversationMembers, conversations } from "../db/schema.js";
 import { fireAndForget } from "../lib/async-helpers.js";
+import { hasFocusedSocketViewingConversation } from "../realtime/client-focus.js";
 import { getSocketServer } from "../realtime/socket.js";
 import { activeMuteDate } from "./conversation-access.js";
 import { sendNewMessagePush } from "./web-push.js";
@@ -145,7 +146,8 @@ export async function markSenderReadAndNotifyNewMessage(
       row.userId !== message.senderId &&
       !activeMuteDate(row.mutedUntil, nowMs)
     ) {
-      pushRecipients.push(row.userId);
+      const viewedElsewhere = hasFocusedSocketViewingConversation(row.userId, conversationId);
+      if (!viewedElsewhere) pushRecipients.push(row.userId);
       io?.to(`user:${row.userId}`).emit("conversation:message_notify", {
         conversationId,
         conversationTitle,
@@ -159,6 +161,7 @@ export async function markSenderReadAndNotifyNewMessage(
         mediaUrl: media?.mediaUrl ?? null,
         mediaMimeType: media?.mediaMimeType ?? null,
         createdAt: message.createdAt,
+        ...(viewedElsewhere ? { viewedElsewhere: true } : {}),
       });
     }
   }

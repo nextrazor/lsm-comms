@@ -202,6 +202,7 @@ export function RescheduleMeetingModal({
       visible={visible}
       onClose={onClose}
       dirty={isDirty}
+      scrollable
       title="Перенести встречу"
       subtitle={event.effectiveTitle}
       testID="reschedule-meeting-modal"

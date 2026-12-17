@@ -1,5 +1,10 @@
 import { randomBytes } from "node:crypto";
-import { type DirectCallDTO, inviteToCallSchema, startDirectCallSchema } from "@lsm/shared";
+import {
+  type DirectCallDTO,
+  inviteToCallSchema,
+  mergeCallsSchema,
+  startDirectCallSchema,
+} from "@lsm/shared";
 import { and, desc, eq, gte, inArray, ne, sql } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { db } from "../db/index.js";
@@ -33,6 +38,7 @@ import {
   stopCallLifecycleHelpers,
   transitionRingingDirectCallToActive,
 } from "../services/call-lifecycle-helpers.js";
+import { mergeCallIntoTarget } from "../services/call-merge.js";
 import { assertConversationAccess } from "../services/conversation-access.js";
 import { hasActiveGroupVideoChat } from "../services/group-video-chat.js";
 import {
@@ -79,19 +85,14 @@ async function canUserAccessCallSession(
     return { allowed: true, isConversationMember: true };
   if (auth.role === "admin" || call.createdById === auth.sub)
     return { allowed: true, isConversationMember: false };
-  if (call.kind === "meeting") {
-    const [p] = await db
-      .select({ id: meetingParticipants.id })
-      .from(meetingParticipants)
-      .where(
-        and(
-          eq(meetingParticipants.callSessionId, call.id),
-          eq(meetingParticipants.userId, auth.sub),
-        ),
-      )
-      .limit(1);
-    if (p) return { allowed: true, isConversationMember: false };
-  }
+  const [p] = await db
+    .select({ id: meetingParticipants.id })
+    .from(meetingParticipants)
+    .where(
+      and(eq(meetingParticipants.callSessionId, call.id), eq(meetingParticipants.userId, auth.sub)),
+    )
+    .limit(1);
+  if (p) return { allowed: true, isConversationMember: false };
   const [inv] = await db
     .select({ id: callInvites.id })
     .from(callInvites)
@@ -522,6 +523,22 @@ export async function registerCallRoutes(app: FastifyInstance): Promise<void> {
     const { call, access } = await resolveCallForUser(request.params.callId, auth, "direct_call");
     if (!access.isConversationMember || call.status === "ended") return { ok: true };
     return leaveOrEndDirectCall(call, auth.sub);
+  });
+
+  app.post<{ Params: { callId: string } }>("/api/v1/calls/:callId/merge", async (request) => {
+    const auth = await requireUser(request);
+    const { targetCallId } = parseBody(mergeCallsSchema, request.body ?? {});
+    const [{ call: sourceCall }, { call: targetCall }] = await Promise.all([
+      resolveCallForUser(request.params.callId, auth),
+      resolveCallForUser(targetCallId, auth),
+    ]);
+    await assertGroupVideoChatJoinAllowed(targetCall, auth);
+    return mergeCallIntoTarget({
+      sourceCall,
+      targetCall,
+      auth,
+      chatToken: getToken(request.headers),
+    });
   });
 
   app.post<{ Params: { callId: string } }>(

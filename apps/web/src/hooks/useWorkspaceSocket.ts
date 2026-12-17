@@ -48,6 +48,7 @@ export function useWorkspaceSocket(opts: {
   soundEnabledRef: MutableRefObject<boolean>;
   mobileDetailOpenRef: MutableRefObject<boolean>;
   activeCallRef: MutableRefObject<ActiveCallState | null>;
+  heldCallRef?: MutableRefObject<ActiveCallState | null>;
   incomingCallRef: MutableRefObject<IncomingCallPayload | null>;
   isCallMinimizedRef: MutableRefObject<boolean>;
   selectedConversationIdRef: MutableRefObject<string | null>;
@@ -112,6 +113,8 @@ export function useWorkspaceSocket(opts: {
   onJoinMeetingById: (meetingId: string) => Promise<void>;
   onOpenNotificationConversation: (convId: string) => void;
   onCallBackNotification: (o: { conversationId?: string; callerId?: string }) => Promise<void>;
+  onCallMerged?: (p: Parameters<ServerToClientEvents["call:merged"]>[0]) => void;
+  onHeldCallEnded?: (callId: string) => void;
   shownMissedCallToastIdsRef: MutableRefObject<Set<string>>;
   deletedMeetingToastIdsRef: MutableRefObject<Set<string>>;
 }) {
@@ -305,12 +308,11 @@ export function useWorkspaceSocket(opts: {
       );
     };
     const onCallIncoming: ServerToClientEvents["call:incoming"] = (p) => {
-      if (
-        !active ||
-        c().activeCallRef.current?.session.meeting.id === p.callId ||
-        c().activeCallRef.current?.directCallId === p.callId
-      )
-        return;
+      const a = c().activeCallRef.current;
+      const h = c().heldCallRef?.current;
+      const same = (x: ActiveCallState | null | undefined) =>
+        x?.session.meeting.id === p.callId || x?.directCallId === p.callId;
+      if (!active || same(a) || same(h)) return;
       const isCallWaiting = Boolean(c().activeCallRef.current);
       getDesktopBridge()?.notifyIncomingCall({
         callId: p.callId,
@@ -336,7 +338,8 @@ export function useWorkspaceSocket(opts: {
         );
     };
     const onCallEnded: ServerToClientEvents["call:ended"] = (p) => {
-      if (!active) return;
+      if (!active || p.reason === "merged") return;
+      c().onHeldCallEnded?.(p.callId);
       const endedIncoming =
         c().incomingCallRef.current?.callId === p.callId ? c().incomingCallRef.current : null;
       const endedDirect =
@@ -411,12 +414,15 @@ export function useWorkspaceSocket(opts: {
         !document.hidden &&
         (!c().activeCallRef.current || c().isCallMinimizedRef.current) &&
         (!isMobile || c().mobileDetailOpenRef.current);
-      if (viewing) {
+      if (viewing || p.viewedElsewhere) {
         trackNotifiedMsg(p.messageId);
         c().setConversations((prev) =>
           prev.map((cv) => (cv.id === p.conversationId ? applyViewedMessageNotify(cv, p) : cv)),
         );
-        if (!c().conversationsRef.current.find((cv) => cv.id === p.conversationId)?.topicsEnabled)
+        if (
+          viewing &&
+          !c().conversationsRef.current.find((cv) => cv.id === p.conversationId)?.topicsEnabled
+        )
           void api.markConversationRead(token, p.conversationId).catch(() => {});
         return;
       }
@@ -693,6 +699,10 @@ export function useWorkspaceSocket(opts: {
       ["call:answered_elsewhere", onCallAnsweredElsewhere],
       ["call:accepted", onCallAccepted],
       ["call:ended", onCallEnded],
+      [
+        "call:merged",
+        (p: Parameters<ServerToClientEvents["call:merged"]>[0]) => active && c().onCallMerged?.(p),
+      ],
       ["folders:updated", onFoldersUpdated],
       ["conversation:message_notify", onMessageNotify],
       ["meeting:updated", onMeetingUpdated],

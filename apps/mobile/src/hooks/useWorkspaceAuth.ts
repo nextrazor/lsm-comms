@@ -12,7 +12,10 @@ import {
   extractOidcCallbackFromUrl,
   extractWorkspaceDeepLink,
 } from "../deep-links";
-import { reduceCallUpdateModalState } from "../lib/callUpdateGuard";
+import {
+  reduceCallUpdateModalState,
+  resolvePendingCallNotificationAction,
+} from "../lib/callUpdateGuard";
 import {
   getNativeNotificationCapabilities,
   isNativeRealtimeServiceAvailable,
@@ -452,19 +455,22 @@ export function useWorkspaceAuth(p: {
     if (!pendingOpenCall || !token || !user) return;
     const { callId, action } = pendingOpenCall;
     setPendingOpenCall(null);
-    if (action === "accept") {
-      void pRef.current.onAcceptCallById(callId);
-      return;
-    }
-    if (action === "decline") {
-      void pRef.current.onDeclineCallById(callId);
-      return;
-    }
+    const cur = pRef.current.activeCallRef.current;
+    const decision = resolvePendingCallNotificationAction({
+      action,
+      callId,
+      activeCallId: cur?.directCallId ?? cur?.session.meeting.id ?? null,
+    });
+    if (decision === "decline") return void pRef.current.onDeclineCallById(callId);
+    if (decision === "accept_now") return void pRef.current.onAcceptCallById(callId);
     void mobileApi
       .listActiveCalls(serverUrl, token)
       .then(({ incomingCalls }) => {
-        const match = incomingCalls.find((c) => c.callId === callId) ?? incomingCalls[0];
-        if (match) pRef.current.setIncomingCall(match);
+        const m = incomingCalls.find((c) => c.callId === callId) ?? incomingCalls[0];
+        if (m)
+          pRef.current.setIncomingCall(
+            decision === "prompt_waiting" ? { ...m, isCallWaiting: true } : m,
+          );
       })
       .catch(() => {});
   }, [pendingOpenCall, serverUrl, token, user]);

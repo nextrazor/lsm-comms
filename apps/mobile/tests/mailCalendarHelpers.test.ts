@@ -265,3 +265,82 @@ test("mobile/appSocketHandlers: canShowMissedToast deduplicates within 3.5s and 
     t.mock.timers.reset();
   }
 });
+
+test("mobile/appSocketHandlers: handleMessageNotifyEvent suppresses sound, toast, unread bump, and local notif when viewedElsewhere is true", () => {
+  type ConvSummary = import("../src/types.ts").ConversationSummaryDTO;
+  let conversations: ConvSummary[] = [
+    {
+      id: "conv-open-on-pc",
+      type: "dm",
+      title: "Алиса",
+      unreadCount: 0,
+      markedUnread: false,
+      topicsEnabled: false,
+      lastMessage: null,
+    } as unknown as ConvSummary,
+  ];
+  let toastCalls = 0;
+  let localNotifCalls = 0;
+
+  socketHandlers.handleMessageNotifyEvent(
+    {
+      serverUrl: "https://comms.test",
+      token: "tok",
+      currentUserId: "me",
+      conversations,
+      users: [],
+      activeCallRef: { current: null },
+      isCallMinimizedRef: { current: false },
+      userRef: { current: null },
+      selectedConversationIdRef: { current: null },
+      notificationsRef: { current: [] },
+      recentMissedCallToastsRef: { current: new Map() },
+      countedNotifyMsgIdsRef: { current: new Set() },
+      directCallConvMapRef: { current: new Map() },
+      refreshWorkspace: async () => null,
+      saveStoredUser: async () => {},
+      showToastRef: {
+        current: () => {
+          toastCalls += 1;
+        },
+      },
+      scheduleLocalNotifRef: {
+        current: async () => {
+          localNotifCalls += 1;
+        },
+      },
+      setConversations: (updater) => {
+        conversations = typeof updater === "function" ? updater(conversations) : updater;
+      },
+      setFolders: () => {},
+      setUsers: () => {},
+      setUser: () => {},
+      setMeetings: () => {},
+      setCalendarEvents: () => {},
+      setNotifications: () => {},
+      setUnreadNotificationsCount: () => {},
+      setNotificationsModalOpen: () => {},
+      setActiveCall: () => {},
+      setIsCallMinimized: () => {},
+      setIncomingCall: () => {},
+      openConversation: () => {},
+      openMeetingFromNotification: () => {},
+    },
+    {
+      conversationId: "conv-open-on-pc",
+      conversationTitle: "Алиса",
+      conversationType: "dm",
+      messageId: "msg-pc-1",
+      senderId: "alice",
+      senderName: "Алиса",
+      preview: "Уже читаешь с ПК",
+      createdAt: "2026-12-17T10:00:00.000Z",
+      viewedElsewhere: true,
+    },
+  );
+
+  assert.equal(toastCalls, 0);
+  assert.equal(localNotifCalls, 0);
+  assert.equal(conversations[0]?.unreadCount, 0);
+  assert.equal(conversations[0]?.lastMessage?.id, "msg-pc-1");
+});

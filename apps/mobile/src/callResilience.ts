@@ -62,7 +62,7 @@ export const classifyMobileDisconnectReason = (
   wasIntentionalLeave: boolean,
 ): MobileDisconnectClassification =>
   classifyDisconnectReason(reason as number | undefined, wasIntentionalLeave, {
-    clientInitiatedIsFatal: true,
+    clientInitiatedIsFatal: false,
     duplicateMessage: "Вы подключились к этому звонку с другого устройства.",
   });
 

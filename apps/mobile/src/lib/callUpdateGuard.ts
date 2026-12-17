@@ -1,3 +1,25 @@
+import { shouldInterceptQuickAcceptWhileBusy } from "@lsm/shared/client";
+
+export type PendingCallNotificationDecision = "decline" | "accept_now" | "prompt_waiting" | "open";
+
+export function resolvePendingCallNotificationAction(opts: {
+  action?: "accept" | "decline" | null;
+  callId: string;
+  activeCallId?: string | null;
+}): PendingCallNotificationDecision {
+  if (opts.action === "decline") return "decline";
+  if (opts.action === "accept") {
+    return shouldInterceptQuickAcceptWhileBusy({
+      hasActiveCall: Boolean(opts.activeCallId),
+      activeCallId: opts.activeCallId,
+      incomingCallId: opts.callId,
+    })
+      ? "prompt_waiting"
+      : "accept_now";
+  }
+  return "open";
+}
+
 export interface CallUpdateModalState {
   modalOpen: boolean;
   deferredMandatory: boolean;

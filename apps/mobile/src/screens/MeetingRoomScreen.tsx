@@ -22,6 +22,7 @@ import { PlushkinModal } from "../components/PlushkinModal";
 import { BackPriority, useBackHandler } from "../hooks/useBackHandler";
 import { useCallAudioRouting } from "../hooks/useCallAudioRouting";
 import { type MeetingToastInput, useMeetingSession } from "../hooks/useMeetingSession";
+import { useMobileExternalCallHold } from "../hooks/useMobileExternalCallHold";
 import { openAppPermissionSettings, requestMeetingMediaPermissions } from "../mediaPermissions";
 import { classifyMicEnableError } from "../meetingMicControl";
 import type { MobileSocket } from "../socket";
@@ -56,6 +57,7 @@ interface MeetingRoomScreenProps {
   callState: ActiveCallState;
   socket: MobileSocket | null;
   minimized: boolean;
+  isHeld?: boolean;
   canMinimize?: boolean;
   onMinimize: () => void;
   onExpand: () => void;
@@ -73,6 +75,7 @@ export function MeetingRoomScreen(props: MeetingRoomScreenProps) {
     callState,
     socket,
     minimized,
+    isHeld = false,
     canMinimize = true,
     onMinimize,
     onExpand,
@@ -99,6 +102,13 @@ export function MeetingRoomScreen(props: MeetingRoomScreenProps) {
   const onShowToastRef = useRef(onShowToast);
   onShowToastRef.current = onShowToast;
   const audioRouting = useCallAudioRouting(onShowToast);
+  const externalCallHold = useMobileExternalCallHold({
+    enabled: permissionsReady && !isHeld,
+    callId: callState.session.meeting.id,
+    title: callState.session.meeting.title?.trim() || "Конференция LSM.Comms",
+    onRecoverAudioSession: audioRouting.recoverAfterInterruption,
+    onShowToast,
+  });
 
   const [desiredAudio, setDesiredAudio] = useState(
     preJoinPrefs?.initialAudio ?? callState.initialAudio,
@@ -141,19 +151,20 @@ export function MeetingRoomScreen(props: MeetingRoomScreenProps) {
       ]);
       return true;
     },
-    { enabled: !minimized, priority: BackPriority.CALL },
+    { enabled: !minimized && !isHeld, priority: BackPriority.CALL },
   );
 
   useEffect(() => {
+    if (isHeld) return;
     setMobileKeepScreenOn(true);
     return () => setMobileKeepScreenOn(false);
-  }, []);
+  }, [isHeld]);
 
   useEffect(() => {
-    if (!permissionsReady) return;
+    if (!permissionsReady || isHeld) return;
     refreshCallForegroundService();
     return () => stopMobileCallForegroundService();
-  }, [permissionsReady, refreshCallForegroundService]);
+  }, [isHeld, permissionsReady, refreshCallForegroundService]);
 
   useEffect(() => {
     if (!callState.directCallRinging) {
@@ -213,7 +224,7 @@ export function MeetingRoomScreen(props: MeetingRoomScreenProps) {
           setDesiredVideo(false);
         }
       }
-      await startAudioSession(audioOut);
+      if (!isHeld) await startAudioSession(audioOut);
       if (active) {
         setPermissionsReady(true);
       }
@@ -221,9 +232,9 @@ export function MeetingRoomScreen(props: MeetingRoomScreenProps) {
     return () => {
       active = false;
       cleanupTimers();
-      stopAudioSession();
+      if (!isHeld) stopAudioSession();
     };
-  }, [allowMemeBackgrounds, cleanupTimers, startAudioSession, stopAudioSession]);
+  }, [allowMemeBackgrounds, cleanupTimers, isHeld, startAudioSession, stopAudioSession]);
 
   // Keep RoomOptions reference stable for the lifetime of a Room instance so toggling
   // noise suppression or video presets mid-call updates tracks in-place instead of
@@ -305,25 +316,33 @@ export function MeetingRoomScreen(props: MeetingRoomScreenProps) {
   );
 
   if (!permissionsReady) {
-    return minimized ? null : (
+    return minimized || isHeld ? null : (
       <View style={[s.fullscreenWrap, s.loadingBox, { backgroundColor: colors.bg }]}>
         <Text style={{ color: colors.text }}>Подготовка камеры и микрофона...</Text>
       </View>
     );
   }
 
+  const effectiveSuspended = isHeld || externalCallHold.externalHold.active;
+
   return (
     <View
-      pointerEvents="box-none"
-      style={minimized ? s.minimizedAnchor : [s.fullscreenWrap, { backgroundColor: colors.bg }]}
+      pointerEvents={isHeld ? "none" : "box-none"}
+      style={
+        isHeld
+          ? s.heldHidden
+          : minimized
+            ? s.minimizedAnchor
+            : [s.fullscreenWrap, { backgroundColor: colors.bg }]
+      }
     >
       <LiveKitRoom
         key={session.lkReconnectKey}
         serverUrl={session.livekitUrl}
         token={session.livekitToken}
         connect
-        audio={desiredAudio}
-        video={desiredVideo}
+        audio={effectiveSuspended ? false : desiredAudio}
+        video={effectiveSuspended ? false : desiredVideo}
         options={roomOptions}
         connectOptions={roomConnectOptions}
         onConnected={session.handleRoomConnected}
@@ -338,6 +357,10 @@ export function MeetingRoomScreen(props: MeetingRoomScreenProps) {
           callState={callState}
           socket={socket}
           minimized={minimized}
+          isHeld={isHeld}
+          externalHold={externalCallHold.externalHold}
+          resumingExternalHold={externalCallHold.resumingExternalHold}
+          onResumeExternalHold={() => void externalCallHold.resumeFromExternalHold()}
           onMinimize={onMinimize}
           onExpand={onExpand}
           session={session}
@@ -477,5 +500,6 @@ export function MeetingRoomScreen(props: MeetingRoomScreenProps) {
 const s = StyleSheet.create({
   fullscreenWrap: { ...StyleSheet.absoluteFill, zIndex: 80 },
   minimizedAnchor: { ...StyleSheet.absoluteFill, zIndex: 80 },
+  heldHidden: { display: "none" },
   loadingBox: { alignItems: "center", justifyContent: "center" },
 });

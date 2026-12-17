@@ -16,6 +16,7 @@ import {
 import { clearActiveCallRecovery, getBackgroundServiceEnabled } from "../storage";
 import type { ActiveCallState, IncomingCallPayload, PublicUser } from "../types";
 import type { ShowToastFn } from "./appSocketHandlers";
+import { useMobileDualCalls } from "./useMobileDualCalls";
 
 export function useDevicePushRegistration(
   serverUrl: string,
@@ -101,6 +102,17 @@ export function useCallActions(p: {
 }) {
   const activeCallRef = useRef(p.activeCall);
   activeCallRef.current = p.activeCall;
+  const dual = useMobileDualCalls({
+    serverUrl: p.serverUrl,
+    token: p.token,
+    activeCall: p.activeCall,
+    activeCallRef,
+    setActiveCall: p.setActiveCall,
+    setIsCallMinimized: p.setIsCallMinimized,
+    setIncomingCall: p.setIncomingCall,
+    setGlobalError: p.setGlobalError,
+    showToast: p.showToast,
+  });
 
   const guardBusyCall = useCallback((): boolean => {
     if (!activeCallRef.current) return false;
@@ -110,21 +122,31 @@ export function useCallActions(p: {
 
   const handleStartDirectCall = useCallback(
     async (cid: string, withVideo: boolean) => {
-      if (!p.token || guardBusyCall()) return;
+      if (!p.token) return;
+      if (activeCallRef.current && dual.heldCallRef.current) {
+        p.showToast({
+          title: "Уже открыты 2 звонка",
+          body: "Завершите или объедините один из них",
+          kind: "warning",
+        });
+        return;
+      }
       try {
         const res = await mobileApi.startDirectCall(p.serverUrl, p.token, cid, withVideo);
-        p.setActiveCall({
+        const nextCall: ActiveCallState = {
           session: res.session,
           directCallId: res.call.callId,
           directCallRinging: res.call.status === "ringing",
           initialAudio: true,
           initialVideo: withVideo,
-        });
+        };
+        if (activeCallRef.current) dual.openAsSecondCall(nextCall);
+        else p.setActiveCall(nextCall);
       } catch (err) {
         p.setGlobalError(err instanceof Error ? err.message : "Не удалось начать звонок");
       }
     },
-    [guardBusyCall, p],
+    [dual, p],
   );
 
   const handleStartCallWithUser = useCallback(
@@ -201,15 +223,7 @@ export function useCallActions(p: {
     [guardBusyCall, p],
   );
 
-  const handleLeaveCall = useCallback(async () => {
-    const cur = activeCallRef.current;
-    p.setActiveCall(null);
-    p.setIsCallMinimized(false);
-    await clearActiveCallRecovery();
-    if (cur?.directCallId && p.token) {
-      await mobileApi.endDirectCall(p.serverUrl, p.token, cur.directCallId).catch(() => {});
-    }
-  }, [p]);
+  const handleLeaveCall = dual.handleLeaveCurrentCall;
 
   const handleAcceptCallById = useCallback(
     async (callId: string, withVideoHint = true, callKindHint?: "direct_call" | "meeting") => {
@@ -260,8 +274,19 @@ export function useCallActions(p: {
     [handleAcceptCallById],
   );
 
+  const handleAcceptIncomingAsSecond = useCallback(
+    async (call: IncomingCallPayload) => {
+      await dual.handleAcceptAsSecondCallById(call.callId, call.withVideo, call.callKind);
+    },
+    [dual],
+  );
+
   return {
     activeCallRef,
+    heldCall: dual.heldCall,
+    heldCallRef: dual.heldCallRef,
+    mergeBusy: dual.mergeBusy,
+    targetMergeTitle: dual.targetMergeTitle,
     guardBusyCall,
     handleStartDirectCall,
     handleStartCallWithUser,
@@ -270,7 +295,14 @@ export function useCallActions(p: {
     handleGroupVideoChat,
     handleLeaveCall,
     handleAcceptIncoming,
+    handleAcceptIncomingAsSecond,
     handleAcceptCallById,
     handleDeclineCallById,
+    handleSwapCalls: dual.handleSwapCalls,
+    handleEndHeldCall: dual.handleEndHeldCall,
+    handleMergeCalls: dual.handleMergeCalls,
+    handleCallMergedEvent: dual.handleCallMergedEvent,
+    handleHeldCallEndedRemotely: dual.handleHeldCallEndedRemotely,
+    resetDualCallsState: dual.resetDualCallsState,
   };
 }

@@ -66,16 +66,18 @@ const SYSTEM_FOLDER_LABELS: Record<ExchangeSystemMailFolder, string> = {
   deleteditems: "Удалённые",
 };
 
-export async function upsertSyncedMailItems(userId: string, items: EwsMailItem[]): Promise<void> {
-  if (items.length === 0) return;
-  const seen = new Set<string>();
-  const deduped = items.filter((it) => !seen.has(it.ewsItemId) && Boolean(seen.add(it.ewsItemId)));
-  const syncedAt = new Date();
-  for (let i = 0; i < deduped.length; i += 50) {
+async function upsertMailBatch(
+  userId: string,
+  batch: EwsMailItem[],
+  syncedAt: Date,
+  updateReceivedAtOnConflict: boolean,
+): Promise<void> {
+  if (batch.length === 0) return;
+  for (let i = 0; i < batch.length; i += 50) {
     await db
       .insert(exchangeMailMessages)
       .values(
-        deduped.slice(i, i + 50).map((item) => ({
+        batch.slice(i, i + 50).map((item) => ({
           userId,
           folder: item.folder,
           ewsItemId: item.ewsItemId,
@@ -101,7 +103,7 @@ export async function upsertSyncedMailItems(userId: string, items: EwsMailItem[]
           attachments: item.attachments,
           categories: item.categories ?? [],
           meetingInvite: item.meetingInvite ?? null,
-          receivedAt: new Date(item.receivedAt),
+          receivedAt: item.receivedAt ? new Date(item.receivedAt) : syncedAt,
           syncedAt,
         })),
       )
@@ -116,7 +118,7 @@ export async function upsertSyncedMailItems(userId: string, items: EwsMailItem[]
           isRead: sql`excluded.is_read`,
           isFlagged: sql`excluded.is_flagged`,
           hasAttachments: sql`excluded.has_attachments`,
-          receivedAt: sql`excluded.received_at`,
+          ...(updateReceivedAtOnConflict ? { receivedAt: sql`excluded.received_at` } : {}),
           syncedAt: sql`excluded.synced_at`,
           conversationId: sql`CASE WHEN excluded.conversation_id IS NOT NULL AND excluded.conversation_id <> '' THEN excluded.conversation_id ELSE ${exchangeMailMessages.conversationId} END`,
           internetMessageId: sql`CASE WHEN excluded.internet_message_id IS NOT NULL AND excluded.internet_message_id <> '' THEN excluded.internet_message_id ELSE ${exchangeMailMessages.internetMessageId} END`,
@@ -136,6 +138,25 @@ export async function upsertSyncedMailItems(userId: string, items: EwsMailItem[]
         },
       });
   }
+}
+
+export async function upsertSyncedMailItems(userId: string, items: EwsMailItem[]): Promise<void> {
+  if (items.length === 0) return;
+  const seen = new Set<string>();
+  const deduped = items.filter((it) => !seen.has(it.ewsItemId) && Boolean(seen.add(it.ewsItemId)));
+  const syncedAt = new Date();
+  await upsertMailBatch(
+    userId,
+    deduped.filter((it) => it.receivedAt !== null),
+    syncedAt,
+    true,
+  );
+  await upsertMailBatch(
+    userId,
+    deduped.filter((it) => it.receivedAt === null),
+    syncedAt,
+    false,
+  );
 }
 
 async function upsertFolderRemoteTotal(
@@ -199,6 +220,7 @@ export async function syncUserMailFromExchange(
           folder: exchangeMailMessages.folder,
           isRead: exchangeMailMessages.isRead,
           isFlagged: exchangeMailMessages.isFlagged,
+          receivedAt: exchangeMailMessages.receivedAt,
         })
         .from(exchangeMailMessages)
         .where(eq(exchangeMailMessages.userId, userId)),
@@ -385,9 +407,15 @@ export async function syncUserMailFromExchange(
     const newCount = allFetchedItems.filter((it) => !prevSnap.has(it.ewsItemId)).length;
     const statusDiffCount = allFetchedItems.filter((it) => {
       const prev = prevSnap.get(it.ewsItemId);
+      if (!prev) return false;
+      const dateHealed =
+        it.receivedAt !== null &&
+        Math.abs(prev.receivedAt.getTime() - Date.parse(it.receivedAt)) > 1000;
       return (
-        prev &&
-        (prev.folder !== it.folder || prev.isRead !== it.isRead || prev.isFlagged !== it.isFlagged)
+        prev.folder !== it.folder ||
+        prev.isRead !== it.isRead ||
+        prev.isFlagged !== it.isFlagged ||
+        dateHealed
       );
     }).length;
     await upsertSyncedMailItems(userId, allFetchedItems);
@@ -413,6 +441,7 @@ export async function syncUserMailFromExchange(
           sentPage.items.some(
             (rs) =>
               rs.subject.trim() === lr.subject.trim() &&
+              rs.receivedAt !== null &&
               Math.abs(Date.parse(rs.receivedAt) - lr.receivedAt.getTime()) <= 10 * 60_000,
           ),
         )
@@ -439,14 +468,10 @@ export async function syncUserMailFromExchange(
     for (const { folder: f, page } of folderPages) {
       if (page.totalItemsInView === null && page.items.length === 0) continue;
       const returnedIds = page.items.map((it) => it.ewsItemId);
-      const oldestReturned =
-        page.items.length > 0
-          ? new Date(
-              Math.min(
-                ...page.items.map((it) => Date.parse(it.receivedAt)).filter(Number.isFinite),
-              ),
-            )
-          : null;
+      const parsedTimes = page.items
+        .map((it) => (it.receivedAt ? Date.parse(it.receivedAt) : Number.NaN))
+        .filter(Number.isFinite);
+      const oldestReturned = parsedTimes.length > 0 ? new Date(Math.min(...parsedTimes)) : null;
       if (page.includesLastItemInRange) {
         if (returnedIds.length === 0) {
           await db
@@ -496,7 +521,11 @@ export async function syncUserMailFromExchange(
     if (prevSnapRows.length > 0) {
       const newUnreadInbox = inboxPage.items
         .filter((it) => !prevSnap.has(it.ewsItemId) && !it.isRead)
-        .sort((a, b) => Date.parse(b.receivedAt) - Date.parse(a.receivedAt));
+        .sort(
+          (a, b) =>
+            (b.receivedAt ? Date.parse(b.receivedAt) : 0) -
+            (a.receivedAt ? Date.parse(a.receivedAt) : 0),
+        );
       const newest = newUnreadInbox[0];
       if (newest) {
         newMail = {

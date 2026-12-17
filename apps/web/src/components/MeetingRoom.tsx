@@ -50,6 +50,7 @@ import {
   useState,
 } from "react";
 import { ApiError, api } from "../api";
+import { useExternalCallProtection } from "../hooks/useExternalCallProtection";
 import { useMeetingKeepAlive } from "../lib/backgroundCallKeepAlive";
 import { getDesktopBridge } from "../lib/desktopBridge";
 import {
@@ -123,6 +124,7 @@ import {
   type FloatingReactionItem,
 } from "./CallReactionsLayer";
 import { ChatPanel } from "./ChatPanel";
+import { ExternalCallHoldBanner } from "./ExternalCallHoldBanner";
 import { MeetingHeaderAndBanners, MeetingToolbar } from "./meeting/MeetingChrome";
 import { MeetingRoomContext, type MeetingRoomContextValue } from "./meeting/MeetingContext";
 import {
@@ -357,6 +359,9 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
   rightPanelRef.current = state.rightPanel;
   const isMinimizedRef = useRef(isMinimized);
   isMinimizedRef.current = isMinimized;
+  const isHeld = Boolean(state.outerProps.isHeld);
+  const isHeldRef = useRef(isHeld);
+  isHeldRef.current = isHeld;
   const initialAppliedRef = useRef(false);
   const desiredMicRef = useRef(state.mediaConfig.audioEnabled);
   const seenBreakoutChatIdsRef = useRef<Set<string>>(new Set());
@@ -577,6 +582,7 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
     ) => {
       if (
         stateLeavingRef.current ||
+        isHeldRef.current ||
         room.state !== ConnectionState.Connected ||
         mediaSyncInFlightRef.current
       )
@@ -670,6 +676,26 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
     ],
   );
   syncDesiredMediaTracksRef.current = syncDesiredMediaTracks;
+  const extHold = useExternalCallProtection({
+    room,
+    micStreamTrack,
+    desiredMicRef,
+    leavingRef: stateLeavingRef,
+    switchingRoomRef: stateSwitchingRoomRef,
+    isHeld,
+    onSuspendForHold: async () => {
+      await Promise.all([disableMicrophoneResilient(room), disableCameraResilient(room)]);
+    },
+    onResumeFromHold: () => {
+      micRecoveryNeededRef.current = true;
+      void syncDesiredMediaTracks("foreground");
+    },
+    onRecoverMedia: (_r, force) => {
+      if (force) micRecoveryNeededRef.current = true;
+      void syncDesiredMediaTracks("foreground");
+    },
+    onEnsureKeepAlive: () => wakeLockReacquire(),
+  });
 
   useEffect(() => {
     if (connectionState !== ConnectionState.Connected) return;
@@ -748,48 +774,13 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
   ]);
 
   useEffect(() => {
-    if (!micStreamTrack) return;
-    let mutedTimer: number | null = null;
-    const clearT = () => {
-      if (mutedTimer !== null) {
-        window.clearTimeout(mutedTimer);
-        mutedTimer = null;
-      }
-    };
     const onEnd = () => {
-      clearT();
-      if (!state.leavingRef.current && !state.switchingRoomRef.current && desiredMicRef.current) {
-        micRecoveryNeededRef.current = true;
-        if (document.visibilityState === "visible" && room.state === ConnectionState.Connected)
-          void syncDesiredMediaTracks("track-ended");
-      }
+      if (state.leavingRef.current || state.switchingRoomRef.current || isHeldRef.current) return;
+      if (desiredMicRef.current) micRecoveryNeededRef.current = true;
     };
-    const onMute = () => {
-      if (state.leavingRef.current || !desiredMicRef.current) return;
-      clearT();
-      mutedTimer = window.setTimeout(() => {
-        mutedTimer = null;
-        if (
-          !state.leavingRef.current &&
-          desiredMicRef.current &&
-          room.state === ConnectionState.Connected &&
-          (micStreamTrack.readyState === "ended" || micStreamTrack.muted)
-        ) {
-          micRecoveryNeededRef.current = true;
-          if (document.visibilityState === "visible") void syncDesiredMediaTracks("track-muted");
-        }
-      }, 2500);
-    };
-    micStreamTrack.addEventListener("ended", onEnd);
-    micStreamTrack.addEventListener("mute", onMute);
-    micStreamTrack.addEventListener("unmute", clearT);
-    return () => {
-      clearT();
-      micStreamTrack.removeEventListener("ended", onEnd);
-      micStreamTrack.removeEventListener("mute", onMute);
-      micStreamTrack.removeEventListener("unmute", clearT);
-    };
-  }, [micStreamTrack, room, state.leavingRef, state.switchingRoomRef, syncDesiredMediaTracks]);
+    micStreamTrack?.addEventListener("ended", onEnd);
+    return () => micStreamTrack?.removeEventListener("ended", onEnd);
+  }, [micStreamTrack, state.leavingRef, state.switchingRoomRef]);
 
   const localCamVideoTrack =
     isCameraEnabled && cameraTrack?.track ? (cameraTrack.track as LocalVideoTrack) : undefined;
@@ -1859,8 +1850,8 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
 
   return (
     <MeetingRoomContext.Provider value={ctxValue}>
-      <RoomAudioRenderer />
-      {isMinimized && onExpand && (
+      <RoomAudioRenderer muted={isHeld} />
+      {!isHeld && isMinimized && onExpand && (
         <Suspense fallback={null}>
           <MinimizedCallOverlay
             title={state.meetingTitle}
@@ -1894,6 +1885,13 @@ function MeetingWorkspace({ state }: { state: ReturnType<typeof useMeetingRoomOu
         }
       >
         <MeetingHeaderAndBanners />
+        {!isHeld && (
+          <ExternalCallHoldBanner
+            state={extHold.externalHold}
+            resuming={extHold.resumingExternalHold}
+            onResume={() => void extHold.resumeFromExternalHold()}
+          />
+        )}
         <div className="flex flex-1 min-h-0 overflow-hidden">
           <VideoStage />
           {state.rightPanel === "chat" && (
@@ -3587,11 +3585,13 @@ export function MeetingRoom(props: MeetingRoomProps) {
       <div
         data-lk-theme="default"
         className={
-          props.isMinimized
-            ? "contents"
-            : props.canMinimize
-              ? "fixed inset-x-0 top-0 z-50 h-[var(--lsm-vh,100dvh)] w-full overflow-hidden"
-              : "h-[var(--lsm-vh,100dvh)] w-full overflow-hidden"
+          props.isHeld
+            ? "hidden"
+            : props.isMinimized
+              ? "contents"
+              : props.canMinimize
+                ? "fixed inset-x-0 top-0 z-50 h-[var(--lsm-vh,100dvh)] w-full overflow-hidden"
+                : "h-[var(--lsm-vh,100dvh)] w-full overflow-hidden"
         }
       >
         <MeetingWorkspace state={outerState} />

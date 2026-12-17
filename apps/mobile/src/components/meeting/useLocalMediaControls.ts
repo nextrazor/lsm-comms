@@ -37,6 +37,7 @@ export function useLocalMediaControls({
   refreshInvites,
   desiredAudio,
   desiredVideo,
+  isSuspended = false,
   onDesiredAudioChange,
   onDesiredVideoChange,
   onRecoverAudioSession,
@@ -55,6 +56,7 @@ export function useLocalMediaControls({
   refreshInvites: () => void;
   desiredAudio: boolean;
   desiredVideo: boolean;
+  isSuspended?: boolean;
   onDesiredAudioChange: (next: boolean) => void;
   onDesiredVideoChange: (next: boolean) => void;
   onRecoverAudioSession: () => Promise<void>;
@@ -70,6 +72,9 @@ export function useLocalMediaControls({
   desiredMicRef.current = desiredAudio;
   const desiredCamRef = useRef(desiredVideo);
   desiredCamRef.current = desiredVideo;
+  const isSuspendedRef = useRef(isSuspended);
+  isSuspendedRef.current = isSuspended;
+  const prevSuspendedRef = useRef(isSuspended);
   const noiseModeRef = useRef(noiseMode);
   noiseModeRef.current = noiseMode;
   const prevNoiseModeRef = useRef(noiseMode);
@@ -120,6 +125,7 @@ export function useLocalMediaControls({
   }, [localParticipant, noiseMode]);
 
   const resyncLocalMedia = useCallback(async () => {
+    if (isSuspendedRef.current) return;
     await onRecoverAudioSession().catch(() => {});
     if (desiredMicRef.current && room.state === ConnectionState.Connected) {
       const perm = await ensureMicrophonePermission();
@@ -214,6 +220,17 @@ export function useLocalMediaControls({
     room,
     switchingRoomRef,
   ]);
+
+  useEffect(() => {
+    const wasSuspended = prevSuspendedRef.current;
+    prevSuspendedRef.current = isSuspended;
+    if (!wasSuspended && isSuspended) {
+      void localParticipant.setMicrophoneEnabled(false).catch(() => {});
+      void localParticipant.setCameraEnabled(false).catch(() => {});
+    } else if (wasSuspended && !isSuspended) {
+      void resyncLocalMedia();
+    }
+  }, [isSuspended, localParticipant, resyncLocalMedia]);
 
   useEffect(
     () => attachMobileAppStateRecovery(socket, () => void resyncLocalMedia()),

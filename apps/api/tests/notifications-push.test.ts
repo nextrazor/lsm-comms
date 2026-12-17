@@ -7,6 +7,7 @@ import {
   getFocusedDeviceTokensForUser,
   getFocusedPushEndpointsForUser,
   hasActiveDesktopSocket,
+  hasFocusedSocketViewingConversation,
   setSocketPresenceState,
 } from "../src/realtime/client-focus.js";
 import { extractNotificationMedia } from "../src/services/message-events.js";
@@ -231,5 +232,94 @@ test("realtime-stream suppresses focused devices on messages, applies privacy ma
     "calls",
   );
   assert.equal(endRes.delivered, 1);
+  unreg();
+});
+
+test("cross-device active conversation focus suppresses mobile SSE push only when PC is focused on the same chat", () => {
+  const chunks: string[] = [];
+  const unreg = registerDeviceStream({
+    id: "stream-cross-dev",
+    userId: "user-1",
+    deviceToken: "android-tok-1",
+    prefs: { notifyMessages: true, notifyCalls: true, notifyMail: true, privacyHideContent: false },
+    write: (c) => chunks.push(c),
+    close: () => {},
+  });
+
+  // Phone is in background (not focused)
+  setSocketPresenceState("sock-mob", "user-1", {
+    focused: false,
+    deviceToken: "android-tok-1",
+    clientType: "mobile",
+    activeConversationId: null,
+  });
+
+  // PC Desktop is focused and actively viewing chat-A
+  setSocketPresenceState("sock-desk", "user-1", {
+    focused: true,
+    deviceToken: "desktop-darwin-1",
+    clientType: "desktop",
+    activeConversationId: "chat-A",
+  });
+
+  assert.equal(hasFocusedSocketViewingConversation("user-1", "chat-A"), true);
+  assert.equal(hasFocusedSocketViewingConversation("user-1", "chat-B"), false);
+
+  const msgForChatA = publishToDeviceStreams(
+    ["user-1"],
+    {
+      type: "message",
+      title: "Алиса",
+      body: "Смотри на ПК",
+      tag: "chat-chat-A",
+      url: "/?openChat=chat-A",
+      conversationId: "chat-A",
+      timestamp: "2026-06-15T10:00:00.000Z",
+    },
+    "messages",
+  );
+  assert.equal(msgForChatA.delivered, 0);
+
+  // Another chat-B on the same PC STILL notifies the phone
+  const msgForChatB = publishToDeviceStreams(
+    ["user-1"],
+    {
+      type: "message",
+      title: "Боб",
+      body: "Другой чат",
+      tag: "chat-chat-B",
+      url: "/?openChat=chat-B",
+      conversationId: "chat-B",
+      timestamp: "2026-06-15T10:01:00.000Z",
+    },
+    "messages",
+  );
+  assert.equal(msgForChatB.delivered, 1);
+
+  // When PC loses focus (minimized / locked / switched app), phone gets chat-A notifications again
+  setSocketPresenceState("sock-desk", "user-1", {
+    focused: false,
+    deviceToken: "desktop-darwin-1",
+    clientType: "desktop",
+    activeConversationId: null,
+  });
+  assert.equal(hasFocusedSocketViewingConversation("user-1", "chat-A"), false);
+
+  const msgAfterBlur = publishToDeviceStreams(
+    ["user-1"],
+    {
+      type: "message",
+      title: "Алиса",
+      body: "Ты отошёл?",
+      tag: "chat-chat-A",
+      url: "/?openChat=chat-A",
+      conversationId: "chat-A",
+      timestamp: "2026-06-15T10:02:00.000Z",
+    },
+    "messages",
+  );
+  assert.equal(msgAfterBlur.delivered, 1);
+
+  clearSocketPresenceState("sock-desk");
   unreg();
 });

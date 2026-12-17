@@ -4,6 +4,7 @@ import {
   type ParsedAppLink,
   type PublicUser,
   parseAppLink,
+  shouldInterceptQuickAcceptWhileBusy,
 } from "@lsm/shared/client";
 import {
   type Dispatch,
@@ -85,13 +86,21 @@ function useWorkspacePushLinks(opts: {
       } else if (openCall) {
         if (callAction === "decline") {
           await cur.onDeclineCallById(openCall);
-        } else if (callAction === "accept") {
+        } else if (
+          callAction === "accept" &&
+          !shouldInterceptQuickAcceptWhileBusy({
+            hasActiveCall: cur.hasActiveCall,
+            incomingCallId: openCall,
+          })
+        ) {
           await cur.onAcceptCallById(openCall);
         } else {
           const activeRes = await api.listActiveCalls(token).catch(() => null);
           const matched = activeRes?.incomingCalls.find((c) => c.callId === openCall);
           if (matched) cur.setIncomingCall({ ...matched, inviteId: matched.inviteId ?? null });
-          else {
+          else if (callAction === "accept") {
+            await cur.onAcceptCallById(openCall);
+          } else {
             const convId = params.get("conv");
             if (convId) cur.onOpenChat(convId);
           }
@@ -137,6 +146,7 @@ function useDesktopDeviceSync(opts: {
   userId: string | null;
   userRole: string | null;
   hasActiveCall: boolean;
+  activeConversationId: string | null;
   setIsCallMinimized: (v: boolean) => void;
   setIncomingCall: Dispatch<SetStateAction<IncomingCallPayload | null>>;
   setActiveNav: (nav: "chats" | "contacts" | "meetings" | "calendar" | "mail" | "admin") => void;
@@ -148,7 +158,8 @@ function useDesktopDeviceSync(opts: {
 }) {
   const optsRef = useRef(opts);
   optsRef.current = opts;
-  const { token, userId, userRole } = opts;
+  const emitPresenceRef = useRef<(() => void) | null>(null);
+  const { token, userId, userRole, activeConversationId } = opts;
 
   useEffect(() => {
     if (!token || !userId || !userRole) return;
@@ -170,8 +181,10 @@ function useDesktopDeviceSync(opts: {
         pushEndpoint: bridge ? null : getCachedBrowserPushEndpoint(),
         deviceToken: activeDeviceToken,
         clientType,
+        activeConversationId: focused ? optsRef.current.activeConversationId : null,
       });
     };
+    emitPresenceRef.current = emitPresence;
 
     let removeGestureListener: (() => void) | null = null;
     if (bridge) {
@@ -258,8 +271,31 @@ function useDesktopDeviceSync(opts: {
     navigator.serviceWorker?.addEventListener("message", onSwMsg);
 
     const offCallAction = bridge?.onIncomingCallAction?.(({ callId, action }) => {
-      if (action === "accept") void optsRef.current.onAcceptCallById(callId);
-      else void optsRef.current.onDeclineCallById(callId);
+      if (action === "accept") {
+        const cur = optsRef.current;
+        if (
+          shouldInterceptQuickAcceptWhileBusy({
+            hasActiveCall: cur.hasActiveCall,
+            incomingCallId: callId,
+          })
+        ) {
+          void api
+            .listActiveCalls(token)
+            .then((activeRes) => {
+              const matched = activeRes.incomingCalls.find((c) => c.callId === callId);
+              if (matched) {
+                cur.setIncomingCall({
+                  ...matched,
+                  inviteId: matched.inviteId ?? null,
+                  isCallWaiting: true,
+                });
+              }
+            })
+            .catch(() => {});
+          return;
+        }
+        void cur.onAcceptCallById(callId);
+      } else void optsRef.current.onDeclineCallById(callId);
     });
     const offOpenSection = bridge?.onOpenSection?.((section) => {
       if (section === "mail" && optsRef.current.userRole !== "guest") {
@@ -282,7 +318,13 @@ function useDesktopDeviceSync(opts: {
       } else if (link.kind === "call") {
         if (link.action === "decline") {
           void cur.onDeclineCallById(link.callId);
-        } else if (link.action === "accept") {
+        } else if (
+          link.action === "accept" &&
+          !shouldInterceptQuickAcceptWhileBusy({
+            hasActiveCall: cur.hasActiveCall,
+            incomingCallId: link.callId,
+          })
+        ) {
           void cur.onAcceptCallById(link.callId);
         } else {
           void api
@@ -290,7 +332,11 @@ function useDesktopDeviceSync(opts: {
             .then((activeRes) => {
               const matched = activeRes.incomingCalls.find((c) => c.callId === link.callId);
               if (matched) {
-                cur.setIncomingCall({ ...matched, inviteId: matched.inviteId ?? null });
+                cur.setIncomingCall({
+                  ...matched,
+                  inviteId: matched.inviteId ?? null,
+                  isCallWaiting: cur.hasActiveCall || matched.isCallWaiting,
+                });
               } else if (link.conversationId) {
                 cur.onOpenConversation(link.conversationId);
               }
@@ -346,6 +392,7 @@ function useDesktopDeviceSync(opts: {
 
     return () => {
       active = false;
+      emitPresenceRef.current = null;
       removeGestureListener?.();
       window.removeEventListener("focus", onFocusOrVis);
       window.removeEventListener("blur", onFocusOrVis);
@@ -363,6 +410,11 @@ function useDesktopDeviceSync(opts: {
       release();
     };
   }, [token, userId, userRole]);
+
+  useEffect(() => {
+    void activeConversationId;
+    emitPresenceRef.current?.();
+  }, [activeConversationId]);
 }
 
 export function resolveNotificationCallBackTarget(
@@ -383,6 +435,7 @@ export function useWorkspaceNotificationSync(opts: {
   token: string | null;
   user: PublicUser;
   hasActiveCall: boolean;
+  activeConversationId: string | null;
   activeCallRef: MutableRefObject<ActiveCallState | null>;
   conversationsRef: MutableRefObject<ConversationSummaryDTO[]>;
   setActiveNav: (nav: "chats" | "contacts" | "meetings" | "calendar" | "mail" | "admin") => void;
@@ -451,6 +504,7 @@ export function useWorkspaceNotificationSync(opts: {
     userId: opts.user.id,
     userRole: opts.user.role,
     hasActiveCall: opts.hasActiveCall,
+    activeConversationId: opts.activeConversationId,
     setIsCallMinimized: opts.setIsCallMinimized,
     setIncomingCall: opts.setIncomingCall,
     setActiveNav: opts.setActiveNav,

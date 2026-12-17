@@ -1,5 +1,6 @@
 import { useConnectionState } from "@livekit/react-native";
-import { memo, useState } from "react";
+import type { ExternalCallHoldState } from "@lsm/shared/client";
+import { memo, useEffect, useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
@@ -26,6 +27,7 @@ import { FullEmojiPickerModal } from "../FullEmojiPickerModal";
 import { MOBILE_AUDIO_VOL_DEFAULT } from "../MeetingSubModals";
 import { BreakoutOverlays } from "./BreakoutOverlays";
 import { CallReactionsLayer } from "./CallReactionsLayer";
+import { ExternalCallHoldBanner } from "./ExternalCallHoldBanner";
 import { LobbyBanner } from "./LobbyBanner";
 import { MediaSettingsModal } from "./MediaSettingsModal";
 import { MeetingChrome } from "./MeetingChrome";
@@ -42,6 +44,10 @@ export const MeetingRoomContent = memo(function MeetingRoomContent({
   callState,
   socket,
   minimized,
+  isHeld = false,
+  externalHold,
+  resumingExternalHold = false,
+  onResumeExternalHold,
   onMinimize,
   onExpand,
   session,
@@ -78,6 +84,10 @@ export const MeetingRoomContent = memo(function MeetingRoomContent({
   callState: ActiveCallState;
   socket: MobileSocket | null;
   minimized: boolean;
+  isHeld?: boolean;
+  externalHold?: ExternalCallHoldState;
+  resumingExternalHold?: boolean;
+  onResumeExternalHold?: () => void;
   onMinimize: () => void;
   onExpand: () => void;
   session: ReturnType<typeof useMeetingSession>;
@@ -131,6 +141,7 @@ export const MeetingRoomContent = memo(function MeetingRoomContent({
     session,
     desiredAudio,
     desiredVideo,
+    isSuspended: isHeld || Boolean(externalHold?.active),
     onDesiredAudioChange,
     onDesiredVideoChange,
     onRecoverAudioSession,
@@ -148,6 +159,10 @@ export const MeetingRoomContent = memo(function MeetingRoomContent({
     initialFacing,
   });
   const connectionState = useConnectionState(bridge.room);
+  const isTrueScreenFullscreen = Boolean(screenFullscreen && bridge.screenRef);
+  useEffect(() => {
+    if (!bridge.screenRef && screenFullscreen) setScreenFullscreen(false);
+  }, [bridge.screenRef, screenFullscreen]);
   const handleModerate = (body: Parameters<typeof session.handleModerate>[0]) => {
     if (
       body.action === "set_participant_noise_suppression" &&
@@ -166,6 +181,10 @@ export const MeetingRoomContent = memo(function MeetingRoomContent({
     }
     void session.handleModerate(body);
   };
+
+  if (isHeld) {
+    return null;
+  }
 
   if (minimized) {
     return (
@@ -187,41 +206,51 @@ export const MeetingRoomContent = memo(function MeetingRoomContent({
 
   return (
     <View style={[s.roomFill, { backgroundColor: colors.bg }]}>
-      <MeetingChrome
-        title={session.meetingTitle}
-        subtitle={session.activeBreakoutRoomName}
-        startedAt={session.startedAtRef.current}
-        connectionState={connectionState}
-        duplicateIdentity={session.duplicateIdentity}
-        errorBanner={session.lkErrorBanner}
-        recordingActive={session.recordingActive}
-        participantCount={bridge.participantsCount}
-        lobbyWaitingCount={session.lobbyRequests.length}
-        chatUnreadCount={session.mainChatUnread + session.breakoutChatUnread}
-        micEnabled={bridge.isMicrophoneEnabled}
-        micBusy={bridge.micBusy}
-        camEnabled={bridge.isCameraEnabled}
-        activeAudioRoute={activeAudioRoute}
-        audioDevices={audioDevices}
-        bluetoothPermissionMissing={bluetoothPermissionMissing}
-        speakerRouteLabel={formatAudioRouteShortLabel(activeAudioKind)}
-        speakerRouteIcon={formatAudioRouteIcon(activeAudioKind)}
-        hasAttentionDot={
-          bridge.handRaised || Boolean(session.activeAgent) || session.recordingActive
-        }
-        onMinimize={onMinimize}
-        onOpenParticipants={() => session.openOnlyModal("participants")}
-        onOpenChat={() => session.openOnlyModal("chat")}
-        onToggleMic={() => void bridge.toggleMic()}
-        onToggleCam={() => void bridge.toggleCam()}
-        onRefreshAudioOutputs={onRefreshAudioOutputs}
-        onSelectAudioOutput={onSelectAudioRoute}
-        onRequestBluetoothPermission={onRequestBluetoothPermission}
-        onHangup={session.handlePressHangup}
-        onOpenMore={() => setMoreOpen(true)}
-        onTakeOverDuplicate={() => void session.triggerExternalReconnect(true)}
-        onManualRetry={() => void session.triggerExternalReconnect(true)}
-      />
+      {!isTrueScreenFullscreen ? (
+        <MeetingChrome
+          title={session.meetingTitle}
+          subtitle={session.activeBreakoutRoomName}
+          startedAt={session.startedAtRef.current}
+          connectionState={connectionState}
+          duplicateIdentity={session.duplicateIdentity}
+          errorBanner={session.lkErrorBanner}
+          recordingActive={session.recordingActive}
+          participantCount={bridge.participantsCount}
+          lobbyWaitingCount={session.lobbyRequests.length}
+          chatUnreadCount={session.mainChatUnread + session.breakoutChatUnread}
+          micEnabled={bridge.isMicrophoneEnabled}
+          micBusy={bridge.micBusy}
+          camEnabled={bridge.isCameraEnabled}
+          activeAudioRoute={activeAudioRoute}
+          audioDevices={audioDevices}
+          bluetoothPermissionMissing={bluetoothPermissionMissing}
+          speakerRouteLabel={formatAudioRouteShortLabel(activeAudioKind)}
+          speakerRouteIcon={formatAudioRouteIcon(activeAudioKind)}
+          hasAttentionDot={
+            bridge.handRaised || Boolean(session.activeAgent) || session.recordingActive
+          }
+          onMinimize={onMinimize}
+          onOpenParticipants={() => session.openOnlyModal("participants")}
+          onOpenChat={() => session.openOnlyModal("chat")}
+          onToggleMic={() => void bridge.toggleMic()}
+          onToggleCam={() => void bridge.toggleCam()}
+          onRefreshAudioOutputs={onRefreshAudioOutputs}
+          onSelectAudioOutput={onSelectAudioRoute}
+          onRequestBluetoothPermission={onRequestBluetoothPermission}
+          onHangup={session.handlePressHangup}
+          onOpenMore={() => setMoreOpen(true)}
+          onTakeOverDuplicate={() => void session.triggerExternalReconnect(true)}
+          onManualRetry={() => void session.triggerExternalReconnect(true)}
+        />
+      ) : null}
+
+      {externalHold && onResumeExternalHold ? (
+        <ExternalCallHoldBanner
+          state={externalHold}
+          resuming={resumingExternalHold}
+          onResume={onResumeExternalHold}
+        />
+      ) : null}
 
       {session.canModerateMeeting ? (
         <LobbyBanner
@@ -262,7 +291,15 @@ export const MeetingRoomContent = memo(function MeetingRoomContent({
         onDeclineInvite={() => session.setPendingBreakoutInvite(null)}
       />
 
-      <View style={[s.stageArea, { paddingBottom: Math.max(78, insets.bottom + 72) }]}>
+      <View
+        style={[
+          s.stageArea,
+          {
+            paddingTop: isTrueScreenFullscreen ? insets.top : 0,
+            paddingBottom: isTrueScreenFullscreen ? 0 : Math.max(78, insets.bottom + 72),
+          },
+        ]}
+      >
         <VideoStage
           serverUrl={serverUrl}
           bundles={bridge.bundles}

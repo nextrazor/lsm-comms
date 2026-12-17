@@ -22,7 +22,10 @@ interface IncomingCallOverlayProps {
   serverUrl?: string;
   call: IncomingCallPayload | null;
   isCallWaiting?: boolean;
+  activeCallTitle?: string | null;
+  canOpenSecondCall?: boolean;
   onAccept: (call: IncomingCallPayload) => void | Promise<void>;
+  onAcceptAsSecond?: (call: IncomingCallPayload) => void | Promise<void>;
   onDecline: (call: IncomingCallPayload) => void | Promise<void>;
 }
 
@@ -30,7 +33,10 @@ export function IncomingCallOverlay({
   serverUrl = "",
   call,
   isCallWaiting,
+  activeCallTitle,
+  canOpenSecondCall = false,
   onAccept,
+  onAcceptAsSecond,
   onDecline,
 }: IncomingCallOverlayProps) {
   const insets = useSafeAreaInsets();
@@ -39,7 +45,7 @@ export function IncomingCallOverlay({
   const pulse1 = useRef(new Animated.Value(0)).current;
   const pulse2 = useRef(new Animated.Value(0)).current;
   const ringTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const [busyAction, setBusyAction] = useState<"accept" | "decline" | null>(null);
+  const [busyAction, setBusyAction] = useState<"accept" | "second" | "decline" | null>(null);
   const [appState, setAppState] = useState(() => AppState.currentState);
 
   const stopRingtone = useCallback(() => {
@@ -111,13 +117,20 @@ export function IncomingCallOverlay({
 
   if (!call) return null;
 
-  const triggerAction = (kind: "accept" | "decline") => {
+  const triggerAction = (kind: "accept" | "second" | "decline") => {
     if (busyAction !== null) return;
     setBusyAction(kind);
     stopRingtone();
-    const res = kind === "accept" ? onAccept(call) : onDecline(call);
+    const res =
+      kind === "accept"
+        ? onAccept(call)
+        : kind === "second"
+          ? onAcceptAsSecond?.(call)
+          : onDecline(call);
     if (res && typeof (res as Promise<void>).finally === "function") {
       void (res as Promise<void>).finally(() => setBusyAction(null));
+    } else if (kind === "second" && !onAcceptAsSecond) {
+      setBusyAction(null);
     }
   };
 
@@ -234,7 +247,30 @@ export function IncomingCallOverlay({
                 </Text>
               </View>
             </View>
+            <View style={s.warnBox}>
+              <Ionicons name="alert-circle-outline" size={14} color="#fcd34d" />
+              <Text style={s.warnText} numberOfLines={2}>
+                {activeCallTitle
+                  ? `Идёт «${activeCallTitle}». «Переключиться» завершит текущий звонок.`
+                  : "«Переключиться» завершит текущий звонок."}
+              </Text>
+            </View>
             {renderActions(true)}
+            {canOpenSecondCall && onAcceptAsSecond ? (
+              <Pressable
+                testID="incoming-call-second-btn"
+                disabled={busyAction !== null}
+                style={[s.secondBtn, s.rowCenter, busyAction !== null && s.dimmed]}
+                onPress={() => triggerAction("second")}
+              >
+                {busyAction === "second" ? (
+                  <ActivityIndicator size="small" color="#e0f2fe" />
+                ) : (
+                  <Ionicons name="layers-outline" size={16} color="#bae6fd" />
+                )}
+                <Text style={s.secondBtnText}>Открыть вторым звонком (удержать текущий)</Text>
+              </Pressable>
+            ) : null}
           </View>
         </View>
       </View>
@@ -322,6 +358,28 @@ const useStyles = createThemedStyles((colors) => ({
   wMeta: { color: colors.textMuted, fontSize: 12 },
   wBtn: { flex: 1, gap: 6, borderRadius: 11, paddingVertical: 9 },
   wBtnText: { color: "#fff", fontSize: 13, fontWeight: "700" },
+  warnBox: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    borderRadius: 10,
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+    backgroundColor: "rgba(245, 158, 11, 0.16)",
+    borderWidth: 1,
+    borderColor: "rgba(251, 191, 36, 0.35)",
+  },
+  warnText: { flex: 1, color: "#fde68a", fontSize: 11, lineHeight: 15 },
+  secondBtn: {
+    gap: 6,
+    borderRadius: 11,
+    paddingVertical: 9,
+    paddingHorizontal: 10,
+    backgroundColor: "rgba(14, 165, 233, 0.22)",
+    borderWidth: 1,
+    borderColor: "rgba(56, 189, 248, 0.45)",
+  },
+  secondBtnText: { color: "#e0f2fe", fontSize: 12, fontWeight: "700" },
   container: {
     flex: 1,
     backgroundColor: colors.bg,

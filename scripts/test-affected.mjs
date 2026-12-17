@@ -119,7 +119,7 @@ web-noise-suppression-media | (?:src/(?:lib/(?:noiseSuppression|audioGainGraph|m
 web-minimized-call | src/components/MinimizedCallOverlay\.tsx$ | minimized-call
 web-clown-mask-reactions | src/components/(?:ClownMaskOverlay|CallReactionsLayer)\.tsx$ | ux
 web-direct-calls | src/(?:components/(?:CallInviteModal|IncomingCallModal)\.tsx|hooks/useDirectCalls\.ts|lib/soundEffects\.ts)$ | in-call-invite user-fixes
-web-meetings-core | (?:src/(?:components/(?:MeetingRoom|PreJoinScreen|MeetingModal|DeviceSettingsPopover|app/MeetingDetailsPane|meeting/(?:MeetingChrome|MeetingContext|MeetingVolumeRow|ParticipantsPanel|VideoStage|meetingTypes))\.tsx?|hooks/useMeetingsDomain\.ts|lib/(?:mediaPrefs|participantAudioVolume)\.ts)|tests/participantAudioVolume\.test\.ts)$ | e2e user-fixes | @participantAudioVolume @lib
+web-meetings-core | (?:src/(?:components/(?:MeetingRoom|PreJoinScreen|MeetingModal|DeviceSettingsPopover|app/MeetingDetailsPane|meeting/(?:CallParticipantTile|MeetingChrome|MeetingContext|MeetingVolumeRow|ParticipantSideStrip|ParticipantsPanel|VideoStage|ZoomableVideoViewport|meetingTypes))\.tsx?|hooks/useMeetingsDomain\.ts|lib/(?:mediaPrefs|meetingStripPref|participantAudioVolume)\.ts)|tests/(?:participantAudioVolume|meetingStripPref)\.test\.ts)$ | e2e user-fixes | @participantAudioVolume @meetingStripPref @lib
 web-call-resilience | src/lib/(?:livekitResilience|socketResilience|screenWakeLock)\.ts$ | mobile-call | @lib
 web-pwa-push | (?:src/lib/pushClient\.ts|public/(?:manifest|sw|service-worker).*)$ | pwa
 web-autoupdate | (?:src/(?:lib/webAutoUpdater\.ts|components/WebAutoUpdateBanner\.tsx)|tests/webAutoUpdater\.test\.ts)$ | web-autoupdate | @webAutoUpdater
@@ -132,7 +132,7 @@ web-general | - | ux-perf
 
 @scope apps/api/ | apps/api
 api-chat-telegram | (?:src/(?:routes/(?:chat-bots|chat-invites|chat-topics|group-video-chat)|services/(?:chat-bot-(?:dispatch|registry|webhook)|chat-invites|chat-topics|conversation-summary|group-video-chat|rate-limit)|db/schema-chat-telegram)|tests/chat-(?:telegram-pg|telegram-routes|topics-invites|bots-video)\.test)\.ts$ | chat-telegram messenger | @chat-telegram-pg @chat-telegram-routes @chat-topics-invites @chat-bots-video
-api-exchange-ews | src/(?:routes/exchange|services/(?:ews|exchange-sync|ical))\.ts$ | exchange mail scheduling | @services
+api-exchange-ews | (?:src/(?:routes/exchange(?:-mail(?:-(?:actions|eml|folders|scheduled))?)?|services/(?:ews(?:-mail(?:-parse)?)?|exchange-(?:mail-)?sync|ical))\.ts|tests/ews-mail-parse\.test\.ts)$ | exchange mail scheduling | @services @ews-mail-parse @exchange-auth
 api-calendar-availability | src/services/(?:availability|calendar-expansion)\.ts$ | calendar reschedule scheduling | @services
 api-breakouts | (?:src/(?:routes/breakouts|services/breakout-rooms)|tests/breakouts\.test)\.ts$ | breakouts | @breakouts
 api-recording-control | src/services/recording-control\.ts$ | recording-studio admin

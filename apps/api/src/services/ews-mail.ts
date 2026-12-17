@@ -15,10 +15,8 @@ import {
   extractTagText,
   itemIdTag,
   mailboxListXml,
-  parseMailboxBlock,
-  safeIsoDate,
-  stripHtmlToText,
 } from "./ews.js";
+import { parseMailMessageBlocks } from "./ews-mail-parse.js";
 
 export {
   ewsCreateMailFolder,
@@ -58,7 +56,7 @@ export interface EwsMailItem {
   categories?: string[];
   meetingInvite?: ExchangeMailInviteInfoDTO | null;
   internetHeaders?: Array<{ name: string; value: string }>;
-  receivedAt: string;
+  receivedAt: string | null;
 }
 
 interface EwsSendMailAttachmentInput {
@@ -96,137 +94,6 @@ export interface EwsAttachmentDownload {
   contentBytes: Buffer;
 }
 
-function parseFlagged(block: string): boolean {
-  const flagBlock = extractBlocks(block, "Flag")[0];
-  if (!flagBlock) return false;
-  const status = (extractTagText(flagBlock, "FlagStatus") ?? "").trim().toLowerCase();
-  return status === "flagged";
-}
-
-function parseMailMessageBlocks(xml: string, folder: ExchangeMailFolder): EwsMailItem[] {
-  const parseRecipients = (block: string, tag: string) => {
-    const rb = extractBlocks(block, tag)[0];
-    return rb
-      ? extractBlocks(rb, "Mailbox")
-          .map(parseMailboxBlock)
-          .filter((x): x is ExchangeEmailAddressDTO => Boolean(x))
-      : [];
-  };
-  const parseResponseType = (raw: string | null): "accept" | "tentative" | "decline" | null => {
-    const low = (raw ?? "").trim().toLowerCase();
-    if (low === "accept") return "accept";
-    if (low === "tentative") return "tentative";
-    if (low === "decline") return "decline";
-    return null;
-  };
-  return (["Message", "MeetingRequest", "MeetingResponse", "MeetingCancellation"] as const)
-    .flatMap((tag) => extractBlocks(xml, tag).map((b) => ({ tag, b })))
-    .flatMap(({ tag, b }) => {
-      const ewsItemId = extractTagAttr(b, "ItemId", "Id");
-      if (!ewsItemId) return [];
-      const fromBlock = extractBlocks(b, "From")[0];
-      const from = fromBlock ? parseMailboxBlock(fromBlock) : null;
-      const attBlock = extractBlocks(b, "Attachments")[0];
-      const attachments: ExchangeMailAttachmentDTO[] = attBlock
-        ? extractBlocks(attBlock, "FileAttachment").flatMap((a) => {
-            const attachmentId = extractTagAttr(a, "AttachmentId", "Id");
-            const name = extractTagText(a, "Name");
-            if (!attachmentId && !name) return [];
-            return [
-              {
-                attachmentId: attachmentId || name || "attachment",
-                name: name || "file",
-                contentType: extractTagText(a, "ContentType") || "application/octet-stream",
-                size: Number(extractTagText(a, "Size") || 0) || 0,
-                isInline: extractTagText(a, "IsInline") === "true",
-                contentId: extractTagText(a, "ContentId"),
-              },
-            ];
-          })
-        : [];
-      const rawBody = extractTagText(b, "Body");
-      const bodyType = extractTagAttr(b, "Body", "BodyType");
-      const isHtml =
-        bodyType?.toLowerCase() === "html" ||
-        (!bodyType &&
-          Boolean(
-            rawBody &&
-              /<(?:html|body|div|p|table|br|span|a|img|h[1-6]|ul|ol|blockquote)\b/i.test(rawBody),
-          ));
-      const bodyText = rawBody ? (isHtml ? stripHtmlToText(rawBody) : rawBody) : null;
-      const imp = (extractTagText(b, "Importance") ?? "").toLowerCase();
-      const importance: ExchangeMailImportance =
-        imp === "high" ? "high" : imp === "low" ? "low" : "normal";
-      const recRaw =
-        extractTagText(b, "DateTimeReceived") ??
-        extractTagText(b, "DateTimeSent") ??
-        extractTagText(b, "DateTimeCreated");
-      const hdrBlock = extractBlocks(b, "InternetMessageHeaders")[0];
-      const internetHeaders = hdrBlock
-        ? extractBlocks(hdrBlock, "InternetMessageHeader").flatMap((h) => {
-            const name = extractTagAttr(h, "InternetMessageHeader", "HeaderName");
-            const value = extractTagText(h, "InternetMessageHeader");
-            return name && value !== null ? [{ name, value }] : [];
-          })
-        : undefined;
-      const catBlock = extractBlocks(b, "Categories")[0];
-      const categories = catBlock
-        ? extractBlocks(catBlock, "String")
-            .map((s) => extractTagText(s, "String") || "")
-            .filter(Boolean)
-        : [];
-      const subject = extractTagText(b, "Subject") || "(Без темы)";
-      const startRaw = extractTagText(b, "Start");
-      const endRaw = extractTagText(b, "End");
-      const location = extractTagText(b, "Location");
-      const uid = extractTagText(b, "UID");
-      const orgBlock = extractBlocks(b, "Organizer")[0];
-      const org = orgBlock ? parseMailboxBlock(orgBlock) : null;
-      const meetingInvite: ExchangeMailInviteInfoDTO | null =
-        tag === "MeetingRequest" || (startRaw && (endRaw || location || uid))
-          ? {
-              summary: subject,
-              start: startRaw ? safeIsoDate(startRaw) : null,
-              end: endRaw ? safeIsoDate(endRaw) : null,
-              location: location || null,
-              organizer: org?.email || org?.name || from?.email || from?.name || null,
-              uid: uid || null,
-              responseStatus: parseResponseType(extractTagText(b, "MyResponseType")),
-              isNative: true,
-            }
-          : null;
-      return [
-        {
-          ewsItemId,
-          ewsChangeKey: extractTagAttr(b, "ItemId", "ChangeKey"),
-          conversationId: extractTagAttr(b, "ConversationId", "Id"),
-          internetMessageId: extractTagText(b, "InternetMessageId"),
-          inReplyTo: extractTagText(b, "InReplyTo"),
-          folder,
-          subject,
-          fromName: from?.name ?? null,
-          fromEmail: from?.email ?? null,
-          replyTo: parseRecipients(b, "ReplyTo"),
-          toRecipients: parseRecipients(b, "ToRecipients"),
-          ccRecipients: parseRecipients(b, "CcRecipients"),
-          bccRecipients: parseRecipients(b, "BccRecipients"),
-          bodyPreview: bodyText ? bodyText.slice(0, 240) : null,
-          bodyText,
-          bodyHtml: rawBody && isHtml ? rawBody : null,
-          importance,
-          isRead: extractTagText(b, "IsRead") === "true",
-          isFlagged: parseFlagged(b),
-          hasAttachments: extractTagText(b, "HasAttachments") === "true" || attachments.length > 0,
-          attachments,
-          ...(categories.length > 0 ? { categories } : {}),
-          ...(meetingInvite ? { meetingInvite } : {}),
-          ...(internetHeaders && internetHeaders.length > 0 ? { internetHeaders } : {}),
-          receivedAt: safeIsoDate(recRaw),
-        },
-      ];
-    });
-}
-
 export async function ewsFindMailMessagesPage(
   config: EwsConnectionConfig,
   folder: ExchangeMailFolder,
@@ -243,10 +110,14 @@ export async function ewsFindMailMessagesPage(
   const qsXml = options?.queryString?.trim()
     ? `<m:QueryString>${escapeXml(options.queryString.trim())}</m:QueryString>`
     : "";
+  const sortXml =
+    folder === "drafts"
+      ? `<t:FieldOrder Order="Descending"><t:FieldURI FieldURI="item:DateTimeCreated" /></t:FieldOrder><t:FieldOrder Order="Descending"><t:FieldURI FieldURI="item:LastModifiedTime" /></t:FieldOrder>`
+      : `<t:FieldOrder Order="Descending"><t:FieldURI FieldURI="item:DateTimeSent" /></t:FieldOrder><t:FieldOrder Order="Descending"><t:FieldURI FieldURI="item:DateTimeCreated" /></t:FieldOrder><t:FieldOrder Order="Descending"><t:FieldURI FieldURI="item:DateTimeReceived" /></t:FieldOrder>`;
   const xml = await callEwsSoap(
     config,
     "FindItem",
-    `<m:FindItem Traversal="Shallow"><m:ItemShape><t:BaseShape>Default</t:BaseShape><t:AdditionalProperties><t:FieldURI FieldURI="item:Flag" /></t:AdditionalProperties></m:ItemShape><m:IndexedPageItemView MaxEntriesReturned="${limit}" Offset="${offset}" BasePoint="Beginning" /><m:SortOrder><t:FieldOrder Order="Descending"><t:FieldURI FieldURI="item:DateTimeReceived" /></t:FieldOrder></m:SortOrder><m:ParentFolderIds>${buildFolderIdXml(folder, options?.ewsFolderId)}</m:ParentFolderIds>${qsXml}</m:FindItem>`,
+    `<m:FindItem Traversal="Shallow"><m:ItemShape><t:BaseShape>Default</t:BaseShape><t:AdditionalProperties><t:FieldURI FieldURI="item:Flag" /><t:FieldURI FieldURI="item:DateTimeSent" /><t:FieldURI FieldURI="item:DateTimeCreated" /><t:FieldURI FieldURI="item:DateTimeReceived" /><t:FieldURI FieldURI="item:LastModifiedTime" /></t:AdditionalProperties></m:ItemShape><m:IndexedPageItemView MaxEntriesReturned="${limit}" Offset="${offset}" BasePoint="Beginning" /><m:SortOrder>${sortXml}</m:SortOrder><m:ParentFolderIds>${buildFolderIdXml(folder, options?.ewsFolderId)}</m:ParentFolderIds>${qsXml}</m:FindItem>`,
   );
   const totalAttr = extractTagAttr(xml, "RootFolder", "TotalItemsInView");
   const totalItemsInView =
@@ -265,7 +136,7 @@ export async function ewsFindMailMessagesPage(
   }
   const skipIds = options?.skipHydrateIds;
   const toHydrate = summaryItems.filter(
-    (s) => !skipIds?.has(s.ewsItemId) && !s.bodyText && !s.bodyHtml,
+    (s) => (!skipIds?.has(s.ewsItemId) && !s.bodyText && !s.bodyHtml) || !s.receivedAt,
   );
   const hydratedById = new Map<string, EwsMailItem>();
   for (let i = 0; i < toHydrate.length; i += 25) {
@@ -282,7 +153,10 @@ export async function ewsFindMailMessagesPage(
     }
   }
   return {
-    items: summaryItems.map((s) => hydratedById.get(s.ewsItemId) ?? s),
+    items: summaryItems.map((s) => {
+      const full = hydratedById.get(s.ewsItemId);
+      return full ? { ...full, receivedAt: full.receivedAt ?? s.receivedAt } : s;
+    }),
     totalItemsInView,
     includesLastItemInRange,
     nextOffset: offset + summaryItems.length,

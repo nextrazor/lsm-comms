@@ -1253,6 +1253,12 @@ export function createLsmApi(getBaseUrl: () => string) {
     declineDirectCall: declineCall,
     endCall,
     endDirectCall: endCall,
+    mergeCalls: (token: string, sourceCallId: string, targetCallId: string) =>
+      t.post<import("./multi-call.js").MergeCallsResponse>(
+        `/api/v1/calls/${sourceCallId}/merge`,
+        { targetCallId },
+        token,
+      ),
     inviteToCall: (token: string, callId: string, userIds: string[], withVideo = true) =>
       t.post<{ invites: T.CallInviteDTO[] }>(
         `/api/v1/calls/${callId}/invite`,

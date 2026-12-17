@@ -47,6 +47,15 @@ test("DEVICE_PLATFORMS and notification schemas validate realtime/desktop/presen
   });
   assert.equal(presence.focused, false);
   assert.equal(presence.clientType, "mobile");
+  assert.equal(presence.activeConversationId, undefined);
+
+  const pcViewing = clientPresenceStateSchema.parse({
+    focused: true,
+    deviceToken: "desktop-darwin-abc12345",
+    clientType: "desktop",
+    activeConversationId: " 11111111-1111-4111-8111-111111111111 ",
+  });
+  assert.equal(pcViewing.activeConversationId, "11111111-1111-4111-8111-111111111111");
 });
 
 test("createLsmApi device notification endpoints map to /api/v1/devices routes", async () => {

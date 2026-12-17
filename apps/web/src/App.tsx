@@ -122,6 +122,7 @@ export function App() {
     clearPreJoinRef,
     setGuestError,
     setWorkspaceError,
+    onNotify: (t) => pushToast({ ...t, durationMs: 6000 }),
   });
 
   useEffect(() => {

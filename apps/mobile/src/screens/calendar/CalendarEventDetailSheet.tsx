@@ -117,6 +117,7 @@ export function CalendarEventDetailSheet({
     <ModalSheet
       visible
       onClose={onClose}
+      scrollable
       title={event.effectiveTitle}
       subtitle={meeting.organizerName ? `Организатор: ${meeting.organizerName}` : undefined}
       testID="calendar-event-detail-sheet"

@@ -44,7 +44,6 @@ import { useWorkspaceSocket } from "../../hooks/useWorkspaceSocket";
 import { loadSavedCalendarViewMode } from "../../lib/calendarViewMode";
 import { shouldCollapseChatListForTopics } from "../../lib/chatTelegramHelpers";
 import { getDesktopBridge } from "../../lib/desktopBridge";
-import { clearActiveCallRecovery } from "../../lib/mediaPrefs";
 import { countUnreadChats } from "../../lib/uiHelpers";
 import { getOpenModalCount } from "../../lib/useModalA11y";
 import type { AdminTab } from "../AdminPanel";
@@ -53,6 +52,7 @@ import { ConversationPrimaryHeaderAction, openPlushkinBotDm } from "../chat/Plus
 import { DesktopUpdateBanner } from "../DesktopUpdateBanner";
 import { DownloadAppsModal } from "../DownloadAppsModal";
 import { EmptyState } from "../EmptyState";
+import { MultiCallBar } from "../MultiCallBar";
 import type { SettingsHubSection } from "../ui/SettingsTabBar";
 import { type WorkspaceToastItem, WorkspaceToastStack } from "../WorkspaceToastStack";
 import {
@@ -354,11 +354,20 @@ export function WorkspaceApp({
   const handleJoinMeetingByIdRef = useRef(meetingsDom.handleJoinMeetingById);
   handleJoinMeetingByIdRef.current = meetingsDom.handleJoinMeetingById;
 
+  const activeViewedConversationId =
+    effectiveNav === "chats" &&
+    messenger.selectedConversationId &&
+    (!activeCall || isCallMinimized) &&
+    (isDesktopViewport || mobileDetailOpen)
+      ? messenger.selectedConversationId
+      : null;
+
   const { openChatConv, handleOpenNotificationConversation, handleCallBackNotification } =
     useWorkspaceNotificationSync({
       token,
       user,
       hasActiveCall: Boolean(activeCall),
+      activeConversationId: activeViewedConversationId,
       activeCallRef: directCalls.activeCallRef,
       conversationsRef: messenger.conversationsRef,
       setActiveNav,
@@ -383,6 +392,7 @@ export function WorkspaceApp({
     soundEnabledRef,
     mobileDetailOpenRef,
     activeCallRef: directCalls.activeCallRef,
+    heldCallRef: directCalls.heldCallRef,
     incomingCallRef: directCalls.incomingCallRef,
     isCallMinimizedRef: directCalls.isCallMinimizedRef,
     selectedConversationIdRef: messenger.selectedConversationIdRef,
@@ -425,6 +435,8 @@ export function WorkspaceApp({
     onJoinMeetingById: (id) => handleJoinMeetingByIdRef.current(id),
     onOpenNotificationConversation: handleOpenNotificationConversation,
     onCallBackNotification: handleCallBackNotification,
+    onCallMerged: (p) => void directCalls.handleCallMergedEvent(p),
+    onHeldCallEnded: directCalls.handleHeldCallEndedRemotely,
     shownMissedCallToastIdsRef,
     deletedMeetingToastIdsRef,
   });
@@ -778,12 +790,25 @@ export function WorkspaceApp({
           <IncomingCallModal
             call={directCalls.incomingCall}
             isCallWaiting={Boolean(activeCall)}
+            activeCallTitle={activeCall?.session.meeting.title ?? null}
+            canOpenSecondCall={Boolean(activeCall && !directCalls.heldCall)}
             busy={directCalls.callBusy}
             soundEnabled={soundEnabled}
             onAccept={() => void directCalls.handleAcceptIncomingCall()}
+            onAcceptAsSecond={() => void directCalls.handleAcceptIncomingAsSecondCall()}
             onDecline={() => void directCalls.handleDeclineIncomingCall()}
           />
         </Suspense>
+      )}
+      {activeCall && directCalls.heldCall && (
+        <MultiCallBar
+          heldTitle={directCalls.heldCall.session.meeting.title || "Второй звонок"}
+          targetMergeTitle={directCalls.targetMergeTitle}
+          mergeBusy={directCalls.mergeBusy}
+          onSwap={directCalls.handleSwapCalls}
+          onMerge={() => void directCalls.handleMergeCalls()}
+          onEndHeld={() => void directCalls.handleEndHeldCall()}
+        />
       )}
       {desktopUpdate.bannerProps && <DesktopUpdateBanner {...desktopUpdate.bannerProps} />}
       {(workspaceToasts.length > 0 || messenger.messageToasts.length > 0) && (
@@ -2247,24 +2272,40 @@ export function WorkspaceApp({
               )
             }
             onCallEndedRemotely={(reason) => {
-              clearActiveCallRecovery();
-              setIsCallMinimized(false);
-              setActiveBreakoutRoomName(null);
               if (reason) setWorkspaceError(reason);
-              setActiveCall(null);
+              directCalls.handleLeaveCurrentCall();
               meetingsDom.refreshMeetingArtifacts();
               void messenger.refreshConversations(token);
             }}
             onBreakoutRoomChange={setActiveBreakoutRoomName}
             onLeave={() => {
-              clearActiveCallRecovery();
-              setIsCallMinimized(false);
-              setActiveBreakoutRoomName(null);
-              setActiveCall(null);
+              directCalls.handleLeaveCurrentCall();
               meetingsDom.refreshMeetingArtifacts();
               void messenger.refreshConversations(token);
               if (user.role !== "guest") void meetingsDom.refreshMeetings(token);
             }}
+          />
+        </Suspense>
+      )}
+      {directCalls.heldCall && (
+        <Suspense fallback={null}>
+          <MeetingRoom
+            key={directCalls.heldCall.session.meeting.id}
+            session={directCalls.heldCall.session}
+            userToken={token}
+            userRole={user.role}
+            initialMediaConfig={directCalls.heldCall.mediaConfig}
+            directCallId={directCalls.heldCall.directCallId ?? null}
+            directCallRinging={directCalls.heldCall.directCallRinging ?? false}
+            isHeld
+            onCallEndedRemotely={() => {
+              if (directCalls.heldCall) {
+                directCalls.handleHeldCallEndedRemotely(
+                  directCalls.heldCall.directCallId ?? directCalls.heldCall.session.meeting.id,
+                );
+              }
+            }}
+            onLeave={() => void directCalls.handleEndHeldCall()}
           />
         </Suspense>
       )}

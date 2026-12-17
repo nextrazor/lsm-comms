@@ -48,6 +48,7 @@ export function useMeetingRoomBridge({
   session,
   desiredAudio,
   desiredVideo,
+  isSuspended = false,
   onDesiredAudioChange,
   onDesiredVideoChange,
   onRecoverAudioSession,
@@ -67,6 +68,7 @@ export function useMeetingRoomBridge({
   session: ReturnType<typeof useMeetingSession>;
   desiredAudio: boolean;
   desiredVideo: boolean;
+  isSuspended?: boolean;
   onDesiredAudioChange: (next: boolean) => void;
   onDesiredVideoChange: (next: boolean) => void;
   onRecoverAudioSession: () => Promise<void>;
@@ -123,6 +125,7 @@ export function useMeetingRoomBridge({
     refreshInvites: session.refreshInvites,
     desiredAudio,
     desiredVideo,
+    isSuspended,
     onDesiredAudioChange,
     onDesiredVideoChange,
     onRecoverAudioSession,
@@ -248,14 +251,28 @@ export function useMeetingRoomBridge({
   }, [noiseMode, noiseStrength, sendControl]);
 
   useEffect(() => {
-    const syncVols = () =>
+    const syncVols = () => {
+      if (isSuspended) {
+        for (const p of room.remoteParticipants.values()) {
+          for (const pub of p.audioTrackPublications.values()) {
+            const track = pub.audioTrack as { setVolume?: (v: number) => void } | undefined;
+            try {
+              track?.setVolume?.(0);
+            } catch {
+              /* ignore */
+            }
+          }
+        }
+        return;
+      }
       syncRoomRemoteAudioVolumes(room, remotePlayVolumes, remoteScreenVolumes, remoteMicVolumes);
+    };
     syncVols();
     room.on(RoomEvent.TrackSubscribed, syncVols).on(RoomEvent.TrackUnmuted, syncVols);
     return () => {
       room.off(RoomEvent.TrackSubscribed, syncVols).off(RoomEvent.TrackUnmuted, syncVols);
     };
-  }, [remoteMicVolumes, remotePlayVolumes, remoteScreenVolumes, room]);
+  }, [isSuspended, remoteMicVolumes, remotePlayVolumes, remoteScreenVolumes, room]);
 
   useEffect(() => {
     if (!socket) return;

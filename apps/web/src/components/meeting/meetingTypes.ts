@@ -71,6 +71,7 @@ export interface MeetingRoomProps {
   directCallRinging?: boolean;
   canMinimize?: boolean;
   isMinimized?: boolean;
+  isHeld?: boolean;
   onMinimize?: () => void;
   onExpand?: () => void;
   desktopHeaderSlot?: HTMLElement | null;

@@ -145,13 +145,15 @@ export async function registerExchangeMailRoutes(app: FastifyInstance): Promise<
       sort === "oldest"
         ? asc(exchangeMailMessages.receivedAt)
         : desc(exchangeMailMessages.receivedAt);
+    const idOrderExpr =
+      sort === "oldest" ? asc(exchangeMailMessages.id) : desc(exchangeMailMessages.id);
 
     const [rows, [countRow], badges, folderMetaRow, [folderDbCountRow]] = await Promise.all([
       db
         .select(mailSummaryCols)
         .from(exchangeMailMessages)
         .where(and(...conditions))
-        .orderBy(orderExpr)
+        .orderBy(orderExpr, idOrderExpr)
         .limit(limit)
         .offset(offset),
       db
@@ -352,7 +354,7 @@ export async function registerExchangeMailRoutes(app: FastifyInstance): Promise<
                 inArray(exchangeMailMessages.ewsItemId, ewsIds),
               ),
             )
-            .orderBy(desc(exchangeMailMessages.receivedAt))
+            .orderBy(desc(exchangeMailMessages.receivedAt), desc(exchangeMailMessages.id))
         : [];
     return {
       query: data.q,
@@ -391,7 +393,7 @@ export async function registerExchangeMailRoutes(app: FastifyInstance): Promise<
         })
         .from(exchangeMailMessages)
         .where(and(...threadConds))
-        .orderBy(asc(exchangeMailMessages.receivedAt))
+        .orderBy(asc(exchangeMailMessages.receivedAt), asc(exchangeMailMessages.id))
         .limit(100);
 
       const unhydrated = rows.filter((r) => !r.bodyText && !r.bodyHtml);
@@ -420,12 +422,14 @@ export async function registerExchangeMailRoutes(app: FastifyInstance): Promise<
                     bccRecipients: full.bccRecipients.length ? full.bccRecipients : u.bccRecipients,
                     hasAttachments: full.hasAttachments,
                     attachments: full.attachments.length ? full.attachments : u.attachments,
+                    ...(full.receivedAt ? { receivedAt: new Date(full.receivedAt) } : {}),
                   })
                   .where(eq(exchangeMailMessages.id, u.id));
                 u.bodyText = full.bodyText;
                 u.bodyHtml = full.bodyHtml;
                 if (full.bodyPreview) u.bodyPreview = full.bodyPreview;
                 if (full.attachments.length) u.attachments = full.attachments;
+                if (full.receivedAt) u.receivedAt = new Date(full.receivedAt);
               }),
             );
           } catch {
@@ -475,6 +479,7 @@ export async function registerExchangeMailRoutes(app: FastifyInstance): Promise<
                 isFlagged: full.isFlagged,
                 hasAttachments: full.hasAttachments,
                 attachments: full.attachments,
+                ...(full.receivedAt ? { receivedAt: new Date(full.receivedAt) } : {}),
               })
               .where(eq(exchangeMailMessages.id, row.id))
               .returning();

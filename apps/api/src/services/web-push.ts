@@ -10,7 +10,10 @@ import * as webpush from "web-push";
 import { db } from "../db/index.js";
 import { pushSubscriptions, pushVapidKeys } from "../db/schema.js";
 import { env } from "../env.js";
-import { getFocusedPushEndpointsForUser } from "../realtime/client-focus.js";
+import {
+  getFocusedPushEndpointsForUser,
+  hasFocusedSocketViewingConversation,
+} from "../realtime/client-focus.js";
 import { sendDevicePushToUsers } from "./device-push.js";
 import { applyPrivacyMask, isCategoryEnabledForDevice } from "./notification-privacy.js";
 import { validateOutboundUrl } from "./url-guard.js";
@@ -162,6 +165,13 @@ async function sendWebPushToUserSubs(
     if (!isCategoryEnabledForDevice(s, options.category)) return false;
     if (options.category === "messages" || options.category === "mail") {
       if (getFocusedPushEndpointsForUser(s.userId).has(s.endpoint)) return false;
+    }
+    if (
+      options.category === "messages" &&
+      payload.conversationId &&
+      hasFocusedSocketViewingConversation(s.userId, payload.conversationId)
+    ) {
+      return false;
     }
     return true;
   });

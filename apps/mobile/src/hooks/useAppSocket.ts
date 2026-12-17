@@ -49,10 +49,12 @@ export interface UseAppSocketParams {
   token: string | null;
   currentUserId: string | null;
   activeDeviceToken: string | null;
+  activeConversationId: string | null;
   conversations: ConversationSummaryDTO[];
   users: PublicUser[];
   isCallActive: boolean;
   activeCallRef: { current: ActiveCallState | null };
+  heldCallRef?: { current: ActiveCallState | null };
   isCallMinimizedRef: { current: boolean };
   userRef: { current: PublicUser | null };
   selectedConversationIdRef: { current: string | null };
@@ -101,6 +103,15 @@ export interface UseAppSocketParams {
   onGuestLobbyAdmitted?: (payload: JoinMeetingResponse) => void;
   onGuestLobbyRejected?: (payload: { requestId: string; reason: string }) => void;
   onReleasePublished?: (release: ClientReleaseDTO) => void;
+  onCallMerged?: (payload: {
+    sourceCallId: string;
+    targetCallId: string;
+    targetCallKind: "meeting" | "direct_call";
+    targetTitle: string;
+    mergedByUserId: string;
+    mergedByName: string;
+  }) => void;
+  onHeldCallEnded?: (callId: string) => void;
 }
 
 export function useAppSocket(p: UseAppSocketParams) {
@@ -108,11 +119,13 @@ export function useAppSocket(p: UseAppSocketParams) {
   const [socketInstance, setSocketInstance] = useState<MobileSocket | null>(null);
   const [socketConnected, setSocketConnected] = useState(false);
 
-  const { serverUrl, token, currentUserId, activeDeviceToken } = p;
+  const { serverUrl, token, currentUserId, activeDeviceToken, activeConversationId } = p;
   const pRef = useRef(p);
   pRef.current = p;
   const activeDeviceTokenRef = useRef(activeDeviceToken);
   activeDeviceTokenRef.current = activeDeviceToken;
+  const activeConversationIdRef = useRef(activeConversationId);
+  activeConversationIdRef.current = activeConversationId;
 
   const countedNotifyMsgIdsRef = useRef<Set<string>>(new Set());
   const directCallConvMapRef = useRef<Map<string, string>>(new Map());
@@ -220,10 +233,12 @@ export function useAppSocket(p: UseAppSocketParams) {
 
     const emitPresenceState = () => {
       if (!socket.connected) return;
+      const focused = AppState.currentState === "active";
       socket.emit("client:presence_state", {
-        focused: AppState.currentState === "active",
+        focused,
         deviceToken: activeDeviceTokenRef.current,
         clientType: "mobile",
+        activeConversationId: focused ? activeConversationIdRef.current : null,
       });
     };
 
@@ -427,20 +442,25 @@ export function useAppSocket(p: UseAppSocketParams) {
       "call:incoming": (payload) => {
         const s = pRef.current;
         const cur = s.activeCallRef.current;
+        const held = s.heldCallRef?.current;
         if (
-          cur &&
-          (payload.callId === cur.session.meeting.id || payload.callId === cur.directCallId)
+          (cur &&
+            (payload.callId === cur.session.meeting.id || payload.callId === cur.directCallId)) ||
+          (held &&
+            (payload.callId === held.session.meeting.id || payload.callId === held.directCallId))
         ) {
           return;
         }
         directCallConvMapRef.current.set(payload.callId, payload.conversationId);
         s.setIncomingCall({ ...payload, isCallWaiting: payload.isCallWaiting ?? Boolean(cur) });
-        void s.scheduleLocalNotifRef.current({
-          title: payload.callKind === "meeting" ? "Приглашение в созвон" : "Входящий звонок",
-          body: `${payload.callerName} · ${payload.conversationTitle}`,
-          channelId: "calls",
-          data: { callId: payload.callId, conversationId: payload.conversationId },
-        });
+        if (!cur) {
+          void s.scheduleLocalNotifRef.current({
+            title: payload.callKind === "meeting" ? "Приглашение в созвон" : "Входящий звонок",
+            body: `${payload.callerName} · ${payload.conversationTitle}`,
+            channelId: "calls",
+            data: { callId: payload.callId, conversationId: payload.conversationId },
+          });
+        }
       },
       "call:answered_elsewhere": (payload) => {
         cancelNativeCallNotification(payload.callId);
@@ -454,7 +474,12 @@ export function useAppSocket(p: UseAppSocketParams) {
       },
       "call:ended": (payload) => {
         void Notifications.dismissAllNotificationsAsync().catch(() => {});
+        if (payload.reason === "merged") return;
+        pRef.current.onHeldCallEnded?.(payload.callId);
         handleCallEndedEvent(getBridge(), payload);
+      },
+      "call:merged": (payload) => {
+        pRef.current.onCallMerged?.(payload);
       },
       "device:test_notification": (payload) => {
         void playToneProfile("alert");
@@ -491,12 +516,14 @@ export function useAppSocket(p: UseAppSocketParams) {
   useEffect(() => {
     const sock = socketInstance;
     if (!sock?.connected) return;
+    const focused = AppState.currentState === "active";
     sock.emit("client:presence_state", {
-      focused: AppState.currentState === "active",
+      focused,
       deviceToken: activeDeviceToken,
       clientType: "mobile",
+      activeConversationId: focused ? activeConversationId : null,
     });
-  }, [socketInstance, activeDeviceToken]);
+  }, [socketInstance, activeDeviceToken, activeConversationId]);
 
   const joinedRoomsRef = useRef(new Map<string, () => void>());
   const joinedSocketRef = useRef<MobileSocket | null>(null);

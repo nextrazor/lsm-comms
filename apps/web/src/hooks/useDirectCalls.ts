@@ -22,6 +22,7 @@ import {
 } from "../lib/mediaPrefs";
 import { playToneProfile } from "../lib/soundEffects";
 import { setWebAutoUpdaterBusy } from "../lib/webAutoUpdater";
+import { useDualCalls } from "./useDualCalls";
 import type { ActiveCallState } from "./useMeetingsDomain";
 
 export interface LobbyWaitingState {
@@ -44,6 +45,7 @@ export function useDirectCalls(opts: {
   clearPreJoinRef?: MutableRefObject<(() => void) | null>;
   setGuestError: Dispatch<SetStateAction<string | null>>;
   setWorkspaceError: Dispatch<SetStateAction<string | null>>;
+  onNotify?: (t: { tone: "info" | "success" | "warning"; title: string; message: string }) => void;
 }) {
   const {
     token,
@@ -58,6 +60,7 @@ export function useDirectCalls(opts: {
     clearPreJoinRef,
     setGuestError,
     setWorkspaceError,
+    onNotify,
   } = opts;
 
   const [incomingCall, setIncomingCall] = useState<IncomingCallPayload | null>(null);
@@ -70,6 +73,20 @@ export function useDirectCalls(opts: {
   const activeCallRef = useRef(activeCall);
   const incomingCallRef = useRef(incomingCall);
   incomingCallRef.current = incomingCall;
+  const dual = useDualCalls({
+    token,
+    activeCall,
+    activeCallRef,
+    setActiveCall,
+    incomingCallRef,
+    setIncomingCall,
+    setIsCallMinimized,
+    setActiveBreakoutRoomName,
+    setPreJoinMeeting,
+    clearPreJoinRef,
+    setWorkspaceError,
+    onNotify,
+  });
   const isCallMinimizedRef = useRef(isCallMinimized);
   useEffect(() => {
     isCallMinimizedRef.current = isCallMinimized;
@@ -160,8 +177,8 @@ export function useDirectCalls(opts: {
     }
   }, [token, user, setActiveCall]);
 
-  const isInCall = Boolean(activeCall);
-  const isCallBusy = Boolean(activeCall || lobbyWaiting || incomingCall);
+  const isInCall = Boolean(activeCall || dual.heldCall);
+  const isCallBusy = Boolean(activeCall || dual.heldCall || lobbyWaiting || incomingCall);
   useEffect(() => {
     if (!isInCall) setActiveBreakoutRoomName(null);
   }, [isInCall, setActiveBreakoutRoomName]);
@@ -302,27 +319,31 @@ export function useDirectCalls(opts: {
   const handleStartDirectCall = useCallback(
     async (conversationId: string) => {
       if (!token || startingCall) return;
-      if (activeCall) {
-        setWorkspaceError("Сначала завершите текущий созвон, чтобы начать новый звонок.");
+      if (activeCall && dual.heldCallRef.current) {
+        setWorkspaceError(
+          "Уже открыты 2 одновременных звонка. Завершите или объедините один из них.",
+        );
         return;
       }
       setStartingCall(true);
       setWorkspaceError(null);
       try {
         const res = await api.startDirectCall(token, conversationId, true);
-        setActiveCall({
+        const nextCall: ActiveCallState = {
           session: res.session,
           mediaConfig: loadSavedMediaConfig(),
           directCallId: res.call.callId,
           directCallRinging: res.call.status === "ringing",
-        });
+        };
+        if (activeCallRef.current) dual.openAsSecondCall(nextCall);
+        else setActiveCall(nextCall);
       } catch (err) {
         setWorkspaceError(err instanceof Error ? err.message : "Не удалось начать звонок");
       } finally {
         setStartingCall(false);
       }
     },
-    [token, startingCall, activeCall, setActiveCall, setWorkspaceError],
+    [token, startingCall, activeCall, dual, setActiveCall, setWorkspaceError],
   );
 
   /** Group video chats are drop-in rooms: they open `MeetingRoom` directly and never ring members. */
@@ -461,6 +482,20 @@ export function useDirectCalls(opts: {
     await handleAcceptCallById(incomingCall.callId, incomingCall.withVideo, incomingCall.callKind);
   }, [incomingCall, handleAcceptCallById]);
 
+  const handleAcceptIncomingAsSecondCall = useCallback(async () => {
+    if (!incomingCall || callBusy) return;
+    setCallBusy(true);
+    try {
+      await dual.handleAcceptAsSecondCallById(
+        incomingCall.callId,
+        incomingCall.withVideo,
+        incomingCall.callKind,
+      );
+    } finally {
+      setCallBusy(false);
+    }
+  }, [incomingCall, callBusy, dual]);
+
   const handleDeclineIncomingCall = useCallback(async () => {
     if (!incomingCall) return;
     await handleDeclineCallById(incomingCall.callId);
@@ -469,13 +504,19 @@ export function useDirectCalls(opts: {
   const resetDirectCallsState = useCallback(() => {
     clearActiveCallRecovery();
     setActiveCall(null);
+    dual.resetDualCallsState();
     setIncomingCall(null);
-  }, [setActiveCall]);
+  }, [dual, setActiveCall]);
 
   return {
     incomingCall,
     setIncomingCall,
     incomingCallRef,
+    heldCall: dual.heldCall,
+    heldCallRef: dual.heldCallRef,
+    setHeldCall: dual.setHeldCall,
+    mergeBusy: dual.mergeBusy,
+    targetMergeTitle: dual.targetMergeTitle,
     callBusy,
     startingCall,
     joiningGuest,
@@ -492,7 +533,14 @@ export function useDirectCalls(opts: {
     handleAcceptCallById,
     handleDeclineCallById,
     handleAcceptIncomingCall,
+    handleAcceptIncomingAsSecondCall,
     handleDeclineIncomingCall,
+    handleSwapCalls: dual.handleSwapCalls,
+    handleEndHeldCall: dual.handleEndHeldCall,
+    handleLeaveCurrentCall: dual.handleLeaveCurrentCall,
+    handleMergeCalls: dual.handleMergeCalls,
+    handleCallMergedEvent: dual.handleCallMergedEvent,
+    handleHeldCallEndedRemotely: dual.handleHeldCallEndedRemotely,
     resetDirectCallsState,
   };
 }

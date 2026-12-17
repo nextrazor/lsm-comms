@@ -355,6 +355,7 @@ export const inviteToCallSchema = z.object({
   userIds: z.array(uuidSchema).min(1).max(20),
   withVideo: bool().default(true),
 });
+export const mergeCallsSchema = z.object({ targetCallId: uuidSchema });
 
 // --- Chat Folders ---
 export const chatFolderConversationTypeSchema = z.enum(C.CHAT_FOLDER_CONVERSATION_TYPES);

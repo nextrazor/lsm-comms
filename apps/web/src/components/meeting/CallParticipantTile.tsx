@@ -25,6 +25,7 @@ import { useDismissible } from "../ui/Primitives";
 import { MeetingVolumeRow } from "./MeetingVolumeRow";
 import { parseParticipantMeta } from "./meetingTypes";
 import { RemoteNoiseSuppressionControl } from "./RemoteNoiseSuppressionControl";
+import { ZoomableVideoViewport } from "./ZoomableVideoViewport";
 
 const ClownMaskOverlay = lazy(() =>
   import("../ClownMaskOverlay").then((m) => ({ default: m.ClownMaskOverlay })),
@@ -38,6 +39,8 @@ export const CallParticipantTile = memo(function CallParticipantTile({
   compact = false,
   pip = false,
   fit = "cover",
+  zoomable,
+  zoomControlsClassName = "bottom-3.5 right-3.5",
   style,
   className = "",
   localVolumePercent = AUDIO_VOLUME_DEFAULT_PERCENT,
@@ -61,6 +64,8 @@ export const CallParticipantTile = memo(function CallParticipantTile({
   compact?: boolean;
   pip?: boolean;
   fit?: "cover" | "contain";
+  zoomable?: boolean;
+  zoomControlsClassName?: string;
   style?: CSSProperties;
   className?: string;
   localVolumePercent?: number;
@@ -134,6 +139,8 @@ export const CallParticipantTile = memo(function CallParticipantTile({
   const dims = isTrackReference(trackRef) ? trackRef.publication?.dimensions : undefined;
   const useContain =
     fit === "contain" || Boolean(dims && dims.width > 0 && dims.height > dims.width);
+
+  const canZoom = zoomable ?? (!compact && !pip);
 
   return (
     <div
@@ -273,12 +280,19 @@ export const CallParticipantTile = memo(function CallParticipantTile({
         </span>
       )}
       {hasVideo && isTrackReference(trackRef) ? (
-        <TrackRefContext.Provider value={trackRef}>
-          <VideoTrack
-            trackRef={trackRef}
-            className={`h-full w-full ${useContain ? "lsm-video-contain object-contain" : "object-cover object-center"} ${isLocal && trackRef.source === Track.Source.Camera ? "-scale-x-100" : ""}`}
-          />
-        </TrackRefContext.Provider>
+        <ZoomableVideoViewport
+          enabled={canZoom}
+          resetKey={`${part.identity}-${trackRef.publication?.trackSid ?? trackRef.source}`}
+          controlsClassName={zoomControlsClassName}
+          testIdPrefix={`tile-${part.identity}`}
+        >
+          <TrackRefContext.Provider value={trackRef}>
+            <VideoTrack
+              trackRef={trackRef}
+              className={`h-full w-full ${useContain ? "lsm-video-contain object-contain" : "object-cover object-center"} ${isLocal && trackRef.source === Track.Source.Camera ? "-scale-x-100" : ""}`}
+            />
+          </TrackRefContext.Provider>
+        </ZoomableVideoViewport>
       ) : (
         <div className="flex h-full w-full items-center justify-center bg-surface-elevated">
           {avatarUrl ? (

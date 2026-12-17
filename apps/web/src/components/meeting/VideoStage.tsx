@@ -8,6 +8,10 @@ import { Maximize2, Minimize2, Monitor } from "lucide-react";
 import { type CSSProperties, useCallback, useEffect, useRef, useState } from "react";
 import { AUDIO_VOLUME_DEFAULT_PERCENT } from "../../lib/mediaStudio";
 import {
+  loadParticipantsStripHidden,
+  saveParticipantsStripHidden,
+} from "../../lib/meetingStripPref";
+import {
   clampScreenAudioVolumePercent,
   SCREEN_AUDIO_VOLUME_DEFAULT_PERCENT,
 } from "../../lib/participantAudioVolume";
@@ -21,13 +25,24 @@ import { CallParticipantTile } from "./CallParticipantTile";
 import { useMeetingCtx } from "./MeetingContext";
 import { GridPaginationBar, ScreenShareAudioToolbar } from "./MeetingVolumeRow";
 import { MobileCameraFlipBtn } from "./MobileCameraFlipBtn";
+import { ParticipantSideStrip, ParticipantStripExpandTab } from "./ParticipantSideStrip";
+import { ZoomableVideoViewport } from "./ZoomableVideoViewport";
 
 export function VideoStage() {
   const c = useMeetingCtx();
   const screenStageRef = useRef<HTMLDivElement | null>(null);
   const [isScreenFs, setIsScreenFs] = useState(false);
   const [isScreenFallback, setIsScreenFallback] = useState(false);
+  const [stripHidden, setStripHidden] = useState(loadParticipantsStripHidden);
   const hasScreen = Boolean(c.activeScreenTrack);
+
+  const toggleStripHidden = useCallback(() => {
+    setStripHidden((prev) => {
+      const next = !prev;
+      saveParticipantsStripHidden(next);
+      return next;
+    });
+  }, []);
 
   useEffect(() => {
     const sync = () => {
@@ -125,6 +140,7 @@ export function VideoStage() {
       fit?: "cover" | "contain";
       style?: CSSProperties;
       className?: string;
+      zoomControlsClassName?: string;
     },
   ) => ({
     trackRef: tr,
@@ -201,22 +217,30 @@ export function VideoStage() {
       )}
 
       {c.activeScreenTrack ? (
-        <div className="flex flex-1 min-h-0 flex-col gap-3">
+        <div className="relative flex flex-1 min-h-0 flex-row gap-3">
           <div
             ref={screenStageRef}
             role="application"
             aria-label="Демонстрация экрана"
-            onDoubleClick={() => void toggleFs()}
             data-testid="screen-share-stage"
             data-fullscreen={isScreenFs ? "true" : "false"}
-            className={`lsm-screen-stage flex items-center justify-center overflow-hidden ${isScreenFallback ? "fixed inset-0 z-50 rounded-none bg-black ring-0" : isScreenFs ? "relative flex-1 min-h-0 rounded-none bg-black ring-0" : "relative flex-1 min-h-0 rounded-2xl bg-canvas ring-1 ring-white/10"}`}
+            className={`lsm-screen-stage flex items-center justify-center overflow-hidden ${isScreenFallback ? "fixed inset-0 z-50 rounded-none bg-black ring-0" : isScreenFs ? "relative flex-1 min-w-0 min-h-0 rounded-none bg-black ring-0" : "relative flex-1 min-w-0 min-h-0 rounded-2xl bg-canvas ring-1 ring-white/10"}`}
           >
-            <TrackRefContext.Provider value={c.activeScreenTrack}>
-              <VideoTrack
-                trackRef={c.activeScreenTrack}
-                className="lsm-video-contain h-full w-full object-contain"
-              />
-            </TrackRefContext.Provider>
+            <ZoomableVideoViewport
+              enabled
+              resetKey={`${c.activeScreenTrack.participant.identity}-${c.activeScreenTrack.publication?.trackSid ?? "screen"}`}
+              showIdleControls
+              controlsClassName="top-3.5 right-3.5"
+              onUnzoomedDoubleClick={() => void toggleFs()}
+              testIdPrefix="screen-share"
+            >
+              <TrackRefContext.Provider value={c.activeScreenTrack}>
+                <VideoTrack
+                  trackRef={c.activeScreenTrack}
+                  className="lsm-video-contain h-full w-full object-contain"
+                />
+              </TrackRefContext.Provider>
+            </ZoomableVideoViewport>
             <div className="pointer-events-none absolute left-3.5 top-3.5 z-20 inline-flex items-center gap-1.5 rounded-lg bg-surface/80 px-3 py-1.5 text-xs font-medium text-sky-200 backdrop-blur-md">
               <Monitor className="h-3.5 w-3.5 text-sky-400" />
               Экран:{" "}
@@ -294,29 +318,53 @@ export function VideoStage() {
               )}
             </button>
           </div>
-          <div className="lsm-scroll flex h-28 shrink-0 gap-2.5 overflow-x-auto pb-1">
-            {c.cameraTracks.map((tr) => (
+          <ParticipantSideStrip
+            tracks={c.cameraTracks}
+            hidden={stripHidden || isScreenFs}
+            narrow={Boolean(c.rightPanel)}
+            onToggleHidden={toggleStripHidden}
+            renderTile={(tr) => (
               <CallParticipantTile
                 key={`${tr.participant.identity}-${tr.source}`}
-                {...tileProps(tr, { compact: true, className: "h-full aspect-video shrink-0" })}
+                {...tileProps(tr, {
+                  compact: true,
+                  className: "w-full aspect-[4/3] sm:aspect-video shrink-0",
+                })}
               />
-            ))}
-          </div>
+            )}
+          />
+          {stripHidden && !isScreenFs && c.cameraTracks.length > 0 && (
+            <ParticipantStripExpandTab count={c.cameraTracks.length} onShow={toggleStripHidden} />
+          )}
         </div>
       ) : c.viewMode === "speaker" && c.speakerTrack ? (
-        <div className="flex flex-1 min-h-0 flex-col gap-3" data-testid="speaker-stage">
+        <div className="relative flex flex-1 min-h-0 flex-row gap-3" data-testid="speaker-stage">
           <CallParticipantTile
-            {...tileProps(c.speakerTrack, { fit: "contain", className: "flex-1 min-h-0" })}
+            {...tileProps(c.speakerTrack, {
+              fit: "contain",
+              className: "flex-1 min-w-0 min-h-0",
+            })}
           />
-          {c.otherCameraTracks.length > 0 && (
-            <div className="lsm-scroll flex h-28 shrink-0 gap-2.5 overflow-x-auto pb-1">
-              {c.otherCameraTracks.map((tr) => (
-                <CallParticipantTile
-                  key={`${tr.participant.identity}-${tr.source}`}
-                  {...tileProps(tr, { compact: true, className: "h-full aspect-video shrink-0" })}
-                />
-              ))}
-            </div>
+          <ParticipantSideStrip
+            tracks={c.otherCameraTracks}
+            hidden={stripHidden}
+            narrow={Boolean(c.rightPanel)}
+            onToggleHidden={toggleStripHidden}
+            renderTile={(tr) => (
+              <CallParticipantTile
+                key={`${tr.participant.identity}-${tr.source}`}
+                {...tileProps(tr, {
+                  compact: true,
+                  className: "w-full aspect-[4/3] sm:aspect-video shrink-0",
+                })}
+              />
+            )}
+          />
+          {stripHidden && c.otherCameraTracks.length > 0 && (
+            <ParticipantStripExpandTab
+              count={c.otherCameraTracks.length}
+              onShow={toggleStripHidden}
+            />
           )}
         </div>
       ) : (
@@ -341,6 +389,7 @@ export function VideoStage() {
                     {...tileProps(remoteTr, {
                       compact: false,
                       className: "h-full w-full",
+                      zoomControlsClassName: "top-3 right-14",
                     })}
                   />
                   <div className="absolute bottom-3.5 right-3.5 z-20 h-36 w-26 overflow-hidden rounded-2xl shadow-[0_14px_36px_rgba(0,0,0,0.75)] ring-1 ring-black/60">

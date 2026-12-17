@@ -39,6 +39,7 @@ class LsmAudioRouteModule(reactContext: ReactApplicationContext) :
   companion object {
     private const val TAG = "LsmAudioRoute"
     private const val EVENT_ROUTE_CHANGED = "lsmAudioRouteChanged"
+    private const val EVENT_INTERRUPTION = "lsmAudioInterruption"
   }
 
   private val mainHandler = Handler(Looper.getMainLooper())
@@ -58,16 +59,69 @@ class LsmAudioRouteModule(reactContext: ReactApplicationContext) :
 
   private var deviceCallback: AudioDeviceCallback? = null
   private var commListener: Any? = null
+  private var modeListener: Any? = null
   private var legacyReceiver: BroadcastReceiver? = null
+  private var focusInterrupted = false
+  private var phoneModeInterrupted = false
+  private var focusRecoveryRunnable: Runnable? = null
+
+  private fun emitInterruptionLocked(state: String, reason: String) {
+    try {
+      if (!reactApplicationContext.hasActiveReactInstance()) return
+      val map = Arguments.createMap().apply {
+        putString("state", state)
+        putString("reason", reason)
+      }
+      reactApplicationContext
+        .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+        .emit(EVENT_INTERRUPTION, map)
+    } catch (_: Throwable) {
+      // Ignore if JS bridge is detached
+    }
+  }
+
+  private fun schedulePostInterruptionRestoreLocked(reason: String) {
+    focusRecoveryRunnable?.let { mainHandler.removeCallbacks(it) }
+    val restore = Runnable {
+      if (!sessionActive || focusInterrupted || phoneModeInterrupted) return@Runnable
+      applyCommunicationModeLocked()
+      applyBestRouteLocked(preserveManual = true)
+      emitRouteStateLocked()
+      emitInterruptionLocked("resumed", reason)
+    }
+    focusRecoveryRunnable = restore
+    mainHandler.postDelayed(restore, 350L)
+  }
 
   private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
     mainHandler.post {
       if (!sessionActive) return@post
       Log.d(TAG, "onAudioFocusChange: $focusChange")
-      if (focusChange == AudioManager.AUDIOFOCUS_GAIN) {
-        applyCommunicationModeLocked()
-        applyBestRouteLocked(preserveManual = true)
-        emitRouteStateLocked()
+      when (focusChange) {
+        AudioManager.AUDIOFOCUS_LOSS,
+        AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+        AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+          focusRecoveryRunnable?.let { mainHandler.removeCallbacks(it) }
+          focusInterrupted = true
+          val mode = audioManager.mode
+          val reason = if (mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_RINGTONE) {
+            "phone_call"
+          } else {
+            "audio_focus_loss"
+          }
+          emitInterruptionLocked("interrupted", reason)
+        }
+        AudioManager.AUDIOFOCUS_GAIN -> {
+          val wasInterrupted = focusInterrupted
+          focusInterrupted = false
+          applyCommunicationModeLocked()
+          applyBestRouteLocked(preserveManual = true)
+          emitRouteStateLocked()
+          if (wasInterrupted) {
+            emitInterruptionLocked("resumed", "audio_focus_gain")
+            schedulePostInterruptionRestoreLocked("audio_focus_gain")
+          }
+        }
       }
     }
   }
@@ -378,6 +432,26 @@ class LsmAudioRouteModule(reactContext: ReactApplicationContext) :
       am.addOnCommunicationDeviceChangedListener(reactApplicationContext.mainExecutor, listener)
     }
 
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && modeListener == null) {
+      val mListener = AudioManager.OnModeChangedListener { mode ->
+        mainHandler.post {
+          if (!sessionActive) return@post
+          val inExternalCall =
+            mode == AudioManager.MODE_IN_CALL || mode == AudioManager.MODE_RINGTONE
+          if (inExternalCall && !phoneModeInterrupted) {
+            focusRecoveryRunnable?.let { mainHandler.removeCallbacks(it) }
+            phoneModeInterrupted = true
+            emitInterruptionLocked("interrupted", "phone_call")
+          } else if (!inExternalCall && phoneModeInterrupted) {
+            phoneModeInterrupted = false
+            schedulePostInterruptionRestoreLocked("phone_call_ended")
+          }
+        }
+      }
+      modeListener = mListener
+      am.addOnModeChangedListener(reactApplicationContext.mainExecutor, mListener)
+    }
+
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S && legacyReceiver == null) {
       val rx = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -413,6 +487,14 @@ class LsmAudioRouteModule(reactContext: ReactApplicationContext) :
         }
       }
       commListener = null
+      (modeListener as? AudioManager.OnModeChangedListener)?.let {
+        try {
+          am.removeOnModeChangedListener(it)
+        } catch (_: Throwable) {
+          // Ignore
+        }
+      }
+      modeListener = null
     }
     legacyReceiver?.let {
       try {
@@ -425,6 +507,10 @@ class LsmAudioRouteModule(reactContext: ReactApplicationContext) :
   }
 
   private fun stopSessionInternalLocked() {
+    focusRecoveryRunnable?.let { mainHandler.removeCallbacks(it) }
+    focusRecoveryRunnable = null
+    focusInterrupted = false
+    phoneModeInterrupted = false
     toneReleaseRunnable?.let { mainHandler.removeCallbacks(it) }
     toneReleaseRunnable = null
     try {

@@ -145,6 +145,7 @@ export function ExternalCalendarEventSheet({
     <ModalSheet
       visible
       onClose={onClose}
+      scrollable
       title={externalEvent.subject}
       subtitle="Событие Outlook / Exchange"
       testID="calendar-external-event-sheet"

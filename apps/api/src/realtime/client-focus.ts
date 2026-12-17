@@ -6,6 +6,7 @@ interface SocketFocusEntry {
   pushEndpoint: string | null;
   deviceToken: string | null;
   clientType: "web" | "pwa" | "desktop" | "mobile";
+  activeConversationId: string | null;
 }
 
 const socketFocusMap = new Map<string, SocketFocusEntry>();
@@ -18,13 +19,14 @@ export function setSocketPresenceState(
 ): void {
   const parsed = clientPresenceStateSchema.safeParse(rawPayload);
   if (!parsed.success) return;
-  const { focused, pushEndpoint, deviceToken, clientType } = parsed.data;
+  const { focused, pushEndpoint, deviceToken, clientType, activeConversationId } = parsed.data;
   socketFocusMap.set(socketId, {
     userId,
     focused,
     pushEndpoint: pushEndpoint?.trim() || null,
     deviceToken: deviceToken?.trim() || null,
     clientType: clientType ?? "web",
+    activeConversationId: activeConversationId?.trim() || null,
   });
   let set = userSocketsMap.get(userId);
   if (!set) {
@@ -81,6 +83,20 @@ export function hasActiveMobileSocket(userId: string): boolean {
   if (!sids) return false;
   for (const sid of sids) {
     if (socketFocusMap.get(sid)?.clientType === "mobile") return true;
+  }
+  return false;
+}
+
+export function hasFocusedSocketViewingConversation(
+  userId: string,
+  conversationId: string,
+): boolean {
+  if (!userId || !conversationId) return false;
+  const sids = userSocketsMap.get(userId);
+  if (!sids) return false;
+  for (const sid of sids) {
+    const entry = socketFocusMap.get(sid);
+    if (entry?.focused && entry.activeConversationId === conversationId) return true;
   }
   return false;
 }

@@ -7,7 +7,7 @@ import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { AppAuthShell } from "./components/AppAuthShell";
 import { AppOverlaysHost } from "./components/AppOverlaysHost";
 import type { ComposeModalMode } from "./components/chat/ComposeChatModals";
-import { IncomingCallOverlay } from "./components/IncomingCallOverlay";
+import { MobileCallsHost } from "./components/MobileCallsHost";
 import type { MeetingFormDraftInput } from "./components/meeting/MeetingFormModal";
 import { MobileBottomNav, type MobileNavSection } from "./components/shell/MobileBottomNav";
 import { MobileTopHeader } from "./components/shell/MobileTopHeader";
@@ -18,10 +18,9 @@ import { BackPriority, useBackHandler, useRootBackHandler } from "./hooks/useBac
 import { useWorkspaceAuth } from "./hooks/useWorkspaceAuth";
 import { useWorkspaceDomains } from "./hooks/useWorkspaceDomains";
 import { useNetworkConnected } from "./networkMonitor";
-import { MeetingRoomScreen } from "./screens/MeetingRoomScreen";
 import { MeetingLinkArtifactsScreen } from "./screens/meetings/MeetingLinkArtifactsScreen";
 import type { SettingsTabKey } from "./screens/settings/SettingsHubScreen";
-import { clearActiveCallRecovery, saveStoredUser } from "./storage";
+import { saveStoredUser } from "./storage";
 import { ThemeProvider, useAppTheme } from "./theme";
 import type { ActiveCallState, IncomingCallPayload, MeetingSummary } from "./types";
 import { createThemedStyles, ToastStack, useToastStack } from "./ui";
@@ -179,6 +178,7 @@ function AppContent() {
     tabHistoryRef.current = [];
     setActiveTab("chats");
     setActiveCall(null);
+    domain.resetDualCallsState();
     setIsCallMinimized(false);
     setIncomingCall(null);
     setAdminOpen(false);
@@ -203,10 +203,13 @@ function AppContent() {
     token: auth.token,
     currentUserId: auth.user?.id ?? null,
     activeDeviceToken: domain.activeDeviceToken,
+    activeConversationId:
+      selectedConversationId && (!activeCall || isCallMinimized) ? selectedConversationId : null,
     conversations: domain.conversations,
     users: domain.users,
-    isCallActive: Boolean(activeCall),
+    isCallActive: Boolean(activeCall || domain.heldCall),
     activeCallRef,
+    heldCallRef: domain.heldCallRef,
     isCallMinimizedRef,
     userRef,
     selectedConversationIdRef,
@@ -254,6 +257,8 @@ function AppContent() {
         void auth.runUpdateCheck(auth.serverUrl, !activeCallRef.current);
       }
     },
+    onCallMerged: (payload) => void domain.handleCallMergedEvent(payload),
+    onHeldCallEnded: domain.handleHeldCallEndedRemotely,
   });
   socketDisconnectRef.current = () => {
     socketRef.current?.removeAllListeners();
@@ -431,28 +436,6 @@ function AppContent() {
             />
           </View>
 
-          {activeCall ? (
-            <MeetingRoomScreen
-              serverUrl={auth.serverUrl}
-              token={auth.token}
-              currentUserId={auth.user.id}
-              currentUserRole={auth.user.role}
-              callState={activeCall}
-              socket={socketInstance}
-              minimized={isCallMinimized}
-              onMinimize={() => setIsCallMinimized(true)}
-              onExpand={() => setIsCallMinimized(false)}
-              onLeave={() => void domain.handleLeaveCall()}
-              onCallEndedRemotely={(msg) => {
-                setActiveCall(null);
-                setIsCallMinimized(false);
-                void clearActiveCallRecovery();
-                if (msg) auth.setGlobalError(msg);
-              }}
-              onShowToast={(t) => pushToast({ ...t, kind: t.kind ?? "info" })}
-            />
-          ) : null}
-
           <AppOverlaysHost
             serverUrl={auth.serverUrl}
             token={auth.token}
@@ -558,15 +541,34 @@ function AppContent() {
         </View>
       )}
 
-      {incomingCall ? (
-        <IncomingCallOverlay
-          serverUrl={auth.serverUrl}
-          call={incomingCall}
-          isCallWaiting={Boolean(activeCall)}
-          onAccept={(c) => void domain.handleAcceptIncoming(c)}
-          onDecline={(c) => void domain.handleDeclineCallById(c.callId)}
-        />
-      ) : null}
+      <MobileCallsHost
+        serverUrl={auth.serverUrl}
+        token={auth.token}
+        currentUserId={auth.user?.id ?? null}
+        currentUserRole={auth.user?.role}
+        socket={socketInstance}
+        activeCall={activeCall}
+        heldCall={domain.heldCall}
+        isCallMinimized={isCallMinimized}
+        incomingCall={incomingCall}
+        mergeBusy={domain.mergeBusy}
+        targetMergeTitle={domain.targetMergeTitle}
+        onMinimize={() => setIsCallMinimized(true)}
+        onExpand={() => setIsCallMinimized(false)}
+        onLeaveActive={() => void domain.handleLeaveCall()}
+        onActiveEndedRemotely={(msg) => {
+          void domain.handleLeaveCall();
+          if (msg) auth.setGlobalError(msg);
+        }}
+        onLeaveHeld={() => void domain.handleEndHeldCall()}
+        onHeldEndedRemotely={domain.handleHeldCallEndedRemotely}
+        onSwapCalls={domain.handleSwapCalls}
+        onMergeCalls={() => void domain.handleMergeCalls()}
+        onAcceptIncoming={(c) => void domain.handleAcceptIncoming(c)}
+        onAcceptIncomingAsSecond={(c) => void domain.handleAcceptIncomingAsSecond(c)}
+        onDeclineIncoming={(c) => void domain.handleDeclineCallById(c.callId)}
+        onShowToast={(t) => pushToast({ ...t, kind: t.kind ?? "info" })}
+      />
 
       <ToastStack toasts={toasts} onDismiss={dismissToast} />
     </SafeAreaView>
