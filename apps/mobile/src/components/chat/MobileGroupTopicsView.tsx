@@ -5,6 +5,7 @@ import {
   formatSmartConversationTime,
   formatUnreadBadge,
   isSystemMessagePreview,
+  isTopicMuted,
   TOPIC_COLOR_PRESETS,
   TOPIC_ICON_PRESETS,
   type TopicPermissions,
@@ -31,6 +32,7 @@ interface MobileGroupTopicsViewProps {
   serverUrl: string;
   token: string;
   conversationId: string;
+  conversationMuted?: boolean;
   topics: ConversationTopicDTO[];
   loading: boolean;
   /** Load failure for the topics list; renders a retry state instead of an empty list. */
@@ -41,6 +43,7 @@ interface MobileGroupTopicsViewProps {
   onOpenTopic: (topic: ConversationTopicDTO) => void;
   onTopicChanged: (topic: ConversationTopicDTO) => void;
   onTopicDeleted: (topicId: string) => void;
+  onToggleTopicMute?: (topic: ConversationTopicDTO) => Promise<void>;
   onRefresh: () => void;
   onError: (msg: string) => void;
 }
@@ -138,7 +141,22 @@ export function MobileGroupTopicsView(p: MobileGroupTopicsViewProps) {
   };
 
   const menuItems: ActionSheetItem[] = menuTopic
-    ? buildTopicMenuActions(menuTopic, p.perms, canEdit(menuTopic)).map((key) => {
+    ? buildTopicMenuActions(
+        menuTopic,
+        p.perms,
+        canEdit(menuTopic),
+        Boolean(p.onToggleTopicMute),
+      ).map((key) => {
+        if (key === "mute") {
+          const muted = isTopicMuted(menuTopic);
+          return {
+            label: muted ? "Включить уведомления" : "Отключить уведомления",
+            icon: (muted ? "notifications-outline" : "notifications-off-outline") as
+              | "notifications-outline"
+              | "notifications-off-outline",
+            onPress: () => void p.onToggleTopicMute?.(menuTopic),
+          };
+        }
         if (key === "edit") {
           return {
             label: "Изменить",
@@ -202,78 +220,85 @@ export function MobileGroupTopicsView(p: MobileGroupTopicsViewProps) {
             />
           )
         }
-        renderItem={({ item }) => (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={`Тема ${item.title}`}
-            onPress={() => {
-              hapticLight();
-              p.onOpenTopic(item);
-            }}
-            onLongPress={
-              canModerate || canEdit(item)
-                ? () => {
-                    hapticMedium();
-                    setMenuTopic(item);
-                  }
-                : undefined
-            }
-            style={({ pressed }) => [s.row, pressed && s.rowPressed]}
-          >
-            <View
-              style={[
-                s.icon,
-                { backgroundColor: `${item.iconColor}33`, borderColor: item.iconColor },
-              ]}
+        renderItem={({ item }) => {
+          const muted = isTopicMuted(item);
+          const hasMenu = Boolean(p.onToggleTopicMute) || canModerate || canEdit(item);
+          return (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Тема ${item.title}`}
+              onPress={() => {
+                hapticLight();
+                p.onOpenTopic(item);
+              }}
+              onLongPress={
+                hasMenu
+                  ? () => {
+                      hapticMedium();
+                      setMenuTopic(item);
+                    }
+                  : undefined
+              }
+              style={({ pressed }) => [s.row, pressed && s.rowPressed]}
             >
-              <Text style={s.iconEmoji}>{item.iconEmoji}</Text>
-            </View>
-            <View style={s.center}>
-              <View style={s.titleRow}>
-                <View style={s.titleMain}>
-                  <Text style={s.title} numberOfLines={1}>
-                    {item.title}
-                  </Text>
-                  {item.isGeneral ? (
-                    <Ionicons name="star" size={12} color={colors.warning} />
-                  ) : item.isPinned ? (
-                    <Ionicons name="pin" size={12} color={colors.textMuted} />
-                  ) : null}
-                  {item.isClosed ? (
-                    <Ionicons name="lock-closed" size={12} color={colors.textMuted} />
+              <View
+                style={[
+                  s.icon,
+                  { backgroundColor: `${item.iconColor}33`, borderColor: item.iconColor },
+                ]}
+              >
+                <Text style={s.iconEmoji}>{item.iconEmoji}</Text>
+              </View>
+              <View style={s.center}>
+                <View style={s.titleRow}>
+                  <View style={s.titleMain}>
+                    <Text style={s.title} numberOfLines={1}>
+                      {item.title}
+                    </Text>
+                    {item.isGeneral ? (
+                      <Ionicons name="star" size={12} color={colors.warning} />
+                    ) : item.isPinned ? (
+                      <Ionicons name="pin" size={12} color={colors.textMuted} />
+                    ) : null}
+                    {item.isClosed ? (
+                      <Ionicons name="lock-closed" size={12} color={colors.textMuted} />
+                    ) : null}
+                    {muted ? (
+                      <Ionicons name="notifications-off" size={12} color={colors.textMuted} />
+                    ) : null}
+                  </View>
+                  {item.lastMessageAt ? (
+                    <Text style={s.time}>{formatSmartConversationTime(item.lastMessageAt)}</Text>
                   ) : null}
                 </View>
-                {item.lastMessageAt ? (
-                  <Text style={s.time}>{formatSmartConversationTime(item.lastMessageAt)}</Text>
-                ) : null}
+                <View style={s.previewRow}>
+                  <Text style={s.preview} numberOfLines={1}>
+                    {formatTopicPreview(item.lastMessage)}
+                  </Text>
+                  {item.unreadCount > 0 ? (
+                    <View style={[s.badge, (muted || p.conversationMuted) && s.badgeMuted]}>
+                      <Text style={s.badgeTxt}>{formatUnreadBadge(item.unreadCount)}</Text>
+                    </View>
+                  ) : null}
+                </View>
               </View>
-              <View style={s.previewRow}>
-                <Text style={s.preview} numberOfLines={1}>
-                  {formatTopicPreview(item.lastMessage)}
-                </Text>
-                {item.unreadCount > 0 ? (
-                  <View style={s.badge}>
-                    <Text style={s.badgeTxt}>{formatUnreadBadge(item.unreadCount)}</Text>
-                  </View>
-                ) : null}
-              </View>
-            </View>
-            {canModerate || canEdit(item) ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={`Действия для темы ${item.title}`}
-                hitSlop={8}
-                onPress={() => {
-                  hapticMedium();
-                  setMenuTopic(item);
-                }}
-                style={({ pressed }) => [s.moreBtn, pressed && { opacity: 0.65 }]}
-              >
-                <Ionicons name="ellipsis-horizontal" size={17} color={colors.textMuted} />
-              </Pressable>
-            ) : null}
-          </Pressable>
-        )}
+              {hasMenu ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Действия для темы ${item.title}`}
+                  hitSlop={8}
+                  onPress={() => {
+                    hapticMedium();
+                    setMenuTopic(item);
+                  }}
+                  style={({ pressed }) => [s.moreBtn, pressed && { opacity: 0.65 }]}
+                >
+                  <Ionicons name="ellipsis-horizontal" size={17} color={colors.textMuted} />
+                </Pressable>
+              ) : null}
+            </Pressable>
+          );
+        }}
       />
 
       {canCreate ? (
@@ -403,6 +428,7 @@ const useStyles = createThemedStyles((c) => ({
     alignItems: "center",
     justifyContent: "center",
   },
+  badgeMuted: { backgroundColor: c.textDim },
   badgeTxt: { fontSize: 11, fontWeight: "700", color: "#ffffff" },
   moreBtn: {
     width: 28,

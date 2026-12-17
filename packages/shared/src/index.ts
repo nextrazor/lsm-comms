@@ -49,3 +49,8 @@ export * from "./virtual-backgrounds.js";
 export * from "./voice-transcript.js";
 export * from "./voice-transcript-schema.js";
 export * from "./wake-word.js";
+export * from "./whiteboard-api.js";
+export * from "./whiteboard-reconcile.js";
+export * from "./whiteboard-schemas.js";
+export * from "./whiteboard-templates.js";
+export * from "./whiteboard-types.js";

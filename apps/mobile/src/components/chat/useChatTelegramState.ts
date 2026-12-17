@@ -1,6 +1,7 @@
 import {
   type ActiveGroupVideoChatDTO,
   applyIncomingMessageToTopics,
+  applyTopicPreferences,
   type BotQuickActionButton,
   buildBotDmQuickActions,
   buildBuiltInDmBotCommands,
@@ -12,6 +13,7 @@ import {
   type ConversationTopicDTO,
   isBotApiUser,
   isFeedbackBotUsername,
+  nextTopicMutedUntil,
   removeTopic,
   resolveBuiltInDmBotUsername,
   resolveJumpTopicId,
@@ -49,6 +51,7 @@ export interface ChatTelegramState {
   selectTopicById: (topicId: string) => void;
   applyTopic: (topic: ConversationTopicDTO) => void;
   dropTopic: (topicId: string) => void;
+  toggleTopicMute: (topic: ConversationTopicDTO) => Promise<void>;
   reloadTopics: () => Promise<void>;
   videoChat: ActiveGroupVideoChatDTO | null;
   bots: ConversationBotDTO[];
@@ -329,8 +332,12 @@ export function useChatTelegramState({
       },
       "topic:updated": (ev) => {
         if (ev.conversationId !== convId) return;
-        // unread is per-user; broadcast payloads must not clobber our own counter
+        // unread/mute are per-user; broadcast payloads must not clobber our own state
         setTopics((p) => upsertTopic(p, ev.topic, true));
+      },
+      "topic:preferences_updated": (ev) => {
+        if (ev.conversationId !== convId) return;
+        setTopics((p) => applyTopicPreferences(p, ev.topicId, ev.mutedUntil));
       },
       "topic:deleted": (ev) => {
         if (ev.conversationId !== convId) return;
@@ -481,6 +488,24 @@ export function useChatTelegramState({
     }
   }, [convId, serverUrl, token]);
 
+  const toggleTopicMute = useCallback(
+    async (topic: ConversationTopicDTO) => {
+      const prevMuted = topic.mutedUntil ?? null;
+      const nextMuted = nextTopicMutedUntil(topic);
+      setTopics((p) => applyTopicPreferences(p, topic.id, nextMuted));
+      try {
+        const res = await mobileApi.updateTopicPreferences(serverUrl, token, convId, topic.id, {
+          mutedUntil: nextMuted,
+        });
+        setTopics((p) => applyTopicPreferences(p, topic.id, res.preferences.mutedUntil));
+      } catch (e) {
+        setTopics((p) => applyTopicPreferences(p, topic.id, prevMuted));
+        onErrorRef.current(errorText(e, "Не удалось обновить настройки уведомлений"));
+      }
+    },
+    [convId, serverUrl, token],
+  );
+
   // Gated on `topicsActive` so a forum -> plain switch un-scopes the feed in the same render.
   const activeTopic = useMemo(
     () => (topicsActive ? (topics.find((t) => t.id === activeTopicId) ?? null) : null),
@@ -514,6 +539,7 @@ export function useChatTelegramState({
       setTopics((p) => removeTopic(p, topicId));
       setActiveTopicId((cur) => (cur === topicId ? null : cur));
     }, []),
+    toggleTopicMute,
     reloadTopics,
     videoChat,
     bots,
@@ -545,6 +571,7 @@ const INACTIVE_TELEGRAM_STATE: ChatTelegramState = {
   selectTopicById: () => {},
   applyTopic: () => {},
   dropTopic: () => {},
+  toggleTopicMute: NOOP_ASYNC,
   reloadTopics: NOOP_ASYNC,
   videoChat: null,
   bots: [],

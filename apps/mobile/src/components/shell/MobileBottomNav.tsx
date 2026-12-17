@@ -3,7 +3,13 @@ import { Pressable, Text, View } from "react-native";
 import { RADII, TABULAR_NUMS, useAppTheme } from "../../theme";
 import { createThemedStyles, hapticSelection, type IoniconName } from "../../ui";
 
-export type MobileNavSection = "chats" | "contacts" | "meetings" | "calendar" | "mail";
+export type MobileNavSection =
+  | "chats"
+  | "contacts"
+  | "meetings"
+  | "calendar"
+  | "mail"
+  | "whiteboards";
 
 interface NavItemDef {
   id: MobileNavSection;
@@ -37,6 +43,13 @@ const NAV_ITEMS: readonly NavItemDef[] = [
     employeeOnly: true,
   },
   { id: "mail", label: "Почта", icon: "mail-outline", activeIcon: "mail", employeeOnly: true },
+  {
+    id: "whiteboards",
+    label: "Доски",
+    icon: "easel-outline",
+    activeIcon: "easel",
+    employeeOnly: true,
+  },
 ];
 
 export function MobileBottomNav({

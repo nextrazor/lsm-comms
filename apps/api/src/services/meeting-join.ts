@@ -102,25 +102,32 @@ export async function recoverPrematurelyEndedScheduledMeetings(
     .select({
       targetId: auditLogs.targetId,
       actorRole: auditLogs.actorRole,
+      metadata: auditLogs.metadata,
     })
     .from(auditLogs)
     .where(and(eq(auditLogs.action, "meeting.ended"), inArray(auditLogs.targetId, ids)))
     .orderBy(desc(auditLogs.createdAt));
 
-  const latestActorRole = new Map<string, string>();
+  const latestEndLog = new Map<string, { actorRole: string; reason: string | null }>();
   for (const log of endLogs) {
-    if (log.targetId && !latestActorRole.has(log.targetId)) {
-      latestActorRole.set(log.targetId, log.actorRole);
+    if (log.targetId && !latestEndLog.has(log.targetId)) {
+      const reason =
+        log.metadata && typeof log.metadata === "object" && typeof log.metadata.reason === "string"
+          ? log.metadata.reason
+          : null;
+      latestEndLog.set(log.targetId, { actorRole: log.actorRole, reason });
     }
   }
 
   const toRecoverIds = candidates
-    .filter((m) =>
-      shouldRecoverPrematurelyEndedMeeting(m, {
-        endedByActorRole: latestActorRole.get(m.id) ?? null,
+    .filter((m) => {
+      const endInfo = latestEndLog.get(m.id);
+      return shouldRecoverPrematurelyEndedMeeting(m, {
+        endedByActorRole: endInfo?.actorRole ?? null,
+        endedReason: endInfo?.reason ?? null,
         nowMs,
-      }),
-    )
+      });
+    })
     .map((m) => m.id);
 
   if (toRecoverIds.length === 0) return 0;

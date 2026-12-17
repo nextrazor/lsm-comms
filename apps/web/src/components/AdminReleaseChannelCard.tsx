@@ -8,15 +8,16 @@ import { Camera, Eye, GitBranch, KeyRound, Loader2, Play, Save, Trash2, Users } 
 import { useState } from "react";
 
 const TRIGGER_LABELS: Record<ReleaseFeedTriggerMode, string> = {
-  smart: "Умный (релизы сразу + коммиты раз в день)",
-  releases_only: "Только релизы / теги (v*)",
+  every_update: "На каждое обновление (сразу после изменений)",
+  smart: "Умный (релизы/теги/версии сразу + коммиты раз в день)",
+  releases_only: "Только релизы, теги и смена версии",
   daily_digest: "Ежедневный дайджест коммитов",
   manual: "Только ручной запуск",
 };
 
 const SCREENSHOT_LABELS: Record<ReleaseScreenshotMode, string> = {
-  comms_live: "Live-скриншоты LSM.Comms (Chromium)",
-  reviewer_preview: "Превью Vite UI Reviewer (Chromium)",
+  comms_live: "Точечные live-скриншоты нового в LSM.Comms",
+  reviewer_preview: "Точечное превью изменённых вкладок Reviewer",
   repo_media: "Реальные медиа из репо и релизов",
   url_list: "Список URL (Chromium)",
   none: "Без скриншотов",
@@ -126,8 +127,10 @@ export function AdminReleaseChannelCard({
           </div>
           <p className="text-xs text-slate-400">
             Канал: <span className="text-slate-200">{feed.conversationTitle ?? "Не привязан"}</span>{" "}
-            · Режим: {TRIGGER_LABELS[feed.triggerMode]} · Дайджест в{" "}
-            {String(feed.digestHourUtc).padStart(2, "0")}:00 UTC
+            · Режим: {TRIGGER_LABELS[feed.triggerMode]} · Опрос раз в {feed.pollIntervalMinutes} мин
+            {feed.triggerMode === "smart" || feed.triggerMode === "daily_digest"
+              ? ` · Дайджест в ${String(feed.digestHourUtc).padStart(2, "0")}:00 UTC`
+              : ""}
           </p>
           <p className="text-[11px] text-slate-500">
             Последний релиз/SHA:{" "}
@@ -248,6 +251,22 @@ export function AdminReleaseChannelCard({
                 </option>
               ))}
             </select>
+          </label>
+          <label className="space-y-1">
+            <span className="text-slate-400">Интервал опроса (мин, 5–1440)</span>
+            <input
+              type="number"
+              min={5}
+              max={1440}
+              className={INP}
+              value={draft.pollIntervalMinutes}
+              onChange={(e) =>
+                setDraft({
+                  ...draft,
+                  pollIntervalMinutes: Math.max(5, Math.min(1440, Number(e.target.value) || 10)),
+                })
+              }
+            />
           </label>
           <label className="space-y-1">
             <span className="text-slate-400">Час дайджеста (UTC 0–23)</span>

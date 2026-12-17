@@ -1,15 +1,16 @@
 import { Ionicons } from "@expo/vector-icons";
-import type {
-  ChatMessageDTO,
-  ComposerAutocompleteTrigger,
-  ConversationAiProgressEventDTO,
-  ConversationMemberDTO,
-  ConversationSummaryDTO,
-  ConversationTopicDTO,
-  PlushkinResponseMode,
-  PlushkinSlashCommandDef,
-  PresenceStatus,
-  UserRole,
+import {
+  type ChatMessageDTO,
+  type ComposerAutocompleteTrigger,
+  type ConversationAiProgressEventDTO,
+  type ConversationMemberDTO,
+  type ConversationSummaryDTO,
+  type ConversationTopicDTO,
+  isTopicMuted,
+  type PlushkinResponseMode,
+  type PlushkinSlashCommandDef,
+  type PresenceStatus,
+  type UserRole,
 } from "@lsm/shared/client";
 import { type ReactNode, useEffect, useState } from "react";
 import { Alert, Keyboard, Platform, Pressable, Text, View } from "react-native";
@@ -31,7 +32,10 @@ interface ChatDetailTopChromeProps {
   conversation: ConversationSummaryDTO;
   conversations: ConversationSummaryDTO[];
   topics?: readonly ConversationTopicDTO[];
-  activeTopic?: Pick<ConversationTopicDTO, "title" | "iconEmoji" | "iconColor" | "isClosed"> | null;
+  activeTopic?: Pick<
+    ConversationTopicDTO,
+    "title" | "iconEmoji" | "iconColor" | "isClosed" | "mutedUntil"
+  > | null;
   isThread: boolean;
   hideThreadRootCard: boolean;
   isPlushkinBotChat: boolean;
@@ -127,6 +131,7 @@ export function ChatDetailTopChrome(p: ChatDetailTopChromeProps) {
             topicIconEmoji={p.activeTopic?.iconEmoji}
             topicIconColor={p.activeTopic?.iconColor}
             topicClosed={Boolean(p.activeTopic?.isClosed)}
+            topicMuted={isTopicMuted(p.activeTopic)}
             presenceStatus={p.peerPresenceStatus}
             lastSeenAt={p.peerLastSeenAt}
             typingNames={p.typingNames}

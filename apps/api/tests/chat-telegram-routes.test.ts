@@ -134,9 +134,9 @@ const conversation = (over: Record<string, unknown> = {}) => ({
 const userState = (role = "employee") => [{ role, displayName: "Тест", isBlocked: false }];
 
 /** Access row consumed by `assertConversationsAccessBatch`. */
-const accessRow = (memberRole: string | null) => [
+const accessRow = (memberRole: string | null, convOver: Record<string, unknown> = {}) => [
   {
-    conversation: conversation(),
+    conversation: conversation(convOver),
     memberId: memberRole ? "m-1" : null,
     memberRole,
     memberChatMutedUntil: null,
@@ -474,4 +474,98 @@ test("bot-free conversations are cached so the next message costs zero bot queri
   invalidateBotFreeConversationCache(CONV_ID);
   await dispatchConnectedChatBots(args);
   assert.ok(calls.length > afterFirst, "invalidation (attach/detach) re-checks the DB");
+});
+
+test("PATCH /topics/:topicId/preferences lets any member mute/unmute a topic and blocks outsiders or plain groups", async (t) => {
+  let memberRole: string | null = "member";
+  let topicsEnabled = true;
+  let topicExists = true;
+  const { calls } = installFakeDb(t, (c) => {
+    if (c.op === "select" && c.table === "users") return userState();
+    if (isAccessQuery(c)) return accessRow(memberRole, { topicsEnabled });
+    if (c.op === "select" && c.table === "conversation_topics")
+      return topicExists
+        ? [
+            {
+              id: TOPIC_ID,
+              conversationId: CONV_ID,
+              title: "Общий чат",
+              iconEmoji: "💬",
+              iconColor: "#3b82f6",
+              isGeneral: true,
+              isPinned: false,
+              isClosed: false,
+              messageCount: 0,
+              lastMessageId: null,
+              createdById: OWNER,
+              lastMessageAt: null,
+              createdAt: new Date(),
+              updatedAt: new Date(),
+            },
+          ]
+        : [];
+    return [];
+  });
+  const app = await buildApp(registerChatTopicsRoutes);
+  t.after(() => app.close());
+
+  const forever = "2099-12-31T23:59:59.000Z";
+  const mutedRes = await app.inject({
+    method: "PATCH",
+    url: `/api/v1/conversations/${CONV_ID}/topics/${TOPIC_ID}/preferences`,
+    headers: await bearer(MEMBER),
+    payload: { mutedUntil: forever },
+  });
+  assert.equal(mutedRes.statusCode, 200);
+  assert.deepEqual(mutedRes.json(), { ok: true, preferences: { mutedUntil: forever } });
+  const prefInsert = calls.find(
+    (c) => c.op === "insert" && c.table === "conversation_topic_preferences",
+  );
+  assert.ok(prefInsert, "persists preference row");
+
+  const unmutedRes = await app.inject({
+    method: "PATCH",
+    url: `/api/v1/conversations/${CONV_ID}/topics/${TOPIC_ID}/preferences`,
+    headers: await bearer(MEMBER),
+    payload: { mutedUntil: null },
+  });
+  assert.equal(unmutedRes.statusCode, 200);
+  assert.deepEqual(unmutedRes.json(), { ok: true, preferences: { mutedUntil: null } });
+
+  const invalidRes = await app.inject({
+    method: "PATCH",
+    url: `/api/v1/conversations/${CONV_ID}/topics/${TOPIC_ID}/preferences`,
+    headers: await bearer(MEMBER),
+    payload: { mutedUntil: "invalid-date" },
+  });
+  assert.equal(invalidRes.statusCode, 400);
+
+  memberRole = null;
+  const outsiderRes = await app.inject({
+    method: "PATCH",
+    url: `/api/v1/conversations/${CONV_ID}/topics/${TOPIC_ID}/preferences`,
+    headers: await bearer(OUTSIDER),
+    payload: { mutedUntil: forever },
+  });
+  assert.equal(outsiderRes.statusCode, 403);
+
+  memberRole = "member";
+  topicsEnabled = false;
+  const plainRes = await app.inject({
+    method: "PATCH",
+    url: `/api/v1/conversations/${CONV_ID}/topics/${TOPIC_ID}/preferences`,
+    headers: await bearer(MEMBER),
+    payload: { mutedUntil: forever },
+  });
+  assert.equal(plainRes.statusCode, 400);
+
+  topicsEnabled = true;
+  topicExists = false;
+  const missingRes = await app.inject({
+    method: "PATCH",
+    url: `/api/v1/conversations/${CONV_ID}/topics/${TOPIC_ID}/preferences`,
+    headers: await bearer(MEMBER),
+    payload: { mutedUntil: forever },
+  });
+  assert.equal(missingRes.statusCode, 404);
 });

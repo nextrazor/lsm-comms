@@ -10,7 +10,6 @@ import {
   Loader2,
   Lock,
   MessageSquare,
-  Pin,
   Plus,
   Repeat,
   Search,
@@ -64,8 +63,9 @@ import {
   type PublicMeetingInfo,
 } from "./AppAuthGate";
 import { ChatFoldersBar } from "./ChatFoldersBar";
+import { getSidebarQuickSearchContacts } from "./ChatSidebarContactsSection";
 import { ChatSidebarHeader } from "./ChatSidebarHeader";
-import { ChatSidebarArchiveSection, ChatSidebarEmptyState } from "./ChatSidebarSections";
+import { ChatSidebarChatsBody } from "./ChatSidebarSections";
 import { ConversationHeaderMenu } from "./ConversationHeaderMenu";
 import { ConversationListItem } from "./ConversationListItem";
 import { MeetingDetailsPane } from "./MeetingDetailsPane";
@@ -83,6 +83,12 @@ const ContactsPanel = lazy(() =>
   import("../ContactsPanel").then((m) => ({ default: m.ContactsPanel })),
 );
 const MailPanel = lazy(() => import("../MailPanel").then((m) => ({ default: m.MailPanel })));
+
+import {
+  useWorkspaceWhiteboardNav,
+  WorkspaceWhiteboardsView,
+} from "../whiteboard/WorkspaceWhiteboardsView";
+
 const MeetingModal = lazy(() =>
   import("../MeetingModal").then((m) => ({ default: m.MeetingModal })),
 );
@@ -148,6 +154,10 @@ export interface WorkspaceAppProps {
   guestWantsEmployeeLogin: boolean;
   initialSelectedConvId: string | null;
   onConsumeInitialSelectedConvId: () => void;
+  initialWhiteboardSlug?: string | null;
+  onConsumeInitialWhiteboardSlug?: () => void;
+  initialNavSection?: NavSection | null;
+  onConsumeInitialNavSection?: () => void;
   initialGroupInviteCode: string | null;
   onConsumeGroupInviteCode: () => void;
   activeCall: ActiveCallState | null;
@@ -184,6 +194,10 @@ export function WorkspaceApp({
   guestWantsEmployeeLogin,
   initialSelectedConvId,
   onConsumeInitialSelectedConvId,
+  initialWhiteboardSlug,
+  onConsumeInitialWhiteboardSlug,
+  initialNavSection,
+  onConsumeInitialNavSection,
   initialGroupInviteCode,
   onConsumeGroupInviteCode,
   activeCall,
@@ -208,6 +222,7 @@ export function WorkspaceApp({
   onLogoutTokenAndUser,
 }: WorkspaceAppProps) {
   const [activeNav, setActiveNav] = useState<NavSection>("chats");
+  const [workspaceWhiteboardSlug, setWorkspaceWhiteboardSlug] = useState<string | null>(null);
   const [navRailExpanded, toggleNavRailExpanded] = usePersistedBool(RAIL_KEY, false);
   const [chatListExpandedOverride, setChatListExpandedOverride] = useState(false);
   const [topicsPaneOpen, setTopicsPaneOpen] = useState(true);
@@ -383,6 +398,7 @@ export function WorkspaceApp({
       onAcceptCallById: directCalls.handleAcceptCallById,
       onDeclineCallById: directCalls.handleDeclineCallById,
       onJoinMeetingById: (id) => handleJoinMeetingByIdRef.current(id),
+      onOpenWhiteboard: setWorkspaceWhiteboardSlug,
     });
   useWorkspaceSocket({
     token,
@@ -537,6 +553,16 @@ export function WorkspaceApp({
     setTopicsPaneOpen(open);
     if (!open) setChatListExpandedOverride(false);
   }, []);
+  useWorkspaceWhiteboardNav({
+    isExternalUser,
+    initialNavSection,
+    initialWhiteboardSlug,
+    setActiveNav,
+    setMobileDetailOpen,
+    setWorkspaceWhiteboardSlug,
+    onConsumeInitialNavSection,
+    onConsumeInitialWhiteboardSlug,
+  });
   const selectedMeetingObj = meetingsDom.selectedMeeting;
   const dashTab = meetingsDom.dashboardTab;
   useEffect(() => {
@@ -577,6 +603,8 @@ export function WorkspaceApp({
           "4": "calendar",
           Digit5: "mail",
           "5": "mail",
+          Digit6: "whiteboards",
+          "6": "whiteboards",
         };
         const target = tabs[e.code] ?? tabs[e.key];
         if (target && (target === "chats" || !isExternalUser)) {
@@ -1160,14 +1188,16 @@ export function WorkspaceApp({
     effectiveNav === "calendar" ||
     effectiveNav === "admin" ||
     effectiveNav === "mail" ||
+    effectiveNav === "whiteboards" ||
     mobileDetailOpen;
   const showMobileBottomNav =
     !mobileDetailOpen ||
     effectiveNav === "contacts" ||
     effectiveNav === "calendar" ||
     effectiveNav === "mail" ||
+    effectiveNav === "whiteboards" ||
     effectiveNav === "admin";
-  const hideDesktopSidebar = effectiveNav === "mail";
+  const hideDesktopSidebar = effectiveNav === "mail" || effectiveNav === "whiteboards";
   const isForumTopicsPaneOpen =
     isDesktopViewport &&
     effectiveNav === "chats" &&
@@ -1182,6 +1212,13 @@ export function WorkspaceApp({
     expandedOverride: chatListExpandedOverride,
   });
   const normSearch = sidebarSearch.trim().toLowerCase();
+  const quickSearchContacts = getSidebarQuickSearchContacts({
+    users: messenger.directoryUsers,
+    query: sidebarSearch,
+    currentUserId: user.id,
+    matchedConversations: messenger.filteredMessengerConversations,
+    isExternalUser,
+  });
   const filteredMeetings = normSearch
     ? meetingsDom.meetings.filter(
         (m) =>
@@ -1306,72 +1343,30 @@ export function WorkspaceApp({
                 <div
                   className={`lsm-scroll flex-1 overflow-y-auto ${isChatListCompact ? "px-1 py-1.5 space-y-1" : "p-1.5 space-y-0.5"}`}
                 >
-                  {messenger.filteredMessengerConversations.length === 0 ? (
-                    <ChatSidebarEmptyState
-                      compact={isChatListCompact}
-                      normSearch={normSearch}
-                      activeFolder={messenger.activeFolder}
-                      isExternalUser={isExternalUser}
-                      onClearSearch={() => setSidebarSearch("")}
-                      onExpandChatList={() => setChatListExpandedOverride(true)}
-                      onEditActiveFolder={(f) => openFolderModal(f)}
-                      onOpenNewDm={() => void messenger.handleOpenNewDm()}
-                    />
-                  ) : (
-                    <>
-                      {messenger.pinnedInView.length > 0 && (
-                        <div className={isChatListCompact ? "space-y-1" : "space-y-0.5"}>
-                          {!isChatListCompact && (
-                            <div className="flex items-center justify-between px-2.5 pt-1 pb-0.5">
-                              <span className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                                <Pin className="h-2.5 w-2.5 text-sky-400" />
-                                Закреплённые ({messenger.pinnedInView.length})
-                              </span>
-                              {messenger.pinnedInView.length >= 2 && (
-                                <button
-                                  type="button"
-                                  data-testid="toggle-pin-reorder-btn"
-                                  onClick={() => messenger.setPinReorderMode((v) => !v)}
-                                  className={`rounded-full px-2 py-0.5 text-[10px] font-medium transition ${messenger.pinReorderMode ? "bg-accent text-white" : "text-sky-400 hover:bg-sky-500/15"}`}
-                                >
-                                  {messenger.pinReorderMode ? "Готово" : "Порядок"}
-                                </button>
-                              )}
-                            </div>
-                          )}
-                          <ul className={isChatListCompact ? "space-y-1" : "space-y-0.5"}>
-                            {messenger.pinnedInView.map((c, idx) => renderConvItem(c, idx))}
-                          </ul>
-                          {(messenger.unpinnedInView.length > 0 ||
-                            messenger.archivedInView.length > 0) && (
-                            <div
-                              className={
-                                isChatListCompact
-                                  ? "mx-2 my-1.5 border-t border-line"
-                                  : "my-1.5 border-t border-white/[0.06]"
-                              }
-                            />
-                          )}
-                        </div>
-                      )}
-                      {messenger.unpinnedInView.length > 0 && (
-                        <ul className={isChatListCompact ? "space-y-1" : "space-y-0.5"}>
-                          {messenger.unpinnedInView.map((c) => renderConvItem(c, -1))}
-                        </ul>
-                      )}
-                      {messenger.archivedInView.length > 0 && (
-                        <ChatSidebarArchiveSection
-                          compact={isChatListCompact}
-                          isArchiveOpen={isArchiveOpen}
-                          archivedCount={messenger.archivedInView.length}
-                          archiveUnreadCount={archiveUnreadCount}
-                          onToggleArchive={() => messenger.setArchiveExpanded((p) => !p)}
-                        >
-                          {messenger.archivedInView.map((c) => renderConvItem(c, -1))}
-                        </ChatSidebarArchiveSection>
-                      )}
-                    </>
-                  )}
+                  <ChatSidebarChatsBody
+                    compact={isChatListCompact}
+                    normSearch={normSearch}
+                    activeFolder={messenger.activeFolder}
+                    isExternalUser={isExternalUser}
+                    pinnedInView={messenger.pinnedInView}
+                    unpinnedInView={messenger.unpinnedInView}
+                    archivedInView={messenger.archivedInView}
+                    quickSearchContacts={quickSearchContacts}
+                    pinReorderMode={messenger.pinReorderMode}
+                    isArchiveOpen={isArchiveOpen}
+                    archiveUnreadCount={archiveUnreadCount}
+                    contactBusyUserId={messenger.contactBusyUserId}
+                    renderConvItem={renderConvItem}
+                    onClearSearch={() => setSidebarSearch("")}
+                    onExpandChatList={() => setChatListExpandedOverride(true)}
+                    onEditActiveFolder={(f) => openFolderModal(f)}
+                    onOpenNewDm={() => void messenger.handleOpenNewDm()}
+                    onTogglePinReorder={() => messenger.setPinReorderMode((v) => !v)}
+                    onToggleArchive={() => messenger.setArchiveExpanded((p) => !p)}
+                    onStartDmFromSearch={(uid) => {
+                      void messenger.handleStartDmFromContact(uid, () => setSidebarSearch(""));
+                    }}
+                  />
                 </div>
               </>
             )}
@@ -1764,6 +1759,16 @@ export function WorkspaceApp({
                 />
               </Suspense>
             </div>
+          ) : effectiveNav === "whiteboards" && !isExternalUser ? (
+            <WorkspaceWhiteboardsView
+              token={token}
+              conversations={messenger.messengerConversations}
+              initialSlug={workspaceWhiteboardSlug}
+              onClearInitialSlug={() => setWorkspaceWhiteboardSlug(null)}
+              onJoinCreatedMeeting={(m) => meetingsDom.handleOpenPreJoin(m)}
+              onOpenConversation={openChatConv}
+              pushToast={pushToast}
+            />
           ) : effectiveNav === "admin" && user.role === "admin" ? (
             <div className="flex-1 min-h-0">
               <Suspense fallback={<LazySpin tone="text-violet-400" />}>

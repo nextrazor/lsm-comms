@@ -1,6 +1,7 @@
 import {
   type ActiveGroupVideoChatDTO,
   applyIncomingMessageToTopics,
+  applyTopicPreferences,
   type BotQuickActionButton,
   buildBotDmQuickActions,
   buildBuiltInDmBotCommands,
@@ -13,6 +14,8 @@ import {
   getLiveVideoChat,
   isBotApiUser,
   isFeedbackBotUsername,
+  isTopicMuted,
+  nextTopicMutedUntil,
   removeTopic,
   resolveBuiltInDmBotUsername,
   resolveTopicsBackTarget,
@@ -30,6 +33,7 @@ import { bindEventMany } from "../lib/socketResilience";
 /** Workspace-level Telegram data for the open conversation (summary fields + call actions). */
 export interface ChatPanelTelegramProps {
   topicsEnabled: boolean;
+  conversationMuted?: boolean;
   activeVideoChat: ActiveGroupVideoChatDTO | null;
   botCount: number;
   /** The user's current call is this group's live video chat. */
@@ -281,6 +285,11 @@ export function useChatTelegramState(opts: {
       "topic:updated": (p) => {
         if (forThis(p.conversationId)) setTopics((prev) => upsertTopic(prev, p.topic, true));
       },
+      "topic:preferences_updated": (p) => {
+        if (forThis(p.conversationId)) {
+          setTopics((prev) => applyTopicPreferences(prev, p.topicId, p.mutedUntil));
+        }
+      },
       "topic:deleted": (p) => {
         if (!forThis(p.conversationId)) return;
         setTopics((prev) => removeTopic(prev, p.topicId));
@@ -410,20 +419,53 @@ export function useChatTelegramState(opts: {
     () => (topicsEnabled ? (isMobile ? closeTopic : () => setTopicsOpen(!topicsOpen)) : undefined),
     [closeTopic, isMobile, setTopicsOpen, topicsEnabled, topicsOpen],
   );
+  const toggleTopicMute = useCallback(
+    async (topic: ConversationTopicDTO) => {
+      const prevMuted = topic.mutedUntil ?? null;
+      const nextMuted = nextTopicMutedUntil(topic);
+      setTopics((prev) => applyTopicPreferences(prev, topic.id, nextMuted));
+      try {
+        const res = await api.updateTopicPreferences(token, conversationId, topic.id, {
+          mutedUntil: nextMuted,
+        });
+        setTopics((prev) => applyTopicPreferences(prev, topic.id, res.preferences.mutedUntil));
+      } catch (err) {
+        setTopics((prev) => applyTopicPreferences(prev, topic.id, prevMuted));
+        throw err;
+      }
+    },
+    [conversationId, token],
+  );
+  const activeTopicMuted = activeTopic ? isTopicMuted(activeTopic) : false;
+  const onToggleActiveTopicMute = useMemo(
+    () =>
+      activeTopic
+        ? () => {
+            void toggleTopicMute(activeTopic).catch((err: unknown) => {
+              console.warn("[topics] toggle topic mute failed", err);
+            });
+          }
+        : undefined,
+    [activeTopic, toggleTopicMute],
+  );
   const headerProps = useMemo(
     () => ({
       activeVideoChat: liveVideo,
       onOpenVideoChat,
       onToggleTopics: toggleTopics,
       topicsOpen: topicsEnabled && (isMobile ? !activeTopicId : topicsOpen),
+      topicMuted: activeTopicMuted,
+      onToggleTopicMute: onToggleActiveTopicMute,
       botCount,
     }),
     [
       activeTopicId,
+      activeTopicMuted,
       botCount,
       isMobile,
       liveVideo,
       onOpenVideoChat,
+      onToggleActiveTopicMute,
       toggleTopics,
       topicsEnabled,
       topicsOpen,
@@ -455,10 +497,12 @@ export function useChatTelegramState(opts: {
     setActiveTopicId((cur) => (cur === topicId ? null : cur));
   }, []);
   const closePane = useCallback(() => setTopicsOpen(false), [setTopicsOpen]);
+  const conversationMuted = Boolean(telegram?.conversationMuted);
   const paneProps = useMemo(
     () => ({
       token,
       conversationId,
+      conversationMuted,
       topics,
       loading: topicsLoading,
       error: topicsError,
@@ -467,16 +511,19 @@ export function useChatTelegramState(opts: {
       onSelectTopic: selectTopic,
       onTopicUpserted,
       onTopicRemoved,
+      onToggleTopicMute: toggleTopicMute,
       onClose: closePane,
     }),
     [
       activeTopicId,
       closePane,
       conversationId,
+      conversationMuted,
       onTopicRemoved,
       onTopicUpserted,
       reloadTopics,
       selectTopic,
+      toggleTopicMute,
       token,
       topics,
       topicsError,

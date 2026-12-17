@@ -20,6 +20,7 @@ import { ewsSendMail } from "./ews-mail.js";
 import { accountRowToEwsConfig } from "./exchange-sync.js";
 import { startMeetingRecording } from "./livekit.js";
 import { checkRecordingQuota } from "./quotas.js";
+import { emitMeetingUpdatedForParticipants, isRecordingStopping } from "./recording-control.js";
 import { postSystemMessage } from "./system-message.js";
 
 const autoRecordInFlight = new Set<string>();
@@ -51,17 +52,28 @@ export async function maybeAutoStartMeetingRecording(
       .orderBy(desc(recordings.createdAt))
       .limit(5);
 
-    if (recentRecs.some((r) => r.status === "starting" || r.status === "active")) {
+    if (
+      recentRecs.some(
+        (r) => (r.status === "starting" || r.status === "active") && !isRecordingStopping(r.id),
+      )
+    ) {
       return { started: false, reason: "already_active" };
     }
     if (recentRecs.length > 0) {
-      if (!meeting.recurrence) {
-        return { started: false, reason: "already_recorded" };
-      }
-      const windowMs = Math.max(meeting.durationMinutes || 60, 60) * 60_000;
       const latest = recentRecs[0]!;
-      if (Date.now() - latest.createdAt.getTime() < windowMs) {
-        return { started: false, reason: "already_recorded_recent" };
+      const scheduledMs = meeting.scheduledAt?.getTime() ?? null;
+      const onlyPreStartCheck =
+        scheduledMs !== null &&
+        Date.now() >= scheduledMs &&
+        recentRecs.every((r) => r.createdAt.getTime() < scheduledMs);
+      if (!onlyPreStartCheck) {
+        if (!meeting.recurrence) {
+          return { started: false, reason: "already_recorded" };
+        }
+        const windowMs = Math.max(meeting.durationMinutes || 60, 60) * 60_000;
+        if (Date.now() - latest.createdAt.getTime() < windowMs) {
+          return { started: false, reason: "already_recorded_recent" };
+        }
       }
     }
 
@@ -100,6 +112,7 @@ export async function maybeAutoStartMeetingRecording(
 
     getSocketServer()
       ?.to(`conversation:${meeting.conversationId}`)
+      .to(`meeting:${meeting.id}`)
       .emit("meeting:recording", {
         meetingId: meeting.id,
         recordingId: rec!.id,
@@ -107,6 +120,7 @@ export async function maybeAutoStartMeetingRecording(
         layout: mode === "audio_only" ? null : layout,
         status: "active",
       });
+    void emitMeetingUpdatedForParticipants(meeting);
 
     const modeLabel =
       mode === "audio_only"

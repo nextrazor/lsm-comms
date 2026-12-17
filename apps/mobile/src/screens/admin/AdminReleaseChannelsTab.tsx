@@ -1,4 +1,8 @@
-import type { ReleaseFeedPublicDTO, ReleaseRunDTO } from "@lsm/shared/client";
+import type {
+  ReleaseFeedPublicDTO,
+  ReleaseFeedTriggerMode,
+  ReleaseRunDTO,
+} from "@lsm/shared/client";
 import { useCallback, useEffect, useState } from "react";
 import { ActivityIndicator, Alert, Text, View } from "react-native";
 import { mobileApi } from "../../api";
@@ -12,6 +16,14 @@ import {
   FormField,
   SectionHeader,
 } from "../../ui";
+
+const TRIGGER_LABELS: Record<ReleaseFeedTriggerMode, string> = {
+  every_update: "Каждое обновление",
+  smart: "Умный (релизы/версии сразу)",
+  releases_only: "Только релизы/версии",
+  daily_digest: "Раз в день",
+  manual: "Вручную",
+};
 
 export function AdminReleaseChannelsTab({
   serverUrl,
@@ -157,6 +169,9 @@ export function AdminReleaseChannelsTab({
               <Text style={s.meta}>
                 {feed.repoOwner}/{feed.repoName} ({feed.branch}) ·{" "}
                 {feed.conversationTitle ?? "Без канала"}
+              </Text>
+              <Text style={s.meta}>
+                Режим: {TRIGGER_LABELS[feed.triggerMode]} · опрос {feed.pollIntervalMinutes} мин
               </Text>
               <Text style={s.meta}>
                 Релиз/SHA: {feed.lastPublishedTag || feed.lastPublishedSha?.slice(0, 7) || "—"}

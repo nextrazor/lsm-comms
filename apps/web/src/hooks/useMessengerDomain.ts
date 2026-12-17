@@ -1088,11 +1088,12 @@ export function useMessengerDomain(opts: {
   );
 
   const handleStartDmFromContact = useCallback(
-    (targetUserId: string) =>
+    (targetUserId: string, onOpened?: () => void) =>
       handleContactAction(targetUserId, "Не удалось открыть личный чат", (id) => {
         setActiveNav("chats");
         setSelectedConversationId(id);
         setMobileDetailOpen(true);
+        onOpened?.();
       }),
     [handleContactAction, setActiveNav, setMobileDetailOpen],
   );

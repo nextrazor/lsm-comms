@@ -6,11 +6,11 @@ import { AppState, Platform } from "react-native";
 import { ApiError, mobileApi } from "../api";
 import type { MobileNavSection } from "../components/shell/MobileBottomNav";
 import {
+  dispatchWorkspaceDeepLink,
   extractChatInviteTokenFromUrl,
   extractGroupInviteCodeFromUrl,
   extractMeetingSlugFromUrl,
   extractOidcCallbackFromUrl,
-  extractWorkspaceDeepLink,
 } from "../deep-links";
 import {
   reduceCallUpdateModalState,
@@ -39,6 +39,7 @@ import {
 import type { ActiveCallState, IncomingCallPayload, MeetingSummary, PublicUser } from "../types";
 import { checkForMobileUpdate, type MobileUpdateCheckResult } from "../updater";
 import type { ShowToastFn } from "./appSocketHandlers";
+import { emitPendingWhiteboardSlug } from "./mobileWhiteboardNav";
 
 try {
   Notifications.setNotificationHandler({
@@ -175,17 +176,16 @@ export function useWorkspaceAuth(p: {
         setPendingMeetingSlug(slug);
       }
     }
-    const wsLink = extractWorkspaceDeepLink(url);
-    if (wsLink) {
-      if (wsLink.kind === "chat") {
-        pRef.current.openConversationFromOutside(wsLink.conversationId, wsLink.messageId);
-      } else if (wsLink.kind === "section") {
-        if (wsLink.section === "settings") pRef.current.onOpenSettings();
-        else pRef.current.navigateTab(wsLink.section);
-      } else if (wsLink.kind === "call") {
-        setPendingOpenCall({ callId: wsLink.callId, action: wsLink.action });
-      }
-    }
+    dispatchWorkspaceDeepLink(url, {
+      openConversation: pRef.current.openConversationFromOutside,
+      openSettings: pRef.current.onOpenSettings,
+      navigateTab: pRef.current.navigateTab,
+      openWhiteboard: (wbSlug) => {
+        emitPendingWhiteboardSlug(wbSlug);
+        pRef.current.navigateTab("whiteboards");
+      },
+      openCall: (c) => setPendingOpenCall(c),
+    });
     return false;
   }, []);
 

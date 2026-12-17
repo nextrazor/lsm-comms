@@ -177,13 +177,46 @@ export function sortTopics<
   });
 }
 
+export const TOPIC_FOREVER_MUTE_ISO = "2099-12-31T23:59:59.000Z";
+
+export function isTopicMuted(
+  topic: Pick<ConversationTopicDTO, "mutedUntil"> | null | undefined,
+  nowMs = Date.now(),
+): boolean {
+  if (!topic?.mutedUntil) return false;
+  const ts = Date.parse(topic.mutedUntil);
+  return Number.isFinite(ts) && ts > nowMs;
+}
+
+export function nextTopicMutedUntil(
+  topic: Pick<ConversationTopicDTO, "mutedUntil"> | null | undefined,
+  nowMs = Date.now(),
+): string | null {
+  return isTopicMuted(topic, nowMs) ? null : TOPIC_FOREVER_MUTE_ISO;
+}
+
+export function applyTopicPreferences(
+  topics: readonly ConversationTopicDTO[],
+  topicId: string,
+  mutedUntil: string | null,
+): ConversationTopicDTO[] {
+  return topics.map((t) => (t.id === topicId ? { ...t, mutedUntil } : t));
+}
+
 export function upsertTopic(
   topics: readonly ConversationTopicDTO[],
   topic: ConversationTopicDTO,
   keepLocalUnread = false,
 ): ConversationTopicDTO[] {
   const prev = topics.find((t) => t.id === topic.id);
-  const next = prev && keepLocalUnread ? { ...topic, unreadCount: prev.unreadCount } : topic;
+  const next =
+    prev && keepLocalUnread
+      ? {
+          ...topic,
+          unreadCount: prev.unreadCount,
+          mutedUntil: prev.mutedUntil ?? null,
+        }
+      : topic;
   return sortTopics([...topics.filter((t) => t.id !== topic.id), next]);
 }
 

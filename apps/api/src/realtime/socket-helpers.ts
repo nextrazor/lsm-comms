@@ -26,6 +26,39 @@ export function extractConversationIdPayload(payload: unknown): string | null {
   return raw && isValidUuid(raw) ? raw : null;
 }
 
+export function addNestedCallEntry(
+  map: Map<string, Map<string, Set<string>>>,
+  k1: string,
+  k2: string,
+  val: string,
+): void {
+  let inner = map.get(k1);
+  if (!inner) {
+    inner = new Map();
+    map.set(k1, inner);
+  }
+  let set = inner.get(k2);
+  if (!set) {
+    set = new Set();
+    inner.set(k2, set);
+  }
+  set.add(val);
+}
+
+export function removeNestedCallEntry(
+  map: Map<string, Map<string, Set<string>>>,
+  k1: string,
+  k2: string,
+  val: string,
+): void {
+  const inner = map.get(k1);
+  const set = inner?.get(k2);
+  if (!inner || !set) return;
+  set.delete(val);
+  if (set.size === 0) inner.delete(k2);
+  if (inner.size === 0) map.delete(k1);
+}
+
 export async function verifyLobbyWaitingToken(
   requestId: string,
   waitingToken: string,

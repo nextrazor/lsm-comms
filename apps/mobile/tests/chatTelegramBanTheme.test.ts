@@ -105,8 +105,13 @@ test("muted or readonly member cannot create topics; moderator can close/reopen 
   assert.equal(resolveTopicBaseCanPost({ myRole: "readonly", myChatMutedUntil: null }, T0), false);
 
   const modPerms = getTopicPermissions({ memberRole: "moderator", canPost: true });
-  assert.deepEqual(buildTopicMenuActions({ isGeneral: true }, modPerms, true), ["edit", "close"]);
+  assert.deepEqual(buildTopicMenuActions({ isGeneral: true }, modPerms, true), [
+    "mute",
+    "edit",
+    "close",
+  ]);
   assert.deepEqual(buildTopicMenuActions({ isGeneral: false }, modPerms, true), [
+    "mute",
     "edit",
     "pin",
     "close",
@@ -239,4 +244,58 @@ test("member removal confirm warns about invite-link ban until unbanned", () => 
   assert.equal(removed, 0);
   confirm.buttons[1]?.onPress?.();
   assert.equal(removed, 1);
+});
+
+function parseCssColor(raw: string, base: [number, number, number]): [number, number, number] {
+  if (raw.startsWith("#")) {
+    const h = raw.slice(1);
+    return [
+      Number.parseInt(h.slice(0, 2), 16),
+      Number.parseInt(h.slice(2, 4), 16),
+      Number.parseInt(h.slice(4, 6), 16),
+    ];
+  }
+  const m = /rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)/.exec(raw);
+  assert.ok(m, `unsupported color format: ${raw}`);
+  const a = m[4] !== undefined ? Number(m[4]) : 1;
+  return [
+    Math.round(Number(m[1]) * a + base[0] * (1 - a)),
+    Math.round(Number(m[2]) * a + base[1] * (1 - a)),
+    Math.round(Number(m[3]) * a + base[2] * (1 - a)),
+  ];
+}
+
+function contrastRatio(fg: [number, number, number], bg: [number, number, number]): number {
+  const lum = (rgb: [number, number, number]) => {
+    const ch = rgb.map((v) => {
+      const s = v / 255;
+      return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * (ch[0] ?? 0) + 0.7152 * (ch[1] ?? 0) + 0.0722 * (ch[2] ?? 0);
+  };
+  const l1 = lum(fg);
+  const l2 = lum(bg);
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+test("mobile calendar event pills meet WCAG AA contrast (>= 4.5:1) in light and dark modes", () => {
+  const white: [number, number, number] = [255, 255, 255];
+  for (const mode of ["light", "dark"] as const) {
+    const c = themeMod.getThemePalette(mode);
+    const surface = parseCssColor(c.surface, white);
+    const pairs: Array<[string, string, string]> = [
+      ["organizer", c.infoText, c.infoSurface],
+      ["participant", c.successText, c.successSurface],
+      ["modified", c.warningText, c.warningSurface],
+      ["outlook", c.cyanText, c.cyanSurface],
+      ["selected-lsm", "#ffffff", c.accentFill],
+      ["selected-outlook", "#ffffff", c.cyanFill],
+    ];
+    for (const [label, fgRaw, bgRaw] of pairs) {
+      const bg = parseCssColor(bgRaw, surface);
+      const fg = parseCssColor(fgRaw, bg);
+      const ratio = contrastRatio(fg, bg);
+      assert.ok(ratio >= 4.5, `${mode} calendar ${label} contrast ${ratio.toFixed(2)}:1 (< 4.5:1)`);
+    }
+  }
 });

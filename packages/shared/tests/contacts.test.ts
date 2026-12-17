@@ -10,6 +10,8 @@ import {
   countContactTags,
   DEFAULT_CONTACT_QUICK_TAGS,
   filterContacts,
+  findQuickSearchContacts,
+  formatQuickSearchContactSubtitle,
   isContactActivityFilter,
   mergeContactTagLists,
   normalizeContactTag,
@@ -233,4 +235,147 @@ test("api.listUsers forwards activity filter query param and parses quickTagPool
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("findQuickSearchContacts returns matching directory colleagues without existing shown DMs", () => {
+  const users = [
+    {
+      id: "me",
+      displayName: "Иван Свой",
+      email: "me@company.test",
+      role: "employee",
+      tags: ["Backend"],
+    },
+    {
+      id: "u-existing",
+      displayName: "Иван Петров",
+      email: "petrov@company.test",
+      jobTitle: "Tech Lead",
+      role: "employee",
+      tags: ["Backend"],
+    },
+    {
+      id: "u-new",
+      displayName: "Иван Сидоров",
+      fullName: "Сидоров Иван Олегович",
+      email: "sidorov@company.test",
+      jobTitle: "Инженер",
+      role: "employee",
+      tags: ["DevOps"],
+    },
+    {
+      id: "u-name-exact",
+      displayName: "Иван",
+      email: "ivan@company.test",
+      role: "employee",
+      tags: [],
+    },
+    {
+      id: "u-guest",
+      displayName: "Иван Гость",
+      email: "guest@external.test",
+      role: "guest",
+      tags: [],
+    },
+    {
+      id: "u-ai",
+      displayName: "Иван Бот",
+      role: "ai_agent",
+      tags: [],
+    },
+  ];
+
+  // Empty query or disabled mode yields nothing.
+  assert.deepEqual(
+    findQuickSearchContacts({
+      users,
+      query: "   ",
+      currentUserId: "me",
+      matchedConversations: [],
+    }),
+    [],
+  );
+  assert.deepEqual(
+    findQuickSearchContacts({
+      users,
+      query: "Иван",
+      currentUserId: "me",
+      matchedConversations: [],
+      disabled: true,
+    }),
+    [],
+  );
+
+  // When a DM with u-existing is already in matchedConversations, exclude u-existing, self, guest, ai_agent.
+  const matched = findQuickSearchContacts({
+    users,
+    query: "иван",
+    currentUserId: "me",
+    matchedConversations: [
+      { type: "dm", peerUserId: "u-existing" },
+      { type: "group", peerUserId: "u-new" },
+    ],
+  });
+  assert.deepEqual(
+    matched.map((u) => u.id),
+    ["u-name-exact", "u-new"],
+  );
+
+  // Multi-word ФИО query matches regardless of word order, and email/tag queries match too.
+  assert.deepEqual(
+    findQuickSearchContacts({
+      users,
+      query: "Олегович Иван",
+      currentUserId: "me",
+      matchedConversations: [],
+    }).map((u) => u.id),
+    ["u-new"],
+  );
+  assert.deepEqual(
+    findQuickSearchContacts({
+      users,
+      query: "devops",
+      currentUserId: "me",
+      matchedConversations: [],
+    }).map((u) => u.id),
+    ["u-new"],
+  );
+
+  // Respects limit parameter.
+  assert.equal(
+    findQuickSearchContacts({
+      users,
+      query: "иван",
+      currentUserId: "me",
+      matchedConversations: [],
+      limit: 1,
+    }).length,
+    1,
+  );
+});
+
+test("formatQuickSearchContactSubtitle falls back cleanly across contact fields", () => {
+  assert.equal(
+    formatQuickSearchContactSubtitle({
+      displayName: "Анна",
+      jobTitle: "Дизайнер",
+      email: "anna@company.test",
+    }),
+    "Дизайнер · anna@company.test",
+  );
+  assert.equal(
+    formatQuickSearchContactSubtitle({
+      displayName: "Анна",
+      phone: "+7 999 000-00-00",
+    }),
+    "+7 999 000-00-00",
+  );
+  assert.equal(
+    formatQuickSearchContactSubtitle({
+      displayName: "Анна",
+      tags: ["Frontend", "Design", "Extra"],
+    }),
+    "#Frontend #Design",
+  );
+  assert.equal(formatQuickSearchContactSubtitle({ displayName: "Анна" }), "Контакт");
 });

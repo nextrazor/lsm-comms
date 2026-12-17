@@ -16,6 +16,7 @@ import {
   MonitorOff,
   MonitorUp,
   MoreVertical,
+  PenTool,
   Phone,
   Plus,
   RefreshCw,
@@ -381,6 +382,22 @@ export function MeetingHeaderAndBanners() {
               </button>
             </>
           )}
+          <button
+            type="button"
+            data-testid="toggle-whiteboard-btn"
+            onClick={c.whiteboard.toggleWhiteboardStage}
+            title="Совместная доска"
+            aria-label="Доска"
+            className={`relative hidden sm:inline-flex h-9 items-center gap-1.5 rounded-lg px-2 text-xs font-medium transition cursor-pointer ${c.whiteboard.stageOpen ? "bg-emerald-500/20 text-emerald-200 ring-1 ring-emerald-400/35" : "text-zinc-300 hover:bg-white/[0.08] hover:text-white"}`}
+          >
+            <PenTool className="h-[17px] w-[17px]" />
+            <span className="hidden md:inline">Доска</span>
+            {c.whiteboard.boards.length > 0 && (
+              <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-emerald-500/25 px-1 text-[10px] font-semibold tabular-nums text-emerald-200">
+                {c.whiteboard.boards.length}
+              </span>
+            )}
+          </button>
           {c.showBreakoutButton && (
             <button
               type="button"

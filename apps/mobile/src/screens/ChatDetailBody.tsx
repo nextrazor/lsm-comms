@@ -432,6 +432,7 @@ export function ChatDetailBody(props: ChatDetailBodyProps) {
         serverUrl={serverUrl}
         token={token}
         conversation={conversation}
+        activeTopic={telegram.activeTopic}
         currentUserId={currentUserId}
         currentUserRole={currentUserRole}
         isThread={isThread}
@@ -462,6 +463,11 @@ export function ChatDetailBody(props: ChatDetailBodyProps) {
         onToggleConvPin={ui.handleToggleConvPin}
         onOpenFolders={() => ui.setAssignFoldersOpen(true)}
         onToggleConvMute={ui.handleToggleConvMute}
+        onToggleTopicMute={
+          telegram.activeTopic
+            ? () => void telegram.toggleTopicMute(telegram.activeTopic!)
+            : undefined
+        }
         onOpenSharedMedia={() => ui.setSharedMediaOpen(true)}
         onOpenClean={() => ui.setCleanOpen(true)}
         onOpenMembers={() => ui.setChatInfoTab("members")}

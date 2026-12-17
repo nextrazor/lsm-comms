@@ -5,14 +5,15 @@ import {
   type MeetingInsightsResponseDTO,
   type MeetingSummary,
   type RecordingDTO,
+  type WhiteboardSummaryDTO,
 } from "@lsm/shared/client";
-import { File, Paths } from "expo-file-system";
-import * as Sharing from "expo-sharing";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, Pressable, ScrollView, Share, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { mobileApi } from "../../api";
+import { MobileWhiteboardModal } from "../../components/whiteboard/MobileWhiteboardModal";
 import { BackPriority, useBackHandler } from "../../hooks/useBackHandler";
+import { saveRemoteFileToDevice } from "../../lib/mobileFileShare";
 import { formatShortDateTime, SPACING, useAppTheme } from "../../theme";
 import { Badge, Btn, copyText, createThemedStyles, ErrorBanner, SegmentedTabs } from "../../ui";
 import {
@@ -24,6 +25,7 @@ import {
   MeetingDetailsChatTab,
   MeetingDetailsRecordingsTab,
   MeetingDetailsTranscriptTab,
+  MeetingDetailsWhiteboardsTab,
 } from "./MeetingDetailsTabs";
 
 interface MeetingDetailsScreenProps {
@@ -50,7 +52,10 @@ export function MeetingDetailsScreen({
   const { colors } = useAppTheme();
   const s = useStyles();
   const [meeting, setMeeting] = useState<MeetingSummary>(initialMeeting);
-  const [tab, setTab] = useState<"chat" | "recordings" | "transcript">("chat");
+  const [tab, setTab] = useState<"chat" | "recordings" | "transcript" | "whiteboards">("chat");
+  const [whiteboards, setWhiteboards] = useState<WhiteboardSummaryDTO[]>([]);
+  const [wbLoading, setWbLoading] = useState(false);
+  const [openBoard, setOpenBoard] = useState<WhiteboardSummaryDTO | null>(null);
   const [copied, setCopied] = useState(false);
   const [busyAction, setBusyAction] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -91,6 +96,8 @@ export function MeetingDetailsScreen({
   const sched = resolveMeetingCardSchedule(meeting);
   const canManage = Boolean(meeting.isOrganizer || meeting.canModerate);
   const shareUrl = buildMeetingShareUrl(serverUrl, meeting.inviteSlug);
+  const meetingLifecycleKey = `${meeting.id}:${meeting.status}:${meeting.activeRecordingId ?? ""}`;
+  const prevMeetingLifecycleKeyRef = useRef(meetingLifecycleKey);
 
   useBackHandler(
     () => {
@@ -134,6 +141,18 @@ export function MeetingDetailsScreen({
   const loadTabData = useCallback(async () => {
     setError(null);
     if (tab === "chat") return loadChat();
+    if (tab === "whiteboards") {
+      setWbLoading(true);
+      try {
+        const res = await mobileApi.listMeetingWhiteboards(serverUrl, token, meeting.id);
+        setWhiteboards(res.whiteboards);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Не удалось загрузить доски");
+      } finally {
+        setWbLoading(false);
+      }
+      return;
+    }
     if (tab === "recordings" && meeting.canAccessRecordings) {
       setRecLoading(true);
       try {
@@ -175,16 +194,22 @@ export function MeetingDetailsScreen({
     void loadTabData();
   }, [loadTabData]);
 
+  useEffect(() => {
+    if (prevMeetingLifecycleKeyRef.current === meetingLifecycleKey) return;
+    prevMeetingLifecycleKeyRef.current = meetingLifecycleKey;
+    if (tab !== "chat") void loadTabData();
+  }, [loadTabData, meetingLifecycleKey, tab]);
+
   const downloadAndShare = async (key: string, url: string, filename: string, errMsg: string) => {
     setDownloadKey(key);
     setError(null);
     try {
-      const dest = new File(Paths.cache, filename);
-      const downloaded = await File.downloadFileAsync(url, dest, {
+      const res = await saveRemoteFileToDevice(url, filename, {
         headers: { Authorization: `Bearer ${token}` },
-        idempotent: true,
       });
-      await Sharing.shareAsync(downloaded.uri);
+      if (res.status === "saved") {
+        Alert.alert("Файл сохранён", `${res.fileName} сохранён на устройство.`);
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : errMsg);
     } finally {
@@ -369,10 +394,17 @@ export function MeetingDetailsScreen({
             { id: "chat", label: "Чат", icon: "chatbubble-outline" },
             { id: "recordings", label: "Записи", icon: "recording-outline" },
             { id: "transcript", label: "Транскрипт", icon: "document-text-outline" },
+            { id: "whiteboards", label: "Доски", icon: "easel-outline" },
           ]}
         />
 
-        {tab === "chat" ? (
+        {tab === "whiteboards" ? (
+          <MeetingDetailsWhiteboardsTab
+            whiteboards={whiteboards}
+            loading={wbLoading}
+            onSelectBoard={setOpenBoard}
+          />
+        ) : tab === "chat" ? (
           <MeetingDetailsChatTab
             messages={messages}
             loading={chatLoading}
@@ -422,6 +454,16 @@ export function MeetingDetailsScreen({
           />
         )}
       </ScrollView>
+      <MobileWhiteboardModal
+        embedded
+        visible={Boolean(openBoard)}
+        serverUrl={serverUrl}
+        token={token}
+        board={openBoard}
+        readonly={meeting.status === "ended"}
+        onClose={() => setOpenBoard(null)}
+        onToast={setError}
+      />
     </SafeAreaView>
   );
 }

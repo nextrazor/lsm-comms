@@ -5,9 +5,10 @@ import {
   type MeetingSummary,
   type RecordingDTO,
   type TranscriptExportFormat,
+  type WhiteboardSummaryDTO,
 } from "@lsm/shared/client";
 import { useVideoPlayer, VideoView } from "expo-video";
-import { ActivityIndicator, Text, View } from "react-native";
+import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import { buildAuthAssetUrl, mobileApi } from "../../api";
 import { formatShortDateTime, RADII, useAppTheme } from "../../theme";
 import { Badge, Btn, createThemedStyles, ErrorBanner, FormField } from "../../ui";
@@ -254,6 +255,38 @@ export function MeetingDetailsTranscriptTab({
           </View>
         ))
       )}
+    </View>
+  );
+}
+
+export function MeetingDetailsWhiteboardsTab({
+  whiteboards,
+  loading,
+  onSelectBoard,
+}: {
+  whiteboards: WhiteboardSummaryDTO[];
+  loading: boolean;
+  onSelectBoard: (board: WhiteboardSummaryDTO) => void;
+}) {
+  const { colors } = useAppTheme();
+  const s = useStyles();
+
+  return (
+    <View style={s.tabBody}>
+      <Text style={s.secTitle}>Совместные доски встречи</Text>
+      {loading ? <ActivityIndicator size="small" color={colors.accent} /> : null}
+      {whiteboards.length === 0 && !loading ? (
+        <Text style={s.mutedText}>Во время встречи доски не создавались</Text>
+      ) : null}
+      {whiteboards.map((wb) => (
+        <Pressable key={wb.id} onPress={() => onSelectBoard(wb)} style={s.msgBubble}>
+          <View style={s.rowBetween}>
+            <Text style={s.msgAuthor}>{wb.title}</Text>
+            <Badge tone="neutral" label={`${wb.elementCount} эл.`} />
+          </View>
+          <Text style={s.mutedText}>Обновлена: {formatShortDateTime(wb.updatedAt)}</Text>
+        </Pressable>
+      ))}
     </View>
   );
 }

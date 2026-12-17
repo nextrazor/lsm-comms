@@ -1,7 +1,9 @@
-import type {
-  ChatMessageDTO,
-  ConversationSummaryDTO,
-  GlobalSearchMessageDTO,
+import {
+  type ChatMessageDTO,
+  type ConversationSummaryDTO,
+  findQuickSearchContacts,
+  type GlobalSearchMessageDTO,
+  type PublicUser,
 } from "@lsm/shared/client";
 import type { Dispatch, SetStateAction } from "react";
 
@@ -102,4 +104,45 @@ export function buildInChatSearchProps(p: {
     },
     onClose: p.closeSearch,
   };
+}
+
+const MOBILE_QUICK_SEARCH_CONTACTS_LIMIT = 15;
+
+/**
+ * Finds directory contacts matching the Mobile Chats quick search, excluding self, guests,
+ * AI agents, and contacts whose DM is already shown in matchedConversations.
+ */
+export function getMobileQuickSearchContacts(opts: {
+  users: readonly PublicUser[];
+  query: string;
+  currentUserId: string;
+  matchedConversations: readonly ConversationSummaryDTO[];
+  isGuest: boolean;
+  hasAttachmentOnly: boolean;
+}): PublicUser[] {
+  return findQuickSearchContacts({
+    users: opts.users,
+    query: opts.query,
+    currentUserId: opts.currentUserId,
+    matchedConversations: opts.matchedConversations,
+    disabled: opts.isGuest || opts.hasAttachmentOnly,
+    limit: MOBILE_QUICK_SEARCH_CONTACTS_LIMIT,
+  });
+}
+
+/**
+ * Returns true when ChatsScreen should display the empty state (no archived chats, no global
+ * messages, and no quick-search contact matches).
+ */
+export function shouldShowChatsListEmptyState(opts: {
+  hasAttachmentOnly: boolean;
+  archivedCount: number;
+  globalMessagesCount: number;
+  quickSearchContactsCount: number;
+}): boolean {
+  return (
+    (opts.hasAttachmentOnly || opts.archivedCount === 0) &&
+    opts.globalMessagesCount === 0 &&
+    opts.quickSearchContactsCount === 0
+  );
 }

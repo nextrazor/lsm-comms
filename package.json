@@ -1,7 +1,7 @@
 {
   "name": "lsm-comms",
   "private": true,
-  "version": "0.2.12",
+  "version": "0.2.13",
   "description": "LSM.Comms — FOSS corporate VCS, messenger, calling, and AI connector platform",
   "packageManager": "pnpm@11.20.0",
   "scripts": {
@@ -72,6 +72,7 @@
     "test:e2e:async-uploads": "node scripts/e2e.mjs chat-core --case async-uploads",
     "test:e2e:moderation-formatting": "node scripts/e2e.mjs chat-v2-moderation --case moderation-formatting",
     "test:e2e:breakouts": "node scripts/e2e.mjs vcs-breakouts",
+    "test:e2e:whiteboard": "node scripts/e2e.mjs whiteboard",
     "test:e2e:user-fixes": "node scripts/e2e.mjs user-fixes"
   },
   "devDependencies": {

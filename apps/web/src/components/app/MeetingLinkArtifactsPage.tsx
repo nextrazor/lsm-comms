@@ -5,23 +5,28 @@ import {
   type TranscriptExportFormat,
 } from "@lsm/shared/client";
 import {
-  ArrowLeft,
-  CalendarClock,
-  Check,
-  Copy,
   Download,
   FileText,
   Film,
   Loader2,
   Lock,
-  LogIn,
   MessageSquare,
+  PenTool,
   Sparkles,
-  Video,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { api } from "../../api";
 import { ChatPanel } from "../ChatPanel";
+import {
+  MeetingLinkArtifactsErrorView,
+  MeetingLinkArtifactsHeader,
+} from "./MeetingLinkArtifactsHeader";
+
+const MeetingArtifactsWhiteboardsTab = lazy(() =>
+  import("../whiteboard/MeetingArtifactsWhiteboardsTab").then((m) => ({
+    default: m.MeetingArtifactsWhiteboardsTab,
+  })),
+);
 
 const formatDuration = (sec: number | null) =>
   sec === null || !Number.isFinite(sec) || sec < 0
@@ -55,7 +60,7 @@ export function MeetingLinkArtifactsPage({
   const [data, setData] = useState<MeetingLinkArtifactsDTO | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [tab, setTab] = useState<"chat" | "recordings" | "transcripts">("chat");
+  const [tab, setTab] = useState<"chat" | "recordings" | "transcripts" | "whiteboards">("chat");
   const [copied, setCopied] = useState(false);
   const [exportingFmt, setExportingFmt] = useState<TranscriptExportFormat | null>(null);
   const [exportError, setExportError] = useState<string | null>(null);
@@ -69,6 +74,7 @@ export function MeetingLinkArtifactsPage({
       if (!res.canAccessChat) {
         if (res.canAccessRecordings) setTab("recordings");
         else if (res.canAccessTranscript) setTab("transcripts");
+        else if ((res.whiteboards?.length ?? 0) > 0) setTab("whiteboards");
       }
     } catch (err) {
       setData(null);
@@ -127,38 +133,12 @@ export function MeetingLinkArtifactsPage({
 
   if (!data || error) {
     return (
-      <div
-        data-testid="meeting-link-artifacts-error"
-        className="flex min-h-screen items-center justify-center bg-canvas p-4 text-slate-100"
-      >
-        <div className="w-full max-w-md rounded-2xl border border-white/[0.08] bg-surface p-7 text-center shadow-2xl space-y-4">
-          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-amber-500/35 bg-amber-500/15 text-amber-400">
-            <Lock className="h-6 w-6" />
-          </div>
-          <h1 className="text-lg font-semibold text-white">Материалы встречи недоступны</h1>
-          <p className="text-sm text-rose-300">{error || "Не удалось открыть материалы встречи"}</p>
-          <div className="flex flex-col gap-2 pt-1">
-            {!user && onSwitchEmployeeLogin && (
-              <button
-                type="button"
-                data-testid="artifacts-switch-employee-login-btn"
-                onClick={onSwitchEmployeeLogin}
-                className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-accent px-4 py-2.5 text-sm font-medium text-white hover:bg-accent-hover transition cursor-pointer"
-              >
-                <LogIn className="h-4 w-4" />
-                Войти как сотрудник
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={onBack}
-              className="w-full rounded-xl border border-white/10 bg-surface-elevated px-4 py-2 text-sm font-medium text-slate-200 hover:bg-surface-hover transition cursor-pointer"
-            >
-              {user ? "Вернуться к встречам" : "На главную"}
-            </button>
-          </div>
-        </div>
-      </div>
+      <MeetingLinkArtifactsErrorView
+        error={error}
+        user={user}
+        onBack={onBack}
+        onSwitchEmployeeLogin={onSwitchEmployeeLogin}
+      />
     );
   }
 
@@ -176,70 +156,15 @@ export function MeetingLinkArtifactsPage({
       data-testid="meeting-link-artifacts-page"
       className="flex h-dvh flex-col overflow-hidden bg-canvas text-slate-100"
     >
-      <header className="shrink-0 border-b border-white/[0.07] bg-surface-subtle px-4 py-3 space-y-2">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2 min-w-0">
-            <button
-              type="button"
-              data-testid="meeting-link-artifacts-back-btn"
-              onClick={onBack}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.09] bg-surface-elevated px-2.5 text-xs font-medium text-slate-200 hover:bg-surface-hover transition cursor-pointer"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              {user ? "К встречам" : "Назад"}
-            </button>
-            {!user && (
-              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-sky-400">
-                <Video className="h-4 w-4" />
-                LSM.Comms
-              </span>
-            )}
-            <h1 className="truncate text-sm sm:text-base font-semibold text-white">
-              {meeting.title}
-            </h1>
-            <span
-              data-testid="meeting-link-ended-badge"
-              className="inline-flex items-center rounded-full border border-white/[0.12] bg-white/[0.06] px-2.5 py-0.5 text-[11px] font-medium text-slate-300"
-            >
-              Встреча завершена
-            </span>
-            {meeting.scheduledAt && (
-              <span className="inline-flex items-center gap-1 rounded-full border border-sky-500/30 bg-sky-500/15 px-2 py-0.5 text-[11px] font-medium text-sky-200">
-                <CalendarClock className="h-3 w-3" />
-                {formatDateTimeRu(meeting.scheduledAt)} ({meeting.durationMinutes} мин)
-              </span>
-            )}
-          </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handleCopyLink}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.09] bg-surface-elevated px-2.5 text-xs font-medium text-slate-200 hover:bg-surface-hover transition cursor-pointer"
-            >
-              {copied ? (
-                <Check className="h-3.5 w-3.5 text-emerald-400" />
-              ) : (
-                <Copy className="h-3.5 w-3.5 text-slate-400" />
-              )}
-              <span className="hidden sm:inline">{copied ? "Скопировано" : "Ссылка"}</span>
-            </button>
-            {!user && onSwitchEmployeeLogin && (
-              <button
-                type="button"
-                data-testid="artifacts-header-login-btn"
-                onClick={onSwitchEmployeeLogin}
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3 text-xs font-medium text-white hover:bg-accent-hover transition cursor-pointer"
-              >
-                <LogIn className="h-3.5 w-3.5" />
-                Войти как сотрудник
-              </button>
-            )}
-          </div>
-        </div>
-        {meeting.description && (
-          <p className="text-xs text-slate-400 line-clamp-2">{meeting.description}</p>
-        )}
-      </header>
+      <MeetingLinkArtifactsHeader
+        meeting={meeting}
+        user={user}
+        copied={copied}
+        onBack={onBack}
+        onCopyLink={handleCopyLink}
+        onSwitchEmployeeLogin={onSwitchEmployeeLogin}
+        formatDateTimeRu={formatDateTimeRu}
+      />
 
       <nav className="flex shrink-0 items-center gap-1 border-b border-white/[0.07] bg-surface px-4 py-1.5">
         <button
@@ -285,9 +210,27 @@ export function MeetingLinkArtifactsPage({
             Транскрибация и итоги ({data.canAccessTranscript ? transcriptCount : "—"})
           </span>
         </button>
+        <button
+          type="button"
+          data-testid="artifacts-tab-whiteboards"
+          onClick={() => setTab("whiteboards")}
+          className={tabCls(tab === "whiteboards")}
+        >
+          <PenTool className="h-3.5 w-3.5" />
+          <span className="tabular-nums">Доски ({data.whiteboards?.length ?? 0})</span>
+        </button>
       </nav>
 
-      {tab === "chat" ? (
+      {tab === "whiteboards" ? (
+        <Suspense fallback={<div className="p-6 text-xs text-slate-400">Загрузка досок…</div>}>
+          <MeetingArtifactsWhiteboardsTab
+            token={effectiveToken}
+            meetingId={meeting.id}
+            initialWhiteboards={data.whiteboards ?? []}
+            readOnly={data.isReadOnlyChat}
+          />
+        </Suspense>
+      ) : tab === "chat" ? (
         !data.canAccessChat || !effectiveToken ? (
           <div className="flex flex-1 items-center justify-center p-6">
             <div className="max-w-md rounded-xl border border-amber-500/30 bg-amber-500/10 p-6 text-center space-y-2">

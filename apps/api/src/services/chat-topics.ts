@@ -6,11 +6,18 @@ import {
 } from "@lsm/shared";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { db, pool } from "../db/index.js";
-import { conversations, conversationTopics, messages, scheduledMessages } from "../db/schema.js";
+import {
+  conversations,
+  conversationTopicPreferences,
+  conversationTopics,
+  messages,
+  scheduledMessages,
+} from "../db/schema.js";
 import { HttpError } from "../lib/http.js";
 import { toIso, toIsoOrNull } from "../lib/serializers.js";
 import { getSocketServer } from "../realtime/socket.js";
 import type { AnyAuthToken } from "./auth.js";
+import { activeMuteDate } from "./conversation-access.js";
 import { softDeleteMessages } from "./conversation-messages.js";
 
 const GENERAL_TOPIC_TITLE = "Общий чат";
@@ -23,7 +30,9 @@ const BACKFILL_BATCH = 500;
 const UNREAD_COUNT_CAP = 1000;
 
 type TopicRow = typeof conversationTopics.$inferSelect;
-type TopicStats = Pick<ConversationTopicDTO, "messageCount" | "unreadCount" | "lastMessage">;
+type TopicStats = Pick<ConversationTopicDTO, "messageCount" | "unreadCount" | "lastMessage"> & {
+  mutedUntil?: string | null;
+};
 type DbExec = typeof db | Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 /** Serialises topic creation / General bootstrap per conversation (same key everywhere). */
@@ -53,6 +62,7 @@ export function toTopicDto(row: TopicRow, stats?: TopicStats): ConversationTopic
     isClosed: row.isClosed,
     createdById: row.createdById,
     unreadCount: stats?.unreadCount ?? 0,
+    mutedUntil: stats?.mutedUntil ?? null,
     messageCount: stats?.messageCount ?? row.messageCount,
     lastMessage: stats?.lastMessage ?? null,
     lastMessageAt: toIsoOrNull(row.lastMessageAt),
@@ -110,8 +120,9 @@ export async function loadTopicDtos(
       ),
     );
   if (topicRows.length === 0) return [];
+  const topicIds = topicRows.map((t) => t.id);
   const lastIds = topicRows.flatMap((t) => (t.lastMessageId ? [t.lastMessageId] : []));
-  const [lastRows, unreadRes] = await Promise.all([
+  const [lastRows, unreadRes, prefRows] = await Promise.all([
     lastIds.length > 0
       ? db
           .select({
@@ -129,19 +140,38 @@ export async function loadTopicDtos(
       ? pool.query<{ topicId: string; unreadCount: number }>(TOPIC_UNREAD_SQL, [
           conversationId,
           userId,
-          topicRows.map((t) => t.id),
+          topicIds,
         ])
       : { rows: [] },
+    userId
+      ? db
+          .select({
+            topicId: conversationTopicPreferences.topicId,
+            mutedUntil: conversationTopicPreferences.mutedUntil,
+          })
+          .from(conversationTopicPreferences)
+          .where(
+            and(
+              eq(conversationTopicPreferences.userId, userId),
+              inArray(conversationTopicPreferences.topicId, topicIds),
+            ),
+          )
+      : [],
   ]);
 
+  const nowMs = Date.now();
   const lastById = new Map(lastRows.map((r) => [r.id, r]));
   const unreadByTopic = new Map(unreadRes.rows.map((r) => [r.topicId, Number(r.unreadCount)]));
+  const mutedByTopic = new Map(
+    prefRows.map((r) => [r.topicId, toIsoOrNull(activeMuteDate(r.mutedUntil, nowMs))]),
+  );
   return sortTopics(
     topicRows.map((row) => {
       const last = row.lastMessageId ? lastById.get(row.lastMessageId) : undefined;
       return toTopicDto(row, {
         messageCount: Math.max(0, row.messageCount),
         unreadCount: unreadByTopic.get(row.id) ?? 0,
+        mutedUntil: mutedByTopic.get(row.id) ?? null,
         lastMessage: last
           ? {
               id: last.id,

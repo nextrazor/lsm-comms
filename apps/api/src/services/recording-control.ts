@@ -1,6 +1,6 @@
-import { and, eq, ne } from "drizzle-orm";
+import { and, desc, eq, inArray, ne } from "drizzle-orm";
 import { db } from "../db/index.js";
-import { callSessions, recordings } from "../db/schema.js";
+import { callSessions, meetingParticipants, recordings } from "../db/schema.js";
 import { HttpError } from "../lib/http.js";
 import { getSocketServer } from "../realtime/socket.js";
 import { dispatchRecordingReadyWebhooks } from "./ai-connector.js";
@@ -10,8 +10,14 @@ import { headObjectSizeFromS3 } from "./s3.js";
 import { postSystemMessage } from "./system-message.js";
 
 const pendingFallbackTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const stoppingRecordingIds = new Set<string>();
+
+export function isRecordingStopping(recordingId: string): boolean {
+  return stoppingRecordingIds.has(recordingId);
+}
 
 export function cancelRecordingCompletionFallback(recordingId: string): void {
+  stoppingRecordingIds.delete(recordingId);
   const timer = pendingFallbackTimers.get(recordingId);
   if (!timer) return;
   clearTimeout(timer);
@@ -21,6 +27,7 @@ export function cancelRecordingCompletionFallback(recordingId: string): void {
 export function stopRecordingFallbackTimers(): void {
   for (const timer of pendingFallbackTimers.values()) clearTimeout(timer);
   pendingFallbackTimers.clear();
+  stoppingRecordingIds.clear();
 }
 
 const hasRealLivekitEgress = (egressId: string | null | undefined) => {
@@ -28,12 +35,73 @@ const hasRealLivekitEgress = (egressId: string | null | undefined) => {
   return Boolean(trimmed && !trimmed.startsWith("mock") && !trimmed.startsWith("local"));
 };
 
-function emitRecordingStatus(
+export function listActiveSessionRecordings(meetingId: string) {
+  return db
+    .select()
+    .from(recordings)
+    .where(
+      and(
+        eq(recordings.callSessionId, meetingId),
+        inArray(recordings.status, ["starting", "active"]),
+      ),
+    )
+    .orderBy(desc(recordings.createdAt));
+}
+
+export async function findActiveLiveRecording(
+  meetingId: string,
+): Promise<typeof recordings.$inferSelect | null> {
+  const rows = await listActiveSessionRecordings(meetingId);
+  return rows.find((r) => !stoppingRecordingIds.has(r.id)) ?? null;
+}
+
+export async function hasOtherActiveRecording(
+  meetingId: string,
+  excludeRecordingId?: string,
+): Promise<boolean> {
+  const rows = await db
+    .select({ id: recordings.id })
+    .from(recordings)
+    .where(
+      and(
+        eq(recordings.callSessionId, meetingId),
+        inArray(recordings.status, ["starting", "active"]),
+        ...(excludeRecordingId ? [ne(recordings.id, excludeRecordingId)] : []),
+      ),
+    );
+  return rows.some((r) => !stoppingRecordingIds.has(r.id));
+}
+
+export async function emitMeetingUpdatedForParticipants(meeting: {
+  id: string;
+  createdById: string | null;
+}): Promise<void> {
+  const io = getSocketServer();
+  if (!io) return;
+  try {
+    const parts = await db
+      .select({ userId: meetingParticipants.userId })
+      .from(meetingParticipants)
+      .where(eq(meetingParticipants.callSessionId, meeting.id));
+    const seen = new Set<string>();
+    for (const uid of [...parts.map((p) => p.userId), meeting.createdById ?? ""]) {
+      if (!uid || seen.has(uid)) continue;
+      seen.add(uid);
+      io.to(`user:${uid}`).emit("meeting:updated", { meetingId: meeting.id });
+    }
+  } catch {
+    /* ignore transient socket/DB broadcast error */
+  }
+}
+
+export function emitRecordingStatus(
   meetingId: string,
   conversationId: string,
-  status: "stopping" | "completed",
+  status: "stopping" | "completed" | "failed",
 ): void {
-  getSocketServer()?.to(`conversation:${conversationId}`).emit("meeting:recording", {
+  const io = getSocketServer();
+  if (!io) return;
+  io.to(`conversation:${conversationId}`).to(`meeting:${meetingId}`).emit("meeting:recording", {
     meetingId,
     recordingId: null,
     mode: null,
@@ -48,7 +116,8 @@ function scheduleRecordingCompletionFallback(
   delayMs = 12_000,
   attempt = 1,
 ): void {
-  cancelRecordingCompletionFallback(recordingId);
+  const existing = pendingFallbackTimers.get(recordingId);
+  if (existing) clearTimeout(existing);
   const timer = setTimeout(() => {
     pendingFallbackTimers.delete(recordingId);
     void (async () => {
@@ -58,18 +127,54 @@ function scheduleRecordingCompletionFallback(
           .from(recordings)
           .where(eq(recordings.id, recordingId))
           .limit(1);
-        if (!rec || rec.status === "completed" || rec.status === "failed") return;
-        const sizeBytes = await headObjectSizeFromS3(rec.s3Key);
-        if (sizeBytes === null || sizeBytes <= 0) {
-          if (attempt < 2)
-            scheduleRecordingCompletionFallback(meetingId, recordingId, 20_000, attempt + 1);
+        if (!rec || rec.status === "completed" || rec.status === "failed") {
+          stoppingRecordingIds.delete(recordingId);
           return;
         }
+        const sizeBytes = await headObjectSizeFromS3(rec.s3Key);
         const completedAt = new Date();
         const durationSec = Math.max(
           0,
           Math.round((completedAt.getTime() - rec.createdAt.getTime()) / 1000),
         );
+        if (sizeBytes === null || sizeBytes <= 0) {
+          if (attempt < 3) {
+            scheduleRecordingCompletionFallback(
+              meetingId,
+              recordingId,
+              attempt === 1 ? 20_000 : 30_000,
+              attempt + 1,
+            );
+            return;
+          }
+          // After 3 checks (~62s) without an S3 file or egress_ended webhook, close the orphaned
+          // recording row as failed so it never stays stuck in "active" forever.
+          stoppingRecordingIds.delete(recordingId);
+          const [failedRec] = await db
+            .update(recordings)
+            .set({ status: "failed", completedAt, durationSec })
+            .where(
+              and(
+                eq(recordings.id, rec.id),
+                ne(recordings.status, "completed"),
+                ne(recordings.status, "failed"),
+              ),
+            )
+            .returning();
+          if (!failedRec) return;
+          const [meeting] = await db
+            .select()
+            .from(callSessions)
+            .where(eq(callSessions.id, meetingId))
+            .limit(1);
+          if (!meeting) return;
+          if (!(await hasOtherActiveRecording(meeting.id, failedRec.id))) {
+            emitRecordingStatus(meeting.id, meeting.conversationId, "failed");
+          }
+          void emitMeetingUpdatedForParticipants(meeting);
+          return;
+        }
+        stoppingRecordingIds.delete(recordingId);
         const [updatedRec] = await db
           .update(recordings)
           .set({ status: "completed", completedAt, durationSec, sizeBytes })
@@ -89,7 +194,10 @@ function scheduleRecordingCompletionFallback(
           .where(eq(callSessions.id, meetingId))
           .limit(1);
         if (!meeting) return;
-        emitRecordingStatus(meeting.id, meeting.conversationId, "completed");
+        if (!(await hasOtherActiveRecording(meeting.id, updatedRec.id))) {
+          emitRecordingStatus(meeting.id, meeting.conversationId, "completed");
+        }
+        void emitMeetingUpdatedForParticipants(meeting);
         await postSystemMessage(
           meeting.conversationId,
           `Запись встречи готова и сохранена в S3: ${updatedRec.s3Key}`,
@@ -126,16 +234,22 @@ export async function stopAndFinalizeRecording(input: {
     0,
     Math.round((stoppedAt.getTime() - recording.createdAt.getTime()) / 1000),
   );
+  const isRealEgress = hasRealLivekitEgress(recording.egressId);
+  if (isRealEgress) stoppingRecordingIds.add(recording.id);
   if (recording.egressId) await stopMeetingRecording(recording.egressId).catch(() => {});
 
-  if (hasRealLivekitEgress(recording.egressId)) {
-    emitRecordingStatus(meeting.id, meeting.conversationId, "stopping");
+  if (isRealEgress) {
+    if (!(await hasOtherActiveRecording(meeting.id, recording.id))) {
+      emitRecordingStatus(meeting.id, meeting.conversationId, "stopping");
+    }
     if (input.stoppingSystemMessage)
       await postSystemMessage(meeting.conversationId, input.stoppingSystemMessage);
     scheduleRecordingCompletionFallback(meeting.id, recording.id, 12_000, 1);
+    void emitMeetingUpdatedForParticipants(meeting);
     return { status: "stopping", durationSec, sizeBytes: null, recording: null };
   }
 
+  stoppingRecordingIds.delete(recording.id);
   const sizeBytes = await headObjectSizeFromS3(recording.s3Key);
   const [updatedRec] = await db
     .update(recordings)
@@ -148,7 +262,10 @@ export async function stopAndFinalizeRecording(input: {
     .where(eq(recordings.id, recording.id))
     .returning();
   if (sizeBytes !== null) invalidateGlobalStorageUsageCache();
-  emitRecordingStatus(meeting.id, meeting.conversationId, "completed");
+  if (!(await hasOtherActiveRecording(meeting.id, recording.id))) {
+    emitRecordingStatus(meeting.id, meeting.conversationId, "completed");
+  }
+  void emitMeetingUpdatedForParticipants(meeting);
   if (input.immediateSystemMessage)
     await postSystemMessage(meeting.conversationId, input.immediateSystemMessage);
   if (updatedRec) void dispatchRecordingReadyWebhooks(meeting, updatedRec).catch(() => {});

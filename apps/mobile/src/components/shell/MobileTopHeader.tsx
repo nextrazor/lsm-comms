@@ -12,6 +12,7 @@ const NAV_SECTION_TITLE: Record<MobileNavSection | "admin", string> = {
   meetings: "Встречи",
   calendar: "Календарь",
   mail: "Почта",
+  whiteboards: "Доски",
   admin: "Администрирование",
 };
 

@@ -5,6 +5,7 @@ import {
   Layers,
   LayoutGrid,
   Link2,
+  PenTool,
   SmilePlus,
   Sparkles,
   User,
@@ -124,6 +125,25 @@ export function MeetingMoreMenu({ connected }: { connected: boolean }) {
         <span>Фон, размытие и устройства</span>
       </button>
       {(c.canModerateMeeting || c.canManageAgent) && <div className="my-1 h-px bg-white/[0.08]" />}
+      <button
+        type="button"
+        data-testid="more-menu-whiteboard-btn"
+        onClick={() => {
+          c.setOpenPopover(null);
+          c.whiteboard.toggleWhiteboardStage();
+        }}
+        className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-xs text-zinc-200 hover:bg-white/[0.08] transition cursor-pointer"
+      >
+        <span className="inline-flex items-center gap-2.5">
+          <PenTool className="h-4 w-4 text-emerald-400" />
+          <span>{c.whiteboard.stageOpen ? "Скрыть доску" : "Совместная доска"}</span>
+        </span>
+        {c.whiteboard.boards.length > 0 && (
+          <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
+            {c.whiteboard.boards.length}
+          </span>
+        )}
+      </button>
       {c.canModerateMeeting && (
         <button
           type="button"

@@ -67,9 +67,14 @@ import { getAvatarGradient, getInitials } from "../lib/uiHelpers";
 import {
   buildMonthGrid,
   buildUpcomingMixedEvents,
+  getCalendarEventBlockClass,
+  getCalendarEventPillClass,
+  getCalendarOutlookBlockClass,
+  getCalendarOutlookPillClass,
   isRescheduleFormDirty,
   MONTH_NAMES,
   RSVP_META,
+  resolveCalendarEventTone,
   WEEKDAY_HEADERS,
 } from "./calendar/calendarHelpers";
 import { ExternalEventDetailPanel } from "./calendar/ExternalEventDetailPanel";
@@ -238,13 +243,13 @@ export function CalendarSidebar({
                     key={`ext-${ext.id}`}
                     type="button"
                     onClick={() => onSelectExternalEvent(ext)}
-                    className={`block w-full text-left cursor-pointer rounded-xl border p-2.5 transition ${selectedExternalEventId === ext.id ? "border-cyan-400/60 bg-cyan-900/45" : "border-cyan-500/20 bg-cyan-950/25 hover:bg-cyan-950/45"}`}
+                    className={`block w-full text-left cursor-pointer rounded-xl border p-2.5 transition ${selectedExternalEventId === ext.id ? "border-cyan-400 bg-cyan-100 dark:border-cyan-400/60 dark:bg-cyan-900/45" : "border-cyan-200 bg-cyan-50 hover:bg-cyan-100/80 dark:border-cyan-500/20 dark:bg-cyan-950/25 dark:hover:bg-cyan-950/45"}`}
                   >
                     <div className="flex items-start justify-between gap-2">
-                      <span className="truncate text-xs font-semibold text-cyan-50">
+                      <span className="truncate text-xs font-semibold text-cyan-950 dark:text-cyan-50">
                         {ext.subject}
                       </span>
-                      <span className="shrink-0 rounded bg-cyan-500/20 px-1.5 py-0.5 text-[9px] font-semibold text-cyan-300">
+                      <span className="shrink-0 rounded bg-cyan-200/80 px-1.5 py-0.5 text-[9px] font-semibold text-cyan-900 dark:bg-cyan-500/20 dark:text-cyan-300">
                         Outlook
                       </span>
                     </div>
@@ -828,9 +833,9 @@ export function CalendarPanel({
                                     onSelectExternalEvent(ext);
                                   }}
                                   title={`Outlook: ${formatTimeHM(st)} ${ext.subject}`}
-                                  className={`flex w-full items-center gap-1 rounded-md px-1.5 py-0.5 text-left text-[11px] transition truncate ${selectedExternalEvent?.id === ext.id ? "bg-cyan-600 text-white ring-1 ring-cyan-300" : "bg-cyan-500/18 text-cyan-100 hover:bg-cyan-500/30 border border-cyan-500/35"}`}
+                                  className={`flex w-full items-center gap-1 rounded-md px-1.5 py-0.5 text-left text-[11px] transition truncate ${getCalendarOutlookPillClass(selectedExternalEvent?.id === ext.id)}`}
                                 >
-                                  <span className="shrink-0 font-mono text-[10px] opacity-80">
+                                  <span className="shrink-0 font-mono text-[10px] opacity-85">
                                     {formatTimeHM(st)}
                                   </span>
                                   <span className="min-w-0 flex-1 truncate font-medium">
@@ -854,16 +859,18 @@ export function CalendarPanel({
                                   onSelectEvent(ev);
                                 }}
                                 title={`${formatTimeHM(st)} ${ev.effectiveTitle}${ev.isModifiedOccurrence ? " (перенесена)" : ""}`}
-                                className={`flex w-full items-center gap-1 rounded-md px-1.5 py-0.5 text-left text-[11px] transition truncate ${sel ? "bg-accent text-white ring-1 ring-sky-300" : ev.isModifiedOccurrence ? "bg-amber-500/20 text-amber-100 hover:bg-amber-500/30 border border-amber-500/35" : ev.meeting.isOrganizer ? "bg-sky-500/20 text-sky-100 hover:bg-sky-500/30 border border-sky-500/30" : ev.meeting.isParticipant ? "bg-emerald-500/18 text-emerald-100 hover:bg-emerald-500/28 border border-emerald-500/30" : "bg-surface-elevated text-slate-200 border border-white/[0.06]"}`}
+                                className={`flex w-full items-center gap-1 rounded-md px-1.5 py-0.5 text-left text-[11px] transition truncate ${getCalendarEventPillClass(resolveCalendarEventTone({ selected: sel, isModifiedOccurrence: ev.isModifiedOccurrence, isOrganizer: ev.meeting.isOrganizer, isParticipant: ev.meeting.isParticipant }))}`}
                               >
-                                <span className="shrink-0 font-mono text-[10px] opacity-80">
+                                <span className="shrink-0 font-mono text-[10px] opacity-85">
                                   {formatTimeHM(st)}
                                 </span>
                                 <span className="min-w-0 flex-1 truncate font-medium">
                                   {ev.effectiveTitle}
                                 </span>
                                 {ev.isModifiedOccurrence && (
-                                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-300" />
+                                  <span
+                                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${sel ? "bg-amber-200" : "bg-amber-600 dark:bg-amber-300"}`}
+                                  />
                                 )}
                                 {ev.isRecurring && (
                                   <Repeat className="h-2.5 w-2.5 shrink-0 opacity-75" />
@@ -1032,11 +1039,13 @@ export function CalendarPanel({
                                     onSelectExternalEvent(ext);
                                   }}
                                   style={style}
-                                  className={`absolute z-20 overflow-hidden rounded-lg border px-1.5 py-1 text-left transition ${selectedExternalEvent?.id === ext.id ? "border-cyan-300 bg-cyan-600 text-white shadow-lg" : "border-cyan-400/45 bg-cyan-500/20 text-cyan-50 hover:bg-cyan-500/30"}`}
+                                  className={`absolute z-20 overflow-hidden rounded-lg border px-1.5 py-1 text-left transition ${getCalendarOutlookBlockClass(selectedExternalEvent?.id === ext.id)}`}
                                 >
-                                  <div className="flex items-center gap-1 text-[10px] font-mono opacity-85">
+                                  <div className="flex items-center gap-1 text-[10px] font-mono opacity-90">
                                     <span>{formatTimeHM(new Date(ext.startAt))}</span>
-                                    <span className="rounded bg-black/25 px-1 text-[8px]">
+                                    <span
+                                      className={`rounded px-1 text-[8px] font-semibold ${selectedExternalEvent?.id === ext.id ? "bg-white/20 text-white" : "bg-cyan-700/15 text-cyan-900 dark:bg-black/25 dark:text-cyan-50"}`}
+                                    >
                                       Outlook
                                     </span>
                                   </div>
@@ -1060,9 +1069,9 @@ export function CalendarPanel({
                                   onSelectEvent(ev);
                                 }}
                                 style={style}
-                                className={`absolute z-20 overflow-hidden rounded-lg border px-1.5 py-1 text-left transition ${sel ? "border-sky-300 bg-accent text-white shadow-lg" : ev.isModifiedOccurrence ? "border-amber-400/50 bg-amber-500/25 text-amber-50 hover:bg-amber-500/35" : ev.meeting.isOrganizer ? "border-sky-400/40 bg-sky-500/25 text-sky-50 hover:bg-sky-500/35" : "border-emerald-400/35 bg-emerald-500/20 text-emerald-50 hover:bg-emerald-500/30"}`}
+                                className={`absolute z-20 overflow-hidden rounded-lg border px-1.5 py-1 text-left transition ${getCalendarEventBlockClass(resolveCalendarEventTone({ selected: sel, isModifiedOccurrence: ev.isModifiedOccurrence, isOrganizer: ev.meeting.isOrganizer, isParticipant: ev.meeting.isParticipant }))}`}
                               >
-                                <div className="flex items-center gap-1 text-[10px] font-mono opacity-85">
+                                <div className="flex items-center gap-1 text-[10px] font-mono opacity-90">
                                   <span>{formatTimeHM(new Date(ev.startAt))}</span>
                                   {ev.isRecurring && <Repeat className="h-2.5 w-2.5 shrink-0" />}
                                 </div>
@@ -1461,7 +1470,7 @@ export function CalendarPanel({
                       {selectedEvent.meeting.timezone}
                     </div>
                     {selectedEvent.isModifiedOccurrence && (
-                      <div className="mt-1 text-[11px] text-amber-300/90">
+                      <div className="mt-1 text-[11px] text-amber-800 dark:text-amber-300/90">
                         Исходное время в серии:{" "}
                         {new Date(selectedEvent.originalStartAt).toLocaleString("ru-RU", {
                           day: "2-digit",
@@ -1677,7 +1686,7 @@ export function CalendarPanel({
                         <div
                           key={`opt-${email}`}
                           data-testid={`calendar-detail-optional-external-attendee-${email}`}
-                          className="flex items-center justify-between gap-2 rounded-xl border border-dashed border-amber-500/30 bg-amber-950/15 px-2.5 py-2"
+                          className="flex items-center justify-between gap-2 rounded-xl border border-dashed border-amber-500/30 bg-amber-50 dark:bg-amber-950/15 px-2.5 py-2"
                         >
                           <div className="flex min-w-0 items-center gap-2">
                             <div
@@ -1770,7 +1779,7 @@ export function CalendarPanel({
                       </button>
                     </div>
                     {selectedEvent.meeting.exchangeSynced && (
-                      <label className="flex items-center gap-2 text-[11px] text-rose-200/90 cursor-pointer select-none">
+                      <label className="flex items-center gap-2 text-[11px] text-rose-800 dark:text-rose-200/90 cursor-pointer select-none">
                         <input
                           type="checkbox"
                           data-testid="calendar-delete-silent-checkbox"

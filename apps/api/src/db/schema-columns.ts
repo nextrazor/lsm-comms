@@ -1,4 +1,12 @@
+import type { RecordingLayout, RecordingMode } from "@lsm/shared";
 import { boolean, integer, jsonb, text, timestamp } from "drizzle-orm/pg-core";
+
+export interface PausedRecordingState {
+  mode: RecordingMode;
+  layout: RecordingLayout;
+  startedById: string | null;
+  pausedAt: string;
+}
 
 export const pushPrefColumns = () => ({
   notifyMessages: boolean("notify_messages").notNull().default(true),
@@ -15,6 +23,8 @@ export const meetingAutomationColumns = () => ({
   autoStartRecording: boolean("auto_start_recording").notNull().default(false),
   autoGenerateSummary: boolean("auto_generate_summary").notNull().default(false),
   sendSummaryByEmail: boolean("send_summary_by_email").notNull().default(false),
+  emptyRoomSince: timestamp("empty_room_since", { withTimezone: true }),
+  pausedRecordingState: jsonb("paused_recording_state").$type<PausedRecordingState | null>(),
 });
 
 export const userAccountStateColumns = () => ({

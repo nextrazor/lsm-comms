@@ -31,6 +31,7 @@ import {
   startMeetingRecording,
   updateLivekitParticipantPermissions,
 } from "./livekit.js";
+import { clearPausedRecordingState } from "./meeting-empty-lifecycle.js";
 import {
   dispatchMeetingCallInvites,
   emitMeetingEventToUsers,
@@ -43,7 +44,11 @@ import {
   type VerifiedMeetingActor,
 } from "./meeting-security.js";
 import { checkRecordingQuota } from "./quotas.js";
-import { stopAndFinalizeRecording } from "./recording-control.js";
+import {
+  emitMeetingUpdatedForParticipants,
+  findActiveLiveRecording,
+  stopAndFinalizeRecording,
+} from "./recording-control.js";
 import { postSystemMessage } from "./system-message.js";
 
 export type MeetingRow = typeof callSessions.$inferSelect;
@@ -217,19 +222,8 @@ export async function controlRoomRecording(
   if (meeting.status === "ended")
     return deny(409, "Встреча уже завершена", "Meeting already ended");
 
-  const activeQ = db
-    .select()
-    .from(recordings)
-    .where(
-      and(
-        eq(recordings.callSessionId, meeting.id),
-        inArray(recordings.status, ["starting", "active"]),
-      ),
-    )
-    .orderBy(desc(recordings.createdAt))
-    .limit(1);
   if (input.action === "start") {
-    const [existing] = await activeQ;
+    const existing = await findActiveLiveRecording(meeting.id);
     if (existing)
       return {
         ok: true,
@@ -252,6 +246,7 @@ export async function controlRoomRecording(
         mode,
         layout,
       });
+      await clearPausedRecordingState(meeting.id);
       const [rec] = await db
         .insert(recordings)
         .values({
@@ -266,6 +261,7 @@ export async function controlRoomRecording(
         .returning();
       getSocketServer()
         ?.to(`conversation:${meeting.conversationId}`)
+        .to(`meeting:${meeting.id}`)
         .emit("meeting:recording", {
           meetingId: meeting.id,
           recordingId: rec!.id,
@@ -273,6 +269,7 @@ export async function controlRoomRecording(
           layout: mode === "audio_only" ? null : layout,
           status: "active",
         });
+      void emitMeetingUpdatedForParticipants(meeting);
       const modeLabel =
         mode === "audio_only"
           ? "только звук"
@@ -313,8 +310,9 @@ export async function controlRoomRecording(
     }
   }
 
-  const [activeRec] = await activeQ;
+  const activeRec = await findActiveLiveRecording(meeting.id);
   if (!activeRec) return deny(404, "Активная запись встречи не найдена", "No active recording");
+  await clearPausedRecordingState(meeting.id);
   const finalized = await stopAndFinalizeRecording({
     meeting,
     recording: activeRec,

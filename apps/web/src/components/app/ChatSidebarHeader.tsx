@@ -117,8 +117,8 @@ export function ChatSidebarHeader({
           type="button"
           data-testid="chat-list-compact-search-btn"
           onClick={onCompactSearch}
-          title="Поиск чатов"
-          aria-label="Поиск чатов"
+          title={isExternalUser ? "Поиск чатов" : "Поиск чатов и контактов"}
+          aria-label={isExternalUser ? "Поиск чатов" : "Поиск чатов и контактов"}
           className={`relative flex h-8 w-8 items-center justify-center rounded-lg transition ${
             sidebarSearch.trim()
               ? "bg-accent-soft text-accent"
@@ -174,7 +174,13 @@ export function ChatSidebarHeader({
                 type="text"
                 value={sidebarSearch}
                 onChange={(e) => setSidebarSearch(e.target.value)}
-                placeholder={effectiveNav === "meetings" ? "Поиск встреч..." : "Поиск чатов"}
+                placeholder={
+                  effectiveNav === "meetings"
+                    ? "Поиск встреч..."
+                    : isExternalUser
+                      ? "Поиск чатов"
+                      : "Поиск чатов и контактов"
+                }
                 className="h-full w-full min-w-0 flex-1 bg-transparent text-xs text-fg placeholder:text-fg-muted outline-none"
               />
               {sidebarSearch ? (

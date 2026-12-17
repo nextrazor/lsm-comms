@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   type ActiveGroupVideoChatDTO,
+  applyTopicPreferences,
   BANNED_MEMBERS_HEADING,
   BANNED_MEMBERS_HINT,
   type ConversationBanDTO,
@@ -21,11 +22,15 @@ import {
   isBuiltInBotUsername,
   isInGroupVideoChat,
   isPlushkinDm,
+  isTopicMuted,
   isTopicWritableForUser,
+  nextTopicMutedUntil,
   patchConversationList,
   resolveJumpTopicId,
   resolveTopicsBackTarget,
+  TOPIC_FOREVER_MUTE_ISO,
   toComposerBotCommands,
+  upsertTopic,
 } from "@lsm/shared/client";
 import { DEFAULT_BOT_FORM_PUBLIC } from "../src/components/chat/ChatBotEditorForm";
 import {
@@ -392,4 +397,26 @@ test("forum helpers preserve unread count on viewed notify, sum topic unreads an
   assert.equal(formatUnreadBadge(42), "42");
   assert.equal(formatUnreadBadge(999), "999");
   assert.equal(formatUnreadBadge(1000), "999+");
+});
+
+test("topic mute helpers toggle mute state and preserve per-user mutedUntil on broadcast updates", () => {
+  const topics = [topic("gen", { isGeneral: true }), topic("rel", { unreadCount: 3 })];
+  assert.equal(isTopicMuted(topics[1], NOW), false);
+  const nextMuted = nextTopicMutedUntil(topics[1], NOW);
+  assert.equal(nextMuted, TOPIC_FOREVER_MUTE_ISO);
+
+  const afterMute = applyTopicPreferences(topics, "rel", nextMuted);
+  assert.equal(isTopicMuted(afterMute[1], NOW), true);
+  assert.equal(isTopicMuted(afterMute[0], NOW), false);
+  assert.equal(nextTopicMutedUntil(afterMute[1], NOW), null);
+
+  const afterBroadcast = upsertTopic(
+    afterMute,
+    topic("rel", { title: "Релизы (переименовано)", unreadCount: 0, mutedUntil: null }),
+    true,
+  );
+  const rel = afterBroadcast.find((t) => t.id === "rel");
+  assert.equal(rel?.title, "Релизы (переименовано)");
+  assert.equal(rel?.unreadCount, 3);
+  assert.equal(rel?.mutedUntil, TOPIC_FOREVER_MUTE_ISO);
 });

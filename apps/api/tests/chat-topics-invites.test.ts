@@ -21,6 +21,7 @@ import {
   isCosmeticTopicPatch,
   toTopicDto,
 } from "../src/services/chat-topics.js";
+import { isMemberNotificationMuted } from "../src/services/message-events.js";
 
 after(async () => {
   await pool.end().catch(() => {});
@@ -515,8 +516,21 @@ test("toTopicDto: falls back to the stored message counter when no live stats ar
     toTopicDto(topicRow({ messageCount: 42 }), {
       messageCount: 7,
       unreadCount: 1,
+      mutedUntil: "2099-12-31T23:59:59.000Z",
       lastMessage: null,
-    }).messageCount,
-    7,
+    }).mutedUntil,
+    "2099-12-31T23:59:59.000Z",
   );
+  assert.equal(dto.mutedUntil, null);
+});
+
+test("isMemberNotificationMuted: suppresses notifications when either conversation or topic is actively muted", () => {
+  const future = new Date(NOW_MS + 60_000);
+  const past = new Date(NOW_MS - 60_000);
+  assert.equal(isMemberNotificationMuted(null, null, NOW_MS), false);
+  assert.equal(isMemberNotificationMuted(past, past, NOW_MS), false);
+  assert.equal(isMemberNotificationMuted(future, null, NOW_MS), true);
+  assert.equal(isMemberNotificationMuted(null, future, NOW_MS), true);
+  assert.equal(isMemberNotificationMuted(past, future, NOW_MS), true);
+  assert.equal(isMemberNotificationMuted(future, past, NOW_MS), true);
 });

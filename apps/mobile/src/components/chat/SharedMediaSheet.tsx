@@ -8,6 +8,7 @@ import { useVideoPlayer, VideoView } from "expo-video";
 import { useCallback, useEffect, useState } from "react";
 import {
   ActivityIndicator,
+  Alert,
   Image,
   Platform,
   Pressable,
@@ -18,6 +19,7 @@ import {
 import { mobileApi } from "../../api";
 import { formatFileSize } from "../../chatUtils";
 import type { LightboxMediaItem } from "../../lib/imageLightboxMath";
+import { saveRemoteFileToDevice } from "../../lib/mobileFileShare";
 import { shareOrDownloadRemoteFile } from "../../screens/chatDetailHelpers";
 import { formatShortDateTime, useAppTheme } from "../../theme";
 import {
@@ -118,6 +120,8 @@ export function SharedMediaContent({
   const [loadingMore, setLoadingMore] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [activeVideo, setActiveVideo] = useState<ConversationAttachmentItemDTO | null>(null);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [downloadPercent, setDownloadPercent] = useState<number | null>(null);
 
   const fetchTab = useCallback(
     async (tab: MediaTabKind, before?: string) => {
@@ -153,6 +157,27 @@ export function SharedMediaContent({
   useEffect(() => {
     void fetchTab(kind);
   }, [fetchTab, kind]);
+
+  const handleSaveFile = async (item: ConversationAttachmentItemDTO) => {
+    if (downloadingId === item.id) return;
+    setDownloadingId(item.id);
+    setDownloadPercent(null);
+    try {
+      const dlUrl = buildAuthAssetUrl(serverUrl, item.url, token, true);
+      const result = await saveRemoteFileToDevice(dlUrl, item.fileName, {
+        mimeType: item.mimeType,
+        onProgress: ({ percent }) => setDownloadPercent(percent),
+      });
+      if (result.status === "saved") {
+        Alert.alert("Файл сохранён", `${result.fileName} сохранён на устройство.`);
+      }
+    } catch (e) {
+      Alert.alert("Ошибка загрузки", e instanceof Error ? e.message : "Не удалось сохранить файл");
+    } finally {
+      setDownloadingId(null);
+      setDownloadPercent(null);
+    }
+  };
 
   const jump = (messageId: string) => {
     onCloseParent?.();
@@ -257,31 +282,35 @@ export function SharedMediaContent({
           {kind === "files" ? (
             <View style={s.list}>
               {fileItems.map((item) => {
-                const dlUrl = buildAuthAssetUrl(serverUrl, item.url, token, true);
+                const isDownloading = downloadingId === item.id;
                 return (
                   <View key={item.id} style={s.rowCard}>
                     <Pressable
-                      onPress={() => {
-                        void shareOrDownloadRemoteFile(dlUrl, item.fileName);
-                      }}
+                      disabled={isDownloading}
+                      onPress={() => void handleSaveFile(item)}
                       style={s.rowMain}
                     >
                       <View style={s.rowIcon}>
-                        <Ionicons
-                          name={
-                            item.kind === "audio" ? "musical-notes-outline" : "document-outline"
-                          }
-                          size={19}
-                          color={colors.primary}
-                        />
+                        {isDownloading ? (
+                          <ActivityIndicator size="small" color={colors.primary} />
+                        ) : (
+                          <Ionicons
+                            name={
+                              item.kind === "audio" ? "musical-notes-outline" : "document-outline"
+                            }
+                            size={19}
+                            color={colors.primary}
+                          />
+                        )}
                       </View>
                       <View style={s.rowMeta}>
                         <Text style={s.rowTitle} numberOfLines={1}>
                           {item.fileName}
                         </Text>
                         <Text style={s.rowSub} numberOfLines={1}>
-                          {formatFileSize(item.sizeBytes)} · {item.senderName} ·{" "}
-                          {formatShortDateTime(item.createdAt)}
+                          {isDownloading && downloadPercent !== null
+                            ? `Сохранение ${downloadPercent}% · ${formatFileSize(item.sizeBytes)}`
+                            : `${formatFileSize(item.sizeBytes)} · ${item.senderName} · ${formatShortDateTime(item.createdAt)}`}
                         </Text>
                       </View>
                     </Pressable>

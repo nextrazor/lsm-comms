@@ -66,6 +66,10 @@ export const updateTopicSchema = z
     { message: "At least one topic field must be provided" },
   );
 
+export const updateTopicPreferencesSchema = z.object({
+  mutedUntil: z.string().datetime({ offset: true }).nullable(),
+});
+
 // --- Invite Links & Join Requests ---
 export const createInviteLinkSchema = z.object({
   label: z.string().trim().max(80).nullable().optional(),

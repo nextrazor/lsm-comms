@@ -12,6 +12,7 @@ export interface ConversationTopicDTO {
   isClosed: boolean;
   createdById: string | null;
   unreadCount: number;
+  mutedUntil?: string | null;
   messageCount: number;
   lastMessage: {
     id: string;
@@ -38,6 +39,10 @@ export interface UpdateTopicInput {
   iconColor?: string;
   isPinned?: boolean;
   isClosed?: boolean;
+}
+
+export interface UpdateTopicPreferencesInput {
+  mutedUntil: string | null;
 }
 
 // --- Group & Channel Invite Links & Join Requests ---
@@ -221,6 +226,11 @@ export interface BotApiSendMessageInput {
 export interface ChatTelegramServerEvents {
   "topic:created": (payload: { conversationId: string; topic: ConversationTopicDTO }) => void;
   "topic:updated": (payload: { conversationId: string; topic: ConversationTopicDTO }) => void;
+  "topic:preferences_updated": (payload: {
+    conversationId: string;
+    topicId: string;
+    mutedUntil: string | null;
+  }) => void;
   "topic:deleted": (payload: { conversationId: string; topicId: string }) => void;
   "group_video_chat:updated": (payload: {
     conversationId: string;

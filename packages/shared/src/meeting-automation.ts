@@ -9,6 +9,7 @@ import type {
   SpeakerTalkTimeDTO,
   TranscriptUtteranceDTO,
 } from "./types.js";
+import type { WhiteboardSummaryDTO } from "./whiteboard-types.js";
 
 export interface MeetingLinkArtifactsDTO {
   meeting: MeetingSlugInfoDTO & {
@@ -28,6 +29,7 @@ export interface MeetingLinkArtifactsDTO {
   insights: MeetingAiInsightsDTO | null;
   talkTime: SpeakerTalkTimeDTO[];
   segments: TranscriptUtteranceDTO[];
+  whiteboards?: WhiteboardSummaryDTO[];
 }
 
 export interface MeetingAutomationSettings {

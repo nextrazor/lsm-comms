@@ -44,6 +44,17 @@ export function createChatTelegramApiMethods(t: ChatTelegramApiTransport) {
         {},
         token,
       ),
+    updateTopicPreferences: (
+      token: string,
+      conversationId: string,
+      topicId: string,
+      body: CT.UpdateTopicPreferencesInput,
+    ) =>
+      t.patch<{ ok: boolean; preferences: { mutedUntil: string | null } }>(
+        `/api/v1/conversations/${conversationId}/topics/${topicId}/preferences`,
+        body,
+        token,
+      ),
 
     // --- Invite Links & Join Requests ---
     listInviteLinks: (token: string, conversationId: string) =>

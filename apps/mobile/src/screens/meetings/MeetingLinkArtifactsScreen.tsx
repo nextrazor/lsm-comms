@@ -5,15 +5,16 @@ import {
   type MeetingLinkArtifactsDTO,
   type RecordingDTO,
   type TranscriptExportFormat,
+  type WhiteboardSummaryDTO,
 } from "@lsm/shared/client";
-import { File, Paths } from "expo-file-system";
-import * as Sharing from "expo-sharing";
 import { useVideoPlayer, VideoView } from "expo-video";
 import { useCallback, useEffect, useState } from "react";
-import { ActivityIndicator, Pressable, ScrollView, Text, View } from "react-native";
+import { ActivityIndicator, Alert, Pressable, ScrollView, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { buildAuthAssetUrl, mobileApi } from "../../api";
+import { MobileWhiteboardModal } from "../../components/whiteboard/MobileWhiteboardModal";
 import { BackPriority, useBackHandler } from "../../hooks/useBackHandler";
+import { saveRemoteFileToDevice } from "../../lib/mobileFileShare";
 import { formatShortDateTime, RADII, SPACING, useAppTheme } from "../../theme";
 import {
   Badge,
@@ -54,7 +55,8 @@ export function MeetingLinkArtifactsScreen({
   const [data, setData] = useState<MeetingLinkArtifactsDTO | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [tab, setTab] = useState<"chat" | "recordings" | "transcript">("chat");
+  const [tab, setTab] = useState<"chat" | "recordings" | "transcript" | "whiteboards">("chat");
+  const [openBoard, setOpenBoard] = useState<WhiteboardSummaryDTO | null>(null);
   const [messages, setMessages] = useState<ChatMessageDTO[]>([]);
   const [chatLoading, setChatLoading] = useState(false);
   const [chatInput, setChatInput] = useState("");
@@ -79,6 +81,7 @@ export function MeetingLinkArtifactsScreen({
       if (!res.canAccessChat) {
         if (res.canAccessRecordings) setTab("recordings");
         else if (res.canAccessTranscript) setTab("transcript");
+        else if ((res.whiteboards?.length ?? 0) > 0) setTab("whiteboards");
       }
     } catch (e) {
       setData(null);
@@ -139,12 +142,12 @@ export function MeetingLinkArtifactsScreen({
     setDownloadKey(key);
     setError(null);
     try {
-      const dest = new File(Paths.cache, filename);
-      const downloaded = await File.downloadFileAsync(url, dest, {
+      const res = await saveRemoteFileToDevice(url, filename, {
         headers: { Authorization: `Bearer ${effectiveToken}` },
-        idempotent: true,
       });
-      await Sharing.shareAsync(downloaded.uri);
+      if (res.status === "saved") {
+        Alert.alert("Файл сохранён", `${res.fileName} сохранён на устройство.`);
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : errMsg);
     } finally {
@@ -234,10 +237,30 @@ export function MeetingLinkArtifactsScreen({
               id: "transcript",
               label: `Итоги (${data.canAccessTranscript ? transcriptCount : "—"})`,
             },
+            {
+              id: "whiteboards",
+              label: `Доски (${data.whiteboards?.length ?? 0})`,
+            },
           ]}
         />
 
-        {tab === "chat" ? (
+        {tab === "whiteboards" ? (
+          (data.whiteboards?.length ?? 0) === 0 ? (
+            <Text style={s.mutedText}>Во время встречи доски не создавались</Text>
+          ) : (
+            <View style={s.tabBody}>
+              {(data.whiteboards ?? []).map((wb) => (
+                <Pressable key={wb.id} onPress={() => setOpenBoard(wb)} style={s.card}>
+                  <View style={s.rowBetween}>
+                    <Text style={s.authorText}>{wb.title}</Text>
+                    <Badge tone="neutral" label={`${wb.elementCount} эл.`} />
+                  </View>
+                  <Text style={s.mutedText}>Обновлена: {formatShortDateTime(wb.updatedAt)}</Text>
+                </Pressable>
+              ))}
+            </View>
+          )
+        ) : tab === "chat" ? (
           !data.canAccessChat ? (
             <ErrorBanner
               tone="warn"
@@ -428,6 +451,16 @@ export function MeetingLinkArtifactsScreen({
           </View>
         )}
       </ScrollView>
+      <MobileWhiteboardModal
+        embedded
+        visible={Boolean(openBoard)}
+        serverUrl={serverUrl}
+        token={effectiveToken}
+        board={openBoard}
+        readonly={data.isReadOnlyChat}
+        onClose={() => setOpenBoard(null)}
+        onToast={setError}
+      />
     </SafeAreaView>
   );
 }

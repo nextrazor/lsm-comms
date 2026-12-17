@@ -33,6 +33,7 @@ import type { CallToastItem, FloatingReactionItem } from "../CallReactionsLayer"
 import type { MeetingRoomProps, OpenPopover, ReconnectPhase, RightPanel } from "./meetingTypes";
 import type { useBreakoutSession } from "./useBreakoutSession";
 import type { usePlushkinSession } from "./usePlushkinSession";
+import type { useWhiteboardSession } from "./useWhiteboardSession";
 
 export interface MeetingRoomContextValue {
   outerProps: MeetingRoomProps;
@@ -188,6 +189,7 @@ export interface MeetingRoomContextValue {
     name: string,
     nextRole: "moderator" | "participant",
   ) => void;
+  whiteboard: ReturnType<typeof useWhiteboardSession>;
 }
 
 export const MeetingRoomContext = createContext<MeetingRoomContextValue | null>(null);

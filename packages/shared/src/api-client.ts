@@ -17,6 +17,7 @@ import { createNotificationsApiMethods } from "./notifications-api.js";
 import { createPlushkinApiMethods } from "./plushkin-api.js";
 import { createSystemMetricsApiMethods } from "./system-metrics-api.js";
 import type * as T from "./types.js";
+import { createWhiteboardApiMethods } from "./whiteboard-api.js";
 
 export { ApiError };
 
@@ -1606,6 +1607,7 @@ export function createLsmApi(getBaseUrl: () => string) {
     ...createMediaLibraryApiMethods(t),
     ...createSystemMetricsApiMethods(t),
     ...createFeedbackApiMethods(t),
+    ...createWhiteboardApiMethods(t),
   };
 }
 

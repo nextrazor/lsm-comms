@@ -35,7 +35,12 @@ import {
   shiftDateStr,
 } from "../lib/dateTime";
 import { getAvatarGradient, getInitials, getTagBadgeClass } from "../lib/uiHelpers";
-import { AvailabilityStatusStrip, BUSY_META } from "./AvailabilityStatusStrip";
+import {
+  AvailabilityStatusStrip,
+  BUSY_META,
+  getSelectedSlotSummaryClasses,
+  withUniqueBlockKeys,
+} from "./AvailabilityStatusStrip";
 import { ExchangeContactChipInput } from "./ui/ContactChipPicker";
 
 export { AvailabilityStatusStrip, BUSY_META };
@@ -54,18 +59,6 @@ const DURATION_QUICK = [
   { label: "2 ч", minutes: 120 },
 ];
 const EMPTY_EMAILS: string[] = [];
-
-function withUniqueBlockKeys(
-  blocks: readonly AvailabilityBlockDTO[],
-): Array<{ key: string; block: AvailabilityBlockDTO }> {
-  const counts = new Map<string, number>();
-  return blocks.map((block) => {
-    const base = `${block.source}:${block.meetingId ?? ""}:${block.startAt}:${block.endAt}:${block.busyType}:${block.subject ?? ""}`;
-    const seen = (counts.get(base) ?? 0) + 1;
-    counts.set(base, seen);
-    return { key: seen === 1 ? base : `${base}#${seen}`, block };
-  });
-}
 
 const minutesToHM = (total: number) => {
   const c = Math.max(0, Math.min(24 * 60, Math.round(total)));
@@ -275,6 +268,10 @@ export function SchedulingAssistant({
 
   const attendees = data?.attendees ?? [];
   const summary = data?.proposedSummary ?? null;
+  const sumCls = getSelectedSlotSummaryClasses(
+    summary?.conflictCount ?? 0,
+    summary?.tentativeCount ?? 0,
+  );
   const rawSuggestedSlots = data?.suggestedSlots ?? [];
   const suggestedSlots = useMemo(() => {
     if (showFullDay) return rawSuggestedSlots;
@@ -741,7 +738,7 @@ export function SchedulingAssistant({
                               {att.sourceFlags.exchangeEws && !att.ewsError && (
                                 <span
                                   title="Синхронизировано с Exchange EWS"
-                                  className="text-[9px] text-cyan-400/90"
+                                  className="text-[9px] text-cyan-700 dark:text-cyan-400/90"
                                 >
                                   EWS
                                 </span>
@@ -1036,7 +1033,7 @@ export function SchedulingAssistant({
             {summary ? (
               <div
                 data-testid="sa-selected-summary"
-                className={`rounded-lg border px-2.5 py-2 text-[11px] ${summary.conflictCount > 0 ? "border-rose-500/45 bg-rose-950/60 text-rose-50" : summary.tentativeCount > 0 ? "border-amber-500/40 bg-amber-950/50 text-amber-50" : "border-emerald-500/35 bg-emerald-950/45 text-emerald-50"}`}
+                className={`rounded-lg border px-2.5 py-2 text-[11px] ${sumCls.boxClass}`}
               >
                 <div className="font-semibold">
                   {summary.conflictCount > 0 && summary.tentativeCount > 0
@@ -1048,7 +1045,7 @@ export function SchedulingAssistant({
                         : `Все ${summary.totalCount} участников свободны`}
                 </div>
                 {summary.conflictCount > 0 || summary.tentativeCount > 0 ? (
-                  <div className="mt-1.5 space-y-0.5 text-[11px] text-rose-100/95">
+                  <div className={`mt-1.5 space-y-0.5 text-[11px] ${sumCls.detailClass}`}>
                     {attendees
                       .filter(
                         (a) =>
@@ -1065,7 +1062,7 @@ export function SchedulingAssistant({
                       ))}
                   </div>
                 ) : (
-                  <div className="mt-0.5 text-[10.5px] text-emerald-100/90">
+                  <div className={`mt-0.5 text-[10.5px] ${sumCls.detailClass}`}>
                     Пересечений в LSM.Comms{data?.ewsUsed ? " и Exchange" : ""} не найдено
                   </div>
                 )}

@@ -58,7 +58,9 @@ function useWorkspacePushLinks(opts: {
   user: PublicUser | null;
   hasActiveCall: boolean;
   setIsCallMinimized: (v: boolean) => void;
-  setActiveNav: (nav: "chats" | "contacts" | "meetings" | "calendar" | "mail" | "admin") => void;
+  setActiveNav: (
+    nav: "chats" | "contacts" | "meetings" | "calendar" | "mail" | "whiteboards" | "admin",
+  ) => void;
   setMobileDetailOpen: (v: boolean) => void;
   setIncomingCall: Dispatch<SetStateAction<IncomingCallPayload | null>>;
   onOpenChat: (convId: string) => void;
@@ -79,9 +81,12 @@ function useWorkspacePushLinks(opts: {
       const callAction = params.get("callAction");
       if (openChat) {
         cur.onOpenChat(openChat);
-      } else if (openSection === "mail" && user.role !== "guest") {
+      } else if (
+        (openSection === "mail" || openSection === "whiteboards") &&
+        user.role !== "guest"
+      ) {
         if (cur.hasActiveCall) cur.setIsCallMinimized(true);
-        cur.setActiveNav("mail");
+        cur.setActiveNav(openSection);
         cur.setMobileDetailOpen(false);
       } else if (openCall) {
         if (callAction === "decline") {
@@ -149,12 +154,15 @@ function useDesktopDeviceSync(opts: {
   activeConversationId: string | null;
   setIsCallMinimized: (v: boolean) => void;
   setIncomingCall: Dispatch<SetStateAction<IncomingCallPayload | null>>;
-  setActiveNav: (nav: "chats" | "contacts" | "meetings" | "calendar" | "mail" | "admin") => void;
+  setActiveNav: (
+    nav: "chats" | "contacts" | "meetings" | "calendar" | "mail" | "whiteboards" | "admin",
+  ) => void;
   setMobileDetailOpen: (v: boolean) => void;
   onOpenConversation: (convId: string) => void;
   onAcceptCallById: (callId: string) => Promise<void>;
   onDeclineCallById: (callId: string) => Promise<void>;
   onJoinMeetingById: (meetingId: string) => Promise<void>;
+  onOpenWhiteboard?: (slug: string) => void;
 }) {
   const optsRef = useRef(opts);
   optsRef.current = opts;
@@ -311,9 +319,16 @@ function useDesktopDeviceSync(opts: {
         cur.onOpenConversation(link.conversationId);
       } else if (link.kind === "section") {
         if (link.section === "settings") return;
-        if (link.section === "mail" && cur.userRole === "guest") return;
+        if ((link.section === "mail" || link.section === "whiteboards") && cur.userRole === "guest")
+          return;
         if (cur.hasActiveCall) cur.setIsCallMinimized(true);
         cur.setActiveNav(link.section);
+        cur.setMobileDetailOpen(false);
+      } else if (link.kind === "whiteboard") {
+        if (cur.userRole === "guest") return;
+        if (cur.hasActiveCall) cur.setIsCallMinimized(true);
+        cur.onOpenWhiteboard?.(link.slug);
+        cur.setActiveNav("whiteboards");
         cur.setMobileDetailOpen(false);
       } else if (link.kind === "call") {
         if (link.action === "decline") {
@@ -438,7 +453,9 @@ export function useWorkspaceNotificationSync(opts: {
   activeConversationId: string | null;
   activeCallRef: MutableRefObject<ActiveCallState | null>;
   conversationsRef: MutableRefObject<ConversationSummaryDTO[]>;
-  setActiveNav: (nav: "chats" | "contacts" | "meetings" | "calendar" | "mail" | "admin") => void;
+  setActiveNav: (
+    nav: "chats" | "contacts" | "meetings" | "calendar" | "mail" | "whiteboards" | "admin",
+  ) => void;
   setActiveFolderId: (id: string) => void;
   setSelectedConversationId: (id: string | null) => void;
   setMobileDetailOpen: (v: boolean) => void;
@@ -451,6 +468,7 @@ export function useWorkspaceNotificationSync(opts: {
   onAcceptCallById: (callId: string) => Promise<void>;
   onDeclineCallById: (callId: string) => Promise<void>;
   onJoinMeetingById: (meetingId: string) => Promise<void>;
+  onOpenWhiteboard?: (slug: string) => void;
 }) {
   const optsRef = useRef(opts);
   optsRef.current = opts;
@@ -513,6 +531,7 @@ export function useWorkspaceNotificationSync(opts: {
     onAcceptCallById: opts.onAcceptCallById,
     onDeclineCallById: opts.onDeclineCallById,
     onJoinMeetingById: opts.onJoinMeetingById,
+    onOpenWhiteboard: opts.onOpenWhiteboard,
   });
 
   return { openChatConv, handleOpenNotificationConversation, handleCallBackNotification };

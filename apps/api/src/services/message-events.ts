@@ -6,7 +6,12 @@ import {
 } from "@lsm/shared";
 import { and, eq } from "drizzle-orm";
 import { db } from "../db/index.js";
-import { conversationMembers, conversations } from "../db/schema.js";
+import {
+  conversationMembers,
+  conversations,
+  conversationTopicPreferences,
+  conversationTopics,
+} from "../db/schema.js";
 import { fireAndForget } from "../lib/async-helpers.js";
 import { hasFocusedSocketViewingConversation } from "../realtime/client-focus.js";
 import { getSocketServer } from "../realtime/socket.js";
@@ -94,6 +99,17 @@ const emitMembersEvt = (
     p,
   );
 
+/** True when either the conversation or the message's topic is actively muted for this member. */
+export function isMemberNotificationMuted(
+  conversationMutedUntil: Date | null | undefined,
+  topicMutedUntil: Date | null | undefined,
+  nowMs = Date.now(),
+): boolean {
+  return Boolean(
+    activeMuteDate(conversationMutedUntil, nowMs) || activeMuteDate(topicMutedUntil, nowMs),
+  );
+}
+
 export async function markSenderReadAndNotifyNewMessage(
   conversationId: string,
   message: ChatMessageDTO,
@@ -111,7 +127,12 @@ export async function markSenderReadAndNotifyNewMessage(
   }
   const io = getSocketServer();
   const [conv] = await db
-    .select({ id: conversations.id, type: conversations.type, title: conversations.title })
+    .select({
+      id: conversations.id,
+      type: conversations.type,
+      title: conversations.title,
+      topicsEnabled: conversations.topicsEnabled,
+    })
     .from(conversations)
     .where(eq(conversations.id, conversationId))
     .limit(1);
@@ -120,6 +141,35 @@ export async function markSenderReadAndNotifyNewMessage(
     .select({ userId: conversationMembers.userId, mutedUntil: conversationMembers.mutedUntil })
     .from(conversationMembers)
     .where(eq(conversationMembers.conversationId, conversationId));
+  let effectiveTopicId: string | null = null;
+  if (conv.type === "group" && conv.topicsEnabled) {
+    if (message.topicId) {
+      effectiveTopicId = message.topicId;
+    } else {
+      const [general] = await db
+        .select({ id: conversationTopics.id })
+        .from(conversationTopics)
+        .where(
+          and(
+            eq(conversationTopics.conversationId, conversationId),
+            eq(conversationTopics.isGeneral, true),
+          ),
+        )
+        .limit(1);
+      effectiveTopicId = general?.id ?? null;
+    }
+  }
+  const topicMuteByUserId = new Map<string, Date | null>();
+  if (effectiveTopicId) {
+    const prefRows = await db
+      .select({
+        userId: conversationTopicPreferences.userId,
+        mutedUntil: conversationTopicPreferences.mutedUntil,
+      })
+      .from(conversationTopicPreferences)
+      .where(eq(conversationTopicPreferences.topicId, effectiveTopicId));
+    for (const pref of prefRows) topicMuteByUserId.set(pref.userId, pref.mutedUntil);
+  }
   const preview = formatMsgPreview(message);
   const media = extractNotificationMedia(message);
   const conversationTitle =
@@ -144,12 +194,13 @@ export async function markSenderReadAndNotifyNewMessage(
     if (
       conv.type !== "meeting" &&
       row.userId !== message.senderId &&
-      !activeMuteDate(row.mutedUntil, nowMs)
+      !isMemberNotificationMuted(row.mutedUntil, topicMuteByUserId.get(row.userId), nowMs)
     ) {
       const viewedElsewhere = hasFocusedSocketViewingConversation(row.userId, conversationId);
       if (!viewedElsewhere) pushRecipients.push(row.userId);
       io?.to(`user:${row.userId}`).emit("conversation:message_notify", {
         conversationId,
+        ...(effectiveTopicId ? { topicId: effectiveTopicId } : {}),
         conversationTitle,
         conversationType: conv.type,
         messageId: message.id,

@@ -1,4 +1,5 @@
 import type {
+  AvailabilityBlockDTO,
   AvailabilityBusyType,
   CalendarAvailabilityResponseDTO,
   SuggestedTimeSlotDTO,
@@ -30,27 +31,31 @@ export const BUSY_META: Record<
     label: "Свободен",
     shortLabel: "Свободно",
     badgeClass: "border-emerald-500/30 bg-emerald-500/12 text-emerald-300",
-    blockClass: "bg-emerald-500/15 border-emerald-500/30 text-emerald-200",
+    blockClass:
+      "bg-emerald-100 border-emerald-400 text-emerald-950 dark:bg-emerald-500/15 dark:border-emerald-500/30 dark:text-emerald-200",
     legendSwatchClass: "bg-canvas/60 border border-white/25",
   },
   busy: {
     label: "Занято",
     shortLabel: "Занято",
     badgeClass: "border-rose-500/40 bg-rose-500/15 text-rose-300",
-    blockClass: "bg-rose-500/85 border-rose-400/75 text-white",
-    legendSwatchClass: "bg-rose-500/85 border border-rose-400/75",
+    blockClass:
+      "bg-rose-600 border-rose-500 text-white dark:bg-rose-500/85 dark:border-rose-400/75",
+    legendSwatchClass:
+      "bg-rose-600 border border-rose-500 dark:bg-rose-500/85 dark:border-rose-400/75",
   },
   tentative: {
     label: "Под вопросом",
     shortLabel: "Под вопросом",
     badgeClass: "border-amber-500/40 bg-amber-500/18 text-amber-300",
-    blockClass: "bg-amber-500/28 border-amber-400/85 border-dashed text-amber-100",
+    blockClass:
+      "bg-amber-100 border-amber-400 border-dashed text-amber-950 dark:bg-amber-500/28 dark:border-amber-400/85 dark:text-amber-100",
     legendSwatchClass: "bg-amber-500/35 border border-dashed border-amber-400",
   },
   oof: {
     label: "Нет на месте (OOF)",
     shortLabel: "Нет на месте",
-    badgeClass: "border-purple-500/40 bg-purple-500/15 text-purple-300",
+    badgeClass: "border-purple-500/40 bg-purple-500/15 text-purple-800 dark:text-purple-300",
     blockClass: "bg-purple-600/80 border-purple-400/75 text-white",
     legendSwatchClass: "bg-purple-600/80 border border-purple-400/75",
   },
@@ -58,18 +63,57 @@ export const BUSY_META: Record<
     label: "Работает удалённо",
     shortLabel: "Удалённо",
     badgeClass: "border-cyan-500/35 bg-cyan-500/15 text-cyan-300",
-    blockClass: "bg-cyan-500/20 border-cyan-400/65 border-dashed text-cyan-100",
+    blockClass:
+      "bg-cyan-100 border-cyan-400 border-dashed text-cyan-950 dark:bg-cyan-500/20 dark:border-cyan-400/65 dark:text-cyan-100",
     legendSwatchClass: "bg-cyan-500/45 border border-dashed border-cyan-300",
   },
   no_data: {
     label: "Нет данных",
     shortLabel: "Нет данных",
     badgeClass: "border-slate-500/30 bg-slate-500/15 text-slate-300",
-    blockClass: "bg-slate-600/35 border-slate-400/45 text-slate-200",
+    blockClass:
+      "bg-slate-200/85 border-slate-400 text-slate-900 dark:bg-slate-600/35 dark:border-slate-400/45 dark:text-slate-200",
     legendSwatchClass: "bg-slate-400/60 border border-slate-200/80",
     striped: true,
   },
 };
+
+export function withUniqueBlockKeys(
+  blocks: readonly AvailabilityBlockDTO[],
+): Array<{ key: string; block: AvailabilityBlockDTO }> {
+  const counts = new Map<string, number>();
+  return blocks.map((block) => {
+    const base = `${block.source}:${block.meetingId ?? ""}:${block.startAt}:${block.endAt}:${block.busyType}:${block.subject ?? ""}`;
+    const seen = (counts.get(base) ?? 0) + 1;
+    counts.set(base, seen);
+    return { key: seen === 1 ? base : `${base}#${seen}`, block };
+  });
+}
+
+export function getSelectedSlotSummaryClasses(
+  conflictCount: number,
+  tentativeCount: number,
+): { boxClass: string; detailClass: string } {
+  if (conflictCount > 0) {
+    return {
+      boxClass:
+        "border-rose-300 bg-rose-50 text-rose-950 dark:border-rose-500/45 dark:bg-rose-950/60 dark:text-rose-50",
+      detailClass: "text-rose-900 dark:text-rose-100/95",
+    };
+  }
+  if (tentativeCount > 0) {
+    return {
+      boxClass:
+        "border-amber-300 bg-amber-50 text-amber-950 dark:border-amber-500/40 dark:bg-amber-950/50 dark:text-amber-50",
+      detailClass: "text-amber-900 dark:text-amber-100/95",
+    };
+  }
+  return {
+    boxClass:
+      "border-emerald-300 bg-emerald-50 text-emerald-950 dark:border-emerald-500/35 dark:bg-emerald-950/45 dark:text-emerald-50",
+    detailClass: "text-emerald-900 dark:text-emerald-100/90",
+  };
+}
 
 export interface AvailabilityStatusStripProps {
   loading: boolean;

@@ -286,12 +286,23 @@ test("topics: menu actions, unread sum, jump switching, and initial-jump topicsL
     userRole: "admin",
     canPost: true,
   });
-  assert.deepEqual(buildTopicMenuActions({ isGeneral: true }, moderator, true), ["edit", "close"]);
+  const member = getTopicPermissions({ memberRole: "member", canPost: true });
+  assert.deepEqual(buildTopicMenuActions({ isGeneral: true }, member, false), ["mute"]);
+  assert.deepEqual(buildTopicMenuActions({ isGeneral: true }, moderator, true), [
+    "mute",
+    "edit",
+    "close",
+  ]);
   assert.deepEqual(buildTopicMenuActions({ isGeneral: false }, platformAdmin, true), [
+    "mute",
     "edit",
     "pin",
     "close",
     "delete",
+  ]);
+  assert.deepEqual(buildTopicMenuActions({ isGeneral: true }, moderator, true, false), [
+    "edit",
+    "close",
   ]);
   assert.equal(
     totalTopicUnread([topic({ id: "a", unreadCount: 3 }), topic({ id: "b", unreadCount: -1 })]),

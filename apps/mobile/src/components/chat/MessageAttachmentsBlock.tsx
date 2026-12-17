@@ -14,6 +14,7 @@ import {
 } from "react-native";
 import { formatFileSize } from "../../chatUtils";
 import { computeCollageLayout, computeSingleImageDimensions } from "../../lib/chatMediaLayout";
+import { saveRemoteFileToDevice } from "../../lib/mobileFileShare";
 import { shareOrDownloadRemoteFile } from "../../screens/chatDetailHelpers";
 import { TABULAR_NUMS, useAppTheme } from "../../theme";
 import { createThemedStyles, type IoniconName } from "../../ui";
@@ -43,6 +44,7 @@ function resolveFileBadgeStyle(fileName: string): {
   ext: string;
 } {
   const ext = (fileName.split(".").pop() ?? "").toLowerCase().slice(0, 5);
+  if (ext === "apk") return { icon: "logo-android", color: "#16a34a", ext: "APK" };
   if (ext === "pdf") return { icon: "document-text-outline", color: "#dc2626", ext: "PDF" };
   if (["doc", "docx", "rtf", "odt"].includes(ext)) {
     return { icon: "document-text-outline", color: "#2563eb", ext: ext.toUpperCase() };
@@ -182,6 +184,7 @@ export const MessageAttachmentsBlock = memo(function MessageAttachmentsBlock({
   const { width: winW } = useWindowDimensions();
   const [naturalSizes, setNaturalSizes] = useState<Record<string, { w: number; h: number }>>({});
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [downloadPercent, setDownloadPercent] = useState<number | null>(null);
 
   if (!attachments.length) return null;
 
@@ -200,13 +203,21 @@ export const MessageAttachmentsBlock = memo(function MessageAttachmentsBlock({
   const handleDownloadFile = async (file: AttachmentDTO) => {
     if (downloadingId === file.id) return;
     setDownloadingId(file.id);
+    setDownloadPercent(null);
     try {
       const dlUrl = buildAuthAssetUrl(serverUrl, file.url, token, true);
-      await shareOrDownloadRemoteFile(dlUrl, file.fileName);
+      const result = await saveRemoteFileToDevice(dlUrl, file.fileName, {
+        mimeType: file.mimeType,
+        onProgress: ({ percent }) => setDownloadPercent(percent),
+      });
+      if (result.status === "saved") {
+        Alert.alert("Файл сохранён", `${result.fileName} сохранён на устройство.`);
+      }
     } catch (e) {
-      Alert.alert("Ошибка загрузки", e instanceof Error ? e.message : "Не удалось открыть файл");
+      Alert.alert("Ошибка загрузки", e instanceof Error ? e.message : "Не удалось сохранить файл");
     } finally {
       setDownloadingId(null);
+      setDownloadPercent(null);
     }
   };
 
@@ -359,7 +370,9 @@ export const MessageAttachmentsBlock = memo(function MessageAttachmentsBlock({
                 {file.fileName}
               </Text>
               <Text style={[s.fileSize, isOwn && s.ownSubText]}>
-                {badge.ext} · {formatFileSize(file.sizeBytes)}
+                {isDownloading && downloadPercent !== null
+                  ? `Сохранение ${downloadPercent}% · ${formatFileSize(file.sizeBytes)}`
+                  : `${badge.ext} · ${formatFileSize(file.sizeBytes)}`}
               </Text>
             </View>
             {isDownloading ? (

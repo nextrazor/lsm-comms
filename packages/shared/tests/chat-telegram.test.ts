@@ -3,6 +3,7 @@ import http from "node:http";
 import test from "node:test";
 import {
   adjustConversationTopicCount,
+  applyTopicPreferences,
   BANNED_MEMBERS_HEADING,
   BANNED_MEMBERS_HINT,
   CHAT_LONG_PRESS_MS,
@@ -41,15 +42,20 @@ import {
   isPlushkinAiMessage,
   isPlushkinDm,
   isSystemMessagePreview,
+  isTopicMuted,
   isTopicWritableForUser,
   MESSAGE_ACTION_LABELS,
   MESSAGE_ACTION_ORDER,
+  nextTopicMutedUntil,
   parseBotSlashCommand,
   pluralRu,
   resolveJumpTopicId,
   shouldTriggerSwipeBack,
   sortTopics,
+  TOPIC_FOREVER_MUTE_ISO,
   toComposerBotCommands,
+  updateTopicPreferencesSchema,
+  upsertTopic,
 } from "../src/index.js";
 import { pinnedOutboundRequest } from "../src/url-guard.js";
 
@@ -581,4 +587,53 @@ test("SSOT iter-5 helpers: built-in bot check, ban meta, invite sheet copy, pin-
   assert.throws(() =>
     createChatBotSchema.parse({ username: "clean_bot", displayName: "Иван П\u200Bетров" }),
   );
+});
+
+test("topic mute schema and helpers toggle mutedUntil and preserve per-user mute across broadcasts", () => {
+  const now = Date.parse("2026-06-01T12:00:00.000Z");
+  assert.equal(updateTopicPreferencesSchema.parse({ mutedUntil: null }).mutedUntil, null);
+  assert.equal(
+    updateTopicPreferencesSchema.parse({ mutedUntil: TOPIC_FOREVER_MUTE_ISO }).mutedUntil,
+    TOPIC_FOREVER_MUTE_ISO,
+  );
+  assert.throws(() => updateTopicPreferencesSchema.parse({ mutedUntil: "not-a-date" }));
+
+  const future = new Date(now + 60_000).toISOString();
+  const past = new Date(now - 60_000).toISOString();
+  assert.equal(isTopicMuted({ mutedUntil: null }, now), false);
+  assert.equal(isTopicMuted({ mutedUntil: past }, now), false);
+  assert.equal(isTopicMuted({ mutedUntil: future }, now), true);
+  assert.equal(nextTopicMutedUntil({ mutedUntil: null }, now), TOPIC_FOREVER_MUTE_ISO);
+  assert.equal(nextTopicMutedUntil({ mutedUntil: future }, now), null);
+
+  const baseTopic = {
+    id: "t1",
+    conversationId: "c1",
+    title: "Релизы",
+    iconEmoji: "🚀",
+    iconColor: "#3b82f6",
+    isGeneral: false,
+    isPinned: false,
+    isClosed: false,
+    createdById: "u1",
+    unreadCount: 4,
+    mutedUntil: null as string | null,
+    messageCount: 10,
+    lastMessage: null,
+    lastMessageAt: null,
+    createdAt: past,
+    updatedAt: past,
+  };
+  const mutedList = applyTopicPreferences([baseTopic], "t1", TOPIC_FOREVER_MUTE_ISO);
+  assert.equal(mutedList[0]?.mutedUntil, TOPIC_FOREVER_MUTE_ISO);
+
+  // Broadcast topic:updated carries unreadCount=0, mutedUntil=null — local per-user state must survive.
+  const afterBroadcast = upsertTopic(
+    mutedList,
+    { ...baseTopic, title: "Релизы v2", unreadCount: 0, mutedUntil: null },
+    true,
+  );
+  assert.equal(afterBroadcast[0]?.title, "Релизы v2");
+  assert.equal(afterBroadcast[0]?.unreadCount, 4);
+  assert.equal(afterBroadcast[0]?.mutedUntil, TOPIC_FOREVER_MUTE_ISO);
 });

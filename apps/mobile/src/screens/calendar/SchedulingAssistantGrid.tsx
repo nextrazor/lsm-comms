@@ -349,7 +349,10 @@ export function SchedulingAssistantGrid({
                         ]}
                       >
                         {geom.width >= 54 ? (
-                          <Text style={s.busyBlockText} numberOfLines={1}>
+                          <Text
+                            style={[s.busyBlockText, { color: bTone.blockText }]}
+                            numberOfLines={1}
+                          >
                             {block.subject || BUSY_META[block.busyType].shortLabel}
                           </Text>
                         ) : null}

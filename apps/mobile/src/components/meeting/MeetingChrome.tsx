@@ -29,6 +29,9 @@ export function MeetingChrome({
   participantCount,
   lobbyWaitingCount,
   chatUnreadCount,
+  whiteboardOpen = false,
+  whiteboardCount = 0,
+  onOpenWhiteboard,
   micEnabled,
   micBusy = false,
   camEnabled,
@@ -61,6 +64,9 @@ export function MeetingChrome({
   participantCount: number;
   lobbyWaitingCount: number;
   chatUnreadCount: number;
+  whiteboardOpen?: boolean;
+  whiteboardCount?: number;
+  onOpenWhiteboard?: () => void;
   micEnabled: boolean;
   micBusy?: boolean;
   camEnabled: boolean;
@@ -164,6 +170,22 @@ export function MeetingChrome({
           <Text style={s.pillCount}>{participantCount}</Text>
           {lobbyWaitingCount > 0 ? <View style={s.amberDot} /> : null}
         </Pressable>
+
+        {onOpenWhiteboard ? (
+          <Pressable
+            testID="mobile-meeting-whiteboard-btn"
+            onPress={onOpenWhiteboard}
+            style={[s.topPillBtn, whiteboardOpen && { backgroundColor: colors.primarySurface }]}
+            accessibilityLabel="Совместная доска"
+          >
+            <Ionicons
+              name={whiteboardOpen ? "easel" : "easel-outline"}
+              size={18}
+              color={whiteboardOpen ? colors.primary : colors.text}
+            />
+            {whiteboardCount > 0 ? <Text style={s.pillCount}>{whiteboardCount}</Text> : null}
+          </Pressable>
+        ) : null}
 
         <Pressable onPress={onOpenChat} style={s.topPillBtn} accessibilityLabel="Чат встречи">
           <Ionicons name="chatbubble-outline" size={18} color={colors.text} />

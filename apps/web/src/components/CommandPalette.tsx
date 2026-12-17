@@ -1,16 +1,12 @@
 import type { ConversationSummaryDTO, MeetingSummary, PublicUser } from "@lsm/shared/client";
 import {
-  Calendar,
   CalendarPlus,
   CornerDownLeft,
   Hash,
-  Mail,
   Megaphone,
   MessageSquarePlus,
-  MessagesSquare,
   Moon,
   Search,
-  ShieldCheck,
   Sparkles,
   Sun,
   UserPlus,
@@ -20,7 +16,6 @@ import {
 } from "lucide-react";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
-  type ReactNode,
   useCallback,
   useEffect,
   useMemo,
@@ -30,8 +25,12 @@ import {
 import { useBackdropClose } from "../lib/modalDismiss";
 import { getAvatarGradient, getInitials } from "../lib/uiHelpers";
 import { useModalA11y } from "../lib/useModalA11y";
-
-type CommandPaletteTab = "chats" | "contacts" | "meetings" | "calendar" | "mail" | "admin";
+import {
+  buildNavigationPaletteItems,
+  type CommandPaletteTab,
+  type PaletteItem,
+  type PaletteSection,
+} from "./commandPaletteNav";
 
 interface CommandPaletteActions {
   newDm?: () => void;
@@ -60,20 +59,6 @@ export interface CommandPaletteProps extends CommandPaletteActions {
   isAdmin?: boolean;
   isExternalUser?: boolean;
   activeTab?: CommandPaletteTab;
-}
-
-type PaletteSection = "messages" | "actions" | "chats" | "contacts" | "meetings" | "navigation";
-interface PaletteItem {
-  id: string;
-  section: PaletteSection;
-  label: string;
-  subtitle?: string;
-  keywords: string[];
-  shortcut?: string[];
-  badge?: string;
-  badgeTone?: "sky" | "emerald" | "violet" | "amber";
-  icon: ReactNode;
-  onSelect: () => void;
 }
 
 const SECTION_LABELS: Record<PaletteSection, string> = {
@@ -508,83 +493,7 @@ export function CommandPalette(props: CommandPaletteProps) {
       }
     }
     if (switchTab) {
-      const navs: Array<{
-        tab: CommandPaletteTab;
-        label: string;
-        subtitle: string;
-        keywords: string[];
-        shortcut: string[];
-        icon: ReactNode;
-        hidden?: boolean;
-      }> = [
-        {
-          tab: "chats",
-          label: "Раздел: Чаты",
-          subtitle: "Личные диалоги, группы и каналы",
-          keywords: ["chats", "messages", "messenger", "чаты", "сообщения", "мессенджер"],
-          shortcut: ["1"],
-          icon: <MessagesSquare className="h-4 w-4 text-sky-400" />,
-        },
-        {
-          tab: "contacts",
-          label: "Раздел: Контакты",
-          subtitle: "Адресная книга сотрудников и теги отделов",
-          keywords: ["contacts", "people", "directory", "users", "контакты", "люди", "сотрудники"],
-          shortcut: ["2"],
-          icon: <Users className="h-4 w-4 text-emerald-400" />,
-          hidden: isExternalUser,
-        },
-        {
-          tab: "meetings",
-          label: "Раздел: Встречи",
-          subtitle: "Активные и предстоящие видеоконференции",
-          keywords: ["meetings", "video", "calls", "встречи", "вкс", "звонки"],
-          shortcut: ["3"],
-          icon: <Video className="h-4 w-4 text-violet-400" />,
-          hidden: isExternalUser,
-        },
-        {
-          tab: "calendar",
-          label: "Раздел: Календарь",
-          subtitle: "Расписание встреч и календарь Exchange",
-          keywords: ["calendar", "schedule", "events", "календарь", "расписание", "события"],
-          shortcut: ["4"],
-          icon: <Calendar className="h-4 w-4 text-amber-400" />,
-          hidden: isExternalUser,
-        },
-        {
-          tab: "mail",
-          label: "Раздел: Почта",
-          subtitle: "Корпоративная почта Exchange",
-          keywords: ["mail", "email", "inbox", "почта", "письма", "входящие"],
-          shortcut: ["5"],
-          icon: <Mail className="h-4 w-4 text-cyan-400" />,
-          hidden: isExternalUser,
-        },
-        {
-          tab: "admin",
-          label: "Раздел: Админ-панель",
-          subtitle: "Пользователи, квоты, аудит, вебхуки и ИИ-агент",
-          keywords: ["admin", "settings", "audit", "админ", "администрирование", "настройки"],
-          shortcut: ["6"],
-          icon: <ShieldCheck className="h-4 w-4 text-violet-400" />,
-          hidden: !isAdmin,
-        },
-      ];
-      for (const { tab, label, subtitle, keywords, shortcut, icon, hidden } of navs) {
-        if (!hidden)
-          items.push({
-            id: `nav-${tab}`,
-            section: "navigation",
-            label,
-            subtitle,
-            keywords,
-            shortcut,
-            badge: activeTab === tab ? "Открыто" : undefined,
-            icon,
-            onSelect: () => switchTab(tab),
-          });
-      }
+      items.push(...buildNavigationPaletteItems({ activeTab, isAdmin, isExternalUser, switchTab }));
     }
     return items;
   }, [

@@ -12,9 +12,10 @@ import {
   type SendExchangeMailInput,
 } from "@lsm/shared/client";
 import { File, Paths } from "expo-file-system";
-import * as Sharing from "expo-sharing";
 import { type Dispatch, type SetStateAction, useCallback, useEffect, useRef } from "react";
+import { Alert } from "react-native";
 import { buildExchangeMailAttachmentUrl, buildExchangeMailEmlUrl, mobileApi } from "../api";
+import { saveRemoteFileToDevice } from "../lib/mobileFileShare";
 import { hapticSuccess } from "../ui";
 
 export type MailComposeInitial = NonNullable<ReturnType<typeof buildDraftComposeInitial>>;
@@ -395,17 +396,13 @@ export function useMailActions(opts: UseMailActionsOpts) {
         token,
         true,
       );
-      const safeName = att.name.replace(/[^a-zA-Z0-9._-]+/g, "_") || "attachment";
-      const target = new File(Paths.cache, `mail-${messageId.slice(-6)}-${safeName}`);
-      const dl = await File.downloadFileAsync(url, target, {
-        idempotent: true,
+      const res = await saveRemoteFileToDevice(url, att.name || "attachment", {
+        mimeType: att.contentType || undefined,
         headers: { Authorization: `Bearer ${token}` },
+        cachePrefix: `mail-${messageId.slice(-6)}-`,
       });
-      if (await Sharing.isAvailableAsync()) {
-        await Sharing.shareAsync(dl.uri, {
-          mimeType: att.contentType || undefined,
-          dialogTitle: att.name,
-        });
+      if (res.status === "saved") {
+        Alert.alert("Файл сохранён", `${res.fileName} сохранён на устройство.`);
       }
     },
     [serverUrl, token],
@@ -415,16 +412,13 @@ export function useMailActions(opts: UseMailActionsOpts) {
     async (messageId: string, subject: string) => {
       if (!token) return;
       const url = buildExchangeMailEmlUrl(serverUrl, messageId, token);
-      const target = new File(Paths.cache, `message-${messageId.slice(-8)}.eml`);
-      const dl = await File.downloadFileAsync(url, target, {
-        idempotent: true,
+      const res = await saveRemoteFileToDevice(url, `${subject || "message"}.eml`, {
+        mimeType: "message/rfc822",
         headers: { Authorization: `Bearer ${token}` },
+        cachePrefix: `eml-${messageId.slice(-8)}-`,
       });
-      if (await Sharing.isAvailableAsync()) {
-        await Sharing.shareAsync(dl.uri, {
-          mimeType: "message/rfc822",
-          dialogTitle: `${subject || "message"}.eml`,
-        });
+      if (res.status === "saved") {
+        Alert.alert("Файл сохранён", `${res.fileName} сохранён на устройство.`);
       }
     },
     [serverUrl, token],

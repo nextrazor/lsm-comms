@@ -12,6 +12,7 @@ import Fastify, { type FastifyInstance } from "fastify";
 import { ensureFeedbackTables } from "./db/ensure-feedback.js";
 import { ensureMessageFormattingAndQuoteColumns } from "./db/ensure-message-columns.js";
 import { ensureSystemMetricsTables } from "./db/ensure-system-metrics.js";
+import { ensureWhiteboardTables } from "./db/ensure-whiteboards.js";
 import { db, isTransientDbConnectionError, pool } from "./db/index.js";
 import { aiAgents } from "./db/schema.js";
 import { env } from "./env.js";
@@ -51,6 +52,9 @@ import {
   ensureAttachmentTranscriptColumns,
   registerVoiceTranscriptionRoutes,
 } from "./routes/voice-transcription.js";
+import { registerWhiteboardFileRoutes } from "./routes/whiteboard-files.js";
+import { registerWhiteboardMeetingRoutes } from "./routes/whiteboard-meetings.js";
+import { registerWhiteboardRoutes } from "./routes/whiteboards.js";
 import {
   startWebhookRetryDispatcher,
   stopWebhookRetryDispatcher,
@@ -64,6 +68,10 @@ import {
   stopExchangeBackgroundSync,
 } from "./services/exchange-sync.js";
 import { ensureFeedbackSystem } from "./services/feedback-bots.js";
+import {
+  startEmptyMeetingReaper,
+  stopEmptyMeetingLifecycleTimers,
+} from "./services/meeting-empty-lifecycle.js";
 import { recoverPrematurelyEndedScheduledMeetings } from "./services/meeting-join.js";
 import { stopOidcTimers } from "./services/oidc.js";
 import { startOidcDirectorySync, stopOidcDirectorySync } from "./services/oidc-sync.js";
@@ -82,6 +90,7 @@ import {
 } from "./services/system-metrics.js";
 import { backfillLegacyAvatarUrls } from "./services/user-profile.js";
 import { stopCallPushPulseTimers } from "./services/web-push.js";
+import { flushAllDirtyWhiteboards, stopWhiteboardTimers } from "./services/whiteboard-state.js";
 
 dns.setDefaultResultOrder("ipv4first");
 
@@ -302,6 +311,9 @@ async function main(): Promise<void> {
     registerPushRoutes,
     registerNotificationRoutes,
     registerUpdateRoutes,
+    registerWhiteboardRoutes,
+    registerWhiteboardMeetingRoutes,
+    registerWhiteboardFileRoutes,
   ]) {
     await register(app);
   }
@@ -312,6 +324,7 @@ async function main(): Promise<void> {
   startWebhookRetryDispatcher();
   startExchangeBackgroundSync();
   startBreakoutTimerReaper();
+  startEmptyMeetingReaper();
   startOidcDirectorySync();
 
   try {
@@ -319,6 +332,7 @@ async function main(): Promise<void> {
     await ensureMessageFormattingAndQuoteColumns();
     await ensureSystemMetricsTables();
     await ensureFeedbackTables();
+    await ensureWhiteboardTables();
   } catch (err) {
     app.log.warn({ err }, "Skipping additive message/attachment/metrics migration");
   }
@@ -359,8 +373,14 @@ async function main(): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
     app.log.info({ signal }, "Shutting down LSM.Comms API...");
+    try {
+      await flushAllDirtyWhiteboards();
+    } catch (err) {
+      app.log.warn({ err }, "Error flushing dirty whiteboards");
+    }
     for (const stopTimer of [
       stopBreakoutTimerReaper,
+      stopEmptyMeetingLifecycleTimers,
       stopScheduledMessagesDispatcher,
       stopWebhookRetryDispatcher,
       stopExchangeBackgroundSync,
@@ -376,6 +396,7 @@ async function main(): Promise<void> {
       stopRecordingFallbackTimers,
       stopSystemMetricsCollector,
       stopProviderStatusPoller,
+      stopWhiteboardTimers,
     ]) {
       try {
         stopTimer();

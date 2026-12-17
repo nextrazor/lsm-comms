@@ -63,6 +63,24 @@ export const conversationTopicReads = pgTable(
   ],
 );
 
+export const conversationTopicPreferences = pgTable(
+  "conversation_topic_preferences",
+  {
+    topicId: uuid("topic_id")
+      .notNull()
+      .references(() => conversationTopics.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    mutedUntil: ts("muted_until"),
+    updatedAt: tsNow("updated_at"),
+  },
+  (t) => [
+    primaryKey({ columns: [t.topicId, t.userId] }),
+    index("conv_topic_prefs_user_idx").on(t.userId),
+  ],
+);
+
 export const conversationInviteLinks = pgTable(
   "conversation_invite_links",
   {

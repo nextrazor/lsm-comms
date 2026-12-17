@@ -115,6 +115,7 @@ const NAV_SPECS: ReadonlyArray<[NavTarget, string, string, IoniconName, string]>
   ["meetings", "Встречи", "Видеоконференции", "videocam-outline", "meetings вкс"],
   ["calendar", "Календарь", "Расписание и Exchange", "calendar-outline", "calendar"],
   ["mail", "Почта", "Почта Exchange", "mail-outline", "mail письма"],
+  ["whiteboards", "Доски", "Совместные доски", "easel-outline", "whiteboard miro доски"],
   ["admin", "Администрирование", "Пользователи и ИИ", "shield-checkmark-outline", "admin"],
 ];
 const ACTION_SPECS: ReadonlyArray<[ActionKey, string, string, IoniconName, IconTone, string]> = [

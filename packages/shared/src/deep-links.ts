@@ -7,6 +7,7 @@ export type AppLinkSection =
   | "chats"
   | "contacts"
   | "meetings"
+  | "whiteboards"
   | "calendar"
   | "mail"
   | "settings"
@@ -14,6 +15,7 @@ export type AppLinkSection =
 
 export type ParsedAppLink =
   | { kind: "meeting"; slug: string }
+  | { kind: "whiteboard"; slug: string }
   | { kind: "group_invite"; code: string }
   | { kind: "chat_invite"; token: string }
   | { kind: "emoji_pack"; slug: string }
@@ -30,6 +32,7 @@ const ALLOWED_SECTIONS = new Set<AppLinkSection>([
   "chats",
   "contacts",
   "meetings",
+  "whiteboards",
   "calendar",
   "mail",
   "settings",
@@ -153,6 +156,13 @@ export function parseAppLink(
     if (slug) return { kind: "meeting", slug };
   }
 
+  // 5b. Whiteboard link: `/b/:slug`
+  const whiteboardMatch = effectivePath.match(/^\/b\/([^/?#]+)\/?$/i);
+  if (whiteboardMatch?.[1]) {
+    const slug = safeDecode(whiteboardMatch[1]);
+    if (slug) return { kind: "whiteboard", slug };
+  }
+
   // 6. External chat invite: `/chat-invite/:token`
   const chatInviteMatch = effectivePath.match(/^\/chat-invite\/([^/?#]+)\/?$/i);
   if (chatInviteMatch?.[1]) {
@@ -170,11 +180,17 @@ export function parseAppLink(
   return null;
 }
 
+export function buildWhiteboardShareUrl(origin: string, slug: string): string {
+  return `${origin.replace(/\/+$/, "")}/b/${encodeURIComponent(slug)}`;
+}
+
 /** Converts a parsed app link to canonical `lsmcomms://...` custom scheme URL. */
 export function buildCustomSchemeUrl(link: ParsedAppLink): string {
   switch (link.kind) {
     case "meeting":
       return `${LSM_CUSTOM_SCHEME}://m/${encodeURIComponent(link.slug)}`;
+    case "whiteboard":
+      return `${LSM_CUSTOM_SCHEME}://b/${encodeURIComponent(link.slug)}`;
     case "group_invite":
       return `${LSM_CUSTOM_SCHEME}://join/${encodeURIComponent(link.code)}`;
     case "chat_invite":
@@ -202,6 +218,8 @@ export function buildWebPathForAppLink(link: ParsedAppLink): string {
   switch (link.kind) {
     case "meeting":
       return `/m/${encodeURIComponent(link.slug)}`;
+    case "whiteboard":
+      return `/b/${encodeURIComponent(link.slug)}`;
     case "group_invite":
       return `/join/${encodeURIComponent(link.code)}`;
     case "chat_invite":
@@ -230,6 +248,8 @@ export function isParsedAppLink(value: unknown): value is ParsedAppLink {
   const v = value as Record<string, unknown>;
   switch (v.kind) {
     case "meeting":
+      return typeof v.slug === "string" && v.slug.trim().length > 0;
+    case "whiteboard":
       return typeof v.slug === "string" && v.slug.trim().length > 0;
     case "group_invite":
       return typeof v.code === "string" && v.code.trim().length > 0;

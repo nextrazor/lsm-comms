@@ -40,19 +40,72 @@ export interface RepoImageAsset {
   caption: string;
 }
 
+export type ReleaseTagSource = "github_release" | "git_tag" | "package_json" | null;
+
 export interface GitHubRepoSnapshot {
   repoFullName: string;
   branch: string;
   headSha: string;
   headShortSha: string;
+  headCommitDate: string | null;
   fromSha: string | null;
   commits: RepoCommitSummary[];
   changedFiles: RepoChangedFile[];
   latestRelease: RepoReleaseInfo | null;
   latestMatchingTag: string | null;
+  tagSource: ReleaseTagSource;
   releaseDocMarkdown: string | null;
   compareUrl: string | null;
   repoMedia: RepoImageAsset[];
+}
+
+export function formatPackageVersionTag(rawVersion: string, tagPattern: string): string | null {
+  const clean = rawVersion.trim().replace(/^v/i, "");
+  if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(clean)) return null;
+  const trimmedPattern = tagPattern.trim() || "v*";
+  const prefixed =
+    trimmedPattern.startsWith("v") || trimmedPattern.startsWith("V") ? `v${clean}` : clean;
+  if (matchesTagPattern(prefixed, trimmedPattern)) return prefixed;
+  if (matchesTagPattern(clean, trimmedPattern)) return clean;
+  return null;
+}
+
+export function extractRelativeMarkdownImagePaths(
+  markdown: string,
+  baseDocPath: string | null,
+): Array<{ repoPath: string; alt: string }> {
+  if (!markdown) return [];
+  const baseDir = baseDocPath?.includes("/")
+    ? baseDocPath.slice(0, baseDocPath.lastIndexOf("/"))
+    : "";
+  const matches = Array.from(markdown.matchAll(/!\[([^\]]*)\]\(([^)\s]+)\)/g));
+  const out: Array<{ repoPath: string; alt: string }> = [];
+  const seen = new Set<string>();
+  for (const m of matches) {
+    const alt = (m[1] || "").trim();
+    const rawTarget = (m[2] || "").trim().split(/[?#]/)[0] || "";
+    if (!rawTarget || /^https?:\/\//i.test(rawTarget) || rawTarget.startsWith("data:")) continue;
+    if (!ALLOWED_IMAGE_EXT_RE.test(rawTarget)) continue;
+    const rawJoined = rawTarget.startsWith("/")
+      ? rawTarget.replace(/^\/+/, "")
+      : baseDir
+        ? `${baseDir}/${rawTarget}`
+        : rawTarget;
+    const parts: string[] = [];
+    for (const seg of rawJoined.split("/")) {
+      if (!seg || seg === ".") continue;
+      if (seg === "..") {
+        parts.pop();
+      } else {
+        parts.push(seg);
+      }
+    }
+    const repoPath = parts.join("/");
+    if (!repoPath || seen.has(repoPath)) continue;
+    seen.add(repoPath);
+    out.push({ repoPath, alt });
+  }
+  return out;
 }
 
 export function matchesTagPattern(tag: string, pattern: string): boolean {
@@ -248,6 +301,7 @@ export async function fetchGitHubRepoSnapshot(
 
   let latestRelease: RepoReleaseInfo | null = null;
   let latestMatchingTag: string | null = null;
+  let tagSource: ReleaseTagSource = null;
 
   const relRes = await githubJson<
     Array<{
@@ -276,6 +330,7 @@ export async function fetchGitHubRepoSnapshot(
         repoFullName: releasesRepo,
       };
       latestMatchingTag = match.tag_name;
+      tagSource = "github_release";
     }
   }
 
@@ -292,11 +347,13 @@ export async function fetchGitHubRepoSnapshot(
         branch: feed.branch,
         headSha: pseudoSha,
         headShortSha: pseudoSha.slice(0, 7),
+        headCommitDate: latestRelease.publishedAt,
         fromSha: opts.sinceSha ?? feed.lastPublishedSha ?? null,
         commits: [],
         changedFiles: [],
         latestRelease,
         latestMatchingTag,
+        tagSource,
         releaseDocMarkdown: null,
         compareUrl: latestRelease.htmlUrl,
         repoMedia,
@@ -305,6 +362,7 @@ export async function fetchGitHubRepoSnapshot(
     throw new Error(headRes.error || `Не удалось прочитать ветку ${feed.branch} в ${repoFullName}`);
   }
   const headSha = headRes.data.sha;
+  const headCommitDate = headRes.data.commit?.author?.date ?? null;
 
   if (!latestMatchingTag) {
     const tagsRes = await githubJson<Array<{ name: string }>>(
@@ -313,7 +371,28 @@ export async function fetchGitHubRepoSnapshot(
     );
     if (tagsRes.ok && Array.isArray(tagsRes.data)) {
       const matched = tagsRes.data.find((t) => matchesTagPattern(t.name, feed.tagPattern));
-      if (matched) latestMatchingTag = matched.name;
+      if (matched) {
+        latestMatchingTag = matched.name;
+        tagSource = "git_tag";
+      }
+    }
+  }
+
+  if (!latestMatchingTag) {
+    const pkgRaw = await fetchRepoFileText(repoFullName, "package.json", headSha, token);
+    if (pkgRaw) {
+      try {
+        const parsedPkg = JSON.parse(pkgRaw) as { version?: unknown };
+        if (typeof parsedPkg.version === "string") {
+          const formatted = formatPackageVersionTag(parsedPkg.version, feed.tagPattern);
+          if (formatted) {
+            latestMatchingTag = formatted;
+            tagSource = "package_json";
+          }
+        }
+      } catch {
+        /* ignore invalid package.json */
+      }
     }
   }
 
@@ -398,10 +477,12 @@ export async function fetchGitHubRepoSnapshot(
 
   // 4. Load release doc markdown if present (e.g. docs/releases/0.8.5.md or CHANGELOG.md)
   let releaseDocMarkdown: string | null = null;
+  let releaseDocPath: string | null = null;
   const changedReleaseDoc = changedFiles.find((f) =>
     /^(docs\/releases\/[^/]+\.md|CHANGELOG\.md)$/i.test(f.filename),
   );
   if (changedReleaseDoc && changedReleaseDoc.status !== "removed") {
+    releaseDocPath = changedReleaseDoc.filename;
     releaseDocMarkdown = await fetchRepoFileText(
       repoFullName,
       changedReleaseDoc.filename,
@@ -410,14 +491,16 @@ export async function fetchGitHubRepoSnapshot(
     );
   } else if (latestMatchingTag) {
     const stripped = latestMatchingTag.replace(/^v/i, "");
+    const candidatePath = `docs/releases/${stripped}.md`;
     releaseDocMarkdown =
-      (await fetchRepoFileText(repoFullName, `docs/releases/${stripped}.md`, headSha, token)) ??
-      null;
+      (await fetchRepoFileText(repoFullName, candidatePath, headSha, token)) ?? null;
+    if (releaseDocMarkdown) releaseDocPath = candidatePath;
   }
 
   // 5. Collect real media from changed files & release notes (no fake mocks)
   const repoMedia: RepoImageAsset[] = [];
   if (opts.collectMedia !== false && feed.maxScreenshots > 0) {
+    const seenRepoPaths = new Set<string>();
     const imgFiles = changedFiles
       .filter(
         (f) =>
@@ -429,7 +512,33 @@ export async function fetchGitHubRepoSnapshot(
       .slice(0, feed.maxScreenshots);
     for (const imgFile of imgFiles) {
       const asset = await fetchRepoImageBuffer(repoFullName, imgFile.filename, headSha, token);
-      if (asset) repoMedia.push(asset);
+      if (asset) {
+        seenRepoPaths.add(imgFile.filename);
+        repoMedia.push(asset);
+      }
+    }
+    if (repoMedia.length < feed.maxScreenshots && releaseDocMarkdown) {
+      const relPaths = extractRelativeMarkdownImagePaths(releaseDocMarkdown, releaseDocPath);
+      for (const rel of relPaths) {
+        if (repoMedia.length >= feed.maxScreenshots) break;
+        if (seenRepoPaths.has(rel.repoPath)) continue;
+        const asset = await fetchRepoImageBuffer(repoFullName, rel.repoPath, headSha, token);
+        if (asset) {
+          seenRepoPaths.add(rel.repoPath);
+          repoMedia.push({
+            ...asset,
+            caption: rel.alt || asset.caption,
+          });
+        }
+      }
+      if (repoMedia.length < feed.maxScreenshots) {
+        const docExtra = await fetchMarkdownImageUrls(
+          releaseDocMarkdown,
+          token,
+          feed.maxScreenshots - repoMedia.length,
+        );
+        repoMedia.push(...docExtra);
+      }
     }
     if (repoMedia.length < feed.maxScreenshots && latestRelease?.body) {
       const extra = await fetchMarkdownImageUrls(
@@ -446,11 +555,13 @@ export async function fetchGitHubRepoSnapshot(
     branch: feed.branch,
     headSha,
     headShortSha: headSha.slice(0, 7),
+    headCommitDate,
     fromSha,
     commits,
     changedFiles,
     latestRelease,
     latestMatchingTag,
+    tagSource,
     releaseDocMarkdown,
     compareUrl,
     repoMedia,

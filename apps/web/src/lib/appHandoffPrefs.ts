@@ -113,6 +113,11 @@ export function describeAppLink(link: ParsedAppLink): { title: string; subtitle:
         title: "Открыть звонок в приложении?",
         subtitle: "Переход к вызову в LSM.Comms.",
       };
+    case "whiteboard":
+      return {
+        title: "Открыть доску в приложении?",
+        subtitle: `Вы перешли по ссылке на совместную доску (${link.slug}).`,
+      };
     case "section":
       return {
         title: "Открыть раздел в приложении?",

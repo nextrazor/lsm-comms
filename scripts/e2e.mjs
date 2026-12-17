@@ -15,6 +15,7 @@ const SUITE_IDS = [
   "admin-security",
   "updates",
   "desktop",
+  "whiteboard",
 ];
 
 const COMPOSITE_ALIASES = {

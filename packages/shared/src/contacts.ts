@@ -152,8 +152,91 @@ export function matchesContactSearch(
     user.jobTitle ?? "",
     user.phone ?? "",
     ...(user.tags ?? []),
-  ];
-  return fields.some((field) => field.toLowerCase().includes(needle));
+  ].map((field) => field.toLowerCase());
+  if (fields.some((field) => field.includes(needle))) return true;
+  const tokens = needle.split(/\s+/).filter(Boolean);
+  return (
+    tokens.length > 1 && tokens.every((token) => fields.some((field) => field.includes(token)))
+  );
+}
+
+export interface QuickSearchContactCandidate extends ContactFilterableUser {
+  id: string;
+}
+
+export interface QuickSearchConversationPeer {
+  type: string;
+  peerUserId?: string | null;
+  peerUser?: { id: string } | null;
+}
+
+function scoreQuickSearchContact(user: ContactFilterableUser, needle: string): number {
+  const names = [user.displayName, user.fullName ?? ""]
+    .map((v) => v.trim().toLowerCase())
+    .filter(Boolean);
+  if (names.some((name) => name === needle)) return 4;
+  if (names.some((name) => name.startsWith(needle))) return 3;
+  if (names.some((name) => name.split(/\s+/).some((word) => word.startsWith(needle)))) return 2.5;
+  if (names.some((name) => name.includes(needle))) return 2;
+  return 1;
+}
+
+/**
+ * Finds directory contacts matching a chat quick-search query to offer starting a 1-on-1 DM.
+ * Excludes self, guests, AI agents, and contacts whose DM is already shown in matchedConversations.
+ */
+export function findQuickSearchContacts<T extends QuickSearchContactCandidate>(opts: {
+  users: readonly T[];
+  query: string;
+  currentUserId: string;
+  matchedConversations: readonly QuickSearchConversationPeer[];
+  disabled?: boolean;
+  limit?: number;
+}): T[] {
+  if (opts.disabled) return [];
+  const needle = opts.query.trim().toLowerCase();
+  if (!needle) return [];
+  if (opts.limit !== undefined && opts.limit <= 0) return [];
+
+  const shownDmPeerIds = new Set<string>();
+  for (const conv of opts.matchedConversations) {
+    if (conv.type !== "dm") continue;
+    const peerId = conv.peerUserId ?? conv.peerUser?.id;
+    if (peerId) shownDmPeerIds.add(peerId);
+  }
+
+  const matched = opts.users
+    .filter(
+      (u) =>
+        u.id !== opts.currentUserId &&
+        u.role !== "ai_agent" &&
+        u.role !== "guest" &&
+        !shownDmPeerIds.has(u.id) &&
+        matchesContactSearch(u, needle),
+    )
+    .map((user) => ({ user, score: scoreQuickSearchContact(user, needle) }))
+    .sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      return a.user.displayName.localeCompare(b.user.displayName, "ru");
+    })
+    .map((entry) => entry.user);
+
+  return opts.limit !== undefined ? matched.slice(0, opts.limit) : matched;
+}
+
+/** Formats concise secondary metadata (job title / email / phone / tags) for a quick-search contact row. */
+export function formatQuickSearchContactSubtitle(user: ContactFilterableUser): string {
+  const primary = [user.jobTitle?.trim(), user.email?.trim()].filter(Boolean).join(" · ");
+  if (primary) return primary;
+  const phone = user.phone?.trim();
+  if (phone) return phone;
+  const tags = (user.tags ?? [])
+    .map((t) => normalizeContactTag(t))
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((t) => `#${t}`)
+    .join(" ");
+  return tags || "Контакт";
 }
 
 export function filterContacts<T extends ContactFilterableUser>(

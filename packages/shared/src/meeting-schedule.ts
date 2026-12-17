@@ -3,6 +3,8 @@ import type { CallStatus, MeetingOccurrenceOverrideDTO, MeetingRecurrenceRule } 
 
 export const SCHEDULED_MEETING_EARLY_JOIN_MINUTES = 30;
 export const SCHEDULED_MEETING_EARLY_JOIN_MS = SCHEDULED_MEETING_EARLY_JOIN_MINUTES * 60_000;
+export const EMPTY_MEETING_AUTO_END_MINUTES = 5;
+export const EMPTY_MEETING_AUTO_END_MS = EMPTY_MEETING_AUTO_END_MINUTES * 60_000;
 
 export interface MeetingScheduleInput {
   id?: string;
@@ -212,6 +214,75 @@ export function shouldAutoEndOnRoomFinished(
   return nowMs >= scheduledEndMs;
 }
 
+export function hasFutureRecurringOccurrence(
+  meeting: Pick<
+    MeetingScheduleInput,
+    "id" | "scheduledAt" | "createdAt" | "durationMinutes" | "timezone" | "recurrence" | "overrides"
+  >,
+  nowMs: number = Date.now(),
+): boolean {
+  const startMs = toMs(meeting.scheduledAt);
+  if (startMs === null || !isRecurringRule(meeting.recurrence)) return false;
+  const durationMinutes = Math.max(5, meeting.durationMinutes || 60);
+  const futureOccs = expandMeetingOccurrences({
+    meetingId: meeting.id ?? "meeting",
+    scheduledAt: new Date(startMs),
+    createdAt: meeting.createdAt ?? new Date(startMs),
+    durationMinutes,
+    timezone: meeting.timezone || "UTC",
+    recurrence: meeting.recurrence ?? null,
+    overrides: meeting.overrides,
+    rangeStart: new Date(nowMs - durationMinutes * 60_000),
+    rangeEnd: new Date(Math.max(nowMs, startMs) + 400 * 86_400_000),
+    maxOccurrences: 5,
+  });
+  return futureOccs.some((occ) => {
+    const endMs = Date.parse(occ.endAt);
+    return Number.isFinite(endMs) && endMs > nowMs;
+  });
+}
+
+/**
+ * Determines whether a call/meeting should permanently transition to `ended` after all human
+ * participants have left and the room stayed empty for at least `EMPTY_MEETING_AUTO_END_MS` (5 min).
+ *
+ * - Direct calls and instant (unscheduled) meetings always auto-end after 5 min empty.
+ * - Single scheduled meetings auto-end 5 min after everyone leaves once the meeting has actually
+ *   started (`emptySinceMs >= scheduledAt`) or after the scheduled end time; early pre-start
+ *   device checks (`emptySinceMs < scheduledAt`) do not kill the upcoming meeting.
+ * - Recurring meetings stay open while future occurrences remain; only the live session is torn
+ *   down after 5 min empty (unless the series has no remaining future occurrences).
+ */
+export function shouldAutoEndMeetingAfterEmptyTimeout(
+  meeting: Pick<
+    MeetingScheduleInput,
+    | "id"
+    | "kind"
+    | "scheduledAt"
+    | "createdAt"
+    | "durationMinutes"
+    | "timezone"
+    | "recurrence"
+    | "overrides"
+  >,
+  emptySinceMs: number,
+  nowMs: number = Date.now(),
+): boolean {
+  if (!Number.isFinite(emptySinceMs) || nowMs - emptySinceMs < EMPTY_MEETING_AUTO_END_MS) {
+    return false;
+  }
+  if (meeting.kind === "direct_call") return true;
+  const startMs = toMs(meeting.scheduledAt);
+  if (startMs === null) return true;
+  if (isRecurringRule(meeting.recurrence)) {
+    return !hasFutureRecurringOccurrence(meeting, nowMs) && emptySinceMs >= startMs;
+  }
+  if (emptySinceMs >= startMs) return true;
+  const durationMinutes = Math.max(5, meeting.durationMinutes || 60);
+  const scheduledEndMs = startMs + durationMinutes * 60_000;
+  return nowMs >= scheduledEndMs;
+}
+
 /**
  * Determines whether an existing `ended` scheduled meeting should be automatically
  * recovered back to `active` on server startup (fixing meetings prematurely closed
@@ -229,10 +300,11 @@ export function shouldRecoverPrematurelyEndedMeeting(
     | "timezone"
     | "recurrence"
   >,
-  opts: { endedByActorRole?: string | null; nowMs?: number } = {},
+  opts: { endedByActorRole?: string | null; endedReason?: string | null; nowMs?: number } = {},
 ): boolean {
   if (meeting.kind === "direct_call" || meeting.status !== "ended") return false;
   if (opts.endedByActorRole && opts.endedByActorRole !== "system") return false;
+  if (opts.endedReason === "empty_timeout") return false;
   const startMs = toMs(meeting.scheduledAt);
   if (startMs === null) return false;
   const nowMs = opts.nowMs ?? Date.now();
@@ -240,20 +312,5 @@ export function shouldRecoverPrematurelyEndedMeeting(
 
   if (!isRecurringRule(meeting.recurrence)) return true;
 
-  const durationMinutes = Math.max(5, meeting.durationMinutes || 60);
-  const futureOccs = expandMeetingOccurrences({
-    meetingId: meeting.id ?? "meeting",
-    scheduledAt: new Date(startMs),
-    createdAt: meeting.createdAt ?? new Date(startMs),
-    durationMinutes,
-    timezone: meeting.timezone || "UTC",
-    recurrence: meeting.recurrence ?? null,
-    rangeStart: new Date(nowMs - durationMinutes * 60_000),
-    rangeEnd: new Date(Math.max(nowMs, startMs) + 400 * 86_400_000),
-    maxOccurrences: 5,
-  });
-  return futureOccs.some((occ) => {
-    const endMs = Date.parse(occ.endAt);
-    return Number.isFinite(endMs) && endMs > nowMs;
-  });
+  return hasFutureRecurringOccurrence(meeting, nowMs);
 }

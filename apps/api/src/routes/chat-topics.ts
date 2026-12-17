@@ -1,9 +1,19 @@
-import { type ConversationTopicDTO, createTopicSchema, updateTopicSchema } from "@lsm/shared";
+import {
+  type ConversationTopicDTO,
+  createTopicSchema,
+  updateTopicPreferencesSchema,
+  updateTopicSchema,
+} from "@lsm/shared";
 import { and, count, eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { db } from "../db/index.js";
-import { conversationTopicReads, conversationTopics } from "../db/schema.js";
+import {
+  conversationTopicPreferences,
+  conversationTopicReads,
+  conversationTopics,
+} from "../db/schema.js";
 import { assertUuid, HttpError, parseBody, requireAnyAuth, requireUser } from "../lib/http.js";
+import { toIsoOrNull } from "../lib/serializers.js";
 import { getSocketServer } from "../realtime/socket.js";
 import { recordAuditLog } from "../services/audit.js";
 import type { AnyAuthToken } from "../services/auth.js";
@@ -17,6 +27,7 @@ import {
   toTopicDto,
 } from "../services/chat-topics.js";
 import {
+  activeMuteDate,
   assertConversationAccess,
   type ConversationAccessMode,
 } from "../services/conversation-access.js";
@@ -50,10 +61,11 @@ async function loadTopicOrThrow(conversationId: string, topicId: string): Promis
   return topic;
 }
 
-/** Broadcast variant: unread counters are per-user, so they are zeroed for the shared room. */
+/** Broadcast variant: unread and mute state are per-user, so they are reset for the shared room. */
 const toBroadcastTopic = (dto: ConversationTopicDTO): ConversationTopicDTO => ({
   ...dto,
   unreadCount: 0,
+  mutedUntil: null,
 });
 
 async function requireDto(
@@ -213,6 +225,38 @@ export async function registerChatTopicsRoutes(app: FastifyInstance): Promise<vo
         });
       getSocketServer()?.to(`user:${auth.sub}`).emit("conversation:updated", { conversationId });
       return { ok: true, lastReadAt: lastReadAt.toISOString() };
+    },
+  );
+
+  app.patch<{ Params: { id: string; topicId: string } }>(
+    "/api/v1/conversations/:id/topics/:topicId/preferences",
+    async (request) => {
+      const auth = await requireUser(request);
+      const conversationId = assertUuid(request.params.id, 404, "Чат не найден");
+      const topicId = assertUuid(request.params.topicId, 404, "Тема не найдена");
+      const access = await requireAccess(auth, conversationId, "read");
+      if (access.conversation.type !== "group" || !access.conversation.topicsEnabled) {
+        throw new HttpError(400, "Включите режим тем в настройках группы");
+      }
+      await loadTopicOrThrow(conversationId, topicId);
+      const data = parseBody(updateTopicPreferencesSchema, request.body ?? {});
+      const nextMuted = data.mutedUntil === null ? null : new Date(data.mutedUntil);
+      if (nextMuted && Number.isNaN(nextMuted.getTime())) {
+        throw new HttpError(400, "Некорректная дата mutedUntil");
+      }
+      const now = new Date();
+      await db
+        .insert(conversationTopicPreferences)
+        .values({ topicId, userId: auth.sub, mutedUntil: nextMuted, updatedAt: now })
+        .onConflictDoUpdate({
+          target: [conversationTopicPreferences.topicId, conversationTopicPreferences.userId],
+          set: { mutedUntil: nextMuted, updatedAt: now },
+        });
+      const mutedUntil = toIsoOrNull(activeMuteDate(nextMuted, now.getTime()));
+      getSocketServer()
+        ?.to(`user:${auth.sub}`)
+        .emit("topic:preferences_updated", { conversationId, topicId, mutedUntil });
+      return { ok: true, preferences: { mutedUntil } };
     },
   );
 }

@@ -14,6 +14,9 @@ export function MeetingMoreMenu({
   onToggleViewMode,
   showBreakouts,
   onOpenBreakouts,
+  whiteboardOpen = false,
+  whiteboardCount = 0,
+  onOpenWhiteboard,
   canRecord,
   recordingActive,
   onOpenRecording,
@@ -38,6 +41,9 @@ export function MeetingMoreMenu({
   onToggleViewMode: () => void;
   showBreakouts: boolean;
   onOpenBreakouts: () => void;
+  whiteboardOpen?: boolean;
+  whiteboardCount?: number;
+  onOpenWhiteboard?: () => void;
   canRecord: boolean;
   recordingActive: boolean;
   onOpenRecording: () => void;
@@ -84,6 +90,24 @@ export function MeetingMoreMenu({
         onToggleViewMode();
       },
     },
+    ...(onOpenWhiteboard
+      ? [
+          {
+            key: "whiteboard",
+            icon: (whiteboardOpen ? "easel" : "easel-outline") as IoniconName,
+            label: whiteboardOpen
+              ? "Свернуть доску"
+              : whiteboardCount > 0
+                ? `Доска (${whiteboardCount})`
+                : "Совместная доска",
+            active: whiteboardOpen,
+            onPress: () => {
+              onClose();
+              onOpenWhiteboard();
+            },
+          },
+        ]
+      : []),
     ...(showBreakouts
       ? [
           {

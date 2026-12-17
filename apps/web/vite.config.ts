@@ -83,14 +83,72 @@ function lsmWebBuildManifestPlugin(manifest: WebBuildManifest): Plugin {
   };
 }
 
+function lsmExcalidrawAssetsPlugin(): Plugin {
+  const prodDir = path.resolve(process.cwd(), "node_modules/@excalidraw/excalidraw/dist/prod");
+  const mimeFor = (ext: string): string => {
+    switch (ext) {
+      case ".woff2":
+        return "font/woff2";
+      case ".woff":
+        return "font/woff";
+      case ".ttf":
+        return "font/ttf";
+      case ".js":
+        return "application/javascript; charset=utf-8";
+      case ".css":
+        return "text/css; charset=utf-8";
+      case ".json":
+        return "application/json; charset=utf-8";
+      case ".svg":
+        return "image/svg+xml";
+      default:
+        return "application/octet-stream";
+    }
+  };
+  return {
+    name: "lsm-excalidraw-assets",
+    configureServer(server) {
+      server.middlewares.use("/excalidraw-assets", (req, res, next) => {
+        const rawPath = (req.url ?? "/").split("?")[0] ?? "/";
+        const rel = decodeURIComponent(rawPath).replace(/^\/+/, "");
+        if (!rel || rel.includes("..")) return next();
+        const candidate = path.resolve(prodDir, rel);
+        if (!candidate.startsWith(prodDir) || !fs.existsSync(candidate)) return next();
+        const stat = fs.statSync(candidate);
+        if (!stat.isFile()) return next();
+        res.statusCode = 200;
+        res.setHeader("Content-Type", mimeFor(path.extname(candidate).toLowerCase()));
+        res.setHeader("Cache-Control", "public, max-age=3600");
+        fs.createReadStream(candidate).pipe(res);
+      });
+    },
+    writeBundle(outputOptions) {
+      const outDir = outputOptions.dir
+        ? path.resolve(outputOptions.dir)
+        : path.resolve(process.cwd(), "dist");
+      const srcFonts = path.join(prodDir, "fonts");
+      const dstAssets = path.join(outDir, "excalidraw-assets");
+      if (fs.existsSync(srcFonts)) {
+        fs.cpSync(srcFonts, path.join(dstAssets, "fonts"), { recursive: true });
+      }
+    },
+  };
+}
+
 const buildManifest = createBuildManifest();
 
 export default defineConfig({
-  plugins: [react(), tailwindcss(), lsmWebBuildManifestPlugin(buildManifest)],
+  plugins: [
+    react(),
+    tailwindcss(),
+    lsmWebBuildManifestPlugin(buildManifest),
+    lsmExcalidrawAssetsPlugin(),
+  ],
   define: {
     __LSM_WEB_BUILD_ID__: JSON.stringify(buildManifest.buildId),
     __LSM_WEB_BUILT_AT__: JSON.stringify(buildManifest.builtAt),
     __LSM_WEB_VERSION__: JSON.stringify(buildManifest.version),
+    "process.env.IS_PREACT": JSON.stringify("false"),
   },
   build: {
     rollupOptions: {
@@ -116,6 +174,7 @@ export default defineConfig({
             id.includes("/node_modules/engine.io-client/")
           )
             return "vendor-socket";
+          if (id.includes("/node_modules/@excalidraw/")) return "vendor-excalidraw";
           if (id.includes("/packages/shared/") && id.includes("emoji-catalog"))
             return "vendor-emoji-catalog";
         },

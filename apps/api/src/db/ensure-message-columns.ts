@@ -23,6 +23,17 @@ export async function ensureMessageFormattingAndQuoteColumns(): Promise<void> {
     ALTER TABLE exchange_external_events ADD COLUMN IF NOT EXISTS details_hydrated_at TIMESTAMPTZ;
     ALTER TABLE meeting_participants ADD COLUMN IF NOT EXISTS is_optional BOOLEAN NOT NULL DEFAULT false;
     ALTER TABLE call_sessions ADD COLUMN IF NOT EXISTS optional_external_attendee_emails JSONB NOT NULL DEFAULT '[]'::jsonb;
+    ALTER TABLE call_sessions ADD COLUMN IF NOT EXISTS empty_room_since TIMESTAMPTZ;
+    ALTER TABLE call_sessions ADD COLUMN IF NOT EXISTS paused_recording_state JSONB;
+    CREATE TABLE IF NOT EXISTS conversation_topic_preferences (
+      topic_id UUID NOT NULL REFERENCES conversation_topics(id) ON DELETE CASCADE,
+      user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      muted_until TIMESTAMPTZ,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (topic_id, user_id)
+    );
+    CREATE INDEX IF NOT EXISTS conv_topic_prefs_user_idx
+      ON conversation_topic_preferences (user_id);
   `);
 
   // Idempotently backfill first_login_at / last_login_at for users who already logged in before this migration.

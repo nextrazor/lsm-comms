@@ -18,13 +18,21 @@ import {
   Loader2,
   Lock,
   MessageSquare,
+  PenTool,
   PhoneOff,
   Repeat,
   SlidersHorizontal,
   Sparkles,
   Video,
 } from "lucide-react";
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
+
+const MeetingArtifactsWhiteboardsTab = lazy(() =>
+  import("../whiteboard/MeetingArtifactsWhiteboardsTab").then((m) => ({
+    default: m.MeetingArtifactsWhiteboardsTab,
+  })),
+);
+
 import { api } from "../../api";
 import { ChatPanel } from "../ChatPanel";
 
@@ -38,8 +46,8 @@ export function MeetingDetailsPane(p: {
   user: PublicUser;
   meeting: MeetingSummary;
   copiedId: string | null;
-  dashboardTab: "chat" | "recordings" | "transcripts";
-  setDashboardTab: (t: "chat" | "recordings" | "transcripts") => void;
+  dashboardTab: "chat" | "recordings" | "transcripts" | "whiteboards";
+  setDashboardTab: (t: "chat" | "recordings" | "transcripts" | "whiteboards") => void;
   recordings: RecordingDTO[];
   recordingsError: string | null;
   transcripts: ChatMessageDTO[];
@@ -267,9 +275,22 @@ export function MeetingDetailsPane(p: {
             Транскрибация ({meeting.canAccessTranscript ? transcripts.length : "—"})
           </span>
         </button>
+        <button
+          type="button"
+          data-testid="dashboard-whiteboards-tab"
+          onClick={() => setDashboardTab("whiteboards")}
+          className={tabCls(dashboardTab === "whiteboards")}
+        >
+          <PenTool className="h-3.5 w-3.5" />
+          <span>Доски</span>
+        </button>
       </div>
 
-      {dashboardTab === "recordings" ? (
+      {dashboardTab === "whiteboards" ? (
+        <Suspense fallback={<div className="p-6 text-xs text-slate-400">Загрузка досок…</div>}>
+          <MeetingArtifactsWhiteboardsTab token={token} meetingId={meeting.id} />
+        </Suspense>
+      ) : dashboardTab === "recordings" ? (
         <div
           data-testid="recordings-panel"
           className="lsm-scroll flex-1 overflow-y-auto p-5 space-y-4"

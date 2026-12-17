@@ -244,9 +244,11 @@ export function getPresenceSnapshot(
 }
 
 export function useUserPresence(userId: string | null | undefined): UserPresenceDTO | undefined {
+  const getSnapshot = () => (userId ? presenceMap[userId] : undefined);
   return useSyncExternalStore(
     (cb) => (userId ? subscribeKeyed(userPresenceListeners, userId, cb) : () => {}),
-    () => (userId ? presenceMap[userId] : undefined),
+    getSnapshot,
+    getSnapshot,
   );
 }
 

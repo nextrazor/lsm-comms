@@ -9,7 +9,7 @@ import { api } from "../../api";
 import type { ChatPanelTelegramProps } from "../../hooks/useChatTelegramState";
 import type { useDirectCalls } from "../../hooks/useDirectCalls";
 import type { ActiveCallState } from "../../hooks/useMeetingsDomain";
-import type { useMessengerDomain } from "../../hooks/useMessengerDomain";
+import { isConversationMuted, type useMessengerDomain } from "../../hooks/useMessengerDomain";
 import { OPEN_GROUP_INVITE_EVENT } from "../../lib/inviteLinkIntercept";
 import {
   OPEN_MEDIA_LIBRARY_ITEM_EVENT,
@@ -112,6 +112,7 @@ export function useWorkspaceTelegram(o: {
     conv.type === "group" || conv.type === "channel"
       ? {
           topicsEnabled: Boolean(conv.topicsEnabled),
+          conversationMuted: isConversationMuted(conv),
           // Video chats exist only in groups; channels keep topics/bots props only.
           activeVideoChat: conv.type === "group" ? (conv.activeVideoChat ?? null) : null,
           botCount: conv.botCount ?? 0,

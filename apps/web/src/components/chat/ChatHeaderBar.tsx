@@ -8,6 +8,8 @@ import {
 } from "@lsm/shared/client";
 import {
   ArrowLeft,
+  Bell,
+  BellOff,
   Hash,
   Megaphone,
   MessagesSquare,
@@ -52,6 +54,8 @@ export interface ChatHeaderBarProps {
   onOpenVideoChat?: () => void;
   onToggleTopics?: () => void;
   topicsOpen?: boolean;
+  topicMuted?: boolean;
+  onToggleTopicMute?: () => void;
   botCount?: number;
 }
 
@@ -301,6 +305,19 @@ export function ChatHeaderBar(p: ChatHeaderBarProps) {
             className={`${ICON_BTN} ${p.topicsOpen ? "bg-accent-soft text-accent" : "text-fg-muted hover:bg-tint-strong hover:text-fg"}`}
           >
             <MessagesSquare className="h-4 w-4" />
+          </button>
+        )}
+        {p.onToggleTopicMute && (
+          <button
+            type="button"
+            data-testid="chat-header-topic-mute-btn"
+            onClick={p.onToggleTopicMute}
+            aria-pressed={Boolean(p.topicMuted)}
+            title={p.topicMuted ? "Включить уведомления темы" : "Отключить уведомления темы"}
+            aria-label={p.topicMuted ? "Включить уведомления темы" : "Отключить уведомления темы"}
+            className={`${ICON_BTN} ${p.topicMuted ? "bg-amber-500/15 text-amber-500 hover:bg-amber-500/25" : "text-fg-muted hover:bg-tint-strong hover:text-fg"}`}
+          >
+            {p.topicMuted ? <BellOff className="h-4 w-4" /> : <Bell className="h-4 w-4" />}
           </button>
         )}
         <button

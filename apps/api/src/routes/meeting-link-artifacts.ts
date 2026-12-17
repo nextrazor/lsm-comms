@@ -23,6 +23,7 @@ import {
   computeSpeakerTalkTime,
   resolveCompletedMeetingLinkAccess,
 } from "../services/meeting-link-artifacts.js";
+import { listMeetingWhiteboardsForAuth } from "../services/whiteboard-queries.js";
 import { canUserAccessMeetingArtifact, canUserViewMeeting } from "./meetings.js";
 
 export async function registerMeetingLinkArtifactRoutes(app: FastifyInstance): Promise<void> {
@@ -72,7 +73,7 @@ export async function registerMeetingLinkArtifactRoutes(app: FastifyInstance): P
         throw new HttpError(403, decision.error);
       }
 
-      const [recRows, transcriptMsgRows, insightsRows, segRows, talkTime, accessToken] =
+      const [recRows, transcriptMsgRows, insightsRows, segRows, talkTime, accessToken, wbRes] =
         await Promise.all([
           decision.canAccessRecordings
             ? db
@@ -122,6 +123,24 @@ export async function registerMeetingLinkArtifactRoutes(app: FastifyInstance): P
                 readonly: true,
               })
             : Promise.resolve(null),
+          decision.canAccessChat
+            ? listMeetingWhiteboardsForAuth(
+                userAuth ?? {
+                  kind: "guest",
+                  sub: "guest-view",
+                  displayName: "Внешний участник",
+                  meetingId: meeting.id,
+                  conversationId: meeting.conversationId,
+                  readonly: true,
+                },
+                meeting.id,
+                null,
+              )
+            : Promise.resolve({
+                whiteboards: [],
+                activeWhiteboardId: null,
+                canModerateMeeting: false,
+              }),
         ]);
 
       return {
@@ -152,6 +171,7 @@ export async function registerMeetingLinkArtifactRoutes(app: FastifyInstance): P
         insights: insightsRows[0] ? toInsightsDto(insightsRows[0]) : null,
         talkTime,
         segments: segRows.map((r) => toTranscriptDto(r, meeting.conversationId)),
+        whiteboards: wbRes.whiteboards,
       };
     },
   );

@@ -1,5 +1,6 @@
 import { getTopicPermissions, isInGroupVideoChat } from "@lsm/shared/client";
 import { useCallback, useState } from "react";
+import { isConversationMuted } from "../chatUtils";
 import { MobileChatBotsModal } from "../components/chat/MobileChatBotsModal";
 import { MobileGroupTopicsView } from "../components/chat/MobileGroupTopicsView";
 import { MobileGroupVideoChatBanner } from "../components/chat/MobileGroupVideoChatBanner";
@@ -102,6 +103,7 @@ export function ChatDetailScreen(props: ChatDetailScreenProps) {
       serverUrl={props.serverUrl}
       token={props.token}
       conversationId={conversation.id}
+      conversationMuted={isConversationMuted(conversation)}
       topics={telegram.topics}
       loading={telegram.topicsLoading}
       error={telegram.topicsError}
@@ -110,6 +112,7 @@ export function ChatDetailScreen(props: ChatDetailScreenProps) {
       onOpenTopic={telegram.openTopic}
       onTopicChanged={telegram.applyTopic}
       onTopicDeleted={telegram.dropTopic}
+      onToggleTopicMute={telegram.toggleTopicMute}
       onRefresh={() => void telegram.reloadTopics()}
       onError={setError}
     />

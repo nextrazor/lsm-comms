@@ -970,7 +970,9 @@ html[data-theme="light"]
     .bg-emerald-500,
     .bg-emerald-600,
     .bg-rose-500,
+    .bg-rose-500\/85,
     .bg-rose-600,
+    .bg-rose-600\/90,
     .bg-red-500,
     .bg-red-600,
     .bg-slate-600\/80,
@@ -980,6 +982,7 @@ html[data-theme="light"]
     .bg-purple-600\/80,
     .bg-amber-600,
     .bg-cyan-600,
+    .bg-cyan-700,
     .bg-gradient-to-br,
     .bg-gradient-to-r,
     .bg-black\/45,
@@ -1001,7 +1004,9 @@ html[data-theme="light"]
     .bg-emerald-500,
     .bg-emerald-600,
     .bg-rose-500,
+    .bg-rose-500\/85,
     .bg-rose-600,
+    .bg-rose-600\/90,
     .bg-red-500,
     .bg-red-600,
     .bg-slate-600\/80,
@@ -1011,6 +1016,7 @@ html[data-theme="light"]
     .bg-purple-600\/80,
     .bg-amber-600,
     .bg-cyan-600,
+    .bg-cyan-700,
     .bg-gradient-to-br,
     .bg-gradient-to-r,
     .bg-black\/45,
@@ -1030,7 +1036,9 @@ html[data-theme="light"]
     .bg-emerald-500,
     .bg-emerald-600,
     .bg-rose-500,
+    .bg-rose-500\/85,
     .bg-rose-600,
+    .bg-rose-600\/90,
     .bg-red-500,
     .bg-red-600,
     .bg-slate-600\/80,
@@ -1040,6 +1048,7 @@ html[data-theme="light"]
     .bg-purple-600\/80,
     .bg-amber-600,
     .bg-cyan-600,
+    .bg-cyan-700,
     .bg-gradient-to-br,
     .bg-gradient-to-r,
     .bg-black\/45,
@@ -1069,52 +1078,70 @@ html[data-theme="light"]
   background-color: rgba(255, 228, 230, 0.92);
 }
 html[data-theme="light"]
-  :is(.bg-amber-950\/40, .bg-amber-950\/50, .bg-amber-950\/70, .bg-amber-950\/75):not(
-    .lsm-cinema-dark
-  ):not(.lsm-cinema-dark *) {
+  :is(
+    .bg-amber-950\/15,
+    .bg-amber-950\/40,
+    .bg-amber-950\/50,
+    .bg-amber-950\/70,
+    .bg-amber-950\/75
+  ):not(.lsm-cinema-dark):not(.lsm-cinema-dark *) {
   background-color: rgba(254, 243, 199, 0.92);
 }
 html[data-theme="light"]
-  :is(.bg-emerald-950\/50, .bg-emerald-950\/70, .bg-emerald-950\/75, .bg-emerald-950\/90):not(
-    .lsm-cinema-dark
-  ):not(.lsm-cinema-dark *) {
+  :is(
+    .bg-emerald-950\/45,
+    .bg-emerald-950\/50,
+    .bg-emerald-950\/70,
+    .bg-emerald-950\/75,
+    .bg-emerald-950\/90
+  ):not(.lsm-cinema-dark):not(.lsm-cinema-dark *) {
   background-color: rgba(209, 250, 229, 0.92);
 }
 html[data-theme="light"]
-  :is(.bg-cyan-950\/20, .bg-cyan-950\/25, .bg-cyan-950\/50, .bg-cyan-900\/45):not(
+  :is(.bg-cyan-950\/20, .bg-cyan-950\/25, .bg-cyan-950\/45, .bg-cyan-950\/50, .bg-cyan-900\/45):not(
     .lsm-cinema-dark
   ):not(.lsm-cinema-dark *) {
   background-color: rgba(207, 250, 254, 0.92);
 }
 html[data-theme="light"]
   :is(
+    .text-sky-50,
     .text-sky-100,
     .text-sky-200,
     .text-sky-300,
     .text-sky-400,
+    .text-blue-50,
+    .text-blue-100,
     .text-blue-200,
     .text-blue-300
   ):not(.lsm-cinema-dark):not(.lsm-cinema-dark *) {
   color: #1d4ed8;
 }
 html[data-theme="light"]
-  :is(.text-emerald-100, .text-emerald-200, .text-emerald-300, .text-emerald-400):not(
-    .lsm-cinema-dark
-  ):not(.lsm-cinema-dark *) {
+  :is(
+    .text-emerald-50,
+    .text-emerald-100,
+    .text-emerald-200,
+    .text-emerald-300,
+    .text-emerald-400
+  ):not(.lsm-cinema-dark):not(.lsm-cinema-dark *) {
   color: #047857;
 }
 html[data-theme="light"]
-  :is(.text-amber-100, .text-amber-200, .text-amber-300, .text-amber-400):not(.lsm-cinema-dark):not(
-    .lsm-cinema-dark *
-  ) {
+  :is(.text-amber-50, .text-amber-100, .text-amber-200, .text-amber-300, .text-amber-400):not(
+    .lsm-cinema-dark
+  ):not(.lsm-cinema-dark *) {
   color: #b45309;
 }
 html[data-theme="light"]
   :is(
+    .text-rose-50,
     .text-rose-100,
     .text-rose-200,
     .text-rose-300,
     .text-rose-400,
+    .text-red-50,
+    .text-red-100,
     .text-red-200,
     .text-red-300,
     .text-red-400
@@ -1123,22 +1150,33 @@ html[data-theme="light"]
 }
 html[data-theme="light"]
   :is(
+    .text-violet-50,
     .text-violet-100,
     .text-violet-200,
     .text-violet-300,
     .text-violet-400,
+    .text-indigo-50,
+    .text-indigo-100,
     .text-indigo-200,
     .text-indigo-300,
-    .text-indigo-400
+    .text-indigo-400,
+    .text-purple-50,
+    .text-purple-100,
+    .text-purple-200,
+    .text-purple-300,
+    .text-purple-400
   ):not(.lsm-cinema-dark):not(.lsm-cinema-dark *) {
   color: #4338ca;
 }
 html[data-theme="light"]
   :is(
+    .text-cyan-50,
     .text-cyan-100,
     .text-cyan-200,
     .text-cyan-300,
     .text-cyan-400,
+    .text-teal-50,
+    .text-teal-100,
     .text-teal-200,
     .text-teal-300,
     .text-teal-400
@@ -1400,6 +1438,20 @@ html[data-theme="light"] .lsm-btn-primary-disabled {
   opacity: 1 !important;
   box-shadow: none !important;
   cursor: not-allowed !important;
+}
+
+.lsm-excalidraw-host {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  user-select: text;
+}
+.lsm-excalidraw-host .excalidraw {
+  width: 100%;
+  height: 100%;
+  --ui-font: inherit;
 }
 
 @media (prefers-reduced-motion: reduce) {

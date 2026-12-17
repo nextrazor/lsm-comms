@@ -44,7 +44,9 @@ export function useMeetingsDomain(opts: {
   activeCall: ActiveCallState | null;
   setActiveCall: Dispatch<SetStateAction<ActiveCallState | null>>;
   setIsCallMinimized: Dispatch<SetStateAction<boolean>>;
-  setActiveNav: (nav: "chats" | "contacts" | "meetings" | "calendar" | "mail" | "admin") => void;
+  setActiveNav: (
+    nav: "chats" | "contacts" | "meetings" | "calendar" | "mail" | "whiteboards" | "admin",
+  ) => void;
   setWorkspaceError: Dispatch<SetStateAction<string | null>>;
   pushToast: (t: Omit<WorkspaceToastItem, "id"> & { id?: string }) => string;
   onCalendarRefreshNeeded?: MutableRefObject<(() => void) | null>;
@@ -73,8 +75,12 @@ export function useMeetingsDomain(opts: {
   const [recordingsError, setRecordingsError] = useState<string | null>(null);
   const [transcripts, setTranscripts] = useState<ChatMessageDTO[]>([]);
   const [transcriptsError, setTranscriptsError] = useState<string | null>(null);
-  const [dashboardTab, setDashboardTab] = useState<"chat" | "recordings" | "transcripts">("chat");
-  const pendingDashboardTabRef = useRef<"chat" | "recordings" | "transcripts" | null>(null);
+  const [dashboardTab, setDashboardTab] = useState<
+    "chat" | "recordings" | "transcripts" | "whiteboards"
+  >("chat");
+  const pendingDashboardTabRef = useRef<
+    "chat" | "recordings" | "transcripts" | "whiteboards" | null
+  >(null);
   const recordingsReqRef = useRef(0);
   const transcriptsReqRef = useRef(0);
 
@@ -95,6 +101,10 @@ export function useMeetingsDomain(opts: {
   const selectedMeetingId = selectedMeeting?.id ?? null;
   const canAccessRecordings = selectedMeeting?.canAccessRecordings ?? false;
   const canAccessTranscript = selectedMeeting?.canAccessTranscript ?? false;
+  const selectedMeetingLifecycleKey = selectedMeeting
+    ? `${selectedMeeting.id}:${selectedMeeting.status}:${selectedMeeting.activeRecordingId ?? ""}`
+    : "";
+  const prevMeetingLifecycleKeyRef = useRef(selectedMeetingLifecycleKey);
 
   useEffect(() => {
     if (!selectedMeetingId) {
@@ -170,6 +180,12 @@ export function useMeetingsDomain(opts: {
       recordingsReqRef.current += 1;
     };
   }, [loadRecordings]);
+
+  useEffect(() => {
+    if (prevMeetingLifecycleKeyRef.current === selectedMeetingLifecycleKey) return;
+    prevMeetingLifecycleKeyRef.current = selectedMeetingLifecycleKey;
+    if (selectedMeetingLifecycleKey) loadRecordings();
+  }, [selectedMeetingLifecycleKey, loadRecordings]);
 
   useEffect(() => {
     loadTranscripts();

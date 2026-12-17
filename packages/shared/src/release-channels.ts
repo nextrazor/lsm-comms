@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 export const RELEASE_FEED_TRIGGER_MODES = [
+  "every_update",
   "smart",
   "releases_only",
   "daily_digest",
@@ -122,7 +123,7 @@ export const createReleaseFeedSchema = z.object({
   tagPattern: z.string().trim().min(1).max(80).optional().default("v*"),
   triggerMode: releaseFeedTriggerModeSchema.optional().default("smart"),
   digestHourUtc: z.number().int().min(0).max(23).optional().default(15),
-  pollIntervalMinutes: z.number().int().min(5).max(1440).optional().default(30),
+  pollIntervalMinutes: z.number().int().min(5).max(1440).optional().default(10),
   screenshotMode: releaseScreenshotModeSchema.optional().default("repo_media"),
   screenshotUrls: z.array(z.string().trim().url().max(500)).max(5).optional().default([]),
   maxScreenshots: z.number().int().min(0).max(5).optional().default(3),
@@ -175,7 +176,7 @@ export type RunReleaseFeedInput = z.infer<typeof runReleaseFeedSchema>;
 export const bootstrapReleaseFeedsSchema = z.object({
   githubToken: z.string().trim().max(512).nullable().optional(),
   digestHourUtc: z.number().int().min(0).max(23).optional().default(15),
-  pollIntervalMinutes: z.number().int().min(5).max(1440).optional().default(30),
+  pollIntervalMinutes: z.number().int().min(5).max(1440).optional().default(10),
   autoSubscribeEmployees: z.boolean().optional().default(true),
 });
 

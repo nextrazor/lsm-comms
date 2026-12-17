@@ -11,6 +11,7 @@ import {
 } from "../../audioRouting";
 import { BackPriority, useBackHandler } from "../../hooks/useBackHandler";
 import type { MeetingToastInput, useMeetingSession } from "../../hooks/useMeetingSession";
+import { useMeetingWhiteboards } from "../../hooks/useMeetingWhiteboards";
 import { buildMeetingShareUrl } from "../../screens/meetingScheduleUi";
 import type { MobileSocket } from "../../socket";
 import {
@@ -25,6 +26,7 @@ import type { MobileVideoStreamConfig } from "../../videoPresets";
 import type { MobileVirtualBackgroundSelection } from "../../virtualBackgrounds";
 import { FullEmojiPickerModal } from "../FullEmojiPickerModal";
 import { MOBILE_AUDIO_VOL_DEFAULT } from "../MeetingSubModals";
+import { MobileMeetingWhiteboardOverlay } from "../whiteboard/MobileMeetingWhiteboardOverlay";
 import { BreakoutOverlays } from "./BreakoutOverlays";
 import { CallReactionsLayer } from "./CallReactionsLayer";
 import { ExternalCallHoldBanner } from "./ExternalCallHoldBanner";
@@ -134,6 +136,25 @@ export const MeetingRoomContent = memo(function MeetingRoomContent({
   const [noiseApplying, setNoiseApplying] = useState(false);
   const [videoApplying, setVideoApplying] = useState(false);
 
+  const wb = useMeetingWhiteboards({
+    serverUrl,
+    authToken: token || callState.session.chatToken,
+    meetingId: callState.session.meeting.id,
+    breakoutRoomId: session.activeBreakoutRoomId,
+    breakoutRoomName: session.activeBreakoutRoomName,
+    canModerate: session.canModerateMeeting,
+    socket,
+    onToast: (msg) => onShowToast?.({ title: msg, kind: "info" }),
+  });
+
+  useBackHandler(
+    () => {
+      wb.hideStageLocally();
+      return true;
+    },
+    { enabled: !minimized && wb.stageOpen, priority: BackPriority.OVERLAY },
+  );
+
   const bridge = useMeetingRoomBridge({
     currentUserId,
     callState,
@@ -218,6 +239,9 @@ export const MeetingRoomContent = memo(function MeetingRoomContent({
           participantCount={bridge.participantsCount}
           lobbyWaitingCount={session.lobbyRequests.length}
           chatUnreadCount={session.mainChatUnread + session.breakoutChatUnread}
+          whiteboardOpen={wb.stageOpen}
+          whiteboardCount={wb.boards.length}
+          onOpenWhiteboard={wb.toggleWhiteboardStage}
           micEnabled={bridge.isMicrophoneEnabled}
           micBusy={bridge.micBusy}
           camEnabled={bridge.isCameraEnabled}
@@ -337,6 +361,13 @@ export const MeetingRoomContent = memo(function MeetingRoomContent({
           onModerate={handleModerate}
         />
         <CallReactionsLayer reactions={session.floatingReactions} />
+        {wb.remoteBanner && !wb.stageOpen ? (
+          <Pressable onPress={wb.openStage} style={s.wbBanner}>
+            <Text style={s.wbBannerTxt} numberOfLines={1}>
+              {wb.remoteBanner} — Открыть доску
+            </Text>
+          </Pressable>
+        ) : null}
         {session.lastSpeechBanner ? (
           <Pressable onPress={() => session.openOnlyModal("plushkin")} style={s.speechBanner}>
             <Text style={s.speechBannerName}>{session.lastSpeechBanner.agentName}</Text>
@@ -356,6 +387,9 @@ export const MeetingRoomContent = memo(function MeetingRoomContent({
         onToggleViewMode={() => setViewMode((v) => (v === "grid" ? "speaker" : "grid"))}
         showBreakouts={session.breakoutRoomsEnabled || session.canManageBreakouts}
         onOpenBreakouts={() => session.openOnlyModal("breakouts")}
+        whiteboardOpen={wb.stageOpen}
+        whiteboardCount={wb.boards.length}
+        onOpenWhiteboard={wb.toggleWhiteboardStage}
         canRecord={session.canModerateMeeting}
         recordingActive={session.recordingActive}
         onOpenRecording={() => session.openOnlyModal("recording")}
@@ -417,6 +451,24 @@ export const MeetingRoomContent = memo(function MeetingRoomContent({
         onRejectLobby={(id) => void session.handleRejectLobby(id)}
       />
 
+      <MobileMeetingWhiteboardOverlay
+        visible={wb.stageOpen}
+        serverUrl={serverUrl}
+        token={token || callState.session.chatToken}
+        meetingId={callState.session.meeting.id}
+        breakoutRoomId={session.activeBreakoutRoomId}
+        breakoutRoomName={session.activeBreakoutRoomName}
+        boards={wb.boards}
+        activeBoardId={wb.activeBoardId}
+        canModerate={session.canModerateMeeting}
+        onSelectTab={wb.selectTab}
+        onCreateBoard={() => void wb.createBoard()}
+        onDeleteBoard={(id) => void wb.deleteBoard(id)}
+        onHideStage={wb.hideStageLocally}
+        onCloseStageForAll={wb.closeStageForAll}
+        onToast={(msg) => onShowToast?.({ title: msg, kind: "info" })}
+      />
+
       <MediaSettingsModal
         visible={session.activeModal === "micSettings"}
         onClose={() => session.openOnlyModal(null)}
@@ -473,4 +525,17 @@ const s = StyleSheet.create({
   },
   speechBannerName: { color: "#c4b5fd", fontSize: 11, fontWeight: "700" },
   speechBannerTxt: { color: "#ffffff", fontSize: 12 },
+  wbBanner: {
+    position: "absolute",
+    left: 14,
+    right: 14,
+    top: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: RADII.lg,
+    backgroundColor: "rgba(16,185,129,0.2)",
+    borderWidth: 1,
+    borderColor: "rgba(52,211,153,0.5)",
+  },
+  wbBannerTxt: { color: "#a7f3d0", fontSize: 12, fontWeight: "600", textAlign: "center" },
 });

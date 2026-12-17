@@ -17,8 +17,18 @@ import {
   RoomEvent,
   Track,
 } from "livekit-client";
-import { Bot, Mic, MicOff, Monitor, Users } from "lucide-react";
-import { type CSSProperties, memo, useEffect, useMemo, useRef, useState } from "react";
+import { Bot, Mic, MicOff, Monitor, PenTool, Users } from "lucide-react";
+import {
+  type CSSProperties,
+  lazy,
+  memo,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   computeEgressScene,
   type EgressParticipantView,
@@ -28,6 +38,11 @@ import {
 } from "../lib/egressLayout";
 import { getAvatarGradient, getInitials } from "../lib/uiHelpers";
 import { computeVideoGridLayout } from "../lib/videoGridLayout";
+import { buildDemoScenario, type DemoMediaMock, DemoScreenSlide } from "./egressDemoScenarios";
+
+const EgressWhiteboardLayer = lazy(() =>
+  import("./whiteboard/EgressWhiteboardLayer").then((m) => ({ default: m.EgressWhiteboardLayer })),
+);
 
 const CONTROL_DATA_TOPIC = "lsm.room.control";
 type TileSize =
@@ -38,10 +53,6 @@ type TileSize =
   | "sidebar"
   | "sidebar-spotlight"
   | "strip";
-interface DemoMediaMock {
-  cameraKind?: "gradient-portrait" | "gradient-warm" | "gradient-cool";
-  screenTitle?: string;
-}
 
 const TILE_DIMS: Record<TileSize, { avatar: string; halo: string; bot: string }> = {
   hero: { avatar: "h-32 w-32 text-4xl", halo: "h-36 w-36", bot: "h-14 w-14" },
@@ -253,198 +264,6 @@ const EgressParticipantTile = memo(function EgressParticipantTile({
   );
 });
 
-const mkDemoParticipant = (
-  now: number,
-  p: Partial<EgressParticipantView> & { identity: string; name: string },
-): EgressParticipantView => ({
-  isSpeaking: false,
-  audioLevel: 0,
-  isMicEnabled: true,
-  hasCamera: false,
-  isAiAgent: false,
-  isExternal: false,
-  avatarUrl: null,
-  joinedAt: now - 30_000,
-  lastSpokeAt: 0,
-  isHandRaised: false,
-  recentReaction: null,
-  ...p,
-});
-
-function buildDemoScenario(scenario: string): {
-  participants: EgressParticipantView[];
-  activeScreenShare: EgressScreenShareView | null;
-  cameraMocks: Record<string, DemoMediaMock>;
-} {
-  if (scenario === "waiting") return { participants: [], activeScreenShare: null, cameraMocks: {} };
-  const now = Date.now();
-  const base: EgressParticipantView[] = [
-    mkDemoParticipant(now, {
-      identity: "user:alex",
-      name: "Алексей Смирнов",
-      isSpeaking: true,
-      audioLevel: 0.86,
-      joinedAt: now - 50_000,
-      lastSpokeAt: now,
-    }),
-    mkDemoParticipant(now, {
-      identity: "user:maria",
-      name: "Мария Ковалёва",
-      joinedAt: now - 45_000,
-      lastSpokeAt: now - 8_000,
-      isHandRaised: true,
-    }),
-    mkDemoParticipant(now, {
-      identity: "user:dmitry",
-      name: "Дмитрий Орлов",
-      isMicEnabled: false,
-      joinedAt: now - 40_000,
-      lastSpokeAt: now - 15_000,
-    }),
-    mkDemoParticipant(now, {
-      identity: "agent:plushkin",
-      name: "Плюшкин",
-      isAiAgent: true,
-      joinedAt: now - 35_000,
-    }),
-  ];
-  if (scenario === "screen_share" || scenario === "speaker_screen") {
-    return {
-      participants: [
-        { ...base[0]!, hasCamera: true },
-        { ...base[1]!, hasCamera: true },
-        { ...base[2]!, hasCamera: true },
-        base[3]!,
-        mkDemoParticipant(now, {
-          identity: "guest:elena",
-          name: "Елена Волкова",
-          isMicEnabled: false,
-          isExternal: true,
-          joinedAt: now - 25_000,
-        }),
-        mkDemoParticipant(now, {
-          identity: "user:igor",
-          name: "Игорь Петров",
-          joinedAt: now - 20_000,
-        }),
-      ],
-      activeScreenShare: {
-        participantIdentity: "user:maria",
-        participantName: "Мария Ковалёва",
-        trackSid: "demo-screen-1",
-        publishedAt: now - 5_000,
-      },
-      cameraMocks: {
-        "user:alex": { cameraKind: "gradient-cool" },
-        "user:maria": { cameraKind: "gradient-warm" },
-        "user:dmitry": { cameraKind: "gradient-portrait" },
-      },
-    };
-  }
-  if (scenario === "large_grid") {
-    const extras = [
-      "Елена Волкова",
-      "Игорь Петров",
-      "Ольга Соколова",
-      "Сергей Морозов",
-      "Анна Лебедева",
-      "Павел Новиков",
-      "Наталья Кузнецова",
-      "Виктор Попов",
-      "Татьяна Васильева",
-      "Максим Павлов",
-      "Юлия Семёнова",
-      "Артём Голубев",
-      "Ксения Виноградова",
-      "Андрей Богданов",
-    ];
-    return {
-      participants: [
-        ...base,
-        ...extras.map((name, idx) =>
-          mkDemoParticipant(now, {
-            identity: `user:extra-${idx}`,
-            name,
-            isSpeaking: idx === 13,
-            audioLevel: idx === 13 ? 0.72 : 0,
-            isMicEnabled: idx % 3 !== 0,
-            hasCamera: idx < 3,
-            isExternal: idx === 0,
-            joinedAt: now - (30 - idx) * 1000,
-            lastSpokeAt: idx === 13 ? now : 0,
-          }),
-        ),
-      ],
-      activeScreenShare: null,
-      cameraMocks: {
-        "user:extra-0": { cameraKind: "gradient-cool" },
-        "user:extra-1": { cameraKind: "gradient-warm" },
-        "user:extra-2": { cameraKind: "gradient-portrait" },
-      },
-    };
-  }
-  return { participants: base, activeScreenShare: null, cameraMocks: {} };
-}
-
-const DEMO_SLIDE_CARDS = [
-  {
-    tag: "01 • Запись встреч",
-    tone: "text-emerald-400",
-    title: "Zoom-style Side-by-Side",
-    text: "Экран занимает 80% кадра без перекрытия текста и кода. Справа — говорящий и камеры участников.",
-  },
-  {
-    tag: "02 • Без камер",
-    tone: "text-sky-400",
-    title: "Карточки участников",
-    text: "Никакого чёрного экрана: отображаются плитки всех участников, аватары, микрофоны и индикатор речи.",
-  },
-  {
-    tag: "03 • ИИ-агент Плюшкин",
-    tone: "text-violet-400",
-    title: "Транскрибация + Инсайты",
-    text: "Серверная обработка записи, резюме, решения, задачи в Jira и аналитика времени речи спикеров.",
-  },
-];
-
-function DemoScreenSlide({ presenterName }: { presenterName: string }) {
-  return (
-    <div className="flex h-full w-full flex-col justify-between bg-gradient-to-br from-[#0F172A] via-[#131C2E] to-[#0B1120] p-8 text-slate-100 select-none">
-      <div className="flex items-center justify-between border-b border-white/10 pb-4">
-        <div>
-          <div className="text-xs font-semibold uppercase tracking-widest text-sky-400">
-            LSM.Comms • Архитектура Q4
-          </div>
-          <div className="mt-1 text-2xl font-bold tracking-tight text-white">
-            План релиза коммуникационной платформы v2.4
-          </div>
-        </div>
-        <span className="rounded-lg bg-sky-500/15 px-3 py-1 text-xs font-medium text-sky-300 ring-1 ring-sky-400/30">
-          Демонстрация: {presenterName}
-        </span>
-      </div>
-      <div className="grid grid-cols-3 gap-5 my-6 flex-1">
-        {DEMO_SLIDE_CARDS.map((c) => (
-          <div
-            key={c.tag}
-            className="rounded-xl border border-white/10 bg-white/[0.04] p-5 flex flex-col justify-between"
-          >
-            <div className={`text-xs font-semibold uppercase tracking-wider ${c.tone}`}>
-              {c.tag}
-            </div>
-            <div className="my-3 text-base font-semibold text-white">{c.title}</div>
-            <div className="text-xs leading-relaxed text-slate-300">{c.text}</div>
-          </div>
-        ))}
-      </div>
-      <div className="flex items-center justify-between text-xs text-slate-400">
-        <span>Слайд 4 из 12 • 16:9 Full-Readability Stage</span>
-        <span className="font-mono text-sky-300">0% перекрытия контента</span>
-      </div>
-    </div>
-  );
-}
-
 function EgressStudioCanvas({
   layout,
   participants,
@@ -453,6 +272,8 @@ function EgressStudioCanvas({
   screenShareTrackRef,
   demoCameraMocks,
   isDemoMode = false,
+  livekitToken = "",
+  whiteboardDemo = false,
   elapsedSec,
 }: {
   layout: RecordingLayout;
@@ -462,6 +283,8 @@ function EgressStudioCanvas({
   screenShareTrackRef: TrackReference | null;
   demoCameraMocks?: Record<string, DemoMediaMock>;
   isDemoMode?: boolean;
+  livekitToken?: string;
+  whiteboardDemo?: boolean;
   elapsedSec: number;
 }) {
   const [viewport, setViewport] = useState(() => ({
@@ -471,6 +294,12 @@ function EgressStudioCanvas({
   const gridContainerRef = useRef<HTMLDivElement>(null);
   const [gridContainerSize, setGridContainerSize] = useState({ width: 1240, height: 640 });
   const primarySpeakerRef = useRef<string | null>(null);
+  const [whiteboardActive, setWhiteboardActive] = useState(whiteboardDemo);
+  const [whiteboardTitle, setWhiteboardTitle] = useState<string | null>(null);
+  const handleWhiteboardActiveChange = useCallback((active: boolean, title?: string | null) => {
+    setWhiteboardActive(active);
+    setWhiteboardTitle(title ?? null);
+  }, []);
 
   useEffect(() => {
     const onResize = () => setViewport({ width: window.innerWidth, height: window.innerHeight });
@@ -483,13 +312,14 @@ function EgressStudioCanvas({
       layout,
       participants,
       activeScreenShare,
+      whiteboardActive: whiteboardActive && !activeScreenShare,
       primarySpeakerIdentity: primarySpeakerRef.current,
       viewportWidth: viewport.width,
       viewportHeight: viewport.height,
     });
     primarySpeakerRef.current = next.primarySpeaker?.identity ?? null;
     return next;
-  }, [layout, participants, activeScreenShare, viewport.width, viewport.height]);
+  }, [layout, participants, activeScreenShare, whiteboardActive, viewport.width, viewport.height]);
 
   useEffect(() => {
     if (scene.sceneKind !== "gallery") return;
@@ -543,9 +373,13 @@ function EgressStudioCanvas({
       ? layout === "speaker"
         ? "Экран + докладчик"
         : "Экран + участники"
-      : layout === "speaker"
-        ? "Активный докладчик"
-        : "Сетка участников";
+      : scene.sceneKind === "whiteboard"
+        ? layout === "speaker"
+          ? "Доска + докладчик"
+          : "Доска + участники"
+        : layout === "speaker"
+          ? "Активный докладчик"
+          : "Сетка участников";
 
   return (
     <div
@@ -574,6 +408,15 @@ function EgressStudioCanvas({
             >
               <Monitor className="h-3.5 w-3.5 shrink-0 text-sky-400" />
               <span className="truncate">Экран: {scene.screenShare.participantName}</span>
+            </div>
+          )}
+          {scene.sceneKind === "whiteboard" && (
+            <div
+              data-testid="egress-whiteboard-pill"
+              className="inline-flex min-w-0 items-center gap-1.5 rounded-md bg-emerald-500/15 px-2.5 py-0.5 text-xs font-medium text-emerald-200 ring-1 ring-emerald-400/30"
+            >
+              <PenTool className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+              <span className="truncate">Доска{whiteboardTitle ? `: ${whiteboardTitle}` : ""}</span>
             </div>
           )}
           {speakingBanner ? (
@@ -613,6 +456,17 @@ function EgressStudioCanvas({
       </header>
 
       <main className="relative flex min-h-0 flex-1 overflow-hidden p-3.5">
+        {scene.sceneKind !== "whiteboard" && (Boolean(livekitToken) || whiteboardDemo) && (
+          <div className="hidden">
+            <Suspense fallback={null}>
+              <EgressWhiteboardLayer
+                livekitToken={livekitToken}
+                demoMode={whiteboardDemo}
+                onActiveChange={handleWhiteboardActiveChange}
+              />
+            </Suspense>
+          </div>
+        )}
         {scene.sceneKind === "waiting" ? (
           <div
             data-testid="egress-waiting-slate"
@@ -650,6 +504,57 @@ function EgressStudioCanvas({
             </div>
             <aside
               data-testid="egress-screen-sidebar"
+              style={{ width: scene.sidebarWidthPx }}
+              className="flex min-h-0 shrink-0 flex-col gap-2.5"
+            >
+              {scene.sidebarSpotlight && (
+                <EgressParticipantTile
+                  participant={scene.sidebarSpotlight}
+                  cameraTrackRef={cameraTrackMap.get(scene.sidebarSpotlight.identity) ?? null}
+                  demoMock={demoCameraMocks?.[scene.sidebarSpotlight.identity]}
+                  size="sidebar-spotlight"
+                  spotlightBadge
+                  className={
+                    scene.sidebarTiles.length === 0 ? "flex-1" : "aspect-[4/3] w-full shrink-0"
+                  }
+                />
+              )}
+              <div className="flex min-h-0 flex-1 flex-col gap-2.5">
+                {scene.sidebarTiles.map((p) => (
+                  <EgressParticipantTile
+                    key={p.identity}
+                    participant={p}
+                    cameraTrackRef={cameraTrackMap.get(p.identity) ?? null}
+                    demoMock={demoCameraMocks?.[p.identity]}
+                    size="sidebar"
+                    className="min-h-0 flex-1 w-full"
+                  />
+                ))}
+              </div>
+              {scene.overflowCount > 0 && (
+                <div
+                  data-testid="egress-overflow-badge"
+                  className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl border border-white/[0.09] bg-surface px-3 py-1.5 text-xs font-medium text-slate-300"
+                >
+                  <Users className="h-3.5 w-3.5 text-slate-400" />
+                  <span>+{scene.overflowCount} участников</span>
+                </div>
+              )}
+            </aside>
+          </div>
+        ) : scene.sceneKind === "whiteboard" ? (
+          <div data-testid="egress-whiteboard-layout" className="flex min-h-0 flex-1 gap-3">
+            <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden rounded-xl bg-canvas border border-white/[0.1]">
+              <Suspense fallback={null}>
+                <EgressWhiteboardLayer
+                  livekitToken={livekitToken}
+                  demoMode={whiteboardDemo}
+                  onActiveChange={handleWhiteboardActiveChange}
+                />
+              </Suspense>
+            </div>
+            <aside
+              data-testid="egress-whiteboard-sidebar"
               style={{ width: scene.sidebarWidthPx }}
               className="flex min-h-0 shrink-0 flex-col gap-2.5"
             >
@@ -1038,6 +943,7 @@ function LiveEgressRecorder() {
         activeScreenShare={activeScreenShare}
         cameraTrackMap={cameraTrackMap}
         screenShareTrackRef={screenShareTrackRef}
+        livekitToken={livekitToken}
         elapsedSec={elapsedSec}
       />
     </RoomContext.Provider>
@@ -1046,10 +952,19 @@ function LiveEgressRecorder() {
 
 function DemoEgressRecorder() {
   const query = useMemo(() => new URLSearchParams(window.location.search), []);
-  const scenario = query.get("scenario") ?? "audio_only";
+  const demoParam = query.get("demo") ?? "";
+  const scenario =
+    query.get("scenario") ??
+    (demoParam === "whiteboard-speaker"
+      ? "whiteboard_speaker"
+      : demoParam === "whiteboard-smart"
+        ? "whiteboard_smart"
+        : "audio_only");
   const layout = normalizeEgressLayout(
     query.get("layout") ??
-      (scenario === "speaker" || scenario === "speaker_screen" ? "speaker" : "smart"),
+      (scenario === "speaker" || scenario === "speaker_screen" || scenario === "whiteboard_speaker"
+        ? "speaker"
+        : "smart"),
   );
   const demo = useMemo(() => buildDemoScenario(scenario), [scenario]);
   const emptyMap = useMemo(() => new Map<string, TrackReference>(), []);
@@ -1062,6 +977,7 @@ function DemoEgressRecorder() {
       screenShareTrackRef={null}
       demoCameraMocks={demo.cameraMocks}
       isDemoMode
+      whiteboardDemo={demo.whiteboardDemo}
       elapsedSec={252}
     />
   );
@@ -1070,7 +986,8 @@ function DemoEgressRecorder() {
 function EgressRecorderPage() {
   const isDemo = useMemo(() => {
     const p = new URLSearchParams(window.location.search);
-    return p.get("demo") === "1" || p.get("demo") === "true";
+    const d = p.get("demo");
+    return d === "1" || d === "true" || d === "whiteboard-smart" || d === "whiteboard-speaker";
   }, []);
   return isDemo ? <DemoEgressRecorder /> : <LiveEgressRecorder />;
 }

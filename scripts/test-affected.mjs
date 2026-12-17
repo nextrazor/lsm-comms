@@ -86,6 +86,7 @@ docs-and-meta | ^(?:docs/|assets/|\.editorconfig$|\.gitignore$|\.dockerignore$)|
 
 @scope packages/shared/ | packages/shared
 shared-breakouts | (?:src|tests)/breakouts(?:\.test)?\.ts$ | breakouts | @breakouts apps/api/tests/breakouts.test.ts apps/web/tests/breakoutRooms.test.ts
+shared-whiteboard | (?:src/whiteboard-[a-z-]+|tests/whiteboard\.test)\.ts$ | whiteboard | @whiteboard apps/api/tests/whiteboard.test.ts
 shared-upload-queue | (?:src|tests)/upload-queue(?:\.test)?\.ts$ | async-uploads | @upload-queue apps/web/tests/chatUploadQueue.test.ts apps/mobile/tests/chatUploadQueue.test.ts
 shared-video-presets | (?:src|tests)/video-presets(?:\.test)?\.ts$ | video-streaming | @video-presets apps/web/tests/videoStreaming.test.ts apps/mobile/tests/videoPresets.test.ts
 shared-url-guard | (?:src|tests)/url-guard(?:\.test)?\.ts$ | audit | @url-guard
@@ -113,6 +114,7 @@ web-scheduling | src/components/SchedulingAssistant\.tsx$ | scheduling
 web-exchange | src/components/ExchangeSettingsModal\.tsx$ | exchange
 web-mail | src/(?:components/(?:MailPanel\.tsx|mail/)|hooks/useMailDomain\.ts) | mail
 web-breakouts | (?:src/(?:components/(?:BreakoutRoomsPanel|BreakoutOverlays|meeting/useBreakoutSession)\.tsx?|lib/breakoutRooms\.ts)|tests/breakoutRooms\.test\.ts)$ | breakouts | @breakoutRooms
+web-whiteboard | (?:src/components/(?:whiteboard/|meeting/useWhiteboardSession\.ts|egressDemoScenarios\.tsx)|tests/whiteboard\.test\.ts) | whiteboard | @whiteboard
 web-recording-studio | (?:src/(?:components/EgressRecorderPage\.tsx|lib/egressLayout\.ts)|tests/egressLayout\.test\.ts)$ | recording-studio | @egressLayout
 web-video-streaming | (?:src/(?:components/VideoStreamSettingsPanel\.tsx|lib/(?:videoStreaming|videoGridLayout)\.ts)|tests/videoStreaming\.test\.ts)$ | video-streaming | @videoStreaming
 web-noise-suppression-media | (?:src/(?:lib/(?:noiseSuppression|audioGainGraph|mediaStudio)\.ts|components/(?:MediaEffectsModal|ui/MediaControls)\.tsx)|public/(?:rnnoise|mediapipe|worklets)/) | noise-suppression
@@ -134,6 +136,7 @@ web-general | - | ux-perf
 api-chat-telegram | (?:src/(?:routes/(?:chat-bots|chat-invites|chat-topics|group-video-chat)|services/(?:chat-bot-(?:dispatch|registry|webhook)|chat-invites|chat-topics|conversation-summary|group-video-chat|rate-limit)|db/schema-chat-telegram)|tests/chat-(?:telegram-pg|telegram-routes|topics-invites|bots-video)\.test)\.ts$ | chat-telegram messenger | @chat-telegram-pg @chat-telegram-routes @chat-topics-invites @chat-bots-video
 api-exchange-ews | (?:src/(?:routes/exchange(?:-mail(?:-(?:actions|eml|folders|scheduled))?)?|services/(?:ews(?:-mail(?:-parse)?)?|exchange-(?:mail-)?sync|ical))\.ts|tests/ews-mail-parse\.test\.ts)$ | exchange mail scheduling | @services @ews-mail-parse @exchange-auth
 api-calendar-availability | src/services/(?:availability|calendar-expansion)\.ts$ | calendar reschedule scheduling | @services
+api-whiteboard | (?:src/(?:routes/whiteboard[a-z-]*|services/whiteboard-[a-z-]+|realtime/socket-whiteboard|db/(?:schema|ensure)-whiteboards)|tests/whiteboard\.test)\.ts$ | whiteboard | @whiteboard
 api-breakouts | (?:src/(?:routes/breakouts|services/breakout-rooms)|tests/breakouts\.test)\.ts$ | breakouts | @breakouts
 api-recording-control | src/services/recording-control\.ts$ | recording-studio admin
 api-meetings | src/(?:routes/meetings|services/(?:livekit|meeting-control|meeting-ops|meeting-security))\.ts$ | e2e calendar reschedule audit
@@ -166,6 +169,7 @@ desktop-core | - | desktop
 
 @scope apps/mobile/ | apps/mobile packages/shared
 mobile-breakouts | src/components/MobileBreakoutModal\.tsx$ | breakouts | apps/mobile packages/shared/tests/breakouts.test.ts
+mobile-whiteboard | (?:src/(?:components/whiteboard/|screens/WhiteboardsScreen\.tsx|hooks/useMeetingWhiteboards\.ts|hooks/mobileWhiteboardNav\.ts)|tests/whiteboard\.test\.ts)$ | whiteboard | @whiteboard packages/shared/tests/whiteboard.test.ts
 mobile-uploads | (?:src|tests)/chatUploadQueue(?:\.test)?\.ts$ | async-uploads | @chatUploadQueue packages/shared/tests/upload-queue.test.ts
 mobile-video-presets | (?:(?:src|tests)/videoPresets(?:\.test)?\.ts|src/components/MobileVideoStreamPicker\.tsx)$ | video-streaming | @videoPresets packages/shared/tests/video-presets.test.ts
 mobile-socket | (?:(?:src|tests)/socket(?:\.test)?\.ts|src/hooks/useAppSocket\.ts)$ | mobile-call messenger | @socket
@@ -193,6 +197,7 @@ scripts-e2e-ux-profile | ux-profile-audit\.mjs$ | ux-perf plushkin-ux profile ux
 scripts-e2e-admin-security | admin-security\.mjs$ | audit admin
 scripts-e2e-updates | updates\.mjs$ | updates web-autoupdate
 scripts-e2e-desktop | desktop\.mjs$ | desktop
+scripts-e2e-whiteboard | whiteboard\.mjs$ | whiteboard
 
 @scope - | -
 scripts-e2e-shared | ^scripts/(?:e2e\.mjs|lib/) | e2e ux-perf

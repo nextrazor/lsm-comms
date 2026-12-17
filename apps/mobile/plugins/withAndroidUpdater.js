@@ -44,6 +44,7 @@ class LsmUpdaterFileProvider : FileProvider()
 function buildLsmUpdaterModuleKt(packageName) {
   return `package ${packageName}
 
+import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -52,6 +53,7 @@ import android.view.WindowManager
 import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
 import com.facebook.react.bridge.Arguments
+import com.facebook.react.bridge.BaseActivityEventListener
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
@@ -66,7 +68,69 @@ import java.security.MessageDigest
 class LsmUpdaterModule(reactContext: ReactApplicationContext) :
   ReactContextBaseJavaModule(reactContext) {
 
+  companion object {
+    private const val REQ_CODE_CREATE_DOCUMENT = 42071
+  }
+
+  private var pendingSaveFilePromise: Promise? = null
+
+  private val activityEventListener = object : BaseActivityEventListener() {
+    override fun onActivityResult(
+      activity: Activity,
+      requestCode: Int,
+      resultCode: Int,
+      data: Intent?,
+    ) {
+      if (requestCode != REQ_CODE_CREATE_DOCUMENT) return
+      val promise = pendingSaveFilePromise ?: return
+      pendingSaveFilePromise = null
+      if (resultCode == Activity.RESULT_OK && data?.data != null) {
+        promise.resolve(data.data.toString())
+      } else {
+        promise.resolve(null)
+      }
+    }
+  }
+
+  init {
+    reactContext.addActivityEventListener(activityEventListener)
+  }
+
+  override fun invalidate() {
+    reactApplicationContext.removeActivityEventListener(activityEventListener)
+    pendingSaveFilePromise?.resolve(null)
+    pendingSaveFilePromise = null
+    super.invalidate()
+  }
+
   override fun getName(): String = "LsmUpdater"
+
+  @ReactMethod
+  fun pickSaveFileUri(fileName: String, mimeType: String, promise: Promise) {
+    val activity = reactApplicationContext.currentActivity
+    if (activity == null) {
+      promise.reject("NO_ACTIVITY", "Экран приложения недоступен")
+      return
+    }
+    if (pendingSaveFilePromise != null) {
+      promise.reject("PICKER_BUSY", "Диалог сохранения уже открыт")
+      return
+    }
+    try {
+      val safeTitle = fileName.replace(Regex("[\\\\/\\x00-\\x1f]+"), "_").trim().ifBlank { "file" }
+      val resolvedMime = mimeType.trim().ifBlank { "application/octet-stream" }
+      val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+        addCategory(Intent.CATEGORY_OPENABLE)
+        type = resolvedMime
+        putExtra(Intent.EXTRA_TITLE, safeTitle)
+      }
+      pendingSaveFilePromise = promise
+      activity.startActivityForResult(intent, REQ_CODE_CREATE_DOCUMENT)
+    } catch (e: Exception) {
+      pendingSaveFilePromise = null
+      promise.reject("SAVE_PICKER_ERROR", e.message ?: "Не удалось открыть диалог сохранения", e)
+    }
+  }
 
   @ReactMethod
   fun addListener(eventName: String) {

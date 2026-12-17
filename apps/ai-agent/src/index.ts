@@ -429,6 +429,18 @@ async function main() {
       const res = await releaseChannels.runFeedById(feedId, parsed.data);
       return reply.code(res.ok ? 200 : 502).send(res);
     });
+
+    admin.post("/release-channels/check-now", async (req, reply) => {
+      const body = (req.body && typeof req.body === "object" ? req.body : {}) as Record<
+        string,
+        unknown
+      >;
+      const slug = typeof body.slug === "string" ? body.slug.trim() : undefined;
+      void releaseChannels
+        .tickDueFeeds({ ignorePollIntervalForDeployed: true, forceDueSlug: slug || undefined })
+        .catch(() => {});
+      return reply.code(202).send({ ok: true, scheduled: true, slug: slug ?? null });
+    });
     done();
   });
 

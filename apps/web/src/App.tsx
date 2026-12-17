@@ -11,8 +11,10 @@ import {
   getExternalInviteTokenFromUrl,
   getGroupInviteCodeFromUrl,
   getGuestSlugFromUrl,
+  getWhiteboardSlugFromUrl,
   LoadingScreen,
   LobbyWaitingScreen,
+  type NavSection,
   type PublicMeetingInfo,
   SessionRestoreErrorScreen,
 } from "./components/app/AppAuthGate";
@@ -73,6 +75,13 @@ export function App() {
   }, [token]);
 
   const [initialSelectedConvId, setInitialSelectedConvId] = useState<string | null>(null);
+  const [initialWhiteboardSlug, setInitialWhiteboardSlug] = useState<string | null>(() =>
+    getWhiteboardSlugFromUrl(),
+  );
+  const [initialNavSection, setInitialNavSection] = useState<NavSection | null>(() => {
+    const p = new URLSearchParams(window.location.search).get("openSection");
+    return p === "whiteboards" ? "whiteboards" : null;
+  });
   const [groupInviteCode, setGroupInviteCode] = useState<string | null>(() =>
     getGroupInviteCodeFromUrl(),
   );
@@ -152,6 +161,11 @@ export function App() {
         setExternalInviteToken(link.token);
       } else if (link.kind === "emoji_pack") {
         dispatchOpenEmojiPack({ slug: link.slug });
+      } else if (link.kind === "whiteboard") {
+        setInitialNavSection("whiteboards");
+        setInitialWhiteboardSlug(link.slug);
+      } else if (link.kind === "section" && link.section === "whiteboards") {
+        setInitialNavSection("whiteboards");
       }
     };
     const onAppLinkEvent = (e: Event) => {
@@ -274,6 +288,11 @@ export function App() {
   }, [auth.logoutSession, directCalls]);
 
   const consumeInitialSelectedConvId = useCallback(() => setInitialSelectedConvId(null), []);
+  const consumeInitialWhiteboardSlug = useCallback(() => {
+    setInitialWhiteboardSlug(null);
+    if (getWhiteboardSlugFromUrl()) window.history.replaceState(null, "", "/");
+  }, []);
+  const consumeInitialNavSection = useCallback(() => setInitialNavSection(null), []);
   const consumeGroupInviteCode = useCallback(() => {
     setGroupInviteCode(null);
     if (getGroupInviteCodeFromUrl()) window.history.replaceState(null, "", "/");
@@ -319,6 +338,10 @@ export function App() {
           guestError={guestError}
           guestWantsEmployeeLogin={guestWantsEmployeeLogin}
           initialSelectedConvId={initialSelectedConvId}
+          initialWhiteboardSlug={initialWhiteboardSlug}
+          onConsumeInitialWhiteboardSlug={consumeInitialWhiteboardSlug}
+          initialNavSection={initialNavSection}
+          onConsumeInitialNavSection={consumeInitialNavSection}
           onConsumeInitialSelectedConvId={consumeInitialSelectedConvId}
           initialGroupInviteCode={groupInviteCode}
           onConsumeGroupInviteCode={consumeGroupInviteCode}

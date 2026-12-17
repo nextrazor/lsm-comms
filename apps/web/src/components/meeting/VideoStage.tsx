@@ -4,8 +4,16 @@ import {
   VideoTrack,
 } from "@livekit/components-react";
 import { Track } from "livekit-client";
-import { Maximize2, Minimize2, Monitor } from "lucide-react";
-import { type CSSProperties, useCallback, useEffect, useRef, useState } from "react";
+import { Maximize2, Minimize2, Monitor, PenTool } from "lucide-react";
+import {
+  type CSSProperties,
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { AUDIO_VOLUME_DEFAULT_PERCENT } from "../../lib/mediaStudio";
 import {
   loadParticipantsStripHidden,
@@ -27,6 +35,12 @@ import { GridPaginationBar, ScreenShareAudioToolbar } from "./MeetingVolumeRow";
 import { MobileCameraFlipBtn } from "./MobileCameraFlipBtn";
 import { ParticipantSideStrip, ParticipantStripExpandTab } from "./ParticipantSideStrip";
 import { ZoomableVideoViewport } from "./ZoomableVideoViewport";
+
+const MeetingWhiteboardStage = lazy(() =>
+  import("../whiteboard/MeetingWhiteboardStage").then((m) => ({
+    default: m.MeetingWhiteboardStage,
+  })),
+);
 
 export function VideoStage() {
   const c = useMeetingCtx();
@@ -216,6 +230,25 @@ export function VideoStage() {
         </div>
       )}
 
+      {c.whiteboard.remoteBanner && !c.whiteboard.stageOpen && (
+        <div
+          data-testid="whiteboard-remote-banner"
+          className="flex shrink-0 items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/12 px-3 py-1.5 text-xs text-emerald-100"
+        >
+          <span className="inline-flex items-center gap-2 truncate">
+            <PenTool className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+            <span className="truncate">{c.whiteboard.remoteBanner}</span>
+          </span>
+          <button
+            type="button"
+            onClick={c.whiteboard.openStage}
+            className="shrink-0 rounded-lg bg-emerald-500/25 px-2.5 py-1 text-[11px] font-medium text-emerald-100 hover:bg-emerald-500/35 cursor-pointer"
+          >
+            Открыть доску
+          </button>
+        </div>
+      )}
+
       {c.activeScreenTrack ? (
         <div className="relative flex flex-1 min-h-0 flex-row gap-3">
           <div
@@ -334,6 +367,58 @@ export function VideoStage() {
             )}
           />
           {stripHidden && !isScreenFs && c.cameraTracks.length > 0 && (
+            <ParticipantStripExpandTab count={c.cameraTracks.length} onShow={toggleStripHidden} />
+          )}
+        </div>
+      ) : c.whiteboard.stageOpen && c.whiteboard.activeBoardId ? (
+        <div
+          className="relative flex flex-1 min-h-0 flex-row gap-3"
+          data-testid="whiteboard-stage-layout"
+        >
+          <div className="relative flex flex-1 min-w-0 min-h-0 overflow-hidden rounded-2xl bg-surface ring-1 ring-white/10">
+            <Suspense
+              fallback={
+                <div className="flex flex-1 items-center justify-center text-xs text-slate-400">
+                  Загрузка доски…
+                </div>
+              }
+            >
+              <MeetingWhiteboardStage
+                token={c.userToken || c.outerProps.session.chatToken}
+                meetingId={c.outerProps.session.meeting.id}
+                conversationId={c.outerProps.session.meeting.conversationId}
+                breakoutRoomId={c.breakout.activeBreakoutRoomId}
+                breakoutRoomName={c.breakout.activeBreakoutRoomName}
+                boards={c.whiteboard.boards}
+                activeBoardId={c.whiteboard.activeBoardId}
+                canModerateMeeting={c.canModerateMeeting}
+                isEmployee={c.isEmployee}
+                onSelectTab={c.whiteboard.selectTab}
+                onCreateBoard={(tpl) => void c.whiteboard.createBoard(tpl)}
+                onAttachExisting={c.whiteboard.attachExisting}
+                onDeleteBoard={(id) => void c.whiteboard.deleteBoard(id)}
+                onHideStage={c.whiteboard.hideStageLocally}
+                onCloseStageForAll={c.whiteboard.closeStageForAll}
+                onNotify={c.whiteboard.notify}
+              />
+            </Suspense>
+          </div>
+          <ParticipantSideStrip
+            tracks={c.cameraTracks}
+            hidden={stripHidden}
+            narrow={Boolean(c.rightPanel)}
+            onToggleHidden={toggleStripHidden}
+            renderTile={(tr) => (
+              <CallParticipantTile
+                key={`${tr.participant.identity}-${tr.source}`}
+                {...tileProps(tr, {
+                  compact: true,
+                  className: "w-full aspect-[4/3] sm:aspect-video shrink-0",
+                })}
+              />
+            )}
+          />
+          {stripHidden && c.cameraTracks.length > 0 && (
             <ParticipantStripExpandTab count={c.cameraTracks.length} onShow={toggleStripHidden} />
           )}
         </div>

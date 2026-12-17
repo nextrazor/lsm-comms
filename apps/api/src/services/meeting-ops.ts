@@ -55,7 +55,12 @@ import {
 } from "./livekit.js";
 import { toParticipantDto } from "./meeting-participants-helper.js";
 import { invalidateGlobalStorageUsageCache } from "./quotas.js";
-import { stopAndFinalizeRecording } from "./recording-control.js";
+import {
+  emitMeetingUpdatedForParticipants,
+  isRecordingStopping,
+  listActiveSessionRecordings,
+  stopAndFinalizeRecording,
+} from "./recording-control.js";
 import { deleteObjectFromS3 } from "./s3.js";
 import { ABANDONED_VIDEO_CHAT_MS, reapStaleCallsAndInvites } from "./stale-call-cleanup.js";
 import {
@@ -89,6 +94,10 @@ const clearTimerEntry = (map: Map<string, NodeJS.Timeout>, id: string) => {
     map.delete(id);
   }
 };
+const meetingEndedCleanupHooks = new Set<(meetingId: string) => void>();
+export function registerMeetingEndedCleanupHook(hook: (meetingId: string) => void): void {
+  meetingEndedCleanupHooks.add(hook);
+}
 export const clearMissedTimer = (callId: string) => clearTimerEntry(missedTimers, callId);
 export const clearInviteMissedTimer = (inviteId: string) =>
   clearTimerEntry(inviteMissedTimers, inviteId);
@@ -546,7 +555,8 @@ export async function buildCallSummariesBatch(
 
   const activeRecBySession = new Map<string, (typeof activeRecRows)[number]>();
   for (const r of activeRecRows)
-    if (!activeRecBySession.has(r.callSessionId)) activeRecBySession.set(r.callSessionId, r);
+    if (!isRecordingStopping(r.id) && !activeRecBySession.has(r.callSessionId))
+      activeRecBySession.set(r.callSessionId, r);
   const activeAgentBySession = new Map<string, NonNullable<MeetingSummary["activeAgentSession"]>>();
   for (const a of activeAgentRows)
     if (!activeAgentBySession.has(a.callSessionId))
@@ -1094,6 +1104,7 @@ export interface EndMeetingLifecycleParams {
   asyncTeardown?: boolean;
   auditAction?: string;
   auditSummary?: string;
+  auditMetadata?: Record<string, unknown>;
 }
 export interface EndMeetingLifecycleResult {
   endedAt: Date;
@@ -1112,13 +1123,14 @@ export async function endMeetingLifecycle(
   callWithVideoMap.delete(session.id);
   directFollowUpUntilByMeeting.delete(session.id);
   clearCallPresence(session.id);
+  for (const hook of meetingEndedCleanupHooks) hook(session.id);
 
   let updatedSession = session;
   let alreadyEnded = session.status === "ended";
   if (!isDelete) {
     const [updated] = await db
       .update(callSessions)
-      .set({ status: "ended", endedAt })
+      .set({ status: "ended", endedAt, emptyRoomSince: null, pausedRecordingState: null })
       .where(
         session.kind === "direct_call"
           ? and(eq(callSessions.id, session.id), ne(callSessions.status, "ended"))
@@ -1168,15 +1180,7 @@ export async function endMeetingLifecycle(
     }
   }
 
-  const activeRecs = await db
-    .select()
-    .from(recordings)
-    .where(
-      and(
-        eq(recordings.callSessionId, session.id),
-        inArray(recordings.status, ["starting", "active"]),
-      ),
-    );
+  const activeRecs = await listActiveSessionRecordings(session.id);
   if (isDelete) {
     const [allRecs, convAtts, convRow] = await Promise.all([
       db
@@ -1277,14 +1281,19 @@ export async function endMeetingLifecycle(
     });
   }
   if (session.kind === "meeting") {
-    getSocketServer()?.to(`conversation:${session.conversationId}`).emit("meeting:room_updated", {
-      meetingId: session.id,
-      title: session.title,
-      lobbyEnabled: session.lobbyEnabled,
-      allowExternalGuests: session.allowExternalGuests,
-      breakoutRoomsEnabled: session.breakoutRoomsEnabled,
-      status: "ended",
-    });
+    emitToRooms(
+      [`conversation:${session.conversationId}`, `meeting:${session.id}`],
+      "meeting:room_updated",
+      {
+        meetingId: session.id,
+        title: session.title,
+        lobbyEnabled: session.lobbyEnabled,
+        allowExternalGuests: session.allowExternalGuests,
+        breakoutRoomsEnabled: session.breakoutRoomsEnabled,
+        status: "ended",
+      },
+    );
+    void emitMeetingUpdatedForParticipants(session);
   }
   if (params.emitCallEndedToMembers) {
     emitToRooms(
@@ -1307,11 +1316,12 @@ export async function endMeetingLifecycle(
       ),
     );
     for (const rec of activeRecs)
-      await stopAndFinalizeRecording({
-        meeting: updatedSession,
-        recording: rec,
-        stoppedAt: endedAt,
-      }).catch(() => {});
+      if (!isRecordingStopping(rec.id))
+        await stopAndFinalizeRecording({
+          meeting: updatedSession,
+          recording: rec,
+          stoppedAt: endedAt,
+        }).catch(() => {});
     await cleanupBreakoutsForEndedMeeting(session.id).catch(() => {});
     if (params.deleteRoom) await deleteLivekitRoom(session.livekitRoomName).catch(() => {});
     webhooksDispatched = await dispatchCallEndedWebhooks(updatedSession, reason).catch(() => 0);
@@ -1328,7 +1338,9 @@ export async function endMeetingLifecycle(
       targetType: session.kind === "meeting" ? "meeting" : "call",
       targetId: session.id,
       summary: params.auditSummary ?? `Завершена встреча «${session.title}»`,
-      metadata: params.asyncTeardown ? undefined : { webhooksDispatched },
+      metadata: params.asyncTeardown
+        ? params.auditMetadata
+        : { webhooksDispatched, ...(params.auditMetadata ?? {}) },
       ipAddress: params.actor?.ipAddress,
     });
   }

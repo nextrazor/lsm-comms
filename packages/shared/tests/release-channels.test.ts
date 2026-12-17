@@ -34,8 +34,18 @@ describe("release-channels shared schemas and presets", () => {
     });
     assert.equal(valid.branch, "main");
     assert.equal(valid.triggerMode, "smart");
+    assert.equal(valid.pollIntervalMinutes, 10);
     assert.equal(valid.autoSubscribeEmployees, true);
     assert.equal(valid.maxScreenshots, 3);
+
+    const everyUpdate = createReleaseFeedSchema.parse({
+      slug: "fast-feed",
+      name: "Fast Feed",
+      repoOwner: "nextrazor",
+      repoName: "lsm-comms",
+      triggerMode: "every_update",
+    });
+    assert.equal(everyUpdate.triggerMode, "every_update");
 
     assert.equal(
       createReleaseFeedSchema.safeParse({

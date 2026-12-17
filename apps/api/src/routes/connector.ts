@@ -24,7 +24,6 @@ import {
   type MeetingOccurrenceOverrideDTO,
   normalizeTimezone,
   registerAgentSchema,
-  shouldAutoEndOnRoomFinished,
   upsertMeetingInsightsSchema,
 } from "@lsm/shared";
 import { and, asc, desc, eq, gt, ilike, inArray, isNull, lt, ne, or, sql } from "drizzle-orm";
@@ -107,10 +106,7 @@ import {
   isLivekitEgressErrorStatus,
   receiveLivekitWebhook,
 } from "../services/livekit.js";
-import {
-  isHumanLivekitIdentity,
-  maybeAutoStartMeetingRecording,
-} from "../services/meeting-automation.js";
+import { isHumanLivekitIdentity } from "../services/meeting-automation.js";
 import {
   controlRoomEndMeeting,
   controlRoomInviteColleague,
@@ -120,6 +116,10 @@ import {
   controlRoomSettings,
   getRoomLiveState,
 } from "../services/meeting-control.js";
+import {
+  handleHumanParticipantJoined,
+  handleHumanParticipantLeft,
+} from "../services/meeting-empty-lifecycle.js";
 import {
   markMeetingDirectFollowUpWindow,
   markSessionSpeechStarted,
@@ -131,7 +131,12 @@ import {
 } from "../services/meeting-summary.js";
 import { emitToEligibleMeetingTranscriptUsers } from "../services/meeting-transcript-events.js";
 import { invalidateGlobalStorageUsageCache } from "../services/quotas.js";
-import { cancelRecordingCompletionFallback } from "../services/recording-control.js";
+import {
+  cancelRecordingCompletionFallback,
+  emitMeetingUpdatedForParticipants,
+  emitRecordingStatus,
+  hasOtherActiveRecording,
+} from "../services/recording-control.js";
 import { headObjectSizeFromS3, streamS3ToFastifyReply } from "../services/s3.js";
 import { postSystemMessage } from "../services/system-message.js";
 import { validateOutboundUrl } from "../services/url-guard.js";
@@ -1385,15 +1390,10 @@ export async function registerConnectorRoutes(app: FastifyInstance): Promise<voi
           .where(eq(callSessions.id, targetRec.callSessionId))
           .limit(1);
         if (meeting && rec) {
-          getSocketServer()
-            ?.to(`conversation:${meeting.conversationId}`)
-            .emit("meeting:recording", {
-              meetingId: meeting.id,
-              recordingId: null,
-              mode: null,
-              layout: null,
-              status: nextStatus,
-            });
+          if (!(await hasOtherActiveRecording(meeting.id, rec.id))) {
+            emitRecordingStatus(meeting.id, meeting.conversationId, nextStatus);
+          }
+          void emitMeetingUpdatedForParticipants(meeting);
           await postSystemMessage(
             meeting.conversationId,
             hasError
@@ -1422,14 +1422,18 @@ export async function registerConnectorRoutes(app: FastifyInstance): Promise<voi
             "Ignoring room_finished while breakout rooms active",
           );
         else if (direct || (bo.hadActiveSession && bo.closedSession && bo.mainRoomEmpty)) {
-          if (!shouldAutoEndOnRoomFinished(target)) {
-            app.log.info(
-              { meetingId: target.id, roomName: event.room.name },
-              "Skipping room_finished auto-end for scheduled/recurring meeting",
-            );
-            clearCallPresence(target.id);
-          } else {
+          if (target.kind === "direct_call") {
             await finishRoomEndedLifecycle(target);
+          } else {
+            // Meetings stay open for 5 minutes after all humans leave so returning participants
+            // can rejoin and auto-resume recording; empty-meeting lifecycle handles auto-end.
+            clearCallPresence(target.id);
+            fireAndForget(
+              handleHumanParticipantLeft(target.id, { knownAllRoomsEmpty: true }),
+              app.log,
+              "meetingRoomFinishedEmpty",
+              { meetingId: target.id },
+            );
           }
         }
       }
@@ -1462,16 +1466,18 @@ export async function registerConnectorRoutes(app: FastifyInstance): Promise<voi
               { callId: target.id },
             );
           }
-          if (
-            event.event === "participant_joined" &&
-            direct &&
-            target.autoStartRecording &&
-            target.status !== "ended"
-          ) {
+          if (event.event === "participant_joined" && target.status !== "ended") {
             fireAndForget(
-              maybeAutoStartMeetingRecording(target),
+              handleHumanParticipantJoined(target.id, { direct: Boolean(direct) }),
               app.log,
-              "autoStartMeetingRecording",
+              "meetingParticipantJoined",
+              { meetingId: target.id },
+            );
+          } else if (event.event === "participant_left" && target.status !== "ended") {
+            fireAndForget(
+              handleHumanParticipantLeft(target.id),
+              app.log,
+              "meetingParticipantLeft",
               { meetingId: target.id },
             );
           }

@@ -196,6 +196,7 @@ export function ChatsArchiveAndSearchFooter({
   renderConv,
   searchQuery,
   hasAttachmentOnly = false,
+  contactsSection,
   globalMessages,
   onPressGlobalMessage,
 }: {
@@ -207,6 +208,7 @@ export function ChatsArchiveAndSearchFooter({
   renderConv: (conv: ConversationSummaryDTO) => ReactNode;
   searchQuery: string;
   hasAttachmentOnly?: boolean;
+  contactsSection?: ReactNode;
   globalMessages: GlobalSearchMessageDTO[];
   onPressGlobalMessage: (msg: GlobalSearchMessageDTO) => void;
 }) {
@@ -238,6 +240,8 @@ export function ChatsArchiveAndSearchFooter({
           {showArchive ? archivedConvs.map((c) => renderConv(c)) : null}
         </View>
       ) : null}
+
+      {contactsSection}
 
       {(searchQuery.trim().length >= 1 || hasAttachmentOnly) && globalMessages.length > 0 ? (
         <View style={s.globalSection}>

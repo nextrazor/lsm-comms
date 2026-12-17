@@ -29,7 +29,7 @@ export const BUSY_META: Record<
 export function getBusyTone(
   type: AvailabilityBusyType,
   colors: ThemePalette,
-): { bg: string; border: string; text: string; blockBg: string } {
+): { bg: string; border: string; text: string; blockBg: string; blockText: string } {
   switch (type) {
     case "free":
       return {
@@ -37,6 +37,7 @@ export function getBusyTone(
         border: colors.successBorder,
         text: colors.successText,
         blockBg: colors.successSurface,
+        blockText: colors.successText,
       };
     case "busy":
       return {
@@ -44,6 +45,7 @@ export function getBusyTone(
         border: colors.dangerBorder,
         text: colors.dangerText,
         blockBg: colors.danger,
+        blockText: "#ffffff",
       };
     case "tentative":
       return {
@@ -51,6 +53,7 @@ export function getBusyTone(
         border: colors.warningBorder,
         text: colors.warningText,
         blockBg: colors.warningSurface,
+        blockText: colors.warningText,
       };
     case "oof":
       return {
@@ -58,6 +61,7 @@ export function getBusyTone(
         border: colors.violetBorder,
         text: colors.violetText,
         blockBg: colors.violet,
+        blockText: "#ffffff",
       };
     case "working_elsewhere":
       return {
@@ -65,6 +69,7 @@ export function getBusyTone(
         border: colors.cyanBorder,
         text: colors.cyanText,
         blockBg: colors.cyanSurface,
+        blockText: colors.cyanText,
       };
     default:
       return {
@@ -72,6 +77,7 @@ export function getBusyTone(
         border: colors.borderStrong,
         text: colors.textMuted,
         blockBg: colors.tintStrong,
+        blockText: colors.textSecondary,
       };
   }
 }

@@ -5,17 +5,24 @@ import type {
   RunReleaseFeedInput,
 } from "@lsm/shared/agent";
 import { getPlushkinConfig } from "../config-client.js";
-import { connectorFetch } from "../lib/http-client.js";
+import { connectorFetch, getApiBaseUrl } from "../lib/http-client.js";
 import { generateReleaseEditorial } from "./editorial.js";
-import { fetchGitHubRepoSnapshot, type GitHubRepoSnapshot } from "./github-source.js";
+import {
+  fetchGitHubRepoSnapshot,
+  type GitHubRepoSnapshot,
+  type ReleaseTagSource,
+} from "./github-source.js";
 import { collectScreenshotsForFeed } from "./screenshots.js";
 
-const TICK_INTERVAL_MS = 5 * 60_000;
+const TICK_INTERVAL_MS = 2 * 60_000;
+const DEPLOY_WAIT_MAX_AGE_MS = 45 * 60_000;
+const FULL_SHA_RE = /^[0-9a-f]{40}$/i;
 
 export interface ScheduleDecision {
   shouldRun: boolean;
   isBaseline: boolean;
   isReleaseEvent: boolean;
+  syncBaselineOnly?: boolean;
   reason: string;
 }
 
@@ -30,9 +37,42 @@ function isSameUtcDay(isoA: string | null, now: Date): boolean {
   );
 }
 
+export function shouldDeferForCommsDeploy(input: {
+  deployedRevision: string | null;
+  headSha: string;
+  headCommitDate: string | null;
+  nowMs?: number;
+}): boolean {
+  const { deployedRevision, headSha, headCommitDate } = input;
+  if (!deployedRevision || !FULL_SHA_RE.test(deployedRevision)) return false;
+  if (deployedRevision.toLowerCase() === headSha.toLowerCase()) return false;
+  if (!headCommitDate) return false;
+  const commitMs = Date.parse(headCommitDate);
+  if (Number.isNaN(commitMs)) return false;
+  const ageMs = (input.nowMs ?? Date.now()) - commitMs;
+  return ageMs >= -5 * 60_000 && ageMs <= DEPLOY_WAIT_MAX_AGE_MS;
+}
+
+export function appendScreenshotLegend(
+  markdown: string,
+  screenshots: Array<{ caption: string }>,
+): string {
+  const captions = screenshots.map((s) => s.caption.trim()).filter((c) => c.length > 0);
+  if (captions.length === 0 || /на скриншот/i.test(markdown)) {
+    return markdown;
+  }
+  const block =
+    captions.length === 1
+      ? `\n\n📸 **На скриншоте:** ${captions[0]}`
+      : `\n\n📸 **На скриншотах:**\n${captions.map((c) => `- ${c}`).join("\n")}`;
+  return `${markdown.trim()}${block}`.slice(0, 11_900);
+}
+
 export function evaluateFeedSchedule(
   feed: ReleaseFeedRuntimeDTO,
-  snapshot: Pick<GitHubRepoSnapshot, "headSha" | "latestMatchingTag">,
+  snapshot: Pick<GitHubRepoSnapshot, "headSha" | "latestMatchingTag"> & {
+    tagSource?: ReleaseTagSource;
+  },
   now = new Date(),
 ): ScheduleDecision {
   if (!feed.lastPublishedSha && !feed.lastPublishedTag) {
@@ -44,17 +84,58 @@ export function evaluateFeedSchedule(
     };
   }
 
-  const hasNewTag = Boolean(
+  const hasNewCommits = Boolean(snapshot.headSha && snapshot.headSha !== feed.lastPublishedSha);
+  const tagChanged = Boolean(
     snapshot.latestMatchingTag && snapshot.latestMatchingTag !== feed.lastPublishedTag,
   );
-  const hasNewCommits = Boolean(snapshot.headSha && snapshot.headSha !== feed.lastPublishedSha);
+
+  // One-time silent sync when upgrading a feed that previously had no detected package.json tag
+  if (
+    snapshot.tagSource === "package_json" &&
+    !hasNewCommits &&
+    tagChanged &&
+    !feed.lastPublishedTag
+  ) {
+    return {
+      shouldRun: false,
+      isBaseline: false,
+      isReleaseEvent: false,
+      syncBaselineOnly: true,
+      reason: `Синхронизация текущей версии ${snapshot.latestMatchingTag} без повторной публикации`,
+    };
+  }
+
+  const hasNewTag =
+    snapshot.tagSource === "package_json" ? tagChanged && hasNewCommits : tagChanged;
+
+  if (feed.triggerMode === "every_update") {
+    if (hasNewTag || hasNewCommits) {
+      return {
+        shouldRun: true,
+        isBaseline: false,
+        isReleaseEvent: hasNewTag,
+        reason: hasNewTag
+          ? `Новое обновление ${snapshot.latestMatchingTag}`
+          : `Новые коммиты в ветке ${feed.branch}`,
+      };
+    }
+    return {
+      shouldRun: false,
+      isBaseline: false,
+      isReleaseEvent: false,
+      reason: "Новых изменений нет",
+    };
+  }
 
   if (hasNewTag && (feed.triggerMode === "smart" || feed.triggerMode === "releases_only")) {
     return {
       shouldRun: true,
       isBaseline: false,
       isReleaseEvent: true,
-      reason: `Новый релиз/тег ${snapshot.latestMatchingTag}`,
+      reason:
+        snapshot.tagSource === "package_json"
+          ? `Новая версия ${snapshot.latestMatchingTag} (package.json)`
+          : `Новый релиз/тег ${snapshot.latestMatchingTag}`,
     };
   }
 
@@ -82,6 +163,19 @@ export function evaluateFeedSchedule(
   };
 }
 
+async function fetchDeployedApiRevision(): Promise<string | null> {
+  try {
+    const res = await fetch(`${getApiBaseUrl()}/health`, {
+      signal: AbortSignal.timeout(4_000),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { revision?: unknown };
+    return typeof data.revision === "string" && data.revision.trim() ? data.revision.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
 export class PlushkinReleaseChannelsScheduler {
   private timer: NodeJS.Timeout | null = null;
   private readonly inFlightFeeds = new Set<string>();
@@ -99,10 +193,12 @@ export class PlushkinReleaseChannelsScheduler {
       });
     }, TICK_INTERVAL_MS);
     this.timer.unref?.();
-    // Initial non-blocking poll 30s after startup
+    // Initial non-blocking poll 25s after startup (checks newly deployed comms revision immediately)
     const initial = setTimeout(() => {
-      if (!this.stopped) void this.tickDueFeeds().catch(() => {});
-    }, 30_000);
+      if (!this.stopped) {
+        void this.tickDueFeeds({ ignorePollIntervalForDeployed: true }).catch(() => {});
+      }
+    }, 25_000);
     initial.unref?.();
   }
 
@@ -155,22 +251,39 @@ export class PlushkinReleaseChannelsScheduler {
     return data.run?.id ?? null;
   }
 
-  async tickDueFeeds(): Promise<void> {
+  async tickDueFeeds(opts?: {
+    ignorePollIntervalForDeployed?: boolean;
+    forceDueSlug?: string;
+  }): Promise<void> {
     if (this.stopped) return;
     const feeds = await this.fetchRuntimeFeeds();
+    const deployedRevision = feeds.some((f) => f.screenshotMode === "comms_live")
+      ? await fetchDeployedApiRevision()
+      : null;
     const nowMs = Date.now();
     for (const feed of feeds) {
       if (!feed.enabled || feed.triggerMode === "manual") continue;
       if (this.inFlightFeeds.has(feed.id)) continue;
+      if (opts?.forceDueSlug && feed.slug !== opts.forceDueSlug) continue;
+
+      const isFreshCommsDeploy =
+        Boolean(opts?.ignorePollIntervalForDeployed) &&
+        feed.screenshotMode === "comms_live" &&
+        Boolean(deployedRevision && FULL_SHA_RE.test(deployedRevision)) &&
+        deployedRevision !== feed.lastPublishedSha;
+
       const lastMs = feed.lastCheckedAt ? Date.parse(feed.lastCheckedAt) : 0;
       const dueMs = feed.pollIntervalMinutes * 60_000;
-      if (lastMs > 0 && nowMs - lastMs < dueMs) continue;
+      if (!opts?.forceDueSlug && !isFreshCommsDeploy && lastMs > 0 && nowMs - lastMs < dueMs) {
+        continue;
+      }
       await this.executeFeed(feed, {
         trigger: "scheduled",
         dryRun: false,
         force: false,
         includeScreenshots: true,
         maxCommits: 25,
+        deployedRevision,
       }).catch(() => {});
     }
   }
@@ -210,6 +323,7 @@ export class PlushkinReleaseChannelsScheduler {
       includeScreenshots: boolean;
       sinceSha?: string;
       maxCommits: number;
+      deployedRevision?: string | null;
     },
   ): Promise<ReleaseFeedRunResultDTO> {
     if (this.inFlightFeeds.has(feed.id)) {
@@ -235,9 +349,9 @@ export class PlushkinReleaseChannelsScheduler {
 
       if (!opts.force && !opts.dryRun) {
         const decision = evaluateFeedSchedule(feed, snapshot);
-        if (decision.isBaseline) {
+        if (decision.isBaseline || decision.syncBaselineOnly) {
           const runId = await this.reportRun(feed.id, {
-            trigger: "baseline",
+            trigger: decision.isBaseline ? "baseline" : opts.trigger,
             status: "skipped",
             toSha: snapshot.headSha,
             releaseTag: snapshot.latestMatchingTag,
@@ -277,6 +391,43 @@ export class PlushkinReleaseChannelsScheduler {
           };
         }
         isReleaseEvent = decision.isReleaseEvent;
+
+        if (feed.screenshotMode === "comms_live") {
+          const deployedRev =
+            opts.deployedRevision !== undefined
+              ? opts.deployedRevision
+              : await fetchDeployedApiRevision();
+          if (
+            shouldDeferForCommsDeploy({
+              deployedRevision: deployedRev,
+              headSha: snapshot.headSha,
+              headCommitDate: snapshot.headCommitDate,
+            })
+          ) {
+            const summary =
+              "Ожидание завершения автодеплоя новой версии на сервер для актуальных скриншотов";
+            const runId = await this.reportRun(feed.id, {
+              trigger: opts.trigger,
+              status: "skipped",
+              fromSha: snapshot.fromSha,
+              toSha: snapshot.headSha,
+              releaseTag: snapshot.latestMatchingTag,
+              commitCount: snapshot.commits.length,
+              summary,
+            });
+            return {
+              ok: true,
+              status: "skipped",
+              runId,
+              fromSha: snapshot.fromSha,
+              toSha: snapshot.headSha,
+              releaseTag: snapshot.latestMatchingTag,
+              commitCount: snapshot.commits.length,
+              screenshotsCount: 0,
+              summary,
+            };
+          }
+        }
       }
 
       const cfg = await getPlushkinConfig();
@@ -318,9 +469,14 @@ export class PlushkinReleaseChannelsScheduler {
             feed,
             snapshot,
             hints: editorial.screenshotHints,
+            plan: editorial.screenshotPlan,
+            headline: editorial.headline,
+            summary: editorial.summary,
             cfg,
           })
         : [];
+
+      const finalMarkdown = appendScreenshotLegend(editorial.markdown, screenshots);
 
       if (opts.dryRun) {
         const runId = await this.reportRun(feed.id, {
@@ -332,7 +488,7 @@ export class PlushkinReleaseChannelsScheduler {
           commitCount: snapshot.commits.length,
           screenshotsCount: screenshots.length,
           summary: editorial.summary,
-          previewMarkdown: editorial.markdown,
+          previewMarkdown: finalMarkdown,
         });
         return {
           ok: true,
@@ -344,7 +500,7 @@ export class PlushkinReleaseChannelsScheduler {
           commitCount: snapshot.commits.length,
           screenshotsCount: screenshots.length,
           summary: editorial.summary,
-          previewMarkdown: editorial.markdown,
+          previewMarkdown: finalMarkdown,
           screenshotLabels: screenshots.map((s) => `${s.fileName} — ${s.caption}`),
         };
       }
@@ -354,7 +510,7 @@ export class PlushkinReleaseChannelsScheduler {
         timeoutMs: 60_000,
         body: {
           trigger: opts.trigger,
-          content: editorial.markdown,
+          content: finalMarkdown,
           summary: editorial.summary,
           fromSha: snapshot.fromSha,
           toSha: snapshot.headSha,
@@ -388,7 +544,7 @@ export class PlushkinReleaseChannelsScheduler {
         commitCount: snapshot.commits.length,
         screenshotsCount: pub.attachmentsCount ?? screenshots.length,
         summary: editorial.summary,
-        previewMarkdown: editorial.markdown,
+        previewMarkdown: finalMarkdown,
         screenshotLabels: screenshots.map((s) => `${s.fileName} — ${s.caption}`),
       };
     } catch (err) {

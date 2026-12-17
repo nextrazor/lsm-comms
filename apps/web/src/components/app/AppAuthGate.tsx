@@ -19,10 +19,21 @@ const MeetingLinkArtifactsPage = lazy(() =>
   import("./MeetingLinkArtifactsPage").then((m) => ({ default: m.MeetingLinkArtifactsPage })),
 );
 
-export type NavSection = "chats" | "contacts" | "meetings" | "calendar" | "mail" | "admin";
+export type NavSection =
+  | "chats"
+  | "contacts"
+  | "meetings"
+  | "calendar"
+  | "mail"
+  | "whiteboards"
+  | "admin";
 
 export function getGuestSlugFromUrl(): string | null {
   return window.location.pathname.match(/^\/m\/([a-z0-9-]+)$/i)?.[1] ?? null;
+}
+
+export function getWhiteboardSlugFromUrl(): string | null {
+  return window.location.pathname.match(/^\/b\/([a-z0-9-]+)$/i)?.[1] ?? null;
 }
 
 /** `/join/:code` or `/group-invite/:code` → group/channel invite code (Telegram-style links). */

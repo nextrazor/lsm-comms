@@ -7,6 +7,7 @@ import { ContactsScreen } from "../screens/ContactsScreen";
 import { CalendarScreen } from "../screens/calendar/CalendarScreen";
 import { MeetingsScreen } from "../screens/MeetingsScreen";
 import { MailScreen } from "../screens/mail/MailScreen";
+import { WhiteboardsScreen } from "../screens/WhiteboardsScreen";
 import { saveStoredUser } from "../storage";
 import type { ActiveCallState, MeetingSummary, PublicUser } from "../types";
 import type { MeetingFormDraftInput } from "./meeting/MeetingFormModal";
@@ -263,6 +264,16 @@ export function WorkspaceTabBody({
           }}
           onOpenExchangeSettings={onOpenExchangeSettings}
           onError={setGlobalError}
+          onToast={onShowToast}
+        />
+      ) : null}
+
+      {effectiveNav === "whiteboards" ? (
+        <WhiteboardsScreen
+          serverUrl={serverUrl}
+          token={token}
+          conversations={domain.conversations}
+          onJoinMeeting={(m) => onOpenPreJoin({ meeting: m, meetingId: m.id })}
           onToast={onShowToast}
         />
       ) : null}

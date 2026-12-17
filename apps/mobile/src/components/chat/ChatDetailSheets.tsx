@@ -1,7 +1,9 @@
 import {
   type ChatMessageDTO,
   type ConversationSummaryDTO,
+  type ConversationTopicDTO,
   isPlushkinDm,
+  isTopicMuted,
   type UserRole,
 } from "@lsm/shared/client";
 import { Alert, ScrollView, Text, View } from "react-native";
@@ -15,6 +17,7 @@ interface ChatDetailSheetsProps {
   serverUrl: string;
   token?: string;
   conversation: ConversationSummaryDTO;
+  activeTopic?: Pick<ConversationTopicDTO, "id" | "title" | "mutedUntil"> | null;
   currentUserId: string;
   currentUserRole?: UserRole;
   isThread: boolean;
@@ -43,6 +46,7 @@ interface ChatDetailSheetsProps {
   onToggleConvPin: () => void;
   onOpenFolders: () => void;
   onToggleConvMute: () => void;
+  onToggleTopicMute?: () => void;
   onOpenSharedMedia: () => void;
   onOpenClean: () => void;
   onOpenMembers?: () => void;
@@ -61,9 +65,21 @@ export function ChatDetailSheets(p: ChatDetailSheetsProps) {
   const isGuest = p.currentUserRole === "guest";
   const isPlushkin = isPlushkinDm(p.conversation);
   const isMuted = isConversationMuted(p.conversation);
+  const isActiveTopicMuted = isTopicMuted(p.activeTopic);
 
   const overflowItems: ActionSheetItem[] = [
     { label: "Поиск в чате", icon: "search-outline", onPress: p.onOpenSearch },
+    ...(!p.isThread && p.activeTopic && p.onToggleTopicMute
+      ? [
+          {
+            label: isActiveTopicMuted ? "Включить уведомления темы" : "Отключить уведомления темы",
+            icon: (isActiveTopicMuted ? "notifications-outline" : "notifications-off-outline") as
+              | "notifications-outline"
+              | "notifications-off-outline",
+            onPress: p.onToggleTopicMute,
+          },
+        ]
+      : []),
     ...(!p.isThread
       ? [
           {

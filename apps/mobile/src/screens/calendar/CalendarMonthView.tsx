@@ -157,8 +157,10 @@ export function CalendarMonthView({
                                 style={[
                                   s.pill,
                                   {
-                                    backgroundColor: selected ? colors.cyan : colors.cyanSurface,
-                                    borderColor: colors.cyanBorder,
+                                    backgroundColor: selected
+                                      ? colors.cyanFill
+                                      : colors.cyanSurface,
+                                    borderColor: selected ? colors.cyanFill : colors.cyanBorder,
                                   },
                                 ]}
                               >
@@ -211,8 +213,8 @@ export function CalendarMonthView({
                               style={[
                                 s.pill,
                                 {
-                                  backgroundColor: selected ? colors.accent : tone.bg,
-                                  borderColor: selected ? colors.accent : tone.bd,
+                                  backgroundColor: selected ? colors.accentFill : tone.bg,
+                                  borderColor: selected ? colors.accentFill : tone.bd,
                                 },
                               ]}
                             >

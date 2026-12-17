@@ -18,6 +18,7 @@ import type {
   PlushkinResponseStyle,
 } from "./plushkin.js";
 import type { SystemSettingsDTO } from "./system-settings-types.js";
+import type { WhiteboardClientEvents, WhiteboardServerEvents } from "./whiteboard-types.js";
 
 export * from "./chat-telegram-types.js";
 
@@ -926,7 +927,7 @@ export type AgentWebhookPayload =
   | AgentChatMentionWebhook;
 
 // --- Realtime Socket.IO Events ---
-export interface ServerToClientEvents extends ChatTelegramServerEvents {
+export interface ServerToClientEvents extends ChatTelegramServerEvents, WhiteboardServerEvents {
   "message:new": (message: ChatMessageDTO) => void;
   "message:updated": (message: ChatMessageDTO) => void;
   "message:deleted": (payload: {
@@ -1071,6 +1072,7 @@ export interface ServerToClientEvents extends ChatTelegramServerEvents {
   "user:profile_updated": (payload: PublicUser) => void;
   "conversation:message_notify": (payload: {
     conversationId: string;
+    topicId?: string | null;
     conversationTitle: string;
     conversationType: ConversationType;
     messageId: string;
@@ -1095,7 +1097,7 @@ export interface ServerToClientEvents extends ChatTelegramServerEvents {
   "device:test_notification": (payload: { title: string; body: string; timestamp: string }) => void;
   "app:release_published": (payload: { release: ClientReleaseDTO }) => void;
 }
-export interface ClientToServerEvents {
+export interface ClientToServerEvents extends WhiteboardClientEvents {
   "conversation:join": (conversationId: string) => void;
   "conversation:leave": (conversationId: string) => void;
   "typing:start": (payload: { conversationId: string } | string) => void;

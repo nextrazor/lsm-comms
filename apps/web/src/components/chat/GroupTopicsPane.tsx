@@ -2,12 +2,15 @@ import {
   type ConversationTopicDTO,
   canEditTopic,
   formatTopicsCountLabel,
+  isTopicMuted,
   TOPIC_COLOR_PRESETS,
   TOPIC_ICON_PRESETS,
   type TopicPermissions,
 } from "@lsm/shared/client";
 import {
   ArrowLeft,
+  Bell,
+  BellOff,
   Lock,
   LockOpen,
   MessagesSquare,
@@ -35,6 +38,7 @@ export interface GroupTopicsPaneProps {
   variant: "pane" | "screen";
   token: string;
   conversationId: string;
+  conversationMuted?: boolean;
   title: string;
   topics: ConversationTopicDTO[];
   loading: boolean;
@@ -48,6 +52,7 @@ export interface GroupTopicsPaneProps {
   onSelectTopic: (topic: ConversationTopicDTO) => void;
   onTopicUpserted: (topic: ConversationTopicDTO) => void;
   onTopicRemoved: (topicId: string) => void;
+  onToggleTopicMute?: (topic: ConversationTopicDTO) => Promise<void>;
   /** Desktop pane collapse. */
   onClose?: () => void;
   /** Mobile "Все темы" screen back to the chats list. */
@@ -71,7 +76,8 @@ export function GroupTopicsPane(p: GroupTopicsPaneProps) {
   const isScreen = p.variant === "screen";
   const { perms } = p;
   const canEdit = (t: ConversationTopicDTO) => canEditTopic(t, perms, p.currentUserId);
-  const hasMenu = (t: ConversationTopicDTO) => perms.canModerate || canEdit(t);
+  const hasMenu = (t: ConversationTopicDTO) =>
+    Boolean(p.onToggleTopicMute) || perms.canModerate || canEdit(t);
 
   const run = async (fn: () => Promise<void>, fallback: string) => {
     setBusy(true);
@@ -184,6 +190,7 @@ export function GroupTopicsPane(p: GroupTopicsPaneProps) {
             key={t.id}
             topic={t}
             active={t.id === p.activeTopicId}
+            conversationMuted={Boolean(p.conversationMuted)}
             hasMenu={hasMenu(t)}
             onSelect={() => p.onSelectTopic(t)}
             onOpenMenu={(point) => setMenu({ topic: t, point })}
@@ -211,6 +218,27 @@ export function GroupTopicsPane(p: GroupTopicsPaneProps) {
           testId={`topic-menu-${menu.topic.id}`}
           className="w-[220px] p-1"
         >
+          {p.onToggleTopicMute && (
+            <ContextMenuItem
+              icon={
+                isTopicMuted(menu.topic) ? (
+                  <Bell className="h-4 w-4" />
+                ) : (
+                  <BellOff className="h-4 w-4" />
+                )
+              }
+              label={isTopicMuted(menu.topic) ? "Включить уведомления" : "Без звука"}
+              testId="topic-menu-mute"
+              onSelect={() => {
+                const target = menu.topic;
+                setMenu(null);
+                void run(
+                  () => p.onToggleTopicMute!(target),
+                  "Не удалось обновить настройки уведомлений",
+                );
+              }}
+            />
+          )}
           {canEdit(menu.topic) && (
             <ContextMenuItem
               icon={<Pencil className="h-4 w-4" />}
@@ -340,17 +368,21 @@ export function GroupTopicsPane(p: GroupTopicsPaneProps) {
 function TopicRow({
   topic: t,
   active,
+  conversationMuted,
   hasMenu,
   onSelect,
   onOpenMenu,
 }: {
   topic: ConversationTopicDTO;
   active: boolean;
+  conversationMuted: boolean;
   hasMenu: boolean;
   onSelect: () => void;
   onOpenMenu: (point: ContextMenuPoint) => void;
 }) {
   const preview = formatTopicPreview(t.lastMessage);
+  const muted = isTopicMuted(t);
+  const badgeMuted = muted || conversationMuted;
   return (
     <li
       className={`group relative mx-1 flex items-center rounded-xl transition-colors ${active ? "bg-accent-soft" : "hover:bg-tint"}`}
@@ -387,6 +419,13 @@ function TopicRow({
                 className="h-3 w-3 shrink-0 text-fg-muted"
               />
             )}
+            {muted && (
+              <BellOff
+                data-testid={`topic-muted-${t.id}`}
+                aria-label="Уведомления темы отключены"
+                className="h-3 w-3 shrink-0 text-fg-muted"
+              />
+            )}
             {t.isPinned && !t.isGeneral && <Pin className="h-3 w-3 shrink-0 text-fg-muted" />}
             <span className="ml-auto shrink-0 text-xs text-fg-dim">
               {t.lastMessageAt ? formatConversationTime(t.lastMessageAt) : ""}
@@ -397,7 +436,7 @@ function TopicRow({
             {t.unreadCount > 0 && (
               <span
                 data-testid={`topic-unread-${t.id}`}
-                className="min-w-[18px] shrink-0 rounded-full bg-accent px-1.5 text-center text-[11px] font-semibold leading-[18px] text-white"
+                className={`min-w-[18px] shrink-0 rounded-full px-1.5 text-center text-[11px] font-semibold leading-[18px] text-white ${badgeMuted ? "bg-slate-600/80" : "bg-accent"}`}
               >
                 {t.unreadCount > 99 ? "99+" : t.unreadCount}
               </span>

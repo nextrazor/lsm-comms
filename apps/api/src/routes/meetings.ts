@@ -111,6 +111,7 @@ import {
   startMeetingRecording,
   updateMeetingRecordingLayout,
 } from "../services/livekit.js";
+import { clearPausedRecordingState } from "../services/meeting-empty-lifecycle.js";
 import {
   assertMeetingJoinable,
   loadPublicMeetingBySlug,
@@ -155,7 +156,12 @@ import {
 } from "../services/meeting-security.js";
 import { emitToEligibleMeetingTranscriptUsers } from "../services/meeting-transcript-events.js";
 import { checkRecordingQuota } from "../services/quotas.js";
-import { stopAndFinalizeRecording } from "../services/recording-control.js";
+import {
+  emitMeetingUpdatedForParticipants,
+  findActiveLiveRecording,
+  hasOtherActiveRecording,
+  stopAndFinalizeRecording,
+} from "../services/recording-control.js";
 import { streamS3ToFastifyReply } from "../services/s3.js";
 import {
   createAndEmitUserNotificationsBatch,
@@ -433,17 +439,7 @@ const getActiveAgentSessions = (meetingId: string) =>
     );
 
 const getActiveRecordingOrThrow = async (meetingId: string) => {
-  const [rec] = await db
-    .select()
-    .from(recordings)
-    .where(
-      and(
-        eq(recordings.callSessionId, meetingId),
-        inArray(recordings.status, ["starting", "active"]),
-      ),
-    )
-    .orderBy(desc(recordings.createdAt))
-    .limit(1);
+  const rec = await findActiveLiveRecording(meetingId);
   if (!rec) throw new HttpError(404, "Активная запись не найдена");
   return rec;
 };
@@ -2095,20 +2091,7 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
           "Запуск записи доступен только участникам созвона или организатору",
         );
       if (meeting.status === "ended") throw new HttpError(409, "Встреча или звонок уже завершены");
-      if (
-        (
-          await db
-            .select({ id: recordings.id })
-            .from(recordings)
-            .where(
-              and(
-                eq(recordings.callSessionId, meeting.id),
-                inArray(recordings.status, ["starting", "active"]),
-              ),
-            )
-            .limit(1)
-        )[0]
-      )
+      if (await hasOtherActiveRecording(meeting.id))
         throw new HttpError(409, "Запись этой встречи уже идёт");
       const data = parseBody(startRecordingSchema, request.body ?? {}, "Некорректный режим записи");
       const mode: RecordingMode = data.mode ?? meeting.recordingMode ?? "audio_video";
@@ -2124,6 +2107,7 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
           mode,
           layout,
         });
+        await clearPausedRecordingState(meeting.id);
         const [rec] = await db
           .insert(recordings)
           .values({
@@ -2138,6 +2122,7 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
           .returning();
         getSocketServer()
           ?.to(`conversation:${meeting.conversationId}`)
+          .to(`meeting:${meeting.id}`)
           .emit("meeting:recording", {
             meetingId: meeting.id,
             recordingId: rec!.id,
@@ -2145,6 +2130,7 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
             layout: mode === "audio_only" ? null : layout,
             status: "active",
           });
+        void emitMeetingUpdatedForParticipants(meeting);
         const modeLabel =
           mode === "audio_only"
             ? "только звук"
@@ -2231,6 +2217,7 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
         "Остановка записи доступна только участникам созвона или организатору",
       );
     const activeRec = await getActiveRecordingOrThrow(meeting.id);
+    await clearPausedRecordingState(meeting.id);
     const finalized = await stopAndFinalizeRecording({
       meeting,
       recording: activeRec,

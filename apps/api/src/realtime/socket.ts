@@ -24,10 +24,13 @@ import { getCallModerationRights } from "../services/meeting-security.js";
 import { markUserActivatedIfNeeded } from "../services/user-activity.js";
 import { clearSocketPresenceState, setSocketPresenceState } from "./client-focus.js";
 import {
+  addNestedCallEntry,
   extractConversationIdPayload,
+  removeNestedCallEntry,
   setBoundedMap,
   verifyLobbyWaitingToken,
 } from "./socket-helpers.js";
+import { registerWhiteboardSocketHandlers } from "./socket-whiteboard.js";
 
 const TYPING_THROTTLE_MS = 1_500;
 const TYPING_CACHE_TTL_MS = 10_000;
@@ -176,37 +179,6 @@ const emitPresenceUpdate = (userId: string, knownRole?: UserRole) =>
 export const emitUserProfileUpdated = (user: PublicUser) =>
   emitUserScopedEvent(user.id, user.role, "user:profile_updated", user);
 
-function addNestedCallEntry(
-  map: Map<string, Map<string, Set<string>>>,
-  k1: string,
-  k2: string,
-  val: string,
-): void {
-  let inner = map.get(k1);
-  if (!inner) {
-    inner = new Map();
-    map.set(k1, inner);
-  }
-  let set = inner.get(k2);
-  if (!set) {
-    set = new Set();
-    inner.set(k2, set);
-  }
-  set.add(val);
-}
-function removeNestedCallEntry(
-  map: Map<string, Map<string, Set<string>>>,
-  k1: string,
-  k2: string,
-  val: string,
-): void {
-  const inner = map.get(k1);
-  const set = inner?.get(k2);
-  if (!inner || !set) return;
-  set.delete(val);
-  if (set.size === 0) inner.delete(k2);
-  if (inner.size === 0) map.delete(k1);
-}
 function addUserCallSocket(userId: string, callSessionId: string, socketId: string): boolean {
   const prev = getUserPresence(userId).status;
   addNestedCallEntry(userCallSockets, userId, callSessionId, socketId);
@@ -376,6 +348,7 @@ export function attachSocketServer(httpServer: HttpServer): AppSocketServer {
     const isGuestSocket = auth.kind === "guest" || (auth.kind === "user" && auth.role === "guest");
     if (isGuestSocket) activeGuestSocketCount += 1;
     const bumpGen = (id: string) => callJoinGen.set(id, (callJoinGen.get(id) ?? 0) + 1);
+    const cleanupWhiteboards = registerWhiteboardSocketHandlers(io, socket, auth);
 
     if (auth.kind === "user") {
       void markUserActivatedIfNeeded(auth.sub);
@@ -590,6 +563,7 @@ export function attachSocketServer(httpServer: HttpServer): AppSocketServer {
     });
 
     socket.on("disconnect", () => {
+      cleanupWhiteboards();
       clearSocketPresenceState(socket.id);
       if (isGuestSocket) activeGuestSocketCount = Math.max(0, activeGuestSocketCount - 1);
       if (auth.kind === "user" || auth.kind === "guest") {

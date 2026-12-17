@@ -15,6 +15,7 @@ import {
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
+  PenTool,
   Settings,
   ShieldCheck,
   Sparkles,
@@ -37,6 +38,7 @@ export const NAV_SECTION_TITLE: Record<NavSection, string> = {
   meetings: "Встречи",
   calendar: "Календарь",
   mail: "Почта",
+  whiteboards: "Доски",
   admin: "Администрирование",
 };
 
@@ -52,6 +54,7 @@ const NAV_ITEMS: NavItemDef[] = [
   { id: "meetings", label: "Встречи", icon: Video, employeeOnly: true },
   { id: "calendar", label: "Календарь", icon: Calendar, employeeOnly: true },
   { id: "mail", label: "Почта", icon: Mail, employeeOnly: true },
+  { id: "whiteboards", label: "Доски", icon: PenTool, employeeOnly: true },
 ];
 
 interface ShellProps {
@@ -353,7 +356,7 @@ export function DesktopNavRail(p: ShellProps) {
 
         {NAV_ITEMS.filter((it) => !it.employeeOnly || !isExternalUser).map((it) => {
           const Icon = it.icon;
-          const active = effectiveNav === it.id && !(it.id === "chats" && p.isPlushkinActive);
+          const active = effectiveNav === it.id;
           const badge =
             it.id === "chats" ? p.totalUnreadMessages : it.id === "mail" ? p.unreadInboxCount : 0;
           const badgeTestId =
@@ -403,36 +406,6 @@ export function DesktopNavRail(p: ShellProps) {
             </button>
           );
         })}
-
-        {!isExternalUser && p.onOpenPlushkinChat && (
-          <button
-            type="button"
-            data-testid="nav-tab-plushkin"
-            onClick={p.onOpenPlushkinChat}
-            title="Плюшкин AI — личный ассистент"
-            aria-label="Плюшкин AI"
-            className={`relative mt-0.5 flex w-full items-center rounded-xl transition ${navRailExpanded ? "flex-row gap-2.5 px-3 py-2 text-left" : "flex-col justify-center gap-1 px-1 py-2 text-center"} ${p.isPlushkinActive && effectiveNav === "chats" ? "bg-[var(--lsm-accent-soft)] text-[var(--lsm-accent)] font-semibold" : "text-fg-secondary hover:bg-tint hover:text-fg font-medium"}`}
-          >
-            {p.isPlushkinActive && effectiveNav === "chats" && (
-              <span
-                aria-hidden="true"
-                className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r-full bg-[var(--lsm-accent)]"
-              />
-            )}
-            <span className="relative inline-flex items-center justify-center shrink-0">
-              <Sparkles className="h-[19px] w-[19px] text-accent" />
-            </span>
-            <span
-              className={
-                navRailExpanded
-                  ? "truncate text-[13px] leading-tight"
-                  : "w-full truncate text-[10.5px] leading-tight"
-              }
-            >
-              Плюшкин
-            </span>
-          </button>
-        )}
 
         <div className="relative" data-ui-popover-root>
           <button

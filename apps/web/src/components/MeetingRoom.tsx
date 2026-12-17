@@ -148,6 +148,7 @@ import {
   useBroadcastLocalAudioSettings,
   useRemoteAudioModeration,
 } from "./meeting/useRemoteAudioModeration";
+import { useWhiteboardSession } from "./meeting/useWhiteboardSession";
 import { VideoStage } from "./meeting/VideoStage";
 import { useDismissible } from "./ui/Primitives";
 
@@ -2507,6 +2508,16 @@ function useMeetingRoomOuter(props: MeetingRoomProps) {
     pushToast,
   });
   audioPlayerRefProxy.current = plushkin.audioPlayerRef.current;
+  const whiteboard = useWhiteboardSession({
+    authToken: userToken || session.chatToken,
+    meetingId: session.meeting.id,
+    conversationId: session.meeting.conversationId,
+    breakoutRoomId: breakout.activeBreakoutRoomId,
+    breakoutRoomName: breakout.activeBreakoutRoomName,
+    canModerateMeeting,
+    isEmployee,
+    pushToast,
+  });
   const sessionDelegatesRef = useRef({
     activeBreakoutRoomIdRef: breakout.activeBreakoutRoomIdRef,
     switchLiveKitRoomRef: breakout.switchLiveKitRoomRef,
@@ -3567,6 +3578,7 @@ function useMeetingRoomOuter(props: MeetingRoomProps) {
     onRejectGuest: (id: string) => resolveLobby(id, false),
     callStartedAt,
     breakout,
+    whiteboard,
     localParticipantVolumes,
     onChangeLocalParticipantVolume,
     localScreenShareVolumes,

@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import fsp from "node:fs/promises";
 import http from "node:http";
@@ -8,8 +9,15 @@ import { promisify } from "node:util";
 import type { AiAgentRuntimeConfigDTO, ReleaseFeedRuntimeDTO } from "@lsm/shared/agent";
 import { validateOutboundUrl } from "@lsm/shared/url-guard";
 import { connectorFetch } from "../lib/http-client.js";
+import { verifyScreenshotsRelevance } from "./editorial.js";
 import type { GitHubRepoSnapshot, RepoImageAsset } from "./github-source.js";
 import { buildReviewerPreviewApiResponse } from "./reviewer-fixtures.js";
+import {
+  findCommsScenario,
+  findReviewerScenario,
+  normalizeScreenshotPlan,
+  type ReleaseScreenshotPlanItem,
+} from "./screenshot-scenarios.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -31,13 +39,22 @@ interface PlaywrightPage {
   goto: (url: string, opts?: { waitUntil?: string; timeout?: number }) => Promise<unknown>;
   waitForTimeout: (ms: number) => Promise<void>;
   screenshot: (opts?: { type?: "png"; fullPage?: boolean }) => Promise<Buffer>;
+  keyboard: {
+    press: (key: string) => Promise<void>;
+  };
   locator: (selector: string) => {
     first: () => {
       isVisible: (opts?: { timeout?: number }) => Promise<boolean>;
       click: (opts?: { timeout?: number }) => Promise<void>;
+      scrollIntoViewIfNeeded?: (opts?: { timeout?: number }) => Promise<void>;
     };
   };
   close: () => Promise<void>;
+}
+
+interface CapturedCandidate {
+  asset: RepoImageAsset;
+  expectedVisual: string;
 }
 
 const CHROMIUM_CANDIDATES = [
@@ -54,6 +71,22 @@ function resolveChromiumPath(): string | undefined {
     if (existsSync(candidate)) return candidate;
   }
   return undefined;
+}
+
+function hashImageBuffer(buf: Buffer): string {
+  return createHash("sha256").update(buf).digest("hex");
+}
+
+export function deduplicateImageAssets(assets: RepoImageAsset[]): RepoImageAsset[] {
+  const seen = new Set<string>();
+  const out: RepoImageAsset[] = [];
+  for (const item of assets) {
+    const digest = hashImageBuffer(item.buffer);
+    if (seen.has(digest)) continue;
+    seen.add(digest);
+    out.push(item);
+  }
+  return out;
 }
 
 async function launchHeadlessBrowser(): Promise<PlaywrightBrowser | null> {
@@ -84,12 +117,19 @@ async function launchHeadlessBrowser(): Promise<PlaywrightBrowser | null> {
   }
 }
 
+async function resetCommsUiState(page: PlaywrightPage): Promise<void> {
+  await page.keyboard.press("Escape").catch(() => {});
+  await page.waitForTimeout(150);
+  await page.keyboard.press("Escape").catch(() => {});
+  await page.waitForTimeout(150);
+}
+
 async function captureCommsLiveScreenshots(
   cfg: AiAgentRuntimeConfigDTO,
-  hints: string[],
+  plan: ReleaseScreenshotPlanItem[],
   maxCount: number,
-): Promise<RepoImageAsset[]> {
-  if (maxCount <= 0) return [];
+): Promise<CapturedCandidate[]> {
+  if (maxCount <= 0 || plan.length === 0) return [];
   const tokenRes = await connectorFetch("/release-channels/preview-token", {
     method: "POST",
     body: {},
@@ -109,22 +149,8 @@ async function captureCommsLiveScreenshots(
     "http://web:80"
   ).replace(/\/+$/, "");
 
-  const navTargets: Array<{ key: string; label: string; buttonText: string }> = [
-    { key: "chat", label: "Чаты и каналы LSM.Comms", buttonText: "Чаты" },
-    { key: "meetings", label: "Встречи и ВКС LSM.Comms", buttonText: "Встречи" },
-    { key: "calendar", label: "Календарь LSM.Comms", buttonText: "Календарь" },
-    { key: "mail", label: "Почта LSM.Comms", buttonText: "Почта" },
-    { key: "plushkin", label: "ИИ-ассистент Плюшкин в LSM.Comms", buttonText: "Плюшкин" },
-    { key: "settings", label: "Настройки LSM.Comms", buttonText: "Настройки" },
-    { key: "contacts", label: "Контакты LSM.Comms", buttonText: "Контакты" },
-  ];
-
-  const prioritized = [
-    ...navTargets.filter((t) => hints.includes(t.key)),
-    ...navTargets.filter((t) => !hints.includes(t.key)),
-  ].slice(0, maxCount);
-
-  const out: RepoImageAsset[] = [];
+  const out: CapturedCandidate[] = [];
+  const seenHashes = new Set<string>();
   const ctx = await browser.newContext({
     viewport: { width: 1280, height: 800 },
     deviceScaleFactor: 1,
@@ -139,31 +165,74 @@ async function captureCommsLiveScreenshots(
     );
     const page = await ctx.newPage();
     await page.goto(baseUrl, { waitUntil: "networkidle", timeout: 25_000 }).catch(() => {});
-    await page.waitForTimeout(2_000);
+    await page.waitForTimeout(1_800);
 
-    for (const target of prioritized) {
+    // Ensure the workspace shell actually authenticated and loaded (not a login/error screen)
+    const shellReady = await page
+      .locator('[data-testid="nav-tab-chats"]')
+      .first()
+      .isVisible({ timeout: 5_000 })
+      .catch(() => false);
+    if (!shellReady) return [];
+
+    for (const item of plan) {
       if (out.length >= maxCount) break;
+      const scenario = findCommsScenario(item.target);
+      if (!scenario) continue;
       try {
-        const navBtn = page
-          .locator(`button:has-text("${target.buttonText}"), a:has-text("${target.buttonText}")`)
-          .first();
-        if (await navBtn.isVisible({ timeout: 2_500 }).catch(() => false)) {
-          await navBtn.click({ timeout: 2_500 }).catch(() => {});
-          await page.waitForTimeout(1_200);
-        } else if (out.length > 0) {
-          continue;
+        await resetCommsUiState(page);
+        let stepsOk = true;
+        for (const step of scenario.steps) {
+          if (step.action === "wait") {
+            await page.waitForTimeout(step.ms ?? 300);
+            continue;
+          }
+          if (!step.selector) continue;
+          const loc = page.locator(step.selector).first();
+          const visible = await loc.isVisible({ timeout: 3_000 }).catch(() => false);
+          if (!visible) {
+            if (step.action === "click") {
+              stepsOk = false;
+              break;
+            }
+            continue;
+          }
+          await loc.click({ timeout: 3_000 });
         }
+        if (!stepsOk) continue;
+
+        if (item.clickTestId) {
+          const extraLoc = page.locator(`[data-testid="${item.clickTestId}"]`).first();
+          if (await extraLoc.isVisible({ timeout: 1_500 }).catch(() => false)) {
+            await extraLoc.click({ timeout: 1_500 }).catch(() => {});
+            await page.waitForTimeout(450);
+          }
+        }
+
+        const verified = await page
+          .locator(scenario.verifySelector)
+          .first()
+          .isVisible({ timeout: 2_500 })
+          .catch(() => false);
+        if (!verified) continue;
+
         const buf = await page.screenshot({ type: "png", fullPage: false });
-        if (buf.length > 5_000) {
-          out.push({
-            fileName: `comms-${target.key}.png`,
+        if (buf.length <= 5_000) continue;
+        const digest = hashImageBuffer(buf);
+        if (seenHashes.has(digest)) continue;
+        seenHashes.add(digest);
+
+        out.push({
+          asset: {
+            fileName: `comms-${scenario.key}.png`,
             mimeType: "image/png",
             buffer: buf,
-            caption: target.label,
-          });
-        }
+            caption: item.caption || scenario.defaultCaption,
+          },
+          expectedVisual: item.expectedVisual || scenario.description,
+        });
       } catch {
-        /* continue capturing remaining targets */
+        /* continue with remaining planned targets */
       }
     }
   } finally {
@@ -219,7 +288,6 @@ async function prepareReviewerWebDist(
     if (!existsSync(path.join(extractDir, "web", "App.tsx"))) {
       return null;
     }
-    // Reuse node_modules across builds to keep preview builds fast
     const cachedNodeModules = path.join(workDir, "node_modules");
     await fsp.mkdir(workDir, { recursive: true });
     if (existsSync(cachedNodeModules)) {
@@ -260,10 +328,10 @@ async function prepareReviewerWebDist(
 async function captureReviewerPreviewScreenshots(
   feed: ReleaseFeedRuntimeDTO,
   snapshot: GitHubRepoSnapshot,
-  hints: string[],
+  plan: ReleaseScreenshotPlanItem[],
   maxCount: number,
-): Promise<RepoImageAsset[]> {
-  if (maxCount <= 0) return [];
+): Promise<CapturedCandidate[]> {
+  if (maxCount <= 0 || plan.length === 0) return [];
   const browser = await launchHeadlessBrowser();
   if (!browser) return [];
 
@@ -302,18 +370,8 @@ async function captureReviewerPreviewScreenshots(
   const port = typeof addr === "object" && addr ? addr.port : 0;
   const previewUrl = `http://127.0.0.1:${port}`;
 
-  const tabs: Array<{ key: string; label: string; buttonText: string }> = [
-    { key: "dashboard", label: "LSM AI Reviewer — Проверки и раунды", buttonText: "Проверки" },
-    { key: "changelog", label: "LSM AI Reviewer — Чейнджлог и отсечки", buttonText: "Чейнджлог" },
-    { key: "analytics", label: "LSM AI Reviewer — Затраты и аналитика", buttonText: "Затраты" },
-    { key: "settings", label: "LSM AI Reviewer — Настройки", buttonText: "Настройки" },
-  ];
-  const ordered = [
-    ...tabs.filter((t) => hints.includes(t.key)),
-    ...tabs.filter((t) => !hints.includes(t.key)),
-  ].slice(0, maxCount);
-
-  const out: RepoImageAsset[] = [];
+  const out: CapturedCandidate[] = [];
+  const seenHashes = new Set<string>();
   const ctx = await browser.newContext({
     viewport: { width: 1280, height: 800 },
     deviceScaleFactor: 1,
@@ -323,22 +381,30 @@ async function captureReviewerPreviewScreenshots(
     const page = await ctx.newPage();
     await page.goto(previewUrl, { waitUntil: "networkidle", timeout: 20_000 }).catch(() => {});
     await page.waitForTimeout(1_000);
-    for (const tab of ordered) {
+    for (const item of plan) {
       if (out.length >= maxCount) break;
+      const tab = findReviewerScenario(item.target);
+      if (!tab) continue;
       const btn = page.locator(`button:has-text("${tab.buttonText}")`).first();
-      if (await btn.isVisible({ timeout: 2_000 }).catch(() => false)) {
-        await btn.click({ timeout: 2_000 }).catch(() => {});
-        await page.waitForTimeout(700);
-      }
+      if (!(await btn.isVisible({ timeout: 2_500 }).catch(() => false))) continue;
+      await btn.click({ timeout: 2_500 }).catch(() => {});
+      await page.waitForTimeout(700);
+
       const buf = await page.screenshot({ type: "png", fullPage: false });
-      if (buf.length > 5_000) {
-        out.push({
+      if (buf.length <= 5_000) continue;
+      const digest = hashImageBuffer(buf);
+      if (seenHashes.has(digest)) continue;
+      seenHashes.add(digest);
+
+      out.push({
+        asset: {
           fileName: `reviewer-${tab.key}.png`,
           mimeType: "image/png",
           buffer: buf,
-          caption: tab.label,
-        });
-      }
+          caption: item.caption || tab.defaultCaption,
+        },
+        expectedVisual: item.expectedVisual || tab.description,
+      });
     }
   } finally {
     await ctx.close().catch(() => {});
@@ -357,6 +423,7 @@ async function captureUrlListScreenshots(
   if (!browser) return [];
 
   const out: RepoImageAsset[] = [];
+  const seenHashes = new Set<string>();
   const ctx = await browser.newContext({
     viewport: { width: 1280, height: 800 },
     deviceScaleFactor: 1,
@@ -377,14 +444,16 @@ async function captureUrlListScreenshots(
         await page.goto(rawUrl, { waitUntil: "networkidle", timeout: 20_000 }).catch(() => {});
         await page.waitForTimeout(1_000);
         const buf = await page.screenshot({ type: "png", fullPage: false });
-        if (buf.length > 5_000) {
-          out.push({
-            fileName: `preview-${out.length + 1}.png`,
-            mimeType: "image/png",
-            buffer: buf,
-            caption: `Скриншот ${new URL(rawUrl).hostname}`,
-          });
-        }
+        if (buf.length <= 5_000) continue;
+        const digest = hashImageBuffer(buf);
+        if (seenHashes.has(digest)) continue;
+        seenHashes.add(digest);
+        out.push({
+          fileName: `preview-${out.length + 1}.png`,
+          mimeType: "image/png",
+          buffer: buf,
+          caption: `Скриншот ${new URL(rawUrl).hostname}`,
+        });
       } catch {
         /* ignore failed URL */
       }
@@ -399,27 +468,67 @@ async function captureUrlListScreenshots(
 export async function collectScreenshotsForFeed(input: {
   feed: ReleaseFeedRuntimeDTO;
   snapshot: GitHubRepoSnapshot;
-  hints: string[];
+  hints?: string[];
+  plan?: ReleaseScreenshotPlanItem[];
+  headline?: string;
+  summary?: string;
   cfg: AiAgentRuntimeConfigDTO;
 }): Promise<RepoImageAsset[]> {
-  const { feed, snapshot, hints, cfg } = input;
+  const { feed, snapshot, cfg } = input;
   const maxCount = Math.max(0, Math.min(5, feed.maxScreenshots));
   if (maxCount === 0 || feed.screenshotMode === "none") return [];
 
+  const repoMedia = deduplicateImageAssets(snapshot.repoMedia).slice(0, maxCount);
+
   if (feed.screenshotMode === "repo_media") {
-    return snapshot.repoMedia.slice(0, maxCount);
+    return repoMedia;
   }
+
+  const remaining = maxCount - repoMedia.length;
+  if (remaining <= 0) {
+    return repoMedia;
+  }
+
+  const resolvedPlan =
+    input.plan !== undefined
+      ? input.plan.slice(0, remaining)
+      : normalizeScreenshotPlan(input.hints ?? [], feed.screenshotMode, remaining);
+
   if (feed.screenshotMode === "comms_live") {
-    const live = await captureCommsLiveScreenshots(cfg, hints, maxCount);
-    return live.length > 0 ? live : snapshot.repoMedia.slice(0, maxCount);
+    if (resolvedPlan.length === 0) return repoMedia;
+    const liveCandidates = await captureCommsLiveScreenshots(cfg, resolvedPlan, remaining);
+    const verifiedLive = await verifyScreenshotsRelevance({
+      cfg,
+      headline: input.headline || feed.name,
+      summary: input.summary || "",
+      candidates: liveCandidates,
+      conversationId: feed.conversationId,
+    });
+    return deduplicateImageAssets([...repoMedia, ...verifiedLive]).slice(0, maxCount);
   }
+
   if (feed.screenshotMode === "reviewer_preview") {
-    const preview = await captureReviewerPreviewScreenshots(feed, snapshot, hints, maxCount);
-    return preview.length > 0 ? preview : snapshot.repoMedia.slice(0, maxCount);
+    if (resolvedPlan.length === 0) return repoMedia;
+    const previewCandidates = await captureReviewerPreviewScreenshots(
+      feed,
+      snapshot,
+      resolvedPlan,
+      remaining,
+    );
+    const verifiedPreview = await verifyScreenshotsRelevance({
+      cfg,
+      headline: input.headline || feed.name,
+      summary: input.summary || "",
+      candidates: previewCandidates,
+      conversationId: feed.conversationId,
+    });
+    return deduplicateImageAssets([...repoMedia, ...verifiedPreview]).slice(0, maxCount);
   }
+
   if (feed.screenshotMode === "url_list") {
-    const shots = await captureUrlListScreenshots(feed.screenshotUrls, maxCount);
-    return shots.length > 0 ? shots : snapshot.repoMedia.slice(0, maxCount);
+    const shots = await captureUrlListScreenshots(feed.screenshotUrls, remaining);
+    return deduplicateImageAssets([...repoMedia, ...shots]).slice(0, maxCount);
   }
+
   return [];
 }

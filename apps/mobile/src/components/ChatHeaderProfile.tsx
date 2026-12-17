@@ -25,6 +25,7 @@ export interface ChatHeaderProfileProps {
   topicIconEmoji?: string;
   topicIconColor?: string | null;
   topicClosed?: boolean;
+  topicMuted?: boolean;
   presenceStatus?: PresenceStatus;
   lastSeenAt?: string | null;
   typingNames: string[];
@@ -47,6 +48,7 @@ export const ChatHeaderProfile = memo(function ChatHeaderProfile({
   topicIconEmoji,
   topicIconColor,
   topicClosed = false,
+  topicMuted = false,
   presenceStatus,
   lastSeenAt,
   typingNames,
@@ -165,7 +167,7 @@ export const ChatHeaderProfile = memo(function ChatHeaderProfile({
                 <Text style={[s.badgeTxt, { color: colors.warnText }]}>Внешний</Text>
               </View>
             ) : null}
-            {isMuted ? (
+            {isMuted || (!isThread && Boolean(topicTitle) && topicMuted) ? (
               <Ionicons name="notifications-off" size={13} color={colors.textMuted} />
             ) : null}
           </View>

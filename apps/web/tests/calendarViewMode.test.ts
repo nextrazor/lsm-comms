@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
+import {
+  getCalendarEventBlockClass,
+  getCalendarEventPillClass,
+  getCalendarOutlookBlockClass,
+  getCalendarOutlookPillClass,
+  resolveCalendarEventTone,
+} from "../src/components/calendar/calendarHelpers.js";
 import {
   CALENDAR_VIEW_MODE_STORAGE_KEY,
   DEFAULT_CALENDAR_VIEW_MODE,
@@ -71,4 +79,97 @@ test("calendarViewMode: handles throwing storage gracefully", () => {
   };
   assert.equal(loadSavedCalendarViewMode(throwingStorage), "month");
   assert.equal(saveCalendarViewMode("week", throwingStorage), false);
+});
+
+test("calendar event markers keep high-contrast dark ink in light mode and dark: overrides for dark mode", () => {
+  assert.equal(
+    resolveCalendarEventTone({
+      selected: true,
+      isModifiedOccurrence: true,
+      isOrganizer: true,
+      isParticipant: true,
+    }),
+    "selected",
+  );
+  assert.equal(
+    resolveCalendarEventTone({
+      selected: false,
+      isModifiedOccurrence: true,
+      isOrganizer: true,
+      isParticipant: false,
+    }),
+    "modified",
+  );
+  assert.equal(
+    resolveCalendarEventTone({
+      selected: false,
+      isModifiedOccurrence: false,
+      isOrganizer: true,
+      isParticipant: false,
+    }),
+    "organizer",
+  );
+  assert.equal(
+    resolveCalendarEventTone({
+      selected: false,
+      isModifiedOccurrence: false,
+      isOrganizer: false,
+      isParticipant: true,
+    }),
+    "participant",
+  );
+
+  const unselectedToneClasses = [
+    getCalendarEventPillClass("modified"),
+    getCalendarEventPillClass("organizer"),
+    getCalendarEventPillClass("participant"),
+    getCalendarEventBlockClass("modified"),
+    getCalendarEventBlockClass("organizer"),
+    getCalendarEventBlockClass("participant"),
+    getCalendarOutlookPillClass(false),
+    getCalendarOutlookBlockClass(false),
+  ];
+  for (const cls of unselectedToneClasses) {
+    const tokens = cls.split(/\s+/);
+    // Light mode must never emit unprefixed pale text-*-50/100/200/300 shades that blend into tinted backgrounds.
+    const paleUnprefixed = tokens.filter((t) =>
+      /^text-(sky|blue|cyan|teal|emerald|amber|rose|red|violet|indigo|purple)-(50|100|200|300)$/.test(
+        t,
+      ),
+    );
+    assert.deepEqual(paleUnprefixed, [], `unexpected pale light-mode text in "${cls}"`);
+    assert.ok(
+      tokens.some((t) => /^text-(sky|emerald|amber|cyan)-(900|950)$/.test(t)),
+      `expected dark ink text-*-900/950 in light mode for "${cls}"`,
+    );
+    assert.ok(
+      tokens.some((t) => /^dark:text-/.test(t)),
+      `expected dark:text-* override for dark mode in "${cls}"`,
+    );
+  }
+
+  for (const cls of [
+    getCalendarEventPillClass("selected"),
+    getCalendarEventBlockClass("selected"),
+    getCalendarOutlookPillClass(true),
+    getCalendarOutlookBlockClass(true),
+  ]) {
+    assert.match(cls, /\btext-white\b/);
+  }
+});
+
+test("index.css light-mode safeguards cover text-*-50 shades and calendar solid fills", () => {
+  const css = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
+  for (const selector of [
+    ".text-sky-50",
+    ".text-emerald-50",
+    ".text-amber-50",
+    ".text-rose-50",
+    ".text-cyan-50",
+    ".text-purple-300",
+    ".bg-cyan-700",
+    ".bg-rose-600\\/90",
+  ]) {
+    assert.ok(css.includes(selector), `expected ${selector} in index.css light-mode safeguards`);
+  }
 });

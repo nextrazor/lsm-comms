@@ -20,8 +20,13 @@ import {
   ChatsUndoToast,
   groupAndFilterConversations,
 } from "../components/chat/ChatsListBlocks";
+import { ChatsSearchContactsSection } from "../components/chat/ChatsSearchContactsSection";
 import type { ComposeModalMode } from "../components/chat/ComposeChatModals";
 import { BackPriority, useBackHandler } from "../hooks/useBackHandler";
+import {
+  getMobileQuickSearchContacts,
+  shouldShowChatsListEmptyState,
+} from "../lib/chatSearchHelpers";
 import { useAllPresences } from "../realtimeStores";
 import { useAppTheme } from "../theme";
 import {
@@ -120,6 +125,7 @@ export function ChatsScreen({
     undo: () => Promise<void>;
   } | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [startingContactId, setStartingContactId] = useState<string | null>(null);
 
   useEffect(() => {
     const q = search.trim();
@@ -176,6 +182,39 @@ export function ChatsScreen({
         localPinOrder,
       }),
     [activeFolder, conversations, localPinOrder, search],
+  );
+
+  const matchedConversations = useMemo(
+    () => [...listItems.flatMap((it) => (it.kind === "conv" ? [it.conv] : [])), ...archivedConvs],
+    [archivedConvs, listItems],
+  );
+  const quickSearchContacts = useMemo(
+    () =>
+      getMobileQuickSearchContacts({
+        users,
+        query: search,
+        currentUserId,
+        matchedConversations,
+        isGuest,
+        hasAttachmentOnly,
+      }),
+    [currentUserId, hasAttachmentOnly, isGuest, matchedConversations, search, users],
+  );
+  const handleStartDmFromSearch = useCallback(
+    async (userId: string) => {
+      if (startingContactId) return;
+      setStartingContactId(userId);
+      setErr(null);
+      try {
+        await onCreateDm(userId);
+        setSearch("");
+      } catch (e) {
+        setErr(e instanceof Error ? e.message : "Не удалось открыть личный чат");
+      } finally {
+        setStartingContactId(null);
+      }
+    },
+    [onCreateDm, startingContactId],
   );
 
   const movePinned = async (index: number, delta: -1 | 1) => {
@@ -341,7 +380,11 @@ export function ChatsScreen({
             value={search}
             onChangeText={setSearch}
             placeholder={
-              hasAttachmentOnly ? "Поиск сообщений с вложениями..." : "Поиск чатов и сообщений..."
+              hasAttachmentOnly
+                ? "Поиск сообщений с вложениями..."
+                : isGuest
+                  ? "Поиск чатов и сообщений..."
+                  : "Поиск чатов, контактов и сообщений..."
             }
           />
         </View>
@@ -378,11 +421,17 @@ export function ChatsScreen({
         {...PERF_FLATLIST_PROPS}
         data={hasAttachmentOnly ? [] : listItems}
         keyExtractor={(it) => it.id}
+        keyboardShouldPersistTaps="handled"
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
         ListEmptyComponent={
           refreshing && conversations.length === 0 ? (
             <ChatListSkeleton />
-          ) : (hasAttachmentOnly || archivedConvs.length === 0) && globalMessages.length === 0 ? (
+          ) : shouldShowChatsListEmptyState({
+              hasAttachmentOnly,
+              archivedCount: archivedConvs.length,
+              globalMessagesCount: globalMessages.length,
+              quickSearchContactsCount: quickSearchContacts.length,
+            }) ? (
             activeFolder && !hasAttachmentOnly ? (
               <EmptyState
                 icon="folder-open-outline"
@@ -440,6 +489,15 @@ export function ChatsScreen({
             renderConv={(c) => renderConv(c)}
             searchQuery={search}
             hasAttachmentOnly={hasAttachmentOnly}
+            contactsSection={
+              <ChatsSearchContactsSection
+                serverUrl={serverUrl}
+                contacts={quickSearchContacts}
+                noChatsFound={listItems.length === 0 && archivedConvs.length === 0}
+                busyUserId={startingContactId}
+                onStartDm={(uid) => void handleStartDmFromSearch(uid)}
+              />
+            }
             globalMessages={globalMessages}
             onPressGlobalMessage={(m) => {
               const parentConv = convById.get(m.conversationId);

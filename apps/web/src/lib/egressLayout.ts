@@ -21,11 +21,12 @@ export interface EgressScreenShareView {
   trackSid: string;
   publishedAt: number;
 }
-type EgressSceneKind = "waiting" | "screen-share" | "gallery" | "speaker";
+type EgressSceneKind = "waiting" | "screen-share" | "whiteboard" | "gallery" | "speaker";
 export interface ComputeEgressSceneInput {
   layout: RecordingLayout;
   participants: EgressParticipantView[];
   activeScreenShare: EgressScreenShareView | null;
+  whiteboardActive?: boolean;
   primarySpeakerIdentity: string | null;
   viewportWidth: number;
   viewportHeight: number;
@@ -118,8 +119,65 @@ function compareParticipantsForDisplay(
   return a.joinedAt !== b.joinedAt ? a.joinedAt - b.joinedAt : a.name.localeCompare(b.name);
 }
 
+function buildSideBySideScene(opts: {
+  base: EgressSceneModel;
+  sceneKind: "screen-share" | "whiteboard";
+  participants: EgressParticipantView[];
+  layout: RecordingLayout;
+  isFullHd: boolean;
+  primarySpeakerId: string | null;
+  primarySpeaker: EgressParticipantView | null;
+  activeScreenShare: EgressScreenShareView | null;
+}): EgressSceneModel {
+  const sorted = [...opts.participants].sort((a, b) =>
+    compareParticipantsForDisplay(a, b, {
+      primarySpeakerIdentity: opts.primarySpeakerId,
+      presenterIdentity: opts.activeScreenShare?.participantIdentity ?? null,
+      prioritizePresenterCamera: Boolean(opts.activeScreenShare),
+    }),
+  );
+  if (opts.layout === "speaker") {
+    const spotlight =
+      opts.primarySpeaker ??
+      (opts.activeScreenShare
+        ? sorted.find((p) => p.identity === opts.activeScreenShare?.participantIdentity)
+        : undefined) ??
+      sorted[0] ??
+      null;
+    const sidebarTiles = (
+      spotlight ? sorted.filter((p) => p.identity !== spotlight.identity) : sorted
+    ).slice(0, opts.isFullHd ? 3 : 2);
+    return {
+      ...opts.base,
+      sceneKind: opts.sceneKind,
+      screenShare: opts.activeScreenShare,
+      sidebarSpotlight: spotlight,
+      sidebarTiles,
+      overflowCount: Math.max(
+        0,
+        opts.participants.length - (spotlight ? 1 : 0) - sidebarTiles.length,
+      ),
+    };
+  }
+  const sidebarTiles = sorted.slice(0, opts.isFullHd ? 5 : 4);
+  return {
+    ...opts.base,
+    sceneKind: opts.sceneKind,
+    screenShare: opts.activeScreenShare,
+    sidebarTiles,
+    overflowCount: Math.max(0, opts.participants.length - sidebarTiles.length),
+  };
+}
+
 export function computeEgressScene(input: ComputeEgressSceneInput): EgressSceneModel {
-  const { layout, participants, activeScreenShare, viewportWidth, viewportHeight } = input;
+  const {
+    layout,
+    participants,
+    activeScreenShare,
+    whiteboardActive,
+    viewportWidth,
+    viewportHeight,
+  } = input;
   const totalParticipants = participants.length;
   const isFullHd = viewportHeight >= 900 || viewportWidth >= 1600;
   const topBarHeightPx = isFullHd ? 44 : 36;
@@ -150,43 +208,33 @@ export function computeEgressScene(input: ComputeEgressSceneInput): EgressSceneM
     topBarHeightPx,
   };
 
-  if (totalParticipants === 0 && !activeScreenShare)
+  if (totalParticipants === 0 && !activeScreenShare && !whiteboardActive)
     return { ...base, primarySpeaker: null, activeSpeakers: [] };
 
   if (activeScreenShare) {
-    const sorted = [...participants].sort((a, b) =>
-      compareParticipantsForDisplay(a, b, {
-        primarySpeakerIdentity: primarySpeakerId,
-        presenterIdentity: activeScreenShare.participantIdentity,
-        prioritizePresenterCamera: true,
-      }),
-    );
-    if (layout === "speaker") {
-      const spotlight =
-        primarySpeaker ??
-        sorted.find((p) => p.identity === activeScreenShare.participantIdentity) ??
-        sorted[0] ??
-        null;
-      const sidebarTiles = (
-        spotlight ? sorted.filter((p) => p.identity !== spotlight.identity) : sorted
-      ).slice(0, isFullHd ? 3 : 2);
-      return {
-        ...base,
-        sceneKind: "screen-share",
-        screenShare: activeScreenShare,
-        sidebarSpotlight: spotlight,
-        sidebarTiles,
-        overflowCount: Math.max(0, totalParticipants - (spotlight ? 1 : 0) - sidebarTiles.length),
-      };
-    }
-    const sidebarTiles = sorted.slice(0, isFullHd ? 5 : 4);
-    return {
-      ...base,
+    return buildSideBySideScene({
+      base,
       sceneKind: "screen-share",
-      screenShare: activeScreenShare,
-      sidebarTiles,
-      overflowCount: Math.max(0, totalParticipants - sidebarTiles.length),
-    };
+      participants,
+      layout,
+      isFullHd,
+      primarySpeakerId,
+      primarySpeaker,
+      activeScreenShare,
+    });
+  }
+
+  if (whiteboardActive) {
+    return buildSideBySideScene({
+      base,
+      sceneKind: "whiteboard",
+      participants,
+      layout,
+      isFullHd,
+      primarySpeakerId,
+      primarySpeaker,
+      activeScreenShare: null,
+    });
   }
 
   if (layout === "speaker" && totalParticipants > 1 && primarySpeaker) {

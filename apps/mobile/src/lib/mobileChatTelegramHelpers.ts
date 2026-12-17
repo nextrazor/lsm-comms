@@ -99,15 +99,16 @@ export function resolveTopicBaseCanPost(
   return !isMuted && conv.myRole !== "readonly";
 }
 
-export type TopicMenuActionKey = "edit" | "pin" | "close" | "delete";
+export type TopicMenuActionKey = "mute" | "edit" | "pin" | "close" | "delete";
 
-/** Web parity: moderators close/reopen ANY topic (General too); pin/delete never apply to General. */
+/** Web parity: any member can mute; moderators close/reopen ANY topic; pin/delete skip General. */
 export function buildTopicMenuActions(
   topic: Pick<ConversationTopicDTO, "isGeneral">,
   perms: Pick<TopicPermissions, "canModerate" | "canManage">,
   canEdit: boolean,
+  canMute = true,
 ): TopicMenuActionKey[] {
-  const keys: TopicMenuActionKey[] = [];
+  const keys: TopicMenuActionKey[] = canMute ? ["mute"] : [];
   if (canEdit) keys.push("edit");
   if (perms.canModerate && !topic.isGeneral) keys.push("pin");
   if (perms.canModerate) keys.push("close");

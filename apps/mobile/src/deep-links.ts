@@ -11,12 +11,14 @@ type WorkspaceDeepLinkSection =
   | "meetings"
   | "calendar"
   | "mail"
+  | "whiteboards"
   | "settings"
   | "admin";
 
 export type WorkspaceDeepLink =
   | { kind: "chat"; conversationId: string; messageId?: string }
   | { kind: "section"; section: WorkspaceDeepLinkSection }
+  | { kind: "whiteboard"; slug: string }
   | {
       kind: "call";
       callId: string;
@@ -30,6 +32,7 @@ const ALLOWED_SECTIONS = new Set<WorkspaceDeepLinkSection>([
   "meetings",
   "calendar",
   "mail",
+  "whiteboards",
   "settings",
   "admin",
 ]);
@@ -85,6 +88,23 @@ export function extractMeetingSlugFromUrl(rawUrl: string): string | null {
     if (m?.[1]) return safeDecode(m[1]);
   } catch {
     const fb = rawUrl.match(/(?:^|\/|:\/\/)m\/([^/?#]+)/i);
+    if (fb?.[1]) return safeDecode(fb[1]);
+  }
+  return null;
+}
+
+export function extractWhiteboardSlugFromUrl(rawUrl: string): string | null {
+  try {
+    const parsed = Linking.parse(rawUrl);
+    const cleanPath = (parsed.path ?? "").replace(/^\/+/, "");
+    if (parsed.hostname === "b" && cleanPath) {
+      const slug = cleanPath.split("/")[0]?.trim();
+      return slug ? safeDecode(slug) : null;
+    }
+    const m = cleanPath.match(/(?:^|\/)b\/([^/?#]+)/i);
+    if (m?.[1]) return safeDecode(m[1]);
+  } catch {
+    const fb = rawUrl.match(/(?:^|\/|:\/\/)b\/([^/?#]+)/i);
     if (fb?.[1]) return safeDecode(fb[1]);
   }
   return null;
@@ -160,8 +180,39 @@ export function extractWorkspaceDeepLink(rawUrl: string): WorkspaceDeepLink | nu
     if (openSection && ALLOWED_SECTIONS.has(openSection as WorkspaceDeepLinkSection)) {
       return { kind: "section", section: openSection as WorkspaceDeepLinkSection };
     }
+    if (parsed.hostname === "b" && cleanPath) {
+      const slug = cleanPath.split("/")[0]?.trim();
+      if (slug) return { kind: "whiteboard", slug: safeDecode(slug) };
+    }
+    const wb = cleanPath.match(/(?:^|\/)b\/([^/?#]+)/i);
+    if (wb?.[1]) return { kind: "whiteboard", slug: safeDecode(wb[1]) };
   } catch {
     return null;
   }
   return null;
+}
+
+export function dispatchWorkspaceDeepLink(
+  rawUrl: string,
+  actions: {
+    openConversation: (conversationId: string, messageId?: string) => void;
+    openSettings: () => void;
+    navigateTab: (section: Exclude<WorkspaceDeepLinkSection, "settings">) => void;
+    openWhiteboard: (slug: string) => void;
+    openCall: (call: { callId: string; action?: "accept" | "decline" }) => void;
+  },
+): boolean {
+  const wsLink = extractWorkspaceDeepLink(rawUrl);
+  if (!wsLink) return false;
+  if (wsLink.kind === "chat") {
+    actions.openConversation(wsLink.conversationId, wsLink.messageId);
+  } else if (wsLink.kind === "section") {
+    if (wsLink.section === "settings") actions.openSettings();
+    else actions.navigateTab(wsLink.section);
+  } else if (wsLink.kind === "whiteboard") {
+    actions.openWhiteboard(wsLink.slug);
+  } else if (wsLink.kind === "call") {
+    actions.openCall({ callId: wsLink.callId, action: wsLink.action });
+  }
+  return true;
 }
