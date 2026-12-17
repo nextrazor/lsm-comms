@@ -47,6 +47,7 @@ function AppContent() {
   const tabHistoryRef = useRef<MobileNavSection[]>([]);
   const [selectedConversationId, setSelectedConversationId] = useState<string | null>(null);
   const [pendingJumpMessageId, setPendingJumpMessageId] = useState<string | null>(null);
+  const [chatSwipeBackDragging, setChatSwipeBackDragging] = useState(false);
   const [activeCall, setActiveCall] = useState<ActiveCallState | null>(null);
   const [isCallMinimized, setIsCallMinimized] = useState(false);
   const [incomingCall, setIncomingCall] = useState<IncomingCallPayload | null>(null);
@@ -270,6 +271,7 @@ function AppContent() {
   }, [domain.conversations, domain.activeMeetingConversation, selectedConversationId]);
 
   const effectiveNav: MobileNavSection = auth.user?.role === "guest" ? "chats" : activeTab;
+  const hideBackgroundWorkspace = Boolean(selectedConversation) && !chatSwipeBackDragging;
   const isAuthenticated = Boolean(!auth.booting && auth.token && auth.user);
   useRootBackHandler();
   useBackHandler(
@@ -347,9 +349,12 @@ function AppContent() {
           {/* Chat overlay is positioned against this box, so it stays below banners / call bar. */}
           <View style={s.flex1}>
             <View
-              style={s.flex1}
+              collapsable={false}
+              pointerEvents={selectedConversation ? "none" : "auto"}
+              style={[s.flex1, hideBackgroundWorkspace && s.hidden]}
               importantForAccessibility={selectedConversation ? "no-hide-descendants" : "auto"}
               accessibilityElementsHidden={Boolean(selectedConversation)}
+              aria-hidden={Boolean(selectedConversation)}
             >
               <MobileTopHeader
                 serverUrl={auth.serverUrl}
@@ -422,6 +427,7 @@ function AppContent() {
               onSendEmail={openMailComposeFor}
               onOpenGroupInvite={auth.setPendingGroupInviteCode}
               onOpenAppUrl={auth.applyIncomingUrl}
+              onSwipeBackDraggingChange={setChatSwipeBackDragging}
             />
           </View>
 
@@ -570,6 +576,7 @@ function AppContent() {
 const useStyles = createThemedStyles((colors) => ({
   safeArea: { flex: 1, backgroundColor: colors.bg },
   flex1: { flex: 1 },
+  hidden: { display: "none" },
   pressed: { opacity: 0.72 },
   errBanner: { backgroundColor: colors.dangerSurface, paddingHorizontal: 14, paddingVertical: 8 },
   errTxt: { color: colors.dangerText, fontSize: 12, textAlign: "center" },

@@ -28,11 +28,13 @@ import { type MobileQueuedUploadMessage, mobileChatUploadQueue } from "../../cha
 import { downsampleWaveform } from "../../chatUtils";
 import type { BulkDeleteMode } from "../../lib/mobileChatTelegramHelpers";
 import {
+  applyDeletedPatch,
   captureCameraMedia,
   pickDocumentFiles,
   pickGalleryMedia,
   type StagedMediaFile,
 } from "../../screens/chatDetailHelpers";
+import { readClipboardImageToCache } from "../../ui";
 import { pauseActiveMobileVoicePlayer } from "../MobileVoicePlayer";
 
 const VOICE_OPTIONS = {
@@ -58,6 +60,9 @@ export function useChatMediaAndActions({
   handleSetReplyTo,
   refreshPinned,
   scheduleScrollEnd,
+  hasNewerRef,
+  jumpToLatest,
+  onMessagesDeleted,
   onError,
 }: {
   serverUrl: string;
@@ -75,6 +80,9 @@ export function useChatMediaAndActions({
   handleSetReplyTo: (msg: ChatMessageDTO | null) => void;
   refreshPinned: (convId?: string) => Promise<void>;
   scheduleScrollEnd: (ms?: number, animated?: boolean) => void;
+  hasNewerRef?: { current: boolean };
+  jumpToLatest?: () => Promise<void>;
+  onMessagesDeleted?: (ids: Set<string>) => void;
   onError: (msg: string) => void;
 }) {
   const [uploadJobs, setUploadJobs] = useState<MobileQueuedUploadMessage[]>(() =>
@@ -89,17 +97,40 @@ export function useChatMediaAndActions({
   const [votingPollId, setVotingPollId] = useState<string | null>(null);
   const [multiSelectMode, setMultiSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [failedVoice, setFailedVoice] = useState<{
+    uri: string;
+    durationSec: number;
+    waveform: number[];
+  } | null>(null);
 
   const recorder = useAudioRecorder(VOICE_OPTIONS);
   const voiceSamplesRef = useRef<number[]>([]);
   const voiceStartMsRef = useRef(0);
+  const recordingVoiceRef = useRef(false);
+  recordingVoiceRef.current = recordingVoice;
 
-  const resetScopeKey = `${conversation.id}:${threadRootPost?.id ?? ""}`;
+  const stopRecordingSafely = useCallback(() => {
+    if (!recordingVoiceRef.current) return;
+    recordingVoiceRef.current = false;
+    setRecordingVoice(false);
+    void recorder.stop().catch(() => {});
+    if (!isMobileCallAudioActive()) {
+      void setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true }).catch(() => {});
+    }
+  }, [recorder]);
+
+  const resetScopeKey = `${conversation.id}:${threadRootPost?.id ?? ""}:${activeTopic?.id ?? ""}`;
   useEffect(() => {
     if (!resetScopeKey) return;
     setSelectedIds([]);
     setMultiSelectMode(false);
-  }, [resetScopeKey]);
+    setStagedFiles([]);
+    setAttachmentComposerOpen(false);
+    setFailedVoice(null);
+    stopRecordingSafely();
+  }, [resetScopeKey, stopRecordingSafely]);
+
+  useEffect(() => () => stopRecordingSafely(), [stopRecordingSafely]);
 
   useEffect(() => {
     setUploadJobs(mobileChatUploadQueue.getSnapshot());
@@ -112,18 +143,47 @@ export function useChatMediaAndActions({
         (threadRootPost ? msg.threadRootId === threadRootPost.id : !msg.threadRootId) &&
         messageBelongsToTopic(msg, activeTopic)
       ) {
-        setMessages((p) => (p.some((m) => m.id === msg.id) ? p : [...p, msg]));
-        scheduleScrollEnd(60);
+        if (hasNewerRef?.current && jumpToLatest) {
+          void jumpToLatest();
+        } else {
+          setMessages((p) => (p.some((m) => m.id === msg.id) ? p : [...p, msg]));
+          scheduleScrollEnd(60);
+        }
       }
     });
     return () => {
       unsubSnap();
       unsubCommit();
     };
-  }, [activeTopic, conversation.id, scheduleScrollEnd, setMessages, threadRootPost]);
+  }, [
+    activeTopic,
+    conversation.id,
+    hasNewerRef,
+    jumpToLatest,
+    scheduleScrollEnd,
+    setMessages,
+    threadRootPost,
+  ]);
 
   const pickFilesOnly = useCallback(
-    async (source: "gallery" | "camera" | "files"): Promise<StagedMediaFile[]> => {
+    async (source: "gallery" | "camera" | "files" | "clipboard"): Promise<StagedMediaFile[]> => {
+      if (source === "clipboard") {
+        const clip = await readClipboardImageToCache();
+        if (!clip) {
+          onError("В буфере обмена нет изображения");
+          return [];
+        }
+        return [
+          {
+            id: `clip-${Date.now()}`,
+            uri: clip.uri,
+            name: clip.name,
+            mimeType: clip.mimeType,
+            sizeBytes: clip.sizeBytes,
+            kind: "image",
+          },
+        ];
+      }
       try {
         return source === "gallery"
           ? await pickGalleryMedia(compressImages)
@@ -139,7 +199,7 @@ export function useChatMediaAndActions({
   );
 
   const stagePickedFiles = useCallback(
-    async (source: "gallery" | "camera" | "files") => {
+    async (source: "gallery" | "camera" | "files" | "clipboard") => {
       const picked = await pickFilesOnly(source);
       if (picked.length === 0) return;
       setStagedFiles((prev) => [...prev, ...picked].slice(0, 10));
@@ -235,9 +295,61 @@ export function useChatMediaAndActions({
     }
   }, [recorder]);
 
+  const uploadRecordedVoice = useCallback(
+    async (draft: { uri: string; durationSec: number; waveform: number[] }) => {
+      setSending(true);
+      try {
+        const res = await mobileApi.uploadVoiceAttachment(
+          serverUrl,
+          token,
+          conversation.id,
+          { uri: draft.uri, name: `voice-${Date.now()}.m4a`, type: "audio/mp4" },
+          {
+            durationSec: draft.durationSec,
+            waveform: draft.waveform,
+            replyToId: replyRef.current?.id,
+            threadRootId: threadRootPost?.id,
+            ...(threadRootPost?.id ? {} : activeTopic?.id ? { topicId: activeTopic.id } : {}),
+          },
+        );
+        if (hasNewerRef?.current && jumpToLatest) {
+          await jumpToLatest();
+        } else {
+          setMessages((p) => (p.some((m) => m.id === res.message.id) ? p : [...p, res.message]));
+          scheduleScrollEnd(60);
+        }
+        setFailedVoice(null);
+        handleSetReplyTo(null);
+        return true;
+      } catch (e) {
+        setFailedVoice(draft);
+        onError(e instanceof Error ? e.message : "Не удалось отправить голосовое сообщение");
+        return false;
+      } finally {
+        setSending(false);
+      }
+    },
+    [
+      activeTopic?.id,
+      conversation.id,
+      handleSetReplyTo,
+      hasNewerRef,
+      jumpToLatest,
+      onError,
+      replyRef,
+      scheduleScrollEnd,
+      serverUrl,
+      setMessages,
+      setSending,
+      threadRootPost?.id,
+      token,
+    ],
+  );
+
   const sendVoiceRecording = useCallback(async () => {
     setRecordingVoice(false);
     setSending(true);
+    let draft: { uri: string; durationSec: number; waveform: number[] } | null = null;
     try {
       await recorder.stop();
       const uri = recorder.uri;
@@ -248,41 +360,23 @@ export function useChatMediaAndActions({
       }
       if (!uri) throw new Error("Не удалось сохранить запись");
       const durationSec = Math.max(1, Math.round((Date.now() - voiceStartMsRef.current) / 1000));
-      const res = await mobileApi.uploadVoiceAttachment(
-        serverUrl,
-        token,
-        conversation.id,
-        { uri, name: `voice-${Date.now()}.m4a`, type: "audio/mp4" },
-        {
-          durationSec,
-          waveform: downsampleWaveform(voiceSamplesRef.current, 28),
-          replyToId: replyRef.current?.id,
-          threadRootId: threadRootPost?.id,
-          ...(threadRootPost?.id ? {} : activeTopic?.id ? { topicId: activeTopic.id } : {}),
-        },
-      );
-      setMessages((p) => (p.some((m) => m.id === res.message.id) ? p : [...p, res.message]));
-      handleSetReplyTo(null);
-      scheduleScrollEnd(60);
+      draft = { uri, durationSec, waveform: downsampleWaveform(voiceSamplesRef.current, 28) };
     } catch (e) {
-      onError(e instanceof Error ? e.message : "Не удалось отправить голосовое сообщение");
-    } finally {
       setSending(false);
+      onError(e instanceof Error ? e.message : "Не удалось сохранить голосовое сообщение");
+      return;
     }
-  }, [
-    activeTopic?.id,
-    conversation.id,
-    handleSetReplyTo,
-    onError,
-    recorder,
-    replyRef,
-    scheduleScrollEnd,
-    serverUrl,
-    setMessages,
-    setSending,
-    threadRootPost?.id,
-    token,
-  ]);
+    await uploadRecordedVoice(draft);
+  }, [onError, recorder, setSending, uploadRecordedVoice]);
+
+  const retryFailedVoice = useCallback(async () => {
+    if (!failedVoice) return;
+    await uploadRecordedVoice(failedVoice);
+  }, [failedVoice, uploadRecordedVoice]);
+
+  const discardFailedVoice = useCallback(() => {
+    setFailedVoice(null);
+  }, []);
 
   const handleToggleReaction = useCallback(
     async (msgId: string, emoji: string) => {
@@ -348,13 +442,15 @@ export function useChatMediaAndActions({
       try {
         const res = await mobileApi.deleteMessage(serverUrl, token, conversation.id, msgId);
         setMessages((p) =>
-          p.map((m) => (m.id === msgId ? { ...m, content: "", deletedAt: res.deletedAt } : m)),
+          p.map((m) => (m.id === msgId ? applyDeletedPatch(m, res.deletedAt) : m)),
         );
+        onMessagesDeleted?.(new Set([msgId]));
+        void refreshPinned().catch(() => {});
       } catch (e) {
         onError(e instanceof Error ? e.message : "Не удалось удалить сообщение");
       }
     },
-    [conversation.id, onError, setMessages, serverUrl, token],
+    [conversation.id, onError, onMessagesDeleted, refreshPinned, serverUrl, setMessages, token],
   );
 
   const handleCleanMessages = useCallback(
@@ -364,13 +460,21 @@ export function useChatMediaAndActions({
         threadRootId: threadRootPost?.id ?? null,
       });
       const idSet = new Set(res.messageIds);
-      setMessages((p) =>
-        p.map((m) => (idSet.has(m.id) ? { ...m, content: "", deletedAt: res.deletedAt } : m)),
-      );
+      setMessages((p) => p.map((m) => (idSet.has(m.id) ? applyDeletedPatch(m, res.deletedAt) : m)));
       setSelectedIds([]);
       setMultiSelectMode(false);
+      onMessagesDeleted?.(idSet);
+      void refreshPinned().catch(() => {});
     },
-    [conversation.id, serverUrl, setMessages, threadRootPost?.id, token],
+    [
+      conversation.id,
+      onMessagesDeleted,
+      refreshPinned,
+      serverUrl,
+      setMessages,
+      threadRootPost?.id,
+      token,
+    ],
   );
 
   /** Multi-select delete (Web parity): moderators batch-clean, members delete own one-by-one. */
@@ -382,19 +486,50 @@ export function useChatMediaAndActions({
           await handleCleanMessages({ mode: "selected", messageIds });
           return;
         }
-        const results = await Promise.all(
+        const settled = await Promise.allSettled(
           messageIds.map((id) => mobileApi.deleteMessage(serverUrl, token, conversation.id, id)),
         );
-        const deletedAt = results[0]?.deletedAt ?? new Date().toISOString();
-        const idSet = new Set(messageIds);
-        setMessages((p) => p.map((m) => (idSet.has(m.id) ? { ...m, content: "", deletedAt } : m)));
-        setSelectedIds([]);
-        setMultiSelectMode(false);
+        const deletedIds = new Set<string>();
+        const failedIds: string[] = [];
+        let deletedAt = new Date().toISOString();
+        for (let i = 0; i < settled.length; i++) {
+          const r = settled[i]!;
+          const id = messageIds[i]!;
+          if (r.status === "fulfilled") {
+            deletedIds.add(id);
+            deletedAt = r.value.deletedAt || deletedAt;
+          } else {
+            failedIds.push(id);
+          }
+        }
+        if (deletedIds.size > 0) {
+          setMessages((p) =>
+            p.map((m) => (deletedIds.has(m.id) ? applyDeletedPatch(m, deletedAt) : m)),
+          );
+          onMessagesDeleted?.(deletedIds);
+          void refreshPinned().catch(() => {});
+        }
+        if (failedIds.length > 0) {
+          setSelectedIds(failedIds);
+          onError(`Не удалось удалить ${failedIds.length} из ${messageIds.length} сообщений`);
+        } else {
+          setSelectedIds([]);
+          setMultiSelectMode(false);
+        }
       } catch (e) {
         onError(e instanceof Error ? e.message : "Не удалось удалить сообщения");
       }
     },
-    [conversation.id, handleCleanMessages, onError, serverUrl, setMessages, token],
+    [
+      conversation.id,
+      handleCleanMessages,
+      onError,
+      onMessagesDeleted,
+      refreshPinned,
+      serverUrl,
+      setMessages,
+      token,
+    ],
   );
 
   return {
@@ -420,6 +555,9 @@ export function useChatMediaAndActions({
     startVoiceRecording,
     cancelVoiceRecording,
     sendVoiceRecording,
+    failedVoice,
+    retryFailedVoice,
+    discardFailedVoice,
     handleToggleReaction,
     handleVotePoll,
     handlePinMessage,

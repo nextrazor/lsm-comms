@@ -42,6 +42,9 @@ export interface ChatPanelTelegramProps {
   onEndVideoChat: () => void;
   /** Syncs the forum group's sidebar unread counter to the per-topic unread sum. */
   onForumUnreadChange?: (unreadCount: number) => void;
+  /** Controlled desktop topics pane visibility so the chat sidebar width stays in sync. */
+  topicsPaneOpen?: boolean;
+  onTopicsPaneOpenChange?: (open: boolean) => void;
 }
 
 type ComposerBotLike = Pick<
@@ -101,7 +104,7 @@ export function useChatTelegramState(opts: {
   const [topicsError, setTopicsError] = useState<string | null>(null);
   const [topicsLoadedConvId, setTopicsLoadedConvId] = useState<string | null>(null);
   const [activeTopicId, setActiveTopicId] = useState<string | null>(null);
-  const [topicsOpen, setTopicsOpen] = useState(true);
+  const [localTopicsOpen, setLocalTopicsOpen] = useState(true);
   const [bots, setBots] = useState<ComposerBotLike[]>([]);
   const [botsNonce, setBotsNonce] = useState(0);
   const topicsRef = useRef(topics);
@@ -112,6 +115,13 @@ export function useChatTelegramState(opts: {
   const topicsReqSeqRef = useRef(0);
   const onForumUnreadRef = useRef(telegram?.onForumUnreadChange);
   onForumUnreadRef.current = telegram?.onForumUnreadChange;
+  const onTopicsPaneOpenChangeRef = useRef(telegram?.onTopicsPaneOpenChange);
+  onTopicsPaneOpenChangeRef.current = telegram?.onTopicsPaneOpenChange;
+  const topicsOpen = telegram?.topicsPaneOpen ?? localTopicsOpen;
+  const setTopicsOpen = useCallback((next: boolean) => {
+    setLocalTopicsOpen(next);
+    onTopicsPaneOpenChangeRef.current?.(next);
+  }, []);
 
   const reloadTopics = useCallback(async () => {
     if (!topicsEnabled) return;
@@ -397,8 +407,8 @@ export function useChatTelegramState(opts: {
     [activeTopicTitle, showTopicInTitle],
   );
   const toggleTopics = useMemo(
-    () => (topicsEnabled ? (isMobile ? closeTopic : () => setTopicsOpen((v) => !v)) : undefined),
-    [closeTopic, isMobile, topicsEnabled],
+    () => (topicsEnabled ? (isMobile ? closeTopic : () => setTopicsOpen(!topicsOpen)) : undefined),
+    [closeTopic, isMobile, setTopicsOpen, topicsEnabled, topicsOpen],
   );
   const headerProps = useMemo(
     () => ({
@@ -444,7 +454,7 @@ export function useChatTelegramState(opts: {
     setTopics((p) => removeTopic(p, topicId));
     setActiveTopicId((cur) => (cur === topicId ? null : cur));
   }, []);
-  const closePane = useCallback(() => setTopicsOpen(false), []);
+  const closePane = useCallback(() => setTopicsOpen(false), [setTopicsOpen]);
   const paneProps = useMemo(
     () => ({
       token,

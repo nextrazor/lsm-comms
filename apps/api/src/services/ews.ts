@@ -36,6 +36,7 @@ export interface EwsCalendarItemInput {
   endIso: string;
   location: string;
   attendeeEmails: string[];
+  optionalAttendeeEmails?: string[];
   recurrence: MeetingRecurrenceRule | null;
 }
 export interface EwsCalendarEventItem {
@@ -501,11 +502,14 @@ function buildEwsRecurrenceXml(
   return `<t:Recurrence>${pattern}${range}</t:Recurrence>`;
 }
 
-function buildAttendeesXml(emails: string[]): string {
+function buildAttendeesXml(
+  emails: string[],
+  tag: "RequiredAttendees" | "OptionalAttendees" = "RequiredAttendees",
+): string {
   const uniq = Array.from(new Set(emails.map((e) => e.trim()).filter(Boolean)));
   return uniq.length === 0
     ? ""
-    : `<t:RequiredAttendees>${uniq.map((e) => `<t:Attendee><t:Mailbox><t:EmailAddress>${escapeXml(e)}</t:EmailAddress></t:Mailbox></t:Attendee>`).join("")}</t:RequiredAttendees>`;
+    : `<t:${tag}>${uniq.map((e) => `<t:Attendee><t:Mailbox><t:EmailAddress>${escapeXml(e)}</t:EmailAddress></t:Mailbox></t:Attendee>`).join("")}</t:${tag}>`;
 }
 
 // Public EWS Operations
@@ -530,11 +534,13 @@ export async function ewsCreateCalendarItem(
   config: EwsConnectionConfig,
   input: EwsCalendarItemInput,
 ): Promise<{ itemId: string; changeKey: string | null }> {
-  const sendMode = input.attendeeEmails.length > 0 ? "SendToAllAndSaveCopy" : "SendToNone";
+  const optEmails = input.optionalAttendeeEmails ?? [];
+  const sendMode =
+    input.attendeeEmails.length > 0 || optEmails.length > 0 ? "SendToAllAndSaveCopy" : "SendToNone";
   const xml = await callEwsSoap(
     config,
     "CreateItem",
-    `<m:CreateItem SendMeetingInvitations="${sendMode}"><m:SavedItemFolderId><t:DistinguishedFolderId Id="calendar" /></m:SavedItemFolderId><m:Items><t:CalendarItem><t:Subject>${escapeXml(input.subject)}</t:Subject><t:Body BodyType="HTML">${escapeXml(input.bodyHtml)}</t:Body><t:Start>${escapeXml(input.startIso)}</t:Start><t:End>${escapeXml(input.endIso)}</t:End><t:Location>${escapeXml(input.location)}</t:Location>${buildAttendeesXml(input.attendeeEmails)}${buildEwsRecurrenceXml(input.recurrence, input.startIso)}</t:CalendarItem></m:Items></m:CreateItem>`,
+    `<m:CreateItem SendMeetingInvitations="${sendMode}"><m:SavedItemFolderId><t:DistinguishedFolderId Id="calendar" /></m:SavedItemFolderId><m:Items><t:CalendarItem><t:Subject>${escapeXml(input.subject)}</t:Subject><t:Body BodyType="HTML">${escapeXml(input.bodyHtml)}</t:Body><t:Start>${escapeXml(input.startIso)}</t:Start><t:End>${escapeXml(input.endIso)}</t:End><t:Location>${escapeXml(input.location)}</t:Location>${buildAttendeesXml(input.attendeeEmails, "RequiredAttendees")}${buildAttendeesXml(optEmails, "OptionalAttendees")}${buildEwsRecurrenceXml(input.recurrence, input.startIso)}</t:CalendarItem></m:Items></m:CreateItem>`,
   );
   const itemId = extractTagAttr(xml, "ItemId", "Id");
   if (!itemId) throw new Error("Exchange EWS не вернул ItemId созданной встречи");
@@ -548,9 +554,14 @@ export async function ewsUpdateCalendarItem(
   input: EwsCalendarItemInput,
   sendModeOverride?: EwsUpdateSendMode,
 ): Promise<{ itemId: string; changeKey: string | null }> {
+  const optEmails = input.optionalAttendeeEmails ?? [];
   const sendMode: EwsUpdateSendMode =
-    sendModeOverride ?? (input.attendeeEmails.length > 0 ? "SendToAllAndSaveCopy" : "SendToNone");
-  const attXml = buildAttendeesXml(input.attendeeEmails);
+    sendModeOverride ??
+    (input.attendeeEmails.length > 0 || optEmails.length > 0
+      ? "SendToAllAndSaveCopy"
+      : "SendToNone");
+  const attXml = buildAttendeesXml(input.attendeeEmails, "RequiredAttendees");
+  const optAttXml = buildAttendeesXml(optEmails, "OptionalAttendees");
   const recXml = buildEwsRecurrenceXml(input.recurrence, input.startIso);
   const updates = [
     setCalField("item:Subject", `<t:Subject>${escapeXml(input.subject)}</t:Subject>`),
@@ -561,6 +572,9 @@ export async function ewsUpdateCalendarItem(
     attXml
       ? setCalField("calendar:RequiredAttendees", attXml)
       : `<t:DeleteItemField><t:FieldURI FieldURI="calendar:RequiredAttendees" /></t:DeleteItemField>`,
+    optAttXml
+      ? setCalField("calendar:OptionalAttendees", optAttXml)
+      : `<t:DeleteItemField><t:FieldURI FieldURI="calendar:OptionalAttendees" /></t:DeleteItemField>`,
     ...(recXml ? [setCalField("calendar:Recurrence", recXml)] : []),
   ];
   const xml = await callEwsSoap(

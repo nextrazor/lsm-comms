@@ -4,19 +4,25 @@ import type {
   CleanMessagesInput,
   ConversationMemberDTO,
   ConversationSummaryDTO,
+  ConversationTopicDTO,
   PinScope,
   PublicUser,
   ScheduledMessageDTO,
   UserRole,
 } from "@lsm/shared/client";
-import type { ReactNode } from "react";
+import type { MutableRefObject, ReactNode } from "react";
+import { mobileApi } from "../../api";
+import type { LightboxMediaItem } from "../../lib/imageLightboxMath";
 import type { MobileSocket } from "../../socket";
 import { FullEmojiPickerModal } from "../FullEmojiPickerModal";
 import { MobileChatInfoModal } from "../MobileChatInfoModal";
 import { MobileForwardModal } from "../MobileForwardModal";
 import { MobileImageLightbox } from "../MobileImageLightbox";
 import { MobilePollCreatorModal } from "../MobilePollCreatorModal";
-import { MobilePostDiscussionModal } from "../MobilePostDiscussionModal";
+import {
+  MobilePostDiscussionModal,
+  type ThreadHeaderActionsHandle,
+} from "../MobilePostDiscussionModal";
 import { MobileUserProfileModal } from "../MobileUserProfileModal";
 import { AssignFoldersModal } from "./AssignFoldersModal";
 import { ChatFolderModal } from "./ChatFolderModal";
@@ -37,12 +43,15 @@ interface ChatDetailModalsHostProps {
   members: ConversationMemberDTO[];
   allUsers: PublicUser[];
   folders: ChatFolderDTO[];
+  topics?: readonly ConversationTopicDTO[];
   pinnedMessages: ChatMessageDTO[];
+  messages?: ChatMessageDTO[];
   scheduledMessages: ScheduledMessageDTO[];
   canPinForAll: boolean;
+  canModerate?: boolean;
   isThread: boolean;
   profileUser: PublicUser | null;
-  chatInfoTab: "info" | "media" | null;
+  chatInfoTab: "info" | "members" | "media" | null;
   pinsModalOpen: boolean;
   pinScopeTarget: ChatMessageDTO | null;
   sharedMediaOpen: boolean;
@@ -52,7 +61,7 @@ interface ChatDetailModalsHostProps {
   pollModalOpen: boolean;
   pollSubmitting: boolean;
   forwardMessages: ChatMessageDTO[];
-  lightbox: { url: string; title: string } | null;
+  lightbox: { items: LightboxMediaItem[]; initialIndex: number } | null;
   discussionPost: ChatMessageDTO | null;
   assignFoldersOpen: boolean;
   createFolderOpen: boolean;
@@ -69,7 +78,7 @@ interface ChatDetailModalsHostProps {
   onCloseChatInfo: () => void;
   onRefreshMembers: () => Promise<void>;
   onJumpToMessage: (messageId: string) => void;
-  onOpenImage: (url: string, title: string) => void;
+  onOpenImage: (url: string, title: string, gallery?: LightboxMediaItem[]) => void;
   onOpenUserById: (userId: string) => void;
   onOpenFolders: () => void;
   onOpenSearch: () => void;
@@ -100,7 +109,10 @@ interface ChatDetailModalsHostProps {
   onCloseAssignFolders: () => void;
   onOpenCreateFolder: () => void;
   onCloseCreateFolder: () => void;
-  renderThreadDetail: (post: ChatMessageDTO) => ReactNode;
+  renderThreadDetail: (
+    post: ChatMessageDTO,
+    actionsRef: MutableRefObject<ThreadHeaderActionsHandle | null>,
+  ) => ReactNode;
   discussionSwipeBackEnabled?: boolean;
   onOpenBots?: () => void;
 }
@@ -125,7 +137,16 @@ export function ChatDetailModalsHost(p: ChatDetailModalsHostProps) {
           const existing = p.conversations.find(
             (c) => c.type === "dm" && (c.peerUserId === uid || c.peerUser?.id === uid),
           );
-          if (existing && p.onSelectConversation) p.onSelectConversation(existing);
+          if (existing && p.onSelectConversation) {
+            p.onSelectConversation(existing);
+            return;
+          }
+          if (p.onSelectConversation) {
+            void mobileApi
+              .createDm(p.serverUrl, p.token, uid)
+              .then((res) => p.onSelectConversation?.(res.conversation))
+              .catch(() => {});
+          }
         }}
         onStartCall={(uid, video) => {
           p.onCloseProfile();
@@ -169,7 +190,10 @@ export function ChatDetailModalsHost(p: ChatDetailModalsHostProps) {
 
       <PinnedMessagesModal
         visible={p.pinsModalOpen}
+        serverUrl={p.serverUrl}
+        token={p.token}
         pinnedMessages={p.pinnedMessages}
+        topics={p.topics}
         canPinForAll={p.canPinForAll}
         onClose={p.onClosePinsModal}
         onJumpToMessage={p.onJumpToMessage}
@@ -201,6 +225,7 @@ export function ChatDetailModalsHost(p: ChatDetailModalsHostProps) {
         visible={p.cleanOpen}
         serverUrl={p.serverUrl}
         members={p.members}
+        messages={p.messages}
         isThread={p.isThread}
         onClose={p.onCloseClean}
         onEnterSelectionMode={p.onEnterSelection}
@@ -244,8 +269,8 @@ export function ChatDetailModalsHost(p: ChatDetailModalsHostProps) {
 
       <MobileImageLightbox
         visible={Boolean(p.lightbox)}
-        imageUrl={p.lightbox?.url ?? null}
-        fileName={p.lightbox?.title}
+        items={p.lightbox?.items}
+        initialIndex={p.lightbox?.initialIndex ?? 0}
         onClose={p.onCloseLightbox}
       />
 
@@ -253,6 +278,7 @@ export function ChatDetailModalsHost(p: ChatDetailModalsHostProps) {
         visible={Boolean(p.discussionPost)}
         post={p.discussionPost}
         currentUserName={p.currentUserName}
+        canModerate={p.canModerate}
         onClose={p.onCloseDiscussion}
         renderThreadDetail={p.renderThreadDetail}
         swipeBackEnabled={p.discussionSwipeBackEnabled}
@@ -275,6 +301,7 @@ export function ChatDetailModalsHost(p: ChatDetailModalsHostProps) {
         token={p.token}
         folder={null}
         conversations={p.conversations}
+        currentUserRole={p.currentUserRole}
         onClose={p.onCloseCreateFolder}
         onSaved={(next) => p.onFoldersUpdated(next)}
       />

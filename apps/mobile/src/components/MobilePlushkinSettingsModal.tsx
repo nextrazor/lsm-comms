@@ -1,19 +1,10 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import type { PlushkinResponseStyle, PlushkinUserPreferencesDTO } from "@lsm/shared/client";
 import { useCallback, useEffect, useState } from "react";
-import {
-  ActivityIndicator,
-  Alert,
-  Modal,
-  Pressable,
-  ScrollView,
-  Text,
-  TextInput,
-  View,
-} from "react-native";
+import { ActivityIndicator, Alert, Pressable, Text, TextInput, View } from "react-native";
 import { mobileApi } from "../api";
 import { useAppTheme } from "../theme";
-import { createThemedStyles } from "../ui";
+import { createThemedStyles, ModalSheet } from "../ui";
 
 const STYLE_OPTIONS: ReadonlyArray<{ id: PlushkinResponseStyle; label: string }> = [
   { id: "balanced", label: "Баланс" },
@@ -118,140 +109,141 @@ export function MobilePlushkinSettingsControl({
         onPress={() => setOpen(true)}
         style={[s.triggerBtn, isCustomized && s.triggerBtnCustom]}
       >
-        <Ionicons name="options-outline" size={13} color={colors.primary} />
+        <Ionicons name="options-outline" size={12} color={colors.primary} />
         <Text style={s.triggerTxt}>Стиль</Text>
         {isCustomized ? <View style={s.customDot} /> : null}
       </Pressable>
 
-      <Modal visible={open} transparent animationType="slide" onRequestClose={() => setOpen(false)}>
-        <View style={s.backdrop}>
-          <View style={s.sheet}>
-            <View style={s.sheetHead}>
-              <Text style={s.sheetTitle}>Персонализация Плюшкина</Text>
-              <Pressable onPress={() => setOpen(false)} style={s.iconBtn}>
-                <Ionicons name="close" size={20} color={colors.textMuted} />
-              </Pressable>
-            </View>
-
-            <ScrollView style={s.body} keyboardShouldPersistTaps="handled">
-              {loadError ? (
-                <View style={s.errorBox}>
-                  <Text style={s.errorTxt}>{loadError}</Text>
-                  <Pressable onPress={() => void loadPrefs(true)} style={s.retryBtn}>
-                    <Text style={s.retryTxt}>Повторить</Text>
-                  </Pressable>
-                </View>
-              ) : null}
-              <Text style={s.label}>Стиль ответов</Text>
-              <View style={s.styleGrid}>
-                {STYLE_OPTIONS.map((opt) => {
-                  const active = prefs.responseStyle === opt.id;
-                  return (
-                    <Pressable
-                      key={opt.id}
-                      onPress={() => setPrefs((p) => ({ ...p, responseStyle: opt.id }))}
-                      style={[s.styleBtn, active && s.styleBtnActive]}
-                    >
-                      <Text style={[s.styleTxt, active && s.styleTxtActive]}>{opt.label}</Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
-
-              <Text style={s.label}>Персональные инструкции (Custom Instructions)</Text>
-              <TextInput
-                multiline
-                numberOfLines={3}
-                maxLength={1500}
-                value={prefs.customInstructions}
-                onChangeText={(t) => setPrefs((p) => ({ ...p, customInstructions: t }))}
-                placeholder="Например: отвечай по делу, приводи примеры на TypeScript..."
-                placeholderTextColor={colors.textDim}
-                style={s.textArea}
-              />
-
-              <View style={s.memHeadRow}>
-                <Text style={s.label}>Память Плюшкина ({memoryNotes.length}/15)</Text>
-                {memoryNotes.length > 0 ? (
-                  <Pressable onPress={() => setPrefs((p) => ({ ...p, memoryNotes: [] }))}>
-                    <Text style={s.clearMemTxt}>Очистить</Text>
-                  </Pressable>
-                ) : null}
-              </View>
-              {memoryNotes.length > 0 ? (
-                <View style={s.memWrap}>
-                  {memoryNotes.map((note) => (
-                    <View key={note} style={s.memPill}>
-                      <Text style={s.memTxt} numberOfLines={1}>
-                        {note}
-                      </Text>
-                      <Pressable
-                        hitSlop={6}
-                        onPress={() =>
-                          setPrefs((p) => ({
-                            ...p,
-                            memoryNotes: (p.memoryNotes ?? []).filter((x) => x !== note),
-                          }))
-                        }
-                      >
-                        <Ionicons name="close-circle" size={14} color={colors.textMuted} />
-                      </Pressable>
-                    </View>
-                  ))}
-                </View>
-              ) : null}
-              <View style={s.memInputRow}>
-                <TextInput
-                  value={memoryDraft}
-                  onChangeText={setMemoryDraft}
-                  onSubmitEditing={addMemory}
-                  placeholder="Запомнить факт между тредами..."
-                  placeholderTextColor={colors.textDim}
-                  style={s.memInput}
-                />
-                <Pressable onPress={addMemory} style={s.addBtn}>
-                  <Ionicons name="add" size={18} color="#fff" />
-                </Pressable>
-              </View>
-            </ScrollView>
-
-            <View style={s.footer}>
-              {onResetContext && hasMessages ? (
-                <Pressable
-                  disabled={resetting}
-                  onPress={() => {
-                    setOpen(false);
-                    onResetContext();
-                  }}
-                  style={[s.resetBtn, resetting && { opacity: 0.55 }]}
-                >
-                  {resetting ? (
-                    <ActivityIndicator size="small" color={colors.textMuted} />
-                  ) : (
-                    <Ionicons name="refresh" size={14} color={colors.textMuted} />
-                  )}
-                  <Text style={s.resetTxt}>
-                    {resetting ? "Сброс контекста..." : "Сбросить контекст чата"}
-                  </Text>
-                </Pressable>
-              ) : (
-                <View />
-              )}
+      <ModalSheet
+        visible={open}
+        onClose={() => setOpen(false)}
+        title="Персонализация Плюшкина"
+        scrollable
+        maxHeight="86%"
+        footer={
+          <View style={s.footerRow}>
+            {onResetContext && hasMessages ? (
               <Pressable
-                disabled={saving || loading || Boolean(loadError)}
-                onPress={() => void handleSave()}
-                style={[s.saveBtn, (saving || loading || Boolean(loadError)) && { opacity: 0.45 }]}
+                disabled={resetting}
+                onPress={() => {
+                  setOpen(false);
+                  onResetContext();
+                }}
+                style={[s.resetBtn, resetting && { opacity: 0.55 }]}
               >
-                {saving ? (
-                  <ActivityIndicator size="small" color="#fff" />
+                {resetting ? (
+                  <ActivityIndicator size="small" color={colors.textMuted} />
                 ) : (
-                  <Text style={s.saveTxt}>Сохранить</Text>
+                  <Ionicons name="refresh" size={14} color={colors.textMuted} />
                 )}
+                <Text style={s.resetTxt}>
+                  {resetting ? "Сброс контекста..." : "Сбросить контекст чата"}
+                </Text>
               </Pressable>
-            </View>
+            ) : (
+              <View />
+            )}
+            <Pressable
+              disabled={saving || loading || Boolean(loadError)}
+              onPress={() => void handleSave()}
+              style={[s.saveBtn, (saving || loading || Boolean(loadError)) && { opacity: 0.45 }]}
+            >
+              {saving ? (
+                <ActivityIndicator size="small" color="#fff" />
+              ) : (
+                <Text style={s.saveTxt}>Сохранить</Text>
+              )}
+            </Pressable>
           </View>
+        }
+      >
+        {loadError ? (
+          <View style={s.errorBox}>
+            <Text style={s.errorTxt}>{loadError}</Text>
+            <Pressable onPress={() => void loadPrefs(true)} style={s.retryBtn}>
+              <Text style={s.retryTxt}>Повторить</Text>
+            </Pressable>
+          </View>
+        ) : null}
+        <Text style={s.label}>Стиль ответов</Text>
+        <View style={s.styleGrid}>
+          {STYLE_OPTIONS.map((opt) => {
+            const active = prefs.responseStyle === opt.id;
+            return (
+              <Pressable
+                key={opt.id}
+                onPress={() => setPrefs((p) => ({ ...p, responseStyle: opt.id }))}
+                style={[s.styleBtn, active && s.styleBtnActive]}
+              >
+                <Text style={[s.styleTxt, active && s.styleTxtActive]}>{opt.label}</Text>
+              </Pressable>
+            );
+          })}
         </View>
-      </Modal>
+
+        <Text style={s.label}>Персональные инструкции (Custom Instructions)</Text>
+        <TextInput
+          multiline
+          numberOfLines={3}
+          maxLength={1500}
+          value={prefs.customInstructions}
+          onChangeText={(t) => setPrefs((p) => ({ ...p, customInstructions: t }))}
+          placeholder="Например: отвечай по делу, приводи примеры на TypeScript..."
+          placeholderTextColor={colors.textDim}
+          style={s.textArea}
+        />
+
+        <View style={s.memHeadRow}>
+          <Text style={s.label}>Память Плюшкина ({memoryNotes.length}/15)</Text>
+          {memoryNotes.length > 0 ? (
+            <Pressable onPress={() => setPrefs((p) => ({ ...p, memoryNotes: [] }))}>
+              <Text style={s.clearMemTxt}>Очистить</Text>
+            </Pressable>
+          ) : null}
+        </View>
+        {memoryNotes.length > 0 ? (
+          <View style={s.memWrap}>
+            {memoryNotes.map((note) => (
+              <View key={note} style={s.memPill}>
+                <Text style={s.memTxt} numberOfLines={1}>
+                  {note}
+                </Text>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Удалить из памяти: ${note}`}
+                  hitSlop={6}
+                  onPress={() =>
+                    setPrefs((p) => ({
+                      ...p,
+                      memoryNotes: (p.memoryNotes ?? []).filter((x) => x !== note),
+                    }))
+                  }
+                >
+                  <Ionicons name="close-circle" size={14} color={colors.textMuted} />
+                </Pressable>
+              </View>
+            ))}
+          </View>
+        ) : null}
+        <View style={s.memInputRow}>
+          <TextInput
+            value={memoryDraft}
+            onChangeText={setMemoryDraft}
+            onSubmitEditing={addMemory}
+            placeholder="Запомнить факт между тредами..."
+            placeholderTextColor={colors.textDim}
+            style={s.memInput}
+          />
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Добавить запись в память"
+            onPress={addMemory}
+            style={s.addBtn}
+          >
+            <Ionicons name="add" size={18} color="#fff" />
+          </Pressable>
+        </View>
+      </ModalSheet>
     </>
   );
 }
@@ -260,34 +252,19 @@ const useStyles = createThemedStyles((colors) => ({
   triggerBtn: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 4,
+    gap: 3,
     borderRadius: 8,
     borderWidth: 1,
     borderColor: colors.primary,
     backgroundColor: colors.primarySurface,
-    paddingHorizontal: 8,
-    paddingVertical: 5,
+    paddingHorizontal: 7,
+    paddingVertical: 4,
   },
   triggerBtnCustom: {
     borderWidth: 1.5,
   },
   triggerTxt: { fontSize: 11, fontWeight: "600", color: colors.primary },
   customDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: colors.success },
-  backdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.55)", justifyContent: "flex-end" },
-  sheet: {
-    maxHeight: "86%",
-    borderTopLeftRadius: 20,
-    borderTopRightRadius: 20,
-    backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.surfaceBorder,
-    padding: 16,
-    gap: 10,
-  },
-  sheetHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-  sheetTitle: { fontSize: 16, fontWeight: "700", color: colors.text },
-  iconBtn: { padding: 4 },
-  body: { maxHeight: 420 },
   label: {
     fontSize: 12,
     fontWeight: "600",
@@ -354,13 +331,11 @@ const useStyles = createThemedStyles((colors) => ({
     alignItems: "center",
     justifyContent: "center",
   },
-  footer: {
+  footerRow: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    paddingTop: 8,
-    borderTopWidth: 1,
-    borderTopColor: colors.surfaceBorder,
+    gap: 8,
   },
   resetBtn: { flexDirection: "row", alignItems: "center", gap: 5, paddingVertical: 6 },
   resetTxt: { fontSize: 12, color: colors.textMuted, fontWeight: "600" },

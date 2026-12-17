@@ -182,7 +182,7 @@ export function MobileCodeBlockCard({
           >
             {row.lineNo}
           </Text>
-          <Text selectable style={[styles.codeBody, { padding: 0, flexShrink: wrapped ? 1 : 0 }]}>
+          <Text style={[styles.codeBody, { padding: 0, flexShrink: wrapped ? 1 : 0 }]}>
             {row.tokens.length === 0
               ? " "
               : row.tokens.map((tok) => (
@@ -417,7 +417,6 @@ export function MobileCheckItem({
         style={{ marginTop: 2, marginRight: 6 }}
       />
       <Text
-        selectable
         style={[
           styles.listItemText,
           checked && { textDecorationLine: "line-through", opacity: 0.6 },

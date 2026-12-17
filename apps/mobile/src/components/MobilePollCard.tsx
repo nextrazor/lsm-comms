@@ -2,6 +2,7 @@ import Ionicons from "@expo/vector-icons/Ionicons";
 import { formatPollVoteTotal } from "@lsm/shared/client";
 import { memo } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
+import { shouldShowPollResults } from "../lib/mobileChatTelegramHelpers";
 import { useAppTheme } from "../theme";
 import type { PollDTO } from "../types";
 import { createThemedStyles } from "../ui";
@@ -24,6 +25,7 @@ export const MobilePollCard = memo(function MobilePollCard({
   const { colors, isDark } = useAppTheme();
   const s = useStyles();
   const isClosed = Boolean(poll.closedAt);
+  const showResults = shouldShowPollResults(poll, canVote);
   const totalVotes = Math.max(0, poll.totalVotes || 0);
   const metaColor = isOutgoing ? colors.outgoingTextMuted : colors.textMuted;
   const outgoingDark = isOutgoing && isDark;
@@ -74,7 +76,7 @@ export const MobilePollCard = memo(function MobilePollCard({
                 style={[
                   s.fill,
                   {
-                    width: `${Math.max(0, Math.min(100, pct))}%`,
+                    width: showResults ? `${Math.max(0, Math.min(100, pct))}%` : "0%",
                     backgroundColor: opt.votedByMe
                       ? outgoingDark
                         ? "rgba(255,255,255,0.24)"
@@ -98,9 +100,11 @@ export const MobilePollCard = memo(function MobilePollCard({
                 >
                   {opt.text}
                 </Text>
-                <Text style={[s.optStats, { color: metaColor }]}>
-                  {pct}% ({opt.voteCount})
-                </Text>
+                {showResults ? (
+                  <Text style={[s.optStats, { color: metaColor }]}>
+                    {pct}% ({opt.voteCount})
+                  </Text>
+                ) : null}
               </View>
             </Pressable>
           );

@@ -355,6 +355,7 @@ export function extractQuotablePlainText(content: string): string {
       .replace(/~~([^\s~](?:[\s\S]*?[^\s~])?)~~/g, "$1")
       .replace(/(^|[^\p{L}\p{N}_])__([^\s_](?:[\s\S]*?[^\s_])?)__(?=$|[^\p{L}\p{N}_])/gu, "$1$2")
       .replace(/\*([^\s*](?:[\s\S]*?[^\s*])?)\*/g, "$1")
+      .replace(/(^|[^\p{L}\p{N}_])_([^\s_](?:[\s\S]*?[^\s_])?)_(?=$|[^\p{L}\p{N}_])/gu, "$1$2")
       .replace(/\|\|([^\s|](?:[\s\S]*?[^\s|])?)\|\|/g, "$1");
     if (out === prev) break;
   }

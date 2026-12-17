@@ -39,18 +39,20 @@ const INITIAL_STATE: MobileBackgroundUpdateState = {
 };
 
 /**
- * Downloads Android APK updates in the background without blocking the screen,
- * tracks percentage progress, and triggers install on tap (or after an active call ends).
- * On iOS (OS limitation: no direct APK/IPA background install), tapping opens the info modal.
+ * Staged mobile updater state machine:
+ * 1. Available: waits in "available" so the floating pill is shown (user can inspect changelog).
+ * 2. Downloading: triggered by download button on pill or changelog modal; runs in background.
+ * 3. Ready: shows circular restart button; tapping installs APK (or defers until active call ends).
+ * On iOS (OS limitation: no direct APK/IPA background install), opens the info modal instead.
  */
 export function useMobileAutoUpdate(params: {
   serverUrl: string;
   release: ClientReleaseDTO | null;
   updateAvailable: boolean;
   isCallBusy: boolean;
-  onOpenFallbackModal: () => void;
+  onOpenChangelogModal: () => void;
 }) {
-  const { serverUrl, release, updateAvailable, isCallBusy, onOpenFallbackModal } = params;
+  const { serverUrl, release, updateAvailable, isCallBusy, onOpenChangelogModal } = params;
   const [state, setState] = useState<MobileBackgroundUpdateState>(INITIAL_STATE);
   const inFlightReleaseIdRef = useRef<string | null>(null);
   const isCallBusyRef = useRef(isCallBusy);
@@ -58,72 +60,14 @@ export function useMobileAutoUpdate(params: {
 
   const releaseId = updateAvailable && release ? release.id : null;
 
-  const startDownload = useCallback(
-    async (targetRelease: ClientReleaseDTO) => {
-      if (Platform.OS !== "android") return;
-      if (inFlightReleaseIdRef.current === targetRelease.id) return;
-      inFlightReleaseIdRef.current = targetRelease.id;
-      setState({
-        phase: "downloading",
-        releaseId: targetRelease.id,
-        percent: 0,
-        downloadedBytes: 0,
-        totalBytes: targetRelease.sizeBytes,
-        downloadedPath: null,
-        deferredInstall: false,
-        errorMessage: null,
-      });
-      try {
-        const res = await downloadMobileUpdate(serverUrl, targetRelease, (progress) => {
-          setState((prev) =>
-            prev.releaseId === targetRelease.id && prev.phase === "downloading"
-              ? {
-                  ...prev,
-                  percent: Math.max(0, Math.min(100, Math.round(progress.percent))),
-                  downloadedBytes: progress.downloadedBytes,
-                  totalBytes: progress.totalBytes || targetRelease.sizeBytes,
-                }
-              : prev,
-          );
-        });
-        setState({
-          phase: "ready",
-          releaseId: targetRelease.id,
-          percent: 100,
-          downloadedBytes: res.sizeBytes,
-          totalBytes: res.sizeBytes,
-          downloadedPath: res.filePath,
-          deferredInstall: false,
-          errorMessage: null,
-        });
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : "Не удалось скачать обновление";
-        setState((prev) =>
-          prev.releaseId === targetRelease.id
-            ? {
-                ...prev,
-                phase: "error",
-                errorMessage: msg,
-              }
-            : prev,
-        );
-      } finally {
-        if (inFlightReleaseIdRef.current === targetRelease.id) {
-          inFlightReleaseIdRef.current = null;
-        }
-      }
-    },
-    [serverUrl],
-  );
-
-  // Auto-download on Android as soon as a new release is detected.
   useEffect(() => {
     if (!releaseId || !release) {
       setState(INITIAL_STATE);
       return;
     }
-    if (Platform.OS !== "android") {
-      setState({
+    setState((prev) => {
+      if (prev.releaseId === releaseId && prev.phase !== "idle") return prev;
+      return {
         phase: "available",
         releaseId,
         percent: 0,
@@ -132,19 +76,68 @@ export function useMobileAutoUpdate(params: {
         downloadedPath: null,
         deferredInstall: false,
         errorMessage: null,
+      };
+    });
+  }, [releaseId, release]);
+
+  const startDownload = useCallback(async () => {
+    if (!release) return;
+    if (Platform.OS !== "android") {
+      onOpenChangelogModal();
+      return;
+    }
+    if (inFlightReleaseIdRef.current === release.id) return;
+    inFlightReleaseIdRef.current = release.id;
+    setState({
+      phase: "downloading",
+      releaseId: release.id,
+      percent: 0,
+      downloadedBytes: 0,
+      totalBytes: release.sizeBytes,
+      downloadedPath: null,
+      deferredInstall: false,
+      errorMessage: null,
+    });
+    try {
+      const res = await downloadMobileUpdate(serverUrl, release, (progress) => {
+        setState((prev) =>
+          prev.releaseId === release.id && prev.phase === "downloading"
+            ? {
+                ...prev,
+                percent: Math.max(0, Math.min(100, Math.round(progress.percent))),
+                downloadedBytes: progress.downloadedBytes,
+                totalBytes: progress.totalBytes || release.sizeBytes,
+              }
+            : prev,
+        );
       });
-      return;
+      setState({
+        phase: "ready",
+        releaseId: release.id,
+        percent: 100,
+        downloadedBytes: res.sizeBytes,
+        totalBytes: res.sizeBytes,
+        downloadedPath: res.filePath,
+        deferredInstall: false,
+        errorMessage: null,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Не удалось скачать обновление";
+      setState((prev) =>
+        prev.releaseId === release.id
+          ? {
+              ...prev,
+              phase: "error",
+              errorMessage: msg,
+            }
+          : prev,
+      );
+    } finally {
+      if (inFlightReleaseIdRef.current === release.id) {
+        inFlightReleaseIdRef.current = null;
+      }
     }
-    if (
-      state.releaseId === releaseId &&
-      (state.phase === "downloading" ||
-        state.phase === "ready" ||
-        state.phase === "permission_needed")
-    ) {
-      return;
-    }
-    void startDownload(release);
-  }, [releaseId, release, startDownload, state.phase, state.releaseId]);
+  }, [onOpenChangelogModal, release, serverUrl]);
 
   const triggerInstall = useCallback(async (filePath: string) => {
     if (isCallBusyRef.current) {
@@ -171,7 +164,6 @@ export function useMobileAutoUpdate(params: {
     }
   }, []);
 
-  // Resume install after returning from Android "Install unknown apps" settings.
   useEffect(() => {
     if (state.phase !== "permission_needed" || !state.downloadedPath) return;
     const path = state.downloadedPath;
@@ -184,16 +176,14 @@ export function useMobileAutoUpdate(params: {
     return () => sub.remove();
   }, [state.phase, state.downloadedPath, triggerInstall]);
 
-  // Execute deferred install automatically once active call finishes.
   useEffect(() => {
     if (isCallBusy || !state.deferredInstall || !state.downloadedPath) return;
     void triggerInstall(state.downloadedPath);
   }, [isCallBusy, state.deferredInstall, state.downloadedPath, triggerInstall]);
 
-  const handleBubblePress = useCallback(() => {
-    if (!release) return;
+  const handleInstallPress = useCallback(() => {
     if (Platform.OS !== "android") {
-      onOpenFallbackModal();
+      onOpenChangelogModal();
       return;
     }
     if (state.phase === "ready" && state.downloadedPath) {
@@ -204,20 +194,14 @@ export function useMobileAutoUpdate(params: {
       void openInstallPermissionSettings().catch(() => {});
       return;
     }
-    if (state.phase === "available" || state.phase === "error") {
-      void startDownload(release);
+    if (state.phase === "error") {
+      void startDownload();
     }
-  }, [
-    onOpenFallbackModal,
-    release,
-    startDownload,
-    state.downloadedPath,
-    state.phase,
-    triggerInstall,
-  ]);
+  }, [onOpenChangelogModal, startDownload, state.downloadedPath, state.phase, triggerInstall]);
 
   return {
     state,
-    handleBubblePress,
+    startDownload,
+    handleInstallPress,
   };
 }

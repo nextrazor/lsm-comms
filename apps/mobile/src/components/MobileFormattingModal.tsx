@@ -25,31 +25,18 @@ interface Item {
   glyph?: string;
   glyphStyle?: "bold" | "italic" | "underline" | "strike" | "upper" | "lower" | "cap";
 }
+const INLINE_GRID_ACTIONS: ReadonlyArray<
+  Item & { action: Exclude<TextFormatAction, "link" | "date"> }
+> = [
+  { action: "bold", label: "Жирный", hint: "**", glyph: "B", glyphStyle: "bold" },
+  { action: "italic", label: "Курсив", hint: "*", glyph: "I", glyphStyle: "italic" },
+  { action: "underline", label: "Подчёрк.", hint: "__", glyph: "U", glyphStyle: "underline" },
+  { action: "strikethrough", label: "Зачёрк.", hint: "~~", glyph: "S", glyphStyle: "strike" },
+  { action: "monospace", label: "Монокод", hint: "`", icon: "code-slash-outline" },
+  { action: "spoiler", label: "Спойлер", hint: "||", icon: "eye-off-outline" },
+];
+
 const ITEMS: Item[] = [
-  {
-    action: "clear",
-    label: "Очистить форматирование",
-    hint: "Убрать разметку",
-    icon: "close-circle-outline",
-  },
-  {
-    action: "strikethrough",
-    label: "Зачёркнутый",
-    hint: "~~текст~~",
-    glyph: "S",
-    glyphStyle: "strike",
-  },
-  {
-    action: "underline",
-    label: "Подчёркнутый",
-    hint: "__текст__",
-    glyph: "U",
-    glyphStyle: "underline",
-  },
-  { action: "spoiler", label: "Спойлер", hint: "||скрытый||", icon: "eye-off-outline" },
-  { action: "monospace", label: "Моноширинный", hint: "`код`", icon: "code-slash-outline" },
-  { action: "italic", label: "Курсив", hint: "*текст*", glyph: "I", glyphStyle: "italic" },
-  { action: "bold", label: "Жирный", hint: "**текст**", glyph: "B", glyphStyle: "bold" },
   { action: "link", label: "Добавить ссылку", hint: "[текст](url)", icon: "link-outline" },
   { action: "date", label: "Дата", hint: "Интерактивная дата", icon: "calendar-outline" },
   { action: "quote", label: "Цитата", hint: "> цитата", icon: "chatbox-ellipses-outline" },
@@ -61,7 +48,13 @@ const ITEMS: Item[] = [
   },
   { action: "code_block", label: "Блок кода", hint: "```код```", icon: "terminal-outline" },
   { action: "heading", label: "Заголовок", hint: "## заголовок", icon: "text-outline" },
-  { action: "bullet_list", label: "Список", hint: "- пункт", icon: "list-outline" },
+  { action: "bullet_list", label: "Маркированный список", hint: "- пункт", icon: "list-outline" },
+  {
+    action: "ordered_list",
+    label: "Нумерованный список",
+    hint: "1. пункт",
+    icon: "reorder-three-outline",
+  },
   { action: "checklist", label: "Чеклист", hint: "- [ ] задача", icon: "checkbox-outline" },
   { action: "uppercase", label: "ЗАГЛАВНЫЕ", hint: "ВСЕ БУКВЫ", glyph: "AA", glyphStyle: "upper" },
   { action: "lowercase", label: "строчные", hint: "все буквы", glyph: "aa", glyphStyle: "lower" },
@@ -71,6 +64,12 @@ const ITEMS: Item[] = [
     hint: "Каждое Слово",
     glyph: "Aa",
     glyphStyle: "cap",
+  },
+  {
+    action: "clear",
+    label: "Очистить форматирование",
+    hint: "Убрать разметку",
+    icon: "close-circle-outline",
   },
 ];
 
@@ -172,6 +171,40 @@ export function MobileFormattingModal({
     >
       {subView === "menu" ? (
         <View style={s.menuList}>
+          <View style={s.inlineGrid}>
+            {INLINE_GRID_ACTIONS.map((item) => (
+              <Pressable
+                key={item.action}
+                onPress={() => {
+                  onApplyAction(item.action);
+                  onClose();
+                }}
+                style={({ pressed }) => [
+                  s.gridCell,
+                  pressed && { backgroundColor: colors.surfaceHover },
+                ]}
+              >
+                {item.icon ? (
+                  <Ionicons name={item.icon} size={17} color={colors.text} />
+                ) : (
+                  <Text
+                    style={[
+                      s.glyphText,
+                      item.glyphStyle === "bold" && { fontWeight: "800" },
+                      item.glyphStyle === "italic" && { fontStyle: "italic", fontWeight: "600" },
+                      item.glyphStyle === "underline" && { textDecorationLine: "underline" },
+                      item.glyphStyle === "strike" && { textDecorationLine: "line-through" },
+                    ]}
+                  >
+                    {item.glyph}
+                  </Text>
+                )}
+                <Text style={s.gridLabel} numberOfLines={1}>
+                  {item.label}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
           {onOpenRichEditor ? (
             <Pressable
               onPress={() => {
@@ -188,7 +221,7 @@ export function MobileFormattingModal({
                 <Ionicons name="create-outline" size={17} color={colors.primary} />
               </View>
               <Text style={[s.menuLabel, { color: colors.primary, fontWeight: "700" }]}>
-                Rich Text Editor…
+                Расширенный редактор…
               </Text>
               <Text style={s.menuHint}>Текст + медиа</Text>
             </Pressable>
@@ -324,7 +357,25 @@ const useStyles = createThemedStyles((colors) => ({
     alignItems: "center",
     justifyContent: "center",
   },
-  menuList: { gap: 2 },
+  menuList: { gap: 4 },
+  inlineGrid: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 6,
+    marginBottom: 6,
+  },
+  gridCell: {
+    width: "31.5%",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 3,
+    paddingVertical: 10,
+    borderRadius: 10,
+    backgroundColor: colors.inputBg,
+    borderWidth: 1,
+    borderColor: colors.surfaceBorder,
+  },
+  gridLabel: { fontSize: 11.5, fontWeight: "600", color: colors.text },
   menuItem: {
     flexDirection: "row",
     alignItems: "center",

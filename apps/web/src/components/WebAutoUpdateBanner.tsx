@@ -7,17 +7,19 @@ import {
   type WebUpdateState,
 } from "../lib/webAutoUpdater";
 
-const BUBBLE_SIZE = 52;
+const ORB_SIZE = 52;
 
 export function WebAutoUpdateBanner() {
   const [state, setState] = useState<WebUpdateState>(() => getSharedWebAutoUpdater().getState());
-  const { dragging, positionStyle, consumeSuppressedClick, dragHandlers } = useFloatingBubbleDrag({
-    size: BUBBLE_SIZE,
-    margin: 12,
-    storageKey: "lsm_web_update_bubble_pos",
-    defaultTop: 56,
-    defaultRight: 16,
-  });
+  const { containerRef, dragging, positionStyle, consumeSuppressedClick, dragHandlers } =
+    useFloatingBubbleDrag({
+      fallbackWidth: ORB_SIZE,
+      fallbackHeight: ORB_SIZE,
+      margin: 12,
+      storageKey: "lsm_web_update_bubble_pos",
+      defaultTop: 56,
+      defaultRight: 16,
+    });
 
   useEffect(() => {
     const updater = getSharedWebAutoUpdater();
@@ -51,6 +53,7 @@ export function WebAutoUpdateBanner() {
 
   return (
     <div
+      ref={containerRef}
       role="status"
       aria-live="polite"
       data-testid="web-autoupdate-banner"
@@ -66,16 +69,16 @@ export function WebAutoUpdateBanner() {
         title={tooltip}
         onClick={handleClick}
         {...dragHandlers}
-        className={`flex h-[52px] w-[52px] touch-none items-center justify-center rounded-full border backdrop-blur-md transition-transform ${
+        className={`flex h-[52px] w-[52px] touch-none items-center justify-center rounded-full outline-none transition-transform focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-offset-canvas ${
           isUpdating
-            ? "border-sky-400/50 bg-surface/95 text-sky-300 shadow-[0_8px_24px_rgba(14,165,233,0.28)]"
-            : "border-emerald-400/60 bg-surface/95 text-emerald-300 shadow-[0_8px_28px_rgba(16,185,129,0.34)]"
-        } ${dragging ? "scale-105 cursor-grabbing" : "cursor-grab hover:scale-105"}`}
+            ? "bg-surface-elevated/95 text-accent shadow-[0_8px_22px_-4px_rgba(0,0,0,0.44),0_2px_6px_rgba(0,0,0,0.24),inset_0_1px_0_rgba(255,255,255,0.09)] ring-1 ring-line focus-visible:ring-accent/60"
+            : "bg-emerald-600 text-white shadow-[0_8px_22px_-4px_rgba(0,0,0,0.46),0_2px_6px_rgba(0,0,0,0.26),inset_0_1px_0_rgba(255,255,255,0.22)] hover:bg-emerald-500 focus-visible:ring-emerald-400/70"
+        } ${dragging ? "scale-105 cursor-grabbing" : "cursor-pointer hover:scale-105 active:scale-95"}`}
       >
         {isUpdating ? (
-          <Loader2 className="pointer-events-none h-5 w-5 animate-spin" />
+          <Loader2 className="pointer-events-none h-5 w-5 animate-spin" strokeWidth={2.25} />
         ) : (
-          <RotateCw className="pointer-events-none h-5 w-5" />
+          <RotateCw className="pointer-events-none h-5 w-5" strokeWidth={2.25} />
         )}
       </button>
     </div>

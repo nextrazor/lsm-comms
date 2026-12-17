@@ -140,6 +140,12 @@ import {
   markMeetingDirectFollowUpWindow,
 } from "../services/meeting-ops.js";
 import {
+  computeMeetingParticipantPatch,
+  deduplicateOptionalExternalEmails,
+  haveEmailListsChanged,
+  resolveCreateMeetingParticipants,
+} from "../services/meeting-participants-helper.js";
+import {
   extractUserIdFromIdentity,
   getCallModerationRights,
   getOrganizerIdentitiesForMeeting,
@@ -755,17 +761,27 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
       throw new HttpError(400, "Некорректная дата и время встречи");
     const timezone = normalizeTimezone(data.timezone);
     const recurrence = scheduledAt ? sanitizeRecurrence(data.recurrence) : null;
-    const [pIds, mIds, recIds, trIds, splitExt] = await Promise.all([
+    const [pIds, optPIds, mIds, recIds, trIds, splitExt, splitOptExt] = await Promise.all([
       resolveValidEmployeeIds(data.participantIds),
+      resolveValidEmployeeIds(data.optionalParticipantIds),
       resolveValidEmployeeIds(data.moderatorUserIds),
       resolveValidEmployeeIds(data.recordingAccessUserIds),
       resolveValidEmployeeIds(data.transcriptAccessUserIds),
       splitExternalAttendeeEmails(data.externalAttendeeEmails, auth.sub),
+      splitExternalAttendeeEmails(data.optionalExternalAttendeeEmails, auth.sub),
     ]);
-    const modSet = new Set(mIds.filter((u) => u !== auth.sub));
-    const invitedIds = Array.from(new Set([...pIds, ...mIds, ...splitExt.matchedUserIds])).filter(
-      (u) => u !== auth.sub,
+    const optExternalEmails = deduplicateOptionalExternalEmails(
+      splitExt.externalEmails,
+      splitOptExt.externalEmails,
     );
+    const { invitedIds, modSet, optSet } = resolveCreateMeetingParticipants({
+      organizerId: auth.sub,
+      participantIds: pIds,
+      optionalParticipantIds: optPIds,
+      moderatorUserIds: mIds,
+      matchedRequiredIds: splitExt.matchedUserIds,
+      matchedOptionalIds: splitOptExt.matchedUserIds,
+    });
     const { conv, meeting } = await db.transaction(async (tx) => {
       const [c] = await tx
         .insert(conversations)
@@ -812,6 +828,7 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
           transcriptAccess: data.transcriptAccess,
           transcriptAccessUserIds: data.transcriptAccess === "selected_users" ? trIds : [],
           externalAttendeeEmails: splitExt.externalEmails,
+          optionalExternalAttendeeEmails: optExternalEmails,
           createdById: auth.sub,
         })
         .returning();
@@ -823,12 +840,14 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
             userId: auth.sub,
             role: "organizer" as const,
             rsvpStatus: "accepted" as const,
+            isOptional: false,
           },
           ...invitedIds.map((u) => ({
             callSessionId: m!.id,
             userId: u,
             role: (modSet.has(u) ? "moderator" : "participant") as "moderator" | "participant",
             rsvpStatus: "pending" as const,
+            isOptional: optSet.has(u),
           })),
         ])
         .onConflictDoNothing();
@@ -946,29 +965,45 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
           : [];
 
     let extraMatchedIds: string[] = [];
+    let extraOptMatchedIds: string[] = [];
     let externalEmailsChanged = false;
-    if (data.externalAttendeeEmails !== undefined) {
-      const splitExt = await splitExternalAttendeeEmails(
-        data.externalAttendeeEmails,
-        meeting.createdById ?? auth.sub,
+    const ownerForExt = meeting.createdById ?? auth.sub;
+    if (
+      data.externalAttendeeEmails !== undefined ||
+      data.optionalExternalAttendeeEmails !== undefined
+    ) {
+      const nextReqRaw = data.externalAttendeeEmails ?? meeting.externalAttendeeEmails ?? [];
+      const nextOptRaw =
+        data.optionalExternalAttendeeEmails ?? meeting.optionalExternalAttendeeEmails ?? [];
+      const [splitExt, splitOptExt] = await Promise.all([
+        splitExternalAttendeeEmails(nextReqRaw, ownerForExt),
+        splitExternalAttendeeEmails(nextOptRaw, ownerForExt),
+      ]);
+      const optEmails = deduplicateOptionalExternalEmails(
+        splitExt.externalEmails,
+        splitOptExt.externalEmails,
       );
       extraMatchedIds = splitExt.matchedUserIds;
+      extraOptMatchedIds = splitOptExt.matchedUserIds;
       externalEmailsChanged =
-        JSON.stringify(
-          [...(meeting.externalAttendeeEmails ?? [])].map((e) => e.toLowerCase()).sort(),
-        ) !== JSON.stringify([...splitExt.externalEmails].sort());
+        haveEmailListsChanged(meeting.externalAttendeeEmails, splitExt.externalEmails) ||
+        haveEmailListsChanged(meeting.optionalExternalAttendeeEmails, optEmails);
       updates.externalAttendeeEmails = splitExt.externalEmails;
+      updates.optionalExternalAttendeeEmails = optEmails;
     }
     const needPartSync =
       data.participantIds !== undefined ||
+      data.optionalParticipantIds !== undefined ||
       extraMatchedIds.length > 0 ||
+      extraOptMatchedIds.length > 0 ||
       data.moderatorUserIds !== undefined;
-    const validModIds =
-      data.moderatorUserIds !== undefined
-        ? await resolveValidEmployeeIds(data.moderatorUserIds)
-        : null;
-    const validBaseIds =
-      data.participantIds !== undefined ? await resolveValidEmployeeIds(data.participantIds) : null;
+    const [validModIds, validBaseIds, validOptIds] = await Promise.all([
+      data.moderatorUserIds !== undefined ? resolveValidEmployeeIds(data.moderatorUserIds) : null,
+      data.participantIds !== undefined ? resolveValidEmployeeIds(data.participantIds) : null,
+      data.optionalParticipantIds !== undefined
+        ? resolveValidEmployeeIds(data.optionalParticipantIds)
+        : null,
+    ]);
 
     const txRes = await db.transaction(async (tx) => {
       const updatedMeeting =
@@ -1000,24 +1035,20 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
       let removedUserIds: string[] = [];
       let newlyAddedUserIds: string[] = [];
       if (needPartSync) {
-        const desiredMods = new Set(
-          (
-            validModIds ?? existingParts.filter((p) => p.role === "moderator").map((p) => p.userId)
-          ).filter((u) => u !== meeting.createdById),
-        );
-        const baseIds =
-          validBaseIds ?? existingParts.filter((p) => p.role !== "organizer").map((p) => p.userId);
-        const desiredNonOrg = new Set(
-          Array.from(new Set([...baseIds, ...extraMatchedIds, ...(validModIds ?? [])])).filter(
-            (u) => u !== meeting.createdById,
-          ),
-        );
-        const byUid = new Map(existingParts.map((p) => [p.userId, p]));
-        removedUserIds = existingParts
-          .filter((p) => p.role !== "organizer" && !desiredNonOrg.has(p.userId))
-          .map((p) => p.userId);
+        const patch = computeMeetingParticipantPatch({
+          organizerId: meeting.createdById ?? null,
+          existingParts,
+          validBaseIds,
+          validOptIds,
+          validModIds,
+          extraMatchedIds,
+          extraOptMatchedIds,
+          hasModUpdate: data.moderatorUserIds !== undefined,
+          hasOptUpdate: data.optionalParticipantIds !== undefined,
+        });
+        if (patch.changed) participantsChanged = true;
+        removedUserIds = patch.removedUserIds;
         if (removedUserIds.length > 0) {
-          participantsChanged = true;
           await tx
             .delete(meetingParticipants)
             .where(
@@ -1038,19 +1069,17 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
             finalParticipantIds.delete(u);
           });
         }
-        newlyAddedUserIds = Array.from(desiredNonOrg).filter((u) => !byUid.has(u));
-        if (newlyAddedUserIds.length > 0) {
-          participantsChanged = true;
+        newlyAddedUserIds = patch.newlyAdded.map((p) => p.userId);
+        if (patch.newlyAdded.length > 0) {
           await tx
             .insert(meetingParticipants)
             .values(
-              newlyAddedUserIds.map((u) => ({
+              patch.newlyAdded.map((p) => ({
                 callSessionId: meeting.id,
-                userId: u,
-                role: (desiredMods.has(u) ? "moderator" : "participant") as
-                  | "moderator"
-                  | "participant",
+                userId: p.userId,
+                role: p.role,
                 rsvpStatus: "pending" as const,
+                isOptional: p.isOptional,
               })),
             )
             .onConflictDoNothing();
@@ -1069,29 +1098,26 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
             finalParticipantIds.add(u);
           });
         }
-        if (data.moderatorUserIds !== undefined) {
-          const toModeratorIds: string[] = [];
-          const toParticipantIds: string[] = [];
-          for (const ex of existingParts) {
-            if (ex.role === "organizer" || !desiredNonOrg.has(ex.userId)) continue;
-            const nextRole = desiredMods.has(ex.userId) ? "moderator" : "participant";
-            if (ex.role !== nextRole) {
-              (nextRole === "moderator" ? toModeratorIds : toParticipantIds).push(ex.id);
-              participantsChanged = true;
-              affectedUserIds.add(ex.userId);
-            }
-          }
-          if (toModeratorIds.length > 0)
-            await tx
-              .update(meetingParticipants)
-              .set({ role: "moderator" })
-              .where(inArray(meetingParticipants.id, toModeratorIds));
-          if (toParticipantIds.length > 0)
-            await tx
-              .update(meetingParticipants)
-              .set({ role: "participant" })
-              .where(inArray(meetingParticipants.id, toParticipantIds));
-        }
+        if (patch.toModeratorIds.length > 0)
+          await tx
+            .update(meetingParticipants)
+            .set({ role: "moderator" })
+            .where(inArray(meetingParticipants.id, patch.toModeratorIds));
+        if (patch.toParticipantIds.length > 0)
+          await tx
+            .update(meetingParticipants)
+            .set({ role: "participant" })
+            .where(inArray(meetingParticipants.id, patch.toParticipantIds));
+        if (patch.toOptionalIds.length > 0)
+          await tx
+            .update(meetingParticipants)
+            .set({ isOptional: true })
+            .where(inArray(meetingParticipants.id, patch.toOptionalIds));
+        if (patch.toRequiredIds.length > 0)
+          await tx
+            .update(meetingParticipants)
+            .set({ isOptional: false })
+            .where(inArray(meetingParticipants.id, patch.toRequiredIds));
       }
       const oldMs = meeting.scheduledAt?.getTime() ?? null;
       const newMs = updatedMeeting.scheduledAt?.getTime() ?? null;
@@ -1201,7 +1227,8 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
     ) {
       const hasAttendees =
         Array.from(finalParticipantIds).some((u) => u !== syncUserId) ||
-        (updatedMeeting.externalAttendeeEmails ?? []).length > 0;
+        (updatedMeeting.externalAttendeeEmails ?? []).length > 0 ||
+        (updatedMeeting.optionalExternalAttendeeEmails ?? []).length > 0;
       const sendMode = resolveAntiSpamUpdateMode({
         notifyMode: data.notifyAttendees ?? "auto",
         scheduleChanged,

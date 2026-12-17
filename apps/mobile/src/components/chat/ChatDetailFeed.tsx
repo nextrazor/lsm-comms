@@ -2,6 +2,7 @@ import { Ionicons } from "@expo/vector-icons";
 import {
   type AiMessageFeedback,
   type ChatMessageDTO,
+  type ConversationMemberDTO,
   type ConversationSummaryDTO,
   computeMessageGrouping,
   isSameCalendarDay,
@@ -16,13 +17,15 @@ import {
   type ListRenderItemInfo,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
+  Platform,
   Pressable,
+  ScrollView,
   Text,
   View,
 } from "react-native";
 import { type MobileQueuedUploadMessage, mobileChatUploadQueue } from "../../chatUploadQueue";
 import { extractReplyDeletedAt, isMessageReadByPeer } from "../../screens/chatDetailHelpers";
-import { useAppTheme } from "../../theme";
+import { TABULAR_NUMS, useAppTheme } from "../../theme";
 import {
   ChatMessagesSkeleton,
   createThemedStyles,
@@ -32,6 +35,7 @@ import {
 } from "../../ui";
 import { MessageBubbleRow } from "../MessageBubbleRow";
 import { MobilePlushkinWelcome } from "../MobilePlushkinExtras";
+import { ChatCanvasWallpaper } from "./ChatCanvasWallpaper";
 import { MobileUploadingMessageRow } from "./UploadingMessageRow";
 
 interface ChatDetailFeedProps {
@@ -43,6 +47,7 @@ interface ChatDetailFeedProps {
   isPlushkinBotChat: boolean;
   isThread: boolean;
   conversation: ConversationSummaryDTO;
+  members?: readonly ConversationMemberDTO[];
   serverUrl: string;
   token: string;
   currentUserId: string;
@@ -138,6 +143,11 @@ export const ChatDetailFeed = memo(function ChatDetailFeed(p: ChatDetailFeedProp
   // Shared SSOT grouping runs over the chronological list; the inverted FlatList reads it back.
   const grouping = useMemo(() => computeMessageGrouping(p.messages), [p.messages]);
   const selectedSet = useMemo(() => new Set(p.selectedIds), [p.selectedIds]);
+  const memberStatusById = useMemo(() => {
+    const map = new Map<string, string | null>();
+    for (const m of p.members ?? []) map.set(m.userId, m.statusEmoji ?? null);
+    return map;
+  }, [p.members]);
   const isEmpty = p.messages.length === 0 && p.uploadJobs.length === 0;
   const swipeReplyHandler = p.onSwipeReply ? h.onSwipeReply : undefined;
   const isGroupOrChannel = p.conversation.type !== "dm";
@@ -148,8 +158,19 @@ export const ChatDetailFeed = memo(function ChatDetailFeed(p: ChatDetailFeedProp
     (info: { index: number; averageItemLength: number }) => {
       p.listRef.current?.scrollToOffset({
         offset: Math.max(0, info.averageItemLength * info.index),
-        animated: true,
+        animated: false,
       });
+      setTimeout(() => {
+        try {
+          p.listRef.current?.scrollToIndex({
+            index: info.index,
+            animated: true,
+            viewPosition: 0.5,
+          });
+        } catch {
+          // Ignore unmount race
+        }
+      }, 80);
     },
     [p.listRef],
   );
@@ -184,6 +205,7 @@ export const ChatDetailFeed = memo(function ChatDetailFeed(p: ChatDetailFeedProp
       const prev = invertedMessages[index + 1];
       const position = grouping[p.messages.length - 1 - index];
       const showDateSeparator = !prev || !isSameCalendarDay(prev.createdAt, item.createdAt);
+      const liveStatus = item.senderId ? memberStatusById.get(item.senderId) : undefined;
 
       return (
         <MessageBubbleRow
@@ -205,6 +227,7 @@ export const ChatDetailFeed = memo(function ChatDetailFeed(p: ChatDetailFeedProp
           isHighlighted={p.highlightedId === item.id}
           isLatestAi={item.id === p.latestAiId}
           isReadByPeer={isMessageReadByPeer(item, p.currentUserId, p.peerLastReadAt)}
+          senderStatusEmoji={liveStatus !== undefined ? liveStatus : item.senderStatusEmoji}
           voting={Boolean(item.poll) && p.votingPollId === item.poll?.id}
           replyDeletedAt={extractReplyDeletedAt(item.replyTo, p.allMessagesById)}
           {...h}
@@ -218,6 +241,7 @@ export const ChatDetailFeed = memo(function ChatDetailFeed(p: ChatDetailFeedProp
       invertedMessages,
       isChannelWithComments,
       isGroupOrChannel,
+      memberStatusById,
       p.allMessagesById,
       p.currentUserId,
       p.currentUserName,
@@ -238,10 +262,16 @@ export const ChatDetailFeed = memo(function ChatDetailFeed(p: ChatDetailFeedProp
 
   return (
     <View style={s.feedWrap}>
+      <ChatCanvasWallpaper />
       {p.loading ? (
         <ChatMessagesSkeleton />
       ) : isEmpty ? (
-        <View style={s.emptyWrap}>
+        <ScrollView
+          contentContainerStyle={s.emptyScrollContent}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+          bounces={false}
+        >
           {p.isPlushkinBotChat ? (
             <MobilePlushkinWelcome onSelectStarter={p.onSendStarter} />
           ) : (
@@ -251,15 +281,27 @@ export const ChatDetailFeed = memo(function ChatDetailFeed(p: ChatDetailFeedProp
               description="Напишите первое сообщение или прикрепите файл."
             />
           )}
-        </View>
+        </ScrollView>
       ) : (
         <FlatList
           {...PERF_FLATLIST_PROPS}
+          initialNumToRender={12}
+          maxToRenderPerBatch={6}
+          windowSize={5}
+          updateCellsBatchingPeriod={60}
+          removeClippedSubviews={false}
           ref={p.listRef}
           inverted
           data={invertedMessages}
           keyExtractor={keyExtractor}
-          maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
+          contentContainerStyle={s.listContent}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
+          maintainVisibleContentPosition={
+            Platform.OS === "ios" && invertedMessages.length > 0 && !p.loading
+              ? { minIndexForVisible: 0 }
+              : undefined
+          }
           onScroll={p.onScroll}
           scrollEventThrottle={60}
           onScrollToIndexFailed={handleScrollToIndexFailed}
@@ -274,9 +316,12 @@ export const ChatDetailFeed = memo(function ChatDetailFeed(p: ChatDetailFeedProp
           onPress={p.onJumpToLatest}
           accessibilityRole="button"
           accessibilityLabel="Прокрутить вниз"
-          style={s.scrollFab}
+          style={({ pressed }) => [
+            s.scrollFab,
+            pressed && { opacity: 0.84, transform: [{ scale: 0.96 }] },
+          ]}
         >
-          <Ionicons name="arrow-down" size={19} color="#ffffff" />
+          <Ionicons name="chevron-down" size={20} color={colors.text} />
           {p.unreadBelow > 0 ? (
             <View style={s.fabBadge}>
               <Text style={s.fabBadgeTxt}>{p.unreadBelow > 99 ? "99+" : p.unreadBelow}</Text>
@@ -288,38 +333,41 @@ export const ChatDetailFeed = memo(function ChatDetailFeed(p: ChatDetailFeedProp
   );
 });
 
-const useStyles = createThemedStyles((c) => ({
-  feedWrap: { flex: 1 },
-  emptyWrap: { flex: 1, justifyContent: "center" },
+const useStyles = createThemedStyles((c, isDark) => ({
+  feedWrap: { flex: 1, backgroundColor: c.chatBg, overflow: "hidden" },
+  emptyScrollContent: { flexGrow: 1, justifyContent: "center", paddingVertical: 10 },
+  listContent: { paddingTop: 22 },
   pageLoader: { paddingVertical: 12 },
   scrollFab: {
     position: "absolute",
-    right: 14,
-    bottom: 14,
+    right: 12,
+    bottom: 12,
     zIndex: 20,
-    width: 42,
-    height: 42,
-    borderRadius: 21,
-    backgroundColor: c.primary,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: isDark ? "rgba(30, 41, 59, 0.9)" : "rgba(255, 255, 255, 0.92)",
+    borderWidth: 1,
+    borderColor: c.borderStrong,
     alignItems: "center",
     justifyContent: "center",
-    elevation: 6,
+    elevation: 4,
     shadowColor: "#000000",
-    shadowOpacity: 0.25,
+    shadowOpacity: isDark ? 0.28 : 0.12,
     shadowRadius: 6,
-    shadowOffset: { width: 0, height: 3 },
+    shadowOffset: { width: 0, height: 2 },
   },
   fabBadge: {
     position: "absolute",
-    top: -6,
-    right: -4,
+    top: -7,
+    right: -3,
     minWidth: 20,
     height: 20,
     borderRadius: 10,
     paddingHorizontal: 5,
-    backgroundColor: c.danger,
+    backgroundColor: c.accentFill,
     alignItems: "center",
     justifyContent: "center",
   },
-  fabBadgeTxt: { fontSize: 10, fontWeight: "800", color: "#ffffff" },
+  fabBadgeTxt: { fontSize: 10, fontWeight: "800", color: "#ffffff", ...TABULAR_NUMS },
 }));

@@ -46,7 +46,7 @@ export const MobileUserAvatar = memo(function MobileUserAvatar({
 
   const showDot = Boolean(presenceStatus && presenceStatus !== "offline");
   const dotSize = Math.max(8, Math.round(size * 0.27));
-  const dotColor = presenceStatus === "in_call" ? colors.warning : colors.success;
+  const dotColor = presenceStatus === "in_call" ? colors.accent : colors.success;
   const effectiveRing = ringColor ?? colors.surface;
   const aiIconSize = Math.max(14, Math.round(size * 0.48));
   const ringStyle = ring ? { borderWidth: 1.5, borderColor: effectiveRing } : undefined;

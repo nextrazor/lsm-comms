@@ -2,18 +2,80 @@ import type {
   ChatMessageDTO,
   ConversationMemberDTO,
   ConversationSummaryDTO,
+  PlushkinResponseMode,
   PublicUser,
 } from "@lsm/shared/client";
-import { type Dispatch, type SetStateAction, useCallback, useState } from "react";
+import {
+  type Dispatch,
+  type MutableRefObject,
+  type SetStateAction,
+  useCallback,
+  useEffect,
+  useState,
+} from "react";
 import { mobileApi } from "../../api";
 import { isConversationMuted } from "../../chatUtils";
 import { BackPriority, useBackHandler } from "../../hooks/useBackHandler";
+import {
+  collectFeedImageItems,
+  type LightboxMediaItem,
+  resolveLightboxOpenTarget,
+} from "../../lib/imageLightboxMath";
+import { hasAiMentionTrigger } from "../../screens/chatDetailHelpers";
+import type { ChatComposerBridge } from "./ChatDetailComposerSection";
+
+export function useChatComposerBridgeActions(
+  composerRef: MutableRefObject<ChatComposerBridge | null>,
+  isPlushkinBotChat: boolean,
+  setAiMode: (mode: PlushkinResponseMode) => void,
+) {
+  const handleSetReplyTo = useCallback(
+    (msg: ChatMessageDTO | null, quoteText?: string | null) => {
+      composerRef.current?.setReplyTo(msg, quoteText);
+    },
+    [composerRef],
+  );
+  const handleStartEdit = useCallback(
+    (msg: ChatMessageDTO) => {
+      composerRef.current?.startEdit(msg);
+    },
+    [composerRef],
+  );
+  const setComposerSending: Dispatch<SetStateAction<boolean>> = useCallback(
+    (v) => {
+      composerRef.current?.setSending(v);
+    },
+    [composerRef],
+  );
+  const handleSendStarter = useCallback(
+    (prompt: string, mode?: PlushkinResponseMode) => {
+      if (mode) setAiMode(mode);
+      void composerRef.current?.sendTextMessage(prompt, mode);
+    },
+    [composerRef, setAiMode],
+  );
+  const handleSendAiFollowUp = useCallback(
+    (prompt: string) => {
+      const next = isPlushkinBotChat || hasAiMentionTrigger(prompt) ? prompt : `@Плюшкин ${prompt}`;
+      void composerRef.current?.sendTextMessage(next);
+    },
+    [composerRef, isPlushkinBotChat],
+  );
+  return {
+    handleSetReplyTo,
+    handleStartEdit,
+    setComposerSending,
+    handleSendStarter,
+    handleSendAiFollowUp,
+  };
+}
 
 export function useChatDetailBackHandler(
   isThread: boolean,
   media: {
     recordingVoice: boolean;
     multiSelectMode: boolean;
+    attachmentComposerOpen?: boolean;
     cancelVoiceRecording: () => Promise<void>;
     setMultiSelectMode: (v: boolean) => void;
     setSelectedIds: (v: string[]) => void;
@@ -24,7 +86,16 @@ export function useChatDetailBackHandler(
     setSearchQuery: (v: string) => void;
   },
   onBack: () => void,
+  extraOverlayOpen = false,
+  onSwipeBackBlockedChange?: (blocked: boolean) => void,
 ): { cancelSelect: () => void; closeSearch: () => void } {
+  const swipeBlocked = Boolean(
+    media.multiSelectMode || media.attachmentComposerOpen || extraOverlayOpen,
+  );
+  useEffect(() => {
+    onSwipeBackBlockedChange?.(swipeBlocked);
+  }, [onSwipeBackBlockedChange, swipeBlocked]);
+  useEffect(() => () => onSwipeBackBlockedChange?.(false), [onSwipeBackBlockedChange]);
   const cancelSelect = useCallback(() => {
     media.setMultiSelectMode(false);
     media.setSelectedIds([]);
@@ -95,7 +166,7 @@ export function useChatDetailUIState({
   const [reactionUsersTarget, setReactionUsersTarget] = useState<ChatMessageDTO | null>(null);
   const [reactionPickerTarget, setReactionPickerTarget] = useState<ChatMessageDTO | null>(null);
   const [profileUser, setProfileUser] = useState<PublicUser | null>(null);
-  const [chatInfoTab, setChatInfoTab] = useState<"info" | "media" | null>(null);
+  const [chatInfoTab, setChatInfoTab] = useState<"info" | "members" | "media" | null>(null);
   const [pinsModalOpen, setPinsModalOpen] = useState(false);
   const [pinScopeTarget, setPinScopeTarget] = useState<ChatMessageDTO | null>(null);
   const [sharedMediaOpen, setSharedMediaOpen] = useState(false);
@@ -110,10 +181,41 @@ export function useChatDetailUIState({
   const [pollModalOpen, setPollModalOpen] = useState(false);
   const [pollSubmitting, setPollSubmitting] = useState(false);
   const [forwardMessages, setForwardMessages] = useState<ChatMessageDTO[]>([]);
-  const [lightbox, setLightbox] = useState<{ url: string; title: string } | null>(null);
+  const [lightbox, setLightbox] = useState<{
+    items: LightboxMediaItem[];
+    initialIndex: number;
+  } | null>(null);
   const [discussionPost, setDiscussionPost] = useState<ChatMessageDTO | null>(null);
   const [assignFoldersOpen, setAssignFoldersOpen] = useState(false);
   const [createFolderOpen, setCreateFolderOpen] = useState(false);
+  const [richEditorOpen, setRichEditorOpen] = useState(false);
+  const [quoteTarget, setQuoteTarget] = useState<ChatMessageDTO | null>(null);
+
+  const hasOpenOverlay = Boolean(
+    menuMessage ||
+      overflowOpen ||
+      attachOpen ||
+      reactionUsersTarget ||
+      reactionPickerTarget ||
+      profileUser ||
+      chatInfoTab ||
+      pinsModalOpen ||
+      pinScopeTarget ||
+      sharedMediaOpen ||
+      cleanOpen ||
+      emojiSheetOpen ||
+      scheduleModalOpen ||
+      scheduledDrawerOpen ||
+      formatModalSubView ||
+      pollModalOpen ||
+      forwardMessages.length > 0 ||
+      lightbox ||
+      discussionPost ||
+      assignFoldersOpen ||
+      createFolderOpen ||
+      richEditorOpen ||
+      quoteTarget,
+  );
 
   const openProfileById = useCallback(
     (uid: string) => {
@@ -152,7 +254,7 @@ export function useChatDetailUIState({
 
   const handleToggleConvMute = useCallback(() => {
     const muted = isConversationMuted(conversation);
-    const nextMuted = muted ? null : new Date(Date.now() + 8 * 3600_000).toISOString();
+    const nextMuted = muted ? null : "2099-12-31T23:59:59.000Z";
     void mobileApi
       .updateConversationPreferences(serverUrl, token, conversation.id, { mutedUntil: nextMuted })
       .then(() => onConversationUpdated?.({ ...conversation, mutedUntil: nextMuted }))
@@ -181,16 +283,36 @@ export function useChatDetailUIState({
     [conversation.id, serverUrl, setMessages, token, topicId],
   );
 
+  const openLightbox = useCallback(
+    (
+      feedMessages: ChatMessageDTO[],
+      srvUrl: string,
+      authToken: string,
+      url: string,
+      title: string,
+      gallery?: LightboxMediaItem[],
+    ) => {
+      const items = gallery ?? collectFeedImageItems(feedMessages, srvUrl, authToken);
+      setLightbox(resolveLightboxOpenTarget(url, title, items));
+    },
+    [],
+  );
+
   const handleSendScheduledNow = useCallback(
     (id: string) => {
       setScheduledBusyId(id);
       void mobileApi
         .sendScheduledMessageNow(serverUrl, token, conversation.id, id)
-        .then(() => refreshScheduled(conversation.id))
+        .then((res) => {
+          if (res.message) {
+            setMessages((p) => (p.some((m) => m.id === res.message.id) ? p : [...p, res.message]));
+          }
+          return refreshScheduled(conversation.id);
+        })
         .catch((e) => onError(e instanceof Error ? e.message : "Не удалось отправить"))
         .finally(() => setScheduledBusyId(null));
     },
-    [conversation.id, onError, refreshScheduled, serverUrl, token],
+    [conversation.id, onError, refreshScheduled, serverUrl, setMessages, token],
   );
 
   const handleDeleteScheduled = useCallback(
@@ -246,12 +368,18 @@ export function useChatDetailUIState({
     setForwardMessages,
     lightbox,
     setLightbox,
+    openLightbox,
     discussionPost,
     setDiscussionPost,
     assignFoldersOpen,
     setAssignFoldersOpen,
     createFolderOpen,
     setCreateFolderOpen,
+    richEditorOpen,
+    setRichEditorOpen,
+    quoteTarget,
+    setQuoteTarget,
+    hasOpenOverlay,
     openProfileById,
     handleToggleConvPin,
     handleToggleConvMute,

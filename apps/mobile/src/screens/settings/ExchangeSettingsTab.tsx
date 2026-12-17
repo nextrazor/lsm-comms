@@ -316,13 +316,13 @@ export function ExchangeSettingsTab({
               keyboardType="email-address"
             />
             <FormField
-              label="Логин (DOMAIN\\user или UPN)"
+              label={"Логин (DOMAIN\\user или UPN)"}
               value={username}
               onChangeText={(next) => {
                 setUsernameTouched(true);
                 setUsername(next);
               }}
-              placeholder="DOMAIN\\ivanov"
+              placeholder={"DOMAIN\\ivanov"}
               autoCapitalize="none"
               autoCorrect={false}
             />
@@ -339,7 +339,12 @@ export function ExchangeSettingsTab({
                   autoCorrect={false}
                   style={s.passInput}
                 />
-                <Pressable onPress={() => setShowPassword((v) => !v)} hitSlop={8}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={showPassword ? "Скрыть пароль" : "Показать пароль"}
+                  onPress={() => setShowPassword((v) => !v)}
+                  hitSlop={8}
+                >
                   <Ionicons
                     name={showPassword ? "eye-off-outline" : "eye-outline"}
                     size={18}

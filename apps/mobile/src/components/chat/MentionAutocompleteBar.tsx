@@ -55,9 +55,17 @@ export const MentionAutocompleteBar = memo(function MentionAutocompleteBar({
       });
     }
 
+    const hasPlushkinMember = members.some(
+      (m) =>
+        m.userRole === "ai_agent" &&
+        (m.displayName.toLowerCase().includes("плюшкин") ||
+          (m.email ?? "").toLowerCase().startsWith("plushkin")),
+    );
+
     if (
       !isPlushkinDm &&
       currentUserRole !== "guest" &&
+      !hasPlushkinMember &&
       (!q ||
         "плюшкин".includes(q) ||
         "plushkin".includes(q) ||
@@ -74,18 +82,21 @@ export const MentionAutocompleteBar = memo(function MentionAutocompleteBar({
     }
 
     for (const m of members) {
-      if (m.userId === currentUserId || m.userRole === "ai_agent") continue;
+      if (m.userId === currentUserId) continue;
+      if (currentUserRole === "guest" && m.userRole === "ai_agent") continue;
+      const isAiMember = m.userRole === "ai_agent";
       if (
         !q ||
         m.displayName.toLowerCase().includes(q) ||
-        (m.email ?? "").toLowerCase().includes(q)
+        (m.email ?? "").toLowerCase().includes(q) ||
+        (isAiMember && ("ии".includes(q) || "ai".includes(q)))
       ) {
         list.push({
           id: m.userId,
-          kind: "user",
+          kind: isAiMember ? "ai" : "user",
           displayName: m.displayName,
           insertToken: m.displayName,
-          subtitle: m.email ?? undefined,
+          subtitle: isAiMember ? "ИИ-ассистент" : (m.email ?? undefined),
           avatarUrl: m.avatarUrl,
           isGuest: m.isExternal || m.userRole === "guest",
         });

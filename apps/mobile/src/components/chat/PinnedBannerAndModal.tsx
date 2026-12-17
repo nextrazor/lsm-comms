@@ -1,20 +1,33 @@
 import { Ionicons } from "@expo/vector-icons";
-import type { ChatMessageDTO, PinScope } from "@lsm/shared/client";
+import {
+  buildAuthAssetUrl,
+  type ChatMessageDTO,
+  type ConversationTopicDTO,
+  type PinScope,
+} from "@lsm/shared/client";
 import { memo, useMemo, useState } from "react";
-import { Pressable, ScrollView, Text, View } from "react-native";
+import { Image, Pressable, ScrollView, Text, useWindowDimensions, View } from "react-native";
 import { formatMobilePreview } from "../../chatUtils";
 import { formatShortDateTime, useAppTheme } from "../../theme";
 import { Btn, createThemedStyles, EmptyState, ModalSheet, SegmentedTabs } from "../../ui";
 
 interface PinnedBannerProps {
+  serverUrl?: string;
+  token?: string;
   pinnedMessages: ChatMessageDTO[];
+  topics?: readonly ConversationTopicDTO[];
+  showTopicBadge?: boolean;
   activeIdx: number;
   onTapBanner: () => void;
   onOpenModal: () => void;
 }
 
 export const PinnedBanner = memo(function PinnedBanner({
+  serverUrl,
+  token,
   pinnedMessages,
+  topics,
+  showTopicBadge = false,
   activeIdx,
   onTapBanner,
   onOpenModal,
@@ -29,6 +42,14 @@ export const PinnedBanner = memo(function PinnedBanner({
 
   const preview = formatMobilePreview(msg.type, msg.content, msg.deletedAt);
   const segCount = Math.min(pinnedMessages.length, 6);
+  const segActiveColor = msg.pinnedAt ? colors.primary : colors.violet;
+  const firstImg = msg.attachments?.find((a) => a.kind === "image");
+  const thumbUri =
+    firstImg && serverUrl && token ? buildAuthAssetUrl(serverUrl, firstImg.url, token) : null;
+  const msgTopic =
+    showTopicBadge && msg.topicId && topics?.length
+      ? topics.find((t) => t.id === msg.topicId)
+      : undefined;
 
   return (
     <View style={s.banner}>
@@ -47,19 +68,35 @@ export const PinnedBanner = memo(function PinnedBanner({
             return (
               <View
                 key={`seg-${String(idx)}`}
-                style={[s.segBar, activeSeg && { backgroundColor: colors.primary }]}
+                style={[s.segBar, activeSeg && { backgroundColor: segActiveColor }]}
               />
             );
           })}
         </View>
+        {thumbUri ? <Image source={{ uri: thumbUri }} style={s.bannerThumb} /> : null}
         <View style={s.bannerTextWrap}>
-          <Text style={s.bannerTitle} numberOfLines={1}>
-            {pinnedMessages.length > 1
-              ? `Закреплённое #${safeIdx + 1} из ${pinnedMessages.length}`
-              : "Закреплённое сообщение"}
-          </Text>
+          <View style={s.bannerTitleRow}>
+            <Text style={[s.bannerTitle, { color: segActiveColor }]} numberOfLines={1}>
+              {msg.pinnedAt ? "Закреплено в чате" : "Закреплено у вас"}
+            </Text>
+            {msgTopic ? (
+              <View style={s.topicPill}>
+                <Text style={s.topicPillTxt} numberOfLines={1}>
+                  {msgTopic.iconEmoji} {msgTopic.title}
+                </Text>
+              </View>
+            ) : null}
+            {pinnedMessages.length > 1 ? (
+              <View style={s.countPill}>
+                <Text style={s.countPillTxt}>
+                  {safeIdx + 1}/{pinnedMessages.length}
+                </Text>
+              </View>
+            ) : null}
+          </View>
           <Text style={s.bannerPreview} numberOfLines={1}>
-            {msg.senderName}: {preview}
+            <Text style={s.bannerSender}>{msg.senderName}: </Text>
+            {preview}
           </Text>
         </View>
       </Pressable>
@@ -78,7 +115,10 @@ export const PinnedBanner = memo(function PinnedBanner({
 
 interface PinnedMessagesModalProps {
   visible: boolean;
+  serverUrl?: string;
+  token?: string;
   pinnedMessages: ChatMessageDTO[];
+  topics?: readonly ConversationTopicDTO[];
   canPinForAll: boolean;
   onClose: () => void;
   onJumpToMessage: (messageId: string) => void;
@@ -87,7 +127,10 @@ interface PinnedMessagesModalProps {
 
 export function PinnedMessagesModal({
   visible,
+  serverUrl,
+  token,
   pinnedMessages,
+  topics,
   canPinForAll,
   onClose,
   onJumpToMessage,
@@ -95,6 +138,8 @@ export function PinnedMessagesModal({
 }: PinnedMessagesModalProps) {
   const { colors } = useAppTheme();
   const s = useStyles();
+  const { height } = useWindowDimensions();
+  const bodyHeight = Math.min(440, Math.max(280, Math.round(height * 0.48)));
   const [filter, setFilter] = useState<"all" | "global" | "personal">("all");
 
   const filtered = useMemo(() => {
@@ -108,7 +153,11 @@ export function PinnedMessagesModal({
       visible={visible}
       onClose={onClose}
       title="Закреплённые сообщения"
-      subtitle={`${pinnedMessages.length} в списке`}
+      subtitle={
+        filter === "all"
+          ? `${pinnedMessages.length} в списке`
+          : `${filtered.length} из ${pinnedMessages.length}`
+      }
       maxHeight="82%"
     >
       <SegmentedTabs<"all" | "global" | "personal">
@@ -122,64 +171,112 @@ export function PinnedMessagesModal({
         style={s.tabs}
       />
 
-      {filtered.length === 0 ? (
-        <EmptyState
-          icon="pin-outline"
-          title="Нет закреплённых сообщений"
-          description="В выбранной категории пока нет закреплённых сообщений."
-        />
-      ) : (
-        <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={s.modalList}>
-          {filtered.map((msg) => (
-            <Pressable
-              key={msg.id}
-              onPress={() => {
-                onJumpToMessage(msg.id);
-                onClose();
-              }}
-              style={s.pinCard}
-            >
-              <View style={s.pinCardHeader}>
-                <Text style={s.pinSender} numberOfLines={1}>
-                  {msg.senderName}
-                </Text>
-                <Text style={s.pinTime}>{formatShortDateTime(msg.createdAt)}</Text>
-              </View>
-              <Text style={s.pinPreview} numberOfLines={3}>
-                {formatMobilePreview(msg.type, msg.content, msg.deletedAt)}
-              </Text>
-              <View style={s.pinFooter}>
-                <View style={s.scopeBadges}>
-                  {msg.pinnedAt ? (
-                    <View style={[s.scopeBadge, { backgroundColor: colors.primarySurface }]}>
-                      <Text style={[s.scopeBadgeTxt, { color: colors.primary }]}>Для всех</Text>
+      <View style={[s.modalBody, { height: bodyHeight }]}>
+        {filtered.length === 0 ? (
+          <View style={s.emptyWrap}>
+            <EmptyState
+              icon="pin-outline"
+              title="Нет закреплённых сообщений"
+              description="В выбранной категории пока нет закреплённых сообщений."
+            />
+          </View>
+        ) : (
+          <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={s.modalList}>
+            {filtered.map((msg) => {
+              const firstImg = msg.attachments?.find((a) => a.kind === "image");
+              const firstAtt = msg.attachments?.[0];
+              const thumbUri =
+                firstImg && serverUrl && token
+                  ? buildAuthAssetUrl(serverUrl, firstImg.url, token)
+                  : null;
+              const msgTopic =
+                msg.topicId && topics?.length
+                  ? topics.find((t) => t.id === msg.topicId)
+                  : undefined;
+              return (
+                <Pressable
+                  key={msg.id}
+                  onPress={() => {
+                    onJumpToMessage(msg.id);
+                    onClose();
+                  }}
+                  style={s.pinCard}
+                >
+                  <View style={s.pinCardHeader}>
+                    <Text style={s.pinSender} numberOfLines={1}>
+                      {msg.senderName}
+                    </Text>
+                    <Text style={s.pinTime}>{formatShortDateTime(msg.createdAt)}</Text>
+                  </View>
+                  <View style={s.pinBodyRow}>
+                    {thumbUri ? (
+                      <Image source={{ uri: thumbUri }} style={s.pinThumb} />
+                    ) : firstAtt ? (
+                      <View style={s.pinAttBadge}>
+                        <Ionicons
+                          name={
+                            firstAtt.kind === "video"
+                              ? "videocam-outline"
+                              : firstAtt.kind === "audio"
+                                ? "mic-outline"
+                                : "document-text-outline"
+                          }
+                          size={18}
+                          color={colors.primary}
+                        />
+                      </View>
+                    ) : null}
+                    <Text style={[s.pinPreview, s.pinPreviewFlex]} numberOfLines={3}>
+                      {formatMobilePreview(msg.type, msg.content, msg.deletedAt)}
+                    </Text>
+                  </View>
+                  <View style={s.pinFooter}>
+                    <View style={s.scopeBadges}>
+                      {msg.pinnedAt ? (
+                        <View style={[s.scopeBadge, { backgroundColor: colors.primarySurface }]}>
+                          <Text style={[s.scopeBadgeTxt, { color: colors.primary }]}>Для всех</Text>
+                        </View>
+                      ) : null}
+                      {msg.personalPinnedAt ? (
+                        <View style={[s.scopeBadge, { backgroundColor: colors.surfaceAlt }]}>
+                          <Text style={[s.scopeBadgeTxt, { color: colors.textSecondary }]}>
+                            Для меня
+                          </Text>
+                        </View>
+                      ) : null}
+                      {msgTopic ? (
+                        <View style={[s.scopeBadge, { backgroundColor: colors.surfaceAlt }]}>
+                          <Text
+                            style={[s.scopeBadgeTxt, { color: colors.textSecondary }]}
+                            numberOfLines={1}
+                          >
+                            {msgTopic.iconEmoji} {msgTopic.title}
+                          </Text>
+                        </View>
+                      ) : null}
                     </View>
-                  ) : null}
-                  {msg.personalPinnedAt ? (
-                    <View style={[s.scopeBadge, { backgroundColor: colors.surfaceAlt }]}>
-                      <Text style={[s.scopeBadgeTxt, { color: colors.textSecondary }]}>
-                        Для меня
-                      </Text>
+                    <View style={s.unpinBtns}>
+                      {msg.pinnedAt && canPinForAll ? (
+                        <Pressable onPress={() => onUnpinMessage(msg.id, "all")} style={s.unpinBtn}>
+                          <Text style={s.unpinTxt}>Открепить у всех</Text>
+                        </Pressable>
+                      ) : null}
+                      {msg.personalPinnedAt ? (
+                        <Pressable
+                          onPress={() => onUnpinMessage(msg.id, "self")}
+                          style={s.unpinBtn}
+                        >
+                          <Text style={s.unpinTxt}>Убрать у себя</Text>
+                        </Pressable>
+                      ) : null}
                     </View>
-                  ) : null}
-                </View>
-                <View style={s.unpinBtns}>
-                  {msg.pinnedAt && canPinForAll ? (
-                    <Pressable onPress={() => onUnpinMessage(msg.id, "all")} style={s.unpinBtn}>
-                      <Text style={s.unpinTxt}>Снять (Все)</Text>
-                    </Pressable>
-                  ) : null}
-                  {msg.personalPinnedAt ? (
-                    <Pressable onPress={() => onUnpinMessage(msg.id, "self")} style={s.unpinBtn}>
-                      <Text style={s.unpinTxt}>Снять (Себя)</Text>
-                    </Pressable>
-                  ) : null}
-                </View>
-              </View>
-            </Pressable>
-          ))}
-        </ScrollView>
-      )}
+                  </View>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        )}
+      </View>
     </ModalSheet>
   );
 }
@@ -234,10 +331,15 @@ const useStyles = createThemedStyles((c) => ({
     flexDirection: "row",
     alignItems: "center",
     paddingHorizontal: 12,
-    paddingVertical: 7,
+    paddingVertical: 8,
     backgroundColor: c.surface,
     borderBottomWidth: 1,
     borderBottomColor: c.surfaceBorder,
+    shadowColor: "#000000",
+    shadowOpacity: 0.06,
+    shadowRadius: 3,
+    shadowOffset: { width: 0, height: 1 },
+    elevation: 2,
     gap: 8,
   },
   bannerMain: {
@@ -263,16 +365,34 @@ const useStyles = createThemedStyles((c) => ({
     flex: 1,
     minWidth: 0,
   },
+  bannerTitleRow: { flexDirection: "row", alignItems: "center", gap: 6 },
   bannerTitle: {
     fontSize: 12,
     fontWeight: "700",
     color: c.primary,
   },
+  countPill: {
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: 6,
+    backgroundColor: c.primarySurface,
+  },
+  countPillTxt: { fontSize: 10.5, fontWeight: "700", color: c.primary },
+  bannerThumb: { width: 32, height: 32, borderRadius: 6, backgroundColor: c.surfaceAlt },
+  topicPill: {
+    maxWidth: 130,
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: 6,
+    backgroundColor: c.surfaceAlt,
+  },
+  topicPillTxt: { fontSize: 10.5, fontWeight: "600", color: c.textSecondary },
   bannerPreview: {
     fontSize: 13,
     color: c.textSecondary,
     marginTop: 1,
   },
+  bannerSender: { fontWeight: "600", color: c.text },
   listBtn: {
     width: 34,
     height: 34,
@@ -282,6 +402,8 @@ const useStyles = createThemedStyles((c) => ({
     justifyContent: "center",
   },
   tabs: { marginBottom: 10 },
+  modalBody: { flexShrink: 1, minHeight: 0 },
+  emptyWrap: { flex: 1, justifyContent: "center" },
   modalList: { gap: 8, paddingBottom: 16 },
   pinCard: {
     padding: 12,
@@ -300,14 +422,26 @@ const useStyles = createThemedStyles((c) => ({
   pinSender: { fontSize: 13, fontWeight: "700", color: c.text, flex: 1 },
   pinTime: { fontSize: 11, color: c.textMuted },
   pinPreview: { fontSize: 14, color: c.textSecondary, lineHeight: 19 },
+  pinBodyRow: { flexDirection: "row", alignItems: "center", gap: 10 },
+  pinPreviewFlex: { flex: 1 },
+  pinThumb: { width: 42, height: 42, borderRadius: 8, backgroundColor: c.surfaceAlt },
+  pinAttBadge: {
+    width: 42,
+    height: 42,
+    borderRadius: 8,
+    backgroundColor: c.primarySurface,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   pinFooter: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
     gap: 8,
     marginTop: 2,
+    flexWrap: "wrap",
   },
-  scopeBadges: { flexDirection: "row", gap: 6 },
+  scopeBadges: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
   scopeBadge: { paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6 },
   scopeBadgeTxt: { fontSize: 11, fontWeight: "600" },
   unpinBtns: { flexDirection: "row", gap: 6 },

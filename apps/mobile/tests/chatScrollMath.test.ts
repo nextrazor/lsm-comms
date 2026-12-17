@@ -33,6 +33,18 @@ test("computeInvertedFeedScrollMetrics opens at bottom with button hidden and sh
   assert.equal(initial.shouldLoadOlder, false);
   assert.equal(initial.shouldLoadNewer, false);
 
+  const minorScroll = computeInvertedFeedScrollMetrics({
+    contentOffsetY: 160,
+    contentHeight: 4200,
+    viewportHeight: 700,
+    hasMoreNewer: false,
+    hasMoreOlder: true,
+    loadingOlder: false,
+    loadingNewer: false,
+    suppressAutoScroll: false,
+  });
+  assert.equal(minorScroll.showScrollBottom, false);
+
   const scrolledUp = computeInvertedFeedScrollMetrics({
     contentOffsetY: 260,
     contentHeight: 4200,

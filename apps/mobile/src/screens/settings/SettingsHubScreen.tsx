@@ -7,15 +7,7 @@ import { UpdateModal } from "../../components/UpdateModal";
 import { normalizeServerUrl } from "../../storage";
 import { useAppTheme } from "../../theme";
 import type { ExchangeAccountDTO, PublicUser } from "../../types";
-import {
-  Badge,
-  Btn,
-  Card,
-  createThemedStyles,
-  FormField,
-  SectionHeader,
-  SegmentedTabs,
-} from "../../ui";
+import { Badge, Btn, Card, createThemedStyles, FormField, SectionHeader } from "../../ui";
 import { getAppVersionInfo, type MobileUpdateCheckResult } from "../../updater";
 import { AdminPanelScreen } from "../admin/AdminPanelScreen";
 import { AudioVideoSettingsTab } from "./AudioVideoSettingsTab";
@@ -202,7 +194,29 @@ export function SettingsHubScreen({
           />
         ) : null}
 
-        <SegmentedTabs value={tab} onChange={setTab} options={tabOptions} />
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={s.tabsScroll}
+          style={s.tabsOuter}
+        >
+          {tabOptions.map((opt) => {
+            const active = tab === opt.id;
+            return (
+              <Pressable
+                key={opt.id}
+                accessibilityRole="tab"
+                accessibilityState={{ selected: active }}
+                onPress={() => setTab(opt.id)}
+                style={[s.tabPill, active && s.tabPillActive]}
+              >
+                <Text style={[s.tabPillTxt, active && s.tabPillTxtActive]} numberOfLines={1}>
+                  {opt.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
 
         {tab === "profile" ? (
           <ProfileSettingsTab
@@ -330,6 +344,34 @@ const useStyles = createThemedStyles((colors) => ({
   },
   navTitle: { color: colors.text, fontSize: 16, fontWeight: "700" },
   content: { padding: 14, gap: 12, paddingBottom: 34 },
+  tabsOuter: {
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.surfaceBorder,
+    backgroundColor: colors.surfaceAlt,
+  },
+  tabsScroll: {
+    flexGrow: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    padding: 3,
+    gap: 2,
+  },
+  tabPill: {
+    flexGrow: 1,
+    paddingHorizontal: 7,
+    paddingVertical: 7,
+    borderRadius: 9,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  tabPillActive: {
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.surfaceBorder,
+  },
+  tabPillTxt: { fontSize: 11.5, fontWeight: "600", color: colors.textMuted },
+  tabPillTxtActive: { color: colors.text, fontWeight: "700" },
   headerRow: { flexDirection: "row", alignItems: "center", gap: 10 },
   headerCol: { flex: 1, minWidth: 0, gap: 2 },
   headerTitle: { color: colors.text, fontSize: 15, fontWeight: "700" },

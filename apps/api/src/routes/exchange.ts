@@ -97,6 +97,7 @@ async function loadMeetingsForIcs(
         callSessionId: meetingParticipants.callSessionId,
         role: meetingParticipants.role,
         rsvpStatus: meetingParticipants.rsvpStatus,
+        isOptional: meetingParticipants.isOptional,
         displayName: users.displayName,
         email: users.email,
       })
@@ -111,7 +112,13 @@ async function loadMeetingsForIcs(
   const byMeeting = new Map<string, IcsMeetingInput["participants"]>();
   for (const p of pRows) {
     const l = byMeeting.get(p.callSessionId) ?? [];
-    l.push({ displayName: p.displayName, email: p.email, role: p.role, rsvpStatus: p.rsvpStatus });
+    l.push({
+      displayName: p.displayName,
+      email: p.email,
+      role: p.role,
+      rsvpStatus: p.rsvpStatus,
+      isOptional: p.isOptional,
+    });
     byMeeting.set(p.callSessionId, l);
   }
   const ovByMeeting = new Map<string, NonNullable<IcsMeetingInput["overrides"]>>();
@@ -132,6 +139,9 @@ async function loadMeetingsForIcs(
     overrides: ovByMeeting.get(m.id) ?? [],
     participants: byMeeting.get(m.id) ?? [],
     externalAttendeeEmails: Array.isArray(m.externalAttendeeEmails) ? m.externalAttendeeEmails : [],
+    optionalExternalAttendeeEmails: Array.isArray(m.optionalExternalAttendeeEmails)
+      ? m.optionalExternalAttendeeEmails
+      : [],
   }));
 }
 

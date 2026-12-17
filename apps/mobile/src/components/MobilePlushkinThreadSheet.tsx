@@ -11,8 +11,10 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { mobileApi } from "../api";
 import { useAppTheme } from "../theme";
+import { KeyboardAvoidView } from "../ui";
 import { useThreadSheetStyles as useStyles } from "./plushkinAiStyles";
 import { shareThreadAsMarkdown } from "./plushkinMeetingUtils";
 
@@ -33,6 +35,7 @@ export function MobilePlushkinThreadsControl({
 }) {
   const { colors } = useAppTheme();
   const s = useStyles();
+  const insets = useSafeAreaInsets();
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [creating, setCreating] = useState(false);
@@ -176,20 +179,44 @@ export function MobilePlushkinThreadsControl({
     }
   };
 
+  const triggerTitle =
+    activeConversation.title && activeConversation.title !== "Плюшкин"
+      ? activeConversation.title
+      : "История диалогов";
+  const threadCount = merged.length;
+
   return (
     <>
-      <Pressable
-        testID="mobile-plushkin-threads-btn"
-        hitSlop={8}
-        style={s.triggerBtn}
-        onPress={() => setOpen(true)}
-      >
-        <Ionicons name="time-outline" size={18} color={colors.primary} />
-      </Pressable>
+      <View style={s.triggerRow}>
+        <Pressable
+          testID="mobile-plushkin-threads-btn"
+          hitSlop={6}
+          style={({ pressed }) => [s.triggerBtn, pressed && { opacity: 0.78 }]}
+          onPress={() => setOpen(true)}
+        >
+          <Ionicons name="time-outline" size={16} color={colors.primary} />
+          <Text style={s.triggerTxt} numberOfLines={1}>
+            {triggerTitle}
+          </Text>
+          {threadCount > 1 ? <Text style={s.triggerCount}>{threadCount}</Text> : null}
+          <Ionicons name="chevron-down" size={14} color={colors.textMuted} />
+        </Pressable>
+        <Pressable
+          disabled={creating}
+          hitSlop={6}
+          onPress={() => {
+            void handleCreate();
+          }}
+          style={({ pressed }) => [s.quickNewBtn, pressed && { opacity: 0.78 }]}
+        >
+          <Ionicons name="add" size={14} color={colors.primary} />
+          <Text style={s.quickNewTxt}>Новый</Text>
+        </Pressable>
+      </View>
 
       <Modal visible={open} transparent animationType="slide" onRequestClose={() => setOpen(false)}>
-        <View style={s.backdrop}>
-          <View style={s.sheet}>
+        <KeyboardAvoidView style={s.backdrop}>
+          <View style={[s.sheet, { paddingBottom: Math.max(insets.bottom, 16) }]}>
             <View style={s.sheetHeader}>
               <Text style={s.sheetTitle}>История Плюшкина</Text>
               <View style={s.headerRight}>
@@ -217,7 +244,12 @@ export function MobilePlushkinThreadsControl({
                   <Ionicons name="add" size={14} color="#fff" />
                   <Text style={s.newBtnText}>Новый</Text>
                 </Pressable>
-                <Pressable onPress={() => setOpen(false)} style={s.closeBtn}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Закрыть историю диалогов"
+                  onPress={() => setOpen(false)}
+                  style={s.closeBtn}
+                >
                   <Ionicons name="close" size={20} color={colors.textMuted} />
                 </Pressable>
               </View>
@@ -275,6 +307,8 @@ export function MobilePlushkinThreadsControl({
                             style={s.renameInput}
                           />
                           <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel="Сохранить название"
                             disabled={renameBusy}
                             onPress={() => {
                               void handleRename(t.id);
@@ -288,6 +322,8 @@ export function MobilePlushkinThreadsControl({
                             )}
                           </Pressable>
                           <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel="Отменить переименование"
                             disabled={renameBusy}
                             onPress={() => setRenamingId(null)}
                             style={s.iconBtn}
@@ -314,6 +350,8 @@ export function MobilePlushkinThreadsControl({
                             ) : null}
                           </Pressable>
                           <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel="Переименовать диалог"
                             hitSlop={6}
                             style={s.iconBtn}
                             onPress={() => {
@@ -325,6 +363,8 @@ export function MobilePlushkinThreadsControl({
                           </Pressable>
                           {canDelete ? (
                             <Pressable
+                              accessibilityRole="button"
+                              accessibilityLabel="Удалить диалог"
                               hitSlop={6}
                               style={s.iconBtn}
                               onPress={() => handleDelete(t.id, title)}
@@ -340,7 +380,7 @@ export function MobilePlushkinThreadsControl({
               </ScrollView>
             )}
           </View>
-        </View>
+        </KeyboardAvoidView>
       </Modal>
     </>
   );

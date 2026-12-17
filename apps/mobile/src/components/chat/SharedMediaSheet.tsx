@@ -9,7 +9,6 @@ import { useCallback, useEffect, useState } from "react";
 import {
   ActivityIndicator,
   Image,
-  Linking,
   Platform,
   Pressable,
   ScrollView,
@@ -18,6 +17,7 @@ import {
 } from "react-native";
 import { mobileApi } from "../../api";
 import { formatFileSize } from "../../chatUtils";
+import type { LightboxMediaItem } from "../../lib/imageLightboxMath";
 import { shareOrDownloadRemoteFile } from "../../screens/chatDetailHelpers";
 import { formatShortDateTime, useAppTheme } from "../../theme";
 import {
@@ -28,6 +28,7 @@ import {
   ModalSheet,
   SegmentedTabs,
 } from "../../ui";
+import { openMarkdownUrlSafe } from "../mobileMarkdownStyles";
 
 type MediaTabKind = "media" | "files" | "links";
 const PAGE_SIZE = 40;
@@ -37,7 +38,7 @@ interface SharedMediaContentProps {
   token: string;
   conversationId: string;
   onJumpToMessage: (messageId: string) => void;
-  onOpenImage: (url: string, title: string) => void;
+  onOpenImage: (url: string, title: string, gallery?: LightboxMediaItem[]) => void;
   onCloseParent?: () => void;
 }
 
@@ -162,7 +163,8 @@ export function SharedMediaContent({
     const list = kind === "media" ? mediaItems : kind === "files" ? fileItems : linkItems;
     const last = list[list.length - 1];
     if (!last || loadingMore) return;
-    void fetchTab(kind, last.createdAt);
+    const cursor = last.id ? `${last.createdAt}|${last.id}` : last.createdAt;
+    void fetchTab(kind, cursor);
   };
 
   const activeItemsCount =
@@ -214,7 +216,15 @@ export function SharedMediaContent({
                         if (isVideo) {
                           setActiveVideo(item);
                         } else {
-                          onOpenImage(url, item.fileName);
+                          const gallery = mediaItems
+                            .filter((m) => m.kind !== "video")
+                            .map((m) => ({
+                              url: buildAuthAssetUrl(serverUrl, m.url, token),
+                              title: m.fileName,
+                              senderName: m.senderName,
+                              createdAt: m.createdAt,
+                            }));
+                          onOpenImage(url, item.fileName, gallery);
                         }
                       }}
                       style={s.gridThumbPress}
@@ -257,7 +267,13 @@ export function SharedMediaContent({
                       style={s.rowMain}
                     >
                       <View style={s.rowIcon}>
-                        <Ionicons name="document-outline" size={19} color={colors.primary} />
+                        <Ionicons
+                          name={
+                            item.kind === "audio" ? "musical-notes-outline" : "document-outline"
+                          }
+                          size={19}
+                          color={colors.primary}
+                        />
                       </View>
                       <View style={s.rowMeta}>
                         <Text style={s.rowTitle} numberOfLines={1}>
@@ -297,7 +313,7 @@ export function SharedMediaContent({
                         <Pressable
                           key={`${item.id}-${rawUrl}`}
                           onPress={() => {
-                            void Linking.openURL(rawUrl);
+                            openMarkdownUrlSafe(rawUrl);
                           }}
                           style={s.urlItem}
                         >
@@ -355,7 +371,7 @@ interface SharedMediaSheetProps {
   conversationId: string;
   onClose: () => void;
   onJumpToMessage: (messageId: string) => void;
-  onOpenImage: (url: string, title: string) => void;
+  onOpenImage: (url: string, title: string, gallery?: LightboxMediaItem[]) => void;
 }
 
 export function SharedMediaSheet({

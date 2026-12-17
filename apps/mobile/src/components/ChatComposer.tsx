@@ -1,10 +1,11 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import type { TextFormatAction } from "@lsm/shared/client";
-import { type AudioRecorder, useAudioRecorderState } from "expo-audio";
-import { memo, type RefObject, useEffect, useRef, useState } from "react";
+import type { AudioRecorder } from "expo-audio";
+import { memo, type RefObject, useEffect, useState } from "react";
 import {
   ActivityIndicator,
-  Animated,
+  Keyboard,
+  Platform,
   Pressable,
   ScrollView,
   Text,
@@ -13,13 +14,13 @@ import {
   View,
 } from "react-native";
 import { type MobileQueuedUploadMessage, mobileChatUploadQueue } from "../chatUploadQueue";
-import { formatDurationClock, formatMobilePreview } from "../chatUtils";
 import { resolveComposerReadOnlyMessage } from "../lib/mobileChatTelegramHelpers";
-import { extractReplyDeletedAt } from "../screens/chatDetailHelpers";
 import { useAppTheme } from "../theme";
 import type { ChatMessageDTO, ConversationSummaryDTO } from "../types";
-import { canSubmitInputText, createThemedStyles } from "../ui";
+import { createThemedStyles } from "../ui";
+import { ComposerReplyEditBanner } from "./ComposerBanners";
 import { MobileUploadQueueBar } from "./chat/UploadingMessageRow";
+import { MobileVoiceRecordingBar } from "./MobileVoiceRecordingBar";
 
 const QUICK_FORMAT_ITEMS: ReadonlyArray<{
   action: Exclude<TextFormatAction, "link" | "date">;
@@ -55,6 +56,7 @@ export interface ChatComposerProps {
   isPlushkinChat?: boolean;
   onOpenBotCommands?: () => void;
   recordingVoice: boolean;
+  hasFailedVoice?: boolean;
   recorder: AudioRecorder;
   voiceStartMsRef: { current: number };
   voiceSamplesRef: { current: number[] };
@@ -67,6 +69,8 @@ export interface ChatComposerProps {
   onClearReply: () => void;
   onCancelVoice: () => void;
   onSendVoice: () => void;
+  onRetryFailedVoice?: () => void;
+  onDiscardFailedVoice?: () => void;
   onApplyFormat: (action: Exclude<TextFormatAction, "link" | "date">) => void;
   onOpenFormatModal: (subView: "menu" | "link" | "date") => void;
   onOpenRichEditor?: () => void;
@@ -74,7 +78,7 @@ export interface ChatComposerProps {
   onOpenSchedule?: () => void;
   onOpenScheduledDrawer?: () => void;
   onOpenAttach: () => void;
-  onPickImage: () => void;
+  onPickImage?: () => void;
   onChangeText: (next: string) => void;
   onSelectionChange: (sel: { start: number; end: number }) => void;
   onClearForcedSelection: () => void;
@@ -82,82 +86,21 @@ export interface ChatComposerProps {
   onStartVoice: () => void;
 }
 
-function VoiceRecordingBar({
-  recorder,
-  voiceStartMsRef,
-  voiceSamplesRef,
-  sending,
-  onCancelVoice,
-  onSendVoice,
-}: {
-  recorder: AudioRecorder;
-  voiceStartMsRef: { current: number };
-  voiceSamplesRef: { current: number[] };
-  sending: boolean;
-  onCancelVoice: () => void;
-  onSendVoice: () => void;
-}) {
-  const { colors } = useAppTheme();
-  const s = useStyles();
-  const recorderState = useAudioRecorderState(recorder, 100);
-  const [elapsedSec, setElapsedSec] = useState(0);
-  const nextBarIdRef = useRef(0);
-  const [meterBars, setMeterBars] = useState<Array<{ id: number; level: number }>>([]);
-  const pulseAnim = useRef(new Animated.Value(1)).current;
-
-  useEffect(() => {
-    const loop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(pulseAnim, { toValue: 0.35, duration: 550, useNativeDriver: true }),
-        Animated.timing(pulseAnim, { toValue: 1, duration: 550, useNativeDriver: true }),
-      ]),
-    );
-    loop.start();
-    return () => loop.stop();
-  }, [pulseAnim]);
-
-  useEffect(() => {
-    setElapsedSec(
-      Math.floor(
-        Math.max(recorderState.durationMillis || 0, Date.now() - voiceStartMsRef.current) / 1000,
-      ),
-    );
-    const db = typeof recorderState.metering === "number" ? recorderState.metering : -42;
-    const norm = Math.max(10, Math.min(100, Math.round(((db + 55) / 55) * 100)));
-    voiceSamplesRef.current.push(norm);
-    nextBarIdRef.current += 1;
-    const barId = nextBarIdRef.current;
-    setMeterBars((p) => [...p.slice(-22), { id: barId, level: norm }]);
-  }, [recorderState.durationMillis, recorderState.metering, voiceStartMsRef, voiceSamplesRef]);
-
-  return (
-    <View style={s.recRow}>
-      <Pressable hitSlop={8} onPress={onCancelVoice} style={s.recCancel}>
-        <Ionicons name="trash-outline" size={20} color={colors.danger} />
-      </Pressable>
-      <View style={s.recBox}>
-        <Animated.View style={[s.recDot, { opacity: pulseAnim }]} />
-        <Text style={s.recTimer}>{formatDurationClock(elapsedSec)}</Text>
-        <View style={s.waveRow}>
-          {meterBars.map((bar) => (
-            <View
-              key={bar.id}
-              style={[s.waveBar, { height: Math.max(4, (bar.level / 100) * 22) }]}
-            />
-          ))}
-        </View>
-      </View>
-      <Pressable hitSlop={8} disabled={sending} onPress={onSendVoice} style={s.sendBtn}>
-        <Ionicons name="send" size={18} color="#fff" />
-      </Pressable>
-    </View>
-  );
-}
-
 export const ChatComposer = memo(function ChatComposer(p: ChatComposerProps) {
   const { colors } = useAppTheme();
   const s = useStyles();
-  const [formatBarOpen, setFormatBarOpen] = useState(false);
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
+
+  useEffect(() => {
+    const showEv = Platform.OS === "ios" ? "keyboardWillShow" : "keyboardDidShow";
+    const hideEv = Platform.OS === "ios" ? "keyboardWillHide" : "keyboardDidHide";
+    const s1 = Keyboard.addListener(showEv, () => setKeyboardOpen(true));
+    const s2 = Keyboard.addListener(hideEv, () => setKeyboardOpen(false));
+    return () => {
+      s1.remove();
+      s2.remove();
+    };
+  }, []);
 
   const canScheduleHere =
     Boolean(p.canSchedule && p.onOpenSchedule) &&
@@ -166,7 +109,6 @@ export const ChatComposer = memo(function ChatComposer(p: ChatComposerProps) {
     !p.isThread;
 
   const hasSendableText = Boolean(p.text.trim()) || Boolean(p.editingMessage);
-  const replyDel = p.replyTo ? extractReplyDeletedAt(p.replyTo) : null;
 
   return (
     <>
@@ -176,7 +118,26 @@ export const ChatComposer = memo(function ChatComposer(p: ChatComposerProps) {
         onCancelAll={() => mobileChatUploadQueue.cancelAll()}
       />
 
-      {p.scheduledCount && p.scheduledCount > 0 && p.onOpenScheduledDrawer ? (
+      {p.hasFailedVoice && !p.recordingVoice && p.onRetryFailedVoice && p.onDiscardFailedVoice ? (
+        <View style={s.voiceRetryBar}>
+          <Ionicons name="mic-off-outline" size={15} color={colors.danger} />
+          <Text style={s.voiceRetryTxt} numberOfLines={1}>
+            Не удалось отправить голосовое
+          </Text>
+          <Pressable onPress={p.onRetryFailedVoice} disabled={p.sending} style={s.voiceRetryBtn}>
+            <Text style={s.voiceRetryBtnTxt}>Повторить</Text>
+          </Pressable>
+          <Pressable
+            accessibilityLabel="Удалить неудачную запись"
+            onPress={p.onDiscardFailedVoice}
+            hitSlop={6}
+          >
+            <Ionicons name="close" size={16} color={colors.textMuted} />
+          </Pressable>
+        </View>
+      ) : null}
+
+      {!keyboardOpen && p.scheduledCount && p.scheduledCount > 0 && p.onOpenScheduledDrawer ? (
         <Pressable onPress={p.onOpenScheduledDrawer} style={s.scheduledBar}>
           <Ionicons name="time-outline" size={15} color={colors.primary} />
           <Text style={s.scheduledTxt}>Отложенные сообщения: {p.scheduledCount}</Text>
@@ -198,7 +159,7 @@ export const ChatComposer = memo(function ChatComposer(p: ChatComposerProps) {
           </Text>
         </View>
       ) : p.recordingVoice ? (
-        <VoiceRecordingBar
+        <MobileVoiceRecordingBar
           recorder={p.recorder}
           voiceStartMsRef={p.voiceStartMsRef}
           voiceSamplesRef={p.voiceSamplesRef}
@@ -208,45 +169,15 @@ export const ChatComposer = memo(function ChatComposer(p: ChatComposerProps) {
         />
       ) : (
         <View style={s.wrap}>
-          {p.editingMessage ? (
-            <View style={s.editBanner}>
-              <Ionicons name="pencil-outline" size={16} color={colors.warn} />
-              <View style={s.bannerTextWrap}>
-                <Text style={s.editBannerTitle}>Редактирование сообщения</Text>
-                <Text style={s.bannerSub} numberOfLines={1}>
-                  {p.editingMessage.content}
-                </Text>
-              </View>
-              <Pressable hitSlop={8} onPress={p.onCancelEdit}>
-                <Ionicons name="close" size={18} color={colors.textMuted} />
-              </Pressable>
-            </View>
-          ) : p.replyTo ? (
-            <View style={s.replyBanner}>
-              <Ionicons
-                name={p.replyQuote ? "chatbox-ellipses-outline" : "return-down-back-outline"}
-                size={16}
-                color={colors.primary}
-              />
-              <View style={s.bannerTextWrap}>
-                <Text style={s.replyBannerTitle}>
-                  {p.replyQuote
-                    ? `Цитата · ${p.replyTo.senderName}`
-                    : `Ответ: ${p.replyTo.senderName}`}
-                </Text>
-                <Text style={s.bannerSub} numberOfLines={p.replyQuote ? 2 : 1}>
-                  {p.replyQuote
-                    ? `«${p.replyQuote}»`
-                    : formatMobilePreview(p.replyTo.type, p.replyTo.content, replyDel)}
-                </Text>
-              </View>
-              <Pressable hitSlop={8} onPress={p.onClearReply}>
-                <Ionicons name="close" size={18} color={colors.textMuted} />
-              </Pressable>
-            </View>
-          ) : null}
+          <ComposerReplyEditBanner
+            editingMessage={p.editingMessage}
+            replyTo={p.replyTo}
+            replyQuote={p.replyQuote}
+            onCancelEdit={p.onCancelEdit}
+            onClearReply={p.onClearReply}
+          />
 
-          {formatBarOpen || p.hasTextSelection ? (
+          {p.hasTextSelection ? (
             <ScrollView
               horizontal
               showsHorizontalScrollIndicator={false}
@@ -280,11 +211,27 @@ export const ChatComposer = memo(function ChatComposer(p: ChatComposerProps) {
           ) : null}
 
           <View style={s.row}>
-            <Pressable hitSlop={6} onPress={p.onOpenAttach} style={s.iconBtn}>
-              <Ionicons name="add-circle-outline" size={24} color={colors.textSecondary} />
+            <Pressable
+              hitSlop={6}
+              accessibilityRole="button"
+              accessibilityLabel="Прикрепить или форматировать"
+              onPress={p.onOpenAttach}
+              style={({ pressed }) => [s.iconBtn, pressed && { opacity: 0.7 }]}
+            >
+              <Ionicons name="add-circle-outline" size={26} color={colors.textMuted} />
             </Pressable>
 
             <View style={s.inputShell}>
+              <Pressable
+                hitSlop={6}
+                accessibilityRole="button"
+                accessibilityLabel="Эмодзи и стикеры"
+                onPress={p.onOpenEmojiSheet}
+                style={({ pressed }) => [s.insideLeftBtn, pressed && { opacity: 0.7 }]}
+              >
+                <Ionicons name="happy-outline" size={22} color={colors.textMuted} />
+              </Pressable>
+
               <TextInput
                 ref={p.inputRef}
                 value={p.text}
@@ -298,102 +245,72 @@ export const ChatComposer = memo(function ChatComposer(p: ChatComposerProps) {
                 placeholderTextColor={colors.textMuted}
                 multiline
                 maxLength={8000}
-                returnKeyType="send"
-                submitBehavior="submit"
-                enablesReturnKeyAutomatically
-                onSubmitEditing={() => {
-                  if (canSubmitInputText(p.text, p.sending)) p.onSend();
-                }}
                 style={s.input}
               />
-              <Pressable hitSlop={6} onPress={p.onOpenEmojiSheet} style={s.insideBtn}>
-                <Ionicons name="happy-outline" size={20} color={colors.textMuted} />
-              </Pressable>
+
               {p.onOpenBotCommands && !p.text.trim() && !p.editingMessage ? (
                 <Pressable
                   hitSlop={6}
                   accessibilityRole="button"
                   accessibilityLabel="Команды ботов"
                   onPress={p.onOpenBotCommands}
-                  style={s.insideBtn}
+                  style={s.insideRightBtn}
                 >
                   <View style={s.slashPill}>
                     <Text style={s.slashPillText}>/</Text>
                   </View>
                 </Pressable>
               ) : null}
-              <Pressable
-                hitSlop={6}
-                onPress={() => setFormatBarOpen((v) => !v)}
-                style={s.insideBtn}
-              >
-                <Ionicons
-                  name="text-outline"
-                  size={19}
-                  color={formatBarOpen ? colors.primary : colors.textMuted}
-                />
-              </Pressable>
+
+              {canScheduleHere && p.text.trim() ? (
+                <Pressable
+                  hitSlop={6}
+                  onPress={p.onOpenSchedule}
+                  style={s.insideRightBtn}
+                  accessibilityRole="button"
+                  accessibilityLabel="Отложить сообщение"
+                >
+                  <Ionicons name="time-outline" size={19} color={colors.primary} />
+                </Pressable>
+              ) : null}
             </View>
 
             {hasSendableText ? (
-              <View style={s.sendGroup}>
-                {canScheduleHere && p.text.trim() ? (
-                  <Pressable
-                    key="schedule-msg-btn"
-                    hitSlop={6}
-                    onPress={p.onOpenSchedule}
-                    style={s.iconBtn}
-                    accessibilityRole="button"
-                    accessibilityLabel="Отложить сообщение"
-                  >
-                    <Ionicons name="time-outline" size={20} color={colors.primary} />
-                  </Pressable>
-                ) : null}
-                <Pressable
-                  key="send-msg-btn"
-                  disabled={p.sending || !p.text.trim()}
-                  onPress={p.onSend}
-                  onLongPress={canScheduleHere && p.text.trim() ? p.onOpenSchedule : undefined}
-                  style={[s.sendBtn, (!p.text.trim() || p.sending) && s.sendBtnDisabled]}
-                  accessibilityRole="button"
-                  accessibilityLabel="Отправить сообщение"
-                >
-                  {p.sending ? (
-                    <ActivityIndicator size="small" color="#fff" />
-                  ) : (
-                    <Ionicons
-                      name={p.editingMessage ? "checkmark" : "arrow-up"}
-                      size={19}
-                      color="#fff"
-                    />
-                  )}
-                </Pressable>
-              </View>
+              <Pressable
+                disabled={p.sending || !p.text.trim()}
+                onPress={p.onSend}
+                onLongPress={canScheduleHere && p.text.trim() ? p.onOpenSchedule : undefined}
+                style={({ pressed }) => [
+                  s.sendBtn,
+                  p.editingMessage && s.editSaveBtn,
+                  (!p.text.trim() || p.sending) && s.sendBtnDisabled,
+                  pressed && { opacity: 0.84 },
+                ]}
+                accessibilityRole="button"
+                accessibilityLabel={
+                  p.editingMessage ? "Сохранить изменение" : "Отправить сообщение"
+                }
+              >
+                {p.sending ? (
+                  <ActivityIndicator size="small" color="#fff" />
+                ) : (
+                  <Ionicons
+                    name={p.editingMessage ? "checkmark" : "arrow-up"}
+                    size={19}
+                    color="#fff"
+                  />
+                )}
+              </Pressable>
             ) : (
-              <View style={s.sendGroup}>
-                <Pressable
-                  key="pick-image-btn"
-                  disabled={false}
-                  hitSlop={6}
-                  onPress={p.onPickImage}
-                  style={s.iconBtn}
-                  accessibilityRole="button"
-                  accessibilityLabel="Прикрепить фото"
-                >
-                  <Ionicons name="image-outline" size={21} color={colors.textSecondary} />
-                </Pressable>
-                <Pressable
-                  key="voice-mic-btn"
-                  disabled={false}
-                  hitSlop={6}
-                  onPress={p.onStartVoice}
-                  style={s.iconBtn}
-                  accessibilityRole="button"
-                  accessibilityLabel="Записать голосовое сообщение"
-                >
-                  <Ionicons name="mic-outline" size={22} color={colors.primary} />
-                </Pressable>
-              </View>
+              <Pressable
+                hitSlop={6}
+                onPress={p.onStartVoice}
+                style={({ pressed }) => [s.micBtn, pressed && { opacity: 0.76 }]}
+                accessibilityRole="button"
+                accessibilityLabel="Записать голосовое сообщение"
+              >
+                <Ionicons name="mic-outline" size={22} color={colors.primary} />
+              </Pressable>
             )}
           </View>
         </View>
@@ -414,6 +331,24 @@ const useStyles = createThemedStyles((c) => ({
     borderTopColor: c.surfaceBorder,
   },
   scheduledTxt: { flex: 1, fontSize: 13, fontWeight: "600", color: c.primary },
+  voiceRetryBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    backgroundColor: c.dangerSurface,
+    borderTopWidth: 1,
+    borderTopColor: c.surfaceBorder,
+  },
+  voiceRetryTxt: { flex: 1, fontSize: 12.5, fontWeight: "600", color: c.danger },
+  voiceRetryBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 8,
+    backgroundColor: c.surface,
+  },
+  voiceRetryBtnTxt: { fontSize: 12, fontWeight: "700", color: c.primary },
   readOnlyBanner: {
     flexDirection: "row",
     alignItems: "center",
@@ -434,32 +369,6 @@ const useStyles = createThemedStyles((c) => ({
     paddingBottom: 8,
     gap: 6,
   },
-  editBanner: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 10,
-    backgroundColor: c.warnSurface,
-    borderLeftWidth: 3,
-    borderLeftColor: c.warn,
-  },
-  editBannerTitle: { fontSize: 12, fontWeight: "700", color: c.warnText },
-  replyBanner: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 10,
-    backgroundColor: c.primarySurface,
-    borderLeftWidth: 3,
-    borderLeftColor: c.primary,
-  },
-  replyBannerTitle: { fontSize: 12, fontWeight: "700", color: c.primary },
-  bannerTextWrap: { flex: 1, minWidth: 0 },
-  bannerSub: { fontSize: 12, color: c.textSecondary },
   quickBar: { gap: 6, paddingHorizontal: 4, paddingVertical: 2 },
   quickBtn: {
     paddingHorizontal: 9,
@@ -472,10 +381,10 @@ const useStyles = createThemedStyles((c) => ({
     justifyContent: "center",
   },
   quickBtnTxt: { fontSize: 12, fontWeight: "600", color: c.text },
-  row: { flexDirection: "row", alignItems: "flex-end", gap: 4 },
+  row: { flexDirection: "row", alignItems: "flex-end", gap: 6 },
   iconBtn: {
-    width: 34,
-    height: 38,
+    width: 36,
+    height: 40,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -483,24 +392,38 @@ const useStyles = createThemedStyles((c) => ({
     flex: 1,
     flexDirection: "row",
     alignItems: "flex-end",
-    backgroundColor: c.inputBg,
+    backgroundColor: c.surfaceElevated,
     borderWidth: 1,
-    borderColor: c.border,
-    borderRadius: 20,
-    paddingLeft: 12,
-    paddingRight: 6,
+    borderColor: c.borderStrong,
+    borderRadius: 22,
+    paddingLeft: 6,
+    paddingRight: 8,
     paddingVertical: 4,
-    minHeight: 40,
-    maxHeight: 132,
+    minHeight: 42,
+    maxHeight: 136,
+  },
+  insideLeftBtn: {
+    paddingHorizontal: 6,
+    paddingVertical: 6,
+    alignSelf: "flex-end",
+  },
+  insideRightBtn: {
+    paddingHorizontal: 5,
+    paddingVertical: 6,
+    alignSelf: "flex-end",
   },
   input: {
     flex: 1,
-    fontSize: 15,
+    fontSize: 15.5,
+    lineHeight: 20,
     color: c.text,
-    maxHeight: 118,
-    paddingVertical: 4,
+    maxHeight: 120,
+    paddingTop: 5,
+    paddingBottom: 5,
+    paddingHorizontal: 4,
+    textAlignVertical: "center",
+    includeFontPadding: false,
   },
-  insideBtn: { padding: 6, alignSelf: "flex-end" },
   slashPill: {
     minWidth: 20,
     height: 20,
@@ -512,52 +435,22 @@ const useStyles = createThemedStyles((c) => ({
     paddingHorizontal: 5,
   },
   slashPillText: { fontSize: 12, fontWeight: "700", color: c.textMuted },
-  sendGroup: { flexDirection: "row", alignItems: "center", gap: 2 },
   sendBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: c.primary,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: c.accentFill,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  editSaveBtn: { backgroundColor: c.warn },
+  micBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: c.primarySurface,
     alignItems: "center",
     justifyContent: "center",
   },
   sendBtnDisabled: { opacity: 0.45 },
-  recRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
-    backgroundColor: c.surface,
-    borderTopWidth: 1,
-    borderTopColor: c.surfaceBorder,
-  },
-  recCancel: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    backgroundColor: c.dangerSurface,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  recBox: {
-    flex: 1,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    paddingHorizontal: 12,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: c.surfaceAlt,
-  },
-  recDot: { width: 10, height: 10, borderRadius: 5, backgroundColor: c.danger },
-  recTimer: { fontSize: 13, fontWeight: "700", color: c.text, minWidth: 40 },
-  waveRow: {
-    flex: 1,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "flex-end",
-    gap: 2.5,
-  },
-  waveBar: { width: 3, borderRadius: 2, backgroundColor: c.primary },
 }));

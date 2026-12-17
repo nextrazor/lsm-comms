@@ -3,6 +3,8 @@ import {
   type ConversationSummaryDTO,
   formatGroupHeaderSubtitle,
   formatGroupPrivacyLabel,
+  getLiveVideoChat,
+  isBotApiUser,
   isPlushkinDm,
   type PresenceStatus,
   pluralRu,
@@ -13,13 +15,15 @@ import { formatLastSeenLabel, isConversationMuted } from "../chatUtils";
 import { formatTypingSummary, getConversationDisplayTitle } from "../screens/chatDetailHelpers";
 import { useAppTheme } from "../theme";
 import { createThemedStyles } from "../ui";
-import { MobileUserAvatar } from "./MobileUserAvatar";
+import { ConversationAvatar } from "./chat/ConversationAvatar";
+import { StatusEmojiBadge } from "./MobileUserAvatar";
 
 export interface ChatHeaderProfileProps {
   serverUrl: string;
   conversation: ConversationSummaryDTO;
-  /** Formatted `${iconEmoji} ${title}` when viewing a topic inside a forum group. */
   topicTitle?: string;
+  topicIconEmoji?: string;
+  topicIconColor?: string | null;
   topicClosed?: boolean;
   presenceStatus?: PresenceStatus;
   lastSeenAt?: string | null;
@@ -40,6 +44,8 @@ export const ChatHeaderProfile = memo(function ChatHeaderProfile({
   serverUrl,
   conversation,
   topicTitle,
+  topicIconEmoji,
+  topicIconColor,
   topicClosed = false,
   presenceStatus,
   lastSeenAt,
@@ -55,18 +61,23 @@ export const ChatHeaderProfile = memo(function ChatHeaderProfile({
   const s = useStyles();
 
   const isPlushkin = isPlushkinDm(conversation);
+  const isBotDm = conversation.type === "dm" && !isPlushkin && isBotApiUser(conversation.peerUser);
+  const hasLiveVideoChat = Boolean(getLiveVideoChat(conversation.activeVideoChat));
   const isMuted = isConversationMuted(conversation);
-  const title = getConversationDisplayTitle(conversation);
+  const rawTitle = getConversationDisplayTitle(conversation);
+  const title = isPlushkin && !topicTitle ? "Плюшкин" : rawTitle;
+  const isOnline = presenceStatus === "online" || presenceStatus === "in_call";
 
   const subtitle = (() => {
     if (typingNames.length > 0) return formatTypingSummary(typingNames);
-    if (!isThread && topicTitle) return title;
-    if (isPlushkin) return "Ваш ИИ-ассистент в сети";
+    if (!isThread && topicTitle) return rawTitle;
+    if (isPlushkin) return "ИИ-ассистент · в сети";
     if (conversation.type === "dm") {
+      if (isBotDm) return "бот";
       const peer = conversation.peerUser;
       const presenceLabel = formatLastSeenLabel(presenceStatus, lastSeenAt);
       if (peer?.statusText) {
-        return `${peer.statusEmoji ? `${peer.statusEmoji} ` : ""}${peer.statusText}`;
+        return presenceLabel ? `${peer.statusText} · ${presenceLabel}` : peer.statusText;
       }
       return presenceLabel || (peer?.role === "guest" ? "Внешний собеседник" : "Личный чат");
     }
@@ -76,51 +87,19 @@ export const ChatHeaderProfile = memo(function ChatHeaderProfile({
     return formatGroupHeaderSubtitle(conversation.memberCount ?? 0, conversation.botCount ?? 0);
   })();
 
-  const renderAvatar = () => {
-    if (isPlushkin) {
-      return (
-        <View style={[s.avatarBox, { backgroundColor: colors.accentSoft }]}>
-          <Ionicons name="sparkles" size={18} color={colors.accent} />
-          <View
-            style={[s.onlineDot, { backgroundColor: colors.success, borderColor: colors.surface }]}
-          />
-        </View>
-      );
-    }
-    if (conversation.type === "dm") {
-      return (
-        <MobileUserAvatar
-          serverUrl={serverUrl}
-          displayName={title}
-          avatarUrl={conversation.peerUser?.avatarUrl}
-          presenceStatus={presenceStatus}
-          size={36}
-        />
-      );
-    }
-    const isChannel = conversation.type === "channel";
-    const bg = isChannel ? colors.violetSurface : colors.primarySurface;
-    const fg = isChannel ? colors.violet : colors.primary;
-    return (
-      <View style={[s.avatarBox, { backgroundColor: bg }]}>
-        {isChannel && conversation.isPublic === false ? (
-          <Text style={[s.hashGlyph, { color: fg }]}>#</Text>
-        ) : (
-          <Ionicons
-            name={isChannel ? "megaphone-outline" : "people-outline"}
-            size={18}
-            color={fg}
-          />
-        )}
-      </View>
-    );
-  };
-
   const canCall =
     !isThread &&
     !isPlushkin &&
+    !isBotDm &&
     (conversation.type === "dm" || conversation.type === "group") &&
     Boolean(onAudioCall && onVideoCall);
+
+  const subtitleColor =
+    typingNames.length > 0
+      ? colors.primary
+      : hasLiveVideoChat || (conversation.type === "dm" && (isOnline || isPlushkin))
+        ? colors.emerald
+        : colors.textSecondary;
 
   return (
     <View style={s.header}>
@@ -129,7 +108,7 @@ export const ChatHeaderProfile = memo(function ChatHeaderProfile({
         accessibilityLabel="Назад"
         hitSlop={8}
         onPress={onBack}
-        style={s.iconBtn}
+        style={({ pressed }) => [s.iconBtn, pressed && { opacity: 0.68 }]}
       >
         <Ionicons name="arrow-back" size={22} color={colors.text} />
       </Pressable>
@@ -138,14 +117,37 @@ export const ChatHeaderProfile = memo(function ChatHeaderProfile({
         accessibilityRole="button"
         accessibilityLabel={conversation.type === "dm" ? "Открыть профиль" : "Информация о чате"}
         onPress={onPressProfile}
-        style={s.profileBtn}
+        style={({ pressed }) => [s.profileBtn, pressed && { opacity: 0.78 }]}
       >
-        {renderAvatar()}
+        {!isThread && topicTitle && topicIconEmoji ? (
+          <View
+            style={[
+              s.topicAvatarBadge,
+              topicIconColor
+                ? { backgroundColor: `${topicIconColor}22`, borderColor: topicIconColor }
+                : null,
+            ]}
+          >
+            <Text style={s.topicAvatarGlyph}>{topicIconEmoji}</Text>
+          </View>
+        ) : (
+          <ConversationAvatar
+            conversation={conversation}
+            serverUrl={serverUrl}
+            size={36}
+            presenceStatus={presenceStatus}
+            showPresenceDot={conversation.type === "dm" && !isPlushkin && !isBotDm}
+            ringColor={colors.surface}
+          />
+        )}
         <View style={s.meta}>
           <View style={s.titleRow}>
             <Text style={s.title} numberOfLines={1}>
               {isThread ? "Обсуждение" : (topicTitle ?? title)}
             </Text>
+            {conversation.type === "dm" && !isPlushkin && conversation.peerUser?.statusEmoji ? (
+              <StatusEmojiBadge emoji={conversation.peerUser.statusEmoji} size={13} />
+            ) : null}
             {!isThread && topicTitle && topicClosed ? (
               <Ionicons name="lock-closed" size={12} color={colors.textMuted} />
             ) : null}
@@ -153,18 +155,21 @@ export const ChatHeaderProfile = memo(function ChatHeaderProfile({
               <View style={[s.badge, { backgroundColor: colors.accentSoft }]}>
                 <Text style={[s.badgeTxt, { color: colors.accent }]}>AI</Text>
               </View>
+            ) : isBotDm ? (
+              <View style={[s.badge, { backgroundColor: colors.botBadgeBg }]}>
+                <Text style={[s.badgeTxt, { color: colors.botBadgeText }]}>бот</Text>
+              </View>
             ) : null}
             {conversation.peerUser?.role === "guest" ? (
               <View style={[s.badge, { backgroundColor: colors.warnSurface }]}>
                 <Text style={[s.badgeTxt, { color: colors.warnText }]}>Внешний</Text>
               </View>
             ) : null}
-            {isMuted ? <Ionicons name="volume-mute" size={13} color={colors.textMuted} /> : null}
+            {isMuted ? (
+              <Ionicons name="notifications-off" size={13} color={colors.textMuted} />
+            ) : null}
           </View>
-          <Text
-            style={[s.subtitle, typingNames.length > 0 && { color: colors.primary }]}
-            numberOfLines={1}
-          >
+          <Text style={[s.subtitle, { color: subtitleColor }]} numberOfLines={1}>
             {subtitle}
           </Text>
         </View>
@@ -177,7 +182,7 @@ export const ChatHeaderProfile = memo(function ChatHeaderProfile({
             accessibilityLabel={conversation.type === "group" ? "Голосовой чат" : "Аудиозвонок"}
             hitSlop={6}
             onPress={onAudioCall}
-            style={s.iconBtn}
+            style={({ pressed }) => [s.iconBtn, pressed && { opacity: 0.68 }]}
           >
             <Ionicons name="call-outline" size={20} color={colors.text} />
           </Pressable>
@@ -188,9 +193,17 @@ export const ChatHeaderProfile = memo(function ChatHeaderProfile({
             accessibilityLabel={conversation.type === "group" ? "Видеочат" : "Видеозвонок"}
             hitSlop={6}
             onPress={onVideoCall}
-            style={s.iconBtn}
+            style={({ pressed }) => [
+              s.iconBtn,
+              hasLiveVideoChat && s.liveVideoBtn,
+              pressed && { opacity: 0.68 },
+            ]}
           >
-            <Ionicons name="videocam-outline" size={21} color={colors.text} />
+            <Ionicons
+              name={hasLiveVideoChat ? "videocam" : "videocam-outline"}
+              size={21}
+              color={hasLiveVideoChat ? colors.liveFill : colors.text}
+            />
           </Pressable>
         ) : null}
         <Pressable
@@ -198,7 +211,7 @@ export const ChatHeaderProfile = memo(function ChatHeaderProfile({
           accessibilityLabel="Действия с чатом"
           hitSlop={6}
           onPress={onOpenMenu}
-          style={s.iconBtn}
+          style={({ pressed }) => [s.iconBtn, pressed && { opacity: 0.68 }]}
         >
           <Ionicons name="ellipsis-vertical" size={19} color={colors.text} />
         </Pressable>
@@ -211,25 +224,37 @@ const useStyles = createThemedStyles((c) => ({
   header: {
     flexDirection: "row",
     alignItems: "center",
-    paddingHorizontal: 8,
+    paddingHorizontal: 6,
     paddingVertical: 8,
     backgroundColor: c.surface,
     borderBottomWidth: 1,
     borderBottomColor: c.surfaceBorder,
-    gap: 6,
+    gap: 4,
   },
   iconBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+    width: 34,
+    height: 34,
+    borderRadius: 17,
     alignItems: "center",
     justifyContent: "center",
   },
+  topicAvatarBadge: {
+    width: 36,
+    height: 36,
+    borderRadius: 12,
+    backgroundColor: c.primarySurface,
+    borderWidth: 1,
+    borderColor: c.surfaceBorder,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  topicAvatarGlyph: { fontSize: 18 },
+  liveVideoBtn: { backgroundColor: c.successSurface },
   profileBtn: {
     flex: 1,
     flexDirection: "row",
     alignItems: "center",
-    gap: 9,
+    gap: 8,
     minWidth: 0,
   },
   avatarBox: {

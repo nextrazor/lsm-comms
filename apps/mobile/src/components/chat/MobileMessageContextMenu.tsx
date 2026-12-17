@@ -1,5 +1,6 @@
 import { Ionicons } from "@expo/vector-icons";
 import {
+  buildAuthAssetUrl,
   CHAT_QUICK_REACTIONS,
   type ChatMessageDTO,
   type ConversationType,
@@ -7,10 +8,13 @@ import {
   extractFirstCustomEmojiId,
   extractMediaLibraryItemId,
   extractQuotablePlainText,
-  MESSAGE_ACTION_LABELS,
+  getSenderNameHexColor,
   type MessageActionContext,
 } from "@lsm/shared/client";
+import { useEffect, useRef } from "react";
 import {
+  Animated,
+  Image,
   Modal,
   Pressable,
   ScrollView,
@@ -30,8 +34,9 @@ import {
   getReactionButtonSize,
   type MessageMenuActionKey,
 } from "../../lib/mobileChatTelegramHelpers";
-import { formatShortTime, useAppTheme } from "../../theme";
+import { cardShadow, formatShortTime, useAppTheme } from "../../theme";
 import { copyText, createThemedStyles, hapticLight, type IoniconName } from "../../ui";
+import { MobileEmojiGlyph } from "../MobileEmojiGlyph";
 
 const ACTION_ICONS: Record<MessageMenuActionKey, IoniconName> = {
   reply: "return-down-back-outline",
@@ -51,6 +56,8 @@ const REACTION_SLOTS = CHAT_QUICK_REACTIONS.length + 1;
 
 export interface MobileMessageContextMenuProps {
   message: ChatMessageDTO | null;
+  serverUrl?: string;
+  token?: string;
   currentUserId: string;
   canPost: boolean;
   /** Owner/admin/moderator or platform admin: may delete others' messages. */
@@ -74,12 +81,24 @@ export interface MobileMessageContextMenuProps {
 
 /** Telegram-like focused-message menu: dim backdrop, preview bubble, reactions bar, grouped actions. */
 export function MobileMessageContextMenu(p: MobileMessageContextMenuProps) {
-  const { colors } = useAppTheme();
+  const { colors, isDark } = useAppTheme();
   const insets = useSafeAreaInsets();
-  const { width: screenWidth } = useWindowDimensions();
+  const { width: screenWidth, height: screenHeight } = useWindowDimensions();
   const s = useStyles();
   const msg = p.message;
   const visible = Boolean(msg);
+  const scaleAnim = useRef(new Animated.Value(0.95)).current;
+
+  useEffect(() => {
+    if (!msg) return;
+    scaleAnim.setValue(0.94);
+    Animated.spring(scaleAnim, {
+      toValue: 1,
+      useNativeDriver: true,
+      speed: 22,
+      bounciness: 5,
+    }).start();
+  }, [msg, scaleAnim]);
 
   useBackHandler(
     () => {
@@ -110,13 +129,35 @@ export function MobileMessageContextMenu(p: MobileMessageContextMenuProps) {
   const mediaLibraryItemId = mediaPayload ? extractMediaLibraryItemId(mediaPayload.url) : null;
   const customEmojiId = !msg.deletedAt ? extractFirstCustomEmojiId(msg.content) : null;
   const canQuoteFragment =
-    Boolean(p.onQuoteFragment) &&
-    canShowMessageAction("reply", msg, ctx) &&
-    extractQuotablePlainText(msg.content).length > 0;
+    Boolean(p.onQuoteFragment) && extractQuotablePlainText(msg.content).length > 0;
+  const quoteLabel = "Выбрать текст";
+  const quoteAfterKey: MessageMenuActionKey | null = actions.some((a) => a.key === "reply")
+    ? "reply"
+    : actions.some((a) => a.key === "copy")
+      ? "copy"
+      : null;
+  const totalMenuRows =
+    actions.length +
+    (canQuoteFragment ? 1 : 0) +
+    (mediaLibraryItemId && mediaPayload ? 1 : 0) +
+    (customEmojiId ? 1 : 0);
+  const compactMenu = totalMenuRows >= 8 && screenHeight <= 720;
   const showReactions = canShowMessageAction("react", msg, ctx);
   const btnSize = getReactionButtonSize(screenWidth);
   const reactionBtnStyle = { width: btnSize, height: btnSize, borderRadius: btnSize / 2 };
-  const emojiStyle = { fontSize: Math.round(btnSize * 0.6) };
+  const emojiSize = Math.round(btnSize * 0.62);
+  const reactedSet = new Set(
+    (msg.reactions ?? []).filter((r) => r.reactedByMe).map((r) => r.emoji),
+  );
+  const firstImgAtt = !msg.deletedAt ? msg.attachments?.find((a) => a.kind === "image") : undefined;
+  const previewThumbUri =
+    p.serverUrl && (firstImgAtt?.url || mediaPayload?.url)
+      ? buildAuthAssetUrl(p.serverUrl, (firstImgAtt?.url ?? mediaPayload?.url)!, p.token ?? "")
+      : null;
+  const senderAccentColor = getSenderNameHexColor(
+    msg.senderId ?? msg.senderName,
+    isDark ? "dark" : "light",
+  );
   // Very narrow screens / large font scales: let the strip scroll instead of clipping.
   const stripScrolls =
     computeReactionStripWidth(REACTION_SLOTS, btnSize) > screenWidth - 2 * CONTENT_PADDING_X;
@@ -137,193 +178,264 @@ export function MobileMessageContextMenu(p: MobileMessageContextMenuProps) {
   return (
     <Modal transparent visible animationType="fade" onRequestClose={p.onClose} statusBarTranslucent>
       <View pointerEvents="none" style={[StyleSheet.absoluteFill, s.backdrop]} />
-      <ScrollView
-        style={StyleSheet.absoluteFill}
-        contentContainerStyle={[
-          s.content,
-          { paddingTop: insets.top + 16, paddingBottom: insets.bottom + 16 },
+      <View
+        style={[
+          StyleSheet.absoluteFill,
+          { paddingTop: insets.top, paddingBottom: Math.max(insets.bottom, 48) },
         ]}
-        showsVerticalScrollIndicator={false}
-        bounces={false}
       >
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Закрыть меню сообщения"
-          style={s.dismissArea}
-          onPress={p.onClose}
+        <ScrollView
+          style={s.scroll}
+          contentContainerStyle={[s.content, { paddingVertical: compactMenu ? 6 : 10 }]}
+          showsVerticalScrollIndicator={false}
+          bounces={false}
         >
-          <View style={[s.column, isMine ? s.colRight : s.colLeft]}>
-            {showReactions ? (
-              <View onStartShouldSetResponder={() => true} style={s.reactionsWrap}>
-                <ScrollView
-                  horizontal
-                  scrollEnabled={stripScrolls}
-                  showsHorizontalScrollIndicator={false}
-                  style={s.reactionsScroll}
-                  contentContainerStyle={s.reactionsBar}
-                >
-                  {CHAT_QUICK_REACTIONS.map((emoji) => (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Закрыть меню сообщения"
+            style={s.dismissArea}
+            onPress={p.onClose}
+          >
+            <Animated.View
+              style={[
+                s.column,
+                isMine ? s.colRight : s.colLeft,
+                compactMenu && { gap: 5 },
+                { transform: [{ scale: scaleAnim }] },
+              ]}
+            >
+              {showReactions ? (
+                <View onStartShouldSetResponder={() => true} style={s.reactionsWrap}>
+                  <ScrollView
+                    horizontal
+                    scrollEnabled={stripScrolls}
+                    showsHorizontalScrollIndicator={false}
+                    style={[s.reactionsScroll, cardShadow(isDark)]}
+                    contentContainerStyle={s.reactionsBar}
+                  >
+                    {CHAT_QUICK_REACTIONS.map((emoji) => {
+                      const reacted = reactedSet.has(emoji);
+                      return (
+                        <Pressable
+                          key={emoji}
+                          accessibilityRole="button"
+                          accessibilityLabel={`Реакция ${emoji}`}
+                          onPress={() => {
+                            hapticLight();
+                            p.onClose();
+                            p.onReact(msg.id, emoji);
+                          }}
+                          style={({ pressed }) => [
+                            s.reactionBtn,
+                            reactionBtnStyle,
+                            reacted && s.reactionActiveBtn,
+                            pressed && s.pressed,
+                          ]}
+                        >
+                          <MobileEmojiGlyph
+                            emoji={emoji}
+                            size={emojiSize}
+                            animated
+                            serverUrl={p.serverUrl}
+                          />
+                        </Pressable>
+                      );
+                    })}
                     <Pressable
-                      key={emoji}
                       accessibilityRole="button"
-                      accessibilityLabel={`Реакция ${emoji}`}
+                      accessibilityLabel="Больше реакций"
                       onPress={() => {
-                        hapticLight();
                         p.onClose();
-                        p.onReact(msg.id, emoji);
+                        p.onMoreReactions(msg);
                       }}
                       style={({ pressed }) => [
                         s.reactionBtn,
                         reactionBtnStyle,
+                        s.moreBtn,
                         pressed && s.pressed,
                       ]}
                     >
-                      <Text style={emojiStyle}>{emoji}</Text>
+                      <Ionicons name="add" size={20} color={colors.textSecondary} />
                     </Pressable>
-                  ))}
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel="Больше реакций"
-                    onPress={() => {
-                      p.onClose();
-                      p.onMoreReactions(msg);
-                    }}
-                    style={({ pressed }) => [
-                      s.reactionBtn,
-                      reactionBtnStyle,
-                      s.moreBtn,
-                      pressed && s.pressed,
-                    ]}
-                  >
-                    <Ionicons name="add" size={20} color={colors.textSecondary} />
-                  </Pressable>
-                </ScrollView>
-              </View>
-            ) : null}
-
-            <View
-              onStartShouldSetResponder={() => true}
-              style={[s.preview, isMine ? s.previewOut : s.previewIn]}
-            >
-              {!isMine ? (
-                <Text style={s.previewSender} numberOfLines={1}>
-                  {msg.senderName}
-                </Text>
+                  </ScrollView>
+                </View>
               ) : null}
-              <Text style={[s.previewText, isMine && s.previewTextOut]} numberOfLines={6}>
-                {formatMobilePreview(msg.type, msg.content, msg.deletedAt) || "Сообщение"}
-              </Text>
-              <Text style={[s.previewTime, isMine && s.previewTimeOut]}>
-                {formatShortTime(msg.createdAt)}
-              </Text>
-            </View>
 
-            {actions.length > 0 || mediaLibraryItemId || customEmojiId ? (
-              <View onStartShouldSetResponder={() => true} style={s.menu}>
-                {mediaLibraryItemId && mediaPayload ? (
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={() => {
-                      hapticLight();
-                      p.onClose();
-                      emitOpenMediaLibraryItem({
-                        itemId: mediaLibraryItemId,
-                        kind: msg.type === "gif" ? "gif" : "sticker",
-                        url: mediaPayload.url,
-                        title: mediaPayload.title,
-                      });
-                    }}
-                    style={({ pressed }) => [s.menuRow, pressed && s.menuRowPressed]}
-                  >
-                    <Text style={s.menuLabel}>
-                      {msg.type === "gif" ? "Добавить GIF себе" : "Добавить стикер себе"}
-                    </Text>
-                    <Ionicons name="bookmark-outline" size={19} color={colors.textSecondary} />
-                  </Pressable>
+              <View
+                onStartShouldSetResponder={() => true}
+                style={[
+                  s.preview,
+                  compactMenu && { paddingVertical: 6 },
+                  isMine ? s.previewOut : s.previewIn,
+                ]}
+              >
+                {!isMine ? (
+                  <Text style={[s.previewSender, { color: senderAccentColor }]} numberOfLines={1}>
+                    {msg.senderName}
+                  </Text>
                 ) : null}
-                {customEmojiId ? (
-                  <Pressable
-                    accessibilityRole="button"
-                    onPress={() => {
-                      hapticLight();
-                      p.onClose();
-                      emitOpenEmojiPack({ itemId: customEmojiId });
-                    }}
-                    style={({ pressed }) => [
-                      s.menuRow,
-                      Boolean(mediaLibraryItemId) && s.menuRowBorder,
-                      pressed && s.menuRowPressed,
-                    ]}
-                  >
-                    <Text style={s.menuLabel}>Пак эмодзи</Text>
-                    <Ionicons name="sparkles-outline" size={19} color={colors.textSecondary} />
-                  </Pressable>
+                {previewThumbUri ? (
+                  <Image
+                    source={{ uri: previewThumbUri }}
+                    style={s.previewThumb}
+                    resizeMode={msg.type === "sticker" ? "contain" : "cover"}
+                  />
                 ) : null}
-                {actions.map((a, idx) => {
-                  const hasPrevExtra = Boolean(mediaLibraryItemId || customEmojiId);
-                  const showDeleteDivider = a.key === "delete" && (idx > 0 || hasPrevExtra);
-                  const iconName: IoniconName =
-                    a.key === "pin" && isPinned ? "pin" : ACTION_ICONS[a.key];
-                  return (
-                    <View key={a.key}>
-                      {showDeleteDivider ? <View style={s.deleteDivider} /> : null}
-                      <Pressable
-                        accessibilityRole="button"
-                        onPress={() => run(a.key)}
-                        style={({ pressed }) => [
-                          s.menuRow,
-                          (idx > 0 || hasPrevExtra) && !showDeleteDivider && s.menuRowBorder,
-                          pressed && s.menuRowPressed,
-                        ]}
-                      >
-                        <Text style={[s.menuLabel, a.destructive && { color: colors.danger }]}>
-                          {a.label}
-                        </Text>
-                        <Ionicons
-                          name={iconName}
-                          size={19}
-                          color={a.destructive ? colors.danger : colors.textSecondary}
-                        />
-                      </Pressable>
-                      {a.key === "reply" && canQuoteFragment ? (
+                <Text
+                  style={[s.previewText, isMine && s.previewTextOut]}
+                  numberOfLines={compactMenu ? 2 : 4}
+                >
+                  {!msg.deletedAt && msg.type === "text" && msg.content.trim()
+                    ? extractQuotablePlainText(msg.content) || msg.content.trim()
+                    : formatMobilePreview(msg.type, msg.content, msg.deletedAt) || "Сообщение"}
+                </Text>
+                <Text style={[s.previewTime, isMine && s.previewTimeOut]}>
+                  {formatShortTime(msg.createdAt)}
+                </Text>
+              </View>
+
+              {actions.length > 0 || mediaLibraryItemId || customEmojiId || canQuoteFragment ? (
+                <View onStartShouldSetResponder={() => true} style={[s.menu, cardShadow(isDark)]}>
+                  {mediaLibraryItemId && mediaPayload ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => {
+                        hapticLight();
+                        p.onClose();
+                        emitOpenMediaLibraryItem({
+                          itemId: mediaLibraryItemId,
+                          kind: msg.type === "gif" ? "gif" : "sticker",
+                          url: mediaPayload.url,
+                          title: mediaPayload.title,
+                        });
+                      }}
+                      style={({ pressed }) => [
+                        s.menuRow,
+                        compactMenu && s.menuRowCompact,
+                        pressed && s.menuRowPressed,
+                      ]}
+                    >
+                      <Text style={s.menuLabel}>
+                        {msg.type === "gif" ? "Добавить GIF себе" : "Добавить стикер себе"}
+                      </Text>
+                      <Ionicons name="bookmark-outline" size={19} color={colors.textSecondary} />
+                    </Pressable>
+                  ) : null}
+                  {customEmojiId ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => {
+                        hapticLight();
+                        p.onClose();
+                        emitOpenEmojiPack({ itemId: customEmojiId });
+                      }}
+                      style={({ pressed }) => [
+                        s.menuRow,
+                        compactMenu && s.menuRowCompact,
+                        Boolean(mediaLibraryItemId) && s.menuRowBorder,
+                        pressed && s.menuRowPressed,
+                      ]}
+                    >
+                      <Text style={s.menuLabel}>Пак эмодзи</Text>
+                      <Ionicons name="sparkles-outline" size={19} color={colors.textSecondary} />
+                    </Pressable>
+                  ) : null}
+                  {canQuoteFragment && !quoteAfterKey ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => {
+                        hapticLight();
+                        p.onClose();
+                        p.onQuoteFragment?.(msg);
+                      }}
+                      style={({ pressed }) => [
+                        s.menuRow,
+                        compactMenu && s.menuRowCompact,
+                        Boolean(mediaLibraryItemId || customEmojiId) && s.menuRowBorder,
+                        pressed && s.menuRowPressed,
+                      ]}
+                    >
+                      <Text style={s.menuLabel}>{quoteLabel}</Text>
+                      <Ionicons
+                        name="chatbox-ellipses-outline"
+                        size={19}
+                        color={colors.textSecondary}
+                      />
+                    </Pressable>
+                  ) : null}
+                  {actions.map((a, idx) => {
+                    const hasPrevExtra = Boolean(
+                      mediaLibraryItemId || customEmojiId || (canQuoteFragment && !quoteAfterKey),
+                    );
+                    const showDeleteDivider = a.key === "delete" && (idx > 0 || hasPrevExtra);
+                    const iconName: IoniconName =
+                      a.key === "pin" && isPinned ? "pin" : ACTION_ICONS[a.key];
+                    return (
+                      <View key={a.key}>
+                        {showDeleteDivider ? (
+                          <View style={[s.deleteDivider, compactMenu && s.deleteDividerCompact]} />
+                        ) : null}
                         <Pressable
                           accessibilityRole="button"
-                          onPress={() => {
-                            hapticLight();
-                            p.onClose();
-                            p.onQuoteFragment?.(msg);
-                          }}
+                          onPress={() => run(a.key)}
                           style={({ pressed }) => [
                             s.menuRow,
-                            s.menuRowBorder,
+                            compactMenu && s.menuRowCompact,
+                            (idx > 0 || hasPrevExtra) && !showDeleteDivider && s.menuRowBorder,
                             pressed && s.menuRowPressed,
                           ]}
                         >
-                          <Text style={s.menuLabel}>{MESSAGE_ACTION_LABELS.quoteFragment}</Text>
+                          <Text style={[s.menuLabel, a.destructive && { color: colors.danger }]}>
+                            {a.key === "select" ? "Выбрать сообщения" : a.label}
+                          </Text>
                           <Ionicons
-                            name="chatbox-ellipses-outline"
+                            name={iconName}
                             size={19}
-                            color={colors.textSecondary}
+                            color={a.destructive ? colors.danger : colors.textSecondary}
                           />
                         </Pressable>
-                      ) : null}
-                    </View>
-                  );
-                })}
-              </View>
-            ) : null}
-          </View>
-        </Pressable>
-      </ScrollView>
+                        {a.key === quoteAfterKey && canQuoteFragment ? (
+                          <Pressable
+                            accessibilityRole="button"
+                            onPress={() => {
+                              hapticLight();
+                              p.onClose();
+                              p.onQuoteFragment?.(msg);
+                            }}
+                            style={({ pressed }) => [
+                              s.menuRow,
+                              compactMenu && s.menuRowCompact,
+                              s.menuRowBorder,
+                              pressed && s.menuRowPressed,
+                            ]}
+                          >
+                            <Text style={s.menuLabel}>{quoteLabel}</Text>
+                            <Ionicons
+                              name="chatbox-ellipses-outline"
+                              size={19}
+                              color={colors.textSecondary}
+                            />
+                          </Pressable>
+                        ) : null}
+                      </View>
+                    );
+                  })}
+                </View>
+              ) : null}
+            </Animated.View>
+          </Pressable>
+        </ScrollView>
+      </View>
     </Modal>
   );
 }
 
 const useStyles = createThemedStyles((c, isDark) => ({
   backdrop: { backgroundColor: isDark ? "rgba(2, 6, 12, 0.78)" : "rgba(15, 23, 42, 0.5)" },
+  scroll: { flex: 1 },
   content: { flexGrow: 1 },
   dismissArea: { flexGrow: 1, justifyContent: "center", paddingHorizontal: CONTENT_PADDING_X },
-  column: { gap: 10, maxWidth: "100%" },
+  column: { gap: 8, maxWidth: "100%" },
   colLeft: { alignItems: "flex-start" },
   colRight: { alignItems: "flex-end" },
   reactionsWrap: { maxWidth: "100%" },
@@ -347,6 +459,11 @@ const useStyles = createThemedStyles((c, isDark) => ({
     alignItems: "center",
     justifyContent: "center",
   },
+  reactionActiveBtn: {
+    backgroundColor: c.primarySurface,
+    borderWidth: 1,
+    borderColor: c.primary,
+  },
   moreBtn: { backgroundColor: c.tintStrong },
   pressed: { backgroundColor: c.tintStrong },
   preview: {
@@ -356,8 +473,9 @@ const useStyles = createThemedStyles((c, isDark) => ({
     paddingVertical: 8,
     borderRadius: 18,
     borderWidth: 1,
-    gap: 3,
+    gap: 4,
   },
+  previewThumb: { width: 128, height: 74, borderRadius: 10 },
   previewIn: {
     backgroundColor: c.incomingBubble,
     borderColor: c.incomingBubbleBorder,
@@ -386,9 +504,11 @@ const useStyles = createThemedStyles((c, isDark) => ({
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
+    gap: 10,
     paddingHorizontal: 16,
-    paddingVertical: 13,
+    paddingVertical: 10,
   },
+  menuRowCompact: { paddingVertical: 7 },
   menuRowBorder: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: c.rowSeparator },
   deleteDivider: {
     height: 7,
@@ -397,6 +517,7 @@ const useStyles = createThemedStyles((c, isDark) => ({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderColor: c.rowSeparator,
   },
+  deleteDividerCompact: { height: 5 },
   menuRowPressed: { backgroundColor: c.tintStrong },
-  menuLabel: { fontSize: 15, fontWeight: "500", color: c.text },
+  menuLabel: { flexShrink: 1, fontSize: 15, fontWeight: "500", color: c.text },
 }));

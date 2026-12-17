@@ -9,6 +9,7 @@ interface IcsMeetingParticipant {
   email: string | null;
   role: "organizer" | "moderator" | "participant";
   rsvpStatus: MeetingRsvpStatus;
+  isOptional?: boolean;
 }
 
 export interface IcsMeetingInput {
@@ -23,6 +24,7 @@ export interface IcsMeetingInput {
   overrides?: MeetingOccurrenceOverrideDTO[];
   participants: IcsMeetingParticipant[];
   externalAttendeeEmails?: string[];
+  optionalExternalAttendeeEmails?: string[];
 }
 
 const ICS_WEEKDAYS: Record<number, string> = {
@@ -153,8 +155,9 @@ function appendVEvent(
     const lower = p.email.toLowerCase();
     if (seen.has(lower)) continue;
     seen.add(lower);
+    const attendeeRole = p.isOptional ? "OPT-PARTICIPANT" : "REQ-PARTICIPANT";
     lines.push(
-      `ATTENDEE;CN="${escapeIcsParam(p.displayName)}";ROLE=REQ-PARTICIPANT;PARTSTAT=${PARTSTAT[p.rsvpStatus] ?? "NEEDS-ACTION"}:mailto:${p.email}`,
+      `ATTENDEE;CN="${escapeIcsParam(p.displayName)}";ROLE=${attendeeRole};PARTSTAT=${PARTSTAT[p.rsvpStatus] ?? "NEEDS-ACTION"}:mailto:${p.email}`,
     );
   }
   for (const extEmail of meeting.externalAttendeeEmails ?? []) {
@@ -163,6 +166,14 @@ function appendVEvent(
     seen.add(clean);
     lines.push(
       `ATTENDEE;CN="${escapeIcsParam(clean)}";ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION:mailto:${clean}`,
+    );
+  }
+  for (const extEmail of meeting.optionalExternalAttendeeEmails ?? []) {
+    const clean = extEmail.trim().toLowerCase();
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    lines.push(
+      `ATTENDEE;CN="${escapeIcsParam(clean)}";ROLE=OPT-PARTICIPANT;PARTSTAT=NEEDS-ACTION:mailto:${clean}`,
     );
   }
   lines.push("END:VEVENT");

@@ -7,6 +7,7 @@ import {
   getMobileRealtimeToken,
   isOsNotificationPermissionGranted,
   registerMobileDeviceForNotifications,
+  setAndroidBackgroundServiceEnabled,
   syncMobileDevicePrefsOnServer,
 } from "../../mobilePush";
 import {
@@ -15,11 +16,13 @@ import {
   type NativeNotificationCapabilities,
   openFullScreenIntentSettings,
   openNativeNotificationSettings,
+  openNativeStatusChannelSettings,
   requestIgnoreBatteryOptimizations,
 } from "../../nativeNotifications";
 import { playToneProfile } from "../../soundEffects";
 import {
   DEFAULT_MOBILE_PUSH_PREFS,
+  getBackgroundServiceEnabled,
   getPushPrefs,
   getSoundEnabled,
   type MobilePushPrefs,
@@ -53,6 +56,7 @@ export function NotificationSettingsTab({
   const s = useStyles();
 
   const [soundEnabled, setSoundEnabled] = useState(true);
+  const [bgServiceEnabled, setBgServiceEnabled] = useState(true);
   const [pushPrefs, setPushPrefs] = useState<MobilePushPrefs>(DEFAULT_MOBILE_PUSH_PREFS);
   const [osAllowed, setOsAllowed] = useState<boolean | null>(null);
   const [nativeCaps, setNativeCaps] = useState<NativeNotificationCapabilities | null>(null);
@@ -94,6 +98,7 @@ export function NotificationSettingsTab({
 
   useEffect(() => {
     void getSoundEnabled().then(setSoundEnabled);
+    void getBackgroundServiceEnabled().then(setBgServiceEnabled);
     void getPushPrefs().then(setPushPrefs);
     void getMobileRealtimeToken().then(setCurrentRealtimeTok);
     void refreshDiagnostics();
@@ -108,6 +113,20 @@ export function NotificationSettingsTab({
     setPushPrefs((prev) => ({ ...prev, ...patch }));
     const known = new Set<string>(currentRealtimeTok ? [currentRealtimeTok] : []);
     void syncMobileDevicePrefsOnServer(serverUrl, token, devices, known, patch).then(setPushPrefs);
+  };
+
+  const handleToggleBackgroundService = async (next: boolean) => {
+    setBgServiceEnabled(next);
+    setStatusMsg(null);
+    setErrorMsg(null);
+    const saved = await setAndroidBackgroundServiceEnabled({ enabled: next, serverUrl, token });
+    setBgServiceEnabled(saved);
+    setStatusMsg(
+      saved
+        ? "Фоновый сервис уведомлений включён."
+        : "Фоновый сервис остановлен. Уведомление из шторки убрано.",
+    );
+    await refreshDiagnostics();
   };
 
   const handleRegisterDevice = async () => {
@@ -197,7 +216,10 @@ export function NotificationSettingsTab({
   );
   const realtimeReady =
     Platform.OS === "android"
-      ? Boolean(nativeCaps?.realtimeServiceRunning || isNativeRealtimeServiceAvailable())
+      ? Boolean(
+          bgServiceEnabled &&
+            (nativeCaps?.realtimeServiceRunning || isNativeRealtimeServiceAvailable()),
+        )
       : hasCurrentDevice;
   const totalCount = devices.length + webSubs.length;
 
@@ -220,7 +242,13 @@ export function NotificationSettingsTab({
         <SectionHeader title="Статус и разрешение ОС" />
         <View style={s.statusPills}>
           <Badge
-            label={realtimeReady ? "FOSS Realtime активен" : "Realtime не подключён"}
+            label={
+              realtimeReady
+                ? "FOSS Realtime активен"
+                : Platform.OS === "android" && !bgServiceEnabled
+                  ? "Фоновый сервис выключен"
+                  : "Realtime не подключён"
+            }
             tone={realtimeReady ? "success" : "warning"}
           />
           {fcmDevice ? <Badge label="FCM/APNs активен" tone="success" /> : null}
@@ -284,6 +312,28 @@ export function NotificationSettingsTab({
                 />
               ) : null}
             </View>
+            <View style={s.permRow}>
+              <View style={s.permLeft}>
+                <Text style={s.permLabel}>Фоновая плашка в шторке</Text>
+                <Badge
+                  label={nativeCaps.statusChannelEnabled ? "Показывается" : "Скрыта в ОС"}
+                  tone={nativeCaps.statusChannelEnabled ? "neutral" : "success"}
+                />
+              </View>
+              <Btn
+                testID="notif-hide-status-channel-btn"
+                label={nativeCaps.statusChannelEnabled ? "Скрыть в ОС" : "Настроить"}
+                size="sm"
+                variant="secondary"
+                onPress={openNativeStatusChannelSettings}
+              />
+            </View>
+            <SwitchRow
+              label="Фоновый сервис уведомлений"
+              subtitle="Держит self-hosted канал в фоне. При отключении плашка исчезнет, но без FCM уведомления в фоне приходить не будут."
+              value={bgServiceEnabled}
+              onValueChange={(next) => void handleToggleBackgroundService(next)}
+            />
           </View>
         ) : null}
         <View style={s.btnRow}>

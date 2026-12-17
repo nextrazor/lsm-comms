@@ -188,19 +188,19 @@ export function useChatTelegramState({
 
   const markTopicRead = useCallback(
     (topicId: string) => {
-      setTopics((p) => {
-        const hadUnread = p.some((t) => t.id === topicId && t.unreadCount > 0);
-        const next = p.map((t) => (t.id === topicId ? { ...t, unreadCount: 0 } : t));
-        if (hadUnread) {
-          const unreadCount = totalTopicUnread(next);
-          onUpdatedRef.current?.({
-            ...conversationRef.current,
-            unreadCount,
-            markedUnread: unreadCount > 0 ? conversationRef.current.markedUnread : false,
-          });
-        }
-        return next;
-      });
+      const prev = topicsRef.current;
+      const hadUnread = prev.some((t) => t.id === topicId && t.unreadCount > 0);
+      const next = prev.map((t) => (t.id === topicId ? { ...t, unreadCount: 0 } : t));
+      topicsRef.current = next;
+      setTopics((p) => p.map((t) => (t.id === topicId ? { ...t, unreadCount: 0 } : t)));
+      if (hadUnread) {
+        const unreadCount = totalTopicUnread(next);
+        onUpdatedRef.current?.({
+          ...conversationRef.current,
+          unreadCount,
+          markedUnread: unreadCount > 0 ? conversationRef.current.markedUnread : false,
+        });
+      }
       sendTopicRead(topicId);
     },
     [sendTopicRead],
@@ -531,7 +531,7 @@ export function useChatTelegramState({
 const NOOP_ASYNC = async () => {};
 
 /** State for views without Telegram-style features (thread comment screens). */
-export const INACTIVE_TELEGRAM_STATE: ChatTelegramState = {
+const INACTIVE_TELEGRAM_STATE: ChatTelegramState = {
   topicsActive: false,
   topics: [],
   topicsLoading: false,
@@ -557,3 +557,12 @@ export const INACTIVE_TELEGRAM_STATE: ChatTelegramState = {
   joinVideoChat: NOOP_ASYNC,
   endVideoChat: NOOP_ASYNC,
 };
+
+/** Adapts parent conversation Telegram state for nested thread comment views. */
+export function toThreadTelegramState(telegram: ChatTelegramState): ChatTelegramState {
+  return {
+    ...INACTIVE_TELEGRAM_STATE,
+    botCommands: telegram.threadBotCommands,
+    botQuickActions: telegram.threadQuickActions,
+  };
+}

@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import type {} from "@fastify/multipart";
 import { type MediaLibraryItemDTO, mediaLibraryKindSchema } from "@lsm/shared";
 import { and, eq, inArray, or } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { db } from "../db/index.js";
 import { mediaLibraryItems, userMediaLibraryItems, users } from "../db/schema.js";
+import { BUILT_IN_GIFS, BUILT_IN_STICKERS, resolveBuiltInMediaFile } from "../lib/builtin-media.js";
 import {
   assertUuid,
   HttpError,
@@ -21,42 +23,6 @@ import { inspectImageMagicBytes } from "../services/user-profile.js";
 
 const MAX_MEDIA_LIBRARY_BYTES = 10 * 1024 * 1024;
 const ALLOWED_MIME_TYPES = new Set(["image/png", "image/webp", "image/gif", "image/jpeg"]);
-
-const BUILT_IN_STICKERS: MediaLibraryItemDTO[] = [
-  ["ok", "Ок!"],
-  ["on-call", "На созвоне"],
-  ["deploy", "В прод!"],
-  ["lgtm", "LGTM"],
-  ["coffee", "Кофе-брейк"],
-  ["fire", "Срочно!"],
-  ["thanks", "Спасибо!"],
-  ["thinking", "Думаю..."],
-].map(([slug, title]) => ({
-  id: `builtin-sticker-${slug}`,
-  kind: "sticker",
-  packName: "Корпоративный",
-  title: title!,
-  url: `/stickers/${slug}.png`,
-  mimeType: "image/png",
-  isBuiltIn: true,
-}));
-
-const BUILT_IN_GIFS: MediaLibraryItemDTO[] = [
-  ["thumbs-up", "Класс!"],
-  ["party", "Праздник"],
-  ["rocket", "Поехали!"],
-  ["fire", "Огонь!"],
-  ["clap", "Аплодисменты"],
-  ["check", "Готово"],
-].map(([slug, title]) => ({
-  id: `builtin-gif-${slug}`,
-  kind: "gif",
-  packName: "Анимации",
-  title: title!,
-  url: `/gifs/${slug}.gif`,
-  mimeType: "image/gif",
-  isBuiltIn: true,
-}));
 
 function toMediaLibraryDTO(
   r: typeof mediaLibraryItems.$inferSelect,
@@ -87,6 +53,18 @@ async function resolveCreatorName(createdById: string | null): Promise<string | 
 }
 
 export async function registerMediaLibraryRoutes(app: FastifyInstance): Promise<void> {
+  for (const kind of ["stickers", "gifs"] as const) {
+    app.get<{ Params: { file: string } }>(`/${kind}/:file`, async (request, reply) => {
+      const resolved = resolveBuiltInMediaFile(kind, request.params.file);
+      if (!resolved) throw new HttpError(404, "Not found");
+      const bytes = await readFile(resolved.filePath);
+      return reply
+        .header("Cache-Control", "public, max-age=86400")
+        .type(resolved.mimeType)
+        .send(bytes);
+    });
+  }
+
   // Personal items ONLY (uploaded by or explicitly saved by current user) + built-in defaults.
   // No global public catalog of other users' uploads.
   app.get("/api/v1/media-library", async (request, reply) => {

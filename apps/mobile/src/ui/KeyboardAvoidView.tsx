@@ -1,5 +1,6 @@
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import {
+  AppState,
   Dimensions,
   Keyboard,
   type KeyboardEvent,
@@ -11,7 +12,11 @@ import {
   type ViewStyle,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { computeKeyboardAvoidPadding } from "./keyboardAvoidMath";
+import {
+  computeKeyboardAvoidPadding,
+  isKeyboardFrameHidden,
+  reconcileKeyboardFrame,
+} from "./keyboardAvoidMath";
 
 interface KeyboardFrame {
   height: number;
@@ -29,10 +34,14 @@ export interface KeyboardAvoidViewProps extends Omit<ViewProps, "style" | "child
 }
 
 function readInitialKeyboardFrame(): KeyboardFrame | null {
-  if (!Keyboard.isVisible()) return null;
-  const metrics = Keyboard.metrics();
-  if (!metrics || metrics.height <= 0) return null;
-  return { height: metrics.height, screenY: metrics.screenY };
+  const screenHeight = Dimensions.get("screen").height;
+  const reconciled = reconcileKeyboardFrame(
+    Keyboard.isVisible(),
+    Keyboard.metrics(),
+    screenHeight,
+    Platform.OS === "ios",
+  );
+  return reconciled ? { ...reconciled } : null;
 }
 
 export function KeyboardAvoidView({
@@ -75,11 +84,17 @@ export function KeyboardAvoidView({
 
   const recalc = useCallback(
     (frame: KeyboardFrame | null) => {
-      if (!enabled || !frame || frame.height <= 0) {
+      const screenHeight = Dimensions.get("screen").height;
+      if (!enabled || !frame || isKeyboardFrameHidden(frame, screenHeight, Platform.OS === "ios")) {
         applyPadding(0, frame);
         return;
       }
-      const screenHeight = Dimensions.get("screen").height;
+      // On Android, heal any missed keyboardDidHide whenever OS reports IME is closed.
+      if (Platform.OS === "android" && !Keyboard.isVisible()) {
+        keyboardRef.current = null;
+        applyPadding(0, null);
+        return;
+      }
       const node = viewRef.current;
       if (!node || typeof node.measureInWindow !== "function") {
         applyPadding(
@@ -114,33 +129,70 @@ export function KeyboardAvoidView({
     [applyPadding, enabled, extraOffset, insets.bottom],
   );
 
+  const syncWithLiveMetrics = useCallback(() => {
+    if (!enabled) {
+      keyboardRef.current = null;
+      applyPadding(0, null);
+      return;
+    }
+    const screenHeight = Dimensions.get("screen").height;
+    const live = reconcileKeyboardFrame(
+      Keyboard.isVisible(),
+      Keyboard.metrics(),
+      screenHeight,
+      Platform.OS === "ios",
+    );
+    const wasVisible = Boolean(keyboardRef.current && keyboardRef.current.height > 0);
+    if (!live) {
+      keyboardRef.current = null;
+      applyPadding(0, null);
+      if (wasVisible) onVisChangeRef.current?.(false, 0);
+      return;
+    }
+    const frame: KeyboardFrame = { height: live.height, screenY: live.screenY };
+    keyboardRef.current = frame;
+    recalc(frame);
+    if (!wasVisible) onVisChangeRef.current?.(true, frame.height);
+  }, [applyPadding, enabled, recalc]);
+
   useEffect(() => {
     if (!enabled) {
+      keyboardRef.current = null;
       applyPadding(0, null);
       return;
     }
 
+    const handleHide = (e?: KeyboardEvent) => {
+      const wasVisible = Boolean(keyboardRef.current && keyboardRef.current.height > 0);
+      keyboardRef.current = null;
+      applyPadding(0, {
+        height: 0,
+        screenY: 0,
+        duration: e?.duration,
+        easing: e?.easing,
+      });
+      if (wasVisible) {
+        onVisChangeRef.current?.(false, 0);
+      }
+    };
+
     const handleShow = (e: KeyboardEvent) => {
+      const screenHeight = Dimensions.get("screen").height;
       const frame: KeyboardFrame = {
         height: e.endCoordinates.height,
         screenY: e.endCoordinates.screenY,
         duration: e.duration,
         easing: e.easing,
       };
+      if (isKeyboardFrameHidden(frame, screenHeight, Platform.OS === "ios")) {
+        handleHide(e);
+        return;
+      }
       const wasVisible = Boolean(keyboardRef.current && keyboardRef.current.height > 0);
       keyboardRef.current = frame;
       recalc(frame);
       if (!wasVisible && frame.height > 0) {
         onVisChangeRef.current?.(true, frame.height);
-      }
-    };
-
-    const handleHide = (e: KeyboardEvent) => {
-      const wasVisible = Boolean(keyboardRef.current && keyboardRef.current.height > 0);
-      keyboardRef.current = null;
-      applyPadding(0, { height: 0, screenY: 0, duration: e.duration, easing: e.easing });
-      if (wasVisible) {
-        onVisChangeRef.current?.(false, 0);
       }
     };
 
@@ -157,14 +209,37 @@ export function KeyboardAvoidView({
             Keyboard.addListener("keyboardDidHide", handleHide),
           ];
 
-    if (keyboardRef.current) {
-      recalc(keyboardRef.current);
-    }
+    let settleTimer: ReturnType<typeof setTimeout> | null = null;
+    const appStateSub = AppState.addEventListener("change", (nextState) => {
+      if (settleTimer) {
+        clearTimeout(settleTimer);
+        settleTimer = null;
+      }
+      if (nextState !== "active") {
+        // Clear immediately on background/picker handoff so returning never renders a ghost gap.
+        handleHide();
+        return;
+      }
+      syncWithLiveMetrics();
+      settleTimer = setTimeout(() => {
+        settleTimer = null;
+        syncWithLiveMetrics();
+      }, 150);
+    });
+
+    const dimSub = Dimensions.addEventListener("change", () => {
+      syncWithLiveMetrics();
+    });
+
+    syncWithLiveMetrics();
 
     return () => {
+      if (settleTimer) clearTimeout(settleTimer);
       for (const sub of subs) sub.remove();
+      appStateSub.remove();
+      dimSub.remove();
     };
-  }, [applyPadding, enabled, recalc]);
+  }, [applyPadding, enabled, recalc, syncWithLiveMetrics]);
 
   return (
     <View
@@ -175,6 +250,8 @@ export function KeyboardAvoidView({
         onLayout?.(e);
         if (keyboardRef.current) {
           recalc(keyboardRef.current);
+        } else if (paddingRef.current > 0) {
+          applyPadding(0, null);
         }
       }}
     >

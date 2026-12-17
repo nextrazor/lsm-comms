@@ -68,7 +68,7 @@ function rebuildDraftsTextSnapshot(): void {
   const out: Record<string, string> = {};
   let hasAny = false;
   for (const [k, v] of draftMap.entries()) {
-    if (v.text.length > 0) {
+    if (v.text.trim().length > 0) {
       out[k] = v.text;
       hasAny = true;
     }
@@ -104,17 +104,25 @@ function hydrateDraftsSync(): void {
     const parsed: unknown = JSON.parse(file.textSync() || "{}");
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
       for (const [k, v] of Object.entries(parsed)) {
-        if (typeof v === "string" && v.length > 0) {
+        if (typeof v === "string" && v.trim().length > 0) {
           draftMap.set(k, { text: v, replyTo: null });
         } else if (v && typeof v === "object") {
           const obj = v as { text?: unknown; replyTo?: unknown };
-          const text = typeof obj.text === "string" ? obj.text : "";
+          const rawText = typeof obj.text === "string" ? obj.text : "";
+          const text = rawText.trim().length > 0 ? rawText : "";
           const replyTo = isValidDraftReply(obj.replyTo)
-            ? {
-                id: obj.replyTo.id,
-                senderName: obj.replyTo.senderName,
-                preview: obj.replyTo.preview,
-              }
+            ? (() => {
+                const quoteText =
+                  typeof obj.replyTo.quoteText === "string" && obj.replyTo.quoteText.trim()
+                    ? obj.replyTo.quoteText.trim()
+                    : undefined;
+                return {
+                  id: obj.replyTo.id,
+                  senderName: obj.replyTo.senderName,
+                  preview: obj.replyTo.preview,
+                  ...(quoteText ? { quoteText } : {}),
+                };
+              })()
             : null;
           if (text.length > 0 || replyTo !== null) {
             draftMap.set(k, { text, replyTo });
@@ -131,9 +139,9 @@ function hydrateDraftsSync(): void {
 function serializeDrafts(): Record<string, string | MobileChatDraftData> {
   const out: Record<string, string | MobileChatDraftData> = {};
   for (const [id, data] of draftMap.entries()) {
-    if (data.replyTo === null && data.text.length > 0) {
+    if (data.replyTo === null && data.text.trim().length > 0) {
       out[id] = data.text;
-    } else if (data.text.length > 0 || data.replyTo !== null) {
+    } else if (data.text.trim().length > 0 || data.replyTo !== null) {
       out[id] = data;
     }
   }
@@ -189,29 +197,33 @@ export function setChatDraftData(
   if (!conversationId) return;
   hydrateDraftsSync();
 
+  const quoteText = data.replyTo?.quoteText?.trim() || undefined;
   const rawReply = data.replyTo
     ? {
         id: data.replyTo.id,
         senderName: data.replyTo.senderName,
         preview: data.replyTo.preview,
+        ...(quoteText ? { quoteText } : {}),
       }
     : null;
-  const skipBareSlash = Boolean(opts?.isPlushkinBot && data.text.trim() === "/" && !rawReply);
+  const cleanText = data.text.trim().length > 0 ? data.text : "";
+  const skipBareSlash = Boolean(opts?.isPlushkinBot && cleanText.trim() === "/" && !rawReply);
   if (skipBareSlash) return;
 
-  const hasContent = data.text.length > 0 || rawReply !== null;
+  const hasContent = cleanText.length > 0 || rawReply !== null;
   const prev = draftMap.get(conversationId);
   const unchanged = hasContent
     ? prev !== undefined &&
-      prev.text === data.text &&
+      prev.text === cleanText &&
       (prev.replyTo?.id ?? null) === (rawReply?.id ?? null) &&
       (prev.replyTo?.senderName ?? null) === (rawReply?.senderName ?? null) &&
-      (prev.replyTo?.preview ?? null) === (rawReply?.preview ?? null)
+      (prev.replyTo?.preview ?? null) === (rawReply?.preview ?? null) &&
+      (prev.replyTo?.quoteText ?? null) === (rawReply?.quoteText ?? null)
     : prev === undefined;
 
   if (unchanged) return;
 
-  if (hasContent) draftMap.set(conversationId, { text: data.text, replyTo: rawReply });
+  if (hasContent) draftMap.set(conversationId, { text: cleanText, replyTo: rawReply });
   else draftMap.delete(conversationId);
 
   rebuildDraftsTextSnapshot();

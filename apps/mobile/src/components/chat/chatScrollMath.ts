@@ -29,7 +29,7 @@ export function computeInvertedFeedScrollMetrics(
   const distBottom = Math.max(0, input.contentOffsetY);
   const distTop = Math.max(0, input.contentHeight - (input.contentOffsetY + input.viewportHeight));
   const nearBottom = distBottom < 90 && !input.hasMoreNewer;
-  const showScrollBottom = distBottom > 120 || input.hasMoreNewer;
+  const showScrollBottom = distBottom > 240 || input.hasMoreNewer;
   const shouldLoadOlder =
     input.contentHeight > 0 &&
     distTop < 180 &&

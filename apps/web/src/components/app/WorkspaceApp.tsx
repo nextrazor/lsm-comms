@@ -210,6 +210,7 @@ export function WorkspaceApp({
   const [activeNav, setActiveNav] = useState<NavSection>("chats");
   const [navRailExpanded, toggleNavRailExpanded] = usePersistedBool(RAIL_KEY, false);
   const [chatListExpandedOverride, setChatListExpandedOverride] = useState(false);
+  const [topicsPaneOpen, setTopicsPaneOpen] = useState(true);
   const sidebarSearchInputRef = useRef<HTMLInputElement>(null);
   const [sidebarSearch, setSidebarSearch] = useState("");
   const [socketConnected, setSocketConnected] = useState(false);
@@ -518,7 +519,12 @@ export function WorkspaceApp({
     void resetCompactConvId;
     void resetCompactTopicsEnabled;
     setChatListExpandedOverride(false);
+    setTopicsPaneOpen(true);
   }, [resetCompactConvId, resetCompactTopicsEnabled]);
+  const handleTopicsPaneOpenChange = useCallback((open: boolean) => {
+    setTopicsPaneOpen(open);
+    if (!open) setChatListExpandedOverride(false);
+  }, []);
   const selectedMeetingObj = meetingsDom.selectedMeeting;
   const dashTab = meetingsDom.dashboardTab;
   useEffect(() => {
@@ -721,6 +727,8 @@ export function WorkspaceApp({
     setIsCallMinimized,
     onSelectConv: handleSelectConv,
     isExternalUser,
+    topicsPaneOpen,
+    onTopicsPaneOpenChange: handleTopicsPaneOpenChange,
   });
   const handleConvDragStart = useCallback(
     (id: string, isPinned: boolean, isArchived: boolean, e: React.DragEvent<HTMLElement>) => {
@@ -1135,15 +1143,17 @@ export function WorkspaceApp({
     effectiveNav === "mail" ||
     effectiveNav === "admin";
   const hideDesktopSidebar = effectiveNav === "mail";
-  const isForumGroupOpen =
+  const isForumTopicsPaneOpen =
     isDesktopViewport &&
     effectiveNav === "chats" &&
     activeConversation?.type === "group" &&
-    Boolean(activeConversation.topicsEnabled);
+    Boolean(activeConversation.topicsEnabled) &&
+    topicsPaneOpen;
   const isChatListCompact = shouldCollapseChatListForTopics({
     isDesktopViewport,
     effectiveNav,
     activeConversation,
+    topicsPaneOpen,
     expandedOverride: chatListExpandedOverride,
   });
   const normSearch = sidebarSearch.trim().toLowerCase();
@@ -1226,7 +1236,7 @@ export function WorkspaceApp({
               isExternalUser={isExternalUser}
               isDesktopViewport={isDesktopViewport}
               compact={isChatListCompact}
-              canCollapseToAvatars={isForumGroupOpen}
+              canCollapseToAvatars={isForumTopicsPaneOpen}
               composeMenuOpen={composeMenuOpen}
               setComposeMenuOpen={setComposeMenuOpen}
               sidebarSearch={sidebarSearch}

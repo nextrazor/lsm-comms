@@ -103,6 +103,11 @@ export function ComposeChatModals({
     });
   }, [currentUserId, isGuest, search, users]);
 
+  const groupMemberUsers = useMemo(
+    () => filteredUsers.filter((u) => u.role !== "ai_agent"),
+    [filteredUsers],
+  );
+
   const toggleMember = (uid: string) => {
     setSelectedMembers((prev) =>
       prev.includes(uid) ? prev.filter((id) => id !== uid) : [...prev, uid],
@@ -414,7 +419,7 @@ export function ComposeChatModals({
             style={s.memberSearch}
           />
           <View style={s.listContent}>
-            {filteredUsers.map((u) => (
+            {groupMemberUsers.map((u) => (
               <UserPickRow
                 key={u.id}
                 serverUrl={serverUrl}

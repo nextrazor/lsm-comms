@@ -142,7 +142,7 @@ export function AppOverlaysHost(p: AppOverlaysHostProps) {
     release: p.updateCheck?.latest ?? null,
     updateAvailable: Boolean(p.updateCheck?.updateAvailable),
     isCallBusy: p.isCallBusy,
-    onOpenFallbackModal: () => p.setUpdateModalOpen(true),
+    onOpenChangelogModal: () => p.setUpdateModalOpen(true),
   });
 
   const availabilityRenderers = createMeetingAvailabilityRenderers({
@@ -453,7 +453,9 @@ export function AppOverlaysHost(p: AppOverlaysHostProps) {
         )}
         release={p.updateCheck?.latest ?? null}
         state={mobileAutoUpdate.state}
-        onPress={mobileAutoUpdate.handleBubblePress}
+        onOpenChangelog={() => p.setUpdateModalOpen(true)}
+        onDownload={() => void mobileAutoUpdate.startDownload()}
+        onInstallOrRetry={mobileAutoUpdate.handleInstallPress}
       />
 
       {p.updateModalOpen && p.updateCheck?.latest ? (
@@ -465,6 +467,7 @@ export function AppOverlaysHost(p: AppOverlaysHostProps) {
           release={p.updateCheck?.latest ?? null}
           mandatory={Boolean(p.updateCheck?.mandatory)}
           onDismiss={() => p.setUpdateModalOpen(false)}
+          onStartBackgroundDownload={() => void mobileAutoUpdate.startDownload()}
         />
       ) : null}
     </>

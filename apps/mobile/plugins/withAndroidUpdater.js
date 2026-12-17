@@ -20,6 +20,7 @@ function buildProguardRules(packageName) {
     PROGUARD_MARKER,
     `-keep class ${packageName}.LsmUpdaterModule { *; }`,
     `-keep class ${packageName}.LsmUpdaterPackage { *; }`,
+    `-keep class ${packageName}.LsmUpdaterFileProvider { *; }`,
     "-keepclassmembers class * {",
     "    @com.facebook.react.bridge.ReactMethod <methods>;",
     "}",
@@ -29,6 +30,15 @@ function buildProguardRules(packageName) {
     "-dontwarn org.webrtc.**",
     "",
   ].join("\n");
+}
+
+function buildLsmUpdaterFileProviderKt(packageName) {
+  return `package ${packageName}
+
+import androidx.core.content.FileProvider
+
+class LsmUpdaterFileProvider : FileProvider()
+`;
 }
 
 function buildLsmUpdaterModuleKt(packageName) {
@@ -332,11 +342,15 @@ function withAndroidUpdater(config) {
       appNode.provider = appNode.provider || [];
       const appIdPlaceholder = ["$", "{applicationId}"].join("");
       const authority = `${appIdPlaceholder}.lsmupdater.fileprovider`;
-      const hasProvider = appNode.provider.some((p) => p?.$?.["android:authorities"] === authority);
-      if (!hasProvider) {
+      const existingProvider = appNode.provider.find(
+        (p) => p?.$?.["android:authorities"] === authority,
+      );
+      if (existingProvider?.$) {
+        existingProvider.$["android:name"] = ".LsmUpdaterFileProvider";
+      } else {
         appNode.provider.push({
           $: {
-            "android:name": "androidx.core.content.FileProvider",
+            "android:name": ".LsmUpdaterFileProvider",
             "android:authorities": authority,
             "android:exported": "false",
             "android:grantUriPermissions": "true",
@@ -373,6 +387,11 @@ function withAndroidUpdater(config) {
       fs.writeFileSync(
         path.join(javaDir, "LsmUpdaterPackage.kt"),
         buildLsmUpdaterPackageKt(pkgName),
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(javaDir, "LsmUpdaterFileProvider.kt"),
+        buildLsmUpdaterFileProviderKt(pkgName),
         "utf8",
       );
 

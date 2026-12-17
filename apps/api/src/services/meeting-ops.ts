@@ -53,6 +53,7 @@ import {
   removeLivekitParticipant,
   stopMeetingRecording,
 } from "./livekit.js";
+import { toParticipantDto } from "./meeting-participants-helper.js";
 import { invalidateGlobalStorageUsageCache } from "./quotas.js";
 import { stopAndFinalizeRecording } from "./recording-control.js";
 import { deleteObjectFromS3 } from "./s3.js";
@@ -406,24 +407,6 @@ export function evaluateArtifactAccess(params: {
   return selectedUserIds.includes(viewer.sub);
 }
 
-const toParticipantDto = (p: {
-  userId: string;
-  displayName: string;
-  email: string | null;
-  avatarUrl: string | null;
-  role: MeetingParticipantRole;
-  rsvpStatus: MeetingParticipantDTO["rsvpStatus"];
-  tags: string[] | null;
-}): MeetingParticipantDTO => ({
-  userId: p.userId,
-  displayName: p.displayName,
-  email: p.email,
-  avatarUrl: ensureSignedAvatarUrl("user", p.userId, p.avatarUrl),
-  role: p.role,
-  rsvpStatus: p.rsvpStatus,
-  tags: Array.isArray(p.tags) ? p.tags : [],
-});
-
 export async function listMeetingParticipantsDto(
   callSessionId: string,
 ): Promise<MeetingParticipantDTO[]> {
@@ -432,6 +415,7 @@ export async function listMeetingParticipantsDto(
       userId: meetingParticipants.userId,
       role: meetingParticipants.role,
       rsvpStatus: meetingParticipants.rsvpStatus,
+      isOptional: meetingParticipants.isOptional,
       displayName: users.displayName,
       email: users.email,
       avatarUrl: users.avatarUrl,
@@ -506,6 +490,7 @@ export async function buildCallSummariesBatch(
           userId: meetingParticipants.userId,
           role: meetingParticipants.role,
           rsvpStatus: meetingParticipants.rsvpStatus,
+          isOptional: meetingParticipants.isOptional,
           displayName: users.displayName,
           email: users.email,
           avatarUrl: users.avatarUrl,
@@ -708,6 +693,9 @@ export async function buildCallSummariesBatch(
         participants,
         externalAttendeeEmails: Array.isArray(row.externalAttendeeEmails)
           ? row.externalAttendeeEmails
+          : [],
+        optionalExternalAttendeeEmails: Array.isArray(row.optionalExternalAttendeeEmails)
+          ? row.optionalExternalAttendeeEmails
           : [],
         organizerName:
           participants.find((p) => p.role === "organizer")?.displayName ??

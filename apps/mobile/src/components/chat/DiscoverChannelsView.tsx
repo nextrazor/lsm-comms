@@ -1,10 +1,9 @@
-import { Ionicons } from "@expo/vector-icons";
 import type { ConversationSummaryDTO } from "@lsm/shared/client";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ScrollView, Text, View } from "react-native";
 import { mobileApi } from "../../api";
-import { useAppTheme } from "../../theme";
 import { Btn, createThemedStyles, EmptyState, SearchBar } from "../../ui";
+import { ConversationAvatar } from "./ConversationAvatar";
 
 interface DiscoverChannelsViewProps {
   serverUrl: string;
@@ -23,7 +22,6 @@ export function DiscoverChannelsView({
   onError,
   onJoined,
 }: DiscoverChannelsViewProps) {
-  const { colors } = useAppTheme();
   const s = useStyles();
   const [channels, setChannels] = useState<ConversationSummaryDTO[]>([]);
   const [loading, setLoading] = useState(false);
@@ -89,13 +87,12 @@ export function DiscoverChannelsView({
           filtered.map((ch) => (
             <View key={ch.id} style={s.channelCard}>
               <View style={s.channelCardMain}>
-                <View style={s.channelIcon}>
-                  <Ionicons
-                    name={ch.type === "group" ? "people-outline" : "megaphone-outline"}
-                    size={18}
-                    color={colors.primary}
-                  />
-                </View>
+                <ConversationAvatar
+                  conversation={ch}
+                  serverUrl={serverUrl}
+                  token={token}
+                  size={42}
+                />
                 <View style={s.channelInfo}>
                   <Text style={s.channelTitle} numberOfLines={1}>
                     {ch.title || (ch.type === "group" ? "Группа" : "Канал")}

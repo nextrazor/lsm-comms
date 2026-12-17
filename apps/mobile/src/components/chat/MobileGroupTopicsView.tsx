@@ -12,6 +12,7 @@ import {
 import { useState } from "react";
 import { Alert, FlatList, Pressable, Text, View } from "react-native";
 import { mobileApi } from "../../api";
+import { formatMobilePreview } from "../../chatUtils";
 import { buildTopicMenuActions } from "../../lib/mobileChatTelegramHelpers";
 import { useAppTheme } from "../../theme";
 import {
@@ -60,10 +61,11 @@ const NEW_TOPIC: EditorState = {
 
 function formatTopicPreview(last: ConversationTopicDTO["lastMessage"]): string {
   if (!last) return "Нет сообщений";
+  const preview = formatMobilePreview(last.type, last.content);
   // System/call events carry no human author: no "LSM.Comms:" prefix (Web parity).
   return isSystemMessagePreview(last.senderRole, last.type)
-    ? last.content
-    : `${last.senderName}: ${last.content}`;
+    ? preview
+    : `${last.senderName}: ${preview}`;
 }
 
 /**
@@ -121,11 +123,13 @@ export function MobileGroupTopicsView(p: MobileGroupTopicsViewProps) {
         iconEmoji: editor.iconEmoji,
         iconColor: editor.iconColor,
       };
+      const created = !editor.topic;
       const res = editor.topic
         ? await mobileApi.updateTopic(p.serverUrl, p.token, p.conversationId, editor.topic.id, body)
         : await mobileApi.createTopic(p.serverUrl, p.token, p.conversationId, body);
       p.onTopicChanged(res.topic);
       setEditor(null);
+      if (created) p.onOpenTopic(res.topic);
     } catch (e) {
       p.onError(e instanceof Error ? e.message : "Не удалось сохранить тему");
     } finally {
@@ -226,32 +230,48 @@ export function MobileGroupTopicsView(p: MobileGroupTopicsViewProps) {
             </View>
             <View style={s.center}>
               <View style={s.titleRow}>
-                <Text style={s.title} numberOfLines={1}>
-                  {item.title}
-                </Text>
-                {item.isGeneral ? (
-                  <Ionicons name="star" size={12} color={colors.warning} />
-                ) : item.isPinned ? (
-                  <Ionicons name="pin" size={12} color={colors.textMuted} />
-                ) : null}
-                {item.isClosed ? (
-                  <Ionicons name="lock-closed" size={12} color={colors.textMuted} />
+                <View style={s.titleMain}>
+                  <Text style={s.title} numberOfLines={1}>
+                    {item.title}
+                  </Text>
+                  {item.isGeneral ? (
+                    <Ionicons name="star" size={12} color={colors.warning} />
+                  ) : item.isPinned ? (
+                    <Ionicons name="pin" size={12} color={colors.textMuted} />
+                  ) : null}
+                  {item.isClosed ? (
+                    <Ionicons name="lock-closed" size={12} color={colors.textMuted} />
+                  ) : null}
+                </View>
+                {item.lastMessageAt ? (
+                  <Text style={s.time}>{formatSmartConversationTime(item.lastMessageAt)}</Text>
                 ) : null}
               </View>
-              <Text style={s.preview} numberOfLines={1}>
-                {formatTopicPreview(item.lastMessage)}
-              </Text>
+              <View style={s.previewRow}>
+                <Text style={s.preview} numberOfLines={1}>
+                  {formatTopicPreview(item.lastMessage)}
+                </Text>
+                {item.unreadCount > 0 ? (
+                  <View style={s.badge}>
+                    <Text style={s.badgeTxt}>{formatUnreadBadge(item.unreadCount)}</Text>
+                  </View>
+                ) : null}
+              </View>
             </View>
-            <View style={s.right}>
-              <Text style={s.time}>
-                {item.lastMessageAt ? formatSmartConversationTime(item.lastMessageAt) : ""}
-              </Text>
-              {item.unreadCount > 0 ? (
-                <View style={s.badge}>
-                  <Text style={s.badgeTxt}>{formatUnreadBadge(item.unreadCount)}</Text>
-                </View>
-              ) : null}
-            </View>
+            {canModerate || canEdit(item) ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`Действия для темы ${item.title}`}
+                hitSlop={8}
+                onPress={() => {
+                  hapticMedium();
+                  setMenuTopic(item);
+                }}
+                style={({ pressed }) => [s.moreBtn, pressed && { opacity: 0.65 }]}
+              >
+                <Ionicons name="ellipsis-horizontal" size={17} color={colors.textMuted} />
+              </Pressable>
+            ) : null}
           </Pressable>
         )}
       />
@@ -368,10 +388,11 @@ const useStyles = createThemedStyles((c) => ({
   },
   iconEmoji: { fontSize: 22 },
   center: { flex: 1, minWidth: 0, gap: 3 },
-  titleRow: { flexDirection: "row", alignItems: "center", gap: 6 },
+  titleRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
+  titleMain: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 6 },
   title: { fontSize: 15, fontWeight: "700", color: c.text, flexShrink: 1 },
-  preview: { fontSize: 13, color: c.textSecondary },
-  right: { alignItems: "flex-end", gap: 6, minWidth: 44 },
+  previewRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+  preview: { flex: 1, fontSize: 13, color: c.textSecondary },
   time: { fontSize: 11, color: c.textMuted },
   badge: {
     minWidth: 20,
@@ -383,6 +404,13 @@ const useStyles = createThemedStyles((c) => ({
     justifyContent: "center",
   },
   badgeTxt: { fontSize: 11, fontWeight: "700", color: "#ffffff" },
+  moreBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   fab: {
     position: "absolute",
     right: 16,

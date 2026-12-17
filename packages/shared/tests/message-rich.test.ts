@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import {
   buildContentFromRichBlocks,
+  clearTextFormatting,
   extractQuotablePlainText,
   messageFormatSchema,
   normalizeMessageFormat,
@@ -168,12 +169,16 @@ describe("message-rich contracts and render plans", () => {
     assert.equal(normalizeReplyQuote("   "), null);
 
     const plain = extractQuotablePlainText(
-      "## Заголовок\n**Жирный** и ||секрет||\n>> Скрытая цитата",
+      "## Заголовок\n**Жирный**, *курсив*, _подчёркнутый_, `code` и ||секрет||\n> Цитата\n>> Скрытая цитата",
     );
-    assert.equal(plain, "Заголовок\nЖирный и секрет\nСкрытая цитата");
+    assert.equal(
+      plain,
+      "Заголовок\nЖирный, курсив, подчёркнутый, code и секрет\nЦитата\nСкрытая цитата",
+    );
     assert.deepEqual(splitQuotableFragments(plain), [
       "Заголовок",
-      "Жирный и секрет",
+      "Жирный, курсив, подчёркнутый, code и секрет",
+      "Цитата",
       "Скрытая цитата",
     ]);
   });
@@ -202,5 +207,15 @@ describe("message-rich contracts and render plans", () => {
     const cb = toggleCodeBlockFormat("const x = 1;", 0, 12);
     assert.equal(cb.text, "```\nconst x = 1;\n```");
     assert.equal(toggleCodeBlockFormat(cb.text, 0, cb.text.length).text, "const x = 1;");
+  });
+
+  test("clearTextFormatting strips empty inline wrappers while preserving math and identifiers", () => {
+    for (const raw of ["Тест****", "Тест**", "Тест``", "Тест____", "Тест~~~~", "Тест||||"]) {
+      assert.equal(clearTextFormatting(raw, 0, raw.length).text, "Тест");
+      assert.equal(clearTextFormatting(raw, raw.length, raw.length).text, "Тест");
+    }
+    assert.equal(clearTextFormatting("**Тест****", 0, 0).text, "Тест");
+    assert.equal(clearTextFormatting("2**3", 0, 4).text, "2**3");
+    assert.equal(clearTextFormatting("snake_case_name", 0, 15).text, "snake_case_name");
   });
 });

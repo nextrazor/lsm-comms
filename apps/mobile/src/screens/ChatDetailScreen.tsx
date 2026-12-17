@@ -28,6 +28,8 @@ export type ChatDetailScreenProps = Omit<
   ) => Promise<void>;
   /** Meeting id of the current call; the banner shows "joined" only for THIS chat's session. */
   activeCallMeetingId?: string | null;
+  swipeBackDisabled?: boolean;
+  onSwipeBackDraggingChange?: (dragging: boolean) => void;
 };
 
 /**
@@ -114,7 +116,11 @@ export function ChatDetailScreen(props: ChatDetailScreenProps) {
   ) : undefined;
 
   return (
-    <SwipeBackContainer enabled={!selecting} onBack={handleBack}>
+    <SwipeBackContainer
+      enabled={!selecting && !botsOpen && !props.swipeBackDisabled}
+      onDraggingChange={!telegram.activeTopic ? props.onSwipeBackDraggingChange : undefined}
+      onBack={handleBack}
+    >
       <ChatDetailBody
         {...props}
         onBack={handleBack}

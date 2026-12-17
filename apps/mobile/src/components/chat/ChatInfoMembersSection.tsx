@@ -1,24 +1,51 @@
 import { Ionicons } from "@expo/vector-icons";
-import type { ConversationMemberDTO, MemberRole, PublicUser } from "@lsm/shared/client";
+import type {
+  ConversationMemberDTO,
+  MemberRole,
+  MuteConversationMemberInput,
+  PublicUser,
+} from "@lsm/shared/client";
 import { useMemo, useState } from "react";
-import { Alert, Pressable, Text, View } from "react-native";
+import { Alert, Pressable, ScrollView, Text, View } from "react-native";
 import { mobileApi } from "../../api";
+import {
+  buildMemberActionSheetItems,
+  buildMuteActionSheetItems,
+  buildRoleActionSheetItems,
+} from "../../lib/memberModerationActions";
 import { buildRemoveMemberConfirm } from "../../lib/mobileChatTelegramHelpers";
 import { useAppTheme } from "../../theme";
-import { Btn, createThemedStyles, SearchBar } from "../../ui";
-import { MobileUserAvatar } from "../MobileUserAvatar";
+import { type ActionSheetItem, Btn, createThemedStyles, SearchBar } from "../../ui";
+import { MobileUserAvatar, StatusEmojiBadge } from "../MobileUserAvatar";
 import { UserPickRow } from "../UserPickRow";
+
+function formatMuteBadgeLabel(chatMutedUntil?: string | null): string | null {
+  if (!chatMutedUntil) return null;
+  const ts = Date.parse(chatMutedUntil);
+  if (!Number.isFinite(ts) || ts <= Date.now()) return null;
+  const dt = new Date(ts);
+  if (dt.getUTCFullYear() >= 2090 || ts - Date.now() > 10 * 365 * 24 * 60 * 60 * 1000) {
+    return "Мут навсегда";
+  }
+  return `Мут до ${dt.toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}`;
+}
 
 interface ChatInfoMembersSectionProps {
   serverUrl: string;
   token: string;
   conversationId: string;
   currentUserId: string;
+  canModerate: boolean;
   canManageMembers: boolean;
   members: ConversationMemberDTO[];
   allUsers: PublicUser[];
   onRefreshMembers: () => Promise<void>;
   onOpenUserProfile: (userId: string) => void;
+  onOpenActionSheet: (sheet: {
+    title: string;
+    subtitle?: string;
+    items: ActionSheetItem[];
+  }) => void;
   onError: (msg: string) => void;
 }
 
@@ -38,11 +65,13 @@ export function ChatInfoMembersSection({
   token,
   conversationId,
   currentUserId,
+  canModerate,
   canManageMembers,
   members,
   allUsers,
   onRefreshMembers,
   onOpenUserProfile,
+  onOpenActionSheet,
   onError,
 }: ChatInfoMembersSectionProps) {
   const { colors } = useAppTheme();
@@ -88,56 +117,72 @@ export function ChatInfoMembersSection({
     }
   };
 
+  const canActOnMember = (m: ConversationMemberDTO) => {
+    if (m.userId === currentUserId || m.role === "owner") return false;
+    if (canManageMembers) return true;
+    return canModerate && m.role !== "admin" && m.role !== "moderator";
+  };
+
+  const applyRole = (m: ConversationMemberDTO, nextRole: MemberRole) => {
+    void mobileApi
+      .updateConversationMemberRole(serverUrl, token, conversationId, m.userId, nextRole)
+      .then(() => onRefreshMembers())
+      .catch((e) => onError(e instanceof Error ? e.message : "Не удалось изменить роль"));
+  };
+
+  const applyMute = (m: ConversationMemberDTO, payload: MuteConversationMemberInput) => {
+    void mobileApi
+      .muteConversationMember(serverUrl, token, conversationId, m.userId, payload)
+      .then(() => onRefreshMembers())
+      .catch((e) => onError(e instanceof Error ? e.message : "Не удалось изменить мут"));
+  };
+
+  const openRoleMenu = (m: ConversationMemberDTO) => {
+    onOpenActionSheet({
+      title: `Роль: ${m.displayName}`,
+      subtitle: `Текущая: ${ROLE_META[m.role].label}`,
+      items: buildRoleActionSheetItems(m.role, (role) => applyRole(m, role)),
+    });
+  };
+
+  const openMuteMenu = (m: ConversationMemberDTO) => {
+    const activeMute = formatMuteBadgeLabel(m.chatMutedUntil);
+    onOpenActionSheet({
+      title: `Мут: ${m.displayName}`,
+      subtitle: activeMute ?? "Ограничить отправку сообщений",
+      items: buildMuteActionSheetItems(activeMute, (payload) => applyMute(m, payload)),
+    });
+  };
+
   const openMemberActions = (m: ConversationMemberDTO) => {
-    if (!canManageMembers || m.userId === currentUserId || m.role === "owner") {
+    if (!canActOnMember(m)) {
       onOpenUserProfile(m.userId);
       return;
     }
-    Alert.alert(m.displayName, m.email || undefined, [
-      { text: "Профиль", onPress: () => onOpenUserProfile(m.userId) },
-      {
-        text: m.role === "admin" ? "Сделать участником" : "Назначить админом",
-        onPress: () => {
-          void (async () => {
-            try {
-              await mobileApi.updateConversationMemberRole(
-                serverUrl,
-                token,
-                conversationId,
-                m.userId,
-                m.role === "admin" ? "member" : "admin",
-              );
-              await onRefreshMembers();
-            } catch (e) {
-              onError(e instanceof Error ? e.message : "Не удалось изменить роль");
-            }
-          })();
-        },
-      },
-      {
-        text: "Удалить из чата",
-        style: "destructive",
-        onPress: () => {
+    const activeMute = formatMuteBadgeLabel(m.chatMutedUntil);
+    onOpenActionSheet({
+      title: m.displayName,
+      subtitle: m.email || undefined,
+      items: buildMemberActionSheetItems({
+        member: m,
+        activeMuteLabel: activeMute,
+        canManageMembers,
+        onProfile: () => onOpenUserProfile(m.userId),
+        onOpenRoles: () => setTimeout(() => openRoleMenu(m), 0),
+        onOpenMute: () => setTimeout(() => openMuteMenu(m), 0),
+        onRemove: () => {
           const confirm = buildRemoveMemberConfirm(m.displayName, () => {
-            void (async () => {
-              try {
-                await mobileApi.removeConversationMember(
-                  serverUrl,
-                  token,
-                  conversationId,
-                  m.userId,
-                );
-                await onRefreshMembers();
-              } catch (e) {
-                onError(e instanceof Error ? e.message : "Не удалось удалить участника");
-              }
-            })();
+            void mobileApi
+              .removeConversationMember(serverUrl, token, conversationId, m.userId)
+              .then(() => onRefreshMembers())
+              .catch((e) =>
+                onError(e instanceof Error ? e.message : "Не удалось удалить участника"),
+              );
           });
           Alert.alert(confirm.title, confirm.message, confirm.buttons);
         },
-      },
-      { text: "Отмена", style: "cancel" },
-    ]);
+      }),
+    });
   };
 
   const roleStyle = (role: MemberRole) => {
@@ -177,8 +222,13 @@ export function ChatInfoMembersSection({
             onChangeText={setAddSearch}
             placeholder="Найти сотрудника для добавления..."
           />
-          <View style={s.candidatesList}>
-            {candidates.slice(0, 15).map((u) => (
+          <ScrollView
+            nestedScrollEnabled
+            showsVerticalScrollIndicator={false}
+            style={s.candidatesScroll}
+            contentContainerStyle={s.candidatesList}
+          >
+            {candidates.slice(0, 30).map((u) => (
               <UserPickRow
                 key={u.id}
                 serverUrl={serverUrl}
@@ -192,7 +242,7 @@ export function ChatInfoMembersSection({
                 }
               />
             ))}
-          </View>
+          </ScrollView>
           <Btn
             label={`Добавить (${selectedToAdd.length})`}
             variant="primary"
@@ -213,6 +263,8 @@ export function ChatInfoMembersSection({
           const badge = roleStyle(m.role);
           const showRoleBadge = m.role === "owner" || m.role === "admin" || m.role === "moderator";
           const isExternal = m.isExternal || m.userRole === "guest";
+          const muteLabel = formatMuteBadgeLabel(m.chatMutedUntil);
+          const canAct = canActOnMember(m);
           return (
             <Pressable
               key={m.userId}
@@ -231,12 +283,24 @@ export function ChatInfoMembersSection({
                   <Text style={s.memberName} numberOfLines={1}>
                     {m.displayName}
                   </Text>
+                  <StatusEmojiBadge emoji={m.statusEmoji} size={13} />
                   {showRoleBadge ? (
                     <View style={[s.badge, { backgroundColor: badge.bg }]}>
                       <Ionicons name="shield-checkmark" size={11} color={badge.fg} />
                       <Text style={[s.badgeTxt, { color: badge.fg }]}>
                         {ROLE_META[m.role].label}
                       </Text>
+                    </View>
+                  ) : null}
+                  {m.role === "readonly" ? (
+                    <View style={[s.badge, { backgroundColor: colors.surfaceAlt }]}>
+                      <Text style={[s.badgeTxt, { color: colors.textMuted }]}>Только чтение</Text>
+                    </View>
+                  ) : null}
+                  {muteLabel ? (
+                    <View style={[s.badge, { backgroundColor: colors.dangerSurface }]}>
+                      <Ionicons name="notifications-off" size={10} color={colors.dangerText} />
+                      <Text style={[s.badgeTxt, { color: colors.dangerText }]}>{muteLabel}</Text>
                     </View>
                   ) : null}
                   {isExternal ? (
@@ -249,8 +313,13 @@ export function ChatInfoMembersSection({
                   {m.statusText || m.email || ROLE_META[m.role].label}
                 </Text>
               </View>
-              {canManageMembers && m.userId !== currentUserId && m.role !== "owner" ? (
-                <Pressable hitSlop={8} onPress={() => openMemberActions(m)}>
+              {canAct ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Действия с участником ${m.displayName}`}
+                  hitSlop={8}
+                  onPress={() => openMemberActions(m)}
+                >
                   <Ionicons name="ellipsis-vertical" size={16} color={colors.textMuted} />
                 </Pressable>
               ) : null}
@@ -290,7 +359,8 @@ const useStyles = createThemedStyles((c) => ({
     borderColor: c.surfaceBorder,
     gap: 8,
   },
-  candidatesList: { gap: 6, maxHeight: 220 },
+  candidatesScroll: { maxHeight: 220 },
+  candidatesList: { gap: 6 },
   list: { gap: 6, paddingBottom: 16 },
   memberRow: {
     flexDirection: "row",

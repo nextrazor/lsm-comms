@@ -52,6 +52,8 @@ const IDLE_SNAP: VoiceSnap = {
 
 let singletonPlayer: AudioPlayer | null = null;
 let activeSrc: string | null = null;
+let trackEpoch = 0;
+let loadedEpoch = 0;
 let snap: VoiceSnap = IDLE_SNAP;
 let pendingSeekSec: number | null = null;
 const srcListeners = new Map<string, Set<() => void>>();
@@ -81,8 +83,9 @@ function ensurePlayer(): AudioPlayer {
   if (singletonPlayer) return singletonPlayer;
   const player = createAudioPlayer(null, { updateInterval: 150, keepAudioSessionActive: false });
   player.addListener("playbackStatusUpdate", (st: AudioStatus) => {
-    if (!activeSrc) return;
+    if (!activeSrc || loadedEpoch !== trackEpoch) return;
     if (st.didJustFinish) {
+      if (st.duration <= 0 && snap.buffering) return;
       try {
         player.pause();
         void player.seekTo(0).catch(() => {});
@@ -138,8 +141,15 @@ async function startOrToggleVoice(src: string, rate: 1 | 1.5 | 2, seekSec?: numb
     return;
   }
   const sameSrc = activeSrc === src;
+  const myEpoch = sameSrc ? trackEpoch : ++trackEpoch;
   if (!sameSrc) {
     const prev = activeSrc;
+    loadedEpoch = 0;
+    try {
+      singletonPlayer?.pause();
+    } catch {
+      /* ignore */
+    }
     activeSrc = src;
     pendingSeekSec = seekSec ?? null;
     snap = {
@@ -164,11 +174,13 @@ async function startOrToggleVoice(src: string, rate: 1 | 1.5 | 2, seekSec?: numb
       /* non-fatal */
     }
   }
-  if (activeSrc !== src) return;
+  if (activeSrc !== src || trackEpoch !== myEpoch) return;
   try {
     const p = ensurePlayer();
-    if (!sameSrc) p.replace(src);
-    else if (seekSec !== undefined) await p.seekTo(seekSec).catch(() => {});
+    if (!sameSrc) {
+      loadedEpoch = myEpoch;
+      p.replace(src);
+    } else if (seekSec !== undefined) await p.seekTo(seekSec).catch(() => {});
     else if (snap.duration > 0 && snap.currentTime >= snap.duration - 0.15)
       await p.seekTo(0).catch(() => {});
     p.shouldCorrectPitch = true;
@@ -354,8 +366,10 @@ export const MobileVoicePlayer = memo(function MobileVoicePlayer({
       0,
       Math.min(effectiveDuration, (barIndex / bars.length) * effectiveDuration),
     );
-    if (status.active && singletonPlayer) void singletonPlayer.seekTo(targetSec).catch(() => {});
-    else void startOrToggleVoice(src, playbackRate, targetSec);
+    if (status.active && singletonPlayer) {
+      setSnap({ ...snap, currentTime: targetSec });
+      void singletonPlayer.seekTo(targetSec).catch(() => {});
+    } else void startOrToggleVoice(src, playbackRate, targetSec);
   };
 
   const activeBars = Math.round(

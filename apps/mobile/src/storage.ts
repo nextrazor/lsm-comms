@@ -29,6 +29,7 @@ const K = {
   audioOutput: "lsm_comms_audio_output_pref_v1",
   virtualBgId: "lsm_comms_virtual_bg_id_v1",
   pushPrefs: "lsm_comms_push_prefs_v1",
+  bgServiceEnabled: "lsm_comms_bg_service_enabled_v1",
   deviceId: "lsm_comms_mobile_device_id_v1",
 } as const;
 
@@ -314,6 +315,16 @@ export async function savePushPrefs(prefs: Partial<MobilePushPrefs>): Promise<Mo
   };
   await writeKey(K.pushPrefs, JSON.stringify(next));
   return next;
+}
+
+export async function getBackgroundServiceEnabled(): Promise<boolean> {
+  const raw = await readKey(K.bgServiceEnabled);
+  return raw !== "0";
+}
+
+export async function saveBackgroundServiceEnabled(enabled: boolean): Promise<boolean> {
+  await writeKey(K.bgServiceEnabled, enabled ? "1" : "0");
+  return enabled;
 }
 
 export async function getOrCreateMobileDeviceId(): Promise<string> {

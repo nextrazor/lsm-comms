@@ -13,17 +13,21 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { MobileUserAvatar } from "../components/MobileUserAvatar";
 import { cardShadow, RADII, useAppTheme } from "../theme";
 import { createThemedStyles, type IoniconName } from "./styles";
+import { ToastMessageActions } from "./ToastMessageActions";
 
 export type ToastKind = "info" | "success" | "warning" | "error" | "message";
 
 export interface InAppToastState {
   id: string;
+  groupKey?: string;
   title: string;
   body?: string;
   kind: ToastKind;
   durationMs?: number;
   actionLabel?: string;
   onAction?: () => void;
+  onQuickReply?: (text: string) => Promise<void> | void;
+  onMarkRead?: () => Promise<void> | void;
   onPress?: () => void;
   avatarUrl?: string | null;
   senderName?: string;
@@ -215,7 +219,7 @@ function ToastCard({
   const isMessage = toast.kind === "message";
   const primaryHandler = toast.onPress ?? toast.onAction;
   const effectiveActionLabel =
-    toast.actionLabel ?? (isMessage && primaryHandler ? "Перейти к чату" : undefined);
+    toast.actionLabel ?? (isMessage && primaryHandler ? "Перейти" : undefined);
 
   const swipeOpacity = translateX.interpolate({
     inputRange: [-220, 0, 220],
@@ -270,118 +274,119 @@ function ToastCard({
       ]}
     >
       <View style={[s.accentBar, { backgroundColor: meta.accent }]} />
-      {collapsed ? (
-        <Pressable
-          onPress={() => setCollapsed(false)}
-          onPressIn={pauseTimer}
-          onPressOut={resumeTimer}
-          style={s.collapsedTouch}
-        >
-          {isMessage ? (
-            <MobileUserAvatar
-              serverUrl={toast.serverUrl ?? ""}
-              displayName={toast.senderName ?? toast.title}
-              avatarUrl={toast.avatarUrl}
-              size={24}
-              fontSize={10}
-            />
-          ) : (
-            <View style={[s.iconBoxCompact, { backgroundColor: meta.iconBg }]}>
-              <Ionicons name={meta.icon} size={14} color={meta.iconFg} />
-            </View>
-          )}
-          <Text style={s.title} numberOfLines={1}>
-            {toast.title}
-          </Text>
-        </Pressable>
-      ) : (
-        <Pressable
-          disabled={!primaryHandler}
-          onPress={handleCardPress}
-          onPressIn={pauseTimer}
-          onPressOut={resumeTimer}
-          style={s.mainTouch}
-        >
-          {isMessage ? (
-            <MobileUserAvatar
-              serverUrl={toast.serverUrl ?? ""}
-              displayName={toast.senderName ?? toast.title}
-              avatarUrl={toast.avatarUrl}
-              size={36}
-              fontSize={13}
-            />
-          ) : (
-            <View style={[s.iconBox, { backgroundColor: meta.iconBg }]}>
-              <Ionicons name={meta.icon} size={17} color={meta.iconFg} />
-            </View>
-          )}
-          <View style={s.content}>
-            <View style={s.titleRow}>
+      <View style={s.cardBodyCol}>
+        <View style={s.topRow}>
+          {collapsed ? (
+            <Pressable
+              onPress={() => setCollapsed(false)}
+              onPressIn={pauseTimer}
+              onPressOut={resumeTimer}
+              style={s.collapsedTouch}
+            >
+              {isMessage ? (
+                <MobileUserAvatar
+                  serverUrl={toast.serverUrl ?? ""}
+                  displayName={toast.senderName ?? toast.title}
+                  avatarUrl={toast.avatarUrl}
+                  size={24}
+                  fontSize={10}
+                />
+              ) : (
+                <View style={[s.iconBoxCompact, { backgroundColor: meta.iconBg }]}>
+                  <Ionicons name={meta.icon} size={14} color={meta.iconFg} />
+                </View>
+              )}
               <Text style={s.title} numberOfLines={1}>
                 {toast.title}
               </Text>
+            </Pressable>
+          ) : (
+            <Pressable
+              disabled={!primaryHandler}
+              onPress={handleCardPress}
+              onPressIn={pauseTimer}
+              onPressOut={resumeTimer}
+              style={s.mainTouch}
+            >
               {isMessage ? (
-                <View style={s.newPill}>
-                  <Text style={s.newPillText}>новое</Text>
+                <MobileUserAvatar
+                  serverUrl={toast.serverUrl ?? ""}
+                  displayName={toast.senderName ?? toast.title}
+                  avatarUrl={toast.avatarUrl}
+                  size={36}
+                  fontSize={13}
+                />
+              ) : (
+                <View style={[s.iconBox, { backgroundColor: meta.iconBg }]}>
+                  <Ionicons name={meta.icon} size={17} color={meta.iconFg} />
                 </View>
-              ) : null}
-            </View>
-            {toast.body ? (
-              <Text style={s.body} numberOfLines={2}>
-                {showSenderPrefix ? (
-                  <>
-                    <Text style={s.senderPrefix}>{toast.senderName}: </Text>
-                    {toast.body}
-                  </>
-                ) : (
-                  toast.body
-                )}
-              </Text>
-            ) : null}
-            {effectiveActionLabel && (toast.onAction || toast.onPress) ? (
-              <Pressable
-                testID="workspace-toast-action"
-                hitSlop={6}
-                onPress={() => {
-                  const fn = toast.onAction ?? toast.onPress;
-                  dismissNow();
-                  fn?.();
-                }}
-                style={({ pressed }) => [
-                  s.actionPill,
-                  { borderColor: meta.border, backgroundColor: meta.iconBg },
-                  pressed && { opacity: 0.76 },
-                ]}
-              >
-                <Text style={[s.actionText, { color: meta.iconFg }]}>{effectiveActionLabel}</Text>
-              </Pressable>
-            ) : null}
+              )}
+              <View style={s.content}>
+                <View style={s.titleRow}>
+                  <Text style={s.title} numberOfLines={1}>
+                    {toast.title}
+                  </Text>
+                  {isMessage ? (
+                    <View style={s.newPill}>
+                      <Text style={s.newPillText}>новое</Text>
+                    </View>
+                  ) : null}
+                </View>
+                {toast.body ? (
+                  <Text style={[s.body, isMessage && s.bodyMessage]} numberOfLines={2}>
+                    {showSenderPrefix ? (
+                      <>
+                        <Text style={s.senderPrefix}>{toast.senderName}: </Text>
+                        {toast.body}
+                      </>
+                    ) : (
+                      toast.body
+                    )}
+                  </Text>
+                ) : null}
+              </View>
+            </Pressable>
+          )}
+          <View style={s.controlRow}>
+            <Pressable
+              testID="workspace-toast-collapse"
+              accessibilityLabel={collapsed ? "Развернуть уведомление" : "Свернуть уведомление"}
+              hitSlop={8}
+              onPress={() => setCollapsed((prev) => !prev)}
+              style={({ pressed }) => [s.closeBtn, pressed && { opacity: 0.65 }]}
+            >
+              <Ionicons
+                name={collapsed ? "chevron-down" : "chevron-up"}
+                size={16}
+                color={colors.textMuted}
+              />
+            </Pressable>
+            <Pressable
+              testID="workspace-toast-dismiss"
+              accessibilityLabel="Закрыть уведомление"
+              hitSlop={8}
+              onPress={dismissNow}
+              style={({ pressed }) => [s.closeBtn, pressed && { opacity: 0.65 }]}
+            >
+              <Ionicons name="close" size={16} color={colors.textMuted} />
+            </Pressable>
           </View>
-        </Pressable>
-      )}
-      <View style={s.controlRow}>
-        <Pressable
-          testID="workspace-toast-collapse"
-          accessibilityLabel={collapsed ? "Развернуть уведомление" : "Свернуть уведомление"}
-          hitSlop={8}
-          onPress={() => setCollapsed((prev) => !prev)}
-          style={({ pressed }) => [s.closeBtn, pressed && { opacity: 0.65 }]}
-        >
-          <Ionicons
-            name={collapsed ? "chevron-down" : "chevron-up"}
-            size={16}
-            color={colors.textMuted}
+        </View>
+        {!collapsed ? (
+          <ToastMessageActions
+            actionLabel={effectiveActionLabel}
+            onAction={toast.onAction ?? toast.onPress}
+            onQuickReply={toast.onQuickReply}
+            onMarkRead={toast.onMarkRead}
+            accentBorder={meta.border}
+            accentBg={meta.iconBg}
+            accentFg={meta.iconFg}
+            onPauseTimer={pauseTimer}
+            onResumeTimer={resumeTimer}
+            onDismiss={dismissNow}
+            onDismissGroup={toast.groupKey ? () => onDismiss(`group:${toast.groupKey}`) : undefined}
           />
-        </Pressable>
-        <Pressable
-          testID="workspace-toast-dismiss"
-          accessibilityLabel="Закрыть уведомление"
-          hitSlop={8}
-          onPress={dismissNow}
-          style={({ pressed }) => [s.closeBtn, pressed && { opacity: 0.65 }]}
-        >
-          <Ionicons name="close" size={16} color={colors.textMuted} />
-        </Pressable>
+        ) : null}
       </View>
     </Animated.View>
   );
@@ -424,7 +429,11 @@ export function useToastStack(maxToasts = 4) {
   const [toasts, setToasts] = useState<InAppToastState[]>([]);
 
   const dismissToast = useCallback((id: string) => {
-    setToasts((prev) => prev.filter((item) => item.id !== id));
+    setToasts((prev) =>
+      id.startsWith("group:")
+        ? prev.filter((item) => item.groupKey !== id.slice(6))
+        : prev.filter((item) => item.id !== id),
+    );
   }, []);
 
   const pushToast = useCallback(
@@ -478,6 +487,15 @@ const useStyles = createThemedStyles((colors) => ({
     bottom: 0,
     width: 4,
   },
+  cardBodyCol: {
+    flex: 1,
+    minWidth: 0,
+  },
+  topRow: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 6,
+  },
   mainTouch: {
     flex: 1,
     flexDirection: "row",
@@ -525,6 +543,9 @@ const useStyles = createThemedStyles((colors) => ({
     color: colors.textSecondary,
     fontSize: 12.5,
     lineHeight: 17,
+  },
+  bodyMessage: {
+    minHeight: 34,
   },
   senderPrefix: {
     color: colors.text,

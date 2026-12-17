@@ -4,6 +4,7 @@ import {
   type ActiveGroupVideoChatDTO,
   CHAT_QUICK_REACTIONS,
   type ChatMessageDTO,
+  type ConversationMemberDTO,
   type ConversationSummaryDTO,
   type ConversationTopicDTO,
   canPinForAllInConversation,
@@ -13,11 +14,27 @@ import {
   type MessageActionContext,
   shouldCommitSwipeReply,
 } from "@lsm/shared/client";
+import { resolvePostEditComposerState } from "../src/components/chat/composerFormattingHelpers.ts";
+import { resolveInChatSearchMode } from "../src/lib/chatSearchHelpers.ts";
+import {
+  cancelDeferredOpenEmojiPack,
+  emitOpenEmojiPack,
+  emitOpenEmojiPackDeferred,
+  type MobileOpenEmojiPackTarget,
+  subscribeOpenEmojiPack,
+} from "../src/lib/emojiPackEvents.ts";
+import { shouldShowLightboxBottomBar } from "../src/lib/imageLightboxMath.ts";
+import {
+  buildMemberActionSheetItems,
+  buildMuteActionSheetItems,
+  buildRoleActionSheetItems,
+} from "../src/lib/memberModerationActions.ts";
 import {
   buildComposerDraftKey,
   buildEndVideoChatConfirm,
   buildMessageMenuActions,
   buildTopicMenuActions,
+  canEmbedTrailingMeta,
   clampSwipeBackOffset,
   computeChipScrollX,
   DOUBLE_TAP_REACTION,
@@ -32,7 +49,9 @@ import {
   SWIPE_BACK_EDGE_WIDTH,
   SWIPE_REPLY_ICON_RANGE,
   shouldCompleteSwipeBack,
+  shouldShowPollResults,
   shouldWaitForTopicsBeforeJump,
+  stripSensitiveUrlParams,
   totalTopicUnread,
 } from "../src/lib/mobileChatTelegramHelpers.ts";
 
@@ -386,4 +405,217 @@ test("conversation row badges and folder chip scroll offset", () => {
   assert.equal(formatLiveBadge(-2), "В эфире · 0");
   assert.equal(computeChipScrollX(300, 80, 360), 160);
   assert.equal(computeChipScrollX(10, 60, 360), 0);
+});
+
+test("canEmbedTrailingMeta embeds time inside paragraphs but keeps code/lists separate", () => {
+  assert.equal(canEmbedTrailingMeta(""), false);
+  assert.equal(canEmbedTrailingMeta("Обычное сообщение в чате"), true);
+  assert.equal(canEmbedTrailingMeta("Заголовок\n\nФинальный абзац"), true);
+  assert.equal(canEmbedTrailingMeta("```ts\nconst a = 1;\n```"), false);
+  assert.equal(canEmbedTrailingMeta("- Первый пункт\n- Второй пункт"), false);
+});
+
+test("member moderation ActionSheet builders expose all actions without Android 3-button truncation", () => {
+  const member = {
+    userId: "u2",
+    displayName: "Елена Крылова",
+    email: "qa_user3@lsm.local",
+    role: "member",
+  } as ConversationMemberDTO;
+
+  let removed = 0;
+  const fullActions = buildMemberActionSheetItems({
+    member,
+    activeMuteLabel: "Мут до 17.12, 23:24",
+    canManageMembers: true,
+    onProfile: () => {},
+    onOpenRoles: () => {},
+    onOpenMute: () => {},
+    onRemove: () => {
+      removed += 1;
+    },
+  });
+  assert.deepEqual(
+    fullActions.map((it) => it.label),
+    ["Профиль", "Изменить роль…", "Мут (активен)…", "Удалить из чата"],
+  );
+  fullActions[3]?.onPress();
+  assert.equal(removed, 1);
+
+  const modActions = buildMemberActionSheetItems({
+    member,
+    activeMuteLabel: null,
+    canManageMembers: false,
+    onProfile: () => {},
+    onOpenRoles: () => {},
+    onOpenMute: () => {},
+    onRemove: () => {},
+  });
+  assert.deepEqual(
+    modActions.map((it) => it.label),
+    ["Профиль", "Замутить в чате…"],
+  );
+
+  assert.equal(buildRoleActionSheetItems("member", () => {}).length, 3);
+  assert.equal(buildMuteActionSheetItems(null, () => {}).length, 4);
+  const mutedOptions = buildMuteActionSheetItems("Мут навсегда", () => {});
+  assert.equal(mutedOptions.length, 5);
+  assert.equal(mutedOptions[0]?.label, "Снять мут");
+});
+
+test("resolveInChatSearchMode selects feed vs global/attachment endpoints accurately", () => {
+  assert.deepEqual(
+    resolveInChatSearchMode({
+      query: "   ",
+      attachmentsOnly: false,
+      onlyCurrentChat: true,
+      conversationId: "conv-1",
+    }),
+    { active: false, useGlobalEndpoint: false },
+  );
+  assert.deepEqual(
+    resolveInChatSearchMode({
+      query: "релиз",
+      attachmentsOnly: false,
+      onlyCurrentChat: true,
+      conversationId: "conv-1",
+    }),
+    { active: true, useGlobalEndpoint: false, conversationId: "conv-1" },
+  );
+  assert.deepEqual(
+    resolveInChatSearchMode({
+      query: "",
+      attachmentsOnly: true,
+      onlyCurrentChat: true,
+      conversationId: "conv-1",
+    }),
+    { active: true, useGlobalEndpoint: true, conversationId: "conv-1" },
+  );
+  assert.deepEqual(
+    resolveInChatSearchMode({
+      query: "отчёт",
+      attachmentsOnly: true,
+      onlyCurrentChat: false,
+      conversationId: "conv-1",
+    }),
+    { active: true, useGlobalEndpoint: true, conversationId: undefined },
+  );
+});
+
+test("shouldShowLightboxBottomBar hides gallery pager while zoomed in", () => {
+  assert.equal(
+    shouldShowLightboxBottomBar({
+      chromeVisible: true,
+      zoomed: false,
+      hasCaption: false,
+      totalCount: 12,
+    }),
+    true,
+  );
+  assert.equal(
+    shouldShowLightboxBottomBar({
+      chromeVisible: true,
+      zoomed: true,
+      hasCaption: true,
+      totalCount: 12,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldShowLightboxBottomBar({
+      chromeVisible: false,
+      zoomed: false,
+      hasCaption: true,
+      totalCount: 4,
+    }),
+    false,
+  );
+});
+
+test("emitOpenEmojiPackDeferred fires outside component lifecycle and yields to direct/cancel", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const received: MobileOpenEmojiPackTarget[] = [];
+  const unsub = subscribeOpenEmojiPack((target) => {
+    received.push(target);
+  });
+  try {
+    emitOpenEmojiPackDeferred({ mode: "create" }, 180);
+    t.mock.timers.tick(179);
+    assert.equal(received.length, 0);
+    t.mock.timers.tick(1);
+    assert.deepEqual(received, [{ mode: "create" }]);
+
+    // Direct emit cancels any stale pending deferred emit
+    emitOpenEmojiPackDeferred({ slug: "old-pack" }, 180);
+    emitOpenEmojiPack({ slug: "new-pack" });
+    t.mock.timers.tick(250);
+    assert.deepEqual(received, [{ mode: "create" }, { slug: "new-pack" }]);
+
+    // Explicit cancel prevents firing
+    emitOpenEmojiPackDeferred({ itemId: "item-1" }, 180);
+    cancelDeferredOpenEmojiPack();
+    t.mock.timers.tick(250);
+    assert.equal(received.length, 2);
+  } finally {
+    cancelDeferredOpenEmojiPack();
+    unsub();
+    t.mock.timers.reset();
+  }
+});
+
+test("stripSensitiveUrlParams removes auth tokens while keeping path and benign params", () => {
+  assert.equal(
+    stripSensitiveUrlParams(
+      "https://comms.example.test/api/v1/attachments/a1?download=1&token=secret.jwt.here",
+    ),
+    "https://comms.example.test/api/v1/attachments/a1?download=1",
+  );
+  assert.equal(
+    stripSensitiveUrlParams(
+      "http://10.0.2.2:4000/img.png?access_token=abc&jwt=xyz&auth=123&size=full",
+    ),
+    "http://10.0.2.2:4000/img.png?size=full",
+  );
+  assert.equal(
+    stripSensitiveUrlParams("https://comms.example.test/plain.png?v=2"),
+    "https://comms.example.test/plain.png?v=2",
+  );
+  assert.equal(stripSensitiveUrlParams("not a valid url"), "not a valid url");
+});
+
+test("shouldShowPollResults hides percentages until voted, closed, or read-only", () => {
+  const unvoted = {
+    closedAt: null,
+    options: [{ votedByMe: false }, { votedByMe: false }],
+  };
+  assert.equal(shouldShowPollResults(unvoted, true), false);
+  assert.equal(shouldShowPollResults(unvoted, false), true);
+  assert.equal(shouldShowPollResults({ ...unvoted, closedAt: "2026-05-01T10:00:00Z" }, true), true);
+  assert.equal(
+    shouldShowPollResults(
+      {
+        closedAt: null,
+        options: [{ votedByMe: true }, { votedByMe: false }],
+      },
+      true,
+    ),
+    true,
+  );
+});
+
+test("resolvePostEditComposerState restores pre-edit draft and partial quote safely", () => {
+  const reply = msg({ id: "m-orig", content: "Привет мир" });
+  assert.deepEqual(
+    resolvePostEditComposerState({
+      text: "Мой черновик",
+      replyTo: reply,
+      replyQuote: "Привет",
+    }),
+    { text: "Мой черновик", replyTo: reply, replyQuote: "Привет" },
+  );
+  assert.deepEqual(resolvePostEditComposerState(null), {
+    text: "",
+    replyTo: null,
+    replyQuote: null,
+  });
 });

@@ -7,7 +7,7 @@ import {
 } from "@lsm/shared/emoji-catalog";
 import * as SecureStore from "expo-secure-store";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { FlatList, Pressable, ScrollView, Text, View } from "react-native";
+import { FlatList, Pressable, ScrollView, Text, useWindowDimensions, View } from "react-native";
 import { useAppTheme } from "../theme";
 import { createThemedStyles, ModalSheet, SearchBar } from "../ui";
 import { MobileEmojiGlyph } from "./MobileEmojiGlyph";
@@ -57,13 +57,24 @@ async function wipeRecentEmojis(): Promise<void> {
 }
 
 interface EmojiCatalogBodyProps {
+  bodyHeight?: number;
+  fill?: boolean;
   onSelect: (emoji: string) => void;
   onBackspace?: () => void;
 }
 
-export function EmojiCatalogBody({ onSelect, onBackspace }: EmojiCatalogBodyProps) {
+export function EmojiCatalogBody({
+  bodyHeight: bodyHeightProp,
+  fill = false,
+  onSelect,
+  onBackspace,
+}: EmojiCatalogBodyProps) {
   const { colors } = useAppTheme();
   const s = useStyles();
+  const { height } = useWindowDimensions();
+  const containerStyle = fill
+    ? s.bodyFill
+    : { height: bodyHeightProp ?? Math.min(460, Math.max(300, Math.round(height * 0.5))) };
   const [search, setSearch] = useState("");
   const [recent, setRecent] = useState<string[]>(recentCache ?? []);
   const [activeCat, setActiveCat] = useState<"recent" | EmojiCategoryId>(
@@ -108,7 +119,7 @@ export function EmojiCatalogBody({ onSelect, onBackspace }: EmojiCatalogBodyProp
   };
 
   return (
-    <View style={s.body}>
+    <View style={[s.body, containerStyle]}>
       <View style={s.searchRow}>
         <View style={s.searchWrap}>
           <SearchBar value={search} onChangeText={setSearch} placeholder="Поиск эмодзи..." />
@@ -128,20 +139,23 @@ export function EmojiCatalogBody({ onSelect, onBackspace }: EmojiCatalogBodyProp
       {!search.trim() ? (
         <ScrollView
           horizontal
+          style={s.catsScroll}
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={s.catsRow}
         >
           {recent.length > 0 ? (
             <Pressable
+              accessibilityRole="tab"
+              accessibilityLabel="Недавние"
+              accessibilityState={{ selected: activeCat === "recent" }}
               onPress={() => setActiveCat("recent")}
               style={[s.catPill, activeCat === "recent" && s.catPillActive]}
             >
               <Ionicons
                 name="time-outline"
-                size={15}
+                size={17}
                 color={activeCat === "recent" ? "#ffffff" : colors.textSecondary}
               />
-              <Text style={[s.catLabel, activeCat === "recent" && s.catLabelActive]}>Недавние</Text>
             </Pressable>
           ) : null}
           {FULL_EMOJI_CATEGORIES.map((cat) => {
@@ -149,11 +163,13 @@ export function EmojiCatalogBody({ onSelect, onBackspace }: EmojiCatalogBodyProp
             return (
               <Pressable
                 key={cat.id}
+                accessibilityRole="tab"
+                accessibilityLabel={cat.label}
+                accessibilityState={{ selected: active }}
                 onPress={() => setActiveCat(cat.id)}
                 style={[s.catPill, active && s.catPillActive]}
               >
-                <MobileEmojiGlyph emoji={cat.icon} size={16} animated={false} />
-                <Text style={[s.catLabel, active && s.catLabelActive]}>{cat.label}</Text>
+                <MobileEmojiGlyph emoji={cat.icon} size={18} animated={false} />
               </Pressable>
             );
           })}
@@ -213,7 +229,8 @@ export function FullEmojiPickerModal({ visible, onSelect, onClose }: FullEmojiPi
 }
 
 const useStyles = createThemedStyles((c) => ({
-  body: { height: 390, gap: 8 },
+  body: { gap: 8 },
+  bodyFill: { flex: 1, minHeight: 0 },
   searchRow: { flexDirection: "row", alignItems: "center", gap: 8 },
   searchWrap: { flex: 1 },
   backspaceBtn: {
@@ -226,22 +243,19 @@ const useStyles = createThemedStyles((c) => ({
     alignItems: "center",
     justifyContent: "center",
   },
+  catsScroll: { flexGrow: 0, flexShrink: 0 },
   catsRow: { gap: 6, paddingVertical: 2, alignItems: "center" },
   catPill: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 5,
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 14,
+    width: 34,
+    height: 34,
+    borderRadius: 12,
     backgroundColor: c.surfaceAlt,
     borderWidth: 1,
     borderColor: c.surfaceBorder,
+    alignItems: "center",
+    justifyContent: "center",
   },
   catPillActive: { backgroundColor: c.primary, borderColor: c.primary },
-  catIcon: { fontSize: 14 },
-  catLabel: { fontSize: 12, fontWeight: "600", color: c.textSecondary },
-  catLabelActive: { color: "#ffffff" },
   recentBar: {
     flexDirection: "row",
     alignItems: "center",

@@ -27,6 +27,7 @@ import {
   plainInlineText,
 } from "./mobileMarkdownStyles";
 
+export { canEmbedTrailingMeta } from "../lib/mobileChatTelegramHelpers";
 export { MobileLinkPreviews };
 
 interface InlineMarks {
@@ -129,6 +130,7 @@ function renderInlineNodes(nodes: MarkdownInlineNode[], opts: InlineRenderOpts):
             id={node.id}
             fallback={node.fallback}
             size={CHAT_INLINE_EMOJI_PX}
+            clickable={false}
           />
         );
       case "code":
@@ -258,7 +260,7 @@ function renderInlineNodes(nodes: MarkdownInlineNode[], opts: InlineRenderOpts):
   });
 }
 
-function resolveMobileFontStyle(
+export function resolveMobileFontStyle(
   font?: MessageFontFamily,
   align?: MessageTextAlign,
 ): TextStyle | undefined {
@@ -305,10 +307,20 @@ function renderBlocks(
     sources?: AiMessageSourceDTO[];
     currentUserName?: string;
     textStyleOverride?: TextStyle;
+    trailingSpacerChars?: number;
   },
 ): ReactNode[] {
-  const { isOutgoing, keyPrefix, persistSeed, styles, colors, isDark, sources, currentUserName } =
-    opts;
+  const {
+    isOutgoing,
+    keyPrefix,
+    persistSeed,
+    styles,
+    colors,
+    isDark,
+    sources,
+    currentUserName,
+    trailingSpacerChars,
+  } = opts;
   const inlineBase: InlineRenderOpts = {
     isOutgoing,
     keyPrefix,
@@ -319,7 +331,8 @@ function renderBlocks(
   };
   const nextBlockKey = makeMarkdownKeyCounter(keyPrefix);
 
-  return blocks.map((b) => {
+  return blocks.map((b, blockIdx) => {
+    const isLastParagraph = blockIdx === blocks.length - 1 && b.type === "paragraph";
     const key = nextBlockKey(markdownBlockSig(b));
     if (b.type === "code_block") {
       return (
@@ -347,7 +360,7 @@ function renderBlocks(
             alignItems: "center",
           }}
         >
-          <Text selectable style={[styles.paragraph, { fontStyle: "italic", fontSize: 15 }]}>
+          <Text style={[styles.paragraph, { fontStyle: "italic", fontSize: 15 }]}>
             {formatLatexToUnicode(b.tex)}
           </Text>
         </View>
@@ -357,7 +370,6 @@ function renderBlocks(
       return (
         <Text
           key={key}
-          selectable
           style={[b.level <= 2 ? styles.headingLg : styles.headingSm, opts.textStyleOverride]}
         >
           {renderInlineNodes(b.children, { ...inlineBase, keyPrefix: key })}
@@ -388,7 +400,7 @@ function renderBlocks(
             return (
               <View key={itemKey} style={styles.listRow}>
                 <Text style={styles.listMarker}>{b.ordered ? `${itemPos + 1}.` : "•"}</Text>
-                <Text selectable style={[styles.listItemText, opts.textStyleOverride]}>
+                <Text style={[styles.listItemText, opts.textStyleOverride]}>
                   {renderInlineNodes(it.children, { ...inlineBase, keyPrefix: itemKey })}
                 </Text>
               </View>
@@ -408,7 +420,7 @@ function renderBlocks(
                 const hk = nextHeadKey(plainInlineText(h).slice(0, 20));
                 return (
                   <View key={hk} style={styles.tableCell}>
-                    <Text selectable style={styles.tableHeaderText}>
+                    <Text style={styles.tableHeaderText}>
                       {renderInlineNodes(h, { ...inlineBase, keyPrefix: hk })}
                     </Text>
                   </View>
@@ -424,7 +436,7 @@ function renderBlocks(
                     const ck = nextCellKey(plainInlineText(cell).slice(0, 16));
                     return (
                       <View key={ck} style={styles.tableCell}>
-                        <Text selectable style={styles.tableCellText}>
+                        <Text style={styles.tableCellText}>
                           {renderInlineNodes(cell, { ...inlineBase, keyPrefix: ck })}
                         </Text>
                       </View>
@@ -453,8 +465,13 @@ function renderBlocks(
       );
     }
     return (
-      <Text key={key} selectable style={[styles.paragraph, opts.textStyleOverride]}>
+      <Text key={key} style={[styles.paragraph, opts.textStyleOverride]}>
         {renderInlineNodes(b.children, { ...inlineBase, keyPrefix: key })}
+        {isLastParagraph && trailingSpacerChars ? (
+          <Text accessibilityElementsHidden style={{ fontSize: 11, color: "transparent" }}>
+            {` ${"\u2007".repeat(Math.max(6, trailingSpacerChars))}\u2060`}
+          </Text>
+        ) : null}
       </Text>
     );
   });
@@ -468,6 +485,7 @@ export const MobileMarkdownText = memo(function MobileMarkdownText({
   persistSeed,
   font,
   align,
+  trailingSpacerChars,
 }: {
   content: string;
   sources?: AiMessageSourceDTO[];
@@ -476,6 +494,7 @@ export const MobileMarkdownText = memo(function MobileMarkdownText({
   persistSeed?: string;
   font?: MessageFontFamily;
   align?: MessageTextAlign;
+  trailingSpacerChars?: number;
 }) {
   const { colors, isDark } = useAppTheme();
   const styles = useMemo(
@@ -487,8 +506,13 @@ export const MobileMarkdownText = memo(function MobileMarkdownText({
   const seed = useMemo(() => persistSeed ?? hashMarkdownSeed(content), [persistSeed, content]);
   if (blocks.length === 0)
     return (
-      <Text selectable style={[styles.paragraph, textStyleOverride]}>
+      <Text style={[styles.paragraph, textStyleOverride]}>
         {content}
+        {trailingSpacerChars ? (
+          <Text accessibilityElementsHidden style={{ fontSize: 11, color: "transparent" }}>
+            {` ${"\u2007".repeat(Math.max(6, trailingSpacerChars))}\u2060`}
+          </Text>
+        ) : null}
       </Text>
     );
   return (
@@ -503,6 +527,7 @@ export const MobileMarkdownText = memo(function MobileMarkdownText({
         sources,
         currentUserName,
         textStyleOverride,
+        trailingSpacerChars,
       })}
     </View>
   );

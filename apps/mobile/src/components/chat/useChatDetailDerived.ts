@@ -38,11 +38,12 @@ export function useChatDetailDerived(p: {
   const isAdmin = effectiveMyRole === "owner" || effectiveMyRole === "admin";
   // Same matrix as Web `canModerateConv`: chat owner/admin/moderator or a platform admin.
   const canModerate = isAdmin || effectiveMyRole === "moderator" || p.currentUserRole === "admin";
+  const canPostChannelRoot = isAdmin || p.currentUserRole === "admin" || !conversation.isBroadcast;
   const baseCanPost =
     conversation.type === "channel"
       ? p.isThread
         ? effectiveMyRole !== "readonly"
-        : isAdmin
+        : canPostChannelRoot && effectiveMyRole !== "readonly"
       : effectiveMyRole !== "readonly";
   const topicPerms = getTopicPermissions({
     memberRole: effectiveMyRole,

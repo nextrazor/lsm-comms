@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Animated,
   Dimensions,
@@ -12,7 +12,7 @@ import {
 import {
   clampSwipeBackOffset,
   isSwipeBackIntent,
-  SWIPE_BACK_EDGE_WIDTH,
+  resolveSwipeBackStartX,
   shouldCompleteSwipeBack,
 } from "../lib/mobileChatTelegramHelpers";
 import { useAppTheme } from "../theme";
@@ -23,6 +23,7 @@ interface SwipeBackContainerProps {
   onBack: () => void;
   /** Disable while a nested modal/selection mode owns horizontal gestures. */
   enabled?: boolean;
+  onDraggingChange?: (dragging: boolean) => void;
   style?: StyleProp<ViewStyle>;
 }
 
@@ -37,6 +38,7 @@ export function SwipeBackContainer({
   children,
   onBack,
   enabled = true,
+  onDraggingChange,
   style,
 }: SwipeBackContainerProps) {
   const { colors } = useAppTheme();
@@ -46,10 +48,20 @@ export function SwipeBackContainer({
   // Scrim and edge shadow cost extra passes on iOS/Android: mount them only mid-gesture.
   const [isDragging, setIsDragging] = useState(false);
   const crossedRef = useRef(false);
+  const touchStartXRef = useRef<number | null>(null);
   const onBackRef = useRef(onBack);
   onBackRef.current = onBack;
   const enabledRef = useRef(enabled);
   enabledRef.current = enabled;
+  const onDraggingChangeRef = useRef(onDraggingChange);
+  onDraggingChangeRef.current = onDraggingChange;
+
+  useEffect(() => () => onDraggingChangeRef.current?.(false), []);
+
+  const setDragging = useCallback((next: boolean) => {
+    setIsDragging(next);
+    onDraggingChangeRef.current?.(next);
+  }, []);
 
   const onLayout = useCallback((e: LayoutChangeEvent) => {
     widthRef.current = e.nativeEvent.layout.width || widthRef.current;
@@ -58,6 +70,7 @@ export function SwipeBackContainer({
 
   const responder = useMemo(() => {
     const settle = (complete: boolean) => {
+      touchStartXRef.current = null;
       if (complete) {
         // One haptic per gesture: skip it here when the threshold tick already fired during move.
         if (!crossedRef.current) hapticLight();
@@ -69,7 +82,7 @@ export function SwipeBackContainer({
           if (!finished) return;
           onBackRef.current();
           translateX.setValue(0);
-          setIsDragging(false);
+          setDragging(false);
         });
         return;
       }
@@ -79,15 +92,24 @@ export function SwipeBackContainer({
         speed: 22,
         bounciness: 0,
       }).start(({ finished }) => {
-        if (finished) setIsDragging(false);
+        if (finished) setDragging(false);
       });
     };
     return PanResponder.create({
-      onMoveShouldSetPanResponderCapture: (_, g) =>
-        enabledRef.current && g.x0 <= SWIPE_BACK_EDGE_WIDTH && isSwipeBackIntent(g.dx, g.dy, g.x0),
+      onStartShouldSetPanResponderCapture: (e) => {
+        touchStartXRef.current = e.nativeEvent.touches.length === 1 ? e.nativeEvent.pageX : null;
+        return false;
+      },
+      onMoveShouldSetPanResponderCapture: (e, g) => {
+        if (!enabledRef.current || e.nativeEvent.touches.length > 1 || g.numberActiveTouches > 1) {
+          return false;
+        }
+        const startX = resolveSwipeBackStartX(touchStartXRef.current, e.nativeEvent.pageX, g.dx);
+        return isSwipeBackIntent(g.dx, g.dy, startX);
+      },
       onPanResponderGrant: () => {
         crossedRef.current = false;
-        setIsDragging(true);
+        setDragging(true);
       },
       onPanResponderMove: (_, g) => {
         const next = clampSwipeBackOffset(g.dx, widthRef.current);
@@ -101,7 +123,7 @@ export function SwipeBackContainer({
       onPanResponderTerminate: () => settle(false),
       onPanResponderTerminationRequest: () => false,
     });
-  }, [translateX]);
+  }, [setDragging, translateX]);
 
   const scrimOpacity = useMemo(
     () =>

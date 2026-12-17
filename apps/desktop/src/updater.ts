@@ -275,16 +275,11 @@ export function createDesktopUpdater(deps: DesktopUpdaterDeps) {
           errorMessage: null,
           lastCheckedAt: checkedAt,
         });
-        if (!isSilent) {
-          deps.onOpenUpdaterWindow();
-        } else {
+        if (isSilent) {
           deps.onNotifyAvailable(data.latest, Boolean(data.mandatory));
         }
         const shouldAutoDownload =
-          !cached &&
-          !abortingForQuit &&
-          opts?.autoDownload !== false &&
-          deps.autoDownload !== false;
+          !cached && !abortingForQuit && Boolean(opts?.autoDownload ?? deps.autoDownload);
         if (shouldAutoDownload) {
           void downloadUpdate();
         }

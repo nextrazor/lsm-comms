@@ -1,15 +1,13 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import {
   type ConversationAiProgressEventDTO,
-  type ConversationSummaryDTO,
   PLUSHKIN_DM_STARTERS,
   PLUSHKIN_MODE_CATALOG,
   type PlushkinResponseMode,
   type UserRole,
 } from "@lsm/shared/client";
 import { useEffect, useState } from "react";
-import { ActivityIndicator, Pressable, Text, View } from "react-native";
-import { mobileApi } from "../api";
+import { ActivityIndicator, Pressable, ScrollView, Text, View } from "react-native";
 import { useConversationAiProgress } from "../realtimeStores";
 import { useAppTheme } from "../theme";
 import { MobileMarkdownText } from "./MobileMarkdownText";
@@ -202,8 +200,13 @@ export function MobilePlushkinModeBar({
   if (currentUserRole === "guest") return null;
 
   return (
-    <View style={s.modeBar}>
-      <View style={s.rowGap}>
+    <View style={s.modeBarOuter}>
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={s.modeBarScroll}
+      >
         {PLUSHKIN_MODE_CATALOG.map((item) => {
           const active = mode === item.id;
           const tone = PLUSHKIN_MODE_STYLE[item.id];
@@ -215,15 +218,18 @@ export function MobilePlushkinModeBar({
             >
               <Ionicons name={tone.icon} size={11} color={active ? tone.tint : colors.textMuted} />
               <Text style={[s.modePillText, active && { color: tone.tint }]}>
-                {item.shortLabel}
+                {item.id === "deep_search" ? "DeepSearch" : item.shortLabel}
               </Text>
             </Pressable>
           );
         })}
-      </View>
-      <View style={s.rowGap}>
         {onOpenSlash ? (
-          <Pressable onPress={onOpenSlash} style={s.slashBtn}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Команды через слэш"
+            onPress={onOpenSlash}
+            style={s.slashBtn}
+          >
             <Text style={s.slashTxt}>/</Text>
           </Pressable>
         ) : null}
@@ -237,55 +243,7 @@ export function MobilePlushkinModeBar({
             onResetContext={onResetContext}
           />
         ) : null}
-      </View>
+      </ScrollView>
     </View>
-  );
-}
-
-export function MobilePlushkinLauncherBtn({
-  serverUrl,
-  token,
-  onOpened,
-  onError,
-}: {
-  serverUrl: string;
-  token: string;
-  onOpened: (conv: ConversationSummaryDTO) => void;
-  onError: (msg: string) => void;
-}) {
-  const { colors } = useAppTheme();
-  const s = usePlushkinAiStyles();
-  const [opening, setOpening] = useState(false);
-
-  const handlePress = async () => {
-    if (opening) return;
-    setOpening(true);
-    try {
-      const res = await mobileApi.openPlushkinChat(serverUrl, token);
-      onOpened(res.conversation);
-    } catch (e) {
-      onError(e instanceof Error ? e.message : "Не удалось открыть чат с Плюшкиным");
-    } finally {
-      setOpening(false);
-    }
-  };
-
-  return (
-    <Pressable
-      testID="chats-plushkin-btn"
-      hitSlop={8}
-      disabled={opening}
-      onPress={() => {
-        void handlePress();
-      }}
-      accessibilityLabel="Открыть Плюшкина AI"
-      style={({ pressed }) => [s.launcherBtn, pressed && { opacity: 0.72 }]}
-    >
-      {opening ? (
-        <ActivityIndicator size="small" color={colors.primary} />
-      ) : (
-        <Ionicons name="sparkles" size={19} color={colors.primary} />
-      )}
-    </Pressable>
   );
 }

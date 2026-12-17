@@ -18,6 +18,7 @@ export function useMobilePlushkinChat({
   conversation,
   socket,
   onPatchMessage,
+  onAppendMessage,
   onError,
 }: {
   serverUrl: string;
@@ -25,6 +26,7 @@ export function useMobilePlushkinChat({
   conversation: ConversationSummaryDTO;
   socket: MobileSocket | null;
   onPatchMessage: (updated: ChatMessageDTO) => void;
+  onAppendMessage?: (msg: ChatMessageDTO) => void;
   onError: (msg: string) => void;
 }) {
   const isPlushkinBotChat = isPlushkinDm(conversation);
@@ -106,13 +108,14 @@ export function useMobilePlushkinChat({
     if (resettingContext) return;
     setResettingContext(true);
     try {
-      await mobileApi.resetPlushkinContext(serverUrl, token, conversation.id);
+      const res = await mobileApi.resetPlushkinContext(serverUrl, token, conversation.id);
+      if (res.message) onAppendMessage?.(res.message);
     } catch (e) {
       onError(e instanceof Error ? e.message : "Не удалось сбросить контекст");
     } finally {
       setResettingContext(false);
     }
-  }, [conversation.id, onError, resettingContext, serverUrl, token]);
+  }, [conversation.id, onAppendMessage, onError, resettingContext, serverUrl, token]);
 
   const handleStop = useCallback(async () => {
     const requestId = aiProgress?.requestId;

@@ -5,37 +5,62 @@ import {
   formatCustomEmojiToken,
   parseAppLink,
 } from "@lsm/shared/client";
-import { useCallback, useEffect, useState } from "react";
-import { Image, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  Image,
+  Pressable,
+  ScrollView,
+  Text,
+  TextInput,
+  useWindowDimensions,
+  View,
+} from "react-native";
 import { mobileApi } from "../../api";
-import { emitOpenEmojiPack, subscribeEmojiPacksChanged } from "../../lib/emojiPackEvents";
+import {
+  emitOpenEmojiPackDeferred,
+  type MobileOpenEmojiPackTarget,
+  subscribeEmojiPacksChanged,
+} from "../../lib/emojiPackEvents";
 import { useAppTheme } from "../../theme";
-import { createThemedStyles } from "../../ui";
+import { createThemedStyles, SearchBar } from "../../ui";
 import { EmojiCatalogBody } from "../FullEmojiPickerModal";
-import { MobileEmojiPackSheet } from "./MobileEmojiPackSheet";
 
 export interface MobileEmojiWithPacksTabProps {
   visible: boolean;
   serverUrl: string;
   token: string;
+  bodyHeight?: number;
   onSelectEmoji: (emoji: string) => void;
   onBackspaceEmoji?: () => void;
+  onRequestCloseSheet?: () => void;
 }
 
 export function MobileEmojiWithPacksTab({
   visible,
   serverUrl,
   token,
+  bodyHeight: bodyHeightProp,
   onSelectEmoji,
   onBackspaceEmoji,
+  onRequestCloseSheet,
 }: MobileEmojiWithPacksTabProps) {
   const { colors } = useAppTheme();
   const s = useStyles();
+  const { height } = useWindowDimensions();
+  const resolvedHeight = bodyHeightProp ?? Math.min(460, Math.max(300, Math.round(height * 0.5)));
   const [packs, setPacks] = useState<EmojiPackDTO[]>([]);
   const [activePackId, setActivePackId] = useState<string | null>(null);
-  const [createOpen, setCreateOpen] = useState(false);
+  const [packQuery, setPackQuery] = useState("");
   const [linkOpen, setLinkOpen] = useState(false);
   const [linkInput, setLinkInput] = useState("");
+
+  const openEmojiPackDeferred = useCallback(
+    (target: MobileOpenEmojiPackTarget) => {
+      onRequestCloseSheet?.();
+      emitOpenEmojiPackDeferred(target, onRequestCloseSheet ? 180 : 0);
+    },
+    [onRequestCloseSheet],
+  );
 
   const refreshPacks = useCallback(async () => {
     try {
@@ -52,7 +77,22 @@ export function MobileEmojiWithPacksTab({
 
   useEffect(() => subscribeEmojiPacksChanged(() => void refreshPacks()), [refreshPacks]);
 
+  useEffect(() => {
+    if (!visible) setPackQuery("");
+  }, [visible]);
+
   const activePack = activePackId ? (packs.find((p) => p.id === activePackId) ?? null) : null;
+  const filteredPackItems = useMemo(() => {
+    if (!activePack) return [];
+    const q = packQuery
+      .trim()
+      .toLowerCase()
+      .replace(/^:+|:+$/g, "");
+    if (!q) return activePack.items;
+    return activePack.items.filter(
+      (item) => item.shortcode.toLowerCase().includes(q) || item.fallbackEmoji.includes(q),
+    );
+  }, [activePack, packQuery]);
 
   const handleOpenByLink = () => {
     const raw = linkInput.trim();
@@ -68,11 +108,11 @@ export function MobileEmojiWithPacksTab({
     if (!slug) return;
     setLinkInput("");
     setLinkOpen(false);
-    emitOpenEmojiPack({ slug });
+    openEmojiPackDeferred({ slug });
   };
 
   return (
-    <View style={s.wrap}>
+    <View style={[s.wrap, { height: resolvedHeight }]}>
       {activePack ? (
         <View style={s.packBody}>
           <View style={s.packHeader}>
@@ -85,20 +125,31 @@ export function MobileEmojiWithPacksTab({
               </Text>
             </View>
             <Pressable
-              onPress={() => emitOpenEmojiPack({ slug: activePack.slug })}
+              onPress={() => openEmojiPackDeferred({ slug: activePack.slug })}
               style={s.packManageBtn}
             >
               <Ionicons name="settings-outline" size={14} color={colors.textSecondary} />
               <Text style={s.packManageTxt}>Пак</Text>
             </Pressable>
           </View>
+          {activePack.items.length > 0 ? (
+            <SearchBar
+              value={packQuery}
+              onChangeText={setPackQuery}
+              placeholder="Поиск по :shortcode:..."
+            />
+          ) : null}
           <ScrollView contentContainerStyle={s.packGrid} showsVerticalScrollIndicator={false}>
             {activePack.items.length === 0 ? (
               <Text style={s.emptyTxt}>В паке пока нет эмодзи</Text>
+            ) : filteredPackItems.length === 0 ? (
+              <Text style={s.emptyTxt}>По запросу ничего не найдено</Text>
             ) : (
-              activePack.items.map((item) => (
+              filteredPackItems.map((item) => (
                 <Pressable
                   key={item.id}
+                  accessibilityRole="button"
+                  accessibilityLabel={`:${item.shortcode}:`}
                   onPress={() => onSelectEmoji(formatCustomEmojiToken(item.id, item.fallbackEmoji))}
                   style={s.packTile}
                 >
@@ -113,7 +164,7 @@ export function MobileEmojiWithPacksTab({
           </ScrollView>
         </View>
       ) : (
-        <EmojiCatalogBody onSelect={onSelectEmoji} onBackspace={onBackspaceEmoji} />
+        <EmojiCatalogBody fill onSelect={onSelectEmoji} onBackspace={onBackspaceEmoji} />
       )}
 
       {linkOpen ? (
@@ -126,7 +177,12 @@ export function MobileEmojiWithPacksTab({
             placeholderTextColor={colors.textMuted}
             style={s.linkInput}
           />
-          <Pressable onPress={handleOpenByLink} style={s.linkGoBtn}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Открыть пак по ссылке"
+            onPress={handleOpenByLink}
+            style={s.linkGoBtn}
+          >
             <Text style={s.linkGoTxt}>Открыть</Text>
           </Pressable>
         </View>
@@ -139,7 +195,13 @@ export function MobileEmojiWithPacksTab({
           contentContainerStyle={s.dockScroll}
         >
           <Pressable
-            onPress={() => setActivePackId(null)}
+            hitSlop={4}
+            accessibilityRole="button"
+            accessibilityLabel="Стандартные эмодзи"
+            onPress={() => {
+              setPackQuery("");
+              setActivePackId(null);
+            }}
             style={[s.dockBtn, activePackId === null && s.dockBtnActive]}
           >
             <Ionicons
@@ -156,7 +218,13 @@ export function MobileEmojiWithPacksTab({
               return (
                 <Pressable
                   key={p.id}
-                  onPress={() => setActivePackId(p.id)}
+                  hitSlop={4}
+                  accessibilityRole="button"
+                  accessibilityLabel={`Эмодзи-пак ${p.title}`}
+                  onPress={() => {
+                    setPackQuery("");
+                    setActivePackId(p.id);
+                  }}
                   style={[s.dockBtn, isSelected && s.dockBtnActive]}
                 >
                   {cover ? (
@@ -175,29 +243,33 @@ export function MobileEmojiWithPacksTab({
             })}
         </ScrollView>
         <View style={s.dockActions}>
-          <Pressable onPress={() => setLinkOpen((v) => !v)} style={s.dockBtn}>
-            <Ionicons name="link-outline" size={17} color={colors.textSecondary} />
+          <Pressable
+            hitSlop={4}
+            accessibilityRole="button"
+            accessibilityLabel="Добавить пак по ссылке"
+            onPress={() => setLinkOpen((v) => !v)}
+            style={s.dockBtn}
+          >
+            <Ionicons name="link-outline" size={18} color={colors.textSecondary} />
           </Pressable>
-          <Pressable onPress={() => setCreateOpen(true)} style={[s.dockBtn, s.dockAddBtn]}>
-            <Ionicons name="add" size={18} color={colors.primary} />
+          <Pressable
+            hitSlop={4}
+            accessibilityRole="button"
+            accessibilityLabel="Создать эмодзи-пак"
+            onPress={() => openEmojiPackDeferred({ mode: "create" })}
+            style={[s.dockBtn, s.dockAddBtn]}
+          >
+            <Ionicons name="add" size={20} color={colors.primary} />
           </Pressable>
         </View>
       </View>
-
-      <MobileEmojiPackSheet
-        visible={createOpen}
-        mode="create"
-        serverUrl={serverUrl}
-        token={token}
-        onClose={() => setCreateOpen(false)}
-      />
     </View>
   );
 }
 
 const useStyles = createThemedStyles((c) => ({
   wrap: { gap: 6 },
-  packBody: { height: 390, gap: 8 },
+  packBody: { flex: 1, minHeight: 0, gap: 8 },
   packHeader: {
     flexDirection: "row",
     alignItems: "center",
@@ -258,9 +330,9 @@ const useStyles = createThemedStyles((c) => ({
   dockScroll: { gap: 6, alignItems: "center" },
   dockActions: { flexDirection: "row", gap: 6 },
   dockBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 10,
+    width: 40,
+    height: 40,
+    borderRadius: 12,
     backgroundColor: c.surfaceAlt,
     alignItems: "center",
     justifyContent: "center",

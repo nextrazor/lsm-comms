@@ -1589,51 +1589,64 @@ export function CalendarPanel({
                 <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                   Участники (
                   {selectedEvent.meeting.participants.length +
-                    (selectedEvent.meeting.externalAttendeeEmails?.length ?? 0)}
+                    (selectedEvent.meeting.externalAttendeeEmails?.length ?? 0) +
+                    (selectedEvent.meeting.optionalExternalAttendeeEmails?.length ?? 0)}
                   )
                 </div>
                 <div className="space-y-1.5">
                   {selectedEvent.meeting.participants.length === 0 &&
-                  (selectedEvent.meeting.externalAttendeeEmails?.length ?? 0) === 0 ? (
+                  (selectedEvent.meeting.externalAttendeeEmails?.length ?? 0) === 0 &&
+                  (selectedEvent.meeting.optionalExternalAttendeeEmails?.length ?? 0) === 0 ? (
                     <div className="text-xs text-slate-500">
                       Организатор: {selectedEvent.meeting.organizerName || "Сотрудник"}
                     </div>
                   ) : (
                     <>
-                      {selectedEvent.meeting.participants.map((p) => (
-                        <div
-                          key={p.userId}
-                          className="flex items-center justify-between gap-2 rounded-xl border border-white/[0.05] bg-canvas/60 px-2.5 py-2"
-                        >
-                          <div className="flex min-w-0 items-center gap-2">
-                            <div
-                              className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-gradient-to-br text-[10px] font-semibold text-white ${getAvatarGradient(p.displayName)}`}
-                            >
-                              {getInitials(p.displayName)}
-                            </div>
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-1.5">
-                                <span className="truncate text-xs font-medium text-slate-100">
-                                  {p.displayName}
-                                </span>
-                                {p.role === "organizer" && (
-                                  <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[9px] font-semibold text-sky-300">
-                                    Организатор
+                      {[...selectedEvent.meeting.participants]
+                        .sort(
+                          (a, b) => Number(Boolean(a.isOptional)) - Number(Boolean(b.isOptional)),
+                        )
+                        .map((p) => (
+                          <div
+                            key={p.userId}
+                            className={`flex items-center justify-between gap-2 rounded-xl border px-2.5 py-2 ${p.isOptional ? "border-dashed border-amber-500/25 bg-amber-500/[0.04]" : "border-white/[0.05] bg-canvas/60"}`}
+                          >
+                            <div className="flex min-w-0 items-center gap-2">
+                              <div
+                                className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-gradient-to-br text-[10px] font-semibold text-white ${getAvatarGradient(p.displayName)}`}
+                              >
+                                {getInitials(p.displayName)}
+                              </div>
+                              <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="truncate text-xs font-medium text-slate-100">
+                                    {p.displayName}
                                   </span>
+                                  {p.role === "organizer" && (
+                                    <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[9px] font-semibold text-sky-300">
+                                      Организатор
+                                    </span>
+                                  )}
+                                  {p.isOptional && (
+                                    <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-semibold text-amber-300">
+                                      Необязательный
+                                    </span>
+                                  )}
+                                </div>
+                                {p.email && (
+                                  <div className="truncate text-[10px] text-slate-500">
+                                    {p.email}
+                                  </div>
                                 )}
                               </div>
-                              {p.email && (
-                                <div className="truncate text-[10px] text-slate-500">{p.email}</div>
-                              )}
                             </div>
+                            <span
+                              className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-medium ${RSVP_META[p.rsvpStatus].badgeClass}`}
+                            >
+                              {RSVP_META[p.rsvpStatus].label}
+                            </span>
                           </div>
-                          <span
-                            className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-medium ${RSVP_META[p.rsvpStatus].badgeClass}`}
-                          >
-                            {RSVP_META[p.rsvpStatus].label}
-                          </span>
-                        </div>
-                      ))}
+                        ))}
                       {(selectedEvent.meeting.externalAttendeeEmails ?? []).map((email) => (
                         <div
                           key={email}
@@ -1649,6 +1662,37 @@ export function CalendarPanel({
                             <div className="min-w-0">
                               <div className="truncate text-xs font-medium text-cyan-100">
                                 {email}
+                              </div>
+                              <div className="truncate text-[10px] text-slate-400">
+                                Приглашён по email (Exchange / Outlook)
+                              </div>
+                            </div>
+                          </div>
+                          <span className="shrink-0 rounded-full border border-cyan-500/35 bg-cyan-500/15 px-2 py-0.5 text-[10px] font-medium text-cyan-200">
+                            Outlook
+                          </span>
+                        </div>
+                      ))}
+                      {(selectedEvent.meeting.optionalExternalAttendeeEmails ?? []).map((email) => (
+                        <div
+                          key={`opt-${email}`}
+                          data-testid={`calendar-detail-optional-external-attendee-${email}`}
+                          className="flex items-center justify-between gap-2 rounded-xl border border-dashed border-amber-500/30 bg-amber-950/15 px-2.5 py-2"
+                        >
+                          <div className="flex min-w-0 items-center gap-2">
+                            <div
+                              className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-gradient-to-br text-[10px] font-semibold text-white ${getAvatarGradient(email)}`}
+                            >
+                              {getInitials(email)}
+                            </div>
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="truncate text-xs font-medium text-amber-100">
+                                  {email}
+                                </span>
+                                <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-semibold text-amber-300">
+                                  Необязательный
+                                </span>
                               </div>
                               <div className="truncate text-[10px] text-slate-400">
                                 Приглашён по email (Exchange / Outlook)

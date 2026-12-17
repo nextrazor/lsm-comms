@@ -8,6 +8,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import type { TextStyle, ViewStyle } from "react-native";
@@ -81,7 +82,7 @@ const DARK_COLORS = {
   outgoingTextMuted: CHAT_DARK.bubbleOutMeta,
   incomingBubble: CHAT_DARK.bubbleIn,
   incomingBubbleBorder: CHAT_DARK.bubbleInBorder,
-  aiBubble: "#161a22",
+  aiBubble: "#1b1f2b",
   glass: "rgba(17, 20, 26, 0.9)",
   violet: "#a78bfa",
   violetText: "#ddd6fe",
@@ -139,6 +140,11 @@ const DARK_COLORS = {
   botBadgeBg: CHAT_DARK.botBadgeBg,
   botBadgeText: CHAT_DARK.botBadgeText,
   liveGreen: "#22c55e",
+  tickRead: "#7cc0ff",
+  aiBubbleBorder: "rgba(129, 140, 248, 0.2)",
+  reactionActiveOutBg: "rgba(255, 255, 255, 0.22)",
+  reactionActiveOutBorder: "rgba(255, 255, 255, 0.42)",
+  reactionActiveOutFg: "#ffffff",
   /** AA-contrast fills behind white text (FABs, unread badges, live/join buttons). */
   accentFill: CHAT_DARK.accentFill,
   liveFill: CHAT_DARK.liveFill,
@@ -176,7 +182,7 @@ const LIGHT_COLORS: ThemePalette = {
   outgoingTextMuted: CHAT_LIGHT.bubbleOutMeta,
   incomingBubble: CHAT_LIGHT.bubbleIn,
   incomingBubbleBorder: CHAT_LIGHT.bubbleInBorder,
-  aiBubble: "#f4f6fa",
+  aiBubble: "#ffffff",
   glass: "rgba(255, 255, 255, 0.92)",
   violet: "#4338ca",
   violetText: "#4338ca",
@@ -234,6 +240,11 @@ const LIGHT_COLORS: ThemePalette = {
   botBadgeBg: CHAT_LIGHT.botBadgeBg,
   botBadgeText: CHAT_LIGHT.botBadgeText,
   liveGreen: "#16a34a",
+  tickRead: "#1d6ff2",
+  aiBubbleBorder: "rgba(99, 102, 241, 0.16)",
+  reactionActiveOutBg: "rgba(37, 99, 235, 0.16)",
+  reactionActiveOutBorder: "rgba(37, 99, 235, 0.45)",
+  reactionActiveOutFg: "#1d4ed8",
   accentFill: CHAT_LIGHT.accentFill,
   liveFill: CHAT_LIGHT.liveFill,
 };
@@ -269,6 +280,16 @@ const ThemeContext = createContext<ThemeContextValue>({
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const [mode, setModeState] = useState<ThemeMode>(memoryThemeFallback.mode);
   const [systemScheme, setSystemScheme] = useState<ResolvedThemeMode>("dark");
+  const modeRef = useRef<ThemeMode>(mode);
+  modeRef.current = mode;
+
+  useEffect(() => {
+    void import("react-native")
+      .then((rn) => {
+        rn.Appearance?.setColorScheme?.(mode === "system" ? "unspecified" : mode);
+      })
+      .catch(() => {});
+  }, [mode]);
 
   useEffect(() => {
     let active = true;
@@ -291,7 +312,11 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
         if (cur === "light" || cur === "dark") setSystemScheme(cur);
         sub =
           rn.Appearance.addChangeListener?.(({ colorScheme }) => {
-            if (active && (colorScheme === "light" || colorScheme === "dark")) {
+            if (
+              active &&
+              modeRef.current === "system" &&
+              (colorScheme === "light" || colorScheme === "dark")
+            ) {
               setSystemScheme(colorScheme);
             }
           }) ?? null;

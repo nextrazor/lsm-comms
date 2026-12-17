@@ -1,5 +1,5 @@
 import { Ionicons } from "@expo/vector-icons";
-import type { CleanMessagesInput, ConversationMemberDTO } from "@lsm/shared/client";
+import type { ChatMessageDTO, CleanMessagesInput, ConversationMemberDTO } from "@lsm/shared/client";
 import { useEffect, useMemo, useState } from "react";
 import { Alert, Pressable, ScrollView, Text, View } from "react-native";
 import { useAppTheme } from "../../theme";
@@ -12,6 +12,7 @@ interface CleanMessagesModalProps {
   visible: boolean;
   serverUrl: string;
   members: ConversationMemberDTO[];
+  messages?: ChatMessageDTO[];
   isThread?: boolean;
   onClose: () => void;
   onEnterSelectionMode: () => void;
@@ -22,6 +23,7 @@ export function CleanMessagesModal({
   visible,
   serverUrl,
   members,
+  messages = [],
   isThread = false,
   onClose,
   onEnterSelectionMode,
@@ -43,13 +45,35 @@ export function CleanMessagesModal({
     setErr(null);
   }, [visible]);
 
+  const authorOptions = useMemo(() => {
+    const map = new Map<
+      string,
+      { userId: string; displayName: string; avatarUrl: string | null }
+    >();
+    for (const m of members) {
+      map.set(m.userId, {
+        userId: m.userId,
+        displayName: m.displayName,
+        avatarUrl: m.avatarUrl ?? null,
+      });
+    }
+    for (const msg of messages) {
+      if (msg.senderId && !map.has(msg.senderId)) {
+        map.set(msg.senderId, {
+          userId: msg.senderId,
+          displayName: msg.senderName,
+          avatarUrl: null,
+        });
+      }
+    }
+    return Array.from(map.values());
+  }, [members, messages]);
+
   const filteredMembers = useMemo(() => {
     const q = authorSearch.trim().toLowerCase();
-    if (!q) return members;
-    return members.filter(
-      (m) => m.displayName.toLowerCase().includes(q) || (m.email ?? "").toLowerCase().includes(q),
-    );
-  }, [authorSearch, members]);
+    if (!q) return authorOptions;
+    return authorOptions.filter((m) => m.displayName.toLowerCase().includes(q));
+  }, [authorOptions, authorSearch]);
 
   const runClean = (
     title: string,
@@ -80,8 +104,8 @@ export function CleanMessagesModal({
   };
 
   const parsedCount = Number.parseInt(countInput, 10);
-  const countValid = Number.isFinite(parsedCount) && parsedCount >= 1 && parsedCount <= 500;
-  const pickedMember = members.find((m) => m.userId === selectedUserId) ?? null;
+  const countValid = Number.isFinite(parsedCount) && parsedCount >= 1 && parsedCount <= 200;
+  const pickedMember = authorOptions.find((m) => m.userId === selectedUserId) ?? null;
 
   return (
     <ModalSheet
@@ -128,7 +152,7 @@ export function CleanMessagesModal({
           <View style={s.customCountRow}>
             <View style={s.customCountField}>
               <FormField
-                label="Количество (1–500)"
+                label="Количество (1–200)"
                 value={countInput}
                 onChangeText={setCountInput}
                 keyboardType="number-pad"
@@ -152,7 +176,7 @@ export function CleanMessagesModal({
           </View>
         </View>
 
-        {members.length > 0 ? (
+        {authorOptions.length > 0 ? (
           <View style={s.section}>
             <Text style={s.sectionTitle}>Удалить сообщения автора</Text>
             <SearchBar
@@ -161,8 +185,13 @@ export function CleanMessagesModal({
               placeholder="Поиск автора..."
               style={s.authorSearch}
             />
-            <View style={s.memberList}>
-              {filteredMembers.slice(0, 12).map((m) => {
+            <ScrollView
+              nestedScrollEnabled
+              showsVerticalScrollIndicator={false}
+              style={s.memberScroll}
+              contentContainerStyle={s.memberList}
+            >
+              {filteredMembers.slice(0, 30).map((m) => {
                 const selected = selectedUserId === m.userId;
                 return (
                   <Pressable
@@ -187,7 +216,7 @@ export function CleanMessagesModal({
                   </Pressable>
                 );
               })}
-            </View>
+            </ScrollView>
             {pickedMember ? (
               <Btn
                 label={`Удалить все от «${pickedMember.displayName}»`}
@@ -271,6 +300,7 @@ const useStyles = createThemedStyles((c) => ({
   customCountRow: { flexDirection: "row", alignItems: "flex-end", gap: 8 },
   customCountField: { flex: 1 },
   authorSearch: { marginBottom: 4 },
+  memberScroll: { maxHeight: 200 },
   memberList: { gap: 6 },
   memberRow: {
     flexDirection: "row",

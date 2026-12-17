@@ -50,26 +50,41 @@ function makeUpdaterState(
   };
 }
 
-test("DesktopUpdateBanner: renders floating draggable circular bubble with download % progress", () => {
+test("DesktopUpdateBanner: stage 1 renders draggable pill with Обновление label and download button", () => {
   const html = renderToStaticMarkup(
     createElement(DesktopUpdateBanner, {
-      state: makeUpdaterState({ status: "downloading", percent: 64, mandatory: true }),
+      state: makeUpdaterState({ status: "available", percent: 0, mandatory: true }),
       mandatory: true,
       dismissed: false,
       onOpenUpdater: () => {},
+      onDownloadUpdate: () => {},
       onDismiss: () => {},
     }),
   );
 
   assert.match(html, /data-testid="desktop-update-banner"/);
+  assert.match(html, /data-update-mode="pill"/);
   assert.match(html, /data-draggable="true"/);
-  assert.match(html, /data-update-status="downloading"/);
-  assert.match(html, /data-percent="64"/);
-  assert.match(html, /rounded-full/);
-  assert.match(html, /data-testid="desktop-update-percent"[^>]*>64%</);
+  assert.match(html, /data-testid="desktop-update-changelog-btn"/);
+  assert.match(html, /Обновление/);
+  assert.match(html, /data-testid="desktop-update-download-btn"/);
 });
 
-test("DesktopUpdateBanner: shows restart icon when downloaded and hides when dismissed", () => {
+test("DesktopUpdateBanner: stages 2-3 render circular progress % orb, restart button when ready, and hide when dismissed", () => {
+  const downloadingHtml = renderToStaticMarkup(
+    createElement(DesktopUpdateBanner, {
+      state: makeUpdaterState({ status: "downloading", percent: 64 }),
+      mandatory: false,
+      dismissed: false,
+      onOpenUpdater: () => {},
+      onDismiss: () => {},
+    }),
+  );
+  assert.match(downloadingHtml, /data-update-mode="orb"/);
+  assert.match(downloadingHtml, /data-percent="64"/);
+  assert.match(downloadingHtml, /data-testid="desktop-update-percent"/);
+  assert.match(downloadingHtml, />64</);
+
   const readyHtml = renderToStaticMarkup(
     createElement(DesktopUpdateBanner, {
       state: makeUpdaterState({ status: "downloaded", percent: 100 }),

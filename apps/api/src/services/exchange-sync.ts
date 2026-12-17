@@ -159,7 +159,11 @@ export async function pushMeetingToExchangeForUser(
   const joinUrl = `${env.WEB_URL.replace(/\/$/, "")}/m/${meeting.inviteSlug}`;
   const [participantRows, [existingLink]] = await Promise.all([
     db
-      .select({ email: users.email, userId: meetingParticipants.userId })
+      .select({
+        email: users.email,
+        userId: meetingParticipants.userId,
+        isOptional: meetingParticipants.isOptional,
+      })
       .from(meetingParticipants)
       .innerJoin(users, eq(meetingParticipants.userId, users.id))
       .where(eq(meetingParticipants.callSessionId, meeting.id)),
@@ -174,15 +178,26 @@ export async function pushMeetingToExchangeForUser(
       )
       .limit(1),
   ]);
-  const internalEmails = participantRows
-    .filter((p) => p.userId !== userId && p.email)
+  const selfEmail = account.email.toLowerCase();
+  const internalReqEmails = participantRows
+    .filter((p) => p.userId !== userId && !p.isOptional && p.email)
+    .map((p) => p.email!.trim().toLowerCase());
+  const internalOptEmails = participantRows
+    .filter((p) => p.userId !== userId && p.isOptional && p.email)
     .map((p) => p.email!.trim().toLowerCase());
   const externalEmails = Array.isArray(meeting.externalAttendeeEmails)
     ? meeting.externalAttendeeEmails.map((e) => e.trim().toLowerCase()).filter(Boolean)
     : [];
-  const attendeeEmails = Array.from(new Set([...internalEmails, ...externalEmails])).filter(
-    (e) => e !== account.email.toLowerCase(),
+  const optExternalEmails = Array.isArray(meeting.optionalExternalAttendeeEmails)
+    ? meeting.optionalExternalAttendeeEmails.map((e) => e.trim().toLowerCase()).filter(Boolean)
+    : [];
+  const attendeeEmails = Array.from(new Set([...internalReqEmails, ...externalEmails])).filter(
+    (e) => e !== selfEmail,
   );
+  const reqSet = new Set(attendeeEmails);
+  const optionalAttendeeEmails = Array.from(
+    new Set([...internalOptEmails, ...optExternalEmails]),
+  ).filter((e) => e !== selfEmail && !reqSet.has(e));
   const payload: EwsCalendarItemInput = {
     subject: meeting.title,
     bodyHtml: buildMeetingHtmlBody(meeting, joinUrl),
@@ -190,11 +205,13 @@ export async function pushMeetingToExchangeForUser(
     endIso: end.toISOString(),
     location: joinUrl,
     attendeeEmails,
+    optionalAttendeeEmails,
     recurrence: meeting.scheduledAt ? meeting.recurrence : null,
   };
   const config = accountRowToEwsConfig(account);
+  const hasAnyAttendees = attendeeEmails.length > 0 || optionalAttendeeEmails.length > 0;
   const effectiveSendMode: EwsUpdateSendMode =
-    options?.sendMode ?? (attendeeEmails.length > 0 ? "SendToAllAndSaveCopy" : "SendToNone");
+    options?.sendMode ?? (hasAnyAttendees ? "SendToAllAndSaveCopy" : "SendToNone");
 
   try {
     const result = existingLink

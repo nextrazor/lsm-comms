@@ -12,6 +12,8 @@ RUN pnpm install --frozen-lockfile --filter @lsm/shared --filter @lsm/api
 FROM deps AS build
 COPY packages/shared ./packages/shared
 COPY apps/api ./apps/api
+COPY apps/web/public/stickers ./apps/api/public/stickers
+COPY apps/web/public/gifs ./apps/api/public/gifs
 RUN pnpm --filter @lsm/shared build && pnpm --filter @lsm/api build
 
 FROM build AS runtime-prep

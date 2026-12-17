@@ -6,7 +6,7 @@ import {
   type ChatFolderDTO,
   type ChatFolderIcon,
   type ConversationSummaryDTO,
-  isPlushkinDm,
+  type UserRole,
 } from "@lsm/shared/client";
 import { useEffect, useMemo, useState } from "react";
 import { Alert, Pressable, ScrollView, Text, View } from "react-native";
@@ -14,8 +14,8 @@ import { mobileApi } from "../../api";
 import { getConversationDisplayTitle } from "../../screens/chatDetailHelpers";
 import { useAppTheme } from "../../theme";
 import { Btn, createThemedStyles, ErrorBanner, FormField, ModalSheet, SearchBar } from "../../ui";
-import { MobileUserAvatar } from "../MobileUserAvatar";
 import { getFolderIoniconName } from "./ChatFoldersBar";
+import { ConversationAvatar } from "./ConversationAvatar";
 
 const TYPE_LABELS: Record<ChatFolderConversationType, string> = {
   dm: "Личные",
@@ -29,6 +29,7 @@ interface ChatFolderModalProps {
   token: string;
   folder: ChatFolderDTO | null;
   conversations: ConversationSummaryDTO[];
+  currentUserRole?: UserRole;
   onClose: () => void;
   onSaved: (folders: ChatFolderDTO[], activeFolderId?: string | null) => void;
 }
@@ -39,6 +40,7 @@ export function ChatFolderModal({
   token,
   folder,
   conversations,
+  currentUserRole = "employee",
   onClose,
   onSaved,
 }: ChatFolderModalProps) {
@@ -66,10 +68,18 @@ export function ChatFolderModal({
 
   const filteredConversations = useMemo(() => {
     const q = chatSearch.trim().toLowerCase();
-    const pool = conversations.filter((c) => !c.isArchived);
+    const pool = conversations.filter((c) => c.type !== "meeting");
     if (!q) return pool;
     return pool.filter((c) => getConversationDisplayTitle(c).toLowerCase().includes(q));
   }, [chatSearch, conversations]);
+
+  const visibleFolderTypes = useMemo(
+    () =>
+      currentUserRole === "guest"
+        ? CHAT_FOLDER_CONVERSATION_TYPES.filter((t) => t !== "channel")
+        : CHAT_FOLDER_CONVERSATION_TYPES,
+    [currentUserRole],
+  );
 
   const toggleType = (type: ChatFolderConversationType) => {
     setIncludeTypes((prev) =>
@@ -193,7 +203,7 @@ export function ChatFolderModal({
           value={name}
           onChangeText={setName}
           placeholder="Например: Работа, Проекты"
-          maxLength={32}
+          maxLength={40}
           autoFocus={!folder}
         />
 
@@ -221,7 +231,7 @@ export function ChatFolderModal({
 
         <Text style={s.sectionLabel}>Автоматически включать по типу</Text>
         <View style={s.typesRow}>
-          {CHAT_FOLDER_CONVERSATION_TYPES.map((type) => {
+          {visibleFolderTypes.map((type) => {
             const active = includeTypes.includes(type);
             return (
               <Pressable
@@ -265,26 +275,12 @@ export function ChatFolderModal({
                 onPress={() => toggleConv(conv.id)}
                 style={[s.chatItem, checked && s.chatItemSelected]}
               >
-                {isPlushkinDm(conv) ? (
-                  <View style={[s.chatIconBox, { backgroundColor: colors.accentSoft }]}>
-                    <Ionicons name="sparkles" size={16} color={colors.accent} />
-                  </View>
-                ) : conv.type === "dm" ? (
-                  <MobileUserAvatar
-                    serverUrl={serverUrl}
-                    displayName={title}
-                    avatarUrl={conv.peerUser?.avatarUrl}
-                    size={32}
-                  />
-                ) : (
-                  <View style={[s.chatIconBox, { backgroundColor: colors.primarySurface }]}>
-                    <Ionicons
-                      name={conv.type === "channel" ? "megaphone-outline" : "people-outline"}
-                      size={16}
-                      color={colors.primary}
-                    />
-                  </View>
-                )}
+                <ConversationAvatar
+                  conversation={conv}
+                  serverUrl={serverUrl}
+                  token={token}
+                  size={34}
+                />
 
                 <View style={s.chatItemText}>
                   <Text style={s.chatTitle} numberOfLines={1}>
@@ -292,6 +288,8 @@ export function ChatFolderModal({
                   </Text>
                   {autoByType && conv.type !== "meeting" ? (
                     <Text style={s.autoHint}>Включён автопоиском ({TYPE_LABELS[conv.type]})</Text>
+                  ) : conv.isArchived ? (
+                    <Text style={s.autoHint}>В архиве</Text>
                   ) : null}
                 </View>
 

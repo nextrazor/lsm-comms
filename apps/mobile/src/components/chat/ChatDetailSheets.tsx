@@ -4,14 +4,16 @@ import {
   isPlushkinDm,
   type UserRole,
 } from "@lsm/shared/client";
-import { useState } from "react";
-import { ScrollView, Text, View } from "react-native";
+import { Alert, ScrollView, Text, View } from "react-native";
 import { isConversationMuted } from "../../chatUtils";
 import { ActionSheet, type ActionSheetItem, createThemedStyles, ModalSheet } from "../../ui";
+import { MobileEmojiGlyph } from "../MobileEmojiGlyph";
 import { MobileMessageContextMenu } from "./MobileMessageContextMenu";
 import { MobilePartialQuoteModal } from "./MobilePartialQuoteModal";
 
 interface ChatDetailSheetsProps {
+  serverUrl: string;
+  token?: string;
   conversation: ConversationSummaryDTO;
   currentUserId: string;
   currentUserRole?: UserRole;
@@ -43,16 +45,19 @@ interface ChatDetailSheetsProps {
   onToggleConvMute: () => void;
   onOpenSharedMedia: () => void;
   onOpenClean: () => void;
+  onOpenMembers?: () => void;
   onOpenInfo: () => void;
   onOpenBots?: () => void;
   pendingJoinCount?: number;
-  onPickMediaSource: (source: "gallery" | "camera" | "files") => void;
+  onPickMediaSource: (source: "gallery" | "camera" | "files" | "clipboard") => void;
   onOpenPollCreator: () => void;
+  onOpenFormat?: () => void;
+  quoteTarget: ChatMessageDTO | null;
+  onSetQuoteTarget: (msg: ChatMessageDTO | null) => void;
 }
 
 export function ChatDetailSheets(p: ChatDetailSheetsProps) {
   const s = useStyles();
-  const [quoteTarget, setQuoteTarget] = useState<ChatMessageDTO | null>(null);
   const isGuest = p.currentUserRole === "guest";
   const isPlushkin = isPlushkinDm(p.conversation);
   const isMuted = isConversationMuted(p.conversation);
@@ -69,9 +74,9 @@ export function ChatDetailSheets(p: ChatDetailSheetsProps) {
           { label: "Папки", icon: "folder-outline" as const, onPress: p.onOpenFolders },
           {
             label: isMuted ? "Включить уведомления" : "Отключить уведомления",
-            icon: (isMuted ? "volume-high-outline" : "volume-mute-outline") as
-              | "volume-high-outline"
-              | "volume-mute-outline",
+            icon: (isMuted ? "notifications-outline" : "notifications-off-outline") as
+              | "notifications-outline"
+              | "notifications-off-outline",
             onPress: p.onToggleConvMute,
           },
           {
@@ -92,6 +97,9 @@ export function ChatDetailSheets(p: ChatDetailSheetsProps) {
       : []),
     ...(p.onOpenBots && !p.isThread && p.conversation.type !== "dm" && !isGuest
       ? [{ label: "Боты", icon: "hardware-chip-outline" as const, onPress: p.onOpenBots }]
+      : []),
+    ...(p.onOpenMembers && !p.isThread && p.conversation.type !== "dm"
+      ? [{ label: "Участники", icon: "people-outline" as const, onPress: p.onOpenMembers }]
       : []),
     {
       label: "Информация о чате",
@@ -117,6 +125,11 @@ export function ChatDetailSheets(p: ChatDetailSheetsProps) {
       icon: "document-outline",
       onPress: () => p.onPickMediaSource("files"),
     },
+    {
+      label: "Вставить фото из буфера",
+      icon: "clipboard-outline",
+      onPress: () => p.onPickMediaSource("clipboard"),
+    },
     ...(!p.isThread && !isPlushkin && !isGuest
       ? [
           {
@@ -126,12 +139,23 @@ export function ChatDetailSheets(p: ChatDetailSheetsProps) {
           },
         ]
       : []),
+    ...(p.onOpenFormat
+      ? [
+          {
+            label: "Форматирование (Aa) и Rich",
+            icon: "text-outline" as const,
+            onPress: p.onOpenFormat,
+          },
+        ]
+      : []),
   ];
 
   return (
     <>
       <MobileMessageContextMenu
         message={p.menuMessage}
+        serverUrl={p.serverUrl}
+        token={p.token}
         currentUserId={p.currentUserId}
         canPost={p.canPost}
         canModerate={p.canModerate}
@@ -143,13 +167,18 @@ export function ChatDetailSheets(p: ChatDetailSheetsProps) {
         onReact={p.onReact}
         onMoreReactions={p.onOpenReactionPicker}
         onReply={(m) => p.onReply(m)}
-        onQuoteFragment={setQuoteTarget}
+        onQuoteFragment={p.onSetQuoteTarget}
         onForward={p.onForward}
         onPin={p.onPin}
         onEdit={p.onEdit}
         onOpenThread={p.onOpenThread}
         onEnterSelect={p.onEnterSelect}
-        onDelete={p.onDelete}
+        onDelete={(msgId) => {
+          Alert.alert("Удалить сообщение?", "Это действие нельзя отменить", [
+            { text: "Отмена", style: "cancel" },
+            { text: "Удалить", style: "destructive", onPress: () => p.onDelete(msgId) },
+          ]);
+        }}
       />
 
       <ActionSheet
@@ -169,8 +198,9 @@ export function ChatDetailSheets(p: ChatDetailSheetsProps) {
       />
 
       <MobilePartialQuoteModal
-        message={quoteTarget}
-        onClose={() => setQuoteTarget(null)}
+        message={p.quoteTarget}
+        canReply={p.canPost}
+        onClose={() => p.onSetQuoteTarget(null)}
         onConfirm={(m, quoteText) => p.onReply(m, quoteText)}
       />
 
@@ -183,9 +213,10 @@ export function ChatDetailSheets(p: ChatDetailSheetsProps) {
         <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={s.reactionsList}>
           {(p.reactionUsersTarget?.reactions ?? []).map((r) => (
             <View key={r.emoji} style={s.reactionGroup}>
-              <Text style={s.reactionHeader}>
-                {r.emoji} · {r.count}
-              </Text>
+              <View style={s.reactionHeaderRow}>
+                <MobileEmojiGlyph emoji={r.emoji} size={20} serverUrl={p.serverUrl} animated />
+                <Text style={s.reactionHeader}>· {r.count}</Text>
+              </View>
               <Text style={s.reactionUsers}>{r.users.join(", ") || "Участники"}</Text>
             </View>
           ))}
@@ -205,6 +236,7 @@ const useStyles = createThemedStyles((c) => ({
     borderColor: c.surfaceBorder,
     gap: 4,
   },
-  reactionHeader: { fontSize: 16, fontWeight: "700", color: c.text },
+  reactionHeaderRow: { flexDirection: "row", alignItems: "center", gap: 6 },
+  reactionHeader: { fontSize: 15, fontWeight: "700", color: c.text },
   reactionUsers: { fontSize: 13, color: c.textSecondary, lineHeight: 19 },
 }));

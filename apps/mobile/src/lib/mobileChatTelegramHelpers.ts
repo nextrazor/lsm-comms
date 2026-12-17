@@ -21,6 +21,7 @@ import {
   messageBelongsToTopic,
   normalizeBotUsername,
   parseBotCommandLines,
+  parseMessageMarkdown,
   resolveJumpTopicId,
   shouldTriggerSwipeBack,
   type TopicPermissions,
@@ -44,6 +45,17 @@ const SWIPE_BACK_MIN_DX = 12;
 const SWIPE_BACK_AXIS_RATIO = 1.5;
 
 // --- Swipe-back -------------------------------------------------------------
+
+/** Resolves touch origin X before `onPanResponderGrant` sets `gestureState.x0` (which defaults to 0). */
+export function resolveSwipeBackStartX(
+  recordedStartX: number | null,
+  currentPageX: number,
+  dx: number,
+): number {
+  if (recordedStartX !== null && Number.isFinite(recordedStartX)) return recordedStartX;
+  if (Number.isFinite(currentPageX) && Number.isFinite(dx)) return currentPageX - dx;
+  return Number.POSITIVE_INFINITY;
+}
 
 /**
  * Left-edge swipe-back: only horizontal rightward drags starting within `SWIPE_BACK_EDGE_WIDTH`
@@ -544,4 +556,43 @@ export function buildBotEditorInput(
       isPublic: form.isPublic,
     },
   };
+}
+
+const SENSITIVE_URL_QUERY_PARAMS = new Set(["token", "access_token", "jwt", "auth"]);
+
+/** Strips authentication query parameters so URLs never leak session tokens when formatted/shared. */
+export function stripSensitiveUrlParams(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    let changed = false;
+    for (const key of Array.from(parsed.searchParams.keys())) {
+      if (SENSITIVE_URL_QUERY_PARAMS.has(key.toLowerCase())) {
+        parsed.searchParams.delete(key);
+        changed = true;
+      }
+    }
+    return changed ? parsed.toString() : rawUrl;
+  } catch {
+    return rawUrl;
+  }
+}
+
+/** Web parity: hide poll vote bars & percentages until the viewer votes, cannot vote, or poll closes. */
+export function shouldShowPollResults(
+  poll: { closedAt?: string | null; options: readonly { votedByMe: boolean }[] },
+  canVote: boolean,
+): boolean {
+  return Boolean(poll.closedAt) || !canVote || poll.options.some((o) => o.votedByMe);
+}
+
+/**
+ * Returns true when a markdown message ends in a paragraph so trailing inline
+ * time/ticks spacer & overlay fit cleanly without colliding with blocks/lists/code.
+ */
+export function canEmbedTrailingMeta(content: string): boolean {
+  const trimmed = content.trim();
+  if (!trimmed) return false;
+  const parsed = parseMessageMarkdown(trimmed);
+  if (parsed.length === 0) return true;
+  return parsed[parsed.length - 1]?.type === "paragraph";
 }

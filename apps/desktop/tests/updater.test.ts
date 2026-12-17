@@ -231,7 +231,7 @@ test("desktop/updater: SHA-256 verification, update check/download state machine
     checkStatus = 200;
     const available = await updater.checkForUpdates({ silent: false });
     assert.equal(available.status, "available");
-    assert.equal(openedWindow, 1);
+    assert.equal(openedWindow, 0);
 
     const downloaded = await updater.downloadUpdate();
     assert.equal(downloaded.status, "downloaded");
@@ -481,7 +481,7 @@ test("desktop/updater: defers mandatory prompt and install during active call an
   }
 });
 
-test("desktop/updater: silent check auto-downloads in background without popping modal even when mandatory", async () => {
+test("desktop/updater: check stays available for pill without popping modal, then downloads in background when requested", async () => {
   const payload = Buffer.from("lsm-bg-auto-download-payload");
   const sha = createHash("sha256").update(payload).digest("hex");
   let openedWindow = 0;
@@ -515,7 +515,7 @@ test("desktop/updater: silent check auto-downloads in background without popping
             versionCode: 12,
             minSupportedVersion: "0.4.0",
             mandatory: true,
-            releaseNotes: "Background auto-download release",
+            releaseNotes: "Background download release",
             fileName: "LSM.Comms-0.4.0.dmg",
             sizeBytes: payload.length,
             sha256: sha,
@@ -541,14 +541,15 @@ test("desktop/updater: silent check auto-downloads in background without popping
   try {
     assert.equal(updater.hasReadyUpdate(), false);
     assert.equal(updater.installOnQuit(), false);
-    await updater.checkForUpdates({ silent: true });
-    // Wait for background download + SHA-256 verification to complete
-    for (let i = 0; i < 40 && updater.getState().status !== "downloaded"; i++) {
-      await new Promise((r) => setTimeout(r, 15));
-    }
+    const checked = await updater.checkForUpdates({ silent: true });
+    assert.equal(checked.status, "available");
     assert.equal(openedWindow, 0, "must never pop up a blocking modal window on silent check");
-    assert.equal(updater.getState().status, "downloaded");
-    assert.equal(updater.getState().sha256Verified, true);
+    assert.equal(updater.hasReadyUpdate(), false);
+
+    // User clicks Download on the pill -> downloads & verifies in background
+    const downloaded = await updater.downloadUpdate();
+    assert.equal(downloaded.status, "downloaded");
+    assert.equal(downloaded.sha256Verified, true);
     assert.equal(updater.hasReadyUpdate(), true);
     assert.ok(statuses.includes("downloading"));
     assert.ok(statuses.includes("verifying"));

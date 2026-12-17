@@ -3,19 +3,8 @@ import {
   type ChatMessageDTO,
   type ConversationSummaryDTO,
   isPlushkinDm,
-  type PlushkinResponseMode,
-  type PublicUser,
-  type UserRole,
 } from "@lsm/shared/client";
-import {
-  type Dispatch,
-  type ReactNode,
-  type SetStateAction,
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-} from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ChatDetailTopChrome } from "../components/chat/ChatDetailChrome";
 import {
   type ChatComposerBridge,
@@ -24,97 +13,63 @@ import {
 import { ChatDetailFeed } from "../components/chat/ChatDetailFeed";
 import { ChatDetailModalsHost } from "../components/chat/ChatDetailModalsHost";
 import { ChatDetailSheets } from "../components/chat/ChatDetailSheets";
+import { SelectionActionBar } from "../components/chat/SelectionActionBar";
 import { useChatDetailDerived } from "../components/chat/useChatDetailDerived";
 import {
+  useChatComposerBridgeActions,
   useChatDetailBackHandler,
   useChatDetailUIState,
 } from "../components/chat/useChatDetailUIState";
 import { useChatFeedPagination } from "../components/chat/useChatFeedPagination";
 import { useChatMediaAndActions } from "../components/chat/useChatMediaAndActions";
 import { useChatRealtimeData } from "../components/chat/useChatRealtimeData";
-import {
-  type ChatTelegramState,
-  INACTIVE_TELEGRAM_STATE,
-} from "../components/chat/useChatTelegramState";
+import { toThreadTelegramState } from "../components/chat/useChatTelegramState";
+import { pauseActiveMobileVoicePlayer } from "../components/MobileVoicePlayer";
 import { useMobilePlushkinChat } from "../hooks/useMobilePlushkinChat";
-import type { MobileSocket } from "../socket";
+import { buildInChatSearchProps } from "../lib/chatSearchHelpers";
 import { createThemedStyles, KeyboardAvoidView } from "../ui";
+import { type ChatDetailBodyProps, pickThreadBodySharedProps } from "./chatDetailBodyTypes";
 
-export interface ChatDetailBodyProps {
-  serverUrl: string;
-  token: string;
-  currentUserId: string;
-  currentUserName?: string;
-  currentUserRole?: UserRole;
-  conversation: ConversationSummaryDTO;
-  conversations?: ConversationSummaryDTO[];
-  folders?: ChatFolderDTO[];
-  users?: PublicUser[];
-  socket: MobileSocket | null;
-  threadRootPost?: ChatMessageDTO;
-  hideThreadRootCard?: boolean;
-  initialJumpMessageId?: string | null;
-  exchangeConnected?: boolean;
-  onJumpHandled?: () => void;
-  onConversationUpdated?: (conv: ConversationSummaryDTO) => void;
-  onFoldersUpdated?: (folders: ChatFolderDTO[]) => void;
-  onLeftConversation?: (conversationId: string) => void;
-  onSelectConversation?: (conv: ConversationSummaryDTO) => void;
-  onBack: () => void;
-  onStartDirectCall?: (conversationId: string, withVideo: boolean) => void;
-  onStartCallWithUser?: (userId: string, withVideo: boolean) => void;
-  onSendEmail?: (email: string) => void;
-  /** Topics, live video chat and connected bots resolved by ChatDetailScreen. */
-  telegram: ChatTelegramState;
-  /** Sticky live banner rendered under the chat header. */
-  videoChatBanner?: ReactNode;
-  /** When set, replaces the message feed and composer (Forum Topics list mode). */
-  topicsSlot?: ReactNode;
-  onGroupVideoChat?: (withVideo: boolean) => void;
-  onOpenBots?: () => void;
-  /** Error raised by ChatDetailScreen-level state (topics, video chat, bots). */
-  externalError?: string | null;
-  onExternalErrorDismiss?: () => void;
-  /** Lets the swipe-back owner disable the gesture while multi-select is active. */
-  onSelectionModeChange?: (active: boolean) => void;
-}
+export type { ChatDetailBodyProps };
 
 const EMPTY_CONVERSATIONS: ConversationSummaryDTO[] = [];
 const EMPTY_FOLDERS: ChatFolderDTO[] = [];
 
-export function ChatDetailBody({
-  serverUrl,
-  token,
-  currentUserId,
-  currentUserName,
-  currentUserRole = "employee",
-  conversation: initialConversation,
-  conversations = EMPTY_CONVERSATIONS,
-  folders: propFolders = EMPTY_FOLDERS,
-  users: propUsers,
-  socket,
-  threadRootPost,
-  hideThreadRootCard = false,
-  initialJumpMessageId = null,
-  exchangeConnected,
-  onJumpHandled,
-  onConversationUpdated,
-  onFoldersUpdated,
-  onLeftConversation,
-  onSelectConversation,
-  onBack,
-  onStartDirectCall,
-  onStartCallWithUser,
-  onSendEmail,
-  telegram,
-  videoChatBanner,
-  topicsSlot,
-  onGroupVideoChat,
-  onOpenBots,
-  externalError,
-  onExternalErrorDismiss,
-  onSelectionModeChange,
-}: ChatDetailBodyProps) {
+export function ChatDetailBody(props: ChatDetailBodyProps) {
+  const {
+    serverUrl,
+    token,
+    currentUserId,
+    currentUserName,
+    currentUserRole = "employee",
+    conversation: initialConversation,
+    conversations = EMPTY_CONVERSATIONS,
+    folders: propFolders = EMPTY_FOLDERS,
+    users: propUsers,
+    socket,
+    threadRootPost,
+    hideThreadRootCard = false,
+    initialJumpMessageId = null,
+    exchangeConnected,
+    onJumpHandled,
+    onConversationUpdated,
+    onFoldersUpdated,
+    onLeftConversation,
+    onSelectConversation,
+    onBack,
+    onStartDirectCall,
+    onStartCallWithUser,
+    onSendEmail,
+    telegram,
+    videoChatBanner,
+    topicsSlot,
+    onGroupVideoChat,
+    onOpenBots,
+    externalError,
+    onExternalErrorDismiss,
+    onSelectionModeChange,
+    threadActionsRef,
+  } = props;
   const s = useStyles();
 
   const [plushkinOverride, setPlushkinOverride] = useState<{
@@ -138,6 +93,16 @@ export function ChatDetailBody({
   const isPlushkinBotChat = isPlushkinDm(conversation);
   const isGuest = currentUserRole === "guest";
   const isThread = Boolean(threadRootPost);
+
+  const voiceScope = `${conversation.id}:${threadRootPost?.id ?? ""}`;
+  const prevVoiceScopeRef = useRef(voiceScope);
+  useEffect(() => {
+    if (prevVoiceScopeRef.current !== voiceScope) {
+      prevVoiceScopeRef.current = voiceScope;
+      pauseActiveMobileVoicePlayer();
+    }
+  }, [voiceScope]);
+  useEffect(() => () => pauseActiveMobileVoicePlayer(), []);
 
   const feed = useChatFeedPagination({
     serverUrl,
@@ -166,10 +131,13 @@ export function ChatDetailBody({
     socket,
     onPatchMessage: (upd) =>
       feed.setMessages((p) => p.map((m) => (m.id === upd.id ? { ...m, ...upd } : m))),
+    onAppendMessage: (msg) =>
+      feed.setMessages((p) => (p.some((m) => m.id === msg.id) ? p : [...p, msg])),
     onError: setError,
   });
 
-  const cleanupDeletedRef = useCallback((_ids: Set<string>) => {}, []);
+  const onDeletedIdsRef = useRef<(ids: Set<string>) => void>(() => {});
+  const cleanupDeletedRef = useCallback((ids: Set<string>) => onDeletedIdsRef.current(ids), []);
 
   const rt = useChatRealtimeData({
     serverUrl,
@@ -199,21 +167,13 @@ export function ChatDetailBody({
   const replyRef = useRef<ChatMessageDTO | null>(null);
   const replyQuoteRef = useRef<string | null>(null);
   const composerRef = useRef<ChatComposerBridge | null>(null);
-  const handleSetReplyTo = useCallback((msg: ChatMessageDTO | null, quoteText?: string | null) => {
-    composerRef.current?.setReplyTo(msg, quoteText);
-  }, []);
-  const handleStartEdit = useCallback((msg: ChatMessageDTO) => {
-    composerRef.current?.startEdit(msg);
-  }, []);
-  const setComposerSending: Dispatch<SetStateAction<boolean>> = useCallback((v) => {
-    composerRef.current?.setSending(v);
-  }, []);
-  const handleSendStarter = useCallback((prompt: string, mode?: PlushkinResponseMode) => {
-    void composerRef.current?.sendTextMessage(prompt, mode);
-  }, []);
-  const handleSendAiFollowUp = useCallback((prompt: string) => {
-    void composerRef.current?.sendTextMessage(prompt);
-  }, []);
+  const {
+    handleSetReplyTo,
+    handleStartEdit,
+    setComposerSending,
+    handleSendStarter,
+    handleSendAiFollowUp,
+  } = useChatComposerBridgeActions(composerRef, isPlushkinBotChat, plushkin.setAiMode);
 
   const media = useChatMediaAndActions({
     serverUrl,
@@ -231,6 +191,9 @@ export function ChatDetailBody({
     handleSetReplyTo,
     refreshPinned: rt.refreshPinned,
     scheduleScrollEnd: feed.scheduleScrollEnd,
+    hasNewerRef: feed.hasNewerRef,
+    jumpToLatest: feed.jumpToLatest,
+    onMessagesDeleted: cleanupDeletedRef,
     onError: setError,
   });
 
@@ -246,6 +209,19 @@ export function ChatDetailBody({
     onConversationUpdated,
     onError: setError,
   });
+
+  onDeletedIdsRef.current = (ids) => {
+    media.setSelectedIds((p) => p.filter((id) => !ids.has(id)));
+    ui.setMenuMessage((m) => (m && ids.has(m.id) ? null : m));
+    composerRef.current?.clearIfTargetDeleted(ids);
+  };
+
+  if (threadActionsRef) {
+    threadActionsRef.current = {
+      openSearch: () => rt.setSearchOpen((v) => !v),
+      openClean: () => ui.setCleanOpen(true),
+    };
+  }
 
   const derived = useChatDetailDerived({
     conversation,
@@ -268,12 +244,25 @@ export function ChatDetailBody({
   );
   const canSwipeReply = canPost && !derived.isChatMuted && !isThreadCommentsBlocked;
 
-  const { cancelSelect, closeSearch } = useChatDetailBackHandler(isThread, media, rt, onBack);
+  const { cancelSelect, closeSearch } = useChatDetailBackHandler(
+    isThread,
+    media,
+    rt,
+    onBack,
+    ui.hasOpenOverlay,
+    onSelectionModeChange,
+  );
   const [threadSelecting, setThreadSelecting] = useState(false);
-  useEffect(() => {
-    onSelectionModeChange?.(media.multiSelectMode);
-    return () => onSelectionModeChange?.(false);
-  }, [media.multiSelectMode, onSelectionModeChange]);
+
+  const callHandler = (withVideo: boolean) =>
+    onGroupVideoChat
+      ? () => onGroupVideoChat(withVideo)
+      : onStartDirectCall && conversation.type === "dm"
+        ? () => onStartDirectCall(conversation.id, withVideo)
+        : undefined;
+  const handleDeleteSelected = bulkDeleteMode
+    ? () => void media.handleDeleteSelected(bulkDeleteMode, media.selectedIds)
+    : undefined;
 
   return (
     <KeyboardAvoidView
@@ -287,6 +276,7 @@ export function ChatDetailBody({
         token={token}
         conversation={conversation}
         conversations={conversations}
+        topics={telegram.topics}
         activeTopic={telegram.activeTopic}
         isThread={isThread}
         hideThreadRootCard={hideThreadRootCard}
@@ -302,36 +292,26 @@ export function ChatDetailBody({
         typingNames={derived.typingNames}
         pinnedMessages={pinnedMessages}
         pinBannerIdx={ui.pinBannerIdx}
-        searchOpen={rt.searchOpen}
-        searchQuery={rt.searchQuery}
-        searchResults={rt.searchResults}
-        searchIdx={rt.searchIdx}
-        searching={rt.searching}
+        inChatSearch={buildInChatSearchProps({
+          rt,
+          conversationId: conversation.id,
+          conversations,
+          canSearchAllChats: !isThread && Boolean(onSelectConversation),
+          jumpToMessage: feed.jumpToMessage,
+          onSelectConversation,
+          closeSearch,
+        })}
         error={error}
         onCancelSelect={cancelSelect}
         onForwardSelected={() => ui.setForwardMessages(selectedMessages)}
-        onDeleteSelected={() => {
-          if (bulkDeleteMode) void media.handleDeleteSelected(bulkDeleteMode, media.selectedIds);
-        }}
+        onDeleteSelected={() => handleDeleteSelected?.()}
         onBack={onBack}
         onPressProfile={() => {
           if (conversation.type === "dm" && derived.peerId) ui.openProfileById(derived.peerId);
           else ui.setChatInfoTab("info");
         }}
-        onAudioCall={
-          onGroupVideoChat
-            ? () => onGroupVideoChat(false)
-            : onStartDirectCall && conversation.type === "dm"
-              ? () => onStartDirectCall(conversation.id, false)
-              : undefined
-        }
-        onVideoCall={
-          onGroupVideoChat
-            ? () => onGroupVideoChat(true)
-            : onStartDirectCall && conversation.type === "dm"
-              ? () => onStartDirectCall(conversation.id, true)
-              : undefined
-        }
+        onAudioCall={callHandler(false)}
+        onVideoCall={callHandler(true)}
         videoChatBanner={videoChatBanner}
         onOpenMenu={() => ui.setOverflowOpen(true)}
         onSelectAiThread={(c) => setPlushkinOverride({ baseId: initialConversation.id, conv: c })}
@@ -342,10 +322,6 @@ export function ChatDetailBody({
           if (target) void feed.jumpToMessage(target.id);
         }}
         onOpenPinsModal={() => ui.setPinsModalOpen(true)}
-        onChangeSearchQuery={rt.setSearchQuery}
-        onStepSearch={rt.stepSearch}
-        onSelectSearchResult={rt.selectSearchResult}
-        onCloseSearch={closeSearch}
         onDismissError={() => setError(null)}
       />
 
@@ -360,6 +336,7 @@ export function ChatDetailBody({
             isPlushkinBotChat={isPlushkinBotChat}
             isThread={isThread}
             conversation={conversation}
+            members={rt.members}
             serverUrl={serverUrl}
             token={token}
             currentUserId={currentUserId}
@@ -384,7 +361,9 @@ export function ChatDetailBody({
             onSwipeReply={canSwipeReply ? handleSetReplyTo : undefined}
             onJumpToMessage={(id) => void feed.jumpToMessage(id)}
             onPressSender={ui.openProfileById}
-            onOpenImage={(url, title) => ui.setLightbox({ url, title })}
+            onOpenImage={(url, title) =>
+              ui.openLightbox(feed.messages, serverUrl, token, url, title)
+            }
             onToggleReaction={media.handleToggleReaction}
             onShowReactionUsers={ui.setReactionUsersTarget}
             onVotePoll={(pid, oid, voted, multi) =>
@@ -423,6 +402,21 @@ export function ChatDetailBody({
             setMessages={feed.setMessages}
             refreshScheduled={rt.refreshScheduled}
             scheduleScrollEnd={feed.scheduleScrollEnd}
+            hasNewerRef={feed.hasNewerRef}
+            jumpToLatest={feed.jumpToLatest}
+            selectionBar={
+              media.multiSelectMode ? (
+                <SelectionActionBar
+                  selectedCount={media.selectedIds.length}
+                  forwardCount={selectedMessages.length}
+                  canForward={!isGuest}
+                  canDelete={Boolean(bulkDeleteMode)}
+                  onForward={() => ui.setForwardMessages(selectedMessages)}
+                  onDelete={() => handleDeleteSelected?.()}
+                  onCancel={cancelSelect}
+                />
+              ) : undefined
+            }
             onError={setError}
             composerRef={composerRef}
             replyRef={replyRef}
@@ -435,6 +429,8 @@ export function ChatDetailBody({
       )}
 
       <ChatDetailSheets
+        serverUrl={serverUrl}
+        token={token}
         conversation={conversation}
         currentUserId={currentUserId}
         currentUserRole={currentUserRole}
@@ -468,11 +464,15 @@ export function ChatDetailBody({
         onToggleConvMute={ui.handleToggleConvMute}
         onOpenSharedMedia={() => ui.setSharedMediaOpen(true)}
         onOpenClean={() => ui.setCleanOpen(true)}
+        onOpenMembers={() => ui.setChatInfoTab("members")}
         onOpenInfo={() => ui.setChatInfoTab("info")}
         onOpenBots={onOpenBots}
         pendingJoinCount={telegram.pendingJoinCount}
         onPickMediaSource={(src) => void media.stagePickedFiles(src)}
         onOpenPollCreator={() => ui.setPollModalOpen(true)}
+        onOpenFormat={() => ui.setFormatModalSubView("menu")}
+        quoteTarget={ui.quoteTarget}
+        onSetQuoteTarget={ui.setQuoteTarget}
       />
 
       <ChatDetailModalsHost
@@ -487,9 +487,12 @@ export function ChatDetailBody({
         members={rt.members}
         allUsers={rt.fetchedUsers}
         folders={localFolders}
+        topics={telegram.topics}
         pinnedMessages={pinnedMessages}
+        messages={feed.messages}
         scheduledMessages={rt.scheduledMessages}
         canPinForAll={canPinForAll}
+        canModerate={canModerate}
         isThread={isThread}
         profileUser={ui.profileUser}
         chatInfoTab={ui.chatInfoTab}
@@ -522,7 +525,9 @@ export function ChatDetailBody({
         onCloseChatInfo={() => ui.setChatInfoTab(null)}
         onRefreshMembers={() => rt.refreshMembers(conversation.id)}
         onJumpToMessage={(id) => void feed.jumpToMessage(id)}
-        onOpenImage={(url, title) => ui.setLightbox({ url, title })}
+        onOpenImage={(url, title, gallery) =>
+          ui.openLightbox(feed.messages, serverUrl, token, url, title, gallery)
+        }
         onOpenUserById={ui.openProfileById}
         onOpenFolders={() => ui.setAssignFoldersOpen(true)}
         onOpenSearch={() => rt.setSearchOpen(true)}
@@ -553,27 +558,16 @@ export function ChatDetailBody({
         onCloseCreateFolder={() => ui.setCreateFolderOpen(false)}
         discussionSwipeBackEnabled={!threadSelecting}
         onOpenBots={onOpenBots}
-        renderThreadDetail={(post) => (
+        renderThreadDetail={(post, actionsRef) => (
           <ChatDetailBody
-            telegram={{
-              ...INACTIVE_TELEGRAM_STATE,
-              botCommands: telegram.threadBotCommands,
-              botQuickActions: telegram.threadQuickActions,
-            }}
-            serverUrl={serverUrl}
-            token={token}
+            {...pickThreadBodySharedProps(props)}
             conversation={conversation}
-            conversations={conversations}
-            socket={socket}
-            currentUserId={currentUserId}
-            currentUserName={currentUserName}
-            currentUserRole={currentUserRole}
-            onConversationUpdated={onConversationUpdated}
-            onLeftConversation={onLeftConversation}
+            telegram={toThreadTelegramState(telegram)}
             threadRootPost={post}
             hideThreadRootCard
             onBack={() => ui.setDiscussionPost(null)}
             onSelectionModeChange={setThreadSelecting}
+            threadActionsRef={actionsRef}
           />
         )}
       />

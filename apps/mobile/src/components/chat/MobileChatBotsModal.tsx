@@ -59,6 +59,7 @@ export function MobileChatBotsModal(p: MobileChatBotsModalProps) {
   const [err, setErr] = useState<string | null>(null);
   const [editing, setEditing] = useState<ChatBotDTO | null>(null);
   const [saving, setSaving] = useState(false);
+  const [createDirty, setCreateDirty] = useState(false);
   const [issued, setIssued] = useState<IssuedSecrets | null>(null);
 
   const reload = useCallback(async () => {
@@ -81,12 +82,14 @@ export function MobileChatBotsModal(p: MobileChatBotsModalProps) {
   useEffect(() => {
     if (!p.visible) return;
     setTab("connected");
+    setCreateDirty(false);
     setIssued(null);
     setEditing(null);
     void reload();
   }, [p.visible, reload]);
 
   const connectedByBotId = useMemo(() => new Map(connected.map((b) => [b.botId, b])), [connected]);
+  const catalogBots = useMemo(() => allBots.filter((b) => b.isEnabled || b.canManage), [allBots]);
 
   const run = async (key: string, fn: () => Promise<void>) => {
     setBusyId(key);
@@ -156,6 +159,7 @@ export function MobileChatBotsModal(p: MobileChatBotsModalProps) {
     run(`enable:${bot.id}`, async () => {
       const res = await mobileApi.updateChatBot(p.serverUrl, p.token, bot.id, { isEnabled: true });
       setAllBots((prev) => prev.map((b) => (b.id === bot.id ? res.bot : b)));
+      setConnected((prev) => prev.map((c) => (c.botId === bot.id ? { ...c, isEnabled: true } : c)));
     });
 
   const rotate = (bot: ChatBotDTO) =>
@@ -230,7 +234,7 @@ export function MobileChatBotsModal(p: MobileChatBotsModalProps) {
     <ModalSheet
       visible={p.visible}
       onClose={p.onClose}
-      dirty={Boolean(editing) || tab === "create"}
+      dirty={Boolean(editing) || createDirty}
       title="Боты чата"
       scrollable
       maxHeight="92%"
@@ -255,10 +259,10 @@ export function MobileChatBotsModal(p: MobileChatBotsModalProps) {
           />
         ) : tab === "connected" ? (
           <View style={s.list}>
-            {allBots.length === 0 && !loading ? (
+            {catalogBots.length === 0 && !loading ? (
               <Text style={s.empty}>Доступных ботов пока нет.</Text>
             ) : null}
-            {allBots.map((bot) => {
+            {catalogBots.map((bot) => {
               const link = connectedByBotId.get(bot.id);
               const busy = busyId === bot.id;
               const cardState = getBotCardActionState(bot, Boolean(link));
@@ -372,7 +376,7 @@ export function MobileChatBotsModal(p: MobileChatBotsModalProps) {
                           label="Токен"
                           onPress={() => rotate(bot)}
                         />
-                        {bot.webhookUrl ? (
+                        {bot.hasWebhook || bot.webhookUrl ? (
                           <BotAction
                             icon="key-outline"
                             label="Сбросить секрет"
@@ -396,6 +400,7 @@ export function MobileChatBotsModal(p: MobileChatBotsModalProps) {
           <MobileBotEditorForm
             initial={null}
             saving={saving}
+            onDirtyChange={setCreateDirty}
             onSubmit={(input) => void save(input)}
           />
         )}

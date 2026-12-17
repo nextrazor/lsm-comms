@@ -8,8 +8,53 @@ export interface KeyboardAvoidMetrics {
   extraOffset?: number;
 }
 
+export interface KeyboardFrameLike {
+  height: number;
+  screenY: number;
+}
+
 const MIN_VISIBLE_CONTENT_HEIGHT = 80;
 const STALE_SCREEN_Y_EPSILON = 10;
+
+/**
+ * Returns true when a keyboard frame actually represents a hidden or dismissed
+ * soft keyboard (e.g., iOS `keyboardWillChangeFrame` animating off-screen where
+ * `screenY >= screenHeight - 10` while `height` is still > 0).
+ */
+export function isKeyboardFrameHidden(
+  frame: KeyboardFrameLike | null | undefined,
+  screenHeight: number,
+  isIos: boolean,
+): boolean {
+  if (!frame || !Number.isFinite(frame.height) || frame.height <= 0) {
+    return true;
+  }
+  if (
+    isIos &&
+    Number.isFinite(frame.screenY) &&
+    Number.isFinite(screenHeight) &&
+    screenHeight > 0 &&
+    frame.screenY >= screenHeight - STALE_SCREEN_Y_EPSILON
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Reconciles `Keyboard.isVisible()` and `Keyboard.metrics()` after app foregrounding,
+ * native pickers closing, or orientation changes. Returns `null` when hidden.
+ */
+export function reconcileKeyboardFrame(
+  isVisible: boolean,
+  metrics: KeyboardFrameLike | null | undefined,
+  screenHeight: number,
+  isIos: boolean,
+): KeyboardFrameLike | null {
+  if (!isVisible || !metrics) return null;
+  if (isKeyboardFrameHidden(metrics, screenHeight, isIos)) return null;
+  return { height: metrics.height, screenY: metrics.screenY };
+}
 
 /**
  * Computes exact bottom padding needed so a container's bottom edge sits flush

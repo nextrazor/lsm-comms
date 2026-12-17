@@ -111,39 +111,47 @@ export function ModalSheet({
   }, [dirty, onClose, confirmCloseTitle, confirmCloseMessage]);
   const { scopeId, handleRequestClose } = useBackScopeModalClose(requestClose);
   const [keyboardVisible, setKeyboardVisible] = useState(false);
-  const bottomInset = keyboardVisible ? 8 : Math.max(insets.bottom, 12);
+  const bottomInset = keyboardVisible ? 8 : Math.max(insets.bottom, 12) + 8;
   const resolvedFooter = typeof footer === "function" ? footer({ requestClose }) : footer;
   const hasFooter =
     resolvedFooter !== undefined && resolvedFooter !== null && resolvedFooter !== false;
 
+  const hasOverlay = Boolean(overlay);
   const sheet = (
     <View
       testID={testID}
       accessibilityViewIsModal
+      pointerEvents={hasOverlay ? "none" : "auto"}
+      importantForAccessibility={hasOverlay ? "no-hide-descendants" : "auto"}
+      accessibilityElementsHidden={hasOverlay}
+      aria-hidden={hasOverlay}
       style={[
         styles.sheet,
         cardShadow(isDark),
         { maxHeight },
         !hasFooter && { paddingBottom: bottomInset },
         sheetStyle,
+        hasOverlay && styles.hidden,
       ]}
     >
       <View style={styles.grabber} />
       {(title || headerLeft || headerRight) && (
         <View style={styles.header}>
           {headerLeft}
-          <View style={styles.titleWrap}>
-            {title ? (
-              <Text style={styles.title} numberOfLines={1}>
-                {title}
-              </Text>
-            ) : null}
-            {subtitle ? (
-              <Text style={styles.subtitle} numberOfLines={1}>
-                {subtitle}
-              </Text>
-            ) : null}
-          </View>
+          {title || subtitle ? (
+            <View style={styles.titleWrap}>
+              {title ? (
+                <Text style={styles.title} numberOfLines={1}>
+                  {title}
+                </Text>
+              ) : null}
+              {subtitle ? (
+                <Text style={styles.subtitle} numberOfLines={1}>
+                  {subtitle}
+                </Text>
+              ) : null}
+            </View>
+          ) : null}
           {headerRight}
           <Pressable
             testID={closeTestID}
@@ -177,6 +185,7 @@ export function ModalSheet({
 
   return (
     <Modal
+      key={isDark ? "modal-dark" : "modal-light"}
       visible={visible}
       transparent
       statusBarTranslucent
@@ -186,6 +195,9 @@ export function ModalSheet({
       <BackScopeProvider value={scopeId}>
         <View style={styles.overlay}>
           <Pressable
+            accessible={false}
+            importantForAccessibility="no"
+            pointerEvents={hasOverlay ? "none" : "auto"}
             style={StyleSheet.absoluteFill}
             onPress={dismissOnBackdrop ? requestClose : undefined}
           />
@@ -209,6 +221,7 @@ export function ModalSheet({
 
 const useStyles = createThemedStyles((colors) => ({
   overlay: { flex: 1, backgroundColor: colors.scrim, justifyContent: "flex-end" },
+  hidden: { display: "none" },
   kav: { flex: 1, width: "100%", justifyContent: "flex-end" },
   sheet: {
     width: "100%",

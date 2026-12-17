@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { type ModuleHooks, registerHooks } from "node:module";
 import test, { after, before, beforeEach } from "node:test";
 import * as realReact from "react";
+import { computeSlashButtonToggle } from "../src/components/chat/composerFormattingHelpers.ts";
 
 interface MockBridge {
   realReact: typeof realReact;
@@ -264,5 +265,47 @@ test("mobile/MeetingSubModals: parseRoomControlPacket handles reaction, hand, mi
   assert.equal(
     meetingSubModals.parseRoomControlPacket(new TextEncoder().encode("{bad json")),
     null,
+  );
+});
+
+test("mobile/composerFormattingHelpers: computeSlashButtonToggle toggles slash menu without duplicating", () => {
+  // First tap in empty Plushkin DM opens slash menu
+  assert.deepEqual(
+    computeSlashButtonToggle({ text: "", isPlushkinBotChat: true, slashTrigger: null }),
+    { text: "/", selectionStart: 1, selectionEnd: 1, focus: true },
+  );
+  // Second tap dismisses standalone slash cleanly instead of appending "/ /"
+  assert.deepEqual(
+    computeSlashButtonToggle({
+      text: "/",
+      isPlushkinBotChat: true,
+      slashTrigger: { startIndex: 0, endIndex: 1 },
+    }),
+    { text: "", selectionStart: 0, selectionEnd: 0, focus: false },
+  );
+  // Preserves surrounding draft text when toggling slash off
+  assert.deepEqual(
+    computeSlashButtonToggle({
+      text: "Привет /sum",
+      isPlushkinBotChat: true,
+      slashTrigger: { startIndex: 7, endIndex: 11 },
+    }),
+    { text: "Привет", selectionStart: 6, selectionEnd: 6, focus: false },
+  );
+  // Group chat toggles @Плюшкин / cleanly
+  const openGroup = computeSlashButtonToggle({
+    text: "Олег,",
+    isPlushkinBotChat: false,
+    slashTrigger: null,
+  });
+  assert.equal(openGroup.text, "Олег, @Плюшкин /");
+  assert.equal(openGroup.focus, true);
+  assert.deepEqual(
+    computeSlashButtonToggle({
+      text: "@Плюшкин /",
+      isPlushkinBotChat: false,
+      slashTrigger: { startIndex: 9, endIndex: 10 },
+    }),
+    { text: "", selectionStart: 0, selectionEnd: 0, focus: false },
   );
 });

@@ -1,12 +1,14 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { useMemo, useRef } from "react";
-import { Animated, Dimensions, PanResponder, Text, View } from "react-native";
+import { Animated, Dimensions, PanResponder, Pressable, Text, View } from "react-native";
 import type { MobileBackgroundUpdateState } from "../hooks/useMobileAutoUpdate";
 import { useAppTheme } from "../theme";
 import type { ClientReleaseDTO } from "../types";
 import { createThemedStyles } from "../ui";
 
-const BUBBLE_SIZE = 56;
+const ORB_SIZE = 52;
+const PILL_WIDTH = 148;
+const PILL_HEIGHT = 40;
 const RING_WIDTH = 3;
 const MARGIN = 12;
 const DRAG_THRESHOLD = 6;
@@ -15,41 +17,51 @@ export interface FloatingUpdateBubbleProps {
   visible: boolean;
   release: ClientReleaseDTO | null;
   state: MobileBackgroundUpdateState;
-  onPress: () => void;
+  onOpenChangelog: () => void;
+  onDownload: () => void;
+  onInstallOrRetry: () => void;
 }
 
 /**
- * Draggable circular floating update indicator for Mobile.
- * Displays download progress (%) in the background and switches to a restart icon
- * once the APK is verified and ready to install on tap.
+ * Staged draggable floating update indicator for Mobile:
+ * 1. Available: sleek pill ("Обновление" + circular download icon).
+ * 2. Downloading: clean circular progress orb with percentage.
+ * 3. Ready: clean circular emerald restart button.
  */
 export function FloatingUpdateBubble({
   visible,
   release,
   state,
-  onPress,
+  onOpenChangelog,
+  onDownload,
+  onInstallOrRetry,
 }: FloatingUpdateBubbleProps) {
   const { colors } = useAppTheme();
   const s = useStyles();
 
+  const isPill = state.phase === "available";
+  const currentWidthRef = useRef(isPill ? PILL_WIDTH : ORB_SIZE);
+  currentWidthRef.current = isPill ? PILL_WIDTH : ORB_SIZE;
+  const currentHeightRef = useRef(isPill ? PILL_HEIGHT : ORB_SIZE);
+  currentHeightRef.current = isPill ? PILL_HEIGHT : ORB_SIZE;
+
   const initialPos = useMemo(() => {
     const win = Dimensions.get("window");
     return {
-      x: Math.max(MARGIN, win.width - BUBBLE_SIZE - 16),
+      x: Math.max(MARGIN, win.width - PILL_WIDTH - 16),
       y: 72,
     };
   }, []);
 
   const pan = useRef(new Animated.ValueXY(initialPos)).current;
   const offsetRef = useRef(initialPos);
-  const onPressRef = useRef(onPress);
-  onPressRef.current = onPress;
 
   const panResponder = useMemo(
     () =>
       PanResponder.create({
-        onStartShouldSetPanResponder: () => true,
-        onMoveShouldSetPanResponder: () => true,
+        onStartShouldSetPanResponder: () => false,
+        onMoveShouldSetPanResponder: (_evt, gesture) =>
+          Math.hypot(gesture.dx, gesture.dy) >= DRAG_THRESHOLD,
         onPanResponderGrant: () => {
           pan.setOffset(offsetRef.current);
           pan.setValue({ x: 0, y: 0 });
@@ -60,8 +72,8 @@ export function FloatingUpdateBubble({
         onPanResponderRelease: (_evt, gesture) => {
           pan.flattenOffset();
           const win = Dimensions.get("window");
-          const maxX = Math.max(MARGIN, win.width - BUBBLE_SIZE - MARGIN);
-          const maxY = Math.max(MARGIN, win.height - BUBBLE_SIZE - 76);
+          const maxX = Math.max(MARGIN, win.width - currentWidthRef.current - MARGIN);
+          const maxY = Math.max(MARGIN, win.height - currentHeightRef.current - 76);
           const nextX = Math.max(MARGIN, Math.min(maxX, offsetRef.current.x + gesture.dx));
           const nextY = Math.max(MARGIN, Math.min(maxY, offsetRef.current.y + gesture.dy));
           offsetRef.current = { x: nextX, y: nextY };
@@ -71,9 +83,6 @@ export function FloatingUpdateBubble({
             bounciness: 4,
             speed: 24,
           }).start();
-          if (Math.hypot(gesture.dx, gesture.dy) < DRAG_THRESHOLD) {
-            onPressRef.current();
-          }
         },
       }),
     [pan],
@@ -85,107 +94,192 @@ export function FloatingUpdateBubble({
   const isReady = state.phase === "ready" || state.phase === "permission_needed";
   const isError = state.phase === "error";
   const clamped = Math.max(0, Math.min(100, Math.round(state.percent)));
-  const ringPercent = isReady ? 100 : isDownloading ? clamped : 0;
 
-  const ringColor = isReady
-    ? state.deferredInstall
-      ? colors.warning
-      : colors.success
-    : isError
-      ? colors.danger
-      : colors.primary;
-
-  const rightDeg = -135 + (Math.min(ringPercent, 50) / 50) * 180;
-  const leftDeg = -135 + (Math.max(0, ringPercent - 50) / 50) * 180;
-
-  const accessibilityLabel = isDownloading
-    ? `Загрузка обновления v${release.version}: ${clamped}%`
-    : isReady
-      ? `Обновление v${release.version} готово — нажмите для установки и перезапуска`
-      : isError
-        ? `Ошибка загрузки обновления v${release.version} — нажмите для повтора`
-        : `Доступно обновление v${release.version}`;
+  const rightDeg = -135 + (Math.min(clamped, 50) / 50) * 180;
+  const leftDeg = -135 + (Math.max(0, clamped - 50) / 50) * 180;
 
   return (
     <Animated.View
       testID="mobile-update-bubble"
-      accessibilityRole="button"
-      accessibilityLabel={accessibilityLabel}
       style={[
-        s.container,
+        s.host,
         {
-          borderColor: ringColor,
           transform: pan.getTranslateTransform(),
         },
       ]}
       {...panResponder.panHandlers}
     >
-      <View pointerEvents="none" style={s.trackRing} />
-      {ringPercent > 0 ? (
-        <>
-          <View pointerEvents="none" style={s.rightHalf}>
-            <View
-              style={[
-                s.rightArc,
-                {
-                  borderTopColor: ringColor,
-                  borderRightColor: ringColor,
-                  transform: [{ rotate: `${rightDeg}deg` }],
-                },
-              ]}
-            />
-          </View>
-          {ringPercent > 50 ? (
-            <View pointerEvents="none" style={s.leftHalf}>
-              <View
-                style={[
-                  s.leftArc,
-                  {
-                    borderBottomColor: ringColor,
-                    borderLeftColor: ringColor,
-                    transform: [{ rotate: `${leftDeg}deg` }],
-                  },
-                ]}
-              />
-            </View>
-          ) : null}
-        </>
-      ) : null}
-
-      {isDownloading ? (
-        <Text testID="mobile-update-bubble-percent" style={s.percentTxt}>
-          {clamped}%
-        </Text>
+      {isPill ? (
+        <View style={s.pill}>
+          <Pressable
+            testID="mobile-update-changelog-btn"
+            onPress={onOpenChangelog}
+            accessibilityRole="button"
+            accessibilityLabel={`Что нового в обновлении v${release.version}`}
+            style={({ pressed }) => [s.pillLabelBtn, pressed && { opacity: 0.72 }]}
+          >
+            <View style={s.pillDot} />
+            <Text style={s.pillText} numberOfLines={1}>
+              Обновление
+            </Text>
+          </Pressable>
+          <Pressable
+            testID="mobile-update-download-btn"
+            onPress={onDownload}
+            accessibilityRole="button"
+            accessibilityLabel={`Скачать обновление v${release.version}`}
+            style={({ pressed }) => [s.pillDownloadBtn, pressed && { opacity: 0.85 }]}
+          >
+            <Ionicons name="arrow-down" size={15} color="#fff" />
+          </Pressable>
+        </View>
       ) : isReady ? (
-        <Ionicons name="refresh" size={22} color={ringColor} />
+        <Pressable
+          testID="mobile-update-restart-btn"
+          onPress={onInstallOrRetry}
+          accessibilityRole="button"
+          accessibilityLabel={`Обновление v${release.version} готово — нажмите для перезапуска`}
+          style={({ pressed }) => [
+            s.solidOrb,
+            { backgroundColor: state.deferredInstall ? colors.warning : colors.success },
+            pressed && { transform: [{ scale: 0.94 }] },
+          ]}
+        >
+          <Ionicons name="refresh" size={22} color="#fff" />
+        </Pressable>
       ) : isError ? (
-        <Ionicons name="alert-circle-outline" size={22} color={colors.danger} />
+        <Pressable
+          testID="mobile-update-retry-btn"
+          onPress={onInstallOrRetry}
+          accessibilityRole="button"
+          accessibilityLabel={`Ошибка загрузки v${release.version} — нажмите, чтобы повторить`}
+          style={({ pressed }) => [
+            s.solidOrb,
+            { backgroundColor: colors.danger },
+            pressed && { transform: [{ scale: 0.94 }] },
+          ]}
+        >
+          <Ionicons name="refresh" size={22} color="#fff" />
+        </Pressable>
       ) : (
-        <Ionicons name="cloud-download-outline" size={22} color={colors.primary} />
+        <View
+          accessibilityLabel={`Загрузка обновления v${release.version}: ${clamped}%`}
+          style={s.progressOrb}
+        >
+          <View pointerEvents="none" style={s.trackRing} />
+          {isDownloading && clamped > 0 ? (
+            <>
+              <View pointerEvents="none" style={s.rightHalf}>
+                <View
+                  style={[
+                    s.rightArc,
+                    {
+                      borderTopColor: colors.primary,
+                      borderRightColor: colors.primary,
+                      transform: [{ rotate: `${rightDeg}deg` }],
+                    },
+                  ]}
+                />
+              </View>
+              {clamped > 50 ? (
+                <View pointerEvents="none" style={s.leftHalf}>
+                  <View
+                    style={[
+                      s.leftArc,
+                      {
+                        borderBottomColor: colors.primary,
+                        borderLeftColor: colors.primary,
+                        transform: [{ rotate: `${leftDeg}deg` }],
+                      },
+                    ]}
+                  />
+                </View>
+              ) : null}
+            </>
+          ) : null}
+          <Text testID="mobile-update-bubble-percent" style={s.percentTxt}>
+            {clamped}%
+          </Text>
+        </View>
       )}
     </Animated.View>
   );
 }
 
-const HALF = BUBBLE_SIZE / 2;
+const HALF = ORB_SIZE / 2;
 
 const useStyles = createThemedStyles((colors) => ({
-  container: {
+  host: {
     position: "absolute",
     top: 0,
     left: 0,
     zIndex: 90,
-    width: BUBBLE_SIZE,
-    height: BUBBLE_SIZE,
-    borderRadius: HALF,
+  },
+  pill: {
+    height: PILL_HEIGHT,
+    borderRadius: PILL_HEIGHT / 2,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingLeft: 14,
+    paddingRight: 6,
     backgroundColor: colors.surfaceElevated,
     borderWidth: 1,
+    borderColor: colors.surfaceBorderStrong,
+    shadowColor: "#000",
+    shadowOpacity: 0.28,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 5 },
+    elevation: 10,
+  },
+  pillLabelBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 7,
+    paddingVertical: 4,
+  },
+  pillDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+    backgroundColor: colors.primary,
+  },
+  pillText: {
+    color: colors.text,
+    fontSize: 13,
+    fontWeight: "600",
+  },
+  pillDownloadBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: colors.primary,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  solidOrb: {
+    width: ORB_SIZE,
+    height: ORB_SIZE,
+    borderRadius: HALF,
     alignItems: "center",
     justifyContent: "center",
     shadowColor: "#000",
-    shadowOpacity: 0.28,
-    shadowRadius: 10,
-    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.3,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 5 },
+    elevation: 12,
+  },
+  progressOrb: {
+    width: ORB_SIZE,
+    height: ORB_SIZE,
+    borderRadius: HALF,
+    backgroundColor: colors.surfaceElevated,
+    alignItems: "center",
+    justifyContent: "center",
+    shadowColor: "#000",
+    shadowOpacity: 0.3,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 5 },
     elevation: 12,
   },
   trackRing: {
@@ -194,22 +288,22 @@ const useStyles = createThemedStyles((colors) => ({
     borderRadius: HALF,
     borderWidth: RING_WIDTH,
     borderColor: colors.surfaceBorderStrong,
-    opacity: 0.35,
+    opacity: 0.45,
   },
   rightHalf: {
     position: "absolute",
     top: 0,
     right: 0,
     width: HALF,
-    height: BUBBLE_SIZE,
+    height: ORB_SIZE,
     overflow: "hidden",
   },
   rightArc: {
     position: "absolute",
     top: 0,
     right: 0,
-    width: BUBBLE_SIZE,
-    height: BUBBLE_SIZE,
+    width: ORB_SIZE,
+    height: ORB_SIZE,
     borderRadius: HALF,
     borderWidth: RING_WIDTH,
     borderColor: "transparent",
@@ -219,22 +313,22 @@ const useStyles = createThemedStyles((colors) => ({
     top: 0,
     left: 0,
     width: HALF,
-    height: BUBBLE_SIZE,
+    height: ORB_SIZE,
     overflow: "hidden",
   },
   leftArc: {
     position: "absolute",
     top: 0,
     left: 0,
-    width: BUBBLE_SIZE,
-    height: BUBBLE_SIZE,
+    width: ORB_SIZE,
+    height: ORB_SIZE,
     borderRadius: HALF,
     borderWidth: RING_WIDTH,
     borderColor: "transparent",
   },
   percentTxt: {
     color: colors.text,
-    fontSize: 12,
+    fontSize: 12.5,
     fontWeight: "700",
     fontVariant: ["tabular-nums"],
   },

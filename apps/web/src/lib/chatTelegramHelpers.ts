@@ -75,13 +75,15 @@ export function removeBan(
 }
 
 /**
- * Collapses the desktop chat sidebar to an avatar-only rail while viewing a forum group, unless
- * the user temporarily expands it for searching/browsing. Portrait mobile viewports stay untouched.
+ * Collapses the desktop chat sidebar to an avatar-only rail while viewing a forum group with its
+ * topics pane open, unless the user temporarily expands it for searching/browsing. Portrait mobile
+ * viewports stay untouched.
  */
 export function shouldCollapseChatListForTopics(opts: {
   isDesktopViewport: boolean;
   effectiveNav: string;
   activeConversation: Pick<ConversationSummaryDTO, "type" | "topicsEnabled"> | null | undefined;
+  topicsPaneOpen: boolean;
   expandedOverride: boolean;
 }): boolean {
   return (
@@ -89,6 +91,7 @@ export function shouldCollapseChatListForTopics(opts: {
     opts.effectiveNav === "chats" &&
     opts.activeConversation?.type === "group" &&
     Boolean(opts.activeConversation.topicsEnabled) &&
+    opts.topicsPaneOpen &&
     !opts.expandedOverride
   );
 }

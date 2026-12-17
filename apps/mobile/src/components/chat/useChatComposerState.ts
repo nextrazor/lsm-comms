@@ -1,11 +1,8 @@
 import {
   applyBotCommandInsert,
-  applyDateFormat,
-  applyLinkFormat,
   type ChatMessageDTO,
   type ComposerBotCommand,
   type ConversationSummaryDTO,
-  clearTextFormatting,
   createSingleFlightGuard,
   detectMentionOrSlashTrigger,
   extractSlashQuery,
@@ -18,13 +15,6 @@ import {
   type PlushkinResponseMode,
   type PlushkinSlashCommandDef,
   type TextFormatAction,
-  toggleBlockquoteFormat,
-  toggleCodeBlockFormat,
-  toggleExpandableQuoteFormat,
-  toggleHeadingFormat,
-  toggleInlineFormat,
-  toggleListFormat,
-  transformTextCase,
   type UserRole,
 } from "@lsm/shared/client";
 import {
@@ -47,25 +37,15 @@ import {
 import { buildComposerDraftKey } from "../../lib/mobileChatTelegramHelpers";
 import { hasAiMentionTrigger } from "../../screens/chatDetailHelpers";
 import type { MobileSocket } from "../../socket";
-
-function buildDraftReplyMessage(
-  convId: string,
-  draft: ReturnType<typeof getChatDraftData>["replyTo"],
-): ChatMessageDTO | null {
-  if (!draft) return null;
-  return {
-    id: draft.id,
-    conversationId: convId,
-    senderId: null,
-    senderName: draft.senderName,
-    senderRole: "employee",
-    type: "text",
-    content: draft.preview,
-    replyToId: null,
-    pinnedAt: null,
-    createdAt: new Date().toISOString(),
-  };
-}
+import {
+  buildDraftReplyMessage,
+  type ComposerDraftSnapshot,
+  computeComposerDateResult,
+  computeComposerFormatResult,
+  computeComposerLinkResult,
+  computeSlashButtonToggle,
+  resolvePostEditComposerState,
+} from "./composerFormattingHelpers";
 
 export function useChatComposerState({
   serverUrl,
@@ -80,6 +60,8 @@ export function useChatComposerState({
   setMessages,
   refreshScheduled,
   scheduleScrollEnd,
+  hasNewerRef,
+  jumpToLatest,
   onError,
 }: {
   serverUrl: string;
@@ -96,6 +78,8 @@ export function useChatComposerState({
   setMessages: Dispatch<SetStateAction<ChatMessageDTO[]>>;
   refreshScheduled: (convId?: string) => Promise<void>;
   scheduleScrollEnd: (ms?: number, animated?: boolean) => void;
+  hasNewerRef?: { current: boolean };
+  jumpToLatest?: () => Promise<void>;
   onError: (msg: string) => void;
 }) {
   const isPlushkinBotChat = isPlushkinDm(conversation);
@@ -132,6 +116,9 @@ export function useChatComposerState({
   replyRef.current = replyTo;
   const replyQuoteRef = useRef(replyQuote);
   replyQuoteRef.current = replyQuote;
+  const editingRef = useRef(editingMessage);
+  editingRef.current = editingMessage;
+  const preEditDraftRef = useRef<ComposerDraftSnapshot | null>(null);
 
   useEffect(() => {
     const d = getChatDraftData(draftKey);
@@ -139,6 +126,7 @@ export function useChatComposerState({
     setReplyTo(buildDraftReplyMessage(conversation.id, d.replyTo));
     setReplyQuote(d.replyTo?.quoteText ?? null);
     setEditingMessage(null);
+    preEditDraftRef.current = null;
     setSelection({ start: d.text.length, end: d.text.length });
   }, [conversation.id, draftKey]);
 
@@ -169,7 +157,12 @@ export function useChatComposerState({
 
   useEffect(
     () => () => {
-      syncDraft(textRef.current, replyRef.current, replyQuoteRef.current);
+      if (editingRef.current) {
+        const restored = resolvePostEditComposerState(preEditDraftRef.current);
+        syncDraft(restored.text, restored.replyTo, restored.replyQuote);
+      } else {
+        syncDraft(textRef.current, replyRef.current, replyQuoteRef.current);
+      }
       flushChatDrafts();
       if (typingStopTimerRef.current) clearTimeout(typingStopTimerRef.current);
     },
@@ -178,7 +171,7 @@ export function useChatComposerState({
 
   const emitTyping = useCallback(
     (nextText: string) => {
-      if (!socket?.connected || !nextText.trim()) return;
+      if (editingRef.current || !socket?.connected || !nextText.trim()) return;
       const now = Date.now();
       if (now - typingEmitLastRef.current > 2400) {
         typingEmitLastRef.current = now;
@@ -195,7 +188,7 @@ export function useChatComposerState({
   const handleChangeText = useCallback(
     (next: string) => {
       setText(next);
-      syncDraft(next, replyRef.current, replyQuoteRef.current);
+      if (!editingRef.current) syncDraft(next, replyRef.current, replyQuoteRef.current);
       emitTyping(next);
     },
     [emitTyping, syncDraft],
@@ -206,7 +199,7 @@ export function useChatComposerState({
       const q = msg && quoteText?.trim() ? quoteText.trim() : null;
       setReplyTo(msg);
       setReplyQuote(q);
-      syncDraft(textRef.current, msg, q);
+      if (!editingRef.current) syncDraft(textRef.current, msg, q);
     },
     [syncDraft],
   );
@@ -224,53 +217,92 @@ export function useChatComposerState({
   const applyFormatResult = useCallback(
     (res: { text: string; selectionStart: number; selectionEnd: number }) => {
       setText(res.text);
-      syncDraft(res.text, replyRef.current);
+      if (!editingRef.current) syncDraft(res.text, replyRef.current, replyQuoteRef.current);
       setSelection({ start: res.selectionStart, end: res.selectionEnd });
       setForcedSelection({ start: res.selectionStart, end: res.selectionEnd });
     },
     [syncDraft],
   );
 
+  const startEdit = useCallback(
+    (msg: ChatMessageDTO) => {
+      if (!editingRef.current) {
+        preEditDraftRef.current = {
+          text: textRef.current,
+          replyTo: replyRef.current,
+          replyQuote: replyQuoteRef.current,
+        };
+      }
+      editingRef.current = msg;
+      setEditingMessage(msg);
+      if (typingStopTimerRef.current) {
+        clearTimeout(typingStopTimerRef.current);
+        typingStopTimerRef.current = null;
+      }
+      if (socket?.connected) socket.emit("typing:stop", { conversationId: conversation.id });
+      setReplyTo(null);
+      setReplyQuote(null);
+      setText(msg.content);
+      setSelection({ start: msg.content.length, end: msg.content.length });
+      setForcedSelection({ start: msg.content.length, end: msg.content.length });
+      inputRef.current?.focus();
+    },
+    [conversation.id, socket],
+  );
+
+  const cancelEdit = useCallback(() => {
+    const prev = resolvePostEditComposerState(preEditDraftRef.current);
+    preEditDraftRef.current = null;
+    editingRef.current = null;
+    setEditingMessage(null);
+    textRef.current = prev.text;
+    replyRef.current = prev.replyTo;
+    replyQuoteRef.current = prev.replyQuote;
+    setText(prev.text);
+    setReplyTo(prev.replyTo);
+    setReplyQuote(prev.replyQuote);
+    setSelection({ start: prev.text.length, end: prev.text.length });
+    setForcedSelection({ start: prev.text.length, end: prev.text.length });
+    syncDraft(prev.text, prev.replyTo, prev.replyQuote);
+  }, [syncDraft]);
+
+  const clearComposerAfterSend = useCallback(() => {
+    textRef.current = "";
+    setText("");
+    setReplyTo(null);
+    setReplyQuote(null);
+    syncDraft("", null, null);
+  }, [syncDraft]);
+
+  const clearIfTargetDeleted = useCallback(
+    (ids: Set<string>) => {
+      if (replyRef.current && ids.has(replyRef.current.id)) {
+        handleSetReplyTo(null);
+      }
+      if (editingRef.current && ids.has(editingRef.current.id)) {
+        cancelEdit();
+      }
+    },
+    [cancelEdit, handleSetReplyTo],
+  );
+
+  const dismissSlashTrigger = useCallback(() => {
+    if (!autocompleteTrigger) return;
+    const next = `${text.slice(0, autocompleteTrigger.startIndex)}${text.slice(autocompleteTrigger.endIndex)}`;
+    const pos = autocompleteTrigger.startIndex;
+    applyFormatResult({ text: next, selectionStart: pos, selectionEnd: pos });
+  }, [applyFormatResult, autocompleteTrigger, text]);
+
   const handleApplyFormat = useCallback(
     (action: Exclude<TextFormatAction, "link" | "date">) => {
-      const start = Math.min(selection.start, selection.end);
-      const end = Math.max(selection.start, selection.end);
-      if (action === "clear") return applyFormatResult(clearTextFormatting(text, start, end));
-      if (action === "quote") return applyFormatResult(toggleBlockquoteFormat(text, start, end));
-      if (action === "expandable_quote")
-        return applyFormatResult(toggleExpandableQuoteFormat(text, start, end));
-      if (action === "code_block")
-        return applyFormatResult(toggleCodeBlockFormat(text, start, end));
-      if (action === "heading") return applyFormatResult(toggleHeadingFormat(text, start, end, 2));
-      if (action === "bullet_list")
-        return applyFormatResult(toggleListFormat(text, start, end, "bullet"));
-      if (action === "ordered_list")
-        return applyFormatResult(toggleListFormat(text, start, end, "ordered"));
-      if (action === "checklist")
-        return applyFormatResult(toggleListFormat(text, start, end, "checklist"));
-      if (action === "uppercase" || action === "lowercase" || action === "capitalize") {
-        const mode =
-          action === "uppercase" ? "upper" : action === "lowercase" ? "lower" : "capitalize";
-        return applyFormatResult(transformTextCase(text, start, end, mode));
-      }
-      const markerMap = {
-        bold: "**",
-        italic: "*",
-        underline: "__",
-        strikethrough: "~~",
-        spoiler: "||",
-        monospace: "`",
-      } as const;
-      applyFormatResult(toggleInlineFormat(text, start, end, markerMap[action]));
+      applyFormatResult(computeComposerFormatResult(action, text, selection.start, selection.end));
     },
     [applyFormatResult, selection.end, selection.start, text],
   );
 
   const handleInsertLink = useCallback(
     (url: string, label?: string) => {
-      const s = Math.min(selection.start, selection.end);
-      const e = Math.max(selection.start, selection.end);
-      const res = applyLinkFormat(text, s, e, url, label);
+      const res = computeComposerLinkResult(text, selection.start, selection.end, url, label);
       if (res) applyFormatResult(res);
     },
     [applyFormatResult, selection.end, selection.start, text],
@@ -278,9 +310,7 @@ export function useChatComposerState({
 
   const handleInsertDate = useCallback(
     (iso: string, label?: string) => {
-      const s = Math.min(selection.start, selection.end);
-      const e = Math.max(selection.start, selection.end);
-      const res = applyDateFormat(text, s, e, iso, label);
+      const res = computeComposerDateResult(text, selection.start, selection.end, iso, label);
       if (res) applyFormatResult(res);
     },
     [applyFormatResult, selection.end, selection.start, text],
@@ -364,16 +394,18 @@ export function useChatComposerState({
   );
 
   const handleOpenSlashButton = useCallback(() => {
-    if (isPlushkinBotChat) {
-      const next = text.trim() ? `${text.trimEnd()} /` : "/";
-      applyFormatResult({ text: next, selectionStart: next.length, selectionEnd: next.length });
-    } else {
-      const needsSpace = text.length > 0 && !/\s$/.test(text);
-      const next = `${text}${needsSpace ? " " : ""}@Плюшкин /`;
-      applyFormatResult({ text: next, selectionStart: next.length, selectionEnd: next.length });
-    }
-    inputRef.current?.focus();
-  }, [applyFormatResult, isPlushkinBotChat, text]);
+    const res = computeSlashButtonToggle({
+      text,
+      isPlushkinBotChat,
+      slashTrigger: autocompleteTrigger?.kind === "slash" ? autocompleteTrigger : null,
+    });
+    applyFormatResult({
+      text: res.text,
+      selectionStart: res.selectionStart,
+      selectionEnd: res.selectionEnd,
+    });
+    if (res.focus) inputRef.current?.focus();
+  }, [applyFormatResult, autocompleteTrigger, isPlushkinBotChat, text]);
 
   const sendTextMessage = useCallback(
     async (
@@ -387,15 +419,25 @@ export function useChatComposerState({
         setSending(true);
         try {
           if (editingMessage) {
-            const res = await mobileApi.editMessage(
-              serverUrl,
-              token,
-              conversation.id,
-              editingMessage.id,
-              content,
-            );
+            const res =
+              isPlushkinBotChat && !threadRootPost?.id && editingMessage.type === "text"
+                ? await mobileApi.editAndResendToPlushkin(
+                    serverUrl,
+                    token,
+                    conversation.id,
+                    editingMessage.id,
+                    content,
+                    aiMode,
+                  )
+                : await mobileApi.editMessage(
+                    serverUrl,
+                    token,
+                    conversation.id,
+                    editingMessage.id,
+                    content,
+                  );
             setMessages((p) => p.map((m) => (m.id === editingMessage.id ? res.message : m)));
-            setEditingMessage(null);
+            cancelEdit();
           } else {
             const useAi =
               currentUserRole !== "guest" && (isPlushkinBotChat || hasAiMentionTrigger(content));
@@ -410,15 +452,17 @@ export function useChatComposerState({
               topicId,
               ...(useAi ? { aiMode: modeOverride ?? aiMode } : {}),
             });
-            setMessages((p) => (p.some((m) => m.id === res.message.id) ? p : [...p, res.message]));
-            scheduleScrollEnd(60);
-          }
-          if (rawContent === undefined || formattingOverride !== undefined) {
-            textRef.current = "";
-            setText("");
-            setReplyTo(null);
-            setReplyQuote(null);
-            syncDraft("", null, null);
+            if (hasNewerRef?.current && jumpToLatest) {
+              await jumpToLatest();
+            } else {
+              setMessages((p) =>
+                p.some((m) => m.id === res.message.id) ? p : [...p, res.message],
+              );
+              scheduleScrollEnd(60);
+            }
+            if (rawContent === undefined || formattingOverride !== undefined) {
+              clearComposerAfterSend();
+            }
           }
           if (socket?.connected) socket.emit("typing:stop", { conversationId: conversation.id });
         } catch (e) {
@@ -430,17 +474,20 @@ export function useChatComposerState({
     },
     [
       aiMode,
+      cancelEdit,
+      clearComposerAfterSend,
       conversation.id,
       currentUserRole,
       editingMessage,
+      hasNewerRef,
       isPlushkinBotChat,
+      jumpToLatest,
       onError,
       scheduleScrollEnd,
       sending,
       serverUrl,
       setMessages,
       socket,
-      syncDraft,
       threadRootPost?.id,
       token,
       topicId,
@@ -457,9 +504,13 @@ export function useChatComposerState({
           threadRootId: threadRootPost?.id,
           topicId,
         });
-        setMessages((p) => (p.some((m) => m.id === res.message.id) ? p : [...p, res.message]));
+        if (hasNewerRef?.current && jumpToLatest) {
+          await jumpToLatest();
+        } else {
+          setMessages((p) => (p.some((m) => m.id === res.message.id) ? p : [...p, res.message]));
+          scheduleScrollEnd(60);
+        }
         handleSetReplyTo(null);
-        scheduleScrollEnd(60);
       } catch (e) {
         onError(e instanceof Error ? e.message : "Не удалось отправить стикер/GIF");
       }
@@ -467,6 +518,8 @@ export function useChatComposerState({
     [
       conversation.id,
       handleSetReplyTo,
+      hasNewerRef,
+      jumpToLatest,
       onError,
       scheduleScrollEnd,
       serverUrl,
@@ -506,7 +559,11 @@ export function useChatComposerState({
     replyRef,
     replyQuoteRef,
     editingMessage,
-    setEditingMessage,
+    startEdit,
+    cancelEdit,
+    clearComposerAfterSend,
+    clearIfTargetDeleted,
+    dismissSlashTrigger,
     sending,
     setSending,
     selection,

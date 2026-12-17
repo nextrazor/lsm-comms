@@ -297,6 +297,12 @@ async function runTelegramFeatures() {
       await expectSidebarCompact(page, false);
       await page.getByTestId("chat-list-collapse-btn").click();
       await expectSidebarCompact(page, true);
+      await page.getByTestId("group-topics-close-btn").click();
+      await page.getByTestId("group-topics-pane").waitFor({ state: "detached", timeout: 5_000 });
+      await expectSidebarCompact(page, false);
+      await page.getByTestId("chat-header-topics-btn").click();
+      await page.getByTestId("group-topics-pane").waitFor({ timeout: 5_000 });
+      await expectSidebarCompact(page, true);
       await openConversation(page, open.id);
       await expectSidebarCompact(page, false);
       await openConversation(page, forum.id);

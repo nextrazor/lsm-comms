@@ -103,9 +103,15 @@ before(async () => {
       "conv-legacy": "Legacy string draft",
       "conv-structured": {
         text: "Reply draft",
-        replyTo: { id: "msg-7", senderName: "Ольга", preview: "Созвон в 15:00" },
+        replyTo: {
+          id: "msg-7",
+          senderName: "Ольга",
+          preview: "Созвон в 15:00",
+          quoteText: "в 15:00",
+        },
       },
       "conv-invalid-reply": { text: "Fallback", replyTo: { id: "", senderName: 123 } },
+      "conv-whitespace": "   \n ",
     }),
   );
 
@@ -132,21 +138,49 @@ test("mobile/chatUtils: hydrates legacy string + structured reply drafts and ski
   const structured = chatUtils.getChatDraftData("conv-structured");
   assert.deepEqual(structured, {
     text: "Reply draft",
-    replyTo: { id: "msg-7", senderName: "Ольга", preview: "Созвон в 15:00" },
+    replyTo: { id: "msg-7", senderName: "Ольга", preview: "Созвон в 15:00", quoteText: "в 15:00" },
   });
 
   assert.deepEqual(chatUtils.getChatDraftData("conv-invalid-reply"), {
     text: "Fallback",
     replyTo: null,
   });
+  assert.deepEqual(chatUtils.getChatDraftData("conv-whitespace"), {
+    text: "",
+    replyTo: null,
+  });
+
+  // Whitespace-only drafts never persist or pollute snapshots
+  chatUtils.setChatDraft("conv-ws-test", "   \n\t ");
+  assert.deepEqual(chatUtils.getChatDraftData("conv-ws-test"), { text: "", replyTo: null });
+  assert.equal(chatUtils.getChatDraftsSnapshot()["conv-ws-test"], undefined);
+
+  // Whitespace-only text alongside a reply keeps replyTo while normalizing text to empty
+  chatUtils.setChatDraftData("conv-ws-reply", {
+    text: "   ",
+    replyTo: { id: "m-ws", senderName: "Ольга", preview: "Текст" },
+  });
+  assert.deepEqual(chatUtils.getChatDraftData("conv-ws-reply"), {
+    text: "",
+    replyTo: { id: "m-ws", senderName: "Ольга", preview: "Текст" },
+  });
+  chatUtils.setChatDraftData("conv-ws-reply", { text: "", replyTo: null });
 
   chatUtils.setChatDraftData("conv-work", {
     text: "Черновик",
-    replyTo: { id: "m9", senderName: "Иван", preview: "Детали" },
+    replyTo: { id: "m9", senderName: "Иван", preview: "Детали по релизу", quoteText: "по релизу" },
   });
   const hook = captureHook(() => chatUtils.useConversationDraft("conv-work"));
   assert.equal(hook.initial.text, "Черновик");
   assert.equal(hook.initial.replyTo?.id, "m9");
+  assert.equal(hook.initial.replyTo?.quoteText, "по релизу");
+
+  // Updating only quoteText for the same replyTo.id triggers draft update and persists
+  chatUtils.setChatDraftData("conv-work", {
+    text: "Черновик",
+    replyTo: { id: "m9", senderName: "Иван", preview: "Детали по релизу", quoteText: "Детали" },
+  });
+  assert.equal(chatUtils.getChatDraftData("conv-work").replyTo?.quoteText, "Детали");
 
   // getChatDraftsSnapshot must return a referentially stable object for useSyncExternalStore
   const snapStable1 = chatUtils.getChatDraftsSnapshot();
@@ -165,7 +199,7 @@ test("mobile/chatUtils: hydrates legacy string + structured reply drafts and ski
   assert.equal(parsed["conv-legacy"], "Legacy string draft");
   assert.deepEqual(parsed["conv-work"], {
     text: "Черновик",
-    replyTo: { id: "m9", senderName: "Иван", preview: "Детали" },
+    replyTo: { id: "m9", senderName: "Иван", preview: "Детали по релизу", quoteText: "Детали" },
   });
 
   // Bare slash inside Plushkin DM does not pollute persistent drafts

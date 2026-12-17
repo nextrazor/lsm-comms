@@ -368,9 +368,19 @@ function stripMarkdown(input: string, mode: "clear" | "preview"): string {
       .replace(/\*\*([^\s*](?:[\s\S]*?[^\s*])?)\*\*/g, "$1")
       .replace(/~~([^\s~](?:[\s\S]*?[^\s~])?)~~/g, "$1")
       .replace(/(^|[^\p{L}\p{N}_])__([^\s_](?:[\s\S]*?[^\s_])?)__(?=$|[^\p{L}\p{N}_])/gu, "$1$2")
-      .replace(/\*([^\s*](?:[\s\S]*?[^\s*])?)\*/g, "$1");
+      .replace(/\*([^\s*](?:[\s\S]*?[^\s*])?)\*/g, "$1")
+      .replace(/(^|[^\p{L}\p{N}_])_([^\s_](?:[\s\S]*?[^\s_])?)_(?=$|[^\p{L}\p{N}_])/gu, "$1$2");
     if (mode === "clear") out = out.replace(/\|\|([^\s|](?:[\s\S]*?[^\s|])?)\|\|/g, "$1");
     if (out === prev) break;
+  }
+  if (mode === "clear") {
+    out = out
+      .replace(/\*\*\*\*/g, "")
+      .replace(/____/g, "")
+      .replace(/~~~~/g, "")
+      .replace(/\|\|\|\|/g, "")
+      .replace(/``/g, "")
+      .replace(/(^|[^\p{L}\p{N}])\*\*(?=$|[^\p{L}\p{N}])|\*\*(?=$|\s)/gu, "$1");
   }
   return mode === "preview" ? out.replace(/\s+/g, " ").trim() : out;
 }

@@ -5,11 +5,10 @@ import {
   isPlushkinDm,
   type PollDTO,
 } from "@lsm/shared/client";
-import { File, Paths } from "expo-file-system";
+import { File } from "expo-file-system";
 import * as ImagePicker from "expo-image-picker";
-import * as Sharing from "expo-sharing";
-import { Linking } from "react-native";
 import { mobileApi } from "../api";
+import { downloadAndShareRemoteFile } from "../lib/mobileFileShare";
 
 export interface StagedMediaFile {
   id: string;
@@ -199,18 +198,7 @@ export async function pickDocumentFiles(): Promise<StagedMediaFile[]> {
 }
 
 export async function shareOrDownloadRemoteFile(url: string, fileName: string): Promise<void> {
-  const safeName = fileName.replace(/[^a-zA-Z0-9._-]+/g, "_") || `file-${Date.now()}`;
-  try {
-    const target = new File(Paths.cache, `${Date.now()}-${safeName}`);
-    const downloaded = await File.downloadFileAsync(url, target, { idempotent: true });
-    if (await Sharing.isAvailableAsync()) {
-      await Sharing.shareAsync(downloaded.uri, { dialogTitle: fileName });
-      return;
-    }
-  } catch {
-    // Fallback to opening authenticated URL in system handler
-  }
-  await Linking.openURL(url);
+  await downloadAndShareRemoteFile(url, fileName);
 }
 
 export async function createGroupOrChannelWithAvatar(params: {

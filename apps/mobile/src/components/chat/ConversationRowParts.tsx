@@ -2,64 +2,44 @@ import { Ionicons } from "@expo/vector-icons";
 import {
   type ConversationSummaryDTO,
   formatUnreadBadge,
+  isBotApiUser,
   type PresenceStatus,
 } from "@lsm/shared/client";
 import { memo } from "react";
 import { Pressable, Text, View } from "react-native";
 import { useAppTheme } from "../../theme";
 import { createThemedStyles } from "../../ui";
-import { MobileUserAvatar } from "../MobileUserAvatar";
+import { ConversationAvatar } from "./ConversationAvatar";
 
 export const ConversationRowAvatar = memo(function ConversationRowAvatar({
   serverUrl,
   item,
-  title,
   isPlushkin,
   presenceStatus,
   liveCount = null,
 }: {
   serverUrl: string;
   item: ConversationSummaryDTO;
-  title: string;
+  title?: string;
   isPlushkin: boolean;
   presenceStatus?: PresenceStatus;
   liveCount?: number | null;
 }) {
   const { colors } = useAppTheme();
   const s = useStyles();
+  const isBotDm = item.type === "dm" && !isPlushkin && isBotApiUser(item.peerUser);
 
-  if (isPlushkin) {
-    return (
-      <View style={[s.avatarBox, { backgroundColor: colors.accentSoft }]}>
-        <Ionicons name="sparkles" size={20} color={colors.accent} />
-        <View
-          style={[s.onlineDot, { backgroundColor: colors.success, borderColor: colors.surface }]}
-        />
-      </View>
-    );
-  }
-  if (item.type === "dm") {
-    return (
-      <MobileUserAvatar
-        serverUrl={serverUrl}
-        displayName={title}
-        avatarUrl={item.peerUser?.avatarUrl}
-        presenceStatus={presenceStatus}
-        size={46}
-      />
-    );
-  }
-  const isChannel = item.type === "channel";
-  const bg = isChannel ? colors.violetSurface : colors.primarySurface;
-  const fg = isChannel ? colors.violet : colors.primary;
   return (
-    <View style={[s.avatarBox, { backgroundColor: bg }]}>
-      {isChannel && item.isPublic === false ? (
-        <Text style={[s.hashGlyph, { color: fg }]}>#</Text>
-      ) : (
-        <Ionicons name={isChannel ? "megaphone-outline" : "people-outline"} size={21} color={fg} />
-      )}
-      {liveCount !== null ? (
+    <View style={s.wrap}>
+      <ConversationAvatar
+        conversation={item}
+        serverUrl={serverUrl}
+        size={50}
+        presenceStatus={presenceStatus}
+        showPresenceDot={item.type === "dm" && !isPlushkin && !isBotDm}
+        ringColor={colors.bg}
+      />
+      {liveCount !== null && liveCount > 0 ? (
         <View
           accessibilityLabel={`Видеочат в эфире, участников: ${liveCount}`}
           style={[s.liveBadge, { backgroundColor: colors.liveFill, borderColor: colors.bg }]}
@@ -69,9 +49,7 @@ export const ConversationRowAvatar = memo(function ConversationRowAvatar({
             size={9}
             color="#ffffff"
           />
-          {liveCount > 0 ? (
-            <Text style={s.liveBadgeTxt}>{formatUnreadBadge(liveCount)}</Text>
-          ) : null}
+          <Text style={s.liveBadgeTxt}>{formatUnreadBadge(liveCount)}</Text>
         </View>
       ) : null}
     </View>
@@ -118,7 +96,7 @@ export const ConversationSwipeBackdrop = memo(function ConversationSwipeBackdrop
       <View style={s.sideRow}>
         <Pressable onPress={onMute} style={[s.swipeBtn, { backgroundColor: colors.warning }]}>
           <Ionicons
-            name={isMuted ? "volume-high-outline" : "volume-mute-outline"}
+            name={isMuted ? "notifications-outline" : "notifications-off-outline"}
             size={17}
             color="#ffffff"
           />
@@ -134,22 +112,7 @@ export const ConversationSwipeBackdrop = memo(function ConversationSwipeBackdrop
 });
 
 const useStyles = createThemedStyles(() => ({
-  avatarBox: {
-    width: 46,
-    height: 46,
-    borderRadius: 23,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  onlineDot: {
-    position: "absolute",
-    right: 0,
-    bottom: 0,
-    width: 12,
-    height: 12,
-    borderRadius: 6,
-    borderWidth: 2,
-  },
+  wrap: { position: "relative" },
   liveBadge: {
     position: "absolute",
     right: -3,
@@ -165,7 +128,6 @@ const useStyles = createThemedStyles(() => ({
     gap: 2,
   },
   liveBadgeTxt: { fontSize: 9, fontWeight: "700", color: "#ffffff" },
-  hashGlyph: { fontSize: 20, fontWeight: "800" },
   backdrop: {
     position: "absolute",
     top: 0,
@@ -176,6 +138,6 @@ const useStyles = createThemedStyles(() => ({
     justifyContent: "space-between",
   },
   sideRow: { flexDirection: "row" },
-  swipeBtn: { width: 56, alignItems: "center", justifyContent: "center", gap: 2 },
-  swipeTxt: { fontSize: 10, fontWeight: "700", color: "#ffffff" },
+  swipeBtn: { width: 68, alignItems: "center", justifyContent: "center", gap: 3 },
+  swipeTxt: { fontSize: 10.5, fontWeight: "700", color: "#ffffff" },
 }));

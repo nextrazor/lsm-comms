@@ -1,8 +1,9 @@
 import type { ConversationSummaryDTO } from "@lsm/shared/client";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { mobileApi } from "../../api";
 import { Btn, createThemedStyles, FormField, SwitchRow } from "../../ui";
+import { confirmTopicsToggle } from "./MobileInviteLinksSection";
 
 const PRESET_TAGS = ["команда", "проект", "новости", "поддержка", "разработка"];
 
@@ -27,19 +28,32 @@ export function ChatInfoEditForm({
   const [tags, setTags] = useState<string[]>(conversation.tags ? [...conversation.tags] : []);
   const [customTag, setCustomTag] = useState("");
   const [isPublic, setIsPublic] = useState(conversation.isPublic ?? true);
+  const [topicsEnabled, setTopicsEnabled] = useState(Boolean(conversation.topicsEnabled));
   const [isBroadcast, setIsBroadcast] = useState(Boolean(conversation.isBroadcast));
   const [commentsEnabled, setCommentsEnabled] = useState(conversation.commentsEnabled ?? true);
   const [saving, setSaving] = useState(false);
+  const syncedConvIdRef = useRef<string | null>(null);
 
   useEffect(() => {
+    if (syncedConvIdRef.current === conversation.id) return;
+    syncedConvIdRef.current = conversation.id;
     setTitle(conversation.title ?? "");
     setDescription(conversation.description ?? "");
     setTags(conversation.tags ? [...conversation.tags] : []);
     setCustomTag("");
     setIsPublic(conversation.isPublic ?? true);
+    setTopicsEnabled(Boolean(conversation.topicsEnabled));
     setIsBroadcast(Boolean(conversation.isBroadcast));
     setCommentsEnabled(conversation.commentsEnabled ?? true);
   }, [conversation]);
+
+  useEffect(() => {
+    setIsPublic(conversation.isPublic ?? true);
+  }, [conversation.isPublic]);
+
+  useEffect(() => {
+    setTopicsEnabled(Boolean(conversation.topicsEnabled));
+  }, [conversation.topicsEnabled]);
 
   const allTagOptions = useMemo(() => Array.from(new Set([...PRESET_TAGS, ...tags])), [tags]);
 
@@ -49,12 +63,7 @@ export function ChatInfoEditForm({
     setTags((prev) => (prev.includes(clean) ? prev.filter((t) => t !== clean) : [...prev, clean]));
   };
 
-  const handleSave = async () => {
-    const trimmed = title.trim();
-    if (!trimmed) {
-      onError("Введите название");
-      return;
-    }
+  const commitSave = async (trimmed: string) => {
     setSaving(true);
     try {
       const res = await mobileApi.updateConversation(serverUrl, token, conversation.id, {
@@ -62,6 +71,7 @@ export function ChatInfoEditForm({
         description: description.trim() || null,
         tags,
         ...(conversation.type === "channel" ? { isPublic, isBroadcast, commentsEnabled } : {}),
+        ...(conversation.type === "group" ? { isPublic, topicsEnabled } : {}),
       });
       onSaved(res.conversation);
     } catch (e) {
@@ -69,6 +79,19 @@ export function ChatInfoEditForm({
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleSave = () => {
+    const trimmed = title.trim();
+    if (!trimmed) {
+      onError("Введите название");
+      return;
+    }
+    if (conversation.type === "group" && topicsEnabled !== Boolean(conversation.topicsEnabled)) {
+      confirmTopicsToggle(topicsEnabled, () => void commitSave(trimmed));
+      return;
+    }
+    void commitSave(trimmed);
   };
 
   return (
@@ -79,7 +102,7 @@ export function ChatInfoEditForm({
         value={description}
         onChangeText={setDescription}
         multiline
-        maxLength={400}
+        maxLength={300}
       />
       <Text style={s.editLabel}>Теги</Text>
       <View style={s.tagsEditRow}>
@@ -126,15 +149,13 @@ export function ChatInfoEditForm({
             onValueChange={setCommentsEnabled}
           />
         </View>
+      ) : conversation.type === "group" ? (
+        <View style={s.switches}>
+          <SwitchRow label="Публичная группа" value={isPublic} onValueChange={setIsPublic} />
+          <SwitchRow label="Темы (форум)" value={topicsEnabled} onValueChange={setTopicsEnabled} />
+        </View>
       ) : null}
-      <Btn
-        label="Сохранить"
-        variant="primary"
-        loading={saving}
-        onPress={() => {
-          void handleSave();
-        }}
-      />
+      <Btn label="Сохранить" variant="primary" loading={saving} onPress={handleSave} />
     </View>
   );
 }

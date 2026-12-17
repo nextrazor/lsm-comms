@@ -1,5 +1,6 @@
 import type { ExchangeContactDTO, PublicUser } from "@lsm/shared/client";
 import { Check, Plus, Search, Shield, Tag, Users, X } from "lucide-react";
+import { useState } from "react";
 import { getAvatarGradient, getInitials, getTagBadgeClass } from "../lib/uiHelpers";
 import { ExchangeContactChipInput } from "./ui/ContactChipPicker";
 
@@ -11,8 +12,10 @@ export interface MeetingParticipantsSectionProps {
   currentUserId: string;
   participantIds: string[];
   participantSet: Set<string>;
+  optionalParticipantIds: string[];
   moderatorUserIds: string[];
   extraEmails: string[];
+  optionalExternalEmails: string[];
   externalNames: Record<string, string>;
   availableTags: string[];
   exchangeConnected: boolean;
@@ -22,9 +25,11 @@ export interface MeetingParticipantsSectionProps {
   onToggleDept: () => void;
   onToggleEmail: () => void;
   onSearchChange: (value: string) => void;
-  onToggleParticipant: (userId: string) => void;
-  onAddParticipants: (userIds: string[]) => void;
-  onAddExternalEmail: (email: string, contact?: ExchangeContactDTO) => void;
+  onToggleParticipant: (userId: string, asOptional?: boolean) => void;
+  onToggleParticipantOptional: (userId: string) => void;
+  onAddParticipants: (userIds: string[], asOptional?: boolean) => void;
+  onAddExternalEmail: (email: string, contact?: ExchangeContactDTO, asOptional?: boolean) => void;
+  onToggleExternalOptional: (email: string) => void;
   onRemoveExternalEmail: (email: string) => void;
 }
 
@@ -36,8 +41,10 @@ export function MeetingParticipantsSection({
   currentUserId,
   participantIds,
   participantSet,
+  optionalParticipantIds,
   moderatorUserIds,
   extraEmails,
+  optionalExternalEmails,
   externalNames,
   availableTags,
   exchangeConnected,
@@ -48,18 +55,46 @@ export function MeetingParticipantsSection({
   onToggleEmail,
   onSearchChange,
   onToggleParticipant,
+  onToggleParticipantOptional,
   onAddParticipants,
   onAddExternalEmail,
+  onToggleExternalOptional,
   onRemoveExternalEmail,
 }: MeetingParticipantsSectionProps) {
+  const [addAsOptional, setAddAsOptional] = useState(false);
+  const optionalSet = new Set(optionalParticipantIds);
+  const optionalEmailSet = new Set(optionalExternalEmails.map((e) => e.toLowerCase()));
+  const optionalCount =
+    selectedUsers.filter((u) => optionalSet.has(u.id)).length +
+    extraEmails.filter((e) => optionalEmailSet.has(e.toLowerCase())).length;
+
   return (
     <section className="space-y-2 rounded-2xl border border-line bg-surface-subtle p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-fg-secondary">
           <Users className="h-3.5 w-3.5 text-accent" />
           <span>Участники ({participantIds.length + extraEmails.length + 1})</span>
+          {optionalCount > 0 && (
+            <span className="rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium normal-case tracking-normal text-amber-400">
+              опц.: {optionalCount}
+            </span>
+          )}
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            data-testid="meeting-modal-optional-mode-toggle"
+            aria-pressed={addAsOptional}
+            onClick={() => setAddAsOptional((v) => !v)}
+            title={
+              addAsOptional
+                ? "Новые участники добавляются как необязательные. Нажмите, чтобы добавлять как обязательных."
+                : "Включить режим добавления необязательных (опциональных) участников"
+            }
+            className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-medium transition ${addAsOptional ? "border-amber-500/50 bg-amber-500/15 text-amber-400" : "border-line-strong bg-surface text-fg-secondary hover:bg-surface-hover"}`}
+          >
+            <span>{addAsOptional ? "Добавлять: опционально" : "+ Опционально"}</span>
+          </button>
           {colleagues.length > 0 && (
             <button
               type="button"
@@ -108,10 +143,18 @@ export function MeetingParticipantsSection({
         </span>
         {selectedUsers.map((u) => {
           const isMod = moderatorUserIds.includes(u.id);
+          const isOpt = optionalSet.has(u.id);
           return (
             <span
               key={u.id}
-              className={`inline-flex items-center gap-1 rounded-full border pl-2.5 pr-1 py-0.5 text-xs font-medium ${isMod ? "border-violet-500/45 bg-violet-500/15 text-fg" : "border-accent/45 bg-accent-soft text-fg"}`}
+              data-testid={`meeting-modal-selected-chip-${u.id}`}
+              className={`inline-flex items-center gap-1 rounded-full border pl-2.5 pr-1 py-0.5 text-xs font-medium ${
+                isOpt
+                  ? "border-dashed border-amber-500/50 bg-amber-500/10 text-fg"
+                  : isMod
+                    ? "border-violet-500/45 bg-violet-500/15 text-fg"
+                    : "border-accent/45 bg-accent-soft text-fg"
+              }`}
             >
               {isMod && (
                 <span title="Модератор встречи" className="inline-flex items-center">
@@ -119,6 +162,23 @@ export function MeetingParticipantsSection({
                 </span>
               )}
               <span>{u.displayName}</span>
+              <button
+                type="button"
+                data-testid={`meeting-modal-toggle-optional-${u.id}`}
+                onClick={() => onToggleParticipantOptional(u.id)}
+                title={
+                  isOpt
+                    ? "Необязательный участник — нажмите, чтобы сделать обязательным"
+                    : "Сделать участника необязательным"
+                }
+                className={`rounded-full px-1.5 py-0 text-[10px] font-semibold transition ${
+                  isOpt
+                    ? "bg-amber-500/20 text-amber-400 hover:bg-amber-500/30"
+                    : "bg-surface/70 text-fg-muted hover:bg-amber-500/15 hover:text-amber-400"
+                }`}
+              >
+                {isOpt ? "Необяз." : "Опц."}
+              </button>
               <button
                 type="button"
                 onClick={() => onToggleParticipant(u.id)}
@@ -132,16 +192,38 @@ export function MeetingParticipantsSection({
         })}
         {extraEmails.map((email) => {
           const rn = externalNames[email.toLowerCase()];
+          const isOpt = optionalEmailSet.has(email.toLowerCase());
           return (
             <span
               key={email}
               data-testid={`meeting-modal-external-chip-${email}`}
-              className="inline-flex items-center gap-1 rounded-full border border-cyan-500/35 bg-cyan-500/15 pl-2 pr-1 py-0.5 text-xs text-cyan-500"
+              className={`inline-flex items-center gap-1 rounded-full border pl-2 pr-1 py-0.5 text-xs ${
+                isOpt
+                  ? "border-dashed border-amber-500/45 bg-amber-500/10 text-amber-400"
+                  : "border-cyan-500/35 bg-cyan-500/15 text-cyan-500"
+              }`}
             >
               <span className="truncate max-w-[200px]">{rn ? `${rn} (${email})` : email}</span>
-              <span className="rounded bg-cyan-500/20 px-1 py-0 text-[9px] font-semibold">
+              <span className="rounded bg-cyan-500/20 px-1 py-0 text-[9px] font-semibold text-cyan-400">
                 Outlook
               </span>
+              <button
+                type="button"
+                data-testid={`meeting-modal-external-toggle-optional-${email}`}
+                onClick={() => onToggleExternalOptional(email)}
+                title={
+                  isOpt
+                    ? "Необязательный участник — нажмите, чтобы сделать обязательным"
+                    : "Сделать участника необязательным"
+                }
+                className={`rounded-full px-1.5 py-0 text-[10px] font-semibold transition ${
+                  isOpt
+                    ? "bg-amber-500/20 text-amber-400 hover:bg-amber-500/30"
+                    : "bg-surface/70 text-fg-muted hover:bg-amber-500/15 hover:text-amber-400"
+                }`}
+              >
+                {isOpt ? "Необяз." : "Опц."}
+              </button>
               <button
                 type="button"
                 onClick={() => onRemoveExternalEmail(email)}
@@ -169,7 +251,7 @@ export function MeetingParticipantsSection({
                       u.tags?.some((t) => t.toLowerCase() === tag.toLowerCase()),
                   )
                   .map((u) => u.id);
-                if (m.length) onAddParticipants(m);
+                if (m.length) onAddParticipants(m, addAsOptional);
               }}
               className={`rounded-full border px-2 py-0.5 text-[11px] font-medium transition hover:brightness-110 ${getTagBadgeClass(tag)}`}
             >
@@ -187,8 +269,8 @@ export function MeetingParticipantsSection({
           currentUserId={currentUserId}
           selectedParticipantIds={participantIds}
           selectedEmails={extraEmails}
-          onAddEmail={onAddExternalEmail}
-          onSelectRegisteredUser={(uid) => onAddParticipants([uid])}
+          onAddEmail={(email, contact) => onAddExternalEmail(email, contact, addAsOptional)}
+          onSelectRegisteredUser={(uid) => onAddParticipants([uid], addAsOptional)}
           placeholder={
             exchangeConnected
               ? "Пригласить из Exchange / Outlook или по email..."
@@ -265,7 +347,7 @@ export function MeetingParticipantsSection({
                     type="button"
                     data-testid={`meeting-modal-participant-${u.id}`}
                     title={u.email ? `${u.displayName} · ${u.email}` : u.displayName}
-                    onClick={() => onToggleParticipant(u.id)}
+                    onClick={() => onToggleParticipant(u.id, addAsOptional)}
                     className="inline-flex h-7 max-w-[180px] shrink-0 items-center gap-1.5 rounded-full border border-line bg-surface pl-1 pr-2.5 text-xs font-medium text-fg-secondary hover:border-accent/45 hover:bg-surface-hover hover:text-fg transition"
                   >
                     <span
@@ -297,7 +379,7 @@ export function MeetingParticipantsSection({
                     type="button"
                     data-testid={`meeting-modal-participant-${u.id}`}
                     title={u.email ? `${u.displayName} · ${u.email}` : u.displayName}
-                    onClick={() => onToggleParticipant(u.id)}
+                    onClick={() => onToggleParticipant(u.id, addAsOptional)}
                     className={`flex h-9 w-full items-center justify-between gap-2 rounded-lg border px-2.5 text-left transition ${checked ? "border-accent/45 bg-accent-soft text-fg" : "border-line bg-surface text-fg-secondary hover:bg-surface-hover"}`}
                   >
                     <div className="flex min-w-0 items-center gap-2">

@@ -7,6 +7,7 @@ import {
   pushTabHistory,
   ROOT_BACK_SCOPE,
 } from "@lsm/shared/client";
+import { isSwipeBackIntent, resolveSwipeBackStartX } from "../src/lib/mobileChatTelegramHelpers";
 
 test("BackStackManager: dispatches by descending priority regardless of registration order", () => {
   const manager = createBackStackManager();
@@ -227,4 +228,19 @@ test("tab history: deduplicates revisits, resets on home tab, and falls back to 
     nextTab: "chats",
     nextHistory: [],
   });
+});
+
+test("resolveSwipeBackStartX + isSwipeBackIntent rejects mid-screen drags before grant", () => {
+  assert.equal(isSwipeBackIntent(20, 4, resolveSwipeBackStartX(18, 38, 20)), true);
+  assert.equal(isSwipeBackIntent(350, 4, resolveSwipeBackStartX(200, 550, 350)), false);
+  assert.equal(resolveSwipeBackStartX(null, 550, 350), 200);
+  assert.equal(isSwipeBackIntent(350, 4, resolveSwipeBackStartX(null, 550, 350)), false);
+  assert.equal(resolveSwipeBackStartX(null, 120, 100), 20);
+  assert.equal(isSwipeBackIntent(100, 4, resolveSwipeBackStartX(null, 120, 100)), true);
+  assert.equal(resolveSwipeBackStartX(null, Number.NaN, 100), Number.POSITIVE_INFINITY);
+  assert.equal(
+    isSwipeBackIntent(100, 4, resolveSwipeBackStartX(Number.POSITIVE_INFINITY, 550, 350)),
+    false,
+  );
+  assert.equal(isSwipeBackIntent(100, 4, resolveSwipeBackStartX(null, 120, Number.NaN)), false);
 });

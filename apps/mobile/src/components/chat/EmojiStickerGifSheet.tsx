@@ -1,3 +1,4 @@
+import { Ionicons } from "@expo/vector-icons";
 import {
   buildAuthAssetUrl,
   type MediaLibraryItemDTO,
@@ -5,7 +6,16 @@ import {
   type UserRole,
 } from "@lsm/shared/client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Alert, Image, Pressable, ScrollView, Text, View } from "react-native";
+import {
+  ActivityIndicator,
+  Alert,
+  FlatList,
+  Image,
+  Pressable,
+  Text,
+  useWindowDimensions,
+  View,
+} from "react-native";
 import { mobileApi } from "../../api";
 import {
   emitMediaLibraryChanged,
@@ -50,6 +60,8 @@ export function EmojiStickerGifSheet({
 }: EmojiStickerGifSheetProps) {
   const { colors } = useAppTheme();
   const s = useStyles();
+  const { height } = useWindowDimensions();
+  const mediaBodyHeight = Math.min(460, Math.max(300, Math.round(height * 0.5)));
   const isEmployee = currentUserRole !== "guest";
 
   const [tab, setTab] = useState<PickerTab>("emoji");
@@ -60,11 +72,14 @@ export function EmojiStickerGifSheet({
   const [loading, setLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [failedIds, setFailedIds] = useState<Record<string, true>>({});
   const loadedVersionRef = useRef<number>(-1);
+  const attemptedRef = useRef(false);
 
   const loadLibrary = useCallback(async () => {
     setLoading(true);
     setErr(null);
+    setFailedIds({});
     try {
       const res = await mobileApi.listMediaLibrary(serverUrl, token);
       setStickers(res.stickers);
@@ -79,12 +94,13 @@ export function EmojiStickerGifSheet({
   }, [serverUrl, token]);
 
   useEffect(() => {
-    if (
-      visible &&
-      tab !== "emoji" &&
-      !loading &&
-      (!loaded || loadedVersionRef.current !== getMediaLibraryVersion())
-    ) {
+    if (!visible) {
+      attemptedRef.current = false;
+      return;
+    }
+    const needsVersionReload = loaded && loadedVersionRef.current !== getMediaLibraryVersion();
+    if (tab !== "emoji" && !loading && (needsVersionReload || (!loaded && !attemptedRef.current))) {
+      attemptedRef.current = true;
       void loadLibrary();
     }
   }, [loadLibrary, loaded, loading, tab, visible]);
@@ -100,7 +116,10 @@ export function EmojiStickerGifSheet({
   );
 
   useEffect(() => {
-    if (!visible) setSearch("");
+    if (!visible) {
+      setSearch("");
+      setFailedIds({});
+    }
   }, [visible]);
 
   const activeItems = useMemo(() => {
@@ -168,18 +187,23 @@ export function EmojiStickerGifSheet({
   };
 
   return (
-    <ModalSheet visible={visible} onClose={onClose} title="Эмодзи, стикеры и GIF" maxHeight="82%">
-      <SegmentedTabs<PickerTab>
-        options={[
-          { id: "emoji", label: "Эмодзи" },
-          { id: "sticker", label: "Стикеры" },
-          { id: "gif", label: "GIF" },
-        ]}
-        value={tab}
-        onChange={setTab}
-        style={s.tabs}
-      />
-
+    <ModalSheet
+      visible={visible}
+      onClose={onClose}
+      headerLeft={
+        <SegmentedTabs<PickerTab>
+          options={[
+            { id: "emoji", label: "Эмодзи" },
+            { id: "sticker", label: "Стикеры" },
+            { id: "gif", label: "GIF" },
+          ]}
+          value={tab}
+          onChange={setTab}
+          style={s.headerTabs}
+        />
+      }
+      maxHeight="82%"
+    >
       {err ? <ErrorBanner message={err} onDismiss={() => setErr(null)} /> : null}
 
       {tab === "emoji" ? (
@@ -187,11 +211,13 @@ export function EmojiStickerGifSheet({
           visible={visible}
           serverUrl={serverUrl}
           token={token}
+          bodyHeight={mediaBodyHeight}
           onSelectEmoji={onSelectEmoji}
           onBackspaceEmoji={onBackspaceEmoji}
+          onRequestCloseSheet={onClose}
         />
       ) : (
-        <View style={s.mediaBody}>
+        <View style={[s.mediaBody, { height: mediaBodyHeight }]}>
           <View style={s.mediaControls}>
             <View style={s.searchWrap}>
               <SearchBar
@@ -228,38 +254,78 @@ export function EmojiStickerGifSheet({
               }
             />
           ) : (
-            <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={s.mediaGrid}>
-              {activeItems.map((item) => {
-                const uri = buildAuthAssetUrl(serverUrl, item.url, token);
-                return (
-                  <Pressable
-                    key={item.id}
-                    accessibilityRole="button"
-                    accessibilityLabel={item.title}
-                    onPress={() => {
-                      onSelectMedia(tab, item);
-                      onClose();
-                    }}
-                    onLongPress={item.isBuiltIn ? undefined : () => confirmRemoveSaved(item)}
-                    style={[s.mediaTile, tab === "sticker" ? s.stickerTile : s.gifTile]}
-                  >
-                    <Image
-                      source={{ uri }}
-                      style={s.mediaImg}
-                      resizeMode={tab === "sticker" ? "contain" : "cover"}
-                    />
-                    {tab === "gif" ? (
-                      <View style={s.gifBadge}>
-                        <Text style={s.gifBadgeTxt}>GIF</Text>
-                      </View>
-                    ) : null}
-                    <Text style={s.mediaTitle} numberOfLines={1}>
-                      {item.title}
-                    </Text>
+            <>
+              {activeItems.every((x) => failedIds[x.id]) ? (
+                <View style={s.retryBanner}>
+                  <Text style={s.retryTxt}>Превью недоступны — нажмите «Обновить»</Text>
+                  <Pressable onPress={() => void loadLibrary()} style={s.retryBtn}>
+                    <Text style={s.retryBtnTxt}>Обновить</Text>
                   </Pressable>
-                );
-              })}
-            </ScrollView>
+                </View>
+              ) : null}
+              <FlatList
+                key={tab}
+                data={activeItems}
+                keyExtractor={(item) => item.id}
+                numColumns={tab === "sticker" ? 4 : 3}
+                showsVerticalScrollIndicator={false}
+                contentContainerStyle={s.mediaListContent}
+                columnWrapperStyle={tab === "sticker" ? s.stickerRow : s.gifRow}
+                renderItem={({ item }) => {
+                  const uri = buildAuthAssetUrl(serverUrl, item.url, token);
+                  const isFailed = Boolean(failedIds[item.id]);
+                  return (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={item.title}
+                      onPress={() => {
+                        onSelectMedia(tab, item);
+                        onClose();
+                      }}
+                      onLongPress={item.isBuiltIn ? undefined : () => confirmRemoveSaved(item)}
+                      style={({ pressed }) => [
+                        tab === "sticker" ? s.stickerTile : s.gifTile,
+                        pressed && { opacity: 0.72 },
+                      ]}
+                    >
+                      {isFailed ? (
+                        <View style={s.fallbackInner}>
+                          <Ionicons
+                            name={tab === "sticker" ? "happy-outline" : "film-outline"}
+                            size={20}
+                            color={colors.textMuted}
+                          />
+                          <Text
+                            style={s.fallbackTitle}
+                            numberOfLines={2}
+                            adjustsFontSizeToFit
+                            minimumFontScale={0.8}
+                          >
+                            {item.title}
+                          </Text>
+                        </View>
+                      ) : (
+                        <Image
+                          source={{ uri }}
+                          style={tab === "sticker" ? s.stickerImg : s.gifImg}
+                          resizeMode={tab === "sticker" ? "contain" : "cover"}
+                          onError={() =>
+                            setFailedIds((prev) =>
+                              prev[item.id] ? prev : { ...prev, [item.id]: true },
+                            )
+                          }
+                        />
+                      )}
+                      {tab === "gif" ? (
+                        <View style={s.gifBadge}>
+                          <Text style={s.gifBadgeTxt}>GIF</Text>
+                        </View>
+                      ) : null}
+                    </Pressable>
+                  );
+                }}
+              />
+            </>
           )}
           <Text style={s.privacyHint}>
             {tab === "gif"
@@ -273,40 +339,81 @@ export function EmojiStickerGifSheet({
 }
 
 const useStyles = createThemedStyles((c) => ({
-  tabs: { marginBottom: 10 },
-  mediaBody: { height: 390, gap: 10 },
+  headerTabs: { flex: 1 },
+  mediaBody: { gap: 10 },
   mediaControls: { flexDirection: "row", alignItems: "center", gap: 8 },
   searchWrap: { flex: 1 },
   center: { flex: 1, alignItems: "center", justifyContent: "center" },
-  mediaGrid: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    gap: 8,
-    paddingBottom: 16,
-  },
-  mediaTile: {
+  mediaListContent: { paddingBottom: 12, gap: 6 },
+  stickerRow: { gap: 8 },
+  gifRow: { gap: 4 },
+  stickerTile: {
+    flex: 1 / 4,
+    aspectRatio: 1,
+    padding: 6,
     borderRadius: 12,
     backgroundColor: c.surfaceAlt,
     borderWidth: 1,
     borderColor: c.surfaceBorder,
-    overflow: "hidden",
-    padding: 6,
     alignItems: "center",
-    gap: 4,
+    justifyContent: "center",
+    overflow: "hidden",
   },
-  stickerTile: { width: "23%", aspectRatio: 0.9 },
-  gifTile: { width: "31.5%", aspectRatio: 1.05 },
-  mediaImg: { flex: 1, width: "100%", borderRadius: 8 },
+  stickerImg: { width: "100%", height: "100%" },
+  gifTile: {
+    flex: 1 / 3,
+    aspectRatio: 1,
+    borderRadius: 10,
+    backgroundColor: c.surfaceAlt,
+    borderWidth: 1,
+    borderColor: c.surfaceBorder,
+    overflow: "hidden",
+  },
+  fallbackInner: {
+    flex: 1,
+    width: "100%",
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 4,
+    gap: 3,
+  },
+  fallbackTitle: {
+    fontSize: 9.5,
+    lineHeight: 12,
+    fontWeight: "600",
+    color: c.textSecondary,
+    textAlign: "center",
+  },
+  retryBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 10,
+    backgroundColor: c.surfaceAlt,
+    borderWidth: 1,
+    borderColor: c.surfaceBorder,
+  },
+  retryTxt: { flex: 1, fontSize: 11.5, color: c.textSecondary },
+  retryBtn: {
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 8,
+    backgroundColor: c.primarySurface,
+  },
+  retryBtnTxt: { fontSize: 11.5, fontWeight: "700", color: c.primary },
+  gifImg: { width: "100%", height: "100%" },
   gifBadge: {
     position: "absolute",
-    top: 8,
-    left: 8,
+    top: 6,
+    left: 6,
     paddingHorizontal: 5,
     paddingVertical: 1,
     borderRadius: 5,
-    backgroundColor: "rgba(0,0,0,0.7)",
+    backgroundColor: "rgba(0,0,0,0.68)",
   },
   gifBadgeTxt: { color: "#ffffff", fontSize: 9, fontWeight: "800" },
-  mediaTitle: { fontSize: 10, color: c.textMuted, fontWeight: "500" },
   privacyHint: { fontSize: 11, color: c.textMuted, textAlign: "center" },
 }));

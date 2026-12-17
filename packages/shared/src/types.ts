@@ -149,8 +149,10 @@ interface MeetingCoreFields extends Partial<MeetingAutomationSettings> {
   timezone: string;
   recurrence?: MeetingRecurrenceRule | null;
   participantIds: string[];
+  optionalParticipantIds?: string[];
   moderatorUserIds?: string[];
   externalAttendeeEmails: string[];
+  optionalExternalAttendeeEmails?: string[];
   allowExternalGuests: boolean;
   lobbyEnabled: boolean;
   breakoutRoomsEnabled: boolean;
@@ -176,6 +178,7 @@ export interface MeetingParticipantDTO {
   avatarUrl: string | null;
   role: MeetingParticipantRole;
   rsvpStatus: MeetingRsvpStatus;
+  isOptional?: boolean;
   tags: string[];
 }
 export interface MeetingAccessUserDTO {
@@ -219,6 +222,7 @@ export interface MeetingSummary extends MeetingSlugInfoDTO, Partial<MeetingAutom
   transcriptAccessUsers: MeetingAccessUserDTO[];
   participants: MeetingParticipantDTO[];
   externalAttendeeEmails: string[];
+  optionalExternalAttendeeEmails?: string[];
   organizerName: string | null;
   createdById?: string | null;
   createdAt: string;

@@ -76,6 +76,10 @@ export function useChatFeedPagination({
   activeConvRef.current = conversation.id;
   const activeThreadRef = useRef<string | undefined>(threadRootPost?.id);
   activeThreadRef.current = threadRootPost?.id;
+  const activeTopicRef = useRef<string | undefined>(topicId);
+  activeTopicRef.current = topicId;
+  const initialJumpRef = useRef(initialJumpMessageId);
+  initialJumpRef.current = initialJumpMessageId;
   const onJumpHandledRef = useRef(onJumpHandled);
   onJumpHandledRef.current = onJumpHandled;
   const onConversationReadRef = useRef(onConversationRead);
@@ -150,10 +154,33 @@ export function useChatFeedPagination({
 
   useEffect(() => {
     const sub = AppState.addEventListener("change", (next) => {
+      const prev = appStateRef.current;
       appStateRef.current = next;
+      if (
+        prev !== "active" &&
+        next === "active" &&
+        enabled &&
+        !threadRootPost?.id &&
+        !topicId &&
+        !conversation.topicsEnabled &&
+        nearBottomRef.current
+      ) {
+        void mobileApi
+          .markConversationRead(serverUrl, token, conversation.id)
+          .then(() => onConversationReadRef.current?.())
+          .catch(() => {});
+      }
     });
     return () => sub.remove();
-  }, []);
+  }, [
+    conversation.id,
+    conversation.topicsEnabled,
+    enabled,
+    serverUrl,
+    threadRootPost?.id,
+    token,
+    topicId,
+  ]);
 
   useEffect(() => {
     const convId = conversation.id;
@@ -169,6 +196,9 @@ export function useChatFeedPagination({
       return;
     }
     setLoading(true);
+    setLoadingOlder(false);
+    setLoadingNewer(false);
+    suppressAutoScrollRef.current = false;
     setHasMoreOlder(false);
     setHasMoreNewer(false);
     setOlderCursor(null);
@@ -195,7 +225,7 @@ export function useChatFeedPagination({
             .then(() => onConversationReadRef.current?.())
             .catch(() => {});
         }
-        if (!initialJumpMessageId) scheduleScrollEnd(0, false);
+        if (!initialJumpRef.current) scheduleScrollEnd(0, false);
       } catch (e) {
         if (!ctrl.signal.aborted) {
           onExternalErrorRef.current(
@@ -208,16 +238,7 @@ export function useChatFeedPagination({
     })();
 
     return () => ctrl.abort();
-  }, [
-    conversation.id,
-    enabled,
-    initialJumpMessageId,
-    scheduleScrollEnd,
-    serverUrl,
-    threadRootPost?.id,
-    token,
-    topicId,
-  ]);
+  }, [conversation.id, enabled, scheduleScrollEnd, serverUrl, threadRootPost?.id, token, topicId]);
 
   const topicsRef = useRef(topics);
   topicsRef.current = topics;
@@ -231,6 +252,8 @@ export function useChatFeedPagination({
   const jumpToMessage = useCallback(
     async (targetId: string) => {
       const convId = conversation.id;
+      const threadId = threadRootPost?.id;
+      const topicScope = topicId;
       const cur = messagesRef.current;
       const idx = cur.findIndex((m) => m.id === targetId);
       if (idx !== -1) {
@@ -246,7 +269,15 @@ export function useChatFeedPagination({
         const res = await mobileApi.listMessagesAround(serverUrl, token, convId, targetId, {
           signal: ctrl.signal,
         });
-        if (ctrl.signal.aborted || loadSeqRef.current !== seq) return;
+        if (
+          ctrl.signal.aborted ||
+          loadSeqRef.current !== seq ||
+          activeConvRef.current !== convId ||
+          activeThreadRef.current !== threadId ||
+          activeTopicRef.current !== topicScope
+        ) {
+          return;
+        }
         const anchor = res.messages.find((m) => m.id === res.anchorMessageId);
         const switchTo = anchor
           ? resolveTopicSwitchForJump(
@@ -282,7 +313,7 @@ export function useChatFeedPagination({
         }
       }
     },
-    [conversation, scrollToIndex, serverUrl, token, topicId, triggerHighlight],
+    [conversation, scrollToIndex, serverUrl, threadRootPost?.id, token, topicId, triggerHighlight],
   );
 
   useEffect(() => {
@@ -313,6 +344,7 @@ export function useChatFeedPagination({
   const loadOlder = useCallback(async () => {
     const convId = conversation.id;
     const threadId = threadRootPost?.id;
+    const topicScope = topicId;
     if (!hasMoreOlder || !olderCursor || loadingOlder) return;
     setLoadingOlder(true);
     suppressAutoScrollRef.current = true;
@@ -321,9 +353,15 @@ export function useChatFeedPagination({
         before: olderCursor,
         limit: 80,
         threadRootId: threadId,
-        topicId,
+        topicId: topicScope,
       });
-      if (activeConvRef.current !== convId || activeThreadRef.current !== threadId) return;
+      if (
+        activeConvRef.current !== convId ||
+        activeThreadRef.current !== threadId ||
+        activeTopicRef.current !== topicScope
+      ) {
+        return;
+      }
       setHasMoreOlder(Boolean(res.hasMore));
       setOlderCursor(res.nextCursor ?? null);
       if (res.messages.length > 0) {
@@ -335,7 +373,11 @@ export function useChatFeedPagination({
     } catch {
       // Non-fatal
     } finally {
-      if (activeConvRef.current === convId) {
+      if (
+        activeConvRef.current === convId &&
+        activeThreadRef.current === threadId &&
+        activeTopicRef.current === topicScope
+      ) {
         setLoadingOlder(false);
         scheduleTimer(() => {
           suppressAutoScrollRef.current = false;
@@ -357,6 +399,7 @@ export function useChatFeedPagination({
   const loadNewer = useCallback(async () => {
     const convId = conversation.id;
     const threadId = threadRootPost?.id;
+    const topicScope = topicId;
     if (!hasMoreNewer || !newerCursor || loadingNewer) return;
     setLoadingNewer(true);
     suppressAutoScrollRef.current = true;
@@ -365,20 +408,30 @@ export function useChatFeedPagination({
         after: newerCursor,
         limit: 80,
         threadRootId: threadId,
-        topicId,
+        topicId: topicScope,
       });
-      if (activeConvRef.current !== convId || activeThreadRef.current !== threadId) return;
+      if (
+        activeConvRef.current !== convId ||
+        activeThreadRef.current !== threadId ||
+        activeTopicRef.current !== topicScope
+      ) {
+        return;
+      }
       setHasMoreNewer(Boolean(res.hasMore));
       setNewerCursor(res.nextCursor ?? null);
       if (res.messages.length > 0) setMessages((p) => mergeFetched(res.messages, p));
-      if (!threadId && !topicId && !res.hasMore && appStateRef.current === "active") {
+      if (!threadId && !topicScope && !res.hasMore && appStateRef.current === "active") {
         setUnreadBelow(0);
         void mobileApi.markConversationRead(serverUrl, token, convId).catch(() => {});
       }
     } catch {
       // Non-fatal
     } finally {
-      if (activeConvRef.current === convId) {
+      if (
+        activeConvRef.current === convId &&
+        activeThreadRef.current === threadId &&
+        activeTopicRef.current === topicScope
+      ) {
         setLoadingNewer(false);
         scheduleTimer(() => {
           suppressAutoScrollRef.current = false;
@@ -400,13 +453,14 @@ export function useChatFeedPagination({
   const jumpToLatest = useCallback(async () => {
     const convId = conversation.id;
     const threadId = threadRootPost?.id;
+    const topicScope = topicId;
     setUnreadBelow(0);
     setShowScrollBottom(false);
     if (!hasMoreNewer) {
       nearBottomRef.current = true;
       setMessages((p) => applyAnchoredWindow(p));
       listRef.current?.scrollToOffset({ offset: 0, animated: true });
-      if (!threadId && !topicId && appStateRef.current === "active") {
+      if (!threadId && !topicScope && appStateRef.current === "active") {
         void mobileApi.markConversationRead(serverUrl, token, convId).catch(() => {});
       }
       return;
@@ -415,8 +469,15 @@ export function useChatFeedPagination({
       const res = await mobileApi.listMessages(serverUrl, token, convId, {
         limit: 60,
         threadRootId: threadId,
-        topicId,
+        topicId: topicScope,
       });
+      if (
+        activeConvRef.current !== convId ||
+        activeThreadRef.current !== threadId ||
+        activeTopicRef.current !== topicScope
+      ) {
+        return;
+      }
       setMessages(res.messages);
       setHasMoreOlder(Boolean(res.hasMore));
       setOlderCursor(res.nextCursor ?? null);

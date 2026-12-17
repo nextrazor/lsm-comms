@@ -4,6 +4,7 @@ export interface NativeNotificationCapabilities {
   canUseFullScreenIntent: boolean;
   isIgnoringBatteryOptimizations: boolean;
   realtimeServiceRunning: boolean;
+  statusChannelEnabled: boolean;
   sdkInt: number;
 }
 
@@ -17,6 +18,7 @@ interface LsmNotificationNativeBridge {
   openFullScreenIntentSettings?: () => void;
   requestIgnoreBatteryOptimizations?: () => void;
   openNotificationSettings?: () => void;
+  openStatusChannelSettings?: () => void;
 }
 
 function getNativeBridge(): LsmNotificationNativeBridge | undefined {
@@ -81,6 +83,7 @@ export async function getNativeNotificationCapabilities(): Promise<NativeNotific
         canUseFullScreenIntent: res.canUseFullScreenIntent !== false,
         isIgnoringBatteryOptimizations: Boolean(res.isIgnoringBatteryOptimizations),
         realtimeServiceRunning: Boolean(res.realtimeServiceRunning),
+        statusChannelEnabled: res.statusChannelEnabled !== false,
         sdkInt: typeof res.sdkInt === "number" ? res.sdkInt : 0,
       };
     }
@@ -91,6 +94,7 @@ export async function getNativeNotificationCapabilities(): Promise<NativeNotific
     canUseFullScreenIntent: true,
     isIgnoringBatteryOptimizations: false,
     realtimeServiceRunning: false,
+    statusChannelEnabled: true,
     sdkInt: typeof Platform.Version === "number" ? Platform.Version : 0,
   };
 }
@@ -114,6 +118,14 @@ export function requestIgnoreBatteryOptimizations(): void {
 export function openNativeNotificationSettings(): void {
   try {
     getNativeBridge()?.openNotificationSettings?.();
+  } catch {
+    /* ignore */
+  }
+}
+
+export function openNativeStatusChannelSettings(): void {
+  try {
+    getNativeBridge()?.openStatusChannelSettings?.();
   } catch {
     /* ignore */
   }

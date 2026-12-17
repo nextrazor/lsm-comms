@@ -3,6 +3,7 @@ import {
   type ConversationMemberDTO,
   type ConversationSummaryDTO,
   type ConversationTopicDTO,
+  type GlobalSearchMessageDTO,
   messageBelongsToTopic,
   type PublicUser,
   type ScheduledMessageDTO,
@@ -16,8 +17,9 @@ import {
   useRef,
   useState,
 } from "react";
-import type { AppStateStatus } from "react-native";
+import { AppState, type AppStateStatus } from "react-native";
 import { mobileApi } from "../../api";
+import { resolveInChatSearchMode } from "../../lib/chatSearchHelpers";
 import { buildTopicQueryScope, filterMessagesToTopic } from "../../lib/mobileChatTelegramHelpers";
 import { applyDeletedPatch, mergeFetched, normPoll } from "../../screens/chatDetailHelpers";
 import {
@@ -85,9 +87,13 @@ export function useChatRealtimeData({
 
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [searchAttachmentsOnly, setSearchAttachmentsOnly] = useState(false);
+  const [searchOnlyCurrentChat, setSearchOnlyCurrentChat] = useState(true);
   const [searchResults, setSearchResults] = useState<ChatMessageDTO[]>([]);
+  const [globalSearchResults, setGlobalSearchResults] = useState<GlobalSearchMessageDTO[]>([]);
   const [searchIdx, setSearchIdx] = useState(0);
   const [searching, setSearching] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
 
   const scheduledTopicId = conversation.topicsEnabled && activeTopic ? activeTopic.id : undefined;
   const scheduledTopicRef = useRef<string | undefined>(scheduledTopicId);
@@ -197,32 +203,73 @@ export function useChatRealtimeData({
   }, [conversation.id, refreshPinned, refreshScheduled]);
 
   useEffect(() => {
-    if (!searchOpen || !searchQuery.trim()) {
+    if (!searchOpen) {
+      setSearchAttachmentsOnly(false);
+      setSearchOnlyCurrentChat(true);
       setSearchResults([]);
+      setGlobalSearchResults([]);
       setSearchIdx(0);
+      setSearching(false);
+      return;
+    }
+    const mode = resolveInChatSearchMode({
+      query: searchQuery,
+      attachmentsOnly: searchAttachmentsOnly,
+      onlyCurrentChat: searchOnlyCurrentChat,
+      conversationId: conversation.id,
+    });
+    if (!mode.active) {
+      setSearchResults([]);
+      setGlobalSearchResults([]);
+      setSearchIdx(0);
+      setSearchError(null);
       setSearching(false);
       return;
     }
     const ctrl = new AbortController();
     setSearching(true);
+    setSearchError(null);
+    const trimmed = searchQuery.trim();
     const timer = setTimeout(() => {
-      void mobileApi
-        .listMessages(serverUrl, token, conversation.id, {
-          q: searchQuery.trim(),
-          limit: 40,
-          threadRootId: threadRootPost?.id,
-          ...buildTopicQueryScope(conversation.topicsEnabled, activeTopic),
-          signal: ctrl.signal,
-        })
-        .then((res) => {
-          if (ctrl.signal.aborted) return;
-          setSearchResults(
-            filterMessagesToTopic(res.messages, conversation.topicsEnabled, activeTopic),
-          );
-          setSearchIdx(0);
-        })
+      const req = mode.useGlobalEndpoint
+        ? mobileApi
+            .searchGlobalMessages(serverUrl, token, {
+              q: trimmed || undefined,
+              hasAttachment: searchAttachmentsOnly || undefined,
+              conversationId: mode.conversationId,
+              limit: mode.conversationId ? 40 : 30,
+              signal: ctrl.signal,
+            })
+            .then((res) => {
+              if (ctrl.signal.aborted) return;
+              setSearchError(null);
+              setSearchResults([]);
+              setGlobalSearchResults(res.messages);
+              setSearchIdx(0);
+            })
+        : mobileApi
+            .listMessages(serverUrl, token, conversation.id, {
+              q: trimmed,
+              limit: 40,
+              threadRootId: threadRootPost?.id,
+              ...buildTopicQueryScope(conversation.topicsEnabled, activeTopic),
+              signal: ctrl.signal,
+            })
+            .then((res) => {
+              if (ctrl.signal.aborted) return;
+              setSearchError(null);
+              setGlobalSearchResults([]);
+              setSearchResults(
+                filterMessagesToTopic(res.messages, conversation.topicsEnabled, activeTopic),
+              );
+              setSearchIdx(0);
+            });
+      void req
         .catch(() => {
-          if (!ctrl.signal.aborted) setSearchResults([]);
+          if (ctrl.signal.aborted) return;
+          setSearchResults([]);
+          setGlobalSearchResults([]);
+          setSearchError("Не удалось выполнить поиск");
         })
         .finally(() => {
           if (!ctrl.signal.aborted) setSearching(false);
@@ -236,6 +283,8 @@ export function useChatRealtimeData({
     activeTopic,
     conversation.id,
     conversation.topicsEnabled,
+    searchAttachmentsOnly,
+    searchOnlyCurrentChat,
     searchOpen,
     searchQuery,
     serverUrl,
@@ -245,13 +294,26 @@ export function useChatRealtimeData({
 
   const stepSearch = useCallback(
     (delta: -1 | 1) => {
-      if (searchResults.length === 0) return;
-      const next = (searchIdx + delta + searchResults.length) % searchResults.length;
+      const hitIds =
+        searchOnlyCurrentChat && searchAttachmentsOnly
+          ? globalSearchResults.map((m) => m.id)
+          : searchOnlyCurrentChat
+            ? searchResults.map((m) => m.id)
+            : [];
+      if (hitIds.length === 0) return;
+      const next = (searchIdx + delta + hitIds.length) % hitIds.length;
       setSearchIdx(next);
-      const hit = searchResults[next];
-      if (hit) void jumpToMessage(hit.id);
+      const hitId = hitIds[next];
+      if (hitId) void jumpToMessage(hitId);
     },
-    [jumpToMessage, searchIdx, searchResults],
+    [
+      globalSearchResults,
+      jumpToMessage,
+      searchAttachmentsOnly,
+      searchIdx,
+      searchOnlyCurrentChat,
+      searchResults,
+    ],
   );
 
   const selectSearchResult = useCallback(
@@ -431,6 +493,17 @@ export function useChatRealtimeData({
     token,
   ]);
 
+  useEffect(() => {
+    let prev = AppState.currentState;
+    const sub = AppState.addEventListener("change", (next) => {
+      if (prev !== "active" && next === "active" && !threadRootPost) {
+        void refreshPinned(conversation.id);
+      }
+      prev = next;
+    });
+    return () => sub.remove();
+  }, [conversation.id, refreshPinned, threadRootPost]);
+
   return {
     peerLastReadAt,
     members,
@@ -442,9 +515,15 @@ export function useChatRealtimeData({
     setSearchOpen,
     searchQuery,
     setSearchQuery,
+    searchAttachmentsOnly,
+    setSearchAttachmentsOnly,
+    searchOnlyCurrentChat,
+    setSearchOnlyCurrentChat,
     searchResults,
+    globalSearchResults,
     searchIdx,
     searching,
+    searchError,
     refreshMembers,
     refreshPinned,
     refreshScheduled,

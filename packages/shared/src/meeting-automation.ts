@@ -67,6 +67,19 @@ export const meetingAutomationDefaultFields = {
   sendSummaryByEmail: meetingAutomationMutableFields.sendSummaryByEmail.default(false),
 };
 
+export const meetingOptionalParticipantMutableFields = {
+  optionalParticipantIds: z.array(z.string().uuid()).max(200),
+  optionalExternalAttendeeEmails: z.array(z.string().trim().email().max(255)).max(100),
+};
+
+export const meetingOptionalParticipantDefaultFields = {
+  optionalParticipantIds: meetingOptionalParticipantMutableFields.optionalParticipantIds.default(
+    [],
+  ),
+  optionalExternalAttendeeEmails:
+    meetingOptionalParticipantMutableFields.optionalExternalAttendeeEmails.default([]),
+};
+
 /**
  * Whether an external guest accessing a completed meeting by link (when allowExternalGuests=true)
  * is allowed to view an artifact governed by the given meeting access policy.

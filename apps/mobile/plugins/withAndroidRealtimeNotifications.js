@@ -30,8 +30,18 @@ function buildProguardRules(packageName) {
     `-keep class ${packageName}.LsmBootReceiver { *; }`,
     `-keep class ${packageName}.LsmNotificationModule { *; }`,
     `-keep class ${packageName}.LsmNotificationPackage { *; }`,
+    `-keep class ${packageName}.LsmNotifFileProvider { *; }`,
     "",
   ].join("\n");
+}
+
+function buildLsmNotifFileProviderKt(packageName) {
+  return `package ${packageName}
+
+import androidx.core.content.FileProvider
+
+class LsmNotifFileProvider : FileProvider()
+`;
 }
 
 function buildLsmNotificationModuleKt(packageName) {
@@ -58,15 +68,25 @@ class LsmNotificationModule(reactContext: ReactApplicationContext) :
 
   @ReactMethod
   fun startRealtimeService(serverUrl: String, authToken: String, deviceToken: String) {
+    val url = serverUrl.trim().trimEnd('/')
+    val auth = authToken.trim()
+    val dev = deviceToken.trim()
+    if (url.isBlank() || auth.isBlank()) return
+    if (LsmRealtimeService.isStreamingWith(url, auth, dev)) return
     val ctx = reactApplicationContext
+    val alreadyRunning = LsmRealtimeService.isRunning
     val intent = Intent(ctx, LsmRealtimeService::class.java).apply {
-      action = LsmRealtimeService.ACTION_START
-      putExtra(LsmRealtimeService.EXTRA_SERVER_URL, serverUrl)
-      putExtra(LsmRealtimeService.EXTRA_AUTH_TOKEN, authToken)
-      putExtra(LsmRealtimeService.EXTRA_DEVICE_TOKEN, deviceToken)
+      action = if (alreadyRunning) LsmRealtimeService.ACTION_UPDATE else LsmRealtimeService.ACTION_START
+      putExtra(LsmRealtimeService.EXTRA_SERVER_URL, url)
+      putExtra(LsmRealtimeService.EXTRA_AUTH_TOKEN, auth)
+      putExtra(LsmRealtimeService.EXTRA_DEVICE_TOKEN, dev)
     }
     try {
-      ContextCompat.startForegroundService(ctx, intent)
+      if (alreadyRunning) {
+        ctx.startService(intent)
+      } else {
+        ContextCompat.startForegroundService(ctx, intent)
+      }
     } catch (_: Throwable) {}
   }
 
@@ -116,10 +136,17 @@ class LsmNotificationModule(reactContext: ReactApplicationContext) :
     } else {
       true
     }
+    val statusChannelEnabled = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      val ch = nm?.getNotificationChannel(LsmRealtimeService.STATUS_CHANNEL_ID)
+      ch == null || ch.importance != NotificationManager.IMPORTANCE_NONE
+    } else {
+      true
+    }
     val map = Arguments.createMap().apply {
       putBoolean("canUseFullScreenIntent", canFullScreen)
       putBoolean("isIgnoringBatteryOptimizations", ignoringBattery)
       putBoolean("realtimeServiceRunning", LsmRealtimeService.isRunning)
+      putBoolean("statusChannelEnabled", statusChannelEnabled)
       putInt("sdkInt", Build.VERSION.SDK_INT)
     }
     promise.resolve(map)
@@ -155,6 +182,21 @@ class LsmNotificationModule(reactContext: ReactApplicationContext) :
     val ctx = reactApplicationContext
     val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
       Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName)
+    } else {
+      Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", ctx.packageName, null))
+    }
+    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    try { ctx.startActivity(intent) } catch (_: Throwable) {}
+  }
+
+  @ReactMethod
+  fun openStatusChannelSettings() {
+    val ctx = reactApplicationContext
+    LsmRealtimeService.ensureStatusChannel(ctx)
+    val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+        .putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName)
+        .putExtra(Settings.EXTRA_CHANNEL_ID, LsmRealtimeService.STATUS_CHANNEL_ID)
     } else {
       Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", ctx.packageName, null))
     }
@@ -236,10 +278,15 @@ function withAndroidRealtimeNotifications(config) {
       appNode.provider = appNode.provider || [];
       const appIdPlaceholder = ["$", "{applicationId}"].join("");
       const notifAuthority = `${appIdPlaceholder}.lsmnotif.fileprovider`;
-      if (!appNode.provider.some((p) => p?.$?.["android:authorities"] === notifAuthority)) {
+      const existingNotifProvider = appNode.provider.find(
+        (p) => p?.$?.["android:authorities"] === notifAuthority,
+      );
+      if (existingNotifProvider?.$) {
+        existingNotifProvider.$["android:name"] = ".LsmNotifFileProvider";
+      } else {
         appNode.provider.push({
           $: {
-            "android:name": "androidx.core.content.FileProvider",
+            "android:name": ".LsmNotifFileProvider",
             "android:authorities": notifAuthority,
             "android:exported": "false",
             "android:grantUriPermissions": "true",
@@ -330,6 +377,11 @@ function withAndroidRealtimeNotifications(config) {
         buildLsmNotificationPackageKt(pkgName),
         "utf8",
       );
+      fs.writeFileSync(
+        path.join(javaDir, "LsmNotifFileProvider.kt"),
+        buildLsmNotifFileProviderKt(pkgName),
+        "utf8",
+      );
 
       const proguardPath = path.join(projectRoot, "app/proguard-rules.pro");
       const existing = fs.existsSync(proguardPath) ? fs.readFileSync(proguardPath, "utf8") : "";
@@ -355,4 +407,5 @@ function withAndroidRealtimeNotifications(config) {
   return config;
 }
 
+withAndroidRealtimeNotifications.buildLsmNotificationModuleKt = buildLsmNotificationModuleKt;
 module.exports = withAndroidRealtimeNotifications;

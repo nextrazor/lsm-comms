@@ -9,9 +9,11 @@ import {
   stopNativeRealtimeService,
 } from "./nativeNotifications";
 import {
+  getBackgroundServiceEnabled,
   getOrCreateMobileDeviceId,
   getPushPrefs,
   type MobilePushPrefs,
+  saveBackgroundServiceEnabled,
   savePushPrefs,
 } from "./storage";
 import type { DeviceTokenDTO } from "./types";
@@ -67,7 +69,11 @@ export async function registerMobileDeviceForNotifications(opts: {
       ? "denied"
       : "undetermined";
 
-  const [prefs, realtimeToken] = await Promise.all([getPushPrefs(), getMobileRealtimeToken()]);
+  const [prefs, realtimeToken, bgServiceEnabled] = await Promise.all([
+    getPushPrefs(),
+    getMobileRealtimeToken(),
+    getBackgroundServiceEnabled(),
+  ]);
   const appVersion = Constants.expoConfig?.version ?? undefined;
   const deviceLabel =
     Constants.deviceName?.trim() || (Platform.OS === "ios" ? "iPhone / iPad" : "Android");
@@ -93,7 +99,11 @@ export async function registerMobileDeviceForNotifications(opts: {
   }
 
   if (Platform.OS === "android" && isNativeRealtimeServiceAvailable()) {
-    startNativeRealtimeService(serverUrl, token, realtimeToken);
+    if (bgServiceEnabled) {
+      startNativeRealtimeService(serverUrl, token, realtimeToken);
+    } else {
+      stopNativeRealtimeService();
+    }
   }
 
   // Optional native FCM/APNs push token (silently ignored when Firebase / google-services.json is absent).
@@ -150,6 +160,22 @@ export async function syncMobileDevicePrefsOnServer(
       }),
     ),
   );
+  return saved;
+}
+
+export async function setAndroidBackgroundServiceEnabled(opts: {
+  enabled: boolean;
+  serverUrl: string;
+  token: string;
+}): Promise<boolean> {
+  const saved = await saveBackgroundServiceEnabled(opts.enabled);
+  if (Platform.OS !== "android" || !isNativeRealtimeServiceAvailable()) return saved;
+  if (saved) {
+    const realtimeToken = await getMobileRealtimeToken();
+    startNativeRealtimeService(opts.serverUrl, opts.token, realtimeToken);
+  } else {
+    stopNativeRealtimeService();
+  }
   return saved;
 }
 

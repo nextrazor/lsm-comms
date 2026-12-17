@@ -200,7 +200,21 @@ export function MeetingDetailsPane(p: {
           <p className="text-xs text-slate-400 line-clamp-2">{meeting.description}</p>
         )}
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-400 tabular-nums">
-          <span>{Math.max(1, meeting.participants.length)} участника</span>
+          <span>
+            {Math.max(
+              1,
+              meeting.participants.length +
+                (meeting.externalAttendeeEmails?.length ?? 0) +
+                (meeting.optionalExternalAttendeeEmails?.length ?? 0),
+            )}{" "}
+            уч.
+            {(() => {
+              const optCnt =
+                meeting.participants.filter((pt) => pt.isOptional).length +
+                (meeting.optionalExternalAttendeeEmails?.length ?? 0);
+              return optCnt > 0 ? ` (опц.: ${optCnt})` : "";
+            })()}
+          </span>
           <span className="opacity-40">·</span>
           <span>
             {meeting.allowExternalGuests

@@ -165,10 +165,43 @@ export function handleMessageNotifyEvent(
       ? payload.preview
       : `${payload.senderName}: ${payload.preview}`;
 
+  const markConvReadFromToast = async () => {
+    cancelNativeConversationNotification(payload.conversationId);
+    let rollback = {
+      unreadCount: Math.max(1, (targetConv?.unreadCount ?? 0) + 1),
+      markedUnread: Boolean(targetConv?.markedUnread),
+    };
+    s.setConversations((prev) =>
+      prev.map((c) => {
+        if (c.id !== payload.conversationId) return c;
+        rollback = {
+          unreadCount: Math.max(1, c.unreadCount),
+          markedUnread: Boolean(c.markedUnread),
+        };
+        return { ...c, unreadCount: 0, markedUnread: false };
+      }),
+    );
+    try {
+      await mobileApi.markConversationRead(s.serverUrl, s.token, payload.conversationId);
+    } catch (firstErr) {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      try {
+        await mobileApi.markConversationRead(s.serverUrl, s.token, payload.conversationId);
+      } catch {
+        s.setConversations((prev) =>
+          prev.map((c) => (c.id === payload.conversationId ? { ...c, ...rollback } : c)),
+        );
+        throw firstErr;
+      }
+    }
+  };
+
   void playToneProfile("message");
   s.showToastRef.current({
+    groupKey: payload.conversationId,
+    durationMs: 10000,
     title,
-    body,
+    body: payload.preview,
     kind: "message",
     senderName: payload.senderName,
     avatarUrl: senderUser?.avatarUrl ?? targetConv?.peerUser?.avatarUrl ?? null,
@@ -176,6 +209,37 @@ export function handleMessageNotifyEvent(
     createdAt: payload.createdAt,
     actionLabel: "Перейти",
     onAction: () => s.openConversation(payload.conversationId),
+    onMarkRead: markConvReadFromToast,
+    onQuickReply:
+      targetConv?.type === "channel"
+        ? undefined
+        : async (replyText) => {
+            const res = await mobileApi.sendMessage(s.serverUrl, s.token, payload.conversationId, {
+              content: replyText,
+            });
+            cancelNativeConversationNotification(payload.conversationId);
+            void mobileApi
+              .markConversationRead(s.serverUrl, s.token, payload.conversationId)
+              .catch(() => {});
+            s.setConversations((prev) =>
+              prev.map((c) =>
+                c.id === payload.conversationId
+                  ? {
+                      ...c,
+                      unreadCount: 0,
+                      markedUnread: false,
+                      lastMessage: {
+                        id: res.message.id,
+                        senderName: res.message.senderName,
+                        content: res.message.content,
+                        type: res.message.type,
+                        createdAt: res.message.createdAt,
+                      },
+                    }
+                  : c,
+              ),
+            );
+          },
   });
   void s.scheduleLocalNotifRef.current({
     title,

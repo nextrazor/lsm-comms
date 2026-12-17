@@ -54,6 +54,7 @@ class LsmRealtimeService : Service() {
     const val KEY_ENABLED = "enabled"
 
     const val ACTION_START = "${packageName}.action.START_REALTIME_SERVICE"
+    const val ACTION_UPDATE = "${packageName}.action.UPDATE_REALTIME_SERVICE"
     const val ACTION_STOP = "${packageName}.action.STOP_REALTIME_SERVICE"
     const val ACTION_CANCEL_CALL = "${packageName}.action.CANCEL_CALL_NOTIF"
 
@@ -69,7 +70,28 @@ class LsmRealtimeService : Service() {
     const val MAIL_CHANNEL_ID = "lsm_mail_v2"
 
     @Volatile var isRunning = false
+    @Volatile var isWorkerAlive = false
     @Volatile var isAppForeground = false
+    @Volatile var activeServerUrl = ""
+    @Volatile var activeAuthToken = ""
+    @Volatile var activeDeviceToken = ""
+
+    fun isStreamingWith(url: String, auth: String, dev: String): Boolean =
+      isRunning && isWorkerAlive && activeServerUrl == url && activeAuthToken == auth && activeDeviceToken == dev
+
+    fun ensureStatusChannel(ctx: Context) {
+      if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+      val mgr = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+      if (mgr.getNotificationChannel(STATUS_CHANNEL_ID) == null) {
+        mgr.createNotificationChannel(
+          NotificationChannel(STATUS_CHANNEL_ID, "Фоновое подключение уведомлений", NotificationManager.IMPORTANCE_MIN).apply {
+            setShowBadge(false)
+            setSound(null, null)
+            enableVibration(false)
+          },
+        )
+      }
+    }
 
     fun callNotificationId(callId: String): Int =
       45000 + (abs(callId.hashCode()) % 10000)
@@ -103,7 +125,7 @@ class LsmRealtimeService : Service() {
         cancelIncomingCallNotification(this, intent.getStringExtra(EXTRA_CALL_ID))
         return if (isRunning) START_STICKY else START_NOT_STICKY
       }
-      ACTION_START -> {
+      ACTION_START, ACTION_UPDATE -> {
         val url = intent.getStringExtra(EXTRA_SERVER_URL)?.trim()?.trimEnd('/') ?: ""
         val auth = intent.getStringExtra(EXTRA_AUTH_TOKEN)?.trim() ?: ""
         val dev = intent.getStringExtra(EXTRA_DEVICE_TOKEN)?.trim() ?: ""
@@ -117,7 +139,7 @@ class LsmRealtimeService : Service() {
           .putString(KEY_DEVICE_TOKEN, dev)
           .putBoolean(KEY_ENABLED, true)
           .apply()
-        beginStreaming(url, auth, dev)
+        beginStreaming(url, auth, dev, promoteForeground = intent.action == ACTION_START || !isRunning)
         return START_STICKY
       }
       else -> {
@@ -135,15 +157,18 @@ class LsmRealtimeService : Service() {
     }
   }
 
-  private fun beginStreaming(url: String, auth: String, dev: String) {
+  private fun beginStreaming(url: String, auth: String, dev: String, promoteForeground: Boolean = true) {
     ensureChannels()
-    startForegroundCompat()
+    if (promoteForeground) startForegroundCompat()
     isRunning = true
 
     val changed = url != currentServerUrl || auth != currentAuthToken || dev != currentDeviceToken
     currentServerUrl = url
     currentAuthToken = auth
     currentDeviceToken = dev
+    activeServerUrl = url
+    activeAuthToken = auth
+    activeDeviceToken = dev
 
     synchronized(workerLock) {
       if (workerThread?.isAlive == true && !changed) return
@@ -161,16 +186,8 @@ class LsmRealtimeService : Service() {
 
   private fun ensureChannels() {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+    ensureStatusChannel(this)
     val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-    if (mgr.getNotificationChannel(STATUS_CHANNEL_ID) == null) {
-      mgr.createNotificationChannel(
-        NotificationChannel(STATUS_CHANNEL_ID, "Фоновое подключение уведомлений", NotificationManager.IMPORTANCE_MIN).apply {
-          setShowBadge(false)
-          setSound(null, null)
-          enableVibration(false)
-        },
-      )
-    }
     if (mgr.getNotificationChannel(CALL_CHANNEL_ID) == null) {
       val ringtoneUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
       val audioAttrs = AudioAttributes.Builder()
@@ -222,8 +239,11 @@ class LsmRealtimeService : Service() {
       .setContentTitle("LSM.Comms на связи")
       .setContentText("Ожидание звонков и сообщений")
       .setSmallIcon(resolveSmallIcon())
-      .setOngoing(true)
+      .setOngoing(false)
+      .setShowWhen(false)
       .setSilent(true)
+      .setCategory(NotificationCompat.CATEGORY_SERVICE)
+      .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_DEFERRED)
       .setPriority(NotificationCompat.PRIORITY_MIN)
       .apply { if (pi != null) setContentIntent(pi) }
       .build()
@@ -239,8 +259,10 @@ class LsmRealtimeService : Service() {
   }
 
   private fun runSseLoop() {
+    isWorkerAlive = true
     var backoffMs = 2000L
-    while (shouldStream) {
+    try {
+      while (shouldStream) {
       var conn: HttpURLConnection? = null
       try {
         val baseUrl = currentServerUrl
@@ -305,6 +327,9 @@ class LsmRealtimeService : Service() {
         if (!shouldStream) break
       }
       backoffMs = (backoffMs * 2).coerceAtMost(30000L)
+      }
+    } finally {
+      isWorkerAlive = false
     }
   }
 
@@ -441,6 +466,10 @@ class LsmRealtimeService : Service() {
   private fun stopSelfSafely() {
     shouldStream = false
     isRunning = false
+    isWorkerAlive = false
+    activeServerUrl = ""
+    activeAuthToken = ""
+    activeDeviceToken = ""
     synchronized(workerLock) {
       try { activeConn?.disconnect() } catch (_: Throwable) {}
       workerThread?.interrupt()
@@ -460,6 +489,10 @@ class LsmRealtimeService : Service() {
   override fun onDestroy() {
     shouldStream = false
     isRunning = false
+    isWorkerAlive = false
+    activeServerUrl = ""
+    activeAuthToken = ""
+    activeDeviceToken = ""
     synchronized(workerLock) {
       try { activeConn?.disconnect() } catch (_: Throwable) {}
       workerThread?.interrupt()

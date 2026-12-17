@@ -8,20 +8,22 @@ import {
 import { useEffect, useMemo, useState } from "react";
 import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { useAppTheme } from "../../theme";
-import { Btn, createThemedStyles, ModalSheet } from "../../ui";
+import { Btn, copyText, createThemedStyles, ModalSheet } from "../../ui";
 
 export interface MobilePartialQuoteModalProps {
   message: ChatMessageDTO | null;
+  canReply?: boolean;
   onClose: () => void;
   onConfirm: (msg: ChatMessageDTO, quoteText: string) => void;
 }
 
 /**
- * Lets Mobile users pick a specific fragment of a message to quote (either by tapping
+ * Lets Mobile users pick a specific fragment of a message to copy or quote (either by tapping
  * lines/sentences or highlighting/editing a substring directly).
  */
 export function MobilePartialQuoteModal({
   message,
+  canReply = true,
   onClose,
   onConfirm,
 }: MobilePartialQuoteModalProps) {
@@ -43,12 +45,14 @@ export function MobilePartialQuoteModal({
   const [selectedIndices, setSelectedIndices] = useState<number[]>([]);
   const [customQuote, setCustomQuote] = useState("");
   const [selection, setSelection] = useState({ start: 0, end: 0 });
+  const [copiedNotice, setCopiedNotice] = useState(false);
 
   useEffect(() => {
     if (!message) return;
     setSelectedIndices(fragments.length > 0 ? [0] : []);
     setCustomQuote(fragments[0]?.text ?? fullText);
     setSelection({ start: 0, end: 0 });
+    setCopiedNotice(false);
   }, [message, fragments, fullText]);
 
   const toggleFragment = (idx: number) => {
@@ -77,29 +81,56 @@ export function MobilePartialQuoteModal({
   };
 
   const normalizedQuote = normalizeReplyQuote(customQuote);
+  const chosenForCopy =
+    selection.end !== selection.start
+      ? customQuote.slice(
+          Math.min(selection.start, selection.end),
+          Math.max(selection.start, selection.end),
+        )
+      : customQuote.trim();
   const hasRangeSelection = selection.end !== selection.start;
+
+  const handleCopy = () => {
+    const textToCopy = chosenForCopy || normalizedQuote;
+    if (!textToCopy) return;
+    void copyText(textToCopy).then((ok) => {
+      if (ok) {
+        setCopiedNotice(true);
+        setTimeout(onClose, 260);
+      }
+    });
+  };
 
   return (
     <ModalSheet
       visible={Boolean(message)}
       onClose={onClose}
-      title="Цитировать фрагмент"
+      title="Выбрать текст"
       maxHeight="86%"
       footer={
         <View style={s.footer}>
           <Btn label="Отмена" variant="ghost" size="sm" onPress={onClose} />
           <Btn
-            label="Цитировать"
-            variant="primary"
+            label={copiedNotice ? "Скопировано" : "Копировать"}
+            variant={canReply ? "secondary" : "primary"}
             size="sm"
-            disabled={!message || !normalizedQuote}
-            onPress={() => {
-              if (message && normalizedQuote) {
-                onConfirm(message, normalizedQuote);
-                onClose();
-              }
-            }}
+            disabled={!message || (!chosenForCopy && !normalizedQuote)}
+            onPress={handleCopy}
           />
+          {canReply ? (
+            <Btn
+              label="Цитировать"
+              variant="primary"
+              size="sm"
+              disabled={!message || !normalizedQuote}
+              onPress={() => {
+                if (message && normalizedQuote) {
+                  onConfirm(message, normalizedQuote);
+                  onClose();
+                }
+              }}
+            />
+          ) : null}
         </View>
       }
     >

@@ -21,6 +21,8 @@ export async function ensureMessageFormattingAndQuoteColumns(): Promise<void> {
     ALTER TABLE exchange_external_events ADD COLUMN IF NOT EXISTS body_text TEXT;
     ALTER TABLE exchange_external_events ADD COLUMN IF NOT EXISTS body_html TEXT;
     ALTER TABLE exchange_external_events ADD COLUMN IF NOT EXISTS details_hydrated_at TIMESTAMPTZ;
+    ALTER TABLE meeting_participants ADD COLUMN IF NOT EXISTS is_optional BOOLEAN NOT NULL DEFAULT false;
+    ALTER TABLE call_sessions ADD COLUMN IF NOT EXISTS optional_external_attendee_emails JSONB NOT NULL DEFAULT '[]'::jsonb;
   `);
 
   // Idempotently backfill first_login_at / last_login_at for users who already logged in before this migration.

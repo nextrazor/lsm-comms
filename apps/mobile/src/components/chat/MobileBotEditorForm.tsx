@@ -15,6 +15,7 @@ interface MobileBotEditorFormProps {
   saving: boolean;
   onSubmit: (input: CreateChatBotInput) => void;
   onCancel?: () => void;
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 /** Create/edit form for a Bot API bot: profile, webhook (+ secret), slash commands, visibility. */
@@ -23,6 +24,7 @@ export function MobileBotEditorForm({
   saving,
   onSubmit,
   onCancel,
+  onDirtyChange,
 }: MobileBotEditorFormProps) {
   const s = useStyles();
   const mode = initial ? "edit" : "create";
@@ -30,6 +32,16 @@ export function MobileBotEditorForm({
     initial ? botToEditorForm(initial) : EMPTY_BOT_FORM,
   );
   useEffect(() => setForm(initial ? botToEditorForm(initial) : EMPTY_BOT_FORM), [initial]);
+  const hasInput = Boolean(
+    form.displayName.trim() ||
+      form.username.trim() ||
+      form.description.trim() ||
+      form.webhookUrl.trim() ||
+      form.commands.trim(),
+  );
+  useEffect(() => {
+    onDirtyChange?.(mode === "edit" || hasInput);
+  }, [hasInput, mode, onDirtyChange]);
   const patch = (next: Partial<BotEditorFormState>) => setForm((f) => ({ ...f, ...next }));
   const result = buildBotEditorInput(form, mode);
 

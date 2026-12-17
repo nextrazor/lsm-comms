@@ -1,5 +1,5 @@
 import { Ionicons } from "@expo/vector-icons";
-import { type ChatMessageDTO, type ConversationSummaryDTO, isPlushkinDm } from "@lsm/shared/client";
+import type { ChatMessageDTO, ConversationSummaryDTO } from "@lsm/shared/client";
 import { useEffect, useMemo, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { mobileApi } from "../api";
@@ -7,7 +7,7 @@ import { formatMobilePreview } from "../chatUtils";
 import { getConversationDisplayTitle } from "../screens/chatDetailHelpers";
 import { useAppTheme } from "../theme";
 import { Btn, createThemedStyles, EmptyState, ErrorBanner, ModalSheet, SearchBar } from "../ui";
-import { MobileUserAvatar } from "./MobileUserAvatar";
+import { ConversationAvatar } from "./chat/ConversationAvatar";
 
 const MAX_TARGETS = 10;
 
@@ -49,7 +49,11 @@ export function MobileForwardModal({
   const filteredConversations = useMemo(() => {
     const q = search.trim().toLowerCase();
     return conversations.filter((c) => {
-      if (c.isArchived || c.type === "meeting") return false;
+      if (c.type === "meeting") return false;
+      if (c.myRole === "readonly") return false;
+      if (c.type === "channel" && c.isBroadcast && c.myRole !== "owner" && c.myRole !== "admin") {
+        return false;
+      }
       if (!q) return true;
       return getConversationDisplayTitle(c).toLowerCase().includes(q);
     });
@@ -138,7 +142,6 @@ export function MobileForwardModal({
           {filteredConversations.map((conv) => {
             const active = selectedIds.includes(conv.id);
             const title = getConversationDisplayTitle(conv);
-            const isPlushkin = isPlushkinDm(conv);
             return (
               <Pressable
                 key={conv.id}
@@ -147,38 +150,12 @@ export function MobileForwardModal({
                 onPress={() => toggleTarget(conv.id)}
                 style={[s.row, active && s.rowActive]}
               >
-                {isPlushkin ? (
-                  <View style={[s.typeIcon, { backgroundColor: colors.accentSoft }]}>
-                    <Ionicons name="sparkles" size={16} color={colors.accent} />
-                  </View>
-                ) : conv.type === "dm" ? (
-                  <MobileUserAvatar
-                    serverUrl={serverUrl}
-                    displayName={title}
-                    avatarUrl={conv.peerUser?.avatarUrl}
-                    size={36}
-                  />
-                ) : (
-                  <View
-                    style={[
-                      s.typeIcon,
-                      {
-                        backgroundColor:
-                          conv.type === "channel" ? colors.violetSurface : colors.primarySurface,
-                      },
-                    ]}
-                  >
-                    {conv.type === "channel" && conv.isPublic === false ? (
-                      <Text style={[s.hashTxt, { color: colors.violet }]}>#</Text>
-                    ) : (
-                      <Ionicons
-                        name={conv.type === "channel" ? "megaphone-outline" : "people-outline"}
-                        size={17}
-                        color={conv.type === "channel" ? colors.violet : colors.primary}
-                      />
-                    )}
-                  </View>
-                )}
+                <ConversationAvatar
+                  conversation={conv}
+                  serverUrl={serverUrl}
+                  token={token}
+                  size={38}
+                />
 
                 <View style={s.meta}>
                   <Text style={s.title} numberOfLines={1}>
@@ -192,6 +169,7 @@ export function MobileForwardModal({
                       : conv.type === "channel"
                         ? "Канал"
                         : `Группа · ${conv.memberCount ?? 0} уч.`}
+                    {conv.isArchived ? " · В архиве" : ""}
                   </Text>
                 </View>
 
@@ -235,14 +213,6 @@ const useStyles = createThemedStyles((c) => ({
     backgroundColor: c.surface,
   },
   rowActive: { borderColor: c.primary, backgroundColor: c.primarySurface },
-  typeIcon: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  hashTxt: { fontSize: 16, fontWeight: "800" },
   meta: { flex: 1, minWidth: 0 },
   title: { fontSize: 14, fontWeight: "600", color: c.text },
   sub: { fontSize: 12, color: c.textMuted, marginTop: 1 },

@@ -448,13 +448,15 @@ export function CommandPaletteModal(props: CommandPaletteModalProps) {
       <TouchableOpacity
         activeOpacity={0.75}
         testID={tid}
+        accessibilityRole="button"
+        accessibilityState={{ selected: on }}
         onPress={() => {
           hapticLight();
           setFilters((f) => ({ ...f, [k]: !f[k] }));
         }}
         style={[s.rowCenter, s.chip, on ? s.chipOn : s.chipOff]}
       >
-        <Ionicons name={ic} size={13} color={on ? colors.primaryText : colors.textMuted} />
+        <Ionicons name={ic} size={13} color={on ? "#ffffff" : colors.textMuted} />
         <Text style={[s.chipTxt, on && s.chipTxtOn]}>{lbl}</Text>
       </TouchableOpacity>
     );
@@ -518,7 +520,7 @@ const useStyles = createThemedStyles((colors) => ({
   chipOff: { backgroundColor: colors.tint, borderColor: colors.border },
   chipOn: { backgroundColor: colors.primary, borderColor: colors.primary },
   chipTxt: { fontSize: 12, fontWeight: "600", color: colors.textMuted },
-  chipTxtOn: { color: colors.primaryText },
+  chipTxtOn: { color: "#ffffff" },
   listContent: { paddingHorizontal: 10, paddingTop: 6, paddingBottom: 16, gap: 3 },
   secHdr: { paddingHorizontal: 6, paddingTop: 10, paddingBottom: 3, gap: 8 },
   secHdrTxt: { fontSize: 11, fontWeight: "700", textTransform: "uppercase", color: colors.textDim },

@@ -11,8 +11,9 @@ import {
   cancelNativeCallNotification,
   isNativeRealtimeServiceAvailable,
   startNativeRealtimeService,
+  stopNativeRealtimeService,
 } from "../nativeNotifications";
-import { clearActiveCallRecovery } from "../storage";
+import { clearActiveCallRecovery, getBackgroundServiceEnabled } from "../storage";
 import type { ActiveCallState, IncomingCallPayload, PublicUser } from "../types";
 import type { ShowToastFn } from "./appSocketHandlers";
 
@@ -58,7 +59,12 @@ export function useDevicePushRegistration(
       if (nextState !== "active" || !active) return;
       if (Platform.OS === "android" && isNativeRealtimeServiceAvailable()) {
         const currentTok = registeredTokensRef.current[0];
-        if (currentTok) startNativeRealtimeService(serverUrl, token, currentTok);
+        if (!currentTok) return;
+        void getBackgroundServiceEnabled().then((enabled) => {
+          if (!active) return;
+          if (enabled) startNativeRealtimeService(serverUrl, token, currentTok);
+          else stopNativeRealtimeService();
+        });
       }
     });
 

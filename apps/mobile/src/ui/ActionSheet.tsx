@@ -63,8 +63,19 @@ export function ActionSheet({
           : colors.text;
 
   const content = (
-    <View testID={testID} style={asModal ? styles.modalRoot : styles.inTreeRoot}>
-      <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
+    <View
+      testID={testID}
+      collapsable={false}
+      accessibilityViewIsModal
+      aria-modal
+      style={asModal ? styles.modalRoot : styles.inTreeRoot}
+    >
+      <Pressable
+        accessible={false}
+        importantForAccessibility="no"
+        style={StyleSheet.absoluteFill}
+        onPress={onClose}
+      />
       <View
         style={[styles.sheet, cardShadow(isDark), { paddingBottom: Math.max(insets.bottom, 16) }]}
       >
@@ -89,6 +100,7 @@ export function ActionSheet({
             <Pressable
               key={it.key ?? `${it.label}-${idx}`}
               testID={it.testID}
+              accessibilityRole="button"
               disabled={it.disabled}
               onPress={() => {
                 onClose();
@@ -116,6 +128,7 @@ export function ActionSheet({
           ))}
         </ScrollView>
         <Pressable
+          accessibilityRole="button"
           onPress={onClose}
           style={({ pressed }) => [styles.cancelBtn, pressed && { opacity: 0.72 }]}
         >
@@ -140,7 +153,6 @@ const useStyles = createThemedStyles((colors) => ({
     backgroundColor: colors.scrim,
     justifyContent: "flex-end",
     zIndex: 1000,
-    elevation: 24,
   },
   modalRoot: { flex: 1, backgroundColor: colors.scrim, justifyContent: "flex-end" },
   sheet: {

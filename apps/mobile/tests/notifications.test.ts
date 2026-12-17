@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
-import { type ModuleHooks, registerHooks } from "node:module";
+import fs from "node:fs";
+import { createRequire, type ModuleHooks, registerHooks } from "node:module";
+import os from "node:os";
+import path from "node:path";
 import test, { after, before, beforeEach } from "node:test";
 
 const secureStore = new Map<string, string>();
@@ -126,6 +129,12 @@ test("mobile notification storage prefs, persistent deviceId, and ringback WAV s
   assert.equal(saved.privacyHideContent, true);
   assert.equal(saved.notifyCalls, true);
 
+  assert.equal(await storage.getBackgroundServiceEnabled(), true);
+  assert.equal(await storage.saveBackgroundServiceEnabled(false), false);
+  assert.equal(await storage.getBackgroundServiceEnabled(), false);
+  assert.equal(await storage.saveBackgroundServiceEnabled(true), true);
+  assert.equal(await storage.getBackgroundServiceEnabled(), true);
+
   const wavB64 = soundEffects.encodeToneProfileWavBase64("ringback");
   const bytes = Buffer.from(wavB64, "base64");
   assert.equal(bytes.subarray(0, 4).toString("ascii"), "RIFF");
@@ -161,4 +170,150 @@ test("Android messaging notification templates include MessagingStyle media, Rem
   assert.match(receiverKt, /\/api\/v1\/conversations\/.*\/messages/);
   assert.match(receiverKt, /\/api\/v1\/conversations\/.*\/read/);
   assert.match(serviceKt, /LsmMessagingHelper\.postMessageNotification/);
+});
+
+test("Android realtime status notification is dismissible, deduplicated on resume, and exposes channel settings", async () => {
+  const realtimeMod = (await import("../plugins/androidRealtimeTemplates.js")) as {
+    buildLsmRealtimeServiceKt: (pkg: string) => string;
+  };
+  const pluginMod = (await import("../plugins/withAndroidRealtimeNotifications.js")) as {
+    default?: { buildLsmNotificationModuleKt: (pkg: string) => string };
+    buildLsmNotificationModuleKt?: (pkg: string) => string;
+  };
+  const buildModuleKt =
+    pluginMod.buildLsmNotificationModuleKt ?? pluginMod.default?.buildLsmNotificationModuleKt;
+  assert.ok(buildModuleKt, "buildLsmNotificationModuleKt must be exported");
+
+  const pkg = "dev.countryclub.lsmcomms";
+  const serviceKt = realtimeMod.buildLsmRealtimeServiceKt(pkg);
+  const moduleKt = buildModuleKt(pkg);
+
+  const fgsBlockStart = serviceKt.indexOf("private fun startForegroundCompat()");
+  const fgsBlockEnd = serviceKt.indexOf("private fun runSseLoop()");
+  assert.ok(fgsBlockStart > 0 && fgsBlockEnd > fgsBlockStart);
+  const fgsBlock = serviceKt.slice(fgsBlockStart, fgsBlockEnd);
+
+  assert.match(fgsBlock, /\.setOngoing\(false\)/);
+  assert.doesNotMatch(fgsBlock, /\.setOngoing\(true\)/);
+  assert.match(fgsBlock, /\.setShowWhen\(false\)/);
+  assert.match(fgsBlock, /NotificationCompat\.CATEGORY_SERVICE/);
+  assert.match(fgsBlock, /NotificationCompat\.FOREGROUND_SERVICE_DEFERRED/);
+  assert.match(serviceKt, /fun isStreamingWith\(/);
+  assert.match(serviceKt, /fun ensureStatusChannel\(/);
+  assert.match(serviceKt, /ACTION_UPDATE/);
+
+  assert.match(moduleKt, /if \(LsmRealtimeService\.isStreamingWith\(url, auth, dev\)\) return/);
+  assert.match(moduleKt, /putBoolean\("statusChannelEnabled", statusChannelEnabled\)/);
+  assert.match(moduleKt, /fun openStatusChannelSettings\(\)/);
+  assert.match(moduleKt, /Settings\.ACTION_CHANNEL_NOTIFICATION_SETTINGS/);
+  assert.match(moduleKt, /LsmRealtimeService\.ensureStatusChannel\(ctx\)/);
+});
+
+test("Android updater and notification plugins register distinct FileProvider subclasses", async () => {
+  interface ManifestProviderNode {
+    $?: Record<string, string>;
+    "meta-data"?: Array<{ $?: Record<string, string> }>;
+  }
+  interface ManifestModConfig {
+    modResults: {
+      manifest: {
+        "uses-permission"?: Array<{ $?: Record<string, string> }>;
+        application?: Array<{
+          activity?: Array<{ $?: Record<string, string> }>;
+          service?: Array<{ $?: Record<string, string> }>;
+          receiver?: Array<{ $?: Record<string, string> }>;
+          provider?: ManifestProviderNode[];
+        }>;
+      };
+    };
+  }
+  interface DangerousModConfig {
+    modRequest: { platformProjectRoot: string };
+  }
+  interface ExpoPluginConfig {
+    android?: { package?: string };
+    mods?: {
+      android?: {
+        manifest?: (cfg: ManifestModConfig) => Promise<ManifestModConfig> | ManifestModConfig;
+        dangerous?: (cfg: DangerousModConfig) => Promise<DangerousModConfig> | DangerousModConfig;
+      };
+    };
+  }
+  type ExpoConfigPlugin = (config: ExpoPluginConfig) => ExpoPluginConfig;
+
+  const require = createRequire(import.meta.url);
+  const withAndroidUpdater = require("../plugins/withAndroidUpdater.js") as ExpoConfigPlugin;
+  const withAndroidRealtimeNotifications =
+    require("../plugins/withAndroidRealtimeNotifications.js") as ExpoConfigPlugin;
+
+  const pkgName = "dev.countryclub.lsmcomms";
+  let config: ExpoPluginConfig = { android: { package: pkgName } };
+  config = withAndroidUpdater(config);
+  config = withAndroidRealtimeNotifications(config);
+
+  const manifestMod = config.mods?.android?.manifest;
+  assert.ok(manifestMod, "manifest mod must be registered");
+
+  const manifestResult = await manifestMod({
+    modResults: {
+      manifest: {
+        "uses-permission": [],
+        application: [{ activity: [{ $: { "android:name": ".MainActivity" } }], provider: [] }],
+      },
+    },
+  });
+
+  const providers = manifestResult.modResults.manifest.application?.[0]?.provider ?? [];
+  assert.equal(providers.length, 2, "both updater and notification FileProviders must be present");
+
+  const names = providers.map((p) => p.$?.["android:name"] ?? "");
+  const authorities = providers.map((p) => p.$?.["android:authorities"] ?? "");
+
+  assert.equal(
+    new Set(names).size,
+    names.length,
+    `provider android:name values must be unique, got: ${names.join(", ")}`,
+  );
+  assert.equal(
+    new Set(authorities).size,
+    authorities.length,
+    `provider android:authorities values must be unique, got: ${authorities.join(", ")}`,
+  );
+  assert.ok(
+    !names.includes("androidx.core.content.FileProvider"),
+    "plugins must use dedicated FileProvider subclasses instead of bare androidx.core.content.FileProvider",
+  );
+
+  const updaterProvider = providers.find((p) =>
+    (p.$?.["android:authorities"] ?? "").endsWith(".lsmupdater.fileprovider"),
+  );
+  const notifProvider = providers.find((p) =>
+    (p.$?.["android:authorities"] ?? "").endsWith(".lsmnotif.fileprovider"),
+  );
+  assert.equal(updaterProvider?.$?.["android:name"], ".LsmUpdaterFileProvider");
+  assert.equal(notifProvider?.$?.["android:name"], ".LsmNotifFileProvider");
+
+  const dangerousMod = config.mods?.android?.dangerous;
+  assert.ok(dangerousMod, "dangerous mod must be registered");
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "lsm-android-fp-"));
+  try {
+    fs.mkdirSync(path.join(tmpRoot, "app"), { recursive: true });
+    await dangerousMod({ modRequest: { platformProjectRoot: tmpRoot } });
+
+    const javaDir = path.join(tmpRoot, "app/src/main/java", ...pkgName.split("."));
+    const updaterProviderKt = fs.readFileSync(
+      path.join(javaDir, "LsmUpdaterFileProvider.kt"),
+      "utf8",
+    );
+    const notifProviderKt = fs.readFileSync(path.join(javaDir, "LsmNotifFileProvider.kt"), "utf8");
+    const proguard = fs.readFileSync(path.join(tmpRoot, "app/proguard-rules.pro"), "utf8");
+
+    assert.match(updaterProviderKt, /class LsmUpdaterFileProvider : FileProvider\(\)/);
+    assert.match(notifProviderKt, /class LsmNotifFileProvider : FileProvider\(\)/);
+    assert.ok(proguard.includes(`-keep class ${pkgName}.LsmUpdaterFileProvider { *; }`));
+    assert.ok(proguard.includes(`-keep class ${pkgName}.LsmNotifFileProvider { *; }`));
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
 });

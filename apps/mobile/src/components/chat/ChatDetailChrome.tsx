@@ -11,8 +11,9 @@ import type {
   PresenceStatus,
   UserRole,
 } from "@lsm/shared/client";
-import type { ReactNode } from "react";
-import { Alert, Pressable, Text, View } from "react-native";
+import { type ReactNode, useEffect, useState } from "react";
+import { Alert, Keyboard, Platform, Pressable, Text, View } from "react-native";
+import type { InChatSearchProps } from "../../lib/chatSearchHelpers";
 import { hasAiMentionTrigger } from "../../screens/chatDetailHelpers";
 import { useAppTheme } from "../../theme";
 import { createThemedStyles, ErrorBanner } from "../../ui";
@@ -29,7 +30,8 @@ interface ChatDetailTopChromeProps {
   token: string;
   conversation: ConversationSummaryDTO;
   conversations: ConversationSummaryDTO[];
-  activeTopic?: Pick<ConversationTopicDTO, "title" | "iconEmoji" | "isClosed"> | null;
+  topics?: readonly ConversationTopicDTO[];
+  activeTopic?: Pick<ConversationTopicDTO, "title" | "iconEmoji" | "iconColor" | "isClosed"> | null;
   isThread: boolean;
   hideThreadRootCard: boolean;
   isPlushkinBotChat: boolean;
@@ -44,11 +46,7 @@ interface ChatDetailTopChromeProps {
   typingNames: string[];
   pinnedMessages: ChatMessageDTO[];
   pinBannerIdx: number;
-  searchOpen: boolean;
-  searchQuery: string;
-  searchResults: ChatMessageDTO[];
-  searchIdx: number;
-  searching: boolean;
+  inChatSearch: InChatSearchProps;
   error: string | null;
   onCancelSelect: () => void;
   onForwardSelected: () => void;
@@ -62,10 +60,6 @@ interface ChatDetailTopChromeProps {
   onConversationUpdated?: (conv: ConversationSummaryDTO) => void;
   onTapPinBanner: () => void;
   onOpenPinsModal: () => void;
-  onChangeSearchQuery: (q: string) => void;
-  onStepSearch: (delta: -1 | 1) => void;
-  onSelectSearchResult: (id: string, idx: number) => void;
-  onCloseSearch: () => void;
   onDismissError: () => void;
   videoChatBanner?: ReactNode;
 }
@@ -73,16 +67,34 @@ interface ChatDetailTopChromeProps {
 export function ChatDetailTopChrome(p: ChatDetailTopChromeProps) {
   const { colors } = useAppTheme();
   const s = useStyles();
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
+
+  useEffect(() => {
+    const showEv = Platform.OS === "ios" ? "keyboardWillShow" : "keyboardDidShow";
+    const hideEv = Platform.OS === "ios" ? "keyboardWillHide" : "keyboardDidHide";
+    const showSub = Keyboard.addListener(showEv, () => setKeyboardOpen(true));
+    const hideSub = Keyboard.addListener(hideEv, () => setKeyboardOpen(false));
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+    };
+  }, []);
 
   return (
-    <>
+    <View style={s.topChromeWrap}>
       {p.multiSelectMode ? (
         <View style={s.selectBar}>
-          <Pressable onPress={p.onCancelSelect}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Отменить выбор"
+            onPress={p.onCancelSelect}
+          >
             <Ionicons name="close" size={22} color={colors.text} />
           </Pressable>
           <Text style={s.selectTitle}>Выбрано: {p.selectedCount}</Text>
           <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Переслать выбранные"
             disabled={p.selectedForwardCount === 0 || p.isGuest}
             onPress={p.onForwardSelected}
             style={s.selectAction}
@@ -91,6 +103,8 @@ export function ChatDetailTopChrome(p: ChatDetailTopChromeProps) {
           </Pressable>
           {p.canModerate || p.canDeleteSelected ? (
             <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Удалить выбранные"
               disabled={!p.canDeleteSelected}
               onPress={() =>
                 Alert.alert("Удалить выбранные?", `Будет удалено: ${p.selectedCount}`, [
@@ -109,9 +123,9 @@ export function ChatDetailTopChrome(p: ChatDetailTopChromeProps) {
           <ChatHeaderProfile
             serverUrl={p.serverUrl}
             conversation={p.conversation}
-            topicTitle={
-              p.activeTopic ? `${p.activeTopic.iconEmoji} ${p.activeTopic.title}` : undefined
-            }
+            topicTitle={p.activeTopic?.title}
+            topicIconEmoji={p.activeTopic?.iconEmoji}
+            topicIconColor={p.activeTopic?.iconColor}
             topicClosed={Boolean(p.activeTopic?.isClosed)}
             presenceStatus={p.peerPresenceStatus}
             lastSeenAt={p.peerLastSeenAt}
@@ -140,30 +154,42 @@ export function ChatDetailTopChrome(p: ChatDetailTopChromeProps) {
 
       {p.videoChatBanner}
 
-      {!p.isThread && p.pinnedMessages.length > 0 ? (
+      {!p.isThread && p.pinnedMessages.length > 0 && !p.inChatSearch.open && !keyboardOpen ? (
         <PinnedBanner
+          serverUrl={p.serverUrl}
+          token={p.token}
           pinnedMessages={p.pinnedMessages}
+          topics={p.topics}
+          showTopicBadge={!p.activeTopic && Boolean(p.topics?.length)}
           activeIdx={p.pinBannerIdx}
           onTapBanner={p.onTapPinBanner}
           onOpenModal={p.onOpenPinsModal}
         />
       ) : null}
 
-      {p.searchOpen ? (
+      {p.inChatSearch.open ? (
         <InChatSearchBar
-          query={p.searchQuery}
-          results={p.searchResults}
-          activeIdx={p.searchIdx}
-          searching={p.searching}
-          onChangeQuery={p.onChangeSearchQuery}
-          onStep={p.onStepSearch}
-          onSelectResult={p.onSelectSearchResult}
-          onClose={p.onCloseSearch}
+          query={p.inChatSearch.query}
+          results={p.inChatSearch.results}
+          globalResults={p.inChatSearch.globalResults}
+          attachmentsOnly={p.inChatSearch.attachmentsOnly}
+          onlyCurrentChat={p.inChatSearch.onlyCurrentChat}
+          canSearchAllChats={p.inChatSearch.canSearchAllChats}
+          activeIdx={p.inChatSearch.activeIdx}
+          searching={p.inChatSearch.searching}
+          error={p.inChatSearch.error}
+          onChangeQuery={p.inChatSearch.onChangeQuery}
+          onToggleAttachmentsOnly={p.inChatSearch.onToggleAttachmentsOnly}
+          onToggleOnlyCurrentChat={p.inChatSearch.onToggleOnlyCurrentChat}
+          onStep={p.inChatSearch.onStep}
+          onSelectResult={p.inChatSearch.onSelectResult}
+          onSelectGlobalResult={p.inChatSearch.onSelectGlobalResult}
+          onClose={p.inChatSearch.onClose}
         />
       ) : null}
 
       {p.error ? <ErrorBanner message={p.error} onDismiss={p.onDismissError} /> : null}
-    </>
+    </View>
   );
 }
 
@@ -198,7 +224,7 @@ export function ChatDetailComposerOverlays(p: ChatDetailComposerOverlaysProps) {
 
   return (
     <>
-      {p.isPlushkinBotChat || hasAiMentionTrigger(p.text) ? (
+      {p.aiProgress && p.aiProgress.conversationId === p.conversationId ? (
         <MobilePlushkinProgressCard
           progress={p.aiProgress}
           conversationId={p.conversationId}
@@ -245,6 +271,11 @@ export function ChatDetailComposerOverlays(p: ChatDetailComposerOverlaysProps) {
 }
 
 const useStyles = createThemedStyles((c) => ({
+  topChromeWrap: {
+    zIndex: 10,
+    elevation: 4,
+    backgroundColor: c.surface,
+  },
   selectBar: {
     flexDirection: "row",
     alignItems: "center",

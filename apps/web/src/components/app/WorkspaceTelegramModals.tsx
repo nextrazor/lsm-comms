@@ -52,6 +52,9 @@ export function useWorkspaceTelegram(o: {
   onSelectConv: (id: string) => void;
   /** Guests get 403 from video-chat endpoints: every entry point is hidden for them. */
   isExternalUser?: boolean;
+  /** Controlled desktop topics pane visibility (synced with compact chat list width). */
+  topicsPaneOpen?: boolean;
+  onTopicsPaneOpenChange?: (open: boolean) => void;
 }) {
   const [panel, setPanel] = useState<{ kind: "invites" | "bots"; convId: string } | null>(null);
   const [ctx, setCtx] = useState<{ conv: ConversationSummaryDTO; point: ContextMenuPoint } | null>(
@@ -85,6 +88,13 @@ export function useWorkspaceTelegram(o: {
     }
     onSelectConv(id);
   }, []);
+  const openTopics = useCallback(
+    (id: string) => {
+      ref.current.onTopicsPaneOpenChange?.(true);
+      openConversation(id);
+    },
+    [openConversation],
+  );
 
   /** Sidebar "Покинуть группу/канал" for any row (not only the open chat). */
   const leaveConversation = useCallback(async (conv: ConversationSummaryDTO) => {
@@ -116,6 +126,8 @@ export function useWorkspaceTelegram(o: {
                 c.id === conv.id && c.unreadCount !== unreadCount ? { ...c, unreadCount } : c,
               ),
             ),
+          topicsPaneOpen: o.topicsPaneOpen,
+          onTopicsPaneOpenChange: o.onTopicsPaneOpenChange,
         }
       : undefined;
 
@@ -133,6 +145,7 @@ export function useWorkspaceTelegram(o: {
     isExternalUser: Boolean(o.isExternalUser),
     onContextMenuConversation,
     openConversation,
+    openTopics,
     chatPanelTelegram,
   };
 }
@@ -338,7 +351,7 @@ export function WorkspaceTelegramModals({
           onToggleUnread={(c) => void messenger.handleToggleUnreadConversation(c)}
           onToggleArchive={(c) => void messenger.handleToggleArchiveConversation(c)}
           onOpenFolders={messenger.setAssignFoldersConv}
-          onOpenTopics={(c) => tg.openConversation(c.id)}
+          onOpenTopics={(c) => tg.openTopics(c.id)}
           onOpenVideoChat={tg.videoChatEntry ? (c) => tg.videoChatEntry?.(c.id) : undefined}
           onLeave={tg.setLeaveTarget}
         />

@@ -152,7 +152,10 @@ export function formatRecordingDuration(durationSec: number | null | undefined):
 }
 
 export function getMeetingParticipantCountLabel(meeting: MeetingSummary): string {
-  const count = meeting.participants.length + meeting.externalAttendeeEmails.length;
+  const count =
+    meeting.participants.length +
+    meeting.externalAttendeeEmails.length +
+    (meeting.optionalExternalAttendeeEmails?.length ?? 0);
   if (count === 0) return "Без приглашённых";
   const mod10 = count % 10;
   const mod100 = count % 100;

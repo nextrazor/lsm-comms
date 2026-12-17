@@ -1,27 +1,33 @@
 import { Ionicons } from "@expo/vector-icons";
-import {
-  type ConversationMemberDTO,
-  type ConversationSummaryDTO,
-  formatBotCountLabel,
-  formatGroupPrivacyLabel,
-  formatParticipantsCount,
-  type PublicUser,
-  type UserRole,
+import type {
+  ConversationMemberDTO,
+  ConversationSummaryDTO,
+  PublicUser,
+  UserRole,
 } from "@lsm/shared/client";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { Alert, Pressable, ScrollView, Text, View } from "react-native";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Alert, ScrollView, Text, View } from "react-native";
 import { mobileApi } from "../api";
 import { isConversationMuted } from "../chatUtils";
+import type { LightboxMediaItem } from "../lib/imageLightboxMath";
 import { getConversationDisplayTitle, pickGalleryMedia } from "../screens/chatDetailHelpers";
 import type { MobileSocket } from "../socket";
 import { useAppTheme } from "../theme";
-import { Btn, createThemedStyles, ErrorBanner, ModalSheet, SegmentedTabs } from "../ui";
+import {
+  ActionSheet,
+  type ActionSheetItem,
+  Btn,
+  createThemedStyles,
+  ErrorBanner,
+  ModalSheet,
+  SegmentedTabs,
+} from "../ui";
 import { ChatInfoEditForm } from "./chat/ChatInfoEditForm";
+import { ChatInfoHeroAndActions } from "./chat/ChatInfoHeroAndActions";
 import { ChatInfoMembersSection } from "./chat/ChatInfoMembersSection";
 import { MobileChatBansSection } from "./chat/MobileChatBansSection";
 import { MobileInviteLinksSection } from "./chat/MobileInviteLinksSection";
 import { SharedMediaContent } from "./chat/SharedMediaSheet";
-import { MobileUserAvatar } from "./MobileUserAvatar";
 
 const FOREVER_MUTE_ISO = "2099-12-31T23:59:59.000Z";
 
@@ -35,13 +41,13 @@ interface MobileChatInfoModalProps {
   currentUserRole?: UserRole;
   members: ConversationMemberDTO[];
   allUsers: PublicUser[];
-  initialTab?: "info" | "media";
+  initialTab?: "info" | "members" | "media";
   onClose: () => void;
   onRefreshMembers: () => Promise<void>;
   onUpdatedConversation: (conv: ConversationSummaryDTO) => void;
   onLeftConversation: (conversationId: string) => void;
   onJumpToMessage: (messageId: string) => void;
-  onOpenImage: (url: string, title: string) => void;
+  onOpenImage: (url: string, title: string, gallery?: LightboxMediaItem[]) => void;
   onOpenUserProfile: (userId: string) => void;
   onOpenFolders: () => void;
   onOpenSearch: () => void;
@@ -74,17 +80,43 @@ export function MobileChatInfoModal({
   const { colors } = useAppTheme();
   const s = useStyles();
 
-  const [tab, setTab] = useState<"info" | "media">(initialTab);
+  const [tab, setTab] = useState<"info" | "members" | "media">(initialTab);
   const [editing, setEditing] = useState(false);
   const [savedBanner, setSavedBanner] = useState(false);
   const [bansRefreshKey, setBansRefreshKey] = useState(0);
+  const [memberActionSheet, setMemberActionSheet] = useState<{
+    title: string;
+    subtitle?: string;
+    items: ActionSheetItem[];
+  } | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const deferTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const runAfterClose = useCallback(
+    (action: () => void) => {
+      onClose();
+      if (deferTimerRef.current) clearTimeout(deferTimerRef.current);
+      deferTimerRef.current = setTimeout(() => {
+        deferTimerRef.current = null;
+        action();
+      }, 180);
+    },
+    [onClose],
+  );
+
+  useEffect(
+    () => () => {
+      if (deferTimerRef.current) clearTimeout(deferTimerRef.current);
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!visible) return;
     setTab(initialTab);
     setEditing(false);
     setSavedBanner(false);
+    setMemberActionSheet(null);
     setErr(null);
   }, [initialTab, visible]);
 
@@ -95,6 +127,7 @@ export function MobileChatInfoModal({
   const effectiveMyRole = myMember?.role ?? conversation.myRole;
   const canManage =
     effectiveMyRole === "owner" || effectiveMyRole === "admin" || currentUserRole === "admin";
+  const canModerate = canManage || effectiveMyRole === "moderator";
   const canEdit = conversation.type !== "dm" && canManage;
   const handleRefreshMembersAndBans = useCallback(async () => {
     await onRefreshMembers();
@@ -119,6 +152,22 @@ export function MobileChatInfoModal({
     }
   };
 
+  const handleDeleteAvatar = () => {
+    Alert.alert("Удалить аватар?", "Аватар чата будет удалён.", [
+      { text: "Отмена", style: "cancel" },
+      {
+        text: "Удалить",
+        style: "destructive",
+        onPress: () => {
+          void mobileApi
+            .deleteConversationAvatar(serverUrl, token, conversation.id)
+            .then((res) => onUpdatedConversation(res.conversation))
+            .catch((e) => setErr(e instanceof Error ? e.message : "Не удалось удалить аватар"));
+        },
+      },
+    ]);
+  };
+
   const handleMuteChoice = useCallback(() => {
     if (isMuted) {
       void (async () => {
@@ -133,32 +182,38 @@ export function MobileChatInfoModal({
       })();
       return;
     }
-    Alert.alert("Уведомления чата", "На сколько отключить звук?", [
-      {
-        text: "На 8 часов",
-        onPress: () => {
-          const until = new Date(Date.now() + 8 * 3600_000).toISOString();
-          void mobileApi
-            .updateConversationPreferences(serverUrl, token, conversation.id, {
-              mutedUntil: until,
-            })
-            .then(() => onUpdatedConversation({ ...conversation, mutedUntil: until }))
-            .catch((e) => setErr(e instanceof Error ? e.message : "Ошибка"));
+    setMemberActionSheet({
+      title: "Уведомления чата",
+      subtitle: "На сколько отключить звук?",
+      items: [
+        {
+          label: "На 8 часов",
+          icon: "time-outline",
+          onPress: () => {
+            const until = new Date(Date.now() + 8 * 3600_000).toISOString();
+            void mobileApi
+              .updateConversationPreferences(serverUrl, token, conversation.id, {
+                mutedUntil: until,
+              })
+              .then(() => onUpdatedConversation({ ...conversation, mutedUntil: until }))
+              .catch((e) => setErr(e instanceof Error ? e.message : "Ошибка"));
+          },
         },
-      },
-      {
-        text: "Навсегда",
-        onPress: () => {
-          void mobileApi
-            .updateConversationPreferences(serverUrl, token, conversation.id, {
-              mutedUntil: FOREVER_MUTE_ISO,
-            })
-            .then(() => onUpdatedConversation({ ...conversation, mutedUntil: FOREVER_MUTE_ISO }))
-            .catch((e) => setErr(e instanceof Error ? e.message : "Ошибка"));
+        {
+          label: "Навсегда",
+          icon: "notifications-off-outline",
+          tone: "danger",
+          onPress: () => {
+            void mobileApi
+              .updateConversationPreferences(serverUrl, token, conversation.id, {
+                mutedUntil: FOREVER_MUTE_ISO,
+              })
+              .then(() => onUpdatedConversation({ ...conversation, mutedUntil: FOREVER_MUTE_ISO }))
+              .catch((e) => setErr(e instanceof Error ? e.message : "Ошибка"));
+          },
         },
-      },
-      { text: "Отмена", style: "cancel" },
-    ]);
+      ],
+    });
   }, [conversation, isMuted, onUpdatedConversation, serverUrl, token]);
 
   const handleTogglePin = async () => {
@@ -196,14 +251,41 @@ export function MobileChatInfoModal({
     ]);
   };
 
+  const isDm = conversation.type === "dm";
+  const effectiveTab = isDm && tab === "members" ? "info" : tab;
+
   return (
-    <ModalSheet visible={visible} onClose={onClose} title="Информация о чате" maxHeight="92%">
-      <SegmentedTabs<"info" | "media">
-        options={[
-          { id: "info", label: "О чате" },
-          { id: "media", label: "Материалы" },
-        ]}
-        value={tab}
+    <ModalSheet
+      visible={visible}
+      onClose={onClose}
+      title="Информация о чате"
+      maxHeight="92%"
+      overlay={
+        memberActionSheet ? (
+          <ActionSheet
+            visible
+            onClose={() => setMemberActionSheet(null)}
+            title={memberActionSheet.title}
+            subtitle={memberActionSheet.subtitle}
+            items={memberActionSheet.items}
+          />
+        ) : null
+      }
+    >
+      <SegmentedTabs<"info" | "members" | "media">
+        options={
+          isDm
+            ? [
+                { id: "info", label: "О чате" },
+                { id: "media", label: "Материалы" },
+              ]
+            : [
+                { id: "info", label: "О чате" },
+                { id: "members", label: `Участники (${members.length})` },
+                { id: "media", label: "Материалы" },
+              ]
+        }
+        value={effectiveTab}
         onChange={setTab}
         style={s.tabs}
       />
@@ -216,7 +298,7 @@ export function MobileChatInfoModal({
         </View>
       ) : null}
 
-      {tab === "media" ? (
+      {effectiveTab === "media" ? (
         <SharedMediaContent
           serverUrl={serverUrl}
           token={token}
@@ -225,80 +307,53 @@ export function MobileChatInfoModal({
           onOpenImage={onOpenImage}
           onCloseParent={onClose}
         />
+      ) : effectiveTab === "members" && !isDm ? (
+        <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+          <ChatInfoMembersSection
+            serverUrl={serverUrl}
+            token={token}
+            conversationId={conversation.id}
+            currentUserId={currentUserId}
+            canModerate={canModerate}
+            canManageMembers={canManage}
+            members={members}
+            allUsers={allUsers}
+            onRefreshMembers={handleRefreshMembersAndBans}
+            onOpenUserProfile={onOpenUserProfile}
+            onOpenActionSheet={setMemberActionSheet}
+            onError={setErr}
+          />
+          {canModerate ? (
+            <MobileChatBansSection
+              serverUrl={serverUrl}
+              token={token}
+              conversationId={conversation.id}
+              canManage={canModerate}
+              refreshKey={bansRefreshKey}
+              onError={setErr}
+            />
+          ) : null}
+        </ScrollView>
       ) : (
         <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
-          <View style={s.profileCard}>
-            <Pressable
-              disabled={!canEdit}
-              onPress={() => {
-                if (canEdit) void handleUploadAvatar();
-              }}
-              style={s.avatarWrap}
-            >
-              {conversation.type === "dm" ? (
-                <MobileUserAvatar
-                  serverUrl={serverUrl}
-                  displayName={displayTitle}
-                  avatarUrl={conversation.peerUser?.avatarUrl}
-                  size={56}
-                />
-              ) : (
-                <View
-                  style={[
-                    s.groupAvatar,
-                    {
-                      backgroundColor:
-                        conversation.type === "channel"
-                          ? colors.violetSurface
-                          : colors.primarySurface,
-                    },
-                  ]}
-                >
-                  <Ionicons
-                    name={conversation.type === "channel" ? "megaphone-outline" : "people-outline"}
-                    size={26}
-                    color={conversation.type === "channel" ? colors.violet : colors.primary}
-                  />
-                </View>
-              )}
-              {canEdit ? (
-                <View style={s.camBadge}>
-                  <Ionicons name="camera" size={12} color="#ffffff" />
-                </View>
-              ) : null}
-            </Pressable>
-
-            <View style={s.profileMeta}>
-              <Text style={s.chatTitle}>{displayTitle}</Text>
-              <Text style={s.chatSub}>
-                {conversation.type === "dm"
-                  ? conversation.peerUser?.email || "Личный чат"
-                  : `${formatGroupPrivacyLabel(conversation.type === "channel" ? "channel" : "group", conversation.isPublic !== false)} · ${formatParticipantsCount(members.length || conversation.memberCount || 0)}`}
-              </Text>
-              {conversation.description && !editing ? (
-                <Text style={s.chatDesc}>{conversation.description}</Text>
-              ) : null}
-              {conversation.tags?.length && !editing ? (
-                <View style={s.tagsView}>
-                  {conversation.tags.map((t) => (
-                    <View key={t} style={s.tagReadChip}>
-                      <Text style={s.tagReadTxt}>#{t}</Text>
-                    </View>
-                  ))}
-                </View>
-              ) : null}
-            </View>
-
-            {canEdit ? (
-              <Pressable onPress={() => setEditing((v) => !v)} style={s.editBtn}>
-                <Ionicons
-                  name={editing ? "close" : "create-outline"}
-                  size={18}
-                  color={colors.primary}
-                />
-              </Pressable>
-            ) : null}
-          </View>
+          <ChatInfoHeroAndActions
+            serverUrl={serverUrl}
+            token={token}
+            conversation={conversation}
+            memberCount={members.length}
+            canEdit={canEdit}
+            editing={editing}
+            isMuted={isMuted}
+            hasBotsButton={Boolean(onOpenBots && conversation.type !== "dm")}
+            onToggleEdit={() => setEditing((v) => !v)}
+            onUploadAvatar={() => void handleUploadAvatar()}
+            onDeleteAvatar={handleDeleteAvatar}
+            onMuteChoice={handleMuteChoice}
+            onTogglePin={() => void handleTogglePin()}
+            onOpenFolders={() => runAfterClose(onOpenFolders)}
+            onOpenBots={onOpenBots ? () => runAfterClose(onOpenBots) : undefined}
+            onOpenSearch={() => runAfterClose(onOpenSearch)}
+          />
 
           {editing ? (
             <ChatInfoEditForm
@@ -315,65 +370,6 @@ export function MobileChatInfoModal({
             />
           ) : null}
 
-          <View style={s.quickActions}>
-            <Pressable onPress={handleMuteChoice} style={s.actionTile}>
-              <Ionicons
-                name={isMuted ? "volume-high-outline" : "volume-mute-outline"}
-                size={19}
-                color={colors.primary}
-              />
-              <Text style={s.actionTxt}>{isMuted ? "Вкл. звук" : "Без звука"}</Text>
-            </Pressable>
-            <Pressable
-              onPress={() => {
-                void handleTogglePin();
-              }}
-              style={s.actionTile}
-            >
-              <Ionicons
-                name={conversation.isPinned ? "pin" : "pin-outline"}
-                size={19}
-                color={colors.primary}
-              />
-              <Text style={s.actionTxt}>{conversation.isPinned ? "Открепить" : "Закрепить"}</Text>
-            </Pressable>
-            <Pressable
-              onPress={() => {
-                onClose();
-                onOpenFolders();
-              }}
-              style={s.actionTile}
-            >
-              <Ionicons name="folder-outline" size={19} color={colors.primary} />
-              <Text style={s.actionTxt}>Папки</Text>
-            </Pressable>
-            {onOpenBots && conversation.type !== "dm" ? (
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => {
-                  onClose();
-                  onOpenBots();
-                }}
-                style={s.actionTile}
-              >
-                <Ionicons name="hardware-chip-outline" size={19} color={colors.primary} />
-                <Text style={s.actionTxt}>
-                  {conversation.botCount ? formatBotCountLabel(conversation.botCount) : "Боты"}
-                </Text>
-              </Pressable>
-            ) : null}
-            <Pressable
-              onPress={() => {
-                onClose();
-                onOpenSearch();
-              }}
-              style={s.actionTile}
-            >
-              <Ionicons name="search-outline" size={19} color={colors.primary} />
-              <Text style={s.actionTxt}>Поиск</Text>
-            </Pressable>
-          </View>
-
           {conversation.type !== "dm" ? (
             <MobileInviteLinksSection
               serverUrl={serverUrl}
@@ -381,39 +377,25 @@ export function MobileChatInfoModal({
               socket={socket}
               conversation={conversation}
               canManage={canManage}
+              hideAccessControls={editing}
               onUpdatedConversation={onUpdatedConversation}
               onMembersChanged={onRefreshMembers}
               onError={setErr}
             />
           ) : null}
 
-          {conversation.type !== "dm" && canManage ? (
+          {conversation.type !== "dm" && canModerate ? (
             <MobileChatBansSection
               serverUrl={serverUrl}
               token={token}
               conversationId={conversation.id}
-              canManage={canManage}
+              canManage={canModerate}
               refreshKey={bansRefreshKey}
               onError={setErr}
             />
           ) : null}
 
-          {conversation.type !== "dm" ? (
-            <ChatInfoMembersSection
-              serverUrl={serverUrl}
-              token={token}
-              conversationId={conversation.id}
-              currentUserId={currentUserId}
-              canManageMembers={canManage}
-              members={members}
-              allUsers={allUsers}
-              onRefreshMembers={handleRefreshMembersAndBans}
-              onOpenUserProfile={onOpenUserProfile}
-              onError={setErr}
-            />
-          ) : null}
-
-          {conversation.type !== "dm" ? (
+          {conversation.type !== "dm" && effectiveMyRole !== "owner" ? (
             <View style={s.leaveWrap}>
               <Btn label="Покинуть чат" variant="danger" size="sm" onPress={handleLeave} />
             </View>
@@ -436,67 +418,5 @@ const useStyles = createThemedStyles((c) => ({
     marginBottom: 8,
   },
   savedTxt: { fontSize: 13, fontWeight: "600", color: c.successText },
-  profileCard: {
-    flexDirection: "row",
-    alignItems: "flex-start",
-    gap: 12,
-    padding: 12,
-    borderRadius: 14,
-    backgroundColor: c.surface,
-    borderWidth: 1,
-    borderColor: c.surfaceBorder,
-  },
-  avatarWrap: { position: "relative" },
-  groupAvatar: {
-    width: 56,
-    height: 56,
-    borderRadius: 28,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  camBadge: {
-    position: "absolute",
-    right: -2,
-    bottom: -2,
-    width: 22,
-    height: 22,
-    borderRadius: 11,
-    backgroundColor: c.primary,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  profileMeta: { flex: 1, minWidth: 0, gap: 3 },
-  chatTitle: { fontSize: 17, fontWeight: "700", color: c.text },
-  chatSub: { fontSize: 13, color: c.textSecondary },
-  chatDesc: { fontSize: 13, color: c.textSecondary, marginTop: 4, lineHeight: 18 },
-  tagsView: { flexDirection: "row", flexWrap: "wrap", gap: 5, marginTop: 6 },
-  tagReadChip: {
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 10,
-    backgroundColor: c.primarySurface,
-  },
-  tagReadTxt: { fontSize: 11, fontWeight: "600", color: c.primary },
-  editBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    backgroundColor: c.primarySurface,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  quickActions: { flexDirection: "row", gap: 8, marginTop: 12 },
-  actionTile: {
-    flex: 1,
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 4,
-    paddingVertical: 10,
-    borderRadius: 12,
-    backgroundColor: c.surfaceAlt,
-    borderWidth: 1,
-    borderColor: c.surfaceBorder,
-  },
-  actionTxt: { fontSize: 11, fontWeight: "600", color: c.text },
   leaveWrap: { marginTop: 12, marginBottom: 20 },
 }));

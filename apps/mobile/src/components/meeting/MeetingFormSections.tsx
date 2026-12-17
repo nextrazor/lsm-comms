@@ -103,8 +103,10 @@ export interface MeetingFormValues {
   durationStr: string;
   recurrenceState: RecurrenceDraftState;
   participantIds: string[];
+  optionalParticipantIds: string[];
   moderatorIds: string[];
   externalEmails: string[];
+  optionalExternalEmails: string[];
   allowExternalGuests: boolean;
   lobbyEnabled: boolean;
   breakoutEnabled: boolean;
@@ -141,8 +143,17 @@ export function buildInitialMeetingFormValues(args: {
       participantIds: meeting.participants
         .map((p) => p.userId)
         .filter((id) => id !== currentUserId),
+      optionalParticipantIds: meeting.participants
+        .filter((p) => p.role !== "organizer" && p.isOptional && p.userId !== currentUserId)
+        .map((p) => p.userId),
       moderatorIds: meeting.participants.filter((p) => p.role === "moderator").map((p) => p.userId),
-      externalEmails: [...meeting.externalAttendeeEmails],
+      externalEmails: Array.from(
+        new Set([
+          ...meeting.externalAttendeeEmails,
+          ...(meeting.optionalExternalAttendeeEmails ?? []),
+        ]),
+      ),
+      optionalExternalEmails: [...(meeting.optionalExternalAttendeeEmails ?? [])],
       allowExternalGuests: meeting.allowExternalGuests,
       lobbyEnabled: meeting.lobbyEnabled,
       breakoutEnabled: meeting.breakoutRoomsEnabled !== false,
@@ -171,8 +182,10 @@ export function buildInitialMeetingFormValues(args: {
     durationStr: String(initialDraft?.durationMinutes ?? 60),
     recurrenceState: parseRecurrenceState(initialDraft?.recurrence ?? null),
     participantIds: (initialDraft?.participantIds ?? []).filter((id) => id !== currentUserId),
+    optionalParticipantIds: [],
     moderatorIds: initialDraft?.moderatorUserIds ?? [],
     externalEmails: initialDraft?.externalAttendeeEmails ?? [],
+    optionalExternalEmails: [],
     allowExternalGuests: initialDraft?.allowExternalGuests ?? true,
     lobbyEnabled: false,
     breakoutEnabled: true,

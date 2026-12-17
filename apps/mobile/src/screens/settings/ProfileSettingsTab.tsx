@@ -4,9 +4,17 @@ import { useEffect, useMemo, useState } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import { mobileApi } from "../../api";
 import { MobileUserAvatar } from "../../components/MobileUserAvatar";
-import { useAppTheme } from "../../theme";
+import { type ThemeMode, useAppTheme } from "../../theme";
 import { MOBILE_STATUS_EMOJIS, MOBILE_STATUS_PRESETS, type PublicUser } from "../../types";
-import { Badge, Btn, Card, createThemedStyles, FormField, SectionHeader } from "../../ui";
+import {
+  Badge,
+  Btn,
+  Card,
+  createThemedStyles,
+  FormField,
+  SectionHeader,
+  SegmentedTabs,
+} from "../../ui";
 
 const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
 
@@ -27,7 +35,7 @@ export function ProfileSettingsTab({
   user: PublicUser;
   onUserUpdated?: (user: PublicUser) => void;
 }) {
-  const { colors } = useAppTheme();
+  const { colors, mode, setMode } = useAppTheme();
   const s = useStyles();
 
   const [displayName, setDisplayName] = useState(user.displayName);
@@ -258,6 +266,29 @@ export function ProfileSettingsTab({
             </View>
           </View>
         </View>
+      </Card>
+
+      <Card>
+        <SectionHeader title="Оформление" />
+        <SegmentedTabs<ThemeMode>
+          value={mode}
+          onChange={setMode}
+          options={[
+            { id: "dark", label: "Тёмная", icon: "moon-outline", testID: "settings-theme-dark" },
+            {
+              id: "light",
+              label: "Светлая",
+              icon: "sunny-outline",
+              testID: "settings-theme-light",
+            },
+            {
+              id: "system",
+              label: "Авто",
+              icon: "phone-portrait-outline",
+              testID: "settings-theme-system",
+            },
+          ]}
+        />
       </Card>
 
       <Card>

@@ -77,6 +77,7 @@ const meetingMutableFields = {
   recordingAccessUserIds: z.array(uuidSchema).max(200),
   transcriptAccess: MA.meetingAccessPolicySchema,
   transcriptAccessUserIds: z.array(uuidSchema).max(200),
+  ...MA.meetingOptionalParticipantMutableFields,
   ...MA.meetingAutomationMutableFields,
 };
 
@@ -99,6 +100,7 @@ export const createMeetingSchema = z.object({
   recordingAccessUserIds: meetingMutableFields.recordingAccessUserIds.default([]),
   transcriptAccess: meetingMutableFields.transcriptAccess.default("participants"),
   transcriptAccessUserIds: meetingMutableFields.transcriptAccessUserIds.default([]),
+  ...MA.meetingOptionalParticipantDefaultFields,
   ...MA.meetingAutomationDefaultFields,
   syncToExchange: optBool(),
   ringParticipants: optBool(),

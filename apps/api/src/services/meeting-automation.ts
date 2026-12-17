@@ -319,9 +319,12 @@ export async function maybeEmailMeetingSummary(input: {
 
     const recipients = collectSummaryEmailRecipients({
       participants: partRows,
-      externalAttendeeEmails: Array.isArray(meeting.externalAttendeeEmails)
-        ? meeting.externalAttendeeEmails
-        : [],
+      externalAttendeeEmails: [
+        ...(Array.isArray(meeting.externalAttendeeEmails) ? meeting.externalAttendeeEmails : []),
+        ...(Array.isArray(meeting.optionalExternalAttendeeEmails)
+          ? meeting.optionalExternalAttendeeEmails
+          : []),
+      ],
       transcriptAccess: meeting.transcriptAccess,
       transcriptAccessUserIds: Array.isArray(meeting.transcriptAccessUserIds)
         ? meeting.transcriptAccessUserIds

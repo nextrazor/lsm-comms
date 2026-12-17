@@ -8,8 +8,8 @@ import {
   isPlushkinDm,
   type PresenceStatus,
 } from "@lsm/shared/client";
-import { memo, useCallback, useMemo, useRef } from "react";
-import { Animated, PanResponder, Pressable, Text, View } from "react-native";
+import { memo, useCallback, useMemo, useRef, useState } from "react";
+import { Animated, PanResponder, Pressable, StyleSheet, Text, View } from "react-native";
 import { isConversationMuted } from "../chatUtils";
 import { getConversationRowBadges } from "../lib/mobileChatTelegramHelpers";
 import { useTypingUsers } from "../realtimeStores";
@@ -17,6 +17,7 @@ import { formatTypingSummary, getConversationDisplayTitle } from "../screens/cha
 import { TABULAR_NUMS, useAppTheme } from "../theme";
 import { createThemedStyles, hapticLight, hapticMedium } from "../ui";
 import { ConversationRowAvatar, ConversationSwipeBackdrop } from "./chat/ConversationRowParts";
+import { StatusEmojiBadge } from "./MobileUserAvatar";
 
 export interface ConversationRowProps {
   serverUrl: string;
@@ -40,7 +41,7 @@ export interface ConversationRowProps {
   onMoveDown?: () => void;
 }
 
-const SWIPE_SNAP = 112;
+const SWIPE_SNAP = 136;
 
 export const ConversationRow = memo(function ConversationRow({
   serverUrl,
@@ -67,6 +68,7 @@ export const ConversationRow = memo(function ConversationRow({
   const s = useStyles();
   const panX = useRef(new Animated.Value(0)).current;
   const openSideRef = useRef<"left" | "right" | null>(null);
+  const [swipeRevealed, setSwipeRevealed] = useState(false);
 
   const isPlushkin = isPlushkinDm(item);
   const isMuted = isConversationMuted(item);
@@ -81,12 +83,17 @@ export const ConversationRow = memo(function ConversationRow({
   const previewText = useMemo(() => {
     if (resolvedTyping.length > 0) return formatTypingSummary(resolvedTyping);
     if (draftText?.trim()) return `Черновик: ${draftText.trim()}`;
+    if (isPlushkin && !item.lastMessage) return "ИИ-ассистент готов к задачам и поиску";
     return formatConversationLastMessagePreview(item, currentUserId, currentUserName);
-  }, [currentUserId, currentUserName, draftText, item, resolvedTyping]);
+  }, [currentUserId, currentUserName, draftText, isPlushkin, item, resolvedTyping]);
 
   const resetSwipe = useCallback(() => {
     openSideRef.current = null;
-    Animated.spring(panX, { toValue: 0, useNativeDriver: true, speed: 20, bounciness: 0 }).start();
+    Animated.spring(panX, { toValue: 0, useNativeDriver: true, speed: 20, bounciness: 0 }).start(
+      ({ finished }) => {
+        if (finished && openSideRef.current === null) setSwipeRevealed(false);
+      },
+    );
   }, [panX]);
 
   const panResponder = useMemo(
@@ -94,6 +101,9 @@ export const ConversationRow = memo(function ConversationRow({
       PanResponder.create({
         onMoveShouldSetPanResponder: (_, g) =>
           !reorderMode && Math.abs(g.dx) > 14 && Math.abs(g.dx) > Math.abs(g.dy) * 1.4,
+        onPanResponderGrant: () => {
+          setSwipeRevealed(true);
+        },
         onPanResponderMove: (_, g) => {
           const base =
             openSideRef.current === "right"
@@ -124,6 +134,9 @@ export const ConversationRow = memo(function ConversationRow({
             resetSwipe();
           }
         },
+        onPanResponderTerminate: () => {
+          resetSwipe();
+        },
       }),
     [panX, reorderMode, resetSwipe],
   );
@@ -134,35 +147,59 @@ export const ConversationRow = memo(function ConversationRow({
 
   return (
     <View style={s.outer}>
-      <ConversationSwipeBackdrop
-        isPinned={item.isPinned}
-        hasUnread={unreadBadgeCount > 0 || showDot}
-        isMuted={isMuted}
-        isArchived={Boolean(item.isArchived)}
-        onPin={() => {
-          resetSwipe();
-          onTogglePin();
-        }}
-        onRead={() => {
-          resetSwipe();
-          onToggleRead();
-        }}
-        onMute={() => {
-          resetSwipe();
-          onToggleMute();
-        }}
-        onArchive={() => {
-          resetSwipe();
-          onToggleArchive();
-        }}
-      />
+      {swipeRevealed ? (
+        <ConversationSwipeBackdrop
+          isPinned={item.isPinned}
+          hasUnread={unreadBadgeCount > 0 || showDot}
+          isMuted={isMuted}
+          isArchived={Boolean(item.isArchived)}
+          onPin={() => {
+            resetSwipe();
+            onTogglePin();
+          }}
+          onRead={() => {
+            resetSwipe();
+            onToggleRead();
+          }}
+          onMute={() => {
+            resetSwipe();
+            onToggleMute();
+          }}
+          onArchive={() => {
+            resetSwipe();
+            onToggleArchive();
+          }}
+        />
+      ) : null}
 
       <Animated.View
         {...panResponder.panHandlers}
-        style={[s.rowCard, selected && s.rowCardSelected, { transform: [{ translateX: panX }] }]}
+        style={[
+          s.rowCard,
+          item.isPinned && s.pinnedRowCard,
+          selected && s.rowCardSelected,
+          { transform: [{ translateX: panX }] },
+        ]}
       >
         <Pressable
           accessibilityRole="button"
+          accessibilityActions={[
+            { name: "pin", label: item.isPinned ? "Открепить чат" : "Закрепить чат" },
+            {
+              name: "read",
+              label:
+                unreadBadgeCount > 0 || showDot ? "Отметить прочитанным" : "Отметить непрочитанным",
+            },
+            { name: "mute", label: isMuted ? "Включить уведомления" : "Отключить уведомления" },
+            { name: "archive", label: item.isArchived ? "Вернуть из архива" : "Убрать в архив" },
+          ]}
+          onAccessibilityAction={(e) => {
+            const act = e.nativeEvent.actionName;
+            if (act === "pin") onTogglePin();
+            else if (act === "read") onToggleRead();
+            else if (act === "mute") onToggleMute();
+            else if (act === "archive") onToggleArchive();
+          }}
           onPress={() => {
             if (openSideRef.current) {
               resetSwipe();
@@ -175,7 +212,7 @@ export const ConversationRow = memo(function ConversationRow({
             hapticMedium();
             onLongPress();
           }}
-          style={s.pressable}
+          style={({ pressed }) => [s.pressable, pressed && { opacity: 0.85 }]}
         >
           <ConversationRowAvatar
             serverUrl={serverUrl}
@@ -189,8 +226,11 @@ export const ConversationRow = memo(function ConversationRow({
           <View style={s.center}>
             <View style={s.topRow}>
               <Text style={s.title} numberOfLines={1}>
-                {title}
+                {isPlushkin ? "Плюшкин" : title}
               </Text>
+              {item.type === "dm" && !isPlushkin && item.peerUser?.statusEmoji ? (
+                <StatusEmojiBadge emoji={item.peerUser.statusEmoji} size={13} />
+              ) : null}
               {isPlushkin ? (
                 <View style={[s.pill, { backgroundColor: colors.accentSoft }]}>
                   <Text style={[s.pillTxt, { color: colors.accent }]}>AI</Text>
@@ -211,26 +251,35 @@ export const ConversationRow = memo(function ConversationRow({
                   <Text style={[s.pillTxt, { color: colors.warnText }]}>Внешний</Text>
                 </View>
               ) : null}
-              {isMuted ? <Ionicons name="volume-mute" size={13} color={colors.textMuted} /> : null}
+              {isMuted ? (
+                <Ionicons name="notifications-off" size={13} color={colors.textMuted} />
+              ) : null}
             </View>
 
             <View style={s.bottomRow}>
-              <Text
-                style={[
-                  s.preview,
-                  resolvedTyping.length > 0 && { color: colors.primary, fontWeight: "600" },
-                  draftText?.trim() && resolvedTyping.length === 0 && { color: colors.danger },
-                ]}
-                numberOfLines={1}
-              >
-                {previewText}
-              </Text>
+              {resolvedTyping.length > 0 ? (
+                <Text
+                  style={[s.preview, { color: colors.primary, fontWeight: "600" }]}
+                  numberOfLines={1}
+                >
+                  {previewText}
+                </Text>
+              ) : draftText?.trim() ? (
+                <Text style={s.preview} numberOfLines={1}>
+                  <Text style={s.draftPrefix}>Черновик: </Text>
+                  {draftText.trim()}
+                </Text>
+              ) : (
+                <Text style={s.preview} numberOfLines={1}>
+                  {previewText}
+                </Text>
+              )}
             </View>
           </View>
 
           <View style={s.right}>
             <View style={s.timeRow}>
-              {item.isPinned ? <Ionicons name="pin" size={11} color={colors.textMuted} /> : null}
+              {item.isPinned ? <Ionicons name="pin" size={11.5} color={colors.accent} /> : null}
               <Text style={[s.time, TABULAR_NUMS]}>{timestamp}</Text>
             </View>
 
@@ -260,6 +309,7 @@ export const ConversationRow = memo(function ConversationRow({
             ) : null}
           </View>
         </Pressable>
+        <View pointerEvents="none" style={s.insetSeparator} />
       </Animated.View>
     </View>
   );
@@ -268,11 +318,19 @@ export const ConversationRow = memo(function ConversationRow({
 const useStyles = createThemedStyles((c) => ({
   outer: { position: "relative", overflow: "hidden" },
   rowCard: {
+    position: "relative",
     backgroundColor: c.bg,
-    borderBottomWidth: 1,
-    borderBottomColor: c.rowSeparator,
   },
+  pinnedRowCard: { backgroundColor: c.surfaceSubtle },
   rowCardSelected: { backgroundColor: c.selectionBg },
+  insetSeparator: {
+    position: "absolute",
+    left: 76,
+    right: 0,
+    bottom: 0,
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: c.rowSeparator,
+  },
   pressable: {
     flexDirection: "row",
     alignItems: "center",
@@ -280,13 +338,14 @@ const useStyles = createThemedStyles((c) => ({
     paddingHorizontal: 14,
     paddingVertical: 11,
   },
-  center: { flex: 1, minWidth: 0, gap: 4 },
+  center: { flex: 1, minWidth: 0, gap: 3 },
   topRow: { flexDirection: "row", alignItems: "center", gap: 5 },
-  title: { fontSize: 15, fontWeight: "700", color: c.text, flexShrink: 1 },
+  title: { fontSize: 15.5, fontWeight: "700", color: c.text, flexShrink: 1 },
   pill: { paddingHorizontal: 6, paddingVertical: 1, borderRadius: 6 },
   pillTxt: { fontSize: 10, fontWeight: "700" },
   bottomRow: { flexDirection: "row", alignItems: "center" },
-  preview: { fontSize: 13, color: c.textSecondary, flex: 1 },
+  preview: { fontSize: 13.5, color: c.textSecondary, flex: 1 },
+  draftPrefix: { color: c.danger, fontWeight: "600" },
   right: { alignItems: "flex-end", gap: 6, minWidth: 46 },
   timeRow: { flexDirection: "row", alignItems: "center", gap: 3 },
   time: { fontSize: 11, color: c.textMuted },

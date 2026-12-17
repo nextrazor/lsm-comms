@@ -29,6 +29,7 @@ interface UpdateModalProps {
   release: ClientReleaseDTO | null;
   mandatory: boolean;
   onDismiss: () => void;
+  onStartBackgroundDownload?: () => void;
 }
 type ModalPhase = "available" | "downloading" | "permission_needed" | "ready" | "error";
 const formatMb = (bytes: number) =>
@@ -42,6 +43,7 @@ export function UpdateModal({
   release,
   mandatory,
   onDismiss,
+  onStartBackgroundDownload,
 }: UpdateModalProps) {
   const { colors } = useAppTheme();
   const s = useStyles();
@@ -86,6 +88,11 @@ export function UpdateModal({
   if (!release) return null;
 
   const handleDownloadAndInstall = async () => {
+    if (onStartBackgroundDownload && Platform.OS === "android") {
+      onDismiss();
+      onStartBackgroundDownload();
+      return;
+    }
     setPhase("downloading");
     setErrorMsg(null);
     setProgress({ downloadedBytes: 0, totalBytes: release.sizeBytes, percent: 0 });
@@ -220,7 +227,7 @@ export function UpdateModal({
           {phase === "error" ? <ErrorBanner message={errorMsg} /> : null}
 
           <View style={s.actions}>
-            {!mandatory && phase !== "downloading" ? (
+            {phase !== "downloading" ? (
               <Btn
                 testID="update-later-btn"
                 label={isIos ? "Понятно" : "Позже"}
@@ -232,7 +239,13 @@ export function UpdateModal({
             {!isIos && (phase === "available" || phase === "error") ? (
               <Btn
                 testID="update-download-btn"
-                label={phase === "error" ? "Повторить загрузку" : "Скачать и установить"}
+                label={
+                  phase === "error"
+                    ? "Повторить загрузку"
+                    : onStartBackgroundDownload
+                      ? "Скачать"
+                      : "Скачать и установить"
+                }
                 onPress={() => {
                   void handleDownloadAndInstall();
                 }}

@@ -7,15 +7,7 @@ import type {
   UpdateConversationPreferencesInput,
   UserRole,
 } from "@lsm/shared/client";
-import {
-  type ComponentProps,
-  type ComponentType,
-  useCallback,
-  useEffect,
-  useMemo,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { FlatList, Pressable, RefreshControl, Text, View } from "react-native";
 import { mobileApi } from "../api";
 import { getChatDraftsSnapshot, isConversationMuted, subscribeChatDrafts } from "../chatUtils";
@@ -29,7 +21,6 @@ import {
   groupAndFilterConversations,
 } from "../components/chat/ChatsListBlocks";
 import type { ComposeModalMode } from "../components/chat/ComposeChatModals";
-import { MobilePlushkinLauncherBtn } from "../components/MobilePlushkinExtras";
 import { BackPriority, useBackHandler } from "../hooks/useBackHandler";
 import { useAllPresences } from "../realtimeStores";
 import { useAppTheme } from "../theme";
@@ -41,10 +32,6 @@ import {
   PERF_FLATLIST_PROPS,
   SearchBar,
 } from "../ui";
-
-const PlushkinLauncherCompat: ComponentType<
-  ComponentProps<typeof MobilePlushkinLauncherBtn> & { canUseAi?: boolean }
-> = MobilePlushkinLauncherBtn;
 
 interface ChatsScreenProps {
   serverUrl: string;
@@ -93,7 +80,6 @@ export function ChatsScreen({
   onMarkConversationRead,
   onLeaveConversation,
   onFoldersUpdated,
-  onOpenCommandPalette,
   onOpenExternalInvite,
   onGroupVideoChat,
 }: ChatsScreenProps) {
@@ -110,6 +96,7 @@ export function ChatsScreen({
 
   const [activeFolderId, setActiveFolderId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
+  const [hasAttachmentOnly, setHasAttachmentOnly] = useState(false);
   const [globalMessages, setGlobalMessages] = useState<GlobalSearchMessageDTO[]>([]);
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [reorderMode, setReorderMode] = useState(false);
@@ -136,24 +123,29 @@ export function ChatsScreen({
 
   useEffect(() => {
     const q = search.trim();
-    if (q.length < 2) {
+    if (q.length < 1 && !hasAttachmentOnly) {
       setGlobalMessages([]);
       return;
     }
     const ctrl = new AbortController();
     const timer = setTimeout(() => {
       void mobileApi
-        .searchGlobalMessages(serverUrl, token, { q, limit: 20, signal: ctrl.signal })
+        .searchGlobalMessages(serverUrl, token, {
+          q: q || undefined,
+          hasAttachment: hasAttachmentOnly || undefined,
+          limit: 25,
+          signal: ctrl.signal,
+        })
         .then((res) => setGlobalMessages(res.messages))
         .catch(() => {
           if (!ctrl.signal.aborted) setGlobalMessages([]);
         });
-    }, 260);
+    }, 240);
     return () => {
       ctrl.abort();
       clearTimeout(timer);
     };
-  }, [search, serverUrl, token]);
+  }, [hasAttachmentOnly, search, serverUrl, token]);
 
   useEffect(() => {
     if (!undoToast) return;
@@ -203,18 +195,17 @@ export function ChatsScreen({
     }
   };
 
-  const runSwipeWithUndo = async (
-    label: string,
-    exec: () => Promise<void>,
-    undo: () => Promise<void>,
-  ) => {
-    try {
-      await exec();
-      setUndoToast({ label, undo });
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : "Не удалось выполнить действие");
-    }
-  };
+  const runSwipeWithUndo = useCallback(
+    async (label: string, exec: () => Promise<void>, undo: () => Promise<void>) => {
+      try {
+        await exec();
+        setUndoToast({ label, undo });
+      } catch (e) {
+        setErr(e instanceof Error ? e.message : "Не удалось выполнить действие");
+      }
+    },
+    [],
+  );
 
   const convById = useMemo(() => new Map(conversations.map((c) => [c.id, c])), [conversations]);
   const showArchive = Boolean(search.trim()) || archiveOpen;
@@ -320,6 +311,14 @@ export function ChatsScreen({
             ? (conv, mode) => onGroupVideoChat(conv.id, mode)
             : undefined,
         onOpenTopics: (conv) => onSelectConversation(conv),
+        onArchiveToggle: (conv) => {
+          const nextArch = !conv.isArchived;
+          void runSwipeWithUndo(
+            nextArch ? "Чат убран в архив" : "Чат возвращён из архива",
+            () => onUpdatePreferences(conv.id, { isArchived: nextArch }),
+            () => onUpdatePreferences(conv.id, { isArchived: !nextArch }),
+          );
+        },
       }),
     [
       isGuest,
@@ -329,6 +328,7 @@ export function ChatsScreen({
       onMarkConversationRead,
       onTogglePinConversation,
       onUpdatePreferences,
+      runSwipeWithUndo,
       sheetTarget,
     ],
   );
@@ -337,29 +337,26 @@ export function ChatsScreen({
     <View style={s.root}>
       <View style={s.topBar}>
         <View style={s.searchWrap}>
-          <SearchBar value={search} onChangeText={setSearch} placeholder="Поиск чатов..." />
-        </View>
-        {!isGuest ? (
-          <PlushkinLauncherCompat
-            serverUrl={serverUrl}
-            token={token}
-            canUseAi
-            onOpened={(conv) => onSelectConversation(conv)}
-            onError={setErr}
+          <SearchBar
+            value={search}
+            onChangeText={setSearch}
+            placeholder={
+              hasAttachmentOnly ? "Поиск сообщений с вложениями..." : "Поиск чатов и сообщений..."
+            }
           />
-        ) : null}
-        {onOpenCommandPalette ? (
-          <Pressable onPress={onOpenCommandPalette} style={s.topIconBtn}>
-            <Ionicons name="terminal-outline" size={18} color={colors.text} />
-          </Pressable>
-        ) : null}
+        </View>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="Создать чат"
-          onPress={() => setComposeMenuOpen(true)}
-          style={[s.topIconBtn, { backgroundColor: colors.primary }]}
+          accessibilityLabel="Только сообщения с вложениями"
+          accessibilityState={{ selected: hasAttachmentOnly }}
+          onPress={() => setHasAttachmentOnly((v) => !v)}
+          style={[s.attFilterBtn, hasAttachmentOnly && s.attFilterBtnActive]}
         >
-          <Ionicons name="create-outline" size={19} color="#ffffff" />
+          <Ionicons
+            name="attach-outline"
+            size={18}
+            color={hasAttachmentOnly ? colors.accent : colors.textSecondary}
+          />
         </Pressable>
       </View>
 
@@ -379,14 +376,14 @@ export function ChatsScreen({
 
       <FlatList
         {...PERF_FLATLIST_PROPS}
-        data={listItems}
+        data={hasAttachmentOnly ? [] : listItems}
         keyExtractor={(it) => it.id}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
         ListEmptyComponent={
           refreshing && conversations.length === 0 ? (
             <ChatListSkeleton />
-          ) : archivedConvs.length === 0 && globalMessages.length === 0 ? (
-            activeFolder ? (
+          ) : (hasAttachmentOnly || archivedConvs.length === 0) && globalMessages.length === 0 ? (
+            activeFolder && !hasAttachmentOnly ? (
               <EmptyState
                 icon="folder-open-outline"
                 title={`В папке «${activeFolder.name}» пока пусто`}
@@ -396,16 +393,22 @@ export function ChatsScreen({
               />
             ) : (
               <EmptyState
-                icon="chatbubbles-outline"
-                title={search.trim() ? "Ничего не найдено" : "Пока нет чатов"}
+                icon={hasAttachmentOnly ? "attach-outline" : "chatbubbles-outline"}
+                title={search.trim() || hasAttachmentOnly ? "Ничего не найдено" : "Пока нет чатов"}
                 description={
-                  search.trim()
-                    ? "Попробуйте другой запрос."
-                    : "Начните личный диалог, группу или канал."
+                  hasAttachmentOnly
+                    ? "Сообщений с вложениями по этому запросу не найдено."
+                    : search.trim()
+                      ? "Попробуйте другой запрос."
+                      : "Начните личный диалог, группу или канал."
                 }
-                actionLabel={search.trim() ? undefined : "Новый чат"}
+                actionLabel={
+                  search.trim() || hasAttachmentOnly || isGuest ? undefined : "Новый чат"
+                }
                 onAction={
-                  search.trim() ? undefined : () => setComposeModal({ open: true, mode: "dm" })
+                  search.trim() || hasAttachmentOnly || isGuest
+                    ? undefined
+                    : () => setComposeMenuOpen(true)
                 }
               />
             )
@@ -429,11 +432,14 @@ export function ChatsScreen({
         }
         ListFooterComponent={
           <ChatsArchiveAndSearchFooter
+            serverUrl={serverUrl}
+            token={token}
             archivedConvs={archivedConvs}
             showArchive={showArchive}
             onToggleArchiveOpen={() => setArchiveOpen((v) => !v)}
             renderConv={(c) => renderConv(c)}
             searchQuery={search}
+            hasAttachmentOnly={hasAttachmentOnly}
             globalMessages={globalMessages}
             onPressGlobalMessage={(m) => {
               const parentConv = convById.get(m.conversationId);
@@ -499,13 +505,19 @@ const useStyles = createThemedStyles((c) => ({
     borderBottomColor: c.surfaceBorder,
   },
   searchWrap: { flex: 1 },
-  topIconBtn: {
-    width: 38,
-    height: 38,
+  attFilterBtn: {
+    width: 36,
+    height: 36,
     borderRadius: 12,
     backgroundColor: c.surfaceAlt,
+    borderWidth: 1,
+    borderColor: c.surfaceBorder,
     alignItems: "center",
     justifyContent: "center",
+  },
+  attFilterBtnActive: {
+    backgroundColor: c.accentSoft,
+    borderColor: c.accent,
   },
   sectionHdr: {
     flexDirection: "row",

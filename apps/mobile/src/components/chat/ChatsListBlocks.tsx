@@ -1,5 +1,6 @@
 import { Ionicons } from "@expo/vector-icons";
 import {
+  buildAuthAssetUrl,
   type ChatFolderDTO,
   type ConversationSummaryDTO,
   type FeedbackProduct,
@@ -10,7 +11,7 @@ import {
   type UserRole,
 } from "@lsm/shared/client";
 import type { ReactNode } from "react";
-import { Alert, Pressable, Text, View } from "react-native";
+import { Alert, Image, Pressable, Text, View } from "react-native";
 import { mobileApi } from "../../api";
 import { formatMobilePreview, isConversationMuted } from "../../chatUtils";
 import { getConversationRowBadges } from "../../lib/mobileChatTelegramHelpers";
@@ -110,6 +111,7 @@ export function buildConversationSheetItems(params: {
   onLeaveConversation: (conversationId: string) => Promise<void>;
   onGroupVideoChat?: (conv: ConversationSummaryDTO, mode: "start" | "join") => void;
   onOpenTopics?: (conv: ConversationSummaryDTO) => void;
+  onArchiveToggle?: (conv: ConversationSummaryDTO) => void;
 }): ActionSheetItem[] {
   const { target } = params;
   if (!target) return [];
@@ -158,20 +160,23 @@ export function buildConversationSheetItems(params: {
           : params.onUpdatePreferences(target.id, { markedUnread: true })),
     },
     {
-      label: muted ? "Включить уведомления" : "Отключить звук на 8 часов",
-      icon: muted ? "volume-high-outline" : "volume-mute-outline",
+      label: muted ? "Включить уведомления" : "Отключить уведомления",
+      icon: muted ? "notifications-outline" : "notifications-off-outline",
       onPress: () =>
         void params.onUpdatePreferences(target.id, {
-          mutedUntil: muted ? null : new Date(Date.now() + 8 * 3600_000).toISOString(),
+          mutedUntil: muted ? null : "2099-12-31T23:59:59.000Z",
         }),
     },
     {
       label: target.isArchived ? "Убрать из архива" : "В архив",
       icon: "archive-outline",
-      onPress: () => void params.onUpdatePreferences(target.id, { isArchived: !target.isArchived }),
+      onPress: () => {
+        if (params.onArchiveToggle) params.onArchiveToggle(target);
+        else void params.onUpdatePreferences(target.id, { isArchived: !target.isArchived });
+      },
     },
   ];
-  if (target.type !== "dm") {
+  if (target.type !== "dm" && target.myRole !== "owner") {
     items.push({
       label: "Покинуть чат",
       icon: "exit-outline",
@@ -183,32 +188,47 @@ export function buildConversationSheetItems(params: {
 }
 
 export function ChatsArchiveAndSearchFooter({
+  serverUrl,
+  token,
   archivedConvs,
   showArchive,
   onToggleArchiveOpen,
   renderConv,
   searchQuery,
+  hasAttachmentOnly = false,
   globalMessages,
   onPressGlobalMessage,
 }: {
+  serverUrl?: string;
+  token?: string;
   archivedConvs: ConversationSummaryDTO[];
   showArchive: boolean;
   onToggleArchiveOpen: () => void;
   renderConv: (conv: ConversationSummaryDTO) => ReactNode;
   searchQuery: string;
+  hasAttachmentOnly?: boolean;
   globalMessages: GlobalSearchMessageDTO[];
   onPressGlobalMessage: (msg: GlobalSearchMessageDTO) => void;
 }) {
   const { colors } = useAppTheme();
   const s = useStyles();
+  const archivedUnread = archivedConvs.reduce(
+    (acc, c) => acc + (c.unreadCount > 0 ? c.unreadCount : c.markedUnread ? 1 : 0),
+    0,
+  );
 
   return (
     <View>
-      {archivedConvs.length > 0 ? (
+      {!hasAttachmentOnly && archivedConvs.length > 0 ? (
         <View style={s.archiveBlock}>
           <Pressable onPress={onToggleArchiveOpen} style={s.archiveHeader}>
             <Ionicons name="archive-outline" size={16} color={colors.textSecondary} />
             <Text style={s.archiveTitle}>Архив ({archivedConvs.length})</Text>
+            {archivedUnread > 0 ? (
+              <View style={s.archiveBadge}>
+                <Text style={s.archiveBadgeTxt}>{archivedUnread}</Text>
+              </View>
+            ) : null}
             <Ionicons
               name={showArchive ? "chevron-up" : "chevron-down"}
               size={16}
@@ -219,22 +239,62 @@ export function ChatsArchiveAndSearchFooter({
         </View>
       ) : null}
 
-      {searchQuery.trim().length >= 2 && globalMessages.length > 0 ? (
+      {(searchQuery.trim().length >= 1 || hasAttachmentOnly) && globalMessages.length > 0 ? (
         <View style={s.globalSection}>
-          <Text style={s.globalHdr}>Сообщения ({globalMessages.length})</Text>
-          {globalMessages.map((m) => (
-            <Pressable key={m.id} onPress={() => onPressGlobalMessage(m)} style={s.globalCard}>
-              <View style={s.globalTop}>
-                <Text style={s.globalTitle} numberOfLines={1}>
-                  {m.conversationTitle}
-                </Text>
-                <Text style={s.globalTime}>{formatShortDateTime(m.createdAt)}</Text>
-              </View>
-              <Text style={s.globalBody} numberOfLines={2}>
-                {m.senderName}: {formatMobilePreview(m.type, m.content, m.deletedAt)}
-              </Text>
-            </Pressable>
-          ))}
+          <Text style={s.globalHdr}>
+            {hasAttachmentOnly ? "С вложениями" : "Сообщения"} ({globalMessages.length})
+          </Text>
+          {globalMessages.map((m) => {
+            const attCount = m.attachments?.length ?? 0;
+            const firstAtt = m.attachments?.[0];
+            const firstImg = m.attachments?.find((a) => a.kind === "image");
+            const thumbUri =
+              firstImg && serverUrl && token
+                ? buildAuthAssetUrl(serverUrl, firstImg.url, token)
+                : null;
+            return (
+              <Pressable key={m.id} onPress={() => onPressGlobalMessage(m)} style={s.globalCard}>
+                {thumbUri ? (
+                  <Image source={{ uri: thumbUri }} style={s.globalThumb} />
+                ) : firstAtt ? (
+                  <View style={s.globalThumbFallback}>
+                    <Ionicons
+                      name={
+                        firstAtt.kind === "video"
+                          ? "videocam-outline"
+                          : firstAtt.kind === "audio"
+                            ? "mic-outline"
+                            : "document-text-outline"
+                      }
+                      size={20}
+                      color={colors.primary}
+                    />
+                  </View>
+                ) : null}
+                <View style={s.globalMainCol}>
+                  <View style={s.globalTop}>
+                    <Text style={s.globalTitle} numberOfLines={1}>
+                      {m.conversationTitle}
+                    </Text>
+                    <Text style={s.globalTime}>{formatShortDateTime(m.createdAt)}</Text>
+                  </View>
+                  <Text style={s.globalBody} numberOfLines={2}>
+                    {m.senderName}: {formatMobilePreview(m.type, m.content, m.deletedAt)}
+                  </Text>
+                  {attCount > 0 ? (
+                    <View style={s.globalAttRow}>
+                      <Ionicons name="attach-outline" size={12} color={colors.accent} />
+                      <Text style={s.globalAttTxt} numberOfLines={1}>
+                        {attCount === 1
+                          ? firstAtt?.fileName || "Вложение"
+                          : `${firstAtt?.fileName || "Вложение"} (+${attCount - 1})`}
+                      </Text>
+                    </View>
+                  ) : null}
+                </View>
+              </Pressable>
+            );
+          })}
         </View>
       ) : null}
     </View>
@@ -407,6 +467,7 @@ export function ChatsModalsHost({
         token={token}
         folder={folderModal.folder}
         conversations={conversations}
+        currentUserRole={currentUserRole}
         onClose={onCloseFolderModal}
         onSaved={onFoldersChange}
       />
@@ -443,20 +504,54 @@ const useStyles = createThemedStyles((c) => ({
     backgroundColor: c.surfaceSubtle,
   },
   archiveTitle: { flex: 1, fontSize: 13, fontWeight: "700", color: c.textSecondary },
+  archiveBadge: {
+    minWidth: 20,
+    height: 20,
+    borderRadius: 10,
+    paddingHorizontal: 6,
+    backgroundColor: c.textMuted,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  archiveBadgeTxt: { fontSize: 11, fontWeight: "700", color: "#ffffff" },
   globalSection: { padding: 12, gap: 8 },
   globalHdr: { fontSize: 12, fontWeight: "700", color: c.textMuted, textTransform: "uppercase" },
   globalCard: {
+    flexDirection: "row",
+    alignItems: "center",
     padding: 10,
     borderRadius: 12,
     backgroundColor: c.surface,
     borderWidth: 1,
     borderColor: c.surfaceBorder,
-    gap: 3,
+    gap: 10,
   },
+  globalThumb: { width: 44, height: 44, borderRadius: 10, backgroundColor: c.surfaceAlt },
+  globalThumbFallback: {
+    width: 44,
+    height: 44,
+    borderRadius: 10,
+    backgroundColor: c.primarySurface,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  globalMainCol: { flex: 1, minWidth: 0, gap: 3 },
   globalTop: { flexDirection: "row", justifyContent: "space-between", gap: 8 },
   globalTitle: { flex: 1, fontSize: 13, fontWeight: "700", color: c.primary },
   globalTime: { fontSize: 11, color: c.textMuted },
   globalBody: { fontSize: 13, color: c.textSecondary },
+  globalAttRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    alignSelf: "flex-start",
+    gap: 4,
+    marginTop: 2,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 6,
+    backgroundColor: c.accentSoft,
+  },
+  globalAttTxt: { fontSize: 11, fontWeight: "600", color: c.accent, maxWidth: 240 },
   undoBar: {
     position: "absolute",
     left: 14,

@@ -38,6 +38,7 @@ export function WorkspaceChatOverlay({
   onSendEmail,
   onOpenGroupInvite,
   onOpenAppUrl,
+  onSwipeBackDraggingChange,
 }: {
   serverUrl: string;
   token: string;
@@ -53,6 +54,7 @@ export function WorkspaceChatOverlay({
   onSendEmail: (email?: string) => void;
   onOpenGroupInvite: (code: string) => void;
   onOpenAppUrl?: (url: string) => void;
+  onSwipeBackDraggingChange?: (dragging: boolean) => void;
 }) {
   const [emojiPackTarget, setEmojiPackTarget] = useState<MobileOpenEmojiPackTarget | null>(null);
   const [mediaItemTarget, setMediaItemTarget] = useState<MobileOpenMediaLibraryItemTarget | null>(
@@ -67,12 +69,15 @@ export function WorkspaceChatOverlay({
     () => registerInAppInviteRoute({ serverUrl, onInvite: onOpenGroupInvite, onUrl: onOpenAppUrl }),
     [onOpenAppUrl, onOpenGroupInvite, serverUrl],
   );
+  useEffect(() => {
+    if (!conversation) onSwipeBackDraggingChange?.(false);
+  }, [conversation, onSwipeBackDraggingChange]);
 
   if (!conversation) {
     return emojiPackTarget ? (
       <MobileEmojiPackSheet
         visible
-        mode="view"
+        mode={emojiPackTarget.mode ?? "view"}
         serverUrl={serverUrl}
         token={token}
         slug={emojiPackTarget.slug}
@@ -95,7 +100,7 @@ export function WorkspaceChatOverlay({
     setActiveMeetingConversation(null);
   };
   return (
-    <View style={StyleSheet.absoluteFill}>
+    <View collapsable={false} accessibilityViewIsModal aria-modal style={StyleSheet.absoluteFill}>
       <ChatDetailScreen
         serverUrl={serverUrl}
         token={token}
@@ -129,10 +134,12 @@ export function WorkspaceChatOverlay({
         onSendEmail={onSendEmail}
         onGroupVideoChat={domain.handleGroupVideoChat}
         activeCallMeetingId={activeCall?.session.meeting.id ?? null}
+        swipeBackDisabled={Boolean(emojiPackTarget || mediaItemTarget)}
+        onSwipeBackDraggingChange={onSwipeBackDraggingChange}
       />
       <MobileEmojiPackSheet
         visible={Boolean(emojiPackTarget)}
-        mode="view"
+        mode={emojiPackTarget?.mode ?? "view"}
         serverUrl={serverUrl}
         token={token}
         slug={emojiPackTarget?.slug}

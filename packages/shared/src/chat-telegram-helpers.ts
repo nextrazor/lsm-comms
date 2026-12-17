@@ -12,7 +12,6 @@ import type {
   ConversationTopicDTO,
   InviteLinkPreviewDTO,
 } from "./chat-telegram-types.js";
-import { isBuiltInBotUsername } from "./chat-telegram-ux.js";
 import { isSameCalendarDay } from "./date-time.js";
 import { isPlushkinBotConversation, pluralRu } from "./plushkin.js";
 import type { ChatMessageDTO, ConversationSummaryDTO } from "./types.js";
@@ -254,6 +253,18 @@ export interface ComposerBotCommand {
   command: string;
   description: string;
   botUsername: string;
+}
+
+const BUILT_IN_BOT_USERNAME_SET: ReadonlySet<string> = new Set([
+  "plushkin",
+  "helper_bot",
+  "lsm_ai_feedback",
+  "comms_feedback",
+]);
+
+/** True for built-in platform bots (`@plushkin`, `@helper_bot`, feedback bots) whose tokens/deletion are locked. */
+export function isBuiltInBotUsername(username: string): boolean {
+  return BUILT_IN_BOT_USERNAME_SET.has(username.trim().toLowerCase());
 }
 
 /** Filters bots to enabled, posting-allowed bots capable of receiving chat commands. */

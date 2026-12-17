@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { canSubmitInputText, computeKeyboardAvoidPadding } from "../src/ui/keyboardAvoidMath.ts";
+import {
+  canSubmitInputText,
+  computeKeyboardAvoidPadding,
+  isKeyboardFrameHidden,
+  reconcileKeyboardFrame,
+} from "../src/ui/keyboardAvoidMath.ts";
 
 test("computeKeyboardAvoidPadding returns 0 when keyboard is hidden", () => {
   assert.equal(
@@ -130,4 +135,23 @@ test("canSubmitInputText rejects empty, whitespace-only, or disabled states", ()
   assert.equal(canSubmitInputText(""), false);
   assert.equal(canSubmitInputText("   \n\t  "), false);
   assert.equal(canSubmitInputText("Привет", true), false);
+});
+
+test("isKeyboardFrameHidden detects off-screen iOS dismissal and zero-height frames", () => {
+  assert.equal(isKeyboardFrameHidden(null, 844, true), true);
+  assert.equal(isKeyboardFrameHidden({ height: 0, screenY: 844 }, 844, false), true);
+  assert.equal(isKeyboardFrameHidden({ height: 336, screenY: 844 }, 844, true), true);
+  assert.equal(isKeyboardFrameHidden({ height: 336, screenY: 836 }, 844, true), true);
+  assert.equal(isKeyboardFrameHidden({ height: 336, screenY: 508 }, 844, true), false);
+  assert.equal(isKeyboardFrameHidden({ height: 300, screenY: 900 }, 900, false), false);
+});
+
+test("reconcileKeyboardFrame clears stale cached keyboard state when hidden or backgrounded", () => {
+  assert.equal(reconcileKeyboardFrame(false, { height: 300, screenY: 576 }, 900, false), null);
+  assert.equal(reconcileKeyboardFrame(true, undefined, 900, false), null);
+  assert.equal(reconcileKeyboardFrame(true, { height: 336, screenY: 844 }, 844, true), null);
+  assert.deepEqual(reconcileKeyboardFrame(true, { height: 300, screenY: 576 }, 900, false), {
+    height: 300,
+    screenY: 576,
+  });
 });

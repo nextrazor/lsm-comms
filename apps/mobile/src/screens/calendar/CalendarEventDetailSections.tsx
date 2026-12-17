@@ -310,17 +310,23 @@ export function MeetingParticipantsSection({
   serverUrl,
   participants,
   externalEmails,
+  optionalExternalEmails = [],
 }: {
   serverUrl: string;
   participants: MeetingParticipantDTO[];
   externalEmails: string[];
+  optionalExternalEmails?: string[];
 }) {
   const s = useStyles();
+  const sortedParticipants = [...participants].sort(
+    (a, b) => Number(Boolean(a.isOptional)) - Number(Boolean(b.isOptional)),
+  );
+  const totalCount = participants.length + externalEmails.length + optionalExternalEmails.length;
   return (
     <View style={s.card}>
-      <Text style={s.label}>Участники ({participants.length + externalEmails.length})</Text>
+      <Text style={s.label}>Участники ({totalCount})</Text>
       <View style={s.stack}>
-        {participants.map((p) => (
+        {sortedParticipants.map((p) => (
           <View key={p.userId} style={s.attRow}>
             <MobileUserAvatar
               serverUrl={serverUrl}
@@ -337,6 +343,7 @@ export function MeetingParticipantsSection({
                   : p.role === "moderator"
                     ? " · Модератор"
                     : ""}
+                {p.isOptional ? " · Необязательный" : ""}
               </Text>
               {p.email ? (
                 <Text style={s.attSub} numberOfLines={1}>
@@ -354,6 +361,15 @@ export function MeetingParticipantsSection({
               {email}
             </Text>
             <Badge size="xs" tone="cyan" label="Внешний" />
+          </View>
+        ))}
+        {optionalExternalEmails.map((email) => (
+          <View key={`opt-${email}`} style={s.attRow}>
+            <MobileUserAvatar serverUrl={serverUrl} displayName={email} size={28} fontSize={11} />
+            <Text style={[s.attName, s.flex1]} numberOfLines={1}>
+              {email}
+            </Text>
+            <Badge size="xs" tone="warning" label="Необяз." />
           </View>
         ))}
       </View>

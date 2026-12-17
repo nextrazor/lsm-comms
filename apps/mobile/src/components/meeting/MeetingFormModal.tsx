@@ -210,6 +210,8 @@ export function MeetingFormModal({
     setSaving(true);
     setError(null);
     try {
+      const partSet = new Set(values.participantIds);
+      const optEmailSet = new Set(values.optionalExternalEmails.map((e) => e.toLowerCase()));
       const payload = {
         title: cleanTitle,
         description: values.description.trim() || null,
@@ -218,8 +220,14 @@ export function MeetingFormModal({
         timezone: values.timezone,
         recurrence: buildRecurrenceRule(values.recurrenceState),
         participantIds: values.participantIds,
+        optionalParticipantIds: values.optionalParticipantIds.filter((id) => partSet.has(id)),
         moderatorUserIds: values.moderatorIds,
-        externalAttendeeEmails: values.externalEmails,
+        externalAttendeeEmails: values.externalEmails.filter(
+          (e) => !optEmailSet.has(e.toLowerCase()),
+        ),
+        optionalExternalAttendeeEmails: values.externalEmails.filter((e) =>
+          optEmailSet.has(e.toLowerCase()),
+        ),
         allowExternalGuests: values.allowExternalGuests,
         lobbyEnabled: values.lobbyEnabled,
         breakoutRoomsEnabled: values.breakoutEnabled,
@@ -305,18 +313,20 @@ export function MeetingFormModal({
         ) : undefined
       }
       overlay={
-        <ActionSheet
-          visible={tzSheetOpen}
-          onClose={() => setTzSheetOpen(false)}
-          title="Часовой пояс"
-          items={tzOptions.map((tz) => ({
-            key: tz,
-            label: tz,
-            icon: tz === values.timezone ? "checkmark" : "globe-outline",
-            tone: tz === values.timezone ? "accent" : "default",
-            onPress: () => patchValues({ timezone: tz }),
-          }))}
-        />
+        tzSheetOpen ? (
+          <ActionSheet
+            visible
+            onClose={() => setTzSheetOpen(false)}
+            title="Часовой пояс"
+            items={tzOptions.map((tz) => ({
+              key: tz,
+              label: tz,
+              icon: tz === values.timezone ? "checkmark" : "globe-outline",
+              tone: tz === values.timezone ? "accent" : "default",
+              onPress: () => patchValues({ timezone: tz }),
+            }))}
+          />
+        ) : null
       }
       footer={({ requestClose }) => (
         <View style={s.footerRow}>
@@ -444,10 +454,18 @@ export function MeetingFormModal({
             currentUserId={currentUserId}
             selectedIds={values.participantIds}
             onChangeSelectedIds={(participantIds) => patchValues({ participantIds })}
+            optionalIds={values.optionalParticipantIds}
+            onChangeOptionalIds={(optionalParticipantIds) =>
+              patchValues({ optionalParticipantIds })
+            }
             moderatorIds={values.moderatorIds}
             onChangeModeratorIds={(moderatorIds) => patchValues({ moderatorIds })}
             externalEmails={values.externalEmails}
             onChangeExternalEmails={(externalEmails) => patchValues({ externalEmails })}
+            optionalExternalEmails={values.optionalExternalEmails}
+            onChangeOptionalExternalEmails={(optionalExternalEmails) =>
+              patchValues({ optionalExternalEmails })
+            }
             availableTags={availableTags}
           />
           <MeetingSecurityAccessCard

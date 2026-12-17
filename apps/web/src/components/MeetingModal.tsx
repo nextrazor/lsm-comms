@@ -144,8 +144,10 @@ export function MeetingModal({
   const [recurrenceUntilDate, setRecurrenceUntilDate] = useState("");
   const [recurrenceCount, setRecurrenceCount] = useState(10);
   const [participantIds, setParticipantIds] = useState<string[]>([]);
+  const [optionalParticipantIds, setOptionalParticipantIds] = useState<string[]>([]);
   const [moderatorUserIds, setModeratorUserIds] = useState<string[]>([]);
   const [extraEmails, setExtraEmails] = useState<string[]>([]);
+  const [optionalExternalEmails, setOptionalExternalEmails] = useState<string[]>([]);
   const [externalNames, setExternalNames] = useState<Record<string, string>>({});
   const [participantSearch, setParticipantSearch] = useState("");
   const [availabilityData, setAvailabilityData] = useState<CalendarAvailabilityResponseDTO | null>(
@@ -198,8 +200,10 @@ export function MeetingModal({
     recurrenceUntilDate,
     recurrenceCount,
     participantIds,
+    optionalParticipantIds,
     moderatorUserIds,
     extraEmails,
+    optionalExternalEmails,
     allowExternalGuests,
     lobbyEnabled,
     breakoutRoomsEnabled,
@@ -277,8 +281,16 @@ export function MeetingModal({
           .filter((p) => p.role !== "organizer" && p.userId !== currentUserId)
           .map((p) => p.userId),
       );
+      setOptionalParticipantIds(
+        initialMeeting.participants
+          .filter((p) => p.role !== "organizer" && p.isOptional && p.userId !== currentUserId)
+          .map((p) => p.userId),
+      );
       setModeratorUserIds(mods);
-      setExtraEmails(initialMeeting.externalAttendeeEmails ?? []);
+      const reqExt = initialMeeting.externalAttendeeEmails ?? [];
+      const optExt = initialMeeting.optionalExternalAttendeeEmails ?? [];
+      setExtraEmails(Array.from(new Set([...reqExt, ...optExt])));
+      setOptionalExternalEmails(optExt);
       setAllowExternalGuests(initialMeeting.allowExternalGuests);
       setLobbyEnabled(initialMeeting.lobbyEnabled);
       setBreakoutRoomsEnabled(Boolean(initialMeeting.breakoutRoomsEnabled));
@@ -344,8 +356,10 @@ export function MeetingModal({
       setRecurrenceUntilDate(toLocalDateKey(new Date(dt.getTime() + 90 * 86_400_000)));
       setRecurrenceCount(10);
       setParticipantIds(initialDraft?.participantIds ?? []);
+      setOptionalParticipantIds([]);
       setModeratorUserIds([]);
       setExtraEmails(initialDraft?.externalAttendeeEmails ?? []);
+      setOptionalExternalEmails([]);
       setAllowExternalGuests(initialDraft?.allowExternalGuests ?? true);
       setLobbyEnabled(false);
       setBreakoutRoomsEnabled(false);
@@ -561,14 +575,26 @@ export function MeetingModal({
   ]);
 
   if (!open) return null;
-  const toggleParticipant = (uid: string) =>
+  const toggleParticipant = (uid: string, asOptional = false) =>
     setParticipantIds((p) => {
       if (p.includes(uid)) {
         setModeratorUserIds((m) => m.filter((id) => id !== uid));
+        setOptionalParticipantIds((o) => o.filter((id) => id !== uid));
         return p.filter((id) => id !== uid);
       }
+      if (asOptional) setOptionalParticipantIds((o) => (o.includes(uid) ? o : [...o, uid]));
       return [...p, uid];
     });
+  const toggleParticipantOptional = (uid: string) =>
+    setOptionalParticipantIds((o) =>
+      o.includes(uid) ? o.filter((id) => id !== uid) : [...o, uid],
+    );
+  const toggleExternalOptional = (email: string) => {
+    const l = email.trim().toLowerCase();
+    setOptionalExternalEmails((o) =>
+      o.some((e) => e.toLowerCase() === l) ? o.filter((e) => e.toLowerCase() !== l) : [...o, l],
+    );
+  };
 
   async function handleFormSubmit(e: FormEvent) {
     e.preventDefault();
@@ -588,6 +614,7 @@ export function MeetingModal({
         return setFormError("Дата окончания повторений должна быть не раньше начала встречи");
     }
     try {
+      const optEmailSet = new Set(optionalExternalEmails.map((e) => e.toLowerCase()));
       await onSubmit(
         {
           title: trimmed,
@@ -597,8 +624,12 @@ export function MeetingModal({
           timezone,
           recurrence: builtRecurrence,
           participantIds,
+          optionalParticipantIds: optionalParticipantIds.filter((id) => participantSet.has(id)),
           moderatorUserIds: moderatorUserIds.filter((id) => participantSet.has(id)),
-          externalAttendeeEmails: extraEmails,
+          externalAttendeeEmails: extraEmails.filter((e) => !optEmailSet.has(e.toLowerCase())),
+          optionalExternalAttendeeEmails: extraEmails.filter((e) =>
+            optEmailSet.has(e.toLowerCase()),
+          ),
           allowExternalGuests,
           lobbyEnabled: allowExternalGuests ? lobbyEnabled : false,
           breakoutRoomsEnabled,
@@ -972,8 +1003,10 @@ export function MeetingModal({
                       currentUserId={currentUserId}
                       participantIds={participantIds}
                       participantSet={participantSet}
+                      optionalParticipantIds={optionalParticipantIds}
                       moderatorUserIds={moderatorUserIds}
                       extraEmails={extraEmails}
+                      optionalExternalEmails={optionalExternalEmails}
                       externalNames={externalNames}
                       availableTags={availableTags}
                       exchangeConnected={exchangeConnected}
@@ -984,22 +1017,38 @@ export function MeetingModal({
                       onToggleEmail={() => toggleExp("email")}
                       onSearchChange={setParticipantSearch}
                       onToggleParticipant={toggleParticipant}
-                      onAddParticipants={(ids) =>
-                        setParticipantIds((p) => Array.from(new Set([...p, ...ids])))
-                      }
-                      onAddExternalEmail={(email: string, c?: ExchangeContactDTO) => {
+                      onToggleParticipantOptional={toggleParticipantOptional}
+                      onAddParticipants={(ids, asOptional) => {
+                        if (asOptional) {
+                          const fresh = ids.filter((id) => !participantSet.has(id));
+                          if (fresh.length)
+                            setOptionalParticipantIds((o) => Array.from(new Set([...o, ...fresh])));
+                        }
+                        setParticipantIds((p) => Array.from(new Set([...p, ...ids])));
+                      }}
+                      onAddExternalEmail={(
+                        email: string,
+                        c?: ExchangeContactDTO,
+                        asOptional?: boolean,
+                      ) => {
                         const l = email.trim().toLowerCase();
                         if (c?.displayName && c.displayName !== l)
                           setExternalNames((p) => ({ ...p, [l]: c.displayName }));
+                        const already = extraEmails.some((e) => e.toLowerCase() === l);
+                        if (!already && asOptional)
+                          setOptionalExternalEmails((o) =>
+                            o.some((e) => e.toLowerCase() === l) ? o : [...o, l],
+                          );
                         setExtraEmails((p) =>
                           p.some((e) => e.toLowerCase() === l) ? p : [...p, l],
                         );
                       }}
-                      onRemoveExternalEmail={(email) =>
-                        setExtraEmails((p) =>
-                          p.filter((e) => e.toLowerCase() !== email.toLowerCase()),
-                        )
-                      }
+                      onToggleExternalOptional={toggleExternalOptional}
+                      onRemoveExternalEmail={(email) => {
+                        const l = email.toLowerCase();
+                        setExtraEmails((p) => p.filter((e) => e.toLowerCase() !== l));
+                        setOptionalExternalEmails((p) => p.filter((e) => e.toLowerCase() !== l));
+                      }}
                     />
 
                     {exchangeConnected && isScheduled && !isEdit && (

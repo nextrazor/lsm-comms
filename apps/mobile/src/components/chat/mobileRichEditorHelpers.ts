@@ -1,4 +1,6 @@
 import {
+  applyDateFormat,
+  applyLinkFormat,
   buildContentFromRichBlocks,
   clearTextFormatting,
   type MessageFontFamily,
@@ -16,6 +18,35 @@ import {
   toggleListFormat,
 } from "@lsm/shared/client";
 import type { StagedMediaFile } from "../../screens/chatDetailHelpers";
+
+export const RICH_MEDIA_LAYOUT_OPTIONS: ReadonlyArray<{
+  id: MessageMediaLayout;
+  label: string;
+}> = [
+  { id: "auto", label: "Авто" },
+  { id: "grid", label: "Сетка" },
+  { id: "stack", label: "Стопка" },
+];
+
+export function applyMobileRichLink(
+  text: string,
+  start: number,
+  end: number,
+  url: string,
+  label?: string,
+): TextFormatResult | null {
+  return applyLinkFormat(text, start, end, url, label);
+}
+
+export function applyMobileRichDate(
+  text: string,
+  start: number,
+  end: number,
+  iso: string,
+  label?: string,
+): TextFormatResult | null {
+  return applyDateFormat(text, start, end, iso, label);
+}
 
 export interface MobileRichTextBlock {
   id: string;

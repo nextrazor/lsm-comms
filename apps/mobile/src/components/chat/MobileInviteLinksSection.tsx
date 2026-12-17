@@ -6,6 +6,7 @@ import {
   type ConversationSummaryDTO,
   formatGroupPrivacyLabel,
   formatInviteLinkMeta,
+  INVITE_EXPIRY_PRESETS,
 } from "@lsm/shared/client";
 import { useCallback, useEffect, useState } from "react";
 import { Alert, Pressable, Share, Text, View } from "react-native";
@@ -20,9 +21,28 @@ import {
   createThemedStyles,
   FormField,
   SectionHeader,
+  SegmentedTabs,
   SwitchRow,
 } from "../../ui";
 import { MobileUserAvatar } from "../MobileUserAvatar";
+
+/** Prompts for destructive/structural confirmation before enabling or disabling group Forum Topics. */
+export function confirmTopicsToggle(next: boolean, onConfirm: () => void) {
+  Alert.alert(
+    next ? "Включить темы?" : "Выключить темы?",
+    next
+      ? "Сообщения будут группироваться по темам; прежняя история сохранится в «Общий чат»."
+      : "Список тем скроется, а сообщения останутся в общем потоке группы.",
+    [
+      { text: "Отмена", style: "cancel" },
+      {
+        text: next ? "Включить" : "Выключить",
+        style: next ? "default" : "destructive",
+        onPress: onConfirm,
+      },
+    ],
+  );
+}
 
 interface MobileInviteLinksSectionProps {
   serverUrl: string;
@@ -30,16 +50,17 @@ interface MobileInviteLinksSectionProps {
   socket?: MobileSocket | null;
   conversation: ConversationSummaryDTO;
   canManage: boolean;
+  hideAccessControls?: boolean;
   onUpdatedConversation: (conv: ConversationSummaryDTO) => void;
   onMembersChanged: () => Promise<void>;
   onError: (msg: string) => void;
 }
 
-const EXPIRY_OPTIONS = [
-  { id: "never", label: "Бессрочно", hours: null },
-  { id: "24", label: "24 ч", hours: 24 },
-  { id: "168", label: "7 дн.", hours: 168 },
-] as const;
+const EXPIRY_OPTIONS = INVITE_EXPIRY_PRESETS.map((p) => ({
+  id: p.hours === null ? "never" : String(p.hours),
+  label: p.label,
+  hours: p.hours,
+}));
 const USES_OPTIONS = [
   { id: "inf", label: "Без лимита", uses: null },
   { id: "10", label: "10", uses: 10 },
@@ -55,7 +76,7 @@ export function MobileInviteLinksSection(p: MobileInviteLinksSectionProps) {
   const [links, setLinks] = useState<ConversationInviteLinkDTO[]>([]);
   const [requests, setRequests] = useState<ConversationJoinRequestDTO[]>([]);
   const [label, setLabel] = useState("");
-  const [expiry, setExpiry] = useState<(typeof EXPIRY_OPTIONS)[number]["id"]>("never");
+  const [expiry, setExpiry] = useState<string>("never");
   const [uses, setUses] = useState<(typeof USES_OPTIONS)[number]["id"]>("inf");
   const [customUses, setCustomUses] = useState("");
   const [needsApproval, setNeedsApproval] = useState(false);
@@ -101,6 +122,10 @@ export function MobileInviteLinksSection(p: MobileInviteLinksSectionProps) {
     } catch (e) {
       fail(e, "Не удалось сохранить настройки");
     }
+  };
+
+  const confirmToggleTopics = (next: boolean) => {
+    confirmTopicsToggle(next, () => void patchConversation({ topicsEnabled: next }));
   };
 
   const createLink = async () => {
@@ -177,26 +202,45 @@ export function MobileInviteLinksSection(p: MobileInviteLinksSectionProps) {
     <View style={s.root}>
       {p.canManage ? (
         <>
-          <SectionHeader title="Доступ и режимы" />
-          <SwitchRow
-            icon={conversation.isPublic ? "globe-outline" : "lock-closed-outline"}
-            label={privacyLabel}
-            subtitle={
-              conversation.isPublic
-                ? "Находится в каталоге, вступить может любой сотрудник"
-                : "Вступление только по приглашению"
-            }
-            value={!conversation.isPublic}
-            onValueChange={(priv) => void patchConversation({ isPublic: !priv })}
-          />
-          {isGroup ? (
-            <SwitchRow
-              icon="albums-outline"
-              label="Темы (форум)"
-              subtitle="Разделяет группу на темы, как в Telegram"
-              value={Boolean(conversation.topicsEnabled)}
-              onValueChange={(v) => void patchConversation({ topicsEnabled: v })}
-            />
+          {!p.hideAccessControls ? (
+            <>
+              <SectionHeader title="Доступ и режимы" />
+              <SegmentedTabs<"private" | "public">
+                value={conversation.isPublic ? "public" : "private"}
+                onChange={(next) => {
+                  const nextPublic = next === "public";
+                  if (nextPublic !== Boolean(conversation.isPublic)) {
+                    void patchConversation({ isPublic: nextPublic });
+                  }
+                }}
+                options={[
+                  {
+                    id: "private",
+                    label: formatGroupPrivacyLabel(conversation.type, false),
+                    icon: "lock-closed-outline",
+                  },
+                  {
+                    id: "public",
+                    label: formatGroupPrivacyLabel(conversation.type, true),
+                    icon: "globe-outline",
+                  },
+                ]}
+              />
+              <Text style={s.linkMeta}>
+                {conversation.isPublic
+                  ? "Находится в каталоге, вступить может любой сотрудник"
+                  : "Вступление только по приглашению"}
+              </Text>
+              {isGroup ? (
+                <SwitchRow
+                  icon="albums-outline"
+                  label="Темы (форум)"
+                  subtitle="Разделяет группу на темы, как в Telegram"
+                  value={Boolean(conversation.topicsEnabled)}
+                  onValueChange={confirmToggleTopics}
+                />
+              ) : null}
+            </>
           ) : null}
 
           <SectionHeader title="Ссылки-приглашения" />

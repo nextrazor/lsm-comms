@@ -4,17 +4,24 @@ import {
   MESSAGE_FONT_LABELS,
   type MessageFontFamily,
   type MessageFormatDTO,
+  type MessageMediaLayout,
   type MessageTextAlign,
+  normalizeSafeHttpUrlInput,
 } from "@lsm/shared/client";
 import { useEffect, useMemo, useState } from "react";
-import { Image, Pressable, ScrollView, Text, TextInput, View } from "react-native";
-import { formatFileSize } from "../../chatUtils";
+import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { getCachedCaptionPositionPref } from "../../lib/captionPositionPref";
 import type { StagedMediaFile } from "../../screens/chatDetailHelpers";
 import { useAppTheme } from "../../theme";
 import { Btn, createThemedStyles, ModalSheet, SegmentedTabs } from "../../ui";
-import { MobileMarkdownText } from "../MobileMarkdownText";
 import {
+  MobileRichBlocksEditor,
+  MobileRichBlocksPreview,
+  MobileRichInlineDateCard,
+} from "./MobileRichBlocksBody";
+import {
+  applyMobileRichDate,
+  applyMobileRichLink,
   applyMobileRichQuickFormat,
   compileMobileRichBlocks,
   MOBILE_RICH_QUICK_BUTTONS,
@@ -33,7 +40,9 @@ export interface MobileRichMessageEditorModalProps {
   visible: boolean;
   initialText: string;
   initialFiles: StagedMediaFile[];
-  onPickFiles: (source: "gallery" | "camera" | "files") => Promise<StagedMediaFile[]>;
+  compressImages?: boolean;
+  onChangeCompressImages?: (compressed: boolean) => void;
+  onPickFiles: (source: "gallery" | "camera" | "files" | "clipboard") => Promise<StagedMediaFile[]>;
   onClose: () => void;
   onSend: (payload: MobileRichMessageSubmitPayload) => void;
 }
@@ -45,6 +54,8 @@ export function MobileRichMessageEditorModal({
   visible,
   initialText,
   initialFiles,
+  compressImages = true,
+  onChangeCompressImages,
   onPickFiles,
   onClose,
   onSend,
@@ -56,7 +67,12 @@ export function MobileRichMessageEditorModal({
   const [align, setAlign] = useState<MessageTextAlign>("left");
   const [blocks, setBlocks] = useState<MobileRichBlock[]>([]);
   const [activeBlockId, setActiveBlockId] = useState<string | null>(null);
-  const [selection, setSelection] = useState({ start: 0, end: 0 });
+  const [selectionByBlockId, setSelectionByBlockId] = useState<
+    Record<string, { start: number; end: number }>
+  >({});
+  const [inlineTool, setInlineTool] = useState<"link" | "date" | null>(null);
+  const [linkUrl, setLinkUrl] = useState("");
+  const [linkLabel, setLinkLabel] = useState("");
 
   useEffect(() => {
     if (!visible) return;
@@ -69,12 +85,17 @@ export function MobileRichMessageEditorModal({
         { id: nextId("med"), kind: "media", files: initialFiles.slice(0, 10), layout: "auto" },
         { id: afterId, kind: "text", content: preferAbove ? "" : initialText },
       ]);
-      setActiveBlockId(preferAbove ? firstId : afterId);
+      const targetId = preferAbove ? firstId : afterId;
+      setActiveBlockId(targetId);
+      setSelectionByBlockId({ [targetId]: { start: initialText.length, end: initialText.length } });
     } else {
       setBlocks([{ id: firstId, kind: "text", content: initialText }]);
       setActiveBlockId(firstId);
+      setSelectionByBlockId({ [firstId]: { start: initialText.length, end: initialText.length } });
     }
-    setSelection({ start: initialText.length, end: initialText.length });
+    setInlineTool(null);
+    setLinkUrl("");
+    setLinkLabel("");
     setFont("default");
     setAlign("left");
     setTab("edit");
@@ -98,24 +119,91 @@ export function MobileRichMessageEditorModal({
     [blocks, font, align],
   );
 
-  const applyQuick = (action: MobileRichQuickAction) => {
-    if (!activeTextBlock) return;
-    const start = Math.min(selection.start, selection.end);
-    const end = Math.max(selection.start, selection.end);
-    const res = applyMobileRichQuickFormat(action, activeTextBlock.content, start, end);
+  const applyTextResult = (
+    blockId: string,
+    res: { text: string; selectionStart: number; selectionEnd: number } | null,
+  ) => {
+    if (!res) return;
     setBlocks((prev) =>
-      prev.map((b) =>
-        b.id === activeTextBlock.id && b.kind === "text" ? { ...b, content: res.text } : b,
-      ),
+      prev.map((b) => (b.id === blockId && b.kind === "text" ? { ...b, content: res.text } : b)),
     );
-    setSelection({ start: res.selectionStart, end: res.selectionEnd });
+    setSelectionByBlockId((prev) => ({
+      ...prev,
+      [blockId]: { start: res.selectionStart, end: res.selectionEnd },
+    }));
   };
 
-  const addMediaFrom = async (source: "gallery" | "camera" | "files") => {
+  const applyQuick = (action: MobileRichQuickAction) => {
+    if (!activeTextBlock) return;
+    const curSel = selectionByBlockId[activeTextBlock.id] ?? {
+      start: activeTextBlock.content.length,
+      end: activeTextBlock.content.length,
+    };
+    const start = Math.min(curSel.start, curSel.end);
+    const end = Math.max(curSel.start, curSel.end);
+    applyTextResult(
+      activeTextBlock.id,
+      applyMobileRichQuickFormat(action, activeTextBlock.content, start, end),
+    );
+  };
+
+  const handleInsertLink = () => {
+    if (!activeTextBlock) return;
+    const normalized = normalizeSafeHttpUrlInput(linkUrl);
+    if (!normalized) return;
+    const curSel = selectionByBlockId[activeTextBlock.id] ?? {
+      start: activeTextBlock.content.length,
+      end: activeTextBlock.content.length,
+    };
+    applyTextResult(
+      activeTextBlock.id,
+      applyMobileRichLink(
+        activeTextBlock.content,
+        Math.min(curSel.start, curSel.end),
+        Math.max(curSel.start, curSel.end),
+        normalized,
+        linkLabel.trim() || undefined,
+      ),
+    );
+    setInlineTool(null);
+    setLinkUrl("");
+    setLinkLabel("");
+  };
+
+  const handleInsertDate = (iso: string, label?: string) => {
+    if (!activeTextBlock) return;
+    const curSel = selectionByBlockId[activeTextBlock.id] ?? {
+      start: activeTextBlock.content.length,
+      end: activeTextBlock.content.length,
+    };
+    applyTextResult(
+      activeTextBlock.id,
+      applyMobileRichDate(
+        activeTextBlock.content,
+        Math.min(curSel.start, curSel.end),
+        Math.max(curSel.start, curSel.end),
+        iso,
+        label,
+      ),
+    );
+    setInlineTool(null);
+  };
+
+  const addMediaFrom = async (
+    source: "gallery" | "camera" | "files" | "clipboard",
+    targetBlockId?: string,
+  ) => {
     const picked = await onPickFiles(source);
     const slice = picked.slice(0, Math.max(0, 10 - totalFiles));
     if (slice.length === 0) return;
     setBlocks((prev) => {
+      if (targetBlockId) {
+        return prev.map((b) =>
+          b.id === targetBlockId && b.kind === "media"
+            ? { ...b, files: [...b.files, ...slice] }
+            : b,
+        );
+      }
       const next: MobileRichBlock[] = [
         ...prev,
         { id: nextId("med"), kind: "media", files: slice, layout: "auto" },
@@ -123,6 +211,12 @@ export function MobileRichMessageEditorModal({
       if (next.length < 20) next.push({ id: nextId("txt"), kind: "text", content: "" });
       return next;
     });
+  };
+
+  const setBlockLayout = (blockId: string, layout: MessageMediaLayout) => {
+    setBlocks((prev) =>
+      prev.map((b) => (b.id === blockId && b.kind === "media" ? { ...b, layout } : b)),
+    );
   };
 
   const moveBlock = (index: number, delta: -1 | 1) => {
@@ -148,7 +242,7 @@ export function MobileRichMessageEditorModal({
       visible={visible}
       onClose={onClose}
       dirty={isDirty}
-      title="Rich Text Editor"
+      title="Расширенный редактор"
       maxHeight="92%"
       footer={({ requestClose }) => (
         <View style={s.footer}>
@@ -225,125 +319,88 @@ export function MobileRichMessageEditorModal({
                   <Text style={s.fmtTxt}>{btn.label}</Text>
                 </Pressable>
               ))}
+              <Pressable
+                onPress={() => setInlineTool((t) => (t === "link" ? null : "link"))}
+                style={[s.fmtBtn, inlineTool === "link" && s.chipActive]}
+              >
+                <Text style={s.fmtTxt}>Ссылка</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => setInlineTool((t) => (t === "date" ? null : "date"))}
+                style={[s.fmtBtn, inlineTool === "date" && s.chipActive]}
+              >
+                <Text style={s.fmtTxt}>Дата</Text>
+              </Pressable>
             </ScrollView>
 
-            <View style={s.blocksWrap}>
-              {blocks.map((block, idx) => (
-                <View
-                  key={block.id}
-                  style={[
-                    s.blockCard,
-                    block.kind === "text" && activeTextBlock?.id === block.id && s.blockCardActive,
-                  ]}
-                >
-                  <View style={s.blockHead}>
-                    <Text style={s.blockTitle}>
-                      {block.kind === "text"
-                        ? idx === 0 && blocks.some((b) => b.kind === "media")
-                          ? "Текст до медиа"
-                          : idx > 0 && blocks[idx - 1]?.kind === "media"
-                            ? "Текст после медиа"
-                            : `Текст #${idx + 1}`
-                        : `Медиа (${block.files.length})`}
-                    </Text>
-                    <View style={s.blockActions}>
-                      <Pressable
-                        disabled={idx === 0}
-                        onPress={() => moveBlock(idx, -1)}
-                        style={s.miniBtn}
-                      >
-                        <Ionicons
-                          name="arrow-up"
-                          size={15}
-                          color={idx === 0 ? colors.textDim : colors.textSecondary}
-                        />
-                      </Pressable>
-                      <Pressable
-                        disabled={idx === blocks.length - 1}
-                        onPress={() => moveBlock(idx, 1)}
-                        style={s.miniBtn}
-                      >
-                        <Ionicons
-                          name="arrow-down"
-                          size={15}
-                          color={idx === blocks.length - 1 ? colors.textDim : colors.textSecondary}
-                        />
-                      </Pressable>
-                      <Pressable
-                        disabled={blocks.length === 1 && block.kind === "text"}
-                        onPress={() =>
-                          setBlocks((prev) => {
-                            const next = prev.filter((b) => b.id !== block.id);
-                            return next.length > 0
-                              ? next
-                              : [{ id: nextId("txt"), kind: "text", content: "" }];
-                          })
-                        }
-                        style={s.miniBtn}
-                      >
-                        <Ionicons name="trash-outline" size={15} color={colors.danger} />
-                      </Pressable>
-                    </View>
-                  </View>
+            {inlineTool === "link" ? (
+              <View style={s.inlineCard}>
+                <TextInput
+                  value={linkUrl}
+                  onChangeText={setLinkUrl}
+                  placeholder="https://example.com"
+                  placeholderTextColor={colors.textMuted}
+                  autoCapitalize="none"
+                  style={s.inlineInput}
+                />
+                <TextInput
+                  value={linkLabel}
+                  onChangeText={setLinkLabel}
+                  placeholder="Подпись ссылки (необязательно)"
+                  placeholderTextColor={colors.textMuted}
+                  style={s.inlineInput}
+                />
+                <Btn
+                  label="Вставить ссылку"
+                  size="sm"
+                  disabled={!normalizeSafeHttpUrlInput(linkUrl)}
+                  onPress={handleInsertLink}
+                />
+              </View>
+            ) : inlineTool === "date" ? (
+              <MobileRichInlineDateCard onInsertDate={handleInsertDate} />
+            ) : null}
 
-                  {block.kind === "text" ? (
-                    <TextInput
-                      value={block.content}
-                      onFocus={() => setActiveBlockId(block.id)}
-                      onChangeText={(val) =>
-                        setBlocks((prev) =>
-                          prev.map((b) =>
-                            b.id === block.id && b.kind === "text" ? { ...b, content: val } : b,
-                          ),
-                        )
-                      }
-                      onSelectionChange={(e) => setSelection(e.nativeEvent.selection)}
-                      placeholder="Введите текст с форматированием..."
-                      placeholderTextColor={colors.textMuted}
-                      multiline
-                      maxLength={8000}
-                      style={[s.textArea, { textAlign: align }]}
-                    />
-                  ) : (
-                    <View style={s.mediaGrid}>
-                      {block.files.map((item) => (
-                        <View key={item.id} style={s.mediaItem}>
-                          {item.kind === "image" ? (
-                            <Image source={{ uri: item.uri }} style={s.mediaThumb} />
-                          ) : (
-                            <View style={s.mediaDoc}>
-                              <Ionicons name="document-outline" size={22} color={colors.primary} />
-                            </View>
-                          )}
-                          <Text style={s.mediaName} numberOfLines={1}>
-                            {item.name}
-                          </Text>
-                          {typeof item.sizeBytes === "number" ? (
-                            <Text style={s.mediaSize}>{formatFileSize(item.sizeBytes)}</Text>
-                          ) : null}
-                          <Pressable
-                            onPress={() =>
-                              setBlocks((prev) =>
-                                prev
-                                  .map((b) =>
-                                    b.id === block.id && b.kind === "media"
-                                      ? { ...b, files: b.files.filter((f) => f.id !== item.id) }
-                                      : b,
-                                  )
-                                  .filter((b) => b.kind === "text" || b.files.length > 0),
-                              )
-                            }
-                            style={s.removeFileBtn}
-                          >
-                            <Ionicons name="close" size={13} color="#ffffff" />
-                          </Pressable>
-                        </View>
-                      ))}
-                    </View>
-                  )}
-                </View>
-              ))}
-            </View>
+            <MobileRichBlocksEditor
+              blocks={blocks}
+              activeBlockId={activeTextBlock?.id ?? null}
+              font={font}
+              align={align}
+              totalFiles={totalFiles}
+              onFocusBlock={setActiveBlockId}
+              onChangeBlockText={(blockId, val) =>
+                setBlocks((prev) =>
+                  prev.map((b) =>
+                    b.id === blockId && b.kind === "text" ? { ...b, content: val } : b,
+                  ),
+                )
+              }
+              onSelectionChange={(blockId, sel) =>
+                setSelectionByBlockId((prev) => ({ ...prev, [blockId]: sel }))
+              }
+              onMoveBlock={moveBlock}
+              onDeleteBlock={(blockId) =>
+                setBlocks((prev) => {
+                  const next = prev.filter((b) => b.id !== blockId);
+                  return next.length > 0
+                    ? next
+                    : [{ id: nextId("txt"), kind: "text", content: "" }];
+                })
+              }
+              onSetBlockLayout={setBlockLayout}
+              onRemoveFile={(blockId, fileId) =>
+                setBlocks((prev) =>
+                  prev
+                    .map((b) =>
+                      b.id === blockId && b.kind === "media"
+                        ? { ...b, files: b.files.filter((f) => f.id !== fileId) }
+                        : b,
+                    )
+                    .filter((b) => b.kind === "text" || b.files.length > 0),
+                )
+              }
+              onAddMedia={(src, blockId) => void addMediaFrom(src, blockId)}
+            />
 
             <View style={s.addRow}>
               <Pressable
@@ -363,42 +420,38 @@ export function MobileRichMessageEditorModal({
                     <Ionicons name="images-outline" size={15} color={colors.primary} />
                     <Text style={s.addBtnTxt}>+ Фото</Text>
                   </Pressable>
+                  <Pressable onPress={() => void addMediaFrom("camera")} style={s.addBtn}>
+                    <Ionicons name="camera-outline" size={15} color={colors.primary} />
+                    <Text style={s.addBtnTxt}>+ Камера</Text>
+                  </Pressable>
                   <Pressable onPress={() => void addMediaFrom("files")} style={s.addBtn}>
                     <Ionicons name="document-outline" size={15} color={colors.primary} />
                     <Text style={s.addBtnTxt}>+ Файл</Text>
                   </Pressable>
+                  <Pressable onPress={() => void addMediaFrom("clipboard")} style={s.addBtn}>
+                    <Ionicons name="clipboard-outline" size={15} color={colors.primary} />
+                    <Text style={s.addBtnTxt}>+ Буфер</Text>
+                  </Pressable>
                 </>
               ) : null}
             </View>
+
+            {onChangeCompressImages ? (
+              <View style={s.qualityWrap}>
+                <Text style={s.label}>Качество новых фото</Text>
+                <SegmentedTabs<"compressed" | "full">
+                  options={[
+                    { id: "compressed", label: "Быстро (сжатие)" },
+                    { id: "full", label: "Полное разрешение" },
+                  ]}
+                  value={compressImages ? "compressed" : "full"}
+                  onChange={(val) => onChangeCompressImages(val === "compressed")}
+                />
+              </View>
+            ) : null}
           </>
         ) : (
-          <View style={s.previewCard}>
-            {blocks.map((block) =>
-              block.kind === "text" ? (
-                block.content.trim() ? (
-                  <MobileMarkdownText
-                    key={block.id}
-                    content={block.content}
-                    isOutgoing
-                    font={font}
-                    align={align}
-                  />
-                ) : null
-              ) : (
-                <View key={block.id} style={s.previewMediaWrap}>
-                  {block.files.map((item) =>
-                    item.kind === "image" ? (
-                      <Image key={item.id} source={{ uri: item.uri }} style={s.previewImg} />
-                    ) : (
-                      <Text key={item.id} style={s.previewFile}>
-                        📎 {item.name}
-                      </Text>
-                    ),
-                  )}
-                </View>
-              ),
-            )}
-          </View>
+          <MobileRichBlocksPreview blocks={blocks} font={font} align={align} />
         )}
       </ScrollView>
     </ModalSheet>
@@ -415,9 +468,9 @@ const useStyles = createThemedStyles((c) => ({
     marginTop: 12,
     marginBottom: 6,
   },
-  rowGap: { gap: 6 },
+  rowGap: { gap: 5 },
   chip: {
-    paddingHorizontal: 11,
+    paddingHorizontal: 9,
     paddingVertical: 6,
     borderRadius: 9,
     borderWidth: 1,
@@ -425,7 +478,7 @@ const useStyles = createThemedStyles((c) => ({
     backgroundColor: c.surfaceAlt,
   },
   chipActive: { borderColor: c.primary, backgroundColor: c.primarySurface },
-  chipTxt: { fontSize: 12.5, fontWeight: "600", color: c.textSecondary },
+  chipTxt: { fontSize: 12, fontWeight: "600", color: c.textSecondary },
   chipTxtActive: { color: c.primary },
   fmtBtn: {
     paddingHorizontal: 10,
@@ -436,52 +489,6 @@ const useStyles = createThemedStyles((c) => ({
     backgroundColor: c.surfaceAlt,
   },
   fmtTxt: { fontSize: 12, fontWeight: "600", color: c.text },
-  blocksWrap: { gap: 10, marginTop: 12 },
-  blockCard: {
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: c.surfaceBorder,
-    backgroundColor: c.surfaceAlt,
-    padding: 10,
-    gap: 8,
-  },
-  blockCardActive: { borderColor: c.primary },
-  blockHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
-  blockTitle: { fontSize: 12, fontWeight: "700", color: c.textSecondary },
-  blockActions: { flexDirection: "row", gap: 6 },
-  miniBtn: { padding: 4 },
-  textArea: {
-    minHeight: 68,
-    maxHeight: 150,
-    fontSize: 14.5,
-    lineHeight: 20,
-    color: c.text,
-    textAlignVertical: "top",
-  },
-  mediaGrid: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
-  mediaItem: { width: 96, gap: 3 },
-  mediaThumb: { width: 96, height: 76, borderRadius: 8 },
-  mediaDoc: {
-    width: 96,
-    height: 76,
-    borderRadius: 8,
-    backgroundColor: c.primarySurface,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  mediaName: { fontSize: 11, fontWeight: "600", color: c.text },
-  mediaSize: { fontSize: 10, color: c.textMuted },
-  removeFileBtn: {
-    position: "absolute",
-    top: 4,
-    right: 4,
-    width: 20,
-    height: 20,
-    borderRadius: 10,
-    backgroundColor: "rgba(0,0,0,0.68)",
-    alignItems: "center",
-    justifyContent: "center",
-  },
   addRow: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 12, marginBottom: 10 },
   addBtn: {
     flexDirection: "row",
@@ -493,18 +500,25 @@ const useStyles = createThemedStyles((c) => ({
     backgroundColor: c.primarySurface,
   },
   addBtnTxt: { fontSize: 12.5, fontWeight: "600", color: c.primary },
-  previewCard: {
-    marginTop: 14,
-    marginBottom: 14,
-    borderRadius: 16,
-    padding: 12,
-    gap: 8,
-    backgroundColor: c.outgoingBubble,
+  qualityWrap: { marginTop: 2, marginBottom: 8 },
+  inlineCard: {
+    marginTop: 8,
+    padding: 10,
+    borderRadius: 10,
     borderWidth: 1,
-    borderColor: c.outgoingBubbleBorder,
+    borderColor: c.surfaceBorder,
+    backgroundColor: c.surfaceAlt,
+    gap: 8,
   },
-  previewMediaWrap: { gap: 6 },
-  previewImg: { width: "100%", height: 170, borderRadius: 10 },
-  previewFile: { fontSize: 13, color: c.outgoingText },
+  inlineInput: {
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: c.surfaceBorder,
+    backgroundColor: c.surface,
+    color: c.text,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    fontSize: 13.5,
+  },
   footer: { flexDirection: "row", justifyContent: "flex-end", gap: 8 },
 }));

@@ -1,7 +1,5 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
-import { useContext } from "react";
 import { Pressable, Text, View } from "react-native";
-import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { RADII, TABULAR_NUMS, useAppTheme } from "../../theme";
 import { createThemedStyles, hapticSelection, type IoniconName } from "../../ui";
 
@@ -58,8 +56,7 @@ export function MobileBottomNav({
 }) {
   const { colors } = useAppTheme();
   const s = useStyles();
-  const insets = useContext(SafeAreaInsetsContext);
-  const padBottom = Math.max(5, bottomInset ?? insets?.bottom ?? 0);
+  const padBottom = Math.max(6, bottomInset ?? 6);
   const items = NAV_ITEMS.filter((it) => !it.employeeOnly || !isExternalUser);
 
   return (
@@ -81,11 +78,17 @@ export function MobileBottomNav({
             }}
             style={({ pressed }) => [s.item, pressed && { opacity: 0.78 }]}
           >
-            <View style={s.pill}>
+            <View
+              style={s.pill}
+              importantForAccessibility="no-hide-descendants"
+              accessibilityElementsHidden
+            >
               {active ? (
                 <View
                   testID={`mobile-tab-active-bg-${it.id}`}
                   pointerEvents="none"
+                  importantForAccessibility="no"
+                  accessibilityElementsHidden
                   style={s.pillActiveBg}
                 />
               ) : null}
@@ -106,6 +109,8 @@ export function MobileBottomNav({
             <Text
               style={[s.label, active && { color: colors.primary, fontWeight: "600" }]}
               numberOfLines={1}
+              importantForAccessibility="no"
+              accessibilityElementsHidden
             >
               {it.label}
             </Text>

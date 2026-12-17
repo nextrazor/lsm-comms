@@ -491,13 +491,14 @@ test("computeContextMenuLeft centers narrow touch menus horizontally and preserv
   assert.equal(computeContextMenuLeft(12, 248, 390, false), 12);
 });
 
-test("shouldCollapseChatListForTopics collapses only desktop chats with an active forum group", () => {
+test("shouldCollapseChatListForTopics collapses only desktop chats with an open forum topics pane", () => {
   const forumGroup = { type: "group" as const, topicsEnabled: true };
   assert.equal(
     shouldCollapseChatListForTopics({
       isDesktopViewport: true,
       effectiveNav: "chats",
       activeConversation: forumGroup,
+      topicsPaneOpen: true,
       expandedOverride: false,
     }),
     true,
@@ -507,6 +508,17 @@ test("shouldCollapseChatListForTopics collapses only desktop chats with an activ
       isDesktopViewport: true,
       effectiveNav: "chats",
       activeConversation: forumGroup,
+      topicsPaneOpen: false,
+      expandedOverride: false,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldCollapseChatListForTopics({
+      isDesktopViewport: true,
+      effectiveNav: "chats",
+      activeConversation: forumGroup,
+      topicsPaneOpen: true,
       expandedOverride: true,
     }),
     false,
@@ -516,6 +528,7 @@ test("shouldCollapseChatListForTopics collapses only desktop chats with an activ
       isDesktopViewport: false,
       effectiveNav: "chats",
       activeConversation: forumGroup,
+      topicsPaneOpen: true,
       expandedOverride: false,
     }),
     false,
@@ -525,6 +538,7 @@ test("shouldCollapseChatListForTopics collapses only desktop chats with an activ
       isDesktopViewport: true,
       effectiveNav: "meetings",
       activeConversation: forumGroup,
+      topicsPaneOpen: true,
       expandedOverride: false,
     }),
     false,
@@ -542,6 +556,7 @@ test("shouldCollapseChatListForTopics collapses only desktop chats with an activ
         isDesktopViewport: true,
         effectiveNav: "chats",
         activeConversation: conv,
+        topicsPaneOpen: true,
         expandedOverride: false,
       }),
       false,

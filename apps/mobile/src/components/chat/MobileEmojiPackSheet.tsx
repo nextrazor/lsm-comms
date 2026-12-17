@@ -46,7 +46,7 @@ export function MobileEmojiPackSheet({
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [pickedFiles, setPickedFiles] = useState<
-    Array<{ uri: string; name: string; mimeType: string }>
+    Array<{ id: string; uri: string; name: string; mimeType: string }>
   >([]);
 
   useEffect(() => {
@@ -75,6 +75,7 @@ export function MobileEmojiPackSheet({
       .finally(() => {
         if (active) setLoading(false);
       });
+
     return () => {
       active = false;
     };
@@ -87,7 +88,12 @@ export function MobileEmojiPackSheet({
         setPickedFiles((prev) =>
           [
             ...prev,
-            ...files.map((f) => ({ uri: f.uri, name: f.name, mimeType: f.mimeType })),
+            ...files.map((f, idx) => ({
+              id: `${Date.now()}-${idx}-${f.uri}`,
+              uri: f.uri,
+              name: f.name,
+              mimeType: f.mimeType,
+            })),
           ].slice(0, 30),
         );
       }
@@ -207,6 +213,40 @@ export function MobileEmojiPackSheet({
     mode === "create" &&
     (title.trim().length > 0 || description.trim().length > 0 || pickedFiles.length > 0);
 
+  const handleDeleteItem = (emojiItemId: string) => {
+    if (!pack || busy) return;
+    Alert.alert("Удалить эмодзи из пака?", undefined, [
+      { text: "Отмена", style: "cancel" },
+      {
+        text: "Удалить",
+        style: "destructive",
+        onPress: () => {
+          void (async () => {
+            setBusy(true);
+            setErr(null);
+            try {
+              await mobileApi.deleteEmojiPackItem(serverUrl, token, pack.id, emojiItemId);
+              setPack((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      items: prev.items.filter((it) => it.id !== emojiItemId),
+                      itemCount: Math.max(0, prev.itemCount - 1),
+                    }
+                  : prev,
+              );
+              emitEmojiPacksChanged();
+            } catch (e) {
+              setErr(e instanceof Error ? e.message : "Не удалось удалить эмодзи");
+            } finally {
+              setBusy(false);
+            }
+          })();
+        },
+      },
+    ]);
+  };
+
   return (
     <ModalSheet
       visible={visible}
@@ -252,6 +292,27 @@ export function MobileEmojiPackSheet({
             variant="secondary"
             onPress={() => void handlePickFiles()}
           />
+          {pickedFiles.length > 0 ? (
+            <View style={s.pickedWrap}>
+              {pickedFiles.map((f) => (
+                <View key={f.id} style={s.pickedChip}>
+                  <Image source={{ uri: f.uri }} style={s.pickedThumb} resizeMode="contain" />
+                  <Text style={s.pickedName} numberOfLines={1}>
+                    {f.name}
+                  </Text>
+                  <Pressable
+                    hitSlop={6}
+                    onPress={() =>
+                      setPickedFiles((prev) => prev.filter((item) => item.id !== f.id))
+                    }
+                    style={s.pickedRemove}
+                  >
+                    <Ionicons name="close-circle" size={16} color={colors.dangerText} />
+                  </Pressable>
+                </View>
+              ))}
+            </View>
+          ) : null}
           <Btn
             label="Создать пак"
             loading={busy}
@@ -283,6 +344,15 @@ export function MobileEmojiPackSheet({
                     style={s.tileImg}
                     resizeMode="contain"
                   />
+                  {pack.isOwner ? (
+                    <Pressable
+                      hitSlop={6}
+                      onPress={() => handleDeleteItem(item.id)}
+                      style={s.tileDelBtn}
+                    >
+                      <Ionicons name="close" size={11} color="#ffffff" />
+                    </Pressable>
+                  ) : null}
                 </View>
               ))
             )}
@@ -357,6 +427,7 @@ const useStyles = createThemedStyles((c) => ({
     paddingVertical: 6,
   },
   tile: {
+    position: "relative",
     width: 52,
     height: 52,
     borderRadius: 12,
@@ -365,6 +436,33 @@ const useStyles = createThemedStyles((c) => ({
     justifyContent: "center",
   },
   tileImg: { width: 40, height: 40 },
+  tileDelBtn: {
+    position: "absolute",
+    top: -4,
+    right: -4,
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    backgroundColor: c.danger,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  pickedWrap: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
+  pickedChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    maxWidth: "48%",
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderRadius: 10,
+    backgroundColor: c.surfaceAlt,
+    borderWidth: 1,
+    borderColor: c.surfaceBorder,
+  },
+  pickedThumb: { width: 20, height: 20, borderRadius: 4 },
+  pickedName: { flex: 1, fontSize: 11.5, color: c.text },
+  pickedRemove: { padding: 1 },
   emptyTxt: { color: c.textMuted, textAlign: "center", width: "100%", paddingVertical: 24 },
   actions: { gap: 8, paddingTop: 6 },
   ownerRow: { flexDirection: "row", gap: 8, justifyContent: "space-between" },

@@ -414,6 +414,10 @@ export const callSessions = pgTable(
       .$type<string[]>()
       .notNull()
       .default([]),
+    optionalExternalAttendeeEmails: jsonb("optional_external_attendee_emails")
+      .$type<string[]>()
+      .notNull()
+      .default([]),
     createdById: uRef("created_by_id", "set null"),
     createdAt: tsNow("created_at"),
     endedAt: ts("ended_at"),
@@ -438,6 +442,7 @@ export const meetingParticipants = pgTable(
     userId: uReq("user_id"),
     role: meetingParticipantRoleEnum("role").notNull().default("participant"),
     rsvpStatus: meetingRsvpStatusEnum("rsvp_status").notNull().default("pending"),
+    isOptional: bool("is_optional", false),
     addedAt: tsNow("added_at"),
   },
   (t) => [

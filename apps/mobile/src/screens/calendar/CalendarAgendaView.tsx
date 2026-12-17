@@ -179,7 +179,9 @@ export function CalendarAgendaView({
                 const copied = copiedMeetingId === ev.meeting.id;
                 const participantCount = Math.max(
                   1,
-                  ev.meeting.participants.length + (ev.meeting.externalAttendeeEmails?.length ?? 0),
+                  ev.meeting.participants.length +
+                    (ev.meeting.externalAttendeeEmails?.length ?? 0) +
+                    (ev.meeting.optionalExternalAttendeeEmails?.length ?? 0),
                 );
                 const guestLabel = ev.meeting.allowExternalGuests
                   ? ev.meeting.lobbyEnabled

@@ -64,7 +64,8 @@ export const ChatFoldersBar = memo(function ChatFoldersBar({
 
   const stats = useMemo(() => {
     const activeConvs = conversations.filter((c) => !c.isArchived);
-    const totalUnread = activeConvs.reduce((acc, c) => acc + c.unreadCount, 0);
+    const hasUnread = (c: ConversationSummaryDTO) => c.unreadCount > 0 || Boolean(c.markedUnread);
+    const totalUnread = activeConvs.reduce((acc, c) => acc + (hasUnread(c) ? 1 : 0), 0);
     const byFolder = new Map<string, { count: number; unread: number }>();
     for (const folder of folders) {
       let count = 0;
@@ -72,13 +73,15 @@ export const ChatFoldersBar = memo(function ChatFoldersBar({
       for (const conv of activeConvs) {
         if (doesConversationMatchFolder(conv, folder)) {
           count += 1;
-          unread += conv.unreadCount;
+          if (hasUnread(conv)) unread += 1;
         }
       }
       byFolder.set(folder.id, { count, unread });
     }
     return { totalCount: activeConvs.length, totalUnread, byFolder };
   }, [conversations, folders]);
+
+  if (folders.length === 0) return null;
 
   return (
     <View style={s.wrap}>
@@ -101,7 +104,7 @@ export const ChatFoldersBar = memo(function ChatFoldersBar({
           <Ionicons
             name="chatbubbles-outline"
             size={14}
-            color={activeFolderId === null ? "#ffffff" : colors.textSecondary}
+            color={activeFolderId === null ? colors.primaryText : colors.textSecondary}
           />
           <Text style={[s.tabLabel, activeFolderId === null && s.tabLabelActive]}>Все</Text>
           {stats.totalUnread > 0 ? (
@@ -136,7 +139,7 @@ export const ChatFoldersBar = memo(function ChatFoldersBar({
                 <Ionicons
                   name={getFolderIoniconName(folder.icon)}
                   size={14}
-                  color={isActive ? "#ffffff" : colors.textSecondary}
+                  color={isActive ? colors.primaryText : colors.textSecondary}
                 />
                 <Text style={[s.tabLabel, isActive && s.tabLabelActive]} numberOfLines={1}>
                   {folder.name}
@@ -159,7 +162,7 @@ export const ChatFoldersBar = memo(function ChatFoldersBar({
                   onPress={() => onEditFolder(folder)}
                   style={s.editPencilBtn}
                 >
-                  <Ionicons name="pencil" size={12} color="#ffffff" />
+                  <Ionicons name="pencil" size={12} color={colors.primaryText} />
                 </Pressable>
               ) : null}
             </View>
@@ -205,8 +208,8 @@ const useStyles = createThemedStyles((c) => ({
     maxWidth: 200,
   },
   tabActive: {
-    backgroundColor: c.primary,
-    borderColor: c.primary,
+    backgroundColor: c.accentSoft,
+    borderColor: c.accent,
   },
   tabMainPress: {
     flexDirection: "row",
@@ -221,7 +224,7 @@ const useStyles = createThemedStyles((c) => ({
     flexShrink: 1,
   },
   tabLabelActive: {
-    color: "#ffffff",
+    color: c.primaryText,
   },
   badge: {
     minWidth: 18,
@@ -232,10 +235,10 @@ const useStyles = createThemedStyles((c) => ({
     justifyContent: "center",
   },
   badgeUnread: {
-    backgroundColor: c.primary,
+    backgroundColor: c.accentFill,
   },
   badgeActive: {
-    backgroundColor: "rgba(255,255,255,0.24)",
+    backgroundColor: c.accentFill,
   },
   badgeTxt: {
     fontSize: 10,
@@ -251,13 +254,13 @@ const useStyles = createThemedStyles((c) => ({
     color: c.textMuted,
   },
   countTxtActive: {
-    color: "rgba(255,255,255,0.8)",
+    color: c.primaryText,
   },
   editPencilBtn: {
     width: 22,
     height: 22,
     borderRadius: 11,
-    backgroundColor: "rgba(255,255,255,0.2)",
+    backgroundColor: c.accentSoft,
     alignItems: "center",
     justifyContent: "center",
     marginLeft: 2,

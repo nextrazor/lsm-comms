@@ -229,6 +229,7 @@ export function CalendarEventDetailSheet({
           serverUrl={serverUrl}
           participants={meeting.participants}
           externalEmails={meeting.externalAttendeeEmails}
+          optionalExternalEmails={meeting.optionalExternalAttendeeEmails}
         />
 
         {onOpenChat ||
