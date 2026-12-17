@@ -117,7 +117,7 @@ class LsmUpdaterModule(reactContext: ReactApplicationContext) :
       return
     }
     try {
-      val safeTitle = fileName.replace(Regex("[\\\\/\\x00-\\x1f]+"), "_").trim().ifBlank { "file" }
+      val safeTitle = fileName.replace(Regex("[\\\\\\\\/\\\\u0000-\\\\u001f]+"), "_").trim().ifBlank { "file" }
       val resolvedMime = mimeType.trim().ifBlank { "application/octet-stream" }
       val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
         addCategory(Intent.CATEGORY_OPENABLE)
