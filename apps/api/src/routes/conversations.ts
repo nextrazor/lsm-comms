@@ -105,6 +105,7 @@ import {
   extractPreviewCandidateUrls,
   scheduleLinkPreviewUnfurl,
 } from "../services/link-preview.js";
+import { emitMeetingUpdatedByConversation } from "../services/meeting-artifacts-meta.js";
 import { markSenderReadAndNotifyNewMessage } from "../services/message-events.js";
 import { hydrateMessages } from "../services/message-hydration.js";
 import { isPlushkinDmConversation } from "../services/plushkin-bot.js";
@@ -440,6 +441,13 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
           logMeta,
         );
       }
+      if (access.conversation.type === "meeting") {
+        fireAndForget(
+          emitMeetingUpdatedByConversation(access.conversation.id),
+          app.log,
+          "emitMeetingUpdatedByConversation",
+        );
+      }
       return reply.code(201).send({ message: dto });
     },
   );
@@ -591,6 +599,13 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
           "emitThreadSummaryUpdate",
         );
       else fireAndForget(emitConvUpdatedForMembers(request.params.id), app.log, "emitConvUpdated");
+      if (access.conversation.type === "meeting") {
+        fireAndForget(
+          emitMeetingUpdatedByConversation(request.params.id),
+          app.log,
+          "emitMeetingUpdatedByConversation",
+        );
+      }
       return { ok: true, messageId: existing.id, deletedAt };
     },
   );
@@ -722,6 +737,13 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
             "emitThreadSummaryUpdate",
           );
         fireAndForget(emitConvUpdatedForMembers(request.params.id), app.log, "emitConvUpdated");
+        if (access.conversation.type === "meeting") {
+          fireAndForget(
+            emitMeetingUpdatedByConversation(request.params.id),
+            app.log,
+            "emitMeetingUpdatedByConversation",
+          );
+        }
         const auditTask = recordAuditLog({
           actorId: auth.sub,
           actorName: auth.displayName,
@@ -914,6 +936,7 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
       createdPairs.forEach((p, i) => {
         const dto = hydratedAll[i]!;
         io?.to(`conversation:${p.targetId}`).emit("message:new", dto);
+        void emitMeetingUpdatedByConversation(p.targetId).catch(() => {});
         fireAndForget(
           markSenderReadAndNotifyNewMessage(p.targetId, dto),
           app.log,
@@ -1358,6 +1381,7 @@ export async function registerConversationRoutes(app: FastifyInstance): Promise<
       });
       const [dto] = await hydrateMessages([inserted], senderId, { includeThreadSummaries: false });
       getSocketServer()?.to(`conversation:${convId}`).emit("message:new", dto!);
+      void emitMeetingUpdatedByConversation(convId).catch(() => {});
       fireAndForget(
         markSenderReadAndNotifyNewMessage(convId, dto!),
         app.log,

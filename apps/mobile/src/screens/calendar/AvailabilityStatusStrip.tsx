@@ -14,6 +14,7 @@ import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import { mobileApi } from "../../api";
 import { TABULAR_NUMS, type ThemePalette, useAppTheme } from "../../theme";
 import { Badge, createThemedStyles } from "../../ui";
+import { buildAvailabilityQueryKey } from "./availabilityQueryKey";
 
 export const BUSY_META: Record<
   AvailabilityBusyType,
@@ -138,38 +139,59 @@ export function AvailabilityStatusStrip({
   const [fetchedError, setFetchedError] = useState<string | null>(null);
   const onDataChangeRef = useRef(onDataChange);
   onDataChangeRef.current = onDataChange;
+  const onSummaryChangeRef = useRef(onSummaryChange);
+  onSummaryChangeRef.current = onSummaryChange;
+  const queryRef = useRef(query);
+  queryRef.current = query;
 
-  const userIdsKey = JSON.stringify(query?.userIds ?? []);
-  const emailsKey = JSON.stringify(query?.emails ?? []);
+  const isControlled = controlledData !== undefined;
+  const queryKey = useMemo(
+    () => (isControlled ? null : buildAvailabilityQueryKey(query, timezone)),
+    [isControlled, query, timezone],
+  );
 
   useEffect(() => {
-    if (!query || controlledData !== undefined) return;
-    const dw = getDayWindowInTimezone(query.dateStr, timezone);
-    const dt = parseDateInTimezone(query.dateStr, query.timeStr, timezone);
-    if (!dw || !dt || !query.token) {
+    if (isControlled) return;
+    if (!queryKey) {
       setFetchedData(null);
       setFetchedError(null);
+      setFetchedLoading(false);
+      return;
+    }
+    const activeQuery = queryRef.current;
+    if (!activeQuery) return;
+    const dw = getDayWindowInTimezone(activeQuery.dateStr, timezone);
+    const dt = parseDateInTimezone(activeQuery.dateStr, activeQuery.timeStr, timezone);
+    if (!dw || !dt || !activeQuery.token) {
+      setFetchedData(null);
+      setFetchedError(null);
+      setFetchedLoading(false);
       return;
     }
     let cancelled = false;
+    const userIds = Array.from(new Set(activeQuery.userIds.map((id) => id.trim()).filter(Boolean)));
+    const emails = Array.from(
+      new Set((activeQuery.emails ?? []).map((e) => e.trim().toLowerCase()).filter(Boolean)),
+    );
     const timer = setTimeout(() => {
       setFetchedLoading(true);
       setFetchedError(null);
-      const userIds = JSON.parse(userIdsKey) as string[];
-      const emails = JSON.parse(emailsKey) as string[];
       void mobileApi
-        .getCalendarAvailability(query.serverUrl, query.token, {
+        .getCalendarAvailability(activeQuery.serverUrl, activeQuery.token, {
           from: dw.from.toISOString(),
           to: dw.to.toISOString(),
           userIds,
           emails,
           includeOrganizer: true,
-          durationMinutes: Math.max(5, Math.min(1440, Math.round(query.durationMinutes || 60))),
+          durationMinutes: Math.max(
+            5,
+            Math.min(1440, Math.round(activeQuery.durationMinutes || 60)),
+          ),
           slotStepMinutes: 30,
           timezone,
           proposedStartAt: dt.toISOString(),
-          excludeMeetingId: query.excludeMeetingId ?? null,
-          excludeOccurrenceStartAt: query.excludeOccurrenceStartAt ?? null,
+          excludeMeetingId: activeQuery.excludeMeetingId ?? null,
+          excludeOccurrenceStartAt: activeQuery.excludeOccurrenceStartAt ?? null,
           forceRefresh: false,
         })
         .then((res) => {
@@ -191,30 +213,16 @@ export function AvailabilityStatusStrip({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [
-    controlledData,
-    emailsKey,
-    query?.dateStr,
-    query?.durationMinutes,
-    query?.excludeMeetingId,
-    query?.excludeOccurrenceStartAt,
-    query?.serverUrl,
-    query?.timeStr,
-    query?.token,
-    query,
-    timezone,
-    userIdsKey,
-  ]);
+  }, [isControlled, queryKey, timezone]);
 
-  const isControlled = controlledData !== undefined;
   const data = isControlled ? controlledData : fetchedData;
   const loading = isControlled ? Boolean(controlledLoading) : fetchedLoading;
   const error = isControlled ? (controlledError ?? null) : fetchedError;
   const summary = data?.proposedSummary ?? null;
 
   useEffect(() => {
-    onSummaryChange?.(summary);
-  }, [onSummaryChange, summary]);
+    onSummaryChangeRef.current?.(summary);
+  }, [summary]);
 
   const conflicts = useMemo(
     () =>
@@ -318,15 +326,17 @@ export function AvailabilityStatusStrip({
     >
       <View style={s.headRow}>
         <View style={s.headLeft}>
-          {loading ? (
-            <ActivityIndicator size="small" color={colors.accent} />
-          ) : (
-            <Ionicons
-              name={hasHard ? "warning" : hasTent ? "help-circle" : "checkmark-circle"}
-              size={16}
-              color={cardTone.fg}
-            />
-          )}
+          <View style={s.headIconBox}>
+            {loading ? (
+              <ActivityIndicator size="small" color={colors.accent} />
+            ) : (
+              <Ionicons
+                name={hasHard ? "warning" : hasTent ? "help-circle" : "checkmark-circle"}
+                size={16}
+                color={cardTone.fg}
+              />
+            )}
+          </View>
           <Text style={s.summaryText}>{statusText}</Text>
         </View>
         <Badge
@@ -432,6 +442,7 @@ const useStyles = createThemedStyles((colors) => ({
     gap: 8,
   },
   headLeft: { flex: 1, flexDirection: "row", alignItems: "center", gap: 7 },
+  headIconBox: { width: 20, height: 20, alignItems: "center", justifyContent: "center" },
   summaryText: { flex: 1, color: colors.text, fontSize: 12.5, fontWeight: "700" },
   conflictNames: { color: colors.textSecondary, fontSize: 11.5, paddingLeft: 23 },
   noDataText: { color: colors.textMuted, fontSize: 11, paddingLeft: 23 },

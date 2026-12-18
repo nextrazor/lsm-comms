@@ -102,6 +102,7 @@ export function WorkspaceChatOverlay({
   return (
     <View collapsable={false} accessibilityViewIsModal aria-modal style={StyleSheet.absoluteFill}>
       <ChatDetailScreen
+        key={conversation.id}
         serverUrl={serverUrl}
         token={token}
         currentUserId={user.id}

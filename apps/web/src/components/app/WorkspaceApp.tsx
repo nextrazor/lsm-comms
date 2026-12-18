@@ -1,11 +1,13 @@
 import {
   type ConversationSummaryDTO,
   formatGroupHeaderSubtitle,
+  isBotApiUser,
   isPlushkinDm,
   type PublicUser,
 } from "@lsm/shared/client";
 import {
   CalendarClock,
+  History,
   Loader2,
   MessageSquare,
   Plus,
@@ -240,9 +242,11 @@ export function WorkspaceApp({
   const [openConvMenuId, setOpenConvMenuId] = useState<string | null>(null);
   const [composeMenuOpen, setComposeMenuOpen] = useState(false);
   const [chatHeaderMenuOpen, setChatHeaderMenuOpen] = useState(false);
-  const [chatPanelCmd, setChatPanelCmd] = useState<{ kind: "media" | "clean"; seq: number } | null>(
-    null,
-  );
+  const [chatPanelCmd, setChatPanelCmd] = useState<{
+    conversationId: string;
+    kind: "media" | "calls" | "clean";
+    seq: number;
+  } | null>(null);
   const [railNotificationsOpen, setRailNotificationsOpen] = useState(false);
   const [railProfileOpen, setRailProfileOpen] = useState(false);
   const [downloadAppsOpen, setDownloadAppsOpen] = useState(false);
@@ -466,6 +470,7 @@ export function WorkspaceApp({
     onCallBackNotification: handleCallBackNotification,
     onOpenCalendarFromNotification: handleOpenCalendarFromNotification,
     onUnseenMeetingsUpdated: calendarDom.setUnseenMeetingsCount,
+    onMeetingUpdatedEvent: meetingsDom.handleMeetingUpdatedEvent,
     onCallMerged: (p) => void directCalls.handleCallMergedEvent(p),
     onHeldCallEnded: directCalls.handleHeldCallEndedRemotely,
     shownMissedCallToastIdsRef,
@@ -1097,6 +1102,26 @@ export function WorkspaceApp({
 
   const conversationHeaderEndActions = activeConversation ? (
     <div className="flex items-center gap-0.5 sm:gap-1">
+      {activeConversation.type === "dm" &&
+        !activeIsPlushkinBot &&
+        !isBotApiUser(activeConversation.peerUser) && (
+          <button
+            type="button"
+            data-testid="chat-header-call-history-btn"
+            onClick={() =>
+              setChatPanelCmd((p) => ({
+                conversationId: activeConversation.id,
+                kind: "calls",
+                seq: (p?.seq ?? 0) + 1,
+              }))
+            }
+            title="История звонков 1-на-1"
+            aria-label="История звонков 1-на-1"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-fg-muted hover:bg-tint-strong hover:text-fg transition cursor-pointer"
+          >
+            <History className="h-4 w-4" />
+          </button>
+        )}
       {(activeConversation.type === "group" || activeConversation.type === "channel") && (
         <button
           type="button"
@@ -1119,11 +1144,31 @@ export function WorkspaceApp({
         onToggleOpen={() => setChatHeaderMenuOpen((v) => !v)}
         onOpenSharedMedia={() => {
           setChatHeaderMenuOpen(false);
-          setChatPanelCmd((p) => ({ kind: "media", seq: (p?.seq ?? 0) + 1 }));
+          setChatPanelCmd((p) => ({
+            conversationId: activeConversation.id,
+            kind: "media",
+            seq: (p?.seq ?? 0) + 1,
+          }));
         }}
+        onOpenCallHistory={
+          !activeIsPlushkinBot && !isBotApiUser(activeConversation.peerUser)
+            ? () => {
+                setChatHeaderMenuOpen(false);
+                setChatPanelCmd((p) => ({
+                  conversationId: activeConversation.id,
+                  kind: "calls",
+                  seq: (p?.seq ?? 0) + 1,
+                }));
+              }
+            : undefined
+        }
         onOpenClean={() => {
           setChatHeaderMenuOpen(false);
-          setChatPanelCmd((p) => ({ kind: "clean", seq: (p?.seq ?? 0) + 1 }));
+          setChatPanelCmd((p) => ({
+            conversationId: activeConversation.id,
+            kind: "clean",
+            seq: (p?.seq ?? 0) + 1,
+          }));
         }}
         onToggleMute={() => {
           setChatHeaderMenuOpen(false);
@@ -1235,13 +1280,6 @@ export function WorkspaceApp({
     matchedConversations: messenger.filteredMessengerConversations,
     isExternalUser,
   });
-  const filteredMeetings = normSearch
-    ? meetingsDom.meetings.filter(
-        (m) =>
-          m.title.toLowerCase().includes(normSearch) ||
-          m.inviteSlug.toLowerCase().includes(normSearch),
-      )
-    : meetingsDom.meetings;
   const isArchiveOpen = messenger.archiveExpanded || Boolean(normSearch);
   const archiveUnreadCount = messenger.archivedInView.reduce(
     (acc, i) => ((i.unreadCount || 0) > 0 ? acc + i.unreadCount : i.markedUnread ? acc + 1 : acc),
@@ -1307,7 +1345,7 @@ export function WorkspaceApp({
           <aside
             data-testid="chat-sidebar"
             data-compact={isChatListCompact ? "true" : "false"}
-            className={`${showMobileMain ? "hidden md:flex" : "flex"} ${isChatListCompact ? "w-full md:w-[72px] lg:w-[72px]" : "w-full md:w-[312px] lg:w-[336px]"} shrink-0 min-h-0 flex-col border-r border-line bg-[var(--lsm-surface)] transition-[width] duration-200 ease-out`}
+            className={`${showMobileMain ? "hidden md:flex" : "flex"} ${isChatListCompact ? "w-full md:w-[72px] lg:w-[72px]" : effectiveNav === "meetings" ? "w-full md:w-[348px] lg:w-[388px]" : "w-full md:w-[312px] lg:w-[336px]"} shrink-0 min-h-0 flex-col border-r border-line bg-[var(--lsm-surface)] transition-[width] duration-200 ease-out`}
           >
             <ChatSidebarHeader
               effectiveNav={effectiveNav}
@@ -1506,11 +1544,12 @@ export function WorkspaceApp({
 
             {effectiveNav === "meetings" && !isExternalUser && (
               <MeetingsSidebarList
-                meetings={filteredMeetings}
+                meetings={meetingsDom.meetings}
                 selectedMeetingId={selectedMeetingObj?.id ?? null}
                 highlightedNewKeys={calendarDom.highlightedNewKeys}
                 normSearch={normSearch}
                 startingInstantMeeting={meetingsDom.startingInstantMeeting}
+                isAdmin={user.role === "admin"}
                 onStartInstantMeeting={() => void meetingsDom.handleStartInstantMeeting()}
                 onOpenScheduleModal={() => calendarDom.handleOpenCreateMeetingModal()}
                 onOpenAiModal={calendarDom.handleOpenAiMeetingModal}
@@ -1520,6 +1559,8 @@ export function WorkspaceApp({
                   meetingsDom.setSelectedMeeting(m);
                   setMobileDetailOpen(true);
                 }}
+                onJoinMeeting={meetingsDom.handleOpenPreJoin}
+                onEditMeeting={calendarDom.handleOpenEditMeetingModal}
               />
             )}
           </aside>
@@ -1770,6 +1811,9 @@ export function WorkspaceApp({
                 onOpenEdit={calendarDom.handleOpenEditMeetingModal}
                 onEndMeeting={(id) => void meetingsDom.handleEndMeeting(id)}
                 onOpenUserProfile={messenger.handleOpenUserProfileById}
+                onOpenDirectChat={(convId) => {
+                  openChatConv(convId);
+                }}
               />
             ) : (
               <div className="flex h-full items-center justify-center p-6">
@@ -1828,6 +1872,17 @@ export function WorkspaceApp({
                 headerActions={conversationHeaderActions}
                 headerEndActions={conversationHeaderEndActions}
                 externalPanelCommand={chatPanelCmd}
+                onOpenCallArtifacts={(callId, tab) => {
+                  void meetingsDom.handleOpenMeetingArtifactsById(callId, tab);
+                  setMobileDetailOpen(true);
+                }}
+                onStartDirectCall={
+                  activeConversation.type === "dm" &&
+                  !activeIsPlushkinBot &&
+                  !isBotApiUser(activeConversation.peerUser)
+                    ? () => void directCalls.handleStartDirectCall(activeConversation.id)
+                    : undefined
+                }
                 onMobileBack={() => setMobileDetailOpen(false)}
                 telegram={tg.chatPanelTelegram(activeConversation, canManageMembers)}
               />

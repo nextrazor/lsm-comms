@@ -40,11 +40,11 @@ function resolveBtnColors(variant: BtnVariant, isDisabled: boolean, colors: Them
   const solid = variant === "primary" || variant === "danger" || variant === "success";
   const bg =
     variant === "primary"
-      ? colors.accent
+      ? colors.accentFill
       : variant === "danger"
-        ? colors.danger
+        ? colors.dangerFill
         : variant === "success"
-          ? colors.success
+          ? colors.liveFill
           : variant === "secondary"
             ? isDisabled
               ? colors.surfaceSubtle
@@ -91,6 +91,7 @@ export function Btn(props: {
       accessibilityLabel={props.accessibilityLabel ?? props.label}
       accessibilityState={{ disabled: isDisabled, busy: Boolean(loading) }}
       disabled={isDisabled}
+      hitSlop={size === "xs" ? 6 : undefined}
       onPress={props.onPress}
       style={({ pressed }) => [
         s.btn,
@@ -108,9 +109,11 @@ export function Btn(props: {
       ) : props.icon ? (
         <Ionicons name={props.icon} size={iconSize} color={fg} />
       ) : null}
-      <Text style={[s.btnText, { fontSize, color: fg }, props.textStyle]} numberOfLines={1}>
-        {props.label}
-      </Text>
+      {props.label ? (
+        <Text style={[s.btnText, { fontSize, color: fg }, props.textStyle]} numberOfLines={1}>
+          {props.label}
+        </Text>
+      ) : null}
     </Pressable>
   );
 }

@@ -140,6 +140,9 @@ export function VideoStage({
             remotePlayVolumes={remotePlayVolumes}
             onChangeRemotePlayVolume={onChangeRemotePlayVolume}
             onFlipCamera={onFlipCamera}
+            canModerate={canModerate}
+            remoteNoiseSuppressions={remoteNoiseSuppressions}
+            onModerate={onModerate}
             onHide={() => setStripHidden(true)}
           />
         ) : null}
@@ -243,6 +246,9 @@ export function VideoStage({
               remotePlayVolumes={remotePlayVolumes}
               onChangeRemotePlayVolume={onChangeRemotePlayVolume}
               onFlipCamera={onFlipCamera}
+              canModerate={canModerate}
+              remoteNoiseSuppressions={remoteNoiseSuppressions}
+              onModerate={onModerate}
               onHide={() => setStripHidden(true)}
             />
           ) : null}

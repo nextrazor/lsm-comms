@@ -108,6 +108,8 @@ export function SchedulingAssistantView({
   const handledTickRef = useRef(0);
   const onDataChangeRef = useRef(onDataChange);
   onDataChangeRef.current = onDataChange;
+  const onSummaryChangeRef = useRef(onSummaryChange);
+  onSummaryChangeRef.current = onSummaryChange;
 
   const dayWindow = useMemo(() => getDayWindowInTimezone(dateStr, timezone), [dateStr, timezone]);
   const proposedDate = useMemo(
@@ -220,8 +222,8 @@ export function SchedulingAssistantView({
   const summary = data?.proposedSummary ?? null;
 
   useEffect(() => {
-    onSummaryChange?.(summary);
-  }, [onSummaryChange, summary]);
+    onSummaryChangeRef.current?.(summary);
+  }, [summary]);
 
   const suggestedSlots = useMemo(() => {
     const raw = data?.suggestedSlots ?? [];

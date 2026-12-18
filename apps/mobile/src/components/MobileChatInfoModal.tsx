@@ -1,9 +1,12 @@
 import { Ionicons } from "@expo/vector-icons";
-import type {
-  ConversationMemberDTO,
-  ConversationSummaryDTO,
-  PublicUser,
-  UserRole,
+import {
+  type ConversationMemberDTO,
+  type ConversationSummaryDTO,
+  isBotApiUser,
+  isPlushkinDm,
+  type MeetingSummary,
+  type PublicUser,
+  type UserRole,
 } from "@lsm/shared/client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, ScrollView, Text, View } from "react-native";
@@ -26,6 +29,7 @@ import { ChatInfoEditForm } from "./chat/ChatInfoEditForm";
 import { ChatInfoHeroAndActions } from "./chat/ChatInfoHeroAndActions";
 import { ChatInfoMembersSection } from "./chat/ChatInfoMembersSection";
 import { MobileChatBansSection } from "./chat/MobileChatBansSection";
+import type { MobileCallArtifactTab } from "./chat/MobileConversationCallsSection";
 import { MobileInviteLinksSection } from "./chat/MobileInviteLinksSection";
 import { SharedMediaContent } from "./chat/SharedMediaSheet";
 
@@ -53,6 +57,8 @@ interface MobileChatInfoModalProps {
   onOpenSearch: () => void;
   /** Bot management for groups AND channels (hidden for DMs / guests). */
   onOpenBots?: () => void;
+  onStartCall?: () => void;
+  onOpenCallArtifacts?: (meeting: MeetingSummary, tab: MobileCallArtifactTab) => void;
 }
 
 export function MobileChatInfoModal({
@@ -76,6 +82,8 @@ export function MobileChatInfoModal({
   onOpenFolders,
   onOpenSearch,
   onOpenBots,
+  onStartCall,
+  onOpenCallArtifacts,
 }: MobileChatInfoModalProps) {
   const { colors } = useAppTheme();
   const s = useStyles();
@@ -298,14 +306,26 @@ export function MobileChatInfoModal({
         </View>
       ) : null}
 
-      {effectiveTab === "media" ? (
+      {visible && effectiveTab === "media" ? (
         <SharedMediaContent
           serverUrl={serverUrl}
           token={token}
           conversationId={conversation.id}
+          conversationType={conversation.type}
+          showCallsTab={
+            (conversation.type === "dm" || conversation.type === "group") &&
+            !isPlushkinDm(conversation) &&
+            !isBotApiUser(conversation.peerUser)
+          }
           onJumpToMessage={onJumpToMessage}
           onOpenImage={onOpenImage}
           onCloseParent={onClose}
+          onStartCall={onStartCall ? () => runAfterClose(onStartCall) : undefined}
+          onOpenCallArtifacts={
+            onOpenCallArtifacts
+              ? (meeting, t) => runAfterClose(() => onOpenCallArtifacts(meeting, t))
+              : undefined
+          }
         />
       ) : effectiveTab === "members" && !isDm ? (
         <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">

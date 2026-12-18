@@ -1,6 +1,11 @@
 import { and, desc, eq, inArray, ne } from "drizzle-orm";
 import { db } from "../db/index.js";
-import { callSessions, meetingParticipants, recordings } from "../db/schema.js";
+import {
+  callSessions,
+  conversationMembers,
+  meetingParticipants,
+  recordings,
+} from "../db/schema.js";
 import { HttpError } from "../lib/http.js";
 import { getSocketServer } from "../realtime/socket.js";
 import { dispatchRecordingReadyWebhooks } from "./ai-connector.js";
@@ -75,16 +80,29 @@ export async function hasOtherActiveRecording(
 export async function emitMeetingUpdatedForParticipants(meeting: {
   id: string;
   createdById: string | null;
+  conversationId?: string | null;
 }): Promise<void> {
   const io = getSocketServer();
   if (!io) return;
   try {
-    const parts = await db
-      .select({ userId: meetingParticipants.userId })
-      .from(meetingParticipants)
-      .where(eq(meetingParticipants.callSessionId, meeting.id));
+    const [parts, members] = await Promise.all([
+      db
+        .select({ userId: meetingParticipants.userId })
+        .from(meetingParticipants)
+        .where(eq(meetingParticipants.callSessionId, meeting.id)),
+      meeting.conversationId
+        ? db
+            .select({ userId: conversationMembers.userId })
+            .from(conversationMembers)
+            .where(eq(conversationMembers.conversationId, meeting.conversationId))
+        : Promise.resolve([]),
+    ]);
     const seen = new Set<string>();
-    for (const uid of [...parts.map((p) => p.userId), meeting.createdById ?? ""]) {
+    for (const uid of [
+      ...parts.map((p) => p.userId),
+      ...members.map((m) => m.userId),
+      meeting.createdById ?? "",
+    ]) {
       if (!uid || seen.has(uid)) continue;
       seen.add(uid);
       io.to(`user:${uid}`).emit("meeting:updated", { meetingId: meeting.id });

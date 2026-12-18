@@ -29,6 +29,7 @@ export function computeSuggestedSlots(params: {
   slotStepMinutes: number;
   timezone: string;
   proposedStartMs: number | null;
+  nowMs?: number;
 }): SuggestedTimeSlotDTO[] {
   const {
     attendees,
@@ -39,11 +40,11 @@ export function computeSuggestedSlots(params: {
     slotStepMinutes,
     timezone,
     proposedStartMs,
+    nowMs = Date.now(),
   } = params;
   if (attendees.length === 0) return [];
   const durationMs = durationMinutes * 60_000;
   const stepMs = slotStepMinutes * 60_000;
-  const nowMs = Date.now();
   const workingHoursList = attendees.map((a) => a.workingHours);
   const candidates: SuggestedTimeSlotDTO[] = [];
 

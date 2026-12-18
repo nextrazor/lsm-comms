@@ -6,6 +6,7 @@ import {
   Folder,
   Images,
   MoreHorizontal,
+  Phone,
   Pin,
   PinOff,
   Search,
@@ -21,6 +22,7 @@ export function ConversationHeaderMenu({
   canModerate = false,
   onToggleOpen,
   onOpenSharedMedia,
+  onOpenCallHistory,
   onOpenClean,
   onToggleMute,
   onTogglePin,
@@ -35,6 +37,7 @@ export function ConversationHeaderMenu({
   canModerate?: boolean;
   onToggleOpen: () => void;
   onOpenSharedMedia?: () => void;
+  onOpenCallHistory?: () => void;
   onOpenClean?: () => void;
   onToggleMute: () => void;
   onTogglePin: () => void;
@@ -78,6 +81,17 @@ export function ConversationHeaderMenu({
               <span>Медиа, файлы и ссылки</span>
             </button>
           )}
+          {onOpenCallHistory && (conv.type === "dm" || conv.type === "group") && (
+            <button
+              type="button"
+              data-testid="chat-call-history-menu-btn"
+              onClick={onOpenCallHistory}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-surface-hover transition"
+            >
+              <Phone className="h-3.5 w-3.5 text-fg-muted" />
+              <span>История звонков</span>
+            </button>
+          )}
           <button
             type="button"
             data-testid="conv-header-mute-btn"
@@ -86,7 +100,7 @@ export function ConversationHeaderMenu({
             className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-surface-hover disabled:opacity-50 transition"
           >
             {muted ? (
-              <BellOff className="h-3.5 w-3.5 text-amber-400" />
+              <BellOff className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
             ) : (
               <Bell className="h-3.5 w-3.5 text-fg-muted" />
             )}

@@ -12,6 +12,8 @@ import { mobileApi } from "../../api";
 import { MobileUserAvatar } from "../../components/MobileUserAvatar";
 import {
   buildUserEmailIndex,
+  collectExcludedParticipantEmails,
+  dedupeExchangeGalContacts,
   resolveParticipantEmailInput,
 } from "../../components/meeting/participantPickerHelpers";
 import { TABULAR_NUMS, useAppTheme } from "../../theme";
@@ -97,11 +99,47 @@ export function SchedulingAddAttendeesCard({
     [currentUserId, users],
   );
 
+  const organizerEmails = useMemo(
+    () => collectExcludedParticipantEmails(users, [currentUserId]),
+    [currentUserId, users],
+  );
+
+  const galExcludedEmails = useMemo(() => {
+    const excluded = collectExcludedParticipantEmails(users, [currentUserId, ...participantIds]);
+    for (const email of extraEmails) {
+      const clean = email.trim().toLowerCase();
+      if (clean) excluded.add(clean);
+    }
+    return excluded;
+  }, [currentUserId, extraEmails, participantIds, users]);
+
+  const visibleColleagueEmails = useMemo(() => {
+    const emails = new Set<string>();
+    for (const u of addableUsers) {
+      if (u.email) {
+        const clean = u.email.trim().toLowerCase();
+        if (clean) emails.add(clean);
+      }
+    }
+    return emails;
+  }, [addableUsers]);
+
+  const dedupedGalResults = useMemo(
+    () =>
+      dedupeExchangeGalContacts({
+        contacts: galResults,
+        excludedEmails: galExcludedEmails,
+        shownColleagueEmails: visibleColleagueEmails,
+      }),
+    [galExcludedEmails, galResults, visibleColleagueEmails],
+  );
+
   const addEmail = (raw: string, fromGal = false) => {
     const res = resolveParticipantEmailInput({
       raw,
       fromGal,
       userEmailIndex,
+      excludedEmails: organizerEmails,
       selectedIds: participantIds,
       externalEmails: extraEmails,
     });
@@ -220,11 +258,11 @@ export function SchedulingAddAttendeesCard({
             <Text style={[s.emailErrorText, { color: colors.dangerText }]}>{emailError}</Text>
           ) : null}
           {galBusy ? <ActivityIndicator size="small" color={colors.accent} /> : null}
-          {galResults.length > 0 ? (
+          {dedupedGalResults.length > 0 ? (
             <View style={s.dropdown}>
-              {galResults.slice(0, 6).map((c) => (
+              {dedupedGalResults.slice(0, 6).map((c) => (
                 <Pressable
-                  key={c.email}
+                  key={c.email.trim().toLowerCase()}
                   onPress={() => addEmail(c.email, true)}
                   style={s.dropdownRow}
                 >

@@ -3,6 +3,7 @@ import {
   buildAuthAssetUrl,
   type ConversationAttachmentItemDTO,
   type ConversationLinkItemDTO,
+  type MeetingSummary,
 } from "@lsm/shared/client";
 import { useVideoPlayer, VideoView } from "expo-video";
 import { useCallback, useEffect, useState } from "react";
@@ -22,26 +23,30 @@ import type { LightboxMediaItem } from "../../lib/imageLightboxMath";
 import { saveRemoteFileToDevice } from "../../lib/mobileFileShare";
 import { shareOrDownloadRemoteFile } from "../../screens/chatDetailHelpers";
 import { formatShortDateTime, useAppTheme } from "../../theme";
-import {
-  Btn,
-  createThemedStyles,
-  EmptyState,
-  ErrorBanner,
-  ModalSheet,
-  SegmentedTabs,
-} from "../../ui";
+import { Btn, EmptyState, ErrorBanner, ModalSheet, SegmentedTabs } from "../../ui";
 import { openMarkdownUrlSafe } from "../mobileMarkdownStyles";
+import {
+  type MobileCallArtifactTab,
+  MobileConversationCallsSection,
+} from "./MobileConversationCallsSection";
+import { useSharedMediaSheetStyles as useStyles } from "./sharedMediaSheetStyles";
 
-type MediaTabKind = "media" | "files" | "links";
+export type MediaTabKind = "media" | "files" | "links" | "calls";
 const PAGE_SIZE = 40;
 
 interface SharedMediaContentProps {
   serverUrl: string;
   token: string;
   conversationId: string;
+  conversationType?: "dm" | "group" | "channel" | "meeting";
+  showCallsTab?: boolean;
+  initialTab?: MediaTabKind;
+  onTabChange?: (tab: MediaTabKind) => void;
   onJumpToMessage: (messageId: string) => void;
   onOpenImage: (url: string, title: string, gallery?: LightboxMediaItem[]) => void;
   onCloseParent?: () => void;
+  onStartCall?: () => void;
+  onOpenCallArtifacts?: (meeting: MeetingSummary, tab: MobileCallArtifactTab) => void;
 }
 
 function SharedVideoModal({
@@ -101,17 +106,28 @@ export function SharedMediaContent({
   serverUrl,
   token,
   conversationId,
+  conversationType,
+  showCallsTab = false,
+  initialTab = "media",
+  onTabChange,
   onJumpToMessage,
   onOpenImage,
   onCloseParent,
+  onStartCall,
+  onOpenCallArtifacts,
 }: SharedMediaContentProps) {
   const { colors } = useAppTheme();
   const s = useStyles();
-  const [kind, setKind] = useState<MediaTabKind>("media");
+  const [kind, setKind] = useState<MediaTabKind>(
+    initialTab === "calls" && !showCallsTab ? "media" : initialTab,
+  );
+  useEffect(() => {
+    setKind(initialTab === "calls" && !showCallsTab ? "media" : initialTab);
+  }, [initialTab, showCallsTab]);
   const [mediaItems, setMediaItems] = useState<ConversationAttachmentItemDTO[]>([]);
   const [fileItems, setFileItems] = useState<ConversationAttachmentItemDTO[]>([]);
   const [linkItems, setLinkItems] = useState<ConversationLinkItemDTO[]>([]);
-  const [hasMore, setHasMore] = useState<Record<MediaTabKind, boolean>>({
+  const [hasMore, setHasMore] = useState<Record<"media" | "files" | "links", boolean>>({
     media: false,
     files: false,
     links: false,
@@ -124,7 +140,7 @@ export function SharedMediaContent({
   const [downloadPercent, setDownloadPercent] = useState<number | null>(null);
 
   const fetchTab = useCallback(
-    async (tab: MediaTabKind, before?: string) => {
+    async (tab: "media" | "files" | "links", before?: string) => {
       if (before) setLoadingMore(true);
       else setLoading(true);
       setErr(null);
@@ -155,6 +171,7 @@ export function SharedMediaContent({
   );
 
   useEffect(() => {
+    if (kind === "calls") return;
     void fetchTab(kind);
   }, [fetchTab, kind]);
 
@@ -185,6 +202,7 @@ export function SharedMediaContent({
   };
 
   const handleLoadMore = () => {
+    if (kind === "calls") return;
     const list = kind === "media" ? mediaItems : kind === "files" ? fileItems : linkItems;
     const last = list[list.length - 1];
     if (!last || loadingMore) return;
@@ -202,181 +220,203 @@ export function SharedMediaContent({
           { id: "media", label: "Медиа" },
           { id: "files", label: "Файлы" },
           { id: "links", label: "Ссылки" },
+          ...(showCallsTab ? [{ id: "calls" as const, label: "Звонки" }] : []),
         ]}
         value={kind}
-        onChange={setKind}
+        onChange={(next) => {
+          setKind(next);
+          onTabChange?.(next);
+        }}
         style={s.tabs}
       />
 
-      {err ? <ErrorBanner message={err} onDismiss={() => setErr(null)} /> : null}
-
-      {loading && activeItemsCount === 0 ? (
-        <View style={s.loadingBox}>
-          <ActivityIndicator color={colors.primary} />
-        </View>
-      ) : activeItemsCount === 0 ? (
-        <EmptyState
-          icon={
-            kind === "media"
-              ? "images-outline"
-              : kind === "files"
-                ? "document-outline"
-                : "link-outline"
-          }
-          title="Пусто"
-          description="В этом чате пока нет материалов в выбранном разделе."
+      {kind === "calls" ? (
+        <MobileConversationCallsSection
+          serverUrl={serverUrl}
+          token={token}
+          conversationId={conversationId}
+          conversationType={conversationType}
+          onStartCall={onStartCall}
+          onOpenCallArtifacts={onOpenCallArtifacts}
         />
       ) : (
-        <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={s.scrollContent}>
-          {kind === "media" ? (
-            <View style={s.grid}>
-              {mediaItems.map((item) => {
-                const url = buildAuthAssetUrl(serverUrl, item.url, token);
-                const isVideo = item.kind === "video";
-                return (
-                  <View key={item.id} style={s.gridCell}>
-                    <Pressable
-                      accessibilityRole="button"
-                      onPress={() => {
-                        if (isVideo) {
-                          setActiveVideo(item);
-                        } else {
-                          const gallery = mediaItems
-                            .filter((m) => m.kind !== "video")
-                            .map((m) => ({
-                              url: buildAuthAssetUrl(serverUrl, m.url, token),
-                              title: m.fileName,
-                              senderName: m.senderName,
-                              createdAt: m.createdAt,
-                            }));
-                          onOpenImage(url, item.fileName, gallery);
-                        }
-                      }}
-                      style={s.gridThumbPress}
-                    >
-                      {isVideo ? (
-                        <View style={s.videoTile}>
-                          <Ionicons name="play-circle" size={32} color="#ffffff" />
-                          <Text style={s.videoTileName} numberOfLines={1}>
-                            {item.fileName}
-                          </Text>
-                        </View>
-                      ) : (
-                        <Image source={{ uri: url }} style={s.gridImg} resizeMode="cover" />
-                      )}
-                    </Pressable>
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel="Перейти к сообщению"
-                      onPress={() => jump(item.messageId)}
-                      style={s.jumpOverlayBtn}
-                    >
-                      <Ionicons name="arrow-up-outline" size={12} color="#ffffff" />
-                    </Pressable>
-                  </View>
-                );
-              })}
-            </View>
-          ) : null}
+        <>
+          {err ? <ErrorBanner message={err} onDismiss={() => setErr(null)} /> : null}
 
-          {kind === "files" ? (
-            <View style={s.list}>
-              {fileItems.map((item) => {
-                const isDownloading = downloadingId === item.id;
-                return (
-                  <View key={item.id} style={s.rowCard}>
-                    <Pressable
-                      disabled={isDownloading}
-                      onPress={() => void handleSaveFile(item)}
-                      style={s.rowMain}
-                    >
-                      <View style={s.rowIcon}>
-                        {isDownloading ? (
-                          <ActivityIndicator size="small" color={colors.primary} />
-                        ) : (
-                          <Ionicons
-                            name={
-                              item.kind === "audio" ? "musical-notes-outline" : "document-outline"
-                            }
-                            size={19}
-                            color={colors.primary}
-                          />
-                        )}
-                      </View>
-                      <View style={s.rowMeta}>
-                        <Text style={s.rowTitle} numberOfLines={1}>
-                          {item.fileName}
-                        </Text>
-                        <Text style={s.rowSub} numberOfLines={1}>
-                          {isDownloading && downloadPercent !== null
-                            ? `Сохранение ${downloadPercent}% · ${formatFileSize(item.sizeBytes)}`
-                            : `${formatFileSize(item.sizeBytes)} · ${item.senderName} · ${formatShortDateTime(item.createdAt)}`}
-                        </Text>
-                      </View>
-                    </Pressable>
-                    <Pressable onPress={() => jump(item.messageId)} style={s.jumpChip}>
-                      <Ionicons name="locate-outline" size={16} color={colors.primary} />
-                    </Pressable>
-                  </View>
-                );
-              })}
+          {loading && activeItemsCount === 0 ? (
+            <View style={s.loadingBox}>
+              <ActivityIndicator color={colors.primary} />
             </View>
-          ) : null}
-
-          {kind === "links" ? (
-            <View style={s.list}>
-              {linkItems.map((item) => (
-                <View key={item.id} style={s.linkCard}>
-                  <View style={s.linkTop}>
-                    <Text style={s.linkMeta} numberOfLines={1}>
-                      {item.senderName} · {formatShortDateTime(item.createdAt)}
-                    </Text>
-                    <Pressable onPress={() => jump(item.messageId)} style={s.jumpChip}>
-                      <Ionicons name="locate-outline" size={15} color={colors.primary} />
-                    </Pressable>
-                  </View>
-                  <View style={s.urlsStack}>
-                    {item.urls.map((rawUrl) => {
-                      const preview = item.linkPreviews.find((lp) => lp.url === rawUrl);
-                      return (
+          ) : activeItemsCount === 0 ? (
+            <EmptyState
+              icon={
+                kind === "media"
+                  ? "images-outline"
+                  : kind === "files"
+                    ? "document-outline"
+                    : "link-outline"
+              }
+              title="Пусто"
+              description="В этом чате пока нет материалов в выбранном разделе."
+            />
+          ) : (
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={s.scrollContent}
+            >
+              {kind === "media" ? (
+                <View style={s.grid}>
+                  {mediaItems.map((item) => {
+                    const url = buildAuthAssetUrl(serverUrl, item.url, token);
+                    const isVideo = item.kind === "video";
+                    return (
+                      <View key={item.id} style={s.gridCell}>
                         <Pressable
-                          key={`${item.id}-${rawUrl}`}
+                          accessibilityRole="button"
                           onPress={() => {
-                            openMarkdownUrlSafe(rawUrl);
+                            if (isVideo) {
+                              setActiveVideo(item);
+                            } else {
+                              const gallery = mediaItems
+                                .filter((m) => m.kind !== "video")
+                                .map((m) => ({
+                                  url: buildAuthAssetUrl(serverUrl, m.url, token),
+                                  title: m.fileName,
+                                  senderName: m.senderName,
+                                  createdAt: m.createdAt,
+                                }));
+                              onOpenImage(url, item.fileName, gallery);
+                            }
                           }}
-                          style={s.urlItem}
+                          style={s.gridThumbPress}
                         >
-                          <Ionicons name="link-outline" size={14} color={colors.primary} />
-                          <View style={s.urlTextWrap}>
-                            {preview?.title ? (
-                              <Text style={s.urlTitle} numberOfLines={1}>
-                                {preview.title}
+                          {isVideo ? (
+                            <View style={s.videoTile}>
+                              <Ionicons name="play-circle" size={32} color="#ffffff" />
+                              <Text style={s.videoTileName} numberOfLines={1}>
+                                {item.fileName}
                               </Text>
-                            ) : null}
-                            <Text style={s.urlHref} numberOfLines={1}>
-                              {rawUrl}
+                            </View>
+                          ) : (
+                            <Image source={{ uri: url }} style={s.gridImg} resizeMode="cover" />
+                          )}
+                        </Pressable>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel="Перейти к сообщению"
+                          onPress={() => jump(item.messageId)}
+                          style={s.jumpOverlayBtn}
+                        >
+                          <Ionicons name="arrow-up-outline" size={12} color="#ffffff" />
+                        </Pressable>
+                      </View>
+                    );
+                  })}
+                </View>
+              ) : null}
+
+              {kind === "files" ? (
+                <View style={s.list}>
+                  {fileItems.map((item) => {
+                    const isDownloading = downloadingId === item.id;
+                    return (
+                      <View key={item.id} style={s.rowCard}>
+                        <Pressable
+                          disabled={isDownloading}
+                          onPress={() => void handleSaveFile(item)}
+                          style={s.rowMain}
+                        >
+                          <View style={s.rowIcon}>
+                            {isDownloading ? (
+                              <ActivityIndicator size="small" color={colors.primary} />
+                            ) : (
+                              <Ionicons
+                                name={
+                                  item.kind === "audio"
+                                    ? "musical-notes-outline"
+                                    : "document-outline"
+                                }
+                                size={19}
+                                color={colors.primary}
+                              />
+                            )}
+                          </View>
+                          <View style={s.rowMeta}>
+                            <Text style={s.rowTitle} numberOfLines={1}>
+                              {item.fileName}
+                            </Text>
+                            <Text style={s.rowSub} numberOfLines={1}>
+                              {isDownloading && downloadPercent !== null
+                                ? `Сохранение ${downloadPercent}% · ${formatFileSize(item.sizeBytes)}`
+                                : `${formatFileSize(item.sizeBytes)} · ${item.senderName} · ${formatShortDateTime(item.createdAt)}`}
                             </Text>
                           </View>
                         </Pressable>
-                      );
-                    })}
-                  </View>
+                        <Pressable onPress={() => jump(item.messageId)} style={s.jumpChip}>
+                          <Ionicons name="locate-outline" size={16} color={colors.primary} />
+                        </Pressable>
+                      </View>
+                    );
+                  })}
                 </View>
-              ))}
-            </View>
-          ) : null}
+              ) : null}
 
-          {hasMore[kind] ? (
-            <Btn
-              label="Загрузить ещё"
-              variant="secondary"
-              size="sm"
-              loading={loadingMore}
-              onPress={handleLoadMore}
-              style={s.loadMoreBtn}
-            />
-          ) : null}
-        </ScrollView>
+              {kind === "links" ? (
+                <View style={s.list}>
+                  {linkItems.map((item) => (
+                    <View key={item.id} style={s.linkCard}>
+                      <View style={s.linkTop}>
+                        <Text style={s.linkMeta} numberOfLines={1}>
+                          {item.senderName} · {formatShortDateTime(item.createdAt)}
+                        </Text>
+                        <Pressable onPress={() => jump(item.messageId)} style={s.jumpChip}>
+                          <Ionicons name="locate-outline" size={15} color={colors.primary} />
+                        </Pressable>
+                      </View>
+                      <View style={s.urlsStack}>
+                        {item.urls.map((rawUrl) => {
+                          const preview = item.linkPreviews.find((lp) => lp.url === rawUrl);
+                          return (
+                            <Pressable
+                              key={`${item.id}-${rawUrl}`}
+                              onPress={() => {
+                                openMarkdownUrlSafe(rawUrl);
+                              }}
+                              style={s.urlItem}
+                            >
+                              <Ionicons name="link-outline" size={14} color={colors.primary} />
+                              <View style={s.urlTextWrap}>
+                                {preview?.title ? (
+                                  <Text style={s.urlTitle} numberOfLines={1}>
+                                    {preview.title}
+                                  </Text>
+                                ) : null}
+                                <Text style={s.urlHref} numberOfLines={1}>
+                                  {rawUrl}
+                                </Text>
+                              </View>
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+                    </View>
+                  ))}
+                </View>
+              ) : null}
+
+              {hasMore[kind] ? (
+                <Btn
+                  label="Загрузить ещё"
+                  variant="secondary"
+                  size="sm"
+                  loading={loadingMore}
+                  onPress={handleLoadMore}
+                  style={s.loadMoreBtn}
+                />
+              ) : null}
+            </ScrollView>
+          )}
+        </>
       )}
 
       <SharedVideoModal
@@ -398,9 +438,14 @@ interface SharedMediaSheetProps {
   serverUrl: string;
   token: string;
   conversationId: string;
+  conversationType?: "dm" | "group" | "channel" | "meeting";
+  showCallsTab?: boolean;
+  initialTab?: MediaTabKind;
   onClose: () => void;
   onJumpToMessage: (messageId: string) => void;
   onOpenImage: (url: string, title: string, gallery?: LightboxMediaItem[]) => void;
+  onStartCall?: () => void;
+  onOpenCallArtifacts?: (meeting: MeetingSummary, tab: MobileCallArtifactTab) => void;
 }
 
 export function SharedMediaSheet({
@@ -408,127 +453,43 @@ export function SharedMediaSheet({
   serverUrl,
   token,
   conversationId,
+  conversationType,
+  showCallsTab = false,
+  initialTab = "media",
   onClose,
   onJumpToMessage,
   onOpenImage,
+  onStartCall,
+  onOpenCallArtifacts,
 }: SharedMediaSheetProps) {
+  const [activeTab, setActiveTab] = useState<MediaTabKind>(initialTab);
+  useEffect(() => {
+    if (visible) setActiveTab(initialTab === "calls" && !showCallsTab ? "media" : initialTab);
+  }, [visible, initialTab, showCallsTab]);
+
   return (
-    <ModalSheet visible={visible} onClose={onClose} title="Медиа, файлы и ссылки" maxHeight="88%">
-      <SharedMediaContent
-        serverUrl={serverUrl}
-        token={token}
-        conversationId={conversationId}
-        onJumpToMessage={onJumpToMessage}
-        onOpenImage={onOpenImage}
-        onCloseParent={onClose}
-      />
+    <ModalSheet
+      visible={visible}
+      onClose={onClose}
+      title={activeTab === "calls" ? "История звонков" : "Материалы чата"}
+      maxHeight="88%"
+    >
+      {visible ? (
+        <SharedMediaContent
+          serverUrl={serverUrl}
+          token={token}
+          conversationId={conversationId}
+          conversationType={conversationType}
+          showCallsTab={showCallsTab}
+          initialTab={initialTab}
+          onTabChange={setActiveTab}
+          onJumpToMessage={onJumpToMessage}
+          onOpenImage={onOpenImage}
+          onCloseParent={onClose}
+          onStartCall={onStartCall}
+          onOpenCallArtifacts={onOpenCallArtifacts}
+        />
+      ) : null}
     </ModalSheet>
   );
 }
-
-const useStyles = createThemedStyles((c) => ({
-  container: { flex: 1, minHeight: 280 },
-  tabs: { marginBottom: 10 },
-  loadingBox: { paddingVertical: 48, alignItems: "center" },
-  scrollContent: { paddingBottom: 18, gap: 10 },
-  grid: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    gap: 6,
-  },
-  gridCell: {
-    width: "31.8%",
-    aspectRatio: 1,
-    borderRadius: 10,
-    overflow: "hidden",
-    backgroundColor: c.surfaceAlt,
-  },
-  gridThumbPress: { width: "100%", height: "100%" },
-  gridImg: { width: "100%", height: "100%" },
-  videoTile: {
-    flex: 1,
-    backgroundColor: "#111827",
-    alignItems: "center",
-    justifyContent: "center",
-    padding: 6,
-    gap: 4,
-  },
-  videoTileName: { fontSize: 10, color: "#e5e7eb", fontWeight: "600" },
-  jumpOverlayBtn: {
-    position: "absolute",
-    top: 5,
-    right: 5,
-    width: 22,
-    height: 22,
-    borderRadius: 11,
-    backgroundColor: "rgba(0,0,0,0.62)",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  list: { gap: 8 },
-  rowCard: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    padding: 10,
-    borderRadius: 12,
-    backgroundColor: c.surface,
-    borderWidth: 1,
-    borderColor: c.surfaceBorder,
-  },
-  rowMain: { flex: 1, flexDirection: "row", alignItems: "center", gap: 10, minWidth: 0 },
-  rowIcon: {
-    width: 36,
-    height: 36,
-    borderRadius: 10,
-    backgroundColor: c.primarySurface,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  rowMeta: { flex: 1, minWidth: 0 },
-  rowTitle: { fontSize: 14, fontWeight: "600", color: c.text },
-  rowSub: { fontSize: 12, color: c.textMuted, marginTop: 2 },
-  jumpChip: {
-    width: 32,
-    height: 32,
-    borderRadius: 10,
-    backgroundColor: c.primarySurface,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  linkCard: {
-    padding: 10,
-    borderRadius: 12,
-    backgroundColor: c.surface,
-    borderWidth: 1,
-    borderColor: c.surfaceBorder,
-    gap: 6,
-  },
-  linkTop: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: 8,
-  },
-  linkMeta: { fontSize: 12, fontWeight: "600", color: c.textSecondary, flex: 1 },
-  urlsStack: { gap: 6 },
-  urlItem: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    padding: 8,
-    borderRadius: 8,
-    backgroundColor: c.surfaceAlt,
-  },
-  urlTextWrap: { flex: 1, minWidth: 0 },
-  urlTitle: { fontSize: 13, fontWeight: "600", color: c.text },
-  urlHref: { fontSize: 12, color: c.primary },
-  loadMoreBtn: { marginTop: 6 },
-  videoModalBox: {
-    borderRadius: 12,
-    overflow: "hidden",
-    backgroundColor: "#000000",
-  },
-  videoModalPlayer: { width: "100%", height: 240 },
-  videoModalFooter: { flexDirection: "row", justifyContent: "flex-end", gap: 8 },
-}));

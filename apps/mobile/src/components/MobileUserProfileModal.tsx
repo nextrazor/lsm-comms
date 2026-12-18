@@ -22,6 +22,7 @@ export interface MobileUserProfileModalProps {
   isSelf?: boolean;
   exchangeConnected?: boolean;
   onSendEmail?: (email: string) => void;
+  onOpenCallHistory?: () => void;
   onEditOwnProfile?: () => void;
   onAdminUpdated?: (updated: PublicUser) => void;
   onEditTags?: (user: PublicUser) => void;
@@ -41,6 +42,7 @@ export function MobileUserProfileModal({
   isSelf: isSelfProp,
   exchangeConnected,
   onSendEmail,
+  onOpenCallHistory,
   onEditOwnProfile,
   onAdminUpdated,
   onEditTags,
@@ -88,7 +90,7 @@ export function MobileUserProfileModal({
         fullWidth
       />
     ) : undefined
-  ) : onStartDm || onStartCall || showEmailAction ? (
+  ) : onStartDm || onStartCall || showEmailAction || onOpenCallHistory ? (
     <View style={s.footerCol}>
       <View style={s.actions}>
         {onStartCall ? (
@@ -131,6 +133,19 @@ export function MobileUserProfileModal({
           />
         ) : null}
       </View>
+      {onOpenCallHistory ? (
+        <Btn
+          label="История звонков"
+          icon="time-outline"
+          variant="secondary"
+          size="sm"
+          onPress={() => {
+            onClose();
+            onOpenCallHistory();
+          }}
+          fullWidth
+        />
+      ) : null}
       {onStartDm ? (
         <Btn
           label="Написать в чат"

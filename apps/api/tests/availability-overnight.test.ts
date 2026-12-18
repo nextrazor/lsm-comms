@@ -80,6 +80,7 @@ test("computeSuggestedSlots excludes no_data attendees from availableCount consi
     slotStepMinutes: 60,
     timezone: "Europe/Moscow",
     proposedStartMs: fromMs,
+    nowMs: Date.parse("2026-12-17T20:00:00.000Z"),
   });
 
   assert.ok(slots.length > 0);
@@ -101,6 +102,7 @@ test("computeSuggestedSlots supports full 24h (1440m) meetings starting at 00:00
     slotStepMinutes: 30,
     timezone: "Europe/Moscow",
     proposedStartMs: fromMs,
+    nowMs: Date.parse("2026-12-17T20:00:00.000Z"),
   });
   assert.equal(freeOnly.length, 1);
   assert.equal(freeOnly[0]?.allFree, true);
@@ -130,6 +132,7 @@ test("computeSuggestedSlots supports full 24h (1440m) meetings starting at 00:00
     slotStepMinutes: 30,
     timezone: "Europe/Moscow",
     proposedStartMs: fromMs,
+    nowMs: Date.parse("2026-12-17T20:00:00.000Z"),
   });
   assert.equal(withConflict.length, 1);
   assert.equal(withConflict[0]?.allFree, false);
@@ -216,6 +219,7 @@ test("computeSuggestedSlots offers evening 12h starts and daytime 24h starts whe
     slotStepMinutes: 60,
     timezone: "Europe/Moscow",
     proposedStartMs: Date.parse("2026-12-18T15:00:00.000Z"), // 18:00 MSK
+    nowMs: Date.parse("2026-12-17T20:00:00.000Z"),
   });
   assert.ok(
     slots12h.some((s) => Date.parse(s.endAt) > clampedToMs && Date.parse(s.startAt) < clampedToMs),
@@ -232,6 +236,7 @@ test("computeSuggestedSlots offers evening 12h starts and daytime 24h starts whe
     slotStepMinutes: 60,
     timezone: "Europe/Moscow",
     proposedStartMs: Date.parse("2026-12-18T07:00:00.000Z"), // 10:00 MSK
+    nowMs: Date.parse("2026-12-17T20:00:00.000Z"),
   });
   assert.ok(
     slots24h.some((s) => s.startAt === "2026-12-18T07:00:00.000Z"),
@@ -269,6 +274,7 @@ test("resolveAvailabilityQueryEndMs extends 6h (360m) evening-to-overnight slots
     slotStepMinutes: 60,
     timezone: "Europe/Moscow",
     proposedStartMs: Date.parse("2026-12-18T07:00:00.000Z"), // daytime proposed start
+    nowMs: Date.parse("2026-12-17T20:00:00.000Z"),
   });
   const overnightFree = slots6h.find(
     (s) => s.allFree && s.startAt === "2026-12-18T17:00:00.000Z", // 20:00–02:00 MSK
@@ -354,6 +360,7 @@ test("parseExplicitDurationMinutes ignores clock prepositions and computeSuggest
     slotStepMinutes: 60,
     timezone: "Europe/Moscow",
     proposedStartMs: Date.parse("2026-12-17T23:00:00.000Z"), // 02:00 MSK
+    nowMs: Date.parse("2026-12-17T20:00:00.000Z"),
   });
   assert.ok(
     earlySlots.some((s) => s.startAt === "2026-12-17T23:00:00.000Z"),

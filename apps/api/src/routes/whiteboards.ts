@@ -33,9 +33,11 @@ import {
   touchTopicLastMessage,
 } from "../services/chat-topics.js";
 import { assertConversationAccess } from "../services/conversation-access.js";
+import { emitMeetingUpdatedByConversation } from "../services/meeting-artifacts-meta.js";
 import { buildMeetingSummary, emitToRooms } from "../services/meeting-ops.js";
 import { markSenderReadAndNotifyNewMessage } from "../services/message-events.js";
 import { hydrateMessages } from "../services/message-hydration.js";
+import { emitMeetingUpdatedForParticipants } from "../services/recording-control.js";
 import { deleteObjectFromS3 } from "../services/s3.js";
 import { postSystemMessage } from "../services/system-message.js";
 import { resolveWhiteboardAccess, type WhiteboardRow } from "../services/whiteboard-access.js";
@@ -237,8 +239,11 @@ export async function registerWhiteboardRoutes(app: FastifyInstance): Promise<vo
         .select({
           callSessionId: meetingWhiteboards.callSessionId,
           breakoutRoomId: meetingWhiteboards.breakoutRoomId,
+          createdById: callSessions.createdById,
+          conversationId: callSessions.conversationId,
         })
         .from(meetingWhiteboards)
+        .innerJoin(callSessions, eq(meetingWhiteboards.callSessionId, callSessions.id))
         .where(eq(meetingWhiteboards.whiteboardId, board.id)),
       db
         .select({ s3Key: whiteboardFiles.s3Key })
@@ -264,6 +269,11 @@ export async function registerWhiteboardRoutes(app: FastifyInstance): Promise<vo
         boards: listRes.whiteboards,
         activeWhiteboardId: listRes.activeWhiteboardId,
       });
+      void emitMeetingUpdatedForParticipants({
+        id: link.callSessionId,
+        createdById: link.createdById,
+        conversationId: link.conversationId,
+      }).catch(() => {});
     }
     return { ok: true };
   });
@@ -330,6 +340,7 @@ export async function registerWhiteboardRoutes(app: FastifyInstance): Promise<vo
       "markSenderReadAndNotifyWhiteboardShare",
       { conversationId: data.conversationId },
     );
+    void emitMeetingUpdatedByConversation(data.conversationId).catch(() => {});
     const memberRows = await db
       .select({ id: conversationMembers.id })
       .from(conversationMembers)

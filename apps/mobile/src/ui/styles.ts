@@ -36,7 +36,7 @@ export const useControlStyles = createThemedStyles((colors, isDark) => ({
     gap: 6,
     borderRadius: RADII.lg,
   },
-  btnXs: { paddingHorizontal: 9, paddingVertical: 5, borderRadius: RADII.sm },
+  btnXs: { paddingHorizontal: 10, paddingVertical: 6, minHeight: 34, borderRadius: RADII.sm },
   btnSm: { paddingHorizontal: 12, paddingVertical: 7, borderRadius: RADII.md },
   btnMd: { paddingHorizontal: 14, paddingVertical: 10 },
   btnLg: { paddingHorizontal: 18, paddingVertical: 12.5 },

@@ -4,30 +4,27 @@ import {
   type ChatMessageDTO,
   clampMeetingDuration,
   formatDurationRu,
-  formatRecurrenceSummary,
   formatZonedDateStr,
   formatZonedHM,
   getZonedDayOffset,
   type MeetingInsightsResponseDTO,
   type MeetingSummary,
   type RecordingDTO,
+  type UserRole,
   type WhiteboardSummaryDTO,
 } from "@lsm/shared/client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Alert, Pressable, ScrollView, Share, Text, View } from "react-native";
+import { Alert, Pressable, ScrollView, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { mobileApi } from "../../api";
 import { MobileWhiteboardModal } from "../../components/whiteboard/MobileWhiteboardModal";
 import { BackPriority, useBackHandler } from "../../hooks/useBackHandler";
 import { saveRemoteFileToDevice } from "../../lib/mobileFileShare";
 import { SPACING, useAppTheme } from "../../theme";
-import { Badge, Btn, copyText, createThemedStyles, ErrorBanner, SegmentedTabs } from "../../ui";
+import { createThemedStyles, ErrorBanner, SegmentedTabs } from "../../ui";
 import { RescheduleMeetingModal } from "../calendar/RescheduleMeetingModal";
-import {
-  buildMeetingShareUrl,
-  getMeetingParticipantCountLabel,
-  resolveMeetingCardSchedule,
-} from "../meetingScheduleUi";
+import { buildMeetingShareUrl, resolveMeetingCardSchedule } from "../meetingScheduleUi";
+import { MeetingDetailsHeaderCard } from "./MeetingDetailsHeaderCard";
 import {
   MeetingDetailsChatTab,
   MeetingDetailsRecordingsTab,
@@ -39,6 +36,9 @@ interface MeetingDetailsScreenProps {
   serverUrl: string;
   token: string;
   meeting: MeetingSummary;
+  currentUserRole?: UserRole;
+  initialTab?: "chat" | "recordings" | "transcript" | "whiteboards";
+  hideMeetingActions?: boolean;
   onBack: () => void;
   onOpenPreJoin: (meeting: MeetingSummary) => void;
   onOpenMeetingChat: (meeting: MeetingSummary) => void;
@@ -50,6 +50,9 @@ export function MeetingDetailsScreen({
   serverUrl,
   token,
   meeting: initialMeeting,
+  currentUserRole,
+  initialTab,
+  hideMeetingActions = false,
   onBack,
   onOpenPreJoin,
   onOpenMeetingChat,
@@ -59,7 +62,17 @@ export function MeetingDetailsScreen({
   const { colors } = useAppTheme();
   const s = useStyles();
   const [meeting, setMeeting] = useState<MeetingSummary>(initialMeeting);
-  const [tab, setTab] = useState<"chat" | "recordings" | "transcript" | "whiteboards">("chat");
+  const [tab, setTab] = useState<"chat" | "recordings" | "transcript" | "whiteboards">(() => {
+    if (initialTab) return initialTab;
+    if (initialMeeting.callKind === "direct_call") {
+      const art = initialMeeting.artifactSummary;
+      if (art?.recordingCount) return "recordings";
+      if (art?.hasTranscript) return "transcript";
+      if (art?.whiteboardCount) return "whiteboards";
+      return "recordings";
+    }
+    return "chat";
+  });
   const [whiteboards, setWhiteboards] = useState<WhiteboardSummaryDTO[]>([]);
   const [wbLoading, setWbLoading] = useState(false);
   const [openBoard, setOpenBoard] = useState<WhiteboardSummaryDTO | null>(null);
@@ -103,7 +116,10 @@ export function MeetingDetailsScreen({
   const [trLoading, setTrLoading] = useState(false);
 
   const sched = resolveMeetingCardSchedule(meeting);
-  const canManage = Boolean(meeting.isOrganizer || meeting.canModerate);
+  const canManage = Boolean(
+    meeting.isOrganizer || currentUserRole === "admin" || meeting.canModerate,
+  );
+  const canEdit = Boolean(meeting.isOrganizer || currentUserRole === "admin");
   const rescheduleEvent = useMemo<CalendarEventDTO | null>(() => {
     if (!meeting.scheduledAt) return null;
     const dur = clampMeetingDuration(meeting.durationMinutes || 60);
@@ -296,136 +312,64 @@ export function MeetingDetailsScreen({
                   const dayOff = getZonedDayOffset(meeting.scheduledAt, endIso, tz);
                   return `${formatZonedDateStr(new Date(meeting.scheduledAt), tz)} ${formatZonedHM(meeting.scheduledAt, tz)}–${formatZonedHM(endIso, tz)}${dayOff > 0 ? ` (+${dayOff} д.)` : ""} · ${formatDurationRu(meeting.durationMinutes)} · ${tz}`;
                 })()
-              : `Мгновенная встреча · ${meeting.timezone}`}
+              : meeting.callKind === "direct_call"
+                ? `Звонок 1-на-1 · ${new Date(meeting.createdAt).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" })}`
+                : `Мгновенная встреча · ${meeting.timezone}`}
           </Text>
         </View>
       </View>
 
       <ScrollView contentContainerStyle={s.scrollContent} showsVerticalScrollIndicator={false}>
         <ErrorBanner message={error} onDismiss={() => setError(null)} />
-        <View style={s.badgesRow}>
-          <Badge
-            tone={sched.isEnded ? "neutral" : sched.isTooEarly ? "warning" : "success"}
-            label={sched.statusText}
-          />
-          {!meeting.allowExternalGuests ? <Badge tone="accent" label="Внутр." /> : null}
-          {meeting.lobbyEnabled ? <Badge tone="warning" label="Лобби" /> : null}
-          {meeting.recurrence && meeting.recurrence.frequency !== "none" ? (
-            <Badge
-              tone="violet"
-              icon="repeat"
-              label={formatRecurrenceSummary(
-                meeting.recurrence,
-                meeting.scheduledAt,
-                meeting.timezone,
-              )}
-            />
-          ) : null}
-          <Badge
-            tone="neutral"
-            icon="people-outline"
-            label={getMeetingParticipantCountLabel(meeting)}
-          />
-        </View>
-        {meeting.description ? <Text style={s.descText}>{meeting.description}</Text> : null}
-
-        <View style={s.primaryActions}>
-          <Btn
-            variant="primary"
-            icon="videocam"
-            label="Войти в ВКС"
-            disabled={sched.isEnded}
-            onPress={() => onOpenPreJoin(meeting)}
-            style={{ flex: 2 }}
-          />
-          <Btn
-            variant="secondary"
-            icon={copied ? "checkmark" : "copy-outline"}
-            label={copied ? "Готово" : "Ссылка"}
-            onPress={() =>
-              void copyText(shareUrl).then((ok) => {
-                if (ok) {
-                  setCopied(true);
-                  setTimeout(() => setCopied(false), 1800);
-                }
-              })
-            }
-            style={{ flex: 1 }}
-          />
-          <Btn
-            variant="secondary"
-            icon="share-outline"
-            label="Подел."
-            onPress={() =>
-              void Share.share({ title: meeting.title, message: `${meeting.title}\n${shareUrl}` })
-            }
-          />
-        </View>
-
-        {canManage ? (
-          <View style={s.manageRow}>
-            <Btn
-              size="sm"
-              variant="secondary"
-              icon="settings-outline"
-              label="Настройки"
-              onPress={() => onEditMeeting(meeting)}
-            />
-            {meeting.scheduledAt ? (
-              <Btn
-                size="sm"
-                variant="secondary"
-                icon="calendar-outline"
-                label="Перенести"
-                onPress={() => setRescheduleOpen(true)}
-              />
-            ) : null}
-            {meeting.status !== "ended" ? (
-              <Btn
-                size="sm"
-                variant="danger"
-                label="Завершить"
-                loading={busyAction}
-                onPress={() =>
-                  confirmAndRun(
-                    "Завершить встречу?",
-                    "Сессия звонка будет закрыта.",
-                    "Завершить",
-                    async () => {
-                      await mobileApi.endMeeting(serverUrl, token, meeting.id);
-                      onMeetingChanged();
-                      await refreshDetails();
-                    },
-                  )
-                }
-              />
-            ) : null}
-            <Btn
-              size="sm"
-              variant="ghost"
-              icon="trash-outline"
-              label="Удалить"
-              loading={busyAction}
-              onPress={() =>
-                confirmAndRun(
-                  "Удалить встречу?",
-                  "Встреча и расписание будут удалены.",
-                  "Удалить",
-                  async () => {
-                    await mobileApi.deleteMeeting(
-                      serverUrl,
-                      token,
-                      meeting.id,
-                      meeting.exchangeSynced ? "all" : undefined,
-                    );
-                    onMeetingChanged();
-                    onBack();
-                  },
-                )
-              }
-            />
-          </View>
-        ) : null}
+        <MeetingDetailsHeaderCard
+          meeting={meeting}
+          shareUrl={shareUrl}
+          copied={copied}
+          onCopied={() => {
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1800);
+          }}
+          isEnded={sched.isEnded}
+          isTooEarly={sched.isTooEarly}
+          statusText={sched.statusText}
+          canManage={canManage}
+          canEdit={canEdit}
+          busyAction={busyAction}
+          hideMeetingActions={hideMeetingActions}
+          onOpenPreJoin={onOpenPreJoin}
+          onOpenMeetingChat={onOpenMeetingChat}
+          onEditMeeting={onEditMeeting}
+          onOpenReschedule={() => setRescheduleOpen(true)}
+          onEndMeeting={() =>
+            confirmAndRun(
+              "Завершить встречу?",
+              "Сессия звонка будет закрыта.",
+              "Завершить",
+              async () => {
+                await mobileApi.endMeeting(serverUrl, token, meeting.id);
+                onMeetingChanged();
+                await refreshDetails();
+              },
+            )
+          }
+          onDeleteMeeting={() =>
+            confirmAndRun(
+              "Удалить встречу?",
+              "Встреча и расписание будут удалены.",
+              "Удалить",
+              async () => {
+                await mobileApi.deleteMeeting(
+                  serverUrl,
+                  token,
+                  meeting.id,
+                  meeting.exchangeSynced ? "all" : undefined,
+                );
+                onMeetingChanged();
+                onBack();
+              },
+            )
+          }
+        />
 
         <SegmentedTabs
           value={tab}
@@ -561,8 +505,4 @@ const useStyles = createThemedStyles((colors) => ({
   title: { color: colors.text, fontSize: 16, fontWeight: "700" },
   subtitle: { color: colors.textSecondary, fontSize: 12 },
   scrollContent: { padding: SPACING.md, gap: SPACING.md, paddingBottom: 32 },
-  badgesRow: { flexDirection: "row", flexWrap: "wrap", gap: 6 },
-  descText: { color: colors.textSecondary, fontSize: 13, lineHeight: 19 },
-  primaryActions: { flexDirection: "row", gap: 8 },
-  manageRow: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
 }));

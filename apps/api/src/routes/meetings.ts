@@ -25,6 +25,7 @@ import {
   type RecordingMode,
   roomFloorUpdateSchema,
   type ServerToClientEvents,
+  shouldShowInMeetingsList,
   startRecordingSchema,
   submitTranscriptAudioChunkSchema,
   submitTranscriptUtteranceSchema,
@@ -39,7 +40,7 @@ import {
   updateMeetingSchema,
   updateRecordingLayoutSchema,
 } from "@lsm/shared";
-import { and, asc, desc, eq, inArray, ne, or } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, ne, or, sql } from "drizzle-orm";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { db } from "../db/index.js";
@@ -59,7 +60,6 @@ import {
   meetingOccurrenceOverrides,
   meetingParticipants,
   meetingTranscriptSegments,
-  messages,
   recordings,
   users,
 } from "../db/schema.js";
@@ -70,7 +70,6 @@ import {
   toIso,
   toOverrideDto,
   toRecordingDto,
-  toSimpleMessageDto,
   toToolLogDto,
   toTranscriptDto,
 } from "../lib/serializers.js";
@@ -110,6 +109,11 @@ import {
   startMeetingRecording,
   updateMeetingRecordingLayout,
 } from "../services/livekit.js";
+import {
+  listScopedMeetingTranscriptMessages,
+  listVisibleDirectCallsWithArtifactsForUser,
+  notifyFirstTranscriptArtifact,
+} from "../services/meeting-artifacts-meta.js";
 import { clearPausedRecordingState } from "../services/meeting-empty-lifecycle.js";
 import {
   attachUnseenFlagToMeetings,
@@ -388,7 +392,10 @@ export async function listVisibleMeetingsForUser(
     .select()
     .from(callSessions)
     .where(and(eq(callSessions.kind, "meeting"), or(...conds)))
-    .orderBy(desc(callSessions.createdAt))
+    .orderBy(
+      sql`CASE WHEN ${callSessions.status} <> 'ended' OR ${callSessions.recurrence} IS NOT NULL THEN 0 ELSE 1 END`,
+      desc(callSessions.createdAt),
+    )
     .limit(limit);
 }
 
@@ -659,14 +666,25 @@ async function notifyInvitedMeetingUsers(
 }
 
 export async function registerMeetingRoutes(app: FastifyInstance): Promise<void> {
-  app.get<{ Querystring: { scope?: string; scheduledOnly?: string } }>(
+  app.get<{ Querystring: { scope?: string; scheduledOnly?: string; includeEmpty?: string } }>(
     "/api/v1/meetings",
     async (request) => {
       const auth = await requireEmployee(request);
+      const [meetingRows, directWithArtifacts] = await Promise.all([
+        listVisibleMeetingsForUser(auth.sub, 200),
+        request.query.scheduledOnly === "true"
+          ? Promise.resolve([])
+          : listVisibleDirectCallsWithArtifactsForUser(auth.sub, 80),
+      ]);
+      const combined = [...meetingRows, ...directWithArtifacts].sort(
+        (a, b) => b.createdAt.getTime() - a.createdAt.getTime(),
+      );
       let summaries = await attachUnseenFlagToMeetings(
-        await buildMeetingSummariesBatch(await listVisibleMeetingsForUser(auth.sub, 200), auth),
+        await buildMeetingSummariesBatch(combined, auth),
         auth.sub,
       );
+      if (request.query.includeEmpty !== "true")
+        summaries = summaries.filter((m) => shouldShowInMeetingsList(m));
       if (request.query.scope === "organized")
         summaries = summaries.filter((m) => isMeetingOrganizedByUser(m, auth.sub));
       if (request.query.scheduledOnly === "true")
@@ -735,7 +753,7 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
 
   app.get<{ Params: { id: string } }>("/api/v1/meetings/:id", async (request) => {
     const auth = await requireEmployee(request);
-    const meeting = await findMeetingOrThrow(request.params.id);
+    const meeting = await findMeetingOrThrow(request.params.id, false);
     if (!(await canUserViewMeeting(auth, meeting, { allowAdminOverride: true })))
       throw new HttpError(403, "Нет доступа к этой встрече");
     return { meeting: await buildMeetingSummary(meeting, auth) };
@@ -1726,20 +1744,7 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
         403,
         "Доступ к транскрибации этой встречи ограничен настройками организатора",
       );
-    return {
-      transcripts: (
-        await db
-          .select()
-          .from(messages)
-          .where(
-            and(
-              eq(messages.conversationId, meeting.conversationId),
-              eq(messages.type, "ai_summary"),
-            ),
-          )
-          .orderBy(asc(messages.createdAt))
-      ).map(toSimpleMessageDto),
-    };
+    return { transcripts: await listScopedMeetingTranscriptMessages(meeting) };
   });
 
   app.get<{ Params: { id: string }; Querystring: { token?: string; download?: string } }>(
@@ -2483,6 +2488,7 @@ export async function registerMeetingRoutes(app: FastifyInstance): Promise<void>
     getSocketServer()
       ?.to(`conversation:${meeting.conversationId}`)
       .emit("meeting:transcript_segment", dto);
+    notifyFirstTranscriptArtifact(meeting);
     const activeSessions = await getActiveAgentSessions(meeting.id);
     if (wakeWordDetected) markMeetingDirectFollowUpWindow(meeting.id, 11_000);
     const isDirect = wakeWordDetected || isMeetingInDirectFollowUpWindow(meeting.id);

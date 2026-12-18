@@ -301,7 +301,7 @@ const useStyles = createThemedStyles((colors) => ({
   },
   rowWrap: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 },
   secTitle: { color: colors.text, fontSize: 13, fontWeight: "700" },
-  mutedText: { color: colors.textDim, fontSize: 11 },
+  mutedText: { color: colors.textMuted, fontSize: 11 },
   descText: { color: colors.textSecondary, fontSize: 13, lineHeight: 19 },
   msgBubble: {
     gap: 3,

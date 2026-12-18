@@ -119,6 +119,7 @@ export function useWorkspaceSocket(opts: {
   onCallBackNotification: (o: { conversationId?: string; callerId?: string }) => Promise<void>;
   onOpenCalendarFromNotification?: (target: CalendarNotifTarget) => void;
   onUnseenMeetingsUpdated?: (unseenCount: number) => void;
+  onMeetingUpdatedEvent?: (meetingId: string) => void;
   onCallMerged?: (p: Parameters<ServerToClientEvents["call:merged"]>[0]) => void;
   onHeldCallEnded?: (callId: string) => void;
   shownMissedCallToastIdsRef: MutableRefObject<Set<string>>;
@@ -522,7 +523,10 @@ export function useWorkspaceSocket(opts: {
         }
       }
     };
-    const onMeetingUpdated: ServerToClientEvents["meeting:updated"] = () => scheduleMeetCal();
+    const onMeetingUpdated: ServerToClientEvents["meeting:updated"] = (p) => {
+      scheduleMeetCal();
+      if (p?.meetingId) c().onMeetingUpdatedEvent?.(p.meetingId);
+    };
     const onMeetingDeleted: ServerToClientEvents["meeting:deleted"] = (p) => {
       if (!active || userRole === "guest") return;
       const title = c().meetingsRef.current.find((m) => m.id === p.meetingId)?.title;

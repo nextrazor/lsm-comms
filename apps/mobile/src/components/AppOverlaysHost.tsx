@@ -5,6 +5,7 @@ import type {
   PublicUser,
   UserNotificationItem,
 } from "@lsm/shared/client";
+import { useMemo } from "react";
 import { Modal } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { mobileApi } from "../api";
@@ -145,15 +146,28 @@ export function AppOverlaysHost(p: AppOverlaysHostProps) {
     onOpenChangelogModal: () => p.setUpdateModalOpen(true),
   });
 
-  const availabilityRenderers = createMeetingAvailabilityRenderers({
-    serverUrl: p.serverUrl,
-    token: p.token,
-    users: p.users,
-    availableTags: p.availableTags,
-    currentUserId: p.user.id,
-    exchangeConnected,
-    onOpenExchangeSettings: () => p.setSettingsSheet({ open: true, tab: "exchange" }),
-  });
+  const onOpenExchangeSettings = p.setSettingsSheet;
+  const availabilityRenderers = useMemo(
+    () =>
+      createMeetingAvailabilityRenderers({
+        serverUrl: p.serverUrl,
+        token: p.token,
+        users: p.users,
+        availableTags: p.availableTags,
+        currentUserId: p.user.id,
+        exchangeConnected,
+        onOpenExchangeSettings: () => onOpenExchangeSettings({ open: true, tab: "exchange" }),
+      }),
+    [
+      p.serverUrl,
+      p.token,
+      p.users,
+      p.availableTags,
+      p.user.id,
+      exchangeConnected,
+      onOpenExchangeSettings,
+    ],
+  );
 
   return (
     <>

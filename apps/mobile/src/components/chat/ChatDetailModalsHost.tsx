@@ -1,18 +1,30 @@
-import type {
-  ChatFolderDTO,
-  ChatMessageDTO,
-  CleanMessagesInput,
-  ConversationMemberDTO,
-  ConversationSummaryDTO,
-  ConversationTopicDTO,
-  PinScope,
-  PublicUser,
-  ScheduledMessageDTO,
-  UserRole,
+import {
+  type ChatFolderDTO,
+  type ChatMessageDTO,
+  type CleanMessagesInput,
+  type ConversationMemberDTO,
+  type ConversationSummaryDTO,
+  type ConversationTopicDTO,
+  isBotApiUser,
+  isPlushkinDm,
+  type MeetingSummary,
+  type PinScope,
+  type PublicUser,
+  type ScheduledMessageDTO,
+  type UserRole,
 } from "@lsm/shared/client";
-import type { MutableRefObject, ReactNode } from "react";
+import {
+  type MutableRefObject,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+import { Modal } from "react-native";
 import { mobileApi } from "../../api";
 import type { LightboxMediaItem } from "../../lib/imageLightboxMath";
+import { MeetingDetailsScreen } from "../../screens/meetings/MeetingDetailsScreen";
 import type { MobileSocket } from "../../socket";
 import { FullEmojiPickerModal } from "../FullEmojiPickerModal";
 import { MobileChatInfoModal } from "../MobileChatInfoModal";
@@ -27,6 +39,7 @@ import { MobileUserProfileModal } from "../MobileUserProfileModal";
 import { AssignFoldersModal } from "./AssignFoldersModal";
 import { ChatFolderModal } from "./ChatFolderModal";
 import { CleanMessagesModal } from "./CleanMessagesModal";
+import type { MobileCallArtifactTab } from "./MobileConversationCallsSection";
 import { PinnedMessagesModal, PinScopeModal } from "./PinnedBannerAndModal";
 import { ScheduledMessagesDrawer } from "./ScheduledMessagesDrawer";
 import { SharedMediaSheet } from "./SharedMediaSheet";
@@ -55,6 +68,7 @@ interface ChatDetailModalsHostProps {
   pinsModalOpen: boolean;
   pinScopeTarget: ChatMessageDTO | null;
   sharedMediaOpen: boolean;
+  sharedMediaTab?: "media" | "files" | "links" | "calls";
   cleanOpen: boolean;
   reactionPickerTarget: ChatMessageDTO | null;
   scheduledDrawerOpen: boolean;
@@ -87,6 +101,7 @@ interface ChatDetailModalsHostProps {
   onClosePinScope: () => void;
   onPinWithScope: (msgId: string, scope: PinScope, unpin: boolean) => void;
   onCloseSharedMedia: () => void;
+  onOpenCallHistory?: () => void;
   onCloseClean: () => void;
   onEnterSelection: () => void;
   onClean: (payload: Omit<CleanMessagesInput, "threadRootId">) => Promise<void>;
@@ -118,6 +133,41 @@ interface ChatDetailModalsHostProps {
 }
 
 export function ChatDetailModalsHost(p: ChatDetailModalsHostProps) {
+  const [callArtifactModal, setCallArtifactModal] = useState<{
+    meeting: MeetingSummary;
+    tab: MobileCallArtifactTab;
+  } | null>(null);
+  const artifactTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(
+    () => () => {
+      if (artifactTimerRef.current) clearTimeout(artifactTimerRef.current);
+    },
+    [],
+  );
+
+  const openCallArtifactsModal = useCallback(
+    (meeting: MeetingSummary, tab: MobileCallArtifactTab, closeSheetFirst: boolean) => {
+      if (artifactTimerRef.current) clearTimeout(artifactTimerRef.current);
+      if (closeSheetFirst) {
+        p.onCloseSharedMedia();
+        artifactTimerRef.current = setTimeout(() => {
+          artifactTimerRef.current = null;
+          setCallArtifactModal({ meeting, tab });
+        }, 220);
+      } else {
+        setCallArtifactModal({ meeting, tab });
+      }
+    },
+    [p],
+  );
+
+  const canStartDmCall =
+    p.conversation.type === "dm" &&
+    !isPlushkinDm(p.conversation) &&
+    !isBotApiUser(p.conversation.peerUser) &&
+    Boolean(p.onStartDirectCall);
+
   return (
     <>
       <MobileUserProfileModal
@@ -130,6 +180,19 @@ export function ChatDetailModalsHost(p: ChatDetailModalsHostProps) {
         isSelf={p.profileUser?.id === p.currentUserId}
         exchangeConnected={p.exchangeConnected}
         onSendEmail={p.onSendEmail}
+        onOpenCallHistory={
+          canStartDmCall &&
+          p.profileUser?.id === (p.conversation.peerUserId ?? p.conversation.peerUser?.id) &&
+          p.onOpenCallHistory
+            ? () => {
+                if (artifactTimerRef.current) clearTimeout(artifactTimerRef.current);
+                artifactTimerRef.current = setTimeout(() => {
+                  artifactTimerRef.current = null;
+                  p.onOpenCallHistory?.();
+                }, 220);
+              }
+            : undefined
+        }
         onClose={p.onCloseProfile}
         onStartDm={(uid) => {
           p.onCloseProfile();
@@ -186,6 +249,10 @@ export function ChatDetailModalsHost(p: ChatDetailModalsHostProps) {
         onOpenFolders={p.onOpenFolders}
         onOpenSearch={p.onOpenSearch}
         onOpenBots={p.onOpenBots}
+        onStartCall={
+          canStartDmCall ? () => p.onStartDirectCall?.(p.conversation.id, true) : undefined
+        }
+        onOpenCallArtifacts={(meeting, tab) => openCallArtifactsModal(meeting, tab, false)}
       />
 
       <PinnedMessagesModal
@@ -216,9 +283,25 @@ export function ChatDetailModalsHost(p: ChatDetailModalsHostProps) {
         serverUrl={p.serverUrl}
         token={p.token}
         conversationId={p.conversation.id}
+        conversationType={p.conversation.type}
+        showCallsTab={
+          (p.conversation.type === "dm" || p.conversation.type === "group") &&
+          !isPlushkinDm(p.conversation) &&
+          !isBotApiUser(p.conversation.peerUser)
+        }
+        initialTab={p.sharedMediaTab ?? "media"}
         onClose={p.onCloseSharedMedia}
         onJumpToMessage={p.onJumpToMessage}
         onOpenImage={p.onOpenImage}
+        onStartCall={
+          canStartDmCall
+            ? () => {
+                p.onCloseSharedMedia();
+                p.onStartDirectCall?.(p.conversation.id, true);
+              }
+            : undefined
+        }
+        onOpenCallArtifacts={(meeting, tab) => openCallArtifactsModal(meeting, tab, true)}
       />
 
       <CleanMessagesModal
@@ -305,6 +388,28 @@ export function ChatDetailModalsHost(p: ChatDetailModalsHostProps) {
         onClose={p.onCloseCreateFolder}
         onSaved={(next) => p.onFoldersUpdated(next)}
       />
+
+      <Modal
+        visible={Boolean(callArtifactModal)}
+        animationType="slide"
+        onRequestClose={() => setCallArtifactModal(null)}
+      >
+        {callArtifactModal ? (
+          <MeetingDetailsScreen
+            serverUrl={p.serverUrl}
+            token={p.token}
+            meeting={callArtifactModal.meeting}
+            currentUserRole={p.currentUserRole}
+            initialTab={callArtifactModal.tab}
+            hideMeetingActions
+            onBack={() => setCallArtifactModal(null)}
+            onOpenPreJoin={() => setCallArtifactModal(null)}
+            onOpenMeetingChat={() => setCallArtifactModal(null)}
+            onEditMeeting={() => setCallArtifactModal(null)}
+            onMeetingChanged={() => {}}
+          />
+        ) : null}
+      </Modal>
     </>
   );
 }

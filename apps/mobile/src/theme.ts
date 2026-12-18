@@ -146,9 +146,10 @@ const DARK_COLORS = {
   reactionActiveOutBg: "rgba(255, 255, 255, 0.22)",
   reactionActiveOutBorder: "rgba(255, 255, 255, 0.42)",
   reactionActiveOutFg: "#ffffff",
-  /** AA-contrast fills behind white text (FABs, unread badges, live/join buttons). */
+  /** AA-contrast fills behind white text (FABs, unread badges, live/join/danger buttons). */
   accentFill: CHAT_DARK.accentFill,
   liveFill: CHAT_DARK.liveFill,
+  dangerFill: "#dc2626",
 } as const;
 
 export type ThemePalette = {
@@ -249,6 +250,7 @@ const LIGHT_COLORS: ThemePalette = {
   reactionActiveOutFg: "#1d4ed8",
   accentFill: CHAT_LIGHT.accentFill,
   liveFill: CHAT_LIGHT.liveFill,
+  dangerFill: "#dc2626",
 };
 
 export function getThemePalette(mode: ResolvedThemeMode): ThemePalette {

@@ -30,6 +30,7 @@ import { registerChatBotRoutes } from "./routes/chat-bots.js";
 import { registerChatInviteRoutes } from "./routes/chat-invites.js";
 import { registerChatTopicsRoutes } from "./routes/chat-topics.js";
 import { registerConnectorRoutes } from "./routes/connector.js";
+import { registerConversationCallsRoutes } from "./routes/conversation-calls.js";
 import { registerConversationRoutes } from "./routes/conversations.js";
 import { registerDeviceRoutes } from "./routes/devices.js";
 import { registerEmojiPackRoutes } from "./routes/emoji-packs.js";
@@ -296,6 +297,7 @@ async function main(): Promise<void> {
     registerMessengerRoutes,
     registerFolderRoutes,
     registerCallRoutes,
+    registerConversationCallsRoutes,
     registerGroupVideoChatRoutes,
     registerMediaLibraryRoutes,
     registerEmojiPackRoutes,

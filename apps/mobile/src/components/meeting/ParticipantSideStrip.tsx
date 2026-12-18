@@ -1,5 +1,7 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
+import type { ModerateMeetingInput } from "@lsm/shared/client";
 import { Pressable, ScrollView, Text, useWindowDimensions, View } from "react-native";
+import type { MobileNoiseSuppressionMode } from "../../storage";
 import { RADII, TABULAR_NUMS } from "../../theme";
 import { createThemedStyles } from "../../ui";
 import { ParticipantTile, type ParticipantTrackBundle } from "./ParticipantTile";
@@ -14,6 +16,9 @@ export function ParticipantSideStrip({
   remotePlayVolumes,
   onChangeRemotePlayVolume,
   onFlipCamera,
+  canModerate = false,
+  remoteNoiseSuppressions,
+  onModerate,
   onHide,
 }: {
   serverUrl: string;
@@ -24,6 +29,9 @@ export function ParticipantSideStrip({
   remotePlayVolumes: Record<string, number>;
   onChangeRemotePlayVolume: (identity: string, val: number) => void;
   onFlipCamera: () => void;
+  canModerate?: boolean;
+  remoteNoiseSuppressions?: Record<string, { mode: MobileNoiseSuppressionMode; strength: number }>;
+  onModerate?: (body: ModerateMeetingInput) => void;
   onHide: () => void;
 }) {
   const s = useStyles();
@@ -66,6 +74,9 @@ export function ParticipantSideStrip({
               onChangePlayVolume={(v) => onChangeRemotePlayVolume(b.identity, v)}
               showCameraFlip={b.isLocal}
               onFlipCamera={onFlipCamera}
+              canModerate={canModerate}
+              remoteNoiseMode={remoteNoiseSuppressions?.[b.identity]?.mode}
+              onModerate={onModerate}
             />
           </View>
         ))}

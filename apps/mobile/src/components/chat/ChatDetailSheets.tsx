@@ -4,6 +4,7 @@ import {
   type ConversationSummaryDTO,
   type ConversationTopicDTO,
   getMessageQuickReactions,
+  isBotApiUser,
   isFeedbackTicketPostMessage,
   isPlushkinDm,
   isTopicMuted,
@@ -52,6 +53,7 @@ interface ChatDetailSheetsProps {
   onToggleConvMute: () => void;
   onToggleTopicMute?: () => void;
   onOpenSharedMedia: () => void;
+  onOpenCallHistory?: () => void;
   onOpenClean: () => void;
   onOpenMembers?: () => void;
   onOpenInfo: () => void;
@@ -73,6 +75,19 @@ export function ChatDetailSheets(p: ChatDetailSheetsProps) {
 
   const overflowItems: ActionSheetItem[] = [
     { label: "Поиск в чате", icon: "search-outline", onPress: p.onOpenSearch },
+    ...(!p.isThread &&
+    p.onOpenCallHistory &&
+    (p.conversation.type === "dm" || p.conversation.type === "group") &&
+    !isPlushkin &&
+    !isBotApiUser(p.conversation.peerUser)
+      ? [
+          {
+            label: "История звонков",
+            icon: "call-outline" as const,
+            onPress: p.onOpenCallHistory,
+          },
+        ]
+      : []),
     ...(!p.isThread && p.activeTopic && p.onToggleTopicMute
       ? [
           {

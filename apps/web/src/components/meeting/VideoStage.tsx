@@ -151,6 +151,7 @@ export function VideoStage() {
     tr: TrackReferenceOrPlaceholder,
     extra?: {
       compact?: boolean;
+      pip?: boolean;
       fit?: "cover" | "contain";
       style?: CSSProperties;
       className?: string;
@@ -162,7 +163,7 @@ export function VideoStage() {
     recentReaction: c.recentReactions[tr.participant.identity],
     isClownTarget: c.clownTarget?.identity === tr.participant.identity,
     ...extra,
-    ...(extra?.compact
+    ...(extra?.pip
       ? {}
       : {
           localVolumePercent:
@@ -480,8 +481,11 @@ export function VideoStage() {
                   <div className="absolute bottom-3.5 right-3.5 z-20 h-36 w-26 overflow-hidden rounded-2xl shadow-[0_14px_36px_rgba(0,0,0,0.75)] ring-1 ring-black/60">
                     <CallParticipantTile
                       key={`${localTr.participant.identity}-${localTr.source}`}
-                      pip
-                      {...tileProps(localTr, { compact: true, className: "h-full w-full" })}
+                      {...tileProps(localTr, {
+                        compact: true,
+                        pip: true,
+                        className: "h-full w-full",
+                      })}
                     />
                     <MobileCameraFlipBtn />
                   </div>

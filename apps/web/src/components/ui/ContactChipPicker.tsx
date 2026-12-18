@@ -213,15 +213,18 @@ export function ExchangeContactChipInput({
     );
   }, [users, selectedParticipantIds, currentUserId]);
 
-  const filteredContacts = useMemo(
-    () =>
-      contacts.filter(
-        (c) =>
-          !selectedEmailSet.has(c.email.toLowerCase()) &&
-          !selectedUserEmailSet.has(c.email.toLowerCase()),
-      ),
-    [contacts, selectedEmailSet, selectedUserEmailSet],
-  );
+  const filteredContacts = useMemo(() => {
+    const seen = new Set<string>();
+    const out: ExchangeContactDTO[] = [];
+    for (const c of contacts) {
+      const lower = c.email.trim().toLowerCase();
+      if (!lower || seen.has(lower)) continue;
+      if (selectedEmailSet.has(lower) || selectedUserEmailSet.has(lower)) continue;
+      seen.add(lower);
+      out.push(c);
+    }
+    return out;
+  }, [contacts, selectedEmailSet, selectedUserEmailSet]);
 
   const highlightResetKey = `${filteredContacts.length}:${query}`;
   const prevHighlightResetKeyRef = useRef(highlightResetKey);
@@ -235,9 +238,15 @@ export function ExchangeContactChipInput({
   const commitEmailOrUser = (emailRaw: string, contact?: ExchangeContactDTO) => {
     const email = emailRaw.trim().toLowerCase();
     const matched = users.find((u) => u.email?.toLowerCase() === email);
-    if (matched && matched.id !== currentUserId && onSelectRegisteredUser)
-      onSelectRegisteredUser(matched.id);
-    else if (!selectedEmailSet.has(email)) onAddEmail(email, contact);
+    if (matched) {
+      if (matched.id === currentUserId) {
+        setError("Вы уже добавлены как организатор встречи");
+        return;
+      }
+      if (onSelectRegisteredUser) onSelectRegisteredUser(matched.id);
+    } else if (!selectedEmailSet.has(email)) {
+      onAddEmail(email, contact);
+    }
     setQuery("");
     setError(null);
     setOpen(false);

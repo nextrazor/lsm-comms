@@ -170,6 +170,13 @@ export function useChatDetailUIState({
   const [pinsModalOpen, setPinsModalOpen] = useState(false);
   const [pinScopeTarget, setPinScopeTarget] = useState<ChatMessageDTO | null>(null);
   const [sharedMediaOpen, setSharedMediaOpen] = useState(false);
+  const [sharedMediaTab, setSharedMediaTab] = useState<"media" | "files" | "links" | "calls">(
+    "media",
+  );
+  const openCallHistory = useCallback(() => {
+    setSharedMediaTab("calls");
+    setSharedMediaOpen(true);
+  }, []);
   const [cleanOpen, setCleanOpen] = useState(false);
   const [emojiSheetOpen, setEmojiSheetOpen] = useState(false);
   const [scheduleModalOpen, setScheduleModalOpen] = useState(false);
@@ -350,6 +357,9 @@ export function useChatDetailUIState({
     setPinScopeTarget,
     sharedMediaOpen,
     setSharedMediaOpen,
+    sharedMediaTab,
+    setSharedMediaTab,
+    openCallHistory,
     cleanOpen,
     setCleanOpen,
     emojiSheetOpen,

@@ -53,6 +53,7 @@ import {
   removeLivekitParticipant,
   stopMeetingRecording,
 } from "./livekit.js";
+import { enrichCallSummariesWithArtifactsAndMeta } from "./meeting-artifacts-meta.js";
 import { toParticipantDto } from "./meeting-participants-helper.js";
 import { invalidateGlobalStorageUsageCache } from "./quotas.js";
 import {
@@ -593,8 +594,8 @@ export async function buildCallSummariesBatch(
     exchangeLinks.map((l) => [l.callSessionId, l.syncStatus]),
   );
 
-  return Promise.all(
-    rows.map(async (row) => {
+  const summaries: MeetingSummary[] = await Promise.all(
+    rows.map(async (row): Promise<MeetingSummary> => {
       const recAccessIds = Array.isArray(row.recordingAccessUserIds)
         ? row.recordingAccessUserIds
         : [];
@@ -750,6 +751,7 @@ export async function buildCallSummariesBatch(
       };
     }),
   );
+  return enrichCallSummariesWithArtifactsAndMeta(summaries, rows, viewer);
 }
 
 export const buildMeetingSummary = async (
@@ -1293,8 +1295,8 @@ export async function endMeetingLifecycle(
         status: "ended",
       },
     );
-    void emitMeetingUpdatedForParticipants(session);
   }
+  void emitMeetingUpdatedForParticipants(session);
   if (params.emitCallEndedToMembers) {
     emitToRooms(
       [

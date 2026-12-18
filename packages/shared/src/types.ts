@@ -2,6 +2,7 @@ import type { ActiveGroupVideoChatDTO, ChatTelegramServerEvents } from "./chat-t
 import type * as C from "./constants.js";
 import type { UserContactActivityFlags } from "./contacts.js";
 import type { MeetingAutomationSettings } from "./meeting-automation.js";
+import type { MeetingArtifactSummaryDTO } from "./meetings-list-types.js";
 import type { MessageFormatDTO } from "./message-rich.js";
 import type {
   ClientPresenceStateInput,
@@ -21,6 +22,7 @@ import type { SystemSettingsDTO } from "./system-settings-types.js";
 import type { WhiteboardClientEvents, WhiteboardServerEvents } from "./whiteboard-types.js";
 
 export * from "./chat-telegram-types.js";
+export * from "./meetings-list-types.js";
 
 type E<T extends readonly unknown[]> = T[number];
 
@@ -211,6 +213,11 @@ export interface MeetingSlugInfoDTO {
 export interface MeetingSummary extends MeetingSlugInfoDTO, Partial<MeetingAutomationSettings> {
   conversationId: string;
   livekitRoomName: string;
+  callKind?: CallKind;
+  endedAt?: string | null;
+  isOneOnOne?: boolean;
+  artifactSummary?: MeetingArtifactSummaryDTO;
+  occurrenceOverrides?: MeetingOccurrenceOverrideDTO[];
   recurrence: MeetingRecurrenceRule | null;
   breakoutRoomsEnabled?: boolean;
   recordingMode: RecordingMode;

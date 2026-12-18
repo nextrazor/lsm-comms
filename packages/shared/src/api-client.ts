@@ -1,6 +1,7 @@
 import { ApiError, parseJsonBody, toApiError } from "./api-error.js";
 import { createChatTelegramApiMethods } from "./chat-telegram-api.js";
 import type { ContactActivityFilter } from "./contacts.js";
+import { createConversationCallsApiMethods } from "./conversation-calls-api.js";
 import { createEmojiPacksApiMethods } from "./emoji-packs-api.js";
 import { createFeedbackApiMethods } from "./feedback-api.js";
 import { createMailApiMethods } from "./mail-api.js";
@@ -1608,6 +1609,7 @@ export function createLsmApi(getBaseUrl: () => string) {
     ...createSystemMetricsApiMethods(t),
     ...createFeedbackApiMethods(t),
     ...createWhiteboardApiMethods(t),
+    ...createConversationCallsApiMethods(t),
   };
 }
 

@@ -22,6 +22,7 @@ import {
   CheckCheck,
   Forward,
   Phone,
+  PhoneMissed,
   Pin,
   Quote,
   Reply,
@@ -210,7 +211,11 @@ export const MessageRow = memo(function MessageRow({
               data-testid="chat-call-log"
               className="inline-flex items-center gap-2 rounded-full bg-surface/80 px-3.5 py-1 text-xs text-fg-muted shadow-xs backdrop-blur-xs"
             >
-              <Phone className="h-3.5 w-3.5 shrink-0 text-emerald-500 dark:text-emerald-400" />
+              {/пропущен|отклонен|отклонён|отменен|отменён/i.test(msg.content) ? (
+                <PhoneMissed className="h-3.5 w-3.5 shrink-0 text-rose-500 dark:text-rose-400" />
+              ) : (
+                <Phone className="h-3.5 w-3.5 shrink-0 text-emerald-500 dark:text-emerald-400" />
+              )}
               <span>{msg.content}</span>
               <span className="text-[11px] text-fg-dim">{formatTimeHHMM(msg.createdAt)}</span>
             </div>

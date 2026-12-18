@@ -427,7 +427,7 @@ export function MeetingFormModal({
       ) : null}
       <ErrorBanner message={error} onDismiss={() => setError(null)} />
 
-      {tab === "assistant" && isScheduled ? (
+      {visible && tab === "assistant" && isScheduled ? (
         <View style={s.section}>
           {renderSchedulingAssistant ? (
             renderSchedulingAssistant(slotProps)
@@ -514,7 +514,7 @@ export function MeetingFormModal({
             onPressRecurrence={() => setAdvancedOpen(true)}
           />
 
-          {isScheduled
+          {visible && isScheduled
             ? renderAvailabilityStrip
               ? renderAvailabilityStrip(slotProps)
               : availBadge

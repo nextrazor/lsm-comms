@@ -4,13 +4,21 @@ import { useEffect, useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { mobileApi } from "../../api";
 import { RADII, SPACING, useAppTheme } from "../../theme";
-import { Badge, Btn, createThemedStyles, FormField, SearchBar } from "../../ui";
+import { Badge, createThemedStyles, SearchBar } from "../../ui";
 import { MobileUserAvatar } from "../MobileUserAvatar";
-import { ParticipantDepartmentTagsBox, ParticipantGalResultsBox } from "./ParticipantPickerPanels";
+import {
+  ParticipantColleaguesListBox,
+  ParticipantDepartmentTagsBox,
+  ParticipantEmailInviteControls,
+  ParticipantGalResultsBox,
+} from "./ParticipantPickerPanels";
 import {
   buildUserEmailIndex,
   collectDepartmentTags,
+  collectExcludedParticipantEmails,
+  dedupeExchangeGalContacts,
   filterMeetingParticipants,
+  isValidParticipantEmail,
   resolveParticipantEmailInput,
   toggleDepartmentSelection,
   toggleUserInParticipantList,
@@ -65,6 +73,7 @@ export function MeetingParticipantsPicker({
   const [showTags, setShowTags] = useState(false);
   const [showEmailPanel, setShowEmailPanel] = useState(false);
   const [showAllSelected, setShowAllSelected] = useState(false);
+  const [showAllColleagues, setShowAllColleagues] = useState(false);
   const [emailInput, setEmailInput] = useState("");
   const [emailError, setEmailError] = useState<string | null>(null);
   const [galContacts, setGalContacts] = useState<ExchangeContactDTO[]>([]);
@@ -77,6 +86,7 @@ export function MeetingParticipantsPicker({
     setShowTags(false);
     setShowEmailPanel(false);
     setShowAllSelected(false);
+    setShowAllColleagues(false);
     setEmailInput("");
     setEmailError(null);
     setGalContacts([]);
@@ -97,6 +107,10 @@ export function MeetingParticipantsPicker({
   const usersById = useMemo(() => new Map(users.map((u) => [u.id, u] as const)), [users]);
   const organizerUser = resolvedOrganizerId ? usersById.get(resolvedOrganizerId) : undefined;
   const userEmailIndex = useMemo(() => buildUserEmailIndex(selectableUsers), [selectableUsers]);
+  const excludedEmails = useMemo(
+    () => collectExcludedParticipantEmails(users, [currentUserId, resolvedOrganizerId]),
+    [users, currentUserId, resolvedOrganizerId],
+  );
   const departmentTags = useMemo(
     () => collectDepartmentTags(selectableUsers, availableTags),
     [selectableUsers, availableTags],
@@ -105,8 +119,38 @@ export function MeetingParticipantsPicker({
     () => filterMeetingParticipants(selectableUsers, query),
     [selectableUsers, query],
   );
-  const emailInputVisible = exchangeConnected || showEmailPanel;
-  const galLookupQuery = (emailInputVisible ? emailInput.trim() : "") || query.trim();
+  const trimmedQuery = query.trim();
+  const visibleUsers = useMemo(
+    () => (trimmedQuery || showAllColleagues ? filteredUsers : filteredUsers.slice(0, 6)),
+    [filteredUsers, showAllColleagues, trimmedQuery],
+  );
+  const hiddenColleagueCount = Math.max(0, filteredUsers.length - visibleUsers.length);
+  const shownColleagueEmails = useMemo(() => {
+    const emails = new Set<string>();
+    for (const u of visibleUsers) {
+      if (u.email) {
+        const clean = u.email.trim().toLowerCase();
+        if (clean) emails.add(clean);
+      }
+    }
+    return emails;
+  }, [visibleUsers]);
+  const dedupedGalContacts = useMemo(
+    () =>
+      dedupeExchangeGalContacts({
+        contacts: galContacts,
+        excludedEmails,
+        shownColleagueEmails,
+      }),
+    [excludedEmails, galContacts, shownColleagueEmails],
+  );
+  const galLookupQuery = (showEmailPanel ? emailInput.trim() : "") || trimmedQuery;
+  const normalizedQueryEmail = trimmedQuery.toLowerCase();
+  const canAddQueryAsEmail =
+    isValidParticipantEmail(normalizedQueryEmail) &&
+    !excludedEmails.has(normalizedQueryEmail) &&
+    !userEmailIndex.has(normalizedQueryEmail) &&
+    !externalEmails.some((e) => e.toLowerCase() === normalizedQueryEmail);
   const totalInvitees = selectedIds.length + externalEmails.length;
   const shownSelectedIds = showAllSelected ? selectedIds : selectedIds.slice(0, 2);
   const remainingShownSlots = showAllSelected
@@ -120,11 +164,7 @@ export function MeetingParticipantsPicker({
 
   useEffect(() => {
     const trimmed = galLookupQuery.trim();
-    if (
-      !exchangeConnected ||
-      trimmed.length < 2 ||
-      (!emailInputVisible && !trimmed.includes("@"))
-    ) {
+    if (!exchangeConnected || trimmed.length < 2) {
       setGalContacts([]);
       setGalLoading(false);
       return;
@@ -151,7 +191,7 @@ export function MeetingParticipantsPicker({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [emailInputVisible, exchangeConnected, galLookupQuery, serverUrl, token]);
+  }, [exchangeConnected, galLookupQuery, serverUrl, token]);
 
   const applyListUpdate = (next: {
     selectedIds: string[];
@@ -184,6 +224,7 @@ export function MeetingParticipantsPicker({
       raw,
       fromGal,
       userEmailIndex,
+      excludedEmails,
       selectedIds,
       externalEmails,
     });
@@ -227,21 +268,19 @@ export function MeetingParticipantsPicker({
               <Text style={[s.miniBtnText, showTags && { color: colors.primaryText }]}>Отдел</Text>
             </Pressable>
           ) : null}
-          {!exchangeConnected ? (
-            <Pressable
-              onPress={() => setShowEmailPanel((v) => !v)}
-              style={[s.miniBtn, showEmailPanel && s.miniBtnActive]}
-            >
-              <Ionicons
-                name="mail-outline"
-                size={13}
-                color={showEmailPanel ? colors.primaryText : colors.textSecondary}
-              />
-              <Text style={[s.miniBtnText, showEmailPanel && { color: colors.primaryText }]}>
-                По email
-              </Text>
-            </Pressable>
-          ) : null}
+          <Pressable
+            onPress={() => setShowEmailPanel((v) => !v)}
+            style={[s.miniBtn, showEmailPanel && s.miniBtnActive]}
+          >
+            <Ionicons
+              name="mail-outline"
+              size={13}
+              color={showEmailPanel ? colors.primaryText : colors.textSecondary}
+            />
+            <Text style={[s.miniBtnText, showEmailPanel && { color: colors.primaryText }]}>
+              По email
+            </Text>
+          </Pressable>
         </View>
       </View>
 
@@ -394,78 +433,62 @@ export function MeetingParticipantsPicker({
         />
       ) : null}
 
-      {emailInputVisible ? (
-        <FormField
-          value={emailInput}
-          onChangeText={(txt) => {
-            setEmailInput(txt);
-            if (emailError) setEmailError(null);
-          }}
-          placeholder="name@company.ru или имя в Exchange GAL"
-          keyboardType="email-address"
-          autoCapitalize="none"
-          autoCorrect={false}
-          error={emailError}
-          onSubmitEditing={() => addEmailOrMatch(emailInput)}
-          right={
-            <Btn
-              size="xs"
-              variant="secondary"
-              label="Добавить"
-              onPress={() => addEmailOrMatch(emailInput)}
-            />
+      <SearchBar
+        value={query}
+        onChangeText={setQuery}
+        placeholder={
+          exchangeConnected ? "Поиск коллег, Exchange или email..." : "Поиск коллег или email..."
+        }
+        onSubmitEditing={() => {
+          if (canAddQueryAsEmail) {
+            addEmailOrMatch(trimmedQuery);
+            setQuery("");
           }
-        />
-      ) : null}
+        }}
+      />
 
-      <SearchBar value={query} onChangeText={setQuery} placeholder="Поиск коллег или email..." />
+      <ParticipantColleaguesListBox
+        serverUrl={serverUrl}
+        visibleUsers={visibleUsers}
+        selectedSet={selectedSet}
+        hiddenColleagueCount={hiddenColleagueCount}
+        showAllColleagues={showAllColleagues}
+        hasSearchQuery={Boolean(trimmedQuery)}
+        totalFilteredCount={filteredUsers.length}
+        hasExternalFallback={canAddQueryAsEmail || galLoading || dedupedGalContacts.length > 0}
+        onToggleUser={toggleUser}
+        onToggleShowAll={setShowAllColleagues}
+      />
 
-      {galLoading || galContacts.length > 0 ? (
+      <ParticipantEmailInviteControls
+        canAddQueryAsEmail={canAddQueryAsEmail}
+        normalizedQueryEmail={normalizedQueryEmail}
+        onQuickAddEmail={() => {
+          addEmailOrMatch(trimmedQuery);
+          setQuery("");
+        }}
+        showEmailPanel={showEmailPanel}
+        exchangeConnected={exchangeConnected}
+        emailInput={emailInput}
+        emailError={emailError}
+        onChangeEmailInput={(txt) => {
+          setEmailInput(txt);
+          if (emailError) setEmailError(null);
+        }}
+        onSubmitEmailInput={() => addEmailOrMatch(emailInput)}
+      />
+
+      {galLoading || dedupedGalContacts.length > 0 ? (
         <ParticipantGalResultsBox
           galConnected={galConnected}
           galLoading={galLoading}
-          galContacts={galContacts}
+          galContacts={dedupedGalContacts}
           externalEmails={externalEmails}
           selectedSet={selectedSet}
           userEmailIndex={userEmailIndex}
           onPickContact={(email) => addEmailOrMatch(email, true)}
         />
       ) : null}
-
-      <View style={s.list}>
-        {filteredUsers.map((u) => {
-          const checked = selectedSet.has(u.id);
-          return (
-            <Pressable
-              key={u.id}
-              onPress={() => toggleUser(u.id)}
-              style={[s.userRow, checked && s.userRowActive]}
-            >
-              <MobileUserAvatar
-                serverUrl={serverUrl}
-                displayName={u.displayName}
-                avatarUrl={u.avatarUrl}
-                size={32}
-                fontSize={12}
-              />
-              <View style={s.userInfo}>
-                <Text style={s.userName} numberOfLines={1}>
-                  {u.displayName}
-                </Text>
-                <Text style={s.userSub} numberOfLines={1}>
-                  {u.jobTitle || u.email || (u.tags[0] ?? "Сотрудник")}
-                </Text>
-              </View>
-              <Ionicons
-                name={checked ? "checkmark-circle" : "ellipse-outline"}
-                size={21}
-                color={checked ? colors.accent : colors.textDim}
-              />
-            </Pressable>
-          );
-        })}
-        {filteredUsers.length === 0 ? <Text style={s.emptyText}>Никого не найдено</Text> : null}
-      </View>
     </View>
   );
 }
@@ -552,21 +575,4 @@ const useStyles = createThemedStyles((colors) => ({
   optPillActive: { borderColor: colors.warningBorder, backgroundColor: colors.warningSurface },
   optPillText: { color: colors.textSecondary, fontSize: 11, fontWeight: "600" },
   optPillTextActive: { color: colors.warningText },
-  list: { gap: 4 },
-  userRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 10,
-    paddingHorizontal: 10,
-    paddingVertical: 7,
-    borderRadius: RADII.md,
-    borderWidth: 1,
-    borderColor: "transparent",
-    backgroundColor: colors.surfaceSubtle,
-  },
-  userRowActive: { backgroundColor: colors.accentSoft, borderColor: colors.infoBorder },
-  userInfo: { flex: 1, minWidth: 0, gap: 1 },
-  userName: { color: colors.text, fontSize: 13, fontWeight: "600" },
-  userSub: { color: colors.textSecondary, fontSize: 11 },
-  emptyText: { color: colors.textDim, fontSize: 12, textAlign: "center", paddingVertical: 10 },
 }));

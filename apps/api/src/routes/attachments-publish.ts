@@ -16,6 +16,7 @@ import { emitThreadSummaryUpdate } from "../services/conversation-messages.js";
 import { handleFeedbackChannelComment } from "../services/feedback-channel.js";
 import { handleFeedbackBotDmMessage } from "../services/feedback-dm.js";
 import { scheduleLinkPreviewUnfurl } from "../services/link-preview.js";
+import { emitMeetingUpdatedByConversation } from "../services/meeting-artifacts-meta.js";
 import { markSenderReadAndNotifyNewMessage } from "../services/message-events.js";
 import { hydrateMessages } from "../services/message-hydration.js";
 import { adjustGlobalStorageUsageCache, assertUploadQuotaInTx } from "../services/quotas.js";
@@ -93,6 +94,7 @@ export async function publishAttachmentMessage(p: {
   const [dto] = await hydrateMessages([txResult.msg], senderId, { includeThreadSummaries: false });
   const attDtos = txResult.atts.map(toAttachmentDto);
   getSocketServer()?.to(`conversation:${p.conversationId}`).emit("message:new", dto!);
+  void emitMeetingUpdatedByConversation(p.conversationId).catch(() => {});
   if (p.threadRootId)
     fireAndForget(
       emitThreadSummaryUpdate(p.conversationId, p.threadRootId),

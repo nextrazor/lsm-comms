@@ -1,6 +1,49 @@
-import type { PublicUser } from "@lsm/shared/client";
+import type { ExchangeContactDTO, PublicUser } from "@lsm/shared/client";
 
 const PARTICIPANT_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export function isValidParticipantEmail(raw: string): boolean {
+  return PARTICIPANT_EMAIL_REGEX.test(raw.trim().toLowerCase());
+}
+
+/** Collects normalized emails for users that must not be added as invitees (e.g. organizer/self). */
+export function collectExcludedParticipantEmails(
+  users: readonly PublicUser[],
+  excludedUserIds: readonly (string | undefined | null)[],
+): Set<string> {
+  const idSet = new Set(excludedUserIds.filter((id): id is string => Boolean(id)));
+  const emails = new Set<string>();
+  for (const u of users) {
+    if (idSet.has(u.id) && u.email) {
+      const clean = u.email.trim().toLowerCase();
+      if (clean) emails.add(clean);
+    }
+  }
+  return emails;
+}
+
+/**
+ * Deduplicates Exchange GAL contacts against themselves, excluded accounts (organizer/self),
+ * and colleagues already rendered in the LSM colleagues list so overlapping entries never repeat.
+ */
+export function dedupeExchangeGalContacts(args: {
+  contacts: readonly ExchangeContactDTO[];
+  excludedEmails?: ReadonlySet<string>;
+  shownColleagueEmails?: ReadonlySet<string>;
+}): ExchangeContactDTO[] {
+  const seen = new Set<string>();
+  const out: ExchangeContactDTO[] = [];
+  for (const contact of args.contacts) {
+    const clean = contact.email.trim().toLowerCase();
+    if (!clean) continue;
+    if (seen.has(clean)) continue;
+    if (args.excludedEmails?.has(clean)) continue;
+    if (args.shownColleagueEmails?.has(clean)) continue;
+    seen.add(clean);
+    out.push(contact);
+  }
+  return out;
+}
 
 export function collectDepartmentTags(
   users: readonly PublicUser[],
@@ -91,6 +134,7 @@ export function resolveParticipantEmailInput(args: {
   raw: string;
   fromGal?: boolean;
   userEmailIndex: ReadonlyMap<string, PublicUser>;
+  excludedEmails?: ReadonlySet<string>;
   selectedIds: readonly string[];
   externalEmails: readonly string[];
 }):
@@ -105,6 +149,9 @@ export function resolveParticipantEmailInput(args: {
   if (!clean) return { error: null, clearInput: false };
   if (!args.fromGal && !PARTICIPANT_EMAIL_REGEX.test(clean)) {
     return { error: "Введите корректный email, например user@company.ru" };
+  }
+  if (args.excludedEmails?.has(clean)) {
+    return { error: "Организатор уже добавлен во встречу" };
   }
   const matched = args.userEmailIndex.get(clean);
   if (matched) {

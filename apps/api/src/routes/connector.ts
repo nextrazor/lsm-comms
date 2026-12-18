@@ -399,7 +399,7 @@ export async function registerConnectorRoutes(app: FastifyInstance): Promise<voi
     "/api/v1/connector/conversations/:id/messages",
     async (request, reply) => {
       const body = request.body as { type?: unknown } | null | undefined;
-      const { auth } = await requireConnectorSession(request, {
+      const { auth, session } = await requireConnectorSession(request, {
         allowRecentDisconnectMs: body?.type === "ai_summary" ? 10_000 : 5_000,
       });
       const data = parseBody(connectorMessageSchema, request.body);
@@ -420,6 +420,13 @@ export async function registerConnectorRoutes(app: FastifyInstance): Promise<voi
         .returning();
       const dto = toSimpleMessageDto(inserted!);
       await emitConnectorChatMessage(convId, dto);
+      if (data.type === "ai_summary" && session?.callSessionId) {
+        void emitMeetingUpdatedForParticipants({
+          id: session.callSessionId,
+          createdById: null,
+          conversationId: convId,
+        }).catch(() => {});
+      }
       return reply.code(201).send({ message: dto });
     },
   );

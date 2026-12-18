@@ -1,10 +1,13 @@
-import type {
-  CallStatus,
-  ChatMessageDTO,
-  JoinMeetingResponse,
-  MeetingRecurrenceRule,
-  MeetingSummary,
-  RecordingDTO,
+import {
+  type CallStatus,
+  type ChatMessageDTO,
+  getPrimaryVisibleMeeting,
+  type JoinMeetingResponse,
+  type MeetingRecurrenceRule,
+  type MeetingSummary,
+  organizeMeetingsList,
+  type RecordingDTO,
+  shouldShowInMeetingsList,
 } from "@lsm/shared/client";
 import {
   type Dispatch,
@@ -81,18 +84,71 @@ export function useMeetingsDomain(opts: {
   const pendingDashboardTabRef = useRef<
     "chat" | "recordings" | "transcripts" | "whiteboards" | null
   >(null);
+  const pinnedMeetingRef = useRef<MeetingSummary | null>(null);
+  const refreshSeqRef = useRef(0);
+  const openArtifactsSeqRef = useRef(0);
+  const meetingUpdatedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const selectedMeetingRef = useRef(selectedMeeting);
+  selectedMeetingRef.current = selectedMeeting;
   const recordingsReqRef = useRef(0);
   const transcriptsReqRef = useRef(0);
 
+  const selectMeeting = useCallback((action: SetStateAction<MeetingSummary | null>) => {
+    setSelectedMeeting((prev) => {
+      const next = typeof action === "function" ? action(prev) : action;
+      if (pinnedMeetingRef.current && next?.id !== pinnedMeetingRef.current.id) {
+        pinnedMeetingRef.current = null;
+      }
+      return next;
+    });
+  }, []);
+
   const refreshMeetings = useCallback(async (authToken: string) => {
+    const seq = ++refreshSeqRef.current;
     try {
       const res = await api.listMeetings(authToken);
-      setMeetings(res.meetings);
-      setSelectedMeeting((prev) =>
-        !prev
-          ? (res.meetings[0] ?? null)
-          : (res.meetings.find((m) => m.id === prev.id) ?? res.meetings[0] ?? null),
-      );
+      if (refreshSeqRef.current !== seq) return;
+      let pinned = pinnedMeetingRef.current;
+      let mergedList = res.meetings;
+      if (pinned && !res.meetings.some((m) => m.id === pinned!.id)) {
+        const pinnedId = pinned.id;
+        try {
+          const freshPinned = (await api.getMeeting(authToken, pinnedId)).meeting;
+          if (refreshSeqRef.current !== seq) return;
+          if (
+            pinnedMeetingRef.current?.id === pinnedId &&
+            (shouldShowInMeetingsList(freshPinned) || selectedMeetingRef.current?.id === pinnedId)
+          ) {
+            pinnedMeetingRef.current = freshPinned;
+            pinned = freshPinned;
+            mergedList = [freshPinned, ...res.meetings];
+          } else {
+            if (pinnedMeetingRef.current?.id === pinnedId) pinnedMeetingRef.current = null;
+            pinned = null;
+          }
+        } catch {
+          if (refreshSeqRef.current !== seq) return;
+          if (pinnedMeetingRef.current?.id === pinnedId) pinnedMeetingRef.current = null;
+          pinned = null;
+        }
+      }
+      setMeetings(mergedList);
+      const organized = organizeMeetingsList(mergedList);
+      const primary = getPrimaryVisibleMeeting(organized);
+      const visibleIds = new Set([
+        ...organized.activeNow.map((e) => e.meeting.id),
+        ...organized.plannedToday.map((e) => e.meeting.id),
+        ...organized.upcoming.map((e) => e.meeting.id),
+        ...organized.recurringPool.map((e) => e.meeting.id),
+        ...organized.recentPast.map((e) => e.meeting.id),
+      ]);
+      setSelectedMeeting((prev) => {
+        if (!prev) return primary;
+        const fresh = mergedList.find((m) => m.id === prev.id);
+        if (fresh && (visibleIds.has(fresh.id) || pinned?.id === fresh.id)) return fresh;
+        if (pinned?.id === prev.id) pinnedMeetingRef.current = null;
+        return primary;
+      });
     } catch {
       // Ignore transient refresh errors
     }
@@ -101,10 +157,20 @@ export function useMeetingsDomain(opts: {
   const selectedMeetingId = selectedMeeting?.id ?? null;
   const canAccessRecordings = selectedMeeting?.canAccessRecordings ?? false;
   const canAccessTranscript = selectedMeeting?.canAccessTranscript ?? false;
-  const selectedMeetingLifecycleKey = selectedMeeting
-    ? `${selectedMeeting.id}:${selectedMeeting.status}:${selectedMeeting.activeRecordingId ?? ""}`
+  const selectedMeetingArtifactSig = selectedMeeting
+    ? `${selectedMeeting.status}:${selectedMeeting.activeRecordingId ?? ""}:${selectedMeeting.artifactSummary?.recordingCount ?? 0}:${selectedMeeting.artifactSummary?.transcriptCount ?? 0}:${selectedMeeting.artifactSummary?.hasTranscript ? 1 : 0}`
     : "";
-  const prevMeetingLifecycleKeyRef = useRef(selectedMeetingLifecycleKey);
+  const prevArtifactSigRef = useRef<{
+    id: string | null;
+    sig: string;
+    canRec: boolean;
+    canTr: boolean;
+  }>({
+    id: selectedMeetingId,
+    sig: selectedMeetingArtifactSig,
+    canRec: canAccessRecordings,
+    canTr: canAccessTranscript,
+  });
 
   useEffect(() => {
     if (!selectedMeetingId) {
@@ -115,7 +181,18 @@ export function useMeetingsDomain(opts: {
     if (pendingDashboardTabRef.current) {
       setDashboardTab(pendingDashboardTabRef.current);
       pendingDashboardTabRef.current = null;
-    } else setDashboardTab("chat");
+      return;
+    }
+    const cur = meetingsRef.current.find((m) => m.id === selectedMeetingId);
+    if (cur?.callKind === "direct_call") {
+      const art = cur.artifactSummary;
+      if (art?.recordingCount) setDashboardTab("recordings");
+      else if (art?.hasTranscript) setDashboardTab("transcripts");
+      else if (art?.whiteboardCount) setDashboardTab("whiteboards");
+      else setDashboardTab("recordings");
+    } else {
+      setDashboardTab("chat");
+    }
   }, [selectedMeetingId]);
 
   const loadRecordings = useCallback(() => {
@@ -182,10 +259,30 @@ export function useMeetingsDomain(opts: {
   }, [loadRecordings]);
 
   useEffect(() => {
-    if (prevMeetingLifecycleKeyRef.current === selectedMeetingLifecycleKey) return;
-    prevMeetingLifecycleKeyRef.current = selectedMeetingLifecycleKey;
-    if (selectedMeetingLifecycleKey) loadRecordings();
-  }, [selectedMeetingLifecycleKey, loadRecordings]);
+    const prev = prevArtifactSigRef.current;
+    prevArtifactSigRef.current = {
+      id: selectedMeetingId,
+      sig: selectedMeetingArtifactSig,
+      canRec: canAccessRecordings,
+      canTr: canAccessTranscript,
+    };
+    if (
+      selectedMeetingId &&
+      prev.id === selectedMeetingId &&
+      prev.sig !== selectedMeetingArtifactSig
+    ) {
+      // Skip duplicating fetches already triggered when permission booleans changed in the same render.
+      if (prev.canRec === canAccessRecordings) loadRecordings();
+      if (prev.canTr === canAccessTranscript) loadTranscripts();
+    }
+  }, [
+    selectedMeetingId,
+    selectedMeetingArtifactSig,
+    canAccessRecordings,
+    canAccessTranscript,
+    loadRecordings,
+    loadTranscripts,
+  ]);
 
   useEffect(() => {
     loadTranscripts();
@@ -194,10 +291,35 @@ export function useMeetingsDomain(opts: {
     };
   }, [loadTranscripts]);
 
+  const loadRecordingsRef = useRef(loadRecordings);
+  loadRecordingsRef.current = loadRecordings;
+  const loadTranscriptsRef = useRef(loadTranscripts);
+  loadTranscriptsRef.current = loadTranscripts;
+
   const refreshMeetingArtifacts = useCallback(() => {
     loadRecordings();
     loadTranscripts();
   }, [loadRecordings, loadTranscripts]);
+
+  /** Refetches recordings & transcripts on `meeting:updated` (catches async Egress completion & post-process AI summaries even when counts don't change). */
+  const handleMeetingUpdatedEvent = useCallback((meetingId: string) => {
+    if (!meetingId || selectedMeetingRef.current?.id !== meetingId) return;
+    if (meetingUpdatedTimerRef.current) clearTimeout(meetingUpdatedTimerRef.current);
+    meetingUpdatedTimerRef.current = setTimeout(() => {
+      meetingUpdatedTimerRef.current = null;
+      if (selectedMeetingRef.current?.id === meetingId) {
+        loadRecordingsRef.current();
+        loadTranscriptsRef.current();
+      }
+    }, 250);
+  }, []);
+
+  useEffect(
+    () => () => {
+      if (meetingUpdatedTimerRef.current) clearTimeout(meetingUpdatedTimerRef.current);
+    },
+    [],
+  );
 
   const handleOpenPreJoin = useCallback(
     (meeting: MeetingSummary) => {
@@ -238,7 +360,7 @@ export function useMeetingsDomain(opts: {
         lobbyEnabled: false,
       });
       setMeetings((prev) => [res.meeting, ...prev]);
-      setSelectedMeeting(res.meeting);
+      selectMeeting(res.meeting);
       if (effectiveNav === "calendar") onCalendarRefreshNeeded?.current?.();
       handleOpenPreJoin(res.meeting);
     } catch (err) {
@@ -260,6 +382,7 @@ export function useMeetingsDomain(opts: {
     onCalendarRefreshNeeded,
     handleOpenPreJoin,
     pushToast,
+    selectMeeting,
   ]);
 
   const handleEmployeePreJoinJoin = useCallback(
@@ -330,16 +453,60 @@ export function useMeetingsDomain(opts: {
   );
 
   const handleOpenMeetingFromCalendar = useCallback(
-    (meeting: MeetingSummary, tab: "chat" | "recordings" | "transcripts" = "chat") => {
-      pendingDashboardTabRef.current = tab;
-      setSelectedMeeting(meeting);
+    (
+      meeting: MeetingSummary,
+      tab: "chat" | "recordings" | "transcripts" | "whiteboards" = "chat",
+    ) => {
+      if (!meetingsRef.current.some((m) => m.id === meeting.id)) {
+        pinnedMeetingRef.current = meeting;
+        setMeetings((prev) => [meeting, ...prev.filter((m) => m.id !== meeting.id)]);
+      }
+      if (selectedMeetingRef.current?.id === meeting.id) {
+        pendingDashboardTabRef.current = null;
+      } else {
+        pendingDashboardTabRef.current = tab;
+      }
+      selectMeeting(meeting);
       setDashboardTab(tab);
       setActiveNav("meetings");
     },
-    [setActiveNav],
+    [selectMeeting, setActiveNav],
+  );
+
+  const handleOpenMeetingArtifactsById = useCallback(
+    async (
+      meetingId: string,
+      tab: "chat" | "recordings" | "transcripts" | "whiteboards" = "recordings",
+    ) => {
+      if (!token) return;
+      const seq = ++openArtifactsSeqRef.current;
+      const cached = meetingsRef.current.find((m) => m.id === meetingId);
+      if (cached) {
+        handleOpenMeetingFromCalendar(cached, tab);
+        return;
+      }
+      try {
+        const res = await api.getMeeting(token, meetingId);
+        if (openArtifactsSeqRef.current !== seq) return;
+        pinnedMeetingRef.current = res.meeting;
+        setMeetings((prev) => [res.meeting, ...prev.filter((m) => m.id !== res.meeting.id)]);
+        handleOpenMeetingFromCalendar(res.meeting, tab);
+      } catch (err) {
+        if (openArtifactsSeqRef.current !== seq) return;
+        setWorkspaceError(err instanceof Error ? err.message : "Не удалось открыть артефакты");
+      }
+    },
+    [token, handleOpenMeetingFromCalendar, setWorkspaceError],
   );
 
   const resetMeetingsState = useCallback(() => {
+    refreshSeqRef.current += 1;
+    openArtifactsSeqRef.current += 1;
+    if (meetingUpdatedTimerRef.current) {
+      clearTimeout(meetingUpdatedTimerRef.current);
+      meetingUpdatedTimerRef.current = null;
+    }
+    pinnedMeetingRef.current = null;
     setMeetings([]);
     setSelectedMeeting(null);
     setPreJoinMeeting(null);
@@ -352,7 +519,7 @@ export function useMeetingsDomain(opts: {
     meetingsRef,
     setMeetings,
     selectedMeeting,
-    setSelectedMeeting,
+    setSelectedMeeting: selectMeeting,
     startingInstantMeeting,
     preJoinMeeting,
     setPreJoinMeeting,
@@ -365,6 +532,7 @@ export function useMeetingsDomain(opts: {
     transcripts,
     transcriptsError,
     refreshMeetingArtifacts,
+    handleMeetingUpdatedEvent,
     dashboardTab,
     setDashboardTab,
     refreshMeetings,
@@ -375,6 +543,7 @@ export function useMeetingsDomain(opts: {
     copyLink,
     handleJoinMeetingById,
     handleOpenMeetingFromCalendar,
+    handleOpenMeetingArtifactsById,
     resetMeetingsState,
   };
 }

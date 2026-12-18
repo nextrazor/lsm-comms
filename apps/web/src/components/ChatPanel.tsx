@@ -9,6 +9,7 @@ import {
   canPinForAllInConversation,
   canUserBulkDeleteMessages,
   getTopicPermissions,
+  isBotApiUser,
   isPlushkinDm,
   isTopicWritableForUser,
   type MediaLibraryItemDTO,
@@ -141,7 +142,16 @@ interface ChatPanelProps {
   onJumpHandled?: () => void;
   headerActions?: ReactNode;
   headerEndActions?: ReactNode;
-  externalPanelCommand?: { kind: "media" | "clean"; seq: number } | null;
+  externalPanelCommand?: {
+    conversationId: string;
+    kind: "media" | "calls" | "clean";
+    seq: number;
+  } | null;
+  onOpenCallArtifacts?: (
+    callId: string,
+    tab: "recordings" | "transcripts" | "whiteboards" | "chat",
+  ) => void;
+  onStartDirectCall?: () => void;
   onMobileBack?: () => void;
   /** Forum topics, bots and live video chat of a group/channel (absent for meeting chats). */
   telegram?: ChatPanelTelegramProps;
@@ -197,6 +207,8 @@ export function ChatPanel({
   headerActions,
   headerEndActions,
   externalPanelCommand,
+  onOpenCallArtifacts,
+  onStartDirectCall,
   onMobileBack,
   telegram,
   onRecordingEvent,
@@ -235,16 +247,32 @@ export function ChatPanel({
   const [scheduledOpen, setScheduledOpen] = useState(false);
   const [pollOpen, setPollOpen] = useState(false);
   const [mediaDrawerOpen, setMediaDrawerOpen] = useState(false);
+  const [mediaDrawerTab, setMediaDrawerTab] = useState<"media" | "files" | "links" | "calls">(
+    "media",
+  );
+  const mediaDrawerTabRef = useRef(mediaDrawerTab);
+  mediaDrawerTabRef.current = mediaDrawerTab;
+  const lastHandledPanelCmdSeqRef = useRef<number>(externalPanelCommand?.seq ?? 0);
   const [discussionPost, setDiscussionPost] = useState<ChatMessageDTO | null>(null);
   const [cleanOpen, setCleanOpen] = useState(false);
   useEffect(() => {
     if (!externalPanelCommand) return;
-    if (externalPanelCommand.kind === "media") setMediaDrawerOpen((v) => !v);
-    else {
+    if (externalPanelCommand.conversationId !== conversationId) return;
+    if (externalPanelCommand.seq <= lastHandledPanelCmdSeqRef.current) return;
+    lastHandledPanelCmdSeqRef.current = externalPanelCommand.seq;
+    if (externalPanelCommand.kind === "media") {
+      const wasMedia = mediaDrawerTabRef.current !== "calls";
+      setMediaDrawerTab("media");
+      setMediaDrawerOpen((v) => (wasMedia ? !v : true));
+    } else if (externalPanelCommand.kind === "calls") {
+      const wasCalls = mediaDrawerTabRef.current === "calls";
+      setMediaDrawerTab("calls");
+      setMediaDrawerOpen((v) => (wasCalls ? !v : true));
+    } else {
       setCleanAllConfirm(false);
       setCleanOpen(true);
     }
-  }, [externalPanelCommand]);
+  }, [externalPanelCommand, conversationId]);
   const [cleanCountInput, setCleanCountInput] = useState("25");
   const [cleanUserId, setCleanUserId] = useState("");
   const [cleanAllConfirm, setCleanAllConfirm] = useState(false);
@@ -1731,9 +1759,19 @@ export function ChatPanel({
               open
               onClose={() => setMediaDrawerOpen(false)}
               conversationId={conversationId}
+              conversationType={conversationType}
               token={token}
+              showCallsTab={
+                (conversationType === "dm" || conversationType === "group") &&
+                !isPlushkinBotChat &&
+                !isBotApiUser(peerUser)
+              }
+              initialTab={mediaDrawerTab}
+              onTabChange={setMediaDrawerTab}
               onOpenLightbox={setLightboxAtt}
               onJumpToMessage={handleJumpMsg}
+              onOpenCallArtifacts={onOpenCallArtifacts}
+              onStartCall={onStartDirectCall}
             />
           </Suspense>
         )}

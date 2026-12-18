@@ -170,6 +170,7 @@ export function WorkspaceTabBody({
           token={token}
           users={domain.users}
           currentUserId={user.id}
+          currentUserRole={user.role}
           meetings={domain.meetings}
           calendarEvents={domain.calendarEvents}
           refreshing={domain.refreshing}

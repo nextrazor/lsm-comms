@@ -15,6 +15,7 @@ import {
 import { toInsightsDto, toSimpleMessageDto } from "../lib/serializers.js";
 import { maybeEmailMeetingSummary } from "./meeting-automation.js";
 import { emitToEligibleMeetingTranscriptUsers } from "./meeting-transcript-events.js";
+import { emitMeetingUpdatedForParticipants } from "./recording-control.js";
 
 export function splitTranscriptIntoChunks(
   rawText: string,
@@ -99,6 +100,11 @@ export async function upsertMeetingInsightsRecord(
     meetingId: meeting.id,
     insights,
   });
+  void emitMeetingUpdatedForParticipants({
+    id: meeting.id,
+    createdById: meeting.createdById,
+    conversationId: meeting.conversationId,
+  }).catch(() => {});
   return insights;
 }
 
@@ -164,6 +170,11 @@ export async function saveRecordingPostprocessSummary(input: {
       insights: savedInsights,
     }).catch(() => {});
   }
+  void emitMeetingUpdatedForParticipants({
+    id: meeting.id,
+    createdById: meeting.createdById,
+    conversationId: meeting.conversationId,
+  }).catch(() => {});
 
   return {
     message: toSimpleMessageDto(inserted!),

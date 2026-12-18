@@ -472,7 +472,14 @@ export function ChatDetailBody(props: ChatDetailBodyProps) {
             ? () => void telegram.toggleTopicMute(telegram.activeTopic!)
             : undefined
         }
-        onOpenSharedMedia={() => ui.setSharedMediaOpen(true)}
+        onOpenSharedMedia={() => {
+          ui.setSharedMediaTab("media");
+          ui.setSharedMediaOpen(true);
+        }}
+        onOpenCallHistory={() => {
+          ui.setSharedMediaTab("calls");
+          ui.setSharedMediaOpen(true);
+        }}
         onOpenClean={() => ui.setCleanOpen(true)}
         onOpenMembers={() => ui.setChatInfoTab("members")}
         onOpenInfo={() => ui.setChatInfoTab("info")}
@@ -509,6 +516,7 @@ export function ChatDetailBody(props: ChatDetailBodyProps) {
         pinsModalOpen={ui.pinsModalOpen}
         pinScopeTarget={ui.pinScopeTarget}
         sharedMediaOpen={ui.sharedMediaOpen}
+        sharedMediaTab={ui.sharedMediaTab}
         cleanOpen={ui.cleanOpen}
         reactionPickerTarget={ui.reactionPickerTarget}
         scheduledDrawerOpen={ui.scheduledDrawerOpen}
@@ -546,6 +554,7 @@ export function ChatDetailBody(props: ChatDetailBodyProps) {
         onClosePinScope={() => ui.setPinScopeTarget(null)}
         onPinWithScope={(id, scope, unpin) => void media.handlePinMessage(id, scope, unpin)}
         onCloseSharedMedia={() => ui.setSharedMediaOpen(false)}
+        onOpenCallHistory={ui.openCallHistory}
         onCloseClean={() => ui.setCleanOpen(false)}
         onEnterSelection={() => media.setMultiSelectMode(true)}
         onClean={media.handleCleanMessages}

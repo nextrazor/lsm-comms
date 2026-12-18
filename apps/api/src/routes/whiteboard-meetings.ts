@@ -16,6 +16,7 @@ import { assertUuid, HttpError, parseBody, requireAnyAuth, requireEmployee } fro
 import { getSocketServer } from "../realtime/socket.js";
 import { signGuestToken } from "../services/auth.js";
 import { emitToRooms } from "../services/meeting-ops.js";
+import { emitMeetingUpdatedForParticipants } from "../services/recording-control.js";
 import { deleteObjectFromS3 } from "../services/s3.js";
 import {
   canActorAccessBreakoutRoom,
@@ -181,6 +182,11 @@ export async function registerWhiteboardMeetingRoutes(app: FastifyInstance): Pro
         boards: listRes.whiteboards,
         activeWhiteboardId: listRes.activeWhiteboardId,
       });
+      void emitMeetingUpdatedForParticipants({
+        id: meetingId,
+        createdById: rights.meeting.createdById,
+        conversationId: rights.meeting.conversationId,
+      }).catch(() => {});
       if (shouldOpen) {
         emitToRooms([`meeting:${meetingId}`], "whiteboard:stage_changed", {
           meetingId,
@@ -273,6 +279,11 @@ export async function registerWhiteboardMeetingRoutes(app: FastifyInstance): Pro
         boards: listRes.whiteboards,
         activeWhiteboardId: listRes.activeWhiteboardId,
       });
+      void emitMeetingUpdatedForParticipants({
+        id: meetingId,
+        createdById: rights.meeting.createdById,
+        conversationId: rights.meeting.conversationId,
+      }).catch(() => {});
 
       return {
         ok: true,
@@ -342,6 +353,11 @@ export async function registerWhiteboardMeetingRoutes(app: FastifyInstance): Pro
       boards: listRes.whiteboards,
       activeWhiteboardId: listRes.activeWhiteboardId,
     });
+    void emitMeetingUpdatedForParticipants({
+      id: meetingId,
+      createdById: rights.meeting.createdById,
+      conversationId: rights.meeting.conversationId,
+    }).catch(() => {});
     emitToRooms([`meeting:${meetingId}`], "whiteboard:stage_changed", {
       meetingId,
       breakoutRoomId,
